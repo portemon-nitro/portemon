@@ -15,7 +15,7 @@ local MonCache = {}
 
 local Contract = require("libs.assets.src.DerivedAssetContract")
 local MonAssetSchema = require("libs.assets.src.MonAssetSchema")
-local PngWriter = require("libs.assets.src.PngWriter")
+local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 
 MonCache.FORMAT = Contract.mons.cacheFormat
 MonCache.CATALOG_SCHEMA = Contract.mons.catalogSchema
@@ -45,10 +45,10 @@ function MonCache.portraitManifestPath()
   return DATA_DIR .. "/portraits.lua"
 end
 function MonCache.iconImagePath()
-  return ASSET_DIR .. "/icons.png"
+  return ASSET_DIR .. "/icons.g4im"
 end
 function MonCache.portraitImagePath()
-  return ASSET_DIR .. "/portraits.png"
+  return ASSET_DIR .. "/portraits.g4im"
 end
 -- The retired whole-atlas paths above name no staged output: page images
 -- below are the only presentation pixels, and no reader falls back to the
@@ -64,13 +64,13 @@ end
 ---@param pageId integer zero-based icon page identity
 ---@return string cache-relative page image path
 function MonCache.iconPagePath(pageId)
-  return ASSET_DIR .. "/icons/" .. checkPageId(pageId) .. ".png"
+  return ASSET_DIR .. "/icons/" .. checkPageId(pageId) .. ".g4im"
 end
 
 ---@param pageId integer zero-based portrait page identity
 ---@return string cache-relative page image path
 function MonCache.portraitPagePath(pageId)
-  return ASSET_DIR .. "/portraits/" .. checkPageId(pageId) .. ".png"
+  return ASSET_DIR .. "/portraits/" .. checkPageId(pageId) .. ".g4im"
 end
 
 ---@return string cache-relative catalog completion marker path
@@ -324,8 +324,8 @@ function MonCache.isLayoutReady(cacheFs, expectedMarker)
   return true
 end
 
--- True only when one page's marker is exact and its page image carries a
--- complete PNG envelope.
+-- True only when one page's marker is exact and its page image is a complete
+-- canonical raster.
 ---@param cacheFs CacheFs
 ---@param kind "icons"|"portraits" presentation kind
 ---@param pageId integer zero-based page identity
@@ -337,10 +337,13 @@ function MonCache.isPageReady(cacheFs, kind, pageId, expectedMarker)
     return false
   end
   local image = cacheFs:read(MonCache.pageImagePath(kind, pageId))
-  local width, height = PngWriter.completeDimensions(image)
-  if width == nil or height == nil then
+  local ok, raster = pcall(RasterImageFormat.read, image, function()
+    return ""
+  end)
+  if not ok or raster == nil then
     return false
   end
+  local width, height = raster.width, raster.height
   if kind == "icons" then
     return true
   end

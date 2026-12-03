@@ -36,6 +36,7 @@ local CONTROLLER_FIELDS = {
   pendingMovementType = true,
   spinMode = true,
   spinIndex = true,
+  facingApplied = true,
 }
 local ACTION_FIELDS = {
   owner = true,
@@ -168,6 +169,12 @@ local function validateController(controller, movementType, hasAction)
     return fail("controller timer is invalid")
   end
   local kind = profile.kind
+  if controller.facingApplied ~= nil and type(controller.facingApplied) ~= "boolean" then
+    return fail("controller fixed-facing state is invalid")
+  end
+  if controller.facingApplied ~= nil and profile.fixedFacing == nil then
+    return fail("controller fixed-facing state does not match movement type")
+  end
   if kind == "pattern" then
     if controller.sequenceIndex == nil then
       return fail("controller sequence index is required")

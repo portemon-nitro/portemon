@@ -1,10 +1,13 @@
 -- A saved photo is prepared by its private owner before the existing field
 -- renderer receives the immutable view snapshot.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
 local BadgeSets = require("tests.support.BadgeSets")
 local BagCursor = require("libs.hgss.src.items.BagCursor")
 local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
+local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local CollisionFixture = require("tests.support.CollisionFixture")
 local FakeCache = require("tests.support.FakeCache")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
@@ -20,7 +23,8 @@ local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local MonBucket = require("tests.support.MonBucket")
 local MonCache = require("libs.assets.src.MonCache")
 local PcCache = require("libs.assets.src.PcCache")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
+local ResidentCache = require("libs.storage.src.ResidentCache")
 local PhotoAlbumInterface = require("game.hgss.src.pc.PhotoAlbumInterface")
 local PhotoAlbumRenderer = require("libs.hgss.src.ui.PhotoAlbumRenderer")
 local PreparedMonIcons = require("tests.support.PreparedMonIcons")
@@ -72,7 +76,7 @@ local function iconCache(versionId, iconKey)
   }
   cacheFs:writeLua(MonCache.iconManifestPath(), manifest)
   local pixels = string.rep(string.char(180, 60, 80, 255), 32 * 32)
-  cacheFs:write(path, PngWriter.encode(32, 32, pixels))
+  cacheFs:write(path, RasterEncoder.encode(32, 32, pixels))
   return cacheFs
 end
 
@@ -220,6 +224,7 @@ local function fieldData()
       icePathB2F = false,
       cave = false,
       unionOrColosseum = false,
+      bikeAllowed = true,
     },
     events = { background = {}, objects = {}, warps = {}, coordinates = {} },
     music = { day = "SEQ_X", night = "SEQ_X", flagOverrides = {}, traversalOverrides = {} },
@@ -281,7 +286,7 @@ local function fixture(versionId, loaderOverrides)
   }
   local cells = { physicalCell(0, 3), physicalCell(1, 4) }
   local synthetic = CacheFs.forVersion(versionId, FakeCache.new())
-  local sourceCache = CacheFs.forVersion(versionId)
+  local sourceCache = GeneratedCacheFixture.reader(versionId)
   local files = {
     [MapAssetCache.worldPath()] = world,
     [MapAssetCache.mapDir(41) .. "/scene.lua"] = scene,
@@ -307,7 +312,9 @@ local function fixture(versionId, loaderOverrides)
   for path, value in pairs(bytes) do
     synthetic:write(path, value)
   end
+  local pending = {}
   local cacheFs = {
+    versionId = versionId,
     loadLua = function(_, path)
       local value = synthetic:loadLua(path)
       if value ~= nil then
@@ -324,6 +331,28 @@ local function fixture(versionId, loaderOverrides)
     end,
     exists = function(_, path, kind)
       return synthetic:exists(path, kind) or sourceCache:exists(path, kind)
+    end,
+    -- Collision loads borrow the selected resident payload instead of a string
+    -- copy, so the hybrid view resolves its fixture bytes the same way the
+    -- installed source resolves the real ones.
+    resolveAsset = function(_, path)
+      local value = synthetic:read(path)
+      if value == nil then
+        return sourceCache:resolveAsset(path)
+      end
+      local reference = pending[path]
+      if reference == nil then
+        local logicalData = assert(love.data.newByteData(value))
+        reference = ResidentCache.pack(logicalData, path)
+        if reference.body ~= logicalData then
+          logicalData:release()
+        end
+        reference.path = path
+        reference.sourceId = "base:pc-photo-fixture"
+        reference.contentId = "pc-photo-fixture\0" .. path
+        pending[path] = reference
+      end
+      return reference
     end,
   }
   local derivedAssets = {
@@ -363,7 +392,16 @@ local function fixture(versionId, loaderOverrides)
       }
     end,
   }
-  local loaderOptions = { derivedAssets = derivedAssets, sceneLoader = sceneLoader }
+  -- The photo field borrows the selected runtime's compact source acquirer for
+  -- its private collision coverage; no presentation worker starts here.
+  local selectedRuntime = SelectedAssetRuntimeFixture.new(cacheFs)
+  local loaderOptions = {
+    derivedAssets = derivedAssets,
+    sceneLoader = sceneLoader,
+    assetPreparation = selectedRuntime.preparationQueue,
+    decoded = selectedRuntime.decoded,
+    acquireSource = SelectedAssetRuntimeFixture.acquireSource(selectedRuntime),
+  }
   if loaderOverrides ~= nil then
     for key, value in pairs(loaderOverrides) do
       loaderOptions[key] = value
@@ -440,7 +478,7 @@ function T.photo_owner_prepares_source_view_and_private_coverage_before_render(s
           local path = assert(visual.render.image)
           if pool:findPhysical(path, sampler) == nil then
             local bytes = assert(cacheFs:read(path))
-            local image = love.graphics.newImage(love.filesystem.newFileData(bytes, path))
+            local image = love.graphics.newImage(ImageDerivative.imageDataFromBytes(bytes, path))
             pool:seedPhysical(path, sampler, { image = image, width = image:getWidth(), height = image:getHeight() })
           end
         end
@@ -605,7 +643,7 @@ function T.photo_owner_prepares_source_view_and_private_coverage_before_render(s
     rendered:release()
     Assert.isTrue(changedPixels > 0, "the saved follower produces visible pixels through FieldRenderer and GxRenderer")
 
-    local versionCache = CacheFs.forVersion(versionId)
+    local versionCache = GeneratedCacheFixture.reader(versionId)
     local albumManifest = PcCache.loadManifest(versionCache)
     local messageBank = assert(albumManifest.text.banks[0], "the Photo Album uses compiled source message bank zero")
     local sourceActions = { messageBank[1], messageBank[2], messageBank[3], messageBank[4] }
@@ -887,7 +925,7 @@ local function seedAtlas(pool, cacheFs, spriteId)
   local visual = assert(cacheFs:loadLua(FieldActorCache.visualPath(spriteId)), "seeded atlas needs its visual")
   local path = assert(visual.render.image, "seeded atlas needs its image path")
   local bytes = assert(cacheFs:read(path), "seeded atlas needs its generated bytes")
-  local image = love.graphics.newImage(love.filesystem.newFileData(bytes, path))
+  local image = love.graphics.newImage(ImageDerivative.imageDataFromBytes(bytes, path))
   pool:seedPhysical(path, atlasSampler(), { image = image, width = image:getWidth(), height = image:getHeight() })
   return path
 end
@@ -963,6 +1001,9 @@ local function menuWorldPorts()
       isScriptedMoving = function()
         return false
       end,
+      avatarMode = function()
+        return "walking"
+      end,
       queueAvatarTransition = function() end,
       applyAvatarTransitions = function() end,
     },
@@ -1032,8 +1073,14 @@ function T.production_album_viewer_borrows_the_live_loader_and_its_image_owner(s
     local album = PhotoAlbum.new()
     local stored = assert(album:prepareChanges(0, { { slot = 0, value = photo } }))
     stored.publish()
-    local versionCache = CacheFs.forVersion(versionId)
+    local versionCache = GeneratedCacheFixture.reader(versionId)
     local composition = PartyMenuComposition.create({
+      evolutionWorld = function()
+        return nil
+      end,
+      makeEvolutionScene = function()
+        error("this test opens no evolution scene", 0)
+      end,
       mons = {
         partyCount = function()
           return 1

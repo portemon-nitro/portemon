@@ -15,7 +15,7 @@ local BattleAudio = require("libs.hgss.src.audio.BattleAudio")
 local BattleEffectTasks = require("libs.hgss.src.presentation.BattleEffectTasks")
 local BattleBallParticles = require("game.hgss.src.battle.BattleBallParticles")
 local BattleEncounterParticles = require("game.hgss.src.battle.BattleEncounterParticles")
-local BattleEncounterIndexedRaster = require("game.hgss.src.battle.BattleEncounterIndexedRaster")
+local BattleFinger = require("game.hgss.src.battle.BattleFinger")
 local BattlePresentationAssets = require("game.hgss.src.battle.BattlePresentationAssets")
 local BattlePresentationCache = require("libs.assets.src.battle.BattlePresentationCache")
 local MonCache = require("libs.assets.src.MonCache")
@@ -23,13 +23,13 @@ local BattleViewRoster = require("game.hgss.src.battle.BattleViewRoster")
 local BattleScene = require("libs.hgss.src.presentation.BattleScene")
 local BattleBagPockets = require("game.hgss.src.battle.BattleBagPockets")
 local BattleChildApplications = require("game.hgss.src.battle.BattleChildApplications")
+local EvolutionScenePresenter = require("game.hgss.src.battle.EvolutionScenePresenter")
 local BattleScreenInterface = require("game.hgss.src.battle.BattleScreenInterface")
+local BattleStagedText = require("game.hgss.src.battle.BattleStagedText")
 local BattleSubflows = require("game.hgss.src.battle.BattleSubflows")
 local BattleTimeline = require("game.hgss.src.battle.BattleTimeline")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
-local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 local SourceTick = require("libs.hgss.src.field.SourceTick")
-local Mon = require("libs.mons.src.Mon")
 local Rgb555 = require("libs.codec.src.Rgb555")
 
 ---@class BattleScreenState.GraphicsScope
@@ -53,12 +53,14 @@ local Rgb555 = require("libs.codec.src.Rgb555")
 ---@field _monIconProvider table<string, unknown>? borrowed field icon page provider behind the command icon
 ---@field _battleMenus table<string, unknown>? borrowed native battle menu renderers and manifests
 ---@field _summary table<string, unknown>? field-owned SummaryScreenState dependencies for evolution learning
+---@field _namingProvider table<string, unknown>? borrowed field naming services behind the capture nickname screen
 ---@field _assets BattlePresentationAssets per-launch preparation leases
 ---@field _timeline BattleTimeline ordered visible-cue player
 ---@field _player table<string, unknown> battle-private native animation interpreter over the live scene
 ---@field _animationRngSeed integer? shared visual-stream seed behind occurrence playback, nil without a launch capture
 ---@field _animationRngSeeded boolean true once the launch seed entered player playback
 ---@field _splRandomState table<string, integer>? borrowed boot stream record shared by one boot
+---@field _hapticFeedback fun(kind: string, source: string?)? borrowed host haptic effect callable, presentation-only
 ---@field _nativeHandles table<table<string, unknown>, table<string, unknown>> native occurrence tracks by player handle or pending token
 ---@field _nativeVoices table<string, table<string, unknown>> staged player voices by name behind launch-owned stops
 ---@field _nativeVoiceArmed table<string, boolean> per-play fast-rate arming behind sound-task completion
@@ -102,18 +104,27 @@ local Rgb555 = require("libs.codec.src.Rgb555")
 ---@field _registrationChild table<string, unknown>? open battle-owned registration presentation
 ---@field _graphicsScope BattleScreenState.GraphicsScope? persistent scope-counting forwarder over the host graphics
 ---@field _registrationComplete boolean true once the card completes its terminal return
+---@field _cardFade integer? parent-owned battle fade around the card: native MAIN_BG/MAIN_OBJ palette coefficient 0..16 (even steps, wait 1) climbing to black after the card announcement settles, holding black through the popup, then falling as the restored scene fades back in; nil while no card runs
+---@field _restoredFadeArmed boolean true once the black handoff frame after a card presented, releasing the restored fade
+---@field _cardFadeSub integer palette wait step 0..1 toward the next even coefficient (native wait=1, step=2)
+---@field _capturePokepic integer? repeat-catch Pokepic fade coefficient 0..16 (one per source tick, native delay 0): the fresh specimen starts at black during the hold and fades in alongside the restored BG/OBJ fade; nil while the first-catch specimen stays lit or no capture owns the scene
 ---@field _pokedex table<string, unknown>? borrowed field presentation resource owner behind the card
 ---@field _registrationAudio table<string, unknown>? borrowed registration audio adapter behind the card
 ---@field _onResultMusic fun(word: string): boolean? bound terminal-music beat behind the outcome narration
 ---@field _resultMusicSent boolean true once the bound terminal-music beat fired for this screen
 ---@field _completion table<string, unknown>? open capture-nickname completion behind its bound identity
 ---@field _completionChild table<string, unknown>? composed native naming child behind the open completion
+---@field _evolution EvolutionScenePresenter? evolution scene lane behind an open evolution completion
 ---@field _completionResult table<string, unknown>? sealed one-shot completion answer behind consumption
 ---@field _consumedCompletions table<string, boolean> consumed completion identities behind late-result refusal
 ---@field _terminalRequest table<string, unknown>? mirrored terminal request identity behind the completion barrier
 ---@field _introBuilt boolean opening cues queued
 ---@field _kind string battle kind wording for the opening narration
 ---@field _tutorial boolean true while the scripted lesson auto-plays its bag behind the tutorial finger
+---@field _tutorialStep integer current lesson finger step in TUTORIAL_STEPS
+---@field _tutorialTicks integer source ticks the current lesson menu has accepted input
+---@field _tutorialPrompted integer? request identity whose lesson throw prompt already printed
+---@field _tutorialAuthor { classKey: string, name: string, prompt: string }? lesson author resolved from the first delivered view
 ---@field _sceneKey string staged battle scene identity behind the launch
 ---@field _encounterSourceKey string? staged scene identity behind the installed encounter source, nil while unstaged
 ---@field _encounterPaletteRestoreType string? accepted native palette restore class for this launch
@@ -148,13 +159,11 @@ local Rgb555 = require("libs.codec.src.Rgb555")
 ---@field _sceneHasBackground boolean true after staged BG3 state installs
 ---@field _fadedIntroImage table<string, unknown>? live faded intro upload while the encounter fade runs
 ---@field _fadedIntroFrame integer? encounter frame behind the live faded upload
----@field _fadedIntroWidth integer? width of the published faded intro raster
----@field _fadedIntroHeight integer? height of the published faded intro raster
----@field _fadedIntroPixels string? pixels of the published faded intro raster
+---@field _fadedIntroSource table<string, unknown>? stable intro source indices behind the published generation
 ---@field _fadedIntroPaletteWords integer[]? main BG words sampled by the published intro raster
 ---@field _fadedIntroUnavailable boolean true once faded uploads prove unavailable this launch
 ---@field _paletteDrawableFrame integer? encounter frame behind the published indexed palette images
----@field _paletteRasterCache table<string, { sourceMap: table<string, unknown>, used: table<integer, boolean>, words: table<integer, integer>, raster: table<string, unknown> }> sampled indexed rasters with per-key used-slot signatures
+---@field _paletteRasterCache table<string, { sourceMap: table<string, unknown>, source: table<string, unknown>, used: table<integer, boolean>, words: table<integer, integer>, palette: string }> stable indexed sources with per-key used-slot signatures
 ---@field _paletteCommitted { version: integer, entries: { key: string, variant: string|table<string, unknown> }[] }? last fully published visible key set behind the fast-path skip
 ---@field _paletteSceneLayer table<string, unknown>? staged scene layer owning the cached signatures
 ---@field _outcomeDone boolean terminal narration and timed holds have settled
@@ -256,6 +265,26 @@ local KIND_COMMANDS = {
 
 local ORDINARY_COMMANDS = { "fight", "bag", "pokemon", "run" }
 
+-- Lesson finger steps (battle_input.c BattleInput_CatchingTutorialMain):
+-- FIGHT, then the first move, then BAG on every later command menu. Each
+-- spot is the finger's sub-screen sprite center, and `lead` counts the
+-- menu ticks before the finger arms (CB_Bag waits 61 ticks first).
+local TUTORIAL_STEPS = {
+  { mode = "command", id = "fight", x = 128, y = 59, lead = 0 },
+  { mode = "moves", id = "move:0", x = 64, y = 21, lead = 0 },
+  { mode = "command", id = "bag", x = 40, y = 145, lead = 61 },
+}
+local TUTORIAL_THROW_STEP = 3
+
+-- The player's friend fights the lesson (BattleSetup_New_Tutorial): the
+-- player-side profile takes the player's opposite trainer gender and the
+-- name the tutorial-author route selects by the player's gender. The
+-- throw prompt follows the author's gender.
+local TUTORIAL_AUTHORS = {
+  PKMN_TRAINER_ETHAN = { classKey = "PKMN_TRAINER_LYRA", variant = "malePlayer", prompt = "female-author" },
+  PKMN_TRAINER_LYRA = { classKey = "PKMN_TRAINER_ETHAN", variant = "femalePlayer", prompt = "male-author" },
+}
+
 -- Surface slot behind the staged label key: the label family is keyed
 -- by ordinary slot even when the command identity is specialized.
 local SURFACE_LABEL_KEYS = { "fight", "bag", "pokemon", "run" }
@@ -328,72 +357,7 @@ local function copyValue(value)
   return out
 end
 
----@class BattleScreenState.PrinterControls
----@field controls table<integer, table<string, unknown>> ordered source printer controls
----@field glyphCount integer rendered glyph count under substitution
-
----@param manifest table<string, unknown> planning manifest with staged message entries
----@param key string semantic message key
----@param substitutions string[] values for source string-variable tokens
----@param printerControls BattleScreenState.PrinterControls? collect source pause/callback controls
----@return string printable source message: glyphs and line breaks only
-local function stagedBattleText(manifest, key, substitutions, printerControls)
-  local messages = assert(manifest.messages, "battle narration requires staged message entries")
-  local entries = assert(messages.entries, "battle narration requires semantic message entries")
-  local record = assert(entries[key], "battle narration message is staged: " .. key)
-  local sourceTokens = record.tokens --[[@as table<integer, table<string, unknown>>]]
-  local out = {}
-  local substitutionIndex = 1
-  for _, token in ipairs(sourceTokens) do
-    if token.kind == "eos" then
-      break
-    elseif token.kind == "glyph" then
-      out[#out + 1] = token.text
-      if printerControls ~= nil then
-        for _ in Utf8Glyphs.iter(token.text) do
-          printerControls.glyphCount = printerControls.glyphCount + 1
-        end
-      end
-    elseif token.kind == "line_break" then
-      out[#out + 1] = "\n"
-      if printerControls ~= nil then
-        printerControls.glyphCount = printerControls.glyphCount + 1
-      end
-    elseif token.kind == "substitution" then
-      local substitution = assert(substitutions[substitutionIndex], "source message substitution is supplied: " .. key)
-      out[#out + 1] = substitution
-      if printerControls ~= nil then
-        for _ in Utf8Glyphs.iter(substitution) do
-          printerControls.glyphCount = printerControls.glyphCount + 1
-        end
-      end
-      substitutionIndex = substitutionIndex + 1
-    elseif printerControls ~= nil and token.kind == "pause" then
-      printerControls.controls[#printerControls.controls + 1] = {
-        glyphIndex = printerControls.glyphCount,
-        kind = "pause",
-        updates = assert(token.args and token.args[1], "pause tokens carry their update count"),
-      }
-    elseif printerControls ~= nil and token.kind == "printer_callback" then
-      local callback = assert(token.args and token.args[1], "printer callbacks carry their source id")
-      assert(callback >= 1 and callback <= 5, "evolution printer callback ids are source-defined")
-      printerControls.controls[#printerControls.controls + 1] = {
-        glyphIndex = printerControls.glyphCount,
-        kind = "callback",
-        callback = callback,
-        wait = callback == 1 or callback == 2,
-      }
-    end
-    -- Style, pause, printer-callback, continuation, page/prompt-break and
-    -- focus tokens have no glyphs: narration paces itself on the timeline and
-    -- the command child draws its own Yes/No choices.
-  end
-  assert(
-    substitutionIndex == #substitutions + 1,
-    "source message " .. key .. " consumes " .. (substitutionIndex - 1) .. " substitutions, got " .. #substitutions
-  )
-  return table.concat(out)
-end
+local stagedBattleText = BattleStagedText.decode
 
 ---@param screen BattleScreenState screen owning the staged message manifest
 ---@param key string semantic battle message key
@@ -448,54 +412,6 @@ local function sealedBagPocket(cursor)
   return nil
 end
 
----@param screen BattleScreenState screen owning the verified evolution text
----@param completion table<string, unknown> open evolution completion
----@param effect table<string, unknown> staged evolution message request
----@return string source message with committed mon and catalog move names
----@return table<integer, table<string, unknown>> controls at source glyph boundaries
-local function resolveEvolutionText(screen, completion, effect)
-  local messageId = assert(effect.msg, "evolution messages carry their source id") --[[@as integer]]
-  local mon = assert(completion.subject, "evolution messages read their committed subject") --[[@as table<string, unknown>]]
-  local catalog = assert(screen._monCatalog, "evolution messages use their mon catalog") --[[@as MonCatalog]]
-  local shownMon = copyValue(mon)
-  if messageId ~= 915 and messageId ~= 916 and messageId ~= 917 and messageId ~= 918 and messageId ~= 919 then
-    shownMon.species = effect.species or completion.evolvedSpecies
-  end
-  local monName = Mon.displayName(shownMon, catalog)
-  local function moveName(moveKey)
-    local move = catalog:move(assert(moveKey, "evolution message moves name their catalog key"))
-    local name = assert(move.name, "catalog moves carry their localized display name") --[[@as string]]
-    return name
-  end
-  local substitutions = {}
-  if messageId == 915 or messageId == 917 or messageId == 919 or messageId == 1194 then
-    substitutions = { monName }
-  elseif messageId == 918 then
-    local species = catalog:species(assert(effect.species, "evolution congratulations name the target species"))
-    local targetSpeciesName = assert(species.name, "catalog species carry their display name") --[[@as string]]
-    substitutions = { monName, targetSpeciesName }
-  elseif messageId == 4 or messageId == 1193 or messageId == 1198 or messageId == 1202 then
-    substitutions = { monName, moveName(effect.move) }
-  elseif messageId == 1186 or messageId == 1187 or messageId == 1197 then
-    substitutions = { moveName(effect.move) }
-  elseif messageId == 1200 then
-    substitutions = { monName, moveName(effect.move) }
-  elseif
-    messageId ~= 916
-    and messageId ~= 1181
-    and messageId ~= 1182
-    and messageId ~= 1195
-    and messageId ~= 1196
-    and messageId ~= 1199
-    and messageId ~= 1201
-  then
-    error("unknown EvolutionScene message id " .. tostring(messageId), 0)
-  end
-  local controls = { controls = {}, glyphCount = 0 } --[[@as BattleScreenState.PrinterControls]]
-  local text = stagedBattleText(screen._manifest, "evolution/" .. tostring(messageId), substitutions, controls)
-  return text, controls.controls
-end
-
 ---@class BattleScreenState.Options
 ---@field launchId string owning launch identity
 ---@field manifest table<string, unknown> planning manifest behind the demand
@@ -515,6 +431,7 @@ end
 ---@field monIconProvider table<string, unknown>? borrowed field icon page provider for presented battle composition
 ---@field battleMenus table<string, unknown>? borrowed field-owned native menu renderers and manifests
 ---@field summary table<string, unknown>? borrowed field Summary application dependencies for evolution learning
+---@field namingProvider table<string, unknown>? borrowed field naming services behind the capture nickname screen
 ---@field textSpeed string? narration pace for this launch, defaulting to the middle pace
 ---@field battleSpeed integer? frozen launch presentation speed factor, defaulting to single rate
 ---@field battleScene boolean? scene choice for this launch, defaulting to On for previous callers
@@ -522,6 +439,7 @@ end
 ---@field musicBanks integer[]? chosen track bank identities behind the demand
 ---@field animationRngState table<string, unknown>? detached launch visual-stream capture behind the shared seed
 ---@field splRandomState table<string, integer>? borrowed boot stream record shared by one boot
+---@field hapticFeedback fun(kind: string, source: string?)? optional host haptic effect callable, presentation-only
 ---@field overrides table<string, unknown>? per-instance scene/frame/case inputs
 
 -- The battle screen owns one animation player and its per-launch
@@ -776,14 +694,178 @@ local function restoreWrapperPolicy(screen)
   end
 end
 
+-- Drops one occurrence track under every identity it is filed by (its
+-- pending token and its player handle) and closes its effect hold exactly
+-- once, so cancellation or retirement through either alias returns the
+-- same admission interest. A disposed screen's holder already returned it.
+---@param screen BattleScreenState owning screen behind the occurrence
+---@param track table<string, unknown> occurrence track under dropping
+local function dropTrack(screen, track)
+  if track.token ~= nil then
+    screen._nativeHandles[track.token] = nil
+  end
+  if track.handle ~= nil then
+    screen._nativeHandles[track.handle] = nil
+  end
+  local hold = track.hold
+  track.hold = nil
+  if hold == nil then
+    return
+  end
+  local closed, failure = screen._assets:closeEffectHold(hold)
+  if closed == nil and not screen._disposed then
+    failNative(
+      screen,
+      "battle effect "
+        .. tostring(track.effectKey)
+        .. " failed for launch "
+        .. screen._launchId
+        .. ": admission release failure: "
+        .. tostring(failure)
+    )
+  end
+end
+
+---@param screen BattleScreenState owning screen behind effect admission
+---@param track table<string, unknown> occurrence track whose admission failed
+---@param reason string terminal cause under diagnosis
+---@return string phase always failed
+local function failTrack(screen, track, reason)
+  track.failed = true
+  local hold = track.hold
+  track.hold = nil
+  if hold ~= nil then
+    screen._assets:closeEffectHold(hold)
+  end
+  failNative(
+    screen,
+    "battle effect " .. tostring(track.effectKey) .. " failed for launch " .. screen._launchId .. ": " .. reason
+  )
+  return "failed"
+end
+
+-- Advances one occurrence toward its start: the staged closure is
+-- demanded, the loaded program is validated against the frozen request
+-- before anything is acquired, then the occurrence's own effect hold
+-- borrows every declared texture and stages every named sound's required
+-- sources. Pending keeps the occurrence parked behind its token without
+-- advancing mechanics. Once usable, the root display policy installs and
+-- the player starts the program; the hold stays with the occurrence until
+-- it retires, cancels, or is refused.
+---@param screen BattleScreenState owning screen behind effect admission
+---@param track table<string, unknown> occurrence track carrying its cue and effect key
+---@return string phase pending, started, or failed
+local function advanceOccurrence(screen, track)
+  local effectKey = track.effectKey --[[@as string]]
+  local cue = track.cue --[[@as table<string, unknown>]]
+  local request = cue.request --[[@as table<string, unknown>]]
+  if track.record == nil then
+    local ready, demandFailure = screen._assets:demandEffect(effectKey)
+    if demandFailure ~= nil then
+      return failTrack(screen, track, tostring(demandFailure))
+    end
+    if ready ~= true then
+      return "pending"
+    end
+    local record, loadFailure = screen._assets:loadEffect(effectKey)
+    if record == nil then
+      return failTrack(screen, track, tostring(loadFailure))
+    end
+    local program = record.program --[[@as table<string, unknown>?]]
+    if type(program) ~= "table" then
+      return failTrack(screen, track, "no compiled program")
+    end
+    -- Reject any program whose task kind lacks a real factory body before
+    -- anything stages.
+    for _, kind in ipairs(program.taskKinds or {}) do
+      if not BattleEffectTasks.supportsKind(kind) then
+        return failTrack(screen, track, "task kind " .. tostring(kind) .. " has no real factory body")
+      end
+    end
+    -- Required-context probe: a program declaring resolved move power
+    -- admits only a request freezing the executed unsigned value. A
+    -- missing or malformed fact fails with launch, effect, packet, and
+    -- event provenance before anything stages.
+    local frozen = request.playback --[[@as table<string, unknown>]]
+    local frozenContext = frozen.context --[[@as table<string, unknown>?]]
+    local required = record.requiredContext
+    if type(required) == "table" and required.movePower ~= nil then
+      local power = type(frozenContext) == "table" and frozenContext.movePower or nil
+      if type(power) ~= "number" or power % 1 ~= 0 or power < 0 or power > 65535 then
+        return failTrack(
+          screen,
+          track,
+          "required movePower has no usable resolved value for packet "
+            .. tostring(cue.packetId)
+            .. " event "
+            .. tostring(cue.eventSequence)
+            .. " request ordinal "
+            .. tostring((request.identity --[[@as table<string, unknown>]]).ordinal)
+        )
+      end
+    end
+    track.record = record
+    track.hold = screen._assets:openEffectHold(effectKey)
+  end
+  local usable, holdFailure = screen._assets:advanceEffectHold(track.hold)
+  if usable == nil then
+    return failTrack(screen, track, tostring(holdFailure))
+  end
+  if usable ~= true then
+    return "pending"
+  end
+  local record = track.record --[[@as table<string, unknown>]]
+  -- The wrapper applies the admitted root display policy before the
+  -- occurrence starts; refusal, completion, retirement, cancellation,
+  -- and failure restore the default.
+  if not installWrapperPolicy(screen, record, effectKey) then
+    track.failed = true
+    local hold = track.hold
+    track.hold = nil
+    screen._assets:closeEffectHold(hold)
+    return "failed"
+  end
+  -- Admission consumes the ledgered frozen request: the selector already
+  -- froze roots, context, and topology, so nothing here re-selects or
+  -- repairs them. Playback carries no occurrence-derived seed: the running
+  -- occurrence draws visual variation from the screen-owned battle visual
+  -- stream, never from cue identity arithmetic.
+  local frozen = request.playback --[[@as table<string, unknown>]]
+  local playback = {
+    launchId = cue.launchId,
+    packetId = cue.packetId,
+    identity = request.identity,
+    event = cue.event,
+    topology = frozen.topology,
+    context = frozen.context,
+  }
+  screen._liveEffectRecord = record
+  local handle, refusal = screen._player:start(playback, record.program)
+  if handle == nil then
+    screen._liveEffectRecord = nil
+    restoreWrapperPolicy(screen)
+    return failTrack(screen, track, "program refused admission: " .. tostring(refusal))
+  end
+  track.handle = handle
+  screen._liveEffectHandle = handle
+  screen._nativeHandles[handle] = track
+  return "started"
+end
+
 ---@param screen BattleScreenState owning screen behind effect admission
 ---@param cue table<string, unknown> native-effect cue carrying its ledgered frozen request
----@return table<string, unknown>? player handle behind the running occurrence, nil on terminal refusal
-local function nativeEffectAdmit(screen, cue)
+---@return table<string, unknown>? player handle or pending token, nil on terminal refusal
+local function nativeEffectStart(screen, cue)
+  if screen._disposed or screen._mode == "failed" then
+    return nil
+  end
   local request = cue.request --[[@as table<string, unknown>?]]
   local effectKey = cue.effectKey
   if type(request) == "table" and type(request.effectKey) == "string" then
     effectKey = request.effectKey --[[@as string]]
+  end
+  if type(effectKey) ~= "string" or effectKey == "" then
+    return nil
   end
   if type(request) ~= "table" or type(request.playback) ~= "table" then
     failNative(
@@ -796,168 +878,21 @@ local function nativeEffectAdmit(screen, cue)
     )
     return nil
   end
-  if type(effectKey) ~= "string" or effectKey == "" then
-    failNative(screen, "battle effect for launch " .. screen._launchId .. ": the ledgered request names no catalog key")
+  local track = { effectKey = effectKey, cue = cue }
+  local phase = advanceOccurrence(screen, track)
+  if phase == "failed" then
     return nil
   end
-  local record, loadFailure = screen._assets:loadEffect(effectKey)
-  if record == nil then
-    failNative(
-      screen,
-      "battle effect " .. effectKey .. " failed for launch " .. screen._launchId .. ": " .. tostring(loadFailure)
-    )
-    return nil
+  if phase == "started" then
+    return track.handle
   end
-  local program = record.program --[[@as table<string, unknown>?]]
-  if type(program) ~= "table" then
-    failNative(
-      screen,
-      "battle effect " .. effectKey .. " failed for launch " .. screen._launchId .. ": no compiled program"
-    )
-    return nil
-  end
-  -- C05 consumer obligation: reject any program whose task kind
-  -- lacks a real factory body before anything stages.
-  for _, kind in ipairs(program.taskKinds or {}) do
-    if not BattleEffectTasks.supportsKind(kind) then
-      failNative(
-        screen,
-        "battle effect "
-          .. effectKey
-          .. " failed for launch "
-          .. screen._launchId
-          .. ": task kind "
-          .. tostring(kind)
-          .. " has no real factory body"
-      )
-      return nil
-    end
-  end
-  -- Admission probe: every declared staged texture must upload
-  -- before the occurrence starts, so a terminal driver or payload
-  -- failure names its resource instead of failing mid-run. The probe
-  -- releases immediately; the run stages its own leases.
-  local declared = record.resources
-  if type(declared) == "table" then
-    for resourceKey, descriptor in pairs(declared) do
-      if type(descriptor) == "table" and descriptor.kind == "texture" then
-        local lease, resolveFailure = screen._assets:resolveEffectResource(record, resourceKey)
-        if lease == nil then
-          failNative(
-            screen,
-            "battle effect "
-              .. effectKey
-              .. " failed for launch "
-              .. screen._launchId
-              .. ": "
-              .. tostring(resolveFailure)
-          )
-          return nil
-        end
-        screen._assets:releaseEffectResource(lease)
-      end
-    end
-  end
-  -- Required-context probe: a program declaring resolved move power
-  -- admits only a request freezing the executed unsigned value. A
-  -- missing or malformed fact fails with launch, effect, packet, and
-  -- event provenance before anything stages; effects without the
-  -- declaration start exactly as before.
-  local frozen = request.playback --[[@as table<string, unknown>]]
-  local frozenContext = frozen.context --[[@as table<string, unknown>?]]
-  local required = record.requiredContext
-  if type(required) == "table" and required.movePower ~= nil then
-    local power = type(frozenContext) == "table" and frozenContext.movePower or nil
-    if type(power) ~= "number" or power % 1 ~= 0 or power < 0 or power > 65535 then
-      failNative(
-        screen,
-        "battle effect "
-          .. effectKey
-          .. " failed for launch "
-          .. screen._launchId
-          .. ": required movePower has no usable resolved value for packet "
-          .. tostring(cue.packetId)
-          .. " event "
-          .. tostring(cue.eventSequence)
-          .. " request ordinal "
-          .. tostring((request.identity --[[@as table<string, unknown>]]).ordinal)
-      )
-      return nil
-    end
-  end
-  -- Admission consumes the ledgered frozen request: the selector
-  -- already froze roots, context, and topology, so nothing here
-  -- re-selects or repairs them. The cue event rides along only as
-  -- task context behind the running player occurrence.
-  -- The wrapper applies the admitted root display policy before the
-  -- occurrence starts; refusal, completion, retirement, cancellation,
-  -- and failure restore the default.
-  if not installWrapperPolicy(screen, record, effectKey) then
-    return nil
-  end
-  -- Playback carries no occurrence-derived seed: the running
-  -- occurrence draws visual variation from the screen-owned battle
-  -- visual stream, never from cue identity arithmetic.
-  local playback = {
-    launchId = cue.launchId,
-    packetId = cue.packetId,
-    identity = request.identity,
-    event = cue.event,
-    topology = frozen.topology,
-    context = frozen.context,
-  }
-  screen._liveEffectRecord = record
-  local handle, refusal = screen._player:start(playback, program)
-  if handle == nil then
-    screen._liveEffectRecord = nil
-    restoreWrapperPolicy(screen)
-    failNative(
-      screen,
-      "battle effect "
-        .. effectKey
-        .. " failed for launch "
-        .. screen._launchId
-        .. ": program refused admission: "
-        .. tostring(refusal)
-    )
-    return nil
-  end
-  screen._liveEffectHandle = handle
-  screen._nativeHandles[handle] = { handle = handle, effectKey = effectKey }
-  return handle
-end
-
----@param screen BattleScreenState owning screen behind effect admission
----@param cue table<string, unknown> native-effect cue carrying its ledgered frozen request
----@return table<string, unknown>? player handle or pending token, nil on terminal refusal
-local function nativeEffectStart(screen, cue)
-  if screen._disposed or screen._mode == "failed" then
-    return nil
-  end
-  local effectKey = cue.effectKey
-  if (type(effectKey) ~= "string" or effectKey == "") and type(cue.request) == "table" then
-    effectKey = cue.request.effectKey
-  end
-  if type(effectKey) ~= "string" or effectKey == "" then
-    return nil
-  end
-  local ready, demandFailure = screen._assets:demandEffect(effectKey)
-  if demandFailure ~= nil then
-    failNative(
-      screen,
-      "battle effect " .. effectKey .. " failed for launch " .. screen._launchId .. ": " .. tostring(demandFailure)
-    )
-    return nil
-  end
-  if ready ~= true then
-    -- Still staging: park behind a pending token; status promotes
-    -- once the worker closure validates, so pending stalls only
-    -- presentation, never mechanics.
-    local token = { pending = true }
-    screen._nativeHandles[token] = { token = token, pending = true, effectKey = effectKey, cue = cue }
-    return token
-  end
-  return nativeEffectAdmit(screen, cue)
+  -- Still staging: park behind a pending token that stays the stable track
+  -- identity; status promotes once the occurrence's hold is usable, so
+  -- pending stalls only presentation, never mechanics.
+  local token = { pending = true }
+  track.token = token
+  screen._nativeHandles[token] = track
+  return token
 end
 
 ---@param screen BattleScreenState owning screen behind occurrence polling
@@ -975,40 +910,14 @@ local function nativeEffectStatus(screen, handleOrToken)
     )
     return "failed"
   end
-  if track.pending == true then
-    local ready, demandFailure = screen._assets:demandEffect(track.effectKey)
-    if demandFailure ~= nil then
-      track.pending = false
-      track.failed = true
-      failNative(
-        screen,
-        "battle effect "
-          .. track.effectKey
-          .. " failed for launch "
-          .. screen._launchId
-          .. ": "
-          .. tostring(demandFailure)
-      )
-      return "failed"
-    end
-    if ready ~= true then
-      return "pending"
-    end
-    track.pending = false
-    local handle = nativeEffectAdmit(screen, track.cue)
-    if handle == nil then
-      track.failed = true
-      return "failed"
-    end
-    -- The token stays the stable track identity so every collaborator
-    -- poll keeps resolving: the admitted handle rides the same track.
-    track.handle = handle
-  end
   if track.failed == true then
     return "failed"
   end
   if track.handle == nil then
-    return "pending"
+    local phase = advanceOccurrence(screen, track)
+    if phase ~= "started" then
+      return phase
+    end
   end
   local phase = screen._player:status(track.handle)
   if phase == nil then
@@ -1052,7 +961,7 @@ local function nativeEffectCancel(screen, handleOrToken, reason)
   if track == nil then
     return
   end
-  screen._nativeHandles[handleOrToken] = nil
+  dropTrack(screen, track)
   if track.handle ~= nil then
     screen._player:cancel(track.handle, reason)
     if screen._liveEffectHandle == track.handle then
@@ -1070,9 +979,12 @@ end
 -- releases: only the timeline consumption point retires a track.
 ---@param screen BattleScreenState owning screen behind occurrence polling
 local function pollNativeEffects(screen)
-  local keys = {}
-  for key in pairs(screen._nativeHandles) do
-    keys[#keys + 1] = key
+  local keys, seen = {}, {}
+  for key, track in pairs(screen._nativeHandles) do
+    if not seen[track] then
+      seen[track] = true
+      keys[#keys + 1] = key
+    end
   end
   for _, key in ipairs(keys) do
     if screen._nativeHandles[key] ~= nil then
@@ -1091,61 +1003,35 @@ local function pollNativeEffects(screen)
 end
 
 -- Releases one consumed native occurrence after its timeline cue
--- observes completion: the track leaves the map, the player drops the
--- terminal record, and the live record clears when it names the retired
--- handle. Only the timeline consumption point calls this; the generic
--- poll never retires. Unknown or already-released identities refuse
--- without touching live work, and a release failure fails the launch
--- with provenance instead of counting a false completion.
+-- observes completion: the track leaves the map under every alias, the
+-- player drops the terminal record, its hold returns once, and the live
+-- record clears when it names the retired handle. Only the timeline
+-- consumption point calls this; the generic poll never retires. Unknown or
+-- already-released identities refuse without touching live work, and a
+-- release failure fails the launch with provenance instead of counting a
+-- false completion.
 ---@param screen BattleScreenState owning screen behind occurrence retirement
 ---@param handleOrToken table<string, unknown> player handle or pending token under release
 ---@return boolean released true once the track and its terminal record were dropped
 local function nativeEffectRetire(screen, handleOrToken)
-  -- A promoted token keeps its stable track while admission also files
-  -- the admitted handle beside it, so one retired identity can own two
-  -- tracks. The release resolves the occurrence handle behind either
-  -- identity first, then drops every track naming the token or that
-  -- handle, and retires the single player occurrence behind them.
-  local handle = nil
-  local direct = screen._nativeHandles[handleOrToken]
-  if direct ~= nil then
-    handle = direct.handle
-  else
-    for _, track in pairs(screen._nativeHandles) do
-      if track.handle == handleOrToken then
-        handle = handleOrToken
-        break
-      end
-    end
-  end
-  if direct == nil and handle == nil then
+  local track = screen._nativeHandles[handleOrToken]
+  if track == nil then
     return false
   end
-  local keys = {}
-  local effectKey = nil
-  for key, track in pairs(screen._nativeHandles) do
-    if key == handleOrToken or (handle ~= nil and (key == handle or track.handle == handle)) then
-      keys[#keys + 1] = key
-      if effectKey == nil then
-        effectKey = track.effectKey
-      end
-    end
-  end
+  local handle = track.handle
   if handle == nil then
-    for _, key in ipairs(keys) do
-      screen._nativeHandles[key] = nil
-    end
+    dropTrack(screen, track)
     return true
   end
-  -- A refused player release leaves every track in place, so the next
-  -- poll still resolves and the launch fails loudly instead of
-  -- aliasing a live occurrence.
+  -- A refused player release leaves the track in place, so the next poll
+  -- still resolves and the launch fails loudly instead of aliasing a live
+  -- occurrence.
   local ok, retired = pcall(screen._player.retire, screen._player, handle)
   if not ok then
     failNative(
       screen,
       "battle effect "
-        .. tostring(effectKey)
+        .. tostring(track.effectKey)
         .. " failed for launch "
         .. screen._launchId
         .. ": release failure: "
@@ -1156,9 +1042,7 @@ local function nativeEffectRetire(screen, handleOrToken)
   if retired ~= true then
     return false
   end
-  for _, key in ipairs(keys) do
-    screen._nativeHandles[key] = nil
-  end
+  dropTrack(screen, track)
   if screen._liveEffectHandle == handle then
     screen._liveEffectHandle = nil
     screen._liveEffectRecord = nil
@@ -1242,6 +1126,12 @@ function BattleScreenState.new(opts)
     opts.splRandomState == nil or type(opts.splRandomState) == "table",
     "the battle screen borrows the boot stream record"
   )
+  if opts.hapticFeedback ~= nil then
+    assert(
+      type(opts.hapticFeedback) == "function",
+      "the battle screen takes its host haptic effect as an optional callable"
+    )
+  end
   local manifest = opts.manifest --[[@as table<string, unknown>]]
   local battleSpeed = opts.battleSpeed
   if battleSpeed == nil then
@@ -1260,9 +1150,7 @@ function BattleScreenState.new(opts)
     _nativePaletteLayoutReady = false,
     _fadedIntroImage = nil,
     _fadedIntroFrame = nil,
-    _fadedIntroWidth = nil,
-    _fadedIntroHeight = nil,
-    _fadedIntroPixels = nil,
+    _fadedIntroSource = nil,
     _fadedIntroPaletteWords = nil,
     _fadedIntroUnavailable = false,
     _paletteDrawableFrame = nil,
@@ -1286,6 +1174,7 @@ function BattleScreenState.new(opts)
     _bagCursor = opts.bagCursor,
     _battleMenus = opts.battleMenus,
     _summary = opts.summary,
+    _namingProvider = opts.namingProvider,
     _assets = BattlePresentationAssets.new({
       assets = opts.assets,
       launchId = opts.launchId,
@@ -1328,6 +1217,10 @@ function BattleScreenState.new(opts)
     _keyboardFocus = false,
     _armed = nil,
     _buttonFeedback = nil,
+    -- Optional host haptic effect borrowed from the application shell:
+    -- presentation-only, never battle state. Nil keeps every path
+    -- silent for fixture construction without a host port.
+    _hapticFeedback = opts.hapticFeedback,
     _child = nil,
     _request = nil,
     _options = nil,
@@ -1347,18 +1240,27 @@ function BattleScreenState.new(opts)
     _pendingRegistration = nil,
     _registrationChild = nil,
     _registrationComplete = false,
+    _cardFade = nil,
+    _restoredFadeArmed = false,
+    _cardFadeSub = 0,
+    _capturePokepic = nil,
     _pokedex = opts.pokedex,
     _registrationAudio = opts.registrationAudio,
     _onResultMusic = opts.onResultMusic,
     _resultMusicSent = false,
     _completion = nil,
     _completionChild = nil,
+    _evolution = nil,
     _completionResult = nil,
     _consumedCompletions = {},
     _terminalRequest = nil,
     _introBuilt = false,
     _kind = "wild",
     _tutorial = false,
+    _tutorialStep = 1,
+    _tutorialTicks = 0,
+    _tutorialPrompted = nil,
+    _tutorialAuthor = nil,
     _queue = {},
     _notice = nil,
     _showTimelineMessage = false,
@@ -1399,9 +1301,10 @@ function BattleScreenState.new(opts)
   -- resolves display names through the borrowed mon catalog. The
   -- resolver stays optional: views and raw identities cover its absence.
   local moveNameOf = nil
+  local abilityNameOf = nil
   local speciesNameOf = nil
   if type(opts.monCatalog) == "table" and type(opts.monCatalog.move) == "function" then
-    local catalog = opts.monCatalog
+    local catalog = opts.monCatalog --[[@as table<string, unknown>]]
     local lookup = opts.monCatalog.move --[[@as fun(self: table<string, unknown>, key: string): table<string, unknown>]]
     local function resolveMoveName(move)
       local ok, facts = pcall(lookup, catalog, move)
@@ -1411,6 +1314,15 @@ function BattleScreenState.new(opts)
       return nil
     end
     moveNameOf = resolveMoveName
+  end
+  if type(opts.monCatalog) == "table" and type(opts.monCatalog.ability) == "function" then
+    local catalog = assert(opts.monCatalog, "ability lookup requires the borrowed catalog")
+    local lookup = opts.monCatalog.ability --[[@as fun(self: table<string, unknown>, key: string): table<string, unknown>]]
+    local function resolveAbilityName(ability)
+      local facts = lookup(catalog, ability)
+      return type(facts.name) == "string" and facts.name or nil
+    end
+    abilityNameOf = resolveAbilityName
   end
   if type(opts.monCatalog) == "table" and type(opts.monCatalog.species) == "function" then
     local catalog = opts.monCatalog --[[@as table<string, unknown>]]
@@ -1529,22 +1441,18 @@ function BattleScreenState.new(opts)
     "the battle screen binds its per-launch ball entries for launch " .. opts.launchId
   )
   local function ballFadeColor(ballKey)
-    -- Capture balls thrown from the bag may stage outside the launch's
-    -- active send-out inventory; a missing leaf simply keeps the unfaded
-    -- vanish instead of failing the break-out.
-    local entry = battleBalls["ball:" .. ballKey]
-    if entry == nil then
-      return nil
-    end
-    return entry.fadeColor
+    -- Admission guarantees every demanded ball leaf is staged before
+    -- cue construction, including event-only thrown balls; a missing
+    -- entry here is a programming error, not a valid untinted path.
+    local entry =
+      assert(battleBalls["ball:" .. ballKey], "a demanded ball stages its metadata for launch " .. opts.launchId)
+    return assert(type(entry.fadeColor) == "number" and entry.fadeColor, "a staged ball carries its fade color")
   end
   -- The cue player advances a send-out ball's opening animation by the
   -- staged source durations instead of holding one cell.
   local function ballOpening(ballKey)
-    local entry = battleBalls["ball:" .. ballKey]
-    if entry == nil then
-      return nil
-    end
+    local entry =
+      assert(battleBalls["ball:" .. ballKey], "a demanded ball stages its metadata for launch " .. opts.launchId)
     local opening = assert(entry.opening, "a staged ball carries its opening animation")
     local frames = {}
     for _, frame in ipairs(opening.frames) do
@@ -1555,14 +1463,12 @@ function BattleScreenState.new(opts)
   -- The cue player ticks each thrown ball's own throw animation by its
   -- staged source frame durations.
   local function ballThrow(ballKey)
-    -- Capture balls thrown from the bag may stage outside the active
-    -- battlers' inventory; a missing entry simply keeps the throw cell.
-    local entry = battleBalls["ball:" .. ballKey]
-    if entry == nil then
-      return nil
-    end
+    local entry =
+      assert(battleBalls["ball:" .. ballKey], "a demanded ball stages its metadata for launch " .. opts.launchId)
+    local staged = entry.frames
+    assert(type(staged) == "table", "a staged ball carries its throw animation")
     local frames = {}
-    for _, frame in ipairs(entry.frames) do
+    for _, frame in ipairs(staged) do
       frames[#frames + 1] = { drawableKey = frame.drawableKey, durationTicks = frame.durationTicks }
     end
     return { frames = frames }
@@ -1601,6 +1507,7 @@ function BattleScreenState.new(opts)
     ballThrow = ballThrow,
     trainerPictures = trainerPictures,
     moveName = moveNameOf,
+    abilityName = abilityNameOf,
     speciesName = speciesNameOf,
     itemName = itemNameOf,
     battleItemUse = battleItemUseOf,
@@ -1613,6 +1520,14 @@ function BattleScreenState.new(opts)
     slotGeometry = self._manifest.battlefield.slots,
     faintAppearance = faintAppearance,
   })
+  -- Capture joins gate on the ball particle systems' retirement: the
+  -- owning screen consumes started effects on its own frame, so the
+  -- timeline holds its open/click joins until the systems drain instead
+  -- of guessing an emitter lifetime. Headless drivers without a screen
+  -- keep their explicit probe behind the same join.
+  self._timeline:setParticleIdleProbe(function()
+    return self._ballParticles:isIdle() and #self._ballParticles:failures() == 0
+  end)
   local cases = nil
   if type(overrides.cases) == "table" then
     cases = overrides.cases
@@ -2246,6 +2161,9 @@ function BattleScreenState:_commandPrompt(names)
   if self._mode ~= "command" then
     return nil
   end
+  if self._tutorial and self._tutorialStep == TUTORIAL_THROW_STEP then
+    return self:_tutorialThrowPrompt()
+  end
   if self._request == nil or type(self._request.actors) ~= "table" then
     return nil
   end
@@ -2263,6 +2181,87 @@ function BattleScreenState:_commandPrompt(names)
   return stagedBattleText(self._manifest, "battle/child/command-prompt", {
     battler.name --[[@as string]],
   })
+end
+
+---@return string lesson throw prompt in the author's gendered wording
+function BattleScreenState:_tutorialThrowPrompt()
+  local author = assert(self._tutorialAuthor, "the lesson prompt follows its delivered author")
+  return stagedBattleText(self._manifest, "battle/prompt/tutorial-throw/" .. author.prompt, {})
+end
+
+-- Places the lesson author on the player side of one delivered view. The
+-- author resolves once from the player's own trainer on the first view,
+-- so replayed or already rewritten views keep the same author.
+---@param view table<string, unknown>? delivered view under rewriting
+---@return table<string, unknown>? detached view naming the lesson author, nil without a view
+function BattleScreenState:_lessonAuthorView(view)
+  if type(view) ~= "table" then
+    return nil
+  end
+  if self._tutorialAuthor == nil then
+    local playerTrainer = view.playerTrainer
+    local classKey = type(playerTrainer) == "table" and playerTrainer.classKey or nil
+    local author = type(classKey) == "string" and TUTORIAL_AUTHORS[classKey] or nil
+    assert(author ~= nil, "the lesson author follows the player's own trainer")
+    local routes = assert(self._manifest.messages.dynamicRoutes, "lesson authors require staged message routes")
+    local route = assert(routes.tutorialAuthor, "lesson authors require the staged tutorial-author route")
+    local key = assert(route.variants[author.variant], "the tutorial-author route stages both player genders")
+    self._tutorialAuthor = {
+      classKey = author.classKey,
+      name = stagedBattleText(self._manifest, key, {}),
+      prompt = author.prompt,
+    }
+  end
+  local author = self._tutorialAuthor --[[@as table<string, string>]]
+  local rewritten = copyValue(view) --[[@as table<string, unknown>]]
+  rewritten.playerName = author.name
+  rewritten.playerTrainer = { classKey = author.classKey, name = author.name }
+  return rewritten
+end
+
+---@return table<string, unknown>? lesson finger step driving the open menu, nil when no finger drives it
+function BattleScreenState:_tutorialMenuStep()
+  local step = self._tutorial and TUTORIAL_STEPS[self._tutorialStep] or nil
+  if step == nil or self._mode ~= step.mode or self._menuGateTicks > 0 or self._buttonFeedback ~= nil then
+    return nil
+  end
+  return step
+end
+
+-- Advances the lesson finger one source tick and touches its control once
+-- the retail timing elapses; the touch presses the control like a tap.
+function BattleScreenState:_stepTutorialFinger()
+  local step = self:_tutorialMenuStep()
+  if step == nil then
+    return
+  end
+  self._tutorialTicks = self._tutorialTicks + 1
+  if self._tutorialTicks < step.lead + BattleFinger.TOUCH_TICKS then
+    return
+  end
+  self._tutorialTicks = 0
+  self._tutorialStep = math.min(self._tutorialStep + 1, TUTORIAL_THROW_STEP)
+  self._selection = step.id
+  local armed = nil
+  if step.mode == "command" then
+    self:_syncCommandCursor(step.id)
+  else
+    armed = { focused = true }
+  end
+  self:_startButtonFeedback(step.mode, step.id, armed)
+end
+
+---@return { id: string, x: integer, y: integer, dy: integer }? touched control, armed sprite center, and pose offset; nil while no finger shows
+function BattleScreenState:_tutorialFinger()
+  local step = self:_tutorialMenuStep()
+  if step == nil or self._tutorialTicks < step.lead then
+    return nil
+  end
+  local dy = BattleFinger.offset(self._tutorialTicks - step.lead)
+  if dy == nil then
+    return nil
+  end
+  return { id = step.id, x = step.x, y = step.y, dy = dy }
 end
 
 ---@param entry table<string, unknown> staged battle ball or trainer source record
@@ -2553,12 +2552,22 @@ local function snapshotCommandIcon(self, acting, latest)
       end
     end
     if iconRecord == nil then
+      -- The lead the command menu will show: the lowest party slot when the
+      -- own roster carries party sources, otherwise the first active own
+      -- battler (scripted lessons field no party slot). Demanding its icon
+      -- from the first published roster lets the page prepare while the
+      -- opening plays instead of reopening the demand on the menu frame.
+      local withoutSlot = nil
       for _, record in ipairs(latest.own) do
-        if type(record) == "table" and record.active ~= false and type(record.slot) == "number" then
-          iconRecord = record
-          break
+        if type(record) == "table" and record.active ~= false then
+          if type(record.slot) == "number" then
+            iconRecord = record
+            break
+          end
+          withoutSlot = withoutSlot or record
         end
       end
+      iconRecord = iconRecord or withoutSlot
     end
     if
       iconRecord ~= nil
@@ -2584,12 +2593,36 @@ local function snapshotCommandIcon(self, acting, latest)
   return commandIcon
 end
 
--- Collects drawable icon keys behind the command icon and child slots.
+-- Icon selectors the party list paints for the current own-party
+-- snapshot, derived like the battle party model's slots. Empty until a
+-- request packet carries the snapshot or without the field icon provider.
+---@param self BattleScreenState
+---@return string[] icon selectors in snapshot order
+local function partyIconKeys(self)
+  local keys = {}
+  if self._monIconProvider == nil or self._partySnapshot == nil then
+    return keys
+  end
+  for _, record in ipairs(self._partySnapshot) do
+    if type(record) == "table" and type(record.species) == "string" then
+      local form = type(record.form) == "number" and record.form or 0
+      keys[#keys + 1] = MonCache.iconSelector(record.species, form --[[@as integer]], false)
+    end
+  end
+  return keys
+end
+
+-- Collects drawable icon keys behind the command icon, the party list,
+-- and child slots. The party snapshot's icons stay demanded so opening
+-- the party list never grows the demand under its first frame.
 ---@param self BattleScreenState
 ---@param commandIcon table<string, unknown>? command icon
 ---@return string[] icon keys
 local function snapshotIconKeys(self, commandIcon)
   local iconKeys = commandIcon ~= nil and { commandIcon.key } or {}
+  for _, key in ipairs(partyIconKeys(self)) do
+    iconKeys[#iconKeys + 1] = key
+  end
   local activeChildView = self._subflows:status().childView
   local childNative = type(activeChildView) == "table" and activeChildView.native or nil
   local childParty = type(childNative) == "table" and childNative.view or nil
@@ -2686,14 +2719,19 @@ local function snapshotCompletionViews(self)
     end
   end
   -- While the nickname question waits for its answer, the prompt names
-  -- the decision instead of the settled terminal cue behind it.
+  -- the decision instead of the settled terminal cue behind it. The
+  -- prompt stays hidden until the restored fade completes, matching
+  -- the gated child view above.
   local completionPrompt = nil
   if self._completion ~= nil and self._outcomeDone and self._completion.stage == "question" then
-    completionPrompt = completionQuestionText(
-      self._manifest,
-      self._monCatalog,
-      self._completion.subject --[[@as table<string, unknown>]]
-    )
+    local gated = self:_postCatchSpecimenActive() and not self:_captureHandoffSettled()
+    if not gated then
+      completionPrompt = completionQuestionText(
+        self._manifest,
+        self._monCatalog,
+        self._completion.subject --[[@as table<string, unknown>]]
+      )
+    end
   end
   local buttonFeedback = nil
   local armed = self._armed
@@ -2754,6 +2792,211 @@ function BattleScreenState:_snapshot(borrowStatic)
   end
   self._scene:observe(battlers)
   enrichScene(self, battlers)
+  -- The native nickname scene replaces the battle with the caught
+  -- specimen centered at (128,72) over the restored battle background
+  -- after the Dex popup retires (ALREADY_CAUGHT constructs it there;
+  -- first catches slide it to center then delete the popup). Both new
+  -- and repeat catches
+  -- enter this scene from the hidden foe: project the staged portrait
+  -- as the sole main-scene picture with a neutral pose, no shadow,
+  -- HUD, or battle effects, instead of appending a copy behind the
+  -- still-live player and HUD. Contest/tutorial keep their own paths
+  -- and never enter here. The record is built neutral from the
+  -- committed capture identity and its staged front portrait, never by
+  -- copying the live battle battler with a blacklist of pose fields.
+  if self:_postCatchIncomingActive() then
+    -- Bind the donor portrait to the committed capture identity.
+    -- The donor is the live battle battler for the caught mon, so its
+    -- full portrait selector (species/form/gender/shiny/front) already
+    -- names the correct art; matching species/form only selects which
+    -- foe donated it in doubles. A mismatched or missing donor never
+    -- stands in: the snapshot fails loudly instead of publishing the
+    -- old roster as a plausible specimen scene.
+    local subject = self._completion ~= nil and self._completion.subject or nil
+    assert(type(subject) == "table", "the specimen scene requires the committed capture subject")
+    local subjectSpecies
+    if type(subject.species) == "string" then
+      subjectSpecies = subject.species
+    elseif type(subject.species) == "number" then
+      local catalog = assert(self._monCatalog, "numeric capture subjects resolve through the mon catalog")
+      local ok, key = pcall(function()
+        return catalog:speciesKeyByNativeId(subject.species)
+      end)
+      assert(ok and type(key) == "string", "numeric capture subjects resolve to a species key")
+      subjectSpecies = key
+    else
+      error("capture subjects carry their species", 0)
+    end
+    local subjectForm
+    if type(subject.form) == "number" then
+      subjectForm = subject.form
+    end
+    local donor = nil
+    local portraitSelector = nil
+    local hadLiveDonor = false
+    for _, candidate in ipairs(battlers) do
+      if type(candidate) == "table" and candidate.side ~= 1 and type(candidate.portraitSelector) == "string" then
+        hadLiveDonor = true
+        local selector = candidate.portraitSelector --[[@as string]]
+        -- Canonical portrait selectors are `<speciesKey>/f<form>/<gender>/<finish>[/back]`
+        -- where species keys are nonempty and may contain lowercase,
+        -- dots, and other mod-safe characters. Split on "/" instead of
+        -- inventing a narrower uppercase-only format.
+        local species, form = selector:match("^([^/]+)/f(%d+)/")
+        assert(species ~= nil, "donor portraits carry a canonical species/form selector")
+        if species ~= subjectSpecies then
+          -- A different species never stands in for the caught mon.
+        elseif subjectForm ~= nil and tonumber(form) ~= nil and tonumber(form) ~= subjectForm then
+          -- A different form never stands in for the caught mon.
+        else
+          local attributes = BattleScene.pictureAttributes(self._manifest, selector)
+          assert(attributes ~= nil, "donor portraits resolve staged front picture attributes")
+          assert(selector:match("/back$") == nil, "the specimen scene stages the front-facing Pokepic")
+          donor = candidate
+          portraitSelector = selector
+          break
+        end
+      end
+    end
+    if portraitSelector == nil and hadLiveDonor then
+      assert(
+        type(portraitSelector) == "string" and type(donor) == "table",
+        "the specimen scene requires a staged donor portrait matching the caught identity"
+      )
+    end
+    if portraitSelector == nil and not hadLiveDonor then
+      -- No live foe portrait survived to donate: derive the exact front
+      -- selector from the committed capture identity through the same
+      -- canonical rule the foe display owns (species, form, personality,
+      -- trainer identity, gender ratio, shininess). Availability never
+      -- selects the art; the derived selector must resolve staged front
+      -- picture attributes or the snapshot fails loudly. Mismatched live
+      -- donors already failed above.
+      local captureFrontSelector = require("game.hgss.src.battle.BattlePresentationModel").captureFrontSelector
+      local derived = captureFrontSelector(self._completion.subject, self._monCatalog)
+      assert(
+        type(derived) == "string",
+        "the specimen scene requires the committed capture identity to resolve its exact front art"
+      )
+      local attributes = BattleScene.pictureAttributes(self._manifest, derived)
+      assert(attributes ~= nil, "the derived specimen selector resolves staged front picture attributes")
+      assert(derived:match("/back$") == nil, "the specimen scene stages the front-facing Pokepic")
+      portraitSelector = derived
+      local derivedHeight = 0
+      if type(attributes.height) == "number" then
+        derivedHeight = attributes.height
+      end
+      -- The derived specimen carries no live battle identity: it owns
+      -- no combatant/activation so downstream rosters never mistake it
+      -- for a live foe slot. The portrait selector and staged height
+      -- already name its exact front art through the canonical owner.
+      donor = {
+        side = 2,
+        portraitSelector = derived,
+        sourceHeight = derivedHeight,
+      }
+    end
+    if portraitSelector == nil then
+      assert(
+        type(portraitSelector) == "string" and type(donor) == "table",
+        "the specimen scene requires a staged donor portrait matching the caught identity"
+      )
+    end
+    -- The committed capture subject names the caught identity; the
+    -- staged donor portrait names its front art. Either source alone
+    -- is insufficient, so the scene requires both (asserted above).
+    do
+      local donorView = donor --[[@as table<string, unknown>]]
+      local sourceHeight = type(donorView.sourceHeight) == "number" and donorView.sourceHeight or 0
+      local probe = { side = 2, portraitSelector = portraitSelector, sourceHeight = sourceHeight }
+      local row = BattleScene.slotRow(probe, nil, self._manifest.battlefield.slots)
+      -- Native first catches keep the already-lit centered picture while
+      -- the restored BG/OBJ palettes fade in (no second Pokepic fade);
+      -- repeat catches construct a fresh front-facing Pokepic at (128,72)
+      -- and fade it from black with its own 1-per-tick Pokepic cadence
+      -- while the BG/OBJ channel fades with even steps. First catches
+      -- banked black through the registration card, repeats entered
+      -- with no card.
+      local repeatCatch = self._registrationComplete ~= true
+      local fadeIntensity = nil
+      if repeatCatch and self._capturePokepic ~= nil and self._capturePokepic > 0 then
+        fadeIntensity = self._capturePokepic
+      elseif
+        repeatCatch
+        and self._capturePokepic == nil
+        and self._cardFade ~= nil
+        and self._cardFade == 16
+        and self._restoredFadeArmed == true
+      then
+        -- Legacy injected hold frames stage only the BG/OBJ coefficient:
+        -- at black both channels agree, so the held specimen reads 16.
+        fadeIntensity = 16
+      end
+      local specimenFade = fadeIntensity ~= nil and { applied = true, targetColor = 0, intensity = fadeIntensity }
+        or nil
+      local specimen = {
+        portraitSelector = portraitSelector,
+        side = 2,
+        sideType = row.sideType,
+        combatant = donorView.combatant,
+        activation = donorView.activation,
+        sourceHeight = sourceHeight,
+        entryDx = 128 - row.settledX,
+        entryDy = 72 - (row.settledY + sourceHeight),
+        visible = true,
+        hudVisible = false,
+        -- Native repeat catches construct a fresh front-facing Pokepic
+        -- at (128,72) with no inherited battle shadow: suppress the
+        -- shadow three ways so no nonzero species shadow can leak
+        -- through a copied offset, and hold the picture at a neutral
+        -- frame with no lift, travel, affine, tint, or battle motion.
+        shadowVisible = false,
+        shadowSize = 0,
+        shadowHeight = 0,
+        shadowOffsetX = 0,
+        shadowOffsetY = 0,
+        shadowAffine = false,
+        shadowAdjustX = nil,
+        shadowAdjustY = nil,
+        pictureVisible = false,
+        pictureFrame = 0,
+        pictureXOffset = 0,
+        pictureYOffset = 0,
+        motionDx = 0,
+        motionDy = 0,
+        shakeDx = 0,
+        affineMode = nil,
+        affineWidth = nil,
+        affineHeight = nil,
+        -- The repeat specimen rides its own Pokepic fade (nil while lit).
+        paletteFade = specimenFade,
+        motionBlend = nil,
+        scaleX = 1,
+        scaleY = 1,
+        active = true,
+      }
+      -- Scene replacement, not an extra foe: the old player, HUD, and
+      -- donor records retire with the battle main.
+      battlers = { specimen }
+    end
+  end
+  -- Native outgoing fades MAIN_BG + MAIN_OBJ together: the compositor
+  -- battlefield fade covers BG3 while the old battler pictures ride the
+  -- same palette coefficient as OBJ fades. The first-catch outgoing runs
+  -- while the registration card still owns the announcement (no nickname
+  -- completion yet), so it must ride the card fade too, not only the
+  -- completion-owned interval.
+  do
+    local registrationActive = self._registrationChild ~= nil and self._registrationComplete ~= true
+    local completionOutgoing = self:_postCatchSpecimenActive() and not self:_postCatchIncomingActive()
+    if self._cardFade ~= nil and self._cardFade > 0 and (registrationActive or completionOutgoing) then
+      for _, battler in ipairs(battlers) do
+        if type(battler) == "table" then
+          battler.paletteFade = { applied = true, targetColor = 0, intensity = self._cardFade }
+        end
+      end
+    end
+  end
   local roster, foes, names = snapshotRoster(self, battlers)
   local message, levelUpStats = snapshotMessage(self, names)
   local acting = snapshotActing(self, names, battlers)
@@ -2795,7 +3038,140 @@ function BattleScreenState:_snapshot(borrowStatic)
     side[visual.kind] = self._scene:gaugeTaskPatchTiles(self._manifest.hud.patchSpans, key, visual.sideType)
   end
   local childView, completionPrompt, buttonFeedback, armed = snapshotCompletionViews(self)
+  local completionQuestion = self:_completionQuestionActive()
+  local questionTwoOption = nil
+  if completionQuestion and type(childView) == "table" then
+    questionTwoOption = (childView --[[@as table<string, unknown>]]).twoOption
+  end
   local terrainSpritesView = snapshotTerrainSprites(self, terrainSprites)
+  -- The successful-catch fade runs the ball as a translucent OBJ with
+  -- the source EVA/EVB pair: publish the ball's coefficients as the
+  -- sprite blend so the shared compositor blends the translucent ball
+  -- over the battlefield while HUD fragments stay normal. The override
+  -- lives only while the translucent actor owns the register: a hidden
+  -- or retired ball falls back to the ordinary scene blend.
+  local spriteBlend = self._scene:blendCoefficients()
+  local fadeBall = type(openingPresentation) == "table" and openingPresentation.ballThrow or nil
+  if type(fadeBall) == "table" and fadeBall.visible == true and fadeBall.oamMode == "translucent" then
+    local fadeA = fadeBall.fadeAlpha --[[@as integer?]]
+    local fadeB = fadeBall.fadeBeta
+    if type(fadeA) == "number" and fadeA >= 0 and fadeA <= 16 and type(fadeB) == "number" then
+      spriteBlend = { blendCoefficientA = fadeA, blendCoefficientB = fadeB }
+    end
+  end
+  -- The native capture fades the actual battle main to black before
+  -- destroying its graphics and creating the Dex popup; the nickname
+  -- question centers the specimen over the restored background once the
+  -- restored fade releases. Fade the battlefield only while the
+  -- registration card is still running or the nickname handoff owns the
+  -- outcome prompt. The card-owned fade steps from the settled
+  -- announcement through the restored scene; catches without a card hold
+  -- black. A completed card kept for the handoff no longer drives the
+  -- fade on its own.
+  local sceneAnimation = self._scene:animationFrame()
+  local registrationActive = self._registrationChild ~= nil and self._registrationComplete ~= true
+  -- The centered specimen scene holds the BG/OBJ fade from the card
+  -- handoff through the restored fade; the question, naming child, and
+  -- sealed answer all paint after the fade releases to zero. Gating on
+  -- the question alone would drop the fade during naming and let the old
+  -- battle reappear. The fade runs during both the outgoing old-battle
+  -- fade and the incoming specimen fade, while the scene replacement
+  -- itself waits for the outgoing edge (see incoming below).
+  local nicknameActive = self:_postCatchSpecimenActive()
+  local nicknameIncoming = self:_postCatchIncomingActive()
+  if registrationActive or nicknameActive then
+    local copy = copyValue(sceneAnimation)
+    if type(copy) ~= "table" then
+      copy = {}
+    end
+    local main = copy.main
+    if type(main) ~= "table" then
+      main = {}
+      copy.main = main
+    end
+    local compositor = main.compositor
+    if type(compositor) ~= "table" then
+      compositor = {}
+      main.compositor = compositor
+    end
+    local fadeAmount = 16
+    if self._cardFade ~= nil then
+      fadeAmount = self._cardFade
+    end
+    compositor.battlefieldFade = { color = { r = 0, g = 0, b = 0 }, amount = fadeAmount }
+    -- Native MAIN_BG/MAIN_OBJ fades cover the BG3 plane and the OBJ
+    -- plane together: the battlefield fade above darkens BG3 while old
+    -- battler pictures ride the same coefficient through their own
+    -- palette fades. The message window and HUD sprites ride the same
+    -- source coefficient through this capture-only channel, leaving the
+    -- ordinary move-effect battlefieldFade contract untouched.
+    compositor.captureFade = { color = { r = 0, g = 0, b = 0 }, amount = fadeAmount }
+    sceneAnimation = copy
+  end
+  -- The incoming specimen scene retires the old battle records except the
+  -- restored BG3: native BattleSystem_ReinitMainBgLayers reloads the same
+  -- battle background (characters backgroundId+3, time-of-day palette,
+  -- screen 2) over black, so the unbaked intro plane stays visible
+  -- through the hold and restored fade. Terrain platforms, trainers,
+  -- intro, HUD, and effects retire; the single centered specimen owns
+  -- the main. Explicit conditionals (never `cond and nil or fallback`,
+  -- which cannot suppress a non-nil fallback in Lua) so no retired actor
+  -- leaks through. Ordinary and outgoing frames keep the active
+  -- replacement BG3 so move-effect backgrounds stay visible; only the
+  -- incoming specimen scene restores the canonical base (unbaked intro
+  -- plane when staged, else the persistent base) so baked terrain
+  -- platforms and active effect replacements never leak into it.
+  local retiredBackground = nil
+  if self._scene:hasBackground() then
+    if nicknameIncoming then
+      if self._scene:hasIntro() then
+        retiredBackground = self._scene:introRaster()
+      else
+        retiredBackground = self._scene:baseBackgroundRaster()
+      end
+    else
+      retiredBackground = self._scene:backgroundRaster()
+    end
+  end
+  -- The retired opening keeps the renderer's visibility contract while
+  -- hiding the old trainers and HUD gauges behind the specimen.
+  local publishedOpening = openingPresentation
+  if nicknameIncoming then
+    publishedOpening = {
+      playerTrainerVisible = false,
+      foeTrainerVisible = false,
+      playerGaugeVisible = false,
+      enemyGaugeVisible = false,
+    }
+  end
+  local retiredIntro = nil
+  if not nicknameIncoming then
+    retiredIntro = self._fadedIntroImage or (type(introLayer) == "table" and introLayer.drawable or nil)
+  end
+  local retiredPlayerTrainer = nil
+  if not nicknameIncoming and type(latest) == "table" then
+    retiredPlayerTrainer = latest.playerTrainer
+  end
+  local retiredFoeTrainers = nil
+  if not nicknameIncoming and type(latest) == "table" then
+    retiredFoeTrainers = latest.foeTrainers
+  end
+  local retiredLevelStats = nil
+  if not nicknameIncoming then
+    retiredLevelStats = levelUpStats
+  end
+  -- The incoming specimen scene owns its prompt: the retired battle
+  -- narration never leaks through the centered portrait. The notice
+  -- still wins, but the old timeline message drops once the replacement
+  -- paints (completionPrompt is nil while the restored fade runs).
+  local publishedMessage = nil
+  if type(self._notice) == "string" and self._notice ~= "" then
+    publishedMessage = self._notice
+  elseif nicknameIncoming then
+    publishedMessage = completionPrompt
+  else
+    publishedMessage = completionPrompt or message
+  end
   return {
     battleKind = self._kind,
     menuMode = self:_menuMode(),
@@ -2805,6 +3181,7 @@ function BattleScreenState:_snapshot(borrowStatic)
     menuRevealEdge = type(menuWindows) == "table" and menuWindows.edge or nil,
     menuWindows = menuWindows,
     menuInputEnabled = self._menuGateTicks == 0,
+    tutorialFinger = self:_tutorialFinger(),
     selection = self._selection,
     cursorVisible = self._keyboardFocus and self._mode ~= "child",
     cursorTick = self._cursorTick,
@@ -2816,25 +3193,38 @@ function BattleScreenState:_snapshot(borrowStatic)
     buttonFeedback = buttonFeedback,
     touchFeedback = self._armed ~= nil and self._armed.id == "dialogue" and self._armed.pointerId ~= nil or false,
     requestId = self._request ~= nil and self._request.requestId or 0,
-    message = (self._notice ~= nil and self._notice ~= "" and self._notice or completionPrompt or message),
+    message = publishedMessage,
     messageScrollY = self._messageScrollY,
     menuPulse = self._menuPulseBlend,
     battlers = battlers,
-    bgScroll = self._scene:scroll(),
-    backgroundRaster = self._scene:hasBackground() and self._scene:backgroundRaster() or nil,
-    effectInstances = self._scene:effectViews(),
+    -- Native ReinitMainBgLayers resets the BG scroll with the restored
+    -- background; the specimen scene therefore publishes a neutral
+    -- origin while the outgoing battle keeps its live scroll.
+    bgScroll = nicknameIncoming and { x = 0, y = 0 } or self._scene:scroll(),
+    -- The nickname specimen scene replaces the battle main over the
+    -- restored BG3: terrain, trainer, HUD, and effects retire with the
+    -- old battle, while the unbaked intro raster stays as the
+    -- reinitialized battle background. The replacement waits for the
+    -- outgoing old-battle fade; the fade itself runs during both phases
+    -- so the old battle fades out before the specimen fades in.
+    backgroundRaster = retiredBackground,
+    nicknameScene = nicknameIncoming == true,
+    -- The specimen scene carries no live battle primitives: the old
+    -- effect, particle, terrain, and opening actors retire with the
+    -- battle main instead of lingering under the centered portrait.
+    effectInstances = nicknameIncoming and {} or self._scene:effectViews(),
     -- The compositor paints the published pre-advance draw frames the
     -- native draw phase captured, never the already-advanced live
     -- simulation.
-    moveParticleSystems = self._scene:drawParticleSystems(),
-    encounterParticleSystems = self._encounterParticles:drawSystems(),
-    ballParticleSystems = self._ballParticles:drawSystems(),
+    moveParticleSystems = nicknameIncoming and {} or self._scene:drawParticleSystems(),
+    encounterParticleSystems = nicknameIncoming and {} or self._encounterParticles:drawSystems(),
+    ballParticleSystems = nicknameIncoming and {} or self._ballParticles:drawSystems(),
     -- Detached compositor state behind the typed composition frame:
     -- engine planes, blend/window/brightness writes, mosaic and the
     -- source scanline buffer. Task-owned sprite blend weights ride
     -- alongside for the compositor mapping.
-    sceneAnimation = self._scene:animationFrame(),
-    spriteBlend = self._scene:blendCoefficients(),
+    sceneAnimation = sceneAnimation,
+    spriteBlend = spriteBlend,
     slotGeometry = self._manifest.battlefield.slots,
     hudSections = { player = self._manifest.hud.player, enemy = self._manifest.hud.enemy },
     -- Retained paint views borrow the immutable gauge families: the
@@ -2848,22 +3238,25 @@ function BattleScreenState:_snapshot(borrowStatic)
       player = copyValue(self._manifest.hud.partyGauges[2]),
       enemy = copyValue(self._manifest.hud.partyGauges[1]),
     },
-    openingPresentation = openingPresentation,
+    openingPresentation = publishedOpening,
     -- While the encounter fade runs, draws sample the faded intro upload
     -- instead of the static lease; the upload names the same published
     -- frame as this snapshot, and release falls back to the lease.
-    introScene = self._fadedIntroImage or (type(introLayer) == "table" and introLayer.drawable or nil),
-    terrainSprites = terrainSpritesView,
-    playerTrainer = type(latest) == "table" and latest.playerTrainer or nil,
-    foeTrainers = type(latest) == "table" and latest.foeTrainers or nil,
-    levelUpStats = levelUpStats,
+    introScene = retiredIntro,
+    terrainSprites = nicknameIncoming and {} or terrainSpritesView,
+    playerTrainer = retiredPlayerTrainer,
+    foeTrainers = retiredFoeTrainers,
+    -- The specimen scene owns its own prompt: the retired battle
+    -- narration and level-up window never leak through the centered
+    -- portrait during the outgoing/restored fade.
+    levelUpStats = retiredLevelStats,
     menuLayers = {
       command = self._manifest.menus.command.screens,
       moves = self._manifest.menus.moves.screens,
       target = self._manifest.menus.target.screens,
       twoOption = self._manifest.menus.twoOption.screens,
     },
-    twoOption = copyValue(self:_shiftTwoOption() or self:_useNextTwoOption()),
+    twoOption = copyValue(self:_shiftTwoOption() or self:_useNextTwoOption() or questionTwoOption),
     hudPatchSpans = self._manifest.hud.patchSpans,
     cursor = self._manifest.hud.cursor,
     menuText = self:_menuText(),
@@ -2886,6 +3279,8 @@ function BattleScreenState:_snapshot(borrowStatic)
     stagedChoices = staged,
     childIntent = self._child ~= nil and copyValue(self._child) or nil,
     childView = childView,
+    completionQuestion = completionQuestion,
+    namingScreen = self:_namingSnapshot(),
   }
 end
 
@@ -3208,6 +3603,7 @@ function BattleScreenState:view()
     menuRevealEdge = snapshot.menuRevealEdge,
     menuWindows = copyValue(snapshot.menuWindows),
     menuInputEnabled = snapshot.menuInputEnabled,
+    tutorialFinger = copyValue(snapshot.tutorialFinger),
     effectInstances = copyValue(snapshot.effectInstances),
     messageId = self._timeline:messageId(),
     selection = self._selection,
@@ -3237,6 +3633,9 @@ end
 ---@return boolean interactive true once preparation and the opening finish their cues
 function BattleScreenState:_ready()
   if self._disposed or self._mode == "failed" or self._mode == "disposed" then
+    return false
+  end
+  if #self._deferredPackets > 0 then
     return false
   end
   if self._assets:state() ~= "ready" then
@@ -3282,16 +3681,8 @@ function BattleScreenState:status()
       kind = open.kind,
       stage = open.stage,
     }
-    if open.kind == "evolution" and self._completionChild ~= nil then
-      local learnOf = self._completionChild.learnPrompt
-      if type(learnOf) == "function" then
-        local okLearn, pending = pcall(learnOf, self._completionChild)
-        if okLearn and pending ~= nil then
-          completion.stage = "learn"
-        else
-          completion.stage = "sequence"
-        end
-      end
+    if open.kind == "evolution" and self._evolution ~= nil then
+      completion.stage = self._evolution:learnPending() and "learn" or "sequence"
     end
     if open.stage == "naming" and self._completionChild ~= nil then
       local namingText = self._completionChild.namingText
@@ -3395,7 +3786,26 @@ function BattleScreenState:openCompletion(intent)
     }
   end
   self._completionChild = nil
+  self._evolution = nil
   self._completionResult = nil
+  if self._completion ~= nil and self._completion.kind == "capture_nickname" then
+    self._selection = "yes"
+    -- The completed registration card retires before the nickname
+    -- question draws: its opaque 256x192 compact cover would otherwise
+    -- paint over the parent's Yes/No controls while input falls
+    -- through to the completion. The battlefield stays black through
+    -- the nickname fade; the centered specimen handoff stays a
+    -- follow-up. Repeat catches enter with no card, so start their
+    -- outgoing fade from lit here; first catches already banked black
+    -- through the card announcement.
+    self:_disposeRegistrationChild()
+    if self._cardFade == nil then
+      self._cardFade = 0
+      self._restoredFadeArmed = false
+      self._cardFadeSub = 0
+      self._capturePokepic = nil
+    end
+  end
   self:_invalidatePublishedView()
   return true
 end
@@ -3417,6 +3827,14 @@ function BattleScreenState:takeCompletion()
     self._completionChild:dispose()
     self._completionChild = nil
   end
+  if self._evolution ~= nil then
+    self._evolution:dispose()
+    self._evolution = nil
+  end
+  -- The retained registration card retires with the nickname answer:
+  -- a Yes opens naming (which already disposed it) while a No ends
+  -- the handoff here.
+  self:_disposeRegistrationChild()
   if self._completion ~= nil then
     self._consumedCompletions[self._completion.completionId] = true
     self._completion = nil
@@ -3489,37 +3907,74 @@ end
 -- Resolves the native naming subject for the caught mon: a numeric
 -- species passes through, a species key resolves through the borrowed mon
 -- catalog, and anything else declines with the default name instead of
--- inventing a subject.
+-- inventing a subject. The full caught record carries gender and icon
+-- facts for the shared renderer (like MonNicknameTask); a bare numeric
+-- test subject keeps its minimal controller identity when the record
+-- cannot derive them.
 ---@return table<string, unknown>? native naming subject, nil while unresolvable
 function BattleScreenState:_completionNamingSubject()
   local completion = assert(self._completion, "naming resolves the open completion")
   local subject = completion.subject --[[@as table<string, unknown>]]
+  local form = type(subject.form) == "number" and subject.form or nil
+  local speciesId = nil
   if type(subject.species) == "number" then
-    local naming = { kind = "pokemon", species = subject.species }
-    if type(subject.form) == "number" then
-      naming.form = subject.form
-    end
-    return naming
-  end
-  if type(subject.species) == "string" and self._monCatalog ~= nil then
+    speciesId = subject.species
+  elseif type(subject.species) == "string" and self._monCatalog ~= nil then
     local catalog = assert(self._monCatalog, "naming resolves through the borrowed mon catalog")
-    local ok, facts = pcall(function()
-      return catalog:species(subject.species --[[@as string]])
-    end)
-    if ok and type(facts) == "table" and type(facts.nativeId) == "number" then
-      local naming = { kind = "pokemon", species = facts.nativeId }
-      if type(subject.form) == "number" then
-        naming.form = subject.form
+    local speciesOf = catalog.species --[[@as fun(self: table<string, unknown>, key: string): table<string, unknown>?]]
+    if type(speciesOf) == "function" then
+      local ok, facts = pcall(speciesOf, catalog, subject.species --[[@as string]])
+      if ok and type(facts) == "table" and type(facts.nativeId) == "number" then
+        speciesId = facts.nativeId
       end
-      return naming
     end
   end
-  return nil
+  if type(speciesId) ~= "number" then
+    return nil
+  end
+  local naming = { kind = "pokemon", species = speciesId }
+  if form ~= nil then
+    naming.form = form
+  end
+  -- The shared renderer draws the mon icon and gender marker: resolve
+  -- them from the committed record exactly like the field nickname task.
+  -- A bare test subject without a record keeps its minimal identity.
+  if self._monCatalog ~= nil and type(subject.species) == "string" then
+    local catalog = assert(self._monCatalog, "naming resolves the icon through the borrowed mon catalog")
+    local speciesOf = catalog.species --[[@as fun(self: table<string, unknown>, key: string): table<string, unknown>?]]
+    if type(speciesOf) == "function" then
+      local okSpecies, speciesFacts = pcall(speciesOf, catalog, subject.species --[[@as string]])
+      if okSpecies and type(speciesFacts) == "table" then
+        local okGender, gender = pcall(function()
+          local Personality = require("libs.mons.src.gen4.Personality")
+          return Personality.gender(speciesFacts.genderRatio, subject.personality)
+        end)
+        if okGender and (gender == "male" or gender == "female" or gender == "genderless") then
+          naming.gender = gender
+        end
+        local iconOf = catalog.iconSelection --[[@as fun(self: table<string, unknown>, mon: table<string, unknown>): string?]]
+        if type(iconOf) == "function" then
+          local okIcon, iconKey = pcall(iconOf, catalog, subject --[[@as table<string, unknown>]])
+          if okIcon and type(iconKey) == "string" and iconKey ~= "" then
+            naming.iconKey = iconKey
+          end
+        end
+      end
+    end
+  end
+  if naming.gender == nil then
+    naming.gender = "genderless"
+  end
+  return naming
 end
 
 -- Opens the native naming controller for the open completion with its
 -- actual caught subject. An unresolvable subject declines with the
--- default name so the committed catch survives.
+-- default name so the committed catch survives. The shared field naming
+-- chrome prepares for the resolved subject (mon icon + gender marker) so
+-- the battle draws the real naming screen instead of an invented prompt;
+-- without a provider (headless tests) the controller still composes and
+-- the text lane works, only the chrome stays absent.
 function BattleScreenState:_openCompletionNaming()
   local completion = assert(self._completion, "naming opens for the open completion")
   local namingSubject = self:_completionNamingSubject()
@@ -3527,7 +3982,44 @@ function BattleScreenState:_openCompletionNaming()
     self:_answerCompletionQuestion(true)
     return
   end
+  if self._namingProvider ~= nil then
+    local prepare = self._namingProvider.prepare --[[@as fun(subject: table<string, unknown>): boolean, string?]]
+    if type(prepare) == "function" then
+      local ok, ready, failure = pcall(prepare, namingSubject)
+      if not ok or ready ~= true then
+        self._mode = "failed"
+        self._error = "capture naming chrome failed for launch "
+          .. self._launchId
+          .. ": "
+          .. tostring((not ok and ready or failure) or "unready")
+        return
+      end
+    end
+  end
   local terminal = self._terminalRequest or { requestId = 0, epoch = 0, controller = "player" }
+  -- Retail has no naming-screen cancel: B deletes a glyph and only OK
+  -- seals (empty or typed). The child is never cancellable.
+  -- The generated font charmap and the battle voice travel when the host
+  -- carries them; otherwise the child keeps its ASCII fallback and silence.
+  local services = {}
+  local charmap = nil
+  if type(self._text) == "table" then
+    local fontDef = self._text.fontDef --[[@as table<string, unknown>?]]
+    if type(fontDef) == "table" and type(fontDef.charmap) == "table" then
+      charmap = fontDef.charmap
+    end
+  end
+  if charmap ~= nil then
+    services.charmap = charmap
+  end
+  local audio = self._audio --[[@as table<string, unknown>?]]
+  if type(audio) == "table" and type(audio.play) == "function" then
+    local function playNamingEffect(sequence)
+      local ok, _ = pcall(audio.play, sequence)
+      local _ = ok
+    end
+    services.effect = playNamingEffect
+  end
   local child, childErr = BattleChildApplications.open({
     kind = "naming",
     purpose = "nickname",
@@ -3535,575 +4027,109 @@ function BattleScreenState:_openCompletionNaming()
     requestId = terminal.requestId,
     epoch = terminal.epoch,
     controller = terminal.controller,
-    cancellable = true,
+    cancellable = false,
     subject = namingSubject,
-  }, {})
+  }, services)
   if child == nil then
     self._mode = "failed"
     self._error = "capture naming failed for launch " .. self._launchId .. ": " .. tostring(childErr)
     return
   end
+  -- The naming controller takes the full screen: retire the centered
+  -- registration card now that its specimen handoff is done.
+  self:_disposeRegistrationChild()
   self._completionChild = child
   completion.stage = "naming"
 end
 
--- Opens the native evolution controller for the open completion with
--- its committed subject, party slot, and full frozen trigger context.
--- A composition failure fails the screen loudly so the committed
--- battle result survives instead of skipping a mandatory evolution.
-function BattleScreenState:_openCompletionEvolution()
-  local completion = assert(self._completion, "evolution opens for the open completion")
-  local terminal = self._terminalRequest or { requestId = 0, epoch = 0, controller = "player" }
-  -- The late evolution leaf gates the child: pending holds the committed
-  -- result without opening, terminal faults the screen with its cause,
-  -- and readiness attaches the record to the per-launch view exactly
-  -- once before any particle or graphics lookup.
-  local evolution, evolutionErr = self._assets:ensureEvolution()
-  if evolutionErr ~= nil then
-    self._mode = "failed"
-    self._error = "postbattle evolution failed for launch " .. self._launchId .. ": " .. tostring(evolutionErr)
-    return
-  end
-  if evolution == nil then
-    return
-  end
-  if self._manifest.evolutionParticles == nil then
-    self._manifest.evolutionParticles = evolution.particles
-    self._manifest.evolutionGraphics = evolution.graphics
-  end
-  local stagedParticles = assert(self._manifest.evolutionParticles, "battle evolution stages its SPL scene") --[[@as table<string, unknown>]]
-  local particleSet = {
-    seed = stagedParticles.seed,
-    emitters = copyValue(assert(stagedParticles.emitters, "the SPL scene carries normalized emitters")),
-    textures = {},
-  } --[[@as table<string, unknown>]]
-  local textures = particleSet.textures --[[@as table<integer, table<string, unknown>>]]
-  for _, sourceTexture in
-    ipairs(stagedParticles.textures --[[@as table<integer, table<string, unknown>>]])
-  do
-    local textureId = assert(sourceTexture.id, "SPL texture records carry their source identity") --[[@as integer]]
-    local key = "battle:evolution-particle:" .. tostring(textureId)
-    local drawable, drawableErr = self._assets:drawable(key)
-    if drawableErr ~= nil then
-      self._mode = "failed"
-      self._error = "evolution particle image failed for launch " .. self._launchId .. ": " .. drawableErr
-      return
+-- Returns the evolution scene presenter for the open completion,
+-- creating it on first use. The presenter owns the scene's child,
+-- printer, audio, pose, and palette lane; this screen owns only the
+-- outcome gate and the completion identity it seals.
+---@return EvolutionScenePresenter
+function BattleScreenState:_evolutionLane()
+  local completion = assert(self._completion, "evolution lanes bind the open completion")
+  assert(completion.kind == "evolution", "evolution lanes belong to evolution completions")
+  if self._evolution == nil then
+    local terminal = self._terminalRequest or { requestId = 0, epoch = 0, controller = "player" }
+    local function sceneText(key, substitutions, controls)
+      return stagedBattleText(self._manifest, key, substitutions, controls)
     end
-    if drawable == nil then
-      return
+    -- Cries share the single voice slot with timeline cues; the scene owns
+    -- the handle it waits on, so the slot is released here.
+    local function playSceneCry(cue)
+      self:_playCryCue(cue)
+      local handle = self._waitingCueVoice
+      self._waitingCueVoice = nil
+      return handle
     end
-    textures[#textures + 1] = { id = textureId, drawable = drawable }
+    self._evolution = EvolutionScenePresenter.new({
+      source = "battle",
+      subject = copyValue(completion.subject) --[[@as table<string, unknown>]],
+      context = copyValue(completion.context) --[[@as table<string, unknown>]],
+      partySlot = completion.partySlot --[[@as integer]],
+      sceneId = completion.completionId --[[@as string]],
+      identity = {
+        launchId = self._launchId,
+        requestId = terminal.requestId,
+        epoch = terminal.epoch,
+        controller = terminal.controller,
+      },
+      monCatalog = self._monCatalog --[[@as table<string, unknown>]],
+      splRandomState = self._splRandomState,
+      summary = self._summary,
+      speed = self._battleSpeed,
+      voiced = not self._legacyAudio,
+      manifest = self._manifest,
+      text = sceneText,
+      printer = self._timeline,
+      poses = self._scene,
+      audio = self._battleAudio,
+      playCry = playSceneCry,
+      assets = self._assets,
+    })
   end
-  assert(self._manifest.evolutionGraphics ~= nil, "battle evolution stages its screen graphics")
-  for _, layer in ipairs({ "main", "sub", "menu" }) do
-    local key = "battle:evolution:" .. layer
-    local drawable, drawableErr = self._assets:drawable(key)
-    if drawableErr ~= nil then
-      self._mode = "failed"
-      self._error = "evolution " .. layer .. " image failed for launch " .. self._launchId .. ": " .. drawableErr
-      return
-    end
-    if drawable == nil then
-      return
-    end
-  end
-  local graphics = self._manifest.evolutionGraphics --[[@as table<string, unknown>]]
-  local cursor = assert(graphics.cursor, "EvolutionScene graphics carry their menu cursor") --[[@as table<string, unknown>]]
-  local cursorAnimations = assert(cursor.animations, "EvolutionScene cursors carry idle and selected animations") --[[@as table<string, unknown>]]
-  for _, role in ipairs({ "idle", "select" }) do
-    local animation = assert(cursorAnimations[role], "EvolutionScene cursors carry animation " .. role) --[[@as table<string, unknown>]]
-    for _, frame in
-      ipairs(animation.frames --[[@as table<integer, table<string, unknown>>]])
-    do
-      local key = assert(frame.drawableKey, "evolution cursor frames carry semantic drawable keys") --[[@as string]]
-      local drawable, drawableErr = self._assets:drawable(key)
-      if drawableErr ~= nil then
-        self._mode = "failed"
-        self._error = "evolution cursor image failed for launch " .. self._launchId .. ": " .. drawableErr
-        return
-      end
-      if drawable == nil then
-        return
-      end
-    end
-  end
-  local child, childErr = BattleChildApplications.open({
-    kind = "evolution",
-    purpose = "evolution",
-    launchId = self._launchId,
-    requestId = terminal.requestId,
-    epoch = terminal.epoch,
-    controller = terminal.controller,
-    cancellable = true,
-    subject = copyValue(completion.subject),
-    partySlot = completion.partySlot,
-    context = copyValue(completion.context),
-  }, {
-    monCatalog = self._monCatalog,
-    evolutionParticles = particleSet,
-    splRandomState = self._splRandomState,
-    evolutionCursor = cursorAnimations,
-    summary = self._summary,
-  })
-  if child == nil then
-    self._mode = "failed"
-    self._error = "postbattle evolution failed for launch " .. self._launchId .. ": " .. tostring(childErr)
-    return
-  end
-  self._completionChild = child
-  completion.effectCursor = 0
-  local childView = child:draw()
-  completion.evolvedSpecies = childView.newSpecies
-  local selectors = childView.pokepicSelectors --[[@as table<string, string>?]]
-  if selectors ~= nil then
-    self._assets:addSelectors({ selectors.old, selectors.new })
-    completion.evolutionPictures = {}
-    for _, role in ipairs({ "old", "new" }) do
-      local selector = assert(selectors[role], "evolution Pokepics carry canonical portrait selectors")
-      local attributes = assert(
-        BattleScene.pictureAttributes(self._manifest, selector),
-        "verified evolution portraits carry source Pokepic animation metadata: " .. selector
-      )
-      completion.evolutionPictures[role] = {
-        identity = {
-          combatant = role == "old" and -100 or -101,
-          activation = completion.completionId .. ":" .. role,
-        },
-        animation = assert(attributes.animation, "verified evolution portraits carry their source animation"),
-        started = false,
-      }
-    end
-  end
-  completion.stage = "sequence"
-  -- Edges that arrived before composition replay exactly once in order.
-  -- Replay still meets only its own window: a cancel replayed into the
-  -- entry beat decides nothing, so the holder presses again once the
-  -- transformation beat opens.
-  local pending = completion.pendingInput
-  completion.pendingInput = nil
-  if type(pending) == "table" then
-    for _, event in ipairs(pending) do
-      if type(event) == "table" then
-        local ok, inputErr = pcall(function()
-          child:input({ event })
-        end)
-        if not ok then
-          self._mode = "failed"
-          self._error = "postbattle evolution failed for launch " .. self._launchId .. ": " .. tostring(inputErr)
-          return
-        end
-      end
-    end
-  end
+  return self._evolution
+end
+
+-- Fails the screen once with the evolution launch context.
+---@param err unknown scene failure under report
+function BattleScreenState:_failEvolution(err)
+  self._mode = "failed"
+  self._error = "postbattle evolution failed for launch " .. self._launchId .. ": " .. tostring(err)
 end
 
 -- Routes one mapped semantic input to the open evolution lane. The
--- sequence owns confirm, cancel, and navigate ahead of the battle
--- handlers: confirmation never gates the beats, cancellation decides
--- only where the source method permits it, and navigation steers the
--- pending learned-move picker. Anything the lane refuses falls through.
+-- scene owns confirm, cancel, and navigate ahead of the battle
+-- handlers; anything it refuses falls through.
 ---@param event table<string, unknown> mapped semantic input under routing
 ---@return boolean consumed true while the evolution lane owned the input
 function BattleScreenState:_consumeEvolutionCompletion(event)
-  local completion = assert(self._completion, "evolution input binds the open completion")
-  if
-    event.type ~= "confirm"
-    and event.type ~= "cancel"
-    and event.type ~= "navigate"
-    and event.type ~= "pointer_cancel"
-  then
-    return false
+  if event.type == "child_press" then
+    -- A lower-screen press reaches the scene as its source touch point.
+    event = { type = "pointer_down", pointerId = event.pointerId, x = event.x, y = event.y }
   end
-  local child = self._completionChild
-  if child == nil then
-    -- The lane owns its edges even before the controller composes on
-    -- the next drain: buffer the edge for exactly-once replay at
-    -- composition so a held button neither leaks into the battle
-    -- handlers nor misses the animation window behind it.
-    local buffered = completion.pendingInput
-    if buffered == nil then
-      buffered = {}
-      completion.pendingInput = buffered
-    end
-    if #buffered < 8 then
-      buffered[#buffered + 1] = event
-    end
-    return true
-  end
-  local _ = completion
-  local ok, inputErr = pcall(function()
-    child:input({ event })
-  end)
+  local lane = self:_evolutionLane()
+  local ok, consumed = pcall(lane.input, lane, event)
   if not ok then
-    self._mode = "failed"
-    self._error = "postbattle evolution failed for launch " .. self._launchId .. ": " .. tostring(inputErr)
-  end
-  return true
-end
-
--- Advances the open evolution lane once: the native child steps its
--- presentation clock and its sealed typed answer translates into the
--- bound completion identity. The typed answer never enters the action
--- reply parser or the battle-action child poll.
----@param completion table<string, unknown> open evolution completion under effect dispatch
----@param child table<string, unknown> owned evolution child
----@return boolean completed true when every newly sequenced effect was dispatched
-function BattleScreenState:_dispatchEvolutionEffects(completion, child)
-  local effects = child:effects()
-  local cursor = assert(completion.effectCursor, "evolution effects keep a per-child drain cursor") --[[@as integer]]
-  while cursor < #effects do
-    local effect = effects[cursor + 1]
-    assert(type(effect) == "table", "evolution effects are records")
-    local ok, err = pcall(function()
-      if effect.kind == "message" then
-        local controls = {} ---@type table<integer, table<string, unknown>>
-        completion.message, controls = resolveEvolutionText(self, completion, effect)
-        completion.printerCallbackVoices = {}
-        completion.printerMessageId = self._timeline:announce(completion.message, false, 0, controls)
-        completion.printerEffect = copyValue(effect)
-      elseif effect.kind == "menu" then
-        local options = assert(effect.options, "evolution menus carry both source options") --[[@as integer[] ]]
-        assert(#options == 2, "evolution menus carry top and bottom options")
-        completion.menuLabels = {
-          resolveEvolutionText(self, completion, { msg = options[1], move = effect.move }),
-          resolveEvolutionText(self, completion, { msg = options[2], move = effect.move }),
-        }
-      elseif effect.kind == "cry" then
-        local role = effect.species == completion.evolvedSpecies and "new" or "old"
-        local pictures = completion.evolutionPictures --[[@as table<string, table<string, unknown>>?]]
-        local picture = type(pictures) == "table" and pictures[role] or nil
-        if picture ~= nil then
-          local identity = assert(picture.identity, "evolution picture poses keep a unique scene identity")
-          self._scene:remove(identity.combatant --[[@as integer]], identity.activation)
-          self._scene:picturePose(identity, picture.animation --[[@as table<string, unknown>]])
-          picture.started = true
-        end
-        self:_playCryCue({
-          kind = "cry",
-          species = effect.species,
-          form = effect.form,
-          waitForVoice = not self._legacyAudio,
-        })
-        if not self._legacyAudio then
-          completion.waitingVoice = self._waitingCueVoice
-        end
-      elseif effect.kind == "music_direct" then
-        completion.musicVoice = self._battleAudio:startMusic(assert(effect.name))
-      elseif effect.kind == "stop_bgm" then
-        if completion.musicVoice ~= nil then
-          self._battleAudio:stopVoice(completion.musicVoice --[[@as table<string, unknown>]])
-          completion.musicVoice = nil
-        end
-      elseif effect.kind == "sound" then
-        self._battleAudio:playEffect(assert(effect.name))
-      elseif effect.kind == "fanfare_wait" then
-        local voice = self._battleAudio:playFanfare(assert(effect.name))
-        if not self._legacyAudio then
-          completion.waitingVoice = voice
-          self._waitingCueVoice = voice
-        end
-      elseif effect.kind == "palette" then
-        local channels = assert(effect.channels, "evolution palette requests carry their source channels")
-        local requestIds = assert(effect.requestIds, "evolution palette requests identify each source manager request")
-        local active = completion.paletteFade or {} ---@type table<string, { color: string, coefficient: integer, target: integer, interval: integer, wait: integer, requestId: integer }>
-        for _, channelName in ipairs({ "scene", "pictures" }) do
-          local spec = channels[channelName]
-          if spec ~= nil then
-            local color = assert(spec.color, "palette channels name their blend color")
-            assert(color == "black" or color == "white", "evolution fades target black or white")
-            local from = assert(spec.from, "palette channels carry their source coefficient")
-            local to = assert(spec.to, "palette channels carry their target coefficient")
-            assert(
-              type(from) == "number" and from % 1 == 0 and from >= 0 and from <= 16,
-              "palette start coefficients stay within the source 0..16 range"
-            )
-            assert(
-              type(to) == "number" and to % 1 == 0 and to >= 0 and to <= 16,
-              "palette end coefficients stay within the source 0..16 range"
-            )
-            local interval = channelName == "scene" and spec.rate or spec.duration
-            assert(
-              type(interval) == "number" and interval % 1 == 0 and interval >= 0,
-              "palette channels carry a non-negative source interval"
-            )
-            active[channelName] = {
-              color = color,
-              coefficient = from --[[@as integer]],
-              target = to --[[@as integer]],
-              interval = interval --[[@as integer]],
-              wait = 0,
-              requestId = assert(requestIds[channelName], "palette channels carry their manager request id") --[[@as integer]],
-            }
-          end
-        end
-        assert(next(active) ~= nil, "evolution palette requests fade at least one channel")
-        completion.paletteFade = active
-      end
-    end)
-    if not ok then
-      self._mode = "failed"
-      self._error = "postbattle evolution effect failed for launch " .. self._launchId .. ": " .. tostring(err)
-      return false
-    end
-    cursor = cursor + 1
-    completion.effectCursor = cursor
-    if completion.paletteFade ~= nil or completion.printerMessageId ~= nil then
-      return false
-    end
-  end
-  return true
-end
-
--- The parent battle timeline owns source glyph reveal and its explicit
--- post-print wait. Evolution child clocks resume only after the exact
--- announced line has released its printer.
----@param completion table<string, unknown> open evolution completion
----@param child table<string, unknown> owned evolution child
----@return boolean complete true when no evolution printer owns the scene
-function BattleScreenState:_completeEvolutionPrinter(completion, child)
-  local messageId = completion.printerMessageId
-  if type(messageId) ~= "number" then
+    self:_failEvolution(consumed)
     return true
   end
-  if self._timeline:messageId() ~= messageId or self._timeline:messageActive() then
-    return false
-  end
-  completion.printerMessageId = nil
-  completion.printerEffect = nil
-  completion.printerCallbackVoices = nil
-  completion.message = self._timeline:message()
-  local ok, err = pcall(function()
-    child:completeMessage()
-  end)
-  if not ok then
-    self._mode = "failed"
-    self._error = "postbattle evolution printer failed for launch " .. self._launchId .. ": " .. tostring(err)
-    return false
-  end
-  return true
+  return consumed
 end
 
--- Runs source message callback controls at their exact revealed glyph
--- boundary. Start callbacks are one-shot controls in BattleTimeline;
--- WAIT callbacks query the voice started earlier in the same message.
----@param completion table<string, unknown> evolution message currently printed
----@param messageId integer owning timeline message identity
----@param callback integer source callback id 1..5
----@param controlIndex integer occurrence within the staged message
----@return boolean complete whether a WAIT callback has released
-function BattleScreenState:_evolutionPrinterCallback(completion, messageId, callback, controlIndex)
-  assert(completion.printerMessageId == messageId, "evolution callbacks belong to their active message")
-  local voices = assert(completion.printerCallbackVoices, "evolution messages own their callback voices") --[[@as table<integer, table<string, unknown>>]]
-  if callback == 1 then
-    if self._battleSpeed > 1 then
-      return true
-    end
-    for _, voice in pairs(voices) do
-      if voice.kind == "effect" and not self._battleAudio:voiceComplete(voice) then
-        return false
-      end
-    end
-    return true
-  elseif callback == 2 then
-    if self._battleSpeed > 1 then
-      return true
-    end
-    for _, voice in pairs(voices) do
-      if voice.kind == "fanfare" and not self._battleAudio:voiceComplete(voice) then
-        return false
-      end
-    end
-    return true
-  elseif callback == 3 then
-    assert(voices[controlIndex] == nil, "evolution fanfare callback starts once")
-    voices[controlIndex] = self._battleAudio:playFanfare("SEQ_ME_SHINKAOME")
-  elseif callback == 4 then
-    assert(voices[controlIndex] == nil, "evolution sound callback starts once")
-    voices[controlIndex] = self._battleAudio:playEffect("SEQ_SE_DP_KON")
-  elseif callback == 5 then
-    assert(voices[controlIndex] == nil, "level-up fanfare callback starts once")
-    voices[controlIndex] = self._battleAudio:playFanfare("SEQ_ME_LVUP")
-  else
-    error("unsupported evolution printer callback " .. tostring(callback), 0)
-  end
-  return true
-end
-
--- Advances source palette channels once per accepted source tick. Scene
--- palette fades step by two every `rate + 1` ticks; Pokepic fades step by
--- one every `duration + 1` picture-manager ticks. The source starts each
--- request at its initial coefficient before this clock advances.
----@param completion table<string, unknown> open evolution completion under stepping
----@param child table<string, unknown> owned evolution child under acknowledgement
-function BattleScreenState:_stepEvolutionPalette(completion, child)
-  local channels = completion.paletteFade
-  if type(channels) ~= "table" then
-    return
-  end
-  local completed = {} ---@type { channel: string, requestId: integer }[]
-  for channelName, channel in pairs(channels) do
-    local target = assert(channel.target, "palette channels retain their target") --[[@as number]]
-    local coefficient = assert(channel.coefficient, "palette channels retain their current blend") --[[@as number]]
-    if coefficient ~= target then
-      local wait = assert(channel.wait, "palette channels retain their source delay") --[[@as number]]
-      if wait > 0 then
-        channel.wait = wait - 1
-      else
-        local step = channelName == "scene" and 2 or 1
-        if coefficient < target then
-          coefficient = math.min(target, coefficient + step)
-        else
-          coefficient = math.max(target, coefficient - step)
-        end
-        channel.coefficient = coefficient
-        channel.wait = assert(channel.interval, "palette channels retain their source interval") --[[@as number]]
-        if coefficient == target then
-          completed[#completed + 1] = {
-            channel = channelName,
-            requestId = assert(channel.requestId, "palette channels retain their manager request id") --[[@as integer]],
-          }
-        end
-      end
-    end
-  end
-  for _, request in ipairs(completed) do
-    channels[request.channel] = nil
-    local ok, err = pcall(function()
-      child:completePaletteFade(request.channel, request.requestId)
-    end)
-    if not ok then
-      self._mode = "failed"
-      self._error = "postbattle evolution palette failed for launch " .. self._launchId .. ": " .. tostring(err)
-      return
-    end
-  end
-  if next(channels) == nil then
-    completion.paletteFade = nil
-  end
-end
-
----@param completion table<string, unknown> open evolution completion
----@param role "old"|"new" source Pokepic under reading
----@return { frame: integer, xOffset: integer, active: boolean, step: integer, delay: integer }? current source pose
-function BattleScreenState:_evolutionPicturePose(completion, role)
-  local pictures = completion.evolutionPictures --[[@as table<string, table<string, unknown>>?]]
-  local picture = type(pictures) == "table" and pictures[role] or nil
-  if picture == nil or picture.started ~= true then
-    return nil
-  end
-  return self._scene:picturePose(
-    assert(picture.identity, "evolution picture poses keep their scene identity"),
-    assert(picture.animation, "evolution picture poses keep their source animation")
-  )
-end
-
----@param completion table<string, unknown> open evolution completion under advancing
----@return boolean complete true when an owned cry/fanfare finished
-function BattleScreenState:_evolutionVoiceComplete(completion)
-  local handle = completion.waitingVoice
-  if handle == nil or self._legacyAudio then
-    return true
-  end
-  if self._battleSpeed > 1 then
-    completion.waitingVoice = nil
-    self._waitingCueVoice = nil
-    return true
-  end
-  local ok, complete = pcall(function()
-    return self._battleAudio:voiceComplete(handle --[[@as table<string, unknown>]])
-  end)
-  if not ok then
-    self._mode = "failed"
-    self._error = "postbattle evolution voice failed for launch " .. self._launchId .. ": " .. tostring(complete)
-    return false
-  end
-  if complete == true then
-    completion.waitingVoice = nil
-    self._waitingCueVoice = nil
-    return true
-  end
-  return false
-end
-
--- Advances the open evolution lane once: the native child steps its
--- presentation clock and its sealed typed answer translates into the
--- bound completion identity. The typed answer never enters the action
--- reply parser or the battle-action child poll.
+-- Advances the open evolution lane once and translates its sealed typed
+-- answer into the bound completion identity. The typed answer never enters
+-- the action reply parser or the battle-action child poll.
 ---@param completion table<string, unknown> open evolution completion under advancing
 function BattleScreenState:_drainEvolutionCompletion(completion)
   if not self._outcomeDone then
     return
   end
-  if self._completionChild == nil then
-    self:_openCompletionEvolution()
-    if self._completionChild == nil then
-      return
-    end
-  end
-  if self._assets:state() ~= "ready" then
-    return
-  end
-  local child = assert(self._completionChild, "evolution drains its open child")
-  local okPresentationStep, presentationStepErr = pcall(function()
-    child:stepPresentationSourceTick(1)
-  end)
-  if not okPresentationStep then
-    self._mode = "failed"
-    self._error = "postbattle evolution presentation failed for launch "
-      .. self._launchId
-      .. ": "
-      .. tostring(presentationStepErr)
-    return
-  end
-  if not self:_evolutionVoiceComplete(completion) then
-    return
-  end
-  if not self:_completeEvolutionPrinter(completion, child) then
-    return
-  end
-  if not self:_dispatchEvolutionEffects(completion, child) then
-    return
-  end
-  local childState = child:draw()
-  if childState.phase == "sequence" or (childState.phase == "cancel" and childState.beat == "cancel_cry") then
-    local oldPose = self:_evolutionPicturePose(completion, "old")
-    if oldPose ~= nil and oldPose.active then
-      return
-    end
-  end
-  local newPose = self:_evolutionPicturePose(completion, "new")
-  if newPose ~= nil and newPose.active then
-    return
-  end
-  local okStep, stepErr = pcall(function()
-    child:stepSourceTick(1)
-  end)
-  if not okStep then
-    self._mode = "failed"
-    self._error = "postbattle evolution failed for launch " .. self._launchId .. ": " .. tostring(stepErr)
-    return
-  end
-  if not self:_dispatchEvolutionEffects(completion, child) then
-    return
-  end
-  if completion.waitingVoice ~= nil and not self:_evolutionVoiceComplete(completion) then
-    return
-  end
-  local promptOf = child.learnPrompt
-  if type(promptOf) == "function" then
-    local okPrompt, pending = pcall(promptOf, child)
-    if okPrompt and pending ~= nil then
-      completion.stage = "learn"
-    else
-      completion.stage = "sequence"
-    end
-  end
-  local okTake, result = pcall(function()
-    return child:takeResult()
-  end)
-  if not okTake then
-    self._mode = "failed"
-    self._error = "postbattle evolution failed for launch " .. self._launchId .. ": " .. tostring(result)
+  local lane = self:_evolutionLane()
+  local ok, result = pcall(lane.advance, lane)
+  if not ok then
+    self:_failEvolution(result)
     return
   end
   if result == nil then
@@ -4147,8 +4173,16 @@ function BattleScreenState:_consumeCompletion(event)
     return self:_consumeEvolutionCompletion(event)
   end
   if completion.stage == "question" then
+    -- The nickname question accepts nothing until the capture handoff
+    -- settles: the incoming phase must be reached/armed and its fade
+    -- complete. Initial and final zero are not interchangeable, so the
+    -- settled phase (not raw coefficient positivity) owns readiness.
+    if not self:_captureHandoffSettled() then
+      return true
+    end
     if event.type == "navigate" then
       completion.answer = completion.answer == 1 and 2 or 1
+      self._selection = completion.answer == 1 and "yes" or "no"
       return true
     end
     if event.type == "confirm" then
@@ -4205,15 +4239,31 @@ function BattleScreenState:_drainCompletion()
   if result == nil then
     return
   end
-  if result.kind == "cancelled" then
-    self:_sealCompletion({
-      launchId = completion.launchId,
-      completionId = completion.completionId,
-      kind = "declined",
-    })
-    return
-  end
+  -- Retail has no naming-screen cancel: B deletes a glyph and only an
+  -- OK submit (empty or typed) seals. An empty submit seals noInput
+  -- (keep the default name) exactly like the source.
   if result.kind == "choice" and type(result.choice) == "table" and type(result.choice.text) == "string" then
+    -- The source shows the PC transfer inside the naming screen via its
+    -- battle message (battleMsgId + pcStorage); the shared renderer has
+    -- no battle-message lane, so a named box catch announces the same
+    -- transfer after the seal instead of leaving the destination unsaid.
+    -- Party catches announce nothing on either path.
+    local placement = completion.placement --[[@as table<string, unknown>?]]
+    if type(placement) == "table" and placement.destination == "box" then
+      local subject = copyValue(completion.subject) --[[@as table<string, unknown>]]
+      if result.choice.text ~= "" then
+        subject.nickname = result.choice.text
+      end
+      local transferText = self:_pcTransferText({
+        subject = subject,
+        placement = placement,
+        metBill = completion.metBill,
+      } --[[@as table<string, unknown>]])
+      if transferText ~= nil then
+        self._timeline:announce(transferText, false, 30)
+        self._mode = "outcome"
+      end
+    end
     self:_sealCompletion({
       launchId = completion.launchId,
       completionId = completion.completionId,
@@ -4221,6 +4271,123 @@ function BattleScreenState:_drainCompletion()
       nickname = result.choice.text,
     })
   end
+end
+
+---@return boolean active true while the capture-nickname Yes/No question owns the outcome prompt
+function BattleScreenState:_completionQuestionActive()
+  local completion = self._completion
+  return completion ~= nil
+    and completion.kind == "capture_nickname"
+    and completion.stage == "question"
+    and self._completionResult == nil
+    and self._outcomeDone == true
+end
+
+-- Whether the post-catch specimen scene owns the main picture: a
+-- capture-nickname completion with a settled outcome, from the
+-- announcement handoff through the Yes/No question, the naming child,
+-- and the sealed answer until the host takes it. Unlike the question
+-- predicate, the scene persists past question resolution so the old
+-- battle cannot reappear under the announcement, the popup, or the
+-- naming controls. Only wild and safari captures enter here; trainer
+-- captures never produce a nickname completion. Native skips the
+-- nickname completion for Pal Park/tutorial and already-caught
+-- bug-contest mon (battle_command 6792-6808); first-caught contest
+-- exits through its own path. Contest keeps its own path and never
+-- enters here.
+---@return boolean active true while the centered specimen replaces the battle main
+function BattleScreenState:_postCatchSpecimenActive()
+  if self._tutorial then
+    return false
+  end
+  if self._kind == "pal-park" then
+    return false
+  end
+  local completion = self._completion
+  return completion ~= nil and completion.kind == "capture_nickname" and self._outcomeDone == true
+end
+
+-- Steps the capture palette coefficient toward its target with the native
+-- timed-fade cadence (wait 1, step 2): each even coefficient holds for two
+-- source ticks, matching PaletteData_BeginPaletteFade(..., wait=1, ...).
+-- _cardFadeSub carries the wait step 0..1.
+---@param target integer palette target coefficient (0 or 16)
+---@param sourceTicks integer accepted source ticks to consume
+function BattleScreenState:_stepCardFadeToward(target, sourceTicks)
+  if self._cardFade == nil then
+    return
+  end
+  for _ = 1, sourceTicks do
+    if self._cardFade == target then
+      self._cardFadeSub = 0
+    elseif self._cardFadeSub < 1 then
+      self._cardFadeSub = self._cardFadeSub + 1
+    else
+      self._cardFadeSub = 0
+      if target > self._cardFade then
+        self._cardFade = math.min(target, self._cardFade + 2)
+      else
+        self._cardFade = math.max(target, self._cardFade - 2)
+      end
+    end
+  end
+end
+
+-- Steps the repeat-specimen Pokepic coefficient toward its target with the
+-- native Pokepic cadence (delay 0, one coefficient per source tick),
+-- matching Pokepic_StartPaletteFadeAll. The BG/OBJ fade above holds each
+-- even coefficient for two ticks; the Pokepic covers every coefficient so
+-- both planes share the same 16-tick duration with independent recurrences.
+---@param target integer Pokepic target coefficient (0 or 16)
+---@param sourceTicks integer accepted source ticks to consume
+function BattleScreenState:_stepPokepicFadeToward(target, sourceTicks)
+  if self._capturePokepic == nil then
+    return
+  end
+  for _ = 1, sourceTicks do
+    if self._capturePokepic == target then
+      break
+    elseif target > self._capturePokepic then
+      self._capturePokepic = math.min(target, self._capturePokepic + 1)
+    else
+      self._capturePokepic = math.max(target, self._capturePokepic - 1)
+    end
+  end
+end
+
+-- Whether the capture handoff settled: the outgoing fade climbed to black,
+-- the hold armed, and the restored fade fell back to zero on both the
+-- BG/OBJ channel and the repeat-specimen Pokepic channel. A nil card fade
+-- counts as settled; otherwise the prompt and controls derive from this
+-- phase, never from raw coefficient positivity.
+---@return boolean settled true once the outgoing/hold/restored sequence completed
+function BattleScreenState:_captureHandoffSettled()
+  if self._cardFade == nil then
+    return true
+  end
+  if self._restoredFadeArmed ~= true or self._cardFade ~= 0 then
+    return false
+  end
+  if self._capturePokepic ~= nil and self._capturePokepic ~= 0 then
+    return false
+  end
+  return true
+end
+
+-- Whether the incoming specimen replacement paints yet: the outgoing
+-- battle stays visible while its fade climbs to black, then the black
+-- specimen scene replaces it for the hold and restored fade. First
+-- catches already banked black through the card, so they replace at
+-- once; repeat catches fade the old battle out first.
+---@return boolean active true while the specimen scene replaces the battle main
+function BattleScreenState:_postCatchIncomingActive()
+  if not self:_postCatchSpecimenActive() then
+    return false
+  end
+  if self._cardFade ~= nil and self._cardFade < 16 and not self._restoredFadeArmed then
+    return false
+  end
+  return true
 end
 
 ---@param current table<string, unknown>? action child view under projection
@@ -4231,60 +4398,15 @@ function BattleScreenState:_completionChildView(current)
     return current
   end
   if completion.kind == "evolution" then
-    local child = self._completionChild
-    if child == nil then
-      return {
-        kind = "evolution",
-        purpose = "evolution",
-        interactive = false,
-        cancellable = false,
-        application = "evolution",
-        phase = "sequence",
-      } --[[@as table<string, unknown>]]
-    end
-    local inner = child:status()
-    assert(type(inner) == "table", "the evolution child reports its status")
-    local presentation = child:draw()
-    presentation.assetsReady = self._assets:state() == "ready"
-    local evolutionGraphics =
-      assert(self._manifest.evolutionGraphics, "battle evolution carries its staged screen graphics") --[[@as table<string, unknown>]]
-    local menuTextPalette =
-      assert(evolutionGraphics.menuTextPalette, "battle evolution carries EvolutionScene's menu text palette") --[[@as table<string, unknown>]]
-    presentation.menuTextPalette = copyValue(assert(menuTextPalette.colors))
-    local scenePresentation = assert(presentation.presentation, "evolution children carry their renderer state")
-    local printerMessageId = completion.printerMessageId
-    if type(printerMessageId) == "number" then
-      scenePresentation.message = self._timeline:messageId() == printerMessageId and self._timeline:message() or ""
-    else
-      scenePresentation.message = completion.message
-    end
-    scenePresentation.scenePaletteFade = completion.paletteFade ~= nil and copyValue(completion.paletteFade.scene)
-      or nil
-    scenePresentation.picturePaletteFade = completion.paletteFade ~= nil and copyValue(completion.paletteFade.pictures)
-      or nil
-    scenePresentation.paletteFadeComplete = completion.paletteFade == nil
-    if type(presentation.learnMenu) == "table" and completion.menuLabels ~= nil then
-      presentation.learnMenu.topText = completion.menuLabels[1]
-      presentation.learnMenu.bottomText = completion.menuLabels[2]
-    end
-    for _, role in ipairs({ "old", "new" }) do
-      local pose = self:_evolutionPicturePose(completion, role)
-      scenePresentation[role .. "PictureFrame"] = pose ~= nil and pose.frame or 0
-      scenePresentation[role .. "PictureActive"] = pose ~= nil and pose.active or false
-      scenePresentation[role .. "PictureXOffset"] = pose ~= nil and pose.xOffset or 0
-    end
-    return {
-      kind = "evolution",
-      purpose = "evolution",
-      interactive = true,
-      cancellable = inner.canCancel == true,
-      application = "evolution",
-      phase = inner.phase,
-      learn = child:learnPrompt(),
-      presentation = presentation,
-    } --[[@as table<string, unknown>]]
+    return self:_evolutionLane():view()
   end
   if completion.stage == "question" then
+    -- The native prompt waits for the restored fade: hide the Yes/No
+    -- rows and question text until the handoff phase settles, instead of
+    -- publishing a visible prompt behind an input shield.
+    if self:_postCatchSpecimenActive() and not self:_captureHandoffSettled() then
+      return current
+    end
     local view = {
       kind = "naming",
       purpose = "nickname",
@@ -4324,6 +4446,10 @@ function BattleScreenState:_completionChildView(current)
   if child == nil then
     return current
   end
+  -- The real naming screen projects its full drawable record (grid,
+  -- controls, subject, presentation clocks); the legacy minimal rows
+  -- stay for headless consumers, but painters prefer the native snapshot
+  -- behind view.namingScreen instead of inventing rows.
   local text = ""
   local namingText = child.namingText
   if type(namingText) == "function" then
@@ -4332,16 +4458,76 @@ function BattleScreenState:_completionChildView(current)
       text = staged
     end
   end
+  local native = nil
+  local draw = child.draw
+  if type(draw) == "function" then
+    local ok, snapshot = pcall(draw, child, nil)
+    if ok and type(snapshot) == "table" then
+      native = snapshot
+    end
+  end
   return {
     kind = "naming",
     purpose = "nickname",
     interactive = true,
-    cancellable = true,
+    cancellable = false,
     rows = {},
     focusId = nil,
     text = text,
+    native = native,
     application = "naming",
   } --[[@as table<string, unknown>]]
+end
+
+-- Projects the native naming snapshot + canonical layout for painters:
+-- the full controller snapshot (grid, controls, subject, clocks) with
+-- the canonical 256x192 child layout. Nil while no naming child owns the
+-- open completion, so headless and pre-chrome paths keep their minimal
+-- text view instead of failing.
+---@return table<string, unknown>? naming paint facts, nil outside the naming lane
+function BattleScreenState:_namingSnapshot()
+  local completion = self._completion
+  if completion == nil or completion.stage ~= "naming" or self._completionResult ~= nil then
+    return nil
+  end
+  if not self._outcomeDone then
+    return nil
+  end
+  local child = self._completionChild
+  if child == nil then
+    return nil
+  end
+  local draw = child.draw
+  if type(draw) ~= "function" then
+    return nil
+  end
+  local ok, snapshot = pcall(draw, child, nil)
+  if not ok or type(snapshot) ~= "table" then
+    return nil
+  end
+  local NamingScreenLayout = require("libs.hgss.src.ui.NamingScreenLayout")
+  local layoutOk, layout = pcall(NamingScreenLayout.compute, { x = 0, y = 0, width = 256, height = 192 })
+  if not layoutOk or type(layout) ~= "table" then
+    return nil
+  end
+  return { snapshot = snapshot, layout = layout }
+end
+
+---@return table<string, unknown>? borrowed naming renderer, nil without a provider (headless tests)
+function BattleScreenState:_namingRenderer()
+  local provider = self._namingProvider --[[@as table<string, unknown>?]]
+  if type(provider) ~= "table" then
+    return nil
+  end
+  local render = provider.renderer --[[@as fun(): table<string, unknown>?]]
+  if type(render) ~= "function" then
+    return nil
+  end
+  local ok, renderer = pcall(render)
+  if not ok or type(renderer) ~= "table" then
+    return nil
+  end
+  return renderer
 end
 
 ---@return table<string, fun(...)> seven closure operations sharing one idempotent release guard
@@ -4468,13 +4654,97 @@ local function thrownBallSelectors(events)
   return selectors
 end
 
+-- Canonical leaf demands behind one delivery packet: trainer and ball
+-- selectors behind the before/after views plus the event-only thrown
+-- ball keys a capture throw delivers. The thrown ball is a bag item,
+-- so it never appears in the active send-out records and must be
+-- demanded from the events themselves; the readiness predicate must
+-- use this same union or warm and cold launches diverge.
+---@param packet table<string, unknown> detached delivery packet under admission
+---@return string[] sorted semantic trainer selectors behind the packet
+---@return string[] sorted semantic ball selectors behind the packet
+local function packetLeafDemands(packet)
+  local trainers, balls = {}, {} ---@type string[], string[]
+  local seenTrainers, seenBalls = {}, {} ---@type table<string, boolean>, table<string, boolean>
+  if type(packet) == "table" then
+    local candidates = { packet.before, packet.after } ---@type table<integer, table<string, unknown>?>
+    if type(packet.events) == "table" then
+      for _, event in ipairs(packet.events) do
+        if type(event) == "table" and type(event.eventTime) == "table" then
+          candidates[#candidates + 1] = event.eventTime --[[@as table<string, unknown>]]
+        end
+      end
+    end
+    for _, candidate in ipairs(candidates) do
+      if type(candidate) == "table" then
+        local candidateTrainers, candidateBalls = leafSelectorsOf(candidate)
+        for _, selector in ipairs(candidateTrainers) do
+          if not seenTrainers[selector] then
+            seenTrainers[selector] = true
+            trainers[#trainers + 1] = selector
+          end
+        end
+        for _, selector in ipairs(candidateBalls) do
+          if not seenBalls[selector] then
+            seenBalls[selector] = true
+            balls[#balls + 1] = selector
+          end
+        end
+      end
+    end
+    for _, selector in ipairs(thrownBallSelectors(packet.events)) do
+      if not seenBalls[selector] then
+        seenBalls[selector] = true
+        balls[#balls + 1] = selector
+      end
+    end
+  end
+  table.sort(trainers)
+  table.sort(balls)
+  return trainers, balls
+end
+
+---@param events table<integer, table<string, unknown>>? delivered sanitized events
+---@return string[] canonical event-time portraits absent from the final view
+local function eventTimePortraitSelectors(events)
+  local selectors = {}
+  local seen = {}
+  if type(events) ~= "table" then
+    return selectors
+  end
+  local function add(appearance)
+    local selector = type(appearance) == "table" and appearance.portraitSelector or nil
+    if type(selector) == "string" and selector ~= "" and not seen[selector] then
+      seen[selector] = true
+      selectors[#selectors + 1] = selector
+    end
+  end
+  for _, event in ipairs(events) do
+    if type(event) == "table" then
+      add(event.formChangeAppearance)
+      local eventTime = type(event.eventTime) == "table" and event.eventTime or nil
+      for _, groupName in ipairs({ "own", "foes" }) do
+        local group = type(eventTime) == "table" and eventTime[groupName] or nil
+        if type(group) == "table" then
+          for _, record in ipairs(group) do
+            add(record)
+          end
+        end
+      end
+    end
+  end
+  table.sort(selectors)
+  return selectors
+end
+
 -- Whether every trainer and ball leaf behind the candidate views is
 -- already staged in the per-launch entries. Pending entries hold the
 -- delivering packet instead of letting cue construction dereference
 -- them; staged entries let the packet through.
----@param views table<integer, table<string, unknown>?> candidate battle views behind the check
+---@param trainers string[] required trainer leaf selectors
+---@param balls string[] required ball leaf selectors
 ---@return boolean staged true once every named leaf entry is present
-function BattleScreenState:_launchLeavesStaged(views)
+function BattleScreenState:_manifestLeavesStaged(trainers, balls)
   local manifest = self._manifest --[[@as table<string, unknown>]]
   local trainerSection = type(manifest.trainerPictures) == "table" and manifest.trainerPictures or nil
   local ballSection = type(manifest.battleBalls) == "table" and manifest.battleBalls or nil
@@ -4483,22 +4753,53 @@ function BattleScreenState:_launchLeavesStaged(views)
   if type(trainerEntries) ~= "table" or type(ballEntries) ~= "table" then
     return false
   end
+  for _, selector in ipairs(trainers) do
+    if trainerEntries[selector] == nil then
+      return false
+    end
+  end
+  for _, selector in ipairs(balls) do
+    if ballEntries[selector] == nil then
+      return false
+    end
+  end
+  return true
+end
+
+---@param views table<integer, table<string, unknown>?> candidate battle views behind the check
+---@return boolean staged true once every named leaf entry is present
+function BattleScreenState:_launchLeavesStaged(views)
+  local trainers, balls = {}, {} ---@type string[], string[]
+  local seenTrainers, seenBalls = {}, {}
   for _, candidate in ipairs(views) do
     if type(candidate) == "table" then
-      local trainers, balls = leafSelectorsOf(candidate)
-      for _, selector in ipairs(trainers) do
-        if trainerEntries[selector] == nil then
-          return false
+      local candidateTrainers, candidateBalls = leafSelectorsOf(candidate)
+      for _, selector in ipairs(candidateTrainers) do
+        if not seenTrainers[selector] then
+          seenTrainers[selector] = true
+          trainers[#trainers + 1] = selector
         end
       end
-      for _, selector in ipairs(balls) do
-        if ballEntries[selector] == nil then
-          return false
+      for _, selector in ipairs(candidateBalls) do
+        if not seenBalls[selector] then
+          seenBalls[selector] = true
+          balls[#balls + 1] = selector
         end
       end
     end
   end
-  return true
+  return self:_manifestLeavesStaged(trainers, balls)
+end
+
+-- Whether every trainer and ball leaf behind one delivery packet is
+-- already staged: the same canonical union the demand uses, including
+-- event-only thrown balls. View-only checks admit cold throws early
+-- and let cue construction dereference missing metadata.
+---@param packet table<string, unknown> detached delivery packet under admission
+---@return boolean staged true once every demanded leaf entry is present
+function BattleScreenState:_packetLeavesStaged(packet)
+  local trainers, balls = packetLeafDemands(packet)
+  return self:_manifestLeavesStaged(trainers, balls)
 end
 
 ---@param plan table<string, unknown> runtime entry plan carrying the launch kind
@@ -4587,6 +4888,25 @@ local function selectorsOf(view)
 end
 
 ---@param packet table<string, unknown> detached delivery packet
+---@return boolean staged true once event-only portraits are available
+function BattleScreenState:_eventTimePortraitsStaged(packet)
+  local known = {}
+  for _, view in ipairs({ packet.before, packet.after }) do
+    if type(view) == "table" then
+      for _, selector in ipairs(selectorsOf(view)) do
+        known[selector] = true
+      end
+    end
+  end
+  for _, selector in ipairs(eventTimePortraitSelectors(packet.events)) do
+    if not known[selector] and self._assets:drawable("mon:" .. selector) == nil then
+      return false
+    end
+  end
+  return true
+end
+
+---@param packet table<string, unknown> detached delivery packet
 function BattleScreenState:_portPresent(packet)
   if self._disposed or self._mode == "failed" then
     return
@@ -4600,52 +4920,104 @@ function BattleScreenState:_portPresent(packet)
     self._error = "malformed battle packet for launch " .. self._launchId
     return
   end
-  -- Leaf demand before cue construction: every trainer and ball selector
-  -- behind the delivered views reaches the asset holder first. While any
+  if self._tutorial then
+    local authored = {}
+    for field, value in pairs(packet) do
+      authored[field] = value
+    end
+    authored.before = self:_lessonAuthorView(packet.before)
+    authored.after = self:_lessonAuthorView(packet.after)
+    packet = authored
+  end
+  -- Leaf and portrait demand before cue construction: the canonical
+  -- packet union (views plus event-only thrown balls and transient
+  -- portraits) reaches the asset holder first. Naming the packet's
+  -- view portraits here (not after cue construction) folds the
+  -- send-out cries into the same enlarged exact demand, so the
+  -- readiness hold below stages their species banks too. While any
   -- entry is still pending the packet waits in the deferred queue
-  -- instead of advancing source cues without their art; the holder (and
-  -- the runtime back-pressure behind it) stays waiting while the next
-  -- update replays the queue in order once the leaves stage.
+  -- instead of advancing source cues without their art or voices;
+  -- the holder (and the runtime back-pressure behind it) stays waiting
+  -- while the next update replays the queue in order once the leaves
+  -- stage.
   do
-    local trainers, balls = {}, {} ---@type string[], string[]
-    local seenTrainers, seenBalls = {}, {} ---@type table<string, boolean>, table<string, boolean>
-    for _, candidate in ipairs({ packet.before, packet.after }) do
-      local candidateTrainers, candidateBalls = leafSelectorsOf(candidate)
-      for _, selector in ipairs(candidateTrainers) do
-        if not seenTrainers[selector] then
-          seenTrainers[selector] = true
-          trainers[#trainers + 1] = selector
-        end
-      end
-      for _, selector in ipairs(candidateBalls) do
-        if not seenBalls[selector] then
-          seenBalls[selector] = true
-          balls[#balls + 1] = selector
-        end
-      end
+    local trainers, balls = packetLeafDemands(packet)
+    local formPortraits = eventTimePortraitSelectors(packet.events)
+    if #formPortraits > 0 then
+      self._assets:addSelectors(formPortraits)
     end
-    local thrownBalls = thrownBallSelectors(packet.events)
-    for _, selector in ipairs(thrownBalls) do
-      if not seenBalls[selector] then
-        seenBalls[selector] = true
-        balls[#balls + 1] = selector
-      end
-    end
-    table.sort(balls)
     if #trainers > 0 then
       self._assets:addTrainerPictures(trainers)
     end
     if #balls > 0 then
       self._assets:addBattleBalls(balls)
     end
-    if not self:_launchLeavesStaged({ packet.before, packet.after }) then
-      if type(packet.after) == "table" then
-        self._pendingFinal = copyValue(packet.after)
+    -- Both endpoint and event-time provenances disclose before their
+    -- requiresImage cues proceed: a transient activation may be absent
+    -- from both endpoints while its own checkpoint still pictures it.
+    do
+      local provenances = {} ---@type table<integer, table<string, unknown>>
+      if type(packet.before) == "table" then
+        provenances[#provenances + 1] = packet.before --[[@as table<string, unknown>]]
       end
+      if type(packet.after) == "table" then
+        provenances[#provenances + 1] = packet.after --[[@as table<string, unknown>]]
+      end
+      if type(packet.events) == "table" then
+        for _, event in ipairs(packet.events) do
+          if type(event) == "table" and type(event.eventTime) == "table" then
+            provenances[#provenances + 1] = event.eventTime --[[@as table<string, unknown>]]
+          end
+        end
+      end
+      local demanded, seen = {}, {} ---@type string[], table<string, boolean>
+      for _, view in ipairs(provenances) do
+        for _, selector in ipairs(selectorsOf(view)) do
+          if not seen[selector] then
+            seen[selector] = true
+            demanded[#demanded + 1] = selector
+          end
+        end
+      end
+      self._assets:addSelectors(demanded)
+    end
+    if not self:_packetLeavesStaged(packet) or not self:_eventTimePortraitsStaged(packet) then
+      self._deferredPackets[#self._deferredPackets + 1] = packet
+      return
+    end
+    -- Poll the enlarged demand before admitting the packet: a newly
+    -- named portrait reopens holder preparation (which requests its
+    -- cry bank beside the art), so the state below observes the fresh
+    -- preparation instead of last tick's. The poll is idempotent and
+    -- advances no clock; genuinely pending demands defer to the replay
+    -- queue while a settled demand presents without waiting.
+    self._assets:update()
+    -- Hold the packet until the enlarged exact demand settles, so a
+    -- send-out cry never voices an unstaged species bank. A terminal
+    -- preparation failure still fails closed through the update's
+    -- holder check.
+    if self._assets:state() ~= "ready" then
       self._deferredPackets[#self._deferredPackets + 1] = packet
       return
     end
   end
+  -- The active roster's selectable moves stage their effects before the
+  -- next command: with Battle Scene off only Transform still plays. The
+  -- fact applies in accepted delivery order, as the packet is presented;
+  -- effects it drops stay held until this delivery's cues settle.
+  local preparation = packet.preparation --[[@as table<string, unknown>?]]
+  if type(preparation) == "table" then
+    local predicted = {} ---@type string[]
+    for _, key in
+      ipairs(preparation.effects --[[@as string[] ]])
+    do
+      if self._battleAnimationsOn or key == "TRANSFORM" then
+        predicted[#predicted + 1] = key
+      end
+    end
+    self._assets:setPredictedEffects(predicted)
+  end
+  local openingDelivery = false
   if not self._introBuilt then
     -- The first delivery installs the opening facts and queues the
     -- introduction before its events translate, so the accepted event
@@ -4658,9 +5030,23 @@ function BattleScreenState:_portPresent(packet)
       self._timeline:reset(opening)
       self._timeline:intro(opening, self._kind ~= "trainer")
       self._introBuilt = true
+      openingDelivery = true
       if self._mode == "preparing" then
         self._mode = "intro"
       end
+    end
+  end
+  -- The opposing trainer's interjection: the opening check runs right
+  -- after the send-out, ahead of the delivery's entry effects; a turn-end
+  -- check follows the turn's events.
+  local interjection = nil ---@type string?
+  local trainerMessage = packet.trainerMessage --[[@as table<string, unknown>?]]
+  if trainerMessage ~= nil then
+    local trainers = (packet.after --[[@as table<string, unknown>]]).foeTrainers --[[@as table<integer, table<string, unknown>>]]
+    local speechKey = assert(trainers[1].speechKey, "trainer messages read the opposing trainer's speeches")
+    interjection = resolveBattleText(self, speechKey .. "/" .. tostring(trainerMessage.kind), {})
+    if openingDelivery then
+      self._timeline:interjectTrainer(interjection)
     end
   end
   if not self._nativeRouting and type(packet.events) == "table" then
@@ -4748,19 +5134,18 @@ function BattleScreenState:_portPresent(packet)
   if not self._timeline:present(packet, sourceMessages) then
     return
   end
+  if interjection ~= nil and not openingDelivery then
+    self._timeline:interjectTrainer(interjection)
+  end
   if next(sourceMessages) ~= nil then
     self._showTimelineMessage = true
   end
   if type(packet.after) == "table" then
     self._latestView = packet.after
   end
-  -- Both provenances disclose before their requiresImage cues proceed:
-  -- the incoming battler arrives in after, the departing one stays
-  -- named in before, and benched reserves appear in neither until a
-  -- packet makes them active. Either provenance may be absent on the
-  -- opening delivery, so absent views are skipped without ending the
-  -- scan: a literal with a nil first element would stop the traversal
-  -- before the present view.
+  -- Endpoint and event-time provenances disclose the standing names:
+  -- the selector demand itself moved ahead of the admission gate, so
+  -- only the name bookkeeping stays here.
   local provenances = {} ---@type table<integer, table<string, unknown>>
   if type(packet.before) == "table" then
     provenances[#provenances + 1] = packet.before --[[@as table<string, unknown>]]
@@ -4768,17 +5153,12 @@ function BattleScreenState:_portPresent(packet)
   if type(packet.after) == "table" then
     provenances[#provenances + 1] = packet.after --[[@as table<string, unknown>]]
   end
-  do
-    local demanded, seen = {}, {} ---@type string[], table<string, boolean>
-    for _, view in ipairs(provenances) do
-      for _, selector in ipairs(selectorsOf(view)) do
-        if not seen[selector] then
-          seen[selector] = true
-          demanded[#demanded + 1] = selector
-        end
+  if type(packet.events) == "table" then
+    for _, event in ipairs(packet.events) do
+      if type(event) == "table" and type(event.eventTime) == "table" then
+        provenances[#provenances + 1] = event.eventTime --[[@as table<string, unknown>]]
       end
     end
-    self._assets:addSelectors(demanded)
   end
   for _, view in ipairs(provenances) do
     if self._lastPlayerName == nil and type(view.playerName) == "string" then
@@ -4886,10 +5266,12 @@ function BattleScreenState:input(events)
       self:cancelPointerCapture()
       self._signature = signature
     end
-    -- An open registration card owns its input exclusively: the raw host
-    -- batch routes straight to the child, never through the stale battle
-    -- plan. Layout remeasure and pointer cancellation above still apply.
-    if self._registrationChild ~= nil then
+    -- An open registration card owns its input exclusively while it runs:
+    -- the raw host batch routes straight to the child, never through the
+    -- stale battle plan. A completed card waiting for the nickname handoff
+    -- falls through so the open capture-nickname completion answers.
+    -- Layout remeasure and pointer cancellation above still apply.
+    if self._registrationChild ~= nil and self._registrationComplete ~= true then
       local card = self._registrationChild --[[@as table<string, unknown>]]
       local takeInput = card.input --[[@as fun(self: table<string, unknown>, events: table<integer, table<string, unknown>>)?]]
       if type(takeInput) == "function" then
@@ -4907,8 +5289,10 @@ function BattleScreenState:input(events)
     for _, event in ipairs(converted) do
       self:_consume(event)
       -- Constructing the card consumes its creating edge and drops the
-      -- rest of the batch so no stale choice seals behind it.
-      if self._registrationChild ~= nil then
+      -- rest of the batch so no stale choice seals behind it. A retained
+      -- completed card no longer owns input, so only an incomplete card
+      -- breaks the batch.
+      if self._registrationChild ~= nil and self._registrationComplete ~= true then
         break
       end
     end
@@ -6214,8 +6598,12 @@ function BattleScreenState:_activateCommand(id)
     self:_openVoluntaryChild("party", "switch")
   elseif id == "run" then
     local fragment = self:_fragmentFor("run")
-    if fragment == nil then
-      self:_refuse(self:_runReason())
+    if fragment == nil and self._kind == "trainer" then
+      -- battle_controller_player.c SSI_STATE_11: a non-link trainer
+      -- battle prints msg_0197_00793 and returns to command selection.
+      self:_refuse(resolveBattleText(self, "battle/narration/no-running-from-trainer", {}))
+    elseif fragment == nil then
+      self:_refuse(self:_runRefusalText())
     else
       self:_seal(fragment)
     end
@@ -6245,6 +6633,45 @@ end
 ---@return string? kernel refusal reason for flight, nil when flight is legal
 function BattleScreenState:_runReason()
   return self:_roleReason("run")
+end
+
+-- battle_util.c::CantEscape selection messages: a trapping ability names
+-- its holder and ability (msg_0197_00039 for the player's side, 00040 for
+-- the wild side), and Bind, Mean Look, or Ingrain print msg_0197_00794.
+---@return string? refusal notice, or the kernel reason for other refusals
+function BattleScreenState:_runRefusalText()
+  local option = nil
+  local entry = self:_actorOptions()
+  if type(entry) == "table" and type(entry.choices) == "table" then
+    for _, choice in ipairs(entry.choices) do
+      if type(choice) == "table" and choice.role == "run" then
+        option = choice
+      end
+    end
+  end
+  if option == nil then
+    return nil
+  end
+  if option.reason == "trapped" then
+    return resolveBattleText(self, "battle/narration/cant-escape", {})
+  end
+  if option.reason ~= "ability_trap" then
+    return option.reason --[[@as string?]]
+  end
+  local trapper = nil
+  for _, battler in ipairs(self._timeline:battlers()) do
+    if battler.combatant == option.trapper then
+      trapper = battler
+    end
+  end
+  assert(trapper ~= nil and type(trapper.name) == "string", "a trapping ability names its live holder")
+  local ability = assert(self._monCatalog, "trapping abilities resolve through the mon catalog"):ability(
+    option.ability --[[@as string]]
+  )
+  assert(type(ability.name) == "string", "trapping abilities carry a localized name")
+  local key = trapper.side == 1 and "battle/narration/ability-prevents-escape"
+    or "battle/narration/wild-ability-prevents-escape"
+  return resolveBattleText(self, key, { trapper.name, ability.name })
 end
 
 -- Seals one special-context action through the kernel's matching role
@@ -6311,9 +6738,34 @@ function BattleScreenState:_targetVariant(id)
   return nil
 end
 
+-- Emits one optional host pulse for an explicit user-initiated target
+-- outcome: an accepted confirmation or a successful Back accepts, a
+-- refused activation rejects. Automatic selections seal elsewhere and
+-- never pass through this seam; nothing here alters the sealed choice.
+---@param kind string effect kind under emission
+---@param armed table<string, unknown>? pressed control behind the release
+---@param source string? semantic physical source under emission
+function BattleScreenState:_emitTargetHaptic(kind, armed, source)
+  local feedback = self._hapticFeedback
+  if type(feedback) ~= "function" then
+    return
+  end
+  local origin = source
+  if type(armed) == "table" and type(armed.pointerId) == "string" then
+    local pointerId = armed.pointerId --[[@as string]]
+    if pointerId:sub(1, 6) == "touch:" then
+      origin = "touch"
+    elseif pointerId:sub(1, 6) == "mouse:" then
+      origin = "pointer"
+    end
+  end
+  pcall(feedback, kind, origin)
+end
+
 ---@param id string target control identity under activation
 ---@param armed table<string, unknown>? pressed control behind the release
-function BattleScreenState:_activateTarget(id, armed)
+---@param source string? semantic physical source under activation
+function BattleScreenState:_activateTarget(id, armed, source)
   local _ = armed
   if id == "cancel" then
     self._targetCandidates = nil
@@ -6334,12 +6786,14 @@ function BattleScreenState:_activateTarget(id, armed)
     end
     self._notice = nil
     self:cancelPointerCapture()
+    self:_emitTargetHaptic("accept", armed, source)
     return
   end
   local candidate = self:_targetVariant(id)
   if candidate == nil or candidate.enabled ~= true then
     local reason = (candidate ~= nil and type(candidate.reason) == "string") and candidate.reason or nil
     self:_refuse(reason)
+    self:_emitTargetHaptic("reject", armed, source)
     return
   end
   self._targetCandidates = nil
@@ -6354,6 +6808,7 @@ function BattleScreenState:_activateTarget(id, armed)
   self._targetRangeKey = nil
   self._pendingMoveId = nil
   self:_seal(copyValue(candidate.choice) --[[@as table<string, unknown>]])
+  self:_emitTargetHaptic("accept", armed, source)
 end
 
 ---@param control table<string, unknown> sealed control under dispatch
@@ -6456,9 +6911,16 @@ end
 -- Polls the open registration card after the parent timeline: a card
 -- failure fails the screen exactly once, completion releases the readiness hold, and the active
 -- card steps on accepted time. Never replays the creating edge into the
--- card and never advances battle choices behind it.
+-- card and never advances battle choices behind it. A completed card is
+-- released at once like the retail popup delete: keeping it would paint
+-- its frozen black cover over the nickname prompt and swallow every input
+-- edge meant for the open capture-nickname completion. The completed card
+-- keeps its frozen departure end state under its terminal cover until the
+-- capture-nickname completion opens and disposes it, so the swap is atomic
+-- with no battle-UI flash in between.
 ---@param dt number accepted presentation seconds
-function BattleScreenState:_pollRegistrationChild(dt)
+---@param sourceTicks integer source ticks the parent timeline advanced on this update
+function BattleScreenState:_pollRegistrationChild(dt, sourceTicks)
   local child = self._registrationChild --[[@as table<string, unknown>?]]
   if child == nil then
     return
@@ -6485,6 +6947,26 @@ function BattleScreenState:_pollRegistrationChild(dt)
     if self._registrationComplete ~= true then
       self._registrationComplete = true
     end
+    -- Keeps the frozen terminal cover for the nickname handoff; the
+    -- capture-nickname open disposes it atomically.
+    return
+  end
+  -- The outgoing battle fade runs after the borrowed announcement settles
+  -- and before the popup publishes: while the card still waits on its
+  -- announcement text with the cue settled, hold the card and step the
+  -- real scene fade toward black with the native palette cadence
+  -- (wait 1, step 2) instead of snapping it. The card fade-in starts
+  -- from black once the scene reaches it.
+  local phase = type(status.phase) == "string" and status.phase or ""
+  local fade = self._cardFade
+  if fade == nil then
+    fade = 0
+  end
+  if phase == "announcement" and self._timeline:settled() and fade < 16 then
+    local steps = type(sourceTicks) == "number" and sourceTicks or 0
+    if steps > 0 then
+      self:_stepCardFadeToward(16, steps)
+    end
     return
   end
   local okStep, stepErr = pcall(stepChild, child, dt)
@@ -6499,8 +6981,11 @@ function BattleScreenState:_pollRegistrationChild(dt)
     self._error = "battle registration failed for launch " .. self._launchId .. ": " .. done.error
     return
   end
-  if okDone and type(done) == "table" and done.complete == true and self._registrationComplete ~= true then
-    self._registrationComplete = true
+  if okDone and type(done) == "table" and done.complete == true then
+    if self._registrationComplete ~= true then
+      self._registrationComplete = true
+    end
+    -- Keeps the completed card for the nickname handoff (see above).
   end
 end
 
@@ -6588,6 +7073,15 @@ end
 ---@param event table<string, unknown> mapped semantic input under consumption
 function BattleScreenState:_consume(event)
   local eventType = event.type
+  -- The lesson menus read only the finger: BattleInput_CheckTouch takes
+  -- the tutorial branch instead of touch or keypad input.
+  if
+    self._tutorial
+    and eventType ~= "pointer_cancel"
+    and (self._mode == "command" or self._mode == "moves" or self._mode == "target")
+  then
+    return
+  end
   local menuKeyboardEdge = (self._mode == "command" or self._mode == "moves" or self._mode == "target")
     and (eventType == "navigate" or eventType == "confirm" or eventType == "cancel")
   local revealCursor = eventType == "navigate" and menuKeyboardEdge and not self._keyboardFocus
@@ -6716,8 +7210,20 @@ function BattleScreenState:_consume(event)
       -- A dialogue tap arms exactly like a command press so the matched
       -- release can acknowledge the shown page; an unmatched press never
       -- arms and its release falls away through the shared capture check.
+      -- The capture-nickname question answers its tapped cell directly
+      -- instead: Yes opens naming, No declines, like the held offers.
+      -- Pointer arming follows the same settled-handoff gate as keyboard
+      -- input so an early tap cannot answer behind the outgoing fade.
       local control = event.control --[[@as table<string, unknown>?]]
-      if type(control) == "table" and control.scope == self._mode then
+      if
+        self:_completionQuestionActive()
+        and self:_captureHandoffSettled()
+        and type(control) == "table"
+        and control.scope == "two-option"
+        and (control.id == "confirm" or control.id == "back")
+      then
+        self._armed = { scope = control.scope, id = control.id, pointerId = event.pointerId }
+      elseif type(control) == "table" and control.scope == self._mode then
         self._armed = { scope = control.scope, id = control.id, pointerId = event.pointerId }
       end
     end
@@ -6739,7 +7245,15 @@ function BattleScreenState:_consume(event)
     then
       if self._mode == "narration" or self._mode == "outcome" then
         local control = event.control --[[@as table<string, unknown>?]]
-        if type(control) == "table" and control.scope == self._mode then
+        if
+          self:_completionQuestionActive()
+          and self:_captureHandoffSettled()
+          and type(control) == "table"
+          and control.scope == "two-option"
+          and (control.id == "confirm" or control.id == "back")
+        then
+          self:_answerCompletionQuestion(control.id ~= "confirm")
+        elseif type(control) == "table" and control.scope == self._mode then
           self._timeline:ack()
         end
       elseif self._mode == "shift" then
@@ -6767,11 +7281,11 @@ function BattleScreenState:_consume(event)
     return
   end
   if eventType == "confirm" then
-    self:_confirm()
+    self:_confirm(event.source --[[@as string?]])
     return
   end
   if eventType == "cancel" then
-    self:_cancel()
+    self:_cancel(event.source --[[@as string?]])
     return
   end
   if eventType == "navigate" then
@@ -6780,7 +7294,7 @@ function BattleScreenState:_consume(event)
   end
 end
 
-function BattleScreenState:_confirm()
+function BattleScreenState:_confirm(source)
   if self._timeline:levelUpStats() ~= nil or self._timeline:messageActive() then
     self._timeline:ack()
   elseif self._mode == "command" and type(self._selection) == "string" then
@@ -6801,9 +7315,9 @@ function BattleScreenState:_confirm()
   elseif self._mode == "target" and type(self._selection) == "string" then
     local selection = self._selection --[[@as string]]
     if selection == "cancel" then
-      self:_activateTarget("cancel")
+      self:_activateTarget("cancel", nil, source)
     else
-      self:_activateTarget(selection)
+      self:_activateTarget(selection, nil, source)
     end
   elseif self._mode == "shift" and type(self._selection) == "string" then
     self:_activateShift(self._selection --[[@as string]])
@@ -6856,6 +7370,12 @@ function BattleScreenState:_openRegistrationChild()
     return
   end
   self._registrationChild = child --[[@as table<string, unknown>]]
+  -- The battle scene stays fully lit for the card announcement print and
+  -- hold; the outgoing fade to black starts only once that text settles.
+  self._cardFade = 0
+  self._restoredFadeArmed = false
+  self._cardFadeSub = 0
+  self._capturePokepic = nil
 end
 
 ---@param entry table<string, unknown> accepted move option under sealing
@@ -6963,7 +7483,7 @@ function BattleScreenState:_submitMove(entry)
   self:cancelPointerCapture()
 end
 
-function BattleScreenState:_cancel()
+function BattleScreenState:_cancel(source)
   if self._mode == "shift" then
     -- Cancelling the Shift prompt answers stay without a second
     -- offer, matching the source replacement subscript.
@@ -6975,7 +7495,7 @@ function BattleScreenState:_cancel()
     self:_playCancelFeedback()
     self:_activateUseNext("no")
   elseif self._mode == "target" then
-    self:_activateTarget("cancel")
+    self:_activateTarget("cancel", nil, source)
   elseif self._mode == "moves" then
     self._mode = "command"
     self:_restoreCommandSelection()
@@ -7336,6 +7856,48 @@ function BattleScreenState:_modeForOptions(options)
   return "command"
 end
 
+---@return table<integer, table<string, unknown>> opposing trainer facts of the settled battle
+function BattleScreenState:_outcomeTrainers()
+  local latest = self._pendingFinal or self._latestView
+  local trainers = type(latest) == "table" and latest.foeTrainers or nil
+  assert(type(trainers) == "table" and #trainers > 0, "trainer outcomes read their trainer facts")
+  return trainers --[[@as table<integer, table<string, unknown>>]]
+end
+
+---@param trainer table<string, unknown> opposing trainer facts
+---@return string staged trainer class name
+function BattleScreenState:_trainerClassName(trainer)
+  local classKey = trainer.classKey
+  assert(type(classKey) == "string", "trainer narration carries the class key")
+  assert(type(trainer.name) == "string", "trainer narration carries the trainer name")
+  return stagedBattleText(self._manifest, "battle/trainer-class/" .. classKey, {})
+end
+
+-- The staged key of one trainer speech, or nil when the trainer's message
+-- table has no pair for the kind (TrainerMessageWithIdPairExists).
+---@param trainer table<string, unknown> opposing trainer facts
+---@param kind integer source TRMSG kind
+---@return string?
+function BattleScreenState:_trainerSpeechKey(trainer, kind)
+  local speechKey = trainer.speechKey
+  if type(speechKey) ~= "string" then
+    return nil
+  end
+  local key = speechKey .. "/" .. tostring(kind)
+  local entries = self._manifest.messages.entries --[[@as table<string, unknown>]]
+  return type(entries[key]) == "table" and key or nil
+end
+
+-- The text PrintTrainerMessage prints: GetTrainerMessageByIdPair empties
+-- the buffer when the trainer has no pair for the kind.
+---@param trainer table<string, unknown> opposing trainer facts
+---@param kind integer source TRMSG kind
+---@return string
+function BattleScreenState:_trainerSpeech(trainer, kind)
+  local key = self:_trainerSpeechKey(trainer, kind)
+  return key ~= nil and resolveBattleText(self, key, {}) or ""
+end
+
 ---@return table<integer, table<string, unknown>> source-selected terminal messages and holds
 function BattleScreenState:_outcomeTexts()
   local result = assert(self._pendingResult, "terminal text reads its retained result")
@@ -7370,41 +7932,59 @@ function BattleScreenState:_outcomeTexts()
     }
   end
   if result.word == "win" and self._kind == "trainer" then
-    local latest = self._pendingFinal or self._latestView
-    local trainers = type(latest) == "table" and latest.foeTrainers or nil
-    local trainer = type(trainers) == "table" and trainers[1] or nil
-    assert(type(trainer) == "table", "trainer victory narration reads its trainer facts")
-    local classKey = trainer.classKey
-    local trainerName = trainer.name
-    assert(type(classKey) == "string", "trainer victory carries the class key")
-    assert(type(trainerName) == "string", "trainer victory carries the trainer name")
-    local className = stagedBattleText(self._manifest, "battle/trainer-class/" .. classKey, {})
-    local messages = {
-      {
-        text = stagedBattleText(self._manifest, "battle/narration/trainer-victory", { className, trainerName }),
+    local trainers = self:_outcomeTrainers()
+    local format = result.trainerFormat
+    local messages = {} ---@type table<integer, table<string, unknown>>
+    -- subscript_0004_BattleWin: the defeat line holds WaitButtonABTime
+    -- 15, then each defeated trainer slides back in for its lose speech.
+    if format == "tag" or format == "multi" then
+      -- _MULTI_BATTLE_WIN: the first trainer speaks over a 30-tick hold
+      -- and slides out before the second speaks over a 60-tick hold.
+      assert(#trainers == 2, "paired trainer victories name both trainers")
+      local first, second = trainers[1], trainers[2]
+      messages[1] = {
+        text = stagedBattleText(self._manifest, "battle/narration/trainer-pair-victory", {
+          self:_trainerClassName(first),
+          first.name --[[@as string]],
+          self:_trainerClassName(second),
+          second.name --[[@as string]],
+        }),
         holdTicks = 15,
-      },
-    }
-    local loseSpeechKey = trainer.loseSpeechKey
-    local messageEntries = self._manifest.messages.entries --[[@as table<string, unknown>]]
-    if type(loseSpeechKey) == "string" and type(messageEntries[loseSpeechKey]) == "table" then
-      messages[#messages + 1] = {
-        text = resolveBattleText(self, loseSpeechKey, {}),
-        holdTicks = 60,
       }
+      messages[2] = { slides = { { "in", 1 } }, text = self:_trainerSpeech(first, 1), holdTicks = 30 }
+      messages[3] = { slides = { { "out", 1 }, { "in", 2 } }, text = self:_trainerSpeech(second, 1), holdTicks = 60 }
+    else
+      assert(format == "single" or format == "double", "lone trainer victories name their battle format")
+      local trainer = assert(trainers[1], "trainer victory narration reads its trainer facts")
+      messages[1] = {
+        text = stagedBattleText(self._manifest, "battle/narration/trainer-victory", {
+          self:_trainerClassName(trainer),
+          trainer.name --[[@as string]],
+        }),
+        holdTicks = 15,
+      }
+      -- TRMSG_LOSE alone, or TRMSG_DBL_LOSE_1 then TRMSG_DBL_LOSE_2.
+      if format == "single" then
+        messages[2] = { slides = { { "in", 1 } }, text = self:_trainerSpeech(trainer, 1), holdTicks = 60 }
+      else
+        messages[2] = { slides = { { "in", 1 } }, text = self:_trainerSpeech(trainer, 4), holdTicks = 60 }
+        messages[3] = { text = self:_trainerSpeech(trainer, 8), holdTicks = 60 }
+      end
     end
     local moneyGained = result.moneyGained
     assert(
       type(moneyGained) == "number" and moneyGained % 1 == 0 and moneyGained >= 0,
       "trainer victory carries its planned payout"
     )
-    if moneyGained > 0 then
-      local playerName = assert(self._lastPlayerName, "trainer payout narration names the player")
-      messages[#messages + 1] = {
-        text = stagedBattleText(self._manifest, "battle/narration/won-money", { playerName, tostring(moneyGained) }),
-        holdTicks = 60,
-      }
-    end
+    assert(type(result.sentToMom) == "boolean", "trainer victory carries its savings choice")
+    -- PayPrizeMoney prints unconditionally on this path, even for $0;
+    -- msg 1275 replaces msg 33 while the launch's savings choice is active.
+    local playerName = assert(self._lastPlayerName, "trainer payout narration names the player")
+    local key = result.sentToMom and "battle/narration/won-money-sent-to-mom" or "battle/narration/won-money"
+    messages[#messages + 1] = {
+      text = stagedBattleText(self._manifest, key, { playerName, tostring(moneyGained) }),
+      holdTicks = 60,
+    }
     return messages
   end
   if result.word ~= "loss" then
@@ -7414,6 +7994,30 @@ function BattleScreenState:_outcomeTexts()
   local messages = {
     { text = stagedBattleText(self._manifest, "battle/narration/defeated-last-mon", { playerName }), holdTicks = 30 },
   }
+  if self._kind == "trainer" then
+    -- subscript_0005_BattleLose: a trainer carrying TRMSG_WIN (COMMAND_DE
+    -- 10/12, 20) recalls the conscious enemy battlers, slides the enemy
+    -- health bars out, then slides in to speak; with a partner (MULTI)
+    -- the second trainer follows, after the first slides out.
+    local trainers = self:_outcomeTrainers()
+    local format = result.trainerFormat
+    local first = assert(trainers[1], "trainer losses read their trainer facts")
+    local firstSpeech = self:_trainerSpeechKey(first, 20) ~= nil and self:_trainerSpeech(first, 20) or nil
+    local secondSpeech = nil ---@type string?
+    if format == "multi" and self:_trainerSpeechKey(trainers[2], 20) ~= nil then
+      secondSpeech = self:_trainerSpeech(trainers[2], 20)
+    end
+    if firstSpeech ~= nil or secondSpeech ~= nil then
+      messages[#messages + 1] = { recallEnemies = true }
+      if firstSpeech ~= nil then
+        messages[#messages + 1] = { slides = { { "in", 1 } }, text = firstSpeech, holdTicks = 30 }
+      end
+      if secondSpeech ~= nil then
+        local slides = firstSpeech ~= nil and { { "out", 1 }, { "in", 2 } } or { { "in", 2 } }
+        messages[#messages + 1] = { slides = slides, text = secondSpeech, holdTicks = 60 }
+      end
+    end
+  end
   local moneyLost = assert(result.moneyLost, "loss narration carries its planned prize penalty")
   assert(type(moneyLost) == "number" and moneyLost % 1 == 0 and moneyLost >= 0, "loss money stays nonnegative")
   if moneyLost > 0 then
@@ -7457,6 +8061,112 @@ function BattleScreenState:_notifyResultMusic(word)
   end
 end
 
+-- Probes the art an ordinary command's entry points paint first, from
+-- the pending request and the battle-owned snapshots: the command and
+-- Fight screens under the selected scene background with each slot's
+-- move button and type icon, the Bag's opening pocket page with the
+-- faces and icons it currently shows, and the icons the party list
+-- paints. Every key is probed so pending uploads enroll together; deeper
+-- party pages and other bag items keep their eager speculative demand.
+---@param self BattleScreenState
+---@param request table<string, unknown> pending ordinary action request
+---@return boolean ready true once every entry drawable resolves
+local function commandEntryArtReady(self, request)
+  local keys, seen = {}, {}
+  local function need(key)
+    if not seen[key] then
+      seen[key] = true
+      keys[#keys + 1] = key
+    end
+  end
+  local offered = {}
+  for _, id in ipairs(self:_surfaceIds()) do
+    offered[id] = true
+  end
+  local menus = self._manifest.menus --[[@as table<string, unknown>]]
+  -- A pulsing screen paints only beside its index mask.
+  local function needScreen(layout, index, screen)
+    need("menu:" .. layout .. ":screen:" .. tostring(index))
+    if screen.pulse == true then
+      need("menu:pulse-mask")
+    end
+  end
+  for index, screen in ipairs(menus.command.screens) do
+    needScreen("command", index, screen)
+  end
+  if offered.fight then
+    -- Each actor's slots name their resting button variant, as the move
+    -- list paints them: typed art for a known move, the blank otherwise.
+    local buttons = { {}, {}, {}, {} } ---@type string[][]
+    local options = request.options --[[@as table<string, unknown>?]]
+    local actors = type(options) == "table" and options.actors or nil
+    if type(actors) == "table" then
+      for _, actor in ipairs(actors) do
+        local found = moveChoices(actor)
+        for slot = 0, 3 do
+          local choice = found[slot]
+          local display = choice ~= nil and choice.display or nil
+          local variants = buttons[slot + 1]
+          if type(display) ~= "table" or display.name == nil then
+            variants[#variants + 1] = "empty"
+          elseif type(display.type) == "string" then
+            local typeKey = display.type:lower()
+            need("battle:move-type-icon:" .. typeKey)
+            variants[#variants + 1] = typeKey .. ":normal"
+          end
+        end
+      end
+    end
+    for index, screen in ipairs(menus.moves.screens) do
+      needScreen("moves", index, screen)
+      if type(screen.moveButtons) == "table" then
+        for slot = 0, math.min(#screen.moveButtons, 4) - 1 do
+          for _, variant in ipairs(buttons[slot + 1]) do
+            need("menu:moves:move-button:" .. tostring(slot) .. ":" .. variant)
+          end
+        end
+      end
+    end
+  end
+  if self._keyboardFocus then
+    need("cursor")
+  end
+  -- The browser always opens on its pocket menu (battle_bag_menu.c
+  -- Create): the last-used shortcut shows its stocked item icon, or its
+  -- disabled face, and a remembered active d-pad cursor its corners.
+  if offered.bag and self._kind ~= "frontier" and self._kind ~= "link" then
+    need("bag:screen:1")
+    local lastUsed = self:_bagLastUsed()
+    local stock = self._inventorySnapshot
+    if lastUsed ~= nil and type(stock) == "table" and (stock[lastUsed.item] or 0) >= 1 then
+      need("battle:item-icon:" .. tostring(lastUsed.item))
+    else
+      need("bag:button:4:3:5")
+    end
+    local cursor = self:_battleCursorSnapshot()
+    if cursor ~= nil and cursor.cursorActive == true then
+      for _, corner in ipairs({ "tl", "tr", "bl", "br" }) do
+        need("battle:cursor-" .. corner)
+      end
+    end
+  end
+  if self._tutorial then
+    need("battle:finger")
+  end
+  if offered.pokemon then
+    for _, iconKey in ipairs(partyIconKeys(self)) do
+      need("battle:icon:" .. iconKey .. ":frame:1")
+    end
+  end
+  local ready = true
+  for _, key in ipairs(keys) do
+    if self._assets:drawable(key) == nil then
+      ready = false
+    end
+  end
+  return ready
+end
+
 -- Applies the retained delivery once its cues drain: reconcile exact
 -- final facts, then expose the next request or the terminal result.
 -- Exposure waits for a fully settled tick so the finished frame
@@ -7468,12 +8178,28 @@ function BattleScreenState:_drain(settledTick)
     return
   end
   self:_invalidatePublishedView()
+  -- A pending ordinary action request starts its entry art while its
+  -- delivery still plays, so the settled command rarely waits on it.
+  local entryArtReady = false
+  local pendingAction = self._pendingRequest
+  if
+    pendingAction ~= nil
+    and self:_modeForOptions(pendingAction.options --[[@as table<string, unknown>?]]) == "command"
+  then
+    entryArtReady = commandEntryArtReady(self, pendingAction)
+  end
   if not self._timeline:settled() then
     return
   end
+  -- Every presented delivery's cues have played: effects a newer
+  -- preparation fact dropped can no longer be used by accepted events.
+  self._assets:retireDroppedPredictions()
   if self._pendingFinal ~= nil then
     self:_reconcile(self._pendingFinal)
     self._pendingFinal = nil
+    if not self._timeline:settled() then
+      return
+    end
   end
   if not settledTick then
     return
@@ -7487,9 +8213,20 @@ function BattleScreenState:_drain(settledTick)
     local nextMessage = table.remove(self._outcomeMessages, 1)
     if nextMessage ~= nil then
       local record = nextMessage --[[@as table<string, unknown>]]
-      local text = assert(record.text, "terminal entries carry staged wording")
-      local holdTicks = assert(record.holdTicks, "terminal entries carry source holds")
-      self._timeline:announce(text --[[@as string]], false, holdTicks --[[@as integer]])
+      if record.recallEnemies == true then
+        self._timeline:recallEnemies()
+      end
+      for _, slide in ipairs(record.slides or {}) do
+        if slide[1] == "in" then
+          self._timeline:slideTrainerIn(slide[2])
+        else
+          self._timeline:slideTrainerOut(slide[2])
+        end
+      end
+      if record.text ~= nil then
+        local holdTicks = assert(record.holdTicks, "terminal entries carry source holds")
+        self._timeline:announcePrinted(record.text --[[@as string]], holdTicks --[[@as integer]])
+      end
       self._mode = "outcome"
       return
     end
@@ -7527,6 +8264,30 @@ function BattleScreenState:_drain(settledTick)
   end
   if self._pendingRequest ~= nil then
     local request = self._pendingRequest --[[@as table<string, unknown>]]
+    -- The lesson's throwing turn prints its prompt at text speed and opens
+    -- the command menu once the printer finishes
+    -- (battle_controller_opponent.c PRINT_PROMPT then WAIT_PROMPT).
+    if
+      self._tutorial
+      and self._tutorialStep == TUTORIAL_THROW_STEP
+      and self._tutorialPrompted ~= request.requestId
+      and self:_modeForOptions(request.options --[[@as table<string, unknown>?]]) == "command"
+    then
+      self._tutorialPrompted = request.requestId --[[@as integer]]
+      self._timeline:announce(self:_tutorialThrowPrompt(), false, 0)
+      return
+    end
+    -- An ordinary action command is exposed only once every move the
+    -- roster can select has its effect usable and its entry points'
+    -- first-painted art resolves; preparation keeps advancing meanwhile.
+    -- Forced, learning, and terminal decisions keep their own readiness
+    -- rules.
+    if
+      self:_modeForOptions(request.options --[[@as table<string, unknown>?]]) == "command"
+      and (not entryArtReady or not self._assets:predictedEffectsReady())
+    then
+      return
+    end
     self._pendingRequest = nil
     self._request = request
     self._options = request.options --[[@as table<string, unknown>?]]
@@ -7676,6 +8437,44 @@ local function encounterSourceOf(layer, fadeBlack, restoreType)
   }
 end
 
+-- Packs the exact displayed intro palette: every main-background word
+-- through the authoritative 5-to-8-bit decode with opaque colors.
+-- All 256 slots sample every frame, so a missing word fails loudly.
+---@param words integer[] displayed main BG RGB555 words, 256 entries
+---@return string exact 256-slot RGBA8 palette bytes
+local function exactIntroPaletteBytes(words)
+  local out = {}
+  for slot = 0, 255 do
+    local word = assert(words[slot + 1], "intro palette samples its displayed main background word " .. slot)
+    local color = Rgb555.decode(word)
+    out[#out + 1] = string.char(color.r, color.g, color.b, 255)
+  end
+  return table.concat(out)
+end
+
+-- Packs the exact displayed palette for the sampled slots: referenced
+-- words through the authoritative 5-to-8-bit decode with opaque
+-- colors, unreferenced gaps zeroed. A sampled slot without a displayed
+-- word fails loudly instead of sampling a neighboring color.
+---@param words table<integer, integer> displayed RGB555 words keyed by one-based palette slot
+---@param used table<integer, boolean> sampled slots keyed by one-based palette slot
+---@param plane string source-index plane name for diagnostics
+---@return string exact 256-slot RGBA8 palette bytes
+local function exactPaletteBytes(words, used, plane)
+  local out = {}
+  for slot = 0, 255 do
+    if not used[slot + 1] then
+      out[#out + 1] = "\0\0\0\0"
+    else
+      local word = words[slot + 1]
+      assert(word ~= nil, plane .. " palette sample names a displayed word for slot " .. slot)
+      local color = Rgb555.decode(word)
+      out[#out + 1] = string.char(color.r, color.g, color.b, 255)
+    end
+  end
+  return table.concat(out)
+end
+
 -- Returns the held faded intro upload without a later disposal
 -- double-release: draws fall back to the static intro lease afterwards.
 function BattleScreenState:_releaseFadedIntro()
@@ -7684,35 +8483,46 @@ function BattleScreenState:_releaseFadedIntro()
     self._fadedIntroImage = nil
   end
   self._fadedIntroFrame = nil
-  self._fadedIntroWidth = nil
-  self._fadedIntroHeight = nil
-  self._fadedIntroPixels = nil
+  self._fadedIntroSource = nil
   self._fadedIntroPaletteWords = nil
 end
 
--- Renders one encounter frame of the unbaked intro plane through the
--- published main-background palette and uploads changed pixels, holding
--- the image for draws. A missing adapter is explicit headless mode; a
--- configured upload failure fails the battle screen.
+-- Samples one encounter frame of the unbaked intro plane through the
+-- published main-background palette and uploads a changed generation,
+-- holding the sampler handle for draws. The immutable source indices
+-- upload once while each displayed palette uploads as a tiny exact
+-- image. A missing adapter is explicit headless mode; a configured
+-- upload failure fails the battle screen.
 ---@param snapshot table<string, unknown> staged per-plane palette state under drawing
 ---@param frame integer encounter frame under drawing
 function BattleScreenState:_renderFadedIntro(snapshot, frame)
   local mainBg = assert(snapshot.mainBg, "encounter snapshots carry the main background plane")
-  local colors = {}
-  for index = 1, 256 do
-    colors[index] = Rgb555.decode(mainBg[index])
+  local index = self._scene:introIndexRaster()
+  local source = self._fadedIntroSource
+  if source == nil or source.pixels ~= index.pixels then
+    source = {
+      id = "battle-intro:" .. self._sceneKey,
+      width = index.width,
+      height = index.height,
+      pixels = index.pixels,
+    }
   end
-  local raster = self._scene:introRaster(colors)
-  if
-    self._fadedIntroImage ~= nil
-    and self._fadedIntroWidth == raster.width
-    and self._fadedIntroHeight == raster.height
-    and self._fadedIntroPixels == raster.pixels
-  then
-    self._fadedIntroFrame = frame
-    return
+  local sameSource = self._fadedIntroSource ~= nil and self._fadedIntroSource.pixels == index.pixels
+  if self._fadedIntroImage ~= nil and sameSource and self._fadedIntroPaletteWords ~= nil then
+    local unchanged = true
+    for slot = 1, 256 do
+      if self._fadedIntroPaletteWords[slot] ~= mainBg[slot] then
+        unchanged = false
+        break
+      end
+    end
+    if unchanged then
+      self._fadedIntroFrame = frame
+      return
+    end
   end
-  local image, failure = self._assets:fadedIntro(raster)
+  local palette = exactIntroPaletteBytes(mainBg)
+  local image, failure = self._assets:fadedIntro(source, palette)
   if image == nil then
     if failure ~= nil then
       self._mode = "failed"
@@ -7724,13 +8534,11 @@ function BattleScreenState:_renderFadedIntro(snapshot, frame)
     return
   end
   self._fadedIntroImage = image
+  self._fadedIntroSource = source
   self._fadedIntroFrame = frame
-  self._fadedIntroWidth = raster.width
-  self._fadedIntroHeight = raster.height
-  self._fadedIntroPixels = raster.pixels
   self._fadedIntroPaletteWords = {}
-  for index = 1, 256 do
-    self._fadedIntroPaletteWords[index] = mainBg[index]
+  for slot = 1, 256 do
+    self._fadedIntroPaletteWords[slot] = mainBg[slot]
   end
 end
 
@@ -7814,12 +8622,12 @@ local function usedPaletteSlots(pixels)
   return used
 end
 
----@param requests table<string, { uploadKey: string, raster: table<string, unknown> }> pending image replacements
+---@param requests table<string, { uploadKey: string, source: table<string, unknown>, palette: string }> pending image replacements
 ---@param sourceKey string existing renderer drawable key or battle-private frame key
 ---@param sourceMap table<string, unknown> validated source-index map
 ---@param palette table<string, unknown> current native palette snapshot
 ---@param sceneKey string selected scene identity
----@param rasterCache table<string, { sourceMap: table<string, unknown>, used: table<integer, boolean>, words: table<integer, integer>, raster: table<string, unknown> }> cached sampled rasters with used-slot signatures
+---@param rasterCache table<string, { sourceMap: table<string, unknown>, source: table<string, unknown>, used: table<integer, boolean>, words: table<integer, integer>, palette: string }> cached indexed sources with used-slot signatures
 local function addEncounterPaletteRequest(requests, sourceKey, sourceMap, palette, sceneKey, rasterCache)
   local plane = sourceMap.plane
   assert(type(plane) == "string" and plane ~= "", "source map names its native plane")
@@ -7833,29 +8641,39 @@ local function addEncounterPaletteRequest(requests, sourceKey, sourceMap, palett
   local cached = rasterCache[sourceKey]
   local sameSource = cached ~= nil and cached.sourceMap == sourceMap
   local used = sameSource and cached.used or usedPaletteSlots(pixels)
-  local changed = not sameSource or cached.raster == nil
+  local changed = not sameSource
   local sampled = {}
-  if not changed then
-    for slot = 1, 256 do
-      if used[slot] then
-        local word = paletteWords[slot]
-        sampled[slot] = word
-        if cached.words[slot] ~= word then
-          changed = true
-        end
-      end
-    end
-  else
-    for slot = 1, 256 do
-      if used[slot] then
-        sampled[slot] = paletteWords[slot]
+  for slot = 1, 256 do
+    if used[slot] then
+      local word = paletteWords[slot]
+      assert(word ~= nil, plane .. " palette sample names a displayed word for slot " .. (slot - 1))
+      sampled[slot] = word
+      if not changed and cached.words[slot] ~= word then
+        changed = true
       end
     end
   end
-  local raster = changed and BattleEncounterIndexedRaster.render(pixels, width, height, paletteWords) or cached.raster
-  rasterCache[sourceKey] = { sourceMap = sourceMap, used = used, words = sampled, raster = raster }
+  local source
+  if sameSource then
+    source = cached.source
+  else
+    source = { id = sourceKey, width = width, height = height, pixels = pixels }
+  end
+  local paletteBytes
+  if changed then
+    paletteBytes = exactPaletteBytes(paletteWords, used, plane)
+  else
+    paletteBytes = cached.palette
+  end
+  rasterCache[sourceKey] = {
+    sourceMap = sourceMap,
+    source = source,
+    used = used,
+    words = sampled,
+    palette = paletteBytes,
+  }
   local uploadKey = "battle-palette:" .. sceneKey .. ":" .. sourceKey
-  requests[sourceKey] = { uploadKey = uploadKey, raster = raster }
+  requests[sourceKey] = { uploadKey = uploadKey, source = source, palette = paletteBytes }
 end
 
 -- Names the descriptor identity behind one visible palette candidate: a
@@ -8133,7 +8951,10 @@ function BattleScreenState:_updateEncounterPaletteDrawables()
     local ball = opening.ballThrow
     if type(ball) == "table" then
       ball.paletteDrawableKey = nil
-      if ball.visible == true then
+      -- A send-out ball samples the MAIN_OBJ instance inserted for its
+      -- own battler. A capture throw's item ball has no battler instance
+      -- and keeps its staged palette.
+      if ball.visible == true and ball.combatant ~= nil then
         local selector = ball.selector --[[@as string]]
         assert(type(selector) == "string", "visible ball throw names its selector")
         local ballKey = selector:match("^ball:([%w_]+)$")
@@ -8143,12 +8964,15 @@ function BattleScreenState:_updateEncounterPaletteDrawables()
         local layout = assert(layer.nativePaletteLayout, "ball throw has its accepted physical palette layout")
         local selected = nil
         for _, candidate in ipairs(layout.balls) do
-          if candidate.selector == selector and candidate.group == "own" then
+          if candidate.battlerId == ball.combatant then
             selected = candidate
             break
           end
         end
-        assert(selected ~= nil, "visible ball throw resolves to an accepted native palette instance")
+        assert(
+          selected ~= nil and selected.selector == selector,
+          "visible send-out ball resolves to its battler's native palette instance"
+        )
         local selectedPath =
           assert(selected.sourceIndexPaths[frameKey], "visible ball cell has a selected slot variant")
         local key = "battle-palette:ball:" .. tostring(selected.firstSlot) .. ":" .. frameKey
@@ -8185,7 +9009,7 @@ function BattleScreenState:_updateEncounterPaletteDrawables()
     self._paletteDrawableFrame = frame
     return
   end
-  local requests = {} ---@type table<string, { uploadKey: string, raster: table<string, unknown> }>
+  local requests = {} ---@type table<string, { uploadKey: string, source: table<string, unknown>, palette: string }>
   for _, candidate in ipairs(candidates) do
     addEncounterPaletteRequest(
       requests,
@@ -8458,8 +9282,17 @@ function BattleScreenState:firstNativeBattleFrameReady()
     end
   end
   local opening = self._timeline:openingPresentation()
-  if type(opening) ~= "table" or opening.encounterFrame == nil then
+  if type(opening) ~= "table" then
     return false
+  end
+  if opening.encounterFrame == nil then
+    -- The encounter fade retired (or never ran) before the entry cover
+    -- released: above single battle speed with slow staging the
+    -- fifty-frame encounter can complete before the first staged fade
+    -- upload publishes, and requiring its per-frame uploads then holds
+    -- the opaque cover forever while the battle runs behind it. The
+    -- staged scene above is the first presentable frame from here.
+    return true
   end
   if self._paletteDrawableFrame ~= opening.encounterFrame then
     return false
@@ -8527,10 +9360,19 @@ end
 
 -- Steps the ball particles with the cue timeline: effects the timeline
 -- started this tick are placed and played from the staged ball records.
+-- The idle fast-path also requires empty draw systems: retired systems
+-- leave their final pre-advance frame published, and skipping the step
+-- would freeze that frame on screen forever as stuck stars.
 function BattleScreenState:_stepBallParticles()
   local starts = self._timeline:takeBallParticleStarts()
   local queued = self._timeline:queuedParticleBalls()
-  if next(starts) == nil and next(queued) == nil and self._ballParticles:isIdle() then
+  if
+    next(starts) == nil
+    and next(queued) == nil
+    and self._ballParticles:isIdle()
+    and #self._ballParticles:drawSystems() == 0
+    and #self._ballParticles:failures() == 0
+  then
     return
   end
   local entries = self._manifest.battleBalls.entries
@@ -8541,13 +9383,39 @@ function BattleScreenState:_stepBallParticles()
     return entry ~= nil and entry.particles or nil
   end
   ---@param ballKey string
-  ---@param kind "seal"|"burst"
+  ---@return boolean|nil staged false only for affirmatively staged no-effect balls, nil when the entry has not staged yet
+  local function hasParticles(ballKey)
+    local entry = entries["ball:" .. ballKey]
+    if entry == nil then
+      return nil
+    end
+    if entry.particles == nil then
+      return false
+    end
+    return true
+  end
+  ---@param ballKey string
+  ---@param kind "seal"|"burst"|"genericBurst"
   ---@param textureId integer
   ---@return table<string, unknown>|userdata|nil
   local function textureOf(ballKey, kind, textureId)
     return (self._assets:drawable("battle-ball-particle:" .. ballKey .. ":" .. kind .. ":" .. textureId))
   end
-  self._ballParticles:step(starts, queued, { particles = particlesOf, texture = textureOf })
+  self._ballParticles:step(starts, queued, { particles = particlesOf, has = hasParticles, texture = textureOf })
+  local failures = self._ballParticles:failures()
+  if #failures > 0 and self._mode ~= "failed" then
+    local first = failures[1] --[[@as table<string, unknown>]]
+    local start = first.start --[[@as table<string, unknown>]]
+    self._mode = "failed"
+    self._error = "battle ball effect "
+      .. tostring(start.effect)
+      .. " for ball "
+      .. tostring(start.ballKey)
+      .. " failed: "
+      .. tostring(first.reason)
+      .. " for launch "
+      .. tostring(self._launchId)
+  end
 end
 
 -- One fixed update: prepare, cancel held presses across remeasure, map
@@ -8562,17 +9430,27 @@ function BattleScreenState:updateFixed(dt)
   assert(type(dt) == "number" and dt == dt and dt >= 0, "battle updates take accepted seconds")
   local menuGateAtStart = self._menuGateTicks
   self._assets:update()
+  self._assets:pollPredictedEffects()
   -- Replays leaf-deferred packets in order once their entries stage:
   -- the head waits while its art is still pending, and a processed
   -- head reveals the next packet without advancing source time here.
+  -- The gate uses the same canonical packet union as demand, so an
+  -- event-only thrown ball still holds its packet. A re-queued head
+  -- (its enlarged demand, cries included, is still settling) blocks
+  -- the packets behind it until a later tick: replaying it again
+  -- here would spin without advancing source time.
   while #self._deferredPackets > 0 do
     local head = self._deferredPackets[1]
-    if not self:_launchLeavesStaged({ head.before, head.after }) then
+    if not self:_packetLeavesStaged(head) or not self:_eventTimePortraitsStaged(head) then
       break
     end
     table.remove(self._deferredPackets, 1)
+    local queued = #self._deferredPackets
     self:_portPresent(head)
     if self._disposed or self._mode == "failed" then
+      break
+    end
+    if #self._deferredPackets > queued then
       break
     end
   end
@@ -8629,15 +9507,12 @@ function BattleScreenState:updateFixed(dt)
       -- first frame already carries its staged plane snapshot.
       self:_stageEncounterSource()
       self:_advanceButtonFeedback()
+      self:_stepTutorialFinger()
       self._timeline:update(BattleScreenState.SOURCE_FRAME, isAvailable, function(cue)
         return self:_soundCueComplete(cue)
       end, function(messageId, callback, controlIndex)
-        local completion = self._completion
-        assert(
-          completion ~= nil and completion.kind == "evolution",
-          "source printer callbacks belong to evolution messages"
-        )
-        return self:_evolutionPrinterCallback(completion, messageId, callback, controlIndex)
+        assert(self._evolution ~= nil, "source printer callbacks belong to evolution messages")
+        return self._evolution:printerCallback(messageId, callback, controlIndex)
       end)
       for _, name in ipairs(self._timeline:drainSounds()) do
         if not self:_playCue(name) then
@@ -8659,17 +9534,15 @@ function BattleScreenState:updateFixed(dt)
         end
       end
       self._player:stepSourceTick(playerTick)
-      local completion = self._completion
-      local child = self._completionChild
-      local summaryOpen = false
-      if completion ~= nil and completion.kind == "evolution" and child ~= nil then
-        summaryOpen = child:status().phase == "summary"
-      end
-      if not summaryOpen then
+      local evolution = self._evolution
+      if evolution == nil or not evolution:summaryOpen() then
         self._scene:stepHostTick()
       end
-      if completion ~= nil and completion.kind == "evolution" and child ~= nil then
-        self:_stepEvolutionPalette(completion, child)
+      if evolution ~= nil then
+        local okStep, stepErr = pcall(evolution.stepTick, evolution)
+        if not okStep then
+          self:_failEvolution(stepErr)
+        end
       end
       self:_stepEncounterParticles()
       self:_stepBallParticles()
@@ -8727,12 +9600,49 @@ function BattleScreenState:updateFixed(dt)
   -- static final view and its lease until disposal. A card failure fails
   -- the screen once.
   if self._registrationChild ~= nil and self._mode ~= "failed" then
-    self:_pollRegistrationChild(dt)
+    self:_pollRegistrationChild(dt, sourceTicks)
   end
   if self._mode == "failed" then
     self:_disposeRegistrationChild()
   end
   self:_drainCompletion()
+  -- One explicit nickname phase per accepted source tick with native
+  -- palette semantics: repeat catches fade the retired battle out to
+  -- black (BG/OBJ wait 1, step 2), hold one black frame, then fade the
+  -- restored scene back in with the same BG/OBJ cadence while the fresh
+  -- Pokepic fades with its own 1-per-tick cadence. First catches already
+  -- banked black through the card announcement, so they hold and fade
+  -- in directly with a lit specimen. The prompt stays hidden until the
+  -- handoff settles; input follows the same settled gate so an early
+  -- answer cannot skip the transition.
+  if
+    self._registrationChild == nil
+    and self._cardFade ~= nil
+    and self._mode ~= "failed"
+    and self:_completionQuestionActive()
+  then
+    -- Advance one accepted source tick at a time, including ticks that
+    -- cross the outgoing/hold/restored edges, so batched and single-step
+    -- hosts agree. Zero-tick polls never arm the hold.
+    for _ = 1, sourceTicks do
+      if self._cardFade < 16 and not self._restoredFadeArmed then
+        self:_stepCardFadeToward(16, 1)
+      elseif not self._restoredFadeArmed then
+        self._restoredFadeArmed = true
+        self._cardFadeSub = 0
+        -- The fresh repeat Pokepic constructs at black during the hold;
+        -- the first-catch specimen stays lit, so it carries no Pokepic fade.
+        if self._registrationComplete ~= true then
+          self._capturePokepic = 16
+        else
+          self._capturePokepic = nil
+        end
+      else
+        self:_stepCardFadeToward(0, 1)
+        self:_stepPokepicFadeToward(0, 1)
+      end
+    end
+  end
   local activeEffectMode = self._mode == "command" or self._mode == "moves" or self._mode == "target"
   if activeEffectMode then
     if not self._activeEffectRunning then
@@ -8858,6 +9768,7 @@ function BattleScreenState:draw(resources)
     doublesHud = type(self._manifest.hud) == "table" and self._manifest.hud.doubles or nil,
     frameKey = self._assets:frameKey(),
     sceneImageKey = self._assets:sceneImage(),
+    namingRenderer = self:_namingRenderer(),
   }
   -- The render runs under a bounded guard with the pushed scope owned
   -- here: the boundary selects the neutral image state (white tint, default
@@ -8900,8 +9811,10 @@ function BattleScreenState:draw(resources)
     self._error = "battle render failed for launch " .. self._launchId .. ": " .. tostring(renderErr)
   end
   -- The retained parent view draws first; the card draws its own phase
-  -- over it without advancing any state. The completed card keeps its
-  -- static final view and terminal cover so the old foe cannot reappear.
+  -- over it without advancing any state. A completed card persists only
+  -- until the capture-nickname completion opens (which disposes it
+  -- before the Yes/No question draws), so the frozen cover never
+  -- occludes the nickname controls.
   if self._mode ~= "failed" and self._mode ~= "disposed" and self._registrationChild ~= nil then
     local child = self._registrationChild --[[@as table<string, unknown>]]
     local drawFn = child.draw --[[@as fun(self: table<string, unknown>, resources: table<string, unknown>)?]]
@@ -8969,6 +9882,10 @@ function BattleScreenState:dispose()
   if self._completionChild ~= nil then
     self._completionChild:dispose()
     self._completionChild = nil
+  end
+  if self._evolution ~= nil then
+    self._evolution:dispose()
+    self._evolution = nil
   end
   self._completion = nil
   self._completionResult = nil

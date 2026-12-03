@@ -9,9 +9,10 @@
 -- base transform, and effective POLYGON_ATTR state all come from the ROM rather
 -- than from a hand-authored quad. The recovered facts are checked against the
 -- manifest's placement invariants; a member that stops matching them fails loudly.
+-- The map-object reflection members replay through the same path.
 --
 -- References: GBATEK "GX POLYGON_ATTR"; NitroSystem g3d res_struct.h for
--- `NNS_G3D_SBC_BB`; .agents/docs/adr/field-actor-visual-representation.md.
+-- `NNS_G3D_SBC_BB` and NNSG3dResMatData; retail field_reflection.c; .agents/docs/adr/field-actor-visual-representation.md.
 -- Pure domain module; no love dependency.
 
 local Errors = require("libs.errors.src.Errors")
@@ -144,19 +145,23 @@ local function materializeBatch(batch)
   return vertices, indices
 end
 
--- modelBytes: the shared model member. opts.placement: the manifest placement
--- invariants. opts.textureFormat / opts.alphaUsage: the compiled atlas's source
--- texture facts, used for the same alpha classification map batches get.
-function FieldActorModel.compile(modelBytes, opts)
-  assert(type(modelBytes) == "string", "FieldActorModel needs the model member bytes")
-  assert(type(opts) == "table" and opts.placement, "FieldActorModel needs the placement invariants")
-  local context = opts.context
-
+-- Replays one model member that must draw exactly one 4-vertex quad through
+-- the Nitro full camera-facing billboard command, returning its model, batch,
+-- vertices (texel UVs), indices, and decoded polygon state.
+---@param modelBytes string
+---@param context Errors.Context?
+---@param label string the member's role, for diagnostics
+---@return table<string, unknown> model
+---@return CompiledBatch batch
+---@return table[] vertices
+---@return integer[] indices
+---@return table<string, unknown> polygon
+local function decodeBillboardQuad(modelBytes, context, label)
   local file = assert(Nsbmd.decode(modelBytes, context))
   if #file.models ~= 1 then
     fail(
       "FIELD_ACTOR_MODEL_SHAPE_UNEXPECTED",
-      "shared actor model member holds " .. #file.models .. " models, expected exactly one",
+      label .. " member holds " .. #file.models .. " models, expected exactly one",
       { context = context }
     )
   end
@@ -166,7 +171,7 @@ function FieldActorModel.compile(modelBytes, opts)
   if #batches ~= 1 then
     fail(
       "FIELD_ACTOR_MODEL_SHAPE_UNEXPECTED",
-      "shared actor model draws " .. #batches .. " batches, expected exactly one quad",
+      label .. " draws " .. #batches .. " batches, expected exactly one quad",
       { context = context, modelName = model.name }
     )
   end
@@ -176,7 +181,8 @@ function FieldActorModel.compile(modelBytes, opts)
   if batch.transformMode ~= PoseContract.BILLBOARD or not batch.baseTransform then
     fail(
       "FIELD_ACTOR_MODEL_NOT_BILLBOARD",
-      "shared actor model draw is "
+      label
+        .. " draw is "
         .. tostring(batch.transformMode or PoseContract.STATIC)
         .. ", expected the Nitro full camera-facing billboard command",
       { context = context, modelName = model.name }
@@ -185,18 +191,47 @@ function FieldActorModel.compile(modelBytes, opts)
   if #vertices ~= 4 or #indices ~= 6 then
     fail(
       "FIELD_ACTOR_MODEL_SHAPE_UNEXPECTED",
-      "shared actor model draws " .. #vertices .. " vertices and " .. #indices .. " indices, expected one 4-vertex quad",
+      label .. " draws " .. #vertices .. " vertices and " .. #indices .. " indices, expected one 4-vertex quad",
       { context = context, modelName = model.name }
     )
   end
 
+  local polygon = DsPolygonAttr.decode(batch.polygonAttrRaw)
+  if polygon.cullMode == "all" then
+    fail("FIELD_ACTOR_MODEL_INVISIBLE", label .. " renders neither polygon surface", { context = context })
+  end
+  return model, batch, vertices, indices, polygon
+end
+
+local function polygonRecord(polygon)
+  return {
+    polygonAttrRaw = polygon.polygonAttrRaw,
+    polygonAlpha = polygon.polygonAlpha,
+    polygonMode = polygon.polygonMode,
+    polygonId = polygon.polygonId,
+    lightMask = polygon.lightMask,
+    cullMode = polygon.cullMode,
+    translucentDepthWrite = polygon.translucentDepthWrite,
+    depthEqual = polygon.depthEqual,
+    farClipEnabled = polygon.farClipEnabled,
+    oneDotEnabled = polygon.oneDotEnabled,
+    fogEnabled = polygon.fogEnabled,
+  }
+end
+
+-- modelBytes: the shared model member. opts.placement: the manifest placement
+-- invariants. opts.textureFormat / opts.alphaUsage: the compiled atlas's source
+-- texture facts, used for the same alpha classification map batches get.
+function FieldActorModel.compile(modelBytes, opts)
+  assert(type(modelBytes) == "string", "FieldActorModel needs the model member bytes")
+  assert(type(opts) == "table" and opts.placement, "FieldActorModel needs the placement invariants")
+  local context = opts.context
+
+  local model, batch, vertices, indices, polygon = decodeBillboardQuad(modelBytes, context, "shared actor model")
+
   local bounds = assertPlacement(vertices, opts.placement, context)
   normalizeUvs(vertices, opts.placement.sourceSize, context)
 
-  local polygon = DsPolygonAttr.decode(batch.polygonAttrRaw)
-  if polygon.cullMode == "all" then
-    fail("FIELD_ACTOR_MODEL_INVISIBLE", "shared actor model renders neither polygon surface", { context = context })
-  end
   -- Every alpha class the shared classifier can produce (opaque, cutout,
   -- translucent, mixed, wireframe) is ordinary shared render-queue geometry
   -- (see FieldRenderer/RenderQueue): actors carry no format-specific rendering
@@ -217,18 +252,129 @@ function FieldActorModel.compile(modelBytes, opts)
     anchorTiles = { x = anchorX, y = anchorY, z = anchorZ },
     bounds = bounds,
     alphaClass = alphaClass,
-    polygon = {
-      polygonAttrRaw = polygon.polygonAttrRaw,
-      polygonAlpha = polygon.polygonAlpha,
-      polygonMode = polygon.polygonMode,
-      polygonId = polygon.polygonId,
-      lightMask = polygon.lightMask,
-      cullMode = polygon.cullMode,
-      translucentDepthWrite = polygon.translucentDepthWrite,
-      depthEqual = polygon.depthEqual,
-      farClipEnabled = polygon.farClipEnabled,
-      oneDotEnabled = polygon.oneDotEnabled,
-      fogEnabled = polygon.fogEnabled,
+    polygon = polygonRecord(polygon),
+  }
+end
+
+-- Decodes a map-object reflection member (field_reflection.c loads the
+-- `mirror` member for ordinary objects and `mirror_p` for large following
+-- Pokemon). The reflection billboard binds the object's own texture to this
+-- member's geometry, so the member must be one billboard quad hanging from its
+-- origin -- symmetric in X, its top edge at the origin, extending below it and
+-- tilted toward the camera -- whose UVs cover its whole authored texture.
+-- Binding a texture of another size rescales those UVs to it (NitroSystem
+-- NNSG3dResMatData origWidth/origHeight with magW/magH), so they normalize
+-- here by the authored size and the reflection covers the object's whole frame.
+---@param modelBytes string
+---@param context Errors.Context?
+---@return FieldActorModel.Reflection
+function FieldActorModel.decodeReflection(modelBytes, context)
+  assert(type(modelBytes) == "string", "FieldActorModel needs the reflection member bytes")
+  local model, batch, vertices, indices, polygon = decodeBillboardQuad(modelBytes, context, "reflection model")
+
+  local xs, ys, zs, us, vs = {}, {}, {}, {}, {}
+  for _, vertex in ipairs(vertices) do
+    xs[#xs + 1], ys[#ys + 1], zs[#zs + 1] = vertex.x, vertex.y, vertex.z
+    us[#us + 1], vs[#vs + 1] = vertex.u, vertex.v
+  end
+  local minX, maxX = extent(xs)
+  local minY, maxY = extent(ys)
+  local minZ, maxZ = extent(zs)
+  if not (near(minX, -maxX) and maxX > EPSILON and near(maxY, 0) and minY < -EPSILON and near(minZ, 0)) then
+    fail(
+      "FIELD_ACTOR_REFLECTION_SHAPE_UNEXPECTED",
+      string.format(
+        "reflection quad spans x[%.4f,%.4f] y[%.4f,%.4f] z[%.4f,%.4f] tiles, expected an X-symmetric"
+          .. " quad hanging below its origin",
+        minX,
+        maxX,
+        minY,
+        maxY,
+        minZ,
+        maxZ
+      ),
+      { context = context, modelName = model.name }
+    )
+  end
+
+  local material
+  for _, candidate in ipairs(model.materials) do
+    if candidate.index == batch.materialIndex then
+      material = candidate
+    end
+  end
+  if material == nil or not material.origWidth or material.origWidth == 0 or material.origHeight == 0 then
+    fail(
+      "FIELD_ACTOR_REFLECTION_TEXTURE_UNEXPECTED",
+      "reflection model material carries no authored texture size",
+      { context = context, modelName = model.name }
+    )
+  end
+  local size = { width = material.origWidth, height = material.origHeight }
+  local minU, maxU = extent(us)
+  local minV, maxV = extent(vs)
+  if not (near(minU, 0) and near(maxU, size.width) and near(minV, 0) and near(maxV, size.height)) then
+    fail(
+      "FIELD_ACTOR_REFLECTION_TEXTURE_UNEXPECTED",
+      string.format(
+        "reflection quad UVs span [%.2f,%.2f]x[%.2f,%.2f] texels, expected its whole authored %dx%d texture",
+        minU,
+        maxU,
+        minV,
+        maxV,
+        size.width,
+        size.height
+      ),
+      { context = context, modelName = model.name }
+    )
+  end
+  for _, vertex in ipairs(vertices) do
+    vertex.u, vertex.v = vertex.u / size.width, vertex.v / size.height
+  end
+
+  return {
+    modelName = model.name,
+    vertices = vertices,
+    indices = indices,
+    baseTransform = batch.baseTransform,
+    bounds = { width = maxX - minX, height = maxY - minY, depth = maxZ - minZ },
+    center = { (minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2 },
+    polygon = polygon,
+  }
+end
+
+---@class FieldActorModel.Reflection
+---@field modelName string
+---@field vertices table[]
+---@field indices integer[]
+---@field baseTransform number[]
+---@field bounds { width: number, height: number, depth: number }
+---@field center number[]
+---@field polygon table<string, unknown>
+
+-- The compiled reflection of one atlas visual: the decoded reflection
+-- geometry drawn with the visual's own texture, classified against that
+-- texture's alpha usage.
+---@param reflection FieldActorModel.Reflection
+---@param atlas { textureFormat: integer, alphaUsage: table<string, boolean> }
+---@return table<string, unknown>
+function FieldActorModel.reflectionRender(reflection, atlas)
+  local polygon = reflection.polygon
+  return {
+    alphaClass = AlphaClassifier.classify(
+      polygon.polygonAlpha,
+      polygon.polygonMode,
+      atlas.textureFormat,
+      atlas.alphaUsage
+    ),
+    polygon = polygonRecord(polygon),
+    geometry = {
+      modelName = reflection.modelName,
+      vertices = reflection.vertices,
+      indices = reflection.indices,
+      baseTransform = reflection.baseTransform,
+      bounds = reflection.bounds,
+      center = reflection.center,
     },
   }
 end

@@ -5,6 +5,7 @@
 local SourceTick = require("libs.hgss.src.field.SourceTick")
 local HgssInputBindings = require("libs.hgss.src.ui.HgssInputBindings")
 local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
+local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
 local DisplayContext = require("libs.ui.src.DisplayContext")
 local NamingInterface = require("game.hgss.src.newgame.NamingInterface")
 local OakIntroLayout = require("game.hgss.src.newgame.OakIntroLayout")
@@ -13,6 +14,8 @@ local PixelScale = require("libs.ui.src.PixelScale")
 local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 local NativeDisplay = require("libs.ui.src.NativeDisplay")
 local DialoguePresentationLayout = require("libs.hgss.src.ui.DialoguePresentationLayout")
+
+local DIALOGUE_TAP_DRAG_THRESHOLD = 10
 
 ---@class OakIntroStateController: OakIntroController
 ---@field start fun(self: OakIntroStateController): boolean
@@ -151,6 +154,8 @@ local DialoguePresentationLayout = require("libs.hgss.src.ui.DialoguePresentatio
 ---@field _blackHandoffPresented boolean
 ---@field _frozenStatus table<string, unknown>?
 ---@field _frozenAdapter table<string, unknown>?
+---@field _dialoguePointer { id: unknown, x: number, y: number, requestGeneration: unknown, width: number, height: number, placement: LayoutGeometry.Placement, dragged: boolean }? one modal-confirm gesture
+---@field _releaseDialoguePointer fun(self: OakIntroState, pointerId: unknown, x: number, y: number): boolean
 ---@field _setTextInput fun(self: OakIntroState, enabled: boolean)
 ---@field _pollEntry fun(self: OakIntroState)
 ---@field _acknowledgePresentedHandoff fun(self: OakIntroState)
@@ -186,9 +191,8 @@ OakIntroState.__index = OakIntroState
 local SOURCE_FRAME_DURATION = SourceTick.DT
 local SOURCE_FRAME_EPSILON = 1e-14
 
-local function resolvePixelSurface(width, height)
-  local bounds = { x = 0, y = 0, width = width, height = height }
-  local preferredScale = math.max(1, math.floor(height / NativeDisplay.HEIGHT + 0.5))
+local function resolvePixelSurface(bounds)
+  local preferredScale = math.max(1, math.floor(bounds.height / NativeDisplay.HEIGHT + 0.5))
   local outputScale = PixelScale.fitPreferred(bounds, NativeDisplay.WIDTH, NativeDisplay.HEIGHT, preferredScale)
   return PixelScale.cover(bounds, outputScale)
 end
@@ -326,6 +330,7 @@ function OakIntroState.new(options)
       _blackHandoffPresented = false,
       _frozenStatus = nil,
       _frozenAdapter = nil,
+      _dialoguePointer = nil,
       _preparedEntry = preparedEntry,
     }, OakIntroState)
     self:_setTextInput(false)
@@ -554,7 +559,10 @@ end
 function OakIntroState:view()
   local view = self.controller:view()
   ---@cast view OakIntroStateView
-  local surface = resolvePixelSurface(self.width, self.height)
+  local measurement = assert(self:_measured(), "Oak presentation needs its display facts")
+  local selected = ApplicationLayout.selectSurfaces(measurement)
+  local bounds = assert(selected.primary.usableBounds, "Oak presentation needs usable bounds")
+  local surface = resolvePixelSurface(bounds)
   view.pixelSurface = surface
   local rootScale = assert(surface.placement.pixelScale, "Oak root surface keeps its integer physical scale")
   assert(rootScale == math.floor(rootScale), "Oak root compositing keeps an integer physical scale")
@@ -569,7 +577,6 @@ function OakIntroState:view()
   if view.phase == "name_edit" then
     local session = self:_ensureNamingSession()
     local snapshot = assert(view.namingScreen, "Oak name editing requires its Naming Screen snapshot")
-    local measurement = assert(self:_measured(), "Oak naming needs its display facts")
     local resolved
     local ok, planOrErr = pcall(function()
       return session:resolve(measurement, snapshot)
@@ -627,6 +634,7 @@ end
 function OakIntroState:resize(width, height)
   assert(type(width) == "number" and type(height) == "number", "Oak resize needs dimensions")
   self.width, self.height = width, height
+  self._dialoguePointer = nil
 end
 
 ---@param key string
@@ -641,6 +649,7 @@ function OakIntroState:keypressed(key, _, isrepeat)
   if direction or isAction or isCancel then
     local action = direction or (isCancel and "cancel") or "confirm"
     if self.dialogueController and self.dialogueController:isModal() then
+      self._dialoguePointer = nil
       self:_stepDialogue({ actionPressed = action == "confirm", cancelPressed = action == "cancel" })
       self:_sync()
       return
@@ -693,6 +702,7 @@ function OakIntroState:gamepadpressed(_, button)
     or action == "start"
   then
     if self.dialogueController and self.dialogueController:isModal() then
+      self._dialoguePointer = nil
       self:_stepDialogue({ actionPressed = action == "confirm", cancelPressed = action == "cancel" })
       self:_sync()
       return
@@ -734,12 +744,25 @@ function OakIntroState:_pointer(x, y, pointerId)
     return
   end
   local view = self:view()
+  local surface = assert(view.pixelSurface)
   if self.dialogueController and self.dialogueController:isModal() then
+    if self._dialoguePointer == nil then
+      local status = self.dialogueController:status()
+      self._dialoguePointer = {
+        id = pointerId,
+        x = x,
+        y = y,
+        requestGeneration = status.requestGeneration,
+        width = self.width,
+        height = self.height,
+        placement = surface.placement,
+        dragged = false,
+      }
+    end
     self:_sync()
     return
   end
   local layout = assert(view.layout)
-  local surface = assert(view.pixelSurface)
   local logicalX, logicalY = LayoutGeometry.hostToLogical(surface.placement, x, y)
   if logicalX == nil or logicalY == nil then
     self:_sync()
@@ -777,6 +800,14 @@ function OakIntroState:mousemoved(x, y, _, _, istouch)
   if istouch then
     return
   end
+  local capture = self._dialoguePointer
+  if capture ~= nil and capture.id == "mouse" then
+    local dx, dy = x - capture.x, y - capture.y
+    if dx * dx + dy * dy > DIALOGUE_TAP_DRAG_THRESHOLD * DIALOGUE_TAP_DRAG_THRESHOLD then
+      capture.dragged = true
+    end
+    return
+  end
   if self.controller:view().phase ~= "name_edit" then
     return
   end
@@ -785,6 +816,9 @@ end
 
 function OakIntroState:mousereleased(x, y, button)
   if button ~= 1 then
+    return
+  end
+  if self:_releaseDialoguePointer("mouse", x, y) then
     return
   end
   if self.controller:view().phase ~= "name_edit" then
@@ -798,6 +832,14 @@ function OakIntroState:touchpressed(id, x, y)
 end
 
 function OakIntroState:touchmoved(id, x, y)
+  local capture = self._dialoguePointer
+  if capture ~= nil and capture.id == id then
+    local dx, dy = x - capture.x, y - capture.y
+    if dx * dx + dy * dy > DIALOGUE_TAP_DRAG_THRESHOLD * DIALOGUE_TAP_DRAG_THRESHOLD then
+      capture.dragged = true
+    end
+    return
+  end
   if self.controller:view().phase ~= "name_edit" then
     return
   end
@@ -805,15 +847,66 @@ function OakIntroState:touchmoved(id, x, y)
 end
 
 function OakIntroState:touchreleased(id, x, y)
+  if self:_releaseDialoguePointer(id, x, y) then
+    return
+  end
   if self.controller:view().phase ~= "name_edit" then
     return
   end
   self:_applyNamingEvent({ type = "pointer_up", pointerId = id, x = x, y = y })
 end
 
+---@param pointerId unknown
+---@param x number
+---@param y number
+---@return boolean consumed
+function OakIntroState:_releaseDialoguePointer(pointerId, x, y)
+  local capture = self._dialoguePointer
+  if capture == nil or capture.id ~= pointerId then
+    return false
+  end
+  self._dialoguePointer = nil
+  if capture.dragged or not self.dialogueController or not self.dialogueController:isModal() then
+    return true
+  end
+  local dx, dy = x - capture.x, y - capture.y
+  if dx * dx + dy * dy > DIALOGUE_TAP_DRAG_THRESHOLD * DIALOGUE_TAP_DRAG_THRESHOLD then
+    return true
+  end
+  local status = self.dialogueController:status()
+  if status.requestGeneration ~= capture.requestGeneration then
+    return true
+  end
+  local placement = self:view().pixelSurface.placement
+  local frame, capturedFrame = placement.frame, capture.placement.frame
+  local clip, capturedClip = placement.clipRect, capture.placement.clipRect
+  if
+    self.width ~= capture.width
+    or self.height ~= capture.height
+    or placement.scale ~= capture.placement.scale
+    or frame.x ~= capturedFrame.x
+    or frame.y ~= capturedFrame.y
+    or frame.width ~= capturedFrame.width
+    or frame.height ~= capturedFrame.height
+    or (clip == nil) ~= (capturedClip == nil)
+    or (clip ~= nil and capturedClip ~= nil and clip.x ~= capturedClip.x)
+    or (clip ~= nil and capturedClip ~= nil and clip.y ~= capturedClip.y)
+    or (clip ~= nil and capturedClip ~= nil and clip.width ~= capturedClip.width)
+    or (clip ~= nil and capturedClip ~= nil and clip.height ~= capturedClip.height)
+  then
+    return true
+  end
+  self:_stepDialogue({ actionPressed = true })
+  self:_sync()
+  return true
+end
+
 function OakIntroState:focus(focused)
-  if not focused and self._namingSession ~= nil then
-    self._namingSession:cancelPointers()
+  if not focused then
+    self._dialoguePointer = nil
+    if self._namingSession ~= nil then
+      self._namingSession:cancelPointers()
+    end
   end
 end
 

@@ -459,6 +459,15 @@ local function choiceLock(instance, context)
     return nil
   end
   if context.moveUse == nil then
+    if context.stat == stat then
+      return {
+        kind = "trigger",
+        key = instance.key,
+        combatant = holderOf(instance),
+        stat = stat,
+        stages = "boosted",
+      }
+    end
     return nil
   end
   return {

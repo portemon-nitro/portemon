@@ -8,6 +8,7 @@
 local AssetNeedsRegistry = require("libs.hgss.src.field.AssetNeedsRegistry")
 local SourceTick = require("libs.hgss.src.field.SourceTick")
 local Assert = require("tests.support.Assert")
+local FieldReflections = require("libs.hgss.src.world.FieldReflections")
 local CatalogFixture = require("libs.mons.tests.catalog_fixture")
 local ItemFixture = require("libs.items.tests.item_fixture")
 local FieldState = require("game.hgss.src.field.FieldState")
@@ -19,6 +20,7 @@ local FieldTerrainEffectController = require("libs.hgss.src.world.FieldTerrainEf
 local FieldStatePresentationFixture = require("tests.support.FieldStatePresentationFixture")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
 local SummaryAcceptanceFixture = require("tests.support.SummaryAcceptanceFixture")
+local ScenePreparationFixture = require("tests.support.ScenePreparationFixture")
 local PokedexDexFixture = require("libs.hgss.tests.mons.pokedex_dex_fixture")
 
 local T = {}
@@ -59,6 +61,11 @@ local function boot(withCover)
   local dims = { width = hostWidth, height = hostHeight }
   local cache = FieldStatePresentationFixture.cache()
   local terrain = FieldStatePresentationFixture.terrainEffects(cache)
+  terrain.flash_darkness = { model = { batches = {}, materials = {} } }
+  -- The staged effect builds realize produced geometry through the selected
+  -- CPU pair: the fixture worker serves the same upload shape a worker
+  -- publishes, and the paired owner accepts the returned lease.
+  local assetPreparation, decoded = ScenePreparationFixture.new(cache)
   local originalNew = FieldRuntime.new
   FieldRuntime.new = function(_, _)
     return setmetatable({
@@ -69,7 +76,9 @@ local function boot(withCover)
       -- icons, Summary, and PC visuals: the sized pool keeps real
       -- consumers (font quads read dimensions off borrows) honest without
       -- a second worker beside the stub.
-      imageAssets = SummaryAcceptanceFixture.sizedImagePool(),
+      imageAssets = SummaryAcceptanceFixture.sizedImagePool({ queue = assetPreparation, decoded = decoded }),
+      assetPreparation = assetPreparation,
+      decoded = decoded,
       uiManifest = FieldUiFixture.fieldStateManifest(),
       itemCatalog = ItemFixture.makeCatalog(),
       monCatalog = CatalogFixture.makeCatalog(),
@@ -137,7 +146,9 @@ local function boot(withCover)
       fieldEmoteModels = {
         exclamation = { kind = "static", batches = {}, materials = {} },
       },
-      fieldEffectAssets = { effects = terrain },
+      fieldEffectAssets = {
+        effects = terrain,
+      },
       fieldTerrainEffectController = FieldTerrainEffectController.new({
         effects = terrain,
         modelFactory = function()
@@ -184,6 +195,7 @@ local function boot(withCover)
           return {}
         end,
       },
+      fieldReflections = FieldReflections.new(),
       playerVisual = {
         spriteId = 0,
         drawRecord = function()
@@ -219,6 +231,7 @@ local function boot(withCover)
       viewport = viewport,
       camera = { zoom = 1 },
       transition = { fadeAlpha = 0 },
+      fishingHost = { updateFixed = function() end, notice = function() end },
       fieldEntranceIndicator = {
         status = function()
           return { visible = false }

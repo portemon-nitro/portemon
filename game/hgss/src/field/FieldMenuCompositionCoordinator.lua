@@ -36,6 +36,8 @@ local TimeOfDayProps = require("libs.hgss.src.presentation.TimeOfDayProps")
 local TrainerCardScreenState = require("game.hgss.src.field.TrainerCardScreenState")
 local OptionsScreenState = require("game.hgss.src.options.OptionsScreenState")
 local ApricornBoxScreenState = require("game.hgss.src.apricorn.ApricornBoxScreenState")
+local FieldEvolutionScene = require("game.hgss.src.field.FieldEvolutionScene")
+local FieldMoveCuePresenter = require("game.hgss.src.field.FieldMoveCuePresenter")
 local ApricornBoxAssetCache = require("libs.assets.src.ApricornBoxAssetCache")
 
 -- The audio-output sample rate of the production composition (the mixer and
@@ -161,11 +163,12 @@ function FieldMenuCompositionCoordinator:applicationDescriptors()
   end
   local function optionsFactory()
     -- The options factory stages one detached draft over the live record:
-    -- validation runs at Confirm through this coordinator, the app-wide
-    -- volume travels through the borrowed port, channel previews reach the
-    -- live sink, and the menu-local sample prints through its own dialogue
-    -- printer. A real volume port is required here; headless runtimes that
-    -- omit it cannot open the menu. The per-open presentation port resolves
+    -- validation runs at Confirm through this coordinator, the
+    -- installation-wide settings travel through the borrowed device port,
+    -- channel previews reach the live sink, and the menu-local sample
+    -- prints through its own dialogue printer. A real device port is
+    -- required here; headless runtimes that omit it cannot open the menu.
+    -- The per-open presentation port resolves
     -- only in presented mode; headless composition stays non-rendering but
     -- fully semantic.
     local coordinator = self
@@ -181,8 +184,8 @@ function FieldMenuCompositionCoordinator:applicationDescriptors()
     local canonicalOptions, invalid = PlayerData.validateOptions(liveOptions, validationContext)
     assert(canonicalOptions ~= nil, "the options application requires valid live player options: " .. tostring(invalid))
     assert(type(canonicalOptions) == "table")
-    local audioPreferences =
-      assert(runtime.audioPreferences, "the options application requires the app-wide volume port")
+    local devicePreferences =
+      assert(runtime.devicePreferences, "the options application requires the installation-wide device port")
     local uiManifest = assert(runtime.uiManifest, "the options application requires the field-UI manifest")
     local function measureDisplay()
       return runtime.presentationDisplay
@@ -252,9 +255,8 @@ function FieldMenuCompositionCoordinator:applicationDescriptors()
       end
       screen = OptionsScreenState.new({
         playerOptions = canonicalOptions,
-        volume = audioPreferences.read(),
+        devicePreferences = devicePreferences,
         preparePlayerOptions = prepare,
-        audioPreferences = audioPreferences,
         applyChannelMode = channelPreview,
         effect = playSequence,
         semantic = assert(uiManifest.options, "the options application requires the generated options section"),
@@ -429,6 +431,25 @@ function FieldMenuCompositionCoordinator:composeStartMenu(rememberedActionId)
   local function toggleRunningShoesLock()
     progression:toggleRunningShoesLock()
   end
+  -- Registered-item tabs answer touches over their whole tab, for as many
+  -- slots as the live Bag has filled.
+  local tabHitRects = {}
+  for slot, tab in
+    ipairs(assert(startMenuSection.registeredItems, "the field UI manifest must carry the registered-item tabs"))
+  do
+    local visual = tab.button.visual
+    tabHitRects[slot] = {
+      x = tab.button.anchor.x + visual.offset.x,
+      y = tab.button.anchor.y + visual.offset.y,
+      width = visual.rect.width,
+      height = visual.rect.height,
+    }
+  end
+  local bagService = assert(runtime.bagService, "the start menu tabs read the live Bag")
+  local function registeredCount()
+    return #bagService:registeredItems()
+  end
+  local registeredItems = { hitRects = tabHitRects, count = registeredCount }
   local runningShoes = {
     hitRect = assert(startMenuSection.runningShoes, "the field UI manifest must carry the Running Shoes toggle").hitRect,
     state = runningShoesState,
@@ -440,6 +461,7 @@ function FieldMenuCompositionCoordinator:composeStartMenu(rememberedActionId)
     rememberedActionId = rememberedActionId,
     effect = playMenuSequence,
     runningShoes = runningShoes,
+    registeredItems = registeredItems,
     measureDisplay = measureDisplay,
     overrides = startMenuOverrides,
   })
@@ -576,8 +598,20 @@ function FieldMenuCompositionCoordinator:composePartyMenu(cacheFs)
   local function placeLaneWarp(_, ref)
     return lane:placement(ref)
   end
+  -- The source fly warp is marked on the runtime before the lane warp
+  -- starts, so the world-swap commit randomizes the roamers and records the
+  -- raw arrival and departure identities. Teleport marks its own form for
+  -- the same randomization with its source identity preserved.
+  local function beginFlyWarp()
+    runtime:beginFlyWarp()
+  end
+  local function beginTeleportWarp()
+    runtime:beginTeleportWarp()
+  end
   local warps = {
     startWarp = startLaneWarp,
+    beginFlyWarp = beginFlyWarp,
+    beginTeleportWarp = beginTeleportWarp,
     warpDone = laneWarpDone,
     pendingError = lanePendingError,
     placement = placeLaneWarp,
@@ -603,6 +637,7 @@ function FieldMenuCompositionCoordinator:composePartyMenu(cacheFs)
   local function readLiveCamera()
     return assert(runtime.camera, "field move zooms need the live camera")
   end
+  local cutInPresenter = FieldMoveCuePresenter.new(runtime)
   local worldPorts = {
     actors = assert(runtime.actors, "the menu composition requires the actor manager"),
     events = assert(runtime.eventState, "the menu composition requires the event state"),
@@ -625,7 +660,9 @@ function FieldMenuCompositionCoordinator:composePartyMenu(cacheFs)
     -- The swap replaces the camera, so warp zooms read the live one.
     camera = readLiveCamera,
     screen = assert(runtime.screenFade, "field move covers need the screen fade"),
+    cutin = cutInPresenter,
     travel = assert(runtime.fieldTravel, "field moves record special spawns on the travel owner"),
+    followingMon = assert(runtime.followingMon, "Fly choreography requires the following-mon owner"),
   }
   -- The icon preparation binding belongs to the presentation lifetime
   -- and may postdate this composition: the closures resolve it per
@@ -637,7 +674,14 @@ function FieldMenuCompositionCoordinator:composePartyMenu(cacheFs)
     return binding.prepare(iconKeys)
   end
   local function cancelMenuIconPreparation()
-    local binding = assert(runtime._partyIconPreparation, "the menu composition requires its icon preparation binding")
+    -- The binding lifetime belongs to the presented resources. A screen disposed
+    -- after that lifetime retired has no icon interest left to cancel, so its
+    -- release is a no-op instead of a composition failure; opening a screen
+    -- still requires the live binding above.
+    local binding = runtime._partyIconPreparation
+    if binding == nil then
+      return
+    end
     binding.cancel()
   end
   -- The bag's semantic sound boundary and text cadence bind once at the
@@ -717,8 +761,50 @@ function FieldMenuCompositionCoordinator:composePartyMenu(cacheFs)
     local binding = assert(runtime._mailPreparation, "mail opens require the presented preparation binding")
     return binding.prepare(status)
   end
+  local FieldBattleCoordinator = require("game.hgss.src.field.FieldBattleCoordinator")
+  local function evolutionWorld()
+    return FieldBattleCoordinator.evolutionWorld(runtime)
+  end
+  local summaryContext = summaryContextProvider(runtime, summaryManifest)
+  local evolutionSceneCount = 0
+  local function makeEvolutionScene(request)
+    local binding = assert(runtime._evolutionPresentation, "evolution scenes require the presented preparation binding")
+    evolutionSceneCount = evolutionSceneCount + 1
+    local sceneId = "menu-evolution:" .. evolutionSceneCount
+    local lease = binding.acquire(sceneId)
+    local ok, scene = pcall(FieldEvolutionScene.new, {
+      request = request,
+      sceneId = sceneId,
+      assets = lease.assets,
+      audio = assert(runtime.audio, "evolution scenes voice through the composed field audio"),
+      monCatalog = assert(runtime.monCatalog, "evolution scenes borrow the shared mon catalog"),
+      splRandomState = lease.splRandomState,
+      summary = {
+        mons = assert(runtime.monService, "evolution Summary borrows the live mon service"),
+        manifest = summaryManifest,
+        measureDisplay = measureDisplay,
+        context = summaryContext,
+        readNavigation = readSummaryNavigation,
+        acquirePreparation = acquireSummaryPreparation,
+        effect = playBagSequence,
+        playCry = playSummaryCry,
+      },
+      measureDisplay = measureDisplay,
+      textSpeed = assert(
+        runtime.playerData and runtime.playerData.options.textSpeed,
+        "evolution reads the live text speed"
+      ),
+    })
+    if not ok then
+      lease.assets:dispose()
+      error(scene, 0)
+    end
+    return scene
+  end
   runtime.partyMenu = PartyMenuComposition.create({
     effect = playBagSequence,
+    evolutionWorld = evolutionWorld,
+    makeEvolutionScene = makeEvolutionScene,
     easyChatCatalog = assert(runtime.easyChatCatalog, "the menu composition requires the shared word catalog"),
     openEasyChat = openEasyChat,
     prepareMail = prepareMail,
@@ -726,9 +812,21 @@ function FieldMenuCompositionCoordinator:composePartyMenu(cacheFs)
     gameStats = assert(runtime.gameStats, "the menu composition requires the shared stats owner"),
     playCry = playSummaryCry,
     isCryFinished = isFieldCryFinished,
+    beginSurfMusic = runtime.audio ~= nil and function()
+      runtime.audio:beginSurfMusic()
+    end or nil,
+    commitSurfMusic = runtime.audio ~= nil and function()
+      runtime.audio:commitSurfMusic()
+    end or nil,
+    cancelSurfMusic = runtime.audio ~= nil and function()
+      runtime.audio:cancelSurfMusic()
+    end or nil,
+    processSoundplate = runtime.audio ~= nil and function()
+      runtime.audio:processSoundplate()
+    end or nil,
     textPolicyForOpen = textPolicyForOpen,
     summaryManifest = summaryManifest,
-    summaryContext = summaryContextProvider(runtime, summaryManifest),
+    summaryContext = summaryContext,
     dexMode = readLiveDexMode,
     readSummaryNavigation = readSummaryNavigation,
     acquireSummaryPreparation = acquireSummaryPreparation,
@@ -788,6 +886,9 @@ function FieldMenuCompositionCoordinator:menuPlayerPort()
   local function readFacing(_)
     return live().facing
   end
+  local function readPlayerAvatarMode(_)
+    return avatar:durableState()
+  end
   local function beginPlayerAction(_, action, advancement)
     return live():beginScriptedAction(action, advancement)
   end
@@ -803,22 +904,71 @@ function FieldMenuCompositionCoordinator:menuPlayerPort()
   local function playerMoving(_)
     return live():isScriptedMoving()
   end
+  local function pausePlayerAnimation(_)
+    return live():pauseTransitionAnimation()
+  end
+  local function resumePlayerAnimation(_)
+    return live():resumeTransitionAnimation()
+  end
   local function queuePlayerTransition(_, name)
     return avatar:queueTransition(name)
   end
   local function applyPlayerTransitions(_)
     return runtime:applyAvatarTransitions()
   end
+  local function setSurfBobbing(_, active)
+    return avatar:setSurfBobbing(active)
+  end
+  local function beginSurfMount(_, mountPosition)
+    local before = avatar:currentSpriteId()
+    avatar:beginSurfMount(mountPosition)
+    local spriteId = avatar:currentSpriteId()
+    if spriteId ~= before then
+      assert(runtime.playerVisual, "Surf mount staging requires the live player visual"):setAvatar(spriteId)
+    end
+  end
+  local function cancelSurfMount(_)
+    local before = avatar:currentSpriteId()
+    avatar:cancelSurfMount()
+    local spriteId = avatar:currentSpriteId()
+    if spriteId ~= before then
+      assert(runtime.playerVisual, "Surf mount cleanup requires the live player visual"):setAvatar(spriteId)
+    end
+  end
+  local function beginSurfDismount(_, mountPosition)
+    local before = avatar:currentSpriteId()
+    avatar:beginSurfDismount(mountPosition)
+    local spriteId = avatar:currentSpriteId()
+    if spriteId ~= before then
+      assert(runtime.playerVisual, "Surf dismount requires the live player visual"):setAvatar(spriteId)
+    end
+  end
+  local function cancelSurfDismount(_)
+    local before = avatar:currentSpriteId()
+    avatar:cancelSurfDismount()
+    local spriteId = avatar:currentSpriteId()
+    if spriteId ~= before then
+      assert(runtime.playerVisual, "Surf dismount cleanup requires the live player visual"):setAvatar(spriteId)
+    end
+  end
   return {
     position = readPosition,
     facing = readFacing,
+    avatarMode = readPlayerAvatarMode,
     beginScriptedAction = beginPlayerAction,
     advanceScriptedAction = advancePlayerAction,
     commitScriptedAction = commitPlayerAction,
     cancelScriptedMovement = cancelPlayerMovement,
     isScriptedMoving = playerMoving,
+    pauseTransitionAnimation = pausePlayerAnimation,
+    resumeTransitionAnimation = resumePlayerAnimation,
     queueAvatarTransition = queuePlayerTransition,
     applyAvatarTransitions = applyPlayerTransitions,
+    setSurfBobbing = setSurfBobbing,
+    beginSurfMount = beginSurfMount,
+    cancelSurfMount = cancelSurfMount,
+    beginSurfDismount = beginSurfDismount,
+    cancelSurfDismount = cancelSurfDismount,
   }
 end
 
@@ -877,11 +1027,14 @@ function FieldMenuCompositionCoordinator:menuFieldSources()
       rocketCostume = events:isFlagSet(flags.FLAG_SYS_ROCKET_COSTUME),
       safari = events:isFlagSet(flags.FLAG_SYS_SAFARI),
       palPark = events:isFlagSet(flags.FLAG_SYS_PAL_PARK),
+      bikeLocked = player:isBikeLocked(),
       surfEdge = MetatileBehavior.canSurfOnto(standing, behavior),
       facingWaterfall = behavior == MetatileBehavior.BEHAVIOR.WATERFALL,
       facingWhirlpool = behavior == MetatileBehavior.BEHAVIOR.WHIRLPOOL,
       climbTile = MetatileBehavior.isRockClimbInDirection(behavior, player.facing),
       headbuttTree = behavior == MetatileBehavior.BEHAVIOR.HEADBUTT,
+      fishingWater = MetatileBehavior.canFishFrom(standing, behavior),
+      bikeHostileGround = MetatileBehavior.isBikeHostileGround(standing),
       facingActor = facingActor,
     }
   end
@@ -983,11 +1136,15 @@ function FieldMenuCompositionCoordinator:composeAudio(cacheFs, restoredAudio)
       traversal = readAvatarTraversal,
       outputHost = runtime.audioOutput,
       channelMode = channelMode,
-      -- The presented field shares its preparation worker with the scene
-      -- and image owners; headless runtimes pass no queue and stay on the
-      -- synchronous-safe sample path.
+      -- The presented field shares its preparation queue and its resident
+      -- source boundary with the scene, image, message and collision owners;
+      -- headless runtimes borrow neither.
       assetPreparation = runtime.assetPreparation,
+      acquireSource = runtime.acquireSource,
     })
+    -- The composition itself owns the sink and the teardown of every voice and
+    -- active sample record, so the runtime keeps it beside the service.
+    runtime.audioComposition = audio
     runtime.audio = audio.service
     runtime.audioSink = audio.sink
     if audioService == nil then
@@ -1056,17 +1213,17 @@ local function composeDialogueLayout(boot)
 end
 
 -- The fixed-tick dialogue and signpost controllers over the shared layout.
--- The signpost window presents one 27x4-tile window: the single-window
--- lines shape the signpost controller captures is the first page of the
--- same paginated dialogue layout. The text-speed cadence is captured from
+-- Both controllers paginate the same dialogue layout: the signpost window
+-- presents one page at a time and advances on A/B, so multi-page trainer
+-- tips survive the title screen instead of dismissing on the first
+-- confirmation. The text-speed cadence is captured from
 -- the player options at construction, so an open request never queries
 -- options afterwards.
 ---@param runtime FieldRuntime
 ---@param boot table<string, unknown>
 local function composeDialogueHosts(runtime, boot)
   local function signpostLayout(formatted)
-    local result = boot.layoutMessage(formatted)
-    return { lines = (result.pages[1] or { lines = {} }).lines }
+    return boot.layoutMessage(formatted)
   end
   runtime.dialogue = FieldDialogueController.new({
     layout = boot.layoutMessage,

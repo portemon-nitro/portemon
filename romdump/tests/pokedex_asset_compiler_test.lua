@@ -71,6 +71,7 @@ local function textBindings()
       giratina_origin = { heightBankId = 814, weightBankId = 812 },
     },
     registrationAnnouncement = { bankId = 197, messageId = 871 },
+    registrationHeader = { bankId = 802, messageId = 144 },
   }
 end
 
@@ -100,6 +101,7 @@ local function fixtureManifest(catalog)
         information = { { chrome = "panel", layer = 0, x = 0, y = 0, priority = 0, paletteGroup = "panel" } },
         controls = {},
       },
+      layerPriorities = { information = { 0, 1, 2, 3 }, controls = { 2, 0, 1, 3 } },
       cells = { "panel-cell" },
       sprites = { "panel-sprite" },
       windows = { "body-window" },
@@ -114,11 +116,11 @@ local function fixtureManifest(catalog)
   local pictures = { backYOffset = {} }
   pictures.backYOffset[MonCache.portraitSelector("custom.alpha", 0, "male", false, "back")] = 4
   return {
-    schema = "g4-pokedex-assets-v2",
+    schema = "g4-pokedex-assets-v9",
     versionId = "heartgold",
     fonts = { body = 0, header = 4 },
     pages = pages,
-    chrome = { panel = { path = "assets/generated/pokedex/panel.png", width = 64, height = 64 } },
+    chrome = { panel = { path = "assets/generated/pokedex/panel.g4im", width = 64, height = 64 } },
     cells = {
       ["panel-cell"] = {
         bounds = { x = 0, y = 0, width = 16, height = 16 },
@@ -169,6 +171,10 @@ local function fixtureManifest(catalog)
         background = rgba(0, 0, 0, 0),
         align = "left",
         paletteGroup = "panel",
+        printX = 0,
+        printY = 0,
+        lineAdvance = 16,
+        textRole = "body-window",
       },
       ["header-window"] = {
         pane = "information",
@@ -183,6 +189,10 @@ local function fixtureManifest(catalog)
         background = rgba(0, 0, 0, 0),
         align = "center",
         paletteGroup = "panel",
+        printX = 64,
+        printY = 0,
+        lineAdvance = 16,
+        textRole = "header-window",
       },
     },
     sprites = {
@@ -206,7 +216,14 @@ local function fixtureManifest(catalog)
       },
     },
     pictures = pictures,
-    footprints = { ["custom.alpha"] = { chrome = "panel", source = { x = 0, y = 0, width = 16, height = 16 } } },
+    footprints = {
+      ["custom.alpha"] = {
+        chrome = "panel",
+        source = { x = 0, y = 0, width = 16, height = 16 },
+        anchorX = -8,
+        anchorY = -8,
+      },
+    },
     areaMaps = {
       johto = {
         role = "map",
@@ -230,6 +247,20 @@ local function fixtureManifest(catalog)
       spots = { { x = 1, y = 2 }, { x = 3, y = 4 }, { x = 5, y = 6 }, { x = 7, y = 8 } },
       secondFrameXOffset = -14,
     },
+    dexModeLabel = {
+      johto = "panel",
+      national = "panel",
+      x = 40,
+      y = 24,
+      locked = { role = "panel", x = 24, y = 120, width = 208, height = 16 },
+    },
+    numberAtlas = (function()
+      local row = {}
+      for index = 1, 10 do
+        row[index] = "panel"
+      end
+      return { marker = "panel", caught = row, seen = row, count = row, digits = 10 }
+    end)(),
     text = catalog.textBindings,
   }
 end
@@ -271,6 +302,13 @@ function T.missing_cell_header_font_map_and_binding_fail_publication()
   Assert.isNil(
     PokedexAssetSchema.validateManifest(noMap, catalog),
     "a manifest missing a regional map must not validate"
+  )
+
+  local noCountDigits = fixtureManifest(catalog)
+  noCountDigits.numberAtlas.count = nil
+  Assert.isNil(
+    PokedexAssetSchema.validateManifest(noCountDigits, catalog),
+    "a manifest missing the count-font digit row must not validate"
   )
 
   local noBinding = fixtureManifest(catalog)
@@ -588,10 +626,20 @@ end
 -- tables are the sole native-identity owners; the manifest carries only
 -- generated roles.
 local CONTRACTED_WINDOWS = {
+  "grid.seen-caption",
+  "grid.caught-caption",
   "grid.seen-count",
   "grid.caught-count",
+  "grid.info-label",
   "grid.selected-number",
   "grid.selected-name",
+  "grid.category",
+  "grid.flavor",
+  "grid.height-mark",
+  "grid.height",
+  "grid.weight-mark",
+  "grid.weight",
+  "grid.name-bar",
   "entry.species-name",
   "entry.dex-number",
   "entry.category",
@@ -600,7 +648,13 @@ local CONTRACTED_WINDOWS = {
   "entry.weight",
   "search.criteria",
   "search.feedback",
+  "search.feedback-detail",
   "search.results",
+  "search.button-run",
+  "search.button-reset",
+  "search.button-back",
+  "search.button-ok",
+  "search.button-cancel",
   "area.time",
   "area.location",
   "size.title",
@@ -614,7 +668,9 @@ local CONTRACTED_WINDOWS = {
   "registration.species-name",
   "registration.category",
   "registration.flavor",
+  "registration.mark-height",
   "registration.height",
+  "registration.mark-weight",
   "registration.weight",
 }
 
@@ -642,25 +698,65 @@ function T.producer_page_layers_cover_every_required_role()
   end
 end
 
--- Native scroll state: the grid page depicts the scrolled entry view, where
--- SUB BG0 sits on its cleared half, so the grid information pane carries no
--- opaque layer-0 composition over the layer-1 text windows. The windowless
--- cover keeps the loaded dial art.
-function T.producer_grid_information_layer_matches_scrolled_native_state()
+-- Search setup clears MAIN0 and SUB0. Results keep the grid footer/count
+-- layers and SUB2 criteria plane, without restoring either cover plane.
+function T.producer_results_keep_search_summary_without_cover_planes()
   local PokedexSources = assert(require("romdump.src.config.PokedexSources"))
-  local function bindsInformationLayer0(role)
+  local function layer(role, pane, layerIndex)
     for _, entry in ipairs(assert(PokedexSources.pageLayers[role], "the source map must bind " .. role)) do
-      if entry.pane == "information" and entry.layer == 0 then
-        return true
+      if entry.pane == pane and entry.layer == layerIndex then
+        return entry
       end
     end
-    return false
+    return nil
   end
-  Assert.isFalse(
-    bindsInformationLayer0("grid"),
-    "the grid information pane carries no foreground composition over its layer-1 text windows"
+  local cover = assert(layer("cover", "information", 0), "the cover binds its native scroll plane")
+  local grid = assert(layer("grid", "information", 0), "the grid binds its native scroll plane")
+  Assert.equal(grid.char, cover.char, "cover and grid share the scroll-plane character")
+  Assert.equal(grid.screen, cover.screen, "cover and grid share the scroll-plane tilemap")
+  Assert.equal(grid.scroll, "cover", "the grid scroll plane follows the published cover offset")
+  Assert.isNil(layer("results", "information", 0), "results leave the cleared SUB0 plane blank")
+  Assert.isNil(layer("results", "controls", 0), "results leave the cleared MAIN0 cover art blank")
+  local criteria = assert(layer("results", "information", 2), "results retain the search criteria layer")
+  Assert.equal(criteria.char, 58, "the criteria layer uses the search character data")
+  Assert.equal(criteria.screen, 60, "the criteria layer keeps the search summary tilemap")
+  local bottomCriteria = assert(
+    layer("search.criteria", "controls", 2),
+    "the criteria page binds its lower-screen background"
   )
-  Assert.isTrue(bindsInformationLayer0("cover"), "the windowless cover keeps its native foreground art")
+  local resultDetails = assert(layer("results", "information", 3), "results retain their entry details plane")
+  Assert.equal(resultDetails.screenSummary, bottomCriteria.screen, "the return tile copies the lower-screen criteria map")
+  Assert.equal(resultDetails.charSummary, bottomCriteria.char, "the return tile uses the lower-screen character data")
+  Assert.equal(resultDetails.paletteSummary, bottomCriteria.palette, "the return tile uses the lower-screen palette")
+  local footer = assert(layer("results", "controls", 2), "results retain their button footer")
+  Assert.isNil(footer.scroll, "the result footer stays fixed while cover planes remain cleared")
+  local numberStrip = assert(layer("results", "controls", 3), "results retain their number strip")
+  Assert.equal(numberStrip.char, 3, "results retain the list number strip")
+  Assert.isNil(layer("grid", "information", 2), "the ordinary grid does not carry search summary art")
+end
+
+-- Grid browsing still shares the cover scroll plane; search results do
+-- not, because retail clears MAIN0 and SUB0 when the search page opens.
+-- The results retention case above already proves the shared cover/grid
+-- plane alongside the cleared results planes, so no separate scroll-plane
+-- test is needed.
+
+-- The size weight caption belongs to MAIN window 8, and the compare
+-- side labels occupy three-tile MAIN windows 8/9. Their pane and print
+-- origins are observable layout, not interchangeable text slots.
+function T.producer_entry_windows_keep_native_panes_and_print_origins()
+  local PokedexSources = assert(require("romdump.src.config.PokedexSources"))
+  local weight = assert(PokedexSources.windows["size.caption-weight"], "the size page carries its weight caption")
+  Assert.equal(weight.pane, "controls", "the weight caption paints on the main scale pane")
+  Assert.equal(weight.x, 80, "the weight caption keeps its native column")
+  Assert.equal(weight.y, 8, "the weight caption keeps its native row")
+  for _, role in ipairs({ "forms.compare-label-left", "forms.compare-label-right" }) do
+    local window = assert(PokedexSources.windows[role], "the comparison carries its side label")
+    Assert.equal(window.pane, "controls", "the comparison side label paints on the main pane")
+    Assert.equal(window.y, 160, "the comparison side label starts at the native three-tile window")
+    Assert.equal(window.height, 24, "the comparison side label keeps its native window height")
+    Assert.equal(window.printY, 4, "the comparison side label keeps its native print offset")
+  end
 end
 
 -- Native area view: SetupScreen case 1 loads the area graphics and
@@ -696,6 +792,27 @@ function T.producer_area_information_layer_carries_pannable_map_behind_windows()
   Assert.equal(priorities.controls[3], 3, "the area controls layer 3 keeps its native priority")
 end
 
+-- Native area unknown banner: ShowAreaUnknownBanner draws BG cell 23
+-- (NSCR 88, 20x4 tiles) at tile (10,11) on SUB BG3 behind the unknown
+-- text window, so the unknown label never floats over the bare text
+-- plane when the area list is empty.
+function T.producer_area_unknown_banner_composes_over_the_text_plane()
+  local PokedexSources = assert(require("romdump.src.config.PokedexSources"))
+  local textPlane = nil
+  for _, entry in ipairs(assert(PokedexSources.pageLayers["entry.area"], "the source map must bind entry.area")) do
+    if entry.pane == "information" and entry.layer == 3 then
+      textPlane = entry
+    end
+  end
+  Assert.notNil(textPlane, "the area information pane binds its layer-3 text plane")
+  Assert.equal(textPlane.screen, 84, "the unknown banner builds on the native text screen")
+  local banner = assert(textPlane.unknownCells, "the text plane names its unknown banner cells")
+  Assert.equal(#banner, 1, "the unknown banner is a single cell patch")
+  Assert.equal(banner[1].screen, 88, "the unknown banner stages the native banner screen")
+  Assert.equal(banner[1].x, 10, "the unknown banner starts at the native tile column")
+  Assert.equal(banner[1].y, 11, "the unknown banner starts at the native tile row")
+end
+
 function T.producer_window_inventory_covers_contracted_text_slots()
   local PokedexSources = assert(require("romdump.src.config.PokedexSources"))
   Assert.notNil(PokedexSources.windows, "the producer must publish its window inventory")
@@ -716,6 +833,67 @@ end
 -- alignment and text palette slot of the native window template that
 -- draws it, not a placeholder rect.
 local NATIVE_WINDOWS = {
+  -- Search bottom buttons (templates 17-19, MAIN BG1): the window
+  -- tiles travel in the sliding button cell settled at tile y20, so the
+  -- inventory carries the settled screen rect (cell y160 plus the
+  -- template y8), not the VRAM template origin. Window 17 (x8) shows
+  -- the reset/OK label, window 18 (x96) the run label, window 19 (x184)
+  -- the back/cancel label.
+  ["search.button-run"] = {
+    pane = "controls",
+    layer = 1,
+    x = 96,
+    y = 168,
+    width = 64,
+    height = 16,
+    font = 4,
+    align = "center",
+    paletteGroup = "window-4",
+  },
+  ["search.button-reset"] = {
+    pane = "controls",
+    layer = 1,
+    x = 8,
+    y = 168,
+    width = 64,
+    height = 16,
+    font = 4,
+    align = "center",
+    paletteGroup = "window-4",
+  },
+  ["search.button-back"] = {
+    pane = "controls",
+    layer = 1,
+    x = 184,
+    y = 168,
+    width = 64,
+    height = 16,
+    font = 4,
+    align = "center",
+    paletteGroup = "window-4",
+  },
+  ["search.button-ok"] = {
+    pane = "controls",
+    layer = 1,
+    x = 8,
+    y = 168,
+    width = 64,
+    height = 16,
+    font = 4,
+    align = "center",
+    paletteGroup = "window-4",
+  },
+  ["search.button-cancel"] = {
+    pane = "controls",
+    layer = 1,
+    x = 184,
+    y = 168,
+    width = 64,
+    height = 16,
+    font = 4,
+    align = "center",
+    paletteGroup = "window-4",
+  },
   ["grid.seen-count"] = {
     pane = "controls",
     layer = 0,
@@ -741,9 +919,9 @@ local NATIVE_WINDOWS = {
   ["grid.selected-number"] = {
     pane = "information",
     layer = 1,
-    x = 120,
+    x = 121,
     y = 24,
-    width = 32,
+    width = 31,
     height = 16,
     font = 4,
     align = "left",
@@ -760,6 +938,116 @@ local NATIVE_WINDOWS = {
     align = "left",
     paletteGroup = "window-0",
   },
+  ["grid.seen-caption"] = {
+    pane = "controls",
+    layer = 0,
+    x = 16,
+    y = 72,
+    width = 96,
+    height = 16,
+    font = 0,
+    align = "right",
+    paletteGroup = "window-9",
+  },
+  ["grid.caught-caption"] = {
+    pane = "controls",
+    layer = 0,
+    x = 144,
+    y = 72,
+    width = 96,
+    height = 16,
+    font = 0,
+    align = "right",
+    paletteGroup = "window-9",
+  },
+  ["grid.info-label"] = {
+    pane = "information",
+    layer = 1,
+    x = 16,
+    y = 0,
+    width = 64,
+    height = 16,
+    font = 4,
+    align = "left",
+    paletteGroup = "window-2",
+  },
+  ["grid.category"] = {
+    pane = "information",
+    layer = 1,
+    x = 104,
+    y = 40,
+    width = 140,
+    height = 16,
+    font = 4,
+    align = "right",
+    paletteGroup = "window-0",
+  },
+  ["grid.flavor"] = {
+    pane = "information",
+    layer = 1,
+    x = 16,
+    y = 136,
+    width = 224,
+    height = 48,
+    font = 0,
+    align = "center",
+    paletteGroup = "window-1",
+  },
+  ["grid.height-mark"] = {
+    pane = "information",
+    layer = 1,
+    x = 144,
+    y = 88,
+    width = 40,
+    height = 16,
+    font = 0,
+    align = "center",
+    paletteGroup = "window-2",
+  },
+  ["grid.height"] = {
+    pane = "information",
+    layer = 1,
+    x = 188,
+    y = 88,
+    width = 64,
+    height = 16,
+    font = 0,
+    align = "left",
+    paletteGroup = "window-2",
+  },
+  ["grid.weight-mark"] = {
+    pane = "information",
+    layer = 1,
+    x = 144,
+    y = 104,
+    width = 40,
+    height = 16,
+    font = 0,
+    align = "center",
+    paletteGroup = "window-2",
+  },
+  ["grid.weight"] = {
+    pane = "information",
+    layer = 1,
+    x = 188,
+    y = 104,
+    width = 64,
+    height = 16,
+    font = 0,
+    align = "left",
+    paletteGroup = "window-2",
+  },
+  ["grid.name-bar"] = {
+    pane = "controls",
+    layer = 1,
+    x = 80,
+    y = 128,
+    width = 88,
+    height = 16,
+    font = 0,
+    align = "center",
+    paletteGroup = "window-0",
+  },
   ["entry.species-name"] = {
     pane = "information",
     layer = 1,
@@ -774,9 +1062,9 @@ local NATIVE_WINDOWS = {
   ["entry.dex-number"] = {
     pane = "information",
     layer = 1,
-    x = 120,
+    x = 121,
     y = 24,
-    width = 32,
+    width = 31,
     height = 16,
     font = 4,
     align = "left",
@@ -787,7 +1075,7 @@ local NATIVE_WINDOWS = {
     layer = 1,
     x = 104,
     y = 40,
-    width = 144,
+    width = 140,
     height = 16,
     font = 4,
     align = "right",
@@ -801,7 +1089,7 @@ local NATIVE_WINDOWS = {
     width = 224,
     height = 48,
     font = 0,
-    align = "left",
+    align = "center",
     paletteGroup = "window-1",
   },
   ["entry.height"] = {
@@ -841,9 +1129,20 @@ local NATIVE_WINDOWS = {
     pane = "information",
     layer = 1,
     x = 16,
-    y = 152,
+    y = 158,
     width = 224,
-    height = 40,
+    height = 16,
+    font = 0,
+    align = "center",
+    paletteGroup = "window-2",
+  },
+  ["search.feedback-detail"] = {
+    pane = "information",
+    layer = 1,
+    x = 16,
+    y = 174,
+    width = 224,
+    height = 16,
     font = 0,
     align = "center",
     paletteGroup = "window-2",
@@ -999,7 +1298,18 @@ local NATIVE_WINDOWS = {
     width = 224,
     height = 48,
     font = 0,
-    align = "left",
+    align = "block-center",
+    paletteGroup = "window-1",
+  },
+  ["registration.mark-height"] = {
+    pane = "information",
+    layer = 1,
+    x = 144,
+    y = 88,
+    width = 40,
+    height = 16,
+    font = 0,
+    align = "center",
     paletteGroup = "window-1",
   },
   ["registration.height"] = {
@@ -1011,6 +1321,17 @@ local NATIVE_WINDOWS = {
     height = 16,
     font = 0,
     align = "left",
+    paletteGroup = "window-1",
+  },
+  ["registration.mark-weight"] = {
+    pane = "information",
+    layer = 1,
+    x = 144,
+    y = 104,
+    width = 40,
+    height = 16,
+    font = 0,
+    align = "center",
     paletteGroup = "window-1",
   },
   ["registration.weight"] = {
@@ -1036,6 +1357,10 @@ function T.producer_windows_match_native_templates()
     end
   end
 end
+
+-- Count-window print origins and palette slots are covered by the
+-- table-driven NATIVE_WINDOWS oracle below; no separate count-window test
+-- is needed.
 
 -- Native sprite bindings: every page binds exactly the OBJ cell/animation
 -- families its screen setup loads, never a nearest-member approximation.
@@ -1086,7 +1411,36 @@ end
 -- arrows, scrollbars, tab cursors, digits, type/footprint/mon-picture art
 -- and language icons all vary art, position, or visibility by live
 -- state, so no static anchor can place them.
+local LIST_TRACK = {
+  [14] = {
+    [5] = { x = 242, y = 76, pane = "controls" },
+  },
+}
+
 local NATIVE_SPRITE_ANCHORS = {
+  grid = LIST_TRACK,
+  results = LIST_TRACK,
+  -- Search criteria and editor pages create no scrollbar rail: native
+  -- CreateSearchSprites builds menu, feedback, body-type and icon
+  -- sprites only, so the list rail anchor stays grid/results-only.
+  ["search.criteria"] = {},
+  ["search.order"] = {},
+  ["search.name"] = {},
+  ["search.type"] = {},
+  ["search.height"] = {},
+  ["search.weight"] = {},
+  ["search.area"] = {},
+  ["entry.area"] = {
+    [14] = {
+      [27] = { x = 32, y = 108, pane = "controls" },
+      [64] = { x = 242, y = 96, pane = "controls" },
+    },
+  },
+  ["entry.forms"] = {
+    [14] = {
+      [64] = { x = 242, y = 64, pane = "controls" },
+    },
+  },
   ["search.shape"] = {
     [74] = {
       [1] = { x = 32, y = 56, pane = "controls" },
@@ -1149,6 +1503,258 @@ function T.producer_static_sprites_carry_authored_screen_anchors()
     end
   end
   Assert.equal(anchored, wanted, "the anchor map binds exactly the verified static subset")
+end
+
+-- Native popup print slots: every registration window carries the exact
+-- template rect, the local print origin inside that rect, the source line
+-- advance, the message role the lookup resolves, and the source ink
+-- triple behind its native print (NCLR member 18, template palette bank,
+-- MAKE_TEXT_COLOR foreground/shadow indices from the popup print calls,
+-- all (2,1,0)). The bank RGB triples resolve to the pinned NCLR bytes
+-- end to end (bank 0 fg index 2 = (214,222,222), shadow index 1 =
+-- (90,90,90); bank 1 fg (90,90,90), shadow (181,181,181); bank 2 fg
+-- (255,255,255), shadow (90,90,90)); the ROM conformance suite pins the
+-- resolved bytes against its independent NCLR decode.
+local POPUP_PRINT_ORACLE = {
+  ["registration.header"] = {
+    x = 16,
+    y = 0,
+    width = 224,
+    height = 16,
+    printX = 112,
+    printY = 0,
+    align = "center",
+    font = 4,
+    ink = { member = 18, bank = 2, fg = 2, sh = 1 },
+  },
+  ["registration.dex-number"] = {
+    x = 120,
+    y = 24,
+    width = 32,
+    height = 16,
+    printX = 1,
+    printY = 0,
+    align = "left",
+    font = 4,
+    ink = { member = 18, bank = 0, fg = 2, sh = 1 },
+  },
+  ["registration.species-name"] = {
+    x = 152,
+    y = 24,
+    width = 72,
+    height = 16,
+    printX = 0,
+    printY = 0,
+    align = "left",
+    font = 4,
+    ink = { member = 18, bank = 0, fg = 2, sh = 1 },
+  },
+  ["registration.category"] = {
+    x = 104,
+    y = 40,
+    width = 144,
+    height = 16,
+    printX = 140,
+    printY = 0,
+    align = "right",
+    font = 4,
+    ink = { member = 18, bank = 0, fg = 2, sh = 1 },
+  },
+  ["registration.flavor"] = {
+    x = 16,
+    y = 136,
+    width = 224,
+    height = 48,
+    align = "block-center",
+    font = 0,
+    ink = { member = 18, bank = 1, fg = 2, sh = 1 },
+  },
+  ["registration.mark-height"] = {
+    x = 144,
+    y = 88,
+    width = 40,
+    height = 16,
+    printX = 20,
+    printY = 0,
+    align = "center",
+    font = 0,
+    ink = { member = 18, bank = 1, fg = 2, sh = 1 },
+  },
+  ["registration.height"] = {
+    x = 184,
+    y = 88,
+    width = 64,
+    height = 16,
+    printX = 4,
+    printY = 0,
+    align = "left",
+    font = 0,
+    ink = { member = 18, bank = 1, fg = 2, sh = 1 },
+  },
+  ["registration.mark-weight"] = {
+    x = 144,
+    y = 104,
+    width = 40,
+    height = 16,
+    printX = 20,
+    printY = 0,
+    align = "center",
+    font = 0,
+    ink = { member = 18, bank = 1, fg = 2, sh = 1 },
+  },
+  ["registration.weight"] = {
+    x = 184,
+    y = 104,
+    width = 64,
+    height = 16,
+    printX = 4,
+    printY = 0,
+    align = "left",
+    font = 0,
+    ink = { member = 18, bank = 1, fg = 2, sh = 1 },
+  },
+}
+
+function T.producer_windows_carry_source_resolved_print_geometry()
+  local PokedexSources = assert(require("romdump.src.config.PokedexSources"))
+  for key, expected in pairs(POPUP_PRINT_ORACLE) do
+    local record = assert(PokedexSources.windows[key], "the window inventory must declare " .. key)
+    for _, field in ipairs({ "x", "y", "width", "height", "font" }) do
+      Assert.equal(record[field], expected[field], key .. " carries its native template " .. field)
+    end
+    Assert.equal(record.align, expected.align, key .. " carries its native alignment")
+    local ink = assert(record.ink, key .. " names its source ink triple")
+    Assert.equal(ink.member, expected.ink.member, key .. " resolves through its engine palette member")
+    Assert.equal(ink.bank, expected.ink.bank, key .. " resolves through its template palette bank")
+    Assert.equal(ink.fg, expected.ink.fg, key .. " resolves its print foreground index")
+    Assert.equal(ink.sh, expected.ink.sh, key .. " resolves its print shadow index")
+    Assert.equal(record.background.a, 0, key .. " keeps the transparent cleared background")
+    if expected.printX ~= nil then
+      Assert.equal(record.printX, expected.printX, key .. " carries its native print origin x")
+      Assert.equal(record.printY, expected.printY, key .. " carries its native print origin y")
+    else
+      Assert.isTrue(
+        type(record.printX) == "number" and record.printX % 1 == 0,
+        key .. " carries an integer print origin x"
+      )
+      Assert.isTrue(
+        type(record.printY) == "number" and record.printY % 1 == 0,
+        key .. " carries an integer print origin y"
+      )
+    end
+    Assert.isTrue(
+      type(record.lineAdvance) == "number" and record.lineAdvance % 1 == 0 and record.lineAdvance > 0,
+      key .. " carries its source line advance"
+    )
+    Assert.isTrue(
+      type(record.textRole) == "string" and record.textRole ~= "",
+      key .. " names the message role its text resolves"
+    )
+  end
+end
+
+function T.manifest_windows_require_resolved_print_geometry()
+  local PokedexAssetSchema = requireProduction()
+  local catalog = fixtureCatalog()
+  for _, field in ipairs({ "printX", "printY", "lineAdvance", "textRole" }) do
+    local bad = fixtureManifest(catalog)
+    bad.windows["body-window"][field] = nil
+    Assert.isNil(
+      PokedexAssetSchema.validateManifest(bad, catalog),
+      "a window without " .. field .. " must not validate"
+    )
+  end
+  -- The native multiline flavor block centers on its widest line, so the
+  -- staged contract accepts the block-center alignment mode.
+  local blockCenter = fixtureManifest(catalog)
+  blockCenter.windows["body-window"].printX = 0
+  blockCenter.windows["body-window"].printY = 0
+  blockCenter.windows["body-window"].lineAdvance = 16
+  blockCenter.windows["body-window"].textRole = "body-window"
+  blockCenter.windows["body-window"].align = "block-center"
+  Assert.notNil(
+    PokedexAssetSchema.validateManifest(blockCenter, catalog),
+    "a window with resolved print geometry and block-center alignment validates"
+  )
+end
+
+-- The list details background resolves by selected language against the
+-- native game language: 20 for the native entry, 21 for the acquired
+-- foreign entry, and 22 for the empty slot past the list length. The
+-- producer must bind all three tilemaps on the grid and results
+-- information layer 3 instead of selecting one by dump language.
+function T.producer_list_details_bind_native_foreign_and_empty_tilemaps()
+  local PokedexSources = assert(require("romdump.src.config.PokedexSources"))
+  local function detailMembers(role)
+    local members = {}
+    for _, entry in ipairs(assert(PokedexSources.pageLayers[role], "the source map must bind " .. role)) do
+      if entry.pane == "information" and entry.layer == 3 then
+        for _, field in ipairs({ "screen", "screenJapanese", "screenForeign", "screenEmpty" }) do
+          if type(entry[field]) == "number" then
+            members[#members + 1] = entry[field]
+          end
+        end
+        if type(entry.variants) == "table" then
+          for _, member in pairs(entry.variants) do
+            if type(member) == "number" then
+              members[#members + 1] = member
+            end
+          end
+        end
+      end
+    end
+    return members
+  end
+  local function hasMember(members, member)
+    for _, bound in ipairs(members) do
+      if bound == member then
+        return true
+      end
+    end
+    return false
+  end
+  for _, role in ipairs({ "grid", "results" }) do
+    local members = detailMembers(role)
+    Assert.isTrue(hasMember(members, 20), role .. " binds the native details tilemap")
+    Assert.isTrue(hasMember(members, 21), role .. " binds the foreign details tilemap")
+    Assert.isTrue(hasMember(members, 22), role .. " binds the empty details tilemap")
+  end
+end
+
+-- The single observed form replaces the exact NSCR 100 tile block on the
+-- forms page: the producer must bind member 100 alongside the base
+-- 95/96/97 maps instead of staging only the multi-form art.
+function T.producer_forms_bind_the_single_observed_form_patch()
+  local PokedexSources = assert(require("romdump.src.config.PokedexSources"))
+  local members = {}
+  for _, entry in ipairs(assert(PokedexSources.pageLayers["entry.forms"], "the source map must bind entry.forms")) do
+    for _, field in ipairs({ "screen", "screenPatch", "patch" }) do
+      if type(entry[field]) == "number" then
+        members[#members + 1] = entry[field]
+      end
+    end
+    if type(entry.variants) == "table" then
+      for _, member in pairs(entry.variants) do
+        if type(member) == "number" then
+          members[#members + 1] = member
+        end
+      end
+    end
+    if type(entry.patches) == "table" then
+      for _, patch in ipairs(entry.patches) do
+        if type(patch) == "table" and type(patch.screen) == "number" then
+          members[#members + 1] = patch.screen
+        end
+      end
+    end
+  end
+  local found = false
+  for _, member in ipairs(members) do
+    if member == 100 then
+      found = true
+    end
+  end
+  Assert.isTrue(found, "entry.forms binds the single-form member 100 patch")
 end
 
 return { tests = T }

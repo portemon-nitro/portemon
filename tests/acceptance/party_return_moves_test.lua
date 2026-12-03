@@ -12,14 +12,16 @@
 
 local Errors = require("libs.errors.src.Errors")
 local Assert = require("tests.support.Assert")
-local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local RomSourcePath = require("tests.rom.support.RomSourcePath")
 local NavigationFacts = require("tests.rom.support.NavigationFacts")
 local AcceptanceHarness = require("tests.acceptance.support.AcceptanceHarness")
 local OpeningLifecycle = require("tests.acceptance.support.OpeningLifecycle")
 local FieldMovePolicy = require("libs.hgss.src.field.FieldMovePolicy")
 local FieldMoveRuntime = require("libs.hgss.src.field.FieldMoveRuntime")
+local FieldMoveContext = require("game.hgss.src.field.FieldMoveContext")
 local FieldMoveWorld = require("game.hgss.src.field.FieldMoveWorld")
+local FieldMoveCuePresenter = require("game.hgss.src.field.FieldMoveCuePresenter")
 local FieldMoveTask = require("libs.hgss.src.script.tasks.FieldMoveTask")
 local PartyActions = require("libs.hgss.src.field.PartyActions")
 local MailActions = require("libs.hgss.src.field.MailActions")
@@ -28,12 +30,27 @@ local PartyMenuFlow = require("game.hgss.src.field.PartyMenuFlow")
 local PartyCache = require("libs.assets.src.PartyCache")
 local PcCache = require("libs.assets.src.PcCache")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
+local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
+
+local CHERRYGROVE_FLYPOINT_FLAG = assert(FieldScriptSymbols.flagsByName.FLAG_SYS_FLYPOINT_CHERRYGROVE)
+
+local function liveCutInPresenter(game)
+  return FieldMoveCuePresenter.new(game.runtime, function(cue, id)
+    cue:admitCutIn(id)
+  end)
+end
 
 local T = {
   metadata = {
     capabilities = { "rom_dump" },
     derivedAssets = {
       "field-runtime",
+      "pokegear:global",
+      "audio-bank:152",
+      "audio-catalog:global",
+      "audio-bank:1",
+      "audio-bank:16",
+      "audio-bank:74",
       "audio-bank:702",
       "audio-bank:709",
       "audio-bank:728",
@@ -44,11 +61,13 @@ local T = {
       "map-data:47",
       "map-data:48",
       "map-data:60",
+      "map-data:67",
       "map-data:134",
       "map-data:176",
       "map:33",
       "map:48",
       "map:60",
+      "map:67",
       "map:134",
       "map:176",
     },
@@ -71,7 +90,7 @@ local function withGame(fn, map)
   local versionId = AcceptanceHarness.defaultVersion()
   local romFs, romSource = RomSourcePath.openReader(versionId)
   assert(romFs, tostring(romSource))
-  local facts = NavigationFacts.discover(CacheFs.forVersion(versionId), romFs)
+  local facts = NavigationFacts.discover(GeneratedCacheFixture.reader(versionId), romFs)
   romFs:close()
   romSource:release()
   -- Route 46 boots fresh at its own default spawn a short walk from the
@@ -139,8 +158,14 @@ local function livePlayerPort(game)
     local player = live()
     return { fieldX = player.fieldX, fieldZ = player.fieldZ, worldY = player.worldY }
   end
+  function port:renderPositionInto(out, scale)
+    return live():renderPositionInto(out, scale)
+  end
   function port:facing()
     return live().facing
+  end
+  function port:avatarMode()
+    return avatar:status().durableState
   end
   function port:beginScriptedAction(action, advancement)
     return live():beginScriptedAction(action, advancement)
@@ -154,6 +179,12 @@ local function livePlayerPort(game)
   function port:cancelScriptedMovement()
     return live():cancelScriptedMovement()
   end
+  function port:pauseTransitionAnimation()
+    return live():pauseTransitionAnimation()
+  end
+  function port:resumeTransitionAnimation()
+    return live():resumeTransitionAnimation()
+  end
   function port:isScriptedMoving()
     return live():isScriptedMoving()
   end
@@ -166,6 +197,34 @@ local function livePlayerPort(game)
   return port
 end
 
+-- The field-move warp port over one menu-lane maps service, with the same
+-- shape the production menu composition binds: the lane owns the warp
+-- lifecycle and the runtime owns the source fly-warp mark and the live map.
+local function returnWarpsPort(game, lane)
+  local runtime = game.runtime
+  return {
+    startWarp = function(_, target)
+      lane:setSourceMap(assert(runtime.runtimeMap, "return warps require the active map"))
+      return lane:startWarp(target)
+    end,
+    beginFlyWarp = function()
+      runtime:beginFlyWarp()
+    end,
+    beginTeleportWarp = function()
+      runtime:beginTeleportWarp()
+    end,
+    warpDone = function()
+      return lane:warpDone()
+    end,
+    pendingError = function()
+      return lane:pendingError()
+    end,
+    placement = function(_, ref)
+      return lane:placement(ref)
+    end,
+  }
+end
+
 -- Menu-lane maps service: menu-origin returns cover the swap with the
 -- move's own screen fade. It borrows the live transition/loader and the
 -- current source map; callers rebuild it after any map change. Production
@@ -173,22 +232,26 @@ end
 local function menuLaneWarps(game)
   local runtime = game.runtime
   local MapsService = require("libs.hgss.src.script.ScriptMapsService")
-  return MapsService.new({
-    transition = assert(runtime.transition, "live transition required"),
-    loader = assert(runtime.mapLoader, "live map loader required"),
-    sourceMap = assert(runtime.runtimeMap, "live source map required"),
-    screen = assert(runtime.screenFade, "live screen fade required"),
-  })
+  return returnWarpsPort(
+    game,
+    MapsService.new({
+      transition = assert(runtime.transition, "live transition required"),
+      loader = assert(runtime.mapLoader, "live map loader required"),
+      sourceMap = assert(runtime.runtimeMap, "live source map required"),
+      screen = assert(runtime.screenFade, "live screen fade required"),
+    })
+  )
 end
 
 local function liveWorld(game, warpsOverride, effects)
   local runtime = game.runtime
   local versionId = AcceptanceHarness.defaultVersion()
-  local spawnCache = CacheFs.forVersion(versionId)
+  local spawnCache = GeneratedCacheFixture.reader(versionId)
   local FieldMapDataCache = require("libs.assets.src.field.FieldMapDataCache")
   local spawns = {
     destinationFor = function(_, spawnKey)
       return FieldMapDataCache.spawnDestination(spawnCache, spawnKey)
+        or FieldMapDataCache.flypointDestination(spawnCache, spawnKey)
     end,
     specialFor = function(_, spawnKey)
       return FieldMapDataCache.specialSpawnDestination(spawnCache, spawnKey)
@@ -207,6 +270,24 @@ local function liveWorld(game, warpsOverride, effects)
       end,
     },
     player = livePlayerPort(game),
+    party = {
+      knowsMove = function(_, slot, move)
+        return assert(runtime.monService, "live party service required"):monHasMove(slot, move)
+      end,
+      leadSlot = function()
+        return assert(runtime.monService, "live party service required"):leadSlot()
+      end,
+      slotWithMove = function(_, move)
+        return assert(runtime.monService, "live party service required"):partySlotWithMove(move)
+      end,
+      cheerFollower = function(_, typeKey)
+        assert(runtime.monService, "live party service required"):cheerFollowerOfType(typeKey)
+      end,
+      leadHasType = function(_, typeKey)
+        local service = assert(runtime.monService, "live party service required")
+        return service:partyMonHasType(service:leadSlot(), typeKey)
+      end,
+    },
     profile = assert(runtime.playerData and runtime.playerData.profile, "live profile required"),
     weather = {
       change = function(_, _)
@@ -232,6 +313,8 @@ local function liveWorld(game, warpsOverride, effects)
     end,
     screen = assert(runtime.screenFade, "live screen fade required"),
     travel = assert(runtime.fieldTravel, "live travel state required"),
+    cutin = liveCutInPresenter(game),
+    followingMon = assert(runtime.followingMon, "live following-mon owner required"),
   })
 end
 
@@ -264,6 +347,9 @@ local function returnContext(game)
     facingWhirlpool = false,
     climbTile = false,
     headbuttTree = false,
+    fishingWater = false,
+    bikeHostileGround = false,
+    bikeLocked = false,
     alphFlashSpot = false,
     alphEscapeRopeSpot = false,
   }
@@ -273,10 +359,13 @@ local function liveTravel(game)
   return assert(game.runtime.fieldTravel, "live travel state required")
 end
 
-local function driveTask(game, runtime, state)
+local function driveTask(game, runtime, state, observe)
   local ctx = { services = { fieldMoves = runtime } }
   local result = nil
   game:advanceUntil("field task settles", function()
+    if observe ~= nil then
+      observe()
+    end
     local outcome = FieldMoveTask.poll(state, ctx)
     if outcome.complete then
       result = outcome.result
@@ -446,7 +535,7 @@ function T.tests.failed_return_warp_fabricates_nothing()
       sourceMap = runtime.runtimeMap,
       screen = runtime.screenFade,
     })
-    local mover = liveRuntime(liveWorld(game, faultingService))
+    local mover = liveRuntime(liveWorld(game, returnWarpsPort(game, faultingService)))
     local travel = liveTravel(game)
     local special = assert(travel:capture().specialSpawn, "cave entry must record the special spawn")
     local before = game:snapshot()
@@ -470,6 +559,148 @@ function T.tests.failed_return_warp_fabricates_nothing()
       "a failed warp restores the camera"
     )
   end, "MAP_ROUTE_46")
+end
+
+function T.tests.failed_fly_warp_restores_the_source_player_and_can_retry()
+  withGame(function(game)
+    local pidgey = giftMon(game, "PIDGEY")
+    teachMove(game, pidgey, "HM02")
+    awardBadge(game, "storm")
+    game:setWorldState({ flag = CHERRYGROVE_FLYPOINT_FLAG })
+
+    local runtime = game.runtime
+    local mons = assert(runtime.monService, "live mon service required")
+    if pidgey ~= 0 then
+      mons:swapPartyMons(0, pidgey)
+      pidgey = 0
+    end
+    local followerId
+    game:advanceUntil("the lead follower installs", function()
+      followerId = runtime.followingMon:partnerActorId()
+      if followerId ~= nil then
+        return true
+      end
+      game:step()
+      return false
+    end, 60)
+    runtime.actors:show(assert(followerId, "the lead follower actor is installed"))
+    Assert.isTrue(runtime.followingMon:isPartnerVisible(), "the visible lead selects follower-assisted Fly")
+    local gear = assert(runtime.pokegear, "live Fly selector facts required")
+    local function confirmedFly(warps)
+      local world = liveWorld(game, warps)
+      local mover = liveRuntime(world)
+      local context = FieldMoveContext.capture(runtime:_menuFieldSources()())
+      local destinations = gear.flyDestinations()
+      Assert.isTrue(#destinations > 0, "the real selector exposes the confirmed flypoint")
+      Assert.equal(
+        mover:queue({
+          move = "fly",
+          slot = pidgey,
+          partyRevision = mons:partyRevision(),
+          context = context,
+          mapContext = gear.mapContext(),
+          destinations = destinations,
+        }).kind,
+        "accepted",
+        "the field runtime admits the real Fly plan"
+      )
+      local state = FieldMoveTask.create({ source = "pending" }, { services = { fieldMoves = mover } })
+      local plan = assert(state.plan, "Fly creates its executable plan")
+      Assert.equal(plan.kind, "fly", "Fly creates its executable plan")
+      Assert.equal(
+        mover:confirmFlyDestination(
+          plan,
+          { kind = "destination", flypointKey = destinations[1] },
+          mons:partyRevision()
+        ).kind,
+        "confirmed",
+        "the selector's live destination is accepted"
+      )
+      return mover, state, plan
+    end
+
+    local sourceMap = runtime.runtimeMap.mapSymbol
+    local sourceX, sourceZ = runtime.player.fieldX, runtime.player.fieldZ
+    local realWarps = menuLaneWarps(game)
+    local faultingWarps = setmetatable({
+      placement = function()
+        Errors.raise("FIELD_MAP_UNKNOWN", "injected Fly destination preparation failure", {})
+      end,
+    }, { __index = realWarps })
+    local failedMover, failedState, failedPlan = confirmedFly(faultingWarps)
+    Assert.isTrue(
+      failedPlan.withFollowMon,
+      "the visible lead must be the Fly performer (controller visible="
+        .. tostring(runtime.followingMon:isVisible())
+        .. ", actor visible="
+        .. tostring(runtime.followingMon:isPartnerVisible())
+        .. ")"
+    )
+    local variants = {}
+    local function observeFlyVariant()
+      local presentation = runtime.scripts.fieldMoveCue:cutInPresentation()
+      if presentation ~= nil then
+        variants[presentation.variant] = true
+      end
+    end
+    local failure = driveTask(game, failedMover, failedState, observeFlyVariant)
+    Assert.isTrue(variants.fly_with_follower, "the visible lead uses follower-assisted Fly")
+    Assert.equal(failure.kind, "field_move_failed", "destination preparation failure aborts Fly")
+    Assert.equal(runtime.runtimeMap.mapSymbol, sourceMap, "failed Fly keeps the source map published")
+    Assert.isTrue(runtime.playerVisual:drawRecord(1).visible, "failed Fly restores the source player")
+    Assert.isFalse(runtime.screenFade:isOpaque(), "failed Fly clears its screen cover")
+    Assert.isNil(runtime.scripts.fieldMoveCue:cutInPresentation(), "failed Fly retires its cut-in")
+    Assert.isNil(runtime.scripts.fieldMoveCue:blockingRequest(), "failed Fly releases its blocking cue")
+
+    local startWarpFault = setmetatable({
+      startWarp = function()
+        Errors.raise("FIELD_MAP_UNKNOWN", "injected Fly warp submission failure", {})
+      end,
+    }, { __index = realWarps })
+    local submitMover, submitState, submitPlan = confirmedFly(startWarpFault)
+    Assert.isTrue(submitPlan.withFollowMon, "the follower remains the performer for the second failure")
+    local submitFailure = driveTask(game, submitMover, submitState, observeFlyVariant)
+    Assert.equal(submitFailure.kind, "field_move_failed", "warp submission failure aborts Fly")
+    Assert.isTrue(runtime.playerVisual:drawRecord(1).visible, "submission failure restores the source player")
+    Assert.isFalse(runtime.screenFade:isOpaque(), "submission failure clears the departure cover")
+    Assert.isNil(runtime.scripts.fieldMoveCue:blockingRequest(), "submission failure releases the blocking cue")
+
+    local cancelledMover, cancelledState, cancelledPlan = confirmedFly(menuLaneWarps(game))
+    local taskContext = { services = { fieldMoves = cancelledMover } }
+    game:advanceUntil("Fly's post-cutin departure fade begins", function()
+      if cancelledPlan.sequence.step == "fade" then
+        cancelledMover:cancel(cancelledPlan)
+        return true
+      end
+      local outcome = FieldMoveTask.poll(cancelledState, taskContext)
+      Assert.isFalse(outcome.complete, "Fly remains active until its departure cover begins")
+      game:step()
+      return false
+    end, 1200)
+    Assert.equal(runtime.runtimeMap.mapSymbol, sourceMap, "departure cancellation keeps the source map published")
+    Assert.isTrue(runtime.playerVisual:drawRecord(1).visible, "departure cancellation restores the source player")
+    Assert.isFalse(runtime.screenFade:isOpaque(), "departure cancellation clears its acquired cover")
+    Assert.isNil(runtime.scripts.fieldMoveCue:cutInPresentation(), "departure cancellation retires the cut-in")
+
+    local retryMover, retryState = confirmedFly(menuLaneWarps(game))
+    local retried = driveTask(game, retryMover, retryState, observeFlyVariant)
+    Assert.isTrue(variants.fly_with_follower, "the visible lead uses the follower Fly cut-in on retry")
+    Assert.equal(retried.kind, "field_move_done", "follower-assisted Fly can retry successfully")
+    Assert.isTrue(
+      runtime.runtimeMap.mapSymbol ~= sourceMap or runtime.player.fieldX ~= sourceX or runtime.player.fieldZ ~= sourceZ,
+      "successful retry publishes the flypoint, including a same-map arrival"
+    )
+    Assert.isTrue(runtime.playerVisual:drawRecord(1).visible, "successful landing shows the destination player")
+    Assert.isFalse(game.runtime.screenFade:isOpaque(), "successful retry clears its cover after landing")
+
+    runtime.followingMon:setStowed(true)
+    local soloMover, soloState = confirmedFly(menuLaneWarps(game))
+    local soloResult = driveTask(game, soloMover, soloState, observeFlyVariant)
+    Assert.isTrue(variants.fly, "a stowed follower selects the ordinary Fly cut-in")
+    Assert.equal(soloResult.kind, "field_move_done", "ordinary Fly completes through landing")
+    Assert.isTrue(runtime.playerVisual:drawRecord(1).visible, "ordinary landing shows the destination player")
+    Assert.isFalse(runtime.screenFade:isOpaque(), "ordinary Fly clears its cover after landing")
+  end)
 end
 
 local function stubMeasurement()
@@ -503,10 +734,16 @@ local function openPartyFlow(game, checkDouble)
   local bag = assert(runtime.bagService, "live bag service required")
   local profile = assert(runtime.playerData and runtime.playerData.profile, "live profile required")
   local mailbox = assert(runtime.mailbox, "live Mailbox required")
-  local pcManifest = PcCache.loadManifest(CacheFs.forVersion(AcceptanceHarness.defaultVersion()))
+  local pcManifest = PcCache.loadManifest(GeneratedCacheFixture.reader(AcceptanceHarness.defaultVersion()))
   local actions = PartyActions.new({ mons = mons, bag = bag })
   local mailActions = MailActions.new({ mons = mons, mailbox = mailbox, bag = bag, manifest = pcManifest })
   return PartyMenuFlow.new({
+    evolutionWorld = function()
+      return nil
+    end,
+    makeEvolutionScene = function()
+      error("this test opens no evolution scene", 0)
+    end,
     root = "party",
     mons = mons,
     bag = bag,
@@ -524,7 +761,7 @@ local function openPartyFlow(game, checkDouble)
     fieldMoves = checkDouble,
     assets = {
       bagManifest = {},
-      partyManifest = PartyCache.loadManifest(CacheFs.forVersion(AcceptanceHarness.defaultVersion())),
+      partyManifest = PartyCache.loadManifest(GeneratedCacheFixture.reader(AcceptanceHarness.defaultVersion())),
       uiManifest = FieldUiFixture.manifest(),
       monCatalog = {
         moveByNativeId = function()
@@ -678,6 +915,54 @@ function T.tests.fly_hands_its_checked_request_to_the_field_move_owner()
       Assert.equal(flyPpAfter, flyPpBefore, "checked fly must not spend move PP")
     end
     flow:dispose()
+  end)
+end
+
+function T.tests.live_flypoints_resolve_to_their_cited_south_facing_landing_records()
+  withGame(function(game)
+    local runtime = game.runtime
+    local catalog = assert(runtime.pokegearCatalog, "live Fly destinations use the generated region-map catalog")
+    local flypoints =
+      assert(catalog.regionMap and catalog.regionMap.flypoints, "generated catalog carries source flypoints")
+    local world = liveWorld(game)
+    local events =
+      assert(runtime.scripts and runtime.scripts.worldState, "live flypoint flags use the field world state")
+    local firstFlag = assert(
+      require("libs.assets.src.field.FieldScriptSymbols").flagsByName.FLAG_SYS_FLYPOINT_PALLET,
+      "source flypoint flags have a named base"
+    )
+    for _, flypoint in ipairs(flypoints) do
+      events:clearFlag(firstFlag + flypoint.flypoint)
+    end
+    Assert.equal(#runtime.pokegear.flyDestinations(), 0, "unvisited source flypoints are unavailable")
+    for _, flypoint in ipairs(flypoints) do
+      events:setFlag(firstFlag + flypoint.flypoint)
+      Assert.deepEqual(
+        runtime.pokegear.flyDestinations(),
+        { flypoint.key },
+        "each visited source flag selects only its own semantic destination"
+      )
+      events:clearFlag(firstFlag + flypoint.flypoint)
+    end
+    for _, flypoint in ipairs(flypoints) do
+      events:setFlag(firstFlag + flypoint.flypoint)
+    end
+
+    local destinations =
+      assert(runtime.pokegear, "live Pokegear composition supplies Fly destinations").flyDestinations()
+    Assert.equal(#destinations, #flypoints, "every source flypoint flag resolves one semantic destination")
+    local resolved = {}
+    for index, flypoint in ipairs(flypoints) do
+      Assert.equal(destinations[index], flypoint.key, "Fly destinations preserve source flypoint order")
+      resolved[flypoint.key] = true
+      local landing = world:planFly(flypoint.key, {})
+      Assert.equal(landing.facing, "south", "source Fly landings face south")
+      Assert.isTrue(type(landing.map) == "string", "each destination names its source landing map")
+      Assert.isTrue(type(landing.specialSpawnKey) == "string", "each landing records its own return spawn")
+    end
+    for _, key in ipairs({ "hg.flypoint.safari", "hg.flypoint.frontier", "hg.flypoint.lake-of-rage" }) do
+      Assert.isTrue(resolved[key] == true, "the original destination set includes " .. key)
+    end
   end)
 end
 

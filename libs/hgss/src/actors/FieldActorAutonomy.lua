@@ -94,6 +94,10 @@ local function resetState(state, movementType, profile)
   state.shuttleDirection = state.initialFacing
   state.spinMode = nil
   state.spinIndex = nil
+  -- FaceDirectionMovement_Update: a fixed facing applies on the first
+  -- update after the type is set, then the object keeps whatever facing it
+  -- is given.
+  state.facingApplied = false
   if profile.kind == "spin" then
     state.spinMode = "clockwise"
     state.spinIndex = directionIndex(assert(profile.clockwiseSequence), state.initialFacing)
@@ -142,6 +146,28 @@ function FieldActorAutonomy:detach(actorId)
   self.states[actorId] = nil
 end
 
+-- Moves the named actors' states out of the registry so a replacement view
+-- of the same map can attach the same identities; reinstate returns them.
+---@param actorIds string[]
+---@return table<string, table<string, unknown>> the suspended states
+function FieldActorAutonomy:suspend(actorIds)
+  local suspended = {}
+  for _, actorId in ipairs(actorIds) do
+    suspended[actorId] = self.states[actorId]
+    self.states[actorId] = nil
+  end
+  return suspended
+end
+
+-- Returns suspended states to the registry after their replacement failed.
+---@param suspended table<string, table<string, unknown>>
+function FieldActorAutonomy:reinstate(suspended)
+  for actorId, state in pairs(suspended) do
+    assert(self.states[actorId] == nil, "field actor autonomy is already attached: " .. actorId)
+    self.states[actorId] = state
+  end
+end
+
 ---@param actorId string
 ---@param movementType string
 ---@param defer boolean?
@@ -185,6 +211,9 @@ function FieldActorAutonomy:capture(actorId)
     timer = state.timer,
     pendingMovementType = state.pendingMovementType,
   }
+  if state.profile.fixedFacing ~= nil then
+    controller.facingApplied = state.facingApplied
+  end
   if state.profile.kind == "pattern" then
     controller.sequenceIndex = state.sequenceIndex
   elseif state.profile.kind == "rotate" then
@@ -211,6 +240,10 @@ function FieldActorAutonomy:restore(actorId, movementType, controller)
     "field actor autonomy timer is invalid"
   )
   resetState(state, movementType, profile)
+  -- Older saved controllers predate this field and carry an already-settled
+  -- actor facing. New captures preserve a pending fixed-facing application.
+  state.facingApplied = controller.facingApplied == nil and true or controller.facingApplied
+  assert(type(state.facingApplied) == "boolean", "field actor fixed-facing state is invalid")
   state.timer = controller.timer
   state.pendingMovementType = controller.pendingMovementType
   assert(
@@ -339,8 +372,9 @@ function FieldActorAutonomy:step(actorId, capability)
   if state.profile.kind == "special" then
     return
   elseif state.profile.kind == "stationary" then
-    if state.profile.fixedFacing and not capability.facingOverride then
+    if state.profile.fixedFacing and not state.facingApplied and not capability.facingOverride then
       capability:setFacing(actorId, state.profile.fixedFacing)
+      state.facingApplied = true
     end
   elseif state.profile.kind == "look" then
     stepLook(self, state, capability)

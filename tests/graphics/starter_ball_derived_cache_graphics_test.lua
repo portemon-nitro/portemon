@@ -9,7 +9,7 @@
 -- to contribute nothing at the machine.
 
 local Assert = require("tests.support.Assert")
-local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local GraphicsSmoke = require("tests.support.GraphicsSmoke")
 local FieldCamera = require("libs.hgss.src.field.FieldCamera")
 local FieldRenderer = require("libs.hgss.src.presentation.FieldRenderer")
@@ -17,6 +17,7 @@ local GameVersion = require("romdump.src.source.GameVersion")
 local MapAssetCache = require("libs.assets.src.MapAssetCache")
 local MapSceneLoader = require("libs.hgss.src.presentation.MapSceneLoader")
 local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
+local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local MapResolver = require("romdump.src.digest.map.MapResolver")
 local MapUnits = require("romdump.src.digest.map.MapUnits")
 local FieldGrid = require("libs.hgss.src.world.FieldGrid")
@@ -117,7 +118,7 @@ function T.starter_balls_render_on_the_machine_in_the_real_lab_frame(scope)
   for _, versionId in ipairs(GameVersion.ORDER) do
     if RomImporter.isReady(versionId) then
       local expected = expectedBallCentres(versionId)
-      local cache = CacheFs.forVersion(versionId)
+      local cache = GeneratedCacheFixture.reader(versionId)
       local scene = assert(cache:loadLua(MapAssetCache.mapDir(MAP_ID) .. "/scene.lua"))
       local group = assert(scene.runtimeProps and scene.runtimeProps.starter_balls)
 
@@ -139,13 +140,32 @@ function T.starter_balls_render_on_the_machine_in_the_real_lab_frame(scope)
       machine = assert(machine, "a lab machine placement registers the expected balls")
       local anchor = { x = machine.transform[13], y = machine.transform[14], z = machine.transform[15] }
 
-      local imagePool = ImageAssetPool.new(cache)
+      local selectedRuntime = SelectedAssetRuntimeFixture.new(cache, scope)
+      local imagePool = ImageAssetPool.new(cache, {
+        queue = selectedRuntime.preparationQueue,
+        decoded = selectedRuntime.decoded,
+      })
       scope:own({
         release = function()
           imagePool:dispose()
         end,
       })
-      local runtime = MapSceneLoader.load(cache, scene, { imageAssets = imagePool })
+      local runtime = MapSceneLoader.load(cache, scene, {
+        imageAssets = imagePool,
+        assetPreparation = selectedRuntime.preparationQueue,
+        decoded = selectedRuntime.decoded,
+        acquireSource = function(reference)
+          local data = require("libs.storage.src.ResidentCache").readBlob(reference)
+          return {
+            value = data,
+            release = function()
+              if reference.method == 8 then
+                data:release()
+              end
+            end,
+          }
+        end,
+      })
       scope:own({
         release = function()
           runtime:release()

@@ -91,6 +91,7 @@ local function fixture(mapCount)
         icePathB2F = false,
         cave = false,
         unionOrColosseum = false,
+        bikeAllowed = true,
       },
       events = { background = {}, objects = {}, warps = {}, coordinates = {} },
       music = { day = "SEQ_X", night = "SEQ_X", flagOverrides = {}, traversalOverrides = {} },
@@ -111,12 +112,37 @@ local function fixture(mapCount)
     world.bySymbol[symbol] = mapId
   end
   local releases = {}
+  local references = {}
+  local sourceId = "base:field-map-loader-test"
   local cache = {
     loadLua = function(_, path)
       return files[path]
     end,
     read = function(_, path)
       return files[path]
+    end,
+    -- Runtime collision borrows its compact bytes from the installed reader, so
+    -- the fixture serves one immutable reference per generated payload.
+    resolveAsset = function(_, path)
+      local payload = files[path]
+      if payload == nil then
+        return nil
+      end
+      local reference = references[path]
+      if reference == nil then
+        -- Lua payloads name their installed bytes too, exactly like the
+        -- production resident view: only raw payloads own a Data buffer.
+        local raw = type(payload) == "string"
+        reference = {
+          path = path,
+          sourceId = sourceId,
+          contentId = "field-map-loader-test\0" .. path,
+          size = raw and #payload or 0,
+          data = raw and assert(love.data.newByteData(payload)) or nil,
+        }
+        references[path] = reference
+      end
+      return reference
     end,
   }
   local sceneLoader = {
@@ -129,7 +155,50 @@ local function fixture(mapCount)
       }
     end,
   }
-  return cache, world, sceneLoader, releases, files
+  return cache, world, sceneLoader, releases, files, references
+end
+
+-- The selected runtime's compact source acquirer in its base form: root the
+-- reader's own bytes and clear the reference on release.
+local function acquireSource(reference)
+  local lease = { value = assert(reference).data }
+  function lease:release()
+    self.value = nil
+  end
+  return lease
+end
+
+-- A counted acquirer over the same base bytes: every acquired collision
+-- interest is observable until its own release, so a test can prove the staged
+-- transaction returns exactly what it took.
+local function countedAcquireSource()
+  local counted = { leases = {} }
+  function counted.acquire(reference)
+    local lease = { value = assert(reference).data }
+    function lease:release()
+      self.value = nil
+    end
+    counted.leases[#counted.leases + 1] = lease
+    return lease
+  end
+  function counted.outstanding()
+    local outstanding = 0
+    for _, lease in ipairs(counted.leases) do
+      if lease.value ~= nil then
+        outstanding = outstanding + 1
+      end
+    end
+    return outstanding
+  end
+  return counted
+end
+
+-- Every loader in this suite borrows compact collision through the selected
+-- acquirer; the fixture's resident reader supplies the bytes.
+local function newLoader(cache, world, options)
+  options = options or {}
+  options.acquireSource = options.acquireSource or acquireSource
+  return FieldMapLoader.new(cache, world, options)
 end
 
 local function outdoorCacheFixture(indexState)
@@ -147,10 +216,14 @@ local function outdoorCacheFixture(indexState)
     return realLoadLua(cache, path)
   end
   cache.read = function(_, path)
+    return realRead(cache, path)
+  end
+  local realResolveAsset = cache.resolveAsset
+  cache.resolveAsset = function(_, path)
     if path == collisionPath then
       calls.collision = calls.collision + 1
     end
-    return realRead(cache, path)
+    return realResolveAsset(cache, path)
   end
   cache.exists = function(_, path)
     return indexState ~= "missing" and path == FieldCellCache.indexPath()
@@ -173,7 +246,7 @@ function T.requires_physical_cells_for_outdoor_maps_but_keeps_indoor_aggregate_l
     { state = "invalid", code = "FIELD_CELL_CACHE_INVALID" },
   }) do
     local cache, world, sceneLoader, calls = outdoorCacheFixture(case.state)
-    local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader })
+    local loader = newLoader(cache, world, { sceneLoader = sceneLoader })
     local ok, err = pcall(loader.load, loader, 0)
     if ok then
       failures[#failures + 1] = case.state .. " cache was accepted"
@@ -198,7 +271,7 @@ function T.requires_physical_cells_for_outdoor_maps_but_keeps_indoor_aggregate_l
   local cache, world, sceneLoader, calls = outdoorCacheFixture("missing")
   local scene = cache:loadLua("data/generated/maps/0000/scene.lua")
   scene.type = nil
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader })
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader })
   local map = loader:load(0)
   Assert.notNil(map.terrain)
   Assert.notNil(map.collision)
@@ -224,7 +297,7 @@ function T.map_placement_resolves_without_reading_generated_assets()
     reads = reads + 1
     return realRead(cache, path)
   end
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader, capacity = 4 })
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader, capacity = 4 })
   local bySymbol = loader:mapPlacement("MAP_1")
   Assert.equal(bySymbol.id, 1)
   Assert.equal(bySymbol.originX, 32)
@@ -242,7 +315,7 @@ end
 
 function T.loads_visual_field_collision_and_terrain_into_one_aggregate()
   local cache, world, sceneLoader = fixture(1)
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader, capacity = 4 })
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader, capacity = 4 })
   local map = loader:load("MAP_0")
   Assert.equal(map.mapId, 0)
   Assert.equal(map.sceneRuntime.scene.mapSymbol, "MAP_0")
@@ -264,7 +337,7 @@ end
 
 function T.demands_transition_environment_without_loading_a_scene()
   local cache, world, sceneLoader = fixture(1)
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader })
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader })
   Assert.deepEqual({ loader:requestTransitionEnvironment(0) }, { true, "outdoors" })
   Assert.equal(loader:residentCount(), 0)
   loader:release()
@@ -315,7 +388,7 @@ function T.carries_the_generated_compat_identity_onto_the_runtime_map()
   world.maps[1].mapSection = "NEW_BARK_TOWN"
   world.maps[1].mapSectionNativeId = 126
   world.maps[1].followMode = "HEIGHT_RESTRICT"
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader })
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader })
   local map = loader:load(0)
   Assert.equal(map.mapSection, "NEW_BARK_TOWN")
   Assert.equal(map.mapSectionNativeId, 126)
@@ -336,7 +409,7 @@ function T.rejects_world_records_with_missing_or_malformed_compat_fields()
     world.maps[1].mapSectionNativeId = case.nativeId
     world.maps[1].followMode = case.followMode
     local err = Assert.throws(function()
-      FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader })
+      newLoader(cache, world, { sceneLoader = sceneLoader })
     end, case.label .. " must fail the loader boundary")
     Assert.isTrue(
       Errors.is(err) and err.code == "FIELD_MAP_WORLD_INVALID",
@@ -349,7 +422,7 @@ function T.rejects_missing_or_unknown_transition_environment_at_runtime_load()
   for _, case in ipairs({ { value = nil }, { value = "unknown" } }) do
     local cache, world, sceneLoader, _, files = fixture(1)
     files["data/generated/field/maps/0000/field.lua"].transitionEnvironment = case.value
-    local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader })
+    local loader = newLoader(cache, world, { sceneLoader = sceneLoader })
     local err = Assert.throws(function()
       loader:load(0)
     end)
@@ -405,7 +478,7 @@ function T.outdoor_logical_load_does_not_acquire_physical_or_representative_geom
     source = { bdhcSha1 = "cell-0" },
     plates = {},
   }
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader })
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader })
 
   local map = loader:load(0)
 
@@ -421,7 +494,7 @@ end
 
 function T.evicts_the_least_recently_used_unprotected_map()
   local cache, world, sceneLoader, releases = fixture(3)
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader, capacity = 2 })
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader, capacity = 2 })
   loader:load(0)
   loader:load(1)
   loader:load(0)
@@ -435,7 +508,7 @@ end
 
 function T.protection_defers_eviction_and_release_is_exactly_once()
   local cache, world, sceneLoader, releases = fixture(2)
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader, capacity = 1 })
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader, capacity = 1 })
   local first = loader:load(0)
   loader:protectMap(0, true)
   loader:load(1)
@@ -452,7 +525,7 @@ end
 
 function T.round_trip_reuses_both_resident_map_aggregates()
   local cache, world, sceneLoader, releases = fixture(2)
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader, capacity = 4 })
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader, capacity = 4 })
   local first = loader:load(0)
   local second = loader:load(1)
   for _ = 1, 10 do
@@ -479,7 +552,7 @@ function T.required_cache_file_failure_preserves_the_underlying_cause_message()
     end
     return realLoadLua(cache, path)
   end
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader })
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader })
   local err = Assert.throws(function()
     loader:load(0)
   end)
@@ -527,7 +600,8 @@ function T.composes_neighbor_collision_and_terrain_into_runtime_map()
       return { draws = {}, release = function() end }
     end,
   }
-  local loader = FieldMapLoader.new(cache, world, { neighborLoader = neighborLoader })
+  local counted = countedAcquireSource()
+  local loader = newLoader(cache, world, { neighborLoader = neighborLoader, acquireSource = counted.acquire })
   local map = loader:load(0)
   Assert.equal(map.terrainDependencyHash, "g4-composite-terrain-v1|0:0:0:central-0|32:0.5:0:east")
   Assert.isTrue(map.collision:containsLocal(32, 4))
@@ -538,7 +612,9 @@ function T.composes_neighbor_collision_and_terrain_into_runtime_map()
   Assert.equal(candidates[1].cellOffsetX, 32)
   Assert.equal(candidates[1].cellOffsetY, 0.5)
   Assert.equal(map.terrain:sampleHeight(candidates[1].id, 32.5, 4.5), 0.5)
+  Assert.equal(counted.outstanding(), 2, "the published region keeps the central and neighbor collision interests")
   loader:release()
+  Assert.equal(counted.outstanding(), 0, "releasing the resident map returns both composed collision interests")
 end
 
 -- A failed neighbor-ring load releases the acquired scene runtime exactly once
@@ -554,7 +630,7 @@ function T.failed_neighbor_load_releases_the_scene_runtime()
       error("injected neighbor failure")
     end,
   }
-  local loader = FieldMapLoader.new(cache, world, {
+  local loader = newLoader(cache, world, {
     sceneLoader = sceneLoader,
     neighborLoader = neighborLoader,
   })
@@ -588,7 +664,7 @@ function T.failed_central_collision_decode_releases_scene_and_neighbor()
       }
     end,
   }
-  local loader = FieldMapLoader.new(cache, world, {
+  local loader = newLoader(cache, world, {
     sceneLoader = sceneLoader,
     neighborLoader = neighborLoader,
   })
@@ -627,7 +703,7 @@ function T.failed_terrain_construction_releases_scene_and_neighbor()
       }
     end,
   }
-  local loader = FieldMapLoader.new(cache, world, {
+  local loader = newLoader(cache, world, {
     sceneLoader = sceneLoader,
     neighborLoader = neighborLoader,
   })
@@ -648,7 +724,7 @@ end
 function T.map_without_a_neighbors_record_fails_to_load()
   local cache, world, sceneLoader, _, files = fixture(1)
   files["data/generated/maps/0000/scene.lua"].neighbors = nil
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader })
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader })
   Assert.throws(function()
     loader:load(0)
   end)
@@ -661,7 +737,7 @@ end
 function T.map_without_a_collision_descriptor_fails_to_load()
   local cache, world, sceneLoader, _, files = fixture(1)
   files["data/generated/maps/0000/scene.lua"].collision = nil
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader })
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader })
   local err = Assert.throws(function()
     loader:load(0)
   end)
@@ -681,7 +757,7 @@ function T.map_without_object_events_fails_to_load()
     warps = {},
     coordinates = {},
   }
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader })
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader })
   local err = Assert.throws(function()
     loader:load(0)
   end)
@@ -695,7 +771,7 @@ end
 function T.map_without_a_terrain_artifact_source_fails_to_load()
   local cache, world, sceneLoader, _, files = fixture(1)
   files["data/generated/maps/0000/terrain.lua"] = { schema = "g4-terrain-surfaces-v1", plates = {} }
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader })
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader })
   Assert.throws(function()
     loader:load(0)
   end)
@@ -712,7 +788,7 @@ function T.map_without_a_terrain_source_sha1_fails_to_load()
     plates = {},
     source = {},
   }
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader })
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader })
   Assert.throws(function()
     loader:load(0)
   end)
@@ -750,7 +826,7 @@ function T.map_without_a_neighbor_terrain_source_fails_to_load()
       }
     end,
   }
-  local loader = FieldMapLoader.new(cache, world, {
+  local loader = newLoader(cache, world, {
     sceneLoader = sceneLoader,
     neighborLoader = neighborLoader,
   })
@@ -794,7 +870,7 @@ function T.failed_neighbor_collision_decode_releases_scene_and_neighbor()
       }
     end,
   }
-  local loader = FieldMapLoader.new(cache, world, {
+  local loader = newLoader(cache, world, {
     sceneLoader = sceneLoader,
     neighborLoader = neighborLoader,
   })
@@ -850,7 +926,7 @@ function T.runtime_map_update_animated_advances_scene_and_neighbor_exactly_once(
       }
     end,
   }
-  local loader = FieldMapLoader.new(cache, world, {
+  local loader = newLoader(cache, world, {
     sceneLoader = sceneLoader,
     neighborLoader = neighborLoader,
   })
@@ -870,7 +946,7 @@ end
 -- behavior preserved).
 function T.simulation_only_runtime_exposes_a_safe_update_animated()
   local cache, world = fixture(1)
-  local loader = FieldMapLoader.new(cache, world)
+  local loader = newLoader(cache, world)
   local map = loader:load(0)
   Assert.isTrue(
     type(map.updateAnimated) == "function",
@@ -884,7 +960,7 @@ end
 function T.exposes_loaded_map_transition_environment()
   local cache, world, _, _, files = fixture(1)
   files["data/generated/field/maps/0000/field.lua"].transitionEnvironment = "cave"
-  local loader = FieldMapLoader.new(cache, world)
+  local loader = newLoader(cache, world)
   Assert.deepEqual({ loader:requestTransitionEnvironment(0) }, { true, "cave" })
   loader:release()
 end
@@ -927,7 +1003,7 @@ function T.neighbor_loader_receives_the_central_scene_texture_srt_clip()
       return { draws = {}, release = function() end }
     end,
   }
-  local loader = FieldMapLoader.new(cache, world, { neighborLoader = neighborLoader })
+  local loader = newLoader(cache, world, { neighborLoader = neighborLoader })
   loader:load(0)
   Assert.notNil(received, "the neighbor loader receives the central scene's textureSrt clip")
   Assert.equal(received.textureSrt, clip, "the passed clip is the central scene's terrain animation")
@@ -974,7 +1050,7 @@ function T.headless_runtime_map_exposes_semantic_doors_with_no_scene_runtime()
     { index = 0, x = doorTile.x, z = doorTile.z, destinationMapId = 1, destinationWarpId = 0 },
   }
 
-  local loader = FieldMapLoader.new(cache, world)
+  local loader = newLoader(cache, world)
   local map = loader:load(0)
   Assert.isNil(map.sceneRuntime, "a non-presentation loader creates no scene runtime")
   Assert.notNil(map.mapProps, "every runtime map exposes the semantic door resolver")
@@ -987,7 +1063,7 @@ end
 -- reusing stale playback state across the aggregate's lifetime.
 function T.reloading_an_evicted_map_builds_a_fresh_map_props()
   local cache, world = fixture(2)
-  local loader = FieldMapLoader.new(cache, world, { capacity = 1 })
+  local loader = newLoader(cache, world, { capacity = 1 })
   local first = loader:load(0)
   loader:load(1)
   Assert.isNil(loader:get(0), "the first map was evicted")
@@ -1057,7 +1133,7 @@ function T.logical_load_publishes_semantic_fields_without_visual_assets()
     end,
   }
   local calls = {}
-  local loader = FieldMapLoader.new(cache, world, {
+  local loader = newLoader(cache, world, {
     sceneLoader = sceneLoader,
     derivedAssets = readinessHost(calls, {}),
   })
@@ -1081,7 +1157,9 @@ function T.logical_load_publishes_semantic_fields_without_visual_assets()
   Assert.isNil(map.mapProps)
   Assert.isNil(map.sceneRuntime)
   Assert.isNil(map.coverage)
-  Assert.equal(#calls, 2)
+  -- The second logical load reuses the validated record for the same installed
+  -- bytes, so it owes no emergency readiness round trip.
+  Assert.equal(#calls, 1, "the repeated logical load needs no second readiness edge")
   for _, call in ipairs(calls) do
     Assert.equal(call.kind, "logical")
     Assert.equal(call.mapId, 0)
@@ -1114,7 +1192,7 @@ function T.logical_load_owns_a_fresh_environment_without_visual_assets()
     end,
   }
   local calls = {}
-  local loader = FieldMapLoader.new(cache, world, {
+  local loader = newLoader(cache, world, {
     sceneLoader = sceneLoader,
     derivedAssets = readinessHost(calls, {}),
   })
@@ -1158,7 +1236,7 @@ end
 function T.logical_load_rejects_unknown_and_malformed_records()
   local cache, world, sceneLoader = fixture(1)
   local calls = {}
-  local loader = FieldMapLoader.new(cache, world, {
+  local loader = newLoader(cache, world, {
     sceneLoader = sceneLoader,
     derivedAssets = readinessHost(calls, {}),
   })
@@ -1179,7 +1257,7 @@ function T.logical_load_rejects_unknown_and_malformed_records()
     caseWorld.maps[1].mapSectionNativeId = case.nativeId
     caseWorld.maps[1].followMode = case.followMode
     local err = Assert.throws(function()
-      FieldMapLoader.new(caseCache, caseWorld, { sceneLoader = caseSceneLoader })
+      newLoader(caseCache, caseWorld, { sceneLoader = caseSceneLoader })
     end, case.label)
     Assert.isTrue(
       Errors.is(err) and err.code == "FIELD_MAP_WORLD_INVALID",
@@ -1234,7 +1312,7 @@ function T.logical_load_rejects_unknown_and_malformed_records()
   for _, case in ipairs(fieldCases) do
     local caseCache, caseWorld, caseSceneLoader, _, caseFiles = fixture(1)
     case.mutate(caseFiles["data/generated/field/maps/0000/field.lua"])
-    local caseLoader = FieldMapLoader.new(caseCache, caseWorld, { sceneLoader = caseSceneLoader })
+    local caseLoader = newLoader(caseCache, caseWorld, { sceneLoader = caseSceneLoader })
     local err = Assert.throws(function()
       caseLoader:loadLogical(0)
     end, case.label)
@@ -1252,7 +1330,7 @@ end
 function T.visual_readiness_failure_does_not_block_semantic_acquisition()
   local cache, world, sceneLoader = fixture(32)
   local calls = {}
-  local loader = FieldMapLoader.new(cache, world, {
+  local loader = newLoader(cache, world, {
     sceneLoader = sceneLoader,
     derivedAssets = readinessHost(calls, { fullFailsFor = { [31] = true } }),
   })
@@ -1272,7 +1350,9 @@ function T.visual_readiness_failure_does_not_block_semantic_acquisition()
   for _, call in ipairs(calls) do
     kinds[#kinds + 1] = call.kind .. ":" .. call.mapId
   end
-  Assert.deepEqual(kinds, { "logical:31", "logical:31", "full:31" })
+  -- The full load reuses the validated semantic record the logical load already
+  -- published for the same installed bytes: only the visual edge is new.
+  Assert.deepEqual(kinds, { "logical:31", "full:31" })
   loader:release()
 end
 
@@ -1280,7 +1360,7 @@ function T.full_load_still_demands_visual_scene_assets()
   local cache, world, sceneLoader, _, files = fixture(1)
   files["data/generated/maps/0000/scene.lua"] = nil
   local calls = {}
-  local loader = FieldMapLoader.new(cache, world, {
+  local loader = newLoader(cache, world, {
     sceneLoader = sceneLoader,
     derivedAssets = readinessHost(calls, {}),
   })
@@ -1302,7 +1382,7 @@ end
 function T.logical_load_propagates_an_unready_semantic_closure()
   local cache, world, sceneLoader = fixture(1)
   local calls = {}
-  local loader = FieldMapLoader.new(cache, world, {
+  local loader = newLoader(cache, world, {
     sceneLoader = sceneLoader,
     derivedAssets = readinessHost(calls, { logicalFailsFor = { [0] = true } }),
   })
@@ -1333,7 +1413,7 @@ function T.outdoor_semantic_map_does_not_own_physical_coverage()
     end,
   }
   local calls = {}
-  local loader = FieldMapLoader.new(cache, world, {
+  local loader = newLoader(cache, world, {
     sceneLoader = sceneLoader,
     derivedAssets = readinessHost(calls, {}),
   })
@@ -1444,7 +1524,7 @@ function T.loader_construction_rejects_worlds_without_structural_origins()
     case.mutate(world)
     Assert.isFalse(MapAssetCache.isStructuralWorld(world), case.label .. " is not a structural world")
     local err = Assert.throws(function()
-      FieldMapLoader.new(cache, world, {})
+      newLoader(cache, world, {})
     end, case.label .. " must fail loader construction")
     Assert.isTrue(
       Errors.is(err) and err.code == "FIELD_MAP_WORLD_INVALID",
@@ -1468,7 +1548,7 @@ function T.global_position_converts_local_coordinates_through_structural_origins
   -- matrix so a visual fallback could never answer the same coordinates.
   world.maps[2].worldOriginX = 100
   world.maps[2].worldOriginZ = 200
-  local loader = FieldMapLoader.new(cache, world, {})
+  local loader = newLoader(cache, world, {})
   local converted = loader:globalPosition("MAP_1", 3, 4)
   Assert.deepEqual(converted, { x = 103, z = 204 })
   local origin = loader:globalPosition(0, 3, 4)
@@ -1480,7 +1560,7 @@ end
 function T.request_location_demands_the_logical_map_and_committed_footprint()
   local cache, world = outdoorPlanningFixture()
   local calls = {}
-  local loader = FieldMapLoader.new(cache, world, { derivedAssets = planningHost(calls, false, true) })
+  local loader = newLoader(cache, world, { derivedAssets = planningHost(calls, false, true) })
   local ready, failure = loader:requestLocation(0, 695, 397, "required")
   Assert.isFalse(ready, "a pending logical map holds the location")
   Assert.isNil(failure)
@@ -1499,7 +1579,7 @@ function T.request_location_demands_the_logical_map_and_committed_footprint()
   Assert.deepEqual(kinds, { "field:required", "logical:required", "cell:required" })
 
   local readyCalls = {}
-  local readyLoader = FieldMapLoader.new(cache, world, { derivedAssets = planningHost(readyCalls, true, true) })
+  local readyLoader = newLoader(cache, world, { derivedAssets = planningHost(readyCalls, true, true) })
   Assert.isTrue(readyLoader:requestLocation("MAP_0", 695, 397, "required"))
   Assert.equal(#readyCalls, 3, "the ready closure requests destination logic alongside the map and cell")
   readyLoader:release()
@@ -1508,7 +1588,7 @@ end
 
 function T.request_location_without_a_host_is_immediately_ready()
   local cache, world = outdoorPlanningFixture()
-  local loader = FieldMapLoader.new(cache, world, {})
+  local loader = newLoader(cache, world, {})
   Assert.isTrue(loader:requestLocation(0, 695, 397, "required"))
   Assert.isTrue(loader:requestWarp({ mapId = 0 }, { destinationMapId = 0, destinationWarpId = 0 }))
   loader:release()
@@ -1531,6 +1611,7 @@ function T.request_warp_plans_indexed_and_direct_destinations_as_required()
       icePathB2F = false,
       cave = false,
       unionOrColosseum = false,
+      bikeAllowed = true,
     },
     events = {
       background = {},
@@ -1551,7 +1632,7 @@ function T.request_warp_plans_indexed_and_direct_destinations_as_required()
     return realLoadLua(cache, path)
   end
   local calls = {}
-  local loader = FieldMapLoader.new(cache, world, { derivedAssets = planningHost(calls, true, true) })
+  local loader = newLoader(cache, world, { derivedAssets = planningHost(calls, true, true) })
   local ready, failure = loader:requestWarp({ mapId = 1 }, {
     index = 0,
     x = 4,
@@ -1593,7 +1674,7 @@ function T.request_warp_pends_while_the_destination_record_is_absent()
     return realLoadLua(cache, path)
   end
   local calls = {}
-  local loader = FieldMapLoader.new(cache, world, { derivedAssets = planningHost(calls, true, true) })
+  local loader = newLoader(cache, world, { derivedAssets = planningHost(calls, true, true) })
   local ready, failure = loader:requestWarp({ mapId = 0 }, {
     index = 0,
     x = 4,
@@ -1621,7 +1702,7 @@ function T.request_warp_fails_while_a_corrupt_destination_record_reports_an_erro
     return nil
   end
   local calls = {}
-  local loader = FieldMapLoader.new(cache, world, { derivedAssets = planningHost(calls, true, true) })
+  local loader = newLoader(cache, world, { derivedAssets = planningHost(calls, true, true) })
   local ready, failure = loader:requestWarp({ mapId = 0 }, {
     index = 0,
     x = 4,
@@ -1751,7 +1832,7 @@ function T.request_location_demands_one_logical_closure_per_represented_neighbor
     demandCell(21, 13, 7),
   })
   local calls = {}
-  local loader = FieldMapLoader.new(cache, world, { derivedAssets = demandHost(calls, {}) })
+  local loader = newLoader(cache, world, { derivedAssets = demandHost(calls, {}) })
   local ready, failure = loader:requestLocation(0, 695, 397, "required")
   Assert.isTrue(ready, "a fully demanded closure releases the destination")
   Assert.isNil(failure)
@@ -1806,6 +1887,7 @@ function T.request_location_enrolls_warp_destination_logical_closures()
           icePathB2F = false,
           cave = false,
           unionOrColosseum = false,
+          bikeAllowed = true,
         },
         events = {
           background = {},
@@ -1825,7 +1907,7 @@ function T.request_location_enrolls_warp_destination_logical_closures()
     return realLoadLua(cache, path)
   end
   local calls = {}
-  local loader = FieldMapLoader.new(cache, world, { derivedAssets = demandHost(calls, {}) })
+  local loader = newLoader(cache, world, { derivedAssets = demandHost(calls, {}) })
   local ready, failure = loader:requestLocation(0, 695, 397, "required")
   Assert.isTrue(ready, "warp exit demand never blocks its destination")
   Assert.isNil(failure)
@@ -1846,7 +1928,7 @@ function T.request_location_leaves_filler_headers_without_demand()
     demandCell(20, 12, 7),
   })
   local calls = {}
-  local loader = FieldMapLoader.new(cache, world, { derivedAssets = demandHost(calls, {}) })
+  local loader = newLoader(cache, world, { derivedAssets = demandHost(calls, {}) })
   local ready, failure = loader:requestLocation(0, 695, 397, "required")
   Assert.isTrue(ready, "filler cells never hold a destination")
   Assert.isNil(failure)
@@ -1862,7 +1944,7 @@ function T.request_location_warms_neighbor_visuals_as_near_without_blocking()
     demandCell(20, 12, 1),
   })
   local calls = {}
-  local loader = FieldMapLoader.new(cache, world, { derivedAssets = demandHost(calls, { field = { [1] = false } }) })
+  local loader = newLoader(cache, world, { derivedAssets = demandHost(calls, { field = { [1] = false } }) })
   local ready, failure = loader:requestLocation(0, 695, 397, "required")
   Assert.isTrue(ready, "a pending neighbor visual prefetch never blocks its destination")
   Assert.isNil(failure)
@@ -1878,7 +1960,7 @@ function T.request_location_waits_for_a_pending_neighbor_logical_closure()
     demandCell(20, 12, 1),
   })
   local calls = {}
-  local loader = FieldMapLoader.new(cache, world, { derivedAssets = demandHost(calls, { logical = { [1] = false } }) })
+  local loader = newLoader(cache, world, { derivedAssets = demandHost(calls, { logical = { [1] = false } }) })
   local ready, failure = loader:requestLocation(0, 695, 397, "required")
   Assert.isFalse(ready, "a pending neighbor logical closure holds the destination")
   Assert.isNil(failure)
@@ -1891,11 +1973,8 @@ function T.request_location_fails_when_a_neighbor_logical_closure_fails()
     demandCell(20, 12, 1),
   })
   local calls = {}
-  local loader = FieldMapLoader.new(
-    cache,
-    world,
-    { derivedAssets = demandHost(calls, { logical = { [1] = "neighbor bank missing" } }) }
-  )
+  local loader =
+    newLoader(cache, world, { derivedAssets = demandHost(calls, { logical = { [1] = "neighbor bank missing" } }) })
   local ready, failure = loader:requestLocation(0, 695, 397, "required")
   Assert.isFalse(ready, "a failed neighbor logical closure fails the destination")
   Assert.equal(failure, "neighbor bank missing", "the underlying logical cause surfaces")
@@ -1908,11 +1987,8 @@ function T.request_location_ignores_a_failed_neighbor_visual_prefetch()
     demandCell(20, 12, 1),
   })
   local calls = {}
-  local loader = FieldMapLoader.new(
-    cache,
-    world,
-    { derivedAssets = demandHost(calls, { field = { [1] = "neighbor visual broken" } }) }
-  )
+  local loader =
+    newLoader(cache, world, { derivedAssets = demandHost(calls, { field = { [1] = "neighbor visual broken" } }) })
   -- The near visual prefetch for map 1 fails while its required logical
   -- closure stays ready: only the near enrollment observes the failure.
   local ready, failure = loader:requestLocation(0, 695, 397, "required")
@@ -1927,7 +2003,7 @@ function T.near_location_demand_enrolls_everything_as_near()
     demandCell(20, 12, 1),
   })
   local calls = {}
-  local loader = FieldMapLoader.new(cache, world, { derivedAssets = demandHost(calls, {}) })
+  local loader = newLoader(cache, world, { derivedAssets = demandHost(calls, {}) })
   local ready, failure = loader:requestLocation(0, 695, 397, "near")
   Assert.isTrue(ready, "a fully prefetched halo releases its own demand")
   Assert.isNil(failure)
@@ -1984,19 +2060,44 @@ local function stagedSceneLoader(autoReadyAfter)
   return loader, builds
 end
 
+local function advanceToReady(task)
+  for _ = 1, 128 do
+    if task:isReady() then
+      return
+    end
+    task:advance(1)
+  end
+  error("staged load did not complete within the bounded assembly budget", 0)
+end
+
+local function advanceUntilBuild(task, builds, index)
+  index = index or 1
+  for _ = 1, 128 do
+    if #builds >= index then
+      return builds[index]
+    end
+    task:advance(1)
+  end
+  error("staged builder did not start within the bounded preparation budget", 0)
+end
+
 function T.staged_load_completes_and_matches_synchronous_identity()
   local cache, world = fixture(1)
   local sceneLoader, builds = stagedSceneLoader(2)
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader })
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader })
   local task = loader:beginLoad(0)
   Assert.isFalse(task:isReady(), "a staged load is pending until its scene completes")
   Assert.isNil(loader:get(0), "no entry is published before completion")
   Assert.equal(loader:residentCount(), 0, "no entry is resident before completion")
+  local build = advanceUntilBuild(task, builds)
+  Assert.equal(build.observed, 0, "preparation hands off before advancing the scene")
   task:advance(1)
   Assert.isFalse(task:isReady(), "one unit is not enough for a two-unit scene")
   Assert.isNil(loader:get(0), "no entry is published while the scene is pending")
   task:advance(1)
-  Assert.isTrue(task:isReady(), "the second unit completes the staged scene")
+  Assert.isTrue(builds[1].taken, "the second unit completes the staged scene")
+  Assert.isFalse(task:isReady(), "final assembly remains a separate cooperative stage")
+  advanceToReady(task)
   local staged = task:takeResult()
   Assert.equal(staged.mapId, 0, "the staged result carries the requested map")
   Assert.isTrue(builds[1].taken, "the staged result comes from the scene build")
@@ -2006,10 +2107,60 @@ function T.staged_load_completes_and_matches_synchronous_identity()
   loader:release()
 end
 
+-- Completing the scene builders does not spend the map's final assembly in
+-- the same call: region composition and publication are their own cooperative
+-- stage, so a cold presented load has no indivisible tail.
+function T.staged_scene_completion_yields_before_final_assembly()
+  local cache, world = fixture(1)
+  local sceneLoader, builds = stagedSceneLoader(1)
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader })
+  local task = loader:beginLoad(0)
+  advanceUntilBuild(task, builds)
+  task:advance(1)
+  Assert.isFalse(task:isReady(), "the finished scene does not synchronously assemble and publish the map")
+  Assert.isNil(loader:get(0), "final assembly publishes nothing before its own budgeted advance")
+  for _ = 1, 64 do
+    if task:isReady() then
+      break
+    end
+    task:advance(1)
+  end
+  Assert.isTrue(task:isReady(), "cooperative final assembly completes")
+  Assert.notNil(task:takeResult().fieldRegion, "the published map owns its composed region")
+  loader:release()
+end
+
+-- Final assembly owns the finished scene and every acquired collision until
+-- publication. A malformed terrain surface discovered there releases both
+-- exactly once, keeps the previous resident map intact and its own collision
+-- interest pinned, and leaves the failure sticky.
+function T.staged_final_assembly_failure_releases_the_finished_scene()
+  local cache, world, _, _, files = fixture(2)
+  files["data/generated/maps/0001/terrain.lua"].plates = nil
+  local sceneLoader, builds = stagedSceneLoader(1)
+  local counted = countedAcquireSource()
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader, acquireSource = counted.acquire })
+  local first = loader:load(0)
+  Assert.equal(counted.outstanding(), 1, "the resident map keeps its own collision interest")
+  local task = loader:beginLoad(1)
+  advanceUntilBuild(task, builds, 2)
+  Assert.equal(counted.outstanding(), 2, "the staged destination owns its prepared collision interest")
+  local ok, err = pcall(task.advance, task, 1)
+  Assert.isFalse(ok, "malformed final terrain fails the assembly advance")
+  Assert.isTrue(builds[2].released, "the finished scene is released by the failed assembly driver")
+  Assert.equal(counted.outstanding(), 1, "the failed destination returns every acquired collision interest")
+  Assert.isNil(loader:get(1), "failed final assembly publishes no destination")
+  Assert.isTrue(loader:get(0) == first, "the previous resident map stays intact")
+  Assert.isFalse(pcall(task.finish, task), "finish after assembly failure stays loud")
+  task:release()
+  loader:release()
+  Assert.equal(counted.outstanding(), 0, "releasing the loader returns the resident map's collision interest")
+end
+
 function T.staged_load_publishes_nothing_before_completion()
   local cache, world = fixture(1)
   local sceneLoader, _ = stagedSceneLoader(100)
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader })
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader })
   local task = loader:beginLoad(0)
   task:advance(0)
   Assert.isFalse(task:isReady(), "a zero-unit advance makes no progress")
@@ -2023,9 +2174,9 @@ end
 function T.staged_load_cancel_before_completion_releases_the_scene_build()
   local cache, world = fixture(1)
   local sceneLoader, builds = stagedSceneLoader(100)
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader })
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader })
   local task = loader:beginLoad(0)
-  task:advance(1)
+  local build = advanceUntilBuild(task, builds)
   Assert.isFalse(task:isReady(), "the scene is still pending")
   task:release()
   Assert.isTrue(builds[1].released, "cancelling releases the partial scene build")
@@ -2033,13 +2184,32 @@ function T.staged_load_cancel_before_completion_releases_the_scene_build()
   loader:release()
 end
 
+-- Preparation hands the acquired central collision to the suspended driver, so
+-- cancelling while a presented scene is still pending must return that source
+-- interest instead of pinning it on the abandoned coroutine stack.
+function T.staged_load_cancel_returns_the_prepared_collision_interest()
+  local cache, world = fixture(1)
+  local sceneLoader, builds = stagedSceneLoader(100)
+  local counted = countedAcquireSource()
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader, acquireSource = counted.acquire })
+  local task = loader:beginLoad(0)
+  advanceUntilBuild(task, builds)
+  Assert.equal(#counted.leases, 1, "preparation acquires the central collision source once")
+  Assert.equal(counted.outstanding(), 1, "the staged transaction owns the prepared collision interest")
+  task:release()
+  Assert.equal(counted.outstanding(), 0, "cancelling returns the prepared collision interest")
+  Assert.isNil(loader:get(0), "a cancelled staged load publishes no entry")
+  loader:release()
+end
+
 function T.staged_load_failure_releases_partial_scene_and_stays_loud()
   local cache, world = fixture(1)
   local sceneLoader, builds = stagedSceneLoader(100)
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader })
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader })
   builds.failAdvance = true
   local task = loader:beginLoad(0)
-  local buildTask = builds[1].task
+  local build = advanceUntilBuild(task, builds)
+  local buildTask = build.task
   function buildTask:advance(_)
     error("injected scene build failure", 0)
   end
@@ -2056,7 +2226,7 @@ end
 function T.synchronous_load_delegates_to_the_staged_transaction()
   local cache, world = fixture(1)
   local sceneLoader, builds = stagedSceneLoader(0)
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader })
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader })
   local map = loader:load("MAP_0")
   Assert.equal(map.mapId, 0, "synchronous load still resolves by symbol")
   Assert.equal(#builds, 1, "synchronous load builds the scene exactly once")
@@ -2078,7 +2248,7 @@ function T.map_symbol_resolves_known_ids_and_symbols_without_acquiring_assets()
   cache.read = function(_, path)
     error("symbol resolution reads no generated asset: " .. tostring(path), 0)
   end
-  local loader = FieldMapLoader.new(cache, world)
+  local loader = newLoader(cache, world)
   Assert.equal(loader:mapSymbol(1), "MAP_1")
   Assert.equal(loader:mapSymbol("MAP_1"), "MAP_1")
   Assert.equal(loader:residentCount(), 0, "symbol resolution caches no map")
@@ -2088,7 +2258,7 @@ end
 
 function T.map_symbol_rejects_unknown_ids_and_symbols_loudly()
   local cache, world = fixture(1)
-  local loader = FieldMapLoader.new(cache, world)
+  local loader = newLoader(cache, world)
   local byId = Assert.throws(function()
     loader:mapSymbol(999)
   end)
@@ -2107,7 +2277,7 @@ function T.numeric_new_bark_id_resolves_to_the_spawn_index_symbol()
   local cache, world = fixture(61)
   world.maps[61].symbol = "MAP_NEW_BARK"
   world.bySymbol["MAP_NEW_BARK"] = 60
-  local loader = FieldMapLoader.new(cache, world)
+  local loader = newLoader(cache, world)
   Assert.equal(loader:mapSymbol(60), "MAP_NEW_BARK")
   Assert.equal(loader:mapSymbol("MAP_NEW_BARK"), "MAP_NEW_BARK")
   loader:release()
@@ -2116,7 +2286,7 @@ end
 function T.begin_load_on_a_resident_entry_returns_it_ready()
   local cache, world = fixture(1)
   local sceneLoader, builds = stagedSceneLoader(0)
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader })
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader })
   local map = loader:load(0)
   local task = loader:beginLoad(0)
   Assert.isTrue(task:isReady(), "a resident entry is immediately ready")
@@ -2229,7 +2399,7 @@ function T.physical_cell_doors_share_one_semantic_owner_between_timing_and_prese
       return task
     end,
   }
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader })
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader })
   local map = loader:load(1)
   local coverage = loader:createPhysicalCoverage(map, { fieldX = doorGlobal.x, fieldZ = doorGlobal.z })
 
@@ -2298,7 +2468,7 @@ function T.unknown_nonzero_physical_header_fails_semantic_acquisition()
   cache.exists = function(_, path)
     return path == FieldCellCache.indexPath()
   end
-  local loader = FieldMapLoader.new(cache, world)
+  local loader = newLoader(cache, world)
   local map = loader:load(1)
   local ok, err = pcall(loader.createPhysicalCoverage, loader, map, { fieldX = 80, fieldZ = 48 })
   Assert.isFalse(ok, "an unknown non-zero header must not stage a resolver-less logical cell")
@@ -2321,13 +2491,52 @@ function T.headless_begin_defers_generated_materialization_until_budgeted_advanc
     readCalls = readCalls + 1
     return realRead(cache, path)
   end
-  local loader = FieldMapLoader.new(cache, world)
+  local loader = newLoader(cache, world)
   local task = loader:beginLoad(0)
   Assert.equal(loadLuaCalls, 0, "beginning a headless load reads no generated Lua before advance")
   Assert.equal(readCalls, 0, "beginning a headless load reads no generated bytes before advance")
   Assert.isFalse(task:isReady(), "the undiscovered headless map starts pending")
   Assert.isNil(loader:get(0), "no entry is published before cooperative preparation")
   Assert.equal(loader:residentCount(), 0, "no entry is resident before cooperative preparation")
+  task:release()
+  loader:release()
+end
+
+-- Presentation-enabled misses use the same lazy preparation boundary as
+-- headless misses: begin resolves only the structural record, and material
+-- acquisition plus scene construction starts only under a positive budget.
+function T.presented_begin_defers_material_acquisition_and_scene_construction()
+  local cache, world = fixture(1)
+  local loadLuaCalls, readCalls = 0, 0
+  local realLoadLua, realRead = cache.loadLua, cache.read
+  cache.loadLua = function(_, path)
+    loadLuaCalls = loadLuaCalls + 1
+    return realLoadLua(cache, path)
+  end
+  cache.read = function(_, path)
+    readCalls = readCalls + 1
+    return realRead(cache, path)
+  end
+  local sceneLoader, builds = stagedSceneLoader(1)
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader })
+  local task = loader:beginLoad(0)
+  Assert.equal(loadLuaCalls, 0, "a presented begin reads no generated Lua")
+  Assert.equal(readCalls, 0, "a presented begin reads no generated bytes")
+  Assert.equal(#builds, 0, "a presented begin starts no scene construction")
+  Assert.isFalse(task:isReady(), "the cold presented map starts pending")
+
+  task:advance(1)
+  Assert.isTrue(loadLuaCalls > 0, "the first budgeted advance starts semantic acquisition")
+  Assert.equal(#builds, 0, "preparation yields before scene construction")
+  for _ = 1, 64 do
+    if task:isReady() then
+      break
+    end
+    task:advance(1)
+  end
+  Assert.isTrue(task:isReady(), "the presented load completes after cooperative preparation")
+  Assert.equal(#builds, 1, "scene construction starts once after preparation")
+  Assert.isTrue(builds[1].taken, "the completed map owns the staged scene")
   task:release()
   loader:release()
 end
@@ -2358,7 +2567,7 @@ function T.headless_advance_reports_bounded_work_and_publishes_atomically()
     }
     files[collisionPath] = CollisionFixture.asset(32, 32)
   end
-  local loader = FieldMapLoader.new(cache, world)
+  local loader = newLoader(cache, world)
   local task = loader:beginLoad(0)
   Assert.equal(task:advance(0), 0, "a zero budget consumes no work")
   Assert.isFalse(task:isReady(), "a zero budget publishes no map")
@@ -2394,7 +2603,7 @@ end
 function T.headless_failure_surfaces_on_advance_without_partial_publication()
   local cache, world, _, _, files = fixture(1)
   files["data/generated/maps/0000/terrain.lua"] = { schema = "g4-terrain-surfaces-v1", plates = {} }
-  local loader = FieldMapLoader.new(cache, world)
+  local loader = newLoader(cache, world)
   local okBegin, taskOrErr = pcall(loader.beginLoad, loader, 0)
   Assert.isTrue(okBegin, "begin returns a pending task instead of materializing the failure")
   local task = assert(okBegin and taskOrErr)
@@ -2413,7 +2622,7 @@ function T.headless_failure_surfaces_on_advance_without_partial_publication()
   loader:release()
 
   local liveCache, liveWorld = fixture(1)
-  local liveLoader = FieldMapLoader.new(liveCache, liveWorld)
+  local liveLoader = newLoader(liveCache, liveWorld)
   local pending = liveLoader:beginLoad(0)
   pending:release()
   pending:release()
@@ -2426,7 +2635,7 @@ end
 -- indoor aggregate synchronously and reuses the resident identity.
 function T.blocking_load_returns_a_complete_map_with_resident_identity()
   local cache, world = fixture(1)
-  local loader = FieldMapLoader.new(cache, world)
+  local loader = newLoader(cache, world)
   local map = loader:load(0)
   Assert.equal(map.mapId, 0, "the blocking load resolves the requested map")
   Assert.notNil(map.collision, "the complete map owns its collision")
@@ -2455,7 +2664,7 @@ function T.request_map_assets_demands_only_destination_field_and_logical_assets(
     return realLoadLua(self, path)
   end
   local calls = {}
-  local loader = FieldMapLoader.new(cache, world, { derivedAssets = planningHost(calls, true, true) })
+  local loader = newLoader(cache, world, { derivedAssets = planningHost(calls, true, true) })
   local ready, failure = loader:requestMapAssets(0, "required")
   Assert.isTrue(ready, "a ready destination closure reports ready")
   Assert.isNil(failure, "a ready destination closure reports no failure")
@@ -2477,14 +2686,14 @@ end
 function T.request_map_assets_shares_the_demand_readiness_convention()
   local cache, world = outdoorPlanningFixture()
   local pendingCalls = {}
-  local pendingLoader = FieldMapLoader.new(cache, world, { derivedAssets = planningHost(pendingCalls, false, true) })
+  local pendingLoader = newLoader(cache, world, { derivedAssets = planningHost(pendingCalls, false, true) })
   local ready, failure = pendingLoader:requestMapAssets(0, "required")
   Assert.isFalse(ready, "a pending destination asset holds readiness")
   Assert.isNil(failure, "a pending destination asset reports no failure")
   Assert.equal(#pendingCalls, 2, "pending demand still enrolls both destination assets")
   pendingLoader:release()
 
-  local failingLoader = FieldMapLoader.new(cache, world, {
+  local failingLoader = newLoader(cache, world, {
     derivedAssets = {
       requestField = function()
         return false, "field 0 is unavailable"
@@ -2502,14 +2711,14 @@ function T.request_map_assets_shares_the_demand_readiness_convention()
   Assert.equal(failedFailure, "field 0 is unavailable", "the asset failure propagates with its own message")
   failingLoader:release()
 
-  local hostless = FieldMapLoader.new(cache, world, {})
+  local hostless = newLoader(cache, world, {})
   Assert.isTrue(hostless:requestMapAssets(0, "required"), "no host stays immediately ready")
   hostless:release()
 end
 
 function T.map_cell_domain_advances_by_descriptor_and_excludes_adjacent_map_cells()
   local cache, world = fixture(2)
-  local loader = FieldMapLoader.new(cache, world)
+  local loader = newLoader(cache, world)
   loader.fieldCellIndex = {
     matrices = {
       {
@@ -2543,7 +2752,7 @@ end
 
 function T.map_cell_domain_defers_large_matrix_lookup_into_bounded_advances()
   local cache, world = fixture(2)
-  local loader = FieldMapLoader.new(cache, world)
+  local loader = newLoader(cache, world)
   local matrices = {}
   for index = 1, 512 do
     matrices[index] = { matrixMemberId = 1000 + index, cells = {} }
@@ -2577,7 +2786,7 @@ end
 
 function T.logical_metadata_task_defers_work_and_transfers_its_result_once()
   local cache, world = fixture(1)
-  local loader = FieldMapLoader.new(cache, world)
+  local loader = newLoader(cache, world)
   local task = loader:beginLogicalMetadata(0)
   Assert.equal(task:advance(0), 0, "a zero budget does not acquire semantic metadata")
   Assert.isFalse(task:isReady(), "metadata stays unavailable until a positive update budget")
@@ -2601,14 +2810,14 @@ function T.logical_metadata_task_bounds_large_event_validation_across_advances()
   local cache, world, _, _, files = fixture(1)
   local field = files[FieldMapDataCache.fieldPath(0)]
   for index = 1, 128 do
-    field.events.background[index] = { hiddenItem = false }
+    field.events.background[index] = { type = 1 }
     field.events.objects[index] = {
       movementType = "stationary",
       xRange = 0,
       yRange = 0,
     }
   end
-  local loader = FieldMapLoader.new(cache, world)
+  local loader = newLoader(cache, world)
   local task = loader:beginLogicalMetadata(0)
 
   Assert.equal(task:advance(1), 1, "metadata acquisition stays within the one-unit budget")
@@ -2700,7 +2909,7 @@ function T.outdoor_loads_across_two_maps_share_one_trusted_cell_index()
     end
     return realLoadLua(cache, path)
   end
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader })
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader })
   local firstMap = loader:load(0)
   Assert.equal(firstMap.mapId, 0)
   local secondMap = loader:load(1)
@@ -2716,7 +2925,7 @@ end
 -- loudly instead of falling back to another map.
 function T.cell_index_and_field_record_failures_keep_typed_errors_without_map_fallback()
   local cache, world, sceneLoader = outdoorCacheFixture("missing")
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader })
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader })
   local absent = Assert.throws(function()
     loader:load(0)
   end)
@@ -2727,7 +2936,7 @@ function T.cell_index_and_field_record_failures_keep_typed_errors_without_map_fa
   loader:release()
 
   local badCache, badWorld, badSceneLoader = outdoorCacheFixture("invalid")
-  local badLoader = FieldMapLoader.new(badCache, badWorld, { sceneLoader = badSceneLoader })
+  local badLoader = newLoader(badCache, badWorld, { sceneLoader = badSceneLoader })
   local malformed = Assert.throws(function()
     badLoader:load(0)
   end)
@@ -2753,7 +2962,7 @@ function T.cell_index_and_field_record_failures_keep_typed_errors_without_map_fa
 
   local fieldCache, fieldWorld, fieldSceneLoader, _, fieldFiles = fixture(1)
   fieldFiles[FieldMapDataCache.fieldPath(0)] = nil
-  local fieldLoader = FieldMapLoader.new(fieldCache, fieldWorld, { sceneLoader = fieldSceneLoader })
+  local fieldLoader = newLoader(fieldCache, fieldWorld, { sceneLoader = fieldSceneLoader })
   local missingSemantic = Assert.throws(function()
     fieldLoader:loadLogical(0)
   end)
@@ -2858,17 +3067,21 @@ function T.staged_load_with_cold_neighbor_stays_pending_without_publishing()
   withNeighborCell(files, 1)
   local sceneLoader, _ = stagedSceneLoader(1)
   local neighborLoader, neighborBuilds = stagedNeighborLoader()
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader, neighborLoader = neighborLoader })
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader, neighborLoader = neighborLoader })
   local task = loader:beginLoad(1)
+  advanceUntilBuild(task, neighborBuilds)
   Assert.equal(task:advance(0), 0, "a zero budget does no work")
   Assert.isFalse(task:isReady(), "nothing is ready before any budgeted advance")
   task:advance(1)
   Assert.isFalse(task:isReady(), "a cold neighbor keeps the staged map pending")
   Assert.isNil(loader:get(1), "no map is published while the neighbor is cold")
-  Assert.equal(#neighborBuilds, 1, "beginning a presented load starts a staged neighbor task")
+  Assert.equal(#neighborBuilds, 1, "cooperative preparation starts the staged neighbor task")
   neighborBuilds[1].held = false
   task:advance(1)
-  Assert.isTrue(task:isReady(), "the map completes once the neighbor worker replies")
+  Assert.isTrue(neighborBuilds[1].taken, "the neighbor result transfers before final assembly")
+  Assert.isFalse(task:isReady(), "final assembly remains pending after the neighbor reply")
+  advanceToReady(task)
+  Assert.isTrue(task:isReady(), "the map completes after cooperative final assembly")
   local map = task:takeResult()
   Assert.equal(map.mapId, 1, "the staged result carries the requested map")
   Assert.isTrue(neighborBuilds[1].taken, "the published map carries the staged neighbor result")
@@ -2884,11 +3097,11 @@ function T.staged_load_cancel_releases_scene_and_neighbor_stages_without_publish
   withNeighborCell(files, 1)
   local sceneLoader, sceneBuilds = stagedSceneLoader(100)
   local neighborLoader, neighborBuilds = stagedNeighborLoader()
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader, neighborLoader = neighborLoader })
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader, neighborLoader = neighborLoader })
   local task = loader:beginLoad(1)
-  task:advance(1)
+  advanceUntilBuild(task, neighborBuilds)
   Assert.isFalse(task:isReady(), "both stages are still pending")
-  Assert.equal(#neighborBuilds, 1, "beginning a presented load starts a staged neighbor task")
+  Assert.equal(#neighborBuilds, 1, "cooperative preparation starts the staged neighbor task")
   task:release()
   Assert.isTrue(sceneBuilds[1].released, "cancelling releases the partial scene build")
   Assert.isTrue(neighborBuilds[1].released, "cancelling releases the pending neighbor stage")
@@ -2900,6 +3113,33 @@ function T.staged_load_cancel_releases_scene_and_neighbor_stages_without_publish
   loader:release()
 end
 
+-- Region assembly acquires each neighbor cell's collision wrapper between
+-- cooperative checkpoints. Cancelling there must return the central and
+-- already-acquired neighbor interests exactly once instead of leaving them on
+-- the abandoned assembly coroutine.
+function T.staged_load_cancel_returns_collisions_acquired_during_region_assembly()
+  local cache, world, _, _, files = fixture(1)
+  withNeighborCell(files, 0)
+  local sceneLoader, builds = stagedSceneLoader(1)
+  local counted = countedAcquireSource()
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader, acquireSource = counted.acquire })
+  local task = loader:beginLoad(0)
+  advanceUntilBuild(task, builds)
+  for _ = 1, 64 do
+    if #counted.leases >= 2 then
+      break
+    end
+    task:advance(1)
+  end
+  Assert.equal(#counted.leases, 2, "assembly acquires the neighbor collision after the central one")
+  Assert.equal(counted.outstanding(), 2, "both acquired interests stay pinned while the region is pending")
+  Assert.isFalse(task:isReady(), "the composed region is not published yet")
+  task:release()
+  Assert.equal(counted.outstanding(), 0, "cancelling mid-assembly returns every acquired collision interest")
+  Assert.isNil(loader:get(0), "a cancelled assembly publishes no entry")
+  loader:release()
+end
+
 -- A failed neighbor stage fails the staged advance with its cause, keeps
 -- the previously committed map resident, and leaves the loader usable for
 -- an independent load.
@@ -2908,10 +3148,11 @@ function T.staged_load_neighbor_failure_keeps_prior_map_and_stays_loud()
   withNeighborCell(files, 1)
   local sceneLoader, sceneBuilds = stagedSceneLoader(1)
   local neighborLoader, neighborBuilds = stagedNeighborLoader()
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader, neighborLoader = neighborLoader })
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader, neighborLoader = neighborLoader })
   local first = loader:load(0)
   Assert.equal(#neighborBuilds, 0, "a map without neighbors starts no neighbor stage")
   local task = loader:beginLoad(1)
+  advanceUntilBuild(task, neighborBuilds)
   task:advance(1)
   Assert.isFalse(task:isReady(), "a cold neighbor keeps the staged map pending")
   Assert.isNil(loader:get(1), "no map is published while the neighbor is cold")
@@ -2933,18 +3174,17 @@ function T.staged_load_neighbor_failure_keeps_prior_map_and_stays_loud()
   local healthyScene, _ = stagedSceneLoader(1)
   local healthyNeighbor, _ = stagedNeighborLoader()
   local healthyLoader =
-    FieldMapLoader.new(healthyCache, healthyWorld, { sceneLoader = healthyScene, neighborLoader = healthyNeighbor })
+    newLoader(healthyCache, healthyWorld, { sceneLoader = healthyScene, neighborLoader = healthyNeighbor })
   local healthy = healthyLoader:load(1)
   Assert.notNil(healthy.neighborRuntime, "an independent load still attaches its neighbor ring")
   healthyLoader:release()
   loader:release()
 end
 
--- A neighbor constructor that throws synchronously must not orphan the
--- staged scene task already started by beginLoad: the scene build is
--- released exactly once, nothing is published, and the loader stays
--- usable for a later load.
-function T.staged_begin_neighbor_failure_releases_pending_scene_task_without_publishing()
+-- A neighbor constructor that throws during cooperative preparation must not
+-- orphan the staged scene task already started by the driver: the scene build
+-- is released exactly once, nothing is published, and the loader stays usable.
+function T.staged_neighbor_constructor_failure_releases_pending_scene_task()
   local cache, world, _, _, files = fixture(2)
   withNeighborCell(files, 1)
   local sceneLoader, sceneBuilds = stagedSceneLoader(100)
@@ -2958,13 +3198,14 @@ function T.staged_begin_neighbor_failure_releases_pending_scene_task_without_pub
     end
     return healthyNeighbor.begin(cacheFs, descriptors, options)
   end
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader, neighborLoader = neighborLoader })
-  local ok, err = pcall(loader.beginLoad, loader, 1)
-  Assert.isFalse(ok, "a throwing neighbor constructor fails the staged begin")
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader, neighborLoader = neighborLoader })
+  local task = loader:beginLoad(1)
+  local ok, err = pcall(task.advance, task, 128)
+  Assert.isFalse(ok, "a throwing neighbor constructor fails the staged advance")
   Assert.equal(tostring(err), "injected neighbor begin failure", "the original neighbor failure propagates")
   Assert.isTrue(sceneBuilds[1].released, "the started scene task is released exactly once")
-  Assert.isNil(loader:get(1), "a failed begin publishes no entry")
-  Assert.equal(loader:residentCount(), 0, "a failed begin leaves no resident")
+  Assert.isNil(loader:get(1), "failed preparation publishes no entry")
+  Assert.equal(loader:residentCount(), 0, "failed preparation leaves no resident")
   local map = loader:load(1)
   Assert.notNil(map.neighborRuntime, "the loader stays usable for a later load")
   Assert.isTrue(loader:get(1) == map, "the later load publishes its identity")
@@ -2975,35 +3216,38 @@ end
 -- staged task; a throwing neighbor constructor must release that runtime
 -- exactly once, while a successful startup keeps it owned until the
 -- normal release path.
-function T.staged_begin_neighbor_failure_releases_ready_scene_runtime_without_publishing()
+function T.staged_neighbor_constructor_failure_releases_ready_scene_runtime()
   local cache, world, sceneLoader, releases, files = fixture(2)
   withNeighborCell(files, 1)
   local neighborLoader = {}
   function neighborLoader.begin()
     error("injected neighbor begin failure", 0)
   end
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader, neighborLoader = neighborLoader })
-  local ok, err = pcall(loader.beginLoad, loader, 1)
-  Assert.isFalse(ok, "a throwing neighbor constructor fails the staged begin")
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader, neighborLoader = neighborLoader })
+  local task = loader:beginLoad(1)
+  local ok, err = pcall(task.advance, task, 128)
+  Assert.isFalse(ok, "a throwing neighbor constructor fails the staged advance")
   Assert.equal(tostring(err), "injected neighbor begin failure", "the original neighbor failure propagates")
   Assert.equal(releases[1], 1, "the materialized scene runtime is released exactly once")
-  Assert.isNil(loader:get(1), "a failed begin publishes no entry")
-  Assert.equal(loader:residentCount(), 0, "a failed begin leaves no resident")
+  Assert.isNil(loader:get(1), "failed preparation publishes no entry")
+  Assert.equal(loader:residentCount(), 0, "failed preparation leaves no resident")
   loader:release()
   Assert.equal(releases[1], 1, "release stays exactly once")
 
   local healthyCache, healthyWorld, healthyScene, healthyReleases, healthyFiles = fixture(2)
   withNeighborCell(healthyFiles, 1)
   local healthyNeighbor, healthyBuilds = stagedNeighborLoader()
-  local healthyLoader = FieldMapLoader.new(healthyCache, healthyWorld, {
+  local healthyLoader = newLoader(healthyCache, healthyWorld, {
     sceneLoader = healthyScene,
     neighborLoader = healthyNeighbor,
   })
   local task = healthyLoader:beginLoad(1)
+  advanceUntilBuild(task, healthyBuilds)
   Assert.isNil(healthyReleases[1], "a successful startup releases nothing up front")
   healthyBuilds[1].held = false
   task:advance(1)
-  Assert.isTrue(task:isReady(), "the staged map completes once the neighbor worker replies")
+  advanceToReady(task)
+  Assert.isTrue(task:isReady(), "the staged map completes after the neighbor and assembly stages")
   local map = task:takeResult()
   Assert.notNil(map.sceneRuntime, "the published map owns its scene runtime")
   Assert.notNil(map.neighborRuntime, "the published map owns its neighbor ring")
@@ -3015,7 +3259,7 @@ end
 
 -- Cleanup is best-effort: if releasing the started scene task itself
 -- throws, the outward error stays the neighbor construction cause.
-function T.staged_begin_neighbor_failure_preserves_cause_when_scene_release_throws()
+function T.staged_neighbor_constructor_failure_preserves_cause_when_scene_release_throws()
   local cache, world, _, _, files = fixture(2)
   withNeighborCell(files, 1)
   local innerLoader, _ = stagedSceneLoader(100)
@@ -3034,16 +3278,17 @@ function T.staged_begin_neighbor_failure_preserves_cause_when_scene_release_thro
   function neighborLoader.begin()
     error("injected neighbor begin failure", 0)
   end
-  local loader = FieldMapLoader.new(cache, world, { sceneLoader = sceneLoader, neighborLoader = neighborLoader })
-  local ok, err = pcall(loader.beginLoad, loader, 1)
-  Assert.isFalse(ok, "the neighbor constructor failure still fails the staged begin")
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader, neighborLoader = neighborLoader })
+  local task = loader:beginLoad(1)
+  local ok, err = pcall(task.advance, task, 128)
+  Assert.isFalse(ok, "the neighbor constructor failure still fails the staged advance")
   Assert.equal(
     tostring(err),
     "injected neighbor begin failure",
     "the original neighbor cause surfaces, not the cleanup failure"
   )
   Assert.equal(releaseAttempts, 1, "cleanup is attempted exactly once")
-  Assert.isNil(loader:get(1), "a failed begin publishes no entry")
+  Assert.isNil(loader:get(1), "failed preparation publishes no entry")
   loader:release()
 end
 
@@ -3091,20 +3336,12 @@ function T.request_location_warms_ring_cells_as_near_without_blocking()
     demandCell(19, 12, 1),
   })
   local calls = {}
-  local loader = FieldMapLoader.new(cache, world, { derivedAssets = ringCellHost(calls, false) })
+  local loader = newLoader(cache, world, { derivedAssets = ringCellHost(calls, false) })
   local ready, failure = loader:requestLocation(0, 695, 397, "required")
   Assert.isTrue(ready, "a pending ring cell never blocks its destination by default")
   Assert.isNil(failure)
-  Assert.equal(
-    ringCellUrgency(calls, 19, 12),
-    "near",
-    "the ring cell enrolls as a near prefetch by default"
-  )
-  Assert.equal(
-    ringCellUrgency(calls, 21, 12),
-    "required",
-    "committed cells keep the caller urgency"
-  )
+  Assert.equal(ringCellUrgency(calls, 19, 12), "near", "the ring cell enrolls as a near prefetch by default")
+  Assert.equal(ringCellUrgency(calls, 21, 12), "required", "committed cells keep the caller urgency")
   loader:release()
 end
 
@@ -3115,15 +3352,11 @@ function T.request_location_waits_for_pending_ring_cells_when_required()
     demandCell(19, 12, 1),
   })
   local calls = {}
-  local loader = FieldMapLoader.new(cache, world, { derivedAssets = ringCellHost(calls, false) })
+  local loader = newLoader(cache, world, { derivedAssets = ringCellHost(calls, false) })
   local ready, failure = loader:requestLocation(0, 695, 397, "required", { neighborUrgency = "required" })
   Assert.isFalse(ready, "a pending ring cell holds the destination when neighbors are required")
   Assert.isNil(failure)
-  Assert.equal(
-    ringCellUrgency(calls, 19, 12),
-    "required",
-    "the ring cell enrolls at the neighbor urgency"
-  )
+  Assert.equal(ringCellUrgency(calls, 19, 12), "required", "the ring cell enrolls at the neighbor urgency")
   loader:release()
 end
 
@@ -3134,14 +3367,296 @@ function T.request_location_fails_when_a_required_ring_cell_fails()
     demandCell(19, 12, 1),
   })
   local calls = {}
-  local loader = FieldMapLoader.new(
-    cache,
-    world,
-    { derivedAssets = ringCellHost(calls, "neighbor cell missing") }
-  )
+  local loader = newLoader(cache, world, { derivedAssets = ringCellHost(calls, "neighbor cell missing") })
   local ready, failure = loader:requestLocation(0, 695, 397, "required", { neighborUrgency = "required" })
   Assert.isFalse(ready, "a failed ring cell fails the destination when neighbors are required")
   Assert.equal(failure, "neighbor cell missing", "the underlying ring cause surfaces")
+  loader:release()
+end
+
+-- Immutable semantic data is acquired once per installed source identity: a
+-- repeated logical load reuses the validated record, and a different identity
+-- (a mod replacement of the same member) re-reads and re-validates.
+function T.semantic_acquisition_is_memoized_by_source_identity()
+  local cache, world, sceneLoader, _, _, references = fixture(1)
+  local fieldPath = FieldMapDataCache.fieldPath(0)
+  local reads = 0
+  local realLoadLua = cache.loadLua
+  cache.loadLua = function(_, path)
+    if path == fieldPath then
+      reads = reads + 1
+    end
+    return realLoadLua(cache, path)
+  end
+  local calls = {}
+  local loader = newLoader(cache, world, {
+    sceneLoader = sceneLoader,
+    derivedAssets = readinessHost(calls, {}),
+  })
+
+  local first = loader:loadLogical(0)
+  local second = loader:loadLogical(0)
+  Assert.equal(reads, 1, "the repeated logical load re-parses nothing")
+  Assert.equal(#calls, 1, "the memoized load owes no emergency readiness round trip")
+  Assert.isTrue(first ~= second, "each logical load still owns its own mutable map")
+  Assert.equal(first.fieldData, second.fieldData, "only the immutable generated record is shared")
+
+  local ok, failure = pcall(loader.load, loader, 0)
+  Assert.isTrue(ok, "the full load reuses the same validated semantics: " .. tostring(failure))
+  Assert.equal(reads, 1, "the full load re-parses no field record")
+
+  -- A replacement of the same member (a mod) is a different installed identity.
+  assert(references[fieldPath]).contentId = "replaced-generation\0" .. fieldPath
+  loader:loadLogical(0)
+  Assert.equal(reads, 2, "a replaced member is re-read instead of served from the memo")
+  loader:release()
+end
+
+-- One physical cell's semantic resolver reuses the map's validated record and
+-- each building model's descriptor is read once for the whole field instead of
+-- once per cell.
+function T.physical_cell_props_reuse_semantic_and_model_metadata()
+  local cache, world, sceneLoader, _, files = fixture(2)
+  local mapId = 1
+  local scene = cache.loadLua(cache, string.format("data/generated/maps/%04d/scene.lua", mapId))
+  scene.type = "outdoor"
+  sceneLoader.load = function()
+    error("representative scene geometry must not be acquired")
+  end
+  sceneLoader.loadEnvironment = function(environmentScene)
+    return { scene = environmentScene, release = function() end }
+  end
+  cache.exists = function(_, path)
+    return path == FieldCellCache.indexPath()
+  end
+
+  local fieldPath = FieldMapDataCache.fieldPath(mapId)
+  local modelPath = MapAssetCache.modelPath("model_a")
+  local reads = { field = 0, model = 0 }
+  local realLoadLua = cache.loadLua
+  cache.loadLua = function(_, path)
+    if path == fieldPath then
+      reads.field = reads.field + 1
+    elseif path == modelPath then
+      reads.model = reads.model + 1
+    end
+    return realLoadLua(cache, path)
+  end
+  files[modelPath] = { schema = MapAssetCache.MODEL_SCHEMA, animations = {} }
+
+  local placement = {
+    modelKey = "model_a",
+    placementIndex = 0,
+    semanticRole = "building",
+    transform = { m = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 } },
+  }
+  local cells = {}
+  for z = 0, 2 do
+    for x = 0, 2 do
+      local cellIndex = z * 3 + x
+      local cell = {
+        schema = FieldCellCache.CELL_SCHEMA,
+        matrixMemberId = mapId,
+        index = cellIndex,
+        x = x,
+        z = z,
+        mapHeaderId = mapId,
+        altitude = 0,
+        origin = { x = x * 32, y = 0, z = z * 32 },
+        landDataMemberId = 0,
+        areaDataMemberId = 0,
+        file = FieldCellCache.cellPath(mapId, cellIndex),
+        collision = { file = FieldCellCache.collisionPath(mapId, cellIndex) },
+        terrain = { file = FieldCellCache.terrainPath(mapId, cellIndex), schema = "g4-terrain-surfaces-v1" },
+        batches = {},
+        materials = {},
+        buildingInstances = { placement },
+        terrainAnimations = { textureSrt = false },
+      }
+      files[cell.file] = cell
+      files[cell.collision.file] = CollisionFixture.asset(32, 32)
+      files[cell.terrain.file] = {
+        schema = "g4-terrain-surfaces-v1",
+        source = { bdhcSha1 = "cell-" .. cellIndex },
+        plates = {},
+      }
+      cells[#cells + 1] = cell
+    end
+  end
+  files[FieldCellCache.indexPath()] = {
+    schema = FieldCellCache.INDEX_SCHEMA,
+    matrices = { { matrixMemberId = mapId, width = 3, height = 3, cells = cells } },
+  }
+
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader })
+  local map = loader:load(mapId)
+  Assert.equal(reads.field, 1, "the map's own semantic acquisition reads its record once")
+  local coverage = loader:createPhysicalCoverage(map, { fieldX = 32, fieldZ = 32 })
+  Assert.equal(reads.field, 1, "every physical cell reuses the one validated semantic record")
+  Assert.equal(reads.model, 1, "the building descriptor is read once for the whole field")
+  Assert.notNil(coverage.cells["0:0"].mapProps, "each cell still owns its own semantic resolver")
+  Assert.notNil(coverage.cells["1:1"].mapProps, "the anchor cell owns its own semantic resolver")
+  Assert.isTrue(
+    coverage.cells["0:0"].mapProps ~= coverage.cells["1:1"].mapProps,
+    "live door/prop resolvers are never shared between cells"
+  )
+  coverage:release()
+  loader:release()
+end
+
+-- Validation is published only after it succeeds: a selected member that fails
+-- the event walk is not remembered as validated, so retrying against the same
+-- malformed member fails again instead of being served as trusted data.
+function T.failed_event_validation_is_never_remembered_as_validated()
+  local cache, world = fixture(1)
+  local fieldPath = FieldMapDataCache.fieldPath(0)
+  local realLoadLua = cache.loadLua
+  cache.loadLua = function(_, path)
+    local loaded = realLoadLua(cache, path)
+    if path == fieldPath and type(loaded) == "table" then
+      loaded.events.background = "malformed"
+    end
+    return loaded
+  end
+  local loader = newLoader(cache, world, {})
+
+  -- The incremental logical-metadata path parses the record unvalidated and
+  -- then walks its events, which fails.
+  local task = loader:beginLogicalMetadata(0)
+  local ok, failure = pcall(task.advance, task, 4)
+  Assert.isFalse(ok, "the malformed event collection fails the incremental walk")
+  Assert.isTrue(
+    tostring(failure):find("event collections", 1, true) ~= nil,
+    "the failure names the malformed events: " .. tostring(failure)
+  )
+  task:release()
+
+  local retried, retryFailure = pcall(loader.loadLogical, loader, 0)
+  Assert.isFalse(retried, "a retry against the same malformed member still fails")
+  Assert.isTrue(
+    tostring(retryFailure):find("event collections", 1, true) ~= nil,
+    "the retry reports the same cause: " .. tostring(retryFailure)
+  )
+  local secondRetry = pcall(loader.loadLogical, loader, 0)
+  Assert.isFalse(secondRetry, "failed validation is never latched as validated")
+  loader:release()
+end
+
+-- A record parsed by the physical-cell path proves which bytes were read, not
+-- that the generated logical closure is installed: the first logical
+-- acquisition still takes the readiness edge, and a later one reuses the
+-- recorded closure fact instead of repeating it.
+function T.a_physically_seeded_record_still_admits_its_logical_closure()
+  local cache, world = fixture(1)
+  local calls = {}
+  local loader = newLoader(cache, world, { derivedAssets = readinessHost(calls, {}) })
+  local record = world.maps[1]
+  loader:_installedSemantic(record)
+  Assert.equal(#calls, 0, "the physical cell path never blocks on the logical readiness edge")
+
+  local first = loader:loadLogical(0)
+  Assert.equal(#calls, 1, "the first logical acquisition admits the closure for those bytes")
+  Assert.equal(calls[1].kind, "logical", "readiness is taken through the logical demand")
+  local second = loader:loadLogical(0)
+  Assert.equal(#calls, 1, "a later logical acquisition trusts the recorded closure fact")
+  Assert.equal(first.fieldData, second.fieldData, "the parsed immutable record is shared")
+  loader:release()
+end
+
+-- Every cell task in one physical coverage rides the same live mesh group, a
+-- new coverage allocates a new group, and the shared scene options table is
+-- never mutated: the group is reachable only through the coverage closure.
+function T.physical_cell_tasks_share_one_mesh_group_per_coverage()
+  local cache, world, _, _, files = fixture(2)
+  local mapId = 1
+  local scene = files[string.format("data/generated/maps/%04d/scene.lua", mapId)]
+  scene.type = "outdoor"
+  local captured = {}
+  local sceneLoader = {
+    load = function()
+      error("representative scene geometry must not be acquired", 0)
+    end,
+    loadEnvironment = function(_, environmentScene)
+      return { scene = environmentScene, release = function() end }
+    end,
+    beginCell = function(_, cell, opts)
+      captured[#captured + 1] = { x = cell.x, z = cell.z, meshGroup = opts and opts.meshGroup }
+      local task = {}
+      function task:advance(_)
+        return 0
+      end
+      function task:isReady()
+        return true
+      end
+      function task:takeResult()
+        return { cellKey = cell.x .. ":" .. cell.z, release = function() end }
+      end
+      function task:finish()
+        return task:takeResult()
+      end
+      function task:release() end
+      return task
+    end,
+  }
+  cache.exists = function(_, path)
+    return path == FieldCellCache.indexPath()
+  end
+  local cells = {}
+  for z = 0, 1 do
+    for x = 0, 1 do
+      local cellIndex = z * 2 + x
+      local cell = {
+        schema = FieldCellCache.CELL_SCHEMA,
+        matrixMemberId = mapId,
+        index = cellIndex,
+        x = x,
+        z = z,
+        mapHeaderId = mapId,
+        altitude = 0,
+        origin = { x = x * 32, y = 0, z = z * 32 },
+        landDataMemberId = 0,
+        areaDataMemberId = 0,
+        file = FieldCellCache.cellPath(mapId, cellIndex),
+        collision = { file = FieldCellCache.collisionPath(mapId, cellIndex) },
+        terrain = { file = FieldCellCache.terrainPath(mapId, cellIndex), schema = "g4-terrain-surfaces-v1" },
+        batches = {},
+        materials = {},
+        buildingInstances = {},
+        terrainAnimations = { textureSrt = false },
+      }
+      files[cell.file] = cell
+      files[cell.collision.file] = CollisionFixture.asset(32, 32)
+      files[cell.terrain.file] = {
+        schema = "g4-terrain-surfaces-v1",
+        source = { bdhcSha1 = "group-cell-" .. cellIndex },
+        plates = {},
+      }
+      cells[#cells + 1] = cell
+    end
+  end
+  files[FieldCellCache.indexPath()] = {
+    schema = FieldCellCache.INDEX_SCHEMA,
+    matrices = { { matrixMemberId = mapId, width = 2, height = 2, cells = cells } },
+  }
+  local sceneOptions = { sentinel = "keep" }
+  local loader = newLoader(cache, world, { sceneLoader = sceneLoader, sceneOptions = sceneOptions })
+  local map = loader:load(mapId)
+  Assert.isNil(map.meshGroup, "the group is never attached to the logical map")
+  local coverage = loader:createPhysicalCoverage(map, { fieldX = 16, fieldZ = 16 })
+  Assert.isTrue(#captured >= 2, "the coverage stages more than one cell task")
+  local first = assert(captured[1].meshGroup, "cell tasks carry the live mesh group")
+  Assert.isTrue(type(first.entries) == "table", "the group owns the live entry table")
+  for _, entry in ipairs(captured) do
+    Assert.isTrue(entry.meshGroup == first, "every cell task in the coverage rides one group")
+  end
+  Assert.isNil(sceneOptions.meshGroup, "the shared scene options table is never mutated")
+  Assert.equal(sceneOptions.sentinel, "keep", "scene options still ride through to cell tasks")
+  coverage:release()
+  captured = {}
+  local secondCoverage = loader:createPhysicalCoverage(map, { fieldX = 16, fieldZ = 16 })
+  local second = assert(captured[1].meshGroup, "a new coverage carries its own group")
+  Assert.isTrue(second ~= first, "a new coverage allocates a new group")
+  secondCoverage:release()
   loader:release()
 end
 

@@ -27,6 +27,7 @@ local PokedexRenderer = require("libs.hgss.src.ui.PokedexRenderer")
 ---@field _renderer table<string, unknown> the one shared prepared rasterizer
 ---@field _manifest table<string, unknown>? loaded presentation manifest, synthetic when no cache backs the seam
 ---@field _manifestReady boolean
+---@field _portraitEntries table<string, table<string, unknown>>|false|nil generated portrait entries loaded once; false when no manifest backs the seam
 ---@field _warmChromeTokens table<string, integer> unconsumed shared-owner prefetch tokens by canonical path
 ---@field _warmChromeLeases table<string, table<string, unknown>> owner-held prefetch leases by canonical path
 ---@field _warmChromePaths string[]? deduplicated sorted staged chrome paths behind the validated manifest
@@ -107,7 +108,7 @@ function PokedexPresentationResources.new(opts)
     _warmStaticFailure = nil,
     _warmSettled = false,
     _idleSurfaces = nil,
-    _portraitManifest = nil,
+    _portraitEntries = nil,
     _leases = {},
     _released = false,
   }, PokedexPresentationResources)
@@ -199,6 +200,14 @@ local function checkDemand(demand, purpose)
       "pictures name their presentation mode"
     )
   end
+  if demand.nearPictures ~= nil then
+    assert(type(demand.nearPictures) == "table", "nearby portrait hints arrive as a list")
+    for _, picture in ipairs(demand.nearPictures) do
+      assert(type(picture) == "table", "nearby pictures arrive as records")
+      assert(type(picture.specimen) == "table", "nearby pictures carry detached specimen facts")
+      assert(picture.facing == "front", "nearby pictures request front sprites")
+    end
+  end
   assert(type(demand.text) == "table", "demands carry their semantic text")
   if demand.objects ~= nil then
     assert(type(demand.objects) == "table", "object intents arrive as a list")
@@ -275,30 +284,39 @@ local function pictureSelector(owner, specimen, facing, browser)
   return selector
 end
 
+-- The generated portrait manifest entries, loaded once per owner lifetime.
+-- Nil when no cache backs the seam or the loaded record carries no entries.
+---@param owner PokedexPresentationResources
+---@return table<string, table<string, unknown>>? entries by canonical selector
+local function portraitEntries(owner)
+  if owner._portraitEntries == nil then
+    local entries = false
+    if owner._cacheFs ~= nil then
+      local ok, manifest = pcall(owner._cacheFs.loadLua, owner._cacheFs, MonCache.portraitManifestPath())
+      if ok and type(manifest) == "table" and type(manifest.entries) == "table" then
+        entries = manifest.entries
+      end
+    end
+    owner._portraitEntries = entries
+  end
+  return owner._portraitEntries or nil
+end
+
 ---@param owner PokedexPresentationResources
 ---@param selector string canonical portrait selector
 ---@return string? pooled path behind the selector, nil when no legal page resolves
 ---@return string? absence cause when the generated manifest carries no page
+---@return integer? pageId compiled page behind the path, nil where no manifest backs the seam
 local function portraitPath(owner, selector)
-  if owner._cacheFs == nil then
-    return "pokedex/portraits/" .. selector
-  end
-  local loaded, manifest = pcall(function()
-    return owner._cacheFs:loadLua(MonCache.portraitManifestPath())
-  end)
-  if not loaded then
-    return "pokedex/portraits/" .. selector
-  end
-  assert(type(manifest) == "table", "the portrait manifest loads as a record")
-  local entries = manifest.entries
-  if type(entries) ~= "table" then
+  local entries = portraitEntries(owner)
+  if entries == nil then
     return "pokedex/portraits/" .. selector
   end
   local entry = entries[selector]
   if type(entry) ~= "table" or type(entry.pageId) ~= "number" then
     return nil, "the portrait manifest carries no page for " .. selector
   end
-  return MonCache.portraitPagePath(entry.pageId)
+  return MonCache.portraitPagePath(entry.pageId), nil, entry.pageId
 end
 
 -- One per-lease icon demand over the shared pool: the committed plus
@@ -334,10 +352,16 @@ local function newIconDemand(lease)
         derivedAssets = derived,
       })
       if ok and constructed ~= nil then
-        local demand = { _lease = lease, _provider = constructed, _wanted = {}, _released = false }
+        local demand = { _lease = lease, _provider = constructed, _wanted = {}, _committed = {}, _released = false }
         ---@param keys string[] ordered distinct icon keys
         function demand:setWanted(keys)
           local wanted, seen = {}, {}
+          for _, key in ipairs(self._committed) do
+            if not seen[key] then
+              seen[key] = true
+              wanted[#wanted + 1] = key
+            end
+          end
           for _, key in ipairs(keys) do
             if not seen[key] then
               seen[key] = true
@@ -350,9 +374,6 @@ local function newIconDemand(lease)
         ---@return boolean ready
         ---@return string? failure nonempty cause when a wanted key is unknown
         function demand:prepare(allowance)
-          -- The provider admits its own page per call; count that
-          -- allowance as consumed even when the set turns ready here.
-          allowance.remaining = 0
           local owned = assert(self._provider, "preparation leases own their icon demand")
           local okPrepare, ready, failure = pcall(owned.prepareKeys, owned, self._wanted)
           if not okPrepare then
@@ -361,12 +382,19 @@ local function newIconDemand(lease)
           if failure ~= nil then
             return false, tostring(failure)
           end
+          -- The provider admits its own pages; an unsettled set spends one
+          -- shared admission per call, while a settled set spends none so
+          -- later families such as the header font still get admitted.
+          if ready ~= true then
+            allowance.remaining = math.max(0, allowance.remaining - 1)
+          end
           return ready == true
         end
         ---@param keys string[] committed icon keys
         function demand:commit(keys)
           local owned = assert(self._provider, "preparation leases own their icon demand")
           owned:prepareKeys(keys)
+          self._committed = keys
         end
         -- Prewarms one frame-1 quad per key during preparation so the
         -- draw pass only hits the provider quad cache and realizes
@@ -402,6 +430,7 @@ local function newIconDemand(lease)
             owned:release()
           end
           self._wanted = {}
+          self._committed = {}
         end
         return demand
       end
@@ -526,38 +555,73 @@ end
 ---@param demand table<string, unknown> validated demand under preparation
 ---@return string[]? wanted ordered distinct pooled portrait paths, nil when no legal selector resolves
 ---@return string? failure nonempty cause when a picture has no legal selector
+---@return table<string, integer>? pages compiled page id behind each manifest-backed path
 local function wantedPortraitPaths(lease, demand)
   local owner = lease._owner
   local browser = demand.purpose == "browser"
-  local wanted, seen = {}, {}
+  local wanted, seen, pages = {}, {}, {}
   for _, picture in ipairs(demand.pictures) do
     local selector, cause = pictureSelector(owner, picture.specimen, picture.facing, browser)
     if selector == nil then
       return nil, cause
     end
-    local path, pathCause = portraitPath(owner, selector)
+    local path, pathCause, pageId = portraitPath(owner, selector)
     if path == nil then
       return nil, pathCause
     end
     assert(type(path) == "string", "portrait paths resolve as strings")
     if not seen[path] then
       seen[path] = true
+      pages[path] = pageId
       wanted[#wanted + 1] = path
     end
   end
-  return wanted
+  return wanted, nil, pages
 end
 
--- Admits at most one new portrait interest under the shared budget, polls
--- the pending set, and adopts ready leases. Stale paths the new union no
--- longer watches cancel before any new enrollment.
+-- Gives every enabled front portrait on a visible list page near urgency.
+-- This is a cache hint only: the currently selected pictures below remain
+-- the readiness gate for publishing the page.
+---@param lease table<string, unknown>
+---@param demand table<string, unknown> demand selecting the visible page
+local function requestNearPortraits(lease, demand)
+  if type(demand.nearPictures) ~= "table" then
+    return
+  end
+  local owner = lease._owner
+  local requestPage = owner._derivedAssets.requestMonPortraitPage
+  if type(requestPage) ~= "function" then
+    return
+  end
+  local requested = lease._nearPortraitPages
+  for _, picture in ipairs(demand.nearPictures) do
+    local selector = pictureSelector(owner, picture.specimen, picture.facing, true)
+    if selector ~= nil then
+      local _, _, pageId = portraitPath(owner, selector)
+      if pageId ~= nil and requested[pageId] ~= true then
+        local ok, _, failure = pcall(requestPage, pageId, "near")
+        if ok and failure == nil then
+          requested[pageId] = true
+        end
+      end
+    end
+  end
+end
+
+-- Enrolls portrait interests under the shared budget, polls the pending
+-- set, and adopts ready leases. A manifest-backed page enrolls only once
+-- the provisioner reports it compiled, so a cold page waits instead of
+-- failing on its missing file. Stale paths the new union no longer
+-- watches cancel before any new enrollment.
 ---@param lease table<string, unknown>
 ---@param wanted string[] ordered distinct pooled portrait paths
+---@param pages table<string, integer> compiled page id behind each manifest-backed path
 ---@param allowance { remaining: integer } shared per-prepare admission budget
 ---@return boolean ready
 ---@return string? failure nonempty cause when a portrait cannot be borrowed
-local function preparePortraits(lease, wanted, allowance)
-  local pool = lease._owner._pool
+local function preparePortraits(lease, wanted, pages, allowance)
+  local owner = lease._owner
+  local pool = owner._pool
   local keep = {}
   for _, path in ipairs(wanted) do
     keep[path] = true
@@ -570,8 +634,26 @@ local function preparePortraits(lease, wanted, allowance)
   end
   for _, path in ipairs(wanted) do
     if lease._portraitLeases[path] == nil and lease._portraitTokens[path] == nil and allowance.remaining > 0 then
-      lease._portraitTokens[path] = pool:request(path, POOLED_SAMPLER, "demand")
-      allowance.remaining = allowance.remaining - 1
+      local compiled = true
+      local pageId = pages[path]
+      if pageId ~= nil then
+        local requestPage = owner._derivedAssets.requestMonPortraitPage
+        if type(requestPage) ~= "function" then
+          return false, "pokedex portrait compilation is unavailable"
+        end
+        local ok, ready, failure = pcall(requestPage, pageId, "required")
+        if not ok then
+          return false, tostring(ready)
+        end
+        if failure ~= nil then
+          return false, tostring(failure)
+        end
+        compiled = ready == true
+      end
+      if compiled then
+        lease._portraitTokens[path] = pool:request(path, POOLED_SAMPLER, "demand")
+        allowance.remaining = allowance.remaining - 1
+      end
     end
   end
   for _, path in ipairs(wanted) do
@@ -864,7 +946,114 @@ local function requiredChromeRoles(manifest, pageRole)
           if failure ~= nil then
             return nil, failure
           end
+          -- State-selected variants ride the same closure as their base:
+          -- the lease stages every bound native/foreign/empty/national/
+          -- single role the renderer may select, never a subset.
+          if type(entry.variants) == "table" then
+            for _, variantRole in pairs(entry.variants) do
+              local variantFailure = add(variantRole)
+              if variantFailure ~= nil then
+                return nil, variantFailure
+              end
+            end
+          end
         end
+      end
+    end
+  end
+  -- Pressed-control flash patches ride the page closure beside the base
+  -- art so the active flash replaces its plane rect without a draw-time
+  -- request.
+  if type(page.bgFlashes) == "table" then
+    for action, record in pairs(page.bgFlashes) do
+      if type(record) ~= "table" then
+        return nil, "the " .. pageRole .. " page carries no flash patch behind " .. tostring(action)
+      end
+      local failure = add(record.chrome)
+      if failure ~= nil then
+        return nil, failure
+      end
+    end
+  end
+  if pageRole == "cover" then
+    local label = manifest.dexModeLabel
+    if type(label) ~= "table" then
+      return nil, "the pokedex manifest carries no dex mode label"
+    end
+    local failure = add(label.johto)
+    if failure ~= nil then
+      return nil, failure
+    end
+    failure = add(label.national)
+    if failure ~= nil then
+      return nil, failure
+    end
+    local locked = label.locked
+    if type(locked) ~= "table" then
+      return nil, "the pokedex manifest carries no dex mode locked fill"
+    end
+    failure = add(locked.role)
+    if failure ~= nil then
+      return nil, failure
+    end
+  end
+  if type(page.bannerFlash) == "table" then
+    local failure = add(page.bannerFlash.chrome)
+    if failure ~= nil then
+      return nil, failure
+    end
+  end
+  local hasBackground = false
+  if type(page.backgrounds) == "table" then
+    for _, pane in ipairs({ "information", "controls" }) do
+      if type(page.backgrounds[pane]) == "table" and #page.backgrounds[pane] > 0 then
+        hasBackground = true
+      end
+    end
+  end
+  if (pageRole == "grid" or pageRole == "results") and hasBackground then
+    local atlas = manifest.numberAtlas
+    if type(atlas) ~= "table" then
+      return nil, "the pokedex manifest carries no number atlas"
+    end
+    local failure = add(atlas.marker)
+    if failure ~= nil then
+      return nil, failure
+    end
+    for _, row in ipairs({ atlas.caught, atlas.seen }) do
+      for _, role in ipairs(row) do
+        failure = add(role)
+        if failure ~= nil then
+          return nil, failure
+        end
+      end
+    end
+  end
+  if pageRole == "cover" or pageRole == "grid" or pageRole == "results" then
+    local atlas = manifest.numberAtlas
+    if type(atlas) ~= "table" or type(atlas.count) ~= "table" then
+      return nil, "the pokedex manifest carries no count-font atlas"
+    end
+    for _, role in ipairs(atlas.count) do
+      local failure = add(role)
+      if failure ~= nil then
+        return nil, failure
+      end
+    end
+    -- Count captions and quantities paint over their staged frame art:
+    -- the window backing roles ride the same closure as the digits.
+    local windowInventory = manifest.windows
+    if type(windowInventory) ~= "table" then
+      return nil, "the pokedex manifest carries no window inventory"
+    end
+    for _, key in ipairs({ "grid.seen-caption", "grid.caught-caption", "grid.seen-count", "grid.caught-count" }) do
+      local record = windowInventory[key]
+      if type(record) ~= "table" or type(record.backing) ~= "string" then
+        return nil, "the " .. pageRole .. " page names no backing behind " .. key
+      end
+      local failure = add(record.backing)
+      if failure ~= nil then
+        return nil, failure
       end
     end
   end
@@ -1324,7 +1513,21 @@ local function prepareFootprintParts(owner, lease, manifest, footprintSpecies, r
     local item = needed[key]
     local quad = lease._spritePartQuads[key]
     assert(quad ~= nil, "admitted viewports resolve their quad")
-    footprintParts[item.species] = { handle = item.handle, quad = quad }
+    local sourceRecord = assert(footprints[item.species], "prepared footprints keep their manifest record")
+    assert(
+      type(sourceRecord.anchorX) == "number" and sourceRecord.anchorX % 1 == 0,
+      "prepared footprints keep an integer center anchor for " .. tostring(item.species)
+    )
+    assert(
+      type(sourceRecord.anchorY) == "number" and sourceRecord.anchorY % 1 == 0,
+      "prepared footprints keep an integer center anchor for " .. tostring(item.species)
+    )
+    footprintParts[item.species] = {
+      handle = item.handle,
+      quad = quad,
+      anchorX = sourceRecord.anchorX,
+      anchorY = sourceRecord.anchorY,
+    }
   end
   local footprintKeys = {}
   for _, key in ipairs(keyOrder) do
@@ -1468,6 +1671,28 @@ local function messageBankEntry(manifest, owner, slot, profile)
       return nil, nil, "area text slot " .. tostring(slot.role) .. " names no source name entry"
     end
     return slot.bankId, slot.messageId
+  end
+  if kind == "category_placeholder" then
+    local language = type(slot.language) == "string" and slot.language or "native"
+    local bindings = manifest.text
+    local entries = type(bindings) == "table" and bindings.entryByLanguage or nil
+    local entry = type(entries) == "table" and entries[language] or nil
+    if type(entry) ~= "table" or type(entry.categoryBankId) ~= "number" then
+      return nil, nil, "the pokedex manifest binds no " .. language .. " category placeholder"
+    end
+    return entry.categoryBankId, 0
+  end
+  if kind == "height_placeholder" or kind == "weight_placeholder" then
+    local bindings = manifest.text
+    local measures = type(bindings) == "table"
+        and type(bindings.measureByProfile) == "table"
+        and bindings.measureByProfile[profile]
+      or nil
+    local bankKey = kind == "height_placeholder" and "heightBankId" or "weightBankId"
+    if type(measures) ~= "table" or type(measures[bankKey]) ~= "number" then
+      return nil, nil, "the pokedex manifest binds no " .. kind
+    end
+    return measures[bankKey], 0
   end
   if kind == "height" or kind == "weight" then
     local bindings = manifest.text
@@ -1778,13 +2003,26 @@ local function prepareMessages(lease, demand)
       return nil, nil, "registration demands carry their card text slots"
     end
     local bankId, messageId = 197, 871
+    local headerBankId, headerMessageId = 802, 144
     local bindings = manifest.text
     if type(bindings) == "table" and type(bindings.registrationAnnouncement) == "table" then
       bankId = bindings.registrationAnnouncement.bankId
       messageId = bindings.registrationAnnouncement.messageId
     end
+    if type(bindings) == "table" and type(bindings.registrationHeader) == "table" then
+      headerBankId = bindings.registrationHeader.bankId
+      headerMessageId = bindings.registrationHeader.messageId
+    end
     if type(bankId) ~= "number" or bankId % 1 ~= 0 or type(messageId) ~= "number" or messageId % 1 ~= 0 then
       return nil, nil, "the pokedex manifest carries no registration announcement binding"
+    end
+    if
+      type(headerBankId) ~= "number"
+      or headerBankId % 1 ~= 0
+      or type(headerMessageId) ~= "number"
+      or headerMessageId % 1 ~= 0
+    then
+      return nil, nil, "the pokedex manifest carries no registration header binding"
     end
     local provider = lease._owner._messages
     if provider == nil or type(provider.acquireBank) ~= "function" then
@@ -1814,11 +2052,33 @@ local function prepareMessages(lease, demand)
     if formatted == nil then
       return nil, nil, expandFailure
     end
+    -- The source entry trails its wait-for-acknowledgement page
+    -- control (rendered as a carriage return / form feed by the
+    -- marker text form): the battle printer owns no glyph for those
+    -- pager controls and would paint a placeholder, while the card
+    -- announcement never waits on a button, so the trailing controls
+    -- are dropped. Interior line breaks stay intact for the two-line
+    -- announcement print.
+    formatted = formatted:gsub("[\r\f]+$", "")
     if formatted == "" then
       return nil, nil, "the registration announcement formats to an empty string"
     end
+    local headerFailure = acquireMessageBank(lease, headerBankId --[[@as integer]])
+    if headerFailure ~= nil then
+      return nil, nil, headerFailure
+    end
+    local header, headerReadFailure =
+      readMessageEntry(lease, headerBankId --[[@as integer]], headerMessageId --[[@as integer]])
+    if header == nil then
+      return nil, nil, headerReadFailure
+    end
+    if header == "" then
+      return nil, nil, "the registration header reads an empty string"
+    end
     slotMessages.registrationAnnouncement = formatted
+    slotMessages["registration.header"] = header
     slotBanks[bankId] = true
+    slotBanks[headerBankId] = true
     return slotMessages, slotBanks
   end
   local text = demand.text
@@ -1832,24 +2092,8 @@ end
 ---@param selector string canonical portrait selector
 ---@return table<string, unknown>? portrait manifest entry with its source viewport
 local function portraitEntry(owner, selector)
-  if owner._cacheFs == nil then
-    return nil
-  end
-  if owner._portraitManifest == nil then
-    local ok, manifest = pcall(function()
-      return owner._cacheFs:loadLua(MonCache.portraitManifestPath())
-    end)
-    if not ok or type(manifest) ~= "table" then
-      owner._portraitManifest = false
-    else
-      owner._portraitManifest = manifest
-    end
-  end
-  if owner._portraitManifest == false then
-    return nil
-  end
-  local entries = owner._portraitManifest.entries
-  if type(entries) ~= "table" then
+  local entries = portraitEntries(owner)
+  if entries == nil then
     return nil
   end
   local entry = entries[selector]
@@ -1875,6 +2119,12 @@ local function prepareSurfaces(lease, allowance)
         local ok, canvas = pcall(graphics.newCanvas, SURFACE_WIDTH, SURFACE_HEIGHT)
         if not ok then
           return false, "the pokedex compositor cannot realize its serial surfaces: " .. tostring(canvas)
+        end
+        -- Native BG/OBJ planes point-sample: the composite shader reads
+        -- these scratch surfaces through Texel, so a default linear canvas
+        -- would bleed cleared transparent black into every hard edge.
+        if type(canvas.setFilter) == "function" then
+          canvas:setFilter("nearest", "nearest")
         end
         surface.canvas = canvas
         allowance.remaining = allowance.remaining - 1
@@ -2241,11 +2491,13 @@ local function prepareBundle(owner, lease, demand)
   -- one unready family never serializes the other.
   -- A picture with no legal selector fails the whole demand; an empty
   -- picture list prepares nothing.
-  local wantedPortraits, portraitCause = wantedPortraitPaths(lease, demand)
+  local wantedPortraits, portraitCause, portraitPages = wantedPortraitPaths(lease, demand)
   if wantedPortraits == nil then
     return nil, portraitCause
   end
-  local portraitsReady, portraitsFailure = preparePortraits(lease, wantedPortraits, allowance)
+  assert(portraitPages ~= nil, "resolved portrait paths carry their pages")
+  requestNearPortraits(lease, demand)
+  local portraitsReady, portraitsFailure = preparePortraits(lease, wantedPortraits, portraitPages, allowance)
   if portraitsFailure ~= nil then
     return nil, portraitsFailure
   end
@@ -2760,6 +3012,11 @@ function PokedexPresentationResources:advanceWarmup(remainingGpu)
           if not ok then
             return used, "the pokedex compositor cannot realize its serial surfaces: " .. tostring(canvas)
           end
+          -- Native BG/OBJ planes point-sample: keep the idle spare nearest
+          -- for the same composite-shader reason as the leased surfaces.
+          if type(canvas.setFilter) == "function" then
+            canvas:setFilter("nearest", "nearest")
+          end
           surface.canvas = canvas
           allowance = allowance - 1
           used = true
@@ -2821,6 +3078,7 @@ function PokedexPresentationResources:acquire(opts)
     _icons = nil,
     _portraitTokens = {},
     _portraitLeases = {},
+    _nearPortraitPages = {},
     _chromeTokens = {},
     _chromeLeases = {},
     _spritePartQuads = {},
@@ -2918,7 +3176,7 @@ function PokedexPresentationResources:release()
   self._warmChromePaths = nil
   self._warmStaticFailure = nil
   self._warmSettled = false
-  self._portraitManifest = nil
+  self._portraitEntries = nil
 end
 
 return PokedexPresentationResources

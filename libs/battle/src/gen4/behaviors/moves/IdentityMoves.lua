@@ -11,6 +11,8 @@ local CalledMoves = require("libs.battle.src.gen4.behaviors.moves.CalledMoves")
 local SequenceMoveState = require("libs.battle.src.gen4.SequenceMoveState")
 local NativeEffectHandlers = require("libs.battle.src.gen4.behaviors.effects.NativeEffectHandlers")
 local NativePassiveBridge = require("libs.battle.src.gen4.NativePassiveBridge")
+local StatusAdmission = require("libs.battle.src.gen4.behaviors.moves.StatusAdmission")
+local StatusReflection = require("libs.battle.src.gen4.behaviors.moves.StatusReflection")
 
 ---@class IdentityMoves
 local IdentityMoves = {}
@@ -343,36 +345,33 @@ local function stepPsychoShift(ctx, frame)
   local locals = record.locals --[[@as table<string, unknown>]]
   local defenders = locals.defenderTypes --[[@as table<integer, unknown>]]
   local targetTypes = defenders[target] --[[@as string[] ]]
-  local typeImmune = false
-  for _, targetType in ipairs(targetTypes) do
-    if (key == "poison" or key == "toxic") and (targetType == "poison" or targetType == "steel") then
-      typeImmune = true
-    elseif key == "burn" and targetType == "fire" then
-      typeImmune = true
-    elseif key == "freeze" and targetType == "ice" then
-      typeImmune = true
+  local abilities = locals.abilities --[[@as table<string, unknown>]]
+  local weather = locals.weatherSuppressed == true and "none" or locals.weather
+  local uproar = false
+  for _, combatant in ipairs(ctx:activeCombatants()) do
+    if ctx:hasBattleEffect(combatant, "uproar") then
+      uproar = true
+      break
     end
   end
-  local abilities = locals.abilities --[[@as table<string, unknown>]]
-  local abilityImmune = false
-  local statusAttempt = key == "toxic" and "poison" or key
-  local weather = locals.weatherSuppressed == true and "none" or locals.weather
-  if abilities.user ~= "MOLD_BREAKER" then
-    local outcome = NativePassiveBridge.invokeFacts({
+  if
+    StatusAdmission.isBlocked({
       combatant = target,
       ability = abilities.foe --[[@as string?]],
-    }, "beforeHit", { statusAttempt = statusAttempt, weather = weather })
-    for _, event in ipairs(outcome.events) do
-      if event.prevented == true then
-        abilityImmune = true
-        break
-      end
-    end
-  end
-  if typeImmune or abilityImmune or ctx:sideEffect(ctx:entryOf(target).side, "safeguard") ~= nil then
+      types = targetTypes,
+      status = key,
+      source = "move",
+      weather = weather,
+      safeguard = ctx:sideEffect(ctx:entryOf(target).side, "safeguard") ~= nil,
+      moldBreaker = abilities.user == "MOLD_BREAKER",
+      uproar = uproar,
+    })
+  then
     return { kind = "complete", result = "failed" }
   end
-  local state = status.state --[[@as table<string, unknown>]]
+  local stream = record.stream --[[@as StatusDurationStream]]
+  assert(type(stream) == "table" and type(stream.nextU16) == "function", "Psycho Shift duration uses battle RNG")
+  local state = StatusAdmission.freshState(key, stream, causeFor(record))
   local shifterEntry = ctx:entryOf(target)
   local shifterUserEntry = ctx:entryOf(user)
   if
@@ -405,18 +404,18 @@ local function stepPsychoShift(ctx, frame)
       for _, event in ipairs(reflected.events) do
         if type(event.reflected) == "string" then
           local reflectorEntry = ctx:entryOf(user)
-          ctx:applyStatus(user, event.reflected, state, causeFor(record), {
-            operation = {
-              kind = "status-applied",
-              subject = { combatant = user, activation = reflectorEntry.activation },
-              source = {
-                kind = "move",
-                key = record.executingMove,
-                actor = { combatant = user, activation = reflectorEntry.activation },
-              },
-              condition = event.reflected,
-              application = "standard",
-            },
+          local reflectedStatus = event.reflected --[[@as string]]
+          local recipientTypes = locals.attackerTypes --[[@as string[] ]]
+          StatusReflection.apply(ctx, {
+            holder = target,
+            recipient = user,
+            status = reflectedStatus,
+            ability = type(abilities.user) == "string" and abilities.user --[[@as string]] or nil,
+            types = recipientTypes,
+            weather = locals.weatherSuppressed == true and "none" or locals.weather,
+            safeguard = ctx:sideEffect(reflectorEntry.side, "safeguard") ~= nil,
+            uproar = uproar,
+            cause = causeFor(record),
           })
         end
       end

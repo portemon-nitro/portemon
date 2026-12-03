@@ -57,6 +57,8 @@ local MANIFEST_FIELDS = {
   footprints = true,
   areaMaps = true,
   spinda = true,
+  numberAtlas = true,
+  dexModeLabel = true,
   text = true,
 }
 
@@ -187,10 +189,10 @@ local function checkAssetPath(path, label)
       )
     end
   end
-  if path:sub(-4) ~= ".png" then
+  if path:sub(-5) ~= ".g4im" then
     return fail(
       PokedexAssetSchema.ERROR.SHAPE_INVALID,
-      label .. " must reference a generated PNG image",
+      label .. " must reference a generated raster image",
       { label = label }
     )
   end
@@ -1108,6 +1110,8 @@ local function checkSearchText(search)
     { name = "areas", expected = 4 },
     { name = "buttons", expected = 3 },
     { name = "editorButtons", expected = 2 },
+    { name = "list", expected = 5 },
+    { name = "help", expected = 14 },
   }
   for _, group in ipairs(groups) do
     local records = search[group.name]
@@ -1159,6 +1163,8 @@ local function checkSearchText(search)
       and field ~= "timeBase"
       and field ~= "returnCancel"
       and field ~= "returnAction"
+      and field ~= "list"
+      and field ~= "help"
     then
       return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "search text carries an unexpected field", {})
     end
@@ -1326,6 +1332,14 @@ local function checkTextBindings(bindings)
   then
     return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "text bindings carry no registration announcement", {})
   end
+  local header = bindings.registrationHeader
+  if
+    type(header) ~= "table"
+    or not isNonNegativeInteger(header.bankId)
+    or not isNonNegativeInteger(header.messageId)
+  then
+    return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "text bindings carry no registration header", {})
+  end
   local landmarks = bindings.landmarks
   if
     type(landmarks) ~= "table"
@@ -1342,6 +1356,7 @@ local function checkTextBindings(bindings)
       and field ~= "measureByProfile"
       and field ~= "landmarks"
       and field ~= "registrationAnnouncement"
+      and field ~= "registrationHeader"
     then
       return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "text bindings carry an unexpected field", {})
     end
@@ -1632,11 +1647,52 @@ local function checkWindows(manifest)
         return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "window carries invalid colors", { role = role })
       end
     end
-    if record.align ~= "left" and record.align ~= "center" and record.align ~= "right" then
+    if
+      record.align ~= "left"
+      and record.align ~= "center"
+      and record.align ~= "right"
+      and record.align ~= "block-center"
+    then
       return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "window names an unknown alignment", { role = role })
+    end
+    -- The native print origin sits inside the window clip: centered and
+    -- right anchors may address the right boundary, never outside it.
+    if not isInteger(record.printX) or record.printX < 0 or record.printX > record.width then
+      return fail(
+        PokedexAssetSchema.ERROR.SHAPE_INVALID,
+        "window carries a print origin outside its clip",
+        { role = role }
+      )
+    end
+    if not isInteger(record.printY) or record.printY < 0 or record.printY > record.height then
+      return fail(
+        PokedexAssetSchema.ERROR.SHAPE_INVALID,
+        "window carries a print origin outside its clip",
+        { role = role }
+      )
+    end
+    if not isInteger(record.lineAdvance) or record.lineAdvance <= 0 then
+      return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "window carries no line advance", { role = role })
+    end
+    if type(record.textRole) ~= "string" or record.textRole == "" then
+      return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "window names no message role", { role = role })
     end
     if type(record.paletteGroup) ~= "string" or record.paletteGroup == "" then
       return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "window carries no palette group", { role = role })
+    end
+    -- Count windows paint over their native frame art: a bound backing
+    -- must name a staged chrome role, never an invented image.
+    if record.backing ~= nil then
+      if type(record.backing) ~= "string" or record.backing == "" then
+        return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "window carries an invalid backing", { role = role })
+      end
+      if type(manifest.chrome) ~= "table" or manifest.chrome[record.backing] == nil then
+        return fail(
+          PokedexAssetSchema.ERROR.DANGLING_REFERENCE,
+          "window backing references an unknown chrome role",
+          { role = role, backing = record.backing }
+        )
+      end
     end
   end
   return nil
@@ -1695,6 +1751,32 @@ local function checkPages(manifest)
     if not checkRgba(page.backdrop.controls) then
       return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "page misses its controls backdrop", { role = role })
     end
+    -- Every page carries its own explicit per-pane native priority
+    -- vector: a page that borrows another page's priorities, covers fewer
+    -- than four layers, or leaves the native 0..3 range cannot validate.
+    local layerPriorities = page.layerPriorities
+    if type(layerPriorities) ~= "table" then
+      return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "page carries no explicit layer priorities", { role = role })
+    end
+    for _, pane in ipairs({ "information", "controls" }) do
+      local vector = layerPriorities[pane]
+      if type(vector) ~= "table" or #vector ~= 4 then
+        return fail(
+          PokedexAssetSchema.ERROR.SHAPE_INVALID,
+          "page carries no dense " .. pane .. " priorities",
+          { role = role }
+        )
+      end
+      for layer = 1, 4 do
+        if not isInteger(vector[layer]) or vector[layer] < 0 or vector[layer] > 3 then
+          return fail(
+            PokedexAssetSchema.ERROR.SHAPE_INVALID,
+            "page carries a " .. pane .. " priority outside the native range",
+            { role = role }
+          )
+        end
+      end
+    end
     for _, pane in ipairs({ "information", "controls" }) do
       local backgrounds = page.backgrounds and page.backgrounds[pane]
       if type(backgrounds) ~= "table" then
@@ -1734,6 +1816,171 @@ local function checkPages(manifest)
           or background.paletteGroup == ""
         then
           return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "page background carries invalid blend", { role = role })
+        end
+        if background.scroll ~= nil and background.scroll ~= "cover" and background.scroll ~= "areaPan" then
+          return fail(
+            PokedexAssetSchema.ERROR.SHAPE_INVALID,
+            "page background names an unknown scroll",
+            { role = role }
+          )
+        end
+        -- Browser-variant selection: an optional finite map of semantic
+        -- state keys to chrome roles (native, foreign, empty, summary,
+        -- national, single, ...). Every named role must resolve in the
+        -- chrome inventory; the base chrome stays required so an
+        -- unrecognized state never leaves the layer blank.
+        if background.variants ~= nil then
+          if type(background.variants) ~= "table" then
+            return fail(
+              PokedexAssetSchema.ERROR.SHAPE_INVALID,
+              "page background variants stay a semantic map",
+              { role = role }
+            )
+          end
+          for state, chromeRole in pairs(background.variants) do
+            if type(state) ~= "string" or state == "" then
+              return fail(
+                PokedexAssetSchema.ERROR.SHAPE_INVALID,
+                "page background variant names no state",
+                { role = role }
+              )
+            end
+            if type(chromeRole) ~= "string" or manifest.chrome[chromeRole] == nil then
+              return fail(
+                PokedexAssetSchema.ERROR.DANGLING_REFERENCE,
+                "page background variant references unknown chrome",
+                { role = role, state = state }
+              )
+            end
+          end
+        end
+        -- Text-map repeat extents stay positive native dimensions owned
+        -- by actually repeating backgrounds; a wrap extent on any other
+        -- background is malformed.
+        for _, extent in ipairs({ "wrapWidth", "wrapHeight" }) do
+          local value = background[extent]
+          if value ~= nil and (not isInteger(value) or value <= 0) then
+            return fail(
+              PokedexAssetSchema.ERROR.SHAPE_INVALID,
+              "page background carries an invalid wrap extent",
+              { role = role }
+            )
+          end
+        end
+      end
+    end
+    local bannerFlash = page.bannerFlash
+    if bannerFlash ~= nil then
+      if type(bannerFlash) ~= "table" or bannerFlash.chrome == nil or manifest.chrome[bannerFlash.chrome] == nil then
+        return fail(
+          PokedexAssetSchema.ERROR.DANGLING_REFERENCE,
+          "page banner flash references unknown chrome",
+          { role = role }
+        )
+      end
+      if not isInteger(bannerFlash.layer) or bannerFlash.layer < 0 or bannerFlash.layer > 3 then
+        return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "page banner flash names an invalid layer", { role = role })
+      end
+      for _, field in ipairs({ "x", "y", "width", "height" }) do
+        if not isInteger(bannerFlash[field]) then
+          return fail(
+            PokedexAssetSchema.ERROR.SHAPE_INVALID,
+            "page banner flash carries invalid geometry",
+            { role = role }
+          )
+        end
+      end
+      if bannerFlash.width <= 0 or bannerFlash.height <= 0 then
+        return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "page banner flash carries an empty rect", { role = role })
+      end
+    end
+    -- Finite browser-variant records stay strictly validated without
+    -- becoming mandatory: flash regions name their action, pane, layer,
+    -- exact rect and optional cell; priority variants name their state
+    -- with full dense per-pane 0..3 vectors. Every chrome reference must
+    -- resolve. The search retract replays its existing composed layers
+    -- through a single published offset and carries no generated cell
+    -- inventory; pages must not publish bgCells.
+    if page.bgCells ~= nil then
+      return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "page bgCells are retired", { role = role })
+    end
+    if page.bgFlashes ~= nil then
+      if type(page.bgFlashes) ~= "table" then
+        return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "page bgFlashes stay a semantic map", { role = role })
+      end
+      for action, flash in pairs(page.bgFlashes) do
+        if type(action) ~= "string" or action == "" then
+          return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "page bgFlash names no action", { role = role })
+        end
+        if type(flash) ~= "table" then
+          return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "page bgFlash is not a record", { role = role })
+        end
+        if flash.pane ~= "information" and flash.pane ~= "controls" then
+          return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "page bgFlash names an unknown pane", { role = role })
+        end
+        if not isInteger(flash.layer) or flash.layer < 0 or flash.layer > 3 then
+          return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "page bgFlash names an invalid layer", { role = role })
+        end
+        if type(flash.chrome) ~= "string" or manifest.chrome[flash.chrome] == nil then
+          return fail(
+            PokedexAssetSchema.ERROR.DANGLING_REFERENCE,
+            "page bgFlash references unknown chrome",
+            { role = role, action = action }
+          )
+        end
+        if flash.cellId ~= nil and type(flash.cellId) ~= "string" then
+          return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "page bgFlash cell stays a cell id", { role = role })
+        end
+        for _, field in ipairs({ "x", "y", "width", "height" }) do
+          if not isInteger(flash[field]) then
+            return fail(
+              PokedexAssetSchema.ERROR.SHAPE_INVALID,
+              "page bgFlash carries invalid geometry",
+              { role = role }
+            )
+          end
+        end
+        if flash.width <= 0 or flash.height <= 0 then
+          return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "page bgFlash carries an empty rect", { role = role })
+        end
+      end
+    end
+    if page.priorityVariants ~= nil then
+      if type(page.priorityVariants) ~= "table" then
+        return fail(
+          PokedexAssetSchema.ERROR.SHAPE_INVALID,
+          "page priorityVariants stay a semantic map",
+          { role = role }
+        )
+      end
+      for state, node in pairs(page.priorityVariants) do
+        if type(state) ~= "string" or state == "" then
+          return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "page priority variant names no state", { role = role })
+        end
+        local vectors = node
+        if type(node) == "table" and (node.information ~= nil or node.controls ~= nil) then
+          vectors = { information = node.information, controls = node.controls }
+        else
+          vectors = { information = node, controls = node }
+        end
+        for _, pane in ipairs({ "information", "controls" }) do
+          local vector = vectors[pane]
+          if type(vector) ~= "table" or #vector ~= 4 then
+            return fail(
+              PokedexAssetSchema.ERROR.SHAPE_INVALID,
+              "page priority variant carries no dense " .. pane .. " priorities",
+              { role = role, state = state }
+            )
+          end
+          for layer = 1, 4 do
+            if not isInteger(vector[layer]) or vector[layer] < 0 or vector[layer] > 3 then
+              return fail(
+                PokedexAssetSchema.ERROR.SHAPE_INVALID,
+                "page priority variant leaves the native 0..3 range",
+                { role = role, state = state }
+              )
+            end
+          end
         end
       end
     end
@@ -1808,12 +2055,96 @@ local function checkPages(manifest)
               { role = role, subject = subject, choice = choice }
             )
           end
+          if
+            binding.priority ~= nil
+            and (not isInteger(binding.priority) or binding.priority < 0 or binding.priority > 3)
+          then
+            return fail(
+              PokedexAssetSchema.ERROR.SHAPE_INVALID,
+              "live subject choice carries an invalid OBJ priority",
+              { role = role, subject = subject, choice = choice }
+            )
+          end
           bound = true
         end
       end
       if not bound then
         return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "page binds no live sprite subject", { role = role })
       end
+    end
+  end
+  return nil
+end
+
+---@param manifest unknown
+---@return Errors.Error?
+local function checkNumberAtlas(manifest)
+  local atlas = manifest.numberAtlas
+  if type(atlas) ~= "table" then
+    return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "manifest carries no number atlas", {})
+  end
+  local chrome = manifest.chrome
+  if type(chrome) ~= "table" or chrome[atlas.marker] == nil then
+    return fail(PokedexAssetSchema.ERROR.DANGLING_REFERENCE, "number atlas misses its marker chrome", {})
+  end
+  if type(atlas.caught) ~= "table" or type(atlas.seen) ~= "table" or type(atlas.count) ~= "table" then
+    return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "number atlas misses its digit rows", {})
+  end
+  if not isInteger(atlas.digits) or atlas.digits < 10 then
+    return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "number atlas carries no digit run", {})
+  end
+  for _, row in ipairs({ atlas.caught, atlas.seen, atlas.count }) do
+    if #row ~= atlas.digits then
+      return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "number atlas digit run is short", {})
+    end
+    for _, role in ipairs(row) do
+      if type(role) ~= "string" or chrome[role] == nil then
+        return fail(PokedexAssetSchema.ERROR.DANGLING_REFERENCE, "number atlas references unknown chrome", {})
+      end
+    end
+  end
+  for field in pairs(atlas) do
+    if field ~= "marker" and field ~= "caught" and field ~= "seen" and field ~= "count" and field ~= "digits" then
+      return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "number atlas carries an unexpected field", {})
+    end
+  end
+  return nil
+end
+
+---@param manifest unknown
+---@return Errors.Error?
+local function checkDexModeLabel(manifest)
+  local label = manifest.dexModeLabel
+  if type(label) ~= "table" then
+    return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "manifest carries no dex mode label", {})
+  end
+  local chrome = manifest.chrome
+  for _, mode in ipairs({ "johto", "national" }) do
+    if type(label[mode]) ~= "string" or type(chrome) ~= "table" or chrome[label[mode]] == nil then
+      return fail(PokedexAssetSchema.ERROR.DANGLING_REFERENCE, "dex mode label misses its " .. mode .. " chrome", {})
+    end
+  end
+  if not isInteger(label.x) or not isInteger(label.y) then
+    return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "dex mode label carries invalid geometry", {})
+  end
+  local locked = label.locked
+  if type(locked) ~= "table" then
+    return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "dex mode label carries no locked fill", {})
+  end
+  if type(locked.role) ~= "string" or type(chrome) ~= "table" or chrome[locked.role] == nil then
+    return fail(PokedexAssetSchema.ERROR.DANGLING_REFERENCE, "dex mode locked fill misses its chrome", {})
+  end
+  if not isInteger(locked.x) or not isInteger(locked.y) then
+    return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "dex mode locked fill carries invalid geometry", {})
+  end
+  for field in pairs(locked) do
+    if field ~= "role" and field ~= "x" and field ~= "y" and field ~= "width" and field ~= "height" then
+      return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "dex mode locked fill carries an unexpected field", {})
+    end
+  end
+  for field in pairs(label) do
+    if field ~= "johto" and field ~= "national" and field ~= "x" and field ~= "y" and field ~= "locked" then
+      return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "dex mode label carries an unexpected field", {})
     end
   end
   return nil
@@ -1852,6 +2183,9 @@ local function checkFootprints(manifest)
     end
     if record.source.width ~= 16 or record.source.height ~= 16 then
       return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "footprint source is not a 16x16 assembly", { key = key })
+    end
+    if not isInteger(record.anchorX) or not isInteger(record.anchorY) then
+      return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "footprint carries no native center anchor", { key = key })
     end
   end
   return nil
@@ -2105,6 +2439,8 @@ function PokedexAssetSchema.validateManifest(manifest, catalog)
       or checkPages(manifest)
       or checkPictures(manifest)
       or checkFootprints(manifest)
+      or checkNumberAtlas(manifest)
+      or checkDexModeLabel(manifest)
       or checkAreaMaps(manifest)
       or checkSpinda(manifest)
     if err then

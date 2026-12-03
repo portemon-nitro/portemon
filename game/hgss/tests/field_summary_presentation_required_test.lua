@@ -8,12 +8,14 @@
 -- real, so no fallback path can satisfy these scenarios.
 
 local Assert = require("tests.support.Assert")
-local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local FakeGraphics = require("tests.support.FakeGraphics")
 local FieldApplicationIds = require("libs.hgss.src.field.FieldApplicationIds")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
+local FieldStatePresentationFixture = require("tests.support.FieldStatePresentationFixture")
 local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 local SummaryAcceptanceFixture = require("tests.support.SummaryAcceptanceFixture")
+local FakePreparationQueue = require("tests.support.FakePreparationQueue")
 
 local T = {}
 
@@ -125,16 +127,19 @@ end
 ---@return table<string, unknown> production-shaped presentation runtime
 local function compositionRuntime(versionId, helper)
   local runtime = {
-    cacheFs = CacheFs.forVersion(versionId),
+    cacheFs = GeneratedCacheFixture.reader(versionId),
     uiManifest = FieldUiFixture.manifest(),
     playerData = { options = { textFrame = 0 } },
     windowStyles = {},
     fieldEntranceIndicatorAsset = {
       model = {},
-      effects = { surf_attachment = { presentation = {}, model = {} } },
+      effects = {
+        surf_attachment = { presentation = {}, model = {} },
+        flash_darkness = { model = { batches = {}, materials = {} } },
+      },
     },
     fieldEmoteModels = {},
-    fieldEffectAssets = {},
+    fieldEffectAssets = FieldStatePresentationFixture.runtimeEffectAssets(),
     fieldTerrainEffectController = {
       setModelFactory = function(_, _) end,
     },
@@ -142,6 +147,16 @@ local function compositionRuntime(versionId, helper)
     -- icons, Summary, and PC visuals: the injected pool keeps the real
     -- Summary owner working without a second worker beside the doubles.
     imageAssets = helper.imagePool,
+    assetPreparation = FakePreparationQueue.new(),
+    -- The bag hero borrows the selected decoded owner for the leases it takes
+    -- back from the preparation worker; the stub pair keeps that capability
+    -- present without a second CPU owner beside the injected worker double.
+    decoded = {
+      returnLease = function()
+        return true
+      end,
+      trim = function() end,
+    },
     easyChatCatalog = {
       template = function()
         return nil
@@ -181,6 +196,25 @@ local function compositionRuntime(versionId, helper)
     local current = runtime._summaryPreparation
     if current ~= nil and current.id == binding then
       runtime._summaryPreparation = nil
+    end
+  end
+  -- The recording care seam mirrors the production runtime binding: one live
+  -- acquire callback with an identity, removed only by its own identity so a
+  -- stale unbind can never drop a replacement owner.
+  runtime.careBindCalls = 0
+  runtime.careUnbindCalls = {}
+  runtime.bindPokemonCarePresentation = function(_, acquire)
+    assert(type(acquire) == "function", "care presentation binding requires its acquire function")
+    assert(runtime._pokemonCarePresentation == nil, "one care presentation binding owns the presented lifetime")
+    runtime.careBindCalls = runtime.careBindCalls + 1
+    runtime._pokemonCarePresentation = { id = runtime.careBindCalls, acquire = acquire }
+    return runtime._pokemonCarePresentation.id
+  end
+  runtime.unbindPokemonCarePresentation = function(_, binding)
+    runtime.careUnbindCalls[#runtime.careUnbindCalls + 1] = binding
+    local current = runtime._pokemonCarePresentation
+    if current ~= nil and current.id == binding then
+      runtime._pokemonCarePresentation = nil
     end
   end
   -- The recording pokedex seam mirrors the production runtime binding:
@@ -514,6 +548,12 @@ local function openProductionPartyFlow(versionId, summaryManifest, runtime, coun
   local mailbox = Mailbox.new()
   local pcManifest = PcPresentationFixture.manifest()
   local flow = PartyMenuFlow.new({
+    evolutionWorld = function()
+      return nil
+    end,
+    makeEvolutionScene = function()
+      error("this test opens no evolution scene", 0)
+    end,
     root = "party",
     mons = service,
     bag = bag,
@@ -535,7 +575,7 @@ local function openProductionPartyFlow(versionId, summaryManifest, runtime, coun
     },
     assets = {
       bagManifest = {},
-      partyManifest = PartyCache.loadManifest(CacheFs.forVersion(versionId)),
+      partyManifest = PartyCache.loadManifest(GeneratedCacheFixture.reader(versionId)),
       summaryManifest = summaryManifest,
       uiManifest = FieldUiFixture.manifest(),
       monCatalog = service:catalog(),

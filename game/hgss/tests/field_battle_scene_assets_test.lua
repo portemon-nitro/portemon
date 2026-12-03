@@ -86,8 +86,8 @@ local function graphicsManifest()
           y = 0,
           width = 8,
           height = 8,
-          empty = buttonPath .. ".empty.png",
-          types = { NORMAL = { normal = buttonPath .. ".normal.png", pressed = buttonPath .. ".pressed.png" } },
+          empty = buttonPath .. ".empty.g4im",
+          types = { NORMAL = { normal = buttonPath .. ".normal.g4im", pressed = buttonPath .. ".pressed.g4im" } },
           sourceIndices = {
             empty = {
               path = buttonPath .. ".empty.source-index.rgba8",
@@ -120,7 +120,7 @@ local function graphicsManifest()
     end
     return { image = path, screens = { screen } }
   end
-  local path = "assets/generated/battle/synthetic.png"
+  local path = "assets/generated/battle/synthetic.g4im"
   return {
     verified = true,
     pictures = { shadow = art(path) },
@@ -359,6 +359,9 @@ local function stagedCacheFs(record)
     paletteColors[index] = { r = 0, g = 0, b = 0 }
   end
   local cacheFs = { versionId = "synthetic" }
+  function cacheFs:resolveAsset()
+    return nil
+  end
   local menuSourceBytes = {}
   local function includeMenuSource(source)
     menuSourceBytes[source.path] = string.rep(string.char(0, 0, 0, 0), source.width * source.height)
@@ -522,6 +525,34 @@ local function prepareScene(services)
   })
 end
 
+-- Drives cooperative preparation until the demand settles: a waiting
+-- drive polls again without failing, so the helper repeats while the pool
+-- decodes and answers the terminal outcome. The settled assertions below
+-- stay identical; only the synchronous wait is gone.
+local function drivePrepare(services, demand)
+  local ready, failure = nil, nil
+  for _ = 1, 1000 do
+    ready, failure = services.prepare(demand)
+    if ready ~= false then
+      return ready, failure
+    end
+    Assert.isNil(failure, "a waiting drive reports no terminal failure")
+  end
+  return ready, failure
+end
+
+local function sceneDemand(launchId)
+  return {
+    launchId = launchId,
+    scenes = { SCENE_KEY },
+    pages = {},
+    trainerPictures = {},
+    battleBalls = {},
+    iconKeys = {},
+    audio = { roles = {}, banks = {}, cries = {} },
+  }
+end
+
 local function leasePaths(leases)
   local paths = {}
   for index, lease in ipairs(leases) do
@@ -539,6 +570,9 @@ function T.preparation_retains_intro_and_terrain_drawables_with_source_metadata(
   Assert.equal(#stagedCache:read(feedbackSource.path), 8 * 8 * 4, "the feedback source map bytes are staged")
   local reads = {}
   local countingCache = { versionId = stagedCache.versionId }
+  function countingCache:resolveAsset()
+    return nil
+  end
   function countingCache:loadLua(path)
     return stagedCache:loadLua(path)
   end
@@ -551,7 +585,7 @@ function T.preparation_retains_intro_and_terrain_drawables_with_source_metadata(
   end
   local envelope = newEnvelope(countingCache, pool)
   local services = envelope:_preparationServices()
-  local ready, failure = prepareScene(services)
+  local ready, failure = drivePrepare(services, sceneDemand("scene-assets"))
   Assert.isTrue(ready, "the staged scene and its intro assets prepare: " .. tostring(failure))
   local layer = assert(services.sceneLayer(), "the prepared scene layer is retained")
   local sourceMapFor = assert(layer.sourceMapFor, "the prepared scene carries its exact source-map reader")
@@ -655,6 +689,9 @@ function T.trainer_map_uses_context_selected_physical_palette_layout()
   }
   local reads = {}
   local cacheFs = { versionId = baseCacheFs.versionId }
+  function cacheFs:resolveAsset()
+    return nil
+  end
   function cacheFs:loadLua(path)
     if path == BattlePresentationCache.manifestPath() then
       return manifest
@@ -684,7 +721,7 @@ function T.trainer_map_uses_context_selected_physical_palette_layout()
   local frontFrame = {
     sourceFrame = 0,
     drawableKey = "trainer:front:CASTLE_VALET",
-    image = "trainer/front-castle.png",
+    image = "trainer/front-castle.g4im",
     sourceIndices = {
       format = "source-index-rgba8",
       plane = "mainObj",
@@ -701,7 +738,7 @@ function T.trainer_map_uses_context_selected_physical_palette_layout()
   local backFrame = {
     sourceFrame = 0,
     drawableKey = "trainer:back:PKMN_TRAINER_ETHAN",
-    image = "trainer/back-ethan.png",
+    image = "trainer/back-ethan.g4im",
     sourceIndices = {
       format = "source-index-rgba8",
       plane = "mainObj",
@@ -723,8 +760,8 @@ function T.trainer_map_uses_context_selected_physical_palette_layout()
   for index = 1, 32 do
     castleWords[index] = index - 1
   end
-  local frontImage = "assets/generated/battle/trainer-pictures/front-CASTLE_VALET.png"
-  local backImage = "assets/generated/battle/trainer-pictures/back-PKMN_TRAINER_ETHAN.png"
+  local frontImage = "assets/generated/battle/trainer-pictures/front-CASTLE_VALET.g4im"
+  local backImage = "assets/generated/battle/trainer-pictures/back-PKMN_TRAINER_ETHAN.g4im"
   frontFrame.image = frontImage
   frontFrame.rasterOffset = { x = 0, y = 0 }
   frontFrame.durationTicks = 1
@@ -791,7 +828,7 @@ function T.trainer_map_uses_context_selected_physical_palette_layout()
       frames = {
         {
           drawableKey = "battle-ball:POKE:0",
-          image = "assets/generated/battle/balls/POKE.png",
+          image = "assets/generated/battle/balls/POKE.g4im",
           width = 1,
           height = 1,
           sourceIndices = {
@@ -814,7 +851,7 @@ function T.trainer_map_uses_context_selected_physical_palette_layout()
         frames = {
           {
             drawableKey = "battle-ball-open:POKE:0",
-            image = "assets/generated/battle/balls/POKE-open-0.png",
+            image = "assets/generated/battle/balls/POKE-open-0.g4im",
             width = 1,
             height = 1,
             durationTicks = 10,
@@ -840,7 +877,7 @@ function T.trainer_map_uses_context_selected_physical_palette_layout()
       frames = {
         {
           drawableKey = "battle-ball:GREAT_BALL:0",
-          image = "assets/generated/battle/balls/GREAT_BALL.png",
+          image = "assets/generated/battle/balls/GREAT_BALL.g4im",
           width = 1,
           height = 1,
           sourceIndices = {
@@ -863,7 +900,7 @@ function T.trainer_map_uses_context_selected_physical_palette_layout()
         frames = {
           {
             drawableKey = "battle-ball-open:GREAT_BALL:0",
-            image = "assets/generated/battle/balls/GREAT_BALL-open-0.png",
+            image = "assets/generated/battle/balls/GREAT_BALL-open-0.g4im",
             width = 1,
             height = 1,
             durationTicks = 10,
@@ -886,7 +923,7 @@ function T.trainer_map_uses_context_selected_physical_palette_layout()
   }
   for selector, entry in pairs(manifest.battleBalls.entries) do
     leafRecords[BattlePresentationCache.ballPath(selector)] = {
-      schema = "g4-battle-ball-v4",
+      schema = "g4-battle-ball-v5",
       selector = selector,
       catalogIdentity = manifest.catalogIdentity,
       entry = entry,
@@ -894,7 +931,7 @@ function T.trainer_map_uses_context_selected_physical_palette_layout()
   end
   envelope._manifest = manifest
   local services = envelope:_preparationServices()
-  local ready, failure = services.prepare({
+  local ready, failure = drivePrepare(services, {
     launchId = "castle-trainer-palette-layout",
     scenes = { SCENE_KEY },
     pages = {},
@@ -951,6 +988,72 @@ function T.preparation_stages_unbaked_intro_characters_for_palette_fades()
   local layer = assert(services.sceneLayer(), "the prepared scene layer is retained")
   Assert.equal(layer.baseCharacters, string.rep("b", 65536), "the scene layer carries its unbaked intro characters")
   envelope:dispose()
+end
+
+function T.failed_bg3_source_rolls_back_the_pending_candidate()
+  local record = sceneRecord(SCENE_KEY)
+  local cacheFs = stagedCacheFs(record)
+  local charactersPath = record.layers[1].characters.path
+  local baseCharactersPath = record.layers[1].baseCharacters.path
+  local bodies = {}
+  function cacheFs:resolveAsset(path)
+    if path == charactersPath or path == baseCharactersPath then
+      local body = love.data.newByteData("compressed-source-body")
+      bodies[path] = body
+      return { method = 8, body = body }
+    end
+    return nil
+  end
+  local pool = ledgerPool(0, {})
+  local queue = { tokens = {}, cancelled = {} }
+  function queue:request(kind, path)
+    Assert.equal(kind, "source", "the BG3 failure fixture requests source reads")
+    local token = #self.tokens + 1
+    self.tokens[token] = path
+    return token
+  end
+  function queue:poll(token)
+    if self.tokens[token] == charactersPath then
+      return "failed", "probe-bg3-source-failed"
+    end
+    return "pending"
+  end
+  function queue:cancel(token)
+    self.cancelled[token] = (self.cancelled[token] or 0) + 1
+  end
+  function queue:takeSource(_)
+    error("a pending BG3 source cannot be taken", 0)
+  end
+  function pool:preparation()
+    return { queue = queue }
+  end
+  local envelope = newEnvelope(cacheFs, pool)
+  local services = envelope:_preparationServices()
+  local ready, failure = prepareScene(services)
+  Assert.isNil(ready, "a failed BG3 source never prepares the scene")
+  Assert.isTrue(
+    type(failure) == "string"
+      and failure:find(SCENE_KEY, 1, true) ~= nil
+      and failure:find(charactersPath, 1, true) ~= nil
+      and failure:find("probe-bg3-source-failed", 1, true) ~= nil,
+    "the terminal source failure names its scene, path, and cause: " .. tostring(failure)
+  )
+  Assert.isNil(services.sceneLayer(), "the failed candidate publishes no partial scene")
+  Assert.equal(#queue.tokens, 2, "both BG3 character sources joined the candidate")
+  local pendingCancels = 0
+  for token, path in ipairs(queue.tokens) do
+    if path == baseCharactersPath then
+      pendingCancels = pendingCancels + (queue.cancelled[token] or 0)
+    else
+      Assert.equal(queue.cancelled[token] or 0, 0, "the consumed failed source is not cancelled again")
+    end
+  end
+  Assert.equal(pendingCancels, 1, "rollback cancels the still-pending BG3 source exactly once")
+  envelope:dispose()
+  Assert.equal(pendingCancels, 1, "disposal does not cancel the rolled-back source again")
+  for _, body in pairs(bodies) do
+    body:release()
+  end
 end
 
 function T.failed_terrain_upload_returns_the_leases_it_already_holds()
@@ -1010,7 +1113,14 @@ local SCENE_C_KEY = "general/sand/day"
 local function dualSceneCacheFs(recordA, recordB, recordC)
   local reads = {}
   local loadLuaCounts = {}
+  -- Paths a test withholds after their first read: a withheld load answers
+  -- a named miss, so a consumer that should already own the parsed value
+  -- fails visibly instead of silently re-reading it.
+  local withheld = {} ---@type table<string, boolean>
   local cacheFs = { versionId = "synthetic" }
+  function cacheFs:resolveAsset()
+    return nil
+  end
   local records = {}
   for _, record in ipairs({ recordA, recordB, recordC }) do
     if record ~= nil then
@@ -1019,6 +1129,9 @@ local function dualSceneCacheFs(recordA, recordB, recordC)
   end
   function cacheFs:loadLua(path)
     loadLuaCounts[path] = (loadLuaCounts[path] or 0) + 1
+    if withheld[path] then
+      return nil, "withheld re-read of " .. path
+    end
     for _, record in pairs(records) do
       if path == BattlePresentationCache.scenePath(record.key) then
         return record
@@ -1084,6 +1197,7 @@ local function dualSceneCacheFs(recordA, recordB, recordC)
   end
   cacheFs.reads = reads
   cacheFs.loadLuaCounts = loadLuaCounts
+  cacheFs.withheld = withheld
   return cacheFs
 end
 
@@ -1931,7 +2045,7 @@ function T.launch_and_idle_replacement_keep_a_single_scene_group()
     for _, path in ipairs(sceneArtPaths(recordA)) do
       pool.readyPaths[path] = true
     end
-    pool.readyPaths["assets/generated/battle/synthetic.png"] = true
+    pool.readyPaths["assets/generated/battle/synthetic.g4im"] = true
     driveWarmup(envelope, SCENE_KEY, 1, 128)
     Assert.deepEqual(
       pinnedSceneKeys(envelope),
@@ -2004,7 +2118,7 @@ function T.launch_and_idle_replacement_keep_a_single_scene_group()
       "further warmup acquires no new leases for the retired prediction"
     )
     for _, entry in ipairs(pool.acquired) do
-      if entry.path == "assets/generated/battle/synthetic.png" then
+      if entry.path == "assets/generated/battle/synthetic.g4im" then
         Assert.equal(releaseCount(pool, entry.lease), 0, "fixed art is never retired as scene-specific art")
       end
     end
@@ -2102,7 +2216,7 @@ function T.replacement_prediction_validates_once_and_keeps_predecessor_until_com
   for _, path in ipairs(sceneArtPaths(recordA)) do
     pool.readyPaths[path] = true
   end
-  pool.readyPaths["assets/generated/battle/synthetic.png"] = true
+  pool.readyPaths["assets/generated/battle/synthetic.g4im"] = true
   driveWarmup(envelope, SCENE_KEY, 1, 128)
   Assert.notNil(
     envelope:_preparationServices().drawable("scene:" .. SCENE_KEY),
@@ -2450,14 +2564,16 @@ function T.preparation_waits_for_cry_and_music_banks_before_first_battle()
 end
 
 local MUSIC_ROLE = "SEQ_TEST_WILD"
+local EFFECT_SOUND = "SEQ_SE_PROBE_HIT"
 
--- Staged audio index mapping only the probe music role to its bank, so
--- admission and music-start demands resolve without the full catalog.
+-- Staged audio index mapping only the probe music role and one effect
+-- sound to their banks, so admission, music-start, and effect sound
+-- demands resolve without the full catalog.
 local function musicIndex()
   return {
     schema = AudioCache.INDEX_SCHEMA,
-    sequences = { [11] = { bankId = 7 } },
-    sequenceBySymbol = { [MUSIC_ROLE] = 11 },
+    sequences = { [11] = { bankId = 7 }, [12] = { bankId = 30 } },
+    sequenceBySymbol = { [MUSIC_ROLE] = 11, [EFFECT_SOUND] = 12 },
   }
 end
 
@@ -2661,6 +2777,182 @@ function T.battle_music_waits_for_staged_files_and_suspends_with_the_start()
   envelope:dispose()
 end
 
+-- Battle music additionally holds for the demanded cry sample sources:
+-- a pending cry source holds the voice without suspending the field, a
+-- terminal cry read fails through the music path naming its bank, and
+-- the launch releases every retained cry hold with the music banks.
+function T.battle_music_holds_for_demanded_cry_sample_sources()
+  local record = sceneRecord(SCENE_KEY)
+  local catalog = probeCatalog()
+  local cacheFs = admissionCacheFs(record, {})
+  local pool = ledgerPool(0, {})
+  local host = recordingDemands({})
+  local bridge = { suspends = {}, plays = {}, required = {}, released = {}, staged = {}, failures = {} }
+  function bridge:suspendFieldPolicy(token)
+    self.suspends[#self.suspends + 1] = token
+  end
+  function bridge:playMusic(symbol)
+    self.plays[#self.plays + 1] = symbol
+    return true
+  end
+  function bridge:requireBattleBankSources(bankId)
+    self.required[#self.required + 1] = bankId
+    if self.failures[bankId] ~= nil then
+      return nil, self.failures[bankId]
+    end
+    if self.staged[bankId] == true then
+      return true, nil
+    end
+    return false, nil
+  end
+  function bridge:releaseBattleBankSources(bankId)
+    self.released[#self.released + 1] = bankId
+    return 1
+  end
+  local envelope = admissionEnvelope(cacheFs, pool, host, catalog, nil)
+  envelope:factory()({
+    launchId = "cry-hold",
+    kind = "wild",
+    environment = { sceneKey = SCENE_KEY },
+    textSpeed = "fastest",
+    audio = bridge,
+    musicRole = MUSIC_ROLE,
+    leadMon = probeMon("CHIKORITA"),
+    foeMon = probeMon("PIDGEY"),
+    host = {},
+  })
+  host.bankReady = true
+  bridge.staged[7] = true
+  -- A cry bank whose derived closure is not published holds the gate before
+  -- any of its selected sources is required: the source bridge never
+  -- reports a cold cry bank ready.
+  local requestBank = host.requestAudioBank
+  host.requestAudioBank = function(bankId, urgency)
+    if bankId == 16 and host.coldCryBank then
+      return nil
+    end
+    return requestBank(bankId, urgency)
+  end
+  host.coldCryBank = true
+  local coldStaged, coldFailure = envelope:_battleMusicStaged()
+  Assert.equal(coldStaged, false, "an unpublished cry bank closure holds the music voice")
+  Assert.isNil(coldFailure, "an unpublished cry bank closure is pending, not terminal")
+  Assert.isNil(
+    (function()
+      for _, bankId in ipairs(bridge.required) do
+        if bankId == 16 then
+          return bankId
+        end
+      end
+      return nil
+    end)(),
+    "no selected source is required before the cry bank closure is staged"
+  )
+  host.coldCryBank = nil
+  local function requiredSet()
+    local seen = {}
+    for _, bankId in ipairs(bridge.required) do
+      seen[bankId] = true
+    end
+    return seen
+  end
+  -- The gate enrolls one bank per tick up to its first pending read, so
+  -- the cover polls while the worker settles each source in turn.
+  local staged, failure = envelope:_battleMusicStaged()
+  Assert.equal(staged, false, "a pending cry source holds the music voice")
+  Assert.isNil(failure, "a pending cry source carries no terminal cause")
+  Assert.isTrue(requiredSet()[16] == true, "the launch retains its foe cry bank sources")
+  envelope:_startBattleMusic()
+  Assert.equal(#bridge.suspends, 0, "a pending cry source holds without suspending the field")
+  Assert.equal(#bridge.plays, 0, "a pending cry source holds without voicing")
+  Assert.isNil(envelope:musicNote(), "a pending cry source records no start note")
+  bridge.failures[16] = "battle audio bank 16 sample cry:PIDGEY is not staged: boom"
+  local failed, cryFailure = envelope:_battleMusicStaged()
+  Assert.isNil(failed, "a terminal cry read fails the music staging")
+  Assert.equal(
+    cryFailure,
+    "battle audio bank 16 sample cry:PIDGEY is not staged: boom",
+    "a terminal cry read names its bank through the music failure path"
+  )
+  bridge.failures[16] = nil
+  bridge.staged[16] = true
+  staged = envelope:_battleMusicStaged()
+  Assert.equal(staged, false, "the next cry source holds the music voice in turn")
+  Assert.isTrue(requiredSet()[152] == true, "the launch retains its lead cry bank sources")
+  bridge.staged[152] = true
+  Assert.isTrue(envelope:_battleMusicStaged(), "retained cry sources stage the music voice")
+  envelope:_startBattleMusic()
+  Assert.deepEqual(bridge.suspends, { "cry-hold" }, "the staged start suspends the field policy once")
+  Assert.deepEqual(bridge.plays, { MUSIC_ROLE }, "the staged start voices its role once")
+  -- Effect sound banks stage through the same derived-closure and
+  -- selected-source bridge. Their projection is strict and parses the
+  -- immutable selected index once per envelope (a missing index fails with
+  -- its cause and is never memoized), a bank the music or cries also hold
+  -- stays retained for the launch, and outstanding effect banks return with
+  -- the launch exactly once.
+  local services = envelope._services
+  local stagedLoad = cacheFs.loadLua
+  function cacheFs:loadLua(path)
+    if path == AudioCache.indexPath() then
+      return nil, "probe index missing"
+    end
+    return stagedLoad(self, path)
+  end
+  local missing, missingErr = services.effectSoundBanks("PROBE", { MUSIC_ROLE })
+  Assert.isNil(missing, "a missing index projects no bank set")
+  Assert.isTrue(
+    tostring(missingErr):find("probe index missing", 1, true) ~= nil,
+    "the missing index keeps its cause: " .. tostring(missingErr)
+  )
+  cacheFs.loadLua = stagedLoad
+  Assert.deepEqual(services.effectSoundBanks("PROBE", { MUSIC_ROLE }), { 7 }, "named sounds project onto their banks")
+  function cacheFs:loadLua(path)
+    assert(path ~= AudioCache.indexPath(), "the immutable audio index is parsed again")
+    return stagedLoad(self, path)
+  end
+  Assert.deepEqual(
+    services.effectSoundBanks("PROBE_HIT", { EFFECT_SOUND, MUSIC_ROLE }),
+    { 7, 30 },
+    "another root projects through the same parsed index"
+  )
+  local unknown, unknownErr = services.effectSoundBanks("PROBE", { "SEQ_SE_PROBE_UNKNOWN" })
+  Assert.isNil(unknown, "an unresolvable named sound never reports an empty bank set")
+  Assert.isTrue(
+    tostring(unknownErr):find("SEQ_SE_PROBE_UNKNOWN", 1, true) ~= nil,
+    "the strict projection names its sound: " .. tostring(unknownErr)
+  )
+  cacheFs.loadLua = stagedLoad
+  Assert.equal(services.requireEffectBank(30), false, "a pending effect source holds its bank")
+  bridge.staged[30] = true
+  Assert.equal(services.requireEffectBank(30), true, "a retained effect source stages its bank")
+  bridge.failures[31] = "battle audio bank 31 sample se:probe is not staged: boom"
+  local failedBank, bankFailure = services.requireEffectBank(31)
+  Assert.isNil(failedBank, "a terminal effect source read fails its bank")
+  Assert.equal(bankFailure, "battle audio bank 31 sample se:probe is not staged: boom", "the original cause survives")
+  bridge.failures[31] = nil
+  bridge.staged[31] = true
+  Assert.equal(services.requireEffectBank(31), true, "a second effect bank stages")
+  Assert.equal(services.requireEffectBank(7), true, "a bank shared with the music stages")
+  local releasedBefore = #bridge.released
+  services.releaseEffectBank(7)
+  Assert.equal(#bridge.released, releasedBefore, "a bank the music still holds stays retained")
+  services.releaseEffectBank(30)
+  services.releaseEffectBank(30)
+  Assert.equal(bridge.released[#bridge.released], 30, "an unneeded effect bank returns")
+  Assert.equal(#bridge.released, releasedBefore + 1, "a repeated effect bank return releases nothing")
+  envelope:_dropLaunch()
+  local freed = {}
+  for _, bankId in ipairs(bridge.released) do
+    freed[bankId] = (freed[bankId] or 0) + 1
+  end
+  Assert.deepEqual(
+    freed,
+    { [7] = 1, [152] = 1, [16] = 1, [30] = 1, [31] = 1 },
+    "the launch releases its music, cry, and outstanding effect holds once"
+  )
+  envelope:dispose()
+end
+
 -- Encounter particle textures carrying source repeat flags are admitted
 -- under a repeat sampler on both the idle and foreground routes, and the
 -- particle renderer never mutates the staged sampler at draw time.
@@ -2818,7 +3110,7 @@ function T.modded_trainer_and_ball_payloads_stage_without_catalog_recheck()
   local manifest = graphicsManifest()
   manifest.catalogIdentity = "synthetic-catalog"
   local trainerEntry = {
-    image = "trainer/modded-front.png",
+    image = "trainer/modded-front.g4im",
     paletteSource = { words = { 0, 1, 2, 3 } },
     animation = {
       sourceSequence = 0,
@@ -2832,7 +3124,7 @@ function T.modded_trainer_and_ball_payloads_stage_without_catalog_recheck()
             {
               sourceFrame = 0,
               drawableKey = "trainer:front:MODDED",
-              image = "trainer/modded-front.png",
+              image = "trainer/modded-front.g4im",
               rasterOffset = { x = 0, y = 0 },
               durationTicks = 1,
               userAttr = 0,
@@ -2848,7 +3140,7 @@ function T.modded_trainer_and_ball_payloads_stage_without_catalog_recheck()
     frames = {
       {
         drawableKey = "battle-ball:MODDED:0",
-        image = "balls/modded.png",
+        image = "balls/modded.g4im",
       },
     },
     opening = {
@@ -2857,7 +3149,7 @@ function T.modded_trainer_and_ball_payloads_stage_without_catalog_recheck()
       frames = {
         {
           drawableKey = "battle-ball-open:MODDED:0",
-          image = "balls/modded-open.png",
+          image = "balls/modded-open.g4im",
           durationTicks = 10,
         },
       },
@@ -2871,7 +3163,7 @@ function T.modded_trainer_and_ball_payloads_stage_without_catalog_recheck()
       entry = trainerEntry,
     },
     [BattlePresentationCache.ballPath("ball:MODDED")] = {
-      schema = "g4-battle-ball-v4",
+      schema = "g4-battle-ball-v5",
       selector = "ball:MODDED",
       catalogIdentity = "modded-catalog",
       entry = ballEntry,
@@ -2921,6 +3213,15 @@ function T.modded_trainer_and_ball_payloads_stage_without_catalog_recheck()
   local drawable, drawableFailure = services.drawable("trainer:front:MODDED")
   Assert.isNil(drawableFailure, "the modded trainer art resolves without failure")
   Assert.notNil(drawable, "the modded trainer art hands out its pooled image")
+  -- Capture throws, break-outs, and recalls draw the staged ball cells
+  -- directly (no battler palette instance), so both the throw and the
+  -- opening animation cells resolve through the launch leaf.
+  for _, key in ipairs({ "battle-ball:MODDED:0", "battle-ball-open:MODDED:0" }) do
+    local cell, cellFailure = services.drawable(key)
+    Assert.isNil(cellFailure, key .. " resolves without failure")
+    Assert.notNil(cell, key .. " hands out its pooled image")
+  end
+  Assert.isNil(services.drawable("battle-ball-open:MODDED:1"), "an unstaged opening cell stays unavailable")
   envelope:dispose()
 end
 
@@ -2964,6 +3265,471 @@ function T.worker_ready_portrait_page_needs_no_page_recheck()
   Assert.equal(reads[markerPath] or 0, 0, "admission never reopens the attested page marker")
   Assert.equal(reads[imagePath] or 0, 0, "admission never rereads the attested page image")
   envelope:dispose()
+end
+
+-- A scene with one still-decoding image waits instead of failing: the
+-- ready predecessor stays published with its pins intact, repeat polls
+-- keep waiting without partial work, the last image completes the
+-- successor with its own art, and abandoning the wait releases its
+-- tickets without touching the predecessor.
+function T.pending_scene_keeps_predecessor_and_resumes_to_complete_group()
+  local recordA = sceneRecord(SCENE_KEY)
+  local recordB = sceneRecord(SCENE_B_KEY)
+  local cacheFs = dualSceneCacheFs(recordA, recordB)
+  local pool = scriptedPool(1000000, {})
+  for _, path in ipairs(sceneArtPaths(recordA)) do
+    pool.readyPaths[path] = true
+  end
+  local envelope = warmEnvelope(cacheFs, pool, nearHost({}, true))
+  local services = envelope:_preparationServices()
+  local function demand(sceneKey, launchId)
+    return {
+      launchId = launchId,
+      scenes = { sceneKey },
+      pages = {},
+      trainerPictures = {},
+      battleBalls = {},
+      iconKeys = {},
+      audio = { roles = {}, banks = {}, cries = {} },
+    }
+  end
+  local readyA, failureA = services.prepare(demand(SCENE_KEY, "pending-resume-predecessor"))
+  Assert.isTrue(readyA, "the predecessor scene prepares: " .. tostring(failureA))
+  local predecessor = assert(services.sceneLayer(), "the predecessor scene is published")
+  -- The published warm scene answers its repeat demand from its staged
+  -- layer: its scene record is never read again.
+  local scenePathA = BattlePresentationCache.scenePath(SCENE_KEY)
+  cacheFs.withheld[scenePathA] = true
+  local warmA, warmFailureA = services.prepare(demand(SCENE_KEY, "pending-resume-predecessor"))
+  Assert.isTrue(warmA, "the staged scene answers without its record: " .. tostring(warmFailureA))
+  Assert.equal(services.sceneLayer(), predecessor, "the staged scene keeps its published layer")
+  cacheFs.withheld[scenePathA] = nil
+  for _, path in ipairs(sceneArtPaths(recordB)) do
+    if path ~= recordB.terrainSprites.foe.image then
+      pool.readyPaths[path] = true
+    end
+  end
+  local pending, pendingFailure = services.prepare(demand(SCENE_B_KEY, "pending-resume-successor"))
+  Assert.equal(pending, false, "a scene with one decoding image waits instead of failing")
+  Assert.isNil(pendingFailure, "waiting reports no failure")
+  Assert.equal(services.sceneLayer(), predecessor, "waiting publishes no partial scene")
+  Assert.notNil(
+    services.drawable("scene:" .. SCENE_KEY),
+    "the ready predecessor stays usable while the successor waits"
+  )
+  -- The pending candidate owns its validated record from here on: later
+  -- polls and the completion never read the successor's record again.
+  local scenePathB = BattlePresentationCache.scenePath(SCENE_B_KEY)
+  Assert.isTrue((cacheFs.loadLuaCounts[scenePathB] or 0) > 0, "the changed scene loads its own record")
+  cacheFs.withheld[scenePathB] = true
+  local again, againFailure = services.prepare(demand(SCENE_B_KEY, "pending-resume-successor"))
+  Assert.equal(again, false, "repeat polling still waits")
+  Assert.isNil(againFailure, "repeat polling reports no failure")
+  Assert.equal(services.sceneLayer(), predecessor, "repeat polling still publishes no partial scene")
+  pool.readyPaths[recordB.terrainSprites.foe.image] = true
+  local readyB, failureB = services.prepare(demand(SCENE_B_KEY, "pending-resume-successor"))
+  Assert.isTrue(readyB, "the successor completes once its last image decodes: " .. tostring(failureB))
+  local layer = assert(services.sceneLayer(), "the completed scene is published")
+  Assert.isTrue(layer ~= predecessor, "completion replaces the predecessor layer")
+  local introLease = assert(layer.introLayer.drawable, "the completed scene carries its intro drawable")
+  local introPath = introLease.image ~= nil and introLease.image.path or nil
+  Assert.equal(introPath, recordB.introLayer.image, "the completed scene uses its own intro art")
+  local publishedParticles = {}
+  for setIndex, set in ipairs(layer.encounterParticles) do
+    Assert.equal(set.startTick, recordB.encounterParticles[setIndex].startTick, "each set keeps its record timing")
+    for _, texture in ipairs(set.textures) do
+      publishedParticles[#publishedParticles + 1] = texture.drawable.image.path
+    end
+  end
+  Assert.deepEqual(
+    publishedParticles,
+    particlePaths(recordB),
+    "the completed scene publishes its own record's particle textures in set order"
+  )
+  local abortCache = dualSceneCacheFs(recordA, recordB)
+  local abortPool = scriptedPool(1000000, {})
+  for _, path in ipairs(sceneArtPaths(recordB)) do
+    if path ~= recordB.terrainSprites.foe.image then
+      abortPool.readyPaths[path] = true
+    end
+  end
+  local abortEnvelope = warmEnvelope(abortCache, abortPool, nearHost({}, true))
+  local abortServices = abortEnvelope:_preparationServices()
+  local abortPending, abortFailure = abortServices.prepare(demand(SCENE_B_KEY, "pending-resume-abort"))
+  Assert.equal(abortPending, false, "the abandoned attempt waits while its image decodes")
+  Assert.isNil(abortFailure, "the abandoned attempt reports no failure while waiting")
+  Assert.isNil(abortServices.sceneLayer(), "the abandoned attempt publishes nothing")
+  abortCache.withheld[scenePathB] = true
+  local abortAgain, abortAgainFailure = abortServices.prepare(demand(SCENE_B_KEY, "pending-resume-abort"))
+  Assert.equal(abortAgain, false, "the waiting attempt keeps waiting on its retained record")
+  Assert.isNil(abortAgainFailure, "the retained record needs no re-read: " .. tostring(abortAgainFailure))
+  abortEnvelope:dispose()
+  Assert.equal(next(abortPool.live), nil, "abandoning a waiting scene releases its tickets")
+  envelope:dispose()
+end
+
+-- One shared texture image behind two sampler demands keeps one ticket
+-- per sampler: the clamped and repeating borrows never share a ticket,
+-- and both resolve once the shared decode completes.
+function T.shared_particle_image_keeps_sampler_specific_tickets()
+  local record = sceneRecord(SCENE_KEY)
+  local first = record.encounterParticles[1]
+  first.emitters[1].texRepeat = { s = 1, t = 0 }
+  first.textures[1].sampler = { wrapX = "repeat", wrapY = "repeat", minFilter = "nearest", magFilter = "nearest" }
+  local sharedPath = first.textures[1].image
+  local second = record.encounterParticles[2]
+  second.textures[1].image = sharedPath
+  local cacheFs = dualSceneCacheFs(record, sceneRecord(SCENE_B_KEY))
+  local pool = scriptedPool(1000000, {})
+  local admissions = {}
+  local baseRequest = pool.request
+  function pool:request(path, sampler, priority)
+    admissions[#admissions + 1] = { path = path, sampler = sampler, priority = priority }
+    return baseRequest(self, path, sampler, priority)
+  end
+  local envelope = warmEnvelope(cacheFs, pool, nearHost({}, true))
+  local services = envelope:_preparationServices()
+  local pending, pendingFailure = services.prepare(sceneDemand("sampler-tickets-wait"))
+  Assert.equal(pending, false, "the shared image waits while its decode pends")
+  Assert.isNil(pendingFailure, "waiting reports no failure")
+  local samplers = {}
+  for _, admission in ipairs(admissions) do
+    if admission.path == sharedPath then
+      local wrapX = type(admission.sampler) == "table" and admission.sampler.wrapX or "clamp"
+      local wrapY = type(admission.sampler) == "table" and admission.sampler.wrapY or "clamp"
+      samplers[#samplers + 1] = wrapX .. "/" .. wrapY
+    end
+  end
+  table.sort(samplers)
+  Assert.deepEqual(samplers, { "clamp/clamp", "repeat/clamp" }, "the shared image enrolls one ticket per sampler")
+  for _, path in ipairs(sceneArtPaths(record)) do
+    pool.readyPaths[path] = true
+  end
+  local ready, failure = drivePrepare(services, sceneDemand("sampler-tickets-complete"))
+  Assert.isTrue(ready, "the shared image completes once its decode lands: " .. tostring(failure))
+  local sharedAcquired = 0
+  for _, acquired in ipairs(pool.acquired) do
+    if acquired.path == sharedPath then
+      sharedAcquired = sharedAcquired + 1
+    end
+  end
+  Assert.equal(sharedAcquired, 2, "both sampler borrows take their own ticket")
+  envelope:dispose()
+  Assert.equal(next(pool.live), nil, "disposal releases every ticket")
+end
+
+-- A pending scene abandoned for another launch releases exactly its
+-- attempt-owned refs: the successor publishes while no partial debris
+-- lingers, and teardown clears the abandoned wait.
+function T.superseding_scene_releases_the_abandoned_candidates_attempt_refs()
+  local recordA = sceneRecord(SCENE_KEY)
+  local recordB = sceneRecord(SCENE_B_KEY)
+  local cacheFs = dualSceneCacheFs(recordA, recordB)
+  local pool = scriptedPool(1000000, {})
+  for _, path in ipairs(sceneArtPaths(recordA)) do
+    if path ~= recordA.terrainSprites.foe.image then
+      pool.readyPaths[path] = true
+    end
+  end
+  for _, path in ipairs(sceneArtPaths(recordB)) do
+    pool.readyPaths[path] = true
+  end
+  local envelope = warmEnvelope(cacheFs, pool, nearHost({}, true))
+  local services = envelope:_preparationServices()
+  local function demand(sceneKey, launchId)
+    return {
+      launchId = launchId,
+      scenes = { sceneKey },
+      pages = {},
+      trainerPictures = {},
+      battleBalls = {},
+      iconKeys = {},
+      audio = { roles = {}, banks = {}, cries = {} },
+    }
+  end
+  local pending, pendingFailure = services.prepare(demand(SCENE_KEY, "supersede-abandoned"))
+  Assert.equal(pending, false, "the first scene waits while its foe terrain decodes")
+  Assert.isNil(pendingFailure, "waiting reports no failure")
+  Assert.isNil(services.sceneLayer(), "waiting publishes no scene")
+  local abandoned = {}
+  for _, acquired in ipairs(pool.acquired) do
+    abandoned[#abandoned + 1] = acquired.lease
+  end
+  Assert.isTrue(#abandoned > 0, "the abandoned attempt holds its ready pieces")
+  local ready, failure = drivePrepare(services, demand(SCENE_B_KEY, "supersede-successor"))
+  Assert.isTrue(ready, "the successor completes: " .. tostring(failure))
+  local layer = assert(services.sceneLayer(), "the successor scene is published")
+  local introLease = assert(layer.introLayer.drawable, "the published scene carries its intro drawable")
+  local introPath = introLease.image ~= nil and introLease.image.path or nil
+  Assert.equal(introPath, recordB.introLayer.image, "the published scene is the successor")
+  local function releasedCount(lease)
+    local count = 0
+    for _, released in ipairs(pool.released) do
+      if released == lease then
+        count = count + 1
+      end
+    end
+    return count
+  end
+  for _, lease in ipairs(abandoned) do
+    Assert.equal(releasedCount(lease), 1, "the abandoned attempt returns each ready lease once")
+  end
+  envelope:dispose()
+  Assert.equal(next(pool.live), nil, "teardown clears the abandoned wait")
+end
+
+-- A pending scene never holds back the uploads the demand already knows:
+-- party wrapper layers enroll in the same drive that waits on the scene art.
+function T.pending_scene_still_enrolls_known_party_layers()
+  local record = sceneRecord(SCENE_KEY)
+  local pool = scriptedPool(1000000, {})
+  local requested = {}
+  local baseRequest = pool.request
+  function pool:request(path, sampler, priority)
+    requested[path] = true
+    return baseRequest(self, path, sampler, priority)
+  end
+  local envelope = warmEnvelope(dualSceneCacheFs(record, nil), pool, nearHost({}, true))
+  envelope._manifest.party = {
+    pages = { { key = "party:page/mon-menu", layers = { { image = "party-a.g4im" }, { image = "party-b.g4im" } } } },
+  }
+  local ready, failure = envelope._services.prepare({
+    launchId = "pending-scene-enrollment",
+    scenes = { SCENE_KEY },
+    pages = {},
+    partyPages = { "party:page/mon-menu" },
+    trainerPictures = {},
+    battleBalls = {},
+    iconKeys = {},
+    audio = { roles = {}, banks = {}, cries = {} },
+  })
+  Assert.equal(ready, false, "the scene art still decodes")
+  Assert.isNil(failure, "waiting carries no failure")
+  Assert.isTrue(
+    requested["party-a.g4im"] and requested["party-b.g4im"],
+    "the known party layers enroll while the scene waits"
+  )
+  envelope:dispose()
+end
+
+-- A launch dropped while its scene is partly staged abandons the pending
+-- candidate: its attempt-owned borrows return exactly once, no attempt pin
+-- lingers in the idle envelope, and a later launch of the same scene stages
+-- a fresh attempt instead of resuming the abandoned one.
+function T.dropped_launch_abandons_its_pending_scene_candidate()
+  local record = sceneRecord(SCENE_KEY)
+  local pool = scriptedPool(1000000, {})
+  for _, path in ipairs(sceneArtPaths(record)) do
+    if path ~= record.terrainSprites.foe.image then
+      pool.readyPaths[path] = true
+    end
+  end
+  local envelope = warmEnvelope(dualSceneCacheFs(record, nil), pool, nearHost({}, true))
+  local services = envelope._services
+  local function demand(launchId)
+    return {
+      launchId = launchId,
+      scenes = { SCENE_KEY },
+      pages = {},
+      trainerPictures = {},
+      battleBalls = {},
+      iconKeys = {},
+      audio = { roles = {}, banks = {}, cries = {} },
+    }
+  end
+  Assert.equal((services.prepare(demand("dropped-launch"))), false, "the first launch waits on its foe terrain")
+  local abandoned = {}
+  for _, acquired in ipairs(pool.acquired) do
+    abandoned[#abandoned + 1] = acquired.lease
+  end
+  Assert.isTrue(#abandoned > 0, "the pending attempt holds its ready pieces")
+  local function releasedCount(lease)
+    local count = 0
+    for _, released in ipairs(pool.released) do
+      if released == lease then
+        count = count + 1
+      end
+    end
+    return count
+  end
+  envelope:_dropLaunch()
+  for _, lease in ipairs(abandoned) do
+    Assert.equal(releasedCount(lease), 1, "dropping the launch returns each attempt borrow once")
+  end
+  Assert.equal(next(envelope._warmPinned), nil, "the abandoned attempt leaves no pin in the idle envelope")
+
+  pool.readyPaths[record.terrainSprites.foe.image] = true
+  local acquiredBefore = #pool.acquired
+  local ready, failure = drivePrepare(services, demand("resumed-launch"))
+  Assert.isTrue(ready, "the next launch of the same scene completes: " .. tostring(failure))
+  Assert.isTrue(#pool.acquired > acquiredBefore, "the next launch stages a fresh attempt")
+  for _, lease in ipairs(abandoned) do
+    Assert.equal(releasedCount(lease), 1, "the abandoned borrows are never returned again")
+  end
+  envelope:dispose()
+  Assert.equal(next(pool.live), nil, "teardown clears every ticket")
+end
+
+-- A scene that waits and then fails terminally rolls back only its
+-- attempt-owned refs: the ready predecessor stays published with its
+-- leases, and the failure names its cause instead of hanging.
+function T.pending_scene_then_terminal_failure_keeps_the_predecessor()
+  local recordA = sceneRecord(SCENE_KEY)
+  local recordB = sceneRecord(SCENE_B_KEY)
+  local cacheFs = dualSceneCacheFs(recordA, recordB)
+  local pool = scriptedPool(1000000, {})
+  for _, path in ipairs(sceneArtPaths(recordA)) do
+    pool.readyPaths[path] = true
+  end
+  for _, path in ipairs(sceneArtPaths(recordB)) do
+    if path ~= recordB.terrainSprites.foe.image then
+      pool.readyPaths[path] = true
+    end
+  end
+  local envelope = warmEnvelope(cacheFs, pool, nearHost({}, true))
+  local services = envelope:_preparationServices()
+  local function demand(sceneKey, launchId)
+    return {
+      launchId = launchId,
+      scenes = { sceneKey },
+      pages = {},
+      trainerPictures = {},
+      battleBalls = {},
+      iconKeys = {},
+      audio = { roles = {}, banks = {}, cries = {} },
+    }
+  end
+  local function releasedCount(lease)
+    local count = 0
+    for _, released in ipairs(pool.released) do
+      if released == lease then
+        count = count + 1
+      end
+    end
+    return count
+  end
+  local readyA, failureA = drivePrepare(services, demand(SCENE_KEY, "pending-failure-predecessor"))
+  Assert.isTrue(readyA, "the predecessor scene prepares: " .. tostring(failureA))
+  local predecessor = assert(services.sceneLayer(), "the predecessor scene is published")
+  local predecessorLeases = {}
+  for _, acquired in ipairs(pool.acquired) do
+    predecessorLeases[#predecessorLeases + 1] = acquired.lease
+  end
+  Assert.isTrue(#predecessorLeases > 0, "the predecessor owns its scene image leases")
+  local acquiredBeforeReplacement = #pool.acquired
+  local pending, pendingFailure = services.prepare(demand(SCENE_B_KEY, "pending-failure-successor"))
+  Assert.equal(pending, false, "the successor waits while its foe terrain decodes")
+  Assert.isNil(pendingFailure, "waiting reports no failure")
+  pool.failures[recordB.terrainSprites.foe.image] = "probe-foe-decode-failed"
+  local failed, failure = services.prepare(demand(SCENE_B_KEY, "pending-failure-successor"))
+  Assert.isNil(failed, "the failed successor never prepares")
+  Assert.isTrue(
+    type(failure) == "string" and failure:find("probe-foe-decode-failed", 1, true) ~= nil,
+    "the failed successor preserves its pool cause: " .. tostring(failure)
+  )
+  Assert.equal(services.sceneLayer(), predecessor, "the failed replacement preserves the ready predecessor")
+  for _, lease in ipairs(predecessorLeases) do
+    Assert.equal(releasedCount(lease), 0, "the ready predecessor retains its image leases")
+  end
+  for index = acquiredBeforeReplacement + 1, #pool.acquired do
+    Assert.equal(
+      releasedCount(pool.acquired[index].lease),
+      1,
+      "the failed replacement returns each acquired image lease once"
+    )
+  end
+  local successorPaths = {}
+  for _, path in ipairs(sceneArtPaths(recordB)) do
+    successorPaths[path] = true
+  end
+  for _, path in pairs(pool.live) do
+    Assert.isNil(
+      successorPaths[path] and true or nil,
+      "the failed replacement holds no live ticket: " .. tostring(path)
+    )
+  end
+  envelope:dispose()
+  for _, acquired in ipairs(pool.acquired) do
+    Assert.equal(releasedCount(acquired.lease), 1, "disposal and rollback return every lease exactly once")
+  end
+  Assert.equal(next(pool.live), nil, "teardown clears the launch-scoped enrollment")
+end
+
+-- A two-layer party page borrows each staged layer once: while the second
+-- layer pends, retries resume the ready first layer instead of borrowing it
+-- again, and every borrow returns exactly once on release, on a terminal
+-- layer failure, and when the launch is dropped before the page publishes.
+function T.party_page_composite_returns_each_layer_borrow_exactly_once()
+  local pageKey = "party:page/mon-menu"
+  local function pagePool(statusByPath)
+    local pool = { acquired = {}, released = {} }
+    function pool:request(path)
+      return path
+    end
+    function pool:poll(token)
+      local status = statusByPath[token]
+      if status == "failed" then
+        return "failed", "probe-layer-failed"
+      end
+      return status, token
+    end
+    function pool:acquire(token)
+      local lease = { image = { path = token } }
+      self.acquired[#self.acquired + 1] = lease
+      return lease
+    end
+    function pool:release(lease)
+      self.released[#self.released + 1] = lease
+    end
+    return pool
+  end
+  local function pageEnvelope(statusByPath)
+    local pool = pagePool(statusByPath)
+    local envelope = newEnvelope(stagedCacheFs(sceneRecord(SCENE_KEY)), pool)
+    envelope._manifest.party = {
+      pages = { { key = pageKey, layers = { { image = "party-a.g4im" }, { image = "party-b.g4im" } } } },
+    }
+    return envelope, envelope:_preparationServices(), pool
+  end
+  local function exactlyOnce(pool, message)
+    Assert.deepEqual(leasePaths(pool.released), leasePaths(pool.acquired), message)
+    local seen = {}
+    for _, lease in ipairs(pool.released) do
+      Assert.isNil(seen[lease], message .. ": no lease returns twice")
+      seen[lease] = true
+    end
+  end
+
+  local status = { ["party-a.g4im"] = "ready", ["party-b.g4im"] = "pending" }
+  local envelope, services, pool = pageEnvelope(status)
+  for _ = 1, 4 do
+    Assert.isNil(services.drawable(pageKey), "a pending second layer keeps the page pending")
+  end
+  Assert.equal(#pool.acquired, 1, "retries resume the ready first layer instead of borrowing it again")
+  status["party-b.g4im"] = "ready"
+  Assert.notNil(services.drawable(pageKey), "both ready layers publish the page")
+  Assert.equal(#pool.acquired, 2, "each layer is borrowed once")
+  services.release(pageKey)
+  exactlyOnce(pool, "releasing the page returns both layers")
+  envelope:dispose()
+  Assert.equal(#pool.released, 2, "disposal returns nothing twice")
+
+  local failingStatus = { ["party-a.g4im"] = "ready", ["party-b.g4im"] = "failed" }
+  local failEnvelope, failServices, failPool = pageEnvelope(failingStatus)
+  local page, failure = failServices.drawable(pageKey)
+  Assert.isNil(page, "a failed second layer never publishes the page")
+  Assert.isTrue(type(failure) == "string" and failure:find("probe-layer-failed", 1, true) ~= nil, "the cause survives")
+  exactlyOnce(failPool, "a terminal layer failure returns the first layer at once")
+  failEnvelope:dispose()
+  Assert.equal(#failPool.released, 1, "disposal returns nothing twice")
+
+  local dropStatus = { ["party-a.g4im"] = "ready", ["party-b.g4im"] = "pending" }
+  local dropEnvelope, dropServices, dropPool = pageEnvelope(dropStatus)
+  Assert.isNil(dropServices.drawable(pageKey), "the page pends on its second layer")
+  dropEnvelope:_dropLaunch()
+  exactlyOnce(dropPool, "dropping the launch returns the pending page's first layer")
+  dropEnvelope:dispose()
+  Assert.equal(#dropPool.released, 1, "disposal returns nothing twice")
 end
 
 return { tests = T }

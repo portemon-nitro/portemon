@@ -16,7 +16,7 @@ local FieldApplicationIds = require("libs.hgss.src.field.FieldApplicationIds")
 local FieldMenuCompositionCoordinator = require("game.hgss.src.field.FieldMenuCompositionCoordinator")
 local FieldMovement = require("tests.acceptance.support.FieldMovement")
 local FieldState = require("game.hgss.src.field.FieldState")
-local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local PokegearCache = require("libs.assets.src.PokegearCache")
 
 local T = {
@@ -24,14 +24,32 @@ local T = {
     capabilities = { "rom_dump" },
     derivedAssets = {
       "field-runtime",
+      "message-bank:542",
+      "message-bank:664",
+      "message-bank:716",
+      "message-bank:271",
+      "message-bank:545",
+      "map:31",
       "map:33",
+      "map:47",
+      "map:48",
+      "map:47",
+      "map:48",
       "map:60",
       "map:61",
       "map:63",
+      "map-data:31",
       "map-data:33",
+      "map-data:47",
+      "map-data:48",
       "map-data:60",
       "map-data:61",
       "map-data:63",
+      "message-bank:271",
+      "message-bank:542",
+      "message-bank:545",
+      "message-bank:664",
+      "message-bank:716",
     },
     tags = { "pokegear" },
   },
@@ -937,7 +955,7 @@ function T.tests.gear_save_reload_keeps_facts_without_resurrecting_calls()
     takeWarpTo(game, TOWN)
     game:setWorldState({ flag = FLAG_GOT_POKEGEAR })
     local gearState = assert(game.runtime.pokegearState, "durability needs live gear state")
-    local manifest = PokegearCache.loadManifest(CacheFs.forVersion(AcceptanceHarness.defaultVersion()))
+    local manifest = PokegearCache.loadManifest(GeneratedCacheFixture.reader(AcceptanceHarness.defaultVersion()))
     local catalog = assert(manifest.catalog, "durability setup needs the real contact catalog")
     local contacts = assert(catalog.contacts, "the catalog must carry its contacts")
     Assert.isTrue(#contacts >= 2, "reordering needs at least two native contacts")
@@ -1028,7 +1046,7 @@ function T.tests.dependency_bound_contacts_and_shows_stay_honest()
       "game.hgss.src.pokegear.PhoneWorldContext",
       "contact coverage has no shared world projection yet: dependency reads cannot attribute their owner"
     )
-    local manifest = PokegearCache.loadManifest(CacheFs.forVersion(AcceptanceHarness.defaultVersion()))
+    local manifest = PokegearCache.loadManifest(GeneratedCacheFixture.reader(AcceptanceHarness.defaultVersion()))
     local catalog = assert(manifest.catalog, "coverage needs the real compiled catalog")
     local nativeContacts = assert(catalog.contacts, "the catalog must carry its native contacts")
     Assert.isTrue(#nativeContacts > 0, "the compiled phonebook must carry native contacts")

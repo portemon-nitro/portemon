@@ -1,0 +1,918 @@
+-- Ephemeral route-controller contract: one request's bounded plans, single
+-- ordinary intents, commit observation, final identity rechecks, and shared
+-- budgets. Fixture maps reuse the flat-map shape; the controller drives the
+-- real production planner, never a stub search.
+
+local Assert = require("tests.support.Assert")
+local FieldNavigation = require("libs.hgss.src.field.FieldNavigation")
+local TerrainSurface = require("libs.hgss.src.world.TerrainSurface")
+
+local T = {}
+
+local function flatPlate(id, height)
+  return {
+    id = id,
+    minX = 0,
+    minZ = 0,
+    maxX = 32,
+    maxZ = 32,
+    normal = { x = 0, y = 1, z = 0 },
+    distance = height,
+    slopeClass = "flat",
+  }
+end
+
+local function fakeMap(blocked, warps)
+  return {
+    mapId = 60,
+    coordinateOrigin = { x = 0, z = 0 },
+    collision = {
+      containsLocal = function(_, x, z)
+        return x >= 0 and x < 32 and z >= 0 and z < 32
+      end,
+      isBlockedLocal = function(_, x, z)
+        return blocked ~= nil and blocked[x .. ":" .. z] or false
+      end,
+    },
+    terrain = TerrainSurface.new({ plates = { flatPlate(0, 0) } }),
+    fieldData = { events = { warps = warps or {}, coordinates = {} } },
+  }
+end
+
+---@param map table fixture map
+---@param player table live player fields (mutated by the test to simulate commits)
+---@param overrides table? query overrides
+local function queryFor(map, player, overrides)
+  local query = {
+    idle = true,
+    player = player,
+    map = map,
+    mapId = map.mapId,
+    occupancy = function()
+      return nil
+    end,
+    mode = nil,
+    isTerminal = function(fieldX, fieldZ)
+      for _, warp in ipairs(map.fieldData.events.warps) do
+        if warp.x == fieldX and warp.z == fieldZ then
+          return true
+        end
+      end
+      return false
+    end,
+    isIntendedEntry = function()
+      return false
+    end,
+    isLiveIntendedEntry = function()
+      return false
+    end,
+    resolveIntent = function()
+      return nil
+    end,
+    resolveSurface = function()
+      return nil
+    end,
+    actorTile = function()
+      return nil
+    end,
+    resolveDirection = function(direction)
+      local delta = direction == "east" and { 1, 0 }
+        or direction == "west" and { -1, 0 }
+        or direction == "south" and { 0, 1 }
+        or { 0, -1 }
+      local fieldX, fieldZ = player.fieldX + delta[1], player.fieldZ + delta[2]
+      if map.collision:isBlockedLocal(fieldX, fieldZ) then
+        return nil
+      end
+      if not map.collision:containsLocal(fieldX, fieldZ) then
+        if map.coverage ~= nil then
+          return { kind = "step", fieldX = fieldX, fieldZ = fieldZ, surfaceId = nil }
+        end
+        local probe = map.probePhysicalCell
+        if probe == nil then
+          return nil
+        end
+        local cell = probe(map, fieldX, fieldZ, player.surfaceId)
+        if cell == nil or cell.collision == nil or cell.collision.blocked then
+          return nil
+        end
+      end
+      return { kind = "step", fieldX = fieldX, fieldZ = fieldZ, surfaceId = player.surfaceId }
+    end,
+  }
+  if overrides ~= nil then
+    for key, value in pairs(overrides) do
+      query[key] = value
+    end
+  end
+  return query
+end
+
+local function playerAt(fieldX, fieldZ, facing)
+  return { fieldX = fieldX, fieldZ = fieldZ, surfaceId = 0, worldY = 0, facing = facing or "south" }
+end
+
+-- Drives one emitted direction edge: applies the landing to the fake player
+-- and reports the commit back, like the session's ordinary commit path.
+local function driveEdge(navigation, query, intent)
+  Assert.notNil(intent, "an edge intent must be available while the route runs")
+  Assert.notNil(intent.direction, "a route edge is a single ordinary direction")
+  Assert.isNil(intent.heldDirection, "the controller never synthesizes held keys")
+  local player = query.player
+  if intent.direction == "east" then
+    player.fieldX = player.fieldX + 1
+  elseif intent.direction == "west" then
+    player.fieldX = player.fieldX - 1
+  elseif intent.direction == "south" then
+    player.fieldZ = player.fieldZ + 1
+  else
+    player.fieldZ = player.fieldZ - 1
+  end
+  player.facing = intent.direction
+  navigation:observeCommit({ fieldX = player.fieldX, fieldZ = player.fieldZ, surfaceId = player.surfaceId })
+end
+
+function T.walk_request_emits_single_edges_and_ends_on_arrival()
+  local map = fakeMap()
+  local player = playerAt(4, 0, "east")
+  local query = queryFor(map, player)
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(
+    navigation:request({ kind = "tile", fieldX = 6, fieldZ = 0, surfaceId = 0, marker = { x = 1, y = 2, z = 3 } })
+  )
+  Assert.isTrue(navigation:isActive())
+  Assert.notNil(navigation:markerTarget(), "a marker triple rides the active request")
+  local edges = 0
+  local peak = { searches = 0, edges = 0 }
+  while edges < 10 do
+    local intent = navigation:nextIntent(query)
+    if intent == nil then
+      break
+    end
+    driveEdge(navigation, query, intent)
+    edges = edges + 1
+    local snapshot = navigation:budgetSnapshot()
+    peak.searches = math.max(peak.searches, snapshot.searches)
+    peak.edges = math.max(peak.edges, snapshot.edges)
+  end
+  Assert.equal(edges, 2, "the corridor walks exactly two ordinary edges")
+  Assert.equal(player.fieldX, 6)
+  Assert.isFalse(navigation:isActive(), "a consumed walk route ends quietly")
+  Assert.isNil(navigation:markerTarget(), "the marker clears with the request")
+  Assert.equal(peak.edges, 2, "two executed edges counted while active")
+  Assert.equal(peak.searches, 1, "one search planned the request")
+  local cleared = navigation:budgetSnapshot()
+  Assert.equal(cleared.searches, 0, "cancel clears the request-local budgets")
+  Assert.equal(cleared.edges, 0)
+end
+
+function T.no_intent_while_the_player_is_busy()
+  local map = fakeMap()
+  local player = playerAt(4, 0, "east")
+  local query = queryFor(map, player)
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 6, fieldZ = 0, surfaceId = 0 }))
+  query.idle = false
+  Assert.isNil(navigation:nextIntent(query), "a committed step finishes before the next auto edge")
+  Assert.isTrue(navigation:isActive(), "waiting never cancels the request")
+end
+
+function T.commit_mismatch_replans_inside_shared_budgets()
+  local map = fakeMap()
+  local player = playerAt(4, 0, "east")
+  local query = queryFor(map, player)
+  local navigation = FieldNavigation.new({ maxSearches = 3 })
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 8, fieldZ = 0, surfaceId = 0 }))
+  local intent = navigation:nextIntent(query)
+  Assert.notNil(intent, "the first edge emits")
+  -- The world disagrees with the prediction (a blocker the probe missed):
+  -- report a landing that matches nothing planned.
+  navigation:observeCommit({ fieldX = 4, fieldZ = 1, surfaceId = 0 })
+  local calls = 0
+  local peakSearches = 1
+  while navigation:isActive() and calls < 20 do
+    local next = navigation:nextIntent(query)
+    if next == nil then
+      break
+    end
+    calls = calls + 1
+    peakSearches = math.max(peakSearches, navigation:budgetSnapshot().searches)
+    -- Every replan re-emits from the same unmoved player, so every commit
+    -- mismatches again: the shared search budget must still terminate this.
+    navigation:observeCommit({ fieldX = 4, fieldZ = 1, surfaceId = 0 })
+  end
+  Assert.isFalse(navigation:isActive(), "a stalled route ends instead of looping")
+  Assert.equal(peakSearches, 3, "stalls consume exactly the shared search budget, then end")
+end
+
+function T.repeated_refused_edges_replan_only_within_the_search_budget()
+  local query = queryFor(fakeMap(), playerAt(4, 0, "east"))
+  local navigation = FieldNavigation.new({ maxSearches = 2 })
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 8, fieldZ = 0, surfaceId = 0 }))
+  for attempt = 1, 2 do
+    local intent = navigation:nextIntent(query)
+    Assert.notNil(intent, "each bounded plan may submit one edge")
+    navigation:observeRefusal()
+    Assert.equal(navigation:budgetSnapshot().searches, attempt, "a refused edge spends one bounded replan")
+  end
+  Assert.isNil(navigation:nextIntent(query), "search exhaustion ends the stalled request")
+  Assert.isFalse(navigation:isActive(), "refused movement never retries forever")
+  Assert.isTrue(navigation:takeFailure(), "the exhausted route publishes one terminal failure")
+  Assert.isFalse(navigation:takeFailure(), "a route failure is consumed once")
+end
+
+function T.replacing_a_partial_route_with_an_exact_route_clears_partial_state()
+  local map = fakeMap({ ["6:0"] = true })
+  local player = playerAt(4, 0, "east")
+  local query = queryFor(map, player)
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 6, fieldZ = 0, surfaceId = 0 }))
+  Assert.notNil(navigation:nextIntent(query), "the partial plan emits its reachable edge")
+  navigation:observeRefusal()
+  map.collision.isBlockedLocal = function()
+    return false
+  end
+  local first = navigation:nextIntent(query)
+  Assert.notNil(first, "the replacement exact plan emits from the unchanged player")
+  driveEdge(navigation, query, first)
+  driveEdge(navigation, query, assert(navigation:nextIntent(query)))
+  Assert.isNil(navigation:nextIntent(query), "arrival consumes the completed exact walk")
+  Assert.isFalse(navigation:isActive(), "the replacement route ends on arrival")
+  Assert.isFalse(navigation:takeFailure(), "the old partial classification cannot fail an exact replacement")
+end
+
+function T.interaction_arrives_turns_and_acts_exactly_once()
+  local map = fakeMap(nil, { { x = 6, z = 1 } })
+  local player = playerAt(6, 3, "south")
+  local actorPos = { fieldX = 7, fieldZ = 1 }
+  local query = queryFor(map, player, {
+    actorTile = function(actorId)
+      Assert.equal(actorId, "npc:1")
+      return { fieldX = actorPos.fieldX, fieldZ = actorPos.fieldZ }
+    end,
+    resolveIntent = function(fieldX, fieldZ, _, _, facing)
+      if (fieldX == 6 and fieldZ == 1 and facing == "east") or (fieldX == 8 and fieldZ == 1 and facing == "west") then
+        return { kind = "object", object = { actorId = "npc:1" } }
+      end
+      return nil
+    end,
+  })
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({ kind = "actor", actorId = "npc:1", fieldX = 7, fieldZ = 1 }))
+  local edges = 0
+  local sawTurn, sawAction = false, false
+  while edges < 20 do
+    local intent = navigation:nextIntent(query)
+    if intent == nil then
+      break
+    end
+    if intent.direction ~= nil then
+      driveEdge(navigation, query, intent)
+    elseif intent.turn ~= nil then
+      sawTurn = true
+      Assert.equal(intent.turn, "west", "the terminal approach is skipped for the ordinary alternative")
+      Assert.isNil(intent.direction, "a turn-only intent never steps")
+      player.facing = intent.turn
+    elseif intent.action == true then
+      sawAction = true
+      player.facing = query.player.facing
+    else
+      error("unexpected intent shape")
+    end
+    edges = edges + 1
+  end
+  Assert.isTrue(sawTurn, "a misaligned approach turns before acting")
+  Assert.isTrue(sawAction, "the confirmed approach acts exactly once")
+  Assert.isFalse(navigation:isActive(), "the request retires after its single action")
+  Assert.isNil(navigation:nextIntent(query), "no second action follows")
+end
+
+function T.interaction_search_excludes_terminal_approaches_and_fails_without_an_alternative()
+  local map = fakeMap(nil, { { x = 6, z = 1 } })
+  local player = playerAt(6, 3, "south")
+  local query = queryFor(map, player, {
+    actorTile = function()
+      return { fieldX = 7, fieldZ = 1 }
+    end,
+    resolveIntent = function(fieldX, fieldZ, _, _, facing)
+      if (fieldX == 6 and fieldZ == 1 and facing == "east") or (fieldX == 8 and fieldZ == 1 and facing == "west") then
+        return { kind = "object", object = { actorId = "npc:1" } }
+      end
+      return nil
+    end,
+  })
+  local navigation = FieldNavigation.new()
+  navigation:request({ kind = "actor", actorId = "npc:1", fieldX = 7, fieldZ = 1 })
+  local acted = false
+  for _ = 1, 20 do
+    local intent = navigation:nextIntent(query)
+    if intent == nil then
+      break
+    elseif intent.direction ~= nil then
+      driveEdge(navigation, query, intent)
+    elseif intent.action then
+      acted = true
+    elseif intent.turn ~= nil then
+      player.facing = intent.turn
+    end
+  end
+  Assert.isTrue(acted, "the ordinary alternative is admitted and interacted with")
+
+  map.fieldData.events.warps[#map.fieldData.events.warps + 1] = { x = 8, z = 1 }
+  player.fieldX, player.fieldZ = 6, 3
+  navigation:request({ kind = "actor", actorId = "npc:1", fieldX = 7, fieldZ = 1 })
+  for _ = 1, 20 do
+    local intent = navigation:nextIntent(query)
+    if intent == nil then
+      break
+    elseif intent.direction ~= nil then
+      driveEdge(navigation, query, intent)
+    elseif intent.action then
+      Assert.fail("a terminal-only interaction approach must never emit Action")
+    elseif intent.turn ~= nil then
+      player.facing = intent.turn
+    end
+  end
+  Assert.isFalse(navigation:isActive(), "no legal terminal approach ends within its bounded request")
+  Assert.isTrue(navigation:takeFailure(), "the unavailable interaction is reported as a failed request")
+end
+
+function T.tile_interaction_rejects_a_different_live_event_at_the_same_coordinates()
+  local map = fakeMap()
+  local player = playerAt(4, 1, "east")
+  local query = queryFor(map, player, {
+    resolveIntent = function()
+      return {
+        kind = "background",
+        mapId = map.mapId,
+        targetFieldX = 5,
+        targetFieldZ = 1,
+        targetSurfaceId = 0,
+        scriptId = 12,
+        background = { eventIndex = 4, type = 1, direction = 6 },
+      }
+    end,
+  })
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 5, fieldZ = 1, surfaceId = 0 }))
+  local goal = assert(navigation:_buildGoal(query))
+  local original = query.resolveIntent(4, 1, 0, 0, "east")
+  Assert.isTrue(goal.interact.match(original), "the selected background event identity remains admissible")
+  local changed = {
+    kind = "background",
+    mapId = map.mapId,
+    targetFieldX = 5,
+    targetFieldZ = 1,
+    scriptId = 12,
+    background = { eventIndex = 5, type = 1, direction = 6 },
+  }
+  Assert.isFalse(goal.interact.match(changed), "a replacement event on the tile is not the tapped target")
+end
+
+function T.final_action_requires_live_identity_or_it_replans()
+  local map = fakeMap()
+  local player = playerAt(6, 1, "east")
+  local query = queryFor(map, player, {
+    actorTile = function()
+      return { fieldX = 7, fieldZ = 1 }
+    end,
+    resolveIntent = function()
+      -- The actor left before arrival: the live query confirms nothing.
+      return nil
+    end,
+  })
+  local navigation = FieldNavigation.new({ maxSearches = 2 })
+  Assert.isTrue(navigation:request({ kind = "actor", actorId = "npc:1", fieldX = 7, fieldZ = 1 }))
+  local acted = false
+  local calls = 0
+  while navigation:isActive() and calls < 10 do
+    local intent = navigation:nextIntent(query)
+    if intent == nil then
+      break
+    end
+    calls = calls + 1
+    if intent.action == true then
+      acted = true
+    elseif intent.turn ~= nil then
+      player.facing = intent.turn
+    elseif intent.direction ~= nil then
+      driveEdge(navigation, query, intent)
+    end
+  end
+  Assert.isFalse(acted, "a moved target never receives the planned action")
+  Assert.isFalse(navigation:isActive(), "the stale request ends inside its budgets")
+end
+
+function T.partial_approach_walks_but_never_acts()
+  local map = fakeMap({ ["6:1"] = true, ["7:0"] = true, ["5:1"] = true, ["6:2"] = true })
+  local player = playerAt(6, 0, "south")
+  local query = queryFor(map, player, {
+    resolveIntent = function()
+      return nil
+    end,
+  })
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 6, fieldZ = -1, surfaceId = 0 }))
+  local acted = false
+  local calls = 0
+  while navigation:isActive() and calls < 10 do
+    local intent = navigation:nextIntent(query)
+    if intent == nil then
+      break
+    end
+    calls = calls + 1
+    if intent.action == true then
+      acted = true
+    elseif intent.direction ~= nil then
+      driveEdge(navigation, query, intent)
+    end
+  end
+  Assert.isFalse(acted, "a partial result never carries a final action")
+end
+
+function T.entry_goal_emits_its_terminal_direction_once()
+  local map = fakeMap(nil, { { x = 5, z = 0 } })
+  local player = playerAt(4, 1, "east")
+  local entryChecks = 0
+  local query = queryFor(map, player, {
+    isIntendedEntry = function(standX, standZ, facing, targetX, targetZ)
+      entryChecks = entryChecks + 1
+      return standX == 5 and standZ == 1 and facing == "north" and targetX == 5 and targetZ == 0
+    end,
+    isLiveIntendedEntry = function(direction, targetX, targetZ)
+      return player.fieldX == 5 and player.fieldZ == 1 and direction == "north" and targetX == 5 and targetZ == 0
+    end,
+    resolveDirection = function(direction)
+      if direction == "north" then
+        return nil
+      end
+      if direction == "east" then
+        return { kind = "step", fieldX = player.fieldX + 1, fieldZ = player.fieldZ, surfaceId = player.surfaceId }
+      end
+      return nil
+    end,
+  })
+  local navigation = FieldNavigation.new({ maxSearches = 1 })
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 5, fieldZ = 0 }))
+  local terminal = nil
+  local calls = 0
+  while navigation:isActive() and calls < 10 do
+    local intent = navigation:nextIntent(query)
+    if intent == nil then
+      break
+    end
+    calls = calls + 1
+    if intent.direction ~= nil then
+      if player.fieldX == 5 and player.fieldZ == 1 then
+        terminal = intent.direction
+        -- The ordinary transition claims the tick; the request retires
+        -- without a commit observation.
+        navigation:cancel()
+      else
+        driveEdge(navigation, query, intent)
+      end
+    end
+  end
+  Assert.equal(terminal, "north", "the intended entry leaves via its directional edge")
+  Assert.isTrue(entryChecks > 0, "the warp stand resolves through the intended-entry query")
+end
+
+function T.entry_terminal_is_rejected_when_the_live_input_path_no_longer_admits_it()
+  local map = fakeMap(nil, { { x = 5, z = 0 } })
+  local player = playerAt(4, 1, "east")
+  local query = queryFor(map, player, {
+    isIntendedEntry = function(standX, standZ, facing, targetX, targetZ)
+      return standX == 5 and standZ == 1 and facing == "north" and targetX == 5 and targetZ == 0
+    end,
+    isLiveIntendedEntry = function()
+      return false
+    end,
+  })
+  local navigation = FieldNavigation.new({ maxSearches = 1 })
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 5, fieldZ = 0 }))
+  local sawWrongEntry = false
+  for _ = 1, 8 do
+    local intent = navigation:nextIntent(query)
+    if intent == nil then
+      break
+    end
+    if player.fieldX == 5 and player.fieldZ == 1 then
+      sawWrongEntry = intent.direction == "north"
+      break
+    end
+    driveEdge(navigation, query, intent)
+  end
+  Assert.isFalse(sawWrongEntry, "a stale or suppressed live trigger never receives a route edge")
+  Assert.isFalse(navigation:isActive(), "the bounded request retires after live admission fails")
+end
+
+function T.standing_input_warp_is_an_entry_goal_at_its_own_coordinate()
+  local map = fakeMap(nil, { { x = 4, z = 1 } })
+  local player = playerAt(4, 1, "south")
+  local query = queryFor(map, player, {
+    isIntendedEntry = function(standX, standZ, facing, targetX, targetZ)
+      return standX == 4 and standZ == 1 and facing == "east" and targetX == 4 and targetZ == 1
+    end,
+    isLiveIntendedEntry = function(direction, targetX, targetZ)
+      return direction == "east" and targetX == 4 and targetZ == 1
+    end,
+  })
+  local navigation = FieldNavigation.new({ maxSearches = 1 })
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 4, fieldZ = 1 }))
+  local entry = navigation:nextIntent(query)
+  Assert.equal(entry.direction, "east", "standing transitions do not assume a one-tile landing")
+end
+
+function T.stalled_entry_route_steps_onto_its_target_through_live_admission()
+  -- A tapped standing warp reached from afar still completes when the
+  -- live player resolves the warp tile differently than the planning
+  -- probe: the walk ends at the entrance stand, the live step onto the
+  -- target follows, and the live-admitted terminal fires -- instead of
+  -- replanning to death and failing quietly in front of the stairs.
+  local map = fakeMap(nil, { { x = 8, z = 8 } })
+  local player = playerAt(5, 8, "east")
+  local query = queryFor(map, player, {
+    isIntendedEntry = function(standX, standZ, facing, targetX, targetZ)
+      return standX == 8 and standZ == 8 and facing == "west" and targetX == 8 and targetZ == 8
+    end,
+    isLiveIntendedEntry = function(direction, targetX, targetZ)
+      return player.fieldX == 8 and player.fieldZ == 8 and direction == "west" and targetX == 8 and targetZ == 8
+    end,
+    resolveDirection = function(direction)
+      local delta = direction == "east" and { 1, 0 }
+        or direction == "west" and { -1, 0 }
+        or direction == "south" and { 0, 1 }
+        or { 0, -1 }
+      local fieldX, fieldZ = player.fieldX + delta[1], player.fieldZ + delta[2]
+      if map.collision:isBlockedLocal(fieldX, fieldZ) then
+        return nil
+      end
+      if fieldX == 8 and fieldZ == 8 then
+        -- The live player resolves the warp tile on its own surface while
+        -- the probe planned another: ordinary admission would reject this
+        -- final approach and replan until the budgets run out.
+        return { kind = "step", fieldX = 8, fieldZ = 8, surfaceId = 99 }
+      end
+      return { kind = "step", fieldX = fieldX, fieldZ = fieldZ, surfaceId = player.surfaceId }
+    end,
+  })
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 8, fieldZ = 8, surfaceId = 0 }))
+  local directions = {}
+  local calls = 0
+  while navigation:isActive() and calls < 20 do
+    local intent = navigation:nextIntent(query)
+    if intent == nil then
+      break
+    end
+    calls = calls + 1
+    Assert.notNil(intent.direction, "a stalled entry completes through ordinary edges only")
+    directions[#directions + 1] = intent.direction .. "@" .. player.fieldX .. "," .. player.fieldZ
+    if player.fieldX == 8 and player.fieldZ == 8 then
+      -- The live-admitted terminal claims the tick; the request retires
+      -- without a commit observation.
+      navigation:cancel()
+    else
+      driveEdge(navigation, query, intent)
+    end
+  end
+  Assert.deepEqual(directions, { "east@5,8", "east@6,8", "east@7,8", "west@8,8" })
+  Assert.deepEqual({ player.fieldX, player.fieldZ }, { 8, 8 })
+  Assert.isFalse(navigation:takeFailure(), "a completed entry never reports a failure")
+end
+
+function T.entry_final_step_survives_live_surface_divergence()
+  -- The probe plans the warp tile on one surface while the live player
+  -- resolves another: the diverged final approach still steps on through
+  -- live admission instead of replanning itself to death at the stand.
+  local map = fakeMap(nil, { { x = 8, z = 8 } })
+  local player = playerAt(7, 8, "east")
+  local query = queryFor(map, player, {
+    isIntendedEntry = function(standX, standZ, facing, targetX, targetZ)
+      return standX == 8 and standZ == 8 and facing == "west" and targetX == 8 and targetZ == 8
+    end,
+    isLiveIntendedEntry = function(direction, targetX, targetZ)
+      return player.fieldX == 8 and player.fieldZ == 8 and direction == "west" and targetX == 8 and targetZ == 8
+    end,
+    resolveDirection = function(direction)
+      if direction == "east" and player.fieldX == 7 and player.fieldZ == 8 then
+        return { kind = "step", fieldX = 8, fieldZ = 8, surfaceId = 99 }
+      end
+      return nil
+    end,
+  })
+  local navigation = FieldNavigation.new({ maxSearches = 1 })
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 8, fieldZ = 8, surfaceId = 0 }))
+  local first = navigation:nextIntent(query)
+  Assert.notNil(first, "the diverged final approach still emits without a replan")
+  Assert.equal(first.direction, "east")
+  -- The commit lands on the live surface, dropping the stale plan; the
+  -- next tick completes through the live-admitted terminal.
+  player.fieldX, player.fieldZ = 8, 8
+  player.facing = "east"
+  navigation:observeCommit({ fieldX = 8, fieldZ = 8, surfaceId = 99 })
+  local terminal = navigation:nextIntent(query)
+  Assert.notNil(terminal, "the arrival stand still fires its live terminal")
+  Assert.equal(terminal.direction, "west")
+  navigation:cancel()
+  Assert.isFalse(navigation:takeFailure(), "a completed entry never reports a failure")
+end
+
+function T.stalled_entry_with_a_stale_live_trigger_emits_nothing()
+  -- Live verification stays mandatory: a suppressed or stale trigger never
+  -- completes the entry, even when the walk already reached its stand.
+  local map = fakeMap(nil, { { x = 5, z = 0 } })
+  local player = playerAt(5, 1, "east")
+  local query = queryFor(map, player, {
+    isIntendedEntry = function(standX, standZ, facing, targetX, targetZ)
+      return standX == 5 and standZ == 1 and facing == "north" and targetX == 5 and targetZ == 0
+    end,
+    isLiveIntendedEntry = function()
+      return false
+    end,
+  })
+  local navigation = FieldNavigation.new({ maxSearches = 1 })
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 5, fieldZ = 0 }))
+  local emitted = 0
+  for _ = 1, 8 do
+    local intent = navigation:nextIntent(query)
+    if intent == nil then
+      break
+    end
+    emitted = emitted + 1
+  end
+  Assert.equal(emitted, 0, "a stale live trigger never completes the entry")
+  Assert.isFalse(navigation:isActive())
+  Assert.isTrue(navigation:takeFailure())
+end
+
+function T.seamless_handoff_rebases_the_stable_target()
+  local map = fakeMap()
+  local player = playerAt(4, 0, "east")
+  local query = queryFor(map, player)
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 6, fieldZ = 0, surfaceId = 0 }))
+  Assert.notNil(navigation:nextIntent(query), "the route plans")
+  -- A settled seamless handoff under a new map identity rebases the stable
+  -- target instead of ending the request.
+  query.mapId = 61
+  map.mapId = 61
+  local intent = navigation:nextIntent(query)
+  Assert.notNil(intent, "the rebased target replans after the handoff")
+  local budgets = navigation:budgetSnapshot()
+  Assert.equal(budgets.continuations, 1, "the handoff consumes one bounded continuation")
+  Assert.equal(budgets.searches, 2, "the continuation replans inside the search budget")
+  navigation:cancel()
+end
+
+-- A resident fringe where the physical probe answers past the collision
+-- window: mirrors the production region edge (a real committed step plus
+-- the engine recenter is the only way past it).
+local function fringeMap()
+  local plate = flatPlate(0, 0)
+  plate.cellKey = "c0"
+  plate.sourceSurfaceId = 0
+  local map = fakeMap(nil, nil)
+  map.terrain = TerrainSurface.new({ plates = { plate } })
+  map.coverage = {
+    containsGlobal = function(_, x, _)
+      return x < 32
+    end,
+    mapHeaderAt = function(_, x)
+      return x < 32 and 60 or nil
+    end,
+  }
+  map.probePhysicalCell = function(_, _, _, _)
+    return { surfaceId = nil, cellKey = "edge", sourceSurfaceId = 0, worldY = 0, collision = { blocked = false } }
+  end
+  return map
+end
+
+function T.region_edge_crossing_emits_and_continues_after_settle()
+  local map = fringeMap()
+  local player = playerAt(30, 0, "east")
+  local query = queryFor(map, player)
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 40, fieldZ = 0 }))
+  local crossed = false
+  local peak = { continuations = 0, searches = 0 }
+  local calls = 0
+  while navigation:isActive() and calls < 12 do
+    local intent = navigation:nextIntent(query)
+    if intent == nil then
+      break
+    end
+    calls = calls + 1
+    local snapshot = navigation:budgetSnapshot()
+    peak.continuations = math.max(peak.continuations, snapshot.continuations)
+    peak.searches = math.max(peak.searches, snapshot.searches)
+    Assert.notNil(intent.direction, "fringe intents stay ordinary edges")
+    if player.fieldX < 31 then
+      driveEdge(navigation, query, intent)
+    else
+      -- The region-edge crossing commits beyond the resident window: the
+      -- settled handoff arrives under a new map identity with recentered
+      -- coverage, exactly like the engine rebase.
+      crossed = true
+      player.fieldX = 33
+      query.mapId = 61
+      map.mapId = 61
+      map.coordinateOrigin = { x = 2, z = 0 }
+      navigation:observeCommit({ fieldX = 33, fieldZ = 0, surfaceId = nil })
+    end
+  end
+  Assert.isTrue(crossed, "the route must reach the region edge")
+  Assert.isTrue(peak.continuations <= 2, "seamless continuations stay within shared limits")
+  Assert.isTrue(peak.searches <= 3, "continuation replans stay within the search budget")
+end
+
+function T.moving_actor_replans_and_vanished_actor_ends()
+  local map = fakeMap()
+  local player = playerAt(4, 1, "east")
+  local actorPos = { fieldX = 7, fieldZ = 1 }
+  local query = queryFor(map, player, {
+    actorTile = function()
+      if actorPos == nil then
+        return nil
+      end
+      return { fieldX = actorPos.fieldX, fieldZ = actorPos.fieldZ }
+    end,
+    resolveIntent = function(fieldX, fieldZ, _, _, facing)
+      if actorPos ~= nil and fieldX == actorPos.fieldX - 1 and fieldZ == actorPos.fieldZ and facing == "east" then
+        return { kind = "object", object = { actorId = "npc:1" } }
+      end
+      return nil
+    end,
+  })
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({ kind = "actor", actorId = "npc:1", fieldX = 7, fieldZ = 1 }))
+  local first = navigation:nextIntent(query)
+  Assert.notNil(first, "the first plan emits against the live tile")
+  local searchesBefore = navigation:budgetSnapshot().searches
+  actorPos = { fieldX = 9, fieldZ = 1 }
+  local second = navigation:nextIntent(query)
+  Assert.notNil(second, "a moved actor replans instead of chasing stale coordinates")
+  Assert.isTrue(navigation:budgetSnapshot().searches > searchesBefore, "the actor move consumes a bounded replan")
+  actorPos = nil
+  local calls = 0
+  while navigation:isActive() and calls < 10 do
+    if navigation:nextIntent(query) == nil then
+      break
+    end
+    calls = calls + 1
+  end
+  Assert.isFalse(navigation:isActive(), "a vanished actor ends the request")
+end
+
+function T.executed_edges_never_exceed_the_request_budget()
+  local map = fakeMap()
+  local player = playerAt(4, 0, "east")
+  local query = queryFor(map, player)
+  local navigation = FieldNavigation.new({ maxEdges = 1 })
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 10, fieldZ = 0, surfaceId = 0 }))
+  local edges = 0
+  local calls = 0
+  while navigation:isActive() and calls < 10 do
+    local intent = navigation:nextIntent(query)
+    if intent == nil then
+      break
+    end
+    calls = calls + 1
+    if intent.direction ~= nil then
+      driveEdge(navigation, query, intent)
+      edges = edges + 1
+    end
+  end
+  Assert.isTrue(edges <= 1, "executed movement edges respect the request cap")
+  Assert.isFalse(navigation:isActive(), "an edge-exhausted request ends")
+end
+
+function T.partial_arrival_with_a_live_facing_warp_executes_it()
+  local blocked = {}
+  for z = 0, 31 do
+    blocked["6:" .. z] = true
+  end
+  local map = fakeMap(blocked, { { x = 6, z = 1 } })
+  local player = playerAt(4, 1, "east")
+  local query = queryFor(map, player, {
+    liveWarpTarget = function(direction)
+      if player.fieldX == 5 and player.fieldZ == 1 and direction == "east" then
+        return { fieldX = 6, fieldZ = 1 }
+      end
+      return nil
+    end,
+  })
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 8, fieldZ = 1, surfaceId = 0 }))
+  local first = navigation:nextIntent(query)
+  Assert.notNil(first, "the partial plan emits its reachable walk edge")
+  driveEdge(navigation, query, first)
+  Assert.equal(player.fieldX, 5)
+  local warp = navigation:nextIntent(query)
+  Assert.notNil(warp, "the arrival tile offers its live warp instead of failing")
+  Assert.equal(warp.direction, "east")
+  Assert.isNil(warp.heldDirection, "the warp edge never synthesizes held keys")
+  -- The ordinary transition claims the warp edge: no commit observation follows.
+  Assert.isNil(navigation:nextIntent(query), "the warp edge retires the request")
+  Assert.isFalse(navigation:isActive())
+  Assert.isFalse(navigation:takeFailure(), "a completed walk-then-warp reports no failure")
+end
+
+function T.partial_arrival_prefers_current_facing_then_fixed_order()
+  local blocked = { ["3:1"] = true, ["5:1"] = true, ["4:0"] = true, ["4:2"] = true }
+  local map = fakeMap(blocked, nil)
+  local function warpQuery(player)
+    return queryFor(map, player, {
+      liveWarpTarget = function(direction)
+        if direction == "north" or direction == "east" then
+          return { fieldX = 9, fieldZ = 9 }
+        end
+        return nil
+      end,
+    })
+  end
+  local south = playerAt(4, 1, "south")
+  local southNavigation = FieldNavigation.new()
+  Assert.isTrue(southNavigation:request({ kind = "tile", fieldX = 8, fieldZ = 1, surfaceId = 0 }))
+  local southWarp = southNavigation:nextIntent(warpQuery(south))
+  Assert.notNil(southWarp, "a boxed arrival tile still offers its live warp")
+  Assert.equal(southWarp.direction, "north", "a facing with no warp falls through to fixed order")
+  local east = playerAt(4, 1, "east")
+  local eastNavigation = FieldNavigation.new()
+  Assert.isTrue(eastNavigation:request({ kind = "tile", fieldX = 8, fieldZ = 1, surfaceId = 0 }))
+  local eastWarp = eastNavigation:nextIntent(warpQuery(east))
+  Assert.notNil(eastWarp)
+  Assert.equal(eastWarp.direction, "east", "the current facing wins when it warps")
+end
+
+function T.partial_arrival_without_a_live_warp_still_fails()
+  local blocked = { ["3:1"] = true, ["5:1"] = true, ["4:0"] = true, ["4:2"] = true }
+  local map = fakeMap(blocked, nil)
+  local player = playerAt(4, 1, "south")
+  local query = queryFor(map, player, {
+    liveWarpTarget = function()
+      return nil
+    end,
+  })
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 8, fieldZ = 1, surfaceId = 0 }))
+  Assert.isNil(navigation:nextIntent(query), "no walk and no warp ends the request")
+  Assert.isFalse(navigation:isActive())
+  Assert.isTrue(navigation:takeFailure(), "an unreachable tap with no warp still reports failure")
+end
+
+function T.partial_arrival_steps_into_an_active_script_trigger_then_stops()
+  -- A single-row corridor: the rows above and below are walled off, so
+  -- the only walkable path to the goal crosses the terminal tile.
+  local blocked = {}
+  for x = 0, 31 do
+    blocked[x .. ":0"] = true
+    blocked[x .. ":2"] = true
+  end
+  local map = fakeMap(blocked, nil)
+  local player = playerAt(4, 1, "east")
+  local query = queryFor(map, player, {
+    isTerminal = function(fieldX, fieldZ)
+      return fieldX == 6 and fieldZ == 1
+    end,
+  })
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 8, fieldZ = 1, surfaceId = 0 }))
+  local first = navigation:nextIntent(query)
+  Assert.notNil(first, "the partial plan emits its reachable walk edge")
+  driveEdge(navigation, query, first)
+  Assert.equal(player.fieldX, 5)
+  local trigger = navigation:nextIntent(query)
+  Assert.notNil(trigger, "the arrival tile steps into the script trigger instead of stopping before it")
+  Assert.equal(trigger.direction, "east")
+  Assert.isNil(trigger.heldDirection, "the trigger edge never synthesizes held keys")
+  driveEdge(navigation, query, trigger)
+  Assert.equal(player.fieldX, 6, "navigation stops after stepping into the trigger zone")
+  Assert.isNil(navigation:nextIntent(query), "the trigger step retires the request")
+  Assert.isFalse(navigation:isActive())
+  Assert.isFalse(navigation:takeFailure(), "a completed walk-then-trigger reports no failure")
+end
+
+function T.malformed_requests_are_refused()
+  local navigation = FieldNavigation.new()
+  Assert.isFalse(navigation:request(nil), "a missing target is refused")
+  Assert.isFalse(navigation:request({ kind = "tile", fieldX = 1.5, fieldZ = 0 }), "fractional tiles are refused")
+  Assert.isFalse(navigation:request({ kind = "actor", fieldX = 1, fieldZ = 0 }), "actors need identity")
+  Assert.isFalse(navigation:request({ kind = "warp", fieldX = 1, fieldZ = 0 }), "unknown kinds are refused")
+  Assert.isFalse(navigation:isActive())
+end
+
+function T.replacement_request_supersedes_the_pending_route()
+  local map = fakeMap()
+  local player = playerAt(4, 0, "east")
+  local query = queryFor(map, player)
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 6, fieldZ = 0, surfaceId = 0 }))
+  Assert.notNil(navigation:nextIntent(query), "the first route plans")
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 4, fieldZ = 2, surfaceId = 0 }))
+  local budgets = navigation:budgetSnapshot()
+  Assert.equal(budgets.searches, 0, "replacement restarts the shared budgets")
+  Assert.equal(budgets.edges, 0)
+end
+
+return { tests = T }

@@ -1,27 +1,20 @@
--- Compiles animated model descriptors and their content-addressed geometry.
+-- Compiles animated model descriptors and their content-addressed model bank.
 
 local MaterialCompiler = require("romdump.src.digest.model.MaterialCompiler")
-local ffi = require("ffi")
 local DsPolygonAttr = require("libs.nds.src.gx.DsPolygonAttr")
-local MeshWriter = require("libs.assets.src.model.MeshWriter")
 local Hashing = require("romdump.src.digest.Hashing")
 local MapAssetCache = require("libs.assets.src.MapAssetCache")
+local MapUnits = require("romdump.src.digest.map.MapUnits")
+local NativeGeometryCompiler = require("romdump.src.digest.model.NativeGeometryCompiler")
+local PoseContract = require("libs.assets.src.model.PoseContract")
+local NsbmdStaticTransforms = require("romdump.src.digest.model.NsbmdStaticTransforms")
 local AnimationClip = require("libs.assets.src.model.AnimationClip")
 local NsbmdDynamicModel = require("romdump.src.digest.model.NsbmdDynamicModel")
 local ModelAsset = require("libs.assets.src.model.ModelAsset")
 local PolygonState = require("libs.assets.src.model.PolygonState")
+local TextureDecoder = require("libs.nds.src.gx.TextureDecoder")
 
 local DynamicModelCompiler = {}
-
-local function finalizeMesh(batch)
-  local vertexCount = assert(batch.vertexCount or (batch.vertices and #batch.vertices))
-  local indexCount = assert(batch.indexCount or (batch.indices and #batch.indices))
-  local size = MeshWriter.encodedSize(vertexCount, indexCount)
-  local data = love.data.newByteData(size)
-  local pointer = ffi.cast("uint8_t *", assert(data:getFFIPointer()))
-  assert(MeshWriter.encodeInto(batch, pointer, size) == size)
-  return data
-end
 
 local function patternVariants(clips, materials)
   local modelMaterials, byMaterial = {}, {}
@@ -56,21 +49,26 @@ local function patternVariants(clips, materials)
   return byMaterial
 end
 
-local function resolvePatternVariants(embeddedTex, variantSets, textures, unresolved, context)
+local function resolvePatternVariants(embeddedTex, variantSets, textures, unresolved, context, pairCache, scratch)
   local byMaterial = {}
   for materialName, set in pairs(variantSets) do
     local variants = {}
     for variantName, pair in pairs(set) do
       local fakeMat = { name = variantName, textureName = pair.texName, paletteName = pair.plttName }
-      local resolved =
-        MaterialCompiler.resolveTexture(fakeMat, embeddedTex, textures, unresolved, { context = context })
+      local resolved = MaterialCompiler.resolveTexture(
+        fakeMat,
+        embeddedTex,
+        textures,
+        unresolved,
+        { context = context, pairs = pairCache, scratch = scratch }
+      )
       local variant = { name = variantName }
       if resolved.texture then
-        variant.texture = MapAssetCache.texturePath(resolved.texture)
+        variant.texture = resolved.texture
         variant.width = resolved.texWidth
         variant.height = resolved.texHeight
         variant.textureFormat = resolved.textureFormat
-        variant.alphaUsage = textures[resolved.texture].alphaUsage
+        variant.alphaUsage = resolved.alphaUsage
       end
       variants[variantName] = variant
     end
@@ -79,7 +77,7 @@ local function resolvePatternVariants(embeddedTex, variantSets, textures, unreso
   return byMaterial
 end
 
-local function dynamicMaterials(dynamicModel, matCompiled, textures, variantsByName)
+local function dynamicMaterials(dynamicModel, matCompiled, variantsByName)
   local out = {}
   for _, base in ipairs(dynamicModel.materials) do
     local merged = {}
@@ -89,9 +87,9 @@ local function dynamicMaterials(dynamicModel, matCompiled, textures, variantsByN
     local m = matCompiled.materials[base.id + 1]
     if m then
       if m.texture then
-        merged.texture = MapAssetCache.texturePath(m.texture)
+        merged.texture = m.texture
         merged.textureFormat = m.textureFormat
-        merged.alphaUsage = textures[m.texture].alphaUsage
+        merged.alphaUsage = m.alphaUsage
       end
       merged.wrap = m.wrap
       merged.flip = m.flip
@@ -113,9 +111,26 @@ local function dynamicMaterials(dynamicModel, matCompiled, textures, variantsByN
   return out
 end
 
-local function dynamicBatches(dynamicModel, meshes, context)
-  local out = {}
-  for _, mesh in ipairs(dynamicModel.meshes) do
+-- One native bank draw per visible pose segment: the producer persists the
+-- segment's prepared geometry while the descriptor keeps its runtime transform
+-- source and pose segment identity.
+---@param dynamicModel table<string, unknown>
+---@param model table<string, unknown>
+---@param meshes table<string, unknown>
+---@return table[] batches
+local function dynamicBatches(dynamicModel, model, meshes)
+  local draws = NsbmdStaticTransforms.evaluate(model)
+  -- The authored texture extent is the UV divisor the producer applies while
+  -- packing this segment's prepared vertices.
+  local textureSizes = dynamicModel.textureSizes
+  local shapeByIndex = {}
+  for _, shape in ipairs(model.shapes) do
+    shapeByIndex[shape.index] = shape
+  end
+  local out, bankDraws = {}, {}
+  for _, mesh in
+    ipairs(dynamicModel.meshes --[[@as table[] ]])
+  do
     local poly = DsPolygonAttr.decode(mesh.polygonAttrRaw)
     if poly.polygonMode ~= "modulation" and poly.polygonMode ~= "decal" then
       require("libs.errors.src.Errors").raise(
@@ -125,10 +140,31 @@ local function dynamicBatches(dynamicModel, meshes, context)
       )
     end
     if poly.cullMode ~= "all" then
-      local batch = mesh.batch --[[@as MeshWriter.Batch]]
-      local data = context.finalizeMeshes and finalizeMesh(batch) or nil
-      local sha1 = Hashing.sha1hex(data or MeshWriter.encode(batch))
-      meshes[sha1] = data or batch
+      local source = assert(draws[mesh.drawIndex + 1], "dynamic mesh references a draw that is not in the model")
+      local shape = assert(shapeByIndex[source.shapeIndex], "dynamic draw references a missing shape")
+      local textureSize = textureSizes[mesh.materialIndex]
+      local seed = mesh.initialState
+      bankDraws[#bankDraws + 1] = {
+        commands = shape.displayListBytes,
+        nodeIndex = mesh.nodeIndex,
+        materialIndex = mesh.materialIndex,
+        shapeIndex = source.shapeIndex,
+        transformMode = mesh.transformMode,
+        segmentIndex = mesh.segmentIndex,
+        texWidth = textureSize and textureSize.width or nil,
+        texHeight = textureSize and textureSize.height or nil,
+        positionScale = 1 / MapUnits.MODEL_UNITS_PER_TILE,
+        -- A billboard bakes its pose-independent post-BB draw matrix (POSSCALE
+        -- folds there) exactly like the reference mesh compile, so the runtime
+        -- replay reproduces the same shape extent. Other segments defer their
+        -- pose-derived matrix to their position source instead.
+        matrix = mesh.transformMode == PoseContract.BILLBOARD and source.matrix or nil,
+        -- The engine state this draw's commands inherit before their first
+        -- vertex: the material seed or the previous shape's final state.
+        seedColorSource = seed and seed.colorSource or nil,
+        seedColor = seed and seed.color or nil,
+        seedNormal = seed and seed.normal or nil,
+      }
       local record = {
         id = mesh.id,
         drawIndex = mesh.drawIndex,
@@ -136,8 +172,10 @@ local function dynamicBatches(dynamicModel, meshes, context)
         nodeIndex = mesh.nodeIndex,
         materialIndex = mesh.materialIndex,
         transformMode = mesh.transformMode,
+        -- A billboard segment is fully baked (its pose-independent matrix rides
+        -- in the bank), so it carries no position source; every other segment
+        -- names the runtime draw state that resolves its matrix.
         positionSource = mesh.positionSource,
-        geometry = MapAssetCache.geometryPath(sha1),
       }
       for _, field in ipairs(PolygonState.FIELDS) do
         record[field] = poly[field]
@@ -148,6 +186,13 @@ local function dynamicBatches(dynamicModel, meshes, context)
       out[#out + 1] = record
     end
   end
+  local bankBytes = NativeGeometryCompiler.compile(bankDraws)
+  local bankKey = Hashing.sha1hex(bankBytes)
+  meshes[bankKey] = bankBytes
+  local bankFile = MapAssetCache.modelBankPath(bankKey)
+  for index, record in ipairs(out) do
+    record.geometry = { file = bankFile, drawIndex = index - 1 }
+  end
   return out
 end
 
@@ -157,7 +202,7 @@ end
 ---@param animResult table<string, unknown>
 ---@param context table<string, unknown>
 ---@param memberId integer
----@param textures table<string, table<string, unknown>>
+---@param textures table<string, string>
 ---@param meshes table<string, table<string, unknown>>
 ---@return table<string, unknown>, table[]
 function DynamicModelCompiler.compile(
@@ -174,17 +219,21 @@ function DynamicModelCompiler.compile(
     context.geometryArena:reset()
   end
   local dynamicModel = NsbmdDynamicModel.compile(buildingModel, context)
-  local base = MaterialCompiler.compile(buildingModel.materials, texPack, { context = context })
-  for sha1, tex in pairs(base.textures) do
-    textures[sha1] = tex
-  end
+  local texturePairs, textureScratch = {}, TextureDecoder.newScratch()
+  local base = MaterialCompiler.compile(buildingModel.materials, texPack, {
+    context = context,
+    pairs = texturePairs,
+    scratch = textureScratch,
+    textures = textures,
+  })
 
   local unresolved = {}
   local variantsByName = {}
   local embeddedTex = buildingNsbmd.embeddedTextures
   local variants = patternVariants(animResult.clips, buildingModel.materials)
   if embeddedTex then
-    variantsByName = resolvePatternVariants(embeddedTex, variants, textures, unresolved, context)
+    variantsByName =
+      resolvePatternVariants(embeddedTex, variants, textures, unresolved, context, texturePairs, textureScratch)
   elseif next(variants) then
     unresolved[#unresolved + 1] = {
       material = buildingModel.name,
@@ -215,9 +264,9 @@ function DynamicModelCompiler.compile(
     dynamic = {
       nodes = dynamicModel.program.nodes,
       transformProgram = dynamicModel.program,
-      batches = dynamicBatches(dynamicModel, meshes, context),
+      batches = dynamicBatches(dynamicModel, buildingModel, meshes),
     },
-    materials = dynamicMaterials(dynamicModel, base, textures, variantsByName),
+    materials = dynamicMaterials(dynamicModel, base, variantsByName),
     animations = animResult.clips,
     doorSoundType = animResult.doorSoundType,
   },

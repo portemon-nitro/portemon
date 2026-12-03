@@ -76,10 +76,22 @@ end
 ---@field private _scriptedPoseDelta integer? pose ticks the last scripted locomotion tick advanced; kept through its commit tick and the ordinary field update, cleared by the next ordinary step/turn, scripted begin, or cancel
 ---@field private _movementRevision integer committed tile commits observed by followers
 ---@field private _committedTerrainSteps table[]? tile steps committed since the last terrain drain
+---@field private _bikedSteps integer steps started on the Bicycle since the last drain
 ---@field private _lastTraversalKind string traversal kind of the last committed tile
 ---@field private _movementStartRevision integer resolved translation starts observed by followers
 ---@field private _movementTransaction FieldPlayer.MovementTransaction? latest resolved translation start
 ---@field private _traversalMode "walking"|"surfing" ordinary-step traversal mode tracking the avatar durable state
+---@field private _cycling boolean whether ordinary steps ride the bike, tracking the avatar durable state
+---@field private _bikeSpeed integer the retail avatar speed level, 0..3: raised per ridden step and carried onto ice, where slopes adjust it
+---@field private _bikeMoving boolean whether the last bike decision rode or coasted (retail moving state)
+---@field private _bikeLocked boolean the scripted Cycling Road lock (retail AVATAR_FLAG_LOCK_BIKE_STATE); a new player per map entry starts unlocked, as the source avatar does
+---@field private _bikeStepSpeed string? the semantic speed of the bike step in flight
+---@field private _iceStopped boolean retail PlayerAvatar flag 1: ice does not slide the player until its next walked or ridden step; set by a new player per map entry, a blocked slide, and a slope bounce
+---@field private _slideStep boolean retail forced-movement state: a slide or slope bounce is in flight or just committed, its facing locked and animation frozen until the next idle update ends it
+---@field private _ordinaryPoseDelta integer? pose ticks the last bike step or wall-bump tick advanced
+---@field private _bumpTicks integer? updates into the wall bump; the player stays idle (past WALL_BUMP_TICKS once it finished under a hold)
+---@field private _settled boolean? a walk, jump, or turn completed on the previous update; read once by the next idle update
+---@field private _inputMovementStart FieldPlayer.InputMovementStart? the input movement start of this update
 local FieldPlayer = {}
 FieldPlayer.__index = FieldPlayer
 
@@ -88,6 +100,29 @@ FieldPlayer.__index = FieldPlayer
 FieldPlayer.WALK_STEP_TICKS = 8
 FieldPlayer.TURN_TICKS = 3
 FieldPlayer.LEDGE_JUMP_TICKS = 16
+-- Retail movement 0x1C (slow walk in place) that a blocked input step plays.
+FieldPlayer.WALL_BUMP_TICKS = 16
+
+---@class FieldPlayer.InputMovementStart
+---@field kind "step"|"jump"|"bump"|"turn"
+---@field direction FieldDirection
+---@field fieldX integer the tile the movement starts from
+---@field fieldZ integer
+---@field continuing boolean a walk, jump, or turn completed on the previous update
+---@field running boolean
+---@field traversal "walking"|"cycling"|"surfing"
+
+-- Retail PlayerAvatar_GetBikeMovement: the bike speed level picks the step,
+-- from the six-tick slightly-fast walk up to the two-tick faster step.
+local WALL_BUMP_CADENCE = { action = "walk_in_place", speed = "slow" }
+local BIKE_STEP_SPEEDS = { [0] = "slightly_fast", [1] = "run", [2] = "slightly_faster", [3] = "faster" }
+local BIKE_TOP_SPEED = 3
+-- Retail PlayerAvatar_SlideInDirection: the speed level picks the slide
+-- step (movement 0x10, 0x50, then 0x14).
+local SLIDE_STEP_SPEEDS = { [0] = "fast", [1] = "slightly_faster", [2] = "faster", [3] = "faster" }
+-- Retail PlayerAvatar_GetSlopeInDirection probes the terrain a quarter tile
+-- ahead of the tile center.
+local SLOPE_PROBE_DISTANCE = 0.25
 
 ---@alias FieldDirection "north"|"south"|"west"|"east"
 
@@ -105,9 +140,9 @@ FieldPlayer.LEDGE_JUMP_TICKS = 16
 ---@field currentMap RuntimeFieldMap
 ---@field fieldX integer
 ---@field fieldZ integer
----@field surfaceId integer
+---@field surfaceId integer? nil only for a surfaceless standing, which requires initialWorldY
 ---@field facing FieldDirection?
----@field initialWorldY number?
+---@field initialWorldY number? committed height required when surfaceId is nil
 ---@field occupancy? fun(candidate: FieldOccupancyCandidate): string|nil
 
 ---@class FieldOccupancyCandidate
@@ -123,6 +158,8 @@ local DELTAS = {
   west = { x = -1, z = 0 },
   east = { x = 1, z = 0 },
 }
+
+local OPPOSITE = { north = "south", south = "north", west = "east", east = "west" }
 
 local function isInteger(value)
   return type(value) == "number" and value == math.floor(value)
@@ -189,7 +226,15 @@ end
 function FieldPlayer.new(options)
   assert(type(options) == "table" and options.currentMap, "FieldPlayer map required")
   assert(isInteger(options.fieldX) and isInteger(options.fieldZ), "FieldPlayer integer field coordinates required")
-  assert(type(options.surfaceId) == "number", "FieldPlayer surface id required")
+  -- A surfaceless standing (no committed surface, as after an ordinary step
+  -- onto a plateless tile) constructs only with its committed height: there
+  -- is no plate to sample continuity from, and resolution falls back to
+  -- height continuity exactly like the live player in that state.
+  if options.surfaceId == nil then
+    assert(options.initialWorldY ~= nil, "FieldPlayer surfaceless standing requires its committed height")
+  else
+    assert(type(options.surfaceId) == "number", "FieldPlayer surface id required")
+  end
   assert(
     options.occupancy == nil or type(options.occupancy) == "function",
     "FieldPlayer occupancy predicate must be a function"
@@ -224,6 +269,14 @@ function FieldPlayer.new(options)
     committedSourceSurfaceId = plate and plate.sourceSurfaceId or nil,
     facing = options.facing or "south",
     _traversalMode = "walking",
+    _cycling = false,
+    _bikeSpeed = 0,
+    _bikeMoving = false,
+    _bikeLocked = false,
+    _bikeStepSpeed = nil,
+    _iceStopped = true,
+    _slideStep = false,
+    _ordinaryPoseDelta = nil,
     motion = "idle",
     progressTicks = 0,
     durationTicks = FieldPlayer.WALK_STEP_TICKS,
@@ -236,6 +289,8 @@ function FieldPlayer.new(options)
     _gestureOffsetY = 0,
     _movementRevision = 0,
     _committedTerrainSteps = nil,
+    _bikedSteps = 0,
+    _transport = nil,
     _lastTraversalKind = "idle",
     _movementStartRevision = 0,
     _movementTransaction = nil,
@@ -450,6 +505,8 @@ end
 function FieldPlayer:_beginStep(direction, destination, speed, traversalKind)
   assert(type(speed) == "string", "movement speed required")
   self._scriptedPoseDelta = nil
+  self._bikeStepSpeed = nil
+  self._ordinaryPoseDelta = nil
   local MovementCalibration = require("libs.hgss.src.script.tasks.MovementCalibration")
   local durationTicks = assert(MovementCalibration.SPEED_TICKS[speed], "unknown movement speed " .. tostring(speed))
   self.facing = direction
@@ -503,6 +560,7 @@ end
 
 function FieldPlayer:_beginTurn(direction)
   self._scriptedPoseDelta = nil
+  self._ordinaryPoseDelta = nil
   self.facing = direction
   self.motion = "turning"
   self.progressTicks = 0
@@ -511,6 +569,8 @@ end
 
 function FieldPlayer:_beginJump(direction, destination)
   self._scriptedPoseDelta = nil
+  self._bikeStepSpeed = nil
+  self._ordinaryPoseDelta = nil
   self.facing = direction
   self.from = {
     fieldX = self.fieldX,
@@ -548,6 +608,123 @@ end
 function FieldPlayer:setTraversalMode(mode)
   assert(mode == "walking" or mode == "surfing", "FieldPlayer traversal mode must be walking or surfing")
   self._traversalMode = mode
+end
+
+-- Whether ordinary steps ride the bike; like the traversal mode it tracks
+-- the avatar durable state through the session. Mounting or dismounting
+-- starts the bike from rest.
+---@param cycling boolean
+function FieldPlayer:setCycling(cycling)
+  assert(type(cycling) == "boolean", "cycling must be a boolean")
+  if cycling ~= self._cycling then
+    self._cycling = cycling
+    self._bikeSpeed = 0
+    self._bikeMoving = false
+  end
+end
+
+-- ScrCmd_SetBikeStateLock: the Cycling Road gates and routes lock the bike
+-- state, refusing the Bicycle item and rolling an idle rider down the deck.
+---@param locked boolean
+function FieldPlayer:setBikeLocked(locked)
+  assert(type(locked) == "boolean", "the bike lock is set or cleared")
+  self._bikeLocked = locked
+end
+
+---@return boolean
+function FieldPlayer:isBikeLocked()
+  return self._bikeLocked
+end
+
+-- One bike step at the current speed level: ledges jump, blocked or
+-- field-action destinations stop the bike (retail clears its speed) and,
+-- unless a forced roll is blocked, bump in place, and an open destination
+-- rides at the level's step.
+---@param direction FieldDirection
+---@param accelerate boolean ridden steps raise the speed after picking the step; coasting does not
+---@param continuing boolean? the input start follows a completed move; nil for a forced roll
+function FieldPlayer:_bikeStep(direction, accelerate, continuing)
+  self.facing = direction
+  local decision = self:_stepDecision(direction)
+  if decision.kind == "ledge_jump" then
+    local landing = self:_resolveLedgeLanding(direction)
+    if landing then
+      if accelerate then
+        self._bikeSpeed = math.min(BIKE_TOP_SPEED, self._bikeSpeed + 1)
+      end
+      self._bikeMoving = true
+      self._bikedSteps = self._bikedSteps + 1
+      self._iceStopped = false
+      self:_beginJump(direction, landing)
+      if continuing ~= nil then
+        self:_recordInputMovementStart("jump", direction, continuing, false)
+      end
+      self:_advanceJump()
+      return
+    end
+  end
+  local destination = nil
+  if decision.kind ~= "field_action" and decision.kind ~= "blocked" and decision.kind ~= "disembark" then
+    destination = self:_resolveStep(direction)
+  end
+  if destination == nil then
+    self._bikeSpeed = 0
+    -- An input bump leaves the avatar moving; the blocked roll stops it.
+    self._bikeMoving = continuing ~= nil
+    if continuing ~= nil then
+      self:_beginBump(direction, continuing)
+    end
+    return
+  end
+  local speed = BIKE_STEP_SPEEDS[self._bikeSpeed]
+  if accelerate then
+    self._bikeSpeed = math.min(BIKE_TOP_SPEED, self._bikeSpeed + 1)
+  end
+  self._bikeMoving = true
+  self._bikedSteps = self._bikedSteps + 1
+  self._iceStopped = false
+  self:_beginStep(direction, destination, speed)
+  self._bikeStepSpeed = speed
+  if continuing ~= nil then
+    self:_recordInputMovementStart("step", direction, continuing, false)
+  end
+  self:_advanceStep()
+end
+
+-- The idle bike decision (retail PlayerAvatar_GetBikeStepKind): no input
+-- stops a slow bike and coasts a fast one; a new direction turns a stopped
+-- slow bike in place, coasts a fast one, and is ridden at once by a bike
+-- already moving; the held direction rides.
+---@param input table<string, unknown>
+---@param continuing boolean a walk, jump, or turn completed on the previous update
+function FieldPlayer:_updateBike(input, continuing)
+  local direction = input.heldDirection or input.pressedDirection
+  -- ForcedMovement_CyclingRoadSlope: a locked rider idle on the bridge deck
+  -- rolls south at the top speed, or faces south and stops when blocked.
+  if
+    direction == nil
+    and self._bikeLocked
+    and MetatileBehavior.isBridge(destinationBehavior(self, self.fieldX, self.fieldZ))
+  then
+    self._bikeSpeed = BIKE_TOP_SPEED
+    self:_bikeStep("south", false)
+    return
+  end
+  if direction == nil or (direction ~= self.facing and not self._bikeMoving) then
+    if self._bikeSpeed < 2 then
+      self._bikeSpeed = 0
+      self._bikeMoving = false
+      if direction ~= nil then
+        self:_beginTurn(direction)
+      end
+      return
+    end
+    -- Coasting decelerates first and rolls on at the slower level.
+    self._bikeSpeed = self._bikeSpeed - 1
+    self:_bikeStep(self.facing, false, continuing)
+    return
+  end
+  self:_bikeStep(direction, true, continuing)
 end
 
 -- Shared step classification: resolves the destination collision cell (via
@@ -856,6 +1033,11 @@ function FieldPlayer:_advanceStep()
   local progress = self.progressTicks / self.durationTicks
   local scripted = self._scriptedMotion
   local MovementCalibration = require("libs.hgss.src.script.tasks.MovementCalibration")
+  if self._bikeStepSpeed ~= nil then
+    local cadence = { action = "walk", speed = self._bikeStepSpeed }
+    self._ordinaryPoseDelta = MovementCalibration.poseProgressTicks(cadence, self.progressTicks)
+      - MovementCalibration.poseProgressTicks(cadence, self.progressTicks - 1)
+  end
   if scripted ~= nil and scripted.action == "waterfall" then
     -- Height and ground travel follow their own fall schedule.
     local heightFraction, groundFraction =
@@ -881,8 +1063,7 @@ function FieldPlayer:_advanceStep()
       self.worldY = self.from.worldY + (self.to.worldY - self.from.worldY) * progress
     end
     if scripted ~= nil and scripted.hop == true then
-      self.worldY = self.worldY
-        + MovementCalibration.jumpOffsetAt({ distance = "near" }, self.progressTicks, self.durationTicks)
+      self.worldY = self.worldY + self:jumpLift()
     end
   end
   if self.progressTicks < self.durationTicks then
@@ -902,6 +1083,29 @@ function FieldPlayer:_advanceStep()
   return true
 end
 
+-- The height the current jump arc lifts the player above its ground track
+-- (the source keeps it in the map object's facing vector Y): a ledge jump, a
+-- scripted jump, or a planned hop such as getting on or off the water. Zero
+-- while no arc is in flight.
+---@return number
+function FieldPlayer:jumpLift()
+  if self.motion == "jumping" then
+    return math.sin(math.pi * self.progressTicks / self.durationTicks) * 0.5
+  end
+  local scripted = self._scriptedMotion
+  if self.motion ~= "walking" or scripted == nil then
+    return 0
+  end
+  local MovementCalibration = require("libs.hgss.src.script.tasks.MovementCalibration")
+  if scripted.action == "jump" then
+    return MovementCalibration.jumpOffsetAt(scripted, scripted.progressTicks, scripted.durationTicks)
+  end
+  if scripted.hop == true then
+    return MovementCalibration.jumpOffsetAt({ distance = "near" }, self.progressTicks, self.durationTicks)
+  end
+  return 0
+end
+
 function FieldPlayer:_advanceJump()
   assert(self.motion == "jumping" and self.from and self.to, "jumping endpoints required")
   self.progressTicks = self.progressTicks + 1
@@ -909,7 +1113,7 @@ function FieldPlayer:_advanceJump()
   self.worldX = self.from.worldX + (self.to.worldX - self.from.worldX) * progress
   self.worldZ = self.from.worldZ + (self.to.worldZ - self.from.worldZ) * progress
   local linearY = self.from.worldY + (self.to.worldY - self.from.worldY) * progress
-  self.worldY = linearY + math.sin(math.pi * progress) * 0.5
+  self.worldY = linearY + self:jumpLift()
   if self.progressTicks < self.durationTicks then
     return false
   end
@@ -932,8 +1136,16 @@ end
 ---@return boolean stepCompleted
 function FieldPlayer:updateFixed(input, run)
   input = input or {}
+  if self._transport ~= nil then
+    -- A carried player belongs to one transport lease: ordinary walking,
+    -- turning, and buffered prompts stay out of it until the mechanism
+    -- commits the arrival stop or restores its anchor.
+    self._bumpTicks, self._settled = nil, nil
+    return false
+  end
   local scripted = self._scriptedMotion
   if scripted ~= nil and scripted.advancement ~= "tick" then
+    self._bumpTicks, self._settled = nil, nil
     -- A caller-advanced scripted action belongs to the owner that began it
     -- (the script movement task or the field-move plan): that owner advances
     -- its progress, interpolation pair, and pose cadence through
@@ -944,25 +1156,23 @@ function FieldPlayer:updateFixed(input, run)
   end
   self.previousWorldX, self.previousWorldY, self.previousWorldZ = self.worldX, self.worldY, self.worldZ
 
-  if self.motion == "walking" then
+  if self.motion == "walking" or self.motion == "turning" or self.motion == "jumping" then
+    self._bumpTicks = nil
     if input.pressedDirection then
       self.bufferedDirection = input.pressedDirection
     end
-    return self:_advanceStep()
-  end
-
-  if self.motion == "turning" then
-    if input.pressedDirection then
-      self.bufferedDirection = input.pressedDirection
+    local stepCompleted
+    if self.motion == "walking" then
+      stepCompleted = self:_advanceStep()
+    elseif self.motion == "turning" then
+      stepCompleted = self:_advanceTurn()
+    else
+      stepCompleted = self:_advanceJump()
     end
-    return self:_advanceTurn()
-  end
-
-  if self.motion == "jumping" then
-    if input.pressedDirection then
-      self.bufferedDirection = input.pressedDirection
+    if self.motion == "idle" and self._scriptedMotion == nil then
+      self._settled = true
     end
-    return self:_advanceJump()
+    return stepCompleted
   end
 
   if self.motion == "transition" then
@@ -984,6 +1194,26 @@ function FieldPlayer:updateFixed(input, run)
     return true
   end
 
+  if self.motion ~= "idle" then
+    self._bumpTicks, self._settled = nil, nil
+    return false
+  end
+
+  local continuing = self._settled == true
+  self._settled = nil
+  local slideEnding = self._slideStep
+  local forced = self:_forcedMovement()
+  if forced == "slid" then
+    self.bufferedDirection = nil
+    self:_advanceStep()
+    return false
+  elseif forced == "stopped" then
+    -- The blocked slide leaves the avatar stopped: a new direction turns
+    -- first, and nothing pressed during the slide carries over.
+    continuing = false
+    self.bufferedDirection = nil
+    self._bikeMoving = false
+  end
   local direction
   local isWalkingContinuation = false
   if self.bufferedDirection and self.bufferedDirection == input.heldDirection then
@@ -992,6 +1222,34 @@ function FieldPlayer:updateFixed(input, run)
   else
     self.bufferedDirection = nil
     direction = input.pressedDirection or input.heldDirection
+    -- A slide that ends off the ice leaves the avatar moving, so the next
+    -- direction walks without turning first.
+    isWalkingContinuation = slideEnding and forced == nil and direction ~= nil
+  end
+
+  if self._bumpTicks ~= nil then
+    -- PlayerAvatar_IsReadyToMove: a bump runs to its end unless a direction
+    -- whose step is clear interrupts it. Either way the avatar is still in
+    -- its moving state, so the next direction walks (or bumps) without
+    -- turning first.
+    local finished = self._bumpTicks >= FieldPlayer.WALL_BUMP_TICKS
+    if
+      not finished
+      and (direction == nil or self:_stepDecision(direction).kind ~= "step" or self:_resolveStep(direction) == nil)
+    then
+      self._bumpTicks = self._bumpTicks + 1
+      self:_advanceBumpPose()
+      return false
+    end
+    self._bumpTicks = nil
+    self._ordinaryPoseDelta = nil
+    isWalkingContinuation = direction ~= nil
+  end
+
+  if self._cycling then
+    self.bufferedDirection = nil
+    self:_updateBike(input, continuing)
+    return false
   end
   if not direction then
     return false
@@ -999,16 +1257,209 @@ function FieldPlayer:updateFixed(input, run)
   self.bufferedDirection = nil
   if not isWalkingContinuation and direction ~= self.facing then
     self:_beginTurn(direction)
+    self:_recordInputMovementStart("turn", direction, continuing, false)
     return false
   end
   if self:tryStep(direction, run) then
+    local kind = self.motion == "jumping" and "jump" or "step"
+    if kind == "step" then
+      self._iceStopped = false
+    end
+    self:_recordInputMovementStart(kind, direction, continuing, run == true and kind == "step")
     if self.motion == "jumping" then
       self:_advanceJump()
     else
       self:_advanceStep()
     end
+  else
+    self:_beginBump(direction, continuing)
   end
   return false
+end
+
+-- Retail forced movement (PlayerAvatar_GetForcedMovementKind with
+-- sPlayerForcedMovementBehaviors): standing on ice the player slides,
+-- whatever the input, until a blocked slide stops it or its next walked or
+-- ridden step. The session treats the whole slide as movement: no
+-- stationary input and no completed-step events.
+---@return boolean
+function FieldPlayer:isForcedMoving()
+  return not self._iceStopped and MetatileBehavior.isIce(destinationBehavior(self, self.fieldX, self.fieldZ))
+end
+
+-- ForcedMovement_Ice when the blocking object is a pushable ice block: the
+-- slide stops on the ice and the avatar stands while the push runs.
+function FieldPlayer:stopForcedMovement()
+  assert(self.motion == "idle" and self:isForcedMoving(), "only a forced slide between steps stops")
+  self._iceStopped = true
+  self._slideStep = true
+  self:_endForcedMovement()
+  self._bikeMoving = false
+  self.bufferedDirection = nil
+  self._settled = nil
+end
+
+-- Retail PlayerAvatar_EndForcedMovement: unlock the facing, resume the
+-- animation, and drop the speed level the slide carried.
+function FieldPlayer:_endForcedMovement()
+  if self._slideStep then
+    self._slideStep = false
+    self._bikeSpeed = 0
+  end
+end
+
+-- PlayerAvatar_CheckCollision for a forced step: any destination an ordinary
+-- step could not walk onto (wall, ledge, water, warp, occupant) blocks it.
+---@param direction FieldDirection
+---@return table<string, unknown>?
+function FieldPlayer:_slideDestination(direction)
+  if self:_stepDecision(direction).kind ~= "step" then
+    return nil
+  end
+  return self:_resolveStep(direction)
+end
+
+-- PlayerAvatar_GetSlopeInDirection: the terrain height a quarter tile
+-- ahead of the tile center against the player's own; flat without a plate.
+---@param direction FieldDirection
+---@return "flat"|"up"|"down"
+function FieldPlayer:_slopeAhead(direction)
+  if self.surfaceId == nil then
+    return "flat"
+  end
+  local delta = DELTAS[direction]
+  local height = self.currentMap.terrain:sampleHeight(
+    self.surfaceId,
+    self.localX + FieldCoordinates.TILE_CENTER_OFFSET + delta.x * SLOPE_PROBE_DISTANCE,
+    self.localZ + FieldCoordinates.TILE_CENTER_OFFSET + delta.z * SLOPE_PROBE_DISTANCE
+  )
+  if math.abs(height - self.worldY) < 1e-9 then
+    return "flat"
+  end
+  return height > self.worldY and "up" or "down"
+end
+
+-- Retail ForcedMovement_Ice / ForcedMovement_None for one idle update:
+-- "slid" when a forced step began, "stopped" when the next tile blocked the
+-- slide (ordinary input then moves the stopped player this same update),
+-- and nil when no forced movement applies. A slope up at speed zero bounces
+-- the player back down with a slow step that keeps it facing up the slope
+-- and that the follower does not trail.
+---@return "slid"|"stopped"|nil
+function FieldPlayer:_forcedMovement()
+  if not self:isForcedMoving() then
+    self:_endForcedMovement()
+    return nil
+  end
+  local direction = self.facing
+  local destination = self:_slideDestination(direction)
+  if destination == nil then
+    -- FieldSystem_TryPushIceBlock: pushable ice blocks are not modeled, so
+    -- every blocked slide stops.
+    self._iceStopped = true
+    self._slideStep = true
+    self:_endForcedMovement()
+    return "stopped"
+  end
+  local slope = self:_slopeAhead(direction)
+  local speed = self._bikeSpeed
+  if slope == "up" then
+    speed = speed - 1
+  elseif slope == "down" then
+    speed = math.min(BIKE_TOP_SPEED, speed + 1)
+  end
+  self._bikeMoving = true
+  if speed < 0 then
+    self:_endForcedMovement()
+    local back = OPPOSITE[direction]
+    local backDestination = self:_slideDestination(back)
+    if backDestination == nil then
+      return nil
+    end
+    self._iceStopped = true
+    self._slideStep = true
+    self:_beginStep(back, backDestination, "slow", "transition")
+    self.facing = direction
+    return "slid"
+  end
+  self._bikeSpeed = speed
+  self._slideStep = true
+  self:_beginStep(direction, destination, SLIDE_STEP_SPEEDS[speed])
+  return "slid"
+end
+
+-- Retail PlayerAvatar_FootStep for a blocked destination: face the wall and
+-- walk in place slowly without leaving the tile. The player stays logically
+-- idle, so interactions and warps remain available during the bump.
+---@param direction FieldDirection
+---@param continuing boolean
+function FieldPlayer:_beginBump(direction, continuing)
+  self._scriptedPoseDelta = nil
+  self.facing = direction
+  self._bumpTicks = 1
+  self:_advanceBumpPose()
+  self:_recordInputMovementStart("bump", direction, continuing, false)
+end
+
+function FieldPlayer:_advanceBumpPose()
+  local MovementCalibration = require("libs.hgss.src.script.tasks.MovementCalibration")
+  local ticks = assert(self._bumpTicks, "wall bump required")
+  self._ordinaryPoseDelta = MovementCalibration.poseProgressTicks(WALL_BUMP_CADENCE, ticks)
+    - MovementCalibration.poseProgressTicks(WALL_BUMP_CADENCE, ticks - 1)
+end
+
+-- One update of a wall bump while another owner holds player input: the
+-- avatar's movement keeps running, so the bump plays to its end and leaves
+-- the avatar moving for the next ordinary update.
+function FieldPlayer:playOutWallBump()
+  local ticks = self._bumpTicks
+  if ticks == nil or ticks > FieldPlayer.WALL_BUMP_TICKS then
+    return
+  end
+  if ticks == FieldPlayer.WALL_BUMP_TICKS then
+    self._bumpTicks = ticks + 1
+    self._ordinaryPoseDelta = nil
+    return
+  end
+  self._bumpTicks = ticks + 1
+  self:_advanceBumpPose()
+end
+
+-- Retail PlayerAvatar_StopAndFace (talking to an object): ends any wall
+-- bump at once and stops the avatar, so its next new direction turns first.
+function FieldPlayer:stopAndFace()
+  if self._bumpTicks ~= nil then
+    self._bumpTicks = nil
+    self._ordinaryPoseDelta = nil
+  end
+  self._settled = nil
+  self._bikeMoving = false
+end
+
+---@param kind "step"|"jump"|"bump"|"turn"
+---@param direction FieldDirection
+---@param continuing boolean
+---@param running boolean
+function FieldPlayer:_recordInputMovementStart(kind, direction, continuing, running)
+  self._inputMovementStart = {
+    kind = kind,
+    direction = direction,
+    fieldX = self.fieldX,
+    fieldZ = self.fieldZ,
+    continuing = continuing,
+    running = running,
+    traversal = self._cycling and "cycling" or self._traversalMode,
+  }
+end
+
+-- Takes the ordinary input movement that started on the latest update -- a
+-- step, ledge jump, wall bump, or turn -- once; nil when none started.
+-- Scripted and planned motion never publish one.
+---@return FieldPlayer.InputMovementStart?
+function FieldPlayer:takeInputMovementStart()
+  local start = self._inputMovementStart
+  self._inputMovementStart = nil
+  return start
 end
 
 -- One revision per committed tile: ordinary steps and jumps bump on their
@@ -1068,6 +1519,16 @@ function FieldPlayer:_commitTile(kind)
     cellKey = self.committedSourceCellKey,
     sourceSurfaceId = self.committedSourceSurfaceId,
   }
+end
+
+-- Takes the number of steps started on the Bicycle since the previous
+-- drain (PlayerAvatar_CountStep counts each as it begins), for the
+-- steps-biked stat.
+---@return integer
+function FieldPlayer:takeBikedSteps()
+  local count = self._bikedSteps
+  self._bikedSteps = 0
+  return count
 end
 
 -- Take every committed tile step since the previous drain; absent when no
@@ -1143,6 +1604,115 @@ function FieldPlayer:setScriptPosition(position)
   self._gestureOffsetY = 0
   self.previousWorldX, self.previousWorldY, self.previousWorldZ = self.worldX, self.worldY, self.worldZ
   self:_commitTile("scripted")
+end
+
+-- --- Native transports (invariant-preserving) -------------------------------
+-- A source transport carries the player through world space without walking:
+-- the lift raises the avatar's map object each tick and the Azalea spiders set
+-- the player's position vector along their route, and only the arrival stop
+-- writes the committed tile once (src/field/gymmick/violet.c,
+-- src/field/gymmick/azalea.c). These four operations are the whole surface:
+-- begin claims one lease on an idle player, applyTransportPose publishes this
+-- tick's world pose, commitTransport writes the settled tile, and
+-- cancelTransport restores the captured anchor exactly. A carried player took
+-- no step, so the movement revision never bumps: followers, terrain responses,
+-- encounter admission, and every other committed-step consumer see nothing.
+
+-- Claim one transport lease over an idle player, capturing the anchor the
+-- lease restores on cancellation.
+---@return table<string, unknown> lease
+function FieldPlayer:beginTransport()
+  assert(self._transport == nil, "a player transport is already active")
+  assert(self.motion == "idle", "a player transport requires an idle player")
+  local lease = {
+    fieldX = self.fieldX,
+    fieldZ = self.fieldZ,
+    localX = self.localX,
+    localZ = self.localZ,
+    worldX = self.worldX,
+    worldY = self.worldY,
+    worldZ = self.worldZ,
+    surfaceId = self.surfaceId,
+    committedSourceCellKey = self.committedSourceCellKey,
+    committedSourceSurfaceId = self.committedSourceSurfaceId,
+  }
+  self._transport = lease
+  return lease
+end
+
+---@return boolean
+function FieldPlayer:isTransporting()
+  return self._transport ~= nil
+end
+
+-- Publish one carried world pose. The logical tile is untouched, so the
+-- player keeps standing where the ride started until its arrival stop.
+---@param worldX number
+---@param worldY number
+---@param worldZ number
+function FieldPlayer:applyTransportPose(worldX, worldY, worldZ)
+  assert(self._transport ~= nil, "no player transport owns the player")
+  assert(
+    type(worldX) == "number" and type(worldY) == "number" and type(worldZ) == "number",
+    "a transport pose needs finite world coordinates"
+  )
+  self.previousWorldX, self.previousWorldY, self.previousWorldZ = self.worldX, self.worldY, self.worldZ
+  self.worldX, self.worldY, self.worldZ = worldX, worldY, worldZ
+  self.progressTicks = 0
+  self.from, self.to = nil, nil
+  self._scriptedMotion = nil
+end
+
+-- Write the settled arrival tile once, on the surface the mechanism's own
+-- dynamic plate (or the map's generated terrain) answers there. An explicit
+-- worldY keeps the arrival height the ride already published; without one the
+-- destination surface decides.
+---@param fieldX integer
+---@param fieldZ integer
+---@param worldY number?
+function FieldPlayer:commitTransport(fieldX, fieldZ, worldY)
+  assert(self._transport ~= nil, "no player transport owns the player")
+  local localX, localZ = FieldCoordinates.fieldToLocal(self.currentMap, fieldX, fieldZ)
+  local sample = SurfaceResolver.new(self.currentMap.terrain):resolve({
+    localX = localX + FieldCoordinates.TILE_CENTER_OFFSET,
+    localZ = localZ + FieldCoordinates.TILE_CENTER_OFFSET,
+    currentY = worldY or self.worldY,
+  })
+  local world = FieldCoordinates.fieldToWorld(self.currentMap, fieldX, fieldZ, sample.worldY)
+  self.fieldX, self.fieldZ = fieldX, fieldZ
+  self.localX, self.localZ = localX, localZ
+  self.worldX, self.worldY, self.worldZ = world.x, world.y, world.z
+  self.surfaceId = sample.surfaceId
+  local plate = self.currentMap.terrain:plate(sample.surfaceId)
+  self.committedSourceCellKey = plate and plate.cellKey or nil
+  self.committedSourceSurfaceId = plate and plate.sourceSurfaceId or nil
+  self.previousWorldX, self.previousWorldY, self.previousWorldZ = self.worldX, self.worldY, self.worldZ
+  self.motion = "idle"
+  self.progressTicks = 0
+  self.from, self.to = nil, nil
+  self._scriptedMotion = nil
+  self._transport = nil
+end
+
+-- Restore the captured anchor exactly. A cancellation after the lease already
+-- committed is a clean no-op rather than a second restoration.
+function FieldPlayer:cancelTransport()
+  local lease = self._transport
+  if lease == nil then
+    return
+  end
+  self._transport = nil
+  self.fieldX, self.fieldZ = lease.fieldX, lease.fieldZ
+  self.localX, self.localZ = lease.localX, lease.localZ
+  self.worldX, self.worldY, self.worldZ = lease.worldX, lease.worldY, lease.worldZ
+  self.surfaceId = lease.surfaceId
+  self.committedSourceCellKey = lease.committedSourceCellKey
+  self.committedSourceSurfaceId = lease.committedSourceSurfaceId
+  self.previousWorldX, self.previousWorldY, self.previousWorldZ = lease.worldX, lease.worldY, lease.worldZ
+  self.motion = "idle"
+  self.progressTicks = 0
+  self.from, self.to = nil, nil
+  self._scriptedMotion = nil
 end
 
 function FieldPlayer:clearGesturePresentation()
@@ -1335,9 +1905,7 @@ function FieldPlayer:advanceScriptedAction(progressTicks, durationTicks)
     self.worldX = self.from.worldX + (self.to.worldX - self.from.worldX) * t
     self.worldZ = self.from.worldZ + (self.to.worldZ - self.from.worldZ) * t
     local baseY = self.from.worldY + (self.to.worldY - self.from.worldY) * t
-    local MovementCalibration = require("libs.hgss.src.script.tasks.MovementCalibration")
-    local offset = MovementCalibration.jumpOffsetAt(m, progressTicks, durationTicks)
-    self.worldY = baseY + offset
+    self.worldY = baseY + self:jumpLift()
   elseif m.action == "walk_in_place" or m.action == "delay" or m.action == "emote" or m.action == "gesture" then
     self.worldX = self.from.worldX
     self.worldY = self.from.worldY
@@ -1389,7 +1957,6 @@ function FieldPlayer:commitScriptedAction()
   self.progressTicks = 0
   self.from, self.to = nil, nil
   self._scriptedMotion = nil
-  self.previousWorldX, self.previousWorldY, self.previousWorldZ = self.worldX, self.worldY, self.worldZ
 end
 
 function FieldPlayer:cancelScriptedMovement()
@@ -1416,8 +1983,8 @@ function FieldPlayer:cancelScriptedMovement()
   self.previousWorldX, self.previousWorldY, self.previousWorldZ = self.worldX, self.worldY, self.worldZ
 end
 
----@param out { locomotionActive: boolean, gesturePose: string?, gestureTick: integer?, gestureOffsetY: number, ordinaryStepSpeed: "normal"|"run"|nil, scriptedPoseDelta: integer? }
----@return { locomotionActive: boolean, gesturePose: string?, gestureTick: integer?, gestureOffsetY: number, ordinaryStepSpeed: "normal"|"run"|nil, scriptedPoseDelta: integer? }
+---@param out { locomotionActive: boolean, gesturePose: string?, gestureTick: integer?, gestureOffsetY: number, ordinaryStepSpeed: "normal"|"run"|nil, scriptedPoseDelta: integer?, ordinaryPoseDelta: integer?, animationFrozen: boolean }
+---@return { locomotionActive: boolean, gesturePose: string?, gestureTick: integer?, gestureOffsetY: number, ordinaryStepSpeed: "normal"|"run"|nil, scriptedPoseDelta: integer?, ordinaryPoseDelta: integer?, animationFrozen: boolean }
 function FieldPlayer:presentationStateInto(out)
   assert(type(out) == "table", "presentation state output required")
   local scripted = self._scriptedMotion
@@ -1426,10 +1993,12 @@ function FieldPlayer:presentationStateInto(out)
     local action = scripted.action
     locomotionActive = action == "walk" or action == "walk_in_place" or action == "jump" or action == "traverse"
   else
-    locomotionActive = self.motion == "walking" or self.motion == "jumping"
+    locomotionActive = self.motion == "walking"
+      or self.motion == "jumping"
+      or (self._bumpTicks ~= nil and self._bumpTicks <= FieldPlayer.WALL_BUMP_TICKS)
   end
   local ordinaryStepSpeed
-  if self.motion == "walking" and scripted == nil then
+  if self.motion == "walking" and scripted == nil and self._bikeStepSpeed == nil and not self._slideStep then
     local transaction = assert(self._movementTransaction, "ordinary step requires a movement transaction")
     assert(transaction.speed == "normal" or transaction.speed == "run", "ordinary step has unsupported speed")
     ordinaryStepSpeed = transaction.speed
@@ -1440,6 +2009,8 @@ function FieldPlayer:presentationStateInto(out)
   out.gestureOffsetY = self._gestureOffsetY
   out.ordinaryStepSpeed = ordinaryStepSpeed
   out.scriptedPoseDelta = self._scriptedPoseDelta
+  out.ordinaryPoseDelta = self._ordinaryPoseDelta
+  out.animationFrozen = self._slideStep
   return out
 end
 

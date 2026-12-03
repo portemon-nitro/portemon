@@ -1,10 +1,13 @@
--- Source trigger raisers behind the thirteen retail trigger slots:
--- each names the field-side detector that must raise the flag and
--- fails loudly until that detector exists. The flag mechanics
+-- Source trigger raisers behind the retail trigger slots whose
+-- detectors are still missing (the Bike Shop's slot 2 is raised by
+-- FieldRuntime): each names the field-side detector that must raise the
+-- flag and fails loudly until that detector exists. The flag mechanics
 -- (state.setTrigger) already exist; these are the missing call sites.
 -- When a detector is implemented, its function gains its parameters,
 -- performs the detection, and raises its flag instead of failing; the
--- function then moves to its detecting owner.
+-- function then moves to its detecting owner. The Day-Care egg call
+-- (slot 5) already lives with its detector: the Day Care step check
+-- raises it, and the Day-Care Man's own script clears it.
 
 local Errors = require("libs.errors.src.Errors")
 local ScriptErrors = require("libs.script.src.errors")
@@ -34,11 +37,6 @@ function PhoneTriggerSources.elmPokerus()
   missingDetector(1, "field-events", "the pokerus spread check")
 end
 
--- Bike-shop step counting raises slot 2 (Bike 85).
-function PhoneTriggerSources.bikeShopSteps()
-  missingDetector(2, "field-events", "the bike-shop step count")
-end
-
 -- A full Bill PC raises slot 3 (Bill 93).
 function PhoneTriggerSources.billPcFull()
   missingDetector(3, "pc", "a full Bill PC")
@@ -47,11 +45,6 @@ end
 -- Oak dex progress raises slot 4 (Oak dynamic).
 function PhoneTriggerSources.oakDexProgress()
   missingDetector(4, "dex", "an Oak dex progress milestone")
-end
-
--- A day-care egg raises slot 5 (Day-Care Man dynamic).
-function PhoneTriggerSources.daycareEgg()
-  missingDetector(5, "daycare", "a day-care egg")
 end
 
 -- The next safari test raises slot 6 (Baoba dynamic).

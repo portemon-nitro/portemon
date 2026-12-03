@@ -223,6 +223,18 @@ local function captureRuntime(overrides)
         return require("libs.mons.src.MonsSave").empty(7)
       end,
     },
+    hallOfFame = require("libs.hgss.src.save.HallOfFameState").empty(),
+    daycare = {
+      -- The capture boundary denies a claimed hatch, so the fixture answers the
+      -- one custody question the coordinator asks before it composes a record.
+      activeHatch = function()
+        return nil
+      end,
+      capture = function()
+        return require("libs.hgss.src.save.DaycareState").initial()
+      end,
+    },
+    battlePoints = require("libs.hgss.src.save.BattlePointsState").new(),
     mailbox = require("libs.hgss.src.save.Mailbox").new(),
     photoAlbum = require("libs.hgss.src.save.PhotoAlbum").new(),
     sysInfo = require("libs.hgss.src.save.SysInfoState").new(require("libs.hgss.src.save.SysInfoState").empty()),
@@ -274,6 +286,21 @@ local function captureRuntime(overrides)
   if runtime.saveCoordinator == nil then
     runtime.saveCoordinator = FieldSaveCoordinator.new(runtime)
   end
+  -- The capture boundary also composes the gym mechanism union and the
+  -- follower inhibit bit, so the fixture answers both like production does.
+  if runtime.gymMechanism == nil then
+    local FollowingMonState = require("libs.hgss.src.save.FollowingMonState")
+    local GymMechanismState = require("libs.hgss.src.field.GymMechanismState")
+    runtime.followingMonState = FollowingMonState.new()
+    runtime.gymMechanism = {
+      isStableForSave = function()
+        return true
+      end,
+      capture = function()
+        return GymMechanismState.restore(nil):capture()
+      end,
+    }
+  end
   return runtime
 end
 
@@ -310,10 +337,11 @@ function T.captureGameSave_returns_an_owner_produced_snapshot_without_storage_io
   Assert.equal(valid.mons.schema, "g4-mons-save-v3", "every save captures the mons bucket")
   Assert.equal(valid.bag.schema, "hgss-bag-v1", "every save captures the bag bucket")
   Assert.equal(valid.fashionCase.counts[1], 1, "every save captures Fashion Case quantities")
-  Assert.equal(valid.encounters.schema, "hgss-encounter-v1", "every save captures the encounter bucket")
+  Assert.equal(valid.encounters.schema, "hgss-encounter-v2", "every save captures the encounter bucket")
   Assert.deepEqual(valid.fieldPoison, FieldPoisonSave.initial(), "every save captures the poison counter")
   Assert.equal(valid.pokedex.schema, "hgss-pokedex-v2", "every save captures the dex bucket")
-  Assert.equal(valid.gameStats.schema, "hgss-stats-v2", "every save captures the stats bucket")
+  Assert.equal(valid.gameStats.schema, GameStatsSave.SCHEMA, "every save captures the stats bucket")
+  Assert.equal(valid.daycare.schema, "hgss-daycare-v1", "every save captures the Day Care bucket")
   Assert.equal(valid.pokegear.schema, "hgss-pokegear-v2", "every save captures the companion bucket")
   Assert.equal(valid.easyChat.schema, "hgss-easy-chat-v1", "every save captures the word bucket")
   Assert.equal(scriptCaptureCalls, 1)
@@ -400,6 +428,7 @@ function T.warp_completion_does_not_request_an_implicit_save()
       setBattleActive = function() end,
     },
     transition = {
+      beginHostUpdate = function() end,
       error = nil,
       phase = "idle",
       updateSourceFrame = function() end,
@@ -562,6 +591,13 @@ end
 
 function T.constructor_applies_defaults_and_keeps_injected_identities()
   local originalLoad = FieldRuntime._load
+  local RepoFs = require("libs.storage.src.RepoFs")
+  local originalRepoFsNew = RepoFs.new
+  local repoFsCalls = {}
+  RepoFs.new = function(root, sourceFs)
+    repoFsCalls[#repoFsCalls + 1] = { root = root, sourceFs = sourceFs }
+    return originalRepoFsNew(root, sourceFs)
+  end
   FieldRuntime._load = function() end
   local function validEntry()
     return {
@@ -598,6 +634,13 @@ function T.constructor_applies_defaults_and_keeps_injected_identities()
     Assert.equal(defaulted.viewportHeight, WindowConfig.REFERENCE_HEIGHT)
     Assert.equal(defaulted.presentation, false)
     Assert.notNil(defaulted.overrideFs)
+    Assert.equal(#repoFsCalls, 1, "the default repository reader is constructed once")
+    Assert.equal(repoFsCalls[1].root, love.filesystem.getSourceBaseDirectory())
+    Assert.equal(
+      repoFsCalls[1].sourceFs,
+      love.filesystem,
+      "archived overrides read through the native source filesystem"
+    )
     Assert.isNil(defaulted.saveValidation)
     Assert.notNil(defaulted.localClock)
     Assert.notNil(defaulted.fieldPixelScale)
@@ -613,6 +656,7 @@ function T.constructor_applies_defaults_and_keeps_injected_identities()
       presentation = true,
     })
     Assert.equal(injected.overrideFs, overrideFs)
+    Assert.equal(#repoFsCalls, 1, "an explicit override bypasses the default repository reader")
     Assert.equal(injected.localClock, localClock)
     Assert.equal(injected.viewportWidth, 800)
     Assert.equal(injected.viewportHeight, 600)
@@ -629,6 +673,7 @@ function T.constructor_applies_defaults_and_keeps_injected_identities()
     end, "a game with a blank version must fail construction")
   end, debug.traceback)
   FieldRuntime._load = originalLoad
+  RepoFs.new = originalRepoFsNew
   if not ok then
     error(err, 0)
   end
@@ -831,6 +876,12 @@ local function statsBucket(uniqueCaught, uniqueTotal, score)
     uniqueTotal = uniqueTotal,
     score = score,
     mailWritten = 0,
+    stepsBiked = 0,
+    leagueWins = 0,
+    daycareDeposits = 0,
+    eggsHatched = 0,
+    battlePointsReceived = 0,
+    battlePointsSpent = 0,
   }
 end
 

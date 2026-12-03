@@ -3,15 +3,18 @@
 -- wrapper borrows everything, publishes reorders through the owned
 -- preparation path, and returns the displayed member on close.
 
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local Assert = require("tests.support.Assert")
 local CatalogFixture = require("libs.mons.tests.catalog_fixture")
 local FakeGraphics = require("tests.support.FakeGraphics")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
+local FieldStatePresentationFixture = require("tests.support.FieldStatePresentationFixture")
 local Lcrng = require("libs.mons.src.gen4.Lcrng")
 local MonsSave = require("libs.mons.src.MonsSave")
 local Party = require("libs.mons.src.Party")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local SummaryAcceptanceFixture = require("tests.support.SummaryAcceptanceFixture")
+local FakePreparationQueue = require("tests.support.FakePreparationQueue")
 local SummaryModel = require("libs.hgss.src.ui.SummaryModel")
 local SummaryPresentationFixture = require("tests.support.SummaryPresentationFixture")
 local MonCache = require("libs.assets.src.MonCache")
@@ -345,7 +348,7 @@ function T.preparation_demand_carries_exact_roster_portrait_selectors()
     Assert.isNil(seen[path], "chrome paths stay deduplicated: " .. path)
     seen[path] = true
   end
-  local ballVisual = "assets/generated/summary/syn-ball-poke-ball.png"
+  local ballVisual = "assets/generated/summary/syn-ball-poke-ball.g4im"
   Assert.isTrue(seen[ballVisual] == true, "roster demand covers the party ball visual")
   state:dispose()
 end
@@ -377,7 +380,7 @@ function T.egg_only_demand_carries_no_portrait_selector()
   local eggChrome = assert(demand.chrome, "egg demand carries its chrome paths")
   Assert.deepEqual(
     eggChrome,
-    { "assets/generated/summary/syn-ball-poke-ball.png" },
+    { "assets/generated/summary/syn-ball-poke-ball.g4im" },
     "egg demand names only its ball visual"
   )
   state:dispose()
@@ -567,7 +570,7 @@ local function openProductionPartyFlow(versionId, summaryManifest)
   SummaryAcceptanceFixture.gift(service, "TOTODILE", 12)
   local context = SummaryAcceptanceFixture.displayContext(summaryManifest, service:partyCount())
   local bag = HgssBagService.new({ catalog = ItemFixture.makeCatalog() })
-  local effects = {}
+  local effects = FieldStatePresentationFixture.runtimeEffectAssets().effects
   local leases = 0
   local Mailbox = require("libs.hgss.src.save.Mailbox")
   local MailActions = require("libs.hgss.src.field.MailActions")
@@ -576,6 +579,12 @@ local function openProductionPartyFlow(versionId, summaryManifest)
   local pcManifest = PcPresentationFixture.manifest()
   local mailActions = MailActions.new({ mons = service, mailbox = mailbox, bag = bag, manifest = pcManifest })
   local flow = PartyMenuFlow.new({
+    evolutionWorld = function()
+      return nil
+    end,
+    makeEvolutionScene = function()
+      error("this test opens no evolution scene", 0)
+    end,
     root = "party",
     mons = service,
     bag = bag,
@@ -597,7 +606,7 @@ local function openProductionPartyFlow(versionId, summaryManifest)
     },
     assets = {
       bagManifest = {},
-      partyManifest = PartyCache.loadManifest(CacheFs.forVersion(versionId)),
+      partyManifest = PartyCache.loadManifest(GeneratedCacheFixture.reader(versionId)),
       summaryManifest = summaryManifest,
       uiManifest = FieldUiFixture.manifest(),
       monCatalog = {
@@ -631,6 +640,12 @@ local function openProductionPartyFlow(versionId, summaryManifest)
     end,
   })
   local flow = PartyMenuFlow.new({
+    evolutionWorld = function()
+      return nil
+    end,
+    makeEvolutionScene = function()
+      error("this test opens no evolution scene", 0)
+    end,
     root = "party",
     mons = service,
     bag = bag,
@@ -652,7 +667,7 @@ local function openProductionPartyFlow(versionId, summaryManifest)
     },
     assets = {
       bagManifest = {},
-      partyManifest = PartyCache.loadManifest(CacheFs.forVersion(versionId)),
+      partyManifest = PartyCache.loadManifest(GeneratedCacheFixture.reader(versionId)),
       summaryManifest = summaryManifest,
       uiManifest = FieldUiFixture.manifest(),
       monCatalog = {
@@ -997,7 +1012,7 @@ end
 local function fprRuntime(versionId)
   local CacheFs = require("libs.storage.src.CacheFs")
   local runtime = {
-    cacheFs = CacheFs.forVersion(versionId),
+    cacheFs = GeneratedCacheFixture.reader(versionId),
     uiManifest = FieldUiFixture.manifest(),
     playerData = { options = { textFrame = 0 } },
     windowStyles = {},
@@ -1006,7 +1021,7 @@ local function fprRuntime(versionId)
       effects = { surf_attachment = { presentation = {}, model = {} } },
     },
     fieldEmoteModels = {},
-    fieldEffectAssets = {},
+    fieldEffectAssets = FieldStatePresentationFixture.runtimeEffectAssets(),
     fieldTerrainEffectController = {
       setModelFactory = function(_, _) end,
     },
@@ -1016,6 +1031,16 @@ local function fprRuntime(versionId)
   -- rig-owned bundles: the sized pool keeps real consumers (mart chrome
   -- reads dimensions off borrows) honest without staging anything.
   runtime.imageAssets = SummaryAcceptanceFixture.sizedImagePool()
+  runtime.assetPreparation = FakePreparationQueue.new()
+  -- The bag hero borrows the selected decoded owner for the leases it takes
+  -- back from the preparation worker; the stub pair keeps that capability
+  -- present without a second CPU owner beside the injected worker double.
+  runtime.decoded = {
+    returnLease = function()
+      return true
+    end,
+    trim = function() end,
+  }
   runtime.derivedAssets = {}
   runtime.bindPartyIconPreparation = function(_, _, _)
     return 1
@@ -1034,6 +1059,25 @@ local function fprRuntime(versionId)
     local current = runtime._summaryPreparation
     if current ~= nil and current.id == binding then
       runtime._summaryPreparation = nil
+    end
+  end
+  -- The recording care seam mirrors the production runtime binding: one live
+  -- acquire callback with an identity, removed only by its own identity so a
+  -- stale unbind can never drop a replacement owner.
+  runtime.careBindCalls = 0
+  runtime.careUnbindCalls = {}
+  runtime.bindPokemonCarePresentation = function(_, acquire)
+    assert(type(acquire) == "function", "care presentation binding requires its acquire function")
+    assert(runtime._pokemonCarePresentation == nil, "one care presentation binding owns the presented lifetime")
+    runtime.careBindCalls = runtime.careBindCalls + 1
+    runtime._pokemonCarePresentation = { id = runtime.careBindCalls, acquire = acquire }
+    return runtime._pokemonCarePresentation.id
+  end
+  runtime.unbindPokemonCarePresentation = function(_, binding)
+    runtime.careUnbindCalls[#runtime.careUnbindCalls + 1] = binding
+    local current = runtime._pokemonCarePresentation
+    if current ~= nil and current.id == binding then
+      runtime._pokemonCarePresentation = nil
     end
   end
   -- The recording pokedex seam mirrors the production runtime binding:
@@ -1106,9 +1150,15 @@ local function withRealPresenters(versionId, graphics, callback)
   package.loaded[FPR_MODULE] = nil
   local savedLove = rawget(_G, "love")
   -- Presentation construction reads manifests through the real filesystem
-  -- backend; only graphics stay doubled. Compressed derived files decode
-  -- through the host data module, so it stays real as well.
-  rawset(_G, "love", { graphics = graphics, filesystem = savedLove.filesystem, data = savedLove.data })
+  -- backend and realizes G4IM pixels through the real image/data host; only
+  -- graphics stay doubled. Compressed derived files decode through the host
+  -- data module, so it stays real as well.
+  rawset(_G, "love", {
+    graphics = graphics,
+    filesystem = savedLove.filesystem,
+    image = savedLove.image,
+    data = savedLove.data,
+  })
   local ok, err = pcall(function()
     local FieldPresentationResources = require(FPR_MODULE)
     local resources = FieldPresentationResources.new(fprRuntime(versionId))

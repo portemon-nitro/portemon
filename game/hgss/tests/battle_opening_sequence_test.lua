@@ -288,11 +288,7 @@ function T.trainer_player_throw_draws_from_the_backpic_anchor_and_ticks_the_thro
   Assert.isTrue(#cells >= 3, "the release ticks the source throw cycle through multiple cells")
   for position, key in ipairs(cells) do
     local cell = (position - 1) % #THROW_DURATIONS
-    Assert.equal(
-      key,
-      "battle-ball:POKE_BALL:" .. tostring(cell),
-      "the trainer's throw walks its source cells in order"
-    )
+    Assert.equal(key, "battle-ball:POKE_BALL:" .. tostring(cell), "the trainer's throw walks its source cells in order")
   end
 end
 
@@ -341,7 +337,7 @@ function T.trainer_foe_ball_opens_with_the_source_cell_and_flash()
     local ball = timeline:openingPresentation().ballThrow
     if type(ball) == "table" and ball.visible == true and ball.x == 192 and ball.y == 86 then
       keys[#keys + 1] = ball.drawableKey
-      flashes[#flashes + 1] = ball.paletteFlash
+      flashes[#keys] = ball.paletteFlash
     end
     if timeline:settled() then
       break
@@ -374,6 +370,14 @@ function T.trainer_foe_ball_opens_with_the_source_cell_and_flash()
     end
   end
   Assert.isTrue(forced > 1, "the opened-halves cell stays through the ball task")
+  -- The mode-0 ball task runs its in-place frames plus its open; the
+  -- tick it ends on retires the sprite, which stays gone after the mon
+  -- appears.
+  Assert.equal(
+    #keys,
+    BattleTimelineCore.BALL_IN_PLACE_ARC_TICKS + BattleTimelineCore.THROW_OPEN_TICKS - 1,
+    "the foe trainer's ball disappears when its ball task ends"
+  )
   Assert.equal(peakFlash, BattleTimelineCore.BALL_FLASH_FULL, "the opened cell blends to source white")
   local foeBurst = false
   for _, start in ipairs(timeline:takeBallParticleStarts()) do
@@ -531,6 +535,51 @@ function T.trainer_doubles_foe_send_out_batches_behind_one_settle()
     waits[1].duration + visualTicks,
     112,
     "the settle keeps 112 minus the batched visuals, so the boxes land on the retail tick"
+  )
+end
+
+-- GetEncounterMessage/GetFirstSendOutMessage: two foe trainers (tag or
+-- multi) print msg 992 and msg 991, each battler beside its own trainer;
+-- one trainer fielding a double keeps msg 969 and msg 973.
+function T.trainer_pair_openings_name_each_trainer_beside_its_battler()
+  local function lines(view)
+    local timeline = BattleTimelineFixture.new({})
+    timeline:reset(view)
+    timeline:intro(view, false)
+    local challenged, sentOut = nil, nil
+    for _, cue in ipairs(queued(timeline)) do
+      if cue.kind == "message" and type(cue.text) == "string" then
+        if cue.text:find("challenged") ~= nil or cue.text:find("wants to battle") ~= nil then
+          challenged = cue.text
+        elseif cue.text:find("FOE2") ~= nil then
+          sentOut = cue.text
+        end
+      end
+    end
+    return assert(challenged, "the opening prints its encounter line"), assert(sentOut, "the foes are sent out")
+  end
+  local pairChallenge, pairSendOut = lines(doublesView(2, 1))
+  Assert.isTrue(
+    pairChallenge:find("You are challenged by", 1, true) ~= nil
+      and pairChallenge:find("JOEY", 1, true) ~= nil
+      and pairChallenge:find("ARNIE", 1, true) ~= nil,
+    "msg 992 names both trainers: " .. pairChallenge
+  )
+  local joey, foe = pairSendOut:find("JOEY", 1, true), pairSendOut:find("FOE", 1, true)
+  local arnie, foe2 = pairSendOut:find("ARNIE", 1, true), pairSendOut:find("FOE2", 1, true)
+  Assert.isTrue(
+    joey ~= nil and arnie ~= nil and joey < foe and foe < arnie and arnie < foe2,
+    "msg 991 pairs each trainer with its own battler: " .. pairSendOut
+  )
+
+  local single = doublesView(2, 1)
+  single.foeTrainers[2] = nil
+  single.foes[2].participant = 3
+  local soloChallenge, soloSendOut = lines(single)
+  Assert.isTrue(soloChallenge:find("ARNIE", 1, true) == nil, "msg 969 names the lone trainer: " .. soloChallenge)
+  Assert.isTrue(
+    soloSendOut:find("JOEY", 1, true) ~= nil and soloSendOut:find(" and ", 1, true) ~= nil,
+    "msg 973 sends both battlers out for the lone trainer: " .. soloSendOut
   )
 end
 

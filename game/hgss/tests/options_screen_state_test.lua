@@ -1,10 +1,10 @@
--- Headless contract for the scrolling Options application: seven ordered
+-- Headless contract for the scrolling Options application: eleven ordered
 -- rows with deterministic focus/scroll/edit behavior, the staged legacy
--- Slow draft, the prepare-then-commit-volume-then-apply confirmation
--- order, reversible previews, and exactly-once terminal results. No love,
--- no graphics, no ROM; collaborators are deterministic fakes at the true
--- host boundaries (storage-backed volume port, channel-mode sink, player
--- validation closure, sound effects).
+-- Slow draft, the prepare-then-commit-device-record-then-apply
+-- confirmation order, reversible previews, and exactly-once terminal
+-- results. No love, graphics, or ROM; collaborators are deterministic
+-- fakes at the true host boundaries (installation-wide device port,
+-- channel-mode sink, player validation closure, sound effects).
 
 local Assert = require("tests.support.Assert")
 
@@ -42,39 +42,56 @@ local function canonicalOptions(overrides)
   return base
 end
 
--- The injected volume port mirrors the AudioPreferences shape: read is the
--- committed percent, preview changes only audible gain, commit publishes
--- and may fail at the storage boundary, restore reapplies the committed
--- gain. Failures are injected per test.
-local function fakeAudioPort(committed)
+-- The injected device port mirrors the DevicePreferences shape: current is
+-- the committed snapshot, previewVolume changes only audible gain, commit
+-- publishes the whole record and may fail at the storage boundary, restore
+-- reapplies the committed gain. `read` reports the committed percent for
+-- volume assertions. Failures are injected per test.
+local function fakeDevicePort(device)
+  device = device or {}
+  local vibration = false
+  if device.vibration ~= nil then
+    vibration = device.vibration
+  end
+  local settings = {
+    schema = "portemon-device-preferences-v1",
+    volumePercent = device.volumePercent == nil and 80 or device.volumePercent,
+    touchMode = device.touchMode or "tap",
+    shortcuts = device.shortcuts or "auto",
+    vibration = vibration,
+    gamepadLayout = device.gamepadLayout or "auto",
+  }
   local port = {
-    _committed = committed,
-    _audible = committed,
     previews = 0,
     commits = 0,
     restores = 0,
     failNextCommit = nil,
   }
+  function port.current()
+    return settings
+  end
   function port.read()
-    return port._committed
+    return settings.volumePercent
   end
-  function port.preview(percent)
+  function port.previewVolume(_)
     port.previews = port.previews + 1
-    port._audible = percent
   end
-  function port.commit(percent)
+  function port.commit(candidate)
     port.commits = port.commits + 1
     if port.failNextCommit ~= nil then
       local failure = port.failNextCommit
       port.failNextCommit = nil
       error(failure, 0)
     end
-    port._committed = percent
-    port._audible = percent
+    local published = {}
+    for key, value in pairs(candidate) do
+      published[key] = value
+    end
+    published.schema = "portemon-device-preferences-v1"
+    settings = published
   end
   function port.restore()
     port.restores = port.restores + 1
-    port._audible = port._committed
   end
   return port
 end
@@ -150,7 +167,7 @@ local function openMenu(opts)
   opts = opts or {}
   local State = stateModule()
   local prepare, applied, candidate, rolledBack = fakePrepare()
-  local port = fakeAudioPort(opts.volume == nil and 80 or opts.volume)
+  local port = fakeDevicePort({ volumePercent = opts.volume })
   if opts.failCommit ~= nil then
     port.failNextCommit = opts.failCommit
   end
@@ -158,9 +175,8 @@ local function openMenu(opts)
   local channels = {}
   local state = State.new({
     playerOptions = canonicalOptions(opts.playerOptions),
-    volume = port:read(),
     preparePlayerOptions = opts.prepare == nil and prepare or opts.prepare,
-    audioPreferences = port,
+    devicePreferences = port,
     applyChannelMode = function(mode)
       channels[#channels + 1] = mode
     end,
@@ -232,7 +248,7 @@ local function openPresentedMenu(opts)
   opts = opts or {}
   local State = stateModule()
   local prepare, applied, candidate = fakePrepare()
-  local port = fakeAudioPort(opts.volume == nil and 80 or opts.volume)
+  local port = fakeDevicePort({ volumePercent = opts.volume })
   local played, effect = fakeEffects()
   local channels = {}
   local measurement = opts.measurement
@@ -246,9 +262,8 @@ local function openPresentedMenu(opts)
   local presentationPort = fakePresentationPort()
   local state = State.new({
     playerOptions = canonicalOptions(opts.playerOptions),
-    volume = port:read(),
     preparePlayerOptions = prepare,
-    audioPreferences = port,
+    devicePreferences = port,
     applyChannelMode = function(mode)
       channels[#channels + 1] = mode
     end,
@@ -311,10 +326,10 @@ local function findLogicalForListGap(Interface, content)
   error("no empty list gap is published", 0)
 end
 
-function T.tests.seven_rows_publish_in_order_with_footer_actions()
+function T.tests.eleven_rows_publish_in_order_with_footer_actions()
   local opened = openMenu()
   local status = opened.state:status()
-  Assert.equal(#status.rows, 7, "exactly seven settings publish")
+  Assert.equal(#status.rows, 11, "exactly eleven settings publish")
   local ids = {}
   for _, row in ipairs(status.rows) do
     ids[#ids + 1] = row.id
@@ -325,8 +340,12 @@ function T.tests.seven_rows_publish_in_order_with_footer_actions()
     "battleStyle",
     "battleSpeed",
     "soundMode",
-    "volume",
     "textFrame",
+    "touchMode",
+    "shortcuts",
+    "vibration",
+    "gamepadLayout",
+    "volume",
   }, "rows keep their stable order")
   Assert.isTrue(status.footer ~= nil and status.footer.confirm ~= nil, "the footer carries confirm")
   Assert.isTrue(status.footer.quit ~= nil, "the footer carries quit")
@@ -373,12 +392,16 @@ function T.tests.focus_graph_reaches_footer_and_returns()
     state:updateFixed({ { type = "navigate", direction = "down" } })
   end
   Assert.equal(state:status().focusId, "battleSpeed", "down walks the fixed row order")
-  for _ = 1, 3 do
+  for _ = 1, 2 do
     state:updateFixed({ { type = "navigate", direction = "down" } })
   end
-  Assert.equal(state:status().focusId, "textFrame", "downs from battle speed reach the closing frame")
+  Assert.equal(state:status().focusId, "textFrame", "downs from battle speed reach the frame row")
+  for _, rowId in ipairs({ "touchMode", "shortcuts", "vibration", "gamepadLayout", "volume" }) do
+    state:updateFixed({ { type = "navigate", direction = "down" } })
+    Assert.equal(state:status().focusId, rowId, "focus walks the device group in catalogue order")
+  end
   state:updateFixed({ { type = "navigate", direction = "down" } })
-  Assert.equal(state:status().focusId, "confirm", "down from the frame reaches confirm")
+  Assert.equal(state:status().focusId, "confirm", "down from the last row reaches confirm")
   state:updateFixed({ { type = "navigate", direction = "right" } })
   Assert.equal(state:status().focusId, "quit", "footer right selects quit")
   state:updateFixed({ { type = "navigate", direction = "right" } })
@@ -386,7 +409,7 @@ function T.tests.focus_graph_reaches_footer_and_returns()
   state:updateFixed({ { type = "navigate", direction = "left" } })
   Assert.equal(state:status().focusId, "confirm", "footer left selects confirm")
   state:updateFixed({ { type = "navigate", direction = "up" } })
-  Assert.equal(state:status().focusId, "textFrame", "up from either footer reaches the frame")
+  Assert.equal(state:status().focusId, "volume", "up from either footer reaches the last row")
   state:updateFixed({ { type = "navigate", direction = "down" } })
   state:updateFixed({ { type = "navigate", direction = "down" } })
   Assert.equal(state:status().focusId, "textSpeed", "down from the footer wraps to the first row")
@@ -430,10 +453,10 @@ function T.tests.volume_spans_zero_to_one_hundred_with_one_percent_stops()
   Assert.equal(row.valueCount, 101, "volume offers one-percent stops")
   Assert.equal(row.value, 80, "the draft opens at the committed volume")
   Assert.equal(opened.state:status().focusId, "textSpeed", "edits start on the first row")
-  for _ = 1, 5 do
+  for _ = 1, 10 do
     opened.state:updateFixed({ { type = "navigate", direction = "down" } })
   end
-  Assert.equal(opened.state:status().focusId, "volume", "five downs reach the volume row")
+  Assert.equal(opened.state:status().focusId, "volume", "ten downs reach the volume row")
   for _ = 1, 200 do
     opened.state:updateFixed({ { type = "navigate", direction = "right" } })
   end
@@ -497,9 +520,9 @@ function T.tests.confirm_follows_prepare_commit_then_apply()
   local order = {}
   local port = opened.port
   local realCommit = port.commit
-  port.commit = function(percent)
+  port.commit = function(candidate)
     order[#order + 1] = "commit"
-    return realCommit(percent)
+    return realCommit(candidate)
   end
   local realPrepare = opened.state._preparePlayerOptions
   opened.state._preparePlayerOptions = function(values)
@@ -524,10 +547,10 @@ end
 function T.tests.confirm_publishes_an_edited_volume_once()
   local opened = openMenu({ volume = 80 })
   local state = opened.state
-  for _ = 1, 5 do
+  for _ = 1, 10 do
     state:updateFixed({ { type = "navigate", direction = "down" } })
   end
-  Assert.equal(state:status().focusId, "volume", "five downs reach the volume row")
+  Assert.equal(state:status().focusId, "volume", "ten downs reach the volume row")
   state:updateFixed({ { type = "navigate", direction = "right" } })
   state:updateFixed({ { type = "activate", id = "confirm" } })
   Assert.deepEqual(state:takeResult(), { kind = "close" }, "confirm closes once")
@@ -539,10 +562,10 @@ function T.tests.failed_volume_commit_keeps_menu_open_with_draft_and_baseline()
   local opened = openMenu({ failCommit = "SAVE_WRITE_FAILED: disk is full" })
   local state = opened.state
   state:updateFixed({ { type = "navigate", direction = "left" } })
-  for _ = 1, 5 do
+  for _ = 1, 10 do
     state:updateFixed({ { type = "navigate", direction = "down" } })
   end
-  Assert.equal(state:status().focusId, "volume", "five downs reach the volume row")
+  Assert.equal(state:status().focusId, "volume", "ten downs reach the volume row")
   state:updateFixed({ { type = "navigate", direction = "right" } })
   Assert.equal(state:status().dirty, true, "the draft carries the staged edits")
   state:updateFixed({ { type = "activate", id = "confirm" } })
@@ -623,9 +646,13 @@ function T.tests.scroll_moves_list_without_editing_values_or_focus()
     "battleStyle",
     "battleSpeed",
     "soundMode",
-    "volume",
     "textFrame",
-  }, "the interface row order is the seven-setting order")
+    "touchMode",
+    "shortcuts",
+    "vibration",
+    "gamepadLayout",
+    "volume",
+  }, "the interface row order is the eleven-setting order")
   local before = rowById(state:status(), "textSpeed").value
   state:updateFixed({ { type = "scroll", delta = 48 } })
   Assert.isTrue(state:status().scrollOffset > 0, "wheel input scrolls the list")
@@ -699,15 +726,22 @@ end
 function T.tests.slider_capture_survives_wheel_while_row_presses_disarm()
   local opened = openMenu()
   local state = opened.state
-  for _ = 1, 6 do
+  for _ = 1, 5 do
     state:updateFixed({ { type = "navigate", direction = "down" } })
   end
-  Assert.equal(state:status().focusId, "textFrame", "six downs reach the closing frame")
+  Assert.equal(state:status().focusId, "textFrame", "five downs reach the frame row")
+  Assert.isTrue(state:status().scrollOffset > 0, "focusing the frame row scrolls it into view")
+  for _ = 1, 5 do
+    state:updateFixed({ { type = "navigate", direction = "down" } })
+  end
+  Assert.equal(state:status().focusId, "volume", "downs through the device group reach the volume row")
   local settled = state:status().scrollOffset
-  Assert.isTrue(settled > 0, "focusing the frame row scrolls it into view")
+  Assert.isTrue(settled > 0, "focusing the volume row scrolls it into view")
   state:updateFixed({ { type = "navigate", direction = "up" } })
-  Assert.equal(state:status().focusId, "volume", "one up returns to the volume row")
+  Assert.equal(state:status().focusId, "gamepadLayout", "one up returns to the controller-family row")
   Assert.equal(state:status().scrollOffset, settled, "revealing an earlier row keeps the scrolled list")
+  state:updateFixed({ { type = "navigate", direction = "down" } })
+  Assert.equal(state:status().focusId, "volume", "one down returns to the volume row")
   state:updateFixed({
     { type = "slider-set", row = "volume", index = 42 },
   })
@@ -720,6 +754,7 @@ function T.tests.slider_capture_survives_wheel_while_row_presses_disarm()
   state:updateFixed({
     { type = "pointer_up", pointerId = "touch:0", hit = { target = "volume", control = "thumb", index = 42 } },
   })
+
   Assert.isNil(state:takeResult(), "releasing the slider closes nothing")
   state:updateFixed({ { type = "pointer_cancel" } })
   Assert.equal(rowById(state:status(), "volume").value, 41, "cancellation keeps the last valid draft value")
@@ -792,15 +827,22 @@ function T.tests.presented_slider_list_and_capture_identity()
   local Interface = interfaceModule()
   local opened = openPresentedMenu()
   local state = opened.state
-  for _ = 1, 6 do
+  for _ = 1, 5 do
     state:updateFixed({ { type = "navigate", direction = "down" } })
   end
-  Assert.equal(state:status().focusId, "textFrame", "six downs reach the closing frame")
+  Assert.equal(state:status().focusId, "textFrame", "five downs reach the frame row")
+  Assert.isTrue(state:status().scrollOffset > 0, "focusing the frame row scrolls it into view")
+  for _ = 1, 5 do
+    state:updateFixed({ { type = "navigate", direction = "down" } })
+  end
+  Assert.equal(state:status().focusId, "volume", "downs through the device group reach the volume row")
   local settled = state:status().scrollOffset
-  Assert.isTrue(settled > 0, "focusing the frame row scrolls it into view")
+  Assert.isTrue(settled > 0, "focusing the volume row scrolls it into view")
   state:updateFixed({ { type = "navigate", direction = "up" } })
-  Assert.equal(state:status().focusId, "volume", "one up returns to the volume row")
+  Assert.equal(state:status().focusId, "gamepadLayout", "one up returns to the controller-family row")
   Assert.equal(state:status().scrollOffset, settled, "revealing an earlier row keeps the scrolled list")
+  state:updateFixed({ { type = "navigate", direction = "down" } })
+  Assert.equal(state:status().focusId, "volume", "one down returns to the volume row")
   local status = state:status()
   local content = assert(status.presentation.content, "the plan carries its content")
   local pane = presentationPane(status, "content")
@@ -839,7 +881,7 @@ function T.tests.presented_slider_list_and_capture_identity()
   Assert.equal(rowById(state:status(), "volume").value, 79, "dragging the rail between stops edits the percent")
   Assert.equal(state:status().scrollOffset, settled, "a slider drag never scrolls")
   Assert.isNil(state:takeResult(), "releasing the slider closes nothing")
-  state:updateFixed({ { type = "scroll", delta = -72 } })
+  state:updateFixed({ { type = "scroll", delta = -168 } })
   Assert.equal(state:status().scrollOffset, 0, "a wheel scroll returns the list to the top")
   status = state:status()
   content = assert(status.presentation.content, "the plan carries its content")
@@ -952,15 +994,14 @@ local function openPreviewMenu(opts)
   opts = opts or {}
   local State = stateModule()
   local prepare, applied, candidate = fakePrepare()
-  local port = fakeAudioPort(opts.volume == nil and 80 or opts.volume)
+  local port = fakeDevicePort({ volumePercent = opts.volume })
   local played, effect = fakeEffects()
   local channels = {}
   local committed = canonicalOptions(opts.playerOptions)
   local state = State.new({
     playerOptions = committed,
-    volume = port:read(),
     preparePlayerOptions = prepare,
-    audioPreferences = port,
+    devicePreferences = port,
     applyChannelMode = function(mode)
       channels[#channels + 1] = mode
     end,
@@ -1132,7 +1173,7 @@ function T.tests.preview_lifetime_follows_the_menu_close()
   local TextSpeedPolicy = require("libs.hgss.src.ui.TextSpeedPolicy")
   Assert.deepEqual(
     TextSpeedPolicy.forSpeed("mid"),
-    { interGlyphDelay = 4, glyphBudget = 1, abAcceleration = true },
+    { interGlyphDelay = 4, glyphBudget = 1, abAcceleration = true, holdAdvanceTicks = 0 },
     "the committed gameplay cadence is untouched"
   )
   local freshPrinter = livePrinter("mid")
@@ -1185,7 +1226,7 @@ end
 -- failure, and a fresh preparation retries cleanly.
 function T.tests.failed_player_application_keeps_volume_unpublished_and_draft_open()
   local State = stateModule()
-  local port = fakeAudioPort(80)
+  local port = fakeDevicePort()
   local played, effect = fakeEffects()
   local channels = {}
   local commitsBefore = port.commits
@@ -1210,9 +1251,8 @@ function T.tests.failed_player_application_keeps_volume_unpublished_and_draft_op
   end
   local state = State.new({
     playerOptions = canonicalOptions(),
-    volume = port:read(),
     preparePlayerOptions = prepare,
-    audioPreferences = port,
+    devicePreferences = port,
     applyChannelMode = function(mode)
       channels[#channels + 1] = mode
     end,
@@ -1238,7 +1278,7 @@ end
 -- committed player state while the draft stays editable for retry.
 function T.tests.failed_volume_publication_restores_player_and_keeps_draft_for_retry()
   local State = stateModule()
-  local port = fakeAudioPort(80)
+  local port = fakeDevicePort()
   port.failNextCommit = "SAVE_WRITE_FAILED: injected storage failure"
   local played, effect = fakeEffects()
   local channels = {}
@@ -1257,15 +1297,14 @@ function T.tests.failed_volume_publication_restores_player_and_keeps_draft_for_r
     }
   end
   local realCommit = port.commit
-  port.commit = function(percent)
+  port.commit = function(candidate)
     order[#order + 1] = "commit"
-    return realCommit(percent)
+    return realCommit(candidate)
   end
   local state = State.new({
     playerOptions = canonicalOptions(),
-    volume = port:read(),
     preparePlayerOptions = prepare,
-    audioPreferences = port,
+    devicePreferences = port,
     applyChannelMode = function(mode)
       channels[#channels + 1] = mode
     end,
@@ -1293,7 +1332,7 @@ end
 -- causes instead of advertising a safe retry.
 function T.tests.failed_restoration_is_terminal_and_names_both_causes()
   local State = stateModule()
-  local port = fakeAudioPort(80)
+  local port = fakeDevicePort()
   local played, effect = fakeEffects()
   local function prepare(_)
     return {
@@ -1307,9 +1346,8 @@ function T.tests.failed_restoration_is_terminal_and_names_both_causes()
   end
   local state = State.new({
     playerOptions = canonicalOptions(),
-    volume = port:read(),
     preparePlayerOptions = prepare,
-    audioPreferences = port,
+    devicePreferences = port,
     applyChannelMode = function(_) end,
     effect = effect,
     semantic = { labels = semanticLabels() },
@@ -1331,7 +1369,7 @@ end
 -- feedback failure cannot duplicate durable publication.
 function T.tests.successful_confirm_marks_closed_before_feedback()
   local State = stateModule()
-  local port = fakeAudioPort(80)
+  local port = fakeDevicePort()
   local applyCalls = 0
   local function prepare(_)
     return {
@@ -1345,9 +1383,8 @@ function T.tests.successful_confirm_marks_closed_before_feedback()
   end
   local state = State.new({
     playerOptions = canonicalOptions(),
-    volume = port:read(),
     preparePlayerOptions = prepare,
-    audioPreferences = port,
+    devicePreferences = port,
     applyChannelMode = function(_) end,
     effect = function(_)
       error("injected feedback failure", 0)
@@ -1373,7 +1410,7 @@ end
 -- complete generated text succeeds.
 function T.tests.failed_preview_construction_keeps_port_with_owner_and_allows_a_fresh_open()
   local State = stateModule()
-  local port = fakeAudioPort(80)
+  local port = fakeDevicePort()
   local presentationPort = fakePresentationPort()
   local measurement = singleMeasurement("options-construction-failure")
   local played, effect = fakeEffects()
@@ -1382,9 +1419,8 @@ function T.tests.failed_preview_construction_keeps_port_with_owner_and_allows_a_
   local ok, err = pcall(function()
     State.new({
       playerOptions = canonicalOptions(),
-      volume = port:read(),
-      preparePlayerOptions = prepare,
-      audioPreferences = port,
+        preparePlayerOptions = prepare,
+      devicePreferences = port,
       applyChannelMode = function(_) end,
       effect = effect,
       semantic = { labels = semanticLabels() },
@@ -1399,16 +1435,15 @@ function T.tests.failed_preview_construction_keeps_port_with_owner_and_allows_a_
   Assert.isTrue(err ~= nil, "the failure propagates its cause")
   Assert.equal(presentationPort.disposes, 0, "a failed construction never disposes the factory-owned port")
   Assert.isFalse(printer:isModal(), "a failed construction leaves no live preview")
-  local freshPort = fakeAudioPort(80)
+  local freshPort = fakeDevicePort()
   local freshPresentation = fakePresentationPort()
   local freshPrinter = livePrinter("mid")
   local records = previewSection(defaultMarkers)
   local freshPrepare, freshApplied = fakePrepare()
   local fresh = State.new({
     playerOptions = canonicalOptions(),
-    volume = freshPort:read(),
     preparePlayerOptions = freshPrepare,
-    audioPreferences = freshPort,
+    devicePreferences = freshPort,
     applyChannelMode = function(_) end,
     effect = effect,
     semantic = { labels = semanticLabels(), framePreviewText = records },
@@ -1463,13 +1498,12 @@ end
 -- publishes no source records: headless fakes stay fully semantic.
 function T.tests.view_falls_back_without_generated_labels()
   local State = stateModule()
-  local port = fakeAudioPort(80)
+  local port = fakeDevicePort()
   local played, effect = fakeEffects()
   local state = State.new({
     playerOptions = canonicalOptions(),
-    volume = port:read(),
     preparePlayerOptions = fakePrepare(),
-    audioPreferences = port,
+    devicePreferences = port,
     applyChannelMode = function(_) end,
     effect = effect,
   })
@@ -1490,7 +1524,7 @@ end
 -- The closing frame row carries its own tall item and sample window.
 -- All layouts share one tall list region with a pinned footer; focusing
 -- the last row reveals both its selector and its window together.
-function T.tests.frame_is_last_with_co_scrolling_preview_and_full_reveal()
+function T.tests.frame_keeps_its_tall_item_with_co_scrolling_preview_and_full_reveal()
   local Interface = interfaceModule()
   Assert.deepEqual(Interface.ROW_IDS, {
     "textSpeed",
@@ -1498,9 +1532,13 @@ function T.tests.frame_is_last_with_co_scrolling_preview_and_full_reveal()
     "battleStyle",
     "battleSpeed",
     "soundMode",
-    "volume",
     "textFrame",
-  }, "the frame row closes the list")
+    "touchMode",
+    "shortcuts",
+    "vibration",
+    "gamepadLayout",
+    "volume",
+  }, "the device group follows the frame row and volume closes the list")
   local opened = openPresentedMenu({ playerOptions = { textFrame = 9 } })
   local state = opened.state
   local status = state:status()
@@ -1512,18 +1550,18 @@ function T.tests.frame_is_last_with_co_scrolling_preview_and_full_reveal()
   )
   Assert.equal(content.footer.y, 168, "the footer stays pinned below the list")
   Assert.isNil(content.preview, "no fixed preview rides outside the rows")
-  Assert.equal(content.scrollMax, 72, "the tall frame sets the scroll limit")
-  Assert.equal(content.totalHeight, 216, "the row heights sum to the list height")
-  Assert.equal(#content.rows, 7, "seven rows publish")
-  local starts = { 0, 24, 48, 72, 96, 120, 144 }
-  local heights = { 24, 24, 24, 24, 24, 24, 72 }
+  Assert.equal(content.scrollMax, 168, "the device group and closing volume set the scroll limit")
+  Assert.equal(content.totalHeight, 312, "the row heights sum to the list height")
+  Assert.equal(#content.rows, 11, "eleven rows publish")
+  local starts = { 0, 24, 48, 72, 96, 120, 192, 216, 240, 264, 288 }
+  local heights = { 24, 24, 24, 24, 24, 72, 24, 24, 24, 24, 24 }
   for position, row in ipairs(content.rows) do
     Assert.equal(row.rect.y, starts[position], "row keeps its list offset")
     Assert.equal(row.rect.height, heights[position], "row keeps its own height")
     if row.id == "textFrame" then
       Assert.deepEqual(
         row.previewRect,
-        { x = 16, y = 176, width = 216, height = 32 },
+        { x = 16, y = 152, width = 216, height = 32 },
         "the sample lives inside the frame row"
       )
     else
@@ -1532,15 +1570,15 @@ function T.tests.frame_is_last_with_co_scrolling_preview_and_full_reveal()
   end
   Assert.equal(status.focusId, "textSpeed", "the menu opens at the top")
   Assert.equal(status.scrollOffset, 0, "the list opens unscrolled")
-  for _ = 1, 6 do
+  for _ = 1, 5 do
     state:updateFixed({ { type = "navigate", direction = "down" } })
   end
-  Assert.equal(state:status().focusId, "textFrame", "six downs reach the closing frame")
-  Assert.equal(state:status().scrollOffset, 72, "focusing the frame reveals its window")
+  Assert.equal(state:status().focusId, "textFrame", "five downs reach the frame row")
+  Assert.equal(state:status().scrollOffset, 48, "focusing the frame reveals its window")
   local frameRow = rowById(state:status(), "textFrame")
   Assert.equal(frameRow.valueLabel, "TYPE 10", "the draft frame reads one-based")
   Assert.equal(state:status().preview.textFrame, 9, "the sample follows the draft frame")
-  for _ = 1, 6 do
+  for _ = 1, 5 do
     state:updateFixed({ { type = "navigate", direction = "up" } })
   end
   Assert.equal(state:status().focusId, "textSpeed", "ups return to the first row")
@@ -1554,11 +1592,11 @@ function T.tests.frame_preview_stays_passive_while_gestures_settle_whole()
   local Interface = interfaceModule()
   local opened = openPresentedMenu({ playerOptions = { textFrame = 9 } })
   local state = opened.state
-  for _ = 1, 6 do
+  for _ = 1, 5 do
     state:updateFixed({ { type = "navigate", direction = "down" } })
   end
-  Assert.equal(state:status().focusId, "textFrame", "six downs reach the closing frame")
-  Assert.equal(state:status().scrollOffset, 72, "the frame rests fully revealed")
+  Assert.equal(state:status().focusId, "textFrame", "five downs reach the frame row")
+  Assert.equal(state:status().scrollOffset, 48, "the frame rests fully revealed")
   local content = assert(state:status().presentation.content, "the revealed plan carries its list")
   Assert.isNil(Interface.hitTest(content, 124, 148), "tapping the sample selects nothing")
   Assert.isTrue(Interface.inList(content, 124, 148), "the sample still starts a list drag")
@@ -1588,7 +1626,7 @@ function T.tests.frame_preview_stays_passive_while_gestures_settle_whole()
   Assert.equal(rowById(state:status(), "textFrame").value, before, "tapping the sample edits no value")
   Assert.isNil(state:takeResult(), "tapping the sample closes nothing")
   Assert.isTrue(state:status().open, "the menu stays open after a sample tap")
-  for _ = 1, 6 do
+  for _ = 1, 5 do
     state:updateFixed({ { type = "navigate", direction = "up" } })
   end
   Assert.equal(state:status().scrollOffset, 0, "the list returns to the top")
@@ -1607,7 +1645,7 @@ function T.tests.frame_preview_stays_passive_while_gestures_settle_whole()
   state:updateFixed({ { type = "pointer_down", pointerId = "touch:1", x = downHx, y = downHy } })
   state:updateFixed({ { type = "pointer_move", pointerId = "touch:1", x = movedHx, y = movedHy } })
   state:updateFixed({ { type = "pointer_up", pointerId = "touch:1", x = movedHx, y = movedHy } })
-  Assert.equal(state:status().scrollOffset, 72, "a drag toward the end settles fully revealed")
+  Assert.equal(state:status().scrollOffset, 168, "a drag toward the end settles fully revealed")
   status = state:status()
   content = assert(status.presentation.content, "the settled plan carries its list")
   pane = nil
@@ -1640,15 +1678,22 @@ function T.tests.real_wheel_events_drive_the_list_with_signed_dy()
   Assert.equal(state:status().scrollOffset, 24, "a downward wheel step advances toward the frame")
   state:updateFixed({ { type = "pointer_scroll", pointerId = "mouse", dx = 0, dy = -1 } })
   state:updateFixed({ { type = "pointer_scroll", pointerId = "mouse", dx = 0, dy = -1 } })
-  Assert.equal(state:status().scrollOffset, 72, "repeated downward steps settle fully revealed")
+  Assert.equal(state:status().scrollOffset, 72, "downward steps settle toward the revealed frame")
+  state:updateFixed({ { type = "pointer_scroll", pointerId = "mouse", dx = 0, dy = -1 } })
+  state:updateFixed({ { type = "pointer_scroll", pointerId = "mouse", dx = 0, dy = -1 } })
+  state:updateFixed({ { type = "pointer_scroll", pointerId = "mouse", dx = 0, dy = -1 } })
+  state:updateFixed({ { type = "pointer_scroll", pointerId = "mouse", dx = 0, dy = -1 } })
+  Assert.equal(state:status().scrollOffset, 168, "repeated downward steps settle fully revealed")
   Assert.equal(rowById(state:status(), "volume").value, volumeBefore, "wheel travel edits no draft value")
   state:updateFixed({ { type = "pointer_scroll", pointerId = "mouse", dx = 0, dy = 1 } })
-  Assert.equal(state:status().scrollOffset, 48, "an upward wheel step returns toward the top")
+  Assert.equal(state:status().scrollOffset, 144, "an upward wheel step returns toward the top")
   state:updateFixed({ { type = "pointer_scroll", pointerId = "mouse", dx = 0, dy = 0 } })
-  Assert.equal(state:status().scrollOffset, 48, "a zero wheel step holds the offset")
+  Assert.equal(state:status().scrollOffset, 144, "a zero wheel step holds the offset")
   state:updateFixed({ { type = "pointer_scroll", pointerId = "mouse", dx = 5, dy = 0 } })
-  Assert.equal(state:status().scrollOffset, 48, "horizontal travel alone never scrolls")
+  Assert.equal(state:status().scrollOffset, 144, "horizontal travel alone never scrolls")
   Assert.equal(rowById(state:status(), "volume").value, volumeBefore, "horizontal travel edits nothing")
+  state:updateFixed({ { type = "pointer_scroll", pointerId = "mouse", dx = 0, dy = -1 } })
+  Assert.equal(state:status().scrollOffset, 168, "one more downward step returns to the revealed end")
   local status = state:status()
   local content = assert(status.presentation.content, "the presented plan carries its list")
   local pane = presentationPane(status, "content")
@@ -1673,10 +1718,14 @@ function T.tests.label_taps_select_nothing_while_rail_presses_edit()
   local state = opened.state
   local status = state:status()
   local content = assert(status.presentation.content, "the presented plan carries its list")
-  local volumeLabel = Interface.hitTest(content, 12, 156)
-  Assert.isNil(volumeLabel, "a tap on the volume label arms no slider stop")
   local speedLabel = Interface.hitTest(content, 12, 108)
   Assert.isNil(speedLabel, "a tap on the battle-speed label arms no slider stop")
+  state:updateFixed({ { type = "scroll", delta = 168 } })
+  Assert.equal(state:status().scrollOffset, 168, "a wheel scroll reveals the volume row")
+  status = state:status()
+  content = assert(status.presentation.content, "the revealed plan carries its list")
+  local volumeLabel = Interface.hitTest(content, 12, 156)
+  Assert.isNil(volumeLabel, "a tap on the volume label arms no slider stop")
   local pane = presentationPane(status, "content")
   local previewsBefore = opened.port.previews
   local labelHx, labelHy = hostForLogical(pane, 12, 156)
@@ -1751,9 +1800,6 @@ function T.tests.slider_numeric_slot_never_edits_while_the_visible_rail_clamps()
     footerHit ~= nil and footerHit.target == "confirm",
     "the fixed footer keeps its action beside the sliders"
   )
-  for _, x in ipairs({ 112, 120, 140, 155, 156, 157, 158, 159 }) do
-    Assert.isNil(Interface.hitTest(content, x, 156), "the volume slot and gap arm no stop at x" .. x)
-  end
   for _, x in ipairs({ 112, 130, 155, 156, 159 }) do
     Assert.isNil(Interface.hitTest(content, x, 108), "the speed slot and gap arm no stop at x" .. x)
   end
@@ -1773,16 +1819,6 @@ function T.tests.slider_numeric_slot_never_edits_while_the_visible_rail_clamps()
     fringeHit ~= nil and fringeHit.target == "battleSpeed" and fringeHit.control == "thumb",
     "the raised thumb arms its stop above the longer rail at x161"
   )
-  local volumeMin = Interface.hitTest(content, 160, 156)
-  Assert.isTrue(
-    volumeMin ~= nil and volumeMin.target == "volume" and volumeMin.index == 1,
-    "the volume rail starts at silence"
-  )
-  local volumeMax = Interface.hitTest(content, 247, 156)
-  Assert.isTrue(
-    volumeMax ~= nil and volumeMax.target == "volume" and volumeMax.index == 101,
-    "the volume rail ends at full volume"
-  )
   local speedMin = Interface.hitTest(content, 160, 108)
   Assert.isTrue(
     speedMin ~= nil and speedMin.target == "battleSpeed" and speedMin.index == 1,
@@ -1793,6 +1829,23 @@ function T.tests.slider_numeric_slot_never_edits_while_the_visible_rail_clamps()
     speedMax ~= nil and speedMax.target == "battleSpeed" and speedMax.index == 3,
     "the speed rail ends at 4x"
   )
+  state:updateFixed({ { type = "scroll", delta = 168 } })
+  Assert.equal(state:status().scrollOffset, 168, "a wheel scroll reveals the volume row")
+  status = state:status()
+  content = assert(status.presentation.content, "the revealed plan carries its list")
+  for _, x in ipairs({ 112, 120, 140, 155, 156, 157, 158, 159 }) do
+    Assert.isNil(Interface.hitTest(content, x, 156), "the volume slot and gap arm no stop at x" .. x)
+  end
+  local volumeMin = Interface.hitTest(content, 160, 156)
+  Assert.isTrue(
+    volumeMin ~= nil and volumeMin.target == "volume" and volumeMin.index == 1,
+    "the volume rail starts at silence"
+  )
+  local volumeMax = Interface.hitTest(content, 247, 156)
+  Assert.isTrue(
+    volumeMax ~= nil and volumeMax.target == "volume" and volumeMax.index == 101,
+    "the volume rail ends at full volume"
+  )
   local middleX = nil
   for x = 160, 247 do
     local hit = Interface.hitTest(content, x, 156)
@@ -1801,10 +1854,7 @@ function T.tests.slider_numeric_slot_never_edits_while_the_visible_rail_clamps()
       break
     end
   end
-  Assert.isTrue(
-    middleX ~= nil and middleX >= 160 and middleX <= 247,
-    "a middle stop resolves on the visible rail"
-  )
+  Assert.isTrue(middleX ~= nil and middleX >= 160 and middleX <= 247, "a middle stop resolves on the visible rail")
   local pane = presentationPane(status, "content")
   local previewsBefore = opened.port.previews
   local slotHx, slotHy = hostForLogical(pane, 120, 156)
@@ -1839,6 +1889,12 @@ function T.tests.slider_numeric_slot_never_edits_while_the_visible_rail_clamps()
   status = state:status()
   content = assert(status.presentation.content, "the settled plan carries its list")
   pane = presentationPane(status, "content")
+  state:updateFixed({ { type = "pointer_scroll", pointerId = "mouse", dx = 0, dy = 1 } })
+  Assert.equal(state:status().scrollOffset, 144, "an upward wheel step leaves the revealed end")
+  scrollBefore = state:status().scrollOffset
+  status = state:status()
+  content = assert(status.presentation.content, "the settled plan carries its list")
+  pane = presentationPane(status, "content")
   local gapX, gapY = findLogicalForListGap(Interface, content)
   local gapDragHx, gapDragHy = hostForLogical(pane, gapX, gapY)
   local dragHx, dragHy = hostForLogical(pane, gapX, math.max(0, gapY - 30))
@@ -1852,11 +1908,8 @@ function T.tests.slider_numeric_slot_never_edits_while_the_visible_rail_clamps()
   content = assert(status.presentation.content, "the scrolled plan carries its list")
   local scrolledOffset = assert(content.scrollOffset, "the scrolled plan carries its offset")
   Assert.isTrue(scrolledOffset > 0, "the list rests scrolled")
-  local volumeTop = 24 + (120 - scrolledOffset)
-  Assert.isNil(
-    Interface.hitTest(content, 120, volumeTop + 12),
-    "the scrolled value slot arms no stop"
-  )
+  local volumeTop = 24 + (288 - scrolledOffset)
+  Assert.isNil(Interface.hitTest(content, 120, volumeTop + 12), "the scrolled value slot arms no stop")
   Assert.isNil(Interface.hitTest(content, 158, volumeTop + 12), "the scrolled gap arms no stop")
   local scrolledMin = Interface.hitTest(content, 160, volumeTop + 12)
   Assert.isTrue(
@@ -1888,11 +1941,7 @@ function T.tests.published_slider_geometry_matches_the_shared_track_math()
     local control = assert(row.control, id .. " carries its control")
     local published = assert(control.slider, id .. " carries its resolved rail")
     local window = assert(control.valueWindow, id .. " carries its numeric window")
-    Assert.equal(
-      window.x + window.width + 4,
-      published.rect.x,
-      id .. " leaves a gap between the value and the rail"
-    )
+    Assert.equal(window.x + window.width + 4, published.rect.x, id .. " leaves a gap between the value and the rail")
     local statusRow = rowById(opened.state:status(), id)
     local fresh = Slider.resolve({
       rect = published.rect,
@@ -1901,11 +1950,7 @@ function T.tests.published_slider_geometry_matches_the_shared_track_math()
       knobExtent = published.thumbRect.width,
     })
     Assert.deepEqual(published, fresh, id .. " publishes the shared track resolution")
-    Assert.equal(
-      Slider.indexAt(published, published.rect.x),
-      1,
-      id .. " starts its track at the first stop"
-    )
+    Assert.equal(Slider.indexAt(published, published.rect.x), 1, id .. " starts its track at the first stop")
     Assert.equal(
       Slider.indexAt(published, published.rect.x + published.rect.width - 1),
       Interface.valueCount(id),
@@ -1920,10 +1965,10 @@ end
 function T.tests.frame_arrows_wrap_in_both_input_modes_while_sliders_clamp()
   local opened = openMenu()
   local state = opened.state
-  for _ = 1, 6 do
+  for _ = 1, 5 do
     state:updateFixed({ { type = "navigate", direction = "down" } })
   end
-  Assert.equal(state:status().focusId, "textFrame", "six downs reach the closing frame")
+  Assert.equal(state:status().focusId, "textFrame", "five downs reach the frame row")
   state:updateFixed({ { type = "navigate", direction = "left" } })
   Assert.equal(rowById(state:status(), "textFrame").value, 19, "keyboard left on the first frame wraps to the last")
   Assert.equal(rowById(state:status(), "textFrame").valueLabel, "TYPE 20", "the wrapped frame reads one-based")
@@ -1933,25 +1978,27 @@ function T.tests.frame_arrows_wrap_in_both_input_modes_while_sliders_clamp()
   Assert.equal(rowById(state:status(), "textFrame").value, 19, "direct selection still reaches the last frame")
   state:updateFixed({ { type = "navigate", direction = "right" } })
   Assert.equal(rowById(state:status(), "textFrame").value, 0, "keyboard right wraps instead of clamping")
-  state:updateFixed({ { type = "navigate", direction = "up" } })
-  Assert.equal(state:status().focusId, "volume", "one up returns to the volume row")
+  for _ = 1, 5 do
+    state:updateFixed({ { type = "navigate", direction = "down" } })
+  end
+  Assert.equal(state:status().focusId, "volume", "downs through the device group reach the volume row")
   state:updateFixed({ { type = "slider-set", row = "volume", index = 101 } })
   state:updateFixed({ { type = "navigate", direction = "right" } })
   Assert.equal(rowById(state:status(), "volume").value, 100, "volume right still clamps at full")
   state:updateFixed({ { type = "slider-set", row = "battleSpeed", index = 9 } })
-  for _ = 1, 2 do
+  for _ = 1, 7 do
     state:updateFixed({ { type = "navigate", direction = "up" } })
   end
-  Assert.equal(state:status().focusId, "battleSpeed", "two ups reach the battle speed row")
+  Assert.equal(state:status().focusId, "battleSpeed", "seven ups reach the battle speed row")
   state:updateFixed({ { type = "navigate", direction = "right" } })
   Assert.equal(rowById(state:status(), "battleSpeed").value, 4, "battle speed right still clamps at 4x")
   local Interface = interfaceModule()
   local presented = openPresentedMenu()
   local screen = presented.state
-  for _ = 1, 6 do
+  for _ = 1, 5 do
     screen:updateFixed({ { type = "navigate", direction = "down" } })
   end
-  Assert.equal(screen:status().scrollOffset, 72, "focusing the frame reveals it")
+  Assert.equal(screen:status().scrollOffset, 48, "focusing the frame reveals it")
   local content = assert(screen:status().presentation.content, "the revealed plan carries its list")
   local pane = presentationPane(screen:status(), "content")
   local left = Interface.hitTest(content, 130, 116)
@@ -1986,7 +2033,7 @@ end
 function T.tests.held_and_quick_presses_show_a_visible_source_press_without_double_action()
   local State = stateModule()
   local prepare, applied = fakePrepare()
-  local port = fakeAudioPort(80)
+  local port = fakeDevicePort()
   local played, effect = fakeEffects()
   local channels = {}
   local function compiled(ticks)
@@ -2013,9 +2060,8 @@ function T.tests.held_and_quick_presses_show_a_visible_source_press_without_doub
   local presentationPort = fakePresentationPort()
   local state = State.new({
     playerOptions = canonicalOptions(),
-    volume = port:read(),
     preparePlayerOptions = prepare,
-    audioPreferences = port,
+    devicePreferences = port,
     applyChannelMode = function(mode)
       channels[#channels + 1] = mode
     end,
@@ -2027,10 +2073,10 @@ function T.tests.held_and_quick_presses_show_a_visible_source_press_without_doub
     presentationPort = presentationPort,
   })
   state:updateFixed({})
-  for _ = 1, 6 do
+  for _ = 1, 5 do
     state:updateFixed({ { type = "navigate", direction = "down" } })
   end
-  Assert.equal(state:status().focusId, "textFrame", "six downs reach the closing frame")
+  Assert.equal(state:status().focusId, "textFrame", "five downs reach the frame row")
   local status = state:status()
   local content = assert(status.presentation.content, "the revealed plan carries its list")
   local pane = presentationPane(status, "content")
@@ -2068,8 +2114,10 @@ function T.tests.held_and_quick_presses_show_a_visible_source_press_without_doub
   state:updateFixed({ { type = "pointer_up", pointerId = "touch:1", x = rightHx, y = rightHy } })
   Assert.equal(rowById(state:status(), "textFrame").value, 19, "a cancelled arrow press never steps")
   Assert.isNil(state:status().pressVisual, "a cancelled arrow press clears its visual")
-  state:updateFixed({ { type = "navigate", direction = "down" } })
-  Assert.equal(state:status().focusId, "confirm", "one down from the frame reaches confirm")
+  for _ = 1, 6 do
+    state:updateFixed({ { type = "navigate", direction = "down" } })
+  end
+  Assert.equal(state:status().focusId, "confirm", "downs through the device group reach confirm")
   content = assert(state:status().presentation.content, "the footer plan carries its list")
   pane = presentationPane(state:status(), "content")
   local confirmHx, confirmHy = hostForLogical(pane, 140, 180)
@@ -2142,18 +2190,15 @@ function T.tests.touch_focuses_the_touched_row_for_keyboard_continuation()
   Assert.equal(rowById(state:status(), "soundMode").value, "mono", "the matching release selects the touched choice")
   Assert.equal(state:status().focusId, "soundMode", "the release keeps the touched row focused")
   state:updateFixed({ { type = "navigate", direction = "left" } })
-  Assert.equal(
-    rowById(state:status(), "soundMode").value,
-    "stereo",
-    "keyboard left edits the touched row next"
-  )
-  Assert.equal(
-    rowById(state:status(), "textSpeed").value,
-    "fastest",
-    "keyboard left leaves the previous row alone"
-  )
+  Assert.equal(rowById(state:status(), "soundMode").value, "stereo", "keyboard left edits the touched row next")
+  Assert.equal(rowById(state:status(), "textSpeed").value, "fastest", "keyboard left leaves the previous row alone")
   status = state:status()
   content = assert(status.presentation.content, "the plan carries its content")
+  pane = presentationPane(status, "content")
+  state:updateFixed({ { type = "scroll", delta = 168 } })
+  Assert.equal(state:status().scrollOffset, 168, "a wheel scroll reveals the volume row for the touch")
+  status = state:status()
+  content = assert(status.presentation.content, "the revealed plan carries its list")
   pane = presentationPane(status, "content")
   local volumeX, volumeY = findLogicalForHit(Interface, content, function(hit)
     return hit ~= nil and hit.target == "volume" and hit.control == "thumb"
@@ -2163,6 +2208,11 @@ function T.tests.touch_focuses_the_touched_row_for_keyboard_continuation()
   Assert.equal(state:status().focusId, "volume", "touching the volume rail focuses the volume row")
   state:updateFixed({ { type = "pointer_up", pointerId = "touch:1", x = volumeHx, y = volumeHy } })
   Assert.equal(state:status().focusId, "volume", "releasing the rail keeps the volume row focused")
+  state:updateFixed({ { type = "scroll", delta = -168 } })
+  Assert.equal(state:status().scrollOffset, 0, "returning to the top restores the offset")
+  status = state:status()
+  content = assert(status.presentation.content, "the top plan carries its list")
+  pane = presentationPane(status, "content")
   status = state:status()
   content = assert(status.presentation.content, "the plan carries its content")
   pane = presentationPane(status, "content")
@@ -2190,11 +2240,7 @@ function T.tests.touch_focuses_the_touched_row_for_keyboard_continuation()
   state:updateFixed({ { type = "pointer_up", pointerId = "touch:3", x = frameHx, y = frameHy } })
   Assert.equal(state:status().focusId, "textFrame", "releasing the arrow keeps the frame focused")
   state:updateFixed({ { type = "direct-select", row = "soundMode", index = 1 } })
-  Assert.equal(
-    state:status().focusId,
-    "textFrame",
-    "a synthetic semantic selection never moves row focus"
-  )
+  Assert.equal(state:status().focusId, "textFrame", "a synthetic semantic selection never moves row focus")
 end
 
 -- A held press keeps the list still until release: the touched row or
@@ -2205,7 +2251,7 @@ function T.tests.held_pointer_keeps_list_still_until_release_then_reveals()
   local State = stateModule()
   local Interface = interfaceModule()
   local prepare, applied = fakePrepare()
-  local port = fakeAudioPort(80)
+  local port = fakeDevicePort()
   local played, effect = fakeEffects()
   local channels = {}
   local function compiled(ticks)
@@ -2232,9 +2278,8 @@ function T.tests.held_pointer_keeps_list_still_until_release_then_reveals()
   local presentationPort = fakePresentationPort()
   local state = State.new({
     playerOptions = canonicalOptions(),
-    volume = port:read(),
     preparePlayerOptions = prepare,
-    audioPreferences = port,
+    devicePreferences = port,
     applyChannelMode = function(mode)
       channels[#channels + 1] = mode
     end,
@@ -2273,22 +2318,16 @@ function T.tests.held_pointer_keeps_list_still_until_release_then_reveals()
   Assert.equal(state:status().focusId, "textFrame", "a second pointer never steals the held focus")
   state:updateFixed({ { type = "pointer_up", pointerId = "touch:1", x = shx, y = shy } })
   Assert.isNil(state:takeResult(), "the second pointer closes nothing")
-  Assert.equal(
-    rowById(state:status(), "soundMode").value,
-    "stereo",
-    "the second pointer edits no value"
-  )
+  Assert.equal(rowById(state:status(), "soundMode").value, "stereo", "the second pointer edits no value")
   state:updateFixed({ { type = "pointer_move", pointerId = "touch:0", x = hx, y = hy } })
   Assert.equal(state:status().scrollOffset, 32, "holding the press never reflows the list")
   state:updateFixed({ { type = "pointer_up", pointerId = "touch:0", x = hx, y = hy } })
   Assert.equal(state:status().focusId, "textFrame", "releasing the arrow keeps the frame focused")
   Assert.equal(rowById(state:status(), "textFrame").value, 19, "the matching release steps the frame once")
-  Assert.equal(
-    state:status().scrollOffset,
-    72,
-    "the release reveals the whole frame item once settled"
-  )
+  Assert.equal(state:status().scrollOffset, 48, "the release reveals the whole frame item once settled")
   Assert.isNil(state:takeResult(), "an arrow release closes nothing")
+  state:updateFixed({ { type = "scroll", delta = 120 } })
+  Assert.equal(state:status().scrollOffset, 168, "a wheel scroll reveals the volume row")
   status = state:status()
   content = assert(status.presentation.content, "the revealed plan carries its list")
   pane = presentationPane(status, "content")
@@ -2298,12 +2337,12 @@ function T.tests.held_pointer_keeps_list_still_until_release_then_reveals()
   local railHx, railHy = hostForLogical(pane, railX, railY)
   state:updateFixed({ { type = "pointer_down", pointerId = "touch:2", x = railHx, y = railHy } })
   Assert.equal(state:status().focusId, "volume", "pressing the rail focuses the volume row")
-  Assert.equal(state:status().scrollOffset, 72, "the held slider never reflows the list")
+  Assert.equal(state:status().scrollOffset, 168, "the held slider never reflows the list")
   state:updateFixed({ { type = "scroll", delta = -72 } })
-  Assert.equal(state:status().scrollOffset, 72, "a wheel during a slider capture never scrolls")
+  Assert.equal(state:status().scrollOffset, 168, "a wheel during a slider capture never scrolls")
   state:updateFixed({ { type = "pointer_up", pointerId = "touch:2", x = railHx, y = railHy } })
   Assert.equal(state:status().focusId, "volume", "releasing the rail keeps the volume focused")
-  Assert.equal(state:status().scrollOffset, 72, "the settled slider keeps the revealed list")
+  Assert.equal(state:status().scrollOffset, 168, "the settled slider keeps the revealed list")
   Assert.isNil(state:takeResult(), "releasing the slider closes nothing")
   status = state:status()
   content = assert(status.presentation.content, "the settled plan carries its list")

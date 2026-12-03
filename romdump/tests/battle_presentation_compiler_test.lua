@@ -227,7 +227,7 @@ function T.trainer_picture_rasterizer_uses_the_cell_bank_mapping()
   trainerPictures.backClasses = previousBackClasses
   Assert.isTrue(ok, "synthetic mapping-1 trainer resources compile: " .. tostring(leaf))
   local raster = assert(
-    leaf.images["assets/generated/battle/trainer-pictures/back-PKMN_TRAINER_ETHAN.png"],
+    leaf.images["assets/generated/battle/trainer-pictures/back-PKMN_TRAINER_ETHAN.g4im"],
     "the selected backpic stages its own leaf image"
   )
   local red, green, blue, alpha = string.byte(raster.pixels, 1, 4)

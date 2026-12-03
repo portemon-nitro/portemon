@@ -12,7 +12,7 @@ local T = {}
 local function template(trainerClass)
   return {
     trainerClass = trainerClass,
-    nameReference = { trainerIndex = 7 },
+    nameReference = { name = "TRAINER7" },
     party = { { species = "CHIKORITA", level = 5 } },
     aiPasses = {},
     doubleBattle = false,
@@ -23,7 +23,11 @@ local function template(trainerClass)
 end
 
 local function capture(trainerClass, trainerId)
-  local catalog = HgssTrainerCatalog.new({ trainers = { [7] = template(trainerClass) } })
+  local catalog = HgssTrainerCatalog.new({
+    trainers = { [7] = template(trainerClass) },
+    nativeMovementByType = { stationary = 0 },
+    fieldMessageBank = 728,
+  })
   local owner = FieldBattleCoordinator.new({
     playerData = { profile = { gender = 0 } },
     _trainerCatalog = catalog,
@@ -103,68 +107,29 @@ function T.predicted_scene_key_tracks_memo_expiry_without_reselecting()
   coordinator:bindBattlePresentation(function(_)
     error("no launch is admitted by a prediction read", 0)
   end)
-  Assert.isNil(
-    coordinator:predictedSceneKey(),
-    "no prediction reads before the first prefetch"
-  )
-  Assert.isNil(
-    coordinator:predictedSceneKey(),
-    "repeated reads still synthesize nothing before the first prefetch"
-  )
-  Assert.deepEqual(
-    requests,
-    {},
-    "reads before the first prefetch enqueue no derived work"
-  )
+  Assert.isNil(coordinator:predictedSceneKey(), "no prediction reads before the first prefetch")
+  Assert.isNil(coordinator:predictedSceneKey(), "repeated reads still synthesize nothing before the first prefetch")
+  Assert.deepEqual(requests, {}, "reads before the first prefetch enqueue no derived work")
   coordinator:prefetchEncounterScene()
-  Assert.deepEqual(
-    requests,
-    { "general/plain/day@near" },
-    "the committed tile queues its scene once at near urgency"
-  )
-  Assert.equal(
-    coordinator:predictedSceneKey(),
-    "general/plain/day",
-    "the committed tile publishes its memoized scene"
-  )
-  Assert.deepEqual(
-    requests,
-    { "general/plain/day@near" },
-    "reading the prediction enqueues no further derived work"
-  )
+  Assert.deepEqual(requests, { "general/plain/day@near" }, "the committed tile queues its scene once at near urgency")
+  Assert.equal(coordinator:predictedSceneKey(), "general/plain/day", "the committed tile publishes its memoized scene")
+  Assert.deepEqual(requests, { "general/plain/day@near" }, "reading the prediction enqueues no further derived work")
   coordinator:prefetchEncounterScene()
-  Assert.equal(
-    coordinator:predictedSceneKey(),
-    "general/plain/day",
-    "an unchanged tile keeps its memoized scene"
-  )
+  Assert.equal(coordinator:predictedSceneKey(), "general/plain/day", "an unchanged tile keeps its memoized scene")
   runtime.player.fieldX = 6
-  Assert.isNil(
-    coordinator:predictedSceneKey(),
-    "a moved tile expires the memo until the next prefetch"
-  )
+  Assert.isNil(coordinator:predictedSceneKey(), "a moved tile expires the memo until the next prefetch")
   coordinator:prefetchEncounterScene()
   Assert.equal(
     coordinator:predictedSceneKey(),
     "general/plain/day",
     "the next prefetch at the new tile republishes the same scene"
   )
-  Assert.deepEqual(
-    requests,
-    { "general/plain/day@near" },
-    "an unchanged scene queues no second derived request"
-  )
+  Assert.deepEqual(requests, { "general/plain/day@near" }, "an unchanged scene queues no second derived request")
   runtime.player.surfaceId = 1
-  Assert.isNil(
-    coordinator:predictedSceneKey(),
-    "a surface change expires the memo until the next prefetch"
-  )
+  Assert.isNil(coordinator:predictedSceneKey(), "a surface change expires the memo until the next prefetch")
   runtime.player.surfaceId = 0
   runtime.session.currentMap = { mapId = 99, fieldData = { battleBackground = "general" } }
-  Assert.isNil(
-    coordinator:predictedSceneKey(),
-    "a map change expires the memo until the next prefetch"
-  )
+  Assert.isNil(coordinator:predictedSceneKey(), "a map change expires the memo until the next prefetch")
   runtime.session.currentMap = { mapId = 33, fieldData = { battleBackground = "general" } }
   coordinator:prefetchEncounterScene()
   Assert.equal(
@@ -178,11 +143,7 @@ function T.predicted_scene_key_tracks_memo_expiry_without_reselecting()
     "an accepted launch hides the prediction while the battle owns the field"
   )
   coordinator._battleLaunch = nil
-  Assert.equal(
-    coordinator:predictedSceneKey(),
-    "general/plain/day",
-    "clearing the launch restores the memoized scene"
-  )
+  Assert.equal(coordinator:predictedSceneKey(), "general/plain/day", "clearing the launch restores the memoized scene")
   local indoorRequests = {}
   local indoorState = { clockHour = 12 }
   local indoorRuntime = predictionRuntime(indoorRequests, indoorState)
@@ -194,32 +155,17 @@ function T.predicted_scene_key_tracks_memo_expiry_without_reselecting()
   Assert.isNil(indoor:predictedSceneKey(), "no interior prediction reads before the first prefetch")
   Assert.deepEqual(indoorRequests, {}, "interior reads before the first prefetch enqueue no derived work")
   indoor:prefetchEncounterScene()
-  Assert.equal(
-    indoor:predictedSceneKey(),
-    "building_1/building/day",
-    "the interior publishes its day scene"
-  )
+  Assert.equal(indoor:predictedSceneKey(), "building_1/building/day", "the interior publishes its day scene")
   Assert.deepEqual(
     indoorRequests,
     { "building_1/building/day@near" },
     "the interior queues its scene once at near urgency"
   )
   indoorState.clockHour = 23
-  Assert.isNil(
-    indoor:predictedSceneKey(),
-    "a night clock expires the interior memo until the next prefetch"
-  )
+  Assert.isNil(indoor:predictedSceneKey(), "a night clock expires the interior memo until the next prefetch")
   indoor:prefetchEncounterScene()
-  Assert.equal(
-    indoor:predictedSceneKey(),
-    "building_1/building/day",
-    "interiors keep day lighting after dark"
-  )
-  Assert.deepEqual(
-    indoorRequests,
-    { "building_1/building/day@near" },
-    "an unchanged interior scene queues nothing new"
-  )
+  Assert.equal(indoor:predictedSceneKey(), "building_1/building/day", "interiors keep day lighting after dark")
+  Assert.deepEqual(indoorRequests, { "building_1/building/day@near" }, "an unchanged interior scene queues nothing new")
   local indoorEnvironment = indoor:_captureLaunchEnvironment({ kind = "wild", payload = {} }, "grass")
   Assert.equal(
     indoorEnvironment.sceneKey,
@@ -229,11 +175,7 @@ function T.predicted_scene_key_tracks_memo_expiry_without_reselecting()
   Assert.equal(indoorEnvironment.time, "day", "interiors pin day lighting after dark")
   indoorState.clockHour = 12
   indoor:prefetchEncounterScene()
-  Assert.deepEqual(
-    indoorRequests,
-    { "building_1/building/day@near" },
-    "returning to the same band queues nothing new"
-  )
+  Assert.deepEqual(indoorRequests, { "building_1/building/day@near" }, "returning to the same band queues nothing new")
 end
 
 -- A stationary outdoor prediction follows the civil clock: the memo
@@ -248,21 +190,10 @@ function T.stationary_time_of_day_changes_refresh_the_predicted_scene()
     error("no launch is admitted by a prediction read", 0)
   end)
   coordinator:prefetchEncounterScene()
-  Assert.equal(
-    coordinator:predictedSceneKey(),
-    "general/plain/day",
-    "midday publishes the day scene"
-  )
-  Assert.deepEqual(
-    requests,
-    { "general/plain/day@near" },
-    "the midday tile queues its scene once at near urgency"
-  )
+  Assert.equal(coordinator:predictedSceneKey(), "general/plain/day", "midday publishes the day scene")
+  Assert.deepEqual(requests, { "general/plain/day@near" }, "the midday tile queues its scene once at near urgency")
   state.clockHour = 18
-  Assert.isNil(
-    coordinator:predictedSceneKey(),
-    "an evening clock expires the stationary memo until the next prefetch"
-  )
+  Assert.isNil(coordinator:predictedSceneKey(), "an evening clock expires the stationary memo until the next prefetch")
   coordinator:prefetchEncounterScene()
   Assert.equal(
     coordinator:predictedSceneKey(),
@@ -281,27 +212,16 @@ function T.stationary_time_of_day_changes_refresh_the_predicted_scene()
     "the live evening launch agrees with the refreshed prediction"
   )
   state.clockHour = 23
-  Assert.isNil(
-    coordinator:predictedSceneKey(),
-    "a night clock expires the stationary memo until the next prefetch"
-  )
+  Assert.isNil(coordinator:predictedSceneKey(), "a night clock expires the stationary memo until the next prefetch")
   coordinator:prefetchEncounterScene()
-  Assert.equal(
-    coordinator:predictedSceneKey(),
-    "general/plain/night",
-    "the next prefetch publishes the night scene"
-  )
+  Assert.equal(coordinator:predictedSceneKey(), "general/plain/night", "the next prefetch publishes the night scene")
   Assert.deepEqual(
     requests,
     { "general/plain/day@near", "general/plain/evening@near", "general/plain/night@near" },
     "the night scene queues exactly once"
   )
   local night = coordinator:_captureLaunchEnvironment({ kind = "wild", payload = {} }, "grass")
-  Assert.equal(
-    night.sceneKey,
-    "general/plain/night",
-    "the live night launch agrees with the refreshed prediction"
-  )
+  Assert.equal(night.sceneKey, "general/plain/night", "the live night launch agrees with the refreshed prediction")
   Assert.equal(night.time, "night", "the night launch carries its band")
   coordinator:prefetchEncounterScene()
   Assert.deepEqual(
@@ -323,39 +243,21 @@ function T.stationary_movement_and_background_changes_refresh_the_predicted_scen
     error("no launch is admitted by a prediction read", 0)
   end)
   coordinator:prefetchEncounterScene()
-  Assert.equal(
-    coordinator:predictedSceneKey(),
-    "general/plain/day",
-    "walking publishes the compiled background scene"
-  )
+  Assert.equal(coordinator:predictedSceneKey(), "general/plain/day", "walking publishes the compiled background scene")
   state.movementMode = "surfing"
-  Assert.isNil(
-    coordinator:predictedSceneKey(),
-    "surfing expires the stationary memo until the next prefetch"
-  )
+  Assert.isNil(coordinator:predictedSceneKey(), "surfing expires the stationary memo until the next prefetch")
   coordinator:prefetchEncounterScene()
-  Assert.equal(
-    coordinator:predictedSceneKey(),
-    "ocean/water/day",
-    "the next prefetch publishes the surfing scene"
-  )
+  Assert.equal(coordinator:predictedSceneKey(), "ocean/water/day", "the next prefetch publishes the surfing scene")
   Assert.deepEqual(
     requests,
     { "general/plain/day@near", "ocean/water/day@near" },
     "the surfing scene queues exactly once"
   )
   local surf = coordinator:_captureLaunchEnvironment({ kind = "wild", payload = {} }, "surf")
-  Assert.equal(
-    surf.sceneKey,
-    "ocean/water/day",
-    "the live surfing launch agrees with the refreshed prediction"
-  )
+  Assert.equal(surf.sceneKey, "ocean/water/day", "the live surfing launch agrees with the refreshed prediction")
   Assert.equal(surf.movementMode, "surfing", "the surfing launch carries its movement")
   state.movementMode = "walking"
-  Assert.isNil(
-    coordinator:predictedSceneKey(),
-    "walking again expires the stationary memo until the next prefetch"
-  )
+  Assert.isNil(coordinator:predictedSceneKey(), "walking again expires the stationary memo until the next prefetch")
   coordinator:prefetchEncounterScene()
   Assert.equal(
     coordinator:predictedSceneKey(),
@@ -368,10 +270,7 @@ function T.stationary_movement_and_background_changes_refresh_the_predicted_scen
     "the restored scene queues again only because its key changed"
   )
   runtime.session.currentMap.fieldData.battleBackground = "forest"
-  Assert.isNil(
-    coordinator:predictedSceneKey(),
-    "an authored background swap expires the memo on the same map object"
-  )
+  Assert.isNil(coordinator:predictedSceneKey(), "an authored background swap expires the memo on the same map object")
   coordinator:prefetchEncounterScene()
   Assert.equal(
     coordinator:predictedSceneKey(),
@@ -379,22 +278,14 @@ function T.stationary_movement_and_background_changes_refresh_the_predicted_scen
     "the next prefetch publishes the authored background scene"
   )
   local forest = coordinator:_captureLaunchEnvironment({ kind = "wild", payload = {} }, "grass")
-  Assert.equal(
-    forest.sceneKey,
-    "forest/grass/day",
-    "the live forest launch agrees with the refreshed prediction"
-  )
+  Assert.equal(forest.sceneKey, "forest/grass/day", "the live forest launch agrees with the refreshed prediction")
   coordinator:prefetchEncounterScene()
-  Assert.deepEqual(
-    requests,
-    {
-      "general/plain/day@near",
-      "ocean/water/day@near",
-      "general/plain/day@near",
-      "forest/grass/day@near",
-    },
-    "a settled background prediction queues nothing new"
-  )
+  Assert.deepEqual(requests, {
+    "general/plain/day@near",
+    "ocean/water/day@near",
+    "general/plain/day@near",
+    "forest/grass/day@near",
+  }, "a settled background prediction queues nothing new")
 end
 
 -- Presented admission pre-seeds the launch without touching field audio:
@@ -442,16 +333,212 @@ function T.presented_admission_preseeds_without_suspending_field_audio()
     return {}
   end)
   local foe = { species = "PIDGEY", form = 0 }
-  local launchId =
-    coordinator:launchPresentedBattle("wild#9", { id = "wild#9", kind = "wild", payload = {
+  local launchId = coordinator:launchPresentedBattle(
+    "wild#9",
+    { id = "wild#9", kind = "wild", payload = {
       species = "PIDGEY",
       mon = foe,
-    } }, nil)
+    } },
+    nil
+  )
   Assert.equal(launchId, "wild#9", "admission keeps its issued launch identity")
   Assert.notNil(admitted, "admission builds its presentation port")
   Assert.equal(admitted.leadMon.species, "CHIKORITA", "the descriptor pre-seeds the party lead")
   Assert.isTrue(admitted.foeMon == foe, "the descriptor pre-seeds the wild foe record")
   Assert.equal(refreshed, 1, "admission refreshes the bench near warmup once")
+end
+
+-- Trainer admission pre-seeds the opening foe without materializing its
+-- party: the lead species resolves from an explicitly staged party or the
+-- catalog template (honoring the story variant), consuming no world RNG,
+-- so the send-out cry stages its species bank before it voices.
+function T.presented_trainer_admission_preseeds_its_opener()
+  local function trainerCatalog(trainers)
+    return HgssTrainerCatalog.new({
+      trainers = trainers,
+      nativeMovementByType = { stationary = 0 },
+      fieldMessageBank = 728,
+    })
+  end
+  local function trainerTemplate(party, extra)
+    local record = {
+      trainerClass = "YOUNGSTER",
+      nameReference = { name = "JOEY" },
+      party = party,
+      aiPasses = {},
+      doubleBattle = false,
+      items = {},
+      prizeMoney = { trainerClass = 2, classRate = 4 },
+      messageSelectors = { intro = 0, lose = 1, after = 2 },
+    }
+    if type(extra) == "table" then
+      for key, value in pairs(extra) do
+        record[key] = value
+      end
+    end
+    return record
+  end
+  local function admit(payload, catalog)
+    local admitted = nil
+    local runtime = {
+      session = {
+        currentMap = { mapId = 33, fieldData = { battleBackground = "general" } },
+        setBattleActive = function() end,
+        setForegroundHold = function() end,
+      },
+      player = { fieldX = 5, fieldZ = 6, surfaceId = 0 },
+      playerData = { profile = { gender = 0 }, options = { textSpeed = "fastest" } },
+      arrivalBehavior = function()
+        return nil
+      end,
+      localClock = {
+        nowLocal = function()
+          return { hour = 12 }
+        end,
+      },
+      audio = {},
+      monService = {
+        partyMon = function()
+          return { species = "CHIKORITA", form = 0 }
+        end,
+      },
+      refreshPartyWarmup = function() end,
+      _trainerCatalog = catalog,
+    }
+    local coordinator = FieldBattleCoordinator.new(runtime)
+    coordinator:bindBattlePresentation(function(descriptor)
+      admitted = descriptor
+      return {}
+    end)
+    coordinator:launchPresentedBattle("trainer#1", { id = "trainer#1", kind = "trainer", payload = payload }, nil)
+    return assert(admitted, "trainer admission builds its presentation port")
+  end
+  local catalog = trainerCatalog({
+    [7] = trainerTemplate({ { species = "PIDGEY", level = 4 } }),
+  })
+  local admitted = admit({ trainer = 7 }, catalog)
+  Assert.equal(admitted.foeMon.species, "PIDGEY", "the descriptor pre-seeds the template opener")
+  Assert.equal(admitted.foeMon.form, 0, "a formless template opener voices its base bank")
+  -- An explicitly staged party wins over the template without RNG.
+  local staged = { species = "RATTATA", form = 0, level = 5 }
+  local stagedAdmitted = admit({ trainer = 7, party = { staged } }, catalog)
+  Assert.isTrue(stagedAdmitted.foeMon == staged, "the descriptor pre-seeds the staged opener record")
+  -- A story variant swaps the template party before the opener resolves.
+  local variantCatalog = trainerCatalog({
+    [7] = trainerTemplate({ { species = "PIDGEY", level = 4 } }, {
+      variants = { rival_blue = { party = { { species = "CHARMANDER", level = 5 } } } },
+    }),
+  })
+  local variantAdmitted = admit({ trainer = 7, storyVariant = "rival_blue" }, variantCatalog)
+  Assert.equal(
+    variantAdmitted.foeMon.species,
+    "CHARMANDER",
+    "the variant opener resolves from the swapped party"
+  )
+end
+
+-- Doubles and partner admission pre-seed every foe-side opener without
+-- materializing parties: a lone double trainer opens its first two
+-- members, paired trainers open one slot each, and the partner ally
+-- opens its lead. A singles launch stages no second foe or ally.
+function T.presented_trainer_doubles_admission_preseeds_every_foe_side_opener()
+  local function trainerCatalog(trainers)
+    return HgssTrainerCatalog.new({
+      trainers = trainers,
+      nativeMovementByType = { stationary = 0 },
+      fieldMessageBank = 728,
+    })
+  end
+  local function trainerTemplate(party, extra)
+    local record = {
+      trainerClass = "YOUNGSTER",
+      nameReference = { name = "JOEY" },
+      party = party,
+      aiPasses = {},
+      doubleBattle = false,
+      items = {},
+      prizeMoney = { trainerClass = 2, classRate = 4 },
+      messageSelectors = { intro = 0, lose = 1, after = 2 },
+    }
+    if type(extra) == "table" then
+      for key, value in pairs(extra) do
+        record[key] = value
+      end
+    end
+    return record
+  end
+  local function admit(payload, catalog)
+    local admitted = nil
+    local runtime = {
+      session = {
+        currentMap = { mapId = 33, fieldData = { battleBackground = "general" } },
+        setBattleActive = function() end,
+        setForegroundHold = function() end,
+      },
+      player = { fieldX = 5, fieldZ = 6, surfaceId = 0 },
+      playerData = { profile = { gender = 0 }, options = { textSpeed = "fastest" } },
+      arrivalBehavior = function()
+        return nil
+      end,
+      localClock = {
+        nowLocal = function()
+          return { hour = 12 }
+        end,
+      },
+      audio = {},
+      monService = {
+        partyMon = function()
+          return { species = "CHIKORITA", form = 0 }
+        end,
+      },
+      refreshPartyWarmup = function() end,
+      _trainerCatalog = catalog,
+    }
+    local coordinator = FieldBattleCoordinator.new(runtime)
+    coordinator:bindBattlePresentation(function(descriptor)
+      admitted = descriptor
+      return {}
+    end)
+    coordinator:launchPresentedBattle("trainer#2", { id = "trainer#2", kind = "trainer", payload = payload }, nil)
+    return assert(admitted, "doubles admission builds its presentation port")
+  end
+  local catalog = trainerCatalog({
+    [7] = trainerTemplate(
+      { { species = "PIDGEY", level = 4 }, { species = "SPEAROW", level = 5 } },
+      { doubleBattle = true }
+    ),
+    [8] = trainerTemplate({ { species = "RATTATA", level = 6 } }),
+    [9] = trainerTemplate({ { species = "SENTRET", level = 5 } }),
+  })
+  local lone = admit({ trainer = 7 }, catalog)
+  Assert.equal(lone.foeMon.species, "PIDGEY", "the lone double trainer opens its lead")
+  Assert.equal(lone.foeMon2.species, "SPEAROW", "the lone double trainer opens its second member")
+  Assert.isNil(lone.allyMon, "a trainer launch without a partner stages no ally")
+  local paired = admit({ trainers = { { id = 7 }, { id = 8 } } }, catalog)
+  Assert.equal(paired.foeMon.species, "PIDGEY", "paired trainers open the first trainer's lead")
+  Assert.equal(paired.foeMon2.species, "RATTATA", "paired trainers open the second trainer's lead")
+  local partnerCatalog = trainerCatalog({
+    [7] = trainerTemplate({ { species = "PIDGEY", level = 4 } }),
+    [9] = trainerTemplate({ { species = "SENTRET", level = 5 } }),
+  })
+  local partnered = admit({ trainer = 7, partner = 9 }, partnerCatalog)
+  Assert.equal(partnered.foeMon.species, "PIDGEY", "a partner launch keeps its foe opener")
+  Assert.isNil(partnered.foeMon2, "a singles partner launch stages no second foe")
+  Assert.equal(partnered.allyMon.species, "SENTRET", "the partner ally opens its lead")
+  -- An explicitly staged doubles party wins over the template without RNG.
+  local stagedA = { species = "EEVEE", form = 0, level = 5 }
+  local stagedB = { species = "PICHU", form = 0, level = 5 }
+  local staged = admit({ trainers = { { id = 7, party = { stagedA, stagedB }, doubleBattle = true } } }, catalog)
+  Assert.isTrue(staged.foeMon == stagedA, "the staged doubles lead rides through untouched")
+  Assert.isTrue(staged.foeMon2 == stagedB, "the staged doubles second rides through untouched")
+  -- A singles launch stages no second foe or ally.
+  local singleCatalog = trainerCatalog({
+    [7] = trainerTemplate({ { species = "PIDGEY", level = 4 }, { species = "SPEAROW", level = 5 } }),
+  })
+  local single = admit({ trainer = 7 }, singleCatalog)
+  Assert.equal(single.foeMon.species, "PIDGEY", "a singles launch keeps its foe opener")
+  Assert.isNil(single.foeMon2, "a singles launch stages no second foe")
+  Assert.isNil(single.allyMon, "a singles launch stages no ally")
 end
 
 return { tests = T }

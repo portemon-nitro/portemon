@@ -13,11 +13,13 @@ local FakeCache = require("tests.support.FakeCache")
 local FakeGraphics = require("tests.support.FakeGraphics")
 local FieldApplicationIds = require("libs.hgss.src.field.FieldApplicationIds")
 local FieldPresentationResources = require("game.hgss.src.field.FieldPresentationResources")
+local FieldUiFixture = require("tests.support.FieldUiFixture")
 local HgssBagService = require("libs.hgss.src.items.HgssBagService")
 local HgssMonService = require("libs.hgss.src.mons.HgssMonService")
 local ItemFixture = require("libs.items.tests.item_fixture")
 local Lcrng = require("libs.mons.src.gen4.Lcrng")
 local MonCache = require("libs.assets.src.MonCache")
+local MoveIconCache = require("libs.assets.src.MoveIconCache")
 local MonIconAssetProvider = require("libs.hgss.src.presentation.MonIconAssetProvider")
 local MonsSave = require("libs.mons.src.MonsSave")
 local Party = require("libs.mons.src.Party")
@@ -25,9 +27,10 @@ local PcApplicationHost = require("game.hgss.src.pc.PcApplicationHost")
 local PcPresentationFixture = require("tests.support.PcPresentationFixture")
 local PcStorageRenderer = require("libs.hgss.src.ui.PcStorageRenderer")
 local PcStorageState = require("game.hgss.src.pc.StorageScreenState")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
+local FakePreparationQueue = require("tests.support.FakePreparationQueue")
 
 local T = {}
 
@@ -258,7 +261,17 @@ local function buildDoubles(sink, calls)
     },
     ["libs.hgss.src.presentation.GpuAssetPool"] = {
       new = function(_)
-        return releasable(calls, "pool")
+        local pool = releasable(calls, "pool")
+        function pool:build(prepare)
+          return prepare()
+        end
+        function pool:meshFor(_)
+          return { mesh = {}, center = { x = 0, y = 0, z = 0 } }
+        end
+        function pool:sharedImage(_, _, _)
+          return {}
+        end
+        return pool
       end,
     },
     ["libs.hgss.src.presentation.FieldRenderer"] = {
@@ -313,6 +326,9 @@ local function buildDoubles(sink, calls)
         calls.pcStorageCommits = calls.pcStorageCommits or {}
         function renderer:commitPrepared(view)
           calls.pcStorageCommits[#calls.pcStorageCommits + 1] = view
+        end
+        function renderer:animatedViews(_)
+          return {}
         end
         return renderer
       end,
@@ -405,9 +421,14 @@ end
 -- reads. Follower-transition composition stays disabled by leaving its
 -- definition and controller nil, the same as a definition-less composition.
 local function compositionRuntime()
+  local badgeSection = FieldUiFixture.badgeSection()
   local runtime = {
     cacheFs = {},
     uiManifest = {
+      assets = {
+        [badgeSection.asset] = FieldUiFixture.badgeAsset(),
+      },
+      inputGlyphs = badgeSection,
       namingScreen = {
         pokemonSubject = {
           frames = {
@@ -429,15 +450,33 @@ local function compositionRuntime()
       },
     },
     fieldEmoteModels = {},
-    fieldEffectAssets = {},
+    fieldEffectAssets = {
+      effects = {
+        script_move_effects = { models = {} },
+        flash_darkness = { model = { batches = {}, materials = {} } },
+        lance_departure = { flyCutIn = {} },
+      },
+    },
     fieldTerrainEffectController = {
       setModelFactory = function(_, _) end,
     },
     -- The presentation composition borrows its session image owner for
-    -- icons, Summary, and PC visuals: the injected pool keeps the
-    -- composition honest without a second worker beside the doubles.
+    -- icons, Summary, and PC visuals, and its preparation worker for the bag
+    -- hero's model bank: the injected doubles keep the composition honest
+    -- without a second worker beside them.
     imageAssets = SharedImagePoolFake.new(),
+    assetPreparation = FakePreparationQueue.new(),
+    decoded = {
+      returnLease = function()
+        return true
+      end,
+      trim = function() end,
+    },
   }
+  runtime.imageAssets._preparation = { queue = runtime.assetPreparation, decoded = runtime.decoded }
+  function runtime.imageAssets:preparation()
+    return self._preparation
+  end
   runtime.iconDemands = {}
   runtime.derivedAssets = {
     requestIconPage = function(pageId, urgency)
@@ -509,6 +548,24 @@ local function compositionRuntime()
     local current = runtime.easyChatPreparation
     if current ~= nil and current.id == binding then
       runtime.easyChatPreparation = nil
+    end
+  end
+  -- The care presentation binding follows the same late-bound shape the
+  -- presented field installs for the hatch scene.
+  runtime.pokemonCareBindCalls = {}
+  runtime.pokemonCareUnbindCalls = {}
+  runtime.bindPokemonCarePresentation = function(_, acquire)
+    assert(type(acquire) == "function", "care preparation binding requires its acquire function")
+    assert(runtime.pokemonCarePreparation == nil, "one care preparation binding owns the presented lifetime")
+    runtime.pokemonCareBindCalls[#runtime.pokemonCareBindCalls + 1] = acquire
+    runtime.pokemonCarePreparation = { id = #runtime.pokemonCareBindCalls, acquire = acquire }
+    return runtime.pokemonCarePreparation.id
+  end
+  runtime.unbindPokemonCarePresentation = function(_, binding)
+    runtime.pokemonCareUnbindCalls[#runtime.pokemonCareUnbindCalls + 1] = binding
+    local current = runtime.pokemonCarePreparation
+    if current ~= nil and current.id == binding then
+      runtime.pokemonCarePreparation = nil
     end
   end
   -- The recording Mail seam mirrors the production runtime binding:
@@ -1573,14 +1630,14 @@ function T.dispose_releases_owned_resources_exactly_once()
       Assert.equal(calls.hero, 1, "repeat disposal never releases the hero model renderer twice")
       Assert.equal(calls.dialogue, 1, "repeat disposal never releases the dialogue renderer twice")
       Assert.equal(calls.signpost, 1, "repeat disposal never releases the signpost renderer twice")
-      -- The field owns four text renderers sharing one constructor seam:
-      -- the field text renderer and the battle narration, menu, and
-      -- health-box renderers. The phone list borrows the battle menu
-      -- renderer for its font-4 names instead of owning a second one.
-      -- Repeat disposal releases each exactly once.
-      Assert.equal(calls.text, 4, "repeat disposal releases each owned text renderer exactly once")
+      -- The field owns six text renderers sharing one constructor seam:
+      -- the field text renderer, the battle narration, menu, and health-box
+      -- renderers, and the PC button-label and message renderers. The phone
+      -- list borrows the battle menu renderer for its font-4 names. Repeat
+      -- disposal releases each exactly once.
+      Assert.equal(calls.text, 6, "repeat disposal releases each owned text renderer exactly once")
       Assert.equal(calls.renderer, 1, "repeat disposal never releases the field renderer twice")
-      Assert.equal(calls.staticEffect, 2, "repeat disposal releases each static effect renderer once")
+      Assert.equal(calls.staticEffect, 3, "repeat disposal releases each static effect renderer once")
       Assert.equal(calls.terrain, 1, "repeat disposal never releases the terrain effect renderer twice")
       Assert.equal(calls.emote, 1, "repeat disposal never releases the emote renderer twice")
       Assert.equal(calls.pool, 2, "repeat disposal releases each asset pool once")
@@ -1596,10 +1653,10 @@ function T.dispose_releases_owned_resources_exactly_once()
   end
 end
 
--- The phone contact names borrow the battle menu renderer (the single
--- font-4 owner) instead of constructing a second font-4 renderer: one
--- font-4 construction, the borrowed key pointing at the battle menu
--- instance, and no extra release beside the battle roles.
+-- The phone contact names borrow the battle menu renderer instead of
+-- constructing their own: the borrowed key points at the battle menu instance
+-- and adds no release beside the owned roles. Field construction owns two
+-- font-4 renderers (the battle menu and the PC button labels).
 function T.phone_names_borrow_the_battle_menu_renderer()
   local sink, calls = {}, {}
   withProductionComposition(sink, calls, compositionRuntime(), function(resources)
@@ -1609,7 +1666,7 @@ function T.phone_names_borrow_the_battle_menu_renderer()
         font4 = font4 + 1
       end
     end
-    Assert.equal(font4, 1, "field construction owns exactly one font-4 renderer")
+    Assert.equal(font4, 2, "field construction owns the battle-menu and PC-label font-4 renderers")
     local menu = assert(resources.battleTextRenderers, "field resources own the battle text roles").menu
     Assert.notNil(menu, "the battle menu renderer exists to lend")
     Assert.isTrue(
@@ -1617,7 +1674,7 @@ function T.phone_names_borrow_the_battle_menu_renderer()
       "the phone name renderer borrows the battle menu instance by reference"
     )
     resources:dispose()
-    Assert.equal(calls.text, 4, "disposal releases the four owned text renderers exactly once")
+    Assert.equal(calls.text, 6, "disposal releases the six owned text renderers exactly once")
   end)
 end
 
@@ -1660,9 +1717,7 @@ function T.storage_icon_preparation_skips_empty_box_sentinels()
     local prepared, ready = pcall(function()
       return resources:preparePcApplication({
         app = "storage",
-        boxSlots = boxSlots,
-        party = {},
-        visualView = {},
+        visualView = { boxSlots = boxSlots, party = {} },
       }, { monCatalog = {} })
     end)
     Assert.isTrue(prepared, "Storage icon preparation skips explicit empty slots: " .. tostring(ready))
@@ -1925,6 +1980,10 @@ function T.bag_renderer_borrows_the_shared_image_owner_without_a_second_queue()
   local disposed = 0
   function pool:dispose()
     disposed = disposed + 1
+  end
+  pool._preparation = { queue = runtime.assetPreparation, decoded = runtime.decoded }
+  function pool:preparation()
+    return self._preparation
   end
   runtime.imageAssets = pool
   withProductionComposition(sink, calls, runtime, function(resources)
@@ -2289,24 +2348,61 @@ local function transitionVisualPaths(manifest)
     storage.ui.boxPane,
     storage.ui.infoPane,
     storage.ui.partyTray,
+    storage.ui.partyTrayMove,
     storage.ui.markingPanel,
     storage.ui.wallpaperBar,
     storage.ui.arrows.left,
     storage.ui.arrows.right,
-    storage.ui.cursors.browse,
-    storage.ui.cursors.menu,
-    storage.ui.cursors.carry,
+    storage.ui.movesPanel,
+    storage.ui.itemPanel,
+    storage.ui.boxTray,
+    storage.ui.depositBoxTray,
+    storage.ui.tray.prev,
+    storage.ui.tray.next,
+    storage.ui.tray.marker,
+    storage.ui.tray.cursor,
+    storage.ui.tray.wallpaperCursor,
+    storage.ui.tray.label,
   }
+  for _, pose in pairs(storage.ui.cursors) do
+    for _, frame in ipairs(pose.frames) do
+      all[#all + 1] = frame
+    end
+  end
+  all[#all + 1] = storage.ui.infoGlyphs.lv
+  all[#all + 1] = storage.ui.infoGlyphs.no
+  for _, key in ipairs({ "yesNormal", "yesSelected", "noNormal", "noSelected" }) do
+    all[#all + 1] = storage.ui.yesNo[key]
+  end
+  for _, visual in pairs(storage.wallpaperSwatchArt.variants) do
+    all[#all + 1] = visual
+  end
+  all[#all + 1] = storage.wallpaperSwatchArt.locked
+  for _, visual in pairs(storage.boxThumbnail.variants) do
+    all[#all + 1] = visual
+  end
+  all[#all + 1] = storage.boxThumbnail.locked
   for _, visual in pairs(storage.wallpapers) do
     all[#all + 1] = visual
   end
-  for _, pair in pairs(storage.ui.markings) do
-    all[#all + 1] = pair.clear
-    all[#all + 1] = pair.set
+  for _, set in ipairs({ storage.ui.markings, storage.ui.panelMarkings }) do
+    for _, pair in pairs(set) do
+      all[#all + 1] = pair.clear
+      all[#all + 1] = pair.set
+    end
+  end
+  for _, plate in pairs(storage.ui.plates) do
+    all[#all + 1] = plate.left
+    all[#all + 1] = plate.middle
+    all[#all + 1] = plate.right
   end
   for _, style in pairs(storage.ui.windowFrames) do
-    for _, visual in pairs(style) do
-      all[#all + 1] = visual
+    if type(style) == "table" and style.image == nil then
+      for _, visual in pairs(style) do
+        if type(visual) == "table" and type(visual.image) == "string" then
+          all[#all + 1] = visual
+        end
+      end
     end
   end
   return all
@@ -2321,13 +2417,33 @@ local function transitionRenderer(pool)
     end
   end
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
-  local image = PngWriter.encode(1, 1, string.char(255, 255, 255, 255))
+  local image = RasterEncoder.encode(1, 1, string.char(255, 255, 255, 255))
   for _, visual in ipairs(transitionVisualPaths(manifest)) do
     cache:write(visual.image, image)
   end
+  local portraitParts = {}
+  for _, species in ipairs({ "CHIKORITA", "TOTODILE" }) do
+    for _, gender in ipairs({ "male", "female" }) do
+      for _, shiny in ipairs({ "plain", "shiny" }) do
+        portraitParts[#portraitParts + 1] = string.format(
+          "[%q] = { pageId = 0, frames = { { x = 0, y = 0, width = 80, height = 80 } }, width = 80, height = 80 }",
+          species .. "/f0/" .. gender .. "/" .. shiny
+        )
+      end
+    end
+  end
+  cache:write(
+    MonCache.portraitManifestPath(),
+    "return { entries = { " .. table.concat(portraitParts, ",") .. " }, pages = { [0] = { width = 80, height = 80 } } }"
+  )
+  cache:write(
+    MoveIconCache.manifestPath(),
+    "return { schema = 'g4-move-icons-v1', types = { grass = { image = 'assets/generated/move-icons/type-grass.g4im', width = 32, height = 16, offset = { x = -16, y = -8 } }, poison = { image = 'assets/generated/move-icons/type-poison.g4im', width = 32, height = 16, offset = { x = -16, y = -8 } }, water = { image = 'assets/generated/move-icons/type-water.g4im', width = 32, height = 16, offset = { x = -16, y = -8 } } }, categories = {} }"
+  )
   local graphics = FakeGraphics.new({})
   local text = {
     drawText = function() end,
+    drawTextWithColorVariant = function() end,
     textWidth = function()
       return 0
     end,
@@ -2414,6 +2530,9 @@ local function hostForTransitionChild(child)
     end,
     createPhotoAlbum = function()
       error("photo album unused", 0)
+    end,
+    createHallOfFame = function()
+      error("Hall of Fame is unused", 0)
     end,
   })
 end
@@ -2781,6 +2900,53 @@ function T.delayed_icon_page_keeps_the_admitted_view_and_its_icons_until_admissi
       Assert.isNil(failure, "the admitted replacement reports no failure")
     end
     Assert.equal(inner.uploads, uploadsAtAdmission, "one admission performs no second commit")
+    host:close(handle)
+    renderer:dispose()
+    icons:release()
+    Assert.equal(inner:stats().outstandingLeases, 0, "closing returns every visual and icon lease")
+  end)
+  rawset(_G, "love", savedLove)
+  if not ok then
+    error(err, 0)
+  end
+end
+
+-- A box switch scrolls the outgoing box's icons out beside the incoming
+-- box: the outgoing icon page and wallpaper stay prepared until the scroll
+-- completes, then retire.
+function T.box_scroll_keeps_the_outgoing_icons_until_it_completes()
+  local pool, inner = transitionImageOwner()
+  local renderer, graphics = transitionRenderer(pool)
+  local icons = transitionIconProvider(pool, graphics)
+  local preparation = transitionPreparation(icons, renderer)
+  local mons = transitionMonService()
+  local factory = CatalogFixture.makeFactory(0x33333333, mons:catalog())
+  local totodile = factory:createNormal(CatalogFixture.normalRequest({ species = "TOTODILE" }))
+  local stored = assert(mons:preparePcChanges({
+    partyRevision = mons:partyRevision(),
+    boxRevision = mons:boxRevision(),
+  }, { boxUpdates = { { box = 0, slot = 0, mon = mons:partyMon(0) }, { box = 1, slot = 0, mon = totodile } } }))
+  stored.publish()
+  local partyTotodile = factory:createNormal(CatalogFixture.normalRequest({ species = "TOTODILE" }))
+  assert(mons:preparePartyChanges(mons:partyRevision(), { { slot = 0, mon = partyTotodile } })).publish()
+  local child = openTransitionStorage(mons, 2)
+  local host = hostForTransitionChild(child)
+  local handle = host:open({ app = "storage", mode = 2 })
+  local resources = transitionResources(renderer, icons)
+  local savedLove = scopeTransitionLove(graphics)
+  local ok, err = pcall(function()
+    admitTransitionBox(host, handle, preparation, "first open")
+    host:draw(resources)
+    local ready = tickTransitionPc(host, handle, preparation, { { type = "box_next" } })
+    Assert.isTrue(ready, "the warm box switch admits at once")
+    for _ = 1, 30 do
+      host:draw(resources)
+      tickTransitionPc(host, handle, preparation, {})
+    end
+    local retired, _ = pcall(function()
+      icons:handleFor("CHIKORITA/f0")
+    end)
+    Assert.isFalse(retired, "the outgoing box's icon page retires once the scroll completes")
     host:close(handle)
     renderer:dispose()
     icons:release()

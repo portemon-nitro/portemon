@@ -30,6 +30,7 @@ function RecordingScriptHosts.new(options)
   end
 
   function audio:stop(sound)
+    effects[#effects + 1] = "stop:" .. tostring(sound)
     if self.current == sound then
       self.current = nil
     end
@@ -66,6 +67,7 @@ function RecordingScriptHosts.new(options)
   function audio:stopMusic() end
   function audio:resetMusic() end
   function audio:temporaryMusic() end
+  function audio:pauseMusicAndPlay() end
   function audio:playCry() end
   function audio:playFanfare(fanfare)
     self.fanfarePollsRemaining = FANFARE_ACTIVE_POLLS

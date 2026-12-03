@@ -6,6 +6,7 @@
 --     meshes = <MeshCompiler.compileDynamic>,   -- per-draw-segment geometry
 --     materials = { { id, name, baseColor, colors, alphaMode, polygonMode,
 --       doubleSided, polygonAlpha, texMtxMode, srt, texWidth, texHeight } },
+--     textureSizes = { [materialIndex] = { width, height } }, -- the UV divisor
 --   }
 --
 -- The meshes carry their transform sources ("draw" or a matrix-stack slot)
@@ -90,9 +91,6 @@ end
 function NsbmdDynamicModel.compile(model, context)
   assert(type(model) == "table" and model.sbc ~= nil, "NsbmdDynamicModel.compile requires a decoded Nsbmd model")
   local meshes, _, program = MeshCompiler.compileDynamic(model, context)
-  -- UVs are texel units; normalize against the material's authored texture
-  -- size, the base dimensions texture pattern variants are authored against
-  -- (the animated layers keep the per-variant normalization).
   local materials = {}
   local texSize = {}
   for _, mat in ipairs(model.materials) do
@@ -103,24 +101,23 @@ function NsbmdDynamicModel.compile(model, context)
   for i = 0, #model.materials - 1 do
     materialList[#materialList + 1] = materials[i]
   end
-  for _, mesh in ipairs(meshes) do
-    local size = texSize[mesh.materialIndex]
-    -- A material with no bound texture authors zero dimensions; leave its UVs
-    -- as authored rather than dividing into NaN (the static path guards the
-    -- same way).
-    if size and size.width and size.height and size.width > 0 and size.height > 0 then
-      local numeric = mesh.batch.arena.numeric
-      for offset = 0, mesh.batch.vertexCount - 1 do
-        local v = numeric[mesh.batch.vertexOffset + offset]
-        v.u = v.u / size.width
-        v.v = v.v / size.height
-      end
+  -- A material with no bound texture authors zero dimensions: it reports no
+  -- UV divisor and its UVs stay as authored rather than dividing into NaN (the
+  -- static path guards the same way).
+  local textureSizes = {}
+  for index, size in pairs(texSize) do
+    if size.width and size.height and size.width > 0 and size.height > 0 then
+      textureSizes[index] = { width = size.width, height = size.height }
     end
   end
+  -- The authored extent is the UV divisor the producer applies while packing
+  -- the draw's prepared vertices at the same numeric seam the static path
+  -- normalizes against.
   return {
     program = program,
     meshes = meshes,
     materials = materialList,
+    textureSizes = textureSizes,
   }
 end
 

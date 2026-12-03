@@ -10,8 +10,10 @@
 -- text is asserted and no draw call is attempted until the harness owns
 -- graphics.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
 local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local FakeCache = require("tests.support.FakeCache")
 local FieldInput = require("libs.hgss.src.field.FieldInput")
 local FieldUiAssetCache = require("libs.assets.src.field.FieldUiAssetCache")
@@ -21,6 +23,7 @@ local PreparedArtifact = require("romdump.src.build.PreparedArtifact")
 local RomImporter = require("romdump.src.source.RomImporter")
 local RomSourcePath = require("tests.rom.support.RomSourcePath")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
+local ResidentArtifactFixture = require("tests.support.ResidentArtifactFixture")
 
 local T = {}
 
@@ -153,13 +156,7 @@ local function stageBundle(cache, kind, jobKey, stageFn, bundle)
   stageFn(artifact, bundle)
   artifact:finishSuccess({ marker = "editor-presentation-smoke" })
   Assert.isTrue(
-    artifact:publish({
-      generationId = "test-generation",
-      epoch = 1,
-      kind = kind,
-      key = "global",
-      jobKey = jobKey,
-    }),
+    ResidentArtifactFixture.materialize(artifact),
     "the " .. kind .. " scope publishes its isolated generation"
   )
 end
@@ -197,7 +194,7 @@ local function realizeImages(scope, cache, manifest)
   for path in pairs(paths) do
     local bytes = cache:read(path)
     Assert.notNil(bytes, "the staged scope carries image " .. path)
-    local data = scope:own(love.image.newImageData(love.filesystem.newFileData(assert(bytes), path)))
+    local data = scope:own(ImageDerivative.imageDataFromBytes(assert(bytes), path))
     images[path] = scope:own(love.graphics.newImage(data))
   end
   return images
@@ -241,19 +238,110 @@ local function openScreen(scope, versionId, topologyName, request)
   local manifest = Cache.loadManifest(cache)
   local catalog = Catalog.new(assert(catalogData))
   local images = realizeImages(scope, cache, assert(manifest))
-  local fontCache = CacheFs.forVersion(versionId)
+  local fontCache = GeneratedCacheFixture.reader(versionId)
   local uiManifest = assert(fontCache:loadLua(FieldUiAssetCache.manifestPath()))
 
   local topology, width, height = makeTopology(topologyName)
-  local releases = 0
-  local lease = {
-    prepare = function()
-      return { kind = "ready", assets = { manifest = manifest, images = images } }
-    end,
-    release = function()
-      releases = releases + 1
+  -- The rig commits the same complete renderer port production uses:
+  -- the manifest and realized images resolve through the real text,
+  -- window, and prompt owners into one native pair renderer. No pool
+  -- enters the smoke; staged bytes back every realized image.
+  local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
+  local FieldWindowRenderer = require("libs.hgss.src.ui.FieldWindowRenderer")
+  local text0 = FieldTextRenderer.new({ cacheFs = fontCache, fontId = 0 })
+  local text1 = FieldTextRenderer.new({ cacheFs = fontCache, fontId = 1 })
+  local text4 = FieldTextRenderer.new({ cacheFs = fontCache, fontId = 4 })
+  local window = FieldWindowRenderer.new({ cacheFs = fontCache, manifest = uiManifest })
+  scope:own(text0)
+  scope:own(text1)
+  scope:own(text4)
+  scope:own(window)
+  -- Production preparation: the real EasyChatPresentationResources over a
+  -- staged-byte pool double implementing the shared pool lease protocol.
+  -- The first demand poll stays pending so the journey covers cold
+  -- demand, pending interests, and the warm ready commit; every later
+  -- poll is ready. Acquires hand out the staged realized images, and
+  -- release/cancel counters prove the exact once-only ownership.
+  local Owner = requireFeature(
+    "game.hgss.src.easychat.EasyChatPresentationResources",
+    versionId .. " has no shared word editor preparation owner yet"
+  )
+  local poolReleases, poolCancels, poolRequests = 0, 0, 0
+  local poolTokens, nextToken = {}, 0
+  local poolLive = {}
+  local pool = {}
+  function pool:request(path)
+    nextToken = nextToken + 1
+    poolTokens[nextToken] = path
+    poolRequests = poolRequests + 1
+    return nextToken
+  end
+  function pool:poll(token)
+    assert(poolTokens[token] ~= nil, "the pool resolves its own request token")
+    return "ready"
+  end
+  function pool:acquire(token)
+    local path = assert(poolTokens[token], "the pool acquires its own request token")
+    -- The real pool consumes its ticket on acquire: a second acquire or a
+    -- later poll of the same token fails instead of aliasing a new borrow.
+    poolTokens[token] = nil
+    -- The shared pool serves both the editor closure and the prompt
+    -- button visuals: editor paths resolve from the staged editor
+    -- images, prompt-only paths realize from the prepared field UI
+    -- scope exactly once and then share the realized handle.
+    local image = images[path]
+    if image == nil then
+      local bytes = fontCache:read(path)
+      assert(bytes, "the prepared field UI scope carries image " .. path)
+      image = scope:own(love.graphics.newImage(ImageDerivative.imageDataFromBytes(assert(bytes), path)))
+      images[path] = image
+    end
+    local handle = { image = image, path = path, _pool = pool, _released = false }
+    poolLive[handle] = true
+    return handle
+  end
+  function pool:release(handle)
+    assert(handle ~= nil and handle._pool == pool, "image leases return to the staging pool")
+    assert(poolLive[handle], "image leases release exactly once")
+    assert(not handle._released, "image leases release exactly once")
+    handle._released = true
+    poolLive[handle] = nil
+    poolReleases = poolReleases + 1
+    return true
+  end
+  function pool:cancel(token)
+    assert(poolTokens[token] ~= nil, "the pool cancels its own outstanding token")
+    poolTokens[token] = nil
+    poolCancels = poolCancels + 1
+    return true
+  end
+  local demandCalls = 0
+  local derivedAssets = {
+    requestEasyChat = function(_)
+      demandCalls = demandCalls + 1
+      return demandCalls > 1
     end,
   }
+  local owner = Owner.new({
+    cacheFs = cache,
+    imagePool = pool,
+    derivedAssets = derivedAssets,
+    uiManifest = uiManifest,
+    text0 = text0,
+    text1 = text1,
+    text4 = text4,
+    window = window,
+  })
+  local releases = 0
+  local realLease = owner:acquire()
+  local lease = {}
+  function lease:prepare()
+    return realLease:prepare()
+  end
+  function lease:release()
+    releases = releases + 1
+    return realLease:release()
+  end
   local runtime = {
     easyChatCatalog = catalog,
     easyChatState = State.restore(nil, "english", catalog),
@@ -294,8 +382,23 @@ local function openScreen(scope, versionId, topologyName, request)
     images = images,
     width = width,
     height = height,
+    owner = owner,
+    runtime = runtime,
+    cache = cache,
+    manifest = manifest,
     releases = function()
       return releases
+    end,
+    poolCounts = function()
+      local outstanding = 0
+      for _ in pairs(poolTokens) do
+        outstanding = outstanding + 1
+      end
+      local live = 0
+      for _ in pairs(poolLive) do
+        live = live + 1
+      end
+      return { releases = poolReleases, cancels = poolCancels, requests = poolRequests, outstanding = outstanding, live = live }
     end,
     closeBundles = releaseBundles,
   }
@@ -339,6 +442,8 @@ local function visiblePixels(imageData)
   end
   return count
 end
+
+
 
 -- Counts visible pixels in the upper and lower canvas halves for the
 -- stacked dual display, where each half carries one native surface.
@@ -585,7 +690,7 @@ end
 ---@param rig table open editor rig
 local function openFirstList(rig)
   rig.screen:updateFixed({ { type = "confirm" } })
-  waitLevel(rig, "categories", 20)
+  waitLevel(rig, "categories", 30)
   for _ = 1, 12 do
     rig.screen:updateFixed({ { type = "confirm" } })
     for _ = 1, 30 do
@@ -630,12 +735,14 @@ function T.committed_bundle_tokens_reach_draw_calls(scope, context)
       })
       waitReady(rig)
       settleEntry(rig)
-      local assets = assert(rig.screen:status().assets, versionId .. " commits its bundle before drawing")
+      local status = rig.screen:status()
+      local assets = assert(status.assets, versionId .. " commits its bundle before drawing")
       local text0 = assert(assets.text0, versionId .. " commits its list text owner")
       local text1 = assert(assets.text1, versionId .. " commits its sentence text owner")
       local text4 = assert(assets.text4, versionId .. " commits its button text owner")
-      Assert.notNil(assets.menu, versionId .. " commits its per-open menu slice")
-      Assert.notNil(assets.interface, versionId .. " commits its interface text")
+      Assert.notNil(status.menu, versionId .. " commits its per-open menu slice")
+      local statusCatalog = assert(status.catalog, versionId .. " commits its word catalog")
+      Assert.notNil(statusCatalog.interface, versionId .. " commits its interface text")
       local counts = {}
       recordDraws(text0, counts, "text0")
       recordDraws(text1, counts, "text1")
@@ -685,6 +792,352 @@ function T.committed_bundle_tokens_reach_draw_calls(scope, context)
       Assert.equal(rig.releases(), 1, versionId .. " the sentence screen releases its lease exactly once")
       rig.closeBundles()
     end
+  end
+end
+
+-- Counts non-black pixels inside one host rectangle of a drawn frame.
+---@param imageData table
+---@param width integer
+---@param x0 integer
+---@param y0 integer
+---@param w integer
+---@param h integer
+---@return integer
+local function regionPixels(imageData, width, x0, y0, w, h)
+  local pixels = imageData:getString()
+  local stride = width * 4
+  local count = 0
+  for y = y0, y0 + h - 1 do
+    for x = x0, x0 + w - 1 do
+      local base = y * stride + x * 4 + 1
+      local red, green, blue = pixels:byte(base, base + 2)
+      if math.abs(red) > 8 or math.abs(green) > 8 or math.abs(blue) > 8 then
+        count = count + 1
+      end
+    end
+  end
+  return count
+end
+
+-- The initial editor frame is a source composition, not a backdrop plus
+-- labels: the staged manifest carries the six native palette variants
+-- with all five planes per variant and role-keyed sprite animations,
+-- and every mode draws both panes with its sentence window fields and
+-- the ordinary instruction reaching real draw calls.
+function T.initial_frames_carry_native_backdrops_sentence_fields_and_instruction(scope, context)
+  for _, versionId in ipairs(readyVersionIds(context)) do
+    local _, presentation, closeBundles = compileBundles(versionId)
+    local manifest = assert(presentation.manifest, versionId .. " the bundle carries its manifest")
+    Assert.equal(manifest.schema, "hgss-easy-chat-ui-v3", versionId .. " the staged manifest carries the native schema")
+    local variants = assert(manifest.variants, versionId .. " the staged manifest carries its six variants")
+    Assert.equal(#variants, 6, versionId .. " the staged variants cover ordinary plus one per bank")
+    for _, role in ipairs({
+      "controlsBackdrop",
+      "categoryPlane",
+      "controlsSentence",
+      "informationPage",
+      "informationSentence",
+    }) do
+      local plane = variants[1].layers ~= nil and variants[1].layers[role] or nil
+      Assert.notNil(plane, versionId .. " the ordinary variant carries its " .. role .. " plane")
+    end
+    local sequences = assert(manifest.sequences, versionId .. " the staged manifest carries its animations")
+    Assert.notNil(sequences.wordSlotCursorActive, versionId .. " the animations expose the word-slot cursor by role")
+    closeBundles()
+    for _, mode in ipairs({ 0, 1, 2 }) do
+      local request = mode == 2
+          and {
+            mode = 2,
+            message = { bank = 0, number = 0, words = { NULL_WORD, NULL_WORD } },
+            promptId = 0,
+            alwaysConfirm = false,
+            inputMode = "buttons",
+          }
+        or { mode = mode, words = { NULL_WORD, NULL_WORD }, promptId = 0, alwaysConfirm = false, inputMode = "buttons" }
+      local rig = openScreen(scope, versionId, "dual", request)
+      waitReady(rig)
+      settleEntry(rig)
+      local assets = assert(rig.screen:status().assets, versionId .. " mode " .. mode .. " commits its bundle")
+      Assert.isTrue(
+        type(assets.renderer) == "table" and type(assets.renderer.drawPair) == "function",
+        versionId .. " mode " .. mode .. " commits its renderer port"
+      )
+      -- The sentence window sits on the controls pane (the lower native
+      -- half): its reserved fields are filled, never the bare backdrop.
+      local frame = draw(scope, rig)
+      Assert.isTrue(
+        regionPixels(frame, rig.width, 24, 192 + 8, 216, 32) >= 200,
+        versionId .. " mode " .. mode .. " fills its sentence window fields"
+      )
+      local text1 = assert(assets.text1, versionId .. " mode " .. mode .. " commits its sentence text owner")
+      local counts = {}
+      recordDraws(text1, counts, "text1")
+      draw(scope, rig)
+      Assert.isTrue(
+        (counts.text1 or 0) > 0,
+        versionId .. " mode " .. mode .. " draws its ordinary instruction through the sentence owner"
+      )
+      rig.screen:dispose()
+      rig.closeBundles()
+    end
+  end
+end
+
+-- The confirmation prompt hides the composition buttons while it answers
+-- a complete draft: button-row labels stop while the tab plates persist,
+-- the Yes/No choice reports a live selection that toggles, and declining
+-- restores the button row. The inert notice path stays covered by the
+-- cheap renderer and controller tests.
+-- Counts pixels that differ between two frames inside one host
+-- rectangle of a drawn frame. Defined before the prompt journey so the
+-- notice assertion can compare its message region.
+---@param a string first frame pixel bytes
+---@param b string second frame pixel bytes
+---@param width integer canvas width
+---@param x0 integer
+---@param y0 integer
+---@param w integer
+---@param h integer
+---@return integer differing pixels
+local function regionDiff(a, b, width, x0, y0, w, h)
+  local stride = width * 4
+  local count = 0
+  for y = y0, y0 + h - 1 do
+    for x = x0, x0 + w - 1 do
+      local base = y * stride + x * 4 + 1
+      local same = true
+      for k = 0, 3 do
+        if a:byte(base + k) ~= b:byte(base + k) then
+          same = false
+          break
+        end
+      end
+      if not same then
+        count = count + 1
+      end
+    end
+  end
+  return count
+end
+
+function T.prompt_hides_its_main_buttons_and_restores_them_on_decline(scope, context)
+  for _, versionId in ipairs(readyVersionIds(context)) do
+    local rig = openScreen(scope, versionId, "dual", {
+      mode = 0,
+      words = { 42, NULL_WORD },
+      promptId = 0,
+      alwaysConfirm = true,
+      inputMode = "buttons",
+    })
+    waitReady(rig)
+    settleEntry(rig)
+    local assets = assert(rig.screen:status().assets, versionId .. " commits its bundle before drawing")
+    local text4 = assert(assets.text4, versionId .. " commits its button text owner")
+    local draws = {}
+    local original4 = text4.drawLineWithPalette
+    text4.drawLineWithPalette = function(self, tokens, x, y, palette)
+      if type(tokens) == "table" and #tokens > 0 then
+        draws[#draws + 1] = { x = x, y = y }
+      end
+      return original4(self, tokens, x, y, palette)
+    end
+    draw(scope, rig)
+    local function drawsAt(y)
+      local found = 0
+      for _, entry in ipairs(draws) do
+        if entry.y == y then
+          found = found + 1
+        end
+      end
+      return found
+    end
+    Assert.isTrue(drawsAt(112) > 0, versionId .. " composition draws its CONFIRM label")
+    Assert.isTrue(drawsAt(136) > 0, versionId .. " composition draws its CANCEL label")
+    focusConfirmButton(rig)
+    rig.screen:updateFixed({ { type = "confirm" } })
+    waitLevel(rig, "prompt", 20)
+    local prompt = assert(rig.screen:status().view.prompt, versionId .. " confirming reaches a prompt")
+    Assert.equal(prompt.kind, "answer", versionId .. " the complete draft asks its Yes/No choice")
+    Assert.equal(prompt.selected, "yes", versionId .. " the choice starts on YES")
+    Assert.isTrue(
+      prompt.status ~= nil and prompt.status.active == true,
+      versionId .. " the choice reports a live prompt status"
+    )
+    for index = #draws, 1, -1 do
+      draws[index] = nil
+    end
+    draw(scope, rig)
+    Assert.equal(drawsAt(112), 0, versionId .. " the choice draws no CONFIRM label")
+    Assert.equal(drawsAt(136), 0, versionId .. " the choice draws no CANCEL label")
+    Assert.isTrue(#draws > 0, versionId .. " the tab plates persist under the choice")
+    rig.screen:updateFixed({ { type = "navigate", direction = "down" } })
+    local toggled = assert(rig.screen:status().view.prompt, versionId .. " the choice stays open")
+    Assert.equal(toggled.selected, "no", versionId .. " the choice selection toggles")
+    rig.screen:updateFixed({ { type = "cancel" } })
+    waitLevel(rig, "composition", 30)
+    for index = #draws, 1, -1 do
+      draws[index] = nil
+    end
+    draw(scope, rig)
+    Assert.isTrue(drawsAt(112) > 0, versionId .. " declining restores the CONFIRM label")
+    text4.drawLineWithPalette = original4
+    rig.screen:dispose()
+    Assert.equal(rig.releases(), 1, versionId .. " the prompt screen releases its lease exactly once")
+    rig.closeBundles()
+  end
+end
+
+
+-- Browser commands keep their outgoing content visible through every
+-- intermediate frame and gate their arrows by scrollability: opening a
+-- word list still draws the outgoing category labels mid-transition,
+-- choosing a word still draws the outgoing list words mid-transition,
+-- and the settled list draws no up arrow at the first page and a down
+-- arrow only when more pages exist. All of it flows through the real
+-- ready renderer, never a swapped flat background.
+function T.browser_commands_keep_outgoing_content_visible_and_gate_arrows_by_scrollability(scope, context)
+  local Renderer = require("libs.hgss.src.ui.EasyChatRenderer")
+  for _, versionId in ipairs(readyVersionIds(context)) do
+    local rig = openScreen(scope, versionId, "dual", {
+      mode = 0,
+      words = { NULL_WORD, NULL_WORD },
+      promptId = 0,
+      alwaysConfirm = false,
+      inputMode = "buttons",
+    })
+    waitReady(rig)
+    settleEntry(rig)
+    local assets = assert(rig.screen:status().assets, versionId .. " commits its bundle before drawing")
+    local text0 = assert(assets.text0, versionId .. " commits its word text owner")
+    local counts = {}
+    recordDraws(text0, counts, "text0")
+    -- Reach the settled categories, then open the first nonempty group
+    -- and draw mid-transition: the outgoing category labels stay drawn.
+    rig.screen:updateFixed({ { type = "confirm" } })
+    waitLevel(rig, "categories", 30)
+    local opened = false
+    for _ = 1, 12 do
+      counts.text0 = nil
+      rig.screen:updateFixed({ { type = "confirm" } })
+      local frame = draw(scope, rig)
+      Assert.isTrue(frame ~= nil, versionId .. " the mid-transition frame draws")
+      if editorLevel(rig) == "transition" then
+        opened = true
+        Assert.isTrue(
+          (counts.text0 or 0) > 0,
+          versionId .. " opening a word list keeps its outgoing category content visible"
+        )
+        break
+      end
+      if editorLevel(rig) ~= "categories" then
+        break
+      end
+      rig.screen:updateFixed({ { type = "navigate", direction = "down" } })
+    end
+    Assert.isTrue(opened, versionId .. " the browser reaches a word list transition")
+    waitLevel(rig, "list", 30)
+    -- The settled list gates its scroll arrows: no up arrow rests on
+    -- the first page, and the down arrow shows only with more pages.
+    local renderer = assert(rig.screen:status().assets.renderer, versionId .. " commits its renderer port")
+    local roles = {}
+    local originalSequence = Renderer._drawSequenceFrame
+    renderer._drawSequenceFrame = function(self, graphics, role, tick, x, y)
+      roles[#roles + 1] = { role = role, x = x, y = y }
+      return originalSequence(self, graphics, role, tick, x, y)
+    end
+    draw(scope, rig)
+    renderer._drawSequenceFrame = originalSequence
+    local seenUp, seenDown = false, false
+    for _, entry in ipairs(roles) do
+      if entry.role == "listArrowUp" then
+        seenUp = true
+      elseif entry.role == "listArrowDown" then
+        seenDown = true
+      end
+    end
+    local status = rig.screen:status()
+    local browser = assert(status.view.browser, versionId .. " the settled list names its browser")
+    local offered = #(assert(status.menu, versionId .. " commits its menu").groups)[browser.group + 1].wordIds
+    Assert.isFalse(seenUp, versionId .. " the first list page draws no up arrow")
+    Assert.equal(seenDown, offered > 10, versionId .. " the down arrow follows page availability")
+    -- Choosing a word still draws the outgoing list words
+    -- mid-transition, then returns to composition.
+    counts.text0 = nil
+    rig.screen:updateFixed({ { type = "confirm" } })
+    Assert.equal(editorLevel(rig), "transition", versionId .. " choosing a word runs its close command")
+    draw(scope, rig)
+    Assert.isTrue((counts.text0 or 0) > 0, versionId .. " choosing a word keeps its outgoing list content visible")
+    waitLevel(rig, "composition", 60)
+    rig.screen:dispose()
+    Assert.equal(rig.releases(), 1, versionId .. " the browser screen releases its lease exactly once")
+    rig.closeBundles()
+  end
+end
+
+-- The category plane fades as a unit through its projected alpha: the
+-- mid-transition top strip differs from the settled categories strip by
+-- far more than any cursor blink could move, the strip stays lit (never
+-- a black intermediate), repeated draws without an update are identical,
+-- and the settled list replaces the faded plane. The top strip holds
+-- only tabs and the fading plane while the command hides every cursor,
+-- so the strip diff is blink-free: a cursor sprite covers at most
+-- 16x16 pixels, and the thresholds below exceed that by an order.
+function T.category_plane_fade_composites_as_a_unit(scope, context)
+  for _, versionId in ipairs(readyVersionIds(context)) do
+    local rig = openScreen(scope, versionId, "dual", {
+      mode = 0,
+      words = { NULL_WORD, NULL_WORD },
+      promptId = 0,
+      alwaysConfirm = false,
+      inputMode = "buttons",
+    })
+    waitReady(rig)
+    settleEntry(rig)
+    rig.screen:updateFixed({ { type = "confirm" } })
+    waitLevel(rig, "categories", 30)
+    local settled = draw(scope, rig)
+    local opened = false
+    for _ = 1, 12 do
+      rig.screen:updateFixed({ { type = "confirm" } })
+      if editorLevel(rig) == "transition" then
+        opened = true
+        break
+      end
+      rig.screen:updateFixed({ { type = "navigate", direction = "down" } })
+    end
+    Assert.isTrue(opened, versionId .. " the browser reaches a word list transition")
+    for _ = 1, 6 do
+      rig.screen:updateFixed({})
+    end
+    local midFade = draw(scope, rig)
+    -- The label band carries the fading plane content; the top strip
+    -- holds only tab plates (identical either side of the fade), so the
+    -- unit-composite assertion measures where the plane actually draws.
+    local topDiff = regionDiff(settled:getString(), midFade:getString(), rig.width, 0, 192 + 48, 256, 96)
+    Assert.isTrue(
+      topDiff >= 1000,
+      versionId .. " the fading plane moves the label band (" .. topDiff .. " pixels)"
+    )
+    Assert.isTrue(
+      regionPixels(midFade, rig.width, 0, 192 + 48, 256, 96) >= 1000,
+      versionId .. " the mid-transition band stays lit"
+    )
+    local repeated = draw(scope, rig)
+    Assert.equal(
+      repeated:getString(),
+      midFade:getString(),
+      versionId .. " repeated draws without an update are identical"
+    )
+    waitLevel(rig, "list", 30)
+    local listed = draw(scope, rig)
+    local listDiff = regionDiff(midFade:getString(), listed:getString(), rig.width, 0, 192, 256, 192)
+    Assert.isTrue(
+      listDiff >= 10000,
+      versionId .. " the settled list replaces the faded plane (" .. listDiff .. " pixels)"
+    )
+    rig.screen:dispose()
+    Assert.equal(rig.releases(), 1, versionId .. " the fade screen releases its lease exactly once")
+    rig.closeBundles()
   end
 end
 

@@ -204,6 +204,48 @@ local function animateSprites(sprites, uploadedImages)
   end
 end
 
+-- Rasterizes one text BG the way EncounterEffect_LoadBgGraphics loads it:
+-- 4bpp characters, the whole map rewritten onto palette bank 0, colour 0
+-- transparent so the field shows through.
+---@param group table<string, unknown> background palette/character/map keys
+---@param resources table<string, unknown>
+---@return { width: integer, height: integer, pixels: string }
+local function rasterizeBackground(group, resources)
+  local palette = loaded(group.palette, resources)
+  local characters = loaded(group.character, resources)
+  local map = loaded(group.map, resources)
+  assert(characters.depth == 3, "overlay 115 band characters are 4bpp")
+  assert(type(map.width) == "number" and map.width % 8 == 0 and map.width > 0, "band map width is tile aligned")
+  assert(type(map.height) == "number" and map.height % 8 == 0 and map.height > 0, "band map height is tile aligned")
+  local width, height = map.width, map.height
+  local columns = width / 8
+  local tileCount = #characters.tiles / 32
+  local transparent = string.char(0, 0, 0, 0)
+  local rows = {}
+  for y = 0, height - 1 do
+    local row = {}
+    local tileRow = math.floor(y / 8)
+    for x = 0, width - 1 do
+      local entry = map.entries[tileRow * columns + math.floor(x / 8) + 1]
+      local pixel = transparent
+      if entry ~= nil then
+        assert(entry.tile < tileCount, "band map entry names a decoded character")
+        local px = entry.flipH and 7 - x % 8 or x % 8
+        local py = entry.flipV and 7 - y % 8 or y % 8
+        local byte = string.byte(characters.tiles, entry.tile * 32 + py * 4 + math.floor(px / 2) + 1)
+        local index = px % 2 == 0 and byte % 16 or math.floor(byte / 16)
+        if index ~= 0 then
+          local color = assert(palette.colors[index + 1], "band pixel is within palette bank zero")
+          pixel = string.char(color.r, color.g, color.b, 255)
+        end
+      end
+      row[x + 1] = pixel
+    end
+    rows[y + 1] = table.concat(row)
+  end
+  return { width = width, height = height, pixels = table.concat(rows) }
+end
+
 ---@param edge integer current source wipe edge
 ---@return table[] native 256x192 scanline spans
 local function zigzagRows(edge)
@@ -233,6 +275,7 @@ function Overlay115Effect.new(route, resources, context, services)
     resources = resources,
     groups = groups,
     task = task,
+    context = context,
     phase = "new",
     sprites = {},
     imageHandles = {},
@@ -254,9 +297,7 @@ function Overlay115Effect.new(route, resources, context, services)
     state.kind = "gym-rival"
     spriteResources(groups.record, resources)
     spriteResources(groups.fixedSprite, resources)
-    loaded(assert(groups.background).palette, resources)
-    loaded(groups.background.character, resources)
-    loaded(groups.background.map, resources)
+    state._backgroundImage = rasterizeBackground(assert(groups.background), resources)
   elseif task.kind == "overlay115-elite-intro" then
     assert(route.role == "trainer-intro", "Elite Four task matches the native trainer intro role")
     local gender = assert(context and context.playerGender, "Elite Four intro requires captured player trainer gender")
@@ -323,6 +364,14 @@ function Overlay115Effect:prepareGraphics(graphics)
           handles[#handles + 1] = image
         end
       end
+    end
+    if self._backgroundImage ~= nil then
+      local band = self._backgroundImage
+      local imageData = love.image.newImageData(band.width, band.height, "rgba8", band.pixels)
+      local image = assert(graphics.newImage(imageData), "graphics driver uploads the overlay 115 band")
+      image:setFilter("nearest", "nearest")
+      uploaded[band] = image
+      handles[#handles + 1] = image
     end
     if self.kind == "elite" then
       self._particleImages = {}
@@ -439,8 +488,24 @@ function Overlay115Effect:_stepGymRival()
       self.phase = 3
     end
   elseif state == 3 then
-    self.background = { group = self.groups.background, priority = 1, visible = true }
-    self.wipe = { duration = 6, period = 8, width = 16, insidePlanes = 31, outsidePlanes = 23, frame = 0 }
+    self.background = {
+      group = self.groups.background,
+      priority = 1,
+      visible = true,
+      image = self._backgroundImage,
+      imageHandle = self.uploadedImages[self._backgroundImage],
+      scrollX = 0,
+    }
+    -- Outside planes 23 keep BG0-2 and OBJ: the window reveals only the BG3 band.
+    self.wipe = {
+      duration = 6,
+      period = 8,
+      width = 16,
+      insidePlanes = 31,
+      outsidePlanes = 23,
+      gatesBackgroundOnly = true,
+      frame = 0,
+    }
     self._wipe = newInterpolation(255, 0, 6)
     self.wipe.rows = zigzagRows(255)
     self._scrolling = true
@@ -487,8 +552,10 @@ function Overlay115Effect:_stepGymRival()
       self.brightness = value
       if done then
         self._brightness = nil
+        self.sprites[1].paletteBlend = 0
         self.blend = { brightness = -14, planes = { "bg0", "backdrop" } }
-        self.background.scrollX = -((self._slide.value / FX32) - 92)
+        self.window.scrollX = -(math.floor(self._slide.value / FX32) - 92)
+        self.window.visible = true
         self.phase = 10
       end
     end
@@ -532,6 +599,40 @@ function Overlay115Effect:_stepGymRival()
   end
 end
 
+-- The BG2 name window both intros print (AddWindowParameterized plus
+-- AddTextPrinterParameterizedWithColor): text colours 1 and 2 of member 16
+-- loaded into BG palette slot 2, colour 0 clear. Hidden until BG2 turns on.
+---@param x integer window tile column
+---@param y integer window tile row
+---@param width integer window width in tiles
+---@return table<string, unknown>
+function Overlay115Effect:_nameWindow(x, y, width)
+  local messageRoute = assert(self.route.messages and self.route.messages[1], "leader intros print a name message")
+  local text = assert(
+    self.context and self.context.messageText and self.context.messageText[messageRoute],
+    "leader intros receive their expanded name text"
+  )
+  local colors =
+    loaded(assert(self.groups.nameWindow, "leader intros load the name window palette").palette, self.resources).colors
+  local foreground = assert(colors[2], "name window palette carries text colour 1")
+  local shadow = assert(colors[3], "name window palette carries text colour 2")
+  return {
+    x = x,
+    y = y,
+    width = width,
+    height = 2,
+    scrollX = 0,
+    visible = false,
+    messageRoute = messageRoute,
+    text = text,
+    palette = {
+      foreground = { r = foreground.r, g = foreground.g, b = foreground.b },
+      shadow = { r = shadow.r, g = shadow.g, b = shadow.b },
+      background = { r = 0, g = 0, b = 0, a = 0 },
+    },
+  }
+end
+
 function Overlay115Effect:_createGymSprites()
   local spriteCache = {}
   self.sprites = {
@@ -554,7 +655,8 @@ function Overlay115Effect:_createGymSprites()
     self.sprites[#self.sprites + 1] = star
   end
   self.sprites[1].paletteBlend = 14
-  self.window = { x = 0, y = 10, width = 16, height = 2, messageRoute = self.route.messages and self.route.messages[1] }
+  -- BG2 stays off until the brightness peak.
+  self.window = self:_nameWindow(0, 10, 16)
 end
 
 function Overlay115Effect:_stepScaleSprites(x, y)
@@ -636,8 +738,7 @@ function Overlay115Effect:_stepElite()
     self:_placeEliteSprites(self._playerSlide.value, self._opponentSlide.value)
     self.sprites[1].visible, self.sprites[2].visible = true, true
     self.sprites[3].visible, self.sprites[4].visible = true, true
-    self.window =
-      { x = 21, y = 13, width = 11, height = 2, messageRoute = self.route.messages and self.route.messages[1] }
+    self.window = self:_nameWindow(21, 13, 11)
     self._counter = 3
     self.phase = 6
   elseif state == 6 then
@@ -646,6 +747,7 @@ function Overlay115Effect:_stepElite()
       if self._counter == 0 then
         self:_createParticleEmitters(3)
         self.planes = { bg0 = true, bg2 = true }
+        self.window.visible = true
       end
     else
       self:_stepScaleSprites(128, 96)
@@ -713,6 +815,7 @@ function Overlay115Effect:_stepElite()
     if shakeDone then
       self._eliteBase.playerX, self._eliteBase.opponentX = playerX, opponentX
       self.planes.bg2 = false
+      self.window.visible = false
       self._outwardX = newQuadratic(0, 192 * FX32, 24 * FX32, 16)
       self._outwardY = newQuadratic(0, 192 * FX32, 24 * FX32, 16)
       self.paletteFade = { color = "white", duration = 8, frame = 0 }
@@ -943,6 +1046,7 @@ function Overlay115Effect:_release()
   self._scrolling = false
   self.window = nil
   self.background = nil
+  self._backgroundImage = nil
   self.blend = nil
 end
 

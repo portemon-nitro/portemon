@@ -319,4 +319,36 @@ function T.failing_roamer_writeback_leaves_staged_owners_alone()
   Assert.equal(party:partyRevision(), partyRevision, "the party publishes nothing")
 end
 
+-- A full party spills its capture into the first empty box slot even when
+-- no box was ever renamed: untouched saves carry nil box names, which
+-- read as the localized default instead of crashing preparation.
+function T.full_party_capture_with_default_box_names_spills_to_first_empty_slot()
+  local Committer = requirePresent(COMMITTER_MODULE, "capture overflow staging")
+  local owner = newFullPartyOwner()
+  Assert.isNil(owner:boxMetadata(0).name, "the spillover setup needs an unnamed default box")
+  local catalog = CatalogFixture.makeCatalog()
+  local factory = CatalogFixture.makeFactory(0xB0000003, catalog)
+  local caught = factory:createNormal(CatalogFixture.normalRequest({ species = "TOTODILE" }))
+  local prepared = Committer.prepare({
+    outcome = { id = "outcome-default-box-names", result = "capture" },
+    partyOwner = owner,
+    partyUpdates = {},
+    captures = { { captureId = "default-box-1", success = true, mon = caught } },
+  })
+  local receipt = Committer.commit(prepared)
+  Assert.isTrue(receipt.committed, "the default-named spillover commits")
+  Assert.equal(#receipt.placements, 1, "the spillover reports its placement")
+  Assert.equal(receipt.placements[1].destination, "box", "a full party transfers the capture")
+  Assert.equal(receipt.placements[1].box, 0, "the scan starts at the active box")
+  Assert.equal(receipt.placements[1].slot, 0, "the scan takes the first empty slot")
+  Assert.isTrue(
+    type(receipt.placements[1].boxName) == "string" and receipt.placements[1].boxName ~= "",
+    "the placement names its destination box"
+  )
+  Assert.isTrue(
+    type(receipt.placements[1].previousBoxName) == "string" and receipt.placements[1].previousBoxName ~= "",
+    "the placement names the full active box"
+  )
+end
+
 return { tests = T }

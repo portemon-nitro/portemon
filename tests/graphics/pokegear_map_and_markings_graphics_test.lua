@@ -110,7 +110,7 @@ local function keyOf(path)
 end
 
 local function skinPath(section, skin)
-  return "assets/generated/pokegear/" .. section .. "-skin-" .. skin .. ".png"
+  return "assets/generated/pokegear/" .. section .. "-skin-" .. skin .. ".g4im"
 end
 
 ---@param data table

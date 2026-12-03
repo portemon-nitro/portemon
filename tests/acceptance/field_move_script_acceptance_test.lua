@@ -32,6 +32,8 @@ local T = {
       "message-bank:150",
       "audio-bank:152",
       "message-bank:211",
+      "audio-catalog:global",
+      "audio-bank:1",
       "audio-bank:702",
       "audio-bank:703",
       "audio-bank:709",
@@ -117,20 +119,8 @@ local function standAtTree(game, event)
   return actorId
 end
 
--- Confirms dialogue until the named script ends; a script fault fails the
--- scenario with the fault's own message. The harness stands in for the
--- presentation by finishing the field-move cue each tick, so the blocking
--- cut-in and the polled effect observe the same one-tick completion
--- production reports.
-local function pumpCue(game)
-  local scheduler = game.runtime.scripts.scheduler
-  local cue = scheduler ~= nil and scheduler._services.fieldMoveCue or nil
-  if cue ~= nil then
-    cue:finishBlockingCue()
-    cue:finishEffects()
-  end
-end
-
+-- Confirms dialogue until the named script ends; only production field
+-- updates advance its presentation cues.
 local function runScriptToEnd(game, scriptId, firstEvent)
   for _ = 1, 600 do
     for index = firstEvent + 1, #game:hostEvents().records do
@@ -143,22 +133,19 @@ local function runScriptToEnd(game, scriptId, firstEvent)
     if game:snapshot().dialogue.waiting or game:snapshot().dialogue.modal then
       game.runtime:pressAction()
       game:step()
-      pumpCue(game)
       game.runtime:releaseAction()
     else
       game:step()
-      pumpCue(game)
     end
   end
   error(scriptId .. " did not end", 0)
 end
 
-function T.tests.cut_tree_and_menu_strength_complete_through_the_real_scheduler()
+function T.tests.cut_tree_completes_through_the_real_scheduler_and_strength_rechecks_admission()
   withGame(function(game)
-    -- Pressing A on the Route 30 cut tree runs the generated retail script
-    -- through the real scheduler, dialogue host, and party services; both
-    -- scenarios launch no battle, so they share one boot with the tree
-    -- scenario first (it needs the visible tree).
+    -- The field Cut journey runs through the production scheduler. The
+    -- Strength request below proves its already-active response cannot
+    -- bypass ordinary menu eligibility.
     equipCut(game)
     local actorId = standAtTree(game, cutTree(game))
     local events = #game:hostEvents().records
@@ -168,11 +155,16 @@ function T.tests.cut_tree_and_menu_strength_complete_through_the_real_scheduler(
     Assert.isTrue(ended.completed, "the Cut script completes after Yes")
     local actor = game:actor(actorId)
     Assert.isTrue(actor == nil or actor.visible == false, "the retail script hides the cut tree")
+    PlayerProgression.new(game.runtime.playerData.profile):awardBadge("plain")
     game:setWorldState({ flag = "FLAG_STRENGTH_ACTIVE" })
-    local strengthEvents = #game:hostEvents().records
-    game.runtime:_admitFieldAction("pokemon.field_move", { move = "strength", slot = 0 })
-    local strengthEnded = runScriptToEnd(game, "common.menu_strength", strengthEvents)
-    Assert.isTrue(strengthEnded.completed, "the menu Strength script reports the permission and releases the field")
+    local admitted, refusal = pcall(function()
+      game.runtime:_admitFieldAction("pokemon.field_move", { move = "strength", slot = 0 })
+    end)
+    Assert.isFalse(admitted, "an active Strength flag does not bypass the facing-target gate")
+    Assert.isTrue(
+      tostring(refusal):find("not_here", 1, true) ~= nil,
+      "the menu refusal precedes the already-active script"
+    )
   end)
 end
 

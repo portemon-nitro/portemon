@@ -24,6 +24,7 @@
 -- or focus-indicator image is a typed error, and any later image/shader/quad
 -- failure releases every resource already created before rethrowing.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Errors = require("libs.errors.src.Errors")
 local FieldErrors = require("libs.hgss.src.field.FieldErrors")
 local FieldFontCache = require("libs.assets.src.field.FieldFontCache")
@@ -77,11 +78,11 @@ local FieldTextRenderer = {}
 FieldTextRenderer.__index = FieldTextRenderer
 
 -- opts.cacheFs: version-scoped private cache holding the compiled font def
--- and the atlas/focus PNGs; opts.graphics: injectable LÖVE graphics
+-- and the atlas/mask/focus G4IM rasters; opts.graphics: injectable LÖVE graphics
 -- namespace so tests can record draw calls; opts.readSource: injectable
 -- shader-source reader (see defaultReadSource above); LÖVE itself remains an
 -- allowed presentation-layer dependency (the atlas bytes still enter through
--- love.filesystem.newFileData).
+-- the shared raster adapter).
 
 -- Every font atlas samples point-filtered, matching the eager
 -- construction below, so pooled leases draw identically.
@@ -202,13 +203,13 @@ function FieldTextRenderer.new(opts)
       self._focusImage:setFilter("nearest", "nearest")
       return
     end
-    self._atlas = graphics.newImage(love.filesystem.newFileData(data, atlasPath))
+    self._atlas = ImageDerivative.imageFromBytes(data, atlasPath, graphics)
     self._atlas:setFilter("nearest", "nearest")
-    self._maskAtlas = graphics.newImage(love.filesystem.newFileData(maskData, maskAtlasPath))
+    self._maskAtlas = ImageDerivative.imageFromBytes(maskData, maskAtlasPath, graphics)
     self._maskAtlas:setFilter("nearest", "nearest")
     self._paletteShader = graphics.newShader(ImageSampling.withSharedSampling(readSource(PALETTE_SHADER_PATH)))
     self:_buildQuads()
-    self._focusImage = graphics.newImage(love.filesystem.newFileData(focusData, focusPath))
+    self._focusImage = ImageDerivative.imageFromBytes(focusData, focusPath, graphics)
     self._focusImage:setFilter("nearest", "nearest")
   end)
   if not ok then
@@ -560,6 +561,41 @@ function FieldTextRenderer:drawText(text, x, y)
     end
     local glyph = def.glyphs[code] or def.glyphs[0]
     local quad = self:_quad(0, code)
+    if lease ~= nil then
+      ImageSampling.draw(lg, lease, quad, x, y)
+    else
+      lg.draw(atlas, quad, x, y)
+    end
+    x = x + glyph.advance + (def.letterSpacing or 0)
+  end
+end
+
+-- Draws one plain text string through a baked colour band of the atlas: the
+-- same glyph fallback and advances as drawText, but glyphs sample the band
+-- the source colour pair names (band n is foreground slot 2n+1 and shadow
+-- slot 2n+2 of the font palette).
+
+---@param text string
+---@param x number
+---@param y number
+---@param colorIndex integer
+function FieldTextRenderer:drawTextWithColorVariant(text, x, y, colorIndex)
+  assert(
+    type(colorIndex) == "number" and colorIndex % 1 == 0 and colorIndex >= 0,
+    "color variants are non-negative integer bands"
+  )
+  local lg = assert(self._graphics)
+  local atlas = assert(self._atlas)
+  local def = self.fontDef
+  local lease = self._atlasLease
+  lg.setColor(1, 1, 1, 1)
+  for char in Utf8Glyphs.iter(text) do
+    local code = def.charmap[char]
+    if not code then
+      code = 0
+    end
+    local glyph = def.glyphs[code] or def.glyphs[0]
+    local quad = self:_quad(colorIndex, code)
     if lease ~= nil then
       ImageSampling.draw(lg, lease, quad, x, y)
     else

@@ -3,8 +3,8 @@
 -- and a supported disposition with its source timing and operand
 -- widths in the authoritative catalog. Opaque numeric aliases resolve
 -- to their pinned source names, the non-command table entry keeps its
--- independent identity, and the absent-parent picture-window and
--- Unown-circle commands stay out of the supported set.
+-- independent identity, and the absent-parent prize and stat-judge commands
+-- stay out of the supported set.
 
 local Assert = require("tests.support.Assert")
 local MonScriptCommands = require("romdump.src.catalog.hgss.mon_script_commands")
@@ -159,13 +159,18 @@ function T.non_command_table_entry_keeps_its_independent_identity()
 end
 
 function T.absent_parent_commands_stay_out_of_the_supported_set()
-  for _, opcode in ipairs({ 452, 816 }) do
+  for _, opcode in ipairs({ 567 }) do
     local tagged = assert(ScriptCommands.byOpcode[opcode], "the pinned catalog names opcode " .. opcode)
     Assert.isTrue(
       tagged.disposition ~= "supported",
       "opcode " .. opcode .. " stays unavailable until its parent application exists"
     )
   end
+  -- The stat judge's parent application is the specialty-NPC query leaf, so it
+  -- now answers beside the size record and the Kenya Mail checks.
+  local judge = assert(ScriptCommands.byOpcode[657], "the pinned catalog names opcode 657")
+  Assert.equal(judge.disposition, "supported", "the stat judge runs once its query leaf exists")
+  Assert.equal(judge.feature, "mons", "the stat judge stays in the mon family")
 end
 
 return { tests = T }

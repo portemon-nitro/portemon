@@ -11,7 +11,7 @@ local BattlePresentationCache = require("libs.assets.src.battle.BattlePresentati
 local BattlePresentationSchema = require("libs.assets.src.battle.BattlePresentationSchema")
 local ManifestFixture = require("tests.support.BattlePresentationManifestFixture")
 local MonCache = require("libs.assets.src.MonCache")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 
 local T = {}
 
@@ -37,17 +37,17 @@ function T.canonical_paths_keep_global_and_scene_roots_apart()
   )
   Assert.equal(
     BattlePresentationCache.sceneImagePath("general/grass/day"),
-    "assets/generated/battle/scenes/general-grass-day.png",
+    "assets/generated/battle/scenes/general-grass-day.g4im",
     "scene images live beside the scene record name"
   )
   Assert.equal(
     BattlePresentationCache.sceneIntroImagePath("general/grass/day"),
-    "assets/generated/battle/scenes/general-grass-day-intro.png",
+    "assets/generated/battle/scenes/general-grass-day-intro.g4im",
     "unbaked intro images have a dedicated scene path"
   )
   Assert.equal(
     BattlePresentationCache.sceneTerrainSpritePath("general/grass/day", "foe"),
-    "assets/generated/battle/scenes/general-grass-day-terrain-foe.png",
+    "assets/generated/battle/scenes/general-grass-day-terrain-foe.g4im",
     "terrain OBJ images have side-specific scene paths"
   )
   Assert.equal(
@@ -62,7 +62,7 @@ function T.canonical_paths_keep_global_and_scene_roots_apart()
   )
   Assert.equal(
     BattlePresentationCache.evolutionGraphicsPath("main"),
-    "assets/generated/battle/evolution-main.png",
+    "assets/generated/battle/evolution-main.g4im",
     "evolution graphics use their semantic screen-layer path"
   )
 end
@@ -136,7 +136,7 @@ local validManifest = ManifestFixture.manifest
 
 local function stagePng(cache, path, width, height)
   local pixels = string.rep("\1\2\3\255", width * height)
-  cache:write(path, PngWriter.encode(width, height, pixels))
+  cache:write(path, RasterEncoder.encode(width, height, pixels))
 end
 
 function T.evolution_particles_load_only_from_the_leaf_record_and_check_texture_closure()
@@ -196,7 +196,7 @@ function T.evolution_graphics_load_only_from_the_leaf_record_and_check_all_scree
   local graphics = assert(BattlePresentationCache.loadEvolutionGraphics(cache))
   Assert.equal(
     graphics.main.image,
-    "assets/generated/battle/evolution-main.png",
+    "assets/generated/battle/evolution-main.g4im",
     "leaf loading returns the source-selected main BG raster"
   )
   Assert.equal(
@@ -280,17 +280,14 @@ local function stageMonPage(cache, selector)
   })
   cache:write(MonCache.pageMarkerPath("portraits", 0), "portrait-marker-0")
   local portraitPixels = string.rep("\1\2\3\255", 160 * 80)
-  cache:write(MonCache.pageImagePath("portraits", 0), PngWriter.encode(160, 80, portraitPixels))
+  cache:write(MonCache.pageImagePath("portraits", 0), RasterEncoder.encode(160, 80, portraitPixels))
   cache:write(MonCache.portraitIndexPagePath(0), string.rep("\0", 160 * 80))
   cache:write(MonCache.portraitPalettePagePath(0), string.rep("\0", 32))
 end
 
 local function stageSourceIndices(cache, sourceIndices)
   for _, variant in pairs(sourceIndices.variants) do
-    cache:write(
-      variant.path,
-      string.rep(string.char(0, 0, 0, 0), sourceIndices.width * sourceIndices.height)
-    )
+    cache:write(variant.path, string.rep(string.char(0, 0, 0, 0), sourceIndices.width * sourceIndices.height))
   end
 end
 
@@ -586,7 +583,7 @@ end
 function T.encounter_particle_textures_are_part_of_the_scene_readiness_closure()
   Assert.equal(
     BattlePresentationCache.sceneParticleTexturePath("general/grass/day", 2, 3),
-    "assets/generated/battle/scenes/general-grass-day-particles-2-3.png",
+    "assets/generated/battle/scenes/general-grass-day-particles-2-3.g4im",
     "particle textures have set- and id-specific scene paths"
   )
   local sceneKey = "general/grass/day"
@@ -646,13 +643,110 @@ function T.battle_ball_frames_are_part_of_the_exact_readiness_closure()
   Assert.isFalse(BattlePresentationCache.isReady(cache, demand), "a broken opening cell is never ready")
 end
 
+function T.battle_ball_generic_burst_is_part_of_the_exact_readiness_closure()
+  -- The recall mode-5 open needs the shared generic burst beside the
+  -- per-ball seal/burst: the contract version bump records the
+  -- required payload shape change for previously published caches.
+  -- The generic set is a verified recall consumer (translateSwitch),
+  -- not an unused capture-era payload: removing one generic texture
+  -- breaks the real ball audit, and restoring it recovers readiness.
+  local Contract = require("libs.assets.src.DerivedAssetContract")
+  Assert.equal(
+    Contract.battlePresentation.ballSchema,
+    "g4-battle-ball-v5",
+    "the ball schema identity covers the mandatory generic set"
+  )
+  Assert.equal(
+    BattlePresentationSchema.BALL_SCHEMA,
+    "g4-battle-ball-v5",
+    "the ball validator follows the contract identity"
+  )
+  local cache = staging()
+  local ballSelector = "ball:POKE_BALL"
+  local ballRecord = ManifestFixture.ballRecord(ballSelector)
+  -- Fixture leaves stage no particle sets; the recall mode-5 consumer
+  -- needs a valid non-empty generic set, so graft one from the valid
+  -- encounter sets with the ball's own staged texture paths.
+  local ParticlesFixture = require("tests.support.BattleEncounterParticlesFixture")
+  local function ballSet(kind)
+    local template = ParticlesFixture.sets("grass/day/forest")[1]
+    local itemKey = ballSelector:sub(6)
+    local textures = {}
+    for _, texture in ipairs(template.textures) do
+      local staged = {
+        id = texture.id,
+        width = texture.width,
+        height = texture.height,
+        image = "assets/generated/battle/battle-ball-particles-"
+          .. itemKey:lower()
+          .. "-"
+          .. kind
+          .. "-"
+          .. texture.id
+          .. ".g4im",
+        sampler = texture.sampler,
+        alphaUsage = texture.alphaUsage,
+      }
+      textures[#textures + 1] = staged
+    end
+    local byImage = {}
+    for _, staged in ipairs(textures) do
+      byImage[staged.id] = staged.image
+    end
+    local emitters = {}
+    for _, emitter in ipairs(template.emitters) do
+      local stagedEmitter = {}
+      for key, value in pairs(emitter) do
+        stagedEmitter[key] = value
+      end
+      stagedEmitter.textureImage = assert(byImage[emitter.texture], "grafted emitters keep their staged texture")
+      emitters[#emitters + 1] = stagedEmitter
+    end
+    return { textures = textures, emitters = emitters }
+  end
+  ballRecord.entry.particles = {
+    seal = ballSet("seal"),
+    burst = ballSet("burst"),
+    genericBurst = ballSet("genericBurst"),
+    clickEmitter = 0,
+    burstStartTick = 5,
+  }
+  cache:writeLua(BattlePresentationCache.ballPath(ballSelector), ballRecord)
+  stageBallLeafCells(cache, ballRecord.entry.frames)
+  stageBallLeafCells(cache, ballRecord.entry.opening.frames)
+  local genericSet = ballRecord.entry.particles.genericBurst
+  Assert.isTrue(#genericSet.textures >= 1, "the generic set stages at least one texture")
+  Assert.isTrue(#genericSet.emitters >= 1, "the generic set stages at least one emitter")
+  for _, set in ipairs({ ballRecord.entry.particles.seal, ballRecord.entry.particles.burst, genericSet }) do
+    for _, texture in ipairs(set.textures) do
+      stagePng(cache, texture.image, texture.width, texture.height)
+    end
+  end
+  cache:write(BattlePresentationCache.ballMarkerPath(ballSelector), "leaf-marker")
+  Assert.isTrue(
+    BattlePresentationCache.isBallReady(cache, ballSelector, "leaf-marker"),
+    "the staged ball with its generic set audits ready"
+  )
+  local genericTexture = genericSet.textures[1]
+  cache:write(genericTexture.image, "truncated")
+  Assert.isFalse(
+    BattlePresentationCache.isBallReady(cache, ballSelector, "leaf-marker"),
+    "a missing generic texture breaks the real ball audit"
+  )
+  stagePng(cache, genericTexture.image, genericTexture.width, genericTexture.height)
+  Assert.isTrue(
+    BattlePresentationCache.isBallReady(cache, ballSelector, "leaf-marker"),
+    "restoring the generic texture recovers readiness"
+  )
+end
+
 function T.trainer_picture_frames_are_part_of_the_exact_readiness_closure()
   local manifest = ManifestFixture.coreManifest()
   local selector = "back:PKMN_TRAINER_ETHAN"
   local leafPrefix = "assets/generated/battle/trainer-pictures/back-PKMN_TRAINER_ETHAN"
-  local image0 = leafPrefix .. "-0.png"
-  local image1 = leafPrefix .. "-1.png"
-  local sequenceImage = leafPrefix .. "-sequence-1-frame-0.png"
+  local image0 = leafPrefix .. "-0.g4im"
+  local image1 = leafPrefix .. "-1.g4im"
+  local sequenceImage = leafPrefix .. "-sequence-1-frame-0.g4im"
   local frames = {
     {
       drawableKey = "trainer:" .. selector,
@@ -847,7 +941,7 @@ function T.fully_staged_demands_read_ready_and_breakages_do_not()
   )
   cache:write(
     BattlePresentationCache.sceneImagePath("general/grass/day"),
-    PngWriter.encode(256, 128, string.rep("\1\2\3\255", 256 * 128))
+    RasterEncoder.encode(256, 128, string.rep("\1\2\3\255", 256 * 128))
   )
   Assert.isFalse(BattlePresentationCache.isReady(cache, demand), "a wrongly sized scene image never reads as ready")
   cache:write(BattlePresentationCache.sceneImagePath("general/grass/day"), stagedScene)
@@ -1103,9 +1197,9 @@ function T.selective_leaf_records_stage_and_read_by_exact_selector()
   -- A later replacement that fails before its image and marker are
   -- complete never reads ready, while the previously staged image
   -- stays on disk.
-  local replacementImage = "assets/generated/battle/balls/POKE_BALL-1.png"
+  local replacementImage = "assets/generated/battle/balls/POKE_BALL-1.g4im"
   local replacement = {
-    schema = "g4-battle-ball-v4",
+    schema = "g4-battle-ball-v5",
     selector = "ball:POKE_BALL",
     catalogIdentity = core.catalogIdentity,
     entry = {
@@ -1193,10 +1287,7 @@ function T.edited_readable_records_load_while_strict_audits_reject_them()
   local cache = staging()
   local manifest = ManifestFixture.manifest()
   stageBattle(cache, manifest, sceneKey)
-  Assert.isTrue(
-    BattlePresentationCache.isGlobalReady(cache, "marker"),
-    "the staged global audits ready before edits"
-  )
+  Assert.isTrue(BattlePresentationCache.isGlobalReady(cache, "marker"), "the staged global audits ready before edits")
   Assert.isTrue(
     BattlePresentationCache.isSceneReady(cache, sceneKey, "marker"),
     "the staged scene audits ready before edits"
@@ -1206,11 +1297,7 @@ function T.edited_readable_records_load_while_strict_audits_reject_them()
   editedManifest.audioRoles = "edited-by-mod"
   cache:writeLua(BattlePresentationCache.manifestPath(), editedManifest)
   local reloadedManifest = assert(BattlePresentationCache.load(cache))
-  Assert.equal(
-    reloadedManifest.audioRoles,
-    "edited-by-mod",
-    "a readable manifest edit loads without repair"
-  )
+  Assert.equal(reloadedManifest.audioRoles, "edited-by-mod", "a readable manifest edit loads without repair")
   Assert.isFalse(
     BattlePresentationCache.isGlobalReady(cache, "marker"),
     "the same manifest edit fails the explicit global audit"
@@ -1220,11 +1307,7 @@ function T.edited_readable_records_load_while_strict_audits_reject_them()
   scene.key = "general/grass/night"
   cache:writeLua(BattlePresentationCache.scenePath(sceneKey), scene)
   local editedScene = assert(BattlePresentationCache.loadScene(cache, sceneKey))
-  Assert.equal(
-    editedScene.key,
-    "general/grass/night",
-    "a renamed scene record still loads under its staged path"
-  )
+  Assert.equal(editedScene.key, "general/grass/night", "a renamed scene record still loads under its staged path")
   Assert.isFalse(
     BattlePresentationCache.isSceneReady(cache, sceneKey, "marker"),
     "the renamed scene fails the explicit scene audit"
@@ -1259,11 +1342,7 @@ function T.edited_readable_records_load_while_strict_audits_reject_them()
   trainerRecord.selector = "front:OTHER"
   cache:writeLua(BattlePresentationCache.trainerPicturePath(trainerSelector), trainerRecord)
   local editedTrainer = assert(BattlePresentationCache.loadTrainerPicture(cache, trainerSelector))
-  Assert.equal(
-    editedTrainer.selector,
-    "front:OTHER",
-    "a renamed trainer leaf still loads under its staged selector"
-  )
+  Assert.equal(editedTrainer.selector, "front:OTHER", "a renamed trainer leaf still loads under its staged selector")
   Assert.isFalse(
     BattlePresentationCache.isTrainerPictureReady(cache, trainerSelector, "leaf-marker"),
     "the renamed trainer leaf fails the explicit trainer audit"
@@ -1275,9 +1354,15 @@ function T.edited_readable_records_load_while_strict_audits_reject_them()
   stageBallLeafCells(cache, ballRecord.entry.frames)
   stageBallLeafCells(cache, ballRecord.entry.opening.frames)
   if ballRecord.entry.particles ~= nil then
-    for _, set in ipairs({ ballRecord.entry.particles.seal, ballRecord.entry.particles.burst }) do
-      for _, texture in ipairs(set.textures) do
-        stagePng(cache, texture.image, texture.width, texture.height)
+    for _, set in ipairs({
+      ballRecord.entry.particles.seal,
+      ballRecord.entry.particles.burst,
+      ballRecord.entry.particles.genericBurst,
+    }) do
+      if type(set) == "table" then
+        for _, texture in ipairs(set.textures) do
+          stagePng(cache, texture.image, texture.width, texture.height)
+        end
       end
     end
   end
@@ -1289,11 +1374,7 @@ function T.edited_readable_records_load_while_strict_audits_reject_them()
   ballRecord.selector = "ball:GREAT_BALL"
   cache:writeLua(BattlePresentationCache.ballPath(ballSelector), ballRecord)
   local editedBall = assert(BattlePresentationCache.loadBall(cache, ballSelector))
-  Assert.equal(
-    editedBall.selector,
-    "ball:GREAT_BALL",
-    "a renamed ball leaf still loads under its staged selector"
-  )
+  Assert.equal(editedBall.selector, "ball:GREAT_BALL", "a renamed ball leaf still loads under its staged selector")
   Assert.isFalse(
     BattlePresentationCache.isBallReady(cache, ballSelector, "leaf-marker"),
     "the renamed ball leaf fails the explicit ball audit"
@@ -1321,11 +1402,7 @@ function T.edited_readable_records_load_while_strict_audits_reject_them()
   stagedEvolution.kind = "not-evolution"
   cache:writeLua(BattlePresentationCache.evolutionPath(), stagedEvolution)
   local editedEvolution = assert(BattlePresentationCache.loadEvolution(cache))
-  Assert.equal(
-    editedEvolution.kind,
-    "not-evolution",
-    "an edited evolution bundle still loads"
-  )
+  Assert.equal(editedEvolution.kind, "not-evolution", "an edited evolution bundle still loads")
   Assert.isFalse(
     BattlePresentationCache.isEvolutionReady(cache, "leaf-marker"),
     "the edited evolution bundle fails the explicit evolution audit"
@@ -1415,13 +1492,18 @@ function T.edited_readable_records_load_while_strict_audits_reject_them()
     type(missingSceneErr) == "string" and missingSceneErr:find(sceneKey, 1, true) ~= nil,
     "the missing scene names its requested key"
   )
-  Assert.isNil(
-    cache:read(BattlePresentationCache.scenePath(sceneKey)),
-    "a failed scene load stages no replacement"
-  )
+  Assert.isNil(cache:read(BattlePresentationCache.scenePath(sceneKey)), "a failed scene load stages no replacement")
+  Assert.isFalse(BattlePresentationCache.isSceneReady(cache, sceneKey, "marker"), "a removed scene never audits ready")
+end
+
+function T.predecessor_global_manifest_never_reads_ready()
+  local manifest = ManifestFixture.manifest()
+  manifest.schema = "g4-battle-presentation-v18"
+  local cache = staging()
+  stageBattle(cache, manifest, "general/grass/day")
   Assert.isFalse(
-    BattlePresentationCache.isSceneReady(cache, sceneKey, "marker"),
-    "a removed scene never audits ready"
+    BattlePresentationCache.isGlobalReady(cache, "marker"),
+    "a v18 global manifest must not read ready under the v19 contract"
   )
 end
 

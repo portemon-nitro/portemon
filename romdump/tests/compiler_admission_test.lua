@@ -6,8 +6,14 @@
 
 local Assert = require("tests.support.Assert")
 local FakeCache = require("tests.support.FakeCache")
+local ResidentCache = require("libs.storage.src.ResidentCache")
 
 local T = {}
+
+-- Real Data buffers for prepared results: the harness swaps the global
+-- runtime for a controlled transport, so the host buffer factory is captured
+-- while the suite loads.
+local hostData = assert(rawget(_G, "love").data, "the suite runs under the host runtime")
 
 local REQUIRED = 0
 local NEAR = 10
@@ -63,6 +69,7 @@ local function newThreadHost(processorCount, hooks)
     dispatched = {},
     channels = {},
     threads = {},
+    inputs = {},
     demandTimeouts = {},
     demandCalls = 0,
     workerDead = false,
@@ -74,6 +81,12 @@ local function newThreadHost(processorCount, hooks)
     function channel:push(value)
       values[#values + 1] = value
       channel.log[#channel.log + 1] = value
+      if type(value) == "table" and value.kind == "stop" and channel.thread ~= nil then
+        channel.thread.stopRequests = channel.thread.stopRequests + 1
+        if hooks.isRunning == nil then
+          channel.thread.alive = false
+        end
+      end
       if type(value) == "table" and value.jobKey ~= nil and value.status == nil then
         host.dispatched[#host.dispatched + 1] = value.jobKey
       end
@@ -101,12 +114,16 @@ local function newThreadHost(processorCount, hooks)
   end
 
   local function spawnThread()
-    local thread = { starts = 0, waits = 0, alive = true, threadError = nil }
-    function thread:start()
+    local thread = { starts = 0, waits = 0, alive = true, stopRequests = 0, threadError = nil }
+    function thread:start(_, workerId)
       self.starts = self.starts + 1
+      self.workerId = workerId
+      host.channels[#host.channels].thread = thread
+      host.inputs[workerId] = host.channels[#host.channels]
     end
     function thread:wait()
       self.waits = self.waits + 1
+      self.alive = false
     end
     function thread:getError()
       return self.threadError
@@ -122,6 +139,7 @@ local function newThreadHost(processorCount, hooks)
   end
 
   host.love = {
+    data = hostData,
     filesystem = fakeFilesystem(FakeCache.new()),
     system = {
       getProcessorCount = function()
@@ -148,7 +166,7 @@ local function resultChannel(host)
 end
 
 local function inputChannel(host, workerId)
-  return assert(host.channels[1 + workerId], "missing input channel for worker " .. tostring(workerId))
+  return assert(host.inputs[workerId], "missing input channel for worker " .. tostring(workerId))
 end
 
 local function openPool(host, mode)
@@ -178,6 +196,7 @@ local function makeJob(options)
     jobKey = canonicalKey(options.kind, options.key),
     priority = options.priority,
     sizeClass = options.sizeClass,
+    dependencies = options.dependencies or {},
     payload = options.payload,
   }
 end
@@ -218,28 +237,50 @@ local function pushCompletion(host, message)
   resultChannel(host):push(message)
 end
 
+-- One sealed result as the compiler worker reports it: its output bytes plus
+-- the completion fact, addressed by the dispatch attempt it answers.
 local function preparedCompletion(options)
+  local generation = options.generation
+  local key = options.key
+  local path = options.path or ("data/generated/maps/" .. tostring(key) .. "/complete")
+  local text = options.text or "ready"
+  local data = assert(hostData.newByteData(text), "a result needs real Data buffers")
+  local packed = ResidentCache.pack(data, path)
   return {
     workerId = options.workerId,
     epoch = options.epoch,
-    generationId = options.generation,
+    generationId = generation,
     kind = options.kind,
-    key = options.key,
-    jobKey = canonicalKey(options.kind, options.key),
-    stageName = options.stageName,
+    key = key,
+    jobKey = canonicalKey(options.kind, key),
+    dispatchId = options.dispatchId,
     status = "prepared",
+    marker = options.marker or ("marker-" .. tostring(key)),
+    ownedRoots = { path:match("^(.*)/[^/]+$") or path },
+    sharedPaths = {},
+    entries = {
+      {
+        path = path,
+        sourceId = "base:" .. generation,
+        contentId = generation .. "\0" .. path,
+        body = packed.body,
+        size = packed.size,
+        method = packed.method,
+        unsignedCrc32 = packed.unsignedCrc32,
+        compressedSha256 = packed.compressedSha256,
+      },
+    },
     compileSeconds = 1,
     stageSeconds = 1,
     stagedBytes = 8,
-    retiring = options.retiring or false,
   }
 end
 
-local function dispatchedStage(host, workerId, index)
+local function dispatchedDispatchId(host, workerId, index)
   local message = inputChannel(host, workerId).log[index]
   Assert.notNil(message, "expected a dispatched job for worker " .. tostring(workerId))
-  Assert.notNil(message.stageName, "dispatched work must carry its stage identity")
-  return message.stageName
+  Assert.notNil(message.dispatchId, "dispatched work must carry its dispatch identity")
+  return message.dispatchId
 end
 
 function T.promotion_reuses_a_single_queued_job()
@@ -410,7 +451,7 @@ function T.heavy_work_never_overlaps()
       generation = generation,
       kind = "map",
       key = "61",
-      stageName = dispatchedStage(host, 1, 1),
+      dispatchId = dispatchedDispatchId(host, 1, 1),
     })
   )
   updatePool(pool, host, 0)
@@ -460,8 +501,8 @@ function T.retired_interest_frees_no_phantom_worker()
   for _, thread in ipairs(host.threads) do
     starts = starts + thread.starts
   end
-  Assert.equal(#host.threads, 2, "retiring interest starts no replacement thread")
-  Assert.equal(starts, 2, "retiring interest starts no replacement thread")
+  Assert.equal(#host.threads, 1, "retiring interest starts no replacement thread")
+  Assert.equal(starts, 1, "retiring interest starts no replacement thread")
   pushCompletion(
     host,
     preparedCompletion({
@@ -470,7 +511,7 @@ function T.retired_interest_frees_no_phantom_worker()
       generation = generation,
       kind = "map",
       key = "60",
-      stageName = dispatchedStage(host, 1, 1),
+      dispatchId = dispatchedDispatchId(host, 1, 1),
     })
   )
   updatePool(pool, host, 0)
@@ -552,7 +593,7 @@ function T.drained_capacity_dispatches_the_waiting_jumbo()
       generation = generation,
       kind = "map",
       key = "61",
-      stageName = dispatchedStage(host, 1, 1),
+      dispatchId = dispatchedDispatchId(host, 1, 1),
     })
   )
   updatePool(pool, host, 0)
@@ -568,7 +609,7 @@ function T.drained_capacity_dispatches_the_waiting_jumbo()
       generation = generation,
       kind = "map",
       key = "62",
-      stageName = dispatchedStage(host, 2, 1),
+      dispatchId = dispatchedDispatchId(host, 2, 1),
     })
   )
   updatePool(pool, host, 0)
@@ -687,7 +728,7 @@ function T.prepared_results_hold_dispatch_slots()
       generation = generation,
       kind = "map",
       key = "60",
-      stageName = dispatchedStage(host, 1, 1),
+      dispatchId = dispatchedDispatchId(host, 1, 1),
     })
   )
   updatePool(pool, host, 0)
@@ -699,9 +740,10 @@ function T.prepared_results_hold_dispatch_slots()
   shutdownPool(pool, host)
 end
 
--- A prepared completion never retires its worker: the VM persists, no
--- replacement thread starts, and the settled worker takes new work.
-function T.prepared_completion_keeps_its_worker_without_replacement()
+-- A prepared completion pins its physical worker until publication. While more
+-- work remains, that worker takes the next job; once everything settles, the
+-- lazy pool retires the empty VM and later demand starts a fresh identity.
+function T.prepared_completion_pins_its_worker_until_publication_then_retires_it()
   local host = newThreadHost(3)
   local pool = openPool(host, "batch")
   local generation = "test-generation-retire-worker"
@@ -719,6 +761,25 @@ function T.prepared_completion_keeps_its_worker_without_replacement()
       payload = mapPayload(60),
     })
   )
+  updatePool(pool, host)
+  Assert.equal(#inputChannel(host, 1).log, 1, "the first miss lazily starts one worker")
+  Assert.equal(inputChannel(host, 1).log[1].jobKey, "map:60")
+  pushCompletion(
+    host,
+    preparedCompletion({
+      workerId = 1,
+      epoch = 1,
+      generation = generation,
+      kind = "map",
+      key = "60",
+      dispatchId = dispatchedDispatchId(host, 1, 1),
+    })
+  )
+  updatePool(pool, host, 0)
+  Assert.equal(poolStatus(pool, host, "map:60"), "prepared", "the completion pins its worker")
+  Assert.equal(host.threads[1].stopRequests, 0, "publication keeps the pinned worker alive")
+  Assert.equal(host.threads[1].waits, 0, "the pinned worker is never joined")
+
   requestJob(
     pool,
     host,
@@ -733,10 +794,12 @@ function T.prepared_completion_keeps_its_worker_without_replacement()
     })
   )
   updatePool(pool, host)
-  Assert.equal(#inputChannel(host, 1).log, 1, "the jumbo dispatches to the first worker")
-  Assert.equal(inputChannel(host, 1).log[1].jobKey, "map:60")
-  Assert.equal(#inputChannel(host, 2).log, 1, "the second worker admits the overlapping job")
-  Assert.equal(inputChannel(host, 2).log[1].jobKey, "map:61")
+  Assert.equal(poolStatus(pool, host, "map:60"), "ready", "draining commits the prepared in-memory result")
+  Assert.equal(#host.threads, 1, "publishing while work remains starts no replacement")
+  Assert.equal(host.threads[1].stopRequests, 0, "the worker remains dispatchable while work is unsettled")
+  Assert.equal(#inputChannel(host, 1).log, 2, "the settled slot takes new work itself")
+  Assert.equal(inputChannel(host, 1).log[2].jobKey, "map:61")
+
   pushCompletion(
     host,
     preparedCompletion({
@@ -744,22 +807,22 @@ function T.prepared_completion_keeps_its_worker_without_replacement()
       epoch = 1,
       generation = generation,
       kind = "map",
-      key = "60",
-      stageName = dispatchedStage(host, 1, 1),
+      key = "61",
+      dispatchId = dispatchedDispatchId(host, 1, 2),
     })
   )
   updatePool(pool, host, 0)
-  Assert.equal(poolStatus(pool, host, "map:60"), "prepared", "the completion pins its worker")
-  updatePool(pool, host, 0)
-  Assert.equal(host.threads[1].waits, 0, "the persistent worker is never joined")
-  local starts = 0
-  for _, thread in ipairs(host.threads) do
-    starts = starts + thread.starts
-  end
-  Assert.equal(#host.threads, 2, "no replacement worker starts")
-  Assert.equal(starts, 2, "no replacement worker starts")
-  Assert.equal(host.threads[2].waits, 0, "the overlapping worker is never joined")
-  Assert.deepEqual(host.dispatched, { "map:60", "map:61" }, "no completion spawns fresh capacity")
+  Assert.equal(poolStatus(pool, host, "map:61"), "prepared", "the second result also pins its worker")
+  Assert.equal(host.threads[1].stopRequests, 0, "an undrained result prevents retirement")
+  updatePool(pool, host)
+  Assert.equal(poolStatus(pool, host, "map:61"), "ready", "the second result commits before retirement")
+  Assert.equal(host.threads[1].stopRequests, 1, "fully settled lazy work requests a clean stop")
+  Assert.equal(host.threads[1].waits, 0, "the stopping VM stays owned until its exit is observed")
+  Assert.equal(pool:workerSlotCount(), 1, "a stopping worker remains physically owned")
+  updatePool(pool, host)
+  Assert.equal(pool:workerSlotCount(), 0, "the observed exit removes the empty VM")
+  Assert.equal(host.threads[1].waits, 1, "retirement joins the worker exactly once")
+
   requestJob(
     pool,
     host,
@@ -774,10 +837,12 @@ function T.prepared_completion_keeps_its_worker_without_replacement()
     })
   )
   updatePool(pool, host)
-  Assert.equal(poolStatus(pool, host, "map:60"), "failed", "draining settles the unstaged harness result")
-  Assert.equal(#inputChannel(host, 1).log, 2, "the settled worker takes new work itself")
-  Assert.equal(inputChannel(host, 1).log[2].jobKey, "map:62")
-  Assert.equal(#host.threads, 2, "settling never replaces the worker")
+  Assert.equal(#host.threads, 2, "later demand starts one fresh VM")
+  Assert.equal(#inputChannel(host, 1).log, 3, "the retired VM receives only its clean-stop request")
+  Assert.equal(inputChannel(host, 1).log[3].kind, "stop", "the retired VM receives no further work")
+  Assert.equal(#inputChannel(host, 2).log, 1, "the fresh VM receives the later demand")
+  Assert.equal(inputChannel(host, 2).log[1].jobKey, "map:62")
+  Assert.equal(poolStatus(pool, host, "map:62"), "running")
   shutdownPool(pool, host)
 end
 
@@ -824,7 +889,7 @@ function T.stale_completion_cannot_settle_new_interest()
       generation = generation,
       kind = "map",
       key = "7",
-      stageName = dispatchedStage(host, 1, 1),
+      dispatchId = dispatchedDispatchId(host, 1, 1),
     })
   )
   updatePool(pool, host, 0)
@@ -942,7 +1007,7 @@ function T.promotion_while_blocked_keeps_one_queued_job()
   shutdownPool(pool, host)
 end
 
-function T.mismatched_stage_stops_admission_visibly()
+function T.a_completion_for_another_job_identity_stops_admission_visibly()
   local host = newThreadHost(4)
   local pool = openPool(host, "interactive")
   local generation = "test-generation-stage-mismatch"
@@ -962,6 +1027,8 @@ function T.mismatched_stage_stops_admission_visibly()
   )
   updatePool(pool, host)
   Assert.equal(poolStatus(pool, host, "map:61"), "running")
+  -- The live attempt's dispatch identity with another job's identity is a
+  -- contradictory completion, not a stale result from an earlier attempt.
   pushCompletion(
     host,
     preparedCompletion({
@@ -969,8 +1036,8 @@ function T.mismatched_stage_stops_admission_visibly()
       epoch = 1,
       generation = generation,
       kind = "map",
-      key = "61",
-      stageName = "not-the-dispatched-stage",
+      key = "62",
+      dispatchId = dispatchedDispatchId(host, 1, 1),
     })
   )
   local first = pcall(function()
@@ -978,14 +1045,14 @@ function T.mismatched_stage_stops_admission_visibly()
       pool:update(0)
     end)
   end)
-  Assert.isFalse(first, "a stage mismatch is a terminal protocol failure")
+  Assert.isFalse(first, "a contradictory identity is a terminal protocol failure")
   local second = pcall(function()
     withLove(host.love, function()
       pool:update(0)
     end)
   end)
   Assert.isFalse(second, "a protocol failure stops further admission")
-  Assert.equal(#host.threads, 2, "a protocol failure starts no replacement worker")
+  Assert.equal(#host.threads, 1, "a protocol failure starts no replacement worker")
   Assert.isTrue(poolStatus(pool, host, "map:61") ~= "ready", "the mismatched completion publishes nothing")
   shutdownPool(pool, host)
 end
@@ -1010,14 +1077,14 @@ function T.failed_work_settles_once_and_retries_explicitly()
   )
   updatePool(pool, host)
   Assert.equal(poolStatus(pool, host, "map:61"), "running")
-  local stage = dispatchedStage(host, 1, 1)
+  local stage = dispatchedDispatchId(host, 1, 1)
   local failed = preparedCompletion({
     workerId = 1,
     epoch = 1,
     generation = generation,
     kind = "map",
     key = "61",
-    stageName = stage,
+    dispatchId = stage,
   })
   failed.status = "failed"
   pushCompletion(host, failed)
@@ -1025,13 +1092,13 @@ function T.failed_work_settles_once_and_retries_explicitly()
   Assert.equal(poolStatus(pool, host, "map:61"), "failed")
   updatePool(pool, host, 0)
   Assert.equal(poolStatus(pool, host, "map:61"), "failed", "a failed job is never retried implicitly")
-  Assert.equal(#inputChannel(host, 1).log, 1, "no implicit retry dispatches new work")
+  Assert.deepEqual(host.dispatched, { "map:61" }, "no implicit retry dispatches new work")
   withLove(host.love, function()
     pool:retry("map:61", REQUIRED)
   end)
   Assert.equal(poolStatus(pool, host, "map:61"), "queued")
   updatePool(pool, host, 0)
-  Assert.equal(#inputChannel(host, 1).log, 2, "an explicit retry creates exactly one new attempt")
+  Assert.equal(#inputChannel(host, 2).log, 1, "an explicit retry creates exactly one new attempt on a fresh worker")
   Assert.equal(poolStatus(pool, host, "map:61"), "running")
   shutdownPool(pool, host)
 end
@@ -1064,7 +1131,7 @@ function T.dropped_prepared_output_frees_its_worker_slot()
       generation = generation,
       kind = "script-member",
       key = "7",
-      stageName = dispatchedStage(host, 1, 1),
+      dispatchId = dispatchedDispatchId(host, 1, 1),
     })
   )
   updatePool(pool, host, 0)
@@ -1142,7 +1209,7 @@ function T.demanded_result_is_accepted_and_pinned()
           generation = generation,
           kind = "map",
           key = "60",
-          stageName = armed.stage,
+          dispatchId = armed.stage,
         })
       end
       if #values == 0 then
@@ -1168,7 +1235,7 @@ function T.demanded_result_is_accepted_and_pinned()
   )
   updatePool(pool, host)
   Assert.equal(poolStatus(pool, host, "map:60"), "running")
-  armed.stage = dispatchedStage(host, 1, 1)
+  armed.stage = dispatchedDispatchId(host, 1, 1)
   armed.ready = true
   -- waitForProgress consumes the demanded reply through the completion
   -- validator, then runs its bounded publication step. The controlled host
@@ -1180,8 +1247,8 @@ function T.demanded_result_is_accepted_and_pinned()
   waitForProgress(pool, host)
   updatePool(pool, host, 0)
   Assert.isTrue(poolStatus(pool, host, "map:60") ~= "running", "the demanded reply settles the job")
-  Assert.equal(host.threads[1].waits, 0, "the healthy worker is never joined")
-  Assert.equal(#host.threads, 2, "no replacement capacity appears")
+  Assert.equal(host.threads[1].waits, 0, "the healthy worker is never joined before its requested exit")
+  Assert.equal(#host.threads, 1, "no replacement capacity appears")
   Assert.isNil(poolDiagnostics(pool, host).error, "no fatal worker-death error is recorded")
   shutdownPool(pool, host)
 end
@@ -1209,7 +1276,7 @@ function T.delayed_arrival_is_accepted_exactly_once()
   )
   updatePool(pool, host)
   Assert.equal(poolStatus(pool, host, "map:60"), "running")
-  local stage = dispatchedStage(host, 1, 1)
+  local stage = dispatchedDispatchId(host, 1, 1)
   local channel = resultChannel(host)
   local push = channel.push
   local origPop = channel.pop
@@ -1225,7 +1292,7 @@ function T.delayed_arrival_is_accepted_exactly_once()
           generation = generation,
           kind = "map",
           key = "60",
-          stageName = stage,
+          dispatchId = stage,
         })
       )
       return nil
@@ -1278,8 +1345,8 @@ end
 
 -- A quiesced jumbo closes its barrier without recycling: the prepared
 -- completion pins its worker, the deferred close reaches it, and the
--- acknowledged close plus the settled result closes the barrier. No
--- worker exits and none is replaced.
+-- acknowledged close plus the settled result retires and joins the worker.
+-- No replacement starts.
 function T.quiesced_jumbo_closes_its_barrier_without_recycling()
   local generation = "test-generation-quiesce-jumbo"
   local host = newThreadHost(3)
@@ -1300,7 +1367,7 @@ function T.quiesced_jumbo_closes_its_barrier_without_recycling()
   )
   updatePool(pool, host)
   Assert.equal(poolStatus(pool, host, "map:60"), "running")
-  local stage = dispatchedStage(host, 1, 1)
+  local stage = dispatchedDispatchId(host, 1, 1)
   quiescePool(pool, host)
   Assert.isFalse(poolQuiescent(pool, host), "the barrier stays open while the jumbo executes")
   pushCompletion(
@@ -1311,13 +1378,13 @@ function T.quiesced_jumbo_closes_its_barrier_without_recycling()
       generation = generation,
       kind = "map",
       key = "60",
-      stageName = stage,
+      dispatchId = stage,
     })
   )
   updatePool(pool, host, 0)
   Assert.equal(poolStatus(pool, host, "map:60"), "prepared", "the completion pins its worker")
-  Assert.equal(#host.threads, 2, "no replacement starts during quiescence")
-  Assert.equal(host.threads[1].waits, 0, "the persistent worker is never joined")
+  Assert.equal(#host.threads, 1, "no replacement starts during quiescence")
+  Assert.equal(host.threads[1].waits, 0, "the busy worker is not joined before its close barrier")
   local workerClose = inputChannel(host, 1).log[2]
   Assert.notNil(workerClose, "the completed worker receives its deferred close request")
   Assert.notNil(workerClose.closeToken, "the deferred close carries its barrier identity")
@@ -1326,13 +1393,12 @@ function T.quiesced_jumbo_closes_its_barrier_without_recycling()
   -- The barrier facts below are the contract under test.
   updatePool(pool, host)
   Assert.isNil(poolDiagnostics(pool, host).error, "settling the pinned job raises no fatal error")
-  local closeMessage = inputChannel(host, 2).log[1]
-  Assert.notNil(closeMessage, "the idle worker receives a close request")
-  Assert.notNil(closeMessage.closeToken, "the close request carries its barrier identity")
-  pushCompletion(host, { status = "context-closed", workerId = 2, closeToken = closeMessage.closeToken })
   pushCompletion(host, { status = "context-closed", workerId = 1, closeToken = workerClose.closeToken })
   updatePool(pool, host, 0)
-  Assert.isTrue(poolQuiescent(pool, host), "settled result plus both acknowledgements closes the barrier")
+  Assert.equal(host.threads[1].stopRequests, 1, "the acknowledged idle worker receives a clean stop")
+  Assert.isFalse(poolQuiescent(pool, host), "quiescence waits for the requested exit to join")
+  updatePool(pool, host, 0)
+  Assert.isTrue(poolQuiescent(pool, host), "the joined exit completes the barrier")
   selectGeneration(pool, host, generation, 2)
   requestJob(
     pool,
@@ -1371,11 +1437,8 @@ function T.executing_normal_job_closes_after_completion_during_quiescence()
     })
   )
   updatePool(pool, host)
-  local stage = dispatchedStage(host, 1, 1)
+  local stage = dispatchedDispatchId(host, 1, 1)
   quiescePool(pool, host)
-  local idleClose = inputChannel(host, 2).log[1]
-  Assert.notNil(idleClose, "the idle worker receives a close request")
-  Assert.notNil(idleClose.closeToken, "the close request carries its barrier identity")
   pushCompletion(
     host,
     preparedCompletion({
@@ -1384,7 +1447,7 @@ function T.executing_normal_job_closes_after_completion_during_quiescence()
       generation = generation,
       kind = "map",
       key = "61",
-      stageName = stage,
+      dispatchId = stage,
     })
   )
   updatePool(pool, host, 0)
@@ -1397,9 +1460,10 @@ function T.executing_normal_job_closes_after_completion_during_quiescence()
   updatePool(pool, host)
   Assert.isNil(poolDiagnostics(pool, host).error, "settling the job raises no fatal error")
   pushCompletion(host, { status = "context-closed", workerId = 1, closeToken = closeMessage.closeToken })
-  pushCompletion(host, { status = "context-closed", workerId = 2, closeToken = idleClose.closeToken })
   updatePool(pool, host, 0)
-  Assert.isTrue(poolQuiescent(pool, host), "the acknowledged closes settle the barrier")
+  Assert.equal(host.threads[1].stopRequests, 1, "the acknowledged idle worker receives a clean stop")
+  updatePool(pool, host, 0)
+  Assert.isTrue(poolQuiescent(pool, host), "the joined exit settles the barrier")
   shutdownPool(pool, host)
 end
 
@@ -1408,19 +1472,44 @@ function T.stale_close_acknowledgement_keeps_the_barrier_open()
   local host = newThreadHost(4)
   local pool = openPool(host, "interactive")
   selectGeneration(pool, host, generation, 1)
+  requestJob(
+    pool,
+    host,
+    makeJob({
+      generation = generation,
+      epoch = 1,
+      kind = "map",
+      key = "60",
+      priority = REQUIRED,
+      sizeClass = "normal",
+      payload = mapPayload(60),
+    })
+  )
+  updatePool(pool, host)
+  local stage = dispatchedDispatchId(host, 1, 1)
   quiescePool(pool, host)
-  local firstClose = inputChannel(host, 1).log[1]
-  Assert.notNil(firstClose, "the idle worker receives a close request")
-  Assert.notNil(firstClose.closeToken, "the close request carries its barrier identity")
-  local secondClose = inputChannel(host, 2).log[1]
-  Assert.notNil(secondClose, "the second idle worker receives a close request")
+  local failed = preparedCompletion({
+    workerId = 1,
+    epoch = 1,
+    generation = generation,
+    kind = "map",
+    key = "60",
+    dispatchId = stage,
+  })
+  failed.status = "failed"
+  pushCompletion(host, failed)
+  updatePool(pool, host, 0)
+  local firstClose = inputChannel(host, 1).log[2]
+  Assert.notNil(firstClose, "the completed worker receives its deferred close request")
+  Assert.notNil(firstClose.closeToken, "the deferred close carries its barrier identity")
   pushCompletion(host, { status = "context-closed", workerId = 1, closeToken = firstClose.closeToken + 999 })
   updatePool(pool, host, 0)
   Assert.isFalse(poolQuiescent(pool, host), "a stale acknowledgement never closes the barrier")
   pushCompletion(host, { status = "context-closed", workerId = 1, closeToken = firstClose.closeToken })
-  pushCompletion(host, { status = "context-closed", workerId = 2, closeToken = secondClose.closeToken })
   updatePool(pool, host, 0)
-  Assert.isTrue(poolQuiescent(pool, host), "the matching acknowledgements close the barrier")
+  Assert.equal(host.threads[1].stopRequests, 1, "the acknowledged worker receives a clean stop")
+  updatePool(pool, host, 0)
+  Assert.isTrue(poolQuiescent(pool, host), "the matching acknowledgement and joined exit close the barrier")
   quiescePool(pool, host)
   updatePool(pool, host, 0)
   Assert.isTrue(poolQuiescent(pool, host), "a repeated quiesce stays settled")
@@ -1432,18 +1521,46 @@ function T.selection_before_source_closure_is_rejected()
   local host = newThreadHost(4)
   local pool = openPool(host, "interactive")
   selectGeneration(pool, host, generation, 1)
+  requestJob(
+    pool,
+    host,
+    makeJob({
+      generation = generation,
+      epoch = 1,
+      kind = "map",
+      key = "60",
+      priority = REQUIRED,
+      sizeClass = "normal",
+      payload = mapPayload(60),
+    })
+  )
+  updatePool(pool, host)
+  local stage = dispatchedDispatchId(host, 1, 1)
   quiescePool(pool, host)
+  Assert.isFalse(poolQuiescent(pool, host), "the barrier stays open while work executes")
+  local failed = preparedCompletion({
+    workerId = 1,
+    epoch = 1,
+    generation = generation,
+    kind = "map",
+    key = "60",
+    dispatchId = stage,
+  })
+  failed.status = "failed"
+  pushCompletion(host, failed)
+  updatePool(pool, host, 0)
+  local firstClose = inputChannel(host, 1).log[2]
+  Assert.notNil(firstClose, "the completed worker receives its deferred close request")
   Assert.isFalse(poolQuiescent(pool, host), "the barrier stays open without acknowledgement")
   local ok = pcall(function()
     selectGeneration(pool, host, generation, 2)
   end)
   Assert.isFalse(ok, "a new selection is rejected while the barrier is incomplete")
-  local firstClose = inputChannel(host, 1).log[1]
-  local secondClose = inputChannel(host, 2).log[1]
   pushCompletion(host, { status = "context-closed", workerId = 1, closeToken = firstClose.closeToken })
-  pushCompletion(host, { status = "context-closed", workerId = 2, closeToken = secondClose.closeToken })
   updatePool(pool, host, 0)
-  Assert.isTrue(poolQuiescent(pool, host), "the barrier closes once acknowledged")
+  Assert.equal(host.threads[1].stopRequests, 1, "the acknowledged worker receives a clean stop")
+  updatePool(pool, host, 0)
+  Assert.isTrue(poolQuiescent(pool, host), "the joined exit closes the barrier")
   selectGeneration(pool, host, generation, 2)
   shutdownPool(pool, host)
 end
@@ -1495,7 +1612,49 @@ function T.close_send_failure_is_terminal()
   local host = newThreadHost(4)
   local pool = openPool(host, "interactive")
   selectGeneration(pool, host, generation, 1)
-  inputChannel(host, 1).push = function()
+  requestJob(
+    pool,
+    host,
+    makeJob({
+      generation = generation,
+      epoch = 1,
+      kind = "map",
+      key = "60",
+      priority = REQUIRED,
+      sizeClass = "normal",
+      payload = mapPayload(60),
+    })
+  )
+  requestJob(
+    pool,
+    host,
+    makeJob({
+      generation = generation,
+      epoch = 1,
+      kind = "map",
+      key = "61",
+      priority = REQUIRED,
+      sizeClass = "normal",
+      payload = mapPayload(61),
+    })
+  )
+  updatePool(pool, host)
+  Assert.equal(poolStatus(pool, host, "map:60"), "running")
+  Assert.equal(poolStatus(pool, host, "map:61"), "running")
+  Assert.equal(#inputChannel(host, 2).log, 1)
+  local idleFailure = preparedCompletion({
+    workerId = 2,
+    epoch = 1,
+    generation = generation,
+    kind = "map",
+    key = "61",
+    dispatchId = dispatchedDispatchId(host, 2, 1),
+  })
+  idleFailure.status = "failed"
+  pushCompletion(host, idleFailure)
+  updatePool(pool, host, 0)
+  Assert.equal(poolStatus(pool, host, "map:61"), "failed")
+  inputChannel(host, 2).push = function()
     error("injected close failure")
   end
   local ok = pcall(function()
@@ -1593,7 +1752,7 @@ function T.retirement_cancels_interest_without_freeing_the_slot()
       generation = generation,
       kind = "script-member",
       key = "7",
-      stageName = dispatchedStage(host, 1, 1),
+      dispatchId = dispatchedDispatchId(host, 1, 1),
     })
   )
   updatePool(pool, host, 0)
@@ -1608,15 +1767,18 @@ end
 function T.fixed_worker_counts_bound_batch_and_interactive_pools()
   local batchHost = newThreadHost(6)
   local batchPool = openPool(batchHost, "batch")
-  Assert.equal(#batchHost.threads, 2, "a batch pool on six processors runs exactly two workers")
+  Assert.equal(#batchHost.threads, 0, "a batch pool constructs no compiler before demand")
+  Assert.equal(batchPool:occupancyLimit(), 2, "a batch pool on six processors admits at most two workers")
   shutdownPool(batchPool, batchHost)
   local interactiveHost = newThreadHost(6)
   local interactivePool = openPool(interactiveHost, "interactive")
-  Assert.equal(#interactiveHost.threads, 2, "an interactive pool on six processors runs two workers")
+  Assert.equal(#interactiveHost.threads, 0, "an interactive pool constructs no compiler before demand")
+  Assert.equal(interactivePool:occupancyLimit(), 2, "an interactive pool on six processors admits at most two workers")
   shutdownPool(interactivePool, interactiveHost)
   local singleHost = newThreadHost(1)
   local singlePool = openPool(singleHost, "batch")
-  Assert.equal(#singleHost.threads, 1, "a single-processor batch pool still runs one worker")
+  Assert.equal(#singleHost.threads, 0, "a single-processor batch pool constructs no compiler before demand")
+  Assert.equal(singlePool:occupancyLimit(), 1, "a single-processor batch pool admits one worker")
   shutdownPool(singlePool, singleHost)
 end
 
@@ -1672,6 +1834,7 @@ function T.independent_jobs_overlap_and_settle_without_worker_replacement()
   local host = newThreadHost(6)
   local pool = openPool(host, "batch")
   local workersAtOpen = #host.threads
+  Assert.equal(workersAtOpen, 0, "construction starts no compiler before demand")
   local generation = "test-generation-overlap-settle"
   selectGeneration(pool, host, generation, 1)
   requestJob(
@@ -1711,7 +1874,7 @@ function T.independent_jobs_overlap_and_settle_without_worker_replacement()
       generation = generation,
       kind = "map",
       key = "60",
-      stageName = dispatchedStage(host, 1, 1),
+      dispatchId = dispatchedDispatchId(host, 1, 1),
     })
   )
   pushCompletion(
@@ -1722,13 +1885,13 @@ function T.independent_jobs_overlap_and_settle_without_worker_replacement()
       generation = generation,
       kind = "map",
       key = "61",
-      stageName = dispatchedStage(host, 2, 1),
+      dispatchId = dispatchedDispatchId(host, 2, 1),
     })
   )
   updatePool(pool, host, 0)
   Assert.equal(poolStatus(pool, host, "map:60"), "prepared")
   Assert.equal(poolStatus(pool, host, "map:61"), "prepared")
-  Assert.equal(#host.threads, workersAtOpen, "settled workers are not replaced")
+  Assert.equal(#host.threads, 2, "prepared results keep their two owners without replacement")
   shutdownPool(pool, host)
 end
 
@@ -1737,7 +1900,7 @@ end
 function T.two_required_jobs_overlap_on_a_capable_interactive_pool()
   local host = newThreadHost(6)
   local pool = openPool(host, "interactive")
-  Assert.equal(#host.threads, 2, "a capable interactive pool runs two workers")
+  Assert.equal(#host.threads, 0, "a capable interactive pool starts no compiler before demand")
   local generation = "test-generation-required-overlap"
   selectGeneration(pool, host, generation, 1)
   requestJob(
@@ -1783,19 +1946,23 @@ end
 function T.processor_count_bounds_interactive_worker_capacity()
   local oneHost = newThreadHost(1)
   local onePool = openPool(oneHost, "interactive")
-  Assert.equal(#oneHost.threads, 1, "a single-processor interactive pool runs one worker")
+  Assert.equal(#oneHost.threads, 0, "a single-processor interactive pool constructs no compiler before demand")
+  Assert.equal(onePool:occupancyLimit(), 1, "a single-processor interactive pool admits one worker")
   shutdownPool(onePool, oneHost)
   local twoHost = newThreadHost(2)
   local twoPool = openPool(twoHost, "interactive")
-  Assert.equal(#twoHost.threads, 1, "a two-processor interactive pool runs one worker")
+  Assert.equal(#twoHost.threads, 0, "a two-processor interactive pool constructs no compiler before demand")
+  Assert.equal(twoPool:occupancyLimit(), 1, "a two-processor interactive pool admits one worker")
   shutdownPool(twoPool, twoHost)
   local sixHost = newThreadHost(6)
   local sixPool = openPool(sixHost, "interactive")
-  Assert.equal(#sixHost.threads, 2, "a six-processor interactive pool runs two workers")
+  Assert.equal(#sixHost.threads, 0, "a six-processor interactive pool constructs no compiler before demand")
+  Assert.equal(sixPool:occupancyLimit(), 2, "a six-processor interactive pool admits two workers")
   shutdownPool(sixPool, sixHost)
   local batchHost = newThreadHost(6)
   local batchPool = openPool(batchHost, "batch")
-  Assert.equal(#batchHost.threads, 2, "a six-processor batch pool keeps two workers")
+  Assert.equal(#batchHost.threads, 0, "a six-processor batch pool constructs no compiler before demand")
+  Assert.equal(batchPool:occupancyLimit(), 2, "a six-processor batch pool admits two workers")
   shutdownPool(batchPool, batchHost)
 end
 
@@ -1848,7 +2015,7 @@ function T.non_required_work_keeps_a_single_interactive_slot()
           generation = generation,
           kind = "map",
           key = "60",
-          stageName = dispatchedStage(host, 1, 1),
+          dispatchId = dispatchedDispatchId(host, 1, 1),
         })
       )
       updatePool(pool, host, 0)

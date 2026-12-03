@@ -304,6 +304,9 @@ local function checkModifiers(modifiers)
   if modifiers.roamerKey ~= nil and type(modifiers.roamerKey) ~= "string" then
     Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter roamer state must be a string key", {})
   end
+  if modifiers.roamerMapId ~= nil and (type(modifiers.roamerMapId) ~= "number" or modifiers.roamerMapId % 1 ~= 0) then
+    Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter roamer map must be an integer map identity", {})
+  end
   if modifiers.sweetScent ~= nil and modifiers.sweetScent ~= true and modifiers.sweetScent ~= false then
     Errors.raise("ENCOUNTER_INVALID_INPUT", "encounter sweet scent state must be a boolean", {})
   end
@@ -761,6 +764,50 @@ function HgssEncounterService:_attemptTable(context, stream, attemptId)
   assert(type(stream.nextU16) == "function", "table attempts consult the labeled stream")
   local draw = stream.nextU16
   local cause = { kind = "encounter", method = method }
+  -- The source roamer gate sits after the tile rolls: a standing roamer
+  -- replaces the ordinary table encounter with its borrowed identity.
+  -- A repel-suppressed chosen roamer ends the attempt with no ordinary
+  -- fallback; Sweet Scent skips the repel check like the native scripted
+  -- check. Step and forced-scent paths share this gate; other movements
+  -- and methods never consult roamers.
+  local roamerMapId = modifiers.roamerMapId
+  local movement = context.movement
+  if
+    type(roamerMapId) == "number"
+    and roamerMapId % 1 == 0
+    and self._roamers ~= nil
+    and (method == "grass" or method == "surf")
+    and (movement == "step" or modifiers.sweetScent == true)
+  then
+    assert(roamerMapId % 1 == 0, "roamer attempts read the integer map identity")
+    local roamerKey = self._roamers:opportunityKey(roamerMapId --[[@as integer]], stream, cause)
+    if roamerKey ~= nil then
+      local record = self._roamers:prepareEncounter(roamerKey)
+      assert(type(record) == "table", "roamer attempts borrow the stored record")
+      if modifiers.sweetScent ~= true then
+        local repelSteps = modifiers.repelSteps
+        if modifiers.repel == true and (repelSteps == nil or repelSteps > 0) then
+          local mon = record.mon
+          local met = type(mon) == "table" and mon.met or nil
+          local roamerLevel = type(met) == "table" and met.level or nil
+          if type(roamerLevel) ~= "number" or roamerLevel % 1 ~= 0 then
+            Errors.raise("ENCOUNTER_INVALID_INPUT", "the borrowed roamer carries no level", {
+              roamer = roamerKey,
+            })
+          end
+          assert(type(roamerLevel) == "number", "roamer repel reads the stored level")
+          local repelLead = context.firstAlive or context.lead
+          if repelLead ~= nil and roamerLevel < leadLevelOrRaise(repelLead) then
+            return self:_miss(context, attemptId, "repel")
+          end
+        end
+      end
+      local prepared = self:_prepare(copyValue(record.mon), context, attemptId, "roamer")
+      prepared.roamerKey = roamerKey
+      prepared.encounter.roamerKey = roamerKey
+      return prepared
+    end
+  end
   local leadAbility = modifiers.leadAbility
   -- Magnet pull and static coerce the slot before the normal roll, on
   -- every table path including sweet scent; a refused gate or a
@@ -811,7 +858,6 @@ function HgssEncounterService:_attemptTable(context, stream, attemptId)
         end
       end
     end
-    local movement = context.movement
     assert(type(movement) == "string", "table attempts read the attempt movement")
     if movement == "step" and (method == "grass" or method == "surf") then
       local repelSteps = modifiers.repelSteps

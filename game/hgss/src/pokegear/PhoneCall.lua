@@ -51,8 +51,8 @@ PhoneCall.HANGUP_SEQUENCE = "SEQ_SE_GS_PHONE_OFF"
 -- reader: the first prints on hangup entry, the other two each follow
 -- an eleven-tick post-increment wait, and a third wait ends the call.
 PhoneCall.HANGUP_MESSAGE_ENTRIES = { 33, 34, 35 }
--- The button-press tone behind the pre-hangup wait, played once when
--- the player confirms the finished conversation.
+-- The button-press tone behind the pre-hangup wait, played once for
+-- either source confirmation: Action/tap or the cancel press.
 PhoneCall.SELECT_SEQUENCE = "SEQ_SE_DP_SELECT"
 
 -- World facts frozen at the call boundary for program dispatch. Only
@@ -993,8 +993,11 @@ local function selectNativeScript(self, session, record)
     else
       -- Source order past the local map: wait days split first, then
       -- an active errand without a staged invitation, then the
-      -- evening split. Retail zero-inits the persistent wait and
-      -- active flag, so missing facts read as zero and false.
+      -- evening split. The evening check reads the RTC hour, not the
+      -- wild band: hours 17..23 (RTC evening and night) print 91 even
+      -- though 17..19 ride the wild day band, while late-night hours
+      -- 0..3 fall through to 89. Retail zero-inits the persistent wait
+      -- and active flag, so missing facts read as zero and false.
       local waitDays = facts.kenjiWaitDays or 0
       assert(type(waitDays) == "number" and waitDays % 1 == 0, "kenji selection reads integral wait days")
       if waitDays > 1 then
@@ -1003,11 +1006,18 @@ local function selectNativeScript(self, session, record)
         session.scriptId = 88
       elseif facts.kenjiActive == true and not self:_kenjiSeeking(session) then
         session.scriptId = 87
-      elseif facts.timeOfDay == 2 then
-        session.scriptId = 91
       else
-        session.scriptId = facts.timeOfDay == 1 and 90 or 89
-        self:_stageKenjiErrand(session)
+        local hour = facts.hour
+        assert(
+          type(hour) == "number" and hour % 1 == 0 and hour >= 0 and hour < 24,
+          "kenji selection reads the civil hour"
+        )
+        if hour >= 17 and hour < 24 then
+          session.scriptId = 91
+        else
+          session.scriptId = facts.timeOfDay == 1 and 90 or 89
+          self:_stageKenjiErrand(session)
+        end
       end
     end
   elseif session.family == "irwin" then
@@ -2126,6 +2136,11 @@ function PhoneCall:step(handle, input)
     return
   end
   if edges.cancel == true then
+    -- The finished conversation's button wait answers B like A: one
+    -- source SELECT tone, then the staged hangup.
+    if session.stage == "waitPress" then
+      self:_playSequence(PhoneCall.SELECT_SEQUENCE)
+    end
     self:_beginHangup(session)
     return
   end
@@ -2212,12 +2227,18 @@ function PhoneCall:step(handle, input)
         end
         return
       end
-      if not forced then
-        return
-      end
-      forced = false
       local page = session.textPage --[[@as integer]]
       local lines = session.lines --[[@as table<integer, unknown>]]
+      if
+        page < #lines or (lines[page] --[[@as table<string, unknown>]]).awaitsPress == true
+      then
+        if not forced then
+          return
+        end
+        -- Dismissing a printed page voices the source printer-wait tone.
+        self:_playSequence(PhoneCall.SELECT_SEQUENCE)
+      end
+      forced = false
       if page < #lines then
         session.textPage = page + 1
         session.textRevealed, session.textTick = 0, 0
@@ -2402,12 +2423,18 @@ function PhoneCall:step(handle, input)
         end
         return
       end
-      if not forced then
-        return
-      end
-      forced = false
       local page = session.textPage --[[@as integer]]
       local lines = session.lines --[[@as table<integer, unknown>]]
+      if
+        page < #lines or (lines[page] --[[@as table<string, unknown>]]).awaitsPress == true
+      then
+        if not forced then
+          return
+        end
+        -- Dismissing a printed page voices the source printer-wait tone.
+        self:_playSequence(PhoneCall.SELECT_SEQUENCE)
+      end
+      forced = false
       if page < #lines then
         session.textPage = page + 1
         session.textRevealed, session.textTick = 0, 0
@@ -2448,7 +2475,8 @@ end
 -- Splits formatted source tokens into printable pages at page and
 -- prompt breaks, exactly like the greeting path. Shared by static
 -- greetings and dynamic Mother entries so Bank 664 multi-page intros
--- never pre-flatten.
+-- never pre-flatten. A page closed by a break keeps that printer wait
+-- as `awaitsPress`; unterminated final text continues without one.
 ---@param tokens table<integer, unknown> formatted source tokens
 ---@return table<integer, unknown> printable pages
 function PhoneCall:_pagesFromTokens(tokens)
@@ -2456,9 +2484,10 @@ function PhoneCall:_pagesFromTokens(tokens)
   local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
   local lines = {}
   local pageTokens = {}
-  local function finishPage()
+  local function finishPage(awaitsPress)
     if #pageTokens > 0 then
-      lines[#lines + 1] = { text = FieldMessageText.tokensToText(pageTokens), tokens = pageTokens }
+      lines[#lines + 1] =
+        { text = FieldMessageText.tokensToText(pageTokens), tokens = pageTokens, awaitsPress = awaitsPress }
       pageTokens = {}
     end
   end
@@ -2467,12 +2496,12 @@ function PhoneCall:_pagesFromTokens(tokens)
   do
     local kind = (token --[[@as table<string, unknown>]]).kind
     if kind == "page_break" or kind == "prompt_break" then
-      finishPage()
+      finishPage(true)
     else
       pageTokens[#pageTokens + 1] = token
     end
   end
-  finishPage()
+  finishPage(false)
   return lines
 end
 
@@ -2723,8 +2752,11 @@ end
 -- Hangs the call up at once behind the single source hangup tone.
 -- Forced teardown never replays the tone: a call already hanging up
 -- finishes silently, any other live call plays it once here, and a
--- terminal call stays untouched. Committed effects are always kept;
--- the staged timer path belongs to stepped player hangups.
+-- terminal call stays untouched. A call waiting on the finished
+-- conversation's button still voices the source SELECT tone first, so
+-- cancelling that wait sounds like the source A/B confirmation. Committed
+-- effects are always kept; the staged timer path belongs to stepped
+-- player hangups.
 ---@param handle { id: string }
 ---@param reason string hangup reason
 function PhoneCall:cancel(handle, reason)
@@ -2734,6 +2766,9 @@ function PhoneCall:cancel(handle, reason)
     return
   end
   if session.stage ~= "hangingUp" then
+    if session.stage == "waitPress" then
+      self:_playSequence(PhoneCall.SELECT_SEQUENCE)
+    end
     self:_playSequence(PhoneCall.HANGUP_SEQUENCE)
   end
   self:_finishHangup(session)
@@ -2753,36 +2788,26 @@ function PhoneCall:release(handle)
   ] = nil
 end
 
--- The single field readiness query for a contact, projected from durable
--- state through the native contact window.
+-- The single field rematch query for a contact: the native trainer tier the
+-- saved invitation resolves to, or numeric zero when none is on offer.
 ---@param contact string
----@return { ready: boolean, tier: integer? }
+---@return { ready: boolean, trainerId: integer }
 function PhoneCall:queryRematch(contact)
   return TrainerPhonePrograms.query(contact, self._world, self._catalog)
 end
 
--- Projects the map marker from the same durable record and native window.
+-- Projects the map marker from the same resolved readiness.
 ---@param contact string
----@return { tier: integer?, ready: boolean }
+---@return { trainerId: integer, ready: boolean }
 function PhoneCall:rematchMarker(contact)
   return TrainerPhonePrograms.marker(contact, self._world, self._catalog)
 end
 
--- Launches the accepted rematch at the queried tier.
+-- Ends the contact's saved rematch invitation at the source's own clear.
 ---@param contact string
----@param world table<string, unknown>? the already composed world, when explicitly supplied
----@return { tier: integer, team: table<string, unknown> }
-function PhoneCall:launchRematch(contact, world)
-  assert(world == nil or world == self._world, "rematch launches cannot override the composed world")
-  return TrainerPhonePrograms.launch(contact, self._world, self._catalog)
-end
-
--- Resolves the launched rematch at its source boundary.
----@param contact string
----@param outcome string source resolution outcome
----@return { contact: string, outcome: string, ready: boolean }
-function PhoneCall:resolveRematch(contact, outcome)
-  return TrainerPhonePrograms.resolve(contact, self._world, outcome)
+---@return { contact: string, ready: boolean }
+function PhoneCall:clearRematchSeeking(contact)
+  return TrainerPhonePrograms.clearSeeking(contact, self._world)
 end
 
 return PhoneCall

@@ -16,14 +16,14 @@ end
 -- under test rejects any manifest without them.
 local function phoneDimSection()
   local section = {
-    panel = visualRef("assets/generated/pokegear/phone-panel.png"),
+    panel = visualRef("assets/generated/pokegear/phone-panel.g4im"),
     foregroundDim = {},
     foregroundDimChoice = {},
     dimShellForeground = {},
     listPaletteDim = {},
   }
   for skin = 0, 5 do
-    local suffix = "-skin-" .. skin .. ".png"
+    local suffix = "-skin-" .. skin .. ".g4im"
     section.foregroundDim[skin] = visualRef("assets/generated/pokegear/phone-foreground-dim" .. suffix)
     section.foregroundDimChoice[skin] = visualRef("assets/generated/pokegear/phone-foreground-dim-choice" .. suffix)
     section.dimShellForeground[skin] = visualRef("assets/generated/pokegear/phone-dim-shell-foreground" .. suffix)
@@ -38,7 +38,7 @@ local function phoneDimSection()
     dimSprites[sequence] = {
       frames = {
         {
-          image = "assets/generated/pokegear/phone-sprite-dim-phone-" .. sequence .. "-1.png",
+          image = "assets/generated/pokegear/phone-sprite-dim-phone-" .. sequence .. "-1.g4im",
           width = 16,
           height = 16,
           anchorX = -8,
@@ -56,14 +56,14 @@ end
 
 local function customManifest()
   return {
-    schema = "g4-pokegear-assets-v4",
+    schema = "g4-pokegear-assets-v6",
     skins = { 0, 1, 2, 3, 4, 5 },
-    shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.png") },
-    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.png") },
+    shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
+    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
     phone = phoneDimSection(),
-    map = { base = visualRef("assets/generated/pokegear/map-base.png") },
-    fly = { base = visualRef("assets/generated/pokegear/fly-base.png") },
-    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.png") },
+    map = { base = visualRef("assets/generated/pokegear/map-base.g4im") },
+    fly = { base = visualRef("assets/generated/pokegear/fly-base.g4im") },
+    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.g4im") },
     catalog = {
       contacts = {
         { key = "custom.elm", sortWeight = 10 },
@@ -72,7 +72,7 @@ local function customManifest()
       contactOrder = { "custom.elm", "custom.mom" },
       callDefinitions = {},
       callTriggers = {},
-      rematches = {},
+      rematches = { [7] = { 7, 7, 8, 9, 10, 0 } },
       gifts = {},
       momPurchases = {},
       locations = {},
@@ -93,7 +93,7 @@ function T.valid_custom_records_validate_without_source_identities()
   local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
   local record, err = PokegearAssetSchema.validate(customManifest())
   Assert.notNil(record, "valid custom records must validate: " .. tostring(err and err.message or err))
-  Assert.equal(record.schema, "g4-pokegear-assets-v4", "validation preserves the schema identity")
+  Assert.equal(record.schema, "g4-pokegear-assets-v6", "validation preserves the schema identity")
 end
 
 function T.phone_dim_roles_are_required()
@@ -135,6 +135,35 @@ function T.region_map_is_required_and_strict()
   rejects(function(regionMap)
     regionMap.flypoints[1].overlay.srcX = nil
   end, "a missing overlay key must not validate")
+end
+
+function T.rematch_sets_stay_ordered_six_entry_rows()
+  local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
+  local function rejects(mutate, message)
+    local manifest = customManifest()
+    mutate(manifest.catalog.rematches)
+    local record, err = PokegearAssetSchema.validate(manifest)
+    Assert.isNil(record, message)
+    Assert.equal(err.code, PokegearAssetSchema.ERROR.SHAPE_INVALID, message)
+  end
+  local empty = customManifest()
+  empty.catalog.rematches = {}
+  Assert.notNil(
+    PokegearAssetSchema.validate(empty),
+    "a source-neutral custom catalog may carry no rematch sets"
+  )
+  rejects(function(rematches)
+    rematches[7] = { 7, 7, 8, 9, 10 }
+  end, "a five-entry rematch row must not validate")
+  rejects(function(rematches)
+    rematches[7][1] = 8
+  end, "a rematch row must open with its own base trainer")
+  rejects(function(rematches)
+    rematches[7][3] = 0x10000
+  end, "a rematch entry outside the native trainer domain must not validate")
+  rejects(function(rematches)
+    rematches[0] = { 0, 0, 1, 0, 0, 0 }
+  end, "a rematch set keyed by the none sentinel must not validate")
 end
 
 function T.duplicate_contact_keys_fail_naming_the_offender()
@@ -184,13 +213,13 @@ function T.malformed_visuals_are_rejected()
   Assert.notNil(err, "a zero-width visual must carry an error")
 
   local escaped = customManifest()
-  escaped.shell.foreground.image = "assets/generated/pokegear/../outside.png"
+  escaped.shell.foreground.image = "assets/generated/pokegear/../outside.g4im"
   local escapedRecord, escapedErr = PokegearAssetSchema.validate(escaped)
   Assert.isNil(escapedRecord, "an escaping asset path must not validate")
   Assert.notNil(escapedErr, "an escaping asset path must carry an error")
 
   local foreign = customManifest()
-  foreign.shell.foreground.image = "assets/generated/pc/storage-box-pane.png"
+  foreign.shell.foreground.image = "assets/generated/pc/storage-box-pane.g4im"
   local foreignRecord = PokegearAssetSchema.validate(foreign)
   Assert.isNil(foreignRecord, "a visual outside the pokegear family must not validate")
 end
@@ -202,7 +231,7 @@ function T.animations_keep_loop_behavior_as_play_mode_plus_loop_start()
     cursor = {
       frames = {
         {
-          image = "assets/generated/pokegear/cursor-0.png",
+          image = "assets/generated/pokegear/cursor-0.g4im",
           width = 16,
           height = 16,
           anchorX = 0,
@@ -210,7 +239,7 @@ function T.animations_keep_loop_behavior_as_play_mode_plus_loop_start()
           duration = 8,
         },
         {
-          image = "assets/generated/pokegear/cursor-1.png",
+          image = "assets/generated/pokegear/cursor-1.g4im",
           width = 16,
           height = 16,
           anchorX = 1,
@@ -230,7 +259,7 @@ function T.animations_keep_loop_behavior_as_play_mode_plus_loop_start()
     cursor = {
       frames = {
         {
-          image = "assets/generated/pokegear/cursor-0.png",
+          image = "assets/generated/pokegear/cursor-0.g4im",
           width = 16,
           height = 16,
           anchorX = 0,
@@ -250,7 +279,7 @@ function T.animations_keep_loop_behavior_as_play_mode_plus_loop_start()
     cursor = {
       frames = {
         {
-          image = "assets/generated/pokegear/cursor-0.png",
+          image = "assets/generated/pokegear/cursor-0.g4im",
           width = 16,
           height = 16,
           anchorX = 0,
@@ -270,7 +299,7 @@ function T.animations_keep_loop_behavior_as_play_mode_plus_loop_start()
     cursor = {
       frames = {
         {
-          image = "assets/generated/pokegear/cursor-0.png",
+          image = "assets/generated/pokegear/cursor-0.g4im",
           width = 16,
           height = 16,
           anchorX = 0,

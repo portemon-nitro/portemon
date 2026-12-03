@@ -7,7 +7,7 @@ local Errors = require("libs.errors.src.Errors")
 local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
 local Hashing = require("romdump.src.digest.Hashing")
 local Lz10 = require("romdump.src.digest.Lz10")
-local PngWriter = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local IntroAssetCache = require("libs.assets.src.newgame.IntroAssetCache")
 local IntroAssetImage = require("romdump.src.digest.newgame.IntroAssetImage")
 local IntroObjPaletteResolver = require("romdump.src.digest.newgame.IntroObjPaletteResolver")
@@ -169,7 +169,7 @@ local function resolveResourceSet(resourceDataArchive, dependencies, spec, id, p
 end
 
 local function assetPath(id)
-  return IntroAssetCache.assetDir() .. "/" .. id:gsub("%.", "-") .. ".png"
+  return IntroAssetCache.assetDir() .. "/" .. id:gsub("%.", "-") .. ".g4im"
 end
 
 local function addAsset(manifest, assets, id, image, frames, sourceBounds, anchor, provenance, sourceCenter, playback)
@@ -191,7 +191,7 @@ local function addAsset(manifest, assets, id, image, frames, sourceBounds, ancho
   local paths = {}
   for index, frame in ipairs(frames) do
     paths[index] = assetPath(id .. "." .. index)
-    assets[paths[index]] = PngWriter.encode(frame.width, frame.height, frame.rgba)
+    assets[paths[index]] = RasterEncoder.encode(frame.width, frame.height, frame.rgba)
   end
   local widget = {
     image = paths[1],
@@ -502,8 +502,8 @@ function IntroAssetCompiler.compile(romFs)
   local renderedBackground = IntroRasterizer.renderScreen(backgroundChar, backgroundPalette.colors, backgroundScreen)
   local gradient =
     IntroAssetImage.reduceGradient(renderedBackground.width, renderedBackground.height, renderedBackground.rgba)
-  local backgroundPath = IntroAssetCache.assetDir() .. "/background.png"
-  assets[backgroundPath] = PngWriter.encode(gradient.width, gradient.height, gradient.rgba)
+  local backgroundPath = IntroAssetCache.assetDir() .. "/background.g4im"
+  assets[backgroundPath] = RasterEncoder.encode(gradient.width, gradient.height, gradient.rgba)
   manifest.background = {
     image = backgroundPath,
     width = 1,

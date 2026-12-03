@@ -34,15 +34,15 @@ local function fieldRuntime(self)
   return assert(self.runtime, "field battle coordinator is disposed")
 end
 
--- Freezes the evolution world facts at battle composition: the encounter
--- clock band the gameplay already uses, with morning folded into day
--- for the source morning/day check, plus the standing map identity.
--- Reads only, never the live clock after return; without a readable
--- field clock or map the context stays absent and no evolution stages.
----@param self FieldBattleCoordinator
----@return table<string, unknown>? frozen evolution context for the launched battle
-local function frozenEvolutionContext(self)
-  local runtime = self.runtime
+-- Samples the evolution world facts the field owns: the encounter clock
+-- band the gameplay already uses, with morning folded into day for the
+-- source morning/day check, plus the standing map identity. Battles
+-- freeze one sample at composition; out-of-battle item evolutions sample
+-- at use. Without a readable field clock the context stays absent and no
+-- evolution stages.
+---@param runtime FieldRuntime?
+---@return table<string, unknown>? evolution world facts
+function FieldBattleCoordinator.evolutionWorld(runtime)
   if type(runtime) ~= "table" then
     return nil
   end
@@ -94,6 +94,33 @@ local function releaseScriptedTransfer(self, launch)
   end
   self.battleRuntime = nil
   self._battleLaunch = nil
+end
+
+-- The two authored trainer-battle selectors a launch payload may carry
+-- (src/scrcmd_battle.c::ScrCmd_TrainerBattle's trailing bytes). Both are raw
+-- source bytes: zero means the branch is off.
+---@param request table<string, unknown> launch request carrying its payload
+---@return boolean
+local function sourceHealOnLoss(request)
+  local payload = request.payload
+  local selector = type(payload) == "table" and (payload --[[@as table<string, unknown>]]).healOnLoss or nil
+  if selector == nil then
+    return false
+  end
+  assert(type(selector) == "number", "the heal-on-loss selector is a source byte")
+  return selector ~= 0
+end
+
+---@param request table<string, unknown> launch request carrying its payload
+---@return integer? the follow-mon send-out slot selector, nil when absent
+local function sourceFollowSlot(request)
+  local payload = request.payload
+  local selector = type(payload) == "table" and (payload --[[@as table<string, unknown>]]).followSlot or nil
+  if selector == nil then
+    return nil
+  end
+  assert(type(selector) == "number", "the follow-slot selector is a source byte")
+  return selector
 end
 
 local NEXT_BATTLE_LAUNCH_ID = 0
@@ -301,8 +328,14 @@ function FieldBattleCoordinator:startBattle(args)
       presentation = self.battlePresentation
     end
   end
+  -- The catching tutorial runs as a scripted lifetime: its scenario's
+  -- tutorial marker, never a runtime launch kind, selects the lesson.
+  local battleRequest = request
+  if request.kind == "tutorial" then
+    battleRequest = { id = request.id, kind = "scripted", payload = request.payload }
+  end
   local battleArgs = {
-    request = request,
+    request = battleRequest,
     scenario = scenario,
     presentation = presentation,
     party = fieldRuntime(self).monService,
@@ -314,9 +347,21 @@ function FieldBattleCoordinator:startBattle(args)
   }
   -- The frozen evolution clock and map ride the same composition into
   -- the runtime; an unreadable field simply stages no evolution.
-  local evolutionContext = frozenEvolutionContext(self)
+  local evolutionContext = FieldBattleCoordinator.evolutionWorld(self.runtime)
   if evolutionContext ~= nil then
     battleArgs.evolutionContext = evolutionContext
+  end
+  -- A roaming wild launch settles its borrowed record through the same
+  -- staged commit: the admission names the record and its revision, and the
+  -- runtime decides the source outcome and stages the settled battle health
+  -- beside every other owner. The decision identity rides beside the
+  -- settlement payload so the foe's escape policy never infers from species
+  -- or receipt contents.
+  if type(request.roamer) == "table" then
+    battleArgs.roamer = request.roamer
+  end
+  if request.roamerBattle == true then
+    battleArgs.roamerBattle = true
   end
   local battle = BattleRuntime.new(battleArgs)
   self.battleRuntime = battle
@@ -388,7 +433,12 @@ function FieldBattleCoordinator:updateBattle()
     end
     launch.phase = "complete"
     launch.committed = true
-    self._lastBattleResult = { result = launch.result, sourceResult = launch.sourceResult }
+    self._lastBattleResult = {
+      result = launch.result,
+      sourceResult = launch.sourceResult,
+      nativeOutcome = launch.nativeOutcome,
+      rewards = launch.rewards,
+    }
     self._battleReceipt = launch
     self._battleLaunch = nil
     self:reconcileBattleGate()
@@ -425,18 +475,37 @@ function FieldBattleCoordinator:updateBattle()
     end
     error(failure, 0)
   end
+  -- src/encounter.c::Task_StartEncounter clears both step-driven encounter
+  -- counters after every battle, before it reads the result.
+  fieldRuntime(self):resetEncounterStepCounters()
   if decision ~= nil then
+    local published = {
+      result = decision.result,
+      sourceResult = decision.sourceResult,
+      nativeOutcome = decision.nativeOutcome,
+      -- The committed consequence plan is part of the settled receipt the
+      -- field publishes beside the outcome words.
+      rewards = launch ~= nil and launch.rewards or decision.receipt.rewards,
+    }
     if launch == nil then
-      self._lastBattleResult = { result = decision.result, sourceResult = decision.sourceResult }
+      self._lastBattleResult = published
+    elseif not decision.successful and launch.sourceHealOnLoss == true then
+      -- src/encounter.c::Task_StartEncounter: the single-opponent branch that
+      -- carries BATTLE_TYPE_11 heals the published party and restores the
+      -- field before the authored script continues.
+      self:_healPublishedPartyOnLoss(launch)
+      launch.phase = "restoring"
+      self._lastBattleResult = published
+      fieldRuntime(self).overworld:requestRestore()
     elseif not decision.successful then
       launch.phase = "complete"
       launch.committed = true
-      self._lastBattleResult = { result = decision.result, sourceResult = decision.sourceResult }
+      self._lastBattleResult = published
       self._battleReceipt = launch
       self._battleLaunch = nil
     else
       launch.phase = "restoring"
-      self._lastBattleResult = { result = decision.result, sourceResult = decision.sourceResult }
+      self._lastBattleResult = published
       fieldRuntime(self).overworld:requestRestore()
     end
   end
@@ -503,9 +572,26 @@ function FieldBattleCoordinator:_updatePresentedBattle(launch)
     if battle ~= nil then
       battle:dispose()
     end
+    -- src/encounter.c::Task_StartEncounter clears both step-driven encounter
+    -- counters after every battle, before it reads the result.
+    fieldRuntime(self):resetEncounterStepCounters()
     local result = launch.result
     if result == "loss" or result == "draw" then
-      if launch.scripted == true then
+      if launch.sourceHealOnLoss == true then
+        -- src/encounter.c::Task_StartEncounter: the single-opponent branch that
+        -- carries BATTLE_TYPE_11 heals the published party, restores the field
+        -- and only then lets the authored script continue. An ordinary
+        -- scripted defeat leaves both to the authored script.
+        self:_healPublishedPartyOnLoss(launch)
+        self._lastBattleResult = {
+          result = result,
+          sourceResult = launch.sourceResult,
+          nativeOutcome = launch.nativeOutcome,
+          rewards = launch.rewards,
+        }
+        fieldRuntime(self).overworld:requestRestore()
+        launch.phase = "restoring"
+      elseif launch.scripted == true then
         -- Scripted defeat publishes its receipt while absent for the
         -- authored continuation and transfers hold and cover there. The
         -- battle reference releases now (settle loops observe the owned
@@ -514,14 +600,23 @@ function FieldBattleCoordinator:_updatePresentedBattle(launch)
         -- save gate closed through the transfer.
         launch.phase = "transfer"
         launch.committed = true
-        self._lastBattleResult = { result = result, sourceResult = launch.sourceResult }
+        self._lastBattleResult = {
+          result = result,
+          sourceResult = launch.sourceResult,
+          nativeOutcome = launch.nativeOutcome,
+          rewards = launch.rewards,
+        }
         self._battleReceipt = launch
         self.battleRuntime = nil
       else
         self:_beginAutomaticRecovery(launch)
       end
     else
-      self._lastBattleResult = { result = result, sourceResult = launch.sourceResult }
+      self._lastBattleResult = {
+        result = result,
+        sourceResult = launch.sourceResult,
+        nativeOutcome = launch.nativeOutcome,
+      }
       fieldRuntime(self).overworld:requestRestore()
       launch.phase = "restoring"
     end
@@ -561,6 +656,23 @@ function FieldBattleCoordinator:_updatePresentedBattle(launch)
     self:_finishScriptedTransfer(launch)
     return
   end
+end
+
+-- src/encounter.c::Task_StartEncounter heals the canonical party of an
+-- authored single-opponent battle that carries BATTLE_TYPE_11, in place and
+-- once per settled defeat. The party owner publishes its own mutation; the
+-- launch record only remembers that the heal already ran.
+---@param launch table<string, unknown> presented launch record
+function FieldBattleCoordinator:_healPublishedPartyOnLoss(launch)
+  if launch.healedOnLoss == true then
+    return
+  end
+  launch.healedOnLoss = true
+  local mons = fieldRuntime(self).monService
+  if type(mons) ~= "table" or type(mons.healParty) ~= "function" then
+    error("the heal-on-loss branch requires the live party owner", 0)
+  end
+  mons:healParty()
 end
 
 -- Starts the existing whiteout recovery exactly once for an automatically
@@ -698,6 +810,7 @@ function FieldBattleCoordinator:battleStatus(launchId)
       committed = receipt.committed == true,
       result = receipt.result,
       sourceResult = receipt.sourceResult,
+      nativeOutcome = receipt.nativeOutcome,
       error = receipt.error,
     }
   end
@@ -708,6 +821,7 @@ function FieldBattleCoordinator:battleStatus(launchId)
       committed = launch.committed == true,
       result = launch.result,
       sourceResult = launch.sourceResult,
+      nativeOutcome = launch.nativeOutcome,
       error = launch.error,
     }
   end
@@ -741,7 +855,13 @@ function FieldBattleCoordinator:launchBattle(spec)
   end
   assert(self._battlePresentationWithdrawn ~= true, "presented launches require their factory binding")
   fieldRuntime(self).overworld:requestLeave()
-  self._battleLaunch = { launchId = launchId, phase = "leaving", request = request }
+  self._battleLaunch = {
+    launchId = launchId,
+    phase = "leaving",
+    request = request,
+    sourceHealOnLoss = sourceHealOnLoss(request),
+    sourceFollowSlot = sourceFollowSlot(request),
+  }
   return launchId
 end
 
@@ -764,16 +884,151 @@ function FieldBattleCoordinator:_launchLeadMon()
   return mon
 end
 
--- Reads the wild foe for admission pre-seeding: trainer rosters resolve
--- later through their catalog, so only a carried foe record pre-seeds.
+-- Reads the opening foe for admission pre-seeding: trainer openers
+-- resolve through the trainer opener set below, so only a carried foe
+-- record pre-seeds here.
 ---@param request table<string, unknown> launch request carrying its identity and kind
 ---@return table<string, unknown>? foe mon record, nil when unavailable
 function FieldBattleCoordinator:_launchFoeMon(request)
   local payload = request.payload
-  if type(payload) == "table" and type(payload.mon) == "table" then
+  if type(payload) ~= "table" then
+    return nil
+  end
+  if type(payload.mon) == "table" then
     return payload.mon
   end
+  if request.kind == "trainer" then
+    local openers = self:_launchTrainerOpeners(payload)
+    if type(openers) == "table" then
+      return openers.first
+    end
+  end
   return nil
+end
+
+-- Resolves every foe-side opener for admission pre-seeding without
+-- materializing parties: the first opener, a doubles second foe, and a
+-- partner ally. An explicitly staged party wins untouched (mirroring the
+-- scenario materialization precedence), otherwise each involved
+-- trainer's template lead resolves with its story variant; a lone
+-- double trainer additionally opens its second party member while paired
+-- trainers open one slot each, matching the scenario opener rule.
+-- Template reads never touch the world RNG. Anything unreadable simply
+-- pre-seeds nothing while the required preparation path reports with
+-- its context later. Never raises.
+---@param payload table<string, unknown> trainer launch payload under admission
+---@return { first: table<string, unknown>?, second: table<string, unknown>?, ally: table<string, unknown>? }? foe-side openers, nil for a non-record payload
+function FieldBattleCoordinator:_launchTrainerOpeners(payload)
+  if type(payload) ~= "table" then
+    return nil
+  end
+  -- The trainer entries behind one launch in scenario order, mirroring
+  -- the scenario materialization precedence: an explicit trainers list
+  -- wins, otherwise the single trainer (with its staged party) stages,
+  -- doubling a lone trainer that fields both slots.
+  local entries = nil
+  if type(payload.trainers) == "table" and #payload.trainers > 0 then
+    entries = {}
+    for _, item in ipairs(payload.trainers) do
+      entries[#entries + 1] = item
+    end
+  else
+    local second = payload.trainer2
+    if type(second) == "number" and second ~= 0 and second == payload.trainer then
+      entries = { { id = payload.trainer, party = payload.party, doubleBattle = true } }
+    elseif type(second) == "number" and second ~= 0 then
+      entries = { { id = payload.trainer, party = payload.party }, { id = second } }
+    else
+      entries = { { id = payload.trainer, party = payload.party } }
+    end
+  end
+  local catalog = fieldRuntime(self)._trainerCatalog
+  local HgssTrainerCatalog = require("libs.hgss.src.battle.HgssTrainerCatalog")
+  -- Resolves one entry's party in scenario order plus its template
+  -- (either may be absent): a staged party rides untouched, otherwise
+  -- the template (or its story variant) party resolves.
+  ---@param entry unknown trainer entry under resolution
+  ---@param variant unknown story variant selecting a swapped template party
+  ---@return table<integer, unknown>? scenario-ordered party, nil when unresolvable
+  ---@return table<string, unknown>? catalog template, nil for staged parties
+  local function resolveParty(entry, variant)
+    if type(entry) ~= "table" then
+      return nil, nil
+    end
+    local staged = entry.party
+    if type(staged) == "table" then
+      return staged, nil
+    end
+    if catalog == nil then
+      return nil, nil
+    end
+    local id = entry.id
+    if id == nil then
+      return nil, nil
+    end
+    local okTemplate, template = pcall(HgssTrainerCatalog.trainer, catalog, id)
+    if not okTemplate or type(template) ~= "table" then
+      return nil, nil
+    end
+    local party = template.party
+    if variant ~= nil and type(template.variants) == "table" then
+      local swapped = template.variants[variant]
+      if type(swapped) == "table" and type(swapped.party) == "table" then
+        party = swapped.party
+      end
+    end
+    if type(party) ~= "table" then
+      return nil, template
+    end
+    return party, template
+  end
+  -- Reads one opener record from a resolved party: a staged record
+  -- rides untouched while a template member synthesizes its bank
+  -- identity (form defaulting to the base bank, as staged cries do).
+  ---@param party table<integer, unknown>? resolved scenario-ordered party
+  ---@param template table<string, unknown>? catalog template, nil for staged parties
+  ---@param index integer opening slot under resolution
+  ---@return table<string, unknown>? opener species record, nil when unavailable
+  local function openerRecord(party, template, index)
+    local member = type(party) == "table" and party[index] or nil
+    if type(member) ~= "table" or type(member.species) ~= "string" or member.species == "" then
+      return nil
+    end
+    if template == nil then
+      return member
+    end
+    local form = member.form
+    if type(form) ~= "number" or form % 1 ~= 0 or form < 0 then
+      form = 0
+    end
+    return { species = member.species, form = form }
+  end
+  local firstEntry = entries[1]
+  local firstVariant = (type(firstEntry) == "table" and firstEntry.storyVariant) or payload.storyVariant
+  local firstParty, firstTemplate = resolveParty(firstEntry, firstVariant)
+  local first = openerRecord(firstParty, firstTemplate, 1)
+  -- Doubles shape mirrors the scenario: paired trainers open one slot
+  -- each, while a lone double trainer opens its first two members.
+  local doubles = #entries >= 2
+    or (type(firstEntry) == "table" and firstEntry.doubleBattle == true)
+    or (type(firstTemplate) == "table" and firstTemplate.doubleBattle == true)
+    or payload.format == "double"
+  local second = nil
+  if #entries >= 2 then
+    local peer = entries[2]
+    local peerVariant = (type(peer) == "table" and peer.storyVariant) or payload.storyVariant
+    local peerParty, peerTemplate = resolveParty(peer, peerVariant)
+    second = openerRecord(peerParty, peerTemplate, 1)
+  elseif doubles then
+    second = openerRecord(firstParty, firstTemplate, 2)
+  end
+  local ally = nil
+  local partnerId = payload.partner
+  if type(partnerId) == "number" and partnerId ~= 0 then
+    local partnerParty, partnerTemplate = resolveParty({ id = partnerId }, payload.storyVariant)
+    ally = openerRecord(partnerParty, partnerTemplate, 1)
+  end
+  return { first = first, second = second, ally = ally }
 end
 
 -- Admits one presented launch: captures the launch environment before the
@@ -804,11 +1059,16 @@ function FieldBattleCoordinator:launchPresentedBattle(launchId, request, method)
     revealed = false,
     result = nil,
     sourceResult = nil,
+    nativeOutcome = nil,
     committed = false,
     error = nil,
     recovery = nil,
     recoveryFollowup = false,
     transferBlackoutSeen = false,
+    -- The source launch's own single-opponent heal selector
+    -- (BATTLE_TYPE_11) and the follow-mon send-out selector.
+    sourceHealOnLoss = sourceHealOnLoss(request),
+    sourceFollowSlot = sourceFollowSlot(request),
   }
   local function presentedStatus()
     return self:_presentedLaunchStatus(launchId)
@@ -849,6 +1109,13 @@ function FieldBattleCoordinator:launchPresentedBattle(launchId, request, method)
     launchSpeedFactor == 1 or launchSpeedFactor == 2 or launchSpeedFactor == 4,
     "presented battle launches carry their presentation speed"
   )
+  -- Every foe-side opener resolves once here: the descriptor carries
+  -- the first foe beside the doubles second and the partner ally, so
+  -- admission pre-seeds each send-out bank at required urgency.
+  local trainerOpeners = nil
+  if request.kind == "trainer" and type(request.payload) == "table" then
+    trainerOpeners = self:_launchTrainerOpeners(request.payload)
+  end
   local descriptor = {
     launchId = launchId,
     kind = request.kind,
@@ -863,6 +1130,8 @@ function FieldBattleCoordinator:launchPresentedBattle(launchId, request, method)
     trainerClass = self:_battleTrainerClass(request),
     leadMon = self:_launchLeadMon(),
     foeMon = self:_launchFoeMon(request),
+    foeMon2 = trainerOpeners ~= nil and trainerOpeners.second or nil,
+    allyMon = trainerOpeners ~= nil and trainerOpeners.ally or nil,
     host = {
       status = presentedStatus,
       advance = presentedAdvance,
@@ -895,9 +1164,10 @@ function FieldBattleCoordinator:launchPresentedBattle(launchId, request, method)
   end
   -- The bench re-enrolls its near portrait, cry, and effect demands on
   -- the next update even when the party revision has not changed since
-  -- map entry; the lead and foe stage at required urgency through the
-  -- admitted descriptor. Field policy suspends later, on the same tick
-  -- the battle music voices with the transition effect.
+  -- map entry; the lead and every foe-side opener stage at required
+  -- urgency through the admitted descriptor. Field policy suspends
+  -- later, on the same tick the battle music voices with the transition
+  -- effect.
   local runtime = fieldRuntime(self)
   if type(runtime.refreshPartyWarmup) == "function" then
     runtime:refreshPartyWarmup()
@@ -979,6 +1249,13 @@ function FieldBattleCoordinator:_captureTransitionContext(request, environment)
       context.trainerClass = "SOURCE_UNKNOWN_TRAINER"
     end
     context.doubleBattle = context.doubleBattle or template.doubleBattle == true
+    -- The rival intro buffers the saved rival name; a staged-launch
+    -- override wins, as for the battle itself.
+    local rivalName = payload.rivalName
+    if type(rivalName) ~= "string" or rivalName == "" then
+      rivalName = fieldRuntime(self).playerData.profile.rivalName
+    end
+    context.rivalName = rivalName
   elseif request.kind == "wild" then
     local mon = payload.mon
     local species = payload.species
@@ -995,8 +1272,14 @@ function FieldBattleCoordinator:_captureTransitionContext(request, environment)
     end
     assert(type(fallback) == "boolean", "wild transition setup fallback is an explicit source fact")
     context.wildSetupFallback = fallback
+  elseif request.kind == "tutorial" then
+    -- Source SetupAndStartTutorialBattle selects its effect and music
+    -- through the wild rules over the lesson's fixed enemy party.
+    context.kind = "wild"
+    context.wildSpecies = require("libs.hgss.src.battle.HgssBattleScenarioFactory").TUTORIAL_LESSON.foe.species
+    context.wildSetupFallback = false
   else
-    error("presented transition context requires a trainer or wild launch", 0)
+    error("presented transition context requires a trainer, wild, or tutorial launch", 0)
   end
 
   return context
@@ -1312,11 +1595,18 @@ function FieldBattleCoordinator:_battleMusicRole(request)
   if type(payload) ~= "table" then
     payload = {}
   end
+  local kind = request.kind
   local species = type(payload.species) == "string" and payload.species or nil
+  -- Source SetupAndStartTutorialBattle plays the wild track for the
+  -- lesson's fixed enemy party.
+  if kind == "tutorial" then
+    kind = "wild"
+    species = require("libs.hgss.src.battle.HgssBattleScenarioFactory").TUTORIAL_LESSON.foe.species
+  end
   local rivalName = type(payload.rivalName) == "string" and payload.rivalName or nil
   local trainerClass = self:_battleTrainerClass(request)
   local okSelect, selected = pcall(BattleMusicSelection.select, {
-    kind = request.kind,
+    kind = kind,
     species = species,
     trainerClass = trainerClass,
     rivalName = rivalName,
@@ -1512,7 +1802,12 @@ end
 -- through this boundary.
 ---@param launch table<string, unknown> presented launch record
 function FieldBattleCoordinator:_publishPresentedReceipt(launch)
-  self._lastBattleResult = { result = launch.result, sourceResult = launch.sourceResult }
+  self._lastBattleResult = {
+    result = launch.result,
+    sourceResult = launch.sourceResult,
+    nativeOutcome = launch.nativeOutcome,
+    rewards = launch.rewards,
+  }
   self._battleReceipt = launch
   launch.phase = "complete"
   launch.committed = true

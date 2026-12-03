@@ -8,10 +8,14 @@
 -- this suite needs no graphics capability.
 
 local Assert = require("tests.support.Assert")
+local ControllableImageOwner = require("tests.support.ControllableImageOwner")
 local NeighborRing = require("libs.hgss.src.presentation.NeighborRing")
 local MeshWriter = require("libs.assets.src.model.MeshWriter")
+local SceneMesh = require("libs.hgss.src.presentation.SceneMesh")
 local FakeCache = require("tests.support.FakeCache")
+local FakePreparationQueue = require("tests.support.FakePreparationQueue")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
+local SynchronousWaitProbe = require("tests.support.SynchronousWaitProbe")
 
 local T = {}
 
@@ -19,8 +23,77 @@ local STUB_GRAPHICS = {
   newImage = function()
     error("neighbor_ring does not build images in this test")
   end,
+  -- Worker-prepared geometry is realized as a LÖVE Mesh, so the prepared path
+  -- needs the mesh constructor even though the synchronous path uses the
+  -- pool's injectable mesh builder.
+  newMesh = function()
+    return {
+      setVertices = function() end,
+      setVertexMap = function() end,
+      release = function() end,
+    }
+  end,
 }
 ---@cast STUB_GRAPHICS GpuAssetPool.Graphics
+
+-- Synchronous stand-in for the selected preparation worker over the fixture
+-- bytes, and a lease-shaped view over a test queue that returns raw payloads.
+local function scenePreparation(cacheFs)
+  local queue = {}
+  function queue:request(kind, path, priority)
+    return { kind = kind, path = path, priority = priority }
+  end
+  function queue:poll(_)
+    return "ready"
+  end
+  function queue:take(token)
+    local bytes = assert(cacheFs:read(token.path), "missing fixture geometry " .. tostring(token.path))
+    local payload = token.kind == "g4gx" and SceneMesh.prepareNativeBank(bytes) or SceneMesh.prepareUpload(bytes)
+    return { value = { kind = token.kind, payload = payload } }
+  end
+  function queue:wait(token)
+    return queue:take(token)
+  end
+  function queue:cancel() end
+  function queue:promote() end
+  function queue:release() end
+  local decoded = {}
+  function decoded:returnLease()
+    return true
+  end
+  function decoded:trim() end
+  return { queue = queue, decoded = decoded }
+end
+
+local function decodedOwner()
+  return {
+    returnLease = function()
+      return true
+    end,
+    trim = function() end,
+  }
+end
+
+local function leaseQueue(queue)
+  local proxy = setmetatable({}, {
+    __index = function(_, key)
+      local value = queue[key]
+      if type(value) == "function" then
+        return function(_, ...)
+          return value(queue, ...)
+        end
+      end
+      return value
+    end,
+  })
+  function proxy:take(token)
+    return { value = { payload = queue:take(token) } }
+  end
+  function proxy:wait(token)
+    return { value = { payload = queue:wait(token) } }
+  end
+  return proxy
+end
 
 -- A fake mesh builder for the pool's GPU seam: SceneMesh.decode output
 -- becomes a plain object, so the ring's assembly runs headless.
@@ -101,7 +174,7 @@ function T.neighbor_material_with_flip_resolves_to_mirrored_repeat()
     texMtxMode = 0,
   }
   local descriptors = { cell(32, 1, 0, material, geometryPath) }
-  local images = SharedImagePoolFake.new()
+  local images = SharedImagePoolFake.new({ preparation = scenePreparation(backend) })
   local ring = NeighborRing.load(backend, descriptors, {
     meshBuilder = fakeMeshBuilder,
     imageAssets = images,
@@ -115,110 +188,30 @@ function T.neighbor_material_with_flip_resolves_to_mirrored_repeat()
   ring:release()
 end
 
--- A controllable stand-in for the session-scoped shared image owner: worker
--- results stay withheld until the test publishes them, so a staged neighbor
--- build can prove it yields instead of blocking. It models the same
--- request/poll/acquire/cancel/release shape the GPU pool consumes: one
--- physical image per texture path plus wrap state, explicit leases, and
--- failing polls once the injected threshold trips.
-local function controllableImageOwner()
-  local owner = {
-    uploads = 0,
-    held = true,
-    failAfter = nil,
-    failMessage = nil,
-    cancels = 0,
-    withheld = {},
-    _nextToken = 0,
-    _requests = {},
-    _physicals = {},
+---@param images ControllableImageOwner
+---@param queue table? preparation queue the staged build routes geometry through
+---@return table neighbor options
+local function stagedNeighborOptions(images, queue, cacheFs)
+  local decoded = decodedOwner()
+  local wrapped = queue ~= nil and leaseQueue(queue) or nil
+  if wrapped == nil then
+    local preparation = scenePreparation(cacheFs)
+    wrapped = preparation.queue
+    decoded = preparation.decoded
+  end
+  if wrapped ~= nil then
+    images._preparation = { queue = wrapped, decoded = decoded }
+    function images:preparation()
+      return self._preparation
+    end
+  end
+  return {
+    meshBuilder = fakeMeshBuilder,
+    imageAssets = images,
+    graphics = STUB_GRAPHICS,
+    assetPreparation = wrapped,
+    decoded = wrapped ~= nil and decoded or nil,
   }
-  function owner:request(path, sampler, _priority)
-    assert(type(path) == "string", "shared image request path is required")
-    assert(
-      type(sampler) == "table" and sampler.wrapX ~= nil and sampler.wrapY ~= nil,
-      "shared image request needs sampler state"
-    )
-    self._nextToken = self._nextToken + 1
-    self._requests[self._nextToken] =
-      { state = "staged", path = path, key = path .. "|" .. sampler.wrapX .. "|" .. sampler.wrapY }
-    return self._nextToken
-  end
-  function owner:poll(token)
-    local request = assert(self._requests[token], "unknown image request token")
-    if request.state == "cancelled" then
-      error("image request was cancelled", 0)
-    end
-    if request.state == "acquired" then
-      return "ready"
-    end
-    if self.failAfter ~= nil and self.uploads >= self.failAfter then
-      return "failed", self.failMessage or "injected shared image failure"
-    end
-    if self.held or self.withheld[request.path] then
-      return "pending"
-    end
-    return "ready"
-  end
-  function owner:acquire(token)
-    local request = assert(self._requests[token], "unknown image request token")
-    assert(request.state == "staged", "image request is not ready")
-    local physical = self._physicals[request.key]
-    if physical == nil then
-      local image = { released = false, releaseCount = 0 }
-      function image:release()
-        self.released = true
-        self.releaseCount = self.releaseCount + 1
-      end
-      physical = { image = image, leases = 0 }
-      self._physicals[request.key] = physical
-      self.uploads = self.uploads + 1
-    end
-    physical.leases = physical.leases + 1
-    request.state = "acquired"
-    return { image = physical.image, palette = nil, kind = nil, _key = request.key, _owner = self, _released = false }
-  end
-  function owner:cancel(token)
-    local request = self._requests[token]
-    if request == nil or request.state == "acquired" then
-      return false
-    end
-    self._requests[token] = nil
-    self.cancels = self.cancels + 1
-    return true
-  end
-  function owner:release(lease)
-    assert(lease ~= nil and lease._owner == self, "image lease belongs to another pool")
-    if lease._released then
-      return false
-    end
-    lease._released = true
-    local physical = assert(self._physicals[lease._key], "physical image left the pool under its lease")
-    physical.leases = physical.leases - 1
-    return true
-  end
-  function owner:outstandingLeases()
-    local total = 0
-    for _, physical in pairs(self._physicals) do
-      total = total + physical.leases
-    end
-    return total
-  end
-  function owner:publish()
-    self.held = false
-  end
-  function owner:withhold(path)
-    self.withheld[path] = true
-  end
-  function owner:failAfterUploads(count, message)
-    self.failAfter = count
-    self.failMessage = message
-  end
-  return owner
-end
-
-local function stagedNeighborOptions(images)
-  return { meshBuilder = fakeMeshBuilder, imageAssets = images, graphics = STUB_GRAPHICS }
 end
 
 local function groundMaterial(texture)
@@ -247,8 +240,8 @@ function T.staged_begin_yields_on_cold_images_without_consuming_work()
     cell(32, 1, 0, groundMaterial("neighbor-ground.png"), geometryPath),
     cell(-32, 1, 0, groundMaterial("neighbor-ground.png"), geometryPath),
   }
-  local images = controllableImageOwner()
-  local task = begin(backend, descriptors, stagedNeighborOptions(images))
+  local images = ControllableImageOwner.new()
+  local task = begin(backend, descriptors, stagedNeighborOptions(images, nil, backend))
   Assert.equal(task:advance(0), 0, "a zero budget does no work")
   Assert.isFalse(task:isReady(), "cold images keep the staged ring pending")
   Assert.equal(task:advance(1), 0, "a pending worker wait consumes no work unit")
@@ -265,9 +258,9 @@ function T.staged_begin_yields_on_cold_images_without_consuming_work()
     "cells sharing a texture share one borrowed image"
   )
   Assert.equal(images.uploads, 1, "one shared texture uploads once")
-  local readyImages = controllableImageOwner()
+  local readyImages = ControllableImageOwner.new()
   readyImages:publish()
-  local sync = NeighborRing.load(backend, descriptors, stagedNeighborOptions(readyImages))
+  local sync = NeighborRing.load(backend, descriptors, stagedNeighborOptions(readyImages, nil, backend))
   Assert.equal(#sync.draws, #ring.draws, "the staged ring draws every cell the synchronous build draws")
   Assert.equal(ring.draws[1].transform[13], sync.draws[1].transform[13], "staged cell offsets match the sync build")
   Assert.equal(ring.draws[1].transform[14], sync.draws[1].transform[14], "staged cell heights match the sync build")
@@ -286,13 +279,33 @@ function T.staged_begin_finish_completes_for_an_explicit_synchronous_owner()
   local backend = FakeCache.new()
   backend:write(geometryPath, MeshWriter.encode(quad()))
   local descriptors = { cell(32, 1, 0, groundMaterial("neighbor-ground.png"), geometryPath) }
-  local images = controllableImageOwner()
+  local images = ControllableImageOwner.new()
   images:publish()
-  local ring = begin(backend, descriptors, stagedNeighborOptions(images)):finish()
+  local ring = begin(backend, descriptors, stagedNeighborOptions(images, nil, backend)):finish()
   Assert.equal(#ring.draws, 1, "finish builds the one neighbor cell")
   Assert.equal(ring.draws[1].transform[13], 32, "the finished ring carries the cell offset")
   ring:release()
   Assert.equal(images:outstandingLeases(), 0, "finish hands ownership to the returned ring")
+end
+
+-- The explicit synchronous entry blocks on a cold texture by sleeping for the
+-- worker instead of polling it: the ring completes once the owner replies,
+-- within a bounded number of polls, and returns every borrowed lease.
+function T.sync_load_blocks_on_a_cold_texture_without_hot_polling()
+  local geometryPath = "assets/generated/maps/geometry/neighbor-quad.g4mesh"
+  local backend = FakeCache.new()
+  backend:write(geometryPath, MeshWriter.encode(quad()))
+  local descriptors = { cell(32, 1, 0, groundMaterial("neighbor-ground.png"), geometryPath) }
+  local images = ControllableImageOwner.new()
+  local probe = SynchronousWaitProbe.new(images, { publishAfterSleeps = 2 })
+  probe:install()
+  local ok, ringOrFailure = pcall(NeighborRing.load, backend, descriptors, stagedNeighborOptions(images, nil, backend))
+  probe:restore()
+  Assert.isTrue(ok, "the blocking neighbour load completes: " .. tostring(ringOrFailure))
+  Assert.isTrue(probe.sleeps >= 1, "the blocking wait handed the CPU to the worker instead of polling it")
+  Assert.equal(#ringOrFailure.draws, 1, "the completed ring draws its cell")
+  ringOrFailure:release()
+  Assert.equal(images:outstandingLeases(), 0, "releasing the completed ring returns every borrowed lease")
 end
 
 -- A texture failure mid-build fails the staged advance with its cause,
@@ -307,10 +320,10 @@ function T.staged_begin_failure_releases_partial_borrows_and_publishes_nothing()
     cell(32, 1, 0, groundMaterial("neighbor-first.png"), geometryPath),
     cell(-32, 1, 0, groundMaterial("neighbor-second.png"), geometryPath),
   }
-  local images = controllableImageOwner()
+  local images = ControllableImageOwner.new()
   images:publish()
   images:failAfterUploads(1, "injected neighbor texture failure")
-  local task = begin(backend, descriptors, stagedNeighborOptions(images))
+  local task = begin(backend, descriptors, stagedNeighborOptions(images, nil, backend))
   local ok, err = pcall(task.advance, task, 8)
   Assert.isFalse(ok, "a failed texture fails the staged advance")
   Assert.isTrue(tostring(err):find("injected neighbor texture failure", 1, true) ~= nil, "the texture cause propagates")
@@ -324,9 +337,9 @@ function T.staged_begin_failure_releases_partial_borrows_and_publishes_nothing()
   task:release()
   task:release()
   Assert.equal(images:outstandingLeases(), 0, "repeated release is safe")
-  local healthy = controllableImageOwner()
+  local healthy = ControllableImageOwner.new()
   healthy:publish()
-  local retry = begin(backend, descriptors, stagedNeighborOptions(healthy)):finish()
+  local retry = begin(backend, descriptors, stagedNeighborOptions(healthy, nil, backend)):finish()
   Assert.equal(#retry.draws, 2, "an independent retry draws both cells")
   retry:release()
 end
@@ -343,12 +356,13 @@ function T.staged_begin_cancel_returns_borrows_without_touching_scene_leases()
     cell(32, 1, 0, groundMaterial("neighbor-first.png"), geometryPath),
     cell(-32, 1, 0, groundMaterial("neighbor-second.png"), geometryPath),
   }
-  local images = controllableImageOwner()
+  local images = ControllableImageOwner.new()
   images:publish()
   images:withhold("neighbor-second.png")
   local sceneToken = images:request("neighbor-first.png", { wrapX = "repeat", wrapY = "repeat" }, "demand")
+  Assert.equal(images:poll(sceneToken), "ready", "the sibling scene borrow is warm")
   local sceneLease = images:acquire(sceneToken)
-  local task = begin(backend, descriptors, stagedNeighborOptions(images))
+  local task = begin(backend, descriptors, stagedNeighborOptions(images, nil, backend))
   task:advance(8)
   Assert.isFalse(task:isReady(), "the withheld second texture keeps the staged ring pending")
   task:release()
@@ -358,7 +372,7 @@ function T.staged_begin_cancel_returns_borrows_without_touching_scene_leases()
   -- The worker replies: the withheld texture becomes acquirable for the
   -- independent load below.
   images.withheld["neighbor-second.png"] = nil
-  local sync = NeighborRing.load(backend, descriptors, stagedNeighborOptions(images))
+  local sync = NeighborRing.load(backend, descriptors, stagedNeighborOptions(images, nil, backend))
   Assert.equal(#sync.draws, 2, "an independent load still draws both cells")
   images:release(sceneLease)
   sync:release()
@@ -382,11 +396,11 @@ function T.staged_begin_cold_swap_frame_yields_then_animates()
     },
   }
   local descriptors = { cell(32, 1, 0, material, geometryPath) }
-  local images = controllableImageOwner()
+  local images = ControllableImageOwner.new()
   images:publish()
   images:withhold("neighbor-swap-a.png")
   images:withhold("neighbor-swap-b.png")
-  local task = begin(backend, descriptors, stagedNeighborOptions(images))
+  local task = begin(backend, descriptors, stagedNeighborOptions(images, nil, backend))
   local consumed = task:advance(8)
   Assert.isFalse(task:isReady(), "a cold swap frame keeps the staged ring pending")
   Assert.isTrue(consumed >= 0 and consumed <= 8, "the pending advance stays within its budget")
@@ -426,9 +440,9 @@ function T.staged_begin_malformed_wrap_fails_without_borrowing()
   local material = groundMaterial("neighbor-ground.png")
   material.wrap = { x = "sideways", y = "repeat" }
   local descriptors = { cell(32, 1, 0, material, geometryPath) }
-  local images = controllableImageOwner()
+  local images = ControllableImageOwner.new()
   images:publish()
-  local task = begin(backend, descriptors, stagedNeighborOptions(images))
+  local task = begin(backend, descriptors, stagedNeighborOptions(images, nil, backend))
   local ok = pcall(task.advance, task, 8)
   Assert.isFalse(ok, "a malformed wrap fails the staged advance")
   Assert.isFalse(task:isReady(), "a failed stage is never ready")
@@ -441,6 +455,140 @@ function T.staged_begin_malformed_wrap_fails_without_borrowing()
   task:release()
   task:release()
   Assert.equal(images:outstandingLeases(), 0, "release after failure is safe")
+end
+
+-- One procedural neighbor geometry path plus the prepared upload payload the
+-- worker would answer it with, so a blocking finish realizes the same mesh a
+-- cooperative advance realizes.
+local GEOMETRY_PATH = "assets/generated/maps/geometry/neighbor-quad.g4mesh"
+
+local function geometryBackend()
+  local backend = FakeCache.new()
+  backend:write(GEOMETRY_PATH, MeshWriter.encode(quad()))
+  return backend
+end
+
+local function preparedMeshPayload(backend)
+  local bytes = assert(backend:read(GEOMETRY_PATH))
+  return SceneMesh.prepareUpload(bytes, GEOMETRY_PATH)
+end
+
+-- Advance a staged build until it suspends on its geometry ticket: the
+-- material stages charge work units of their own before the first geometry
+-- request reaches the worker.
+local function advanceToGeometryTicket(task, queue)
+  for _ = 1, 8 do
+    if #queue.requests > 0 then
+      return
+    end
+    task:advance(1)
+  end
+  Assert.isTrue(#queue.requests > 0, "the staged build requests its geometry")
+end
+
+-- Suspend one staged build on its published geometry ticket, then leave it
+-- through `exitPath`. Both exits own the same obligation: the abandoned build
+-- drops the ticket it was suspended on exactly once, so the ready worker packet
+-- stops being charged to the session queue's budget, a late reply publishes
+-- nothing, and the borrowed images return.
+---@param exitPath string "release", "failure", or "terminal"
+local function assertGeometryTicketDroppedOnExit(exitPath)
+  local backend = geometryBackend()
+  local images = ControllableImageOwner.new()
+  images:publish()
+  local queue = FakePreparationQueue.new({ deferred = true, payloadBytes = 2048 })
+  local descriptors = { cell(32, 1, 0, groundMaterial("neighbor-ground.png"), GEOMETRY_PATH) }
+  local task = NeighborRing.begin(backend, descriptors, stagedNeighborOptions(images, queue, backend))
+  advanceToGeometryTicket(task, queue)
+  Assert.equal(task:advance(1), 0, "a pending geometry ticket consumes no work unit")
+  Assert.isFalse(task:isReady(), "the ring waits for the geometry worker")
+  Assert.equal(#queue.requests, 1, "the ring requests its geometry from the worker")
+  Assert.equal(queue.requests[1].kind, "mesh", "procedural neighbor geometry is prepared as a mesh")
+  Assert.equal(queue.requests[1].priority, "prefetch", "a staged build keeps requesting at prefetch priority")
+  local token = queue.requests[1].token
+  Assert.isTrue(queue:publish(token), "the worker publishes the pending geometry")
+  Assert.equal(queue.readyBytes, 2048, "the published packet is charged to the ready budget")
+
+  if exitPath == "release" then
+    task:release()
+    task:release()
+  elseif exitPath == "failure" then
+    queue:failPoll("preparation queue reply is malformed")
+    local ok, err = pcall(task.advance, task, 1)
+    Assert.isFalse(ok, "a queue fault fails the staged build")
+    Assert.isTrue(
+      tostring(err):find("preparation queue reply is malformed", 1, true) ~= nil,
+      "the queue cause propagates instead of a cancellation error"
+    )
+    task:release()
+    Assert.equal(#queue.cancelCalls, 1, "release after failure never cancels the same ticket twice")
+  else
+    -- A terminal failure result (poll answers "failed" without raising) leaves
+    -- the ticket owned by the build, so the same unwind must cancel it.
+    queue.failure = "injected GX failure"
+    local ok, err = pcall(task.advance, task, 1)
+    Assert.isFalse(ok, "a terminal preparation failure fails the staged build")
+    Assert.isTrue(
+      tostring(err):find("injected GX failure", 1, true) ~= nil,
+      "the preparation cause propagates instead of a cancellation error"
+    )
+    task:release()
+    Assert.equal(#queue.cancelCalls, 1, "release after failure never cancels the same ticket twice")
+  end
+
+  Assert.equal(#queue.cancelCalls, 1, exitPath .. " cancels the outstanding geometry ticket exactly once")
+  Assert.equal(queue:outstandingTickets(), 0, exitPath .. " leaves no ticket charged to the session queue")
+  Assert.equal(queue.cancelCalls[1], token, exitPath .. " cancels the ticket the build was suspended on")
+  Assert.equal(queue.readyBytes, 0, "the ready-payload budget returns to baseline")
+  Assert.isFalse(task:isReady(), "a closed build never becomes ready")
+  Assert.throws(function()
+    task:takeResult()
+  end, "a closed build publishes no ring")
+  Assert.isFalse(queue:publish(token), "a late worker reply cannot publish a dropped ticket")
+  Assert.equal(images:outstandingLeases(), 0, "the closed build returns its borrowed images")
+end
+
+-- A staged build that is abandoned while the geometry worker still owes it a
+-- packet drops that interest through either exit, before the packet is claimed.
+function T.staged_release_and_failure_cancel_the_outstanding_geometry_ticket_once()
+  assertGeometryTicketDroppedOnExit("release")
+  assertGeometryTicketDroppedOnExit("failure")
+  assertGeometryTicketDroppedOnExit("terminal")
+end
+
+-- The synchronous entry blocks on the worker instead of re-polling the
+-- suspended build: it promotes the outstanding ticket to demand, waits for the
+-- payload once, and resumes the build with that payload stashed.
+function T.staged_finish_waits_on_the_worker_instead_of_repolling_the_build()
+  local backend = geometryBackend()
+  local images = ControllableImageOwner.new()
+  images:publish()
+  local queue = FakePreparationQueue.new({
+    deferred = true,
+    payloadBytes = 2048,
+    pollLimit = 8,
+    payload = function(kind, path)
+      Assert.equal(kind, "mesh", "neighbor geometry arrives as a prepared mesh")
+      Assert.equal(path, GEOMETRY_PATH, "the worker prepares the requested geometry path")
+      return preparedMeshPayload(backend)
+    end,
+  })
+  local descriptors = { cell(32, 1, 0, groundMaterial("neighbor-ground.png"), GEOMETRY_PATH) }
+  local ring = NeighborRing.begin(backend, descriptors, stagedNeighborOptions(images, queue, backend)):finish()
+  Assert.equal(#queue.requests, 1, "the finishing build issues its geometry request once")
+  Assert.equal(queue.requests[1].priority, "demand", "finishing promotes new requests to demand")
+  Assert.equal(queue.waited, 1, "finish blocks on the outstanding ticket once")
+  Assert.isTrue(#queue.promotions >= 1, "the awaited ticket is promoted to demand")
+  for _, promotion in ipairs(queue.promotions) do
+    Assert.equal(promotion.token, queue.requests[1].token, "only the awaited ticket is promoted")
+    Assert.equal(promotion.priority, "demand", "the outstanding ticket becomes demand before the wait")
+  end
+  Assert.equal(queue.polls, 1, "finish consumes its waited payload instead of re-polling the build")
+  Assert.equal(queue.readyBytes, 0, "the waited payload transfers instead of staying charged")
+  Assert.equal(#ring.draws, 1, "finish builds the one neighbor cell")
+  Assert.equal(ring.draws[1].transform[13], 32, "the finished ring carries the cell offset")
+  ring:release()
+  Assert.equal(images:outstandingLeases(), 0, "ring release returns every borrow")
 end
 
 function T.neighbor_vertical_offset_reaches_the_draw_transform()
@@ -459,12 +607,115 @@ function T.neighbor_vertical_offset_reaches_the_draw_transform()
   }
   local ring = NeighborRing.load(backend, { cell(32, 1, -32, material, geometryPath) }, {
     meshBuilder = fakeMeshBuilder,
-    imageAssets = SharedImagePoolFake.new(),
+    imageAssets = SharedImagePoolFake.new({ preparation = scenePreparation(backend) }),
     graphics = STUB_GRAPHICS,
   })
   Assert.equal(ring.draws[1].transform[13], 32)
   Assert.equal(ring.draws[1].transform[14], 1)
   Assert.equal(ring.draws[1].transform[15], -32)
+  ring:release()
+end
+
+-- Neighbor geometry gets the same treatment as the central scene's: a native
+-- model bank is requested from the existing preparation worker once, and the
+-- ring realizes each cell's selected draw from that one prepared payload
+-- instead of replaying the bank on the main thread.
+function T.native_neighbor_geometry_arrives_through_the_preparation_queue()
+  local NativeGxFormat = require("libs.assets.src.model.NativeGxFormat")
+  local SceneMesh = require("libs.hgss.src.presentation.SceneMesh")
+  local Float32 = require("libs.codec.src.Float32")
+  local function floats(values)
+    local out = {}
+    for _, value in ipairs(values) do
+      local bits = Float32.bits(value)
+      out[#out + 1] = string.char(
+        bits % 256,
+        math.floor(bits / 256) % 256,
+        math.floor(bits / 65536) % 256,
+        math.floor(bits / 16777216) % 256
+      )
+    end
+    return table.concat(out)
+  end
+  local function triangle(centerX)
+    local vertices = {}
+    for _, xyz in ipairs({ { centerX - 1, 0, 0 }, { centerX + 1, 0, 0 }, { centerX + 1, 0, 2 } }) do
+      vertices[#vertices + 1] = floats({ xyz[1], xyz[2], xyz[3], 0, 0, 0, 0, 1, 1, 1, 1, 1, 0 })
+    end
+    return {
+      vertexData = table.concat(vertices),
+      indexData = string.char(0, 0, 1, 0, 2, 0),
+      vertexCount = 3,
+      indexCount = 3,
+      indexWidth = 2,
+      minX = centerX - 1,
+      maxX = centerX + 1,
+      minY = 0,
+      maxY = 0,
+      minZ = 0,
+      maxZ = 2,
+      centerX = centerX,
+      centerY = 0,
+      centerZ = 1,
+    }
+  end
+  local bankPath = "assets/generated/maps/geometry/neighbor-bank.g4gx"
+  local bankBytes = NativeGxFormat.encode({ draws = { triangle(1), triangle(-5) } })
+  local backend = FakeCache.new()
+  backend:write(bankPath, bankBytes)
+  local material = groundMaterial("neighbor-ground.png")
+  local descriptors = {
+    cell(32, 1, 0, material, { file = bankPath, drawIndex = 0 }),
+    cell(-32, 1, 0, material, { file = bankPath, drawIndex = 1 }),
+  }
+  local requests = {}
+  local queue = { requests = requests, _tokens = {}, _nextToken = 0 }
+  function queue:request(kind, path, priority)
+    self._nextToken = self._nextToken + 1
+    local token = self._nextToken
+    requests[#requests + 1] = { kind = kind, path = path, priority = priority }
+    self._tokens[token] = { kind = kind, payload = SceneMesh.prepareNativeBank(backend:read(path), path) }
+    return token
+  end
+  function queue:poll(token)
+    if self._tokens[token] == nil then
+      return "failed", "unknown preparation token"
+    end
+    return "ready"
+  end
+  function queue:take(token)
+    local record = assert(self._tokens[token], "take before ready")
+    self._tokens[token] = nil
+    return record.payload
+  end
+  function queue:promote(token, priority)
+    assert(self._tokens[token] ~= nil, "unknown preparation token")
+    assert(priority == "demand", "unknown preparation priority " .. tostring(priority))
+  end
+  function queue:cancel(token)
+    self._tokens[token] = nil
+  end
+  function queue:release() end
+  queue = leaseQueue(queue)
+
+  local decoded = decodedOwner()
+  local images = SharedImagePoolFake.new({ preparation = { queue = queue, decoded = decoded } })
+  local ring = NeighborRing.load(backend, descriptors, {
+    meshBuilder = fakeMeshBuilder,
+    imageAssets = images,
+    graphics = STUB_GRAPHICS,
+    assetPreparation = queue,
+    decoded = decoded,
+  })
+  Assert.isTrue(#requests >= 1, "native neighbor geometry is requested from the selected queue")
+  for _, request in ipairs(requests) do
+    Assert.equal(request.kind, "g4gx", "native neighbor geometry is prepared as a model bank")
+    Assert.equal(request.path, bankPath, "every draw requests the same shared bank identity")
+  end
+  Assert.equal(#ring.draws, 2, "both neighbor cells draw their selected bank draw")
+  Assert.equal(ring.draws[1].center[1], 1, "the realized center comes from the selected draw")
+  Assert.equal(ring.draws[1].transform[13], 32, "the cell offset still bakes into the draw transform")
+  Assert.equal(ring.draws[2].transform[13], -32, "the second cell keeps its own offset")
   ring:release()
 end
 

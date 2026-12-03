@@ -59,6 +59,7 @@ local BLOCKING_OPS = {
   context_choice = true,
   choose_starter = true,
   pokemon_nickname_input = true,
+  egg_hatch_anim = true,
   rival_naming = true,
   party_select = true,
   menu_exec = true,
@@ -77,17 +78,48 @@ local BLOCKING_OPS = {
   phone_run_call = true,
   prop_animation_wait = true,
   elevator_anim = true,
+  gym_elevator = true,
+  gym_spinarak = true,
+  gym_switch = true,
+  gym_candle_extinguish = true,
+  gym_winch = true,
+  rocket_trap_effect = true,
+  rocket_alarm = true,
   follower_appearance = true,
   follower_recall = true,
   easy_chat_edit = true,
   easy_chat_greeting = true,
   frontier_intro_message = true,
   trainer_house_intro_message = true,
+  tutor_choose_move = true,
+  trainer_message = true,
+  whiteout = true,
+  overworld_leave = true,
+  pokemon_center_heal = true,
+  pokemon_summary_screen = true,
+  open_learn_forget_move = true,
+  move_relearner_init = true,
+  move_tutor_init = true,
+  npc_trade_exec = true,
+  bank_transaction = true,
+  apricorn_tree_anim = true,
+  apricorn_box_select = true,
+  caught_all_unown_letters = true,
+  set_party_deoxys_form = true,
+  celebi_time_travel = true,
+  hall_of_fame_anim = true,
+  hof_credits = true,
+  lance_departure = true,
+  legend_wing = true,
+  sinjoh_unown_circle = true,
+  sinjoh_egg_cutscene = true,
+  gym_sinjoh_choose = true,
 }
 
 -- Operations that end the run phase: yield boundaries and stops.
 local YIELD_OPS = {
   yield_tick = true,
+  follower_hop_into_ball = true,
   lock_all = true,
   release_all = true,
   follower_reset_movement = true,
@@ -96,6 +128,17 @@ local YIELD_OPS = {
   signpost_direction = true,
   signpost_set = true,
   signpost_command = true,
+  -- The source battle result query returns TRUE, and its lowered node writes the
+  -- code and yields the one tick the source spends before the next command.
+  battle_result = true,
+  -- The source trainer approach poll and the encounter-music command both
+  -- return TRUE (wait one frame) after their same-tick write/play.
+  trainer_approach_step = true,
+  trainer_encounter_music = true,
+  -- The clear-bell shimmer only yields (no task to wait on), and closing
+  -- the Pokemon picture window returns after its same-tick close.
+  legend_cutscene_bell_shimmer = true,
+  mon_picture_close = true,
   stop = true,
   fashion_title_word = true,
 }
@@ -218,11 +261,15 @@ local function checkPcOpen(ins, step)
 end
 
 local function checkPcCount(ins, step)
-  local kindByOpcode = { [377] = "mailbox", [616] = "photos", [706] = "hall_of_fame" }
+  local kindByOpcode = { [377] = "mailbox", [616] = "photos", [706] = "hall_of_fame", [550] = "hall_of_fame" }
   local kind = kindByOpcode[ins.opcode]
   if ins.opcode == 706 then
     if step.op ~= "pc_hof_status" or not operandMatches(ins.operands[1].raw, step.result) then
       return "Hall of Fame status output variable changed by translation"
+    end
+  elseif ins.opcode == 550 then
+    if step.op ~= "pc_hof_count" or not operandMatches(ins.operands[1].raw, step.result) then
+      return "Hall of Fame entry-count output variable changed by translation"
     end
   elseif step.op ~= "pc_count" or step.kind ~= kind or not operandMatches(ins.operands[1].raw, step.result) then
     return "PC count output variable changed by translation"
@@ -717,6 +764,16 @@ local function checkRegisterGearNumber(ins, step)
   return nil
 end
 
+local function checkClearPhoneRematchSeeking(ins, step)
+  if step.op ~= "pokegear_update" or step.kind ~= "clear_rematch_seeking" then
+    return "opcode 462 rematch seeking clear changed by translation"
+  end
+  if not operandMatches(ins.operands[1].raw, step.contact) then
+    return "opcode 462 cleared contact changed by translation"
+  end
+  return nil
+end
+
 local function checkTownMap(ins, step)
   assert(ins.operands == nil or #ins.operands == 0, "town map launches carry no operands")
   if step.op ~= "pokegear_open" or step.mode ~= "townMap" then
@@ -1043,8 +1100,20 @@ local function checkFieldPrimitive(ins, step)
     end
     return nil
   end
+  if opcode == 341 then
+    if step.op ~= "set_object_default_facing" then
+      return "opcode 341 default facing changed by translation"
+    end
+    if not actorReferenceMatches(ins.operands[1].raw, step.actor) then
+      return "opcode 341 object changed by translation"
+    end
+    if not directionOperandMatches(ins.operands[2].raw, step.direction) then
+      return "opcode 341 facing direction changed by translation"
+    end
+    return nil
+  end
   if opcode == 344 then
-    if step.op ~= "set_object_facing" then
+    if step.op ~= "set_object_facing" and step.op ~= "set_object_facing_draw" then
       return "opcode 344 facing refresh changed by translation"
     end
     if not actorReferenceMatches(ins.operands[1].raw, step.actor) then
@@ -1118,12 +1187,13 @@ local CHECKERS = {
   [377] = checkPcCount,
   [616] = checkPcCount,
   [706] = checkPcCount,
+  [550] = checkPcCount,
   [500] = checkPcTerminalEffect,
   [501] = checkPcTerminalEffect,
   [502] = checkPcTerminalEffect,
   [308] = checkPcTerminalEffect,
   [309] = checkPcTerminalEffect,
-  [142] = checkGearContactQuery(142, "rematch_ready"),
+  [142] = checkGearContactQuery(142, "rematch_trainer"),
   [145] = checkGearCard,
   [146] = checkRegisterGearNumber,
   [147] = checkGearContactQuery(147, "contact_registered"),
@@ -1134,6 +1204,7 @@ local CHECKERS = {
   [431] = checkRunPhoneCall,
   [460] = checkLoadPhoneDat,
   [461] = checkPhoneContactMessage,
+  [462] = checkClearPhoneRematchSeeking,
   [613] = checkPhoneContactGift(613, "berry"),
   [614] = checkPhoneContactGift(614, "item"),
   [779] = checkRadioMusic,

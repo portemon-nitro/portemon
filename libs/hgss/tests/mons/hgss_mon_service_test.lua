@@ -71,4 +71,51 @@ function T.set_mon_form_validates_and_mutates_only_form()
   Assert.equal(service:partyRevision(), invalidRevision, "an invalid form publishes no mutation")
 end
 
+-- ScrCmd_GiveRibbon sets one stored boxed ribbon bit on the named party slot
+-- through the owner, exactly like the source's unconditional mon-data write.
+function T.give_ribbon_sets_the_named_stored_bit_once()
+  local service = newService()
+  Assert.equal(service:monRibbonCount(0), 0, "a new party mon owns no ribbon")
+  service:giveRibbon(0, "ds1", 17)
+  Assert.equal(service:monRibbonCount(0), 1, "the source ribbon bit is stored")
+  local stored = service:partyMon(0)
+  Assert.equal(math.floor(stored.ribbons.ds1 / 2 ^ 17) % 2, 1, "the ribbon lands on its own stored bit")
+  Assert.equal(stored.ribbons.gba, 0, "the other ribbon fields stay untouched")
+  Assert.equal(stored.ribbons.ds2, 0, "the other ribbon fields stay untouched")
+  local revision = service:partyRevision()
+  service:giveRibbon(0, "ds1", 17)
+  Assert.equal(service:monRibbonCount(0), 1, "re-awarding the same ribbon changes nothing")
+  Assert.equal(service:partyRevision(), revision + 1, "the repeated award still publishes its monotone write")
+  service:giveRibbon(0, "gba", 31)
+  service:giveRibbon(0, "ds2", 19)
+  Assert.equal(service:monRibbonCount(0), 3, "every source field keeps its own bit")
+  local err = Assert.throws(function()
+    service:giveRibbon(0, "ds1", 28)
+  end)
+  Assert.isTrue(Errors.is(err), "a bit outside its boxed field is a structured service error")
+  local _, slotErr = pcall(function()
+    service:giveRibbon(3, "ds1", 0)
+  end)
+  Assert.isTrue(Errors.is(slotErr), "a missing party slot is a structured service error")
+end
+
+-- The source write is a single bit store: every other bit of the same stored
+-- word survives, and a second award of an already-set bit stores nothing new.
+function T.give_ribbon_preserves_the_other_bits_of_its_own_word()
+  local service = newService()
+  local mon = service:partyMon(0)
+  mon.ribbons = { gba = 1 + 2 ^ 30, ds1 = 2 ^ 3, ds2 = 0 }
+  local preparation, stale = service:preparePartyChanges(service:partyRevision(), { { slot = 0, mon = mon } })
+  Assert.isNil(stale, "the fixture stages the stored ribbons")
+  assert(preparation).publish()
+  service:giveRibbon(0, "gba", 24)
+  local stored = service:partyMon(0).ribbons
+  Assert.equal(stored.gba, 1 + 2 ^ 24 + 2 ^ 30, "the award sets its own bit and keeps the neighbours")
+  Assert.equal(stored.ds1, 2 ^ 3, "the award leaves the other stored words alone")
+  service:giveRibbon(0, "gba", 24)
+  service:giveRibbon(0, "gba", 24)
+  Assert.equal(service:partyMon(0).ribbons.gba, 1 + 2 ^ 24 + 2 ^ 30, "a repeated award never shifts its bit")
+  Assert.equal(service:monRibbonCount(0), 4, "the record keeps exactly the awarded ribbons")
+end
+
 return { tests = T }

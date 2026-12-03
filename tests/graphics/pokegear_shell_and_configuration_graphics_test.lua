@@ -59,7 +59,7 @@ local function fixtureSprites()
     local list = {}
     for frame = 1, frames do
       list[frame] = {
-        image = "assets/generated/pokegear/configure-sprite-configure-" .. sequence .. "-" .. frame .. ".png",
+        image = "assets/generated/pokegear/configure-sprite-configure-" .. sequence .. "-" .. frame .. ".g4im",
         width = sequence == 9 and 32 or 16,
         height = 16,
         anchorX = sequence == 9 and -16 or -8,
@@ -86,7 +86,7 @@ local function fixturePhoneSprites(prefix)
     local list = {}
     for frame = 1, frames do
       list[frame] = {
-        image = prefix .. sequence .. "-" .. frame .. ".png",
+        image = prefix .. sequence .. "-" .. frame .. ".g4im",
         width = widths[sequence],
         height = heights[sequence],
         anchorX = -math.floor(widths[sequence] / 2),
@@ -108,26 +108,26 @@ local function fixtureManifest()
   local phoneListPalette, phoneListPaletteDim, phoneTooltipPalette, phoneWindowPalette = {}, {}, {}, {}
   local phoneMenuPalette = {}
   for index = 1, 16 do
-    phoneMenuPalette[index] =
-      { r = (index * 23) % 256, g = (index * 51 + 60) % 256, b = (index * 11 + 90) % 256 }
+    phoneMenuPalette[index] = { r = (index * 23) % 256, g = (index * 51 + 60) % 256, b = (index * 11 + 90) % 256 }
   end
   local radioMain, radioSecond, radioUpper = {}, {}, {}
   local mapForeground, mapUpper = {}, {}
   for skin = 0, 5 do
-    skins[skin] = visualRef("assets/generated/pokegear/shell-foreground-skin-" .. skin .. ".png", 256, 192)
-    shellForeground[skin] = visualRef("assets/generated/pokegear/shell-foreground-skin-" .. skin .. ".png", 256, 192)
-    shellInformation[skin] = visualRef("assets/generated/pokegear/shell-information-skin-" .. skin .. ".png", 256, 192)
+    skins[skin] = visualRef("assets/generated/pokegear/shell-foreground-skin-" .. skin .. ".g4im", 256, 192)
+    shellForeground[skin] = visualRef("assets/generated/pokegear/shell-foreground-skin-" .. skin .. ".g4im", 256, 192)
+    shellInformation[skin] = visualRef("assets/generated/pokegear/shell-information-skin-" .. skin .. ".g4im", 256, 192)
     configureForeground[skin] =
-      visualRef("assets/generated/pokegear/configure-foreground-skin-" .. skin .. ".png", 256, 192)
-    configurePatch[skin] = visualRef("assets/generated/pokegear/configure-patch-skin-" .. skin .. ".png", 48, 40)
-    phoneForeground[skin] = visualRef("assets/generated/pokegear/phone-foreground-skin-" .. skin .. ".png", 256, 192)
+      visualRef("assets/generated/pokegear/configure-foreground-skin-" .. skin .. ".g4im", 256, 192)
+    configurePatch[skin] = visualRef("assets/generated/pokegear/configure-patch-skin-" .. skin .. ".g4im", 48, 40)
+    phoneForeground[skin] = visualRef("assets/generated/pokegear/phone-foreground-skin-" .. skin .. ".g4im", 256, 192)
     -- Dimmed planes keep skin-keyed records with hash-colored paths so a
     -- wrong variant choice is a pixel mismatch against the bright planes.
     phoneForegroundDim[skin] =
-      visualRef("assets/generated/pokegear/phone-foreground-shade-" .. skin .. ".png", 256, 192)
+      visualRef("assets/generated/pokegear/phone-foreground-shade-" .. skin .. ".g4im", 256, 192)
     phoneForegroundDimChoice[skin] =
-      visualRef("assets/generated/pokegear/phone-foreground-pick-" .. skin .. ".png", 256, 192)
-    phoneDimShellForeground[skin] = visualRef("assets/generated/pokegear/phone-strip-dusk-" .. skin .. ".png", 256, 192)
+      visualRef("assets/generated/pokegear/phone-foreground-pick-" .. skin .. ".g4im", 256, 192)
+    phoneDimShellForeground[skin] =
+      visualRef("assets/generated/pokegear/phone-strip-dusk-" .. skin .. ".g4im", 256, 192)
     phoneListPalette[skin] = {}
     phoneListPaletteDim[skin] = {}
     phoneTooltipPalette[skin] = {}
@@ -142,15 +142,15 @@ local function fixtureManifest()
       phoneWindowPalette[skin][index] =
         { r = (index * 41 + skin * 7 + 60) % 256, g = (index * 13 + 150) % 256, b = (skin * 53 + 200) % 256 }
     end
-    phoneUpper[skin] = visualRef("assets/generated/pokegear/phone-upper-skin-" .. skin .. ".png", 256, 192)
-    radioMain[skin] = visualRef("assets/generated/pokegear/radio-main-skin-" .. skin .. ".png", 256, 192)
-    radioSecond[skin] = visualRef("assets/generated/pokegear/radio-second-skin-" .. skin .. ".png", 256, 192)
-    radioUpper[skin] = visualRef("assets/generated/pokegear/radio-upper-skin-" .. skin .. ".png", 256, 192)
-    mapForeground[skin] = visualRef("assets/generated/pokegear/map-foreground-skin-" .. skin .. ".png", 256, 192)
-    mapUpper[skin] = visualRef("assets/generated/pokegear/map-upper-skin-" .. skin .. ".png", 256, 192)
+    phoneUpper[skin] = visualRef("assets/generated/pokegear/phone-upper-skin-" .. skin .. ".g4im", 256, 192)
+    radioMain[skin] = visualRef("assets/generated/pokegear/radio-main-skin-" .. skin .. ".g4im", 256, 192)
+    radioSecond[skin] = visualRef("assets/generated/pokegear/radio-second-skin-" .. skin .. ".g4im", 256, 192)
+    radioUpper[skin] = visualRef("assets/generated/pokegear/radio-upper-skin-" .. skin .. ".g4im", 256, 192)
+    mapForeground[skin] = visualRef("assets/generated/pokegear/map-foreground-skin-" .. skin .. ".g4im", 256, 192)
+    mapUpper[skin] = visualRef("assets/generated/pokegear/map-upper-skin-" .. skin .. ".g4im", 256, 192)
   end
   return {
-    schema = "g4-pokegear-assets-v4",
+    schema = "g4-pokegear-assets-v6",
     skins = skins,
     shell = { foreground = shellForeground, information = shellInformation },
     configure = { foreground = configureForeground, patch = configurePatch, sprites = fixtureSprites() },
@@ -170,12 +170,12 @@ local function fixtureManifest()
     map = {
       foreground = mapForeground,
       upper = mapUpper,
-      world = visualRef("assets/generated/pokegear/map-world.png", 256, 192),
-      upperBase = visualRef("assets/generated/pokegear/map-upper-base.png", 256, 192),
+      world = visualRef("assets/generated/pokegear/map-world.g4im", 256, 192),
+      upperBase = visualRef("assets/generated/pokegear/map-upper-base.g4im", 256, 192),
     },
     fly = {
-      pairs = { visualRef("assets/generated/pokegear/fly-pair-1.png", 256, 192) },
-      menuTiles = visualRef("assets/generated/pokegear/fly-menu-tiles.png", 256, 16),
+      pairs = { visualRef("assets/generated/pokegear/fly-pair-1.g4im", 256, 192) },
+      menuTiles = visualRef("assets/generated/pokegear/fly-menu-tiles.g4im", 256, 16),
       menuPalette = phoneMenuPalette,
     },
     radio = { main = radioMain, second = radioSecond, upper = radioUpper },
@@ -206,7 +206,7 @@ local function fixtureManifest()
         loopStart = 0,
         frames = {
           {
-            image = "assets/generated/pokegear/shell-cursor-main-1.png",
+            image = "assets/generated/pokegear/shell-cursor-main-1.g4im",
             width = 16,
             height = 16,
             anchorX = 0,
@@ -768,7 +768,8 @@ function T.setup_skin_selection_commits_and_spotlights(scope)
   local dimX, dimY = toHost(controlsPlacement, openSpot.x + openSpot.width / 2, openSpot.y + openSpot.height / 2)
   local thumbX, thumbY =
     toHost(controlsPlacement, openThumb.x + openThumb.width / 2, openThumb.y + openThumb.height / 2)
-  local menuX, menuY = toHost(controlsPlacement, openMenu.x + openMenu.width / 2, openMenu.y + openMenu.height / 2)
+  local menuX, menuY =
+    toHost(controlsPlacement, openMenu.x + openMenu.width - 12, openMenu.y + 20)
   local dimR1, dimG1, dimB1, _ = pixel(lit, math.floor(dimX), math.floor(dimY))
   local dimR2, dimG2, dimB2, _ = pixel(unlit, math.floor(dimX), math.floor(dimY))
   Assert.isTrue(
@@ -814,8 +815,8 @@ function T.setup_cursor_paints_from_compiled_sprites(scope)
   })
   local resources = renderResources(scope, manifest)
   local content = {
-    configureForeground = "assets/generated/pokegear/configure-foreground-skin-0.png",
-    configurePatch = "assets/generated/pokegear/configure-patch-skin-0.png",
+    configureForeground = "assets/generated/pokegear/configure-foreground-skin-0.g4im",
+    configurePatch = "assets/generated/pokegear/configure-patch-skin-0.g4im",
     configureSprites = record.configure.sprites,
   }
   local function drawPane()
@@ -853,7 +854,7 @@ function T.setup_cursor_paints_from_compiled_sprites(scope)
   Assert.equal(controller:status().cursor, 0, "the setup cursor opens on the first skin")
   Assert.deepEqual(
     surfaceBytes(drawPane(), 24, 24),
-    leaseBytes("assets/generated/pokegear/configure-sprite-configure-1-1.png"),
+    leaseBytes("assets/generated/pokegear/configure-sprite-configure-1-1.g4im"),
     "the focused cell shows its compiled corner sprite"
   )
   controller:updateFixed({ { type = "navigate", direction = "right" } })
@@ -862,7 +863,7 @@ function T.setup_cursor_paints_from_compiled_sprites(scope)
   Assert.equal(controller:status().cursor, 5, "right, right, down focuses skin five")
   Assert.deepEqual(
     surfaceBytes(drawPane(), 24, 24),
-    leaseBytes("assets/generated/pokegear/configure-foreground-skin-0.png"),
+    leaseBytes("assets/generated/pokegear/configure-foreground-skin-0.g4im"),
     "the vacated cell restores its prepared background"
   )
   controller:dispose()
@@ -905,10 +906,8 @@ function T.live_phone_call_dims_the_strip_and_overlays_the_sprite(scope)
     nativeSelectorFacts = function()
       return { localMap = true, gaveRivalName = false, talkedAfterNamingRival = false, eggCallPending = false }
     end,
-    storyTier = 2,
     weekday = 6,
     timeOfDay = 0,
-    teamsByTier = { [2] = { tier = 2, members = {} } },
     player = { x = 5, y = 7 },
   }
   local completed = true
@@ -991,13 +990,13 @@ function T.live_phone_call_dims_the_strip_and_overlays_the_sprite(scope)
   -- x8..248) and above the tooltip strip, so nothing but the shared
   -- strip paints it in either state.
   local probeX, probeY = 250, 164
-  local shellStrip = leaseBytes("assets/generated/pokegear/shell-foreground-skin-0.png")
-  local dimStrip = leaseBytes("assets/generated/pokegear/phone-strip-dusk-0.png")
+  local shellStrip = leaseBytes("assets/generated/pokegear/shell-foreground-skin-0.g4im")
+  local dimStrip = leaseBytes("assets/generated/pokegear/phone-strip-dusk-0.g4im")
   Assert.deepEqual(hostPixel(browse, probeX, probeY), shellStrip, "the browse strip paints its bright atlas")
   Assert.deepEqual(hostPixel(call, probeX, probeY), dimStrip, "the live call strip repaints from its dimmed atlas")
   -- The source sprite covers the strip band where it sits: sprite
   -- pixels appear over the strip only while the call is live.
-  local spriteColor = leaseBytes("assets/generated/pokegear/phone-shell-shade-sprite-9-1.png")
+  local spriteColor = leaseBytes("assets/generated/pokegear/phone-shell-shade-sprite-9-1.g4im")
   local function spriteMatches(data)
     local matches = 0
     local sourceY = 160

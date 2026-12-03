@@ -17,7 +17,9 @@ local ArtifactJobs = require("romdump.src.build.ArtifactJobs")
 ---@field completeScope InteractiveCacheCompletion.Scope cached complete-build terminal accounting
 ---@field sweepAuthorized boolean background corpus completion authorized through the lifecycle seam
 ---@field sweepNext (fun(): { kind: string, key: string }|nil)|nil retained canonical corpus enumerator
----@field sweepCandidate string|nil current sweep-origin candidate awaiting settlement
+---@field sweepMembers table<string, "supply"|"observed"> sweep roots still without a terminal state, and whether the sweep admitted each as new supply
+---@field sweepMemberCount integer sweep members still without a terminal state
+---@field sweepSupplyCount integer outstanding roots this sweep admitted as independent supply
 ---@field sweepExhausted boolean canonical corpus enumeration reached its end
 ---@field sweepFailure string|nil first background candidate failure when present
 local InteractiveCacheCompletion = {}
@@ -25,6 +27,16 @@ InteractiveCacheCompletion.__index = InteractiveCacheCompletion
 
 local SWEEP_SETTLE_SECONDS = 1.0
 local SWEEP_SETTLE_EPSILON = 1e-9
+-- Candidates one pump may inspect while looking for independent sweep roots. A
+-- candidate already enrolled from another origin supplies no additional
+-- occupancy, so the pump steps past it instead of counting it as new supply
+-- (it is still tracked as sweep membership); the bound keeps that lookahead a
+-- few dozen entries rather than a corpus walk.
+local SWEEP_LOOKAHEAD_CANDIDATES = 64
+-- Canonical candidates the speculative pass may reorder by size class at once.
+-- The window is what lets a later small job go before an earlier heavy one; a
+-- corpus-sized sort would defeat the enumerator's incremental ownership.
+local SWEEP_SIZE_LOOKAHEAD = 8
 
 ---@param session InteractiveCacheBuild
 ---@return InteractiveCacheCompletion
@@ -37,7 +49,9 @@ function InteractiveCacheCompletion.new(session)
     completeScope = { remaining = 0, failed = 0, seen = {}, failure = nil },
     sweepAuthorized = false,
     sweepNext = nil,
-    sweepCandidate = nil,
+    sweepMembers = {},
+    sweepMemberCount = 0,
+    sweepSupplyCount = 0,
     sweepExhausted = false,
     sweepFailure = nil,
   }, InteractiveCacheCompletion)
@@ -147,13 +161,13 @@ function InteractiveCacheCompletion:_expandComplete(budget)
   end
   local enrolled = 0
   while enrolled < 8 do
+    if not session:_spendNode(budget) then
+      return
+    end
     local job = assert(self.completeNext, "complete enumeration owns its canonical enumerator")()
     if job == nil then
       self.completeExhausted = true
       self.completeNext = nil
-      return
-    end
-    if not session:_spendNode(budget) then
       return
     end
     enrolled = enrolled + 1
@@ -162,49 +176,114 @@ function InteractiveCacheCompletion:_expandComplete(budget)
   end
 end
 
+---@return integer sweep roots that may be outstanding at once
+function InteractiveCacheCompletion:_sweepTarget()
+  local session = assert(self.session, "completion owner is retired")
+  if not session.loading then
+    return 1
+  end
+  -- Ahead of the compiler pool: the root supply tracks the active occupancy the
+  -- pool's current policy allows (not every thread it happens to retain from an
+  -- earlier loader). It bounds concurrent sweep roots, not dependency-ready
+  -- work: several roots behind one unfinished prerequisite can still leave a
+  -- slot idle, which is a tuning question rather than a correctness one.
+  return math.max(2, session.pool:occupancyLimit())
+end
+
+-- Record one sweep member. `supply` distinguishes the roots this sweep admitted
+-- to keep the pool busy from a candidate another origin had already enrolled:
+-- the latter feeds no new occupancy but is still this sweep's membership, so its
+-- terminal fact settles here.
+---@param jobKey string
+---@param supply boolean
+function InteractiveCacheCompletion:_trackSweepMember(jobKey, supply)
+  local existing = self.sweepMembers[jobKey]
+  if existing == nil then
+    self.sweepMembers[jobKey] = supply and "supply" or "observed"
+    self.sweepMemberCount = self.sweepMemberCount + 1
+    if supply then
+      self.sweepSupplyCount = self.sweepSupplyCount + 1
+    end
+    return
+  end
+  if supply and existing == "observed" then
+    self.sweepMembers[jobKey] = "supply"
+    self.sweepSupplyCount = self.sweepSupplyCount + 1
+  end
+end
+
+-- Retire every sweep member that reached a terminal state. A failed member keeps
+-- its attributed failure without failing unrelated scopes.
+function InteractiveCacheCompletion:_settleSweepOutstanding()
+  if self.sweepMemberCount == 0 then
+    return
+  end
+  local session = assert(self.session, "completion owner is retired")
+  for jobKey, kind in pairs(self.sweepMembers) do
+    local entry = session.byKey[jobKey]
+    if entry == nil or entry.ready or entry.failure ~= nil then
+      self.sweepMembers[jobKey] = nil
+      self.sweepMemberCount = self.sweepMemberCount - 1
+      if kind == "supply" then
+        self.sweepSupplyCount = self.sweepSupplyCount - 1
+      end
+      if entry ~= nil and entry.failure ~= nil and self.sweepFailure == nil then
+        self.sweepFailure = entry.failure
+      end
+    end
+  end
+end
+
 ---@param budget InteractiveCacheBuild.Budget|nil
 function InteractiveCacheCompletion:_advanceSweep(budget)
   local session = assert(self.session, "completion owner is retired")
-  -- Opportunistic background completion through the canonical graph: at
-  -- most one sweep-origin corpus candidate advances at a time, only
-  -- while no required or near work is outstanding, and never by
-  -- materializing the whole corpus. Ready and failed records settle
-  -- through the same registration path as explicit demand; a failed
-  -- candidate keeps its attributed failure without failing unrelated
-  -- scopes and the cursor moves on without retrying it.
-  if session.retired or not self.sweepAuthorized or self.sweepExhausted then
+  -- Opportunistic background completion through the canonical graph: an
+  -- ordinary interactive session keeps exactly one sweep-origin corpus
+  -- candidate in flight and only while no required or near work is
+  -- outstanding, behind a foreground quiet window. A loader presentation owns
+  -- the host instead: it keeps a bounded supply of independent roots ahead of
+  -- the pool's free slots and skips the quiet window, so a root waiting on a
+  -- dependency never blocks unrelated sweep work. Neither mode materializes
+  -- the corpus: roots enroll through the same registration path as explicit
+  -- demand, and a failed candidate keeps its attributed failure.
+  --
+  -- Cursor exhaustion is not sweep completion: enrolled roots keep settling
+  -- after the enumerator ended, and a failure among them still belongs to this
+  -- sweep. Terminal accounting therefore runs on every pump, including the one
+  -- that observes the last root settle.
+  if session.retired or not self.sweepAuthorized then
     return
   end
-  if session.foregroundPendingCount > 0 then
+  self:_settleSweepOutstanding()
+  if self.sweepExhausted and self.sweepMemberCount == 0 then
     return
   end
-  local candidate = self.sweepCandidate ~= nil and session.byKey[self.sweepCandidate] or nil
-  if candidate ~= nil then
-    if candidate.failure ~= nil then
-      if self.sweepFailure == nil then
-        self.sweepFailure = candidate.failure
-      end
-      self.sweepCandidate = nil
-    elseif candidate.ready then
-      self.sweepCandidate = nil
-    else
+  if not session.loading then
+    if session.foregroundPendingCount > 0 then
+      return
+    end
+    if self:_sweepQuietPending() then
       return
     end
   end
   if not session.sourceLoaded or not session.pagesKnown then
     return
   end
-  if self:_sweepQuietPending() then
+  if self.sweepExhausted then
     return
   end
   if self.sweepNext == nil then
     if not session:_spendNode(budget) then
       return
     end
-    self.sweepNext =
-      ArtifactJobs.completeIterator(assert(session.adopted, "background enumeration needs its adopted inventory"))
+    self.sweepNext = ArtifactJobs.priorityIterator(
+      assert(session.adopted, "background enumeration needs its adopted inventory"),
+      SWEEP_SIZE_LOOKAHEAD
+    )
   end
-  while true do
+  local target = self:_sweepTarget()
+  local inspected = 0
+  while self.sweepSupplyCount < target and inspected < SWEEP_LOOKAHEAD_CANDIDATES do
     if not session:_spendNode(budget) then
       return
     end
@@ -214,14 +293,23 @@ function InteractiveCacheCompletion:_advanceSweep(budget)
       self.sweepNext = nil
       return
     end
-    local entry = session:_register(job.kind, job.key, "sweep")
-    if entry.failure ~= nil then
-      if self.sweepFailure == nil then
-        self.sweepFailure = entry.failure
+    inspected = inspected + 1
+    local jobKey = ArtifactJobs.jobKey(job.kind, job.key)
+    local existing = session.byKey[jobKey]
+    if existing == nil or existing.ready or existing.failure ~= nil then
+      local entry = session:_register(job.kind, job.key, "sweep")
+      if entry.failure ~= nil then
+        if self.sweepFailure == nil then
+          self.sweepFailure = entry.failure
+        end
+      elseif not entry.ready then
+        self:_trackSweepMember(entry.jobKey, true)
       end
-    elseif not entry.ready then
-      self.sweepCandidate = entry.jobKey
-      return
+    elseif self.sweepMembers[jobKey] == nil then
+      -- A candidate another origin already enrolled is the same physical job: it
+      -- supplies no independent occupancy, but it is still this sweep's
+      -- membership, so its terminal fact settles here.
+      self:_trackSweepMember(jobKey, false)
     end
   end
 end
@@ -266,7 +354,9 @@ function InteractiveCacheCompletion:adopted()
   self.completeNext = nil
   self.completeExhausted = false
   self.sweepNext = nil
-  self.sweepCandidate = nil
+  self.sweepMembers = {}
+  self.sweepMemberCount = 0
+  self.sweepSupplyCount = 0
   self.sweepExhausted = false
 end
 
@@ -279,17 +369,22 @@ end
 ---@return boolean unexpanded background completion can advance now
 function InteractiveCacheCompletion:_sweepExpansionReady()
   local session = assert(self.session, "completion owner is retired")
-  if not self.sweepAuthorized or self.sweepExhausted or not session.sourceLoaded or not session.pagesKnown then
+  if not self.sweepAuthorized or not session.sourceLoaded or not session.pagesKnown then
     return false
   end
-  if session.foregroundPendingCount > 0 then
+  self:_settleSweepOutstanding()
+  if self.sweepExhausted or self.sweepSupplyCount >= self:_sweepTarget() then
     return false
   end
-  local candidate = self.sweepCandidate ~= nil and session.byKey[self.sweepCandidate] or nil
-  if candidate ~= nil then
-    return candidate.ready or candidate.failure ~= nil
+  if not session.loading then
+    if session.foregroundPendingCount > 0 then
+      return false
+    end
+    if self:_sweepQuietPending() then
+      return false
+    end
   end
-  return not self:_sweepQuietPending()
+  return true
 end
 
 ---@return boolean unexpanded completion can advance now
@@ -303,14 +398,19 @@ function InteractiveCacheCompletion:nextPlanningWakeDelay()
   if session.retired or not self.sweepAuthorized or self.sweepExhausted then
     return nil
   end
+  if session.loading then
+    -- The loader has no quiet window to wait out; a pump is already owed
+    -- whenever expansion is runnable and the pool reports its own waits.
+    return nil
+  end
   if not session.sourceLoaded or not session.pagesKnown then
     return nil
   end
   if session.foregroundPendingCount > 0 then
     return nil
   end
-  local candidate = self.sweepCandidate ~= nil and session.byKey[self.sweepCandidate] or nil
-  if candidate ~= nil or not self:_sweepQuietPending() then
+  self:_settleSweepOutstanding()
+  if self.sweepMemberCount > 0 or not self:_sweepQuietPending() then
     return nil
   end
   local remaining = session.lastForegroundActivity + SWEEP_SETTLE_SECONDS - session.clock()
@@ -348,7 +448,8 @@ function InteractiveCacheCompletion:sourceWorkSettled()
   if session.foregroundPendingCount > 0 then
     return false
   end
-  if self.sweepCandidate ~= nil then
+  self:_settleSweepOutstanding()
+  if self.sweepMemberCount > 0 then
     return false
   end
   if self.completeUrgency ~= nil then
@@ -364,11 +465,17 @@ end
 
 ---@return { completeDone: boolean, completeAttested: boolean, completeExhausted: boolean, sweepState: string, sweepFailure: string|nil } completion status projection
 function InteractiveCacheCompletion:status()
+  -- Read-only projection: settlement is only observed here, never advanced, so a
+  -- status call cannot consume a terminal fact. Exhausted means the cursor and
+  -- every enrolled root are done; while roots still settle the sweep is
+  -- "settling" and no completion claim is made.
   local sweepState = "warming"
   if not self.sweepAuthorized then
     sweepState = "idle"
-  elseif self.sweepExhausted then
+  elseif self.sweepExhausted and self.sweepMemberCount == 0 then
     sweepState = self.sweepFailure == nil and "exhausted" or "incomplete"
+  elseif self.sweepExhausted then
+    sweepState = "settling"
   end
   return {
     completeDone = self:completeDone(),
@@ -391,7 +498,9 @@ function InteractiveCacheCompletion:retire()
   self.completeScope = { remaining = 0, failed = 0, seen = {}, failure = nil }
   self.sweepAuthorized = false
   self.sweepNext = nil
-  self.sweepCandidate = nil
+  self.sweepMembers = {}
+  self.sweepMemberCount = 0
+  self.sweepSupplyCount = 0
   self.sweepExhausted = false
   self.sweepFailure = nil
 end

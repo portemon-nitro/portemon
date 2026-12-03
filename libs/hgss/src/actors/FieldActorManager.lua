@@ -28,6 +28,10 @@ local FieldActorStore = require("libs.hgss.src.actors.FieldActorStore")
 -- partner (the object table pins these ids).
 local CAMERA_TARGET_OBJECT_ID = 241
 local PARTNER_OBJECT_ID = 253
+-- The Day Care's two reserved yard objects (obj_daycare_poke_1/2). They are
+-- derived presentation built from the stored parents, never persisted source
+-- objects, so actor capture skips them like the partner.
+local RESERVED_OBJECT_IDS = { [250] = true, [251] = true }
 -- The walking partner actor id. Map objects use map-scoped identities, but
 -- the dynamic partner keeps one stable id across maps so scripts and the
 -- interaction resolver never chase a renamed actor after a transition.
@@ -185,6 +189,11 @@ end
 ---@field removedOverrides table<string, boolean>
 ---@field currentMapId integer|nil
 ---@field retained table<integer, RuntimeFieldMap> resident neighbor views allowed to hold frozen entries
+---@field eventDefaults table<RuntimeFieldMap, table<integer, FieldActorManager.EventDefaults>> runtime-only per-map object-event defaults
+---@field entryMap RuntimeFieldMap? the view whose entry lifecycle is running; nil outside an entry
+---@field setEventDefaultMovementType fun(self: FieldActorManager, objectEventId: integer, movementType: string): boolean
+---@field setEventDefaultFacing fun(self: FieldActorManager, objectEventId: integer, direction: FieldDirection): boolean
+---@field beginEntry fun(self: FieldActorManager, runtimeMap: RuntimeFieldMap)
 ---@field _mapOrder integer[]? held map ids in ascending order; nil while stale
 ---@field cameraFocus table<string, unknown>? the script camera focus presence; nil while the camera follows the player
 ---@field _visualRevision integer
@@ -208,6 +217,7 @@ end
 ---@field retainMaps fun(self: FieldActorManager, views: RuntimeFieldMap[])
 ---@field admitRetainedMap fun(self: FieldActorManager): boolean
 ---@field removePresence fun(self: FieldActorManager, actorId: string, recordRemoval: boolean)
+---@field deleteSourceObject fun(self: FieldActorManager, actorId: string)
 ---@field materializeObject fun(self: FieldActorManager, objectEventId: integer): string
 ---@field enterMap fun(self: FieldActorManager, runtimeMap: RuntimeFieldMap, eventState: FieldEventState, restoredObjects: table<string, unknown>?)
 ---@field dispose fun(self: FieldActorManager)
@@ -227,6 +237,7 @@ end
 ---@field hide fun(self: FieldActorManager, actorId: string)
 ---@field setMovementType fun(self: FieldActorManager, actorId: string, movementType: string)
 ---@field setAnimationPaused fun(self: FieldActorManager, actorId: string, paused: boolean)
+---@field setSprite fun(self: FieldActorManager, actorId: string, spriteId: integer)
 ---@field setPresentationOffset fun(self: FieldActorManager, actorId: string, offset: { x: number, y: number, z: number })
 ---@field setPresentationTickAllowedWhileLocked fun(self: FieldActorManager, actorId: string, allowed: boolean)
 ---@field clearPresentationOffset fun(self: FieldActorManager, actorId: string)
@@ -234,6 +245,8 @@ end
 ---@field clearGesturePresentation fun(self: FieldActorManager, actorId: string)
 ---@field setBillboardPresentationScale fun(self: FieldActorManager, actorId: string, scale: number)
 ---@field clearBillboardPresentationScale fun(self: FieldActorManager, actorId: string)
+---@field setPresentationPaletteFade fun(self: FieldActorManager, actorId: string, amount: integer)
+---@field clearPresentationPaletteFade fun(self: FieldActorManager, actorId: string)
 ---@field isVisible fun(self: FieldActorManager, actorId: string): boolean
 ---@field numericId fun(self: FieldActorManager, actorId: string): integer?
 ---@field cameraTargetId fun(self: FieldActorManager): string?
@@ -264,9 +277,13 @@ end
 ---@field captureObjects fun(self: FieldActorManager): table<string, unknown>
 ---@field new fun(opts: FieldActorManagerOptions): FieldActorManager
 ---@field isPlacementRejection fun(err: unknown): boolean
+local FieldActorManager = {}
+FieldActorManager.__index = FieldActorManager
+
 ---@class FieldActorManager.Actor: FieldObjectActor
 ---@field movementType string
 ---@field large boolean? source follower shape nibble is nonzero
+---@field visualId integer? the acquired visual identity the actor currently borrows
 
 ---@class FieldActorManager.CommittedStep
 ---@field actorId string
@@ -286,6 +303,7 @@ end
 ---@field occupancy FieldActorOccupancy
 ---@field autonomousActions table<string, table<string, unknown>>
 ---@field autonomousPresentationCarry table<string, boolean>
+---@field autonomySuspended boolean? the entry's autonomy states moved to a replacement view
 
 ---@class FieldActorManager.Position
 ---@field fieldX integer
@@ -323,6 +341,7 @@ end
 ---@field activeEmoteKind string?
 ---@field activeEmoteTick integer? the active emote action's progress tick
 ---@field presentationScale number transient billboard scale, identity unless a presentation effect owns it
+---@field presentationPaletteFade integer transient source palette fade toward white, 0 unless a presentation effect owns it
 ---@field visible boolean
 
 ---@class FieldActorManager.AutonomyCapability
@@ -353,10 +372,6 @@ end
 ---@field worldY number?
 ---@field sourceEvent table<string, unknown>
 ---@field actorId string
-local FieldActorManager = {}
----@cast FieldActorManager FieldActorManager
-FieldActorManager.__index = FieldActorManager
-
 -- MapObject_GetPositionVectorYCoordUInt shifts the source model Y by /8 and
 -- then converts it to FX32 tiles. Runtime world Y is already normalized to
 -- 16 model units per tile, so two source bands fit in one runtime tile.
@@ -400,6 +415,11 @@ function FieldActorManager.new(opts)
     removedOverrides = {},
     currentMapId = nil,
     retained = {},
+    -- Source object-event defaults written before the map's objects exist
+    -- (Field_SetEventDefaultMovement/Field_SetEventDefaultDirection). They are
+    -- runtime-only, keyed by the map view, and consumed by object creation.
+    eventDefaults = {},
+    entryMap = nil,
     _mapOrder = nil,
     cameraFocus = nil,
     _visualRevision = 0,
@@ -587,7 +607,33 @@ function FieldActorManager:_acquireVisual(spriteId, actorId)
   return self.assets:acquire(spriteId)
 end
 
+-- A source event carrying the runtime-only defaults a still-pending entry
+-- staged for it (Field_SetEventDefaultMovement/Direction). The compiled record
+-- is never mutated: the copy keeps the same identity, position, and sprite
+-- facts and only replaces the default movement type or facing.
 ---@param self FieldActorManager
+---@param runtimeMap RuntimeFieldMap
+---@param event FieldActorEvent
+---@return FieldActorEvent
+local function withEventDefaults(self, runtimeMap, event)
+  local byObject = self.eventDefaults[runtimeMap]
+  local defaults = byObject ~= nil and byObject[event.objectEventId] or nil
+  if defaults == nil then
+    return event
+  end
+  local resolved = {}
+  for key, value in pairs(event) do
+    resolved[key] = value
+  end
+  if defaults.movementType ~= nil then
+    resolved.movementType = defaults.movementType
+  end
+  if defaults.facing ~= nil then
+    resolved.facingDirection = defaults.facing
+  end
+  return resolved --[[@as FieldActorEvent]]
+end
+
 ---@param entry FieldActorManager.Entry
 ---@param event FieldActorEvent
 ---@param eventState FieldEventState?
@@ -602,6 +648,7 @@ function FieldActorManager:_instantiate(entry, event, eventState)
       { actorId = actorId, mapId = runtimeMap.mapId, objectEventId = event.objectEventId }
     )
   end
+  event = withEventDefaults(self, runtimeMap, event)
   local resident = isResident(runtimeMap, event.x, event.z)
   local uncovered = resident and isUncovered(runtimeMap, event.x, event.z)
   local surface = resident and not uncovered and resolveSurface(runtimeMap, event, actorId) or nil
@@ -723,7 +770,9 @@ function FieldActorManager:_destroy(entry, actor)
     entry.autonomousActions[actor.actorId] = nil
     actor:cancelAction()
   end
-  self.autonomy:detach(actor.actorId)
+  if not entry.autonomySuspended then
+    self.autonomy:detach(actor.actorId)
+  end
   actor:clearFacingOverride()
   -- Only solid actors ever occupy a cell, and only the exact occupant may
   -- vacate it: a non-solid or stale actor must never erase another actor's
@@ -738,7 +787,7 @@ function FieldActorManager:_destroy(entry, actor)
   end
   entry.store:removeActor(actor)
   entry.store:releaseNumericState(actor:numericSlot())
-  self.assets:release(actor.spriteId)
+  self.assets:release(actor.visualId or actor.spriteId)
   self._drawRecordByActorId[actor.actorId] = nil
   if self.maps[entry.runtimeMap.mapId] == entry then
     self._visualRevision = self._visualRevision + 1
@@ -816,22 +865,20 @@ end
 -- The recorded logical removals for one map entry: the incoming snapshot
 -- is authoritative, so an explicit reset flows through like any save
 -- content. Malformed pairs fail loudly; unknown identities are rejected
--- at restore where the source events are indexed.
----@param self FieldActorManager
+-- at restore where the source events are indexed. Staging never touches
+-- the manager's override table: the caller commits the staged keys with
+-- the replacement entry, so a failed replacement cannot damage the live
+-- entry's removals.
 ---@param mapId integer
 ---@param snapshot table<string, unknown>?
----@return table<string, boolean>
-local function removedSetForSnapshot(self, mapId, snapshot)
-  for key in pairs(self.removedOverrides) do
-    local keyMap = tonumber(key:match("^([^:]+):"))
-    if keyMap == mapId then
-      self.removedOverrides[key] = nil
-    end
-  end
+---@return table<string, boolean> staged removal set for construction
+---@return string[] staged override keys to commit with the replacement
+local function stagedRemovalSet(mapId, snapshot)
   local set = {}
+  local keys = {}
   local removed = snapshot and snapshot.removed or nil
   if removed == nil then
-    return set
+    return set, keys
   end
   assert(type(removed) == "table", "removed overrides must be an array")
   for _, entry in ipairs(removed) do
@@ -848,10 +895,27 @@ local function removedSetForSnapshot(self, mapId, snapshot)
     if entry.mapId == mapId then
       local key = mapId .. ":" .. entry.objectEventId
       set[key] = true
-      self.removedOverrides[key] = true
+      keys[#keys + 1] = key
     end
   end
-  return set
+  return set, keys
+end
+
+-- Commits staged removal overrides with a replacement entry: clears the
+-- map's previous overrides, then records the staged keys.
+---@param self FieldActorManager
+---@param mapId integer
+---@param keys string[] staged override keys
+local function commitRemovalOverrides(self, mapId, keys)
+  for key in pairs(self.removedOverrides) do
+    local keyMap = tonumber(key:match("^([^:]+):"))
+    if keyMap == mapId then
+      self.removedOverrides[key] = nil
+    end
+  end
+  for _, key in ipairs(keys) do
+    self.removedOverrides[key] = true
+  end
 end
 
 ---@param self FieldActorManager
@@ -999,7 +1063,7 @@ local function restorableSnapshot(self, entry, eventState, snapshot)
   end
   local kept = {}
   local dropped = false
-  local removed = removedSetForSnapshot(self, mapId, snapshot)
+  local removed = stagedRemovalSet(mapId, snapshot)
   for actorId, record in pairs(snapshot.actors) do
     local sourceEvent
     if record.mapId == mapId and record.objectEventId ~= nil then
@@ -1217,6 +1281,9 @@ local function retireEntry(self, entry)
     self._visualRevision = self._visualRevision + 1
   end
   destroyEntry(self, entry)
+  -- The map view's staged object-event defaults die with its entry: they are
+  -- runtime-only and never travel with a save.
+  self.eventDefaults[entry.runtimeMap] = nil
 end
 
 -- Releases the entry that stops being active: retired unless it is a retained
@@ -1239,7 +1306,10 @@ end
 -- bound while the previous active entry is still live, so a construction or
 -- binding failure leaves the live actor world untouched. Entering the exact
 -- same runtime map again is idempotent, so a transition's overlapping load
--- and commit phases cannot duplicate a map's actors.
+-- and commit phases cannot duplicate a map's actors. A superseded view of the
+-- same map (a warp, Fly, or Teleport back onto the map being left) shares
+-- every actor identity with its replacement: its autonomy states step aside
+-- while the replacement builds and return if the replacement fails.
 ---@param runtimeMap RuntimeFieldMap
 ---@param eventState FieldEventState
 ---@param restoredObjects table<string, unknown>?
@@ -1248,6 +1318,9 @@ function FieldActorManager:enterMap(runtimeMap, eventState, restoredObjects)
   self.presentationTickAllowedWhileLocked = {}
   assert(runtimeMap and runtimeMap.fieldData, "enterMap requires a runtime map")
   assert(eventState, "enterMap requires a field event state")
+  -- The announced entry has activated: from here the active map answers for
+  -- script object-event defaults.
+  self.entryMap = nil
   local mapId = runtimeMap.mapId
   local existing = self.maps[mapId]
   if existing and existing.runtimeMap == runtimeMap then
@@ -1263,22 +1336,53 @@ function FieldActorManager:enterMap(runtimeMap, eventState, restoredObjects)
     end
     return
   end
-  local entry = newEntry(runtimeMap)
-  local removed = removedSetForSnapshot(self, mapId, restoredObjects)
-  populateEntry(self, entry, eventState, removed)
-  local restored, restoreErr = pcall(self._restoreEntry, self, entry, eventState, restoredObjects)
-  if not restored then
-    destroyEntry(self, entry)
-    error(restoreErr, 0)
-  end
-  local bound, bindErr = pcall(bindEventState, self, eventState)
-  if not bound then
-    destroyEntry(self, entry)
-    error(bindErr, 0)
-  end
+  -- Stage everything fallible before touching live state: a malformed
+  -- removal snapshot or RNG record fails here with the active entry,
+  -- its autonomy, and its removal overrides untouched.
+  local removed, overrideKeys = stagedRemovalSet(mapId, restoredObjects)
+  local rngRecord = nil
   if restoredObjects and restoredObjects.rng then
-    self.autonomy:restoreRng(restoredObjects.rng)
+    local valid, rngError = pcall(ScriptRng.restore, restoredObjects.rng)
+    if not valid then
+      error(rngError, 0)
+    end
+    rngRecord = restoredObjects.rng
   end
+  local suspended = nil
+  if existing then
+    local actorIds = {}
+    for _, actor in ipairs(existing.store:orderedActors()) do
+      actorIds[#actorIds + 1] = actor.actorId
+    end
+    suspended = self.autonomy:suspend(actorIds)
+    existing.autonomySuspended = true
+  end
+  -- One exception-safe boundary from suspension until publication: a
+  -- failed replacement destroys its partial entry and reinstates the
+  -- suspended autonomy before reporting. Prepared overrides and RNG
+  -- commit only with the replacement below.
+  local entry = nil
+  local ok, err = pcall(function()
+    entry = newEntry(runtimeMap)
+    populateEntry(self, entry, eventState, removed)
+    self:_restoreEntry(entry, eventState, restoredObjects)
+    bindEventState(self, eventState)
+  end)
+  if not ok then
+    if entry ~= nil then
+      destroyEntry(self, entry)
+    end
+    if existing ~= nil then
+      existing.autonomySuspended = nil
+      self.autonomy:reinstate(assert(suspended))
+    end
+    error(err, 0)
+  end
+  entry = assert(entry, "a successful replacement builds its entry")
+  if rngRecord ~= nil then
+    self.autonomy:restoreRng(rngRecord)
+  end
+  commitRemovalOverrides(self, mapId, overrideKeys)
 
   local previous = self.currentMapId and self.maps[self.currentMapId] or nil
   self.maps[mapId] = entry
@@ -1329,6 +1433,13 @@ end
 ---@param self FieldActorManager
 function FieldActorManager:holdsMap(mapId)
   return self.maps[mapId] ~= nil
+end
+
+-- Current actor entry identity, or nil between discontinuous map publication.
+---@return RuntimeFieldMap?
+function FieldActorManager:activeMap()
+  local entry = self.currentMapId ~= nil and self.maps[self.currentMapId] or nil
+  return entry and entry.runtimeMap or nil
 end
 
 -- Every live actor of every held map, in ascending map order.
@@ -1444,17 +1555,18 @@ function FieldActorManager:captureObjects()
   local function captureRng()
     return self.autonomy:captureRng()
   end
-  -- The dynamic partner is derived follower presentation, never persisted
-  -- state: it reconstructs from the party after continue. Source-event
-  -- actors are persistable only while their durable event flag says the
-  -- event should exist; the flag is consulted live so an actor whose
-  -- removal was queued but not yet applied is still omitted. Transient
-  -- visibility never affects eligibility.
+  -- The dynamic partner and the Day Care's reserved yard objects are derived
+  -- presentation, never persisted state: they reconstruct from the party or
+  -- from the stored parents after continue. Source-event actors are
+  -- persistable only while their durable event flag says the event should
+  -- exist; the flag is consulted live so an actor whose removal was queued but
+  -- not yet applied is still omitted. Transient visibility never affects
+  -- eligibility.
   local function persistableActors(entry)
     local eventState = assert(self.eventState, "captureObjects requires a bound event state")
     local ordered = {}
     for _, actor in ipairs(actorsByManagerSlot(entry)) do
-      if actor.objectEventId ~= PARTNER_OBJECT_ID then
+      if actor.objectEventId ~= PARTNER_OBJECT_ID and not RESERVED_OBJECT_IDS[actor.objectEventId] then
         local sourceEvent = actor.sourceEvent
         if
           sourceEvent == nil or isSourceEventPresent(eventState, sourceEvent --[[@as FieldActorEvent]])
@@ -1492,6 +1604,29 @@ function FieldActorManager:removePresence(actorId, recordRemoval)
   if recordRemoval then
     local sourceEvent = assert(actor.sourceEvent, "removed actors require a source event")
     self.removedOverrides[actor.mapId .. ":" .. assert(sourceEvent.objectEventId)] = true
+  end
+end
+
+-- Scripted object deletion (retail MapObject_Delete behind ScrCmd_HidePerson):
+-- the object's own source event flag is set first, so the retire persists
+-- across map entry, and the live actor leaves with presence, collision, and
+-- presentation. A flag-less source object has no persisted retire, so it keeps
+-- the transient removal path.
+---@param self FieldActorManager
+---@param actorId string
+function FieldActorManager:deleteSourceObject(actorId)
+  local actor = requireActor(self, actorId)
+  local sourceEvent = assert(actor.sourceEvent, "a deleted source object carries its event")
+  local eventFlag = sourceEvent.eventFlag
+  if type(eventFlag) ~= "number" or eventFlag == 0 then
+    self:removePresence(actorId, false)
+    return
+  end
+  local eventState = assert(self.eventState, "retiring a source object requires the bound event state")
+  eventState:setFlag(eventFlag)
+  local entry = self.maps[actor.mapId]
+  if entry ~= nil and entry.store:getActor(actorId) == actor then
+    self:_destroy(entry, actor)
   end
 end
 
@@ -2143,7 +2278,7 @@ function FieldActorManager:collectSpriteIds(out)
   assert(type(out) == "table", "collectSpriteIds requires a set table")
   for _, entry in pairs(self.maps) do
     for _, actor in ipairs(entry.store:orderedActorsView()) do
-      out[actor.spriteId] = true
+      out[actor.visualId or actor.spriteId] = true
     end
   end
 end
@@ -2172,12 +2307,13 @@ function FieldActorManager:drawRecords(alpha)
         if not record then
           record = {
             actorId = actor.actorId,
-            spriteId = actor.spriteId,
+            spriteId = actor.visualId or actor.spriteId,
             world = { x = state.worldX, y = state.worldY, z = state.worldZ },
             facing = actor.facing,
             pose = actor.pose,
             poseTick = state.poseTick,
             presentationScale = 1,
+            presentationPaletteFade = 0,
             visible = state.visible == 1,
           }
           self._drawRecordByActorId[actor.actorId] = record
@@ -2191,7 +2327,7 @@ function FieldActorManager:drawRecords(alpha)
         local gestureOffsetY = presentation.gestureOffsetY
         local base = actor:renderPositionInto(self._renderSample, alpha)
         record.actorId = actor.actorId
-        record.spriteId = actor.spriteId
+        record.spriteId = actor.visualId or actor.spriteId
         record.world.x = base.x + state.presentationOffsetX
         record.world.y = base.y + state.presentationOffsetY + gestureOffsetY
         record.world.z = base.z + state.presentationOffsetZ
@@ -2204,6 +2340,7 @@ function FieldActorManager:drawRecords(alpha)
         record.activeEmoteKind = actor.activeEmoteKind
         record.activeEmoteTick = actor.activeEmoteKind and assert(actor:scriptedMotionState()).progressTicks or nil
         record.presentationScale = actor:getPresentationScale()
+        record.presentationPaletteFade = actor:getPresentationPaletteFade()
         record.visible = state.visible == 1
         records[count] = record
       end
@@ -2460,7 +2597,7 @@ end
 -- or a destination surface beyond the reachable step) answers nil so the
 -- controller waits it out; any other failure propagates.
 ---@param entry FieldActorManager.Entry
----@param spec FieldActorManager.PartnerSpec
+---@param spec { fieldX: integer, fieldZ: integer, worldY: number? } the placed object's own source position
 ---@return table<string, unknown>? surface
 local function resolvePartnerSurface(entry, spec)
   local runtimeMap = entry.runtimeMap
@@ -2623,6 +2760,215 @@ end
 function FieldActorManager:actorsOf(mapId)
   local entry = self.maps[mapId]
   return entry and entry.store:orderedActors() or {}
+end
+
+-- Visits every actor held by the resident map set in draw order. The visitor
+-- borrows each actor and map for the duration of the call.
+---@param visit fun(actor: FieldActorManager.Actor, runtimeMap: RuntimeFieldMap)
+function FieldActorManager:forEachResidentActor(visit)
+  assert(type(visit) == "function", "resident actor visitor is required")
+  local mapOrder = self._mapOrder
+  if mapOrder == nil then
+    mapOrder = {}
+    for mapId in pairs(self.maps) do
+      mapOrder[#mapOrder + 1] = mapId
+    end
+    table.sort(mapOrder)
+    self._mapOrder = mapOrder
+  end
+  for _, mapId in ipairs(mapOrder) do
+    local entry = assert(self.maps[mapId], "resident map order is stale")
+    for _, actor in ipairs(entry.store:orderedActorsView()) do
+      visit(actor, entry.runtimeMap)
+    end
+  end
+end
+
+-- --- Day Care yard objects ---------------------------------------------------
+
+---@class FieldActorManager.ReservedObjectSpec
+---@field numericId integer the reserved source object id (250 or 251)
+---@field sprite table<string, unknown> the semantic following-mon descriptor
+---@field visualId integer the resolved presentation visual id
+---@field mapId integer
+---@field fieldX integer
+---@field fieldZ integer
+---@field facing FieldDirection
+---@field movementType string semantic source movement profile
+
+-- The Day Care's two reserved yard objects are ordinary billboard map objects
+-- at fixed source tiles, recreated by the room's own update command from the
+-- stored parents (src/scrcmd_daycare.c::ScrCmd_UpdateDaycareMonObjects). Their
+-- semantic sprite stays the generated following-mon record so the parent's
+-- own visual identity is the catalog's, while the presentation visual is the
+-- resolved descriptor's `visualId`; the actor is never solid, never scripted,
+-- and never captured. The synthetic source event carries the reserved numeric
+-- id, the source facing, and the source movement profile.
+---@param self FieldActorManager
+---@param spec FieldActorManager.ReservedObjectSpec
+local function checkReservedSpec(self, spec)
+  assert(type(spec) == "table", "reserved object spec required")
+  if not RESERVED_OBJECT_IDS[spec.numericId] then
+    Errors.raise(
+      FieldErrors.ACTOR_PARTNER_ID_INVALID,
+      "reserved object numeric id must be one of the Day Care yard objects",
+      { numericId = spec.numericId }
+    )
+  end
+  if type(spec.sprite) ~= "table" then
+    Errors.raise(FieldErrors.ACTOR_PARTNER_VISUAL_MISSING, "reserved object sprites carry their semantic record", {})
+  end
+  if not CARDINAL_FACINGS[spec.facing] then
+    Errors.raise(
+      FieldErrors.ACTOR_PARTNER_FACING_INVALID,
+      "unsupported reserved object facing " .. tostring(spec.facing),
+      { facing = spec.facing }
+    )
+  end
+  assert(type(spec.movementType) == "string", "reserved objects name their source movement profile")
+  assert(
+    type(spec.fieldX) == "number" and spec.fieldX % 1 == 0 and type(spec.fieldZ) == "number" and spec.fieldZ % 1 == 0,
+    "reserved object integer field coordinates required"
+  )
+  if spec.mapId ~= self.currentMapId then
+    Errors.raise(
+      FieldErrors.ACTOR_PARTNER_MAP_MISMATCH,
+      "reserved object installation requires the current actor map",
+      { mapId = spec.mapId, currentMapId = self.currentMapId }
+    )
+  end
+  if not self.assets:knows(spec.visualId) then
+    Errors.raise(
+      FieldErrors.ACTOR_PARTNER_VISUAL_MISSING,
+      "spriteId " .. tostring(spec.visualId) .. " is not in the compiled actor set",
+      { spriteId = spec.visualId }
+    )
+  end
+end
+
+---@param spec FieldActorManager.ReservedObjectSpec
+---@return FieldActorEvent
+local function reservedObjectEvent(spec)
+  return {
+    index = -1,
+    objectEventId = spec.numericId,
+    spriteId = spec.visualId,
+    movementType = spec.movementType,
+    type = 0,
+    eventFlag = 0,
+    scriptId = 0,
+    facingDirection = spec.facing,
+    facingDirectionRaw = PARTNER_FACING_RAW[spec.facing],
+    xRange = -1,
+    yRange = -1,
+    x = spec.fieldX,
+    z = spec.fieldZ,
+    y = 0,
+    solid = false,
+  }
+end
+
+-- Acquire the visual and construct the replacement object without publishing
+-- it: any failure releases the acquisition and leaves the entry untouched.
+---@param self FieldActorManager
+---@param entry FieldActorManager.Entry
+---@param spec FieldActorManager.ReservedObjectSpec
+---@param surface table<string, unknown>
+---@return FieldActorManager.Actor
+local function constructReservedObject(self, entry, spec, surface)
+  local actorId = FieldObjectActor.actorId(spec.mapId, spec.numericId)
+  local asset = self:_acquireVisual(spec.visualId, actorId)
+  local actor = nil ---@type FieldActorManager.Actor?
+  local numericSlot = entry.store:allocateNumericState()
+  local ok, err = pcall(function()
+    local runtimeMap = entry.runtimeMap
+    local world = FieldCoordinates.fieldToWorld(runtimeMap, spec.fieldX, spec.fieldZ, surface.worldY)
+    local plate = assert(runtimeMap.terrain:plate(surface.surfaceId), "reserved object projected surface is missing")
+    local plateCellKey, plateSourceSurfaceId = sourceIdentityFromPlate(plate)
+    local visual = assert(asset.visual, "field actor visual is required")
+    local idlePresentation = assert(visual.idlePresentation, "field actor idle presentation is required")
+    actor = FieldObjectActor.new({
+      mapId = runtimeMap.mapId,
+      sourceEvent = reservedObjectEvent(spec),
+      spriteId = spec.sprite,
+      solid = false,
+      fieldX = spec.fieldX,
+      fieldZ = spec.fieldZ,
+      cellKey = plateCellKey or cellKeyFor(spec.fieldX, spec.fieldZ),
+      sourceSurfaceId = plateSourceSurfaceId,
+      surfaceId = surface.surfaceId,
+      worldX = world.x,
+      worldY = world.y,
+      worldZ = world.z,
+      resident = true,
+      visual = visual,
+      idlePresentation = idlePresentation,
+      numericStore = entry.store,
+      numericSlot = numericSlot,
+    }) --[[@as FieldActorManager.Actor]]
+    actor.actorId = actorId
+    actor.visualId = spec.visualId
+    actor:setVisible(true)
+  end)
+  if not ok then
+    entry.store:releaseNumericState(numericSlot)
+    self.assets:release(spec.visualId)
+    error(err)
+  end
+  return actor --[[@as FieldActorManager.Actor]]
+end
+
+-- Install (or replace) one reserved Day Care yard object on the current map.
+-- A replaced object is destroyed only after its successor was constructed, and
+-- an unplaceable tile answers nil so the caller keeps the last known-good
+-- presentation; repeating the update therefore never duplicates an object.
+---@param spec FieldActorManager.ReservedObjectSpec
+---@return string? actorId
+---@param self FieldActorManager
+function FieldActorManager:installReservedObject(spec)
+  checkReservedSpec(self, spec)
+  local entry = assert(self.maps[spec.mapId], "reserved object current map entry is missing")
+  local surface = resolvePartnerSurface(entry, spec)
+  if surface == nil then
+    return nil
+  end
+  local actor = constructReservedObject(self, entry, spec, surface)
+  local actorId = actor.actorId
+  local existing = entry.store:getActor(actorId)
+  if existing ~= nil then
+    self:_destroy(entry, existing)
+  end
+  assignManagerSlot(entry, actor)
+  entry.store:addActor(actor)
+  self.autonomy:attach(actorId, spec.movementType, actor.sourceEvent)
+  if self.maps[entry.runtimeMap.mapId] == entry then
+    self._visualRevision = self._visualRevision + 1
+  end
+  return actorId
+end
+
+-- Remove one reserved Day Care yard object. Absence is a no-op so an empty
+-- parent slot clears unconditionally.
+---@param numericId integer
+---@return string? removedActorId
+---@param self FieldActorManager
+function FieldActorManager:clearReservedObject(numericId)
+  assert(RESERVED_OBJECT_IDS[numericId], "reserved object numeric id must be a Day Care yard object")
+  local mapId = self.currentMapId
+  if mapId == nil then
+    return nil
+  end
+  local entry = self.maps[mapId]
+  if entry == nil then
+    return nil
+  end
+  local actorId = FieldObjectActor.actorId(mapId, numericId)
+  local actor = entry.store:getActor(actorId)
+  if actor == nil then
+    return nil
+  end
+  self:_destroy(entry, actor)
+  return actorId
 end
 
 -- --- Scripted actor API ------------------------------------------------------
@@ -2822,6 +3168,115 @@ function FieldActorManager:setMovementType(actorId, movementType)
   self.autonomy:setMovementType(actorId, movementType)
 end
 
+---@class FieldActorManager.EventDefaults
+---@field movementType string?
+---@field facing string?
+
+-- Whether the map view declares the source object identity.
+---@param view RuntimeFieldMap
+---@param objectEventId integer
+---@return boolean
+local function viewDeclaresObject(view, objectEventId)
+  local fieldData = view.fieldData --[[@as FieldActorFieldData]]
+  local events = fieldData ~= nil and fieldData.events or nil
+  local objects = events ~= nil and events.objects or nil
+  if type(objects) ~= "table" then
+    return false
+  end
+  for _, event in ipairs(objects) do
+    if event.objectEventId == objectEventId then
+      return true
+    end
+  end
+  return false
+end
+
+-- The view whose source object events a script addresses: the map an entry is
+-- installing while its lifecycle runs, otherwise the active map.
+---@param self FieldActorManager
+---@return RuntimeFieldMap?
+function FieldActorManager:_eventDefaultView()
+  if self.entryMap ~= nil then
+    return self.entryMap
+  end
+  local entry = self.currentMapId ~= nil and self.maps[self.currentMapId] or nil
+  return entry and entry.runtimeMap or nil
+end
+
+-- The runtime-only defaults staged for one object of one map view.
+---@param self FieldActorManager
+---@param view RuntimeFieldMap
+---@param objectEventId integer
+---@return FieldActorManager.EventDefaults
+function FieldActorManager:_stagedEventDefaults(view, objectEventId)
+  local byObject = self.eventDefaults[view]
+  if byObject == nil then
+    byObject = {}
+    self.eventDefaults[view] = byObject
+  end
+  local defaults = byObject[objectEventId]
+  if defaults == nil then
+    defaults = {}
+    byObject[objectEventId] = defaults
+  end
+  return defaults
+end
+
+-- Declares the map view one entry is installing. The source loads a map's
+-- object-event table before its on-transition lifecycle and creates the
+-- objects after it, so a transition script may write an object's default
+-- before the object exists; that write lands on this view.
+---@param runtimeMap RuntimeFieldMap
+function FieldActorManager:beginEntry(runtimeMap)
+  assert(type(runtimeMap) == "table" and runtimeMap.fieldData ~= nil, "field actor entry needs the entering map view")
+  self.entryMap = runtimeMap
+end
+
+-- Source Field_SetEventDefaultMovement: writes the map object's default
+-- movement so the object the field creates afterwards starts with it. An
+-- identity the target map does not declare answers false, like the source's
+-- own assertion, so the caller can fault instead of staging a default for an
+-- object that does not exist.
+---@param objectEventId integer
+---@param movementType string
+---@return boolean applied
+function FieldActorManager:setEventDefaultMovementType(objectEventId, movementType)
+  assert(
+    type(objectEventId) == "number" and objectEventId % 1 == 0 and objectEventId >= 0,
+    "field object event identity must be a nonnegative integer"
+  )
+  assert(FieldObjectMovement.isType(movementType), "unknown field object movement type " .. tostring(movementType))
+  local view = self:_eventDefaultView()
+  if view == nil or not viewDeclaresObject(view, objectEventId) then
+    return false
+  end
+  self:_stagedEventDefaults(view, objectEventId).movementType = movementType
+  return true
+end
+
+-- Source Field_SetEventDefaultDirection: writes the map object's default
+-- facing for the object the field creates afterwards.
+---@param objectEventId integer
+---@param direction FieldDirection
+---@return boolean applied
+function FieldActorManager:setEventDefaultFacing(objectEventId, direction)
+  assert(
+    type(objectEventId) == "number" and objectEventId % 1 == 0 and objectEventId >= 0,
+    "field object event identity must be a nonnegative integer"
+  )
+  if not CARDINAL_FACINGS[direction] then
+    Errors.raise(FieldErrors.ACTOR_FACING_INVALID, "unsupported actor facing " .. tostring(direction), {
+      objectEventId = objectEventId,
+    })
+  end
+  local view = self:_eventDefaultView()
+  if view == nil or not viewDeclaresObject(view, objectEventId) then
+    return false
+  end
+  self:_stagedEventDefaults(view, objectEventId).facing = direction
+  return true
+end
+
 -- Only the active map simulates: an action frozen on a kept neighbor never
 -- completes, so it cannot hold a pause.
 function FieldActorManager:isPausable(actorId)
@@ -2863,6 +3318,38 @@ end
 
 -- Scripted pause_animation/resume_animation: the actor's pose clock stops
 -- advancing while paused (the manager's fixed-tick step honors the flag).
+-- MapObject_ChangeBillboardSprite: swap one live actor's own billboard for
+-- another compiled sprite. Identity, position, facing, occupancy and save
+-- eligibility are untouched; the replacement visual is acquired from the
+-- resident actor set before the swap, so an unknown sprite faults with the
+-- actor unchanged. A save record never carries the sprite, which is why the
+-- source restores the event's own sprite on re-entry.
+---@param actorId string
+---@param spriteId integer
+---@param self FieldActorManager
+function FieldActorManager:setSprite(actorId, spriteId)
+  local actor = requireActor(self, actorId)
+  assert(type(spriteId) == "number" and spriteId % 1 == 0, "an actor sprite id must be an integer")
+  -- Derived reserved objects keep their semantic following-mon record as the
+  -- sprite identity, so the presentation visual is the acquired one.
+  local previousSpriteId = actor.visualId or actor.spriteId
+  if previousSpriteId == spriteId then
+    return
+  end
+  local asset = self:_acquireVisual(spriteId, actorId)
+  local visual = assert(asset.visual, "field actor visual is required")
+  local idlePresentation = assert(visual.idlePresentation, "field actor idle presentation is required")
+  actor:replaceVisual(spriteId, visual, idlePresentation)
+  if actor.visualId ~= nil then
+    actor.visualId = spriteId
+  end
+  self.assets:release(previousSpriteId)
+  local entry = self.maps[actor.mapId]
+  if entry ~= nil and self.maps[entry.runtimeMap.mapId] == entry then
+    self._visualRevision = self._visualRevision + 1
+  end
+end
+
 ---@param actorId string
 ---@param paused boolean
 ---@param self FieldActorManager
@@ -2933,6 +3420,22 @@ end
 function FieldActorManager:clearBillboardPresentationScale(actorId)
   local actor = requireActor(self, actorId)
   actor:setPresentationScale(1)
+end
+
+-- Transient RGB555-style palette blend toward white, used by the retail
+-- following-mon flash task. The field shader applies the blend to the
+-- actor's existing sampling path; no shared palette image is mutated.
+---@param actorId string
+---@param amount integer
+---@param self FieldActorManager
+function FieldActorManager:setPresentationPaletteFade(actorId, amount)
+  requireActor(self, actorId):setPresentationPaletteFade(amount)
+end
+
+---@param actorId string
+---@param self FieldActorManager
+function FieldActorManager:clearPresentationPaletteFade(actorId)
+  requireActor(self, actorId):setPresentationPaletteFade(0)
 end
 
 -- --- Scripted motion presentation (manager owns occupancy/terrain) -------
@@ -3042,6 +3545,31 @@ function FieldActorManager:_resolveTrajectoryDestination(actor, deltaX, deltaZ, 
   local destFieldX = startFieldX + deltaX
   local destFieldZ = startFieldZ + deltaZ
   local destResident = isResident(entry.runtimeMap, destFieldX, destFieldZ)
+  -- The source trajectory is a cinematic flight: its segment height comes from
+  -- the source's own band delta, and a tile with no walkable plate under it
+  -- (open air the actor flies over before the scene hides it) is flown rather
+  -- than stepped onto. Only a destination that does carry a plate re-anchors
+  -- the actor onto that surface.
+  if FieldActorPlacement.isUncovered(entry.runtimeMap, destFieldX, destFieldZ) then
+    local world = FieldCoordinates.fieldToWorld(
+      entry.runtimeMap,
+      destFieldX,
+      destFieldZ,
+      (startWorldY or 0) + surfaceBandDelta * 0.5
+    )
+    return {
+      start = start,
+      dest = {
+        fieldX = destFieldX,
+        fieldZ = destFieldZ,
+        worldX = world.x,
+        worldY = world.y,
+        worldZ = world.z,
+        cellKey = start.cellKey or cellKeyFor(destFieldX, destFieldZ),
+        resident = destResident,
+      },
+    }
+  end
   local hintWorldY = (startWorldY or 0) + surfaceBandDelta * 0.5
   local sample, world, plate, plateCellKey, plateSourceSurfaceId = destinationSample(
     entry,

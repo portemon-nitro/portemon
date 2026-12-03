@@ -185,6 +185,154 @@ local function advance(timeline, seconds)
   end)
 end
 
+function T.trace_ability_uses_the_selected_opponent_and_catalog_ability_name()
+  local timeline = BattleTimeline.new({ textSpeed = "fastest" })
+  local after = openingView()
+  local trace = event("ability", {
+    key = "TRACE",
+    combatant = 1,
+    target = 3,
+    copiedAbility = "PRESSURE",
+  }, { [1] = 52, [3] = 57 })
+  Assert.isTrue(timeline:present(packet(1, { trace }, after)), "the Trace event is accepted")
+  for _ = 1, 80 do
+    advance(timeline, TICK)
+  end
+  local message = timeline:message()
+  Assert.isTrue(
+    type(message) == "string" and message:find("LEAD traced FOE’s PRESSURE!", 1, true) ~= nil,
+    "Trace names the chosen donor and copied ability"
+  )
+end
+
+function T.scouting_abilities_render_their_source_names_and_arguments()
+  for _, case in ipairs({
+    {
+      payload = { key = "ANTICIPATION", combatant = 1 },
+      expected = "LEAD’s ANTICIPATION made it shudder!",
+    },
+    {
+      payload = { key = "FOREWARN", combatant = 1, move = "TACKLE" },
+      expected = "LEAD’s FOREWARN alerted it to Tackle!",
+    },
+    {
+      payload = { key = "FRISK", combatant = 1, item = "ORAN_BERRY" },
+      expected = "LEAD frisked its foe and found one ORAN_BERRY!",
+    },
+  }) do
+    local timeline = BattleTimeline.new({ textSpeed = "fastest" })
+    local activated = event("ability", case.payload, { [1] = 52, [3] = 57 })
+    Assert.isTrue(timeline:present(packet(1, { activated }, openingView())), "the scouting activation is accepted")
+    for _ = 1, 80 do
+      advance(timeline, TICK)
+    end
+    local message = timeline:message()
+    Assert.isTrue(
+      type(message) == "string" and message:find(case.expected, 1, true) ~= nil,
+      case.payload.key .. " uses its source name and placeholder order"
+    )
+  end
+end
+
+function T.unknown_ability_events_stay_silent_and_malformed_trace_fails()
+  local timeline = BattleTimeline.new({ textSpeed = "fastest" })
+  local unknown = event("ability", { key = "UNMAPPED_ABILITY", combatant = 1 }, { [1] = 52, [3] = 57 })
+  Assert.isTrue(
+    timeline:present(packet(1, { unknown }, openingView())),
+    "unknown event is accepted without inventing text"
+  )
+  for _ = 1, 80 do
+    advance(timeline, TICK)
+  end
+  Assert.isFalse(timeline:messageActive(), "an unmapped ability has no generic activation banner")
+
+  local malformed = event("ability", { key = "TRACE", combatant = 1 }, { [1] = 52, [3] = 57 })
+  malformed.sequence = 2
+  local accepted, failure = pcall(function()
+    timeline:present(packet(2, { malformed }, openingView()))
+  end)
+  Assert.isFalse(accepted, "known Trace events require their selected donor")
+  Assert.isTrue(tostring(failure):find("selected opponent", 1, true) ~= nil, "failure names the missing producer fact")
+end
+
+function T.intimidate_prevention_messages_distinguish_mist_and_protective_abilities()
+  for _, case in ipairs({
+    {
+      key = "INTIMIDATE_BLOCKED_MIST",
+      payload = { key = "INTIMIDATE_BLOCKED_MIST", combatant = 3 },
+      expected = "FOE is protected by Mist!",
+    },
+    {
+      key = "INTIMIDATE_BLOCKED_ABILITY",
+      payload = {
+        key = "INTIMIDATE_BLOCKED_ABILITY",
+        combatant = 3,
+        source = 1,
+        ability = "CLEAR_BODY",
+      },
+      expected = "FOE’s CLEAR_BODY suppressed LEAD’s INTIMIDATE!",
+    },
+  }) do
+    local timeline = BattleTimeline.new({ textSpeed = "fastest" })
+    local blocked = event("ability", case.payload, { [1] = 52, [3] = 57 })
+    Assert.isTrue(timeline:present(packet(1, { blocked }, openingView())), case.key .. " event is accepted")
+    for _ = 1, 80 do
+      advance(timeline, TICK)
+    end
+    local message = timeline:message()
+    Assert.isTrue(
+      type(message) == "string" and message:find(case.expected, 1, true) ~= nil,
+      case.key .. " selects its source prevention message"
+    )
+  end
+end
+
+function T.intimidate_and_download_stage_changes_use_their_ability_messages()
+  for _, case in ipairs({
+    {
+      key = "INTIMIDATE",
+      cause = { kind = "ability", key = "INTIMIDATE", combatant = 1 },
+      before = 0,
+      after = -1,
+      expected = "LEAD’s INTIMIDATE lowered FOE’s Attack!",
+    },
+    {
+      key = "DOWNLOAD",
+      cause = { kind = "ability", key = "DOWNLOAD", combatant = 1 },
+      before = 0,
+      after = 1,
+      expected = "LEAD’s DOWNLOAD raised its Attack!",
+    },
+  }) do
+    local timeline = BattleTimeline.new({ textSpeed = "fastest" })
+    local after = openingView()
+    local change = event("stage", {
+      target = case.key == "DOWNLOAD" and 1 or 3,
+      stat = "attack",
+      before = case.before,
+      after = case.after,
+    }, { [1] = 52, [3] = 57 })
+    change.cause = case.cause
+    Assert.isTrue(timeline:present(packet(1, { change }, after)), case.key .. " stage is accepted")
+    for _ = 1, 80 do
+      advance(timeline, TICK)
+    end
+    local message = timeline:message()
+    Assert.isTrue(
+      type(message) == "string" and message:find(case.expected, 1, true) ~= nil,
+      case.key .. " uses its source ability wording"
+    )
+  end
+end
+
+---@param presentation table<string, unknown>? opening presentation under inspection
+---@param combatant integer recalled battler
+---@return table<string, unknown>? the battler's mode-5 recall ball actor
+local function recallBallOf(presentation, combatant)
+  local balls = type(presentation) == "table" and presentation.recallBalls or nil
+  return type(balls) == "table" and balls[combatant] or nil
+end
+
 ---@param battlers table displayed battler facts under inspection
 ---@param combatant integer
 ---@return table the displayed facts for one combatant
@@ -1597,6 +1745,150 @@ function T.trainer_exit_finishes_before_the_player_sendout_is_visible()
   end
   Assert.isTrue(ownVisible, "the player send-out completes within the source opening")
   Assert.isFalse(trainersVisibleAtSendout, "trainer sprites have left before the player's mon is revealed")
+end
+
+-- subscript_0041_TrainerMessage: after the opening, the opposing trainer
+-- slides back in from x=336 at y=50 five pixels per tick to x=224, its
+-- message prints and holds 60 ticks (acknowledgement ends it early), and
+-- it walks off to the right until hidden past x=296.
+function T.trainer_interjection_slides_in_speaks_and_slides_out()
+  local timeline = BattleTimeline.new({ sound = function(_) end, textSpeed = "fastest" })
+  local view = openingView()
+  timeline:reset(view)
+  timeline:intro(view, false)
+  for _ = 1, 3000 do
+    if timeline:settled() then
+      break
+    end
+    advance(timeline, TICK)
+    if timeline:messageActive() then
+      timeline:ack()
+    end
+  end
+  Assert.isTrue(timeline:settled(), "the trainer opening drains")
+  Assert.isFalse(timeline:openingPresentation().foeTrainerVisible, "the opposing trainer left during the opening")
+
+  timeline:interjectTrainer("Not bad!")
+  local function foeSlide()
+    local presentation = timeline:openingPresentation()
+    for _, slide in ipairs(assert(presentation.trainerSlides)) do
+      if slide.role == "foe" then
+        return slide, presentation
+      end
+    end
+    error("the trainer opening keeps the opposing trainer slide")
+  end
+  -- The slide holds until every frame of the recreated sprite resolves.
+  local pending = true
+  local function trainerFramesPending(key)
+    return not (pending and key:match("^trainer:front:") ~= nil)
+  end
+  for _ = 1, 3 do
+    timeline:update(TICK, trainerFramesPending)
+  end
+  local slide, presentation = foeSlide()
+  Assert.isFalse(slide.visible, "the trainer waits offscreen while its frames stage")
+  pending = false
+  advance(timeline, TICK)
+  slide, presentation = foeSlide()
+  Assert.isTrue(slide.visible, "the opposing trainer reappears")
+  Assert.isTrue(presentation.foeTrainerVisible, "the opposing trainer picture is staged again")
+  Assert.equal(slide.x, 331, "Task_TrainerSlideIn moves the new sprite on its first tick")
+  Assert.equal(slide.y, 50, "the slide-in keeps the source trainer row")
+  Assert.equal(slide.sourceSequence, 0, "the recreated sprite animates its first sequence")
+  Assert.isTrue(slide.drawRequired, "the slid trainer must draw")
+  for _ = 1, 21 do
+    advance(timeline, TICK)
+  end
+  Assert.equal(foeSlide().x, 226, "the slide-in moves five pixels per tick")
+  advance(timeline, TICK)
+  slide = foeSlide()
+  Assert.equal(slide.x, 224, "the 23rd tick clamps onto the source target")
+  Assert.isFalse(timeline:messageActive(), "the message waits for the slide-in")
+  advance(timeline, TICK)
+  Assert.isFalse(timeline:messageActive(), "the END frame reports completion before the message prints")
+  advance(timeline, TICK)
+  Assert.isTrue(timeline:messageActive(), "the message starts once the completion report releases the Wait")
+  for _ = 1, 20 do
+    advance(timeline, TICK)
+    if timeline:message() == "Not bad!" then
+      break
+    end
+  end
+  Assert.isTrue(timeline:messageActive(), "the trainer message prints once the trainer stands")
+  Assert.equal(timeline:message(), "Not bad!", "the trainer message prints in full")
+  for _ = 1, 3 do
+    advance(timeline, TICK)
+  end
+  Assert.equal(foeSlide().x, 224, "the trainer stands while its message holds")
+  timeline:ack()
+  local hidden = false
+  for _ = 1, 40 do
+    advance(timeline, TICK)
+    slide, presentation = foeSlide()
+    if not slide.visible then
+      hidden = true
+      break
+    end
+    Assert.isTrue(slide.x >= 224, "the trainer walks off to the right")
+  end
+  Assert.isTrue(hidden, "acknowledgement ends the 60-tick hold and the trainer leaves the screen")
+  Assert.isFalse(presentation.foeTrainerVisible, "the opposing trainer picture retires again")
+  Assert.isFalse(timeline:settled(), "the slide-out reports completion on its END frame")
+  advance(timeline, TICK)
+  Assert.isTrue(timeline:settled(), "the interjection drains")
+end
+
+-- subscript_0005_BattleLose before a trainer's win speech: both
+-- RecallPokemon commands run before one Wait, so each conscious enemy
+-- opens its own ball and shrinks on the same ticks, then the two enemy
+-- health boxes leave together under one HealthbarSlideOut command.
+function T.enemy_recalls_and_health_boxes_run_together_for_the_win_speech()
+  local timeline = BattleTimeline.new({ sound = function(_) end, textSpeed = "fastest" })
+  local view = openingView()
+  local second = {}
+  for key, value in pairs(view.foes[1]) do
+    second[key] = value
+  end
+  second.combatant = 4
+  second.participant = 4
+  view.foes[2] = second
+  timeline:reset(view)
+  local function shownFoes()
+    local out = {}
+    for _, shown in ipairs(timeline:battlers()) do
+      if shown.combatant == 3 or shown.combatant == 4 then
+        out[shown.combatant] = shown
+      end
+    end
+    return out
+  end
+  timeline:recallEnemies()
+  local bothBalls, together = false, true
+  for _ = 1, 600 do
+    advance(timeline, TICK)
+    timeline:takeBallParticleStarts()
+    local presentation = timeline:openingPresentation()
+    local ballThree = recallBallOf(presentation, 3)
+    local ballFour = recallBallOf(presentation, 4)
+    bothBalls = bothBalls or (ballThree ~= nil and ballFour ~= nil)
+    if (ballThree ~= nil) ~= (ballFour ~= nil) then
+      together = false
+    end
+    local shown = shownFoes()
+    if shown[3].visible ~= shown[4].visible or shown[3].hudOffsetX ~= shown[4].hudOffsetX then
+      together = false
+    end
+    if timeline:settled() then
+      break
+    end
+  end
+  Assert.isTrue(timeline:settled(), "the recalls and the box slide drain")
+  Assert.isTrue(bothBalls, "each recalled enemy opens its own ball")
+  Assert.isTrue(together, "both enemies recall and their boxes slide on the same ticks")
+  local shown = shownFoes()
+  Assert.isFalse(shown[3].visible or shown[4].visible, "both conscious enemies were recalled")
+  Assert.isFalse(shown[3].hudVisible or shown[4].hudVisible, "both enemy boxes slid out")
 end
 
 -- Wild battles send the lead out with no trainer on screen: the ball
@@ -3685,9 +3977,287 @@ function T.switch_voices_recall_and_send_out_with_the_side_pan()
   Assert.equal(sounds.played[3].pan, BattleAudio.SIDE_PAN.player, "the send-out pans to the player side")
 end
 
+-- Task_RecallPokemon mode-5 opens the ball in place with the shared
+-- generic burst while the mon shrinks: the recall wires the mode-5
+-- selector through its production route, keeping the generic resources
+-- for their verified consumer instead of an unused capture-era set.
+function T.recall_wires_mode5_generic_burst_through_its_production_route()
+  local timeline = BattleTimeline.new({ sound = sink().sound })
+  -- Staged opening cells make the forced 0/2/1/0 progression
+  -- observable: without the mode-5 track the actor would hold one
+  -- static closed cell through the shrink.
+  timeline._ballOpening = function(ballKey)
+    return {
+      frames = {
+        { drawableKey = "cell:" .. ballKey .. ":open:0", durationTicks = 2 },
+        { drawableKey = "cell:" .. ballKey .. ":open:1", durationTicks = 2 },
+        { drawableKey = "cell:" .. ballKey .. ":open:2", durationTicks = 2 },
+      },
+    }
+  end
+  local view = openingView()
+  view.own[2] = {
+    combatant = 2,
+    participant = 1,
+    side = 1,
+    controller = "player",
+    active = false,
+    hp = 30,
+    maxHp = 30,
+    species = "EEVEE",
+    form = 0,
+    name = "BENCH",
+    ballKey = "POKE_BALL",
+    level = 20,
+    experience = 8000,
+  }
+  timeline:reset(view)
+  local after = openingView()
+  after.own[2] = view.own[2]
+  local swap = event("switch", { from = 1, to = 2, position = 1 }, { [1] = 52, [3] = 57 })
+  swap.cause = { kind = "switch" }
+  local delivery = packet(1, { swap }, after)
+  delivery.before.own[2] = view.own[2]
+  Assert.isTrue(timeline:present(delivery), "the switch is accepted")
+  -- The recall ball-particles cue starts once its narration page
+  -- releases: drain until the mode-5 start appears, like the production
+  -- screen steps its particle owner alongside the timeline.
+  local generics = {}
+  for _ = 1, 600 do
+    timeline:update(TICK, function(_)
+      return true
+    end)
+    for _, start in ipairs(timeline:takeBallParticleStarts()) do
+      if type(start) == "table" and start.effect == "generic-burst" then
+        generics[#generics + 1] = start
+      end
+    end
+    if #generics >= 1 then
+      break
+    end
+    if timeline:settled() then
+      break
+    end
+  end
+  Assert.equal(#generics, 1, "the recall starts one mode-5 generic burst")
+  Assert.equal(generics[1].ballKey, "POKE_BALL", "the generic burst rides the recalled ball")
+  Assert.isTrue(
+    type(generics[1].x) == "number" and type(generics[1].y) == "number",
+    "the generic burst carries its in-place spot"
+  )
+  -- The mode-5 ball actor stages with the burst and stays up through
+  -- the shrink: it retires in ball-recall-end after the idle join,
+  -- before the HUD slides and the incoming send-out. The forced cells
+  -- run 0 before the burst edge, 2 across the burst start, then 1 and
+  -- 0, proving the actor is not a static placeholder.
+  local seenCells = {}
+  do
+    local presentation = timeline:openingPresentation()
+    local actor = type(presentation) == "table" and recallBallOf(presentation, 1) or nil
+    Assert.isTrue(type(actor) == "table" and actor.visible == true, "the recall stages its in-place ball actor")
+    Assert.equal(actor.selector, "ball:POKE_BALL", "the recall actor rides the recalled ball")
+    seenCells[#seenCells + 1] = actor.drawableKey
+  end
+  -- A long generic burst must hold the join: the recall cannot retire
+  -- its actor or admit the send-out while the effect is still live.
+  timeline:setParticleIdleProbe(function()
+    return false
+  end)
+  for _ = 1, 30 do
+    timeline:update(TICK, function(_)
+      return true
+    end)
+    local presentation = timeline:openingPresentation()
+    local actor = type(presentation) == "table" and recallBallOf(presentation, 1) or nil
+    if type(actor) == "table" and actor.visible == true then
+      seenCells[#seenCells + 1] = actor.drawableKey
+    end
+    Assert.isTrue(not timeline:settled(), "a live burst holds the recall join")
+  end
+  timeline:setParticleIdleProbe(nil)
+  local sawFrame2, sawFrame1 = false, false
+  for _, cell in ipairs(seenCells) do
+    if cell == "cell:POKE_BALL:open:2" then
+      sawFrame2 = true
+    end
+    if cell == "cell:POKE_BALL:open:1" then
+      sawFrame1 = true
+    end
+  end
+  Assert.isTrue(sawFrame2, "the recall forces frame 2 across the burst edge")
+  Assert.isTrue(sawFrame1, "the recall advances to frame 1 after its six-frame hold")
+  for _ = 1, 600 do
+    timeline:update(TICK, function(_)
+      return true
+    end)
+    if timeline:settled() then
+      break
+    end
+  end
+  Assert.isTrue(timeline:settled(), "the recall drains through its burst join before the send-out")
+  do
+    local presentation = timeline:openingPresentation()
+    local actor = type(presentation) == "table" and recallBallOf(presentation, 1) or nil
+    Assert.isTrue(actor == nil or actor.visible ~= true, "the recall actor retires before the incoming scene")
+  end
+end
+
+-- Follower recalls run Task_RecallFollowMon with no ball: even a
+-- departed carrying a ball identity stages no generic burst.
+function T.recall_skips_mode5_generic_burst_for_followers()
+  local timeline = BattleTimeline.new({ sound = sink().sound })
+  local view = openingView()
+  view.own[1].slot = 0
+  view.followMonSlot = 0
+  view.own[2] = {
+    combatant = 2,
+    participant = 1,
+    side = 1,
+    controller = "player",
+    active = false,
+    slot = 1,
+    hp = 30,
+    maxHp = 30,
+    species = "EEVEE",
+    form = 0,
+    name = "BENCH",
+    ballKey = "POKE_BALL",
+    level = 20,
+    experience = 8000,
+  }
+  timeline:reset(view)
+  local after = openingView()
+  after.own[1].slot = 0
+  after.followMonSlot = 0
+  after.own[2] = view.own[2]
+  local swap = event("switch", { from = 1, to = 2, position = 1 }, { [1] = 52, [3] = 57 })
+  swap.cause = { kind = "switch" }
+  local delivery = packet(1, { swap }, after)
+  delivery.before.own[2] = view.own[2]
+  delivery.before.own[1].slot = 0
+  delivery.before.followMonSlot = 0
+  Assert.isTrue(timeline:present(delivery), "the follower switch is accepted")
+  local generics = 0
+  for _ = 1, 600 do
+    timeline:update(TICK, function(_)
+      return true
+    end)
+    for _, start in ipairs(timeline:takeBallParticleStarts()) do
+      if type(start) == "table" and start.effect == "generic-burst" then
+        generics = generics + 1
+      end
+    end
+    if timeline:settled() then
+      break
+    end
+  end
+  Assert.equal(generics, 0, "the follower recall stages no mode-5 burst")
+end
+
 -- subscript_0011_ThrowBall names the throwing trainer, the target enters
 -- the ball before any shake, shakes print nothing, and a break-out sends
 -- the target back out before its line.
+-- BallThrow_OpenInPlace forces frame 0 through tick 4, frame 2 across
+-- the create/start steps and both six-frame holds (ticks 5-17), frame 1
+-- for ticks 18-23, and frame 0 from tick 24 before completion.
+function T.recall_forces_native_frame_holds_across_create_and_second_hold()
+  local timeline = BattleTimeline.new({ sound = sink().sound })
+  timeline._ballOpening = function(ballKey)
+    return {
+      frames = {
+        { drawableKey = "cell:" .. ballKey .. ":open:0", durationTicks = 2 },
+        { drawableKey = "cell:" .. ballKey .. ":open:1", durationTicks = 2 },
+        { drawableKey = "cell:" .. ballKey .. ":open:2", durationTicks = 2 },
+      },
+    }
+  end
+  local view = openingView()
+  view.own[2] = {
+    combatant = 2,
+    participant = 1,
+    side = 1,
+    controller = "player",
+    active = false,
+    hp = 30,
+    maxHp = 30,
+    species = "EEVEE",
+    form = 0,
+    name = "BENCH",
+    ballKey = "POKE_BALL",
+    level = 20,
+    experience = 8000,
+  }
+  timeline:reset(view)
+  local after = openingView()
+  after.own[2] = view.own[2]
+  local swap = event("switch", { from = 1, to = 2, position = 1 }, { [1] = 52, [3] = 57 })
+  swap.cause = { kind = "switch" }
+  local delivery = packet(1, { swap }, after)
+  delivery.before.own[2] = view.own[2]
+  Assert.isTrue(timeline:present(delivery), "the switch is accepted")
+  -- Drain narration/release cues until the mode-5 recall occurrence stages.
+  for _ = 1, 600 do
+    timeline:update(TICK, function(_)
+      return true
+    end)
+    timeline:takeBallParticleStarts()
+    if timeline._recallOpens[1] ~= nil then
+      break
+    end
+    if timeline:settled() then
+      break
+    end
+  end
+  Assert.notNil(timeline._recallOpens[1], "the recall stages its in-place occurrence")
+  local cellsByTick = {}
+  local burstTicks = {}
+  for _ = 1, 60 do
+    timeline:update(TICK, function(_)
+      return true
+    end)
+    for _, start in ipairs(timeline:takeBallParticleStarts()) do
+      if type(start) == "table" and start.effect == "generic-burst" then
+        local recall = timeline._recallOpens[1]
+        burstTicks[#burstTicks + 1] = recall ~= nil and recall.tick or -1
+      end
+    end
+    local recall = timeline._recallOpens[1]
+    if recall == nil then
+      break
+    end
+    local presentation = timeline:openingPresentation()
+    local actor = type(presentation) == "table" and recallBallOf(presentation, 1) or nil
+    if type(actor) == "table" and actor.visible == true then
+      cellsByTick[recall.tick] = actor.drawableKey
+    end
+    if timeline:settled() then
+      break
+    end
+  end
+  Assert.equal(
+    cellsByTick[3],
+    "cell:POKE_BALL:open:0",
+    "ticks 1-3 hold frame 0"
+  )
+  Assert.equal(cellsByTick[4], "cell:POKE_BALL:open:2", "tick 4 forces frame 2")
+  Assert.equal(cellsByTick[5], "cell:POKE_BALL:open:2", "tick 5 holds frame 2 across the native create edge")
+  Assert.equal(#burstTicks, 1, "the recall requests one generic burst")
+  Assert.equal(burstTicks[1], 6, "the burst starts on tick 6, two ticks after the frame-2 edge")
+  Assert.equal(
+    cellsByTick[11],
+    "cell:POKE_BALL:open:2",
+    "frame 2 spans the second six-frame hold"
+  )
+  Assert.equal(
+    cellsByTick[17],
+    "cell:POKE_BALL:open:2",
+    "frame 2 holds through tick 17"
+  )
+  Assert.equal(cellsByTick[18], "cell:POKE_BALL:open:1", "tick 18 forces frame 1")
+  Assert.equal(cellsByTick[23], "cell:POKE_BALL:open:1", "frame 1 holds through tick 23")
+  Assert.equal(cellsByTick[24], "cell:POKE_BALL:open:0", "tick 24 returns to frame 0")
+end
+
 function T.capture_throw_names_the_player_and_hides_the_target_in_the_ball()
   local timeline = BattleTimeline.new({
     itemName = function(_)
@@ -3996,6 +4566,25 @@ function T.mid_battle_send_out_flashes_the_ball_white_through_the_arc()
   }
   local switch = event("switch", { from = 1, incoming = 2 }, { [1] = 52, [3] = 57 })
   Assert.isTrue(timeline:present(packet(1, { switch }, after)), "the mid-battle switch is accepted")
+  -- The mode-5 recall stages its own ball first: drain it through its
+  -- retirement before observing the send-out throw.
+  do
+    local sawRecall = false
+    for _ = 1, 600 do
+      if timeline:messageActive() then
+        timeline:ack()
+      end
+      advance(timeline, TICK)
+      timeline:takeBallParticleStarts()
+      local ball = recallBallOf(timeline:openingPresentation(), 1)
+      if type(ball) == "table" and ball.visible == true then
+        sawRecall = true
+      end
+      if sawRecall and (type(ball) ~= "table" or ball.visible ~= true) then
+        break
+      end
+    end
+  end
   -- The send-out script prints its line and slides the party gauge before
   -- the throw, so advance to the first visible ball and then observe it
   -- frame by frame.
@@ -4129,6 +4718,25 @@ function T.mid_battle_foe_send_out_shows_the_source_open_cell_and_flash()
   local switch = event("switch", { from = 3, incoming = 5 }, { [1] = 52, [5] = 57 })
   switch.sequence = 2
   Assert.isTrue(timeline:present(packet(2, { switch }, after)), "the mid-battle foe switch is accepted")
+  -- The mode-5 recall stages its own ball first: drain it through its
+  -- retirement before observing the send-out throw.
+  do
+    local sawRecall = false
+    for _ = 1, 600 do
+      if timeline:messageActive() then
+        timeline:ack()
+      end
+      advance(timeline, TICK)
+      timeline:takeBallParticleStarts()
+      local ball = recallBallOf(timeline:openingPresentation(), 3)
+      if type(ball) == "table" and ball.visible == true then
+        sawRecall = true
+      end
+      if sawRecall and (type(ball) ~= "table" or ball.visible ~= true) then
+        break
+      end
+    end
+  end
   local throwStart = nil
   for tick = 1, 600 do
     if timeline:messageActive() then
@@ -4413,9 +5021,11 @@ function T.capture_throw_rests_then_breaks_free_with_the_capture_ball()
   -- Fixed-point truncation lands one pixel above the nominal spot with
   -- no snap (BattleAnimUtil_UpdateLinearMotion), matching the source.
   Assert.equal(ball.y, 87, "the ball rests where it fell")
-  -- BREAK_OUT re-sends the target with the same capture ball: the
-  -- resting ball opens again where it fell, then the seal, the ball
-  -- sound, and the cry follow exactly like a send-out.
+  -- BREAK_OUT hijacks the send-out with mode 1 (ThrowArcAndOpen): the
+  -- old capture ball stays two frames while the attempted ball holds
+  -- in place for 12 ticks, then opens with the forced frame-2 white
+  -- blend; the seal, the ball sound, and the cry follow from the open.
+  -- No generic burst plays on this path (mode 5 owns the recall burst).
   timeline:takeBallParticleStarts()
   local queued = #timeline._queue
   local broke = event("broke_free", { shakes = 1 }, { [1] = 52, [3] = 57 })
@@ -4425,33 +5035,20 @@ function T.capture_throw_rests_then_breaks_free_with_the_capture_ball()
     timeline:present(packet(2, { broke }, after), { [2] = "Aargh! Almost had it!" }),
     "the break-out is accepted with its selected wording"
   )
-  local opens, sounds, seals, reveals = {}, {}, {}, {}
+  local opens, reveals = {}, {}
   for index = queued + 1, #timeline._queue do
     local cue = timeline._queue[index]
-    if cue.kind == "ball-throw" then
+    if cue.kind == "ball-breakout-open" then
       opens[#opens + 1] = cue
-    elseif cue.kind == "sound" then
-      sounds[#sounds + 1] = cue
-    elseif cue.kind == "ball-particles" and cue.effect == "seal" then
-      seals[#seals + 1] = cue
     elseif cue.kind == "reveal" then
       reveals[#reveals + 1] = cue
     end
   end
   Assert.equal(#opens, 1, "the break-out re-opens the resting ball")
-  Assert.isTrue(opens[1].trainerless == true, "no trainer tracks the re-opened ball")
-  Assert.isTrue(opens[1].openOnly == true, "the fresh ball opens in place")
-  Assert.equal(opens[1].targetX, 192, "the re-open plays at the foe's source spot")
-  Assert.equal(opens[1].targetY, 86, "the re-open plays at the foe's source spot")
-  local resendSound = false
-  for _, cue in ipairs(sounds) do
-    if type(cue.cue) == "table" and cue.cue.kind == "effect" then
-      resendSound = resendSound or cue.cue.symbol == BattleAudio.SINK_SOUNDS.ballOpen
-    end
-  end
-  Assert.isTrue(resendSound, "the re-open voices the ball sound")
-  Assert.equal(#seals, 1, "the re-open starts the capture ball's seal")
-  Assert.equal(seals[1].ballKey, "GREAT_BALL", "the seal rides the capture ball, not the origin ball")
+  Assert.equal(opens[1].ballKey, "GREAT_BALL", "the re-open plays the attempted ball")
+  Assert.equal(opens[1].oldBallKey, "GREAT_BALL", "the overlapped ball is the capture ball")
+  Assert.equal(opens[1].x, 192, "the re-open plays at the foe's source spot")
+  Assert.equal(opens[1].y, 86, "the re-open plays at the foe's source spot")
   Assert.equal(#reveals, 1, "the break-out reveals its battler")
   Assert.isTrue(reveals[1].fadeColor ~= nil, "the re-open poofs with the capture ball's color")
   Assert.notNil(reveals[1].sendOutCry, "the re-open cries with the reveal")
@@ -4460,13 +5057,139 @@ function T.capture_throw_rests_then_breaks_free_with_the_capture_ball()
   Assert.isTrue(battler(timeline:battlers(), 3).visible, "the target comes back out")
   local ball = timeline:openingPresentation().ballThrow
   Assert.isFalse(ball.visible, "the re-opened ball hides behind the poof")
-  local bursts = {}
+  local bursts, generics, seals = {}, {}, {}
   for _, start in ipairs(timeline:takeBallParticleStarts()) do
     if type(start) == "table" and start.effect == "burst" then
       bursts[#bursts + 1] = start
     end
+    if type(start) == "table" and start.effect == "generic-burst" then
+      generics[#generics + 1] = start
+    end
+    if type(start) == "table" and start.effect == "seal" then
+      seals[#seals + 1] = start
+    end
   end
-  Assert.equal(#bursts, 0, "the re-open starts no burst stand-in")
+  Assert.equal(#bursts, 0, "the re-open starts no ball-specific opening burst")
+  Assert.equal(#generics, 0, "ordinary breakout never plays the mode-5 generic burst")
+  Assert.equal(#seals, 1, "the re-open starts the capture ball's seal from the open")
+  Assert.equal(seals[1].ballKey, "GREAT_BALL", "the seal rides the capture ball, not the origin ball")
+end
+
+-- A foe that arrives and leaves inside one packet has no endpoint record.
+-- Its send-out still owns the event-time portrait, cry, motion, and ball.
+function T.transient_foe_send_out_uses_its_arrival_record_for_every_cue()
+  local sounds = sink()
+  local motionSpecies = {}
+  local fadeBalls = {}
+  local timeline = BattleTimeline.new({
+    sound = sounds.sound,
+    motionFacts = function(species, foe)
+      motionSpecies[#motionSpecies + 1] = { species = species, foe = foe }
+      return { totalTicks = 20, cryDelay = 4 }
+    end,
+    ballFadeColor = function(ballKey)
+      fadeBalls[#fadeBalls + 1] = ballKey
+      return 0x1234
+    end,
+  })
+  local before = openingView()
+  before.foeTrainers = { { participant = 3, classKey = "YOUNGSTER", name = "WHITNEY" } }
+  before.participants = { { participant = 3, side = 2, controller = "trainer:3" } }
+  before.foes[1].controller = "trainer:3"
+  timeline:reset(before)
+  timeline:intro(before, false)
+  local after = openingView()
+  after.foeTrainers = before.foeTrainers
+  after.participants = before.participants
+  after.foes = {}
+  local swap = event("switch", { from = 3, to = 5, position = 2 }, { [1] = 52 })
+  swap.sequence = 2
+  swap.cause = { kind = "switch" }
+  swap.eventTime = {
+    own = {},
+    foes = {
+      {
+        combatant = 5,
+        participant = 3,
+        side = 2,
+        controller = "trainer:3",
+        active = true,
+        position = 2,
+        activation = 5,
+        hp = 57,
+        maxHp = 57,
+        condition = "poison",
+        species = "CASTFORM",
+        form = 2,
+        name = "TRANSIENT",
+        level = 20,
+        selector = "front",
+        portraitSelector = MonCache.portraitSelector("CASTFORM", 2, "male", false),
+        ballKey = "GREAT_BALL",
+      },
+    },
+  }
+  Assert.isTrue(timeline:present(packet(2, { swap }, after)), "the transient foe switch is accepted")
+  local reveal = nil
+  for _, cue in ipairs(timeline._queue) do
+    if cue.kind == "reveal" and cue.combatant == 5 then
+      reveal = cue
+    end
+  end
+  Assert.notNil(reveal, "the transient arrival stages a reveal")
+  local throws = 0
+  for _, cue in ipairs(timeline._queue) do
+    if cue.kind == "ball-throw" and cue.combatant == 5 then
+      throws = throws + 1
+      Assert.equal(cue.selector, "ball:GREAT_BALL", "the throw uses the transient arrival's ball")
+      Assert.equal(cue.requiresImage, "battle-ball:GREAT_BALL:0", "the throw demands its exact ball leaf")
+    elseif cue.kind == "trainer-exit" and cue.combatant == 5 then
+      throws = throws + 1
+      Assert.equal(cue.selector, "ball:GREAT_BALL", "the trainer exit uses the transient arrival's ball")
+    end
+  end
+  Assert.equal(throws, 1, "the installed opening presents exactly one transient foe throw")
+  Assert.equal(
+    reveal.requiresImage,
+    "mon:" .. swap.eventTime.foes[1].portraitSelector,
+    "the reveal demands its arrival portrait"
+  )
+  Assert.notNil(reveal.sendOutCry, "the transient arrival carries a cry without an endpoint record")
+  Assert.equal(reveal.sendOutCry.species, "CASTFORM", "the cry uses the arrival species")
+  Assert.equal(reveal.sendOutCry.form, 2, "the cry uses the arrival form")
+  Assert.isTrue(reveal.sendOutCry.foe, "the transient cry uses the foe voice")
+  local transientMotion = false
+  for _, motion in ipairs(motionSpecies) do
+    if motion.species == "CASTFORM" and motion.foe == true then
+      transientMotion = true
+    end
+  end
+  Assert.isTrue(transientMotion, "motion facts resolve from the transient arrival identity")
+  Assert.isTrue(#fadeBalls >= 2, "the opening and switch resolve their poof balls")
+  Assert.deepEqual(
+    { fadeBalls[#fadeBalls - 1], fadeBalls[#fadeBalls] },
+    { "POKE_BALL", "GREAT_BALL" },
+    "the recall and arrival poofs use their respective event-time balls"
+  )
+  local sawArrival = false
+  for _ = 1, 600 do
+    if timeline:messageActive() then
+      timeline:ack()
+    end
+    advance(timeline, TICK)
+    local shown = timeline:_shown(5)
+    if shown ~= nil and shown.visible then
+      sawArrival = true
+      Assert.equal(shown.condition, "poison", "the transient reveal keeps its major status")
+      Assert.equal(shown.form, 2, "the transient reveal keeps its arrival form")
+      Assert.equal(shown.ballKey, "GREAT_BALL", "the transient reveal keeps its ball")
+    end
+    if timeline:settled() then
+      break
+    end
+  end
+  Assert.isTrue(sawArrival, "the transient foe is visibly revealed")
+  Assert.equal(sounds.countCry("CASTFORM", true), 1, "the transient foe cries once")
 end
 
 return { tests = T }

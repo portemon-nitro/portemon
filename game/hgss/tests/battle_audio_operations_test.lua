@@ -25,12 +25,13 @@ local AudioFixture = require("tests.support.AudioFixture")
 local BattlePresentationCache = require("libs.assets.src.battle.BattlePresentationCache")
 local BattleTimeline = require("game.hgss.tests.support.BattleTimelineFixture")
 local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
+local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local FakeCache = require("tests.support.FakeCache")
 local FieldBattlePresentation = require("game.hgss.src.field.FieldBattlePresentation")
-local FieldEventState = require("libs.hgss.src.field.FieldEventState")
 local FieldRuntime = require("game.hgss.src.field.FieldRuntime")
+local FinalizedGameFixture = require("tests.support.FinalizedGameFixture")
 local GameSound = require("libs.hgss.src.audio.GameSound")
-local PlayTime = require("libs.hgss.src.save.PlayTime")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local SequencePlayer = require("libs.nds.src.nitro.sound.SequencePlayer")
 local SessionFixture = require("libs.battle.tests.session_fixture")
@@ -92,12 +93,17 @@ end
 ---@return table cue double with bound play and playCry
 local function richCueDouble(log)
   local controller = {}
+  -- Healthy voices park one query per start, then complete
+  -- (BattleVoiceDouble): only effect voices gate sound-task arming here.
+  local completeVoice, restartVoice = require("tests.support.BattleVoiceDouble").healthyWait()
   function controller:play(symbol)
     log[#log + 1] = { method = "play", receiver = self, symbol = symbol }
+    restartVoice(symbol)
     return true
   end
   function controller:playPanned(symbol, pan)
     log[#log + 1] = { method = "playPanned", receiver = self, symbol = symbol, pan = pan }
+    restartVoice(symbol)
     return true
   end
   function controller:stop(symbol)
@@ -114,9 +120,6 @@ local function richCueDouble(log)
   function controller:isFanfarePlaying()
     return false
   end
-  -- Healthy voices park one query, then complete (BattleVoiceDouble):
-  -- only effect voices gate sound-task arming here.
-  local completeVoice = require("tests.support.BattleVoiceDouble").healthyWait()
   function controller:isEffectWaitComplete(symbol)
     return completeVoice(symbol)
   end
@@ -185,53 +188,37 @@ end
 ---@param versionId string
 ---@return table save entry the production runtime boots
 local function validEntry(versionId)
-  return {
-    saveId = "save-00000001",
-    versionId = versionId,
+  return FinalizedGameFixture.build(versionId, {
     location = {
       mapSymbol = "MAP_NEW_BARK_PLAYER_HOUSE_2F",
       fieldX = 6,
       fieldZ = 6,
       facing = "south",
     },
-    playerData = {
-      profile = {
-        name = "GOLD",
-        rivalName = "Silver",
-        gender = 0,
-        trainerId = 1,
-        money = 3000,
-        badges = {},
-        nationalDex = false,
-        runningShoes = false,
-        runningShoesLock = false,
-      },
-      options = { textSpeed = "mid", textFrame = 0 },
-    },
-    fieldTravel = { lastHealSpawn = "SPAWN_NEW_BARK" },
-    fashionCase = require("libs.hgss.src.save.FashionCaseState").empty(),
-    sysInfo = require("libs.hgss.src.save.SysInfoState").empty(),
-    fieldPoison = require("libs.hgss.src.save.FieldPoisonSave").initial(),
-    playTime = PlayTime.new(),
-    worldState = FieldEventState.new(),
-    mons = require("tests.support.MonBucket").emptyForVersion(versionId),
-    bag = require("libs.hgss.src.save.BagSave").empty(),
-    mart = require("libs.hgss.src.save.MartSave").empty(),
-    mailbox = require("libs.hgss.src.save.Mailbox").new():capture(),
-    photoAlbum = require("libs.hgss.src.save.PhotoAlbum").new():capture(),
-  }
+    textSpeed = "mid",
+  })
 end
 
 ---@return table headless production runtime options under test driving
-local function runtimeOptions()
+---@param versionId string
+---@return table<string, unknown> headless runtime options over the produced corpus
+local function runtimeOptions(versionId)
   local Fixture = require("tests.support.FieldStatePresentationFixture")
-  return { presentation = false, derivedAssets = Fixture.iconHost().derivedAssets }
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
+  -- A headless runtime still borrows the selected epoch's CPU owners; compact
+  -- acquisition needs no worker, so the borrowed queue starts no thread.
+  return {
+    presentation = false,
+    derivedAssets = Fixture.iconHost().derivedAssets,
+    cacheFs = cacheFs,
+    assetRuntime = SelectedAssetRuntimeFixture.new(cacheFs),
+  }
 end
 
 ---@param versionId string
 ---@return FieldRuntime live headless production runtime with a stocked party
 local function bootRuntime(versionId)
-  local runtime = FieldRuntime.new(validEntry(versionId), runtimeOptions())
+  local runtime = FieldRuntime.new(validEntry(versionId), runtimeOptions(versionId))
   Assert.isTrue(runtime.monService:giveMon({ species = "CHIKORITA", level = 9 }), "the route needs its lead")
   Assert.isTrue(runtime.monService:giveMon({ species = "CHIKORITA", level = 9 }), "the route needs its reserve")
   return runtime
@@ -259,10 +246,7 @@ local function selectedLeafHost()
   function derived.requestBattleTrainerPicture(selector, urgency)
     assert(
       type(selector) == "string"
-        and (
-          selector:match("^front:[A-Z][A-Z0-9_]*$") ~= nil
-          or selector:match("^back:[A-Z][A-Z0-9_]*$") ~= nil
-        ),
+        and (selector:match("^front:[A-Z][A-Z0-9_]*$") ~= nil or selector:match("^back:[A-Z][A-Z0-9_]*$") ~= nil),
       "battle trainer picture demand carries its front:CLASS or back:CLASS selector"
     )
     return answer("battle-trainer-picture", selector, urgency)
@@ -276,6 +260,9 @@ local function selectedLeafHost()
   end
   function derived.requestBattleEvolution(urgency)
     return answer("battle-evolution", "global", urgency)
+  end
+  function derived.requestAudioBank(bankId, urgency)
+    return answer("audio-bank", bankId, urgency)
   end
   host.derivedAssets = derived
   return host
@@ -293,7 +280,7 @@ local function bindEnvelope(runtime, versionId, measurement, audio)
   doubles.leaves = selectedLeafHost()
   local envelope = FieldBattlePresentation.new({
     splRandomState = { state = 0 },
-    cacheFs = CacheFs.forVersion(versionId),
+    cacheFs = GeneratedCacheFixture.reader(versionId),
     windows = doubles.windows,
     text = doubles.text,
     audio = doubles.audio,
@@ -304,6 +291,12 @@ local function bindEnvelope(runtime, versionId, measurement, audio)
       return measurement
     end,
   })
+  doubles.demands = {}
+  local prepare = envelope._services.prepare
+  function envelope._services.prepare(demand)
+    doubles.demands[#doubles.demands + 1] = demand
+    return prepare(demand)
+  end
   local ports = {}
   local factory = envelope:factory()
   local binding = runtime:bindBattlePresentation(function(descriptor)
@@ -492,7 +485,7 @@ local function readyVersions()
   local GameVersion = require("romdump.src.source.GameVersion")
   local RomImporter = require("romdump.src.source.RomImporter")
   for _, versionId in ipairs(GameVersion.ORDER) do
-    if RomImporter.isReady(versionId) then
+    if RomImporter.isReady(versionId) and GeneratedCacheFixture.isPrepared(versionId) then
       return { versionId }
     end
   end
@@ -502,7 +495,7 @@ end
 ---@param versionId string
 ---@return table staged audio role symbols by role
 local function stagedRoleSymbols(versionId)
-  local manifest = BattlePresentationCache.load(CacheFs.forVersion(versionId))
+  local manifest = BattlePresentationCache.load(GeneratedCacheFixture.reader(versionId))
   Assert.isTrue(type(manifest.audioRoles) == "table", "the staged manifest carries its audio roles")
   return manifest.audioRoles
 end
@@ -731,7 +724,8 @@ end
 ---@return table sound semantic facade under test driving
 ---@return table player engine player behind rendering
 local function composeCaseEngine(selectSymbol)
-  local provider = AudioAssetProvider.new(AudioFixture.readyCache(caseBundle(selectSymbol)))
+  local cache = AudioFixture.residentCache(caseBundle(selectSymbol))
+  local provider = AudioAssetProvider.new(cache, { acquireSource = AudioFixture.acquireSource() })
   ---@cast provider AudioAssetProvider
   local mixer = VoiceMixer.new({ sampleRate = SAMPLE_RATE })
   local player = SequencePlayer.new({ sampleRate = SAMPLE_RATE, mixer = mixer, provider = provider })
@@ -827,7 +821,7 @@ function T.cold_and_special_starts_raise_only_the_chosen_track_on_the_cover_tick
     for _, leg in ipairs(legs) do
       local runtime = bootRuntime(versionId)
       local log = {}
-      local envelope, binding, _ =
+      local envelope, binding, doubles =
         bindEnvelope(runtime, versionId, dualMeasurement("cover-tick:" .. leg.name), richCueDouble(log))
       local trace = freshMusicTrace()
       watchMusic(runtime.audio, trace)
@@ -887,7 +881,7 @@ function T.cold_and_special_starts_raise_only_the_chosen_track_on_the_cover_tick
           startedAtCover == FULL_COVER,
           "the " .. leg.name .. " music starts on the exact cover tick on " .. versionId
         )
-        local demands = envelope:preparedDemands()
+        local demands = doubles.demands
         local staged = false
         for _, demand in ipairs(demands) do
           local audio = type(demand) == "table" and demand.audio or nil
@@ -1048,7 +1042,8 @@ function T.heard_battle_cases_trace_their_cues_and_render_audible_samples()
     -- Native program voices name shared sequence symbols: only symbols no
     -- staged index resolves still count as unknown, exactly like the quiet
     -- journey below.
-    local stagedProvider = AudioAssetProvider.new(CacheFs.forVersion(versionId))
+    local stagedProvider =
+      AudioAssetProvider.new(GeneratedCacheFixture.reader(versionId), { acquireSource = AudioFixture.acquireSource() })
     local faintSequence = stagedProvider:sequence(BattleAudio.SINK_SOUNDS.faint)
     local faintBankReady = pcall(function()
       stagedProvider:bank(faintSequence.bankId)
@@ -1089,7 +1084,7 @@ function T.heard_battle_cases_trace_their_cues_and_render_audible_samples()
     do
       local runtime = bootRuntime(versionId)
       local log = {}
-      local envelope, binding, _ = bindEnvelope(runtime, versionId, dualMeasurement("heard-cases"), richCueDouble(log))
+      local envelope, binding, doubles = bindEnvelope(runtime, versionId, dualMeasurement("heard-cases"), richCueDouble(log))
       local trace = freshMusicTrace()
       watchMusic(runtime.audio, trace)
       local ok, legErr = xpcall(function()
@@ -1097,7 +1092,7 @@ function T.heard_battle_cases_trace_their_cues_and_render_audible_samples()
         local screen = driveToCommand(runtime, envelope)
         local faintSequence = stagedProvider:sequence(BattleAudio.SINK_SOUNDS.faint)
         local faintRoleStaged, faintBankStaged = false, false
-        for _, demand in ipairs(envelope:preparedDemands()) do
+        for _, demand in ipairs(doubles.demands) do
           local audio = type(demand) == "table" and demand.audio or nil
           if type(audio) == "table" then
             for _, role in ipairs(audio.roles or {}) do
@@ -1565,18 +1560,14 @@ function T.every_outcome_hands_music_back_exactly_once_without_retiring_the_engi
     do
       local runtime = bootRuntime(versionId)
       local log = {}
-      local envelope, binding, _ = bindEnvelope(runtime, versionId, dualMeasurement("win-handoff"), richCueDouble(log))
+      local envelope, binding, doubles = bindEnvelope(runtime, versionId, dualMeasurement("win-handoff"), richCueDouble(log))
       local trace = freshMusicTrace()
       watchMusic(runtime.audio, trace)
       local ok, legErr = xpcall(function()
         runtime:launchBattle({ kind = "wild", details = { species = "CATERPIE", level = 3 } })
         runtime:update(1 / 30)
         envelope:updateFixed(TICK)
-        check(
-          problems,
-          trace.suspends == 0,
-          "admission itself leaves the field policy active on " .. versionId
-        )
+        check(problems, trace.suspends == 0, "admission itself leaves the field policy active on " .. versionId)
         local ticks = 0
         while runtime.battleCoordinator:activeBattle() == nil and ticks < 1500 do
           runtime:update(1 / 30)
@@ -1607,7 +1598,7 @@ function T.every_outcome_hands_music_back_exactly_once_without_retiring_the_engi
             "the opening start keeps the battle track on " .. versionId
           )
         end
-        local demands = envelope:preparedDemands()
+        local demands = doubles.demands
         local banked = false
         for _, demand in ipairs(demands) do
           local audio = type(demand) == "table" and demand.audio or nil
@@ -1738,7 +1729,8 @@ function T.quiet_visual_modes_keep_the_mandatory_cues_and_no_substitutes()
     -- voices the quiet path keeps) are mandatory-adjacent cues, not
     -- invented substitutes: only symbols no staged index resolves still
     -- count as unknown.
-    local stagedProvider = AudioAssetProvider.new(CacheFs.forVersion(versionId))
+    local stagedProvider =
+      AudioAssetProvider.new(GeneratedCacheFixture.reader(versionId), { acquireSource = AudioFixture.acquireSource() })
     local function stagedSymbol(symbol)
       return (pcall(function()
         return stagedProvider:sequence(symbol)
@@ -1857,11 +1849,26 @@ return {
     capabilities = { "rom_dump", "derived_assets" },
     derivedAssets = {
       "field-runtime",
+      "audio-bank:721",
+      "audio-bank:727",
+      "mon-portrait-page:30",
+      "mon-portrait-page:34",
+      "mon-icon-page:0",
+      "audio-bank:720",
+      "audio-bank:702",
+      "audio-bank:751",
+      "audio-bank:152",
+      -- The trainer opener (Wade's CATERPIE) voices its send-out cry
+      -- from its species bank: admission pre-seeds every foe-side opener,
+      -- so the minimal closure stages the foe cry beside the lead.
+      "audio-bank:10",
       "map-data:63",
       "map-data:64",
       "map:63",
       "map:64",
       "trainers:global",
+      "battle-trainer-picture:back-PKMN_TRAINER_ETHAN",
+      "battle-ball:POKE_BALL",
       "encounters:global",
       "battle-presentation:global",
       "battle-scene:building_1/building/day",
@@ -1871,10 +1878,19 @@ return {
       -- with TACKLE, the wild CATERPIE answers with TACKLE or STRING_SHOT,
       -- and the wild CHIKORITA answers with TACKLE or GROWL. An unstaged
       -- key would pend behind a host that never stages instead of failing
-      -- with provenance, so the suite stages the full executed set.
+      -- with provenance, so the suite stages the full executed set,
+      -- including the stat-drop feedback STRING_SHOT and GROWL raise.
       "battle-effect:TACKLE",
       "battle-effect:STRING_SHOT",
       "battle-effect:GROWL",
+      "battle-effect:BATTLE_ANIMATION_STAT_DROP",
+      -- The presented launch waits for the selected encounter track's own
+      -- source bank before voicing it: the wild and ordinary-trainer tracks
+      -- share one bank, the rival track lives in the next one, and the
+      -- special-species leg raises its own legendary track.
+      "audio-bank:720",
+      "audio-bank:721",
+      "audio-bank:727",
     },
   },
 }

@@ -47,6 +47,21 @@ local FieldActorCache = {}
 ---@field polygon FieldActorCache.Polygon
 ---@field geometry FieldActorCache.Geometry
 
+---@class FieldActorCache.ReflectionGeometry
+---@field vertices table[]
+---@field indices integer[]
+---@field baseTransform number[]
+---@field bounds { width: number, height: number, depth: number }
+---@field center number[]
+
+-- A map-object reflection: the visual's own frames drawn on this billboard
+-- geometry, which hangs below the reflection's origin. Present exactly when
+-- the visual casts reflections.
+---@class FieldActorCache.Reflection
+---@field alphaClass string
+---@field polygon FieldActorCache.Polygon
+---@field geometry FieldActorCache.ReflectionGeometry
+
 ---@class FieldActorCache.AtlasRender
 ---@field kind "atlas"
 ---@field image string
@@ -56,6 +71,7 @@ local FieldActorCache = {}
 ---@field alphaClass string
 ---@field polygon FieldActorCache.Polygon
 ---@field geometry FieldActorCache.AtlasGeometry
+---@field reflection FieldActorCache.Reflection?
 
 ---@class FieldActorCache.StaticRender
 ---@field kind "staticModel"
@@ -121,7 +137,7 @@ function FieldActorCache.visualPath(spriteId)
 end
 
 function FieldActorCache.atlasPath(spriteId)
-  return string.format("%s/%04d.png", ASSET_DIR, spriteId)
+  return string.format("%s/%04d.g4im", ASSET_DIR, spriteId)
 end
 
 function FieldActorCache.marker(romSha1, depHash)
@@ -286,7 +302,9 @@ local function isCompatibleAlphaClass(alphaClass, polygon, textured)
   return alphaClass ~= "wireframe"
 end
 
-local function isValidGeometry(geometry, isAtlas)
+-- Vertices, triangle indices, bounds, and the optional model-space center
+-- every actor mesh carries.
+local function isValidMesh(geometry)
   if type(geometry) ~= "table" then
     return false
   end
@@ -310,26 +328,40 @@ local function isValidGeometry(geometry, isAtlas)
       return false
     end
   end
-  if not isFiniteVector3(geometry.anchorTiles) then
+  return isValidBounds(geometry.bounds) and isValidCenter(geometry.center)
+end
+
+local function isValidBaseTransform(baseTransform)
+  if not Validate.isArray(baseTransform) or #baseTransform ~= 16 then
     return false
   end
-  if not isValidBounds(geometry.bounds) then
-    return false
-  end
-  if not isValidCenter(geometry.center) then
-    return false
-  end
-  if isAtlas then
-    if not Validate.isArray(geometry.baseTransform) or #geometry.baseTransform ~= 16 then
+  for i = 1, 16 do
+    if not isFiniteNumber(baseTransform[i]) then
       return false
-    end
-    for i = 1, 16 do
-      if not isFiniteNumber(geometry.baseTransform[i]) then
-        return false
-      end
     end
   end
   return true
+end
+
+local function isValidGeometry(geometry, isAtlas)
+  if not isValidMesh(geometry) or not isFiniteVector3(geometry.anchorTiles) then
+    return false
+  end
+  return not isAtlas or isValidBaseTransform(geometry.baseTransform)
+end
+
+local function isValidReflection(reflection)
+  if type(reflection) ~= "table" then
+    return false
+  end
+  if not VALID_BILLBOARD_ALPHA_CLASSES[reflection.alphaClass] or not isValidPolygon(reflection.polygon) then
+    return false
+  end
+  if not isCompatibleAlphaClass(reflection.alphaClass, reflection.polygon, true) then
+    return false
+  end
+  local geometry = reflection.geometry
+  return isValidMesh(geometry) and geometry.center ~= nil and isValidBaseTransform(geometry.baseTransform)
 end
 
 local function isValidRender(render, spriteId)
@@ -359,6 +391,9 @@ local function isValidRender(render, spriteId)
       return false
     end
     if not isValidGeometry(render.geometry, true) then
+      return false
+    end
+    if render.reflection ~= nil and not isValidReflection(render.reflection) then
       return false
     end
   elseif render.kind == "staticModel" then

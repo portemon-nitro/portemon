@@ -89,10 +89,11 @@ local PlayerFaderTimeline = require("libs.hgss.src.audio.PlayerFaderTimeline")
 ---@field isMusicFadeActive fun(self: GameSound): boolean
 ---@field resetMusic fun(self: GameSound)
 ---@field temporaryMusic fun(self: GameSound, idOrSymbol: integer|string)
+---@field pauseMusicAndPlay fun(self: GameSound, idOrSymbol: integer|string): boolean
 ---@field updateSoundFrame fun(self: GameSound)
 ---@field moveSequenceVolume fun(self: GameSound, idOrSymbol: integer|string, target: integer, durationFrames: integer)
 ---@field stopSequenceWithFade fun(self: GameSound, idOrSymbol: integer|string, durationFrames: integer)
----@field playWithBankOverride fun(self: GameSound, sequenceRef: integer|string, bankRef: integer|string)
+---@field playWithBankOverride fun(self: GameSound, sequenceRef: integer|string, bankRef: integer|string, initialVolume: integer?)
 
 -- One applied fader timeline per NNS player. `level` is the level this
 -- module last asked SequencePlayer to apply (always 0..127 after the apply
@@ -135,6 +136,19 @@ local FANFARE_POST_WAIT_FRAMES = 15
 -- boundary (HGSS GF_SndHandleMoveVolume(0, 128, 15) on soundplate exit).
 local PLAYER_FADER_FULL = 127
 local SOURCE_FULL_RESTORE = 128
+
+---@param initialVolume integer?
+local function assertInitialVolume(initialVolume)
+  if initialVolume ~= nil then
+    assert(
+      type(initialVolume) == "number"
+        and initialVolume % 1 == 0
+        and initialVolume >= 0
+        and initialVolume <= SOURCE_FULL_RESTORE,
+      "initial volume must be an integer in 0..128"
+    )
+  end
+end
 
 -- The dedicated radio player: shows play through logical player 9 at
 -- priority 65. The channel mask and sequence capacity for this player come
@@ -325,24 +339,21 @@ end
 ---@param initialVolume integer?
 ---@return boolean accepted true when the engine starts the sequence
 function GameSound:play(idOrSymbol, initialVolume)
-  if initialVolume ~= nil then
-    assert(
-      type(initialVolume) == "number"
-        and initialVolume % 1 == 0
-        and initialVolume >= 0
-        and initialVolume <= SOURCE_FULL_RESTORE,
-      "initial volume must be an integer in 0..128"
-    )
-  end
+  assertInitialVolume(initialVolume)
   local sequence, accepted = self:_startSequence(idOrSymbol)
   if accepted and initialVolume ~= nil then
-    local playerId = sequence.player.id
-    local fader = self:_faderFor(playerId)
-    fader.ramp = nil
-    fader.level = self:_applyFader(playerId, initialVolume)
-    self._faderTimeline:reset(playerId, fader.level)
+    self:_applyInitialVolume(sequence.player.id, initialVolume)
   end
   return accepted
+end
+
+---@param playerId integer
+---@param initialVolume integer
+function GameSound:_applyInitialVolume(playerId, initialVolume)
+  local fader = self:_faderFor(playerId)
+  fader.ramp = nil
+  fader.level = self:_applyFader(playerId, initialVolume)
+  self._faderTimeline:reset(playerId, fader.level)
 end
 
 -- Starts one effect and applies the source's signed handle pan to its
@@ -626,6 +637,24 @@ function GameSound:temporaryMusic(idOrSymbol)
   self._currentMusic = sequence.id
 end
 
+-- BGM_SaveStateAndPlayNew (ScrCmd_EncounterMusic): the current BGM player is
+-- paused under the new sequence, or stopped while a music fade is running
+-- (Sound_PauseOrStopFieldBGM). The paused instance is never resumed here; a
+-- later field replay attaches a fresh instance.
+---@param idOrSymbol integer|string
+---@return boolean started true once the new BGM voice starts
+function GameSound:pauseMusicAndPlay(idOrSymbol)
+  if self._currentMusic ~= nil then
+    if self:isMusicFadeActive() then
+      self:_stopBgmPlayer()
+    else
+      local bgm = self._provider:sequence(self._currentMusic)
+      self._player:pauseHandle(self:_handleForPlayer(bgm.player.id))
+    end
+  end
+  return self:playMusic(idOrSymbol)
+end
+
 -- Advances the game-semantic audio state once per ordinary source frame: the
 -- fanfare post-play wait (and the resume it ends with) first, then the
 -- per-player fader ramps. The fanfare runs before the ramps so the
@@ -713,17 +742,23 @@ function GameSound:stopSequenceWithFade(idOrSymbol, durationFrames)
 end
 
 -- Starts `sequenceRef` with an explicit donor bank `bankRef` whose id may
--- differ from the sequence's declared bankId. This is the sole
--- bank-mismatch exception for environmental donor-bank soundplates. The
--- fader bookkeeping is reset exactly like any fresh sequence start.
+-- differ from the sequence's declared bankId: the field-bank path retail
+-- PlaySEWithFieldBank takes for donor-bank soundplates and footsteps. The
+-- fader bookkeeping is reset exactly like any fresh sequence start, or opens
+-- at the optional source initial volume like `play`.
 ---@param sequenceRef integer|string
 ---@param bankRef integer|string
-function GameSound:playWithBankOverride(sequenceRef, bankRef)
+---@param initialVolume integer?
+function GameSound:playWithBankOverride(sequenceRef, bankRef, initialVolume)
+  assertInitialVolume(initialVolume)
   local sequence = self._provider:sequence(sequenceRef)
   local bank = self._provider:bank(bankRef)
   local accepted = self._player:playWithBankOverride(self:_handleForPlayer(sequence.player.id), sequence, bank)
   if accepted then
     self:_resetPlayerFader(sequence.player.id)
+    if initialVolume ~= nil then
+      self:_applyInitialVolume(sequence.player.id, initialVolume)
+    end
   end
 end
 

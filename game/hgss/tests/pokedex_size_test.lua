@@ -103,18 +103,26 @@ local function idle(controller, count)
 end
 
 ---@param controller table browser under test
-local function openSize(controller)
-  tick(controller, { { type = "drag", target = "cover", phase = "begin", value = 0 } })
-  tick(controller, { { type = "drag", target = "cover", phase = "move", value = 200 } })
-  tick(controller, { { type = "drag", target = "cover", phase = "end", value = 64 } })
+---@return table controller opened on the size page before its motion starts
+local function reachSize(controller)
+  tick(controller, { { type = "drag", target = "cover", phase = "begin", value = 240 } })
+  tick(controller, { { type = "drag", target = "cover", phase = "move", value = 40 } })
+  tick(controller, { { type = "drag", target = "cover", phase = "end", value = 40 } })
   idle(controller, 40)
   Assert.equal(controller:view().page, "grid", "the cover drag reaches the grid before the entry")
   tick(controller, { { type = "confirm" } })
   idle(controller, 40)
   Assert.equal(controller:view().page, "area", "the entry opens on its area page")
   tick(controller, { { type = "activate", action = "entry-tab", value = "size" } })
-  idle(controller, 40)
+  idle(controller, 6)
   Assert.equal(controller:view().page, "size", "the entry tab reaches the size page")
+  return controller
+end
+
+---@param controller table browser under test
+local function openSize(controller)
+  reachSize(controller)
+  idle(controller, 40)
 end
 
 ---@param controller table browser under test
@@ -129,7 +137,7 @@ local function sampleAngle(controller, seen)
   seen[#seen + 1] = weightOf(controller).beamAngle
 end
 
-local CLASS_DELTAS = { 0, 1, 2, 3, 4, 5, 6, 7, 10, 20, 40, 60, 90, 130, 200, 300, 400 }
+local CLASS_DELTAS = { 0, 10, 20, 30, 40, 50, 60, 70, 100, 200, 400, 600, 900, 1300, 2000, 3000, 4000 }
 local CLASS_SOUNDS = {
   "SEQ_SE_GS_ZUKAN01",
   "SEQ_SE_GS_ZUKAN01",
@@ -162,6 +170,54 @@ local function runUntilSettled(controller, limit)
   return angles
 end
 
+-- A thrown figure also has the retail SUB-screen copy at main-y + 192.
+-- The projection marks only that figure, and the trainer copy follows its
+-- right pan while a thrown mon copy is rendered from icon art.
+function T.thrown_figures_publish_their_subscreen_copy()
+  local PokedexController = requirePresent("thrown figure subscreen copies")
+  for _, weightHg in ipairs({ 200, 600 }) do
+    local monCatalog, catalog = catalogs()
+    pinEeveeWeight(catalog, weightHg)
+    local owner = enabledOwner(monCatalog, catalog)
+    catch(owner, monCatalog, "EEVEE", 31)
+    local controller = newBrowser(PokedexController, owner, monCatalog, catalog, "male")
+    openSize(controller)
+    for _ = 1, 200 do
+      tick(controller)
+      local phase = weightOf(controller).phase
+      if phase == "thrown" or phase == "escape" then
+        break
+      end
+    end
+    local view = controller:view()
+    local phase = view.size.weight.phase
+    Assert.isTrue(phase == "thrown" or phase == "escape", "the pinned weight reaches a throw")
+    local thrown = nil
+    for _, figure in ipairs(assert(view.size.figures, "the size projects its figures")) do
+      if figure.thrown == true then
+        thrown = figure
+      end
+    end
+    Assert.notNil(thrown, "exactly the active thrown figure is marked")
+    thrown = assert(thrown, "the active thrown figure is present")
+    local copy = nil
+    for _, intent in ipairs(assert(view.objects, "the size projects its subjects")) do
+      if intent.subject == "trainer-copy" then
+        copy = intent
+      end
+    end
+    if thrown.side == "trainer" then
+      Assert.notNil(copy, "the thrown trainer publishes its lower-screen copy")
+      Assert.equal(copy.pane, "information", "the trainer copy paints on the subscreen")
+      Assert.equal(copy.x, view.size.pans[2].x, "the trainer copy follows the right pan")
+      Assert.equal(copy.y, thrown.y + 192, "the trainer copy keeps the native vertical offset")
+    else
+      Assert.isNil(copy, "a thrown mon uses its icon copy instead of a trainer subject")
+    end
+    controller:dispose()
+  end
+end
+
 function T.quantized_trigonometry_matches_every_pinned_anchor()
   requirePresent("numeric size traces and authored height presentation")
   local anchors = {
@@ -181,7 +237,7 @@ function T.quantized_trigonometry_matches_every_pinned_anchor()
   Assert.equal(negSin, -995, "negative products floor away from zero, never truncate")
 end
 
-function T.every_class_runs_thirty_drops_then_its_sound()
+function T.every_class_runs_the_contact_drop_then_its_sound()
   local PokedexController = requirePresent("numeric size traces and authored height presentation")
   for class = 0, 16 do
     local monCatalog, catalog = catalogs()
@@ -189,7 +245,7 @@ function T.every_class_runs_thirty_drops_then_its_sound()
     local owner = enabledOwner(monCatalog, catalog)
     catch(owner, monCatalog, "EEVEE", 31)
     local controller = newBrowser(PokedexController, owner, monCatalog, catalog, "male")
-    openSize(controller)
+    reachSize(controller)
     Assert.equal(#controller:view().size.figures, 2, "the weight motion runs exactly two figures")
     local dropMoves = 0
     local previousFx = 0
@@ -205,10 +261,12 @@ function T.every_class_runs_thirty_drops_then_its_sound()
         break
       end
     end
-    Assert.equal(dropMoves, 30, "class " .. class .. " runs exactly thirty drop movement updates")
-    Assert.equal(previousFx, 30 * 0x400, "class " .. class .. " rests at the full drop velocity")
+    Assert.equal(dropMoves, 30, "class " .. class .. " falls until the source pan-contact update")
+    Assert.equal(previousFx, 30 * 0x400, "class " .. class .. " keeps the accumulated source drop velocity")
+    local pans = controller:view().size.pans
     for _, figure in ipairs(controller:view().size.figures) do
-      Assert.equal(figure.y, 88, "class " .. class .. " clamps every figure at the beam")
+      local pan = pans[figure.side == "trainer" and 2 or 1]
+      Assert.equal(figure.y, pan.y - 16, "class " .. class .. " places each figure on its retail pan")
     end
     Assert.equal(weightOf(controller).class, class, "class " .. class .. " resolves from its difference bucket")
     local sounded = false
@@ -227,7 +285,8 @@ function T.heavier_side_mirrors_small_tilts_and_clamps_large_ones()
   local traces = {}
   for _, sign in ipairs({ 1, -1 }) do
     local monCatalog, catalog = catalogs()
-    pinEeveeWeight(catalog, 400 + sign * 3)
+    -- Retail buckets are kilograms: 30 hg (3 kg) lands class 3's tilt.
+    pinEeveeWeight(catalog, 400 + sign * 30)
     local owner = enabledOwner(monCatalog, catalog)
     catch(owner, monCatalog, "EEVEE", 31)
     local controller = newBrowser(PokedexController, owner, monCatalog, catalog, "male")
@@ -251,7 +310,8 @@ function T.heavier_side_mirrors_small_tilts_and_clamps_large_ones()
   local wide = {}
   for _, sign in ipairs({ 1, -1 }) do
     local monCatalog, catalog = catalogs()
-    pinEeveeWeight(catalog, 400 + sign * 200)
+    -- 300 hg (30 kg) lands class 9's beam on both sides without negative weights.
+    pinEeveeWeight(catalog, 400 + sign * 300)
     local owner = enabledOwner(monCatalog, catalog)
     catch(owner, monCatalog, "EEVEE", 31)
     local controller = newBrowser(PokedexController, owner, monCatalog, catalog, "male")
@@ -272,7 +332,8 @@ end
 function T.thrown_figures_start_on_the_limit_update_and_land_or_escape()
   local PokedexController = requirePresent("numeric size traces and authored height presentation")
   local monCatalog, catalog = catalogs()
-  pinEeveeWeight(catalog, 400 + 40)
+  -- 400 hg (40 kg) lands class 10's throw; the old 40 hg pin is class 4's tilt.
+  pinEeveeWeight(catalog, 400 + 400)
   local owner = enabledOwner(monCatalog, catalog)
   catch(owner, monCatalog, "EEVEE", 31)
   local controller = newBrowser(PokedexController, owner, monCatalog, catalog, "male")
@@ -319,7 +380,8 @@ function T.thrown_figures_start_on_the_limit_update_and_land_or_escape()
   Assert.isTrue(landed, "an ordinary throw lands its figure at pan height minus sixteen")
   controller:dispose()
   local escapeCatalogs, escapeCatalog = catalogs()
-  pinEeveeWeight(escapeCatalog, 400 + 400)
+  -- 4000 hg (400 kg) lands class 16's escape; 400 hg is only class 10's throw.
+  pinEeveeWeight(escapeCatalog, 400 + 4000)
   local escapeOwner = enabledOwner(escapeCatalogs, escapeCatalog)
   catch(escapeOwner, escapeCatalogs, "EEVEE", 31)
   local escape = newBrowser(PokedexController, escapeOwner, escapeCatalogs, escapeCatalog, "male")
@@ -328,18 +390,20 @@ function T.thrown_figures_start_on_the_limit_update_and_land_or_escape()
   for _ = 1, 200 do
     tick(escape)
     local figures = escape:view().size.figures
-    local gone = true
+    local gone, standing = 0, 0
     for _, figure in ipairs(figures) do
-      if figure.visible ~= false and figure.y > -256 then
-        gone = false
+      if figure.visible == false or figure.y <= -256 then
+        gone = gone + 1
+      else
+        standing = standing + 1
       end
     end
-    if gone then
+    if gone == 1 and standing == 1 then
       escaped = true
       break
     end
   end
-  Assert.isTrue(escaped, "the lightest class escapes upward without a return")
+  Assert.isTrue(escaped, "the lighter thrown figure escapes upward while its partner stays")
   Assert.equal(escape:view().page, "size", "the escape never leaves the size page")
   escape:dispose()
 end
@@ -347,7 +411,8 @@ end
 function T.restart_finishes_its_old_motion_before_a_fresh_drop()
   local PokedexController = requirePresent("numeric size traces and authored height presentation")
   local monCatalog, catalog = catalogs()
-  pinEeveeWeight(catalog, 400 + 3)
+  -- 30 hg (3 kg) keeps class 3's tilt for the restart's old motion.
+  pinEeveeWeight(catalog, 400 + 30)
   local owner = enabledOwner(monCatalog, catalog)
   catch(owner, monCatalog, "EEVEE", 31)
   local controller = newBrowser(PokedexController, owner, monCatalog, catalog, "male")
@@ -367,11 +432,7 @@ function T.restart_finishes_its_old_motion_before_a_fresh_drop()
   tick(controller, { { type = "activate", action = "size-restart" } })
   -- The restart rebuilds the check like the source re-entry: the fresh
   -- setup starts the figures back at their start with a level beam.
-  Assert.equal(
-    controller:view().size.figures[1].y,
-    -16,
-    "the restart rebuilds the figures back at their start"
-  )
+  Assert.equal(controller:view().size.figures[1].y, -16, "the restart rebuilds the figures back at their start")
   Assert.equal(weightOf(controller).beamAngle, 0, "the restart rebuilds a level beam")
   local replayed = false
   for _ = 1, 240 do
@@ -485,7 +546,8 @@ end
 function T.weight_drop_start_plays_the_fall_tone_once()
   local PokedexController = requirePresent("weight drop fall tone")
   local monCatalog, catalog = catalogs()
-  pinEeveeWeight(catalog, 400 + 40)
+  -- 400 hg (40 kg) lands class 10's throw with its fall tone; 40 hg is class 4's tilt.
+  pinEeveeWeight(catalog, 400 + 400)
   local owner = enabledOwner(monCatalog, catalog)
   catch(owner, monCatalog, "EEVEE", 31)
   local controller = newBrowser(PokedexController, owner, monCatalog, catalog, "male")

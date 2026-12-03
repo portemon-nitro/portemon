@@ -4,6 +4,7 @@ local Assert = require("tests.support.Assert")
 local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 local MonNamingState = require("game.hgss.src.field.MonNamingState")
 local FieldState = require("game.hgss.src.field.FieldState")
+local FieldStatePresentationFixture = require("tests.support.FieldStatePresentationFixture")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local CatalogFixture = require("libs.mons.tests.catalog_fixture")
 
@@ -83,7 +84,9 @@ end
 
 function T.tests.field_blur_cancels_naming_capture_without_closing_the_session()
   local state = openState()
-  local field = setmetatable({ runtime = { input = { clearAll = function() end }, monNaming = state } }, FieldState)
+  local field = FieldStatePresentationFixture.withPressTracking(setmetatable({
+    runtime = { input = { clearAll = function() end }, monNaming = state },
+  }, FieldState))
   local initial = assert(state:status())
   local layout = assert(initial.presentation.content).layout
   local firstCell = layout.cells[2][2]

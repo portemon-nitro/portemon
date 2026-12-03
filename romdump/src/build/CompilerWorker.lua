@@ -1,17 +1,18 @@
--- Runs fixed producer jobs inside one persistent worker VM.
--- Each job carries its explicit source version, generation, and epoch. The
--- worker selects its cache context at job boundaries, trusts a current
--- receipt before opening any source handle, compiles and stages one
--- prepared artifact per job without a current receipt, and releases
--- transient geometry scratch at map job boundaries. The VM persists
--- across jobs: large compilations never retire it.
+-- Runs fixed producer jobs inside one worker VM until the controller
+-- requests a clean stop. Each job carries its explicit source version,
+-- generation, epoch, and dispatch identity. The worker builds one closed
+-- dependency view per job from the committed entries the controller sends,
+-- compiles that job into a private in-memory artifact, and returns its
+-- immutable output entries; it never opens a generated filesystem and never
+-- decides readiness. Transient geometry scratch is released at map job
+-- boundaries. Context resources close before the VM exits.
 
 local CacheFs = require("libs.storage.src.CacheFs")
 local Errors = require("libs.errors.src.Errors")
+local ResidentCache = require("libs.storage.src.ResidentCache")
 local RomFs = require("romdump.src.source.RomFs")
 local RomSource = require("romdump.src.source.RomSource")
 local ArtifactJobs = require("romdump.src.build.ArtifactJobs")
-local ArtifactState = require("romdump.src.build.ArtifactState")
 local GxDisplayList = require("libs.nds.src.gx.GxDisplayList")
 local GxGeometryBuffer = require("libs.nds.src.gx.GxGeometryBuffer")
 
@@ -31,10 +32,17 @@ end
 ---@param context table<string, unknown>
 local function closeContext(context)
   ArtifactJobs.closeSessions(context)
+  if context.dependencyView ~= nil then
+    context.dependencyView:close()
+    context.dependencyView = nil
+    context.cacheFs = nil
+    context.artifactFacts = nil
+  end
   if context.romFs ~= nil then
     local romFs = context.romFs
     context.romFs = nil
     context.cacheFs = nil
+    context.artifactFacts = nil
     context.versionId = nil
     context.generationId = nil
     -- A failed close propagates with its original failure and emits no
@@ -43,6 +51,7 @@ local function closeContext(context)
     romFs:close()
   else
     context.cacheFs = nil
+    context.artifactFacts = nil
     context.versionId = nil
     context.generationId = nil
   end
@@ -53,25 +62,54 @@ local function closeContext(context)
   end
 end
 
--- Select the version-scoped cache without opening ROM source: the receipt
--- read inspects receipt identity only, so most reuse decisions never pay
--- for a source handle.
+-- Build the one closed dependency view this job may read: the committed
+-- entries the controller declared for the job's dependency closure, committed
+-- into a job-local byte store that is dropped at every terminal path. A read
+-- outside that view is a graph error, never a filesystem fallback.
 ---@param job table<string, unknown>
 ---@param context table<string, unknown>
-local function switchCacheContext(job, context)
+local function openDependencyView(job, context)
   assert(type(job.versionId) == "string" and job.versionId ~= "", "worker job version is required")
   assert(type(job.generationId) == "string" and job.generationId ~= "", "worker job generation is required")
   assert(type(job.epoch) == "number" and job.epoch % 1 == 0, "worker job epoch must be an integer")
-  -- A same-version generation change replaces the whole source context:
-  -- every family session and ROM reader closes before the new context
-  -- establishes, so no session outlives its generation.
-  if context.versionId ~= job.versionId or context.generationId ~= job.generationId then
-    closeContext(context)
-    context.cacheFs = CacheFs.forVersion(job.versionId)
-    context.versionId = job.versionId
-    context.generationId = job.generationId
+  local dependencies = job.dependencies
+  assert(type(dependencies) == "table", "worker job requires its declared dependencies")
+  assert(type(dependencies.artifacts) == "table", "worker job requires its committed dependency facts")
+  assert(type(dependencies.entries) == "table", "worker job requires its dependency entries")
+  if context.dependencyView ~= nil then
+    local sameGeneration = context.generationId == job.generationId
+    local sameView = context.dependencyViewGeneration == job.generationId
+    if sameGeneration and sameView then
+      return
+    end
+    context.dependencyView:close()
+    context.dependencyView = nil
+    context.cacheFs = nil
+    context.artifactFacts = nil
   end
+  local owner = ResidentCache.new(job.versionId, assert(dependencies.sourceId, "dependency entries carry a source"))
+  owner:commit(owner:prepare(dependencies.entries))
+  context.dependencyView = owner
+  context.dependencyViewGeneration = job.generationId
+  context.cacheFs = CacheFs.fromStore(owner)
+  context.artifactFacts = dependencies.artifacts
+  context.versionId = job.versionId
+  context.generationId = job.generationId
   assert(context.cacheFs, "worker context is incomplete")
+end
+
+-- Drop one job's dependency view; the shared payload Data stays alive through
+-- every other owner and no consumer may mutate it.
+---@param context table<string, unknown>
+local function releaseDependencyView(context)
+  if context.dependencyView == nil then
+    return
+  end
+  context.dependencyView:close()
+  context.dependencyView = nil
+  context.dependencyViewGeneration = nil
+  context.cacheFs = nil
+  context.artifactFacts = nil
 end
 
 -- Ask the pool for the shared source buffer after a genuine receipt miss
@@ -170,35 +208,57 @@ function CompilerWorker.execute(job, context)
   return ArtifactJobs.execute(job, context)
 end
 
+---@param entries table<string, unknown>[]
+---@param generationId string
+---@return ResidentCache.BatchEntry[]
+local function packEntries(entries, generationId)
+  local packed = {}
+  for position, entry in ipairs(entries) do
+    local member = ResidentCache.pack(entry.data, entry.path)
+    packed[position] = {
+      path = entry.path,
+      sourceId = "base:" .. generationId,
+      contentId = generationId .. "\0" .. entry.path,
+      size = member.size,
+      method = member.method,
+      body = member.body,
+      unsignedCrc32 = member.unsignedCrc32,
+      compressedSha256 = member.compressedSha256,
+    }
+  end
+  return packed
+end
+
 ---@param resultChannel table<string, function>
 ---@param workerId integer
 ---@param job table<string, unknown> channel job carrying the controller identity
 ---@param executeJob table<string, unknown> worker job with the resolved key
----@param stageName string|nil prepared stage, present only for compiled output
----@param status string reused, prepared, or failed
----@param timingReason string reused or interleaved
+---@param status string prepared or failed
+---@param timingReason string interleaved
 ---@param workSeconds number wall time spent on validation and compilation
 ---@param failure string|table<string, unknown>|nil channel-safe cause: the pool-reported typed error,
 --- a worker-caught compile or backend failure with its throw-site trace, or nothing on success paths
+---@param artifactResult table<string, unknown>|nil sealed output
 local function pushCompletion(
   resultChannel,
   workerId,
   job,
   executeJob,
-  stageName,
   status,
   timingReason,
   workSeconds,
-  failure
+  failure,
+  artifactResult
 )
-  resultChannel:push({
+  local packet = {
     workerId = workerId,
+    dispatchId = job.dispatchId,
     epoch = job.epoch,
     generationId = job.generationId,
+    versionId = job.versionId,
     kind = job.kind,
     key = executeJob.key,
     jobKey = assert(job.jobKey or job.key),
-    stageName = stageName,
     status = status,
     compileSeconds = nil,
     stageSeconds = nil,
@@ -206,7 +266,21 @@ local function pushCompletion(
     stagedBytes = nil,
     timingReason = timingReason,
     error = failure,
-  })
+  }
+  if artifactResult ~= nil then
+    local sealed = assert(artifactResult.sealed, "successful worker output must be sealed")
+    local packedOk, packed = pcall(packEntries, sealed.entries, job.generationId)
+    if not packedOk then
+      packet.status = "failed"
+      packet.error = "member packing failed: " .. tostring(packed)
+    else
+      packet.marker = sealed.marker
+      packet.ownedRoots = sealed.ownedRoots
+      packet.sharedPaths = sealed.sharedPaths
+      packet.entries = packed
+    end
+  end
+  resultChannel:push(packet)
 end
 
 -- Captures the throw-site traceback for a failure caught by xpcall. Called
@@ -282,7 +356,7 @@ function CompilerWorker.run(workerId, inputChannel, resultChannel)
       resultChannel:push({ workerId = workerId, status = "context-closed", closeToken = job.closeToken })
     else
       local startedAt = wallSeconds()
-      switchCacheContext(job, context)
+      openDependencyView(job, context)
       local executeJob = {
         kind = job.kind,
         key = job.key or job.jobKey,
@@ -290,133 +364,76 @@ function CompilerWorker.run(workerId, inputChannel, resultChannel)
         generationId = job.generationId,
         epoch = job.epoch,
         producerFingerprint = job.producerFingerprint,
-        stageName = job.stageName,
+        artifactFacts = context.artifactFacts,
         payload = job.payload,
       }
-      -- Receipt-only reuse first: a current receipt reuses with no
-      -- stage, no publication, no payload read, and no source handle.
-      -- Only a missing, stale, or unusable receipt compiles below. A
-      -- genuine cache backend failure is terminal for the job, exactly
-      -- like a compile failure.
-      local receiptTraceback = nil
-      local receiptOk, receipt = xpcall(function()
-        return ArtifactState.read(context.cacheFs, executeJob.generationId, executeJob.kind, executeJob.key)
-      end, function(failure)
-        receiptTraceback = throwSiteTraceback()
-        return failure
-      end)
-      if receiptOk and receipt ~= nil then
+      -- The controller dispatches only uncompiled jobs: there is no local
+      -- reuse decision left, so a job either compiles from the pool-owned
+      -- shared source or settles with the typed source failure.
+      local sourceOutcome, sourceDetail = "supplied", nil
+      if context.romFs == nil then
+        sourceOutcome, sourceDetail = awaitPooledSource(job, context, workerId, inputChannel, resultChannel)
+        if sourceOutcome == "stop" then
+          break
+        end
+        if sourceOutcome == "supplied" then
+          local versionId = assert(job.versionId, "worker job version is required")
+          local romFs, openError = RomFs.open(versionId, RomSource.fromByteData(assert(sourceDetail)))
+          if not romFs then
+            error(openError, 0)
+          end
+          context.romFs = romFs
+        end
+      end
+      if sourceOutcome == "unavailable" then
+        if isGeometryJob(executeJob) then
+          releaseGeometryScratch(context)
+        end
+        releaseDependencyView(context)
         pushCompletion(
           resultChannel,
           workerId,
           job,
           executeJob,
-          job.stageName,
-          "reused",
-          "reused",
-          wallSeconds() - startedAt
+          "failed",
+          "interleaved",
+          wallSeconds() - startedAt,
+          sourceDetail
         )
+        -- Fall through to the next control message without compiling.
       else
-        if receiptOk then
-          -- A genuine miss compiles from the pool-owned shared buffer. A
-          -- borrowed view already established for this generation is reused
-          -- without asking again; otherwise this job suspends behind one
-          -- typed pool request. A pool-reported source failure settles the
-          -- job as failed with the typed cause instead of compiling.
-          local sourceOutcome, sourceDetail = "supplied", nil
-          if context.romFs == nil then
-            sourceOutcome, sourceDetail = awaitPooledSource(job, context, workerId, inputChannel, resultChannel)
-            if sourceOutcome == "stop" then
-              break
-            end
-            if sourceOutcome == "supplied" then
-              local versionId = assert(job.versionId, "worker job version is required")
-              local romFs, openError = RomFs.open(versionId, RomSource.fromByteData(assert(sourceDetail)))
-              if not romFs then
-                error(openError, 0)
-              end
-              context.romFs = romFs
-            end
-          end
-          if sourceOutcome == "unavailable" then
-            if isGeometryJob(executeJob) then
-              releaseGeometryScratch(context)
-            end
-            pushCompletion(
-              resultChannel,
-              workerId,
-              job,
-              executeJob,
-              job.stageName,
-              "failed",
-              "interleaved",
-              wallSeconds() - startedAt,
-              sourceDetail
-            )
-            -- Fall through to the next control message without compiling.
-          else
-            assert(context.romFs and context.cacheFs, "worker context is incomplete")
-            local compileTraceback = nil
-            local ok, result = xpcall(function()
-              return CompilerWorker.execute(executeJob, context)
-            end, function(failure)
-              compileTraceback = throwSiteTraceback()
-              return failure
-            end)
-            local workSeconds = wallSeconds() - startedAt
-            if isGeometryJob(executeJob) then
-              releaseGeometryScratch(context)
-            end
-            if ok then
-              pushCompletion(
-                resultChannel,
-                workerId,
-                job,
-                executeJob,
-                result.stageName,
-                "prepared",
-                "interleaved",
-                workSeconds
-              )
-            else
-              pushCompletion(
-                resultChannel,
-                workerId,
-                job,
-                executeJob,
-                job.stageName,
-                "failed",
-                "interleaved",
-                workSeconds,
-                completionCause(result, compileTraceback)
-              )
-            end
-          end
+        assert(context.romFs and context.cacheFs, "worker context is incomplete")
+        local compileTraceback = nil
+        local ok, result = xpcall(function()
+          return CompilerWorker.execute(executeJob, context)
+        end, function(failure)
+          compileTraceback = throwSiteTraceback()
+          return failure
+        end)
+        local workSeconds = wallSeconds() - startedAt
+        if isGeometryJob(executeJob) then
+          releaseGeometryScratch(context)
+        end
+        if ok then
+          releaseDependencyView(context)
+          pushCompletion(resultChannel, workerId, job, executeJob, "prepared", "interleaved", workSeconds, nil, result)
         else
-          if isGeometryJob(executeJob) then
-            releaseGeometryScratch(context)
-          end
+          releaseDependencyView(context)
           pushCompletion(
             resultChannel,
             workerId,
             job,
             executeJob,
-            job.stageName,
             "failed",
             "interleaved",
-            wallSeconds() - startedAt,
-            completionCause(receipt, receiptTraceback)
+            workSeconds,
+            completionCause(result, compileTraceback)
           )
         end
       end
     end
   end
-  ArtifactJobs.closeSessions(context)
-  if context.romFs ~= nil then
-    local romFs = context.romFs
-    context.romFs = nil
-    romFs:close()
-  end
+  closeContext(context)
 end
 
 return CompilerWorker

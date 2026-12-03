@@ -52,6 +52,12 @@ local FieldLightProfile = require("libs.assets.src.field.FieldLightProfile")
 ---@field sceneRuntime table<string, unknown>?
 ---@field coverage FieldCoverage?
 
+-- One immutable generated field record retained per installed member identity.
+---@class FieldMapLoader.SemanticMemoEntry
+---@field fieldData table<string, unknown> validated generated record shared by every consumer
+---@field eventsValidated boolean the full event collections were validated for this record
+---@field closureReady boolean the generated logical closure was admitted for these exact bytes
+
 ---@class FieldMapLoader
 ---@field cacheFs CacheFs
 ---@field world table<string, unknown>
@@ -60,6 +66,8 @@ local FieldLightProfile = require("libs.assets.src.field.FieldLightProfile")
 ---@field neighborLoader table<string, unknown>|nil presentation-only finite neighbor-ring loader
 ---@field sceneOptions table<string, unknown>|nil options passed to physical-cell presentation loading
 ---@field assetPreparation table<string, unknown>|nil preparation queue forwarded into scene-loader options
+---@field decoded table<string, unknown>|nil decoded CPU owner forwarded into scene-loader options
+---@field acquireSource fun(reference: ResidentCache.BlobRef): AssetPreparationQueueSourceLease selected runtime's compact source acquirer
 ---@field imageAssets table<string, unknown>|nil session-scoped shared image owner borrowed into scene-loader options
 ---@field derivedAssets table<string, function>|nil semantic derived-asset host
 ---@field fieldCellIndex table<string, unknown>?
@@ -68,6 +76,10 @@ local FieldLightProfile = require("libs.assets.src.field.FieldLightProfile")
 ---@field _nearDemandIds integer[]? demand membership resolved by the latest location request
 ---@field clock integer
 ---@field released boolean
+---@field semanticMemo table<string, FieldMapLoader.SemanticMemoEntry>
+---@field semanticMemoOrder string[]
+---@field doorMetaMemo table<string, table<string, unknown>|false>
+---@field doorMetaMemoOrder string[]
 local FieldMapLoader = {}
 FieldMapLoader.__index = FieldMapLoader
 
@@ -130,6 +142,21 @@ local function worldRecord(world, idOrSymbol)
   return assert(record)
 end
 
+-- One building model's door metadata: the sound type its door emits and the
+-- open/close clip roles the placement resolves through. Immutable generated data,
+-- derived from the model descriptor.
+---@alias FieldMapLoader.DoorRoles { open: { frameCount: integer }?, close: { frameCount: integer }? }
+---@alias FieldMapLoader.DoorMetadata { doorSoundType: integer?, roles: FieldMapLoader.DoorRoles }
+
+-- How many validated semantic field records one loader retains. The resident
+-- window is a handful of maps plus the transition destination, so this covers
+-- the live set while bounding the retained generated data.
+local SEMANTIC_MEMO_LIMIT = 8
+-- How many building models keep their door metadata: model descriptors are
+-- shared by every cell of the field, so this covers a full map's building set
+-- and its immediate neighbors.
+local DOOR_META_MEMO_LIMIT = 48
+
 ---@param cacheFs CacheFs
 ---@param path string
 ---@param code string
@@ -170,6 +197,10 @@ local function loadFieldCellIndex(cacheFs)
   error("unreachable after field cell index error", 0)
 end
 
+-- Assigned once the collision lifecycle helpers below exist; release paths run
+-- long after module load.
+local releaseMapCollision
+
 local function releaseAggregate(runtimeMap)
   if runtimeMap.released then
     return
@@ -181,6 +212,7 @@ local function releaseAggregate(runtimeMap)
   if runtimeMap.sceneRuntime then
     runtimeMap.sceneRuntime:release()
   end
+  releaseMapCollision(runtimeMap)
 end
 
 -- Shared structural validation for both semantic and full acquisition: the
@@ -211,17 +243,13 @@ local function checkWorldIdentity(record)
   end
 end
 
--- Shared generated field-record acquisition and validation for both
--- semantic and full paths: identity, event collections, field-use policy,
--- init scripts, transition environment, and the normalized render
--- environment. Visual realization never revalidates these.
----@param cacheFs CacheFs
+-- The validation half of the shared semantic acquisition, split from the load so
+-- an already parsed record only ever re-runs the checks a caller still owes.
+---@param fieldData table<string, unknown>
 ---@param record table<string, unknown>
 ---@param validateEvents boolean? whether to validate all event records synchronously; defaults to true
 ---@return table<string, unknown>
-local function loadSemanticFieldData(cacheFs, record, validateEvents)
-  local fieldData =
-    loadRequired(cacheFs, FieldMapDataCache.fieldPath(record.id), FieldErrors.FIELD_MAP_DATA_CACHE_MISSING)
+local function validateSemanticFieldData(fieldData, record, validateEvents)
   if fieldData.schema ~= FieldMapDataCache.FIELD_SCHEMA or fieldData.mapId ~= record.id then
     Errors.raise(
       FieldErrors.FIELD_MAP_DATA_CACHE_INVALID,
@@ -267,12 +295,26 @@ local function loadSemanticFieldData(cacheFs, record, validateEvents)
   return fieldData
 end
 
+-- The generated field record acquisition, split from its validation so an
+-- already parsed record only ever re-runs the checks a caller still owes.
+---@param cacheFs CacheFs
+---@param record table<string, unknown>
+---@param validateEvents boolean? whether to validate all event records synchronously; defaults to true
+---@return table<string, unknown>
+local function loadSemanticFieldData(cacheFs, record, validateEvents)
+  local fieldData =
+    loadRequired(cacheFs, FieldMapDataCache.fieldPath(record.id), FieldErrors.FIELD_MAP_DATA_CACHE_MISSING)
+  return validateSemanticFieldData(fieldData, record, validateEvents)
+end
+
 -- One runtime-owned render environment per runtime map: the outer table is
 -- fresh, while the immutable lighting, edge-color, and base-fog records
 -- are borrowed from validated generated data. Only live fog and
 -- fieldTimeSeconds are ever replaced; the generated record is never
 -- mutated. FieldRuntime advances fieldTimeSeconds from the host clock every
--- update, independently of presentation.
+-- update, independently of presentation. The actor-fog exemption stays
+-- absent until the Ecruteak mechanism installs its own map-local override,
+-- so ordinary billboards keep their source polygon flag.
 ---@param fieldData table<string, unknown>
 ---@return table<string, unknown>
 local function materializeRenderEnvironment(fieldData)
@@ -284,6 +326,8 @@ local function materializeRenderEnvironment(fieldData)
     baseWeatherId = assert(generated.weatherId, "render environment requires its base weather"),
     baseFog = baseFog,
     fog = baseFog,
+    actorFogEnabled = nil,
+    billboardDepthOffsetTiles = 0.5,
     fieldTimeSeconds = FieldLightProfile.DEFAULT_TIME_SECONDS,
   }
 end
@@ -297,33 +341,104 @@ local function requireTerrainSource(artifact, context)
   end
 end
 
--- Decode a collision asset into a runtime grid at a cell origin. Malformed
--- or missing generated collision data fails the load loudly -- a map with a
--- half-decoded grid must never move the player. `missingCode` names the
--- structured failure for the caller's artifact class.
-local function loadCollision(cacheFs, descriptor, missingCode, context)
-  local bytes = cacheFs:read(descriptor.file)
-  if type(bytes) ~= "string" then
-    Errors.raise(missingCode, "collision asset is unavailable", { path = descriptor.file, mapId = context.mapId })
+-- Dispose every collision wrapper one composed region owns, exactly once. A
+-- region composes its central cell plus every neighboring cell it loaded.
+---@param region table<string, unknown>?
+local function releaseRegionCollision(region)
+  if region == nil then
+    return
   end
-  ---@cast bytes string
-  local grid, decodeErr = CollisionGridAsset.decode(bytes, { mapId = context.mapId, path = descriptor.file })
-  if not grid then
-    error(decodeErr)
+  for _, cell in ipairs(region.cells or {}) do
+    local collision = cell.collision
+    if collision ~= nil and type(collision.dispose) == "function" then
+      collision:dispose()
+    end
   end
-  return CollisionGrid.new(grid, {
-    worldOriginX = context.worldOriginX or 0,
-    worldOriginZ = context.worldOriginZ or 0,
-  })
 end
 
----@param cacheFs CacheFs
+-- Dispose every collision wrapper a staged transaction acquired but has not
+-- yet transferred into a composed region, exactly once. Until a region owns
+-- them, this list is their only owner: dropping a wrapper from a suspended
+-- coroutine's locals would pin its source interest forever.
+---@param collisions table[]
+local function releaseAcquiredCollisions(collisions)
+  for index = #collisions, 1, -1 do
+    local collision = collisions[index]
+    collisions[index] = nil
+    if type(collision.dispose) == "function" then
+      collision:dispose()
+    end
+  end
+end
+
+-- Drop the transaction's claims on wrappers a composed region now owns. The
+-- region disposes them through its own cells, so transferring must never
+-- return their source interests here.
+---@param collisions table[]
+local function transferAcquiredCollisions(collisions)
+  for index = #collisions, 1, -1 do
+    collisions[index] = nil
+  end
+end
+
+-- Dispose the collision wrapper a runtime map owns outside a composed region.
+---@param runtimeMap table<string, unknown>
+function releaseMapCollision(runtimeMap)
+  releaseRegionCollision(runtimeMap.fieldRegion)
+  if runtimeMap.fieldRegion == nil and runtimeMap.collision ~= nil then
+    local collision = runtimeMap.collision
+    if type(collision.dispose) == "function" then
+      collision:dispose()
+    end
+  end
+end
+
+-- One collision wrapper over the resident compact bytes at a cell origin: the
+-- map borrows its source through the selected runtime, opens the compact view
+-- and keeps that interest until the wrapper is disposed. Malformed or missing
+-- generated collision data fails the load loudly -- a map with a half-decoded
+-- grid must never move the player -- and a failed open returns its staged
+-- source interest. `missingCode` names the structured failure for the caller's
+-- artifact class.
+---@param loader FieldMapLoader
+---@param descriptor { file: string }
+---@param missingCode string
+---@param context table<string, unknown>
+---@param acquired table[] owner list the wrapper registers with before returning
+---@return CollisionGrid
+local function loadCollision(loader, descriptor, missingCode, context, acquired)
+  local sourcePath = descriptor.file
+  local reference = loader.cacheFs:resolveAsset(sourcePath)
+  if reference == nil then
+    Errors.raise(missingCode, "collision asset is unavailable", { path = sourcePath, mapId = context.mapId })
+  end
+  local acquireSource =
+    assert(loader.acquireSource, "loading runtime collision requires the selected runtime's source acquirer")
+  ---@cast reference ResidentCache.BlobRef
+  local sourceLease = acquireSource(reference)
+  local view, openErr = CollisionGridAsset.open(sourceLease.value, { mapId = context.mapId, path = sourcePath })
+  if view == nil then
+    sourceLease:release()
+    error(openErr, 0)
+  end
+  local grid = CollisionGrid.new(view, {
+    worldOriginX = context.worldOriginX or 0,
+    worldOriginZ = context.worldOriginZ or 0,
+    sourceLease = sourceLease,
+  })
+  acquired[#acquired + 1] = grid
+  return grid
+end
+
+---@param loader FieldMapLoader
 ---@param scene table<string, unknown>
 ---@param centralCollision table<string, unknown>
 ---@param centralTerrain table<string, unknown>
 ---@param checkpoint fun()? cooperative yield invoked once per neighbor element when staging
+---@param acquired table[] owner list every acquired collision registers with
 ---@return table<string, unknown> composite region
-local function loadNeighborRegion(cacheFs, scene, centralCollision, centralTerrain, checkpoint)
+local function loadNeighborRegion(loader, scene, centralCollision, centralTerrain, checkpoint, acquired)
+  local cacheFs = loader.cacheFs
   local neighbors = {}
   for _, descriptor in ipairs(scene.neighbors) do
     if not descriptor.collision or not descriptor.terrain then
@@ -340,13 +455,14 @@ local function loadNeighborRegion(cacheFs, scene, centralCollision, centralTerra
       offsetTilesY = descriptor.offsetTilesY,
       offsetTilesZ = descriptor.offsetTilesZ,
     })
+    local collision = loadCollision(loader, descriptor.collision, FieldErrors.FIELD_MAP_NEIGHBOR_CACHE_MISSING, {
+      mapId = scene.mapId,
+    }, acquired)
     neighbors[#neighbors + 1] = {
       offsetTilesX = descriptor.offsetTilesX,
       offsetTilesY = descriptor.offsetTilesY,
       offsetTilesZ = descriptor.offsetTilesZ,
-      collision = loadCollision(cacheFs, descriptor.collision, FieldErrors.FIELD_MAP_NEIGHBOR_CACHE_MISSING, {
-        mapId = scene.mapId,
-      }),
+      collision = collision,
       terrain = TerrainSurface.new(terrainArtifact),
     }
     if checkpoint then
@@ -396,9 +512,19 @@ end
 ---@param collision table<string, unknown>
 ---@param originX integer
 ---@param originZ integer
----@param checkpoint fun()? cooperative yield invoked per building instance when staging
+---@param checkpoint fun()? cooperative yield per building instance when staging
+---@param doorMetaFor fun(modelKey: string): FieldMapLoader.DoorMetadata|false|nil memoized door metadata owner, nil when it cannot name the source
 ---@return MapProps
-local function buildMapProps(cacheFs, buildingInstances, fieldData, collision, originX, originZ, checkpoint)
+local function buildMapProps(
+  cacheFs,
+  buildingInstances,
+  fieldData,
+  collision,
+  originX,
+  originZ,
+  checkpoint,
+  doorMetaFor
+)
   local doorTiles = warpBearingDoorTiles(DoorTiles.fromGrid(collision), fieldData.events.warps, originX, originZ)
   if checkpoint then
     checkpoint()
@@ -408,8 +534,20 @@ local function buildMapProps(cacheFs, buildingInstances, fieldData, collision, o
   for _, inst in ipairs(buildingInstances) do
     local meta = doorMetaByModelKey[inst.modelKey]
     if meta == nil then
-      local desc = assert(cacheFs:loadLua(MapAssetCache.modelPath(inst.modelKey)), "missing model " .. inst.modelKey)
-      meta = ModelDoorMetadata.forDescriptor(desc) or false
+      -- The placement's raw model descriptor is read once per model across the
+      -- whole field (not once per cell), through the loader's source-identity
+      -- memo when it can name the installed bytes. A memoized "this model has
+      -- no door metadata" is a false record, not a miss.
+      local memoized = nil
+      if doorMetaFor ~= nil then
+        memoized = doorMetaFor(inst.modelKey)
+      end
+      if memoized ~= nil then
+        meta = memoized
+      else
+        local desc = assert(cacheFs:loadLua(MapAssetCache.modelPath(inst.modelKey)), "missing model " .. inst.modelKey)
+        meta = ModelDoorMetadata.forDescriptor(desc) or false
+      end
       doorMetaByModelKey[inst.modelKey] = meta
     end
     placements[#placements + 1] = {
@@ -464,9 +602,18 @@ function FieldMapLoader.new(cacheFs, world, options)
     neighborLoader = options.neighborLoader,
     sceneOptions = options.sceneOptions,
     assetPreparation = options.assetPreparation,
+    decoded = options.decoded,
+    acquireSource = options.acquireSource,
     imageAssets = options.imageAssets,
     derivedAssets = options.derivedAssets,
     fieldCellIndex = nil,
+    -- Immutable generated data retained by source identity: validated semantic
+    -- field records, and each building model's door metadata. Only generated
+    -- facts live here; live LogicalFieldMap/runtime state is never shared.
+    semanticMemo = {},
+    semanticMemoOrder = {},
+    doorMetaMemo = {},
+    doorMetaMemoOrder = {},
     entries = {},
     protectedMaps = {},
     clock = 0,
@@ -499,15 +646,176 @@ end
 -- world validation, the semantic derived-asset readiness edge, and the
 -- validated generated field record. Reads no scene, collision, terrain,
 -- model, presentation, or physical resource.
+--
+-- Parse reuse and closure readiness are separate facts. The memo proves which
+-- installed bytes this loader already parsed and validated; a logical field is
+-- a generated closure (map data, message bank, script member, audio banks), so
+-- only a logical acquisition that actually took the readiness edge records that
+-- the closure is installed for those bytes. A record seeded by the physical cell
+-- path therefore still pays the emergency edge once, and a later logical load
+-- reuses both facts.
 ---@param record table<string, unknown>
 ---@param validateEvents boolean? whether to validate all event records synchronously; defaults to true
 ---@return table<string, unknown>
 function FieldMapLoader:_acquireSemantic(record, validateEvents)
   checkWorldIdentity(record)
-  if self.derivedAssets then
+  local wantsEvents = validateEvents ~= false
+  local entry = self:_semanticMemoEntry(record)
+  if self.derivedAssets and (entry == nil or not entry.closureReady) then
     self.derivedAssets.ensureLogicalField(record.id)
+    if entry ~= nil then
+      entry.closureReady = true
+    end
   end
-  return loadSemanticFieldData(self.cacheFs, record, validateEvents ~= false)
+  local memoized = self:_memoizedSemantic(record, wantsEvents)
+  if memoized ~= nil then
+    return memoized
+  end
+  local fieldData = loadSemanticFieldData(self.cacheFs, record, wantsEvents)
+  self:_rememberSemantic(record, fieldData, wantsEvents, self.derivedAssets ~= nil)
+  return fieldData
+end
+
+-- The selected source identity of one generated member: the installed bytes the
+-- loader would read, never the logical path alone, so a mod replacement of the
+-- same member is a different identity. Nil when the reader cannot name them, in
+-- which case nothing is memoized.
+---@param path string
+---@return string?
+function FieldMapLoader:_assetSourceIdentity(path)
+  local resolve = self.cacheFs.resolveAsset
+  if type(resolve) ~= "function" then
+    return nil
+  end
+  local reference = self.cacheFs:resolveAsset(path)
+  if reference == nil or type(reference.contentId) ~= "string" then
+    return nil
+  end
+  return tostring(reference.sourceId) .. "\0" .. reference.contentId
+end
+
+---@param identity string
+---@param memo table<string, unknown>
+---@param order string[]
+---@param limit integer
+local function touchMemo(identity, memo, order, limit)
+  for index, existing in ipairs(order) do
+    if existing == identity then
+      table.remove(order, index)
+      break
+    end
+  end
+  order[#order + 1] = identity
+  while #order > limit do
+    memo[table.remove(order, 1)] = nil
+  end
+end
+
+-- The retained memo entry for one map's installed bytes and the identity it is
+-- keyed by, or nil when the reader cannot name the source or nothing was
+-- retained yet.
+---@param record table<string, unknown>
+---@return FieldMapLoader.SemanticMemoEntry?
+---@return string?
+function FieldMapLoader:_semanticMemoEntry(record)
+  local identity = self:_assetSourceIdentity(FieldMapDataCache.fieldPath(record.id))
+  if identity == nil then
+    return nil, nil
+  end
+  return self.semanticMemo[identity], identity
+end
+
+-- Validated semantic field data for one map when it is already retained for the
+-- installed bytes. An unvalidated retained record owes only its event check,
+-- which is a read-only walk, never a re-parse. The validated fact is published
+-- only after the check succeeds: a record that fails stays unvalidated, so a
+-- retry against the same malformed selected member fails again instead of
+-- being served as validated.
+---@param record table<string, unknown>
+---@param wantsEvents boolean
+---@return table<string, unknown>?
+function FieldMapLoader:_memoizedSemantic(record, wantsEvents)
+  local entry, identity = self:_semanticMemoEntry(record)
+  if entry == nil then
+    return nil
+  end
+  if wantsEvents and not entry.eventsValidated then
+    validateSemanticFieldData(entry.fieldData, record, true)
+    entry.eventsValidated = true
+  end
+  touchMemo(assert(identity), self.semanticMemo, self.semanticMemoOrder, SEMANTIC_MEMO_LIMIT)
+  return entry.fieldData
+end
+
+-- Publish the event-validation fact for already retained semantic bytes. The
+-- incremental logical-metadata path validates the same immutable record in
+-- chunks, so completing it is the same evidence a synchronous full validation
+-- gives; leaving it unrecorded would redo the whole walk on the next full load.
+---@param record table<string, unknown>
+function FieldMapLoader:_noteSemanticEventsValidated(record)
+  local entry = self:_semanticMemoEntry(record)
+  if entry ~= nil then
+    entry.eventsValidated = true
+  end
+end
+
+-- Validated semantic field data for one map header whose generated record is
+-- already installed, without taking any readiness edge: the memo, or one parse
+-- plus its structural validation. A physical cell's resolver uses this so
+-- staging a window never blocks on the transport and never re-parses a record
+-- another cell (or the map's own logical load) already validated.
+---@param record table<string, unknown>
+---@return table<string, unknown>
+function FieldMapLoader:_installedSemantic(record)
+  checkWorldIdentity(record)
+  local memoized = self:_memoizedSemantic(record, false)
+  if memoized ~= nil then
+    return memoized
+  end
+  local fieldData = loadSemanticFieldData(self.cacheFs, record, false)
+  self:_rememberSemantic(record, fieldData, false, false)
+  return fieldData
+end
+
+---@param record table<string, unknown>
+---@param fieldData table<string, unknown>
+---@param eventsValidated boolean
+---@param closureReady boolean the generated logical closure was admitted for these bytes
+function FieldMapLoader:_rememberSemantic(record, fieldData, eventsValidated, closureReady)
+  local identity = self:_assetSourceIdentity(FieldMapDataCache.fieldPath(record.id))
+  if identity == nil then
+    return
+  end
+  self.semanticMemo[identity] = {
+    fieldData = fieldData,
+    eventsValidated = eventsValidated,
+    closureReady = closureReady,
+  }
+  touchMemo(identity, self.semanticMemo, self.semanticMemoOrder, SEMANTIC_MEMO_LIMIT)
+end
+
+-- Door metadata of one building model, memoized by the installed descriptor's
+-- source identity. Nil when the reader cannot name the source, which keeps the
+-- caller on the direct read instead of memoizing something it cannot attribute.
+---@param modelKey string
+---@return FieldMapLoader.DoorMetadata|false|nil
+function FieldMapLoader:_doorMetaFor(modelKey)
+  local path = MapAssetCache.modelPath(modelKey)
+  local identity = self:_assetSourceIdentity(path)
+  if identity == nil then
+    return nil
+  end
+  local memoized = self.doorMetaMemo[identity]
+  if memoized ~= nil then
+    touchMemo(identity, self.doorMetaMemo, self.doorMetaMemoOrder, DOOR_META_MEMO_LIMIT)
+    return memoized
+  end
+  local desc = self.cacheFs:loadLua(path)
+  assert(desc, "missing model " .. modelKey)
+  local meta = ModelDoorMetadata.forDescriptor(desc) or false
+  self.doorMetaMemo[identity] = meta
+  touchMemo(identity, self.doorMetaMemo, self.doorMetaMemoOrder, DOOR_META_MEMO_LIMIT)
+  return meta
 end
 
 ---@param record table<string, unknown>
@@ -543,9 +851,11 @@ end
 -- Acquires the scene-free semantic map for logical residency: scripts,
 -- actors, zone identity, weather/audio selection, interactions, transition
 -- metadata, and world coordinates. Consults only the semantic readiness
--- edge, never the full visual one, and caches nothing: every call
--- reasserts readiness and builds a fresh semantic owner. The caller owns
--- reuse; the loader's entry cache holds fully realized maps only.
+-- edge, never the full visual one. The returned owner is always fresh; the
+-- validated generated bytes behind it may already be retained by the
+-- loader's semantic memo, which is what keeps a repeated acquisition from
+-- re-walking event validity. The loader's entry cache still holds fully
+-- realized maps only.
 ---@param idOrSymbol string|integer
 ---@return LogicalFieldMap
 function FieldMapLoader:loadLogical(idOrSymbol)
@@ -611,6 +921,7 @@ function FieldMapLoader:beginLogicalMetadata(idOrSymbol)
       )
     end
     if complete then
+      self._loader:_noteSemanticEventsValidated(assert(self._record))
       self._result = makeLogicalMap(assert(self._record), assert(self._fieldData))
       self._fieldData = nil
       self._ready = true
@@ -732,8 +1043,9 @@ end
 ---@param loader FieldMapLoader
 ---@param record table<string, unknown>
 ---@param checkpoint fun()? cooperative yield invoked after each material operation when staging
+---@param acquiredCollisions table[] owner list for every collision wrapper this transaction acquires
 ---@return table<string, unknown>
-local function prepareLoad(loader, record, checkpoint)
+local function prepareLoad(loader, record, checkpoint, acquiredCollisions)
   local fieldData = loader:_acquireSemantic(record)
   if checkpoint then
     checkpoint()
@@ -817,11 +1129,11 @@ local function prepareLoad(loader, record, checkpoint)
         { mapId = record.id }
       )
     end
-    centralCollision = loadCollision(loader.cacheFs, scene.collision, FieldErrors.FIELD_MAP_COLLISION_CACHE_MISSING, {
+    centralCollision = loadCollision(loader, scene.collision, FieldErrors.FIELD_MAP_COLLISION_CACHE_MISSING, {
       mapId = record.id,
       worldOriginX = scene.matrix.worldOriginX,
       worldOriginZ = scene.matrix.worldOriginZ,
-    })
+    }, acquiredCollisions)
     if checkpoint then
       checkpoint()
     end
@@ -832,7 +1144,10 @@ local function prepareLoad(loader, record, checkpoint)
       centralCollision,
       scene.matrix.worldOriginX,
       scene.matrix.worldOriginZ,
-      checkpoint
+      checkpoint,
+      function(modelKey)
+        return loader:_doorMetaFor(modelKey)
+      end
     )
   end
   return {
@@ -843,6 +1158,7 @@ local function prepareLoad(loader, record, checkpoint)
     terrainArtifact = terrainArtifact,
     centralCollision = centralCollision,
     mapProps = mapProps,
+    acquiredCollisions = acquiredCollisions,
   }
 end
 
@@ -871,7 +1187,12 @@ local function startScene(loader, ctx)
   if loader.sceneLoader == nil then
     return nil, nil
   end
-  local options = { mapProps = ctx.mapProps, assetPreparation = loader.assetPreparation }
+  local options = {
+    mapProps = ctx.mapProps,
+    assetPreparation = loader.assetPreparation,
+    decoded = loader.decoded,
+    acquireSource = loader.acquireSource,
+  }
   if loader.imageAssets ~= nil then
     options.imageAssets = loader.imageAssets
   end
@@ -899,6 +1220,9 @@ local function startNeighbor(loader, ctx)
   end
   local neighborOptions = {
     textureSrt = ctx.scene.terrainAnimations.textureSrt,
+    assetPreparation = loader.assetPreparation,
+    decoded = loader.decoded,
+    acquireSource = loader.acquireSource,
   }
   if loader.imageAssets ~= nil then
     neighborOptions.imageAssets = loader.imageAssets
@@ -929,6 +1253,9 @@ local function assembleComplete(loader, ctx, sceneRuntime, checkpoint, outerBox)
     if not physicalCells and loader.neighborLoader and #scene.neighbors > 0 and box.neighborRuntime == nil then
       local neighborOptions = {
         textureSrt = scene.terrainAnimations.textureSrt,
+        assetPreparation = loader.assetPreparation,
+        decoded = loader.decoded,
+        acquireSource = loader.acquireSource,
       }
       if loader.imageAssets ~= nil then
         neighborOptions.imageAssets = loader.imageAssets
@@ -945,7 +1272,13 @@ local function assembleComplete(loader, ctx, sceneRuntime, checkpoint, outerBox)
       if checkpoint then
         checkpoint()
       end
-      region = loadNeighborRegion(loader.cacheFs, scene, ctx.centralCollision, centralTerrain, checkpoint)
+      region =
+        loadNeighborRegion(loader, scene, ctx.centralCollision, centralTerrain, checkpoint, ctx.acquiredCollisions)
+      box.region = region
+      -- The composed region owns every grid through its cells from here on, so
+      -- the transaction's acquisitions are disarmed before publication can
+      -- fail for an unrelated reason.
+      transferAcquiredCollisions(ctx.acquiredCollisions)
     end
     local runtimeMap = {
       mapId = record.id,
@@ -1054,6 +1387,8 @@ local function assembleComplete(loader, ctx, sceneRuntime, checkpoint, outerBox)
       if sceneRuntime then
         sceneRuntime:release()
       end
+      releaseRegionCollision(box.region)
+      releaseAcquiredCollisions(ctx.acquiredCollisions)
       error(result, 0)
     end
     loader:_evict(record.id)
@@ -1084,6 +1419,7 @@ end
 ---@field _sceneRuntime FieldMapLoader.SceneRuntime?
 ---@field _neighborTask table<string, unknown>?
 ---@field _neighborRuntime table<string, unknown>?
+---@field _acquiredCollisions table[] collision wrappers this transaction owns until a region takes them
 ---@field _ready boolean
 ---@field _result table<string, unknown>?
 ---@field _failed unknown?
@@ -1132,30 +1468,32 @@ local function failStaged(task, err)
       neighborRuntime:release()
     end)
   end
+  releaseAcquiredCollisions(task._acquiredCollisions)
   task._failed = err
   error(err, 0)
 end
 
--- Completes one staged transaction: the scene and staged neighbor runtimes
--- move into the single assembly transaction so a failure releases each
--- exactly once, and the published resident map marks the task ready.
+-- Starts final assembly in the same cooperative driver shape as preparation.
+-- Scene and neighbor ownership moves into the driver box until the published
+-- runtime map takes it, so cancellation and failure keep one cleanup owner.
 ---@param task FieldMapLoader.StagedTask
-local function completeAssembly(task)
+local function beginAssemblyDriver(task)
   local sceneRuntime = task._sceneRuntime
-  task._sceneRuntime = nil
   local neighborRuntime = task._neighborRuntime
+  task._sceneRuntime = nil
   task._neighborRuntime = nil
-  local box = {}
-  if neighborRuntime ~= nil then
-    box.neighborRuntime = neighborRuntime
-  end
-  local okAssemble, mapOrErr = pcall(assembleComplete, task._loader, task._ctx, sceneRuntime, nil, box)
-  if not okAssemble then
-    task._failed = mapOrErr
-    error(mapOrErr, 0)
-  end
-  task._result = mapOrErr
-  task._ready = true
+  local box = { sceneRuntime = sceneRuntime, neighborRuntime = neighborRuntime }
+  local loader = assert(task._loader)
+  local ctx = assert(task._ctx)
+  local thread = coroutine.create(function()
+    local function checkpoint()
+      coroutine.yield(1)
+    end
+    local runtimeMap = assembleComplete(loader, ctx, sceneRuntime, checkpoint, box)
+    box.sceneRuntime = nil
+    return runtimeMap
+  end)
+  task._driver = { thread = thread, box = box }
 end
 
 -- Fails a headless driver task: releases task-owned partial runtimes
@@ -1166,6 +1504,8 @@ end
 ---@param err unknown
 local function failDriver(task, box, err)
   task._driver = nil
+  releaseRegionCollision(box.region)
+  box.region = nil
   if box.neighborRuntime ~= nil then
     local doomed = box.neighborRuntime
     box.neighborRuntime = nil
@@ -1180,19 +1520,50 @@ local function failDriver(task, box, err)
       doomed:release()
     end)
   end
+  if box.neighborTask ~= nil then
+    local doomed = box.neighborTask
+    box.neighborTask = nil
+    pcall(function()
+      doomed:release()
+    end)
+  end
+  if box.sceneTask ~= nil then
+    local doomed = box.sceneTask
+    box.sceneTask = nil
+    pcall(function()
+      doomed:release()
+    end)
+  end
+  releaseAcquiredCollisions(task._acquiredCollisions)
   task._failed = err
   error(err, 0)
 end
 
--- Resumes a lazy headless driver for at most maxWorkUnits cooperative
--- checkpoints. Each checkpoint reports exactly one consumed unit; the
--- driver publishes the resident entry only on its final return.
+-- Move a prepared context and its delegated builds out of the driver box.
+-- The staged task then owns them through the same advance/finish/release
+-- paths as a resident hit's collaborators.
+---@param task FieldMapLoader.StagedTask
+---@param box table<string, unknown>
+local function adoptDriver(task, box)
+  task._ctx = box.ctx
+  task._sceneTask = box.sceneTask
+  task._sceneRuntime = box.sceneRuntime
+  task._neighborTask = box.neighborTask
+  task._neighborRuntime = box.neighborRuntime
+  task._driver = nil
+end
+
+-- Resumes a lazy load driver for at most maxWorkUnits cooperative checkpoints.
+-- Each checkpoint reports one consumed unit; preparation may hand delegated
+-- builders to the staged task, while a fully synchronous composition publishes
+-- only on its final return.
 ---@param task FieldMapLoader.StagedTask
 ---@param maxWorkUnits integer
 ---@return integer consumed work units within the caller budget
 local function advanceDriver(task, maxWorkUnits)
   local driver = assert(task._driver)
   local thread = assert(driver.thread)
+  local box = driver.box
   local consumed = 0
   while consumed < maxWorkUnits do
     local ok, yielded = coroutine.resume(thread)
@@ -1200,33 +1571,43 @@ local function advanceDriver(task, maxWorkUnits)
       failDriver(task, driver.box, yielded)
     end
     if coroutine.status(thread) == "dead" then
-      task._result = assert(yielded, "headless load returned no runtime map")
-      task._ready = true
-      task._driver = nil
+      if box.ctx ~= nil then
+        adoptDriver(task, box)
+      else
+        task._result = assert(yielded, "staged load returned no runtime map")
+        task._ready = true
+        task._driver = nil
+      end
       break
     else
-      assert(yielded == 1, "headless load yielded an invalid work unit")
+      assert(yielded == 1, "staged load yielded an invalid work unit")
       consumed = consumed + 1
     end
   end
   return consumed
 end
 
--- Finishes a lazy headless driver synchronously: the same cooperative
--- transaction runs to completion with no budget cap.
+-- Finishes a lazy load driver synchronously: the same cooperative transaction
+-- runs to completion with no budget cap, handing off delegated builders when
+-- preparation completes.
 ---@param task FieldMapLoader.StagedTask
 local function finishDriver(task)
   local driver = assert(task._driver)
   local thread = assert(driver.thread)
+  local box = driver.box
   while task._driver ~= nil do
     local ok, yielded = coroutine.resume(thread)
     if not ok then
       failDriver(task, driver.box, yielded)
     end
     if coroutine.status(thread) == "dead" then
-      task._result = assert(yielded, "headless load returned no runtime map")
-      task._ready = true
-      task._driver = nil
+      if box.ctx ~= nil then
+        adoptDriver(task, box)
+      else
+        task._result = assert(yielded, "staged load returned no runtime map")
+        task._ready = true
+        task._driver = nil
+      end
     end
   end
 end
@@ -1296,14 +1677,13 @@ function StagedLoadTask:advance(workUnits)
   if self._sceneTask ~= nil or self._neighborTask ~= nil then
     return consumed
   end
-  -- Assembly is loader-owned work worth one unit: when the delegated
-  -- builds already consumed the whole budget, publication waits for
-  -- a later advance or a blocking finish instead of overspending.
+  -- Final assembly is its own cooperative stage. If delegated builds spent
+  -- the whole budget, publication waits for a later advance or blocking finish.
   if consumed >= workUnits then
     return consumed
   end
-  completeAssembly(self)
-  return consumed + 1
+  beginAssemblyDriver(self)
+  return consumed + advanceDriver(self, workUnits - consumed)
 end
 
 ---@return boolean
@@ -1333,7 +1713,8 @@ function StagedLoadTask:finish()
   if not self._ready then
     if self._driver ~= nil then
       finishDriver(self)
-    else
+    end
+    if not self._ready then
       if self._sceneTask ~= nil then
         local sceneTask = assert(self._sceneTask)
         local okFinish, runtimeOrErr = pcall(sceneTask.finish, sceneTask)
@@ -1352,7 +1733,8 @@ function StagedLoadTask:finish()
         end
         self._neighborRuntime = runtimeOrErr
       end
-      completeAssembly(self)
+      beginAssemblyDriver(self)
+      finishDriver(self)
     end
   end
   return self:takeResult()
@@ -1386,6 +1768,22 @@ function StagedLoadTask:release()
           doomed:release()
         end)
       end
+      releaseRegionCollision(box.region)
+      box.region = nil
+      if box.neighborTask ~= nil then
+        local doomed = box.neighborTask
+        box.neighborTask = nil
+        pcall(function()
+          doomed:release()
+        end)
+      end
+      if box.sceneTask ~= nil then
+        local doomed = box.sceneTask
+        box.sceneTask = nil
+        pcall(function()
+          doomed:release()
+        end)
+      end
     end
     if self._sceneTask ~= nil then
       local sceneTask = assert(self._sceneTask)
@@ -1415,23 +1813,32 @@ function StagedLoadTask:release()
         neighborRuntime:release()
       end)
     end
+    releaseAcquiredCollisions(self._acquiredCollisions)
   end
   self._result = nil
 end
 
--- Runs the lazy headless transaction inside its driver coroutine: the
--- same preparation and assembly the blocking path uses, with a yielding
--- checkpoint between material operations so advances stay budgeted.
+-- Runs the common lazy transaction inside its driver coroutine. Preparation
+-- and assembly yield between material operations. Once scene or neighbor
+-- builders exist, their resumable tasks move to the staged task owner; a
+-- fully synchronous composition completes in this same driver.
 ---@param loader FieldMapLoader
 ---@param record table<string, unknown>
 ---@param box table<string, unknown>
 ---@param checkpoint fun()
----@return table<string, unknown> runtimeMap
-local function runHeadlessDriver(loader, record, box, checkpoint)
-  local ctx = prepareLoad(loader, record, checkpoint)
+---@return table<string, unknown>?
+local function runLoadDriver(loader, record, box, checkpoint)
+  local ctx = prepareLoad(loader, record, checkpoint, box.acquiredCollisions)
   local sceneTask, sceneRuntime = startScene(loader, ctx)
-  assert(sceneTask == nil, "headless load started a scene build")
+  box.ctx = ctx
+  box.sceneTask = sceneTask
   box.sceneRuntime = sceneRuntime
+  local neighborTask = startNeighbor(loader, ctx)
+  box.neighborTask = neighborTask
+  if sceneTask ~= nil or neighborTask ~= nil then
+    return nil
+  end
+  box.ctx = nil
   local runtimeMap = assembleComplete(loader, ctx, sceneRuntime, checkpoint, box)
   box.sceneRuntime = nil
   return runtimeMap
@@ -1467,59 +1874,29 @@ function FieldMapLoader:beginLoad(idOrSymbol)
     function task:release() end
     return task
   end
-  -- Without presentation collaborators the miss transaction stays lazy:
-  -- only the in-memory structural record resolves here, and generated
-  -- field/scene/collision/terrain materialization waits for a
-  -- positive-budget advance (or a blocking finish) of the returned task.
-  -- With presentation collaborators the transaction keeps its existing
-  -- eager preparation and staged scene-task shape.
-  if self.sceneLoader == nil and self.neighborLoader == nil then
-    local box = {}
-    local loaderSelf = self
-    local recordForDriver = record
-    local thread = coroutine.create(function()
-      local function checkpoint()
-        coroutine.yield(1)
-      end
-      return runHeadlessDriver(loaderSelf, recordForDriver, box, checkpoint)
-    end)
-    return setmetatable({
-      _loader = self,
-      _ctx = nil,
-      _sceneTask = nil,
-      _sceneRuntime = nil,
-      _driver = { thread = thread, box = box },
-      _ready = false,
-      _result = nil,
-      _failed = nil,
-      _released = false,
-      _transferred = false,
-    }, StagedLoadTask)
-  end
-  local ctx = prepareLoad(self, record)
-  local sceneTask, sceneRuntime = startScene(self, ctx)
-  local okNeighbor, neighborTaskOrErr = pcall(startNeighbor, self, ctx)
-  if not okNeighbor then
-    if sceneTask ~= nil then
-      pcall(function()
-        sceneTask:release()
-      end)
-    elseif sceneRuntime ~= nil then
-      pcall(function()
-        sceneRuntime:release()
-      end)
+  -- Every miss is lazy: beginning resolves only the in-memory structural
+  -- record. A positive-budget advance performs preparation, starts any
+  -- presentation builders, and drives the single publication transaction.
+  -- The acquisition list is created before the driver can acquire anything and
+  -- stays on the task, so cancellation owns every wrapper even while the
+  -- driver coroutine is suspended between checkpoints.
+  local box = { acquiredCollisions = {} }
+  local loaderSelf = self
+  local thread = coroutine.create(function()
+    local function checkpoint()
+      coroutine.yield(1)
     end
-    error(neighborTaskOrErr, 0)
-  end
-  local neighborTask = neighborTaskOrErr
+    return runLoadDriver(loaderSelf, record, box, checkpoint)
+  end)
   return setmetatable({
     _loader = self,
-    _ctx = ctx,
-    _sceneTask = sceneTask,
-    _sceneRuntime = sceneRuntime,
-    _neighborTask = neighborTask,
+    _ctx = nil,
+    _sceneTask = nil,
+    _sceneRuntime = nil,
+    _neighborTask = nil,
     _neighborRuntime = nil,
-    _driver = nil,
+    _acquiredCollisions = box.acquiredCollisions,
+    _driver = { thread = thread, box = box },
     _ready = false,
     _result = nil,
     _failed = nil,
@@ -1900,6 +2277,8 @@ local function physicalCoverageOptions(loader, runtimeMap, position)
       end
     end
     merged.assetPreparation = loader.assetPreparation
+    merged.decoded = loader.decoded
+    merged.acquireSource = loader.acquireSource
     sceneOptions = merged
   end
   -- The session image owner rides the same scene options as the worker
@@ -1928,10 +2307,28 @@ local function physicalCoverageOptions(loader, runtimeMap, position)
       return nil
     end
     local cellRecord = worldRecord(mapLoader.world, cell.mapHeaderId)
-    local fieldData = loadSemanticFieldData(mapLoader.cacheFs, cellRecord)
+    local fieldData = mapLoader:_installedSemantic(cellRecord)
     local origin = assert(runtime.origin, "physical cell origin is missing")
-    return buildMapProps(mapLoader.cacheFs, cell.buildingInstances, fieldData, runtime.collision, origin.x, origin.z)
+    return buildMapProps(
+      mapLoader.cacheFs,
+      cell.buildingInstances,
+      fieldData,
+      runtime.collision,
+      origin.x,
+      origin.z,
+      nil,
+      function(modelKey)
+        return mapLoader:_doorMetaFor(modelKey)
+      end
+    )
   end
+  -- One live mesh group per physical coverage: every staged and ordinary
+  -- cell task in this coverage rides the same group, so equal geometry
+  -- resolves to one live Mesh until its last owning cell releases it. The
+  -- group is reachable only through this closure's cell options and pools;
+  -- it is never attached to the logical map, the selected runtime, or
+  -- saved data, and a new coverage allocates a new group.
+  local meshGroup = { entries = {} }
   local function cellOptions(runtime)
     local options = {}
     if sceneOptions then
@@ -1940,6 +2337,7 @@ local function physicalCoverageOptions(loader, runtimeMap, position)
       end
     end
     options.mapProps = runtime.mapProps
+    options.meshGroup = meshGroup
     return options
   end
   if loader.sceneLoader and loader.sceneLoader.beginCell then
@@ -1957,6 +2355,19 @@ local function physicalCoverageOptions(loader, runtimeMap, position)
     cacheFs = loader.cacheFs,
     index = fieldCellIndex,
     matrixMemberId = matrixMemberId,
+    -- Physical cells borrow their compact collision through the same selected
+    -- runtime as the logical map, so one source interest per live cell owner.
+    acquireSource = loader.acquireSource,
+    -- The staged collision phase borrows cooperatively through this queue
+    -- when it offers the selected request/take adapter; explicitly
+    -- synchronous initialization keeps the blocking acquirer above.
+    sourceQueue = (function()
+      local queue = loader.assetPreparation
+      if type(queue) == "table" and type(queue.requestSource) == "function" then
+        return queue
+      end
+      return nil
+    end)(),
     anchorX = math.floor(position.fieldX / 32),
     anchorZ = math.floor(position.fieldZ / 32),
     mapPropsFactory = mapPropsFactory,
@@ -2118,6 +2529,8 @@ function FieldMapLoader:release()
     releaseAggregate(entry.runtimeMap)
   end
   self.entries, self.protectedMaps = {}, {}
+  self.semanticMemo, self.semanticMemoOrder = {}, {}
+  self.doorMetaMemo, self.doorMetaMemoOrder = {}, {}
 end
 
 return FieldMapLoader

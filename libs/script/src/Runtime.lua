@@ -224,6 +224,7 @@ local function requireService(run, name)
       { scriptId = run.instance.scriptId }
     )
   end
+  ---@cast service -nil
   return service
 end
 
@@ -524,7 +525,7 @@ local function handleCallCommon(node, run)
 end
 
 local function handleSetFlag(node, run)
-  local flagId = semanticsFor(run).resolveIdOperand(node.flag, run)
+  local flagId = semanticsFor(run).evaluateValue(node.flag, run)
   run.services.world:setFlag(flagId)
   if run.services.actors and run.services.actors.syncPresence then
     run.services.actors:syncPresence()
@@ -533,7 +534,7 @@ local function handleSetFlag(node, run)
 end
 
 local function handleClearFlag(node, run)
-  local flagId = semanticsFor(run).resolveIdOperand(node.flag, run)
+  local flagId = semanticsFor(run).evaluateValue(node.flag, run)
   run.services.world:clearFlag(flagId)
   if run.services.actors and run.services.actors.syncPresence then
     run.services.actors:syncPresence()
@@ -1299,18 +1300,32 @@ local function handleBagGetQuantity(node, run)
   return Runtime.OUTCOME_CONTINUE
 end
 
-local function handlePartySelect(_, run)
+local function handlePartySelect(node, run)
   requireForeground(run, "party_select")
   monsFor(run)
-  -- The source selection context (PARTY_MENU_CONTEXT_3): every occupied
-  -- slot is eligible and B cancels. The completed slot parks on the
-  -- script instance for the companion result node; no game variable is
+  -- The source selection policy names the concrete party-menu context: the
+  -- ordinary occupied-slot pick (PARTY_MENU_CONTEXT_3) or the Day Care store
+  -- context, where every occupied slot is eligible, B cancels, and the
+  -- completed action tells Store from Summary. The completed slot parks on
+  -- the script instance for the companion result node; no game variable is
   -- touched here.
+  local policy = node.policy or "occupied"
+  local initialSlot = 0
+  if node.initialSlot ~= nil then
+    initialSlot = evalField(node, run, "initialSlot")
+    if type(initialSlot) ~= "number" or initialSlot % 1 ~= 0 or initialSlot < 0 or initialSlot > 5 then
+      Errors.raise(
+        ScriptErrors.SCRIPT_INVALID_REFERENCE,
+        "party selection opening slot must be a party position",
+        { scriptId = run.instance.scriptId, slot = initialSlot }
+      )
+    end
+  end
   return blockOnTask(run, "party_select", {
     request = {
       mode = "select",
-      initialSlot = 0,
-      eligibility = { policy = "occupied" },
+      initialSlot = initialSlot,
+      eligibility = { policy = policy },
       allowCancel = true,
     },
   })
@@ -1320,7 +1335,8 @@ local function handlePartySelectResult(node, run)
   -- The instance-scoped handoff the selection task parked: a completed
   -- zero-based slot or the source cancellation value. Anything else means
   -- the result command ran without its launch, and raw args sentinels
-  -- never reach script variables.
+  -- never reach script variables. The Day Care context also reports the
+  -- source action, which the task parks beside the slot.
   local value = run.instance.locals.__party_selection
   if type(value) ~= "number" or value % 1 ~= 0 or (value > 5 and value ~= 255) or value < 0 then
     Errors.raise(
@@ -1329,7 +1345,19 @@ local function handlePartySelectResult(node, run)
       { scriptId = run.instance.scriptId, value = value }
     )
   end
-  semanticsFor(run).writeRef(node.result, value, run)
+  local semantics = semanticsFor(run)
+  semantics.writeRef(node.result, value, run)
+  if node.action ~= nil then
+    local action = run.instance.locals.__party_selection_action
+    if action ~= 0 and action ~= 1 then
+      Errors.raise(
+        ScriptErrors.SCRIPT_INVALID_REFERENCE,
+        "party selection holds no completed action",
+        { scriptId = run.instance.scriptId, action = action }
+      )
+    end
+    semantics.writeRef(node.action, action, run)
+  end
   return Runtime.OUTCOME_CONTINUE
 end
 
@@ -1388,32 +1416,28 @@ do
     return blockOnTask(run, "battle", spec, node.result)
   end
 
-  -- Outcome words the host may report, mapped per read context to the
-  -- script-visible code. An unrecorded battle reads back not-won (the
+  -- HGSS outcome words live behind the injected game semantics: the generic
+  -- interpreter only dispatches, evaluates the selected authority, writes
+  -- back and yields. An unrecorded battle reads back not-won (the
   -- zero-initialized result), never a guessed victory.
-  local battleWonWords = { win = true }
-  local battleWonOrCaughtWords = { win = true, capture = true }
-
   local function handleBattleResult(node, run)
     local host = battleHostFor(run)
     assert(host ~= nil, "the host check carries the battle host")
-    local latest = host:lastBattleResult()
-    local code = 0
-    if latest ~= nil then
-      assert(type(latest) == "table", "battle results stay records")
-      local words = node.context == "static_wild_won_or_caught" and battleWonOrCaughtWords or battleWonWords
-      if type(latest.result) ~= "string" then
-        Errors.raise(
-          ScriptErrors.SCRIPT_INVALID_REFERENCE,
-          "battle results report an outcome word",
-          { scriptId = run.instance.scriptId }
-        )
-      end
-      if words[latest.result] == true then
-        code = 1
-      end
+    local semantics = semanticsFor(run)
+    if type(semantics.evaluateBattleResult) ~= "function" then
+      Errors.raise(
+        ScriptErrors.SCRIPT_SERVICE_MISSING,
+        "battle result semantics are unavailable",
+        { scriptId = run.instance.scriptId }
+      )
     end
-    semanticsFor(run).writeRef(node.result, code, run)
+    local latest = host:lastBattleResult()
+    local code, shouldYield = semantics.evaluateBattleResult(node, latest, run)
+    semantics.writeRef(node.result, code, run)
+    -- The source queries return TRUE, so the script resumes one tick later.
+    if shouldYield == true then
+      return Runtime.OUTCOME_YIELD_TICK
+    end
     return Runtime.OUTCOME_CONTINUE
   end
 
@@ -1439,6 +1463,7 @@ end
 ---@field recallToPlayer fun(self: RuntimeFollowingMon): boolean
 ---@field isNextToPlayer fun(self: RuntimeFollowingMon): boolean
 ---@field isInactiveOrVisible fun(self: RuntimeFollowingMon): boolean
+---@field hopIntoBall fun(self: RuntimeFollowingMon): boolean
 ---@field isEventTrigger fun(self: RuntimeFollowingMon, kind: string, param: unknown): boolean
 
 do
@@ -1512,6 +1537,11 @@ do
     return Runtime.OUTCOME_CONTINUE
   end
 
+  local function handleFollowerHopIntoBall(_, run)
+    followingMonFor(run):hopIntoBall()
+    return Runtime.OUTCOME_YIELD_TICK
+  end
+
   local function handleFollowerRecall(_, run)
     return blockOnTask(run, "follower_recall", {})
   end
@@ -1557,12 +1587,12 @@ do
   end
 
   ---@class RuntimeFieldMoveCue
-  ---@field startCutIn fun(self: RuntimeFieldMoveCue, partySlot: integer)
-  ---@field startFollowerGesture fun(self: RuntimeFieldMoveCue, gesture: string, a: integer?, b: integer?)
-  ---@field startEffect fun(self: RuntimeFieldMoveCue, effect: integer, onFinished: fun())
-  ---@field startEmoteMark fun(self: RuntimeFieldMoveCue, onFollower: boolean)
+  ---@field startCutIn fun(self: RuntimeFieldMoveCue, partySlot: integer, variant: string?): integer
+  ---@field startFollowerGesture fun(self: RuntimeFieldMoveCue, gesture: string, a: integer?, b: integer?): integer
+  ---@field startEmoteMark fun(self: RuntimeFieldMoveCue, onFollower: boolean, onFinished: fun()?): integer
   ---@field addFollowerMood fun(self: RuntimeFieldMoveCue, amount: integer)
-  ---@field isBlockingCueFinished fun(self: RuntimeFieldMoveCue): boolean
+  ---@field isBlockingCueFinished fun(self: RuntimeFieldMoveCue, id: integer?): boolean
+  ---@field cancelBlockingCue fun(self: RuntimeFieldMoveCue, id: integer): boolean
 
   ---@param run table<string, unknown>
   ---@return RuntimeFieldMoveCue
@@ -1572,32 +1602,34 @@ do
 
   -- The cut-in and follower gestures are blocking cues: the script resumes
   -- once the cue service reports the started cue finished.
-  local function continueWhenCueFinished(run)
-    if cueFor(run):isBlockingCueFinished() then
+  local function continueWhenCueFinished(run, id)
+    if cueFor(run):isBlockingCueFinished(id) then
       return Runtime.OUTCOME_CONTINUE
     end
-    return blockOnTask(run, "field_move_cue_wait", {})
+    return blockOnTask(run, "field_move_cue_wait", { id = id })
   end
 
   local function handleFieldMoveCutIn(node, run)
-    cueFor(run):startCutIn(semanticsFor(run).evaluateValue(node.slot, run))
-    return continueWhenCueFinished(run)
+    local id = cueFor(run):startCutIn(semanticsFor(run).evaluateValue(node.slot, run))
+    return continueWhenCueFinished(run, id)
   end
 
   local function handleFieldMoveEffect(node, run)
     assert(node.done.value == "var", "field-move effect completes a variable")
-    local world = requireService(run, "world") --[[@as { setVar: fun(self: table, id: unknown, value: unknown) }]]
-    local id = node.done.id
-    world:setVar(id, 0)
-    cueFor(run):startEffect(node.effect, function()
-      world:setVar(id, 1)
-    end)
+    local scheduler = assert(run.scheduler, "field-move effects need their script scheduler") --[[@as Scheduler]]
+    scheduler:createTask(
+      "field_move_effect_wait",
+      { effect = node.effect, doneVariable = node.done.id },
+      run.instance,
+      run.tick,
+      run.input
+    )
     return Runtime.OUTCOME_CONTINUE
   end
 
   local function handleFollowerGesture(node, run)
-    cueFor(run):startFollowerGesture(node.gesture, node.a, node.b)
-    return continueWhenCueFinished(run)
+    local id = cueFor(run):startFollowerGesture(node.gesture, node.a, node.b)
+    return continueWhenCueFinished(run, id)
   end
 
   local function handleFollowerAddMood(node, run)
@@ -1637,16 +1669,23 @@ do
     local semantics = semanticsFor(run)
     local followerUsing = semantics.evaluateValue(node.followerUsing, run) ~= 0
     local result = aftermathFor(run):rockSmash(followerUsing)
-    local found = result.kind == "item"
-    semantics.writeRef(node.found, found and 1 or 0, run)
-    semantics.writeRef(node.item, found and result.item or 0, run)
     if result.kind == "battle" then
+      semantics.writeRef(node.found, 0, run)
+      semantics.writeRef(node.item, 0, run)
       return blockOnAftermathBattle(result, run)
     end
-    if found then
-      cueFor(run):startEmoteMark(followerUsing)
-      return continueWhenCueFinished(run)
+    if result.kind == "item_pending" then
+      semantics.writeRef(node.found, 0, run)
+      semantics.writeRef(node.item, 0, run)
+      local id = cueFor(run):startEmoteMark(followerUsing, function()
+        local item = result.complete()
+        semantics.writeRef(node.found, 1, run)
+        semantics.writeRef(node.item, item.item, run)
+      end)
+      return continueWhenCueFinished(run, id)
     end
+    semantics.writeRef(node.found, 0, run)
+    semantics.writeRef(node.item, 0, run)
     return Runtime.OUTCOME_CONTINUE
   end
 
@@ -1661,10 +1700,31 @@ do
 
   local function handleSweetScent(node, run)
     requireForeground(run, "sweet_scent")
-    return blockOnTask(run, "sweet_scent", {}, node.result)
+    local args = {}
+    if node.slot ~= nil then
+      args.slot = semanticsFor(run).evaluateValue(node.slot, run)
+    end
+    return blockOnTask(run, "sweet_scent", args, node.result)
+  end
+
+  local function handleIceBlockPush(_, run)
+    requireForeground(run, "ice_block_push")
+    return blockOnTask(run, "ice_block_push", {})
+  end
+
+  local function handleFishing(node, run)
+    requireForeground(run, "fishing")
+    if node.stage == "cast" then
+      assert(type(node.rod) == "string" and node.result ~= nil, "a fishing cast names its rod and result")
+      return blockOnTask(run, "fishing", { stage = "cast", rod = node.rod }, node.result)
+    end
+    assert(node.stage == "put_away", "fishing stages are cast and put_away")
+    return blockOnTask(run, "fishing", { stage = "put_away" })
   end
 
   HANDLERS.sweet_scent = handleSweetScent
+  HANDLERS.ice_block_push = handleIceBlockPush
+  HANDLERS.fishing = handleFishing
   HANDLERS.rock_smash_item_check = handleRockSmashItemCheck
   HANDLERS.try_headbutt_encounter = handleTryHeadbuttEncounter
   HANDLERS.field_move_cut_in = handleFieldMoveCutIn
@@ -1682,6 +1742,7 @@ do
   HANDLERS.follower_reposition = handleFollowerReposition
   HANDLERS.follower_is_event_trigger = handleFollowerIsEventTrigger
   HANDLERS.follower_transition = handleFollowerTransition
+  HANDLERS.follower_hop_into_ball = handleFollowerHopIntoBall
   HANDLERS.follower_recall = handleFollowerRecall
   HANDLERS.follower_move_to_player = handleFollowerMoveToPlayer
   HANDLERS.game_version = handleGameVersion
@@ -1806,8 +1867,14 @@ local function handleShowObject(node, run)
 end
 
 local function handleHideObject(node, run)
-  local actorId = semanticsFor(run).requireActor(node.actor, run)
-  run.services.actors:remove(actorId)
+  -- ScrCmd_HidePerson removes the object carrying that map-local identity. The
+  -- source routinely sets the object's own hide flag first, which already
+  -- retires the live object, so an absent target is the native no-op that the
+  -- explicit remove tolerates rather than a fault.
+  local actorId = semanticsFor(run).findActor(node.actor, run)
+  if actorId ~= nil and run.services.actors:exists(actorId) then
+    run.services.actors:remove(actorId)
+  end
   return Runtime.OUTCOME_CONTINUE
 end
 
@@ -1831,14 +1898,30 @@ local function handleSetObjectPosition(node, run)
   return Runtime.OUTCOME_CONTINUE
 end
 
--- Source SetObjectFacing (341) and SetObjectFacingAndUpdateDraw (344) share
--- this handler: the actor manager's facing is the orientation its draw path
--- samples every frame, so the facing write already updates the drawn
--- orientation in the same tick. There is no separate draw request to perform.
+-- Source SetObjectFacing (341) writes the map object's default facing
+-- (Field_SetEventDefaultDirection): the event template, never the live
+-- actor. Source SetObjectFacingAndUpdateDraw (344) and the authored
+-- set_object_facing operation turn the live actor immediately: they assert
+-- the object exists and update its current facing/draw. One handler
+-- dispatches on the node operation so the module stays under LuaJIT's
+-- 200-local ceiling: the default writer never turns a live actor early,
+-- and the immediate writer never stages a future default.
 local function handleSetObjectFacing(node, run)
   local semantics = semanticsFor(run)
+  local direction = semantics.decodeDirection(semantics.evaluateValue(node.direction, run), run)
+  if node.op == "set_object_default_facing" then
+    local mapIndex = semantics.evaluateMapIndex(node.actor, run)
+    if run.services.actors:setEventDefaultFacing(mapIndex, direction) then
+      return Runtime.OUTCOME_CONTINUE
+    end
+    Errors.raise(
+      ScriptErrors.SCRIPT_ACTOR_NOT_FOUND,
+      "map object index " .. tostring(mapIndex) .. " does not resolve in the current map",
+      { scriptId = run.instance.scriptId, mapIndex = mapIndex }
+    )
+  end
   local actorId = semantics.requireActor(node.actor, run)
-  run.services.actors:setFacing(actorId, semantics.decodeDirection(semantics.evaluateValue(node.direction, run), run))
+  run.services.actors:setFacing(actorId, direction)
   return Runtime.OUTCOME_CONTINUE
 end
 
@@ -1891,6 +1974,253 @@ function HANDLERS.floor_window_show(node, run)
   return Runtime.OUTCOME_CONTINUE
 end
 
+-- The gym mechanism family. The init command installs one closed source kind
+-- and returns in its own tick, exactly like the source FALSE return; every
+-- ride and switch command hands its evaluated source operands to the one
+-- registered mechanism task and blocks until the transport or sound settled.
+function HANDLERS.gym_init(node, run)
+  requireService(run, "gymMechanism"):initialize(node.kind)
+  return Runtime.OUTCOME_CONTINUE
+end
+
+function HANDLERS.gym_elevator(_, run)
+  requireService(run, "gymMechanism")
+  return blockOnTask(run, "gym_mechanism", { action = "elevator" })
+end
+
+function HANDLERS.gym_spinarak(node, run)
+  requireService(run, "gymMechanism")
+  return blockOnTask(run, "gym_mechanism", { action = "spinarak", selector = node.selector })
+end
+
+function HANDLERS.gym_switch(node, run)
+  requireService(run, "gymMechanism")
+  return blockOnTask(run, "gym_mechanism", { action = "switch", switchNumber = node.switchNumber })
+end
+
+-- The Ecruteak candle commands. Binding and unbinding are same-tick calls on
+-- the mechanism, and the extinguish command blocks on the source shrink task.
+-- The source reads its trainer attribute from the script environment, so the
+-- interacted actor this frame carries the last-interacted selector through.
+function HANDLERS.gym_candle_bind(_, run)
+  requireService(run, "gymMechanism"):bindCandle()
+  return Runtime.OUTCOME_CONTINUE
+end
+
+function HANDLERS.gym_candle_unbind(_, run)
+  requireService(run, "gymMechanism"):unbindCandle()
+  return Runtime.OUTCOME_CONTINUE
+end
+
+function HANDLERS.gym_candle_extinguish(node, run)
+  requireService(run, "gymMechanism")
+  local trigger = run.instance.trigger
+  local lastInteractedActor = type(trigger) == "table" and trigger.selfActor or nil
+  return blockOnTask(run, "gym_mechanism", {
+    action = "candle_extinguish",
+    useLastInteracted = node.useLastInteracted ~= 0,
+    lastInteractedActor = lastInteractedActor,
+  })
+end
+
+-- The native trainer engagement family. Slot indices, trainer identities and
+-- message kinds evaluate before any output is written; the one trainer
+-- engagement service owns the engagement slots, the source approach state and
+-- the trainer catalog lookups. Queries answer in their own tick, the approach
+-- start returns in its own tick, the approach poll yields exactly one source
+-- tick, and the field message blocks only until its print completes.
+--
+-- The source reads the running script's own trainer identity, message
+-- parameters and double mark from the script environment its launch carried,
+-- so those handlers hand the detached launch trigger to the service instead
+-- of an operand.
+do
+  local function trainerFor(run)
+    return requireService(run, "trainerEncounter")
+  end
+
+  local function triggerFor(run)
+    return run.instance.trigger
+  end
+
+  local function handleTrainerApproachStart(node, run)
+    requireForeground(run, "trainer_approach_start")
+    trainerFor(run):startApproach(semanticsFor(run).evaluateValue(node.index, run))
+    return Runtime.OUTCOME_CONTINUE
+  end
+
+  local function handleTrainerApproachStep(node, run)
+    requireForeground(run, "trainer_approach_step")
+    local index = semanticsFor(run).evaluateValue(node.index, run)
+    semanticsFor(run).writeRef(node.result, trainerFor(run):stepApproach(index), run)
+    return Runtime.OUTCOME_YIELD_TICK
+  end
+
+  local function handleTrainerEncounterType(node, run)
+    semanticsFor(run).writeRef(node.result, trainerFor(run):encounterType(), run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+
+  local function handleTrainerEngagementNumber(node, run)
+    local index = semanticsFor(run).evaluateValue(node.index, run)
+    semanticsFor(run).writeRef(node.result, trainerFor(run):engagementTrainer(index), run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+
+  local function handleTrainerActiveNumber(node, run)
+    semanticsFor(run).writeRef(node.result, trainerFor(run):activeTrainerNumber(triggerFor(run)), run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+
+  -- The source trainer message prints the pair's field speech with the
+  -- print-only native wait. A missing pair has no readable speech, so the
+  -- command spends its own tick without a print.
+  local function handleTrainerMessage(node, run)
+    requireForeground(run, "trainer_message")
+    local semantics = semanticsFor(run)
+    local trainer = semantics.evaluateValue(node.trainer, run)
+    local kind = semantics.evaluateValue(node.kind, run)
+    local location = trainerFor(run):fieldMessage(trainer, kind)
+    if location == nil then
+      return Runtime.OUTCOME_YIELD_TICK
+    end
+    local message = { message = "external", bank = location.bank, id = location.id }
+    return blockOnTask(run, "dialogue", {
+      node = { op = "message", message = message, bindings = node.bindings },
+    })
+  end
+
+  local function writeMessageParams(node, run, params)
+    local semantics = semanticsFor(run)
+    semantics.writeRef(node.intro, params.intro, run)
+    semantics.writeRef(node.after, params.after, run)
+    semantics.writeRef(node.shortIntro, params.shortIntro, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+
+  local function handleTrainerMessageParams(node, run)
+    writeMessageParams(node, run, trainerFor(run):messageParams(triggerFor(run), false))
+    return Runtime.OUTCOME_CONTINUE
+  end
+
+  local function handleTrainerRematchMessageParams(node, run)
+    writeMessageParams(node, run, trainerFor(run):messageParams(triggerFor(run), true))
+    return Runtime.OUTCOME_CONTINUE
+  end
+
+  local function handleTrainerIsDouble(node, run)
+    local isDouble = trainerFor(run):isDoubleTrainer(triggerFor(run))
+    semanticsFor(run).writeRef(node.result, isDouble and 1 or 0, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+
+  local function handleTrainerEncounterMusic(node, run)
+    local trainer = semanticsFor(run).evaluateValue(node.trainer, run)
+    requireForeground(run, "trainer_encounter_music")
+    requireService(run, "audio"):pauseMusicAndPlay(trainerFor(run):encounterMusic(trainer))
+    return Runtime.OUTCOME_YIELD_TICK
+  end
+
+  local function handlePartyCanDoubleBattle(node, run)
+    semanticsFor(run).writeRef(node.result, monsFor(run):countAliveMons() >= 2 and 1 or 0, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+
+  local function handleTrainerLastTalkedMovement(_, run)
+    requireForeground(run, "trainer_last_talked_movement")
+    trainerFor(run):lastTalkedMovement(triggerFor(run))
+    return Runtime.OUTCOME_CONTINUE
+  end
+
+  local function handleObjectMovementType(node, run)
+    local semantics = semanticsFor(run)
+    local actorId = semantics.requireActor(node.actor, run)
+    semantics.writeRef(node.result, trainerFor(run):movementSelector(actorId), run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+
+  HANDLERS.trainer_approach_start = handleTrainerApproachStart
+  HANDLERS.trainer_approach_step = handleTrainerApproachStep
+  HANDLERS.trainer_encounter_type = handleTrainerEncounterType
+  HANDLERS.trainer_engagement_number = handleTrainerEngagementNumber
+  HANDLERS.trainer_active_number = handleTrainerActiveNumber
+  HANDLERS.trainer_message = handleTrainerMessage
+  HANDLERS.trainer_message_params = handleTrainerMessageParams
+  HANDLERS.trainer_rematch_message_params = handleTrainerRematchMessageParams
+  HANDLERS.trainer_is_double = handleTrainerIsDouble
+  HANDLERS.trainer_encounter_music = handleTrainerEncounterMusic
+  HANDLERS.party_can_double_battle = handlePartyCanDoubleBattle
+  HANDLERS.trainer_last_talked_movement = handleTrainerLastTalkedMovement
+  HANDLERS.object_movement_type = handleObjectMovementType
+end
+
+-- The Cianwood winch answers its own output variable with the source boolean:
+-- the task carries the completed write, so the value lands before the next
+-- command runs.
+function HANDLERS.gym_winch(node, run)
+  requireService(run, "gymMechanism")
+  return blockOnTask(run, "gym_mechanism", { action = "winch" }, node.result)
+end
+
+-- The Rocket hideout's own source commands. The trap effect and the alarm are
+-- blocking native animations: they hand their evaluated source kind to the one
+-- registered effect owner through the shared native-action task and block until
+-- the trap clips and sound or the two alarm pulses and siren finished. The
+-- powered prop projection, the map event key write and the costume commands
+-- settle in their own tick. None of them touches the avatar: the source changes
+-- the costume flag only, and the authored avatar commands stay the sole
+-- appearance authority.
+function HANDLERS.rocket_trap_effect(node, run)
+  local kind = semanticsFor(run).evaluateValue(node.kind, run)
+  requireService(run, "rocketHideout")
+  return blockOnTask(run, "gym_mechanism", { action = "rocket_trap", kind = kind })
+end
+
+function HANDLERS.rocket_alarm(_, run)
+  requireService(run, "rocketHideout")
+  return blockOnTask(run, "gym_mechanism", { action = "rocket_alarm" })
+end
+
+function HANDLERS.rocket_power_props(_, run)
+  requireService(run, "rocketHideout"):syncPowerProps()
+  return Runtime.OUTCOME_CONTINUE
+end
+
+function HANDLERS.map_event_key(node, run)
+  local slot = semanticsFor(run).evaluateValue(node.slot, run)
+  requireService(run, "rocketHideout"):writeMapEventKey(slot, node.action)
+  return Runtime.OUTCOME_CONTINUE
+end
+
+function HANDLERS.rocket_costume_check(node, run)
+  local flag = semanticsFor(run).resolveIdOperand(node.flag, run)
+  semanticsFor(run).writeRef(node.result, requireService(run, "world"):isFlagSet(flag) and 1 or 0, run)
+  return Runtime.OUTCOME_CONTINUE
+end
+
+function HANDLERS.rocket_costume_action(node, run)
+  local flag = semanticsFor(run).resolveIdOperand(node.flag, run)
+  -- A missing world service is the requireService fault, never a nil dereference
+  -- here.
+  local world = assert(requireService(run, "world"))
+  if node.mode ~= 0 then
+    world:setFlag(flag)
+  else
+    world:clearFlag(flag)
+  end
+  if run.services.actors ~= nil and run.services.actors.syncPresence ~= nil then
+    run.services.actors:syncPresence()
+  end
+  return Runtime.OUTCOME_CONTINUE
+end
+
+-- ScrCmd_SetFollowMonInhibitState reads one raw byte and writes the durable
+-- follower inhibit bit in the same tick it is asked for.
+function HANDLERS.follower_set_inhibited(node, run)
+  requireService(run, "followingMon"):setInhibited(node.inhibited ~= 0)
+  return Runtime.OUTCOME_CONTINUE
+end
+
 function HANDLERS.elevator_anim(node, run)
   local semantics = semanticsFor(run)
   requireService(run, "propAnimations")
@@ -1905,6 +2235,13 @@ function HANDLERS.field_clock_hour(node, run)
   return Runtime.OUTCOME_CONTINUE
 end
 
+-- ChangeObjectMovement (109) reinitializes a live object's own movement and an
+-- object the current map does not carry is an intentional same-tick no-op.
+-- SetObjectMovementType (340) writes the map's object-event default
+-- (Field_SetEventDefaultMovement), which the field applies when it creates the
+-- object: the on-transition lifecycle runs before the map's objects exist, so a
+-- live actor is not required. An identity the entering map does not declare
+-- still faults like the source's own assertion.
 local function handleSetObjectMovementType(node, run)
   local semantics = semanticsFor(run)
   if node.changeMovement == true then
@@ -1915,9 +2252,15 @@ local function handleSetObjectMovementType(node, run)
     run.services.actors:setMovementType(actorId, node.movementType)
     return Runtime.OUTCOME_CONTINUE
   end
-  local actorId = semantics.requireActor(node.actor, run)
-  run.services.actors:setMovementType(actorId, node.movementType)
-  return Runtime.OUTCOME_CONTINUE
+  local mapIndex = semantics.evaluateMapIndex(node.actor, run)
+  if run.services.actors:setEventDefaultMovementType(mapIndex, node.movementType) then
+    return Runtime.OUTCOME_CONTINUE
+  end
+  Errors.raise(
+    ScriptErrors.SCRIPT_ACTOR_NOT_FOUND,
+    "map object index " .. tostring(mapIndex) .. " does not resolve in the current map",
+    { scriptId = run.instance.scriptId, mapIndex = mapIndex }
+  )
 end
 
 local function handleGetPlayerCoords(node, run)
@@ -2071,6 +2414,12 @@ local function handleMessage(node, run)
     local message = semanticsFor(run).evaluateMessage(node.message, run)
     -- LuaLS cannot see through Errors.raise; requireService never returns nil.
     ---@cast host table<string, unknown>
+    if host:isOpen() then
+      -- A print-only message leaves its box open while later source work runs;
+      -- the next print replaces that content before acquiring the same modal
+      -- owner again, exactly like the blocking dialogue task does.
+      host:close(true)
+    end
     host:openMessage(node)
     host:startPrint(message, node.bindings or {}, run.instance.textArgs or {})
     return Runtime.OUTCOME_CONTINUE
@@ -2518,10 +2867,24 @@ function HANDLERS.pc_hof_status(node, run)
   semanticsFor(run).writeRef(node.result, status, run)
   return Runtime.OUTCOME_CONTINUE
 end
+-- ScrCmd_GetHallOfFameEntryCount (550) reads the newest recorded number and
+-- returns TRUE in the source, so it costs its one source tick before the
+-- result lands. ScrCmd_OpenHallOfFameShowcase (164) launches the showcase and
+-- waits for it, so the operation blocks on the existing PC application task.
+function HANDLERS.give_ribbon(node, run)
+  local slot = semanticsFor(run).evaluateValue(node.slot, run)
+  requireService(run, "mons"):giveRibbon(slot, node.ribbonField, node.ribbonBit)
+  return Runtime.OUTCOME_CONTINUE
+end
+function HANDLERS.pc_hof_count(node, run)
+  local count = requireService(run, "pcTerminal"):hallOfFameCount()
+  semanticsFor(run).writeRef(node.result, count, run)
+  return Runtime.OUTCOME_YIELD_TICK
+end
 function HANDLERS.pc_hof_open(_, run)
   requireForeground(run, "pc_hof_open")
-  requireService(run, "pcTerminal"):openHallOfFame()
-  return Runtime.OUTCOME_CONTINUE
+  requireService(run, "pcApplications")
+  return blockOnTask(run, "pc_application", { kind = "application", app = "hallOfFame" })
 end
 
 -- The main chunk is at LuaJIT's 200-local limit; the foreground phone
@@ -2752,9 +3115,14 @@ do
     local host = phoneService(run)
     local semantics = semanticsFor(run)
     local answer = nil
-    if node.kind == "rematch_ready" then
+    if node.kind == "rematch_trainer" then
       local contact = GearEval.evalContact(node, run, "contact", "pokegear_query")
-      answer = host:queryRematch(contact).ready == true and 1 or 0
+      local status = host:queryRematch(contact)
+      answer = status.trainerId
+      assert(
+        type(answer) == "number" and answer % 1 == 0 and answer >= 0,
+        "rematch queries answer a native trainer identity"
+      )
     elseif node.kind == "contact_registered" then
       local contact = GearEval.evalContact(node, run, "contact", "pokegear_query")
       answer = host:isContactRegistered(contact) and 1 or 0
@@ -2774,6 +3142,8 @@ do
     local host = phoneService(run)
     if node.kind == "register_contact" then
       host:registerContact(GearEval.evalContact(node, run, "contact", "pokegear_update"))
+    elseif node.kind == "clear_rematch_seeking" then
+      host:clearRematchSeeking(GearEval.evalContact(node, run, "contact", "pokegear_update"))
     else
       Errors.raise(
         ScriptErrors.SCRIPT_INVALID_REFERENCE,
@@ -2912,31 +3282,30 @@ do
         { scriptId = run.instance.scriptId, op = "phone_contact_message", kind = kind }
       )
     end
-    -- The per-kind bank/entry pairs live in phone script data the runtime
-    -- never serves; answering a plausible pair would be a fabricated
-    -- message. Fail with attribution before any effect instead.
-    Errors.raise(
-      ScriptErrors.FEATURE_UNAVAILABLE,
-      "contact message data is unavailable to the script runtime",
-      { scriptId = run.instance.scriptId, op = "phone_contact_message", contact = contact, kind = kind }
-    )
+    local contacts = requireService(run, "phoneContacts")
+    assert(contacts ~= nil, "companion service is available after the missing-service error")
+    local bank, entry = contacts:messageIds(contact, kind)
+    semanticsFor(run).writeRef(node.bank, bank, run)
+    semanticsFor(run).writeRef(node.entry, entry, run)
     return Runtime.OUTCOME_CONTINUE
   end
   function GearEval.handlePhoneContactGift(node, run)
-    local contact = GearEval.evalContact(node, run, "contact", "phone_contact_gift")
-    local gifts = requireService(run, "phoneGifts")
+    local gifts = requireService(run, "phoneContacts")
     assert(gifts ~= nil, "companion service is available after the missing-service error")
-    local answer = nil
-    if node.kind == "berry" then
-      answer = gifts:berry(contact)
-    elseif node.kind == "item" then
-      answer = gifts:giftItem(contact)
-    else
+    if node.kind ~= "berry" and node.kind ~= "item" then
       Errors.raise(
         ScriptErrors.SCRIPT_INVALID_REFERENCE,
         "contact gifts name a known gift kind",
         { scriptId = run.instance.scriptId, op = "phone_contact_gift" }
       )
+    end
+    -- The source reads the caller entry the phonebook load left behind. Its
+    -- none sentinel names the empty entry, which holds no gift of either kind.
+    local loaded = semanticsFor(run).evaluateValue(node.contact, run)
+    local answer = 0
+    if not (type(loaded) == "number" and loaded == 255) then
+      local contact = GearEval.resolveContactKey(loaded, run, "phone_contact_gift")
+      answer = node.kind == "berry" and gifts:berry(contact) or gifts:giftItem(contact)
     end
     semanticsFor(run).writeRef(node.result, answer, run)
     return Runtime.OUTCOME_CONTINUE
@@ -2956,7 +3325,7 @@ do
     return Runtime.OUTCOME_CONTINUE
   end
   function GearEval.handleMomGiftCheck(node, run)
-    local gifts = requireService(run, "phoneGifts")
+    local gifts = requireService(run, "phoneContacts")
     assert(gifts ~= nil, "companion service is available after the missing-service error")
     semanticsFor(run).writeRef(node.result, gifts:momGift(), run)
     return Runtime.OUTCOME_CONTINUE
@@ -2969,7 +3338,7 @@ do
     return Runtime.OUTCOME_CONTINUE
   end
   function GearEval.handleMomGiftHead(node, run)
-    local gifts = requireService(run, "phoneGifts")
+    local gifts = requireService(run, "phoneContacts")
     assert(gifts ~= nil, "companion service is available after the missing-service error")
     local nativeItemId, quantity = gifts:peekMom()
     semanticsFor(run).writeRef(node.item, nativeItemId, run)
@@ -2977,7 +3346,7 @@ do
     return Runtime.OUTCOME_CONTINUE
   end
   function GearEval.handleMomGiftTake(_, run)
-    local gifts = requireService(run, "phoneGifts")
+    local gifts = requireService(run, "phoneContacts")
     assert(gifts ~= nil, "companion service is available after the missing-service error")
     gifts:takeMomAfterGive()
     return Runtime.OUTCOME_CONTINUE
@@ -3059,13 +3428,16 @@ HANDLERS.copy_var = handleCopyVar
 -- bank. Declared inline: this chunk is at LuaJIT's 200-local budget, so
 -- the handler declares no main-chunk local.
 function HANDLERS.get_std_message(node, run)
-  local banks = { [0] = 752, [1] = 211, [2] = 30, [3] = 435 }
   local semantics = semanticsFor(run)
-  local index = semantics.evaluateValue(node.index, run)
-  local bank = banks[index]
-  if bank == nil then
-    bank = 0
+  if type(semantics.stdMessageBank) ~= "function" then
+    Errors.raise(
+      ScriptErrors.SCRIPT_SERVICE_MISSING,
+      "standard message semantics are unavailable",
+      { scriptId = run.instance.scriptId }
+    )
   end
+  local index = semantics.evaluateValue(node.index, run)
+  local bank = semantics.stdMessageBank(index)
   run.services.world:setVar(semantics.resolveIdOperand(node.result, run), bank)
   return Runtime.OUTCOME_CONTINUE
 end
@@ -3098,6 +3470,14 @@ HANDLERS.count_alive_mons = handleCountAliveMons
 HANDLERS.party_count_at_or_below_level = handlePartyCountAtOrBelowLevel
 HANDLERS.count_species = handleCountSpecies
 HANDLERS.party_slot_with_species = handlePartySlotWithSpecies
+-- ScrCmd_PlayerHasSpecies (src/scrcmd_party.c): the party holds a non-egg member
+-- of the named native species. Declared inline: this chunk is at LuaJIT's
+-- 200-local budget, so the handler adds no main-chunk local.
+function HANDLERS.player_has_species(node, run)
+  local species = evalField(node, run, "species")
+  writeMonsBool(node, run, monsFor(run):scriptPlayerHasSpecies(species))
+  return Runtime.OUTCOME_CONTINUE
+end
 HANDLERS.party_slot_with_nature = handlePartySlotWithNature
 HANDLERS.party_slot_with_fateful_encounter = handlePartySlotWithFatefulEncounter
 HANDLERS.party_mon_species = handlePartyMonSpecies
@@ -3144,6 +3524,122 @@ HANDLERS.bag_has_item = handleBagHasItem
 HANDLERS.item_is_tmhm = handleItemIsTmhm
 HANDLERS.item_get_pocket = handleItemGetPocket
 HANDLERS.bag_get_quantity = handleBagGetQuantity
+-- The Day Care family (opcodes 312/313/358/361/365/366/367/371/372/373/385/387/388/690/715):
+-- each handler evaluates its ScriptGetVar operands, calls exactly one named
+-- Day Care operation, writes the buffered display text the following message
+-- reads, and publishes its source output in the same tick. The main chunk is
+-- at LuaJIT's 200-local budget, so these handlers live in a block and close
+-- over the two helpers below.
+do
+  local function daycareFor(run)
+    return requireService(run, "daycare")
+  end
+  -- Buffered display text is resolved in the command's own tick and stored as
+  -- a literal, because the message that reads it follows later and must never
+  -- observe a changed Day Care.
+  local function writeCareBuffer(run, slot, text)
+    if type(slot) ~= "number" or text == nil then
+      return
+    end
+    run.instance.textArgs[slot] = { text = "literal_text", value = text }
+  end
+  function HANDLERS.daycare_mon_nicknames(_, run)
+    for slot, text in pairs(daycareFor(run):storedNicknames()) do
+      writeCareBuffer(run, slot, text)
+    end
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.daycare_state(node, run)
+    semanticsFor(run).writeRef(node.result, daycareFor(run):state(), run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.count_alive_mons_and_pc(node, run)
+    local mons = monsFor(run)
+    semanticsFor(run).writeRef(node.result, mons:countAliveMons() + mons:storedMonCount(), run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.daycare_retrieve_mon(node, run)
+    local withdrawn = daycareFor(run):withdraw(evalField(node, run, "slot"))
+    writeCareBuffer(run, 0, withdrawn.nickname)
+    semanticsFor(run).writeRef(node.result, withdrawn.species, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.daycare_withdraw_cost(node, run)
+    local cost = daycareFor(run):withdrawCost(evalField(node, run, "slot"))
+    writeCareBuffer(run, 0, cost.nickname)
+    writeCareBuffer(run, 1, cost.bufferedPrice)
+    semanticsFor(run).writeRef(node.result, cost.price, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.daycare_growth(node, run)
+    local growth = daycareFor(run):growth(evalField(node, run, "slot"))
+    writeCareBuffer(run, 0, growth.nickname)
+    writeCareBuffer(run, 1, growth.bufferedGrowth)
+    semanticsFor(run).writeRef(node.result, growth.growth, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.daycare_tail_mon(node, run)
+    local tail = daycareFor(run):tailMon()
+    writeCareBuffer(run, 0, tail.nickname)
+    semanticsFor(run).writeRef(node.result, tail.species, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.daycare_deposit(node, run)
+    daycareFor(run):deposit(evalField(node, run, "slot"))
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.daycare_mon_stats(node, run)
+    local stats = daycareFor(run):monStats(evalField(node, run, "slot"))
+    if stats ~= nil then
+      writeCareBuffer(run, evalField(node, run, "nicknameBuffer"), stats.nickname)
+      writeCareBuffer(run, evalField(node, run, "levelBuffer"), stats.level)
+      writeCareBuffer(run, evalField(node, run, "genderBuffer"), stats.gender)
+    end
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.daycare_sanitize_mon(node, run)
+    local result = daycareFor(run):sanitizeMon(evalField(node, run, "slot"))
+    semanticsFor(run).writeRef(node.result, result, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.daycare_update_objects(_, run)
+    daycareFor(run):updateYardObjects()
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.daycare_reset_egg(_, run)
+    daycareFor(run):resetEgg()
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.daycare_give_egg(_, run)
+    daycareFor(run):receiveEgg()
+    return Runtime.OUTCOME_CONTINUE
+  end
+  -- The source hatch scene blocks the script until the care application, the
+  -- hatch receipt, the optional nickname question and the field restore all
+  -- finished; only then does the next source command run.
+  function HANDLERS.egg_hatch_anim(_, run)
+    requireForeground(run, "egg_hatch_anim")
+    return blockOnTask(run, "egg_hatch", {})
+  end
+  function HANDLERS.give_togepi_egg(_, run)
+    daycareFor(run):giveTogepiEgg()
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.mon_is_from_togepi_egg(node, run)
+    local slot = evalField(node, run, "slot")
+    local mon = requireService(run, "mons"):partyMon(slot)
+    semanticsFor(run).writeRef(node.result, daycareFor(run):isTogepiGift(mon) and 1 or 0, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.daycare_compatibility(node, run)
+    semanticsFor(run).writeRef(node.result, daycareFor(run):compatibilityCategory(), run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.daycare_check_egg(node, run)
+    semanticsFor(run).writeRef(node.result, daycareFor(run):hasEgg() and 1 or 0, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+end
 HANDLERS.party_select = handlePartySelect
 HANDLERS.party_select_result = handlePartySelectResult
 HANDLERS.place_starter_balls = handlePlaceStarterBalls
@@ -3157,8 +3653,513 @@ HANDLERS.face_player = handleFacePlayer
 HANDLERS.face = handleFace
 HANDLERS.show_object = handleShowObject
 HANDLERS.hide_object = handleHideObject
+-- ScrCmd_ShowPokemonPicWindow (452): the field's own picture-window owner
+-- draws the species picture, records the species as seen and returns without
+-- a wait, so the script continues in the same source tick. ScrCmd_
+-- ClosePokemonPicWindow (453) releases the open window and returns TRUE, so
+-- the script resumes on the next source tick. ScrCmd_CreateRoamer (464)
+-- materializes and activates the source roamer slot in the same tick. The main
+-- chunk is at LuaJIT's local budget, so these handlers live in a block.
+do
+  local function handleMonPictureShow(node, run)
+    local semantics = semanticsFor(run)
+    local picture = requireService(run, "monPicture")
+    picture:show({
+      species = semantics.evaluateValue(node.species, run),
+      gender = semantics.evaluateValue(node.gender, run),
+    })
+    -- The window lives exactly as long as the environment that opened it: the
+    -- owner task holds it open and a cancelled scene takes it down.
+    run.scheduler:createTask("mon_picture", {}, run.instance, run.tick, run.input)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  local function handleMonPictureClose(_, run)
+    requireService(run, "monPicture"):close()
+    return Runtime.OUTCOME_YIELD_TICK
+  end
+  local function handleCreateRoamer(node, run)
+    requireService(run, "roamers"):create(node.slot)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  -- ScrCmd_CheckEventKey (546): the save's own event key is a script variable
+  -- whose stored value must equal the key's source magic word; the answer
+  -- lands in the caller's output variable in the same tick. ScrCmd_
+  -- CheckGameClearFlag (305) and ScrCmd_SetGameClearFlag (306) read and set
+  -- the game-clear flag they name, also in their own tick.
+  local function handleCheckEventKey(node, run)
+    local stored = requireService(run, "world"):getVar(node.variable)
+    semanticsFor(run).writeRef(node.result, stored == node.magic and 1 or 0, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  local function handleCheckGameClear(node, run)
+    local flag = semanticsFor(run).resolveIdOperand(node.flag, run)
+    local cleared = requireService(run, "world"):isFlagSet(flag)
+    semanticsFor(run).writeRef(node.result, cleared and 1 or 0, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  local function handleSetGameClear(node, run)
+    requireService(run, "world"):setFlag(semanticsFor(run).resolveIdOperand(node.flag, run))
+    return Runtime.OUTCOME_CONTINUE
+  end
+  HANDLERS.mon_picture_show = handleMonPictureShow
+  HANDLERS.mon_picture_close = handleMonPictureClose
+  HANDLERS.create_roamer = handleCreateRoamer
+  HANDLERS.check_event_key = handleCheckEventKey
+  HANDLERS.check_game_clear = handleCheckGameClear
+  HANDLERS.set_game_clear = handleSetGameClear
+end
+
+-- The NPC exchange family: ScrCmd_LoadNPCTrade parks the trade identity on the
+-- script instance, but only after the generated record resolved, so an unknown
+-- identity faults where it was named. The three queries publish the parked
+-- record's native identities in the same tick, ScrCmd_NPCTradeExec blocks the
+-- script on the exchange application, and ScrCmd_NPCTradeEnd releases the
+-- parked context. GiveLoanMon hands the loaned record out in the same tick and
+-- CheckReturnLoanMon writes the source priority code. The main chunk is at
+-- LuaJIT's local budget, so these handlers live in a block.
+do
+  local PARKED_TRADE_KEY = "__npc_trade"
+
+  -- The script instance's own trade context: the parked identity or a typed
+  -- fault, so a script that reads the record without loading it cannot resolve
+  -- a plausible default.
+  local function parkedTrade(run)
+    local instance = assert(run.instance, "NPC trade commands run on a script instance")
+    local tradeId = instance.locals[PARKED_TRADE_KEY]
+    if type(tradeId) ~= "number" then
+      Errors.raise(ScriptErrors.SCRIPT_INVALID_REFERENCE, "the script holds no NPC trade context", {
+        scriptId = instance.scriptId,
+      })
+    end
+    return tradeId --[[@as integer]]
+  end
+
+  function HANDLERS.npc_trade_load(node, run)
+    local tradeId = node.tradeId
+    if type(tradeId) ~= "number" or tradeId % 1 ~= 0 then
+      Errors.raise(ScriptErrors.SCRIPT_INVALID_REFERENCE, "the NPC trade identity must be a byte", {
+        scriptId = run.instance.scriptId,
+        tradeId = tradeId,
+      })
+    end
+    assert(run.instance.locals ~= nil, "the script instance carries locals")
+    -- The generated record resolves before the context exists.
+    requireService(run, "npcTrade"):tradeIdentity(tradeId)
+    run.instance.locals[PARKED_TRADE_KEY] = tradeId
+    return Runtime.OUTCOME_CONTINUE
+  end
+
+  function HANDLERS.npc_trade_offered_species(node, run)
+    local identity = requireService(run, "npcTrade"):tradeIdentity(parkedTrade(run))
+    local species = requireService(run, "mons"):catalog():species(identity.offeredSpecies)
+    semanticsFor(run).writeRef(node.result, species.nativeId, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+
+  function HANDLERS.npc_trade_requested_species(node, run)
+    local identity = requireService(run, "npcTrade"):tradeIdentity(parkedTrade(run))
+    local species = requireService(run, "mons"):catalog():species(identity.requestedSpecies)
+    semanticsFor(run).writeRef(node.result, species.nativeId, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+
+  function HANDLERS.npc_trade_unused_flag(node, run)
+    local identity = requireService(run, "npcTrade"):tradeIdentity(parkedTrade(run))
+    semanticsFor(run).writeRef(node.result, identity.unusedFlag, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+
+  function HANDLERS.npc_trade_exec(node, run)
+    requireForeground(run, "npc_trade_exec")
+    local tradeId = parkedTrade(run)
+    local slot = evalField(node, run, "slot")
+    if type(slot) ~= "number" or slot % 1 ~= 0 or slot < 0 or slot > 5 then
+      Errors.raise(ScriptErrors.SCRIPT_INVALID_REFERENCE, "the NPC exchange names a party position", {
+        scriptId = run.instance.scriptId,
+        slot = slot,
+      })
+    end
+    return blockOnTask(run, "npc_trade", { tradeId = tradeId, slot = slot })
+  end
+
+  function HANDLERS.npc_trade_end(_, run)
+    local tradeId = parkedTrade(run)
+    assert(type(tradeId) == "number", "a parked NPC trade context resolved")
+    run.instance.locals[PARKED_TRADE_KEY] = nil
+    return Runtime.OUTCOME_CONTINUE
+  end
+
+  function HANDLERS.give_loan_mon(node, run)
+    requireService(run, "npcTrade"):giveLoan({ tradeId = node.tradeId, level = node.level, mapId = node.mapId })
+    return Runtime.OUTCOME_CONTINUE
+  end
+
+  function HANDLERS.check_return_loan_mon(node, run)
+    local result = requireService(run, "npcTrade"):checkReturn(node.tradeId, evalField(node, run, "slot"))
+    semanticsFor(run).writeRef(node.result, result, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+end
+
+-- The scripted Summary and move-reminder family. ScrCmd_PokemonSummaryScreen
+-- and ScrCmd_OpenLearnForgetMove block the script on the native Summary
+-- application; the paired result commands read the answer the blocking task
+-- parked on the script instance exactly once, in the same tick. The reminder
+-- application blocks the same way and answers 0 only after its own
+-- publication, and ScrCmd_MonHasRelearnableMoves is a same-tick query. The main
+-- chunk is at LuaJIT's local budget, so these handlers live in a block.
+do
+  local SUMMARY_KEY = "__summary_application"
+  local RELEARNER_KEY = "__move_relearner"
+
+  ---@param run table<string, unknown>
+  ---@param key string
+  ---@param what string
+  ---@return table<string, unknown>
+  local function parked(run, key, what)
+    local instance = assert(run.instance, "the application commands run on a script instance")
+    local value = instance.locals[key]
+    if type(value) ~= "table" then
+      Errors.raise(ScriptErrors.SCRIPT_INVALID_REFERENCE, "the script holds no " .. what .. " answer", {
+        scriptId = instance.scriptId,
+      })
+    end
+    return value --[[@as table<string, unknown>]]
+  end
+
+  ---@param run table<string, unknown>
+  ---@param value unknown
+  ---@param what string
+  ---@return integer
+  local function partySlot(run, value, what)
+    if type(value) ~= "number" or value % 1 ~= 0 or value < 0 or value > 5 then
+      Errors.raise(ScriptErrors.SCRIPT_INVALID_REFERENCE, what .. " names a party slot", {
+        scriptId = run.instance and run.instance.scriptId,
+        slot = value,
+      })
+    end
+    return value
+  end
+
+  -- ScrCmd_PokemonSummaryScreen: byte page selector, party slot through
+  -- ScriptGetVar, prospective move through ScriptGetVar. Page 0 opens the plain
+  -- Summary; page 1 opens the learn/forget page, whose MOVE_NONE prospective
+  -- move is the deletion picker.
+  function HANDLERS.pokemon_summary_screen(node, run)
+    requireForeground(run, "pokemon_summary_screen")
+    requireService(run, "pokemonCare")
+    local mode = node.mode
+    local slot = partySlot(run, evalField(node, run, "slot"), "the script Summary")
+    local moveToLearn = evalField(node, run, "moveToLearn")
+    if type(moveToLearn) ~= "number" or moveToLearn % 1 ~= 0 then
+      Errors.raise(ScriptErrors.SCRIPT_INVALID_REFERENCE, "the script Summary names its prospective move", {
+        scriptId = run.instance.scriptId,
+        move = moveToLearn,
+      })
+    end
+    local request = { slot = slot }
+    if mode == 0 then
+      if moveToLearn ~= 0 then
+        Errors.raise(ScriptErrors.SCRIPT_INVALID_REFERENCE, "a plain Summary previews no move", {
+          scriptId = run.instance.scriptId,
+          move = moveToLearn,
+        })
+      end
+      request.mode = "summary"
+    elseif mode == 1 then
+      if moveToLearn == 0 then
+        request.mode = "delete_move"
+      else
+        request.mode = "move_picker"
+        request.moveToLearn = requireService(run, "mons"):catalog():moveKeyByNativeId(moveToLearn)
+      end
+    else
+      Errors.raise(ScriptErrors.SCRIPT_INVALID_REFERENCE, "the script Summary names its page", {
+        scriptId = run.instance.scriptId,
+        mode = mode,
+      })
+    end
+    return blockOnTask(run, "summary_application", { request = request })
+  end
+
+  -- ScrCmd_GetMoveSelection: mode 1 answers the picker's move row (4 is the
+  -- source cancellation row) and mode 0 the final party slot; the parked
+  -- answer is consumed here.
+  function HANDLERS.get_move_selection(node, run)
+    local instance = assert(run.instance, "the application commands run on a script instance")
+    local answer = parked(run, SUMMARY_KEY, "Summary application")
+    instance.locals[SUMMARY_KEY] = nil
+    local mode = node.mode
+    local value
+    if mode == 1 then
+      value = answer.moveSlot
+      if value == nil then
+        Errors.raise(ScriptErrors.SCRIPT_INVALID_REFERENCE, "the Summary application answered no move row", {
+          scriptId = instance.scriptId,
+        })
+      end
+    elseif mode == 0 then
+      value = answer.partySlot
+    else
+      Errors.raise(ScriptErrors.SCRIPT_INVALID_REFERENCE, "the move-selection read names its mode", {
+        scriptId = instance.scriptId,
+        mode = mode,
+      })
+    end
+    semanticsFor(run).writeRef(node.result, value, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+
+  -- ScrCmd_OpenLearnForgetMove: the deletion picker over one party slot.
+  function HANDLERS.open_learn_forget_move(node, run)
+    requireForeground(run, "open_learn_forget_move")
+    requireService(run, "pokemonCare")
+    local slot = partySlot(run, evalField(node, run, "slot"), "the deletion picker")
+    return blockOnTask(run, "summary_application", { request = { mode = "delete_move", slot = slot } })
+  end
+
+  -- ScrCmd_GetLearnForgetMoveResult: the picker's move row, with the source
+  -- cancellation row 4 reported as 255, consumed once.
+  function HANDLERS.get_learn_forget_move_result(node, run)
+    local instance = assert(run.instance, "the application commands run on a script instance")
+    local answer = parked(run, SUMMARY_KEY, "Summary application")
+    instance.locals[SUMMARY_KEY] = nil
+    local value = answer.moveSlot
+    if type(value) ~= "number" then
+      Errors.raise(ScriptErrors.SCRIPT_INVALID_REFERENCE, "the deletion picker answered no move row", {
+        scriptId = instance.scriptId,
+      })
+    end
+    if value == 4 then
+      value = 255
+    end
+    semanticsFor(run).writeRef(node.result, value, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+
+  -- ScrCmd_MonHasRelearnableMoves: the source's eligible level-up query in the
+  -- same tick, output variable first.
+  function HANDLERS.mon_has_relearnable_moves(node, run)
+    local slot = partySlot(run, evalField(node, run, "slot"), "the relearn query")
+    local eligible = requireService(run, "moveTutor"):hasRelearnableMoves(slot)
+    semanticsFor(run).writeRef(node.result, eligible and 1 or 0, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+
+  -- ScrCmd_MoveRelearnerInit: the level-up reminder over one party slot.
+  function HANDLERS.move_relearner_init(node, run)
+    requireForeground(run, "move_relearner_init")
+    requireService(run, "pokemonCare")
+    local slot = partySlot(run, evalField(node, run, "slot"), "the move reminder")
+    return blockOnTask(run, "move_relearner", { request = { mode = "relearn", slot = slot } })
+  end
+
+  -- ScrCmd_MoveTutorInit: the same application for one offered move.
+  function HANDLERS.move_tutor_init(node, run)
+    requireForeground(run, "move_tutor_init")
+    requireService(run, "pokemonCare")
+    local slot = partySlot(run, evalField(node, run, "slot"), "the move tutor lesson")
+    local move = evalField(node, run, "move")
+    if type(move) ~= "number" or move % 1 ~= 0 or move <= 0 then
+      Errors.raise(ScriptErrors.SCRIPT_INVALID_REFERENCE, "the move tutor lesson names its offered move", {
+        scriptId = run.instance.scriptId,
+        move = move,
+      })
+    end
+    return blockOnTask(run, "move_relearner", { request = { mode = "tutor", slot = slot, move = move } })
+  end
+
+  -- ScrCmd_MoveRelearnerGetResult: 0 when the application published a move,
+  -- 255 when it was cancelled or refused; consumed once.
+  function HANDLERS.move_relearner_get_result(node, run)
+    local instance = assert(run.instance, "the application commands run on a script instance")
+    local answer = parked(run, RELEARNER_KEY, "reminder application")
+    instance.locals[RELEARNER_KEY] = nil
+    semanticsFor(run).writeRef(node.result, answer.learned == true and 0 or 255, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+
+  -- The Frontier move tutor family (src/field/scrcmd_move_tutor.c). The page
+  -- count, the price and the Headbutt eligibility answer in the same tick; the
+  -- list menu blocks the script on the generated page and writes the native
+  -- move identity the row carries, its Next row 0xfffd or its Cancel row
+  -- 0xfffe, while the open menu owns the source's pending 0xeeee.
+
+  ---@param run table<string, unknown>
+  ---@param value unknown
+  ---@param what string
+  ---@return integer
+  local function tutorSelector(run, value, what)
+    if type(value) ~= "number" or value % 1 ~= 0 then
+      Errors.raise(ScriptErrors.SCRIPT_INVALID_REFERENCE, what .. " names a source tutor", {
+        scriptId = run.instance and run.instance.scriptId,
+        tutorNpc = value,
+      })
+    end
+    return value --[[@as integer]]
+  end
+
+  function HANDLERS.tutor_move_page_count(node, run)
+    local slot = partySlot(run, evalField(node, run, "slot"), "the tutor list")
+    local tutorNpc = tutorSelector(run, evalField(node, run, "tutorNpc"), "the tutor list")
+    local pages = requireService(run, "moveTutor"):tutorPageCount(slot, tutorNpc)
+    semanticsFor(run).writeRef(node.result, pages, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+
+  -- ScrCmd_MoveTutorChooseMove opens the generated list at ScriptMenu_Create's
+  -- own tile origin and blocks on it: its result pointer carries the source's
+  -- pending answer until the row commits.
+  function HANDLERS.tutor_choose_move(node, run)
+    requireForeground(run, "tutor_choose_move")
+    local service = requireService(run, "moveTutor")
+    local slot = partySlot(run, evalField(node, run, "slot"), "the tutor list")
+    local tutorNpc = tutorSelector(run, evalField(node, run, "tutorNpc"), "the tutor list")
+    local page = evalField(node, run, "page")
+    if type(page) ~= "number" or page % 1 ~= 0 or page < 0 then
+      Errors.raise(ScriptErrors.SCRIPT_INVALID_REFERENCE, "the tutor list names its source page", {
+        scriptId = run.instance.scriptId,
+        page = page,
+      })
+    end
+    local resolved = service:tutorPage(slot, tutorNpc, page)
+    local items = {}
+    for _, row in ipairs(resolved.rows) do
+      local definition = requireService(run, "mons"):catalog():move(row.move)
+      items[#items + 1] = {
+        text = string.format("%s %2d", assert(definition.name, "a catalog move carries its display name"), row.cost),
+        value = row.nativeId,
+      }
+    end
+    if resolved.hasNext then
+      items[#items + 1] = { text = "Next", value = 0xFFFD }
+    end
+    items[#items + 1] = { text = "Cancel", value = 0xFFFE }
+    semanticsFor(run).writeRef(node.result, 0xEEEE, run)
+    return blockOnTask(run, "menu", {
+      menu = {
+        kind = "multichoice",
+        tileX = 1,
+        tileY = 1,
+        items = items,
+        initialCursor = 0,
+        cancellable = true,
+        cancelValue = 0xFFFE,
+        result = node.result,
+      },
+    }, node.result)
+  end
+
+  -- ScrCmd_TutorMoveTeachInSlot: the selected move lands in the answered row
+  -- with its base PP and no PP Ups.
+  function HANDLERS.tutor_move_teach(node, run)
+    local slot = partySlot(run, evalField(node, run, "slot"), "the tutor lesson")
+    local moveSlot = evalField(node, run, "moveSlot")
+    if type(moveSlot) ~= "number" or moveSlot % 1 ~= 0 or moveSlot < 0 or moveSlot > 3 then
+      Errors.raise(ScriptErrors.SCRIPT_INVALID_REFERENCE, "the tutor lesson names its move row", {
+        scriptId = run.instance.scriptId,
+        moveSlot = moveSlot,
+      })
+    end
+    local move = evalField(node, run, "move")
+    requireService(run, "mons"):setMove(slot, moveSlot, move)
+    return Runtime.OUTCOME_CONTINUE
+  end
+
+  -- ScrCmd_TutorMoveGetPrice: the inventory price of the selected move. A move
+  -- the inventory does not offer is an attributed fault, never a zero price.
+  function HANDLERS.tutor_move_price(node, run)
+    local move = evalField(node, run, "move")
+    local row = requireService(run, "moveTutor"):tutorPrice(move)
+    if row == nil then
+      Errors.raise(ScriptErrors.SCRIPT_TUTOR_MOVE_UNKNOWN, "the move tutor inventory does not offer that move", {
+        scriptId = run.instance.scriptId,
+        move = move,
+      })
+    end
+    ---@cast row -nil
+    semanticsFor(run).writeRef(node.result, row.cost, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+
+  -- ScrCmd_MonCanLearnHeadbuttFromTutor: the Headbutt tutor's own offer list.
+  function HANDLERS.headbutt_tutor_eligible(node, run)
+    local slot = partySlot(run, evalField(node, run, "slot"), "the Headbutt lesson")
+    local eligible = requireService(run, "moveTutor"):canLearnHeadbutt(slot)
+    semanticsFor(run).writeRef(node.result, eligible and 1 or 0, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+end
+
+-- The source legendary-story scenes: ScrCmd_ShowLegendaryWing, ScrCmd_
+-- LanceFlyAway, ScrCmd_Cinematic, ScrCmd_UnownCircle and ScrCmd_
+-- SinjohGetEggCutscene all return TRUE in the source, so they block the script
+-- on the field's one legend scene owner. ScrCmd_SinjohFreezeAllModels settles
+-- in the same tick it is asked for, and ScrCmd_SinjohSetChosenLegend blocks on
+-- the stage's own common animation boundary. The main chunk is at LuaJIT's
+-- local budget, so these handlers live in a block.
+do
+  local function handleLegendWing(node, run)
+    requireForeground(run, node.op)
+    requireService(run, "legendEvents")
+    return blockOnTask(run, "legend_event", {
+      action = "wing",
+      kind = semanticsFor(run).evaluateValue(node.kind, run),
+    })
+  end
+  local function handleHallOfFameAnim(node, run)
+    requireForeground(run, node.op)
+    requireService(run, "legendEvents")
+    return blockOnTask(run, "legend_event", {
+      action = "hall_of_fame",
+      count = semanticsFor(run).evaluateValue(node.count, run),
+    })
+  end
+  local function handleLanceDeparture(node, run)
+    requireForeground(run, node.op)
+    requireService(run, "legendEvents")
+    return blockOnTask(run, "legend_event", {
+      action = "lance_departure",
+      first = semanticsFor(run).evaluateValue(node.first, run),
+      second = semanticsFor(run).evaluateValue(node.second, run),
+    })
+  end
+  local function handleUnownCircle(_, run)
+    requireForeground(run, "sinjoh_unown_circle")
+    requireService(run, "legendEvents")
+    return blockOnTask(run, "legend_event", { action = "unown_circle" })
+  end
+  local function handleEggCutscene(node, run)
+    requireForeground(run, node.op)
+    requireService(run, "legendEvents")
+    return blockOnTask(run, "legend_event", { action = "egg_cutscene", choice = node.choice })
+  end
+  local function handleSinjohFreeze(_, run)
+    requireService(run, "gymMechanism"):freezeSinjohStage()
+    return Runtime.OUTCOME_CONTINUE
+  end
+  local function handleSinjohChoose(node, run)
+    requireService(run, "gymMechanism")
+    return blockOnTask(run, "gym_mechanism", { action = "sinjoh_choose", choice = node.choice })
+  end
+  HANDLERS.legend_wing = handleLegendWing
+  local function handleHofCredits(node, run)
+    requireForeground(run, node.op)
+    requireService(run, "gameClear")
+    return blockOnTask(run, "game_clear", { vsRed = node.vsRed })
+  end
+  HANDLERS.hall_of_fame_anim = handleHallOfFameAnim
+  HANDLERS.hof_credits = handleHofCredits
+  HANDLERS.lance_departure = handleLanceDeparture
+  HANDLERS.sinjoh_unown_circle = handleUnownCircle
+  HANDLERS.sinjoh_egg_cutscene = handleEggCutscene
+  HANDLERS.gym_sinjoh_freeze = handleSinjohFreeze
+  HANDLERS.gym_sinjoh_choose = handleSinjohChoose
+end
 HANDLERS.set_object_position = handleSetObjectPosition
 HANDLERS.set_object_facing = handleSetObjectFacing
+HANDLERS.set_object_facing_draw = handleSetObjectFacing
+HANDLERS.set_object_default_facing = handleSetObjectFacing
 HANDLERS.set_object_movement_type = handleSetObjectMovementType
 HANDLERS.get_player_coords = handleGetPlayerCoords
 HANDLERS.get_object_coords = handleGetObjectCoords
@@ -3220,6 +4221,13 @@ local LEGEND_CUTSCENE_TASKS = {
 }
 local function handleLegendCutscene(node, run)
   requireForeground(run, node.op)
+  -- ScrCmd_Cinematic scene 2 is the Arceus montage, which this field drives
+  -- through its own legend scene owner; scenes 0 and 1 are the Bell Tower and
+  -- Whirl Islands cinematics the appearance scene runs.
+  if node.op == "legend_cinematic" and node.destination == 2 then
+    requireService(run, "legendEvents")
+    return blockOnTask(run, "legend_event", { action = "arceus_cinematic", kind = 2 })
+  end
   local scene = assert(requireService(run, "legendCutscene"))
   scene:command(node.op, node.destination)
   if LEGEND_CUTSCENE_TASKS[node.op] then
@@ -3276,6 +4284,14 @@ function HANDLERS.player_on_bike_check(node, run)
   -- is 1 exactly when the live avatar state is cycling (state code 1).
   local onBike = requireService(run, "player"):stateCode() == 1
   semanticsFor(run).writeRef(node.result, onBike and 1 or 0, run)
+  return Runtime.OUTCOME_CONTINUE
+end
+function HANDLERS.player_on_bike_set(node, run)
+  requireService(run, "bicycle"):setRiding(node.riding)
+  return Runtime.OUTCOME_CONTINUE
+end
+function HANDLERS.bike_state_lock(node, run)
+  requireService(run, "bicycle"):setLocked(node.locked)
   return Runtime.OUTCOME_CONTINUE
 end
 function HANDLERS.time_of_day(node, run)
@@ -3444,6 +4460,351 @@ do
   HANDLERS.money_change = handleMoneyChange
   HANDLERS.money_check = handleMoneyCheck
   HANDLERS.money_box = handleMoneyBox
+end
+-- The Battle Point wallet capability the source Frontier commands borrow from
+-- the composed field platform: the generic runtime knows only these
+-- operations, while the live balance, its source saturation and the transient
+-- points window stay with the injected owner.
+---@class ScriptBattlePointsService
+---@field balance fun(self: ScriptBattlePointsService): integer
+---@field give fun(self: ScriptBattlePointsService, amount: integer)
+---@field take fun(self: ScriptBattlePointsService, amount: integer)
+---@field hasEnough fun(self: ScriptBattlePointsService, amount: integer): boolean
+---@field showBox fun(self: ScriptBattlePointsService, valueType: integer, tileX: integer, tileY: integer)
+---@field updateBox fun(self: ScriptBattlePointsService, valueType: integer)
+---@field hideBox fun(self: ScriptBattlePointsService)
+-- Source Battle Point commands (src/scrcmd_9.c): the read and the
+-- affordability check write their answer, give and take charge the requested
+-- amount, and every command returns in the same tick. A missing wallet owner
+-- is an attributed fault, never a silent no-op; the points window shares the
+-- same owner because it paints the same balance. The main chunk is at LuaJIT's
+-- local budget, so the handlers are published inline.
+function HANDLERS.battle_points_read(node, run)
+  local wallet = requireService(run, "battlePoints") --[[@as ScriptBattlePointsService]]
+  semanticsFor(run).writeRef(node.result, wallet:balance(), run)
+  return Runtime.OUTCOME_CONTINUE
+end
+function HANDLERS.battle_points_change(node, run)
+  local amount = semanticsFor(run).evaluateValue(node.amount, run)
+  local wallet = requireService(run, "battlePoints") --[[@as ScriptBattlePointsService]]
+  if node.action == "give" then
+    wallet:give(amount)
+  else
+    wallet:take(amount)
+  end
+  return Runtime.OUTCOME_CONTINUE
+end
+function HANDLERS.battle_points_check(node, run)
+  local amount = semanticsFor(run).evaluateValue(node.amount, run)
+  local wallet = requireService(run, "battlePoints") --[[@as ScriptBattlePointsService]]
+  local affordable = wallet:hasEnough(amount)
+  semanticsFor(run).writeRef(node.result, affordable and 1 or 0, run)
+  return Runtime.OUTCOME_CONTINUE
+end
+-- The saved Game Corner wallet capability the source coin commands borrow from
+-- the composed field platform: the generic runtime knows only these
+-- operations, while the live balance and its source u16 arithmetic stay with
+-- the injected owner.
+---@class ScriptCoinsService
+---@field balance fun(self: ScriptCoinsService): integer
+---@field give fun(self: ScriptCoinsService, amount: integer)
+---@field take fun(self: ScriptCoinsService, amount: integer)
+---@field canGive fun(self: ScriptCoinsService, amount: integer): boolean
+-- Source coin commands (src/overlay_22.c): every amount is evaluated before the
+-- wallet owner is called, a check writes its 0/1 answer instead of moving the
+-- balance, and all of them return in the same tick. TakeCoinsVar reads its
+-- amount through ScriptGetVar, so one variable may be the amount and the
+-- result of the same command. The main chunk is at LuaJIT's local budget, so
+-- the handlers live in a block.
+do
+  local function handleCoinRead(node, run)
+    local coins = requireService(run, "coins") --[[@as ScriptCoinsService]]
+    semanticsFor(run).writeRef(node.result, coins:balance(), run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  local function handleCoinChange(node, run)
+    local amount = semanticsFor(run).evaluateValue(node.amount, run)
+    local coins = requireService(run, "coins") --[[@as ScriptCoinsService]]
+    if node.action == "give" then
+      coins:give(amount)
+    else
+      coins:take(amount)
+    end
+    return Runtime.OUTCOME_CONTINUE
+  end
+  local function handleCoinCheck(node, run)
+    local amount = semanticsFor(run).evaluateValue(node.amount, run)
+    local coins = requireService(run, "coins") --[[@as ScriptCoinsService]]
+    local answer
+    if node.action == "can_give" then
+      answer = coins:canGive(amount)
+    else
+      answer = coins:balance() >= amount
+    end
+    semanticsFor(run).writeRef(node.result, answer and 1 or 0, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  HANDLERS.coin_read = handleCoinRead
+  HANDLERS.coin_change = handleCoinChange
+  HANDLERS.coin_check = handleCoinCheck
+end
+-- The Pokéathlon Athlete Point wallet capability: the same injected owner the
+-- Pokéathlon Dome prices read, exposed as its own two script operations.
+---@class ScriptAthletePointsService
+---@field balance fun(self: ScriptAthletePointsService): integer
+---@field give fun(self: ScriptAthletePointsService, amount: integer): boolean
+---@field take fun(self: ScriptAthletePointsService, amount: integer): boolean
+function HANDLERS.athlete_points_change(node, run)
+  local amount = semanticsFor(run).evaluateValue(node.amount, run)
+  local wallet = requireService(run, "athletePoints") --[[@as ScriptAthletePointsService]]
+  if node.action == "give" then
+    wallet:give(amount)
+  else
+    wallet:take(amount)
+  end
+  return Runtime.OUTCOME_CONTINUE
+end
+function HANDLERS.athlete_points_check(node, run)
+  local amount = semanticsFor(run).evaluateValue(node.amount, run)
+  local wallet = requireService(run, "athletePoints") --[[@as ScriptAthletePointsService]]
+  local affordable = wallet:balance() >= amount
+  semanticsFor(run).writeRef(node.result, affordable and 1 or 0, run)
+  return Runtime.OUTCOME_CONTINUE
+end
+-- The transient savings window and the bank commands: the window shares the
+-- money box's actions, and the bank transfer blocks on its own modal task while
+-- the two balance queries answer in the same tick. ScrCmd_BankOrWalletIsFull
+-- yields the next tick even though its query is synchronous.
+---@class ScriptBankService
+---@field savingsBox table<string, unknown>
+---@field open fun(self: ScriptBankService): boolean
+---@field savings fun(self: ScriptBankService): integer
+---@field wallet fun(self: ScriptBankService): integer
+---@field isFull fun(self: ScriptBankService, kind: string): boolean
+do
+  function HANDLERS.savings_box(node, run)
+    local bank = requireService(run, "bank") --[[@as ScriptBankService]]
+    local box = assert(bank.savingsBox, "the bank service carries the savings window")
+    if node.action == "show" then
+      local tileX = semanticsFor(run).evaluateValue(node.tileX, run)
+      local tileY = semanticsFor(run).evaluateValue(node.tileY, run)
+      box:show(tileX, tileY)
+    elseif node.action == "update" then
+      box:update()
+    else
+      box:hide()
+    end
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.bank_transaction(node, run)
+    requireForeground(run, "bank_transaction")
+    return blockOnTask(run, "bank_transaction", { mode = node.mode }, node.result)
+  end
+  function HANDLERS.bank_balance_check(node, run)
+    local amount = semanticsFor(run).evaluateValue(node.amount, run)
+    local bank = requireService(run, "bank") --[[@as ScriptBankService]]
+    local savings = bank:savings()
+    semanticsFor(run).writeRef(node.result, savings >= amount and 1 or 0, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.bank_overflow_check(node, run)
+    local bank = requireService(run, "bank") --[[@as ScriptBankService]]
+    local full = bank:isFull(node.action == 0 and "bank" or "wallet")
+    semanticsFor(run).writeRef(node.result, full and 1 or 0, run)
+    return Runtime.OUTCOME_YIELD_TICK
+  end
+end
+-- ScrCmd_ShowPointsBox/HidePointsBox/UpdatePointsBox: the type selector is a
+-- raw source byte, so it reaches the owner as the value the lowering read.
+function HANDLERS.points_box(node, run)
+  local wallet = requireService(run, "battlePoints") --[[@as ScriptBattlePointsService]]
+  if node.action == "show" then
+    local tileX = semanticsFor(run).evaluateValue(node.tileX, run)
+    local tileY = semanticsFor(run).evaluateValue(node.tileY, run)
+    wallet:showBox(node.valueType, tileX, tileY)
+  elseif node.action == "update" then
+    wallet:updateBox(node.valueType)
+  else
+    wallet:hideBox()
+  end
+  return Runtime.OUTCOME_CONTINUE
+end
+-- The specialty-NPC query family (src/scrcmd_size_record.c,
+-- src/scrcmd_party.c, src/field/scrcmd_pokemon_misc.c, src/scrcmd_strbuf.c):
+-- every operand is evaluated before the injected leaf answers, buffered display
+-- names are resolved to literals in the command's own tick, and the size-record
+-- comparison's source quirk -- an equal height returns TRUE without writing the
+-- result, so the script yields a tick -- is preserved. The main chunk is at
+-- LuaJIT's local budget, so these handlers live in a block.
+---@class ScriptNpcServices
+---@field sizeCompare fun(self: ScriptNpcServices, slot0: integer): string
+---@field sizeRecordUpdate fun(self: ScriptNpcServices, slot0: integer)
+---@field monSizeText fun(self: ScriptNpcServices, slot0: integer): { whole: string, fraction: string }
+---@field recordSizeText fun(self: ScriptNpcServices, speciesId: integer): { whole: string, fraction: string }
+---@field monHasRibbon fun(self: ScriptNpcServices, slot0: integer, ribbonId: integer): boolean
+---@field ribbonName fun(self: ScriptNpcServices, ribbonId: integer): string
+---@field evTotal fun(self: ScriptNpcServices, slot0: integer): integer
+---@field kenyaCheck fun(self: ScriptNpcServices, slot0: integer, exact: boolean): boolean
+---@field kenyaCheckPartyOrMailbox fun(self: ScriptNpcServices): boolean
+---@field statJudge fun(self: ScriptNpcServices, slot0: integer): { total: integer, messageId: integer, highest: integer }
+---@field statJudgeMessageText fun(self: ScriptNpcServices, messageId: integer): string
+---@field statName fun(self: ScriptNpcServices, statId: integer): string
+---@field typeName fun(self: ScriptNpcServices, typeId: integer): string
+---@field hiddenPowerType fun(self: ScriptNpcServices, slot0: integer): integer
+---@field fossilCount fun(self: ScriptNpcServices): integer
+---@field fossilForAmount fun(self: ScriptNpcServices, needed: integer): integer, integer
+---@field fossilSpecies fun(self: ScriptNpcServices, itemId: integer): integer
+do
+  local function npcFor(run)
+    return requireService(run, "npcServices") --[[@as ScriptNpcServices]]
+  end
+  -- Buffered display text is resolved in the command's own tick: the message
+  -- that reads it follows later and must observe the value the command wrote.
+  local function writeNpcBuffer(run, slot, text)
+    if type(slot) ~= "number" or text == nil then
+      return
+    end
+    run.instance.textArgs[slot] = { text = "literal_text", value = text }
+  end
+  local function writeSizeBuffers(run, wholeSlot, fractionSlot, size)
+    writeNpcBuffer(run, wholeSlot, size.whole)
+    writeNpcBuffer(run, fractionSlot, size.fraction)
+  end
+  function HANDLERS.size_record_compare(node, run)
+    local slot0 = semanticsFor(run).evaluateValue(node.slot, run)
+    local comparison = npcFor(run):sizeCompare(slot0)
+    if comparison == "equal" then
+      -- ScrCmd_SizeRecordCompare returns before writing its result when the
+      -- record and the mon are the same height: the script yields one tick.
+      return Runtime.OUTCOME_YIELD_TICK
+    end
+    semanticsFor(run).writeRef(node.result, comparison == "larger" and 2 or 0, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.size_record_update(node, run)
+    npcFor(run):sizeRecordUpdate(semanticsFor(run).evaluateValue(node.slot, run))
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.buffer_mon_size(node, run)
+    local wholeSlot = semanticsFor(run).evaluateValue(node.wholeBuffer, run)
+    local fractionSlot = semanticsFor(run).evaluateValue(node.fractionBuffer, run)
+    local slot0 = semanticsFor(run).evaluateValue(node.slot, run)
+    writeSizeBuffers(run, wholeSlot, fractionSlot, npcFor(run):monSizeText(slot0))
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.buffer_record_size(node, run)
+    local wholeSlot = semanticsFor(run).evaluateValue(node.wholeBuffer, run)
+    local fractionSlot = semanticsFor(run).evaluateValue(node.fractionBuffer, run)
+    local speciesId = semanticsFor(run).evaluateValue(node.species, run)
+    writeSizeBuffers(run, wholeSlot, fractionSlot, npcFor(run):recordSizeText(speciesId))
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.mon_has_ribbon(node, run)
+    local slot0 = semanticsFor(run).evaluateValue(node.slot, run)
+    local ribbonId = semanticsFor(run).evaluateValue(node.ribbon, run)
+    local has = npcFor(run):monHasRibbon(slot0, ribbonId)
+    semanticsFor(run).writeRef(node.result, has and 1 or 0, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.buffer_ribbon_name(node, run)
+    local ribbonId = semanticsFor(run).evaluateValue(node.ribbon, run)
+    writeNpcBuffer(run, node.buffer, npcFor(run):ribbonName(ribbonId))
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.ev_total(node, run)
+    local slot0 = semanticsFor(run).evaluateValue(node.slot, run)
+    semanticsFor(run).writeRef(node.result, npcFor(run):evTotal(slot0), run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.kenya_check(node, run)
+    local slot0 = semanticsFor(run).evaluateValue(node.slot, run)
+    local held = npcFor(run):kenyaCheck(slot0, node.exact ~= 0)
+    semanticsFor(run).writeRef(node.result, held and 1 or 0, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.kenya_check_party(node, run)
+    local found = npcFor(run):kenyaCheckPartyOrMailbox()
+    semanticsFor(run).writeRef(node.result, found and 1 or 0, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.stat_judge(node, run)
+    local slot0 = semanticsFor(run).evaluateValue(node.slot, run)
+    local judge = npcFor(run):statJudge(slot0)
+    local semantics = semanticsFor(run)
+    semantics.writeRef(node.total, judge.total, run)
+    semantics.writeRef(node.message, judge.messageId, run)
+    semantics.writeRef(node.highest, judge.highest, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.buffer_stat_name(node, run)
+    local statId = semanticsFor(run).evaluateValue(node.stat, run)
+    writeNpcBuffer(run, node.buffer, npcFor(run):statName(statId))
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.buffer_type_name(node, run)
+    local typeId = semanticsFor(run).evaluateValue(node.type, run)
+    writeNpcBuffer(run, node.buffer, npcFor(run):typeName(typeId))
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.count_fossils(node, run)
+    semanticsFor(run).writeRef(node.result, npcFor(run):fossilCount(), run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.fossil_minimum_amount(node, run)
+    local semantics = semanticsFor(run)
+    local needed = semantics.evaluateValue(node.amount, run)
+    local itemId, index = npcFor(run):fossilForAmount(needed)
+    semantics.writeRef(node.item, itemId, run)
+    semantics.writeRef(node.index, index, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.fossil_species(node, run)
+    local semantics = semanticsFor(run)
+    local itemId = semantics.evaluateValue(node.item, run)
+    semantics.writeRef(node.result, npcFor(run):fossilSpecies(itemId), run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.hidden_power_type(node, run)
+    local slot0 = semanticsFor(run).evaluateValue(node.slot, run)
+    semanticsFor(run).writeRef(node.result, npcFor(run):hiddenPowerType(slot0), run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+end
+-- The source lottery family (src/scrcmd_lottery.c, src/sys_vars.c). Every node
+-- is same-tick: the get and the shared daily variable answer through one result
+-- variable, the set consumes the two linear values of the source roll, and the
+-- search reads its lottery identity before writing the three source results --
+-- the zero-based slot, the matched digit count and the container kind.
+---@class ScriptLotteryService
+---@field lotoId fun(self: ScriptLotteryService): integer
+---@field rollLotoId fun(self: ScriptLotteryService)
+---@field searchLotoId fun(self: ScriptLotteryService, lotoId: integer): { position: integer, count: integer, kind: integer }
+---@field var4041 fun(self: ScriptLotteryService): integer
+do
+  local function lotteryFor(run)
+    return requireService(run, "lottery") --[[@as ScriptLotteryService]]
+  end
+  function HANDLERS.loto_id_get(node, run)
+    semanticsFor(run).writeRef(node.result, lotteryFor(run):lotoId(), run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.loto_id_set(_, run)
+    lotteryFor(run):rollLotoId()
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.loto_id_search(node, run)
+    local semantics = semanticsFor(run)
+    local lotoId = semantics.evaluateValue(node.id, run)
+    local result = lotteryFor(run):searchLotoId(lotoId)
+    semantics.writeRef(node.position, result.position, run)
+    semantics.writeRef(node.count, result.count, run)
+    semantics.writeRef(node.kind, result.kind, run)
+    return Runtime.OUTCOME_CONTINUE
+  end
+  function HANDLERS.get_var_4041(node, run)
+    semanticsFor(run).writeRef(node.result, lotteryFor(run):var4041(), run)
+    return Runtime.OUTCOME_CONTINUE
+  end
 end
 HANDLERS.open_message = handleOpenMessage
 HANDLERS.signpost_direction = handleSignpostDirection

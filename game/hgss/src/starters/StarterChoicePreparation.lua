@@ -4,6 +4,7 @@ local ModelDefinition = require("libs.hgss.src.presentation.ModelDefinition")
 local ModelInstance = require("libs.hgss.src.presentation.ModelInstance")
 local Matrix4 = require("libs.math.src.Matrix4")
 local SceneDescriptor = require("libs.hgss.src.presentation.SceneDescriptor")
+local ModelAsset = require("libs.assets.src.model.ModelAsset")
 local MonCache = require("libs.assets.src.MonCache")
 local FixedPoint = require("libs.math.src.FixedPoint")
 
@@ -13,7 +14,8 @@ local FixedPoint = require("libs.math.src.FixedPoint")
 ---@field portraits table[]
 ---@field pool GpuAssetPool?
 ---@field _sessionImages table<string, unknown>? borrowed session image owner behind leased 2D draws; nil fails loudly at the first texture acquisition (mesh-only and headless stand-in paths carry no textures)
----@field prepareQueue table<string, unknown>? borrowed queue
+---@field prepareQueue table<string, unknown>? borrowed selected preparation queue
+---@field decoded table<string, unknown>? borrowed selected decoded CPU owner
 ---@field plan table<string, unknown>[]?
 ---@field planIndex integer
 ---@field outstanding table<integer, boolean>
@@ -146,8 +148,9 @@ end
 ---@field bounds table<string, unknown>
 
 ---@class StarterChoicePrepStep
----@field kind "mesh"|"image"|"models"|"finish"
----@field path string?
+---@field kind "mesh"|"g4gx"|"image"|"g4tx"|"models"|"finish"
+---@field path string|ModelAsset.GeometryReference|ModelAsset.TextureReference?
+---@field draws { drawIndex: integer, key: string }[]? every draw a native bank step realizes
 ---@field wrapX string?
 ---@field wrapY string?
 ---@field width number?
@@ -158,9 +161,21 @@ end
 
 ---@class StarterChoicePrepContext
 ---@field assetPreparation table<string, unknown>? borrowed preparation queue; nil prepares synchronously from the cache
+---@field decoded table<string, unknown>? borrowed decoded CPU owner the realized steps borrow through
 ---@field imageAssets table<string, unknown>? borrowed session image owner; nil fails loudly at the first texture acquisition (mesh-only and headless stand-in paths carry no textures)
 ---@field gxRenderer table<string, unknown> borrowed field graphics backend for the renderer wrapper
 ---@field derivedAssets table<string, function>? borrowed semantic host gating actual portrait pages
+
+-- This preparation keys its realized entries by the shared generated-asset
+-- identity: a plain path, or a native bank selector expanded to the same stable
+-- string the pool uses.
+local referenceKey = ModelAsset.assetIdentity
+
+---@param reference string|ModelAsset.TextureReference
+---@return string
+local function imageKind(reference)
+  return type(reference) == "table" and "g4tx" or "image"
+end
 
 -- One realized entry source over this preparation owner's entry tables.
 ---@param preparation StarterChoicePreparation
@@ -168,7 +183,7 @@ end
 local function realizedSource(preparation)
   local source = {}
   function source:meshFor(path)
-    local entry = preparation._resources.meshEntries[path]
+    local entry = preparation._resources.meshEntries[referenceKey(path)]
     assert(entry ~= nil, "starter model geometry is not prepared: " .. tostring(path))
     return entry
   end
@@ -176,7 +191,7 @@ local function realizedSource(preparation)
     if path == nil then
       return nil
     end
-    local key = path .. "|" .. wrapX .. "|" .. wrapY
+    local key = referenceKey(path) .. "|" .. wrapX .. "|" .. wrapY
     -- The stable sampling handle when the session owner backs this
     -- identity (built once beside its lease, shared by every material
     -- so per-frame resolution allocates nothing); the bare entry from
@@ -239,6 +254,22 @@ local function isImagePayload(payload)
   return type(payload) == "table" and payload.imageData ~= nil
 end
 
+-- A native texture bank's worker reply is the classified upload record of one
+-- named texture/palette pair (an indexed or reordered upload), not a decoded
+-- ImageData: the pair is compact texels, so the shared image owner uploads it
+-- from that description.
+---@param payload table<string, unknown>?
+---@return boolean
+local function isTextureBankPayload(payload)
+  return type(payload) == "table" and payload.kind ~= nil and payload.width ~= nil and payload.height ~= nil
+end
+
+-- One mesh the manifest needs, in first-use order, with the identity its
+-- realized pool entry is keyed by.
+---@class StarterChoiceMeshRequest
+---@field reference string|ModelAsset.GeometryReference
+---@field key string
+
 -- Every concrete mesh path and image (path plus sampler) the manifest
 -- needs, in first-use order with shared resources listed once. Mirrors the
 -- acquisition the first-draw path performed, so nothing drawable is missed.
@@ -246,25 +277,58 @@ end
 -- descriptors: the whole portrait atlas is never requested.
 ---@param manifest table<string, unknown>
 ---@param portraits table[] per-candidate portrait descriptors ({ selector: string, pageId: integer })
----@return string[] meshPaths, StarterChoicePrepStep[] imageSteps
+---@return StarterChoiceMeshRequest[] meshPaths, StarterChoicePrepStep[] imageSteps
 local function collectResources(manifest, portraits)
   local models = assert(manifest.models, "starter manifest is missing its models")
-  local meshPaths, seenMesh = {}, {}
-  local function addMesh(path)
-    assert(type(path) == "string", "starter model batch references no geometry path")
-    if not seenMesh[path] then
-      seenMesh[path] = true
-      meshPaths[#meshPaths + 1] = path
+  -- Native geometry is prepared one whole model bank at a time (one worker
+  -- decode, one terrain repair, one upload packet per draw), so the plan holds
+  -- one step per bank carrying every draw this manifest selects from it.
+  local meshSteps, meshStepByBank = {}, {}
+  local function addMesh(reference)
+    assert(
+      type(reference) == "string" or ModelAsset.isGeometrySelector(reference),
+      "starter model batch references no geometry"
+    )
+    if type(reference) == "string" then
+      local key = referenceKey(reference)
+      if meshStepByBank[key] == nil then
+        meshStepByBank[key] = true
+        meshSteps[#meshSteps + 1] = { kind = "mesh", path = reference, key = key }
+      end
+      return
+    end
+    local bankFile = assert(reference.file)
+    local step = meshStepByBank[bankFile]
+    if step == nil then
+      step = { kind = "g4gx", path = bankFile, draws = {}, seenDraws = {} }
+      meshStepByBank[bankFile] = step
+      meshSteps[#meshSteps + 1] = step
+    end
+    local drawIndex = assert(reference.drawIndex)
+    if not step.seenDraws[drawIndex] then
+      step.seenDraws[drawIndex] = true
+      step.draws[#step.draws + 1] = { drawIndex = drawIndex, key = referenceKey(reference) }
     end
   end
   local imageSteps, seenImage = {}, {}
-  local function addImage(path, wrapX, wrapY, width, height, pageId)
-    assert(type(path) == "string", "starter image reference carries no path")
-    local key = path .. "|" .. wrapX .. "|" .. wrapY
+  local function addImage(reference, wrapX, wrapY, width, height, pageId)
+    assert(
+      type(reference) == "string" or ModelAsset.isTextureSelector(reference),
+      "starter image reference carries no path"
+    )
+    local key = referenceKey(reference) .. "|" .. wrapX .. "|" .. wrapY
     if not seenImage[key] then
       seenImage[key] = true
-      imageSteps[#imageSteps + 1] =
-        { kind = "image", path = path, wrapX = wrapX, wrapY = wrapY, width = width, height = height, pageId = pageId }
+      imageSteps[#imageSteps + 1] = {
+        kind = imageKind(reference),
+        path = reference,
+        key = referenceKey(reference),
+        wrapX = wrapX,
+        wrapY = wrapY,
+        width = width,
+        height = height,
+        pageId = pageId,
+      }
     end
   end
   local function addMaterialImages(materials)
@@ -336,7 +400,7 @@ local function collectResources(manifest, portraits)
       addImage(MonCache.portraitPagePath(pageId), "clamp", "clamp", nil, nil, pageId)
     end
   end
-  return meshPaths, imageSteps
+  return meshSteps, imageSteps
 end
 
 ---@param manifest table<string, unknown>
@@ -456,7 +520,7 @@ function StarterChoicePreparation:advance(context, maxWorkUnits)
     end
   end
   if self.plan == nil then
-    local meshPaths, imageSteps = collectResources(self.manifest, self.portraits)
+    local meshSteps, imageSteps = collectResources(self.manifest, self.portraits)
     -- The chooser draws through the session image owner when the field
     -- composition provides one, instead of privately owned textures.
     -- The session owner behind leased 2D draws is remembered beside
@@ -464,12 +528,17 @@ function StarterChoicePreparation:advance(context, maxWorkUnits)
     -- borrow the same identities directly, landing on the identical
     -- physical pair through the matching sampler below.
     self._sessionImages = context.imageAssets
-    self.pool = GpuAssetPool.new(self.cacheFs, { imageAssets = context.imageAssets })
-    self.prepareQueue = context.assetPreparation
+    self.prepareQueue = assert(context.assetPreparation, "starter preparation requires the selected queue")
+    self.decoded = assert(context.decoded, "starter preparation requires the selected decoded owner")
+    self.pool = GpuAssetPool.new(self.cacheFs, {
+      imageAssets = context.imageAssets,
+      assetPreparation = self.prepareQueue,
+      decoded = self.decoded,
+    })
     self.pageHost = context.derivedAssets
     local plan = {}
-    for _, path in ipairs(meshPaths) do
-      plan[#plan + 1] = { kind = "mesh", path = path }
+    for _, step in ipairs(meshSteps) do
+      plan[#plan + 1] = step
     end
     for _, step in ipairs(imageSteps) do
       plan[#plan + 1] = step
@@ -518,7 +587,10 @@ function StarterChoicePreparation:_submitWindow()
     if outstanding >= PREPARATION_WINDOW then
       return
     end
-    if (step.kind == "mesh" or step.kind == "image") and not step.requested then
+    if
+      (step.kind == "mesh" or step.kind == "image" or step.kind == "g4gx" or step.kind == "g4tx")
+      and not step.requested
+    then
       if step.pageId ~= nil and self.pageHost ~= nil and not self.pageReady[step.pageId] then
         -- The page is not current yet: later ready steps may still fill the
         -- window, and this step submits once its receipt arrives.
@@ -573,9 +645,10 @@ function StarterChoicePreparation:_advancePlanStep()
     if status == "pending" then
       return false
     end
-    step.token = nil
-    self.outstanding[token] = nil
     if status ~= "ready" then
+      -- The queue keeps a failed ticket until it is cancelled, so the step
+      -- stays tracked and the failure unwind (dispose) drops it like any
+      -- other outstanding interest.
       error(
         "starter preparation failed for "
           .. tostring(step.path)
@@ -586,7 +659,12 @@ function StarterChoicePreparation:_advancePlanStep()
         0
       )
     end
-    self:_realizePrepared(step, queue:take(token))
+    -- The queue consumed the ticket, so the step owns it no longer; the
+    -- transferred lease carries the shared decoded value.
+    local lease = queue:take(token)
+    step.token = nil
+    self.outstanding[token] = nil
+    self:_realizePrepared(step, lease)
     self.planIndex = self.planIndex + 1
     self:_submitWindow()
     return true
@@ -603,12 +681,12 @@ end
 -- there is nothing to borrow and the function answers nil; texture
 -- acquisition itself then fails loudly instead of falling back to raw
 -- draws. Idempotent per path and sampler.
----@param path string generated image path behind the borrow
+---@param path string|ModelAsset.TextureReference generated image reference behind the borrow
 ---@param wrapX string
 ---@param wrapY string
 ---@return table<string, unknown>? session-pool lease behind the identity
 local function borrowImageLease(self, path, wrapX, wrapY)
-  local key = path .. "|" .. wrapX .. "|" .. wrapY
+  local key = referenceKey(path) .. "|" .. wrapX .. "|" .. wrapY
   local known = self._resources.imageLeases[key]
   if known ~= nil then
     return known
@@ -645,28 +723,81 @@ local function borrowImageLease(self, path, wrapX, wrapY)
   end
 end
 
--- Realizes one taken payload through the owned pool. A payload without
+-- Realizes one taken preparation lease through the owned pool and returns the
+-- shared borrow afterwards: the step never retains decoded bytes past upload.
+---@param step StarterChoicePrepStep
+---@param lease table<string, unknown>
+function StarterChoicePreparation:_realizePrepared(step, lease)
+  assert(type(lease) == "table" and type(lease.value) == "table", "starter preparation step took no decoded lease")
+  local payload = assert(lease.value.payload, "starter preparation lease carries no decoded payload")
+  local ok, failure = pcall(self._realizePreparedPayload, self, step, payload)
+  self:_returnLease(lease)
+  if not ok then
+    error(failure, 0)
+  end
+end
+
+-- Return one kernel lease through the selected decoded owner and trim its idle
+-- residency, matching every other prepared consumer.
+---@param lease table<string, unknown>
+function StarterChoicePreparation:_returnLease(lease)
+  local decoded = assert(self.decoded, "starter preparation lost its selected decoded owner")
+  decoded:returnLease(lease)
+  decoded:trim()
+end
+
+-- Realizes one decoded payload through the owned pool. A payload without
 -- upload buffers is malformed and fails instead of rendering a blank scene.
 ---@param step StarterChoicePrepStep
 ---@param payload table<string, unknown>
-function StarterChoicePreparation:_realizePrepared(step, payload)
+function StarterChoicePreparation:_realizePreparedPayload(step, payload)
   local pool = assert(self.pool, "starter preparation owns no pool")
   local path = assert(step.path, "starter preparation step carries no path")
   if step.kind == "mesh" then
+    ---@cast path string
     if not isMeshPayload(payload) then
       error("starter preparation produced no mesh upload buffers for " .. tostring(path), 0)
     end
-    self._resources.meshEntries[path] = pool:meshFromPrepared(path, payload --[[@as SceneMesh.PreparedMesh]])
+    self._resources.meshEntries[referenceKey(path)] =
+      pool:meshFromPrepared(path, payload --[[@as SceneMesh.PreparedMesh]])
     return
   end
-  assert(step.kind == "image", "starter preparation step carries an unknown kind " .. tostring(step.kind))
+  if step.kind == "g4gx" then
+    ---@cast path string
+    -- One bank payload carries one upload packet per draw; every draw this
+    -- manifest selects realizes from it, so the bank decodes once.
+    local prepared = payload --[[@as { draws: table<string, unknown>[] } ]]
+    assert(type(prepared) == "table" and prepared.draws ~= nil, "starter bank payload carries no draws")
+    local packets = prepared.draws
+    for _, selected in ipairs(assert(step.draws, "bank step carries its selected draws")) do
+      local upload = packets[selected.drawIndex + 1]
+      if not isMeshPayload(upload) then
+        error(
+          "starter preparation produced no mesh upload buffers for "
+            .. tostring(path)
+            .. " draw "
+            .. tostring(selected.drawIndex),
+          0
+        )
+      end
+      self._resources.meshEntries[selected.key] =
+        pool:meshFromPrepared({ file = path, drawIndex = selected.drawIndex }, upload --[[@as SceneMesh.PreparedMesh]])
+    end
+    return
+  end
+  assert(
+    step.kind == "image" or step.kind == "g4tx",
+    "starter preparation step carries an unknown kind " .. tostring(step.kind)
+  )
   local wrapX, wrapY =
     assert(step.wrapX, "starter image step carries no wrap"), assert(step.wrapY, "starter image step carries no wrap")
-  if not isImagePayload(payload) then
+  ---@cast path string|ModelAsset.TextureReference
+  local uploadable = step.kind == "g4tx" and isTextureBankPayload(payload) or isImagePayload(payload)
+  if not uploadable then
     error("starter preparation produced no image upload buffers for " .. tostring(path), 0)
   end
-  self._resources.imageEntries[path .. "|" .. wrapX .. "|" .. wrapY] =
-    pool:imageFromPrepared(path, wrapX, wrapY, payload --[[@as { imageData: unknown }]])
+  self._resources.imageEntries[referenceKey(path) .. "|" .. wrapX .. "|" .. wrapY] =
+    pool:imageFromPrepared(path, wrapX, wrapY, payload)
   borrowImageLease(self, path, wrapX, wrapY)
 end
 
@@ -677,13 +808,28 @@ function StarterChoicePreparation:_realizeSynchronous(step)
   local pool = assert(self.pool, "starter preparation owns no pool")
   local path = assert(step.path, "starter preparation step carries no path")
   if step.kind == "mesh" then
-    self._resources.meshEntries[path] = pool:meshFor(path)
+    ---@cast path string
+    self._resources.meshEntries[referenceKey(path)] = pool:meshFor(path)
     return
   end
-  assert(step.kind == "image", "starter preparation step carries an unknown kind " .. tostring(step.kind))
+  if step.kind == "g4gx" then
+    for _, selected in ipairs(assert(step.draws, "bank step carries its selected draws")) do
+      local reference = {
+        file = path --[[@as string]],
+        drawIndex = selected.drawIndex,
+      }
+      self._resources.meshEntries[selected.key] = pool:meshFor(reference)
+    end
+    return
+  end
+  assert(
+    step.kind == "image" or step.kind == "g4tx",
+    "starter preparation step carries an unknown kind " .. tostring(step.kind)
+  )
   local wrapX, wrapY =
     assert(step.wrapX, "starter image step carries no wrap"), assert(step.wrapY, "starter image step carries no wrap")
-  self._resources.imageEntries[path .. "|" .. wrapX .. "|" .. wrapY] = pool:imageFor(path, wrapX, wrapY)
+  ---@cast path string|ModelAsset.TextureReference
+  self._resources.imageEntries[referenceKey(path) .. "|" .. wrapX .. "|" .. wrapY] = pool:imageFor(path, wrapX, wrapY)
   borrowImageLease(self, path, wrapX, wrapY)
 end
 

@@ -179,11 +179,7 @@ local function nativeContent()
   local builder = ContentBuilder.new()
   NativeTypeChart.install(builder, "shift-offer-tests")
   local behaviors = BattleBehaviorBuilder.new()
-  behaviors:registerRuleset(
-    Executor.RULESET,
-    { key = Executor.RULESET, chart = Executor.RULESET },
-    "shift-offer-tests"
-  )
+  behaviors:registerRuleset(Executor.RULESET, { key = Executor.RULESET, chart = Executor.RULESET }, "shift-offer-tests")
   return BattleContent.new(builder:freeze(), behaviors:freeze())
 end
 
@@ -209,6 +205,7 @@ local function tacticMoveFacts(seeds)
     TACKLE = catalog:move("TACKLE"),
     STRUGGLE = { power = 50, accuracy = 100, category = "physical", moveType = "normal", priority = 0 },
   }
+  facts.TACKLE.accuracy = 100
   for _, seed in ipairs(seeds) do
     local learned = seed.mon --[[@as table<string, unknown>]]
     for _, entry in
@@ -254,7 +251,9 @@ local function tacticSpeciesFacts(seeds)
     end
     local formRecord = catalog:form(species, form)
     local types = {}
-    for _, key in ipairs(formRecord.types --[[@as string[] ]]) do
+    for _, key in
+      ipairs(formRecord.types --[[@as string[] ]])
+    do
       types[#types + 1] = key
     end
     bucket[form] = {
@@ -402,11 +401,7 @@ function T.shift_style_freezes_the_foe_arrival_behind_one_offer()
   Assert.notNil(stay, "the offer carries its stay fragment")
   Assert.isTrue(switches >= 1, "the offer carries its legal switches")
   Assert.equal((stay --[[@as table<string, unknown>]]).kind, "confirm", "staying confirms")
-  Assert.deepEqual(
-    (stay --[[@as table<string, unknown>]]).payload,
-    {},
-    "staying carries an empty payload"
-  )
+  Assert.deepEqual((stay --[[@as table<string, unknown>]]).payload, {}, "staying carries an empty payload")
   local reply = SessionFixture.replyFor(request --[[@as table]], { stay })
   local ok, replyErr = session:submit(reply)
   Assert.isTrue(ok, "the stay is accepted: " .. tostring(replyErr))
@@ -799,6 +794,45 @@ function T.restored_offers_keep_their_frozen_identity()
   local held = session:capture()
   SessionFixture.assertPlainData(held, "pending.shift")
   local rngCalls = held.rng.calls
+  local checkpoint = held.pending.shift.checkpointPositions
+  local variants = {
+    {
+      name = "missing",
+      apply = function(record)
+        record.checkpointPositions = nil
+      end,
+    },
+    {
+      name = "duplicate",
+      apply = function(record)
+        record.checkpointPositions = { 1, 1 }
+      end,
+    },
+    {
+      name = "unknown",
+      apply = function(record)
+        record.checkpointPositions = { 1, 99 }
+      end,
+    },
+    {
+      name = "incomplete",
+      apply = function(record)
+        record.checkpointPositions = { 2 }
+      end,
+    },
+  }
+  for _, variant in ipairs(variants) do
+    local candidate = session:capture()
+    variant.apply(candidate.pending.shift)
+    Assert.throws(function()
+      Executor.restore(candidate, nativeContent())
+    end, "shift continuations reject a " .. variant.name .. " slot order")
+  end
+  Assert.deepEqual(
+    held.pending.shift.checkpointPositions,
+    checkpoint,
+    "rejected captures leave the held offer untouched"
+  )
   local revived = Executor.restore(held, nativeContent())
   local resumed = revived:advance(1024)
   Assert.equal(resumed.status, "waiting", "the restored offer waits for its answer")

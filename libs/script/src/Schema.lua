@@ -57,8 +57,19 @@ Schema.ENUMS = {
   mart_query = { "athlete_available", "card_prefix" },
   -- The source money family's two mutations and three box commands.
   money_action = { "add", "subtract" },
+  -- The closed native gym mechanisms this port implements; the source union's
+  -- other kinds stay unimplemented rather than named here.
+  gym_mechanism = { "violet", "azalea", "ecruteak", "cianwood", "blackthorn", "sinjoh" },
   money_box_action = { "show", "update", "hide" },
-  pc_application = { "storage", "mailbox", "photoAlbum" },
+  -- The source coin wallet's two mutations and its two affordability queries.
+  coin_action = { "give", "take" },
+  coin_check_action = { "balance", "can_give" },
+  -- The source points window and the Battle Point wallet actions.
+  points_box_action = { "show", "update", "hide" },
+  battle_points_action = { "give", "take" },
+  pc_application = { "storage", "mailbox", "photoAlbum", "hallOfFame" },
+  -- The three boxed ribbon bit fields retail stores (GBA contest, DS1, DS2).
+  ribbon_field = { "gba", "ds1", "ds2" },
   -- The foreground phone call direction across the shared menu/script
   -- application lane; numeric source selectors never appear past the
   -- producer boundary.
@@ -69,10 +80,10 @@ Schema.ENUMS = {
   phone_kind = { "ordinary", "rematch", "predefined", "incoming" },
   -- Closed phone query vocabulary: read-only questions the injected
   -- companion service answers synchronously, never through a task.
-  pokegear_query_kind = { "rematch_ready", "contact_registered" },
+  pokegear_query_kind = { "rematch_trainer", "contact_registered" },
   -- Closed phone update vocabulary: single validated mutations the
   -- injected companion service commits synchronously.
-  pokegear_update_kind = { "register_contact" },
+  pokegear_update_kind = { "register_contact", "clear_rematch_seeking" },
   -- Explicit companion application modes a script may open through the
   -- shared feature lease. Call and the view-only town map have concrete
   -- children; fly stays named but unavailable until its field-move
@@ -90,6 +101,10 @@ Schema.ENUMS = {
   -- compares like any other effect.
   radio_music_effect = { "march", "lullaby", "hoenn", "sinnoh", "unown", "pokeflute", "none" },
   pc_count_kind = { "mailbox", "photos", "seals" },
+  -- The closed party-screen selection policies: the ordinary occupied-slot
+  -- pick and the Day Care store/Summary context the source opens for a
+  -- deposit.
+  party_select_policy = { "occupied", "daycare_store", "npc_trade" },
   pc_terminal_action = { "start", "on", "off", "wait", "release" },
   -- The three persistent follower map-object movement modes opcode 604 may
   -- select; raw source selectors never appear past the generated boundary.
@@ -102,9 +117,16 @@ Schema.ENUMS = {
   -- fights, and fully explicit scenarios. Numeric source codes never
   -- appear at runtime (lowering converts them).
   battle_kind = { "wild", "trainer", "scripted", "scenario", "tutorial" },
-  -- Battle result read contexts: the ordinary won check and the static
-  -- wild won-or-caught check.
-  battle_result_context = { "battle_won", "static_wild_won_or_caught" },
+  -- Battle result read contexts: the ordinary won check, the static wild
+  -- won-or-caught check, and the source's native outcome query that reports a
+  -- loss or a draw as not-won and every other native outcome as won.
+  battle_result_context = {
+    "battle_won",
+    "static_wild_won_or_caught",
+    "native_won",
+    "latis_caught",
+    "static_encounter_outcome",
+  },
   -- Dex display modes: the explicit generated johto and national orders.
   pokedex_mode = { "johto", "national" },
   -- Dex count kinds: historical sightings or captures.
@@ -196,6 +218,9 @@ Schema.TEXT_VALUES = {
   species_name = { fields = { value = { type = "scalar_or_value", required = true } } },
   party_species_name = { fields = { position = { type = "scalar_or_value", required = true } } },
   party_nickname = { fields = { position = { type = "scalar_or_value", required = true } } },
+  -- The stored boxed mon's nickname, named by its source box slot
+  -- (src/scrcmd_strbuf.c::ScrCmd_BufferBoxMonNick).
+  box_mon_nickname = { fields = { boxSlot = { type = "scalar_or_value", required = true } } },
   party_mon_move_name = {
     fields = {
       position = { type = "scalar_or_value", required = true },
@@ -392,6 +417,10 @@ Schema.OPERATIONS = {
     },
   },
   pc_hof_status = { fields = { result = { type = "writable_value", required = true } } },
+  -- ScrCmd_GetHallOfFameEntryCount writes the newest recorded number and
+  -- yields its source tick; ScrCmd_OpenHallOfFameShowcase blocks on the
+  -- shared PC application task.
+  pc_hof_count = { fields = { result = { type = "writable_value", required = true } } },
   pc_hof_open = { fields = {} },
   restore_overworld = { fields = {} },
   -- Staged foreground phone call setup: evaluates its operands and stores
@@ -468,8 +497,8 @@ Schema.OPERATIONS = {
       result = { type = "writable_value", required = true },
     },
   },
-  -- Contact message lookup: loads one per-kind message bank/entry pair
-  -- for the entry under discussion into two result variables.
+  -- Contact message lookup: writes the loaded caller's message bank and the
+  -- per-kind entry into two result variables.
   phone_contact_message = {
     fields = {
       contact = { type = "scalar_or_value", required = true },
@@ -478,8 +507,8 @@ Schema.OPERATIONS = {
       entry = { type = "writable_value", required = true },
     },
   },
-  -- Contact gift query: writes the waiting berry or gift item key, or
-  -- numeric zero when no gift waits for that contact.
+  -- Contact gift query: writes the fixed gift or the source berry draw, and
+  -- the destructively read pending gift, or numeric zero when none waits.
   phone_contact_gift = {
     fields = {
       contact = { type = "scalar_or_value", required = true },
@@ -894,6 +923,18 @@ Schema.OPERATIONS = {
       direction = { type = "direction_or_value", required = true },
     },
   },
+  set_object_facing_draw = {
+    fields = {
+      actor = { type = "actor", required = true },
+      direction = { type = "direction_or_value", required = true },
+    },
+  },
+  set_object_default_facing = {
+    fields = {
+      actor = { type = "actor", required = true },
+      direction = { type = "direction_or_value", required = true },
+    },
+  },
   set_object_movement_type = {
     fields = {
       actor = { type = "actor", required = true },
@@ -1017,6 +1058,10 @@ Schema.OPERATIONS = {
   current_map_id = { fields = { result = { type = "id_or_var", required = true } } },
   player_state = { fields = { result = { type = "id_or_var", required = true } } },
   player_on_bike_check = { fields = { result = { type = "id_or_var", required = true } } },
+  -- Retail ScrCmd_PlayerOnBikeSet: mount (bike music and the cycling
+  -- avatar) or dismount (walking avatar and the map's own music).
+  player_on_bike_set = { fields = { riding = { type = "boolean", required = true } } },
+  bike_state_lock = { fields = { locked = { type = "boolean", required = true } } },
   camera_focus_set = {
     fields = {
       fieldX = { type = "scalar_or_value", required = true },
@@ -1050,6 +1095,246 @@ Schema.OPERATIONS = {
       action = { type = "enum:money_box_action", required = true },
       tileX = { type = "scalar_or_value" },
       tileY = { type = "scalar_or_value" },
+    },
+  },
+  -- The source points window (src/overlay_22.c): show and update read the type
+  -- selector as a raw source byte, show carries two tile value references, and
+  -- hide carries no operand at all.
+  points_box = {
+    fields = {
+      action = { type = "enum:points_box_action", required = true },
+      valueType = { type = "integer" },
+      tileX = { type = "scalar_or_value" },
+      tileY = { type = "scalar_or_value" },
+    },
+  },
+  -- The source Battle Point commands (src/scrcmd_9.c): the wallet read and the
+  -- affordability check write their result variable, and the give/take pair
+  -- reads the amount the script asks for.
+  battle_points_read = {
+    fields = {
+      result = { type = "writable_value", required = true },
+    },
+  },
+  battle_points_change = {
+    fields = {
+      action = { type = "enum:battle_points_action", required = true },
+      amount = { type = "scalar_or_value", required = true },
+    },
+  },
+  battle_points_check = {
+    fields = {
+      amount = { type = "scalar_or_value", required = true },
+      result = { type = "writable_value", required = true },
+    },
+  },
+  -- The saved Game Corner wallet (src/overlay_22.c::ScrCmd_GetCoinAmount,
+  -- ScrCmd_GiveCoins, ScrCmd_TakeCoins, ScrCmd_CheckCoinsImmediate,
+  -- ScrCmd_CheckGiveCoins, ScrCmd_TakeCoinsVar, ScrCmd_CheckCoinsVar). Every
+  -- amount is a source u16 operand except the immediate check, whose source
+  -- operand is a full u32 word; a result is a written variable.
+  coin_read = {
+    fields = {
+      result = { type = "writable_value", required = true },
+    },
+  },
+  coin_change = {
+    fields = {
+      action = { type = "enum:coin_action", required = true },
+      amount = { type = "scalar_or_value", required = true },
+    },
+  },
+  coin_check = {
+    fields = {
+      action = { type = "enum:coin_check_action", required = true },
+      amount = { type = "scalar_or_value", required = true },
+      result = { type = "writable_value", required = true },
+    },
+  },
+  -- The Pokéathlon Athlete Point wallet (src/overlay_22.c): the two mutations
+  -- read a ScriptGetVar amount and the compare writes its answer.
+  athlete_points_change = {
+    fields = {
+      action = { type = "enum:battle_points_action", required = true },
+      amount = { type = "scalar_or_value", required = true },
+    },
+  },
+  athlete_points_check = {
+    fields = {
+      amount = { type = "scalar_or_value", required = true },
+      result = { type = "writable_value", required = true },
+    },
+  },
+  -- The specialty-NPC query family (src/scrcmd_size_record.c,
+  -- src/scrcmd_party.c, src/field/scrcmd_pokemon_misc.c, src/scrcmd_strbuf.c):
+  -- the fishing-competition size record, the ribbon reads and names, the effort
+  -- value total, the Kenya Mail checks, the stat judge and the Hidden Power
+  -- type. Buffer operands name the script's format field, so they are values.
+  size_record_compare = {
+    fields = {
+      result = { type = "writable_value", required = true },
+      slot = { type = "scalar_or_value", required = true },
+    },
+  },
+  size_record_update = {
+    fields = {
+      slot = { type = "scalar_or_value", required = true },
+    },
+  },
+  buffer_mon_size = {
+    fields = {
+      wholeBuffer = { type = "scalar_or_value", required = true },
+      fractionBuffer = { type = "scalar_or_value", required = true },
+      slot = { type = "scalar_or_value", required = true },
+    },
+  },
+  buffer_record_size = {
+    fields = {
+      wholeBuffer = { type = "scalar_or_value", required = true },
+      fractionBuffer = { type = "scalar_or_value", required = true },
+      species = { type = "scalar_or_value", required = true },
+    },
+  },
+  mon_has_ribbon = {
+    fields = {
+      result = { type = "writable_value", required = true },
+      slot = { type = "scalar_or_value", required = true },
+      ribbon = { type = "scalar_or_value", required = true },
+    },
+  },
+  buffer_ribbon_name = {
+    fields = {
+      buffer = { type = "integer", required = true },
+      ribbon = { type = "scalar_or_value", required = true },
+    },
+  },
+  ev_total = {
+    fields = {
+      result = { type = "writable_value", required = true },
+      slot = { type = "scalar_or_value", required = true },
+    },
+  },
+  kenya_check = {
+    fields = {
+      result = { type = "writable_value", required = true },
+      slot = { type = "scalar_or_value", required = true },
+      exact = { type = "integer", required = true },
+    },
+  },
+  kenya_check_party = {
+    fields = {
+      result = { type = "writable_value", required = true },
+    },
+  },
+  stat_judge = {
+    fields = {
+      slot = { type = "scalar_or_value", required = true },
+      total = { type = "writable_value", required = true },
+      message = { type = "writable_value", required = true },
+      highest = { type = "writable_value", required = true },
+    },
+  },
+  buffer_stat_name = {
+    fields = {
+      buffer = { type = "integer", required = true },
+      stat = { type = "scalar_or_value", required = true },
+    },
+  },
+  buffer_type_name = {
+    fields = {
+      buffer = { type = "integer", required = true },
+      type = { type = "scalar_or_value", required = true },
+    },
+  },
+  hidden_power_type = {
+    fields = {
+      slot = { type = "scalar_or_value", required = true },
+      result = { type = "writable_value", required = true },
+    },
+  },
+  -- ScrCmd_PlayerHasSpecies (src/scrcmd_party.c): a species identity read as a
+  -- value, its answer written as a variable.
+  player_has_species = {
+    fields = {
+      result = { type = "writable_value", required = true },
+      species = { type = "scalar_or_value", required = true },
+    },
+  },
+  -- The fossil revival queries (src/scrcmd_fossils.c): CountFossils writes one
+  -- answer, GetFossilPokemon reads a fossil identity, and
+  -- GetFossilMinimumAmount writes the fossil it offers and its own row before
+  -- reading the needed amount.
+  count_fossils = {
+    fields = {
+      result = { type = "writable_value", required = true },
+    },
+  },
+  fossil_species = {
+    fields = {
+      result = { type = "writable_value", required = true },
+      item = { type = "scalar_or_value", required = true },
+    },
+  },
+  fossil_minimum_amount = {
+    fields = {
+      item = { type = "writable_value", required = true },
+      index = { type = "writable_value", required = true },
+      amount = { type = "scalar_or_value", required = true },
+    },
+  },
+  -- The transient savings window shares the money window's actions and tile
+  -- coordinates: it prints Mom's savings and the held money.
+  savings_box = {
+    fields = {
+      action = { type = "enum:money_box_action", required = true },
+      tileX = { type = "scalar_or_value" },
+      tileY = { type = "scalar_or_value" },
+    },
+  },
+  -- The source bank transfer (src/scrcmd_c.c::ScrCmd_BankTransaction) blocks
+  -- on the amount screen and writes its result variable; the two balance
+  -- queries answer in a written variable.
+  bank_transaction = {
+    fields = {
+      mode = { type = "integer", required = true },
+      result = { type = "writable_value", required = true },
+    },
+  },
+  bank_balance_check = {
+    fields = {
+      amount = { type = "scalar_or_value", required = true },
+      result = { type = "writable_value", required = true },
+    },
+  },
+  bank_overflow_check = {
+    fields = {
+      action = { type = "integer", required = true },
+      result = { type = "writable_value", required = true },
+    },
+  },
+  -- The source lottery family (src/scrcmd_lottery.c, src/sys_vars.c): the get
+  -- and set answer through one written variable, the set draws its two linear
+  -- values and writes the retail low halfword, and the search reads its lottery
+  -- identity through a value reference before writing the source's three
+  -- results -- zero-based slot, matched digit count and zero/one container kind.
+  loto_id_get = {
+    fields = {
+      result = { type = "writable_value", required = true },
+    },
+  },
+  loto_id_set = { fields = {} },
+  loto_id_search = {
+    fields = {
+      position = { type = "writable_value", required = true },
+      count = { type = "writable_value", required = true },
+      kind = { type = "writable_value", required = true },
+      id = { type = "scalar_or_value", required = true },
+    },
+  },
+  -- ScrCmd_GetVar4041 (src/scrcmd_c.c): the shared daily variable.
+  get_var_4041 = {
+    fields = {
+      result = { type = "writable_value", required = true },
     },
   },
   -- The source AddSpecialGameStat command (opcode 515): the node names one
@@ -1117,6 +1402,125 @@ Schema.OPERATIONS = {
       length = { type = "scalar_or_value", required = true },
     },
   },
+  -- Native gym mechanism commands. `gym_init` is the source gym init that
+  -- installs one closed kind in the same tick; the lift, spider ride and
+  -- switch flip block on the one registered mechanism task. The spider
+  -- selector is the source endpoint byte the ride is currently parked on,
+  -- and the switch number selects switch 0 or 1 of the Azalea mask.
+  gym_init = { fields = { kind = { type = "enum:gym_mechanism", required = true } } },
+  gym_elevator = { fields = {} },
+  gym_spinarak = { fields = { selector = { type = "integer", required = true } } },
+  gym_switch = { fields = { switchNumber = { type = "integer", required = true } } },
+  -- The Ecruteak candle commands: binding and unbinding read the engaged
+  -- trainer from the mechanism's own script environment and return in their
+  -- tick, while extinguishing blocks until the source shrink task finished.
+  -- `useLastInteracted` is the source's raw selector byte: nonzero names the
+  -- last interacted actor, zero the engaged trainer of slot 0.
+  gym_candle_bind = { fields = {} },
+  gym_candle_unbind = { fields = {} },
+  gym_candle_extinguish = { fields = { useLastInteracted = { type = "integer", required = true } } },
+  -- The Cianwood winch: one blocking command that writes its source boolean
+  -- into the caller's output variable.
+  gym_winch = { fields = { result = { type = "value", required = true } } },
+  -- The native trainer engagement family. An engagement slot index is read
+  -- through ScriptGetVar like the source reads it; the trainer identity and
+  -- message kind operands are likewise value-or-literal. Queries write in
+  -- their own tick, the approach start returns in its own tick, and the
+  -- approach step yields exactly one source tick per poll.
+  trainer_approach_start = { fields = { index = { type = "scalar_or_value", required = true } } },
+  trainer_approach_step = {
+    fields = {
+      index = { type = "scalar_or_value", required = true },
+      result = { type = "value", required = true },
+    },
+  },
+  trainer_encounter_type = { fields = { result = { type = "value", required = true } } },
+  trainer_engagement_number = {
+    fields = {
+      index = { type = "scalar_or_value", required = true },
+      result = { type = "value", required = true },
+    },
+  },
+  -- The running trainer script's own native trainer number, from the detached
+  -- context its launch carried.
+  trainer_active_number = { fields = { result = { type = "value", required = true } } },
+  -- ScrCmd_TrainerMessage prints the source pair's field speech with the
+  -- native print-only wait; a missing pair has no speech to print.
+  trainer_message = {
+    fields = {
+      trainer = { type = "scalar_or_value", required = true },
+      kind = { type = "scalar_or_value", required = true },
+    },
+  },
+  -- The source's three ordered message-kind outputs: intro, after-battle and
+  -- single-mon refusal for an ordinary trainer, or the first/second double
+  -- pair variants. The rematch form answers the phone-rematch kinds.
+  trainer_message_params = {
+    fields = {
+      intro = { type = "value", required = true },
+      after = { type = "value", required = true },
+      shortIntro = { type = "value", required = true },
+    },
+  },
+  trainer_rematch_message_params = {
+    fields = {
+      intro = { type = "value", required = true },
+      after = { type = "value", required = true },
+      shortIntro = { type = "value", required = true },
+    },
+  },
+  trainer_is_double = { fields = { result = { type = "value", required = true } } },
+  -- ScrCmd_EncounterMusic saves the field music and plays the trainer class's
+  -- eyes-meet sequence for the map's native region, then waits one tick.
+  trainer_encounter_music = { fields = { trainer = { type = "scalar_or_value", required = true } } },
+  party_can_double_battle = { fields = { result = { type = "value", required = true } } },
+  -- ScrCmd_SetLastTalkedTrainerMovement rewrites the talked-to trainer's live
+  -- movement from its facing, including its double-battle pair partner.
+  trainer_last_talked_movement = { fields = {} },
+  -- ScrCmd_GetObjectMovementType answers the actor's own current native
+  -- movement selector.
+  object_movement_type = {
+    fields = {
+      actor = { type = "actor", default = "last_talked" },
+      result = { type = "value", required = true },
+    },
+  },
+  -- The Rocket hideout's own source commands. The trap effect and the alarm are
+  -- blocking native animations, so they ride the one registered effect owner and
+  -- complete only after their source clips and sound finished. The trap kind is
+  -- read through ScriptGetVar (a variable or a literal); the power-prop
+  -- projection resolves its three source flags in the same tick.
+  rocket_trap_effect = { fields = { kind = { type = "scalar_or_value", required = true } } },
+  rocket_alarm = { fields = {} },
+  rocket_power_props = { fields = {} },
+  -- ScrCmd_MapEventKeyAction reads its key through ScriptGetVar and its action
+  -- as a raw byte: a nonzero action writes that key slot's source magic value
+  -- into its own world variable, zero writes zero.
+  map_event_key = {
+    fields = {
+      slot = { type = "scalar_or_value", required = true },
+      action = { type = "integer", required = true },
+    },
+  },
+  -- ScrCmd_RocketCostumeFlagCheck writes the source costume flag into an output
+  -- variable; the flag action reads one raw selector byte where nonzero sets and
+  -- zero clears it. The flag is the source's own symbolic identity, supplied by
+  -- the lowering; neither command touches the avatar.
+  rocket_costume_check = {
+    fields = {
+      flag = { type = "string", required = true },
+      result = { type = "value", required = true },
+    },
+  },
+  rocket_costume_action = {
+    fields = {
+      flag = { type = "string", required = true },
+      mode = { type = "integer", required = true },
+    },
+  },
+  -- ScrCmd_SetFollowMonInhibitState reads one raw byte and writes the durable
+  -- follower inhibit bit in the same tick.
+  follower_set_inhibited = { fields = { inhibited = { type = "integer", required = true } } },
   field_clock_hour = { fields = { result = { type = "value", required = true } } },
   shake_camera = {
     fields = {
@@ -1223,6 +1627,13 @@ Schema.OPERATIONS = {
   count_alive_mons = {
     fields = {
       excludeSlot = { type = "scalar_or_value" },
+      result = { type = "value", required = true },
+    },
+  },
+  -- The same conscious non-egg party count including every stored PC box mon
+  -- (ScrCmd_CountAliveMonsAndPC).
+  count_alive_mons_and_pc = {
+    fields = {
       result = { type = "value", required = true },
     },
   },
@@ -1684,15 +2095,251 @@ Schema.OPERATIONS = {
       sprite = { type = "scalar_or_value", required = true },
     },
   },
+  -- The Day Care family. Every query writes its source output variable in the
+  -- same tick and buffers the source display text; the deposit and withdrawal
+  -- move canonical custody, and the sanitize primitive answers its own native
+  -- result. Slot and buffer selectors are ScriptGetVar reads; result, cost,
+  -- growth, species, and action operands are output variables.
+  daycare_mon_nicknames = { fields = {} },
+  daycare_state = {
+    fields = {
+      result = { type = "value", required = true },
+    },
+  },
+  daycare_retrieve_mon = {
+    fields = {
+      result = { type = "value", required = true },
+      slot = { type = "scalar_or_value", required = true },
+    },
+  },
+  daycare_withdraw_cost = {
+    fields = {
+      result = { type = "value", required = true },
+      slot = { type = "scalar_or_value", required = true },
+    },
+  },
+  daycare_growth = {
+    fields = {
+      result = { type = "value", required = true },
+      slot = { type = "scalar_or_value", required = true },
+    },
+  },
+  daycare_tail_mon = {
+    fields = {
+      result = { type = "value", required = true },
+    },
+  },
+  daycare_deposit = {
+    fields = {
+      slot = { type = "scalar_or_value", required = true },
+    },
+  },
+  daycare_mon_stats = {
+    fields = {
+      nicknameBuffer = { type = "scalar_or_value", required = true },
+      levelBuffer = { type = "scalar_or_value", required = true },
+      genderBuffer = { type = "scalar_or_value", required = true },
+      slot = { type = "scalar_or_value", required = true },
+    },
+  },
+  daycare_sanitize_mon = {
+    fields = {
+      slot = { type = "scalar_or_value", required = true },
+      result = { type = "value", required = true },
+    },
+  },
+  daycare_update_objects = { fields = {} },
+  -- The Day Care egg pair: the source reset clears the pending identity and the
+  -- cycle progress in the same tick, and the gift hands the resolved egg to the
+  -- party. The two queries write the native category and the pending-identity
+  -- answer to their output variable in the same tick.
+  daycare_reset_egg = { fields = {} },
+  daycare_give_egg = { fields = {} },
+  daycare_compatibility = {
+    fields = {
+      result = { type = "value", required = true },
+    },
+  },
+  daycare_check_egg = {
+    fields = {
+      result = { type = "value", required = true },
+    },
+  },
+  -- The source hatch scene: EggHatchAnim blocks the script on the hatch
+  -- application until the presentation, the hatch receipt and the optional
+  -- nickname question finish and the field is restored.
+  egg_hatch_anim = { fields = {} },
+  -- The NPC exchange family. ScrCmd_LoadNPCTrade parks the trade identity on the
+  -- script instance; the three queries read that parked record and write their
+  -- native identity in the same tick; ScrCmd_NPCTradeExec blocks the script on
+  -- the exchange application for one party slot; ScrCmd_NPCTradeEnd releases the
+  -- parked context. GiveLoanMon and CheckReturnLoanMon read their own raw
+  -- operands: the loaned record is handed out in the same tick, and the return
+  -- check writes the source priority code.
+  npc_trade_load = {
+    fields = {
+      tradeId = { type = "integer", required = true },
+    },
+  },
+  npc_trade_offered_species = {
+    fields = {
+      result = { type = "value", required = true },
+    },
+  },
+  npc_trade_requested_species = {
+    fields = {
+      result = { type = "value", required = true },
+    },
+  },
+  npc_trade_unused_flag = {
+    fields = {
+      result = { type = "value", required = true },
+    },
+  },
+  npc_trade_exec = {
+    fields = {
+      slot = { type = "value", required = true },
+    },
+  },
+  npc_trade_end = { fields = {} },
+  give_loan_mon = {
+    fields = {
+      tradeId = { type = "integer", required = true },
+      level = { type = "integer", required = true },
+      mapId = { type = "integer", required = true },
+    },
+  },
+  check_return_loan_mon = {
+    fields = {
+      tradeId = { type = "integer", required = true },
+      slot = { type = "value", required = true },
+      result = { type = "value", required = true },
+    },
+  },
+  -- The scripted Summary and move-reminder family. ScrCmd_PokemonSummaryScreen
+  -- blocks the script on the Summary application: its byte page selector
+  -- chooses the plain Summary or the move-picker page, and the two value
+  -- operands name the party slot and the prospective move.
+  -- ScrCmd_GetMoveSelection reads that same-tick answer -- the final party
+  -- slot, or the picker's move row including 4 for cancellation -- and frees
+  -- it. ScrCmd_OpenLearnForgetMove blocks on the deletion picker for one party
+  -- slot and ScrCmd_GetLearnForgetMoveResult maps its answer to 255 on
+  -- cancellation. ScrCmd_MonHasRelearnableMoves answers the source query in
+  -- the same tick with its output variable first. ScrCmd_MoveRelearnerInit and
+  -- ScrCmd_MoveTutorInit block on the shared reminder application, and
+  -- ScrCmd_MoveRelearnerGetResult writes 0 only when that application
+  -- published a move.
+  pokemon_summary_screen = {
+    fields = {
+      mode = { type = "integer", required = true },
+      slot = { type = "scalar_or_value", required = true },
+      moveToLearn = { type = "scalar_or_value", required = true },
+    },
+  },
+  get_move_selection = {
+    fields = {
+      mode = { type = "integer", required = true },
+      result = { type = "value", required = true },
+    },
+  },
+  open_learn_forget_move = {
+    fields = {
+      slot = { type = "scalar_or_value", required = true },
+    },
+  },
+  get_learn_forget_move_result = {
+    fields = {
+      result = { type = "value", required = true },
+    },
+  },
+  mon_has_relearnable_moves = {
+    fields = {
+      result = { type = "value", required = true },
+      slot = { type = "scalar_or_value", required = true },
+    },
+  },
+  move_relearner_init = {
+    fields = {
+      slot = { type = "scalar_or_value", required = true },
+    },
+  },
+  move_tutor_init = {
+    fields = {
+      slot = { type = "scalar_or_value", required = true },
+      move = { type = "scalar_or_value", required = true },
+    },
+  },
+  move_relearner_get_result = {
+    fields = {
+      result = { type = "value", required = true },
+    },
+  },
+  -- The Frontier move tutor family (src/field/scrcmd_move_tutor.c): the party
+  -- slot, tutor selector and page are value references, the result variables
+  -- are the script's own outputs, and the taught move is the source move
+  -- identity the generated list answered.
+  tutor_move_page_count = {
+    fields = {
+      slot = { type = "scalar_or_value", required = true },
+      tutorNpc = { type = "scalar_or_value", required = true },
+      result = { type = "writable_value", required = true },
+    },
+  },
+  tutor_choose_move = {
+    fields = {
+      slot = { type = "scalar_or_value", required = true },
+      tutorNpc = { type = "scalar_or_value", required = true },
+      page = { type = "scalar_or_value", required = true },
+      result = { type = "writable_value", required = true },
+    },
+  },
+  tutor_move_teach = {
+    fields = {
+      slot = { type = "scalar_or_value", required = true },
+      moveSlot = { type = "scalar_or_value", required = true },
+      move = { type = "scalar_or_value", required = true },
+    },
+  },
+  tutor_move_price = {
+    fields = {
+      move = { type = "scalar_or_value", required = true },
+      result = { type = "writable_value", required = true },
+    },
+  },
+  headbutt_tutor_eligible = {
+    fields = {
+      slot = { type = "scalar_or_value", required = true },
+      result = { type = "writable_value", required = true },
+    },
+  },
+  -- The original Togepi gift carries no operands and runs in the same tick:
+  -- the source checks party room before any creation draw.
+  give_togepi_egg = { fields = {} },
+  -- ScrCmd_MonIsFromTogepiEgg reads the party slot it names and writes the
+  -- source matcher answer to its output variable in the same tick.
+  mon_is_from_togepi_egg = {
+    fields = {
+      slot = { type = "scalar_or_value", required = true },
+      result = { type = "value", required = true },
+    },
+  },
   -- Party-screen selection. The launch node blocks on the party_select
-  -- task with the source selection context; the completed slot parks on
-  -- the script instance for the companion result node, which copies it
-  -- (or the source cancellation value) into its variable and rejects
-  -- anything else.
-  party_select = { fields = {} },
+  -- task with the source selection policy and opening slot; the completed
+  -- slot parks on the script instance for the companion result node, which
+  -- copies it (or the source cancellation value) into its variable and
+  -- rejects anything else. The Day Care context also reports the source
+  -- action, so the result node writes the action variable only when the
+  -- script names one.
+  party_select = {
+    fields = {
+      policy = { type = "enum:party_select_policy", default = "occupied" },
+      initialSlot = { type = "scalar_or_value" },
+    },
+  },
   party_select_result = {
     fields = {
       result = { type = "value", required = true },
+      action = { type = "value" },
     },
   },
   pokemon_nickname_input = {
@@ -1740,8 +2387,77 @@ Schema.OPERATIONS = {
     fields = {
       result = { type = "value", required = true },
       context = { type = "enum:battle_result_context", default = "battle_won" },
+      useResultVariable = { type = "boolean" },
     },
   },
+  -- The source field Pokémon picture window (opcodes 452/453): show reads its
+  -- species and gender as values through the field's own presentation owner,
+  -- and close releases the open window with no operands.
+  mon_picture_show = {
+    fields = {
+      species = { type = "scalar_or_value", required = true },
+      gender = { type = "scalar_or_value", required = true },
+    },
+  },
+  mon_picture_close = { fields = {} },
+  -- ScrCmd_CheckEventKey compares one stored event-key variable against its
+  -- source magic word and writes the answer into the caller's output variable.
+  -- The key's variable identity and magic come from the lowering, so the raw
+  -- key selector never reaches the runtime.
+  check_event_key = {
+    fields = {
+      variable = { type = "string", required = true },
+      magic = { type = "integer", required = true },
+      result = { type = "value", required = true },
+    },
+  },
+  -- ScrCmd_CheckGameClearFlag/ScrCmd_SetGameClearFlag read and set the save's
+  -- own game-clear flag in their tick.
+  -- ScrCmd_GiveRibbon reads the party slot and the source ribbon identity
+  -- through ScriptGetVar; the producer resolves the identity to the stored
+  -- boxed ribbon bit, so the node carries only that semantic binding.
+  give_ribbon = {
+    fields = {
+      slot = { type = "scalar_or_value", required = true },
+      ribbonField = { type = "enum:ribbon_field", required = true },
+      ribbonBit = { type = "integer", required = true },
+    },
+  },
+  check_game_clear = {
+    fields = {
+      flag = { type = "string", required = true },
+      result = { type = "value", required = true },
+    },
+  },
+  set_game_clear = { fields = { flag = { type = "string", required = true } } },
+  -- The source legendary-story scenes. ScrCmd_ShowLegendaryWing reads its kind
+  -- through ScriptGetVar; ScrCmd_LanceFlyAway names two object ids the same
+  -- way; ScrCmd_Cinematic reads one halfword scene number; the Sinjoh circle
+  -- and egg cutscenes take no operand and one raw variant byte.
+  legend_wing = { fields = { kind = { type = "scalar_or_value", required = true } } },
+  -- ScrCmd_HallOfFameAnim reads the non-Egg party count through ScriptGetVar and
+  -- blocks on the machine's own ball effect.
+  hall_of_fame_anim = { fields = { count = { type = "scalar_or_value", required = true } } },
+  -- ScrCmd_HOFCredits carries one raw halfword: the Red battle outcome the
+  -- shared game-clear policy branches on.
+  hof_credits = { fields = { vsRed = { type = "integer", required = true } } },
+  lance_departure = {
+    fields = {
+      first = { type = "scalar_or_value", required = true },
+      second = { type = "scalar_or_value", required = true },
+    },
+  },
+  sinjoh_unown_circle = { fields = {} },
+  sinjoh_egg_cutscene = { fields = { choice = { type = "integer", required = true } } },
+  -- ScrCmd_SinjohFreezeAllModels clears the stage objects' active flags and
+  -- ScrCmd_SinjohSetChosenLegend reads one raw choice byte and blocks on the
+  -- stage's common animation boundary. ScrCmd_MystriStageGymmickInit reuses the
+  -- closed gym init node with its own kind.
+  gym_sinjoh_freeze = { fields = {} },
+  gym_sinjoh_choose = { fields = { choice = { type = "integer", required = true } } },
+  -- The source native-roamer creation (opcode 464): one raw source slot index
+  -- the field roamer owner materializes and activates.
+  create_roamer = { fields = { slot = { type = "integer", required = true } } },
   -- Follower operations. Every node routes to the one field following
   -- controller through the injected collaborator; boolean results write 1
   -- or 0, and the movement mode carries one semantic mode string.
@@ -1783,6 +2499,7 @@ Schema.OPERATIONS = {
   },
   follower_transition = { fields = {} },
   follower_recall = { fields = {} },
+  follower_hop_into_ball = { fields = {} },
   follower_move_to_player = { fields = {} },
   game_version = {
     fields = {
@@ -1820,7 +2537,25 @@ Schema.OPERATIONS = {
   },
   -- Sweet Scent: blocks on the scent task, which writes the outcome code
   -- (0 nothing, 1 faded weather, 2 a wild encounter is prepared).
-  sweet_scent = { fields = { result = { type = "value", required = true } } },
+  sweet_scent = {
+    fields = {
+      result = { type = "value", required = true },
+      slot = { type = "scalar_or_value" },
+    },
+  },
+  -- Ice block push: blocks on the push task until the block faced by the
+  -- stopped slide settles.
+  ice_block_push = { fields = {} },
+  -- Fishing rod: the cast stage blocks through the cast, bite, and reel and
+  -- writes the outcome (0 no bite, 1 reeled too soon, 2 got away, 3 landed);
+  -- the put_away stage stows the rod before the result is acted on.
+  fishing = {
+    fields = {
+      stage = { type = "string", required = true },
+      rod = { type = "string" },
+      result = { type = "value" },
+    },
+  },
   try_headbutt_encounter = { fields = { result = { type = "value", required = true } } },
   follower_add_mood = { fields = { amount = { type = "integer", required = true } } },
   follower_swap_with_player = { fields = {} },
@@ -2122,9 +2857,14 @@ Schema.CONSTRUCTORS = {
         notes = "spec={result}; writes the source status result.",
       },
       {
+        signature = "S.pcHallOfFameCount(spec)",
+        canonical = "op=pc_hof_count",
+        notes = "spec={result}; writes the newest recorded clear number after its source tick.",
+      },
+      {
         signature = "S.pcHallOfFameOpen()",
         canonical = "op=pc_hof_open",
-        notes = "Fails explicitly while no viewer provider exists.",
+        notes = "Blocks on the shared Hall of Fame showcase child until it closes.",
       },
       {
         signature = "S.restoreOverworld()",
@@ -2150,12 +2890,12 @@ Schema.CONSTRUCTORS = {
       {
         signature = "S.pokegearQuery(spec)",
         canonical = "op=pokegear_query",
-        notes = "spec={kind,result,contact=nil}; kind is rematch_ready or contact_registered. Contact-scoped kinds require contact; the source result convention writes 1 or 0.",
+        notes = "spec={kind,result,contact=nil}; kind is rematch_trainer or contact_registered. Contact-scoped kinds require contact; rematch_trainer writes the resolved native trainer identity or numeric zero, contact_registered writes 1 or 0.",
       },
       {
         signature = "S.pokegearUpdate(spec)",
         canonical = "op=pokegear_update",
-        notes = "spec={kind,contact=nil}; kind is register_contact, which requires contact.",
+        notes = "spec={kind,contact=nil}; kind is register_contact or clear_rematch_seeking, both requiring contact.",
       },
       {
         signature = "S.pokegearOpen(spec)",
@@ -2358,7 +3098,16 @@ Schema.CONSTRUCTORS = {
         canonical = "op=set_object_position",
         notes = "spec={actor,fieldX,fieldZ,worldY=nil}.",
       },
-      { signature = "S.setObjectFacing(spec)", canonical = "op=set_object_facing", notes = "spec={actor,direction}." },
+      {
+        signature = "S.setObjectFacing(spec)",
+        canonical = "op=set_object_facing",
+        notes = "spec={actor,direction}; turns the live actor.",
+      },
+      {
+        signature = "S.setObjectDefaultFacing(spec)",
+        canonical = "op=set_object_default_facing",
+        notes = "spec={actor,direction}; writes the map event default, never the live actor.",
+      },
       {
         signature = "S.setObjectMovementType(spec)",
         canonical = "op=set_object_movement_type",
@@ -2866,9 +3615,34 @@ Schema.CONSTRUCTORS = {
         notes = "spec={source}; pending claims the runtime queue, explicit adds move and slot.",
       },
       {
+        signature = "S.fishing(spec)",
+        canonical = "op=fishing",
+        notes = "spec={stage,rod?,result?}; cast blocks on the rod and writes 0 no bite, 1 too soon, 2 got away, 3 landed; put_away stows the rod.",
+      },
+      {
+        signature = "S.playerOnBikeCheck(spec)",
+        canonical = "op=player_on_bike_check",
+        notes = "spec={result}; writes 1 while the player rides the bike.",
+      },
+      {
+        signature = "S.playerOnBikeSet(spec)",
+        canonical = "op=player_on_bike_set",
+        notes = "spec={riding}; mounts or dismounts the bike with its music.",
+      },
+      {
+        signature = "S.bikeStateLock(spec)",
+        canonical = "op=bike_state_lock",
+        notes = "spec={locked}; the Cycling Road lock refuses the Bicycle and rolls an idle rider down the deck.",
+      },
+      {
         signature = "S.sweetScent(spec)",
         canonical = "op=sweet_scent",
         notes = "spec={result}; blocks on the scent task and writes 0 nothing, 1 faded weather, 2 prepared encounter.",
+      },
+      {
+        signature = "S.iceBlockPush(spec)",
+        canonical = "op=ice_block_push",
+        notes = "spec={}; blocks while the faced ice block slides and settles.",
       },
       {
         signature = "S.pokemonNicknameInput(spec)",

@@ -815,6 +815,8 @@ return {
       widths = {},
     },
     [116] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_ShowPointsBox",
       widths = {
         [1] = 1,
@@ -823,10 +825,14 @@ return {
       },
     },
     [117] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_HidePointsBox",
       widths = {},
     },
     [118] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_UpdatePointsBox",
       widths = {
         [1] = 1,
@@ -834,36 +840,54 @@ return {
     },
     [119] = {
       name = "ScrCmd_GetCoinAmount",
+      classification = "continue_same_tick",
+      feature = "coins",
+      disposition = "supported",
       widths = {
         [1] = 2,
       },
     },
     [120] = {
       name = "ScrCmd_GiveCoins",
+      classification = "continue_same_tick",
+      feature = "coins",
+      disposition = "supported",
       widths = {
         [1] = 2,
       },
     },
     [121] = {
       name = "ScrCmd_TakeCoins",
+      classification = "continue_same_tick",
+      feature = "coins",
+      disposition = "supported",
       widths = {
         [1] = 2,
       },
     },
     [122] = {
       name = "ScrCmd_GiveAthletePoints",
+      classification = "continue_same_tick",
+      feature = "points",
+      disposition = "supported",
       widths = {
         [1] = 2,
       },
     },
     [123] = {
       name = "ScrCmd_TakeAthletePoints",
+      classification = "continue_same_tick",
+      feature = "points",
+      disposition = "supported",
       widths = {
         [1] = 2,
       },
     },
     [124] = {
       name = "ScrCmd_CheckAthletePoints",
+      classification = "continue_same_tick",
+      feature = "points",
+      disposition = "supported",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -1184,6 +1208,9 @@ return {
       widths = {},
     },
     [163] = {
+      feature = "field",
+      disposition = "supported",
+      classification = "native_wait",
       name = "ScrCmd_HOFCredits",
       widths = {
         [1] = 2,
@@ -1217,42 +1244,38 @@ return {
       widths = {},
     },
     [168] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_GetTrainerPathToPlayer",
       feature = "battle",
-      disposition = "deferred",
-      deferredReason = "battle",
-      deferredNote = "trainer approach needs the field trainer application",
       widths = {
         [1] = 2,
       },
     },
     [169] = {
+      classification = "yield_next_tick",
+      disposition = "supported",
       name = "ScrCmd_TrainerStepTowardsPlayer",
       feature = "battle",
-      disposition = "deferred",
-      deferredReason = "battle",
-      deferredNote = "trainer approach needs the field trainer application",
       widths = {
         [1] = 2,
         [2] = 2,
       },
     },
     [170] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_GetTrainerEyeType",
       feature = "battle",
-      disposition = "deferred",
-      deferredReason = "battle",
-      deferredNote = "trainer approach needs the field trainer application",
       widths = {
         [1] = 2,
       },
     },
     [171] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_GetEyeTrainerNum",
       feature = "battle",
-      disposition = "deferred",
-      deferredReason = "battle",
-      deferredNote = "trainer approach needs the field trainer application",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -1349,12 +1372,16 @@ return {
       },
     },
     [185] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_PlayerOnBikeSet",
       widths = {
         [1] = 1,
       },
     },
     [186] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_SetBikeStateLock",
       widths = {
         [1] = 1,
@@ -1566,11 +1593,10 @@ return {
       },
     },
     [212] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_GetTrainerNum",
       feature = "battle",
-      disposition = "deferred",
-      deferredReason = "battle",
-      deferredNote = "trainer approach needs the field trainer application",
       widths = {
         [1] = 2,
       },
@@ -1588,22 +1614,20 @@ return {
       },
     },
     [214] = {
+      classification = "native_wait",
+      disposition = "supported",
       name = "ScrCmd_TrainerMessage",
       feature = "battle",
-      disposition = "deferred",
-      deferredReason = "battle",
-      deferredNote = "trainer battle messages need the battle presentation application",
       widths = {
         [1] = 2,
         [2] = 2,
       },
     },
     [215] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_GetTrainerMsgParams",
       feature = "battle",
-      disposition = "deferred",
-      deferredReason = "battle",
-      deferredNote = "trainer battle messages need the battle presentation application",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -1611,11 +1635,10 @@ return {
       },
     },
     [216] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_GetRematchMsgParams",
       feature = "battle",
-      disposition = "deferred",
-      deferredReason = "battle",
-      deferredNote = "trainer battle messages need the battle presentation application",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -1623,21 +1646,19 @@ return {
       },
     },
     [217] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_TrainerIsDoubleBattle",
       feature = "battle",
-      disposition = "deferred",
-      deferredReason = "battle",
-      deferredNote = "double-battle trainer checks need the battle application",
       widths = {
         [1] = 2,
       },
     },
     [218] = {
+      classification = "yield_next_tick",
+      disposition = "supported",
       name = "ScrCmd_EncounterMusic",
       feature = "battle",
-      disposition = "deferred",
-      deferredReason = "battle",
-      deferredNote = "encounter music needs the battle music application",
       widths = {
         [1] = 2,
       },
@@ -1650,10 +1671,10 @@ return {
       widths = {},
     },
     [220] = {
+      classification = "yield_next_tick",
       name = "ScrCmd_CheckBattleWon",
       feature = "battle",
       disposition = "supported",
-      classification = "continue_same_tick",
       widths = {
         [1] = 2,
       },
@@ -1661,20 +1682,18 @@ return {
     [221] = {
       name = "ScrCmd_StaticWildWonOrCaughtCheck",
       feature = "battle",
-      disposition = "deferred",
-      deferredReason = "battle",
-      deferredNote = "static wild outcomes need the static encounter application",
+      disposition = "supported",
+      classification = "native_wait",
       widths = {
         [1] = 2,
         [2] = 1,
       },
     },
     [222] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_PartyCheckForDouble",
       feature = "mons",
-      disposition = "deferred",
-      deferredReason = "battle",
-      deferredNote = "double-battle party rules need the battle engine",
       widths = {
         [1] = 2,
       },
@@ -1871,11 +1890,10 @@ return {
       },
     },
     [249] = {
+      classification = "native_wait",
       name = "ScrCmd_RocketTrapBattle",
       feature = "battle",
-      disposition = "deferred",
-      deferredReason = "battle",
-      deferredNote = "trap battles need the special battle application",
+      disposition = "supported",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -2218,12 +2236,18 @@ return {
       widths = {},
     },
     [305] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
+      feature = "field",
       name = "ScrCmd_CheckGameClearFlag",
       widths = {
         [1] = 2,
       },
     },
     [306] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
+      feature = "field",
       name = "ScrCmd_SetGameClearFlag",
       widths = {},
     },
@@ -2271,46 +2295,50 @@ return {
       },
     },
     [312] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_BufferDaycareMonNicks",
       feature = "mons",
-      disposition = "deferred",
-      deferredReason = "egg_daycare",
-      deferredNote = "daycare state needs the egg/daycare lifecycle",
+      disposition = "supported",
       widths = {},
     },
     [313] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_GetDaycareState",
       feature = "mons",
-      disposition = "deferred",
-      deferredReason = "egg_daycare",
-      deferredNote = "daycare state needs the egg/daycare lifecycle",
+      disposition = "supported",
       widths = {
         [1] = 2,
       },
     },
     [314] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_EcruteakGymInit",
       widths = {},
     },
     [315] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_EcruteakGymBindCandleToTrainer",
       widths = {},
     },
     [316] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_EcruteakGymUnbindCandleFromTrainer",
       widths = {},
     },
     [317] = {
+      classification = "native_wait",
       name = "ScrCmd_EcruteakGymExtinguishCandle",
       widths = {
         [1] = 1,
       },
     },
     [318] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_CianwoodGymInit",
       widths = {},
     },
     [319] = {
+      classification = "native_wait",
       name = "ScrCmd_CianwoodGymTurnWinch",
       widths = {
         [1] = 2,
@@ -2339,30 +2367,36 @@ return {
       widths = {},
     },
     [324] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_VioletGymInit",
       widths = {},
     },
     [325] = {
+      classification = "native_wait",
       name = "ScrCmd_VioletGymElevator",
       widths = {},
     },
     [326] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_AzaleaGymInit",
       widths = {},
     },
     [327] = {
+      classification = "native_wait",
       name = "ScrCmd_AzaleaGymSpinarak",
       widths = {
         [1] = 1,
       },
     },
     [328] = {
+      classification = "native_wait",
       name = "ScrCmd_AzaleaGymSwitch",
       widths = {
         [1] = 1,
       },
     },
     [329] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_BlackthornGymInit",
       widths = {},
     },
@@ -2531,10 +2565,10 @@ return {
       },
     },
     [352] = {
+      classification = "native_wait",
+      feature = "mons",
+      disposition = "supported",
       name = "ScrCmd_PokemonSummaryScreen",
-      disposition = "deferred",
-      deferredReason = "party_special_application",
-      deferredNote = "the Pokemon summary application is not implemented",
       widths = {
         [1] = 1,
         [2] = 2,
@@ -2542,10 +2576,10 @@ return {
       },
     },
     [353] = {
+      classification = "continue_same_tick",
+      feature = "mons",
+      disposition = "supported",
       name = "ScrCmd_GetMoveSelection",
-      disposition = "deferred",
-      deferredReason = "party_special_application",
-      deferredNote = "move-selection application behavior is not implemented",
       widths = {
         [1] = 1,
         [2] = 2,
@@ -2591,11 +2625,10 @@ return {
       },
     },
     [358] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_CountAliveMonsAndPC",
       feature = "mons",
-      disposition = "deferred",
-      deferredReason = "pc_storage",
-      deferredNote = "counts including PC boxes need box storage",
+      disposition = "supported",
       widths = {
         [1] = 2,
       },
@@ -2617,11 +2650,10 @@ return {
       },
     },
     [361] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_RetrieveDaycareMon",
       feature = "mons",
-      disposition = "deferred",
-      deferredReason = "egg_daycare",
-      deferredNote = "daycare retrieval needs the egg/daycare lifecycle",
+      disposition = "supported",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -2630,9 +2662,7 @@ return {
     [362] = {
       name = "ScrCmd_GiveLoanMon",
       feature = "mons",
-      disposition = "deferred",
-      deferredReason = "trade",
-      deferredNote = "the loaned-mon table and NPC OT transfer need the trade application",
+      disposition = "supported",
       classification = "continue_same_tick",
       widths = {
         [1] = 1,
@@ -2643,9 +2673,7 @@ return {
     [363] = {
       name = "ScrCmd_CheckReturnLoanMon",
       feature = "mons",
-      disposition = "deferred",
-      deferredReason = "trade",
-      deferredNote = "the loaned-mon table and NPC OT transfer need the trade application",
+      disposition = "supported",
       classification = "continue_same_tick",
       widths = {
         [1] = 1,
@@ -2663,26 +2691,24 @@ return {
       },
     },
     [365] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_ResetDaycareEgg",
       feature = "mons",
-      disposition = "deferred",
-      deferredReason = "egg_daycare",
-      deferredNote = "daycare eggs need the egg/daycare lifecycle",
+      disposition = "supported",
       widths = {},
     },
     [366] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_GiveDaycareEgg",
       feature = "mons",
-      disposition = "deferred",
-      deferredReason = "egg_daycare",
-      deferredNote = "daycare eggs need the egg/daycare lifecycle",
+      disposition = "supported",
       widths = {},
     },
     [367] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_BufferDaycareWithdrawCost",
-      disposition = "deferred",
-      deferredReason = "egg_daycare",
-      deferredNote = "daycare withdrawal buffers need the egg/daycare lifecycle",
+      feature = "mons",
+      disposition = "supported",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -2690,6 +2716,8 @@ return {
     },
     [368] = {
       classification = "continue_same_tick",
+      feature = "money",
+      disposition = "supported",
       name = "ScrCmd_HasEnoughMoneyVar",
       widths = {
         [1] = 2,
@@ -2697,11 +2725,10 @@ return {
       },
     },
     [369] = {
+      classification = "native_wait",
       name = "ScrCmd_EggHatchAnim",
       feature = "mons",
-      disposition = "deferred",
-      deferredReason = "egg_daycare",
-      deferredNote = "egg hatching needs the egg/daycare lifecycle",
+      disposition = "supported",
       widths = {},
     },
     [370] = {
@@ -2711,31 +2738,29 @@ return {
       },
     },
     [371] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_BufferDaycareMonGrowth",
-      disposition = "deferred",
-      deferredReason = "egg_daycare",
-      deferredNote = "daycare growth buffers need the egg/daycare lifecycle",
+      feature = "mons",
+      disposition = "supported",
       widths = {
         [1] = 2,
         [2] = 2,
       },
     },
     [372] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_GetTailDaycareMonSpeciesAndNick",
       feature = "mons",
-      disposition = "deferred",
-      deferredReason = "egg_daycare",
-      deferredNote = "daycare state needs the egg/daycare lifecycle",
+      disposition = "supported",
       widths = {
         [1] = 2,
       },
     },
     [373] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_PutMonInDaycare",
       feature = "mons",
-      disposition = "deferred",
-      deferredReason = "egg_daycare",
-      deferredNote = "daycare deposit needs the egg/daycare lifecycle",
+      disposition = "supported",
       widths = {
         [1] = 2,
       },
@@ -2830,10 +2855,10 @@ return {
       },
     },
     [385] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_BufferDaycareMonStats",
-      disposition = "deferred",
-      deferredReason = "egg_daycare",
-      deferredNote = "daycare stat buffers need the egg/daycare lifecycle",
+      feature = "mons",
+      disposition = "supported",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -2849,30 +2874,28 @@ return {
       },
     },
     [387] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_GetDaycareCompatibility",
       feature = "mons",
-      disposition = "deferred",
-      deferredReason = "egg_daycare",
-      deferredNote = "daycare compatibility needs the egg/daycare lifecycle",
+      disposition = "supported",
       widths = {
         [1] = 2,
       },
     },
     [388] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_CheckDaycareEgg",
       feature = "mons",
-      disposition = "deferred",
-      deferredReason = "egg_daycare",
-      deferredNote = "daycare eggs need the egg/daycare lifecycle",
+      disposition = "supported",
       widths = {
         [1] = 2,
       },
     },
     [389] = {
       name = "ScrCmd_PlayerHasSpecies",
-      disposition = "deferred",
-      deferredReason = "party_special_application",
-      deferredNote = "the complete party species query is not implemented",
+      feature = "mons",
+      disposition = "supported",
+      classification = "continue_same_tick",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -2880,6 +2903,9 @@ return {
     },
     [390] = {
       name = "ScrCmd_SizeRecordCompare",
+      classification = "continue_same_tick",
+      feature = "mons",
+      disposition = "supported",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -2887,16 +2913,18 @@ return {
     },
     [391] = {
       name = "ScrCmd_SizeRecordUpdate",
+      classification = "continue_same_tick",
+      feature = "mons",
+      disposition = "supported",
       widths = {
         [1] = 2,
       },
     },
     [392] = {
       name = "ScrCmd_BufferMonSize",
+      classification = "continue_same_tick",
       feature = "mons",
-      disposition = "deferred",
-      deferredReason = "contest_ribbon_application",
-      deferredNote = "mon size records need the record application beyond direct fields",
+      disposition = "supported",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -2905,6 +2933,9 @@ return {
     },
     [393] = {
       name = "ScrCmd_BufferRecordSize",
+      classification = "continue_same_tick",
+      feature = "mons",
+      disposition = "supported",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -2912,12 +2943,18 @@ return {
       },
     },
     [394] = {
+      classification = "native_wait",
+      feature = "mons",
+      disposition = "supported",
       name = "ScrCmd_OpenLearnForgetMove",
       widths = {
         [1] = 2,
       },
     },
     [395] = {
+      classification = "continue_same_tick",
+      feature = "mons",
+      disposition = "supported",
       name = "ScrCmd_GetLearnForgetMoveResult",
       widths = {
         [1] = 2,
@@ -3177,9 +3214,9 @@ return {
     },
     [426] = {
       name = "ScrCmd_KenyaCheck",
-      disposition = "deferred",
-      deferredReason = "mail",
-      deferredNote = "Kenya checks need the mail structures and flows",
+      classification = "continue_same_tick",
+      feature = "mail",
+      disposition = "supported",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -3204,9 +3241,9 @@ return {
     },
     [429] = {
       name = "ScrCmd_CountFossils",
-      disposition = "deferred",
-      deferredReason = "item_flow",
-      deferredNote = "fossil counting needs the fossil restoration flow",
+      feature = "fossil",
+      disposition = "supported",
+      classification = "continue_same_tick",
       widths = {
         [1] = 2,
       },
@@ -3229,9 +3266,9 @@ return {
     },
     [432] = {
       name = "ScrCmd_GetFossilPokemon",
-      disposition = "deferred",
-      deferredReason = "item_flow",
-      deferredNote = "fossil restoration needs the item application flow",
+      feature = "fossil",
+      disposition = "supported",
+      classification = "continue_same_tick",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -3239,9 +3276,9 @@ return {
     },
     [433] = {
       name = "ScrCmd_GetFossilMinimumAmount",
-      disposition = "deferred",
-      deferredReason = "item_flow",
-      deferredNote = "fossil revival needs the fossil restoration flow",
+      feature = "fossil",
+      disposition = "supported",
+      classification = "continue_same_tick",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -3389,6 +3426,9 @@ return {
     },
     [452] = {
       name = "ScrCmd_ShowPokemonPicWindow",
+      feature = "field",
+      disposition = "supported",
+      classification = "continue_same_tick",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -3396,9 +3436,14 @@ return {
     },
     [453] = {
       name = "ScrCmd_ClosePokemonPicWindow",
+      feature = "field",
+      disposition = "supported",
+      classification = "native_wait",
       widths = {},
     },
     [454] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_SetLastTalkedTrainerMovement",
       widths = {},
     },
@@ -3456,6 +3501,8 @@ return {
       },
     },
     [462] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_ClearPhoneRematchSeeking",
       widths = {
         [1] = 2,
@@ -3467,6 +3514,9 @@ return {
     },
     [464] = {
       name = "ScrCmd_CreateRoamer",
+      feature = "encounter",
+      disposition = "supported",
+      classification = "continue_same_tick",
       widths = {
         [1] = 1,
       },
@@ -3497,6 +3547,9 @@ return {
       },
     },
     [466] = {
+      classification = "continue_same_tick",
+      feature = "mons",
+      disposition = "supported",
       name = "ScrCmd_MonHasRelearnableMoves",
       widths = {
         [1] = 2,
@@ -3504,72 +3557,74 @@ return {
       },
     },
     [467] = {
+      classification = "native_wait",
+      feature = "mons",
+      disposition = "supported",
       name = "ScrCmd_MoveRelearnerInit",
       widths = {
         [1] = 2,
       },
     },
     [468] = {
+      classification = "native_wait",
+      feature = "mons",
+      disposition = "supported",
       name = "ScrCmd_MoveTutorInit",
-      disposition = "deferred",
-      deferredReason = "party_special_application",
-      deferredNote = "move tutor initialization needs the tutor application",
       widths = {
         [1] = 2,
         [2] = 2,
       },
     },
     [469] = {
+      classification = "continue_same_tick",
+      feature = "mons",
+      disposition = "supported",
       name = "ScrCmd_MoveRelearnerGetResult",
       widths = {
         [1] = 2,
       },
     },
     [470] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_LoadNPCTrade",
       feature = "mons",
-      disposition = "deferred",
-      deferredReason = "trade",
-      deferredNote = "trade needs the trade application and OT transfer",
+      disposition = "supported",
       widths = {
         [1] = 1,
       },
     },
     [471] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_GetOfferedSpecies",
-      disposition = "deferred",
-      deferredReason = "trade",
-      deferredNote = "NPC trade species need the trade application and OT transfer",
+      feature = "mons",
+      disposition = "supported",
       widths = {
         [1] = 2,
       },
     },
     [472] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_NPCTradeGetReqSpecies",
       feature = "mons",
-      disposition = "deferred",
-      deferredReason = "trade",
-      deferredNote = "trade needs the trade application and OT transfer",
+      disposition = "supported",
       widths = {
         [1] = 2,
       },
     },
     [473] = {
+      classification = "native_wait",
       name = "ScrCmd_NPCTradeExec",
       feature = "mons",
-      disposition = "deferred",
-      deferredReason = "trade",
-      deferredNote = "trade needs the trade application and OT transfer",
+      disposition = "supported",
       widths = {
         [1] = 2,
       },
     },
     [474] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_NPCTradeEnd",
       feature = "mons",
-      disposition = "deferred",
-      deferredReason = "trade",
-      deferredNote = "trade needs the trade application and OT transfer",
+      disposition = "supported",
       widths = {},
     },
     [475] = {
@@ -3613,10 +3668,9 @@ return {
     },
     [480] = {
       name = "ScrCmd_MonHasRibbon",
+      classification = "continue_same_tick",
       feature = "mons",
-      disposition = "deferred",
-      deferredReason = "contest_ribbon_application",
-      deferredNote = "ribbon identity to stored-bit mapping needs the ribbon application",
+      disposition = "supported",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -3626,9 +3680,8 @@ return {
     [481] = {
       name = "ScrCmd_GiveRibbon",
       feature = "mons",
-      disposition = "deferred",
-      deferredReason = "contest_ribbon_application",
-      deferredNote = "ribbon identity to stored-bit mapping needs the ribbon application",
+      disposition = "supported",
+      classification = "continue_same_tick",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -3636,10 +3689,9 @@ return {
     },
     [482] = {
       name = "ScrCmd_BufferRibbonName",
+      classification = "continue_same_tick",
       feature = "mons",
-      disposition = "deferred",
-      deferredReason = "contest_ribbon_application",
-      deferredNote = "ribbon names need the ribbon application",
+      disposition = "supported",
       widths = {
         [1] = 1,
         [2] = 2,
@@ -3647,9 +3699,9 @@ return {
     },
     [483] = {
       name = "ScrCmd_GetEVTotal",
-      disposition = "deferred",
-      deferredReason = "party_special_application",
-      deferredNote = "EV total queries need the remaining mon application surface",
+      classification = "continue_same_tick",
+      feature = "mons",
+      disposition = "supported",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -3850,12 +3902,14 @@ return {
       },
     },
     [503] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_LotoIDGet",
       widths = {
         [1] = 2,
       },
     },
     [504] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_LotoIDSearch",
       widths = {
         [1] = 2,
@@ -3865,15 +3919,15 @@ return {
       },
     },
     [505] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_LotoIDSet",
       widths = {},
     },
     [506] = {
       name = "ScrCmd_BufferBoxMonNick",
       feature = "mons",
-      disposition = "deferred",
-      deferredReason = "pc_storage",
-      deferredNote = "box nicknames need box storage",
+      disposition = "supported",
+      classification = "continue_same_tick",
       widths = {
         [1] = 1,
         [2] = 2,
@@ -3917,6 +3971,9 @@ return {
       widths = {},
     },
     [514] = {
+      feature = "field",
+      disposition = "supported",
+      classification = "native_wait",
       name = "ScrCmd_HallOfFameAnim",
       widths = {
         [1] = 2,
@@ -4033,6 +4090,7 @@ return {
       },
     },
     [530] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_MapEventKeyAction",
       widths = {
         [1] = 2,
@@ -4048,6 +4106,9 @@ return {
     },
     [532] = {
       name = "ScrCmd_CheckCoinsImmediate",
+      classification = "continue_same_tick",
+      feature = "coins",
+      disposition = "supported",
       widths = {
         [1] = 2,
         [2] = 4,
@@ -4055,12 +4116,16 @@ return {
     },
     [533] = {
       name = "ScrCmd_CheckGiveCoins",
+      classification = "continue_same_tick",
+      feature = "coins",
+      disposition = "supported",
       widths = {
         [1] = 2,
         [2] = 2,
       },
     },
     [534] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_GetVar4041",
       widths = {
         [1] = 2,
@@ -4152,6 +4217,9 @@ return {
       },
     },
     [546] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
+      feature = "field",
       name = "ScrCmd_CheckEventKey",
       widths = {
         [1] = 1,
@@ -4175,19 +4243,28 @@ return {
       },
     },
     [550] = {
+      feature = "pc",
+      disposition = "supported",
+      classification = "native_wait",
       name = "ScrCmd_GetHallOfFameEntryCount",
       widths = {
         [1] = 2,
       },
     },
     [551] = {
+      classification = "native_wait",
       name = "ScrCmd_ChoosePartyMonForDayCare",
+      feature = "mons",
+      disposition = "supported",
       widths = {
         [1] = 2,
       },
     },
     [552] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_GetDayCarePartySelection",
+      feature = "mons",
+      disposition = "supported",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -4201,29 +4278,33 @@ return {
       },
     },
     [554] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_GetBattlePoints",
       widths = {
         [1] = 2,
       },
     },
     [555] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_GiveBattlePoints",
       widths = {
         [1] = 2,
       },
     },
     [556] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_TakeBattlePoints",
       widths = {
         [1] = 2,
       },
     },
     [557] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_CheckBattlePoints",
-      feature = "battle",
-      disposition = "deferred",
-      deferredReason = "battle",
-      deferredNote = "battle points need the frontier application",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -4263,11 +4344,10 @@ return {
       },
     },
     [562] = {
+      classification = "native_wait",
+      disposition = "supported",
       name = "ScrCmd_MultiBattle",
       feature = "battle",
-      disposition = "deferred",
-      deferredReason = "battle",
-      deferredNote = "multi battles need the special battle application",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -4296,7 +4376,10 @@ return {
       },
     },
     [566] = {
+      classification = "native_wait",
       name = "ScrCmd_ChoosePartyMonForTrade",
+      feature = "mons",
+      disposition = "supported",
       widths = {},
     },
     [567] = {
@@ -4319,12 +4402,18 @@ return {
     },
     [569] = {
       name = "ScrCmd_TakeCoinsVar",
+      classification = "continue_same_tick",
+      feature = "coins",
+      disposition = "supported",
       widths = {
         [1] = 2,
       },
     },
     [570] = {
       name = "ScrCmd_CheckCoinsVar",
+      classification = "continue_same_tick",
+      feature = "coins",
+      disposition = "supported",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -4358,6 +4447,8 @@ return {
       widths = {},
     },
     [574] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_GetObjectMovementType",
       widths = {
         [1] = 2,
@@ -4444,6 +4535,9 @@ return {
     },
     [588] = {
       name = "ScrCmd_LatiCaughtCheck",
+      feature = "battle",
+      disposition = "supported",
+      classification = "native_wait",
       widths = {
         [1] = 2,
       },
@@ -4623,7 +4717,10 @@ return {
       },
     },
     [612] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_GetNPCTradeUnusedFlag",
+      feature = "mons",
+      disposition = "supported",
       widths = {
         [1] = 2,
       },
@@ -4673,12 +4770,14 @@ return {
       },
     },
     [619] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_RocketCostumeFlagCheck",
       widths = {
         [1] = 2,
       },
     },
     [620] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_RocketCostumeFlagAction",
       widths = {
         [1] = 1,
@@ -4916,6 +5015,8 @@ return {
       },
     },
     [652] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_GetTutorMoveListPageCount",
       widths = {
         [1] = 2,
@@ -4924,10 +5025,9 @@ return {
       },
     },
     [653] = {
+      classification = "native_wait",
+      disposition = "supported",
       name = "ScrCmd_MoveTutorChooseMove",
-      disposition = "deferred",
-      deferredReason = "party_special_application",
-      deferredNote = "move tutor choice needs the tutor application",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -4936,10 +5036,9 @@ return {
       },
     },
     [654] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_TutorMoveTeachInSlot",
-      disposition = "deferred",
-      deferredReason = "party_special_application",
-      deferredNote = "move tutor teaching needs the tutor application",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -4947,16 +5046,17 @@ return {
       },
     },
     [655] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_TutorMoveGetPrice",
-      disposition = "deferred",
-      deferredReason = "party_special_application",
-      deferredNote = "move tutor pricing needs the tutor application",
       widths = {
         [1] = 2,
         [2] = 2,
       },
     },
     [656] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_MonCanLearnHeadbuttFromTutor",
       widths = {
         [1] = 2,
@@ -4965,9 +5065,9 @@ return {
     },
     [657] = {
       name = "ScrCmd_StatJudge",
-      disposition = "deferred",
-      deferredReason = "party_special_application",
-      deferredNote = "stat judging needs the judge application",
+      classification = "continue_same_tick",
+      feature = "mons",
+      disposition = "supported",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -4977,9 +5077,9 @@ return {
     },
     [658] = {
       name = "ScrCmd_BufferStatName",
-      disposition = "deferred",
-      deferredReason = "party_special_application",
-      deferredNote = "stat-name buffers need the remaining mon application surface",
+      classification = "continue_same_tick",
+      feature = "mons",
+      disposition = "supported",
       widths = {
         [1] = 1,
         [2] = 2,
@@ -5053,9 +5153,9 @@ return {
     },
     [668] = {
       name = "ScrCmd_BufferTypeName",
-      disposition = "deferred",
-      deferredReason = "party_special_application",
-      deferredNote = "type-name buffers need the remaining mon application surface",
+      feature = "mons",
+      disposition = "supported",
+      classification = "continue_same_tick",
       widths = {
         [1] = 1,
         [2] = 2,
@@ -5073,9 +5173,9 @@ return {
     },
     [670] = {
       name = "ScrCmd_GetHiddenPowerType",
-      disposition = "deferred",
-      deferredReason = "party_special_application",
-      deferredNote = "Hidden Power queries need the remaining mon application surface",
+      classification = "continue_same_tick",
+      feature = "mons",
+      disposition = "supported",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -5186,9 +5286,8 @@ return {
     [683] = {
       name = "ScrCmd_GetStaticEncounterOutcome",
       feature = "battle",
-      disposition = "deferred",
-      deferredReason = "battle",
-      deferredNote = "static encounter outcomes need the static encounter application",
+      disposition = "supported",
+      classification = "native_wait",
       widths = {
         [1] = 2,
       },
@@ -5209,6 +5308,9 @@ return {
     },
     [686] = {
       name = "ScrCmd_FatefulWildBattle",
+      feature = "battle",
+      disposition = "supported",
+      classification = "native_wait",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -5243,11 +5345,10 @@ return {
       },
     },
     [690] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_DaycareSanitizeMon",
       feature = "mons",
-      disposition = "deferred",
-      deferredReason = "egg_daycare",
-      deferredNote = "daycare state needs the egg/daycare lifecycle",
+      disposition = "supported",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -5392,16 +5493,19 @@ return {
       },
     },
     [708] = {
+      classification = "native_wait",
       name = "ScrCmd_PlayTrapEffect",
       widths = {
         [1] = 2,
       },
     },
     [709] = {
+      classification = "native_wait",
       name = "ScrCmd_PlayHideoutAlarm",
       widths = {},
     },
     [710] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_UpdateMapPropAnimsFromFlag96B",
       widths = {},
     },
@@ -5431,11 +5535,10 @@ return {
       },
     },
     [715] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_UpdateDaycareMonObjects",
       feature = "mons",
-      disposition = "deferred",
-      deferredReason = "egg_daycare",
-      deferredNote = "daycare objects need the egg/daycare lifecycle",
+      disposition = "supported",
       widths = {},
     },
     [716] = {
@@ -5827,18 +5930,26 @@ return {
     },
     [773] = {
       classification = "yield_to_task",
+      disposition = "supported",
+      feature = "field",
       name = "ScrCmd_Cinematic",
       widths = {
         [1] = 2,
       },
     },
     [774] = {
+      classification = "native_wait",
+      disposition = "supported",
+      feature = "field",
       name = "ScrCmd_ShowLegendaryWing",
       widths = {
         [1] = 2,
       },
     },
     [775] = {
+      classification = "native_wait",
+      disposition = "supported",
+      feature = "field",
       name = "ScrCmd_LanceFlyAway",
       widths = {
         [1] = 2,
@@ -5846,14 +5957,16 @@ return {
       },
     },
     [776] = {
-      name = "ScrCmd_GiveTogepiEgg",
+      classification = "continue_same_tick",
+      disposition = "supported",
       feature = "mons",
-      disposition = "deferred",
-      deferredReason = "egg_daycare",
-      deferredNote = "egg gifts need the egg/daycare lifecycle",
+      name = "ScrCmd_GiveTogepiEgg",
       widths = {},
     },
     [777] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
+      feature = "mons",
       name = "ScrCmd_MonIsFromTogepiEgg",
       widths = {
         [1] = 2,
@@ -5885,10 +5998,9 @@ return {
     },
     [781] = {
       name = "ScrCmd_KenyaCheckPartyOrMailbox",
-      feature = "mons",
-      disposition = "deferred",
-      deferredReason = "mail",
-      deferredNote = "mailbox checks need the mailbox structures and flows",
+      classification = "continue_same_tick",
+      feature = "mail",
+      disposition = "supported",
       widths = {
         [1] = 2,
       },
@@ -5901,11 +6013,10 @@ return {
       widths = {},
     },
     [783] = {
+      classification = "continue_same_tick",
       name = "ScrCmd_SetFollowMonInhibitState",
       feature = "following_mon",
-      disposition = "deferred",
-      deferredReason = "special_follower_event",
-      deferredNote = "follower inhibit state needs the following-mon controller",
+      disposition = "supported",
       widths = {
         [1] = 1,
       },
@@ -5996,6 +6107,9 @@ return {
     },
     [793] = {
       name = "ScrCmd_BankTransaction",
+      classification = "native_wait",
+      feature = "bank",
+      disposition = "supported",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -6003,6 +6117,9 @@ return {
     },
     [794] = {
       name = "ScrCmd_CheckBankBalance",
+      classification = "continue_same_tick",
+      feature = "bank",
+      disposition = "supported",
       widths = {
         [1] = 2,
         [2] = 4,
@@ -6010,6 +6127,9 @@ return {
     },
     [795] = {
       name = "ScrCmd_ShowSavingsBox",
+      classification = "continue_same_tick",
+      feature = "bank",
+      disposition = "supported",
       widths = {
         [1] = 2,
         [2] = 2,
@@ -6017,10 +6137,16 @@ return {
     },
     [796] = {
       name = "ScrCmd_HideSavingsBox",
+      classification = "continue_same_tick",
+      feature = "bank",
+      disposition = "supported",
       widths = {},
     },
     [797] = {
       name = "ScrCmd_UpdateSavingsBox",
+      classification = "continue_same_tick",
+      feature = "bank",
+      disposition = "supported",
       widths = {},
     },
     [798] = {
@@ -6143,24 +6269,39 @@ return {
       },
     },
     [816] = {
+      classification = "native_wait",
+      disposition = "supported",
+      feature = "field",
       name = "ScrCmd_UnownCircle",
       widths = {},
     },
     [817] = {
+      classification = "native_wait",
+      disposition = "supported",
+      feature = "field",
       name = "ScrCmd_SinjohGetEggCutscene",
       widths = {
         [1] = 1,
       },
     },
     [818] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
+      feature = "field",
       name = "ScrCmd_MystriStageGymmickInit",
       widths = {},
     },
     [819] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
+      feature = "field",
       name = "ScrCmd_SinjohFreezeAllModels",
       widths = {},
     },
     [820] = {
+      classification = "native_wait",
+      disposition = "supported",
+      feature = "field",
       name = "ScrCmd_SinjohSetChosenLegend",
       widths = {
         [1] = 1,
@@ -6296,6 +6437,9 @@ return {
     },
     [838] = {
       name = "ScrCmd_BankOrWalletIsFull",
+      classification = "continue_same_tick",
+      feature = "bank",
+      disposition = "supported",
       widths = {
         [1] = 2,
         [2] = 2,

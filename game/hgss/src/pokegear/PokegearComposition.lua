@@ -25,6 +25,7 @@ local ScriptIdentity = require("libs.assets.src.ScriptIdentity")
 ---@field incoming table<string, unknown>
 ---@field radioEffects table<string, unknown>
 ---@field mapContext fun(): table<string, unknown>
+---@field flyDestinations fun(): string[]
 ---@field dispose fun()
 local PokegearComposition = {}
 
@@ -44,6 +45,8 @@ local UNRESOLVED_GREETING = "phone.greeting.unresolved"
 -- overworld and reveals it again.
 local PHONE_CALL_SCRIPT_BANK = 3
 local PHONE_CALL_SCRIPT_INDEX = 47
+-- The radio region names of the native header regions a field map carries.
+local REGION_NAMES = { JOHTO = "johto", KANTO = "kanto" }
 
 ---@param value unknown
 ---@param what string
@@ -82,14 +85,13 @@ local function ringAudioFor(audio)
   }
 end
 
--- Resolves the live normalized map context for the region map tab: the
--- current field map, global outdoor position, and profile gender through
--- the shared phone projection, never through display labels.
+-- Resolves the live region-map context: the current field map, its header
+-- world-map placement, the live player position, and the profile gender
+-- through the shared phone projection.
 ---@param runtime table<string, unknown>
 ---@param world table<string, unknown>
----@param catalog table<string, unknown>
----@return table<string, unknown> the normalized map context
-local function liveMapContext(runtime, world, catalog)
+---@return table<string, unknown> the region-map context
+local function liveMapContext(runtime, world)
   local session = checkOwner(runtime.session, "the live field session")
   local currentMap = checkOwner(session.currentMap, "the live field map")
   local mapSymbol = currentMap.mapSymbol
@@ -105,15 +107,15 @@ local function liveMapContext(runtime, world, catalog)
   if playerGender == nil then
     Errors.raise(ScriptErrors.FEATURE_UNAVAILABLE, "the region map needs a known player gender", {})
   end
-  local mapInit = world.mapInit --[[@as fun(self: table<string, unknown>, field: table<string, unknown>, catalog: table<string, unknown>): table<string, unknown>]]
+  local mapInit = world.mapInit --[[@as fun(self: table<string, unknown>, field: table<string, unknown>): table<string, unknown>]]
   assert(type(mapInit) == "function", "map contexts resolve through the shared phone projection")
   return mapInit(world, {
     mapSymbol = mapSymbol,
     playerX = assert(player.fieldX, "the region map reads the live player column"),
     playerZ = assert(player.fieldZ, "the region map reads the live player row"),
-    isOutdoor = fieldData.transitionEnvironment == "outdoors",
+    worldMap = assert(fieldData.worldMap, "the region map reads the header world-map placement"),
     playerGender = playerGender,
-  }, catalog)
+  })
 end
 
 -- Derives contact placements from the compiled phonebook: each contact's
@@ -209,17 +211,11 @@ function PokegearComposition.radioWorld(runtime, state, calendar)
   })
 end
 
--- The live radio facts behind channel selection: the current map facts
--- and the live story-flag set. The region resolves through the compiled
--- location table by field-map symbol, the same mechanism the shared phone
--- projection uses; special-map membership (Alph, Mahogany) and the map
--- radio permission resolve through the compiled reception sets behind the
--- native channel-selection order. A map with no compiled record at all
--- fails loudly instead of defaulting to Johto; a map carrying any record
--- resolves truthfully (a region-less special map still tunes its own
--- table, and a forbidden map tunes nothing without needing a region).
--- Story facts read through the borrowed field event store, the same
--- adapter the broadcast projection uses. This only ever selects a named
+-- The live radio facts behind channel selection (source
+-- Radio_GetAvailableChannels): the current map's header region, its
+-- membership in the compiled reception sets (Alph, Mahogany, and the maps
+-- whose header refuses a radio signal), and the live story-flag set read
+-- through the borrowed field event store. This only ever selects a named
 -- table, never real audio.
 ---@param runtime table<string, unknown>
 ---@param catalog table<string, unknown> the borrowed compiled map catalog
@@ -231,10 +227,7 @@ function PokegearComposition.radioFacts(runtime, catalog)
   if type(mapSymbol) ~= "string" or mapSymbol == "" then
     Errors.raise(ScriptErrors.FEATURE_UNAVAILABLE, "channel selection needs its live map", {})
   end
-  assert(
-    type(catalog) == "table" and type(catalog.locations) == "table",
-    "channel selection reads its compiled location table"
-  )
+  assert(type(catalog) == "table", "channel selection borrows its compiled catalog")
   local reception = catalog.reception --[[@as table<string, unknown>]]
   assert(
     type(reception) == "table"
@@ -243,20 +236,9 @@ function PokegearComposition.radioFacts(runtime, catalog)
       and type(reception.forbidden) == "table",
     "channel selection reads its compiled reception sets"
   )
-  local region = nil
-  local located = false
-  for _, record in
-    ipairs(catalog.locations --[[@as table<integer, unknown>]])
-  do
-    local entry = record --[[@as table<string, unknown>]]
-    if type(entry) == "table" and entry.fieldMap == mapSymbol then
-      located = true
-      if type(entry.region) == "string" then
-        region = entry.region
-        break
-      end
-    end
-  end
+  local fieldData = checkOwner(currentMap.fieldData, "the live field map data")
+  local region = REGION_NAMES[fieldData.region]
+  assert(region ~= nil, "the live field map carries its native header region")
   local function inReceptionSet(set)
     for _, symbol in
       ipairs(set --[[@as table<integer, unknown>]])
@@ -270,13 +252,6 @@ function PokegearComposition.radioFacts(runtime, catalog)
   local inAlph = inReceptionSet(reception.alph)
   local inMahogany = inReceptionSet(reception.mahogany)
   local forbidden = inReceptionSet(reception.forbidden)
-  if located ~= true and inAlph ~= true and inMahogany ~= true and forbidden ~= true then
-    Errors.raise(
-      ScriptErrors.FEATURE_UNAVAILABLE,
-      "channel selection needs compiled coverage for map " .. mapSymbol,
-      { map = mapSymbol }
-    )
-  end
   local scripts = checkOwner(runtime.scripts, "the live field scripts")
   local events = checkOwner(scripts.worldState, "the live world event store")
   local isFlagSet = events.isFlagSet --[[@as fun(self: table<string, unknown>, flag: integer): boolean]]
@@ -481,7 +456,7 @@ local function cardFactories(runtime, shared)
     return MapController.new({
       state = state,
       assets = assets,
-      mapContext = liveMapContext(runtime, world, catalog),
+      mapContext = liveMapContext(runtime, world),
       messages = mapMessages,
       facts = mapFacts,
       switched = context.switched,
@@ -835,7 +810,31 @@ function PokegearComposition.compose(runtime, owners)
   -- closure adds no mutable position cache, no field update work, and no
   -- ownership; it follows existing missing-context failure.
   local function mapContext()
-    return liveMapContext(runtime, world, catalog)
+    return liveMapContext(runtime, world)
+  end
+
+  -- The player's confirmed fly destinations in source flypoint order. The
+  -- compiled region-map row carries the semantic identity alongside its
+  -- source flag, so alternate arrival maps never get confused with a map
+  -- label or another location's flypoint. Reads live flags; owns nothing.
+  local function flyDestinations()
+    local regionMap = type(catalog) == "table" and catalog.regionMap or nil
+    if type(regionMap) ~= "table" or type(regionMap.flypoints) ~= "table" then
+      return {}
+    end
+    local _, facts = regionMapOwners(runtime)
+    local visited = facts.flypointVisited --[[@as fun(index: integer): boolean]]
+    local keys = {}
+    for _, flypoint in
+      ipairs(regionMap.flypoints --[[@as table<integer, table<string, unknown>>]])
+    do
+      if
+        visited(flypoint.flypoint --[[@as integer]]) == true
+      then
+        keys[#keys + 1] = assert(flypoint.key, "compiled flypoints carry semantic destination identities")
+      end
+    end
+    return keys
   end
 
   return {
@@ -844,6 +843,7 @@ function PokegearComposition.compose(runtime, owners)
     incoming = incoming,
     radioEffects = radioEffects,
     mapContext = mapContext,
+    flyDestinations = flyDestinations,
     dispose = dispose,
   }
 end

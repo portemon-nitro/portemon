@@ -19,11 +19,11 @@ local Errors = require("libs.errors.src.Errors")
 local BinaryReader = require("libs.codec.src.BinaryReader")
 local FieldTextureAnimation = require("romdump.src.digest.field.FieldTextureAnimation")
 local Hashing = require("romdump.src.digest.Hashing")
-local MapAssetCache = require("libs.assets.src.MapAssetCache")
 local MaterialCompiler = require("romdump.src.digest.model.MaterialCompiler")
 local NitroAnimation = require("libs.nds.src.nitro.g3d.NitroAnimation")
 local NsbtaClipCompiler = require("romdump.src.digest.model.NsbtaClipCompiler")
 local Nsbtx = require("libs.nds.src.nitro.g3d.Nsbtx")
+local TextureDecoder = require("libs.nds.src.gx.TextureDecoder")
 
 local TerrainAnimationCompiler = {}
 TerrainAnimationCompiler.__index = TerrainAnimationCompiler
@@ -88,6 +88,8 @@ function TerrainAnimationCompiler.new(romFs, opts)
     -- once per compilation; the raw member hash is recorded with it because
     -- a read member is by definition a used member.
     replacementPacks = {},
+    texturePairs = {},
+    textureScratch = TextureDecoder.newScratch(),
     -- memberId -> sha1 of the raw member bytes, only for members a matched
     -- material actually read.
     usedMemberHashes = {},
@@ -105,7 +107,8 @@ end
 -- material: its `texture` key is the base decode. The returned steps follow
 -- the schedule order exactly; repeated source indices repeat the path, and
 -- the base material's image stays outside the schedule.
-function TerrainAnimationCompiler:annotateMaterial(modelMaterial, compiledMaterial, baseTexturePack, textures)
+function TerrainAnimationCompiler:annotateMaterial(modelMaterial, compiledMaterial, baseTexturePack, textures, opts)
+  opts = opts or {}
   local animationRecord = self.recordsByName[modelMaterial.textureName]
   if not animationRecord or not compiledMaterial.texture then
     return nil
@@ -191,9 +194,16 @@ function TerrainAnimationCompiler:annotateMaterial(modelMaterial, compiledMateri
     if baseDecoderOpts.indexData then
       frameOpts.indexData = replacementDecoderOpts.indexData
     end
-    local key = MaterialCompiler.decodeTexture(baseTexture, frameOpts, textures, modelMaterial.textureName)
     steps[#steps + 1] = {
-      texture = MapAssetCache.texturePath(key),
+      texture = MaterialCompiler.derivedTextureBank(
+        baseTexture,
+        frameOpts.texel --[[@as string ]],
+        frameOpts.indexData and frameOpts.indexData --[[@as string ]] or nil,
+        basePalette and basePalette.name or nil,
+        basePalette and baseDecoderOpts.palette --[[@as string ]] or nil,
+        textures,
+        opts
+      ),
       durationTicks = sourceStep.durationTicks,
     }
   end

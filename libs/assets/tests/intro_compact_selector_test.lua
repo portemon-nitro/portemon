@@ -42,7 +42,7 @@ end
 local function compactManifest()
   local widgets = {}
   for _, id in ipairs(WIDGETS) do
-    local path = "assets/generated/intro/" .. id .. ".png"
+    local path = "assets/generated/intro/" .. id .. ".g4im"
     widgets[id] = {
       image = path,
       width = 32,
@@ -72,7 +72,7 @@ local function compactManifest()
     variant = "heartgold",
     sourceReference = { width = 256, height = 192 },
     background = {
-      image = "assets/generated/intro/background.png",
+      image = "assets/generated/intro/background.g4im",
       width = 1,
       height = 192,
       sampling = "linear",
@@ -104,12 +104,12 @@ end
 
 function T.tests.selector_mask_fields_are_not_a_current_manifest_shape()
   local manifest = compactManifest()
-  manifest.genderSelector.buttons.male.baseImage = "assets/generated/intro/male-base.png"
-  manifest.genderSelector.buttons.male.fillMaskImage = "assets/generated/intro/male-fill.png"
-  manifest.genderSelector.buttons.male.rimMaskImage = "assets/generated/intro/male-rim.png"
-  manifest.genderSelector.buttons.female.baseImage = "assets/generated/intro/female-base.png"
-  manifest.genderSelector.buttons.female.fillMaskImage = "assets/generated/intro/female-fill.png"
-  manifest.genderSelector.buttons.female.rimMaskImage = "assets/generated/intro/female-rim.png"
+  manifest.genderSelector.buttons.male.baseImage = "assets/generated/intro/male-base.g4im"
+  manifest.genderSelector.buttons.male.fillMaskImage = "assets/generated/intro/male-fill.g4im"
+  manifest.genderSelector.buttons.male.rimMaskImage = "assets/generated/intro/male-rim.g4im"
+  manifest.genderSelector.buttons.female.baseImage = "assets/generated/intro/female-base.g4im"
+  manifest.genderSelector.buttons.female.fillMaskImage = "assets/generated/intro/female-fill.g4im"
+  manifest.genderSelector.buttons.female.rimMaskImage = "assets/generated/intro/female-rim.g4im"
   local ok, err = Cache.validateManifest(manifest)
   Assert.isFalse(ok, "selector mask images must be rejected from the compact contract")
   Assert.equal(assert(err).code, "INTRO_MANIFEST_INVALID")

@@ -22,7 +22,6 @@ end
 
 function T.field_use_projects_source_flags_per_map()
   local bark = compileOk(60)
-  Assert.equal(bark.field.schema, "g4-field-map-v15")
   Assert.deepEqual(bark.field.fieldUse, {
     flyAllowed = true,
     teleportAllowed = false,
@@ -32,6 +31,7 @@ function T.field_use_projects_source_flags_per_map()
     icePathB2F = false,
     cave = false,
     unionOrColosseum = false,
+    bikeAllowed = true,
   })
   local tunnel = compileOk(108)
   Assert.deepEqual(tunnel.field.fieldUse, {
@@ -43,6 +43,7 @@ function T.field_use_projects_source_flags_per_map()
     icePathB2F = false,
     cave = true,
     unionOrColosseum = false,
+    bikeAllowed = true,
   })
 end
 

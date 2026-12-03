@@ -1,14 +1,13 @@
--- Runs the authoritative field simulation on the fixed source tick (the
--- fixed-step accumulator is render-delta independent).
+-- Runs the authoritative field simulation on the fixed source tick; the host
+-- owns the render-delta accumulator and drives `updateFixed` once per tick.
 -- Player movement advances before the camera so both consume the same
 -- continuous XYZ. A modal dialogue owns the tick: once the fade/transition
 -- phase (which cannot be active while a dialogue is open) has advanced, the
 -- session steps the dialogue, advances the scene animation clock, and
 -- returns, so movement, warps, interactions, actor pose clocks, and the
 -- camera freeze until the dialogue closes.
--- Variable-delta `update(dt)` obtains a fresh input snapshot for every fixed
--- step it executes, so an edge can never be replayed across catch-up ticks;
--- `updateFixed(snapshot)` is the explicit deterministic unit-test API.
+-- Each fixed tick without an explicit snapshot samples fresh input, so an
+-- edge can never be replayed across catch-up ticks.
 --
 -- Step 6 is wired through the `interactions`
 -- service: `resolve(snapshot)` returns an immutable InteractionIntent for an
@@ -25,16 +24,20 @@
 -- frame work after each fixed field tick.
 
 local SourceTick = require("libs.hgss.src.field.SourceTick")
+local FieldNavigation = require("libs.hgss.src.field.FieldNavigation")
 local TransitionTrigger = require("libs.hgss.src.transition.TransitionTrigger")
 local WarpSystem = require("libs.hgss.src.transition.WarpSystem")
 local ScriptInteractionClient = require("libs.hgss.src.script.ScriptInteractionClient")
 local BuiltinScripts = require("libs.hgss.src.script.BuiltinScripts")
+local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 local FieldTransition = require("libs.hgss.src.transition.FieldTransition")
 local FieldMapEntryController = require("libs.hgss.src.field.FieldMapEntryController")
 local Errors = require("libs.errors.src.Errors")
 local FieldCoordinates = require("libs.hgss.src.field.FieldCoordinates")
 local FieldErrors = require("libs.hgss.src.field.FieldErrors")
 local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
+local IceBlocks = require("libs.hgss.src.field.IceBlocks")
+local FieldStepSounds = require("libs.hgss.src.world.FieldStepSounds")
 
 ---@class FieldSessionOptions
 ---@field versionId string
@@ -48,7 +51,7 @@ local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 ---@field input FieldInput
 ---@field interactions FieldSession.Interactions
 ---@field eventResolver table<string, unknown>
----@field eventState { getVar: fun(self: table<string, unknown>, id: integer): integer }
+---@field eventState FieldEventState
 ---@field scriptScheduler Scheduler
 ---@field scriptClient ScriptInteractionClient
 ---@field menuHost FieldMenuHost
@@ -58,26 +61,35 @@ local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 ---@field starterChoice table<string, unknown>? the modal starter-choice surface; while active the tick's UI events route to the script scheduler
 ---@field partySelection table<string, unknown>? the modal script-party surface; while active the tick's UI events route to the script scheduler
 ---@field martHost table<string, unknown>? the modal script-mart surface; while active the tick's UI events route to the script scheduler
+---@field bankHost table<string, unknown>? the modal Mom bank amount screen; while active the tick's pointer events route to the script scheduler
 ---@field kurtBoxHost table<string, unknown>? the modal Kurt selector; while active UI events route to its blocking task
+---@field registeredItemUse (fun(slot: integer): boolean)? uses the key item registered to a slot (true when the use claimed the field)
 ---@field monNaming table<string, unknown>? the script-owned mon Naming Screen surface
 ---@field signpost FieldSignpostController
 ---@field applicationHost FieldApplicationHost the one application modal owner (Start Menu and its destinations)
 ---@field pcApplications table<string, unknown> script-owned PC child host
 ---@field pokegearApplications FieldSession.PokegearHost? script-owned companion host; absent sessions route no companion lane
 ---@field easyChatScriptHost FieldSession.EasyChatHost? script-owned word editor host; absent sessions route no editor lane
+---@field pokemonCare table<string, unknown>? script-owned care child host; while active the tick's input routes to the script scheduler
 ---@field fieldEntranceIndicator FieldEntranceIndicator
 ---@field terrainEffects FieldTerrainEffectController?
 ---@field playerAvatar FieldPlayerAvatarState? surf-phase owner stepped once per fixed tick
 ---@field progression PlayerProgression? Running Shoes owner and badge reads; absent sessions never run or Surf
----@field partyKnowsMove (fun(move: string): boolean)? whether a party mon knows the field-move key; absent sessions never resolve Surf
----@field audio { updateField: fun(self: table<string, unknown>), play: fun(self: table<string, unknown>, idOrSymbol: string) }?
+---@field partyKnowsMove (fun(move: string): boolean)? whether a party mon knows the mon catalog's move key (Surf's is SURF); absent sessions never resolve Surf
+---@field audio { updateField: fun(self: table<string, unknown>), play: fun(self: table<string, unknown>, idOrSymbol: string), playFootstep: fun(self: table<string, unknown>, sequence: string, fieldBank: boolean) }?
 ---@field navigationBoundary table<string, unknown>?
 ---@field fieldMoves FieldSession.FieldMoves? validated push/disembark port; absent sessions bump boulders
+---@field gymMechanism FieldSession.GymMechanism? completed-step claim of the active gym mechanism; absent sessions claim no mechanism step
+---@field roamerTransitions FieldSession.RoamerTransitions? connection-form roamer transition publication; absent sessions move no roamer
 ---@field overworld table<string, unknown>? lifecycle owner; absent sessions keep script scheduling but suspend ordinary field work
 ---@field initController table<string, unknown>|nil
 ---@field enterMapActors fun()?
 ---@field autoAcknowledgePresentation boolean?
 ---@field incomingCalls FieldSession.IncomingCalls? ambient incoming-call collaborator; absent sessions offer no phone opportunity
+---@field trainerSightClaim (fun(): boolean)? session-owned ordinary-input sight admission; the concrete composition supplies the retail coordinator
+
+---@class FieldSession.RoamerTransitions
+---@field connection fun(sourceMapId: integer, destinationMapId: integer) the source connection-entry roamer transition
 
 ---@class FieldSession.Interactions
 ---@field resolve fun(self: FieldSession.Interactions, snapshot: InteractionResolverSnapshot): InteractionIntent?
@@ -88,6 +100,11 @@ local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 ---@field requestDisembark fun(self: FieldSession.FieldMoves): table<string, unknown>
 ---@field clearTransient fun(self: FieldSession.FieldMoves)
 ---@field requestWaterfallDescent fun(self: FieldSession.FieldMoves): table<string, unknown>
+
+-- The active gym mechanism's completed-step claim: the one place a committed
+-- step asks before ordinary step and warp work runs.
+---@class FieldSession.GymMechanism
+---@field tryClaimCompletedStep fun(self: FieldSession.GymMechanism, step: table<string, unknown>): boolean
 
 ---@class FieldSession.IncomingCalls
 ---@field onOpportunity fun(self: FieldSession.IncomingCalls, args: table<string, unknown>)
@@ -109,6 +126,7 @@ local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 ---@field cancelPointerCapture fun(self: FieldSession.EasyChatHost)
 
 ---@class FieldSession
+---@field private _stepSounds FieldStepSounds the player's footstep toggle and terrain-sound policy
 ---@field versionId string
 ---@field currentMap RuntimeFieldMap
 ---@field player FieldPlayer
@@ -120,7 +138,7 @@ local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 ---@field input FieldInput
 ---@field interactions FieldSession.Interactions
 ---@field eventResolver table<string, unknown>
----@field eventState { getVar: fun(self: table<string, unknown>, id: integer): integer }
+---@field eventState FieldEventState
 ---@field scriptScheduler Scheduler
 ---@field scriptClient ScriptInteractionClient
 ---@field menuHost FieldMenuHost
@@ -130,25 +148,31 @@ local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 ---@field starterChoice table<string, unknown>? the modal starter-choice surface; while active the tick's UI events route to the script scheduler
 ---@field partySelection table<string, unknown>? the modal script-party surface; while active the tick's UI events route to the script scheduler
 ---@field martHost table<string, unknown>? the modal script-mart surface; while active the tick's UI events route to the script scheduler
+---@field bankHost table<string, unknown>? the modal Mom bank amount screen; while active the tick's pointer events route to the script scheduler
 ---@field kurtBoxHost table<string, unknown>? the modal Kurt selector; while active UI events route to its blocking task
+---@field registeredItemUse (fun(slot: integer): boolean)? uses the key item registered to a slot (true when the use claimed the field)
 ---@field monNaming table<string, unknown>? the script-owned mon Naming Screen surface
 ---@field signpost FieldSignpostController the fixed-tick signpost controller (save-gate interrogation only; the scheduler steps it)
 ---@field applicationHost FieldApplicationHost the one application modal owner (Start Menu and its destinations)
 ---@field pcApplications table<string, unknown> script-owned PC child host
 ---@field pokegearApplications FieldSession.PokegearHost? script-owned companion host behind calls and town-map opens
 ---@field easyChatScriptHost FieldSession.EasyChatHost? script-owned word editor host behind editor commands
+---@field pokemonCareApplications table<string, unknown>? script-owned care child host behind hatch/trade/reminder/Summary opens
 ---@field fieldEntranceIndicator FieldEntranceIndicator
 ---@field terrainEffects FieldTerrainEffectController?
 ---@field playerAvatar FieldPlayerAvatarState? surf-phase owner stepped once per fixed tick
 ---@field progression PlayerProgression? Running Shoes owner and badge reads; absent sessions never run or Surf
----@field partyKnowsMove (fun(move: string): boolean)? whether a party mon knows the field-move key; absent sessions never resolve Surf
----@field audio { updateField: fun(self: table<string, unknown>), play: fun(self: table<string, unknown>, idOrSymbol: string) }?
+---@field partyKnowsMove (fun(move: string): boolean)? whether a party mon knows the mon catalog's move key (Surf's is SURF); absent sessions never resolve Surf
+---@field audio { updateField: fun(self: table<string, unknown>), play: fun(self: table<string, unknown>, idOrSymbol: string), playFootstep: fun(self: table<string, unknown>, sequence: string, fieldBank: boolean) }?
 ---@field initController table<string, unknown>|nil
 ---@field mapEntryStage FieldMapEntryStage? read-only view of mapEntryController state
 ---@field mapEntryMode FieldMapEntryMode? read-only mode of the most recent map entry, kept after it completes
 ---@field mapEntryController FieldMapEntryController
 ---@field private fieldMoves FieldSession.FieldMoves? validated push/disembark port; absent sessions bump boulders
+---@field private _navigation FieldNavigation? ephemeral tap-navigation controller; absent sessions admit no route
+---@field gymMechanism FieldSession.GymMechanism? completed-step claim of the active gym mechanism; absent sessions claim no mechanism step
 ---@field private overworld table<string, unknown>|nil
+---@field roamerTransitions FieldSession.RoamerTransitions? connection-form roamer transition publication; absent sessions move no roamer
 ---@field incomingCalls FieldSession.IncomingCalls? ambient incoming-call collaborator; absent sessions offer no phone opportunity
 ---@field private fieldCallHandle table<string, unknown>? private foreground call handle this field session steps and releases
 ---@field childResumePending boolean
@@ -162,6 +186,9 @@ local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 ---@field _boundaryMovementDirection FieldDirection?
 ---@field _actorLocked fun(actorId: string): boolean
 ---@field _tickScratch FieldSession.TickScratch
+---@field _trainerSightClaim (fun(): boolean)? session-owned ordinary-input sight admission
+---@field _pendingMenuRequest { feedbackSource: string? }? buffered closed-HUD menu edge
+---@field _menuAcknowledgementOutcome { source: string, accepted: boolean }? resolved pointer feedback
 local FieldSession = {}
 
 ---@param self FieldSession
@@ -184,9 +211,8 @@ FieldSession.FIXED_HZ = SourceTick.HZ
 FieldSession.FIXED_DT = SourceTick.DT
 FieldSession.MAX_CATCH_UP_TICKS = 5
 
--- Float slack so a render delta that lands exactly on a tick boundary does
--- not leave a stale full tick in the accumulator.
-local ACCUMULATOR_EPSILON = 1e-12
+-- The first native flypoint flag; flypoint indices count from it.
+local FIRST_FLYPOINT_FLAG = assert(FieldScriptSymbols.flagsByName.FLAG_SYS_FLYPOINT_PALLET)
 
 local DIRECTION_DELTAS = {
   north = { x = 0, z = -1 },
@@ -231,7 +257,7 @@ end
 ---@field terrainResponseInput table<string, unknown>
 ---@field terrainOwners table<string, { fieldX: integer, fieldZ: integer, facing: string }>
 ---@field terrainOwnerRecords table<string, { fieldX: integer, fieldZ: integer, facing: string }>
----@field playerPresentation { locomotionActive: boolean, gesturePose: string?, gestureTick: integer?, gestureOffsetY: number, ordinaryStepSpeed: ("normal"|"run")?, scriptedPoseDelta: integer? }
+---@field playerPresentation { locomotionActive: boolean, gesturePose: string?, gestureTick: integer?, gestureOffsetY: number, ordinaryStepSpeed: ("normal"|"run")?, scriptedPoseDelta: integer?, ordinaryPoseDelta: integer?, animationFrozen: boolean }
 ---@field carriedMovementInput table<string, unknown>
 ---@field heldMovementInput table<string, unknown>
 ---@field interactionSnapshot table<string, unknown>
@@ -278,6 +304,7 @@ local function newTickScratch(actorLocked)
       gestureOffsetY = 0,
       ordinaryStepSpeed = nil,
       scriptedPoseDelta = nil,
+      ordinaryPoseDelta = nil,
     },
     carriedMovementInput = {},
     heldMovementInput = {},
@@ -410,7 +437,19 @@ function FieldSession.new(options)
     options.eventResolver and options.eventResolver.resolveCoordinate and options.eventResolver.resolvePassiveSign,
     "field event resolver required"
   )
-  assert(options.eventState and options.eventState.getVar, "field event state required")
+  assert(options.eventState and options.eventState.getVar and options.eventState.setFlag, "field event state required")
+  if options.gymMechanism ~= nil then
+    assert(
+      type(options.gymMechanism.tryClaimCompletedStep) == "function",
+      "field session gym mechanism port requires its completed-step claim"
+    )
+  end
+  if options.roamerTransitions ~= nil then
+    assert(
+      type(options.roamerTransitions.connection) == "function",
+      "field session roamer transitions fault a port requires its connection publication"
+    )
+  end
   if options.fieldMoves ~= nil then
     assert(
       type(options.fieldMoves.tryStrengthPush) == "function" and type(options.fieldMoves.discardPending) == "function",
@@ -488,7 +527,9 @@ function FieldSession.new(options)
     starterChoice = options.starterChoice,
     partySelection = options.partySelection,
     martHost = options.martHost,
+    bankHost = options.bankHost,
     kurtBoxHost = options.kurtBoxHost,
+    registeredItemUse = options.registeredItemUse,
     monNaming = options.monNaming,
     signpost = options.signpost,
     applicationHost = options.applicationHost,
@@ -518,14 +559,33 @@ function FieldSession.new(options)
     _committedStep = nil,
     navigationBoundary = options.navigationBoundary,
     fieldMoves = options.fieldMoves,
+    gymMechanism = options.gymMechanism,
+    roamerTransitions = options.roamerTransitions,
     overworld = options.overworld,
     incomingCalls = options.incomingCalls,
     pokegearApplications = options.pokegearApplications,
     easyChatScriptHost = options.easyChatScriptHost,
+    pokemonCareApplications = options.pokemonCare,
     fieldCallHandle = nil,
     tick = 0,
     accumulator = 0,
     _boundaryMovementDirection = nil,
+    -- One buffered closed-HUD menu edge: a tap that lands mid-step waits
+    -- for the first safe idle boundary instead of dying with its tick. No
+    -- repeat action: the buffer holds at most one edge and dies on any
+    -- ownership claim, manual movement, reset, focus loss, or disposal.
+    _pendingMenuRequest = nil,
+    _menuAcknowledgementOutcome = nil,
+    -- One ephemeral tap-to-walk request: the controller owns its budgets
+    -- and route cursor; the session only arbitrates its ordinary intents.
+    -- Never survives a modal/transition owner, manual input, map entry,
+    -- focus loss, or disposal.
+    _navigation = FieldNavigation.new(),
+    -- Set while an auto edge (or final turn/action) rides the ordinary
+    -- tail: suppresses the held-direction carry so no auto step chains.
+    _navigationDroveTick = false,
+    _trainerSightClaim = options.trainerSightClaim,
+    _stepSounds = FieldStepSounds.new(),
   }, FieldSession)
   -- One lock predicate for the session lifetime: it consults the scheduler
   -- at invocation time and never caches a lock result.
@@ -537,14 +597,60 @@ function FieldSession.new(options)
   return session
 end
 
+-- The single session-owned ordinary-input admission for ambient trainer
+-- sight, supplied by the concrete composition. The claim runs immediately
+-- after a refused on-frame script and before lower-priority step/input work,
+-- matching the source FieldInput_Process order (on-frame table, then
+-- TryGetSeenByNpcTrainers). Advancement of an already engaged approach
+-- stays with the coordinator's own fixed update; only new-sight admission
+-- rides this arbiter, so a simultaneously eligible on-frame script keeps the
+-- tick and no second on-frame evaluation exists.
+---@param claim (fun(): boolean)? returns true when sight consumed the tick
+function FieldSession:setTrainerSightClaim(claim)
+  assert(claim == nil or type(claim) == "function", "the trainer sight claim is a function or nil")
+  self._trainerSightClaim = claim
+end
+
+-- Announces the map the entry is installing to the actor owner before the
+-- on-transition lifecycle advances: the source loads the destination's
+-- object-event table first (fieldmap.c::FieldSystem_InitMapOnEnter) and
+-- creates its objects afterwards, so a transition script may write an object's
+-- default movement or facing for the object the field creates later.
+---@param self FieldSession
+function FieldSession:_announceEntryMap()
+  local actors = self.actors
+  if actors ~= nil and actors.beginEntry ~= nil then
+    actors:beginEntry(self.currentMap)
+  end
+end
+
+-- Source FlypointFlagAction: entering a fly map marks its flypoint visited,
+-- which the region map's visited art and the Fly destinations read.
+---@param self FieldSession
+function FieldSession:_markEntryFlypoint()
+  local flypoint = self.currentMap.fieldData.entryFlypoint
+  if flypoint ~= nil then
+    self.eventState:setFlag(FIRST_FLYPOINT_FLAG + flypoint)
+  end
+end
+
 -- Source FieldSystem_ResetStateOnWarp and _OnMapConnection clear the
--- Strength enablement whenever a map is entered by warp or connection.
-function FieldSession:beginMapEntry()
+-- Strength enablement and mark the entered fly map's flypoint whenever a map
+-- is entered by warp or connection. A load (a restored game opening the field
+-- on its saved map) is not a map-enter: it runs the map's load and resume
+-- scripts without its transition scripts and marks no flypoint.
+---@param mode FieldMapEntryMode? defaults to a warp entry
+function FieldSession:beginMapEntry(mode)
+  self:cancelPendingMenu()
   if self.fieldMoves ~= nil then
     self.fieldMoves:clearTransient()
   end
+  if mode ~= "load" then
+    self:_markEntryFlypoint()
+  end
   self:validateSurfSpawn()
-  self.mapEntryController:begin("full")
+  self:_announceEntryMap()
+  self.mapEntryController:begin(mode or "full")
   self._entryTerrainPending = true
 end
 
@@ -572,6 +678,7 @@ end
 -- Releases the session-owned call before FieldRuntime disposes the shared
 -- phone host. The host's cancel operation releases the feature lease once.
 function FieldSession:dispose()
+  self:cancelPendingMenu()
   self:_cancelFieldCall("field-session-disposed")
 end
 
@@ -607,6 +714,357 @@ end
 
 function FieldSession:onChildApplicationResume()
   self.childResumePending = true
+end
+
+-- Drops one buffered closed-HUD menu edge without opening: focus loss,
+-- geometry invalidation, and HUD capture cancellation share this seam.
+function FieldSession:cancelPendingMenu()
+  self._pendingMenuRequest = nil
+  -- Focus/reset shares this seam: a pending route never survives them.
+  self:cancelNavigation()
+end
+
+-- Returns accepted-edge feedback after the same menu request opens.
+---@return { source: string, accepted: boolean }?
+function FieldSession:takeMenuAcknowledgementOutcome()
+  local outcome = self._menuAcknowledgementOutcome
+  self._menuAcknowledgementOutcome = nil
+  return outcome
+end
+
+---@param source string? feedback source attached to the admitted input edge
+function FieldSession:_acknowledgeMenu(source)
+  if source ~= nil then
+    self._menuAcknowledgementOutcome = { source = source, accepted = true }
+  end
+end
+
+-- The traversal-mode flags every interaction snapshot carries, live and
+-- speculative alike: whether the avatar surfs, and whether Surf is usable
+-- (Fog badge held and a party mon knowing it). One helper so the live
+-- Action branch and the planner's speculative facing queries cannot
+-- diverge. Declared before the navigation seam because the speculative
+-- query below closes over it.
+---@param self FieldSession
+---@return boolean surfing
+---@return boolean surfAllowed
+local function surfFlags(self)
+  local avatar = self.playerAvatar
+  local surfing = avatar ~= nil and avatar:durableState() == "surfing"
+  local surfAllowed = self.progression ~= nil
+    and self.partyKnowsMove ~= nil
+    and self.progression:hasBadge("fog")
+    and self.partyKnowsMove("SURF")
+  return surfing, surfAllowed
+end
+
+-- Queues one stable tap-navigation target from the field gesture owner.
+-- Planning waits for the next idle ordinary tick; a malformed target is
+-- refused without disturbing live play.
+---@param target FieldPickerTarget stable picker target
+---@return boolean true when the request was admitted
+function FieldSession:requestNavigation(target)
+  if self._navigation == nil then
+    return false
+  end
+  return self._navigation:request(target)
+end
+
+-- Retires any pending tap-navigation route without touching gameplay
+-- state: manual input, owner changes, focus, and teardown share this seam.
+function FieldSession:cancelNavigation()
+  if self._navigation ~= nil then
+    self._navigation:cancel()
+  end
+end
+
+-- The active request's neutral destination marker triple, or nil when no
+-- request is active. The gesture owner reprojects it onto the eligible
+-- frame and hides it when unpresentable.
+---@return FieldPickerMarker?
+function FieldSession:navigationMarker()
+  if self._navigation == nil then
+    return nil
+  end
+  return self._navigation:markerTarget()
+end
+
+-- Consumes a terminal no-route result for the current navigation request.
+---@return boolean failed
+function FieldSession:takeNavigationFailure()
+  return self._navigation ~= nil and self._navigation:takeFailure() or false
+end
+
+-- Whether a tile carries an unrelated active terminal: a warp tile, or a
+-- coordinate event whose variable gate currently resolves. The planner
+-- never routes through these; only an intended goal may end on one.
+---@param fieldX integer
+---@param fieldZ integer
+---@return boolean
+function FieldSession:_navigationIsTerminal(fieldX, fieldZ)
+  local events = self.currentMap.fieldData.events
+  if events ~= nil then
+    for _, warp in ipairs(events.warps or {}) do
+      if warp.x == fieldX and warp.z == fieldZ then
+        return true
+      end
+    end
+    for _, event in ipairs(events.coordinates or {}) do
+      if
+        fieldX >= event.x
+        and fieldX < event.x + event.width
+        and fieldZ >= event.z
+        and fieldZ < event.z + event.height
+        and self.eventState:getVar(event.variableId) == event.requiredValue
+      then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+-- Whether stepping from an adjacent stand in the given direction would
+-- consume the tapped tile as an intended directional entry. A malformed
+-- speculative stand (outside coverage) is no entry; genuine trigger
+-- faults still propagate.
+---@param standX integer
+---@param standZ integer
+---@param direction string
+---@param targetX integer
+---@param targetZ integer
+---@return boolean
+function FieldSession:_navigationIntendedEntry(standX, standZ, direction, targetX, targetZ)
+  local ok, trigger = pcall(TransitionTrigger.inputPath, self.currentMap, standX, standZ, direction)
+  ---@cast trigger unknown
+  if not ok then
+    if Errors.is(trigger) and trigger.code == FieldErrors.FIELD_COORDINATES_OUT_OF_COVERAGE then
+      return false
+    end
+    error(trigger, 0)
+  end
+  return trigger ~= nil and trigger.warp ~= nil and trigger.warp.x == targetX and trigger.warp.z == targetZ
+end
+
+-- The production interaction answer for a speculative stand cell: the same
+-- resolver, snapshot fields, and surf flags the live Action branch uses,
+-- never a second adjacency rule.
+---@param fieldX integer
+---@param fieldZ integer
+---@param surfaceId integer
+---@param worldY number
+---@param facing string
+---@return InteractionIntent? intent
+function FieldSession:_navigationResolveIntent(fieldX, fieldZ, surfaceId, worldY, facing)
+  local surfing, surfAllowed = surfFlags(self)
+  return self.interactions:resolve({
+    runtimeMap = self.currentMap,
+    fieldX = fieldX,
+    fieldZ = fieldZ,
+    surfaceId = surfaceId,
+    worldY = worldY,
+    facing = facing,
+    surfing = surfing,
+    surfAllowed = surfAllowed,
+    tick = self.tick + 1,
+  })
+end
+
+-- Re-resolves a stable source identity to the current resident surface:
+-- the picked composite id belongs to the previous region after a seamless
+-- rebase. Nil when the tile has no current surface (then the goal matches
+-- the cell without surface identity rather than inventing one).
+---@param fieldX integer
+---@param fieldZ integer
+---@param cellKey string?
+---@param sourceSurfaceId integer?
+---@return integer?
+function FieldSession:_navigationResolveSurface(fieldX, fieldZ, cellKey, sourceSurfaceId)
+  local map = self.currentMap
+  ---@cast map unknown
+  if cellKey == nil or map.projectPhysicalPoint == nil then
+    return nil
+  end
+  local ok, point = pcall(map.projectPhysicalPoint, map, fieldX, fieldZ, cellKey, sourceSurfaceId)
+  if ok and point ~= nil then
+    return point.surfaceId
+  end
+  return nil
+end
+
+-- The live tile of a presented actor, or nil when it is gone, hidden, or
+-- the actor owner has no by-id lookup. Never the visual pick position:
+-- approaches always resolve against current occupancy.
+---@param actorId string
+---@return FieldPickerActorTile? live tile { fieldX, fieldZ, worldY? }
+function FieldSession:_navigationActorTile(actorId)
+  local actors = self.actors
+  if actors == nil or type(actors.getById) ~= "function" then
+    return nil
+  end
+  local actor = actors:getById(actorId)
+  if actor == nil then
+    return nil
+  end
+  if type(actor.numericState) == "function" then
+    local state = actor:numericState()
+    if type(state) == "table" and type(state.fieldX) == "number" and type(state.fieldZ) == "number" then
+      return { fieldX = state.fieldX, fieldZ = state.fieldZ, worldY = state.worldY }
+    end
+    return nil
+  end
+  local placed = actor --[[@as { fieldX: number?, fieldZ: number?, worldY: number? }]]
+  if type(placed.fieldX) == "number" and type(placed.fieldZ) == "number" then
+    return { fieldX = placed.fieldX, fieldZ = placed.fieldZ, worldY = placed.worldY }
+  end
+  return nil
+end
+
+-- The live planner query context: read-only world views plus the
+-- production resolver wrapped for speculative facing queries. No movement
+-- commits, no script dispatch, no state retention past the tick.
+---@return FieldNavigationQuery live planner query context
+function FieldSession:_navigationQuery()
+  local player = self.player
+  local avatar = self.playerAvatar
+  local mode = nil
+  if avatar ~= nil and type(avatar.durableState) == "function" and avatar:durableState() == "surfing" then
+    mode = "surfing"
+  end
+  local function queryIsTerminal(fieldX, fieldZ)
+    return self:_navigationIsTerminal(fieldX, fieldZ)
+  end
+  local function queryIsIntendedEntry(standX, standZ, direction, targetX, targetZ)
+    return self:_navigationIntendedEntry(standX, standZ, direction, targetX, targetZ)
+  end
+  local function queryResolveIntent(fieldX, fieldZ, surfaceId, worldY, facing)
+    return self:_navigationResolveIntent(fieldX, fieldZ, surfaceId, worldY, facing)
+  end
+  local function queryResolveSurface(fieldX, fieldZ, cellKey, sourceSurfaceId)
+    return self:_navigationResolveSurface(fieldX, fieldZ, cellKey, sourceSurfaceId)
+  end
+  local function queryActorTile(actorId)
+    return self:_navigationActorTile(actorId)
+  end
+  local function queryResolveDirection(direction)
+    local trigger = self:_navigationInputTrigger(direction)
+    if trigger ~= nil then
+      local goal = self._navigation ~= nil and self._navigation.goal or nil
+      if
+        goal ~= nil
+        and goal.kind == "entry"
+        and trigger.warp ~= nil
+        and trigger.warp.x == goal.targetX
+        and trigger.warp.z == goal.targetZ
+      then
+        return { kind = "trigger", fieldX = trigger.warp.x, fieldZ = trigger.warp.z, surfaceId = player.surfaceId }
+      end
+      return nil
+    end
+    local step = player:resolveStep(direction)
+    if step ~= nil then
+      return { kind = "step", fieldX = step.fieldX, fieldZ = step.fieldZ, surfaceId = step.surfaceId }
+    end
+    return nil
+  end
+  local function queryLiveIntendedEntry(direction, targetX, targetZ)
+    local trigger = self:_navigationInputTrigger(direction)
+    return trigger ~= nil and trigger.warp ~= nil and trigger.warp.x == targetX and trigger.warp.z == targetZ
+  end
+  local function queryLiveWarpTarget(direction)
+    local trigger = self:_navigationInputTrigger(direction)
+    if trigger ~= nil and trigger.warp ~= nil then
+      return { fieldX = trigger.warp.x, fieldZ = trigger.warp.z }
+    end
+    return nil
+  end
+  return {
+    idle = true,
+    player = {
+      fieldX = player.fieldX,
+      fieldZ = player.fieldZ,
+      surfaceId = player.surfaceId,
+      worldY = player.worldY,
+      facing = player.facing,
+    },
+    map = self.currentMap,
+    mapId = self.currentMap.mapId,
+    occupancy = player.occupancy,
+    mode = mode,
+    isTerminal = queryIsTerminal,
+    isIntendedEntry = queryIsIntendedEntry,
+    resolveIntent = queryResolveIntent,
+    resolveSurface = queryResolveSurface,
+    actorTile = queryActorTile,
+    resolveDirection = queryResolveDirection,
+    isLiveIntendedEntry = queryLiveIntendedEntry,
+    liveWarpTarget = queryLiveWarpTarget,
+  }
+end
+
+-- Retail FieldInput_Update admits stationary input only on a settled avatar;
+-- forced movement owns the idle updates between its committed steps too.
+---@param self FieldSession
+---@return boolean stationary
+local function playerStationary(self)
+  return self.player.motion == "idle" and not self.player:isForcedMoving()
+end
+
+-- Admits at most one controller intent into a local effective ordinary-input
+-- snapshot before the normal movement/action branch. Physical input wins
+-- outright; modal, transition, and ownership changes retire the route; a
+-- busy player keeps its committed motion with no auto edge. The physical
+-- FieldInput snapshot is never mutated and no auto edge reaches the
+-- script scheduler or modal arbitration: the merged snapshot only feeds
+-- the ordinary tail below.
+---@param inputSnapshot FieldInput.Snapshot physical fixed-tick input snapshot
+---@param foregroundActive boolean
+---@param inputSuppressedThisTick boolean
+---@return FieldInput.Snapshot effective ordinary-input snapshot
+function FieldSession:_admitNavigationIntent(inputSnapshot, foregroundActive, inputSuppressedThisTick)
+  local navigation = self._navigation
+  if navigation == nil or not navigation:isActive() then
+    return inputSnapshot
+  end
+  if
+    inputSnapshot.pressedDirection ~= nil
+    or inputSnapshot.heldDirection ~= nil
+    or inputSnapshot.actionPressed == true
+    or inputSnapshot.actionDown == true
+    or inputSnapshot.cancelPressed == true
+    or inputSnapshot.cancelDown == true
+    or inputSnapshot.menuPressed == true
+    or inputSnapshot.menuDown == true
+    or inputSnapshot.registeredSlotPressed ~= nil
+  then
+    navigation:cancel()
+    return inputSnapshot
+  end
+  if foregroundActive or inputSuppressedThisTick or self.transition.phase ~= FieldTransition.PHASES.idle then
+    navigation:cancel()
+    return inputSnapshot
+  end
+  if not playerStationary(self) then
+    return inputSnapshot
+  end
+  local intent = navigation:nextIntent(self:_navigationQuery())
+  if intent == nil then
+    return inputSnapshot
+  end
+  local merged = {}
+  for key, value in pairs(inputSnapshot) do
+    merged[key] = value
+  end
+  if intent.direction ~= nil then
+    merged.pressedDirection = intent.direction
+    merged.heldDirection = nil
+  elseif intent.turn ~= nil then
+    self.player:turn(intent.turn)
+  elseif intent.action == true then
+    merged.actionPressed = true
+  end
+  self._navigationDroveTick = true
+  return merged
 end
 
 -- Marks the application battle lifetime: while active, player input never
@@ -646,6 +1104,59 @@ end
 ---@return boolean
 function FieldSession:isForegroundHoldActive()
   return self.foregroundHold == true
+end
+
+-- The one session-owned ordinary-input admission for ambient sight: true only
+-- when no transition, entry, suspension, or modal owns the tick against
+-- ordinary field work. Trainer selection hangs off this boundary (not a
+-- parallel predicate) so Start Menu, foreground hold, PC/Mart/Kurt Box,
+-- script-owned modals, and an absent world refuse sight exactly like they
+-- refuse the player's own step.
+---@return boolean
+function FieldSession:admitsTrainerSight()
+  if self.transition.phase ~= FieldTransition.PHASES.idle then
+    return false
+  end
+  if self.mapEntryController ~= nil and self.mapEntryController:isActive() then
+    return false
+  end
+  if self:_gameplaySuspended() then
+    return false
+  end
+  if self.applicationHost ~= nil and self.applicationHost:isActive() then
+    return false
+  end
+  if self.kurtBoxHost ~= nil and self.kurtBoxHost:isBrowseActive() then
+    return false
+  end
+  if not self:isRoamingFree() then
+    return false
+  end
+  if self.yesNoHost ~= nil and self.yesNoHost:isModal() then
+    return false
+  end
+  if self.starterChoice ~= nil and self.starterChoice:isActive() then
+    return false
+  end
+  if self.partySelection ~= nil and self.partySelection:isActive() then
+    return false
+  end
+  if self.martHost ~= nil and self.martHost:isActive() then
+    return false
+  end
+  if self.bankHost ~= nil and self.bankHost:isActive() then
+    return false
+  end
+  if self.monNaming ~= nil and self.monNaming:isActive() then
+    return false
+  end
+  if self.pcApplications ~= nil and self.pcApplications:isActive() then
+    return false
+  end
+  if self.easyChatScriptHost ~= nil and self.easyChatScriptHost:isActive() then
+    return false
+  end
+  return true
 end
 
 -- Reports the latest completed step no higher-priority owner claimed,
@@ -748,7 +1259,10 @@ function FieldSession:_phoneClaimed()
   if hostModal(self.yesNoHost) or hostModal(self.starterChoice) or hostModal(self.partySelection) then
     return true
   end
-  if hostModal(self.martHost) or hostModal(self.monNaming) or hostModal(self.pcApplications) then
+  if hostModal(self.martHost) or hostModal(self.bankHost) or hostModal(self.monNaming) then
+    return true
+  end
+  if hostModal(self.pcApplications) then
     return true
   end
   if hostModal(self.pokegearApplications) or self.fieldCallHandle ~= nil then
@@ -794,10 +1308,16 @@ end
 -- application branch above has already returned before this code runs.
 ---@return boolean
 local function canOpenStartMenu(self)
+  return playerStationary(self) and self.transition.phase == FieldTransition.PHASES.idle and self:isRoamingFree()
+end
+
+-- Whether nothing but the player's own roaming holds the field: no dialogue,
+-- signpost, script menu or choice, foreground or input-owning script,
+-- Pokegear, or battle. Walking and map transitions do not count as held.
+---@return boolean
+function FieldSession:isRoamingFree()
   local pokegearBusy = self.pokegearApplications ~= nil and self.pokegearApplications:isActive()
-  return self.player.motion == "idle"
-    and self.transition.phase == FieldTransition.PHASES.idle
-    and not self.dialogue:isModal()
+  return not self.dialogue:isModal()
     and not self.signpost:isModal()
     and not self.menuHost:isModal()
     and not self.contextChoice:isActive()
@@ -911,6 +1431,22 @@ function FieldSession:_emitCommittedPlayerSteps()
   end
 end
 
+-- The terrain sounds of the ordinary input movement this tick started: the
+-- wall-bump thud, terrain splashes and rustles, and the footstep.
+function FieldSession:_playInputMovementSounds()
+  local start = self.player:takeInputMovementStart()
+  if start == nil or self.audio == nil then
+    return
+  end
+  for _, cue in ipairs(self._stepSounds:cues(self.currentMap, start)) do
+    if cue.footstep then
+      self.audio:playFootstep(cue.sequence, cue.fieldBank == true)
+    else
+      self.audio:play(cue.sequence)
+    end
+  end
+end
+
 function FieldSession:_emitTerrainResponse()
   if not self.terrainEffects then
     return
@@ -970,6 +1506,32 @@ local function hasCoordinateAhead(self, direction)
     end
   end
   return false
+end
+
+-- Resolves only the input-trigger path that outranks ordinary movement.
+-- Navigation and live manual input share the same seam, coordinate and
+-- suppression gates so a planned edge cannot be consumed by another warp.
+---@param direction FieldDirection
+---@return TransitionTrigger?
+function FieldSession:_navigationInputTrigger(direction)
+  if
+    self.navigationBoundary and self.navigationBoundary:crossesLogicalZone(self.currentMap, self.player, direction)
+  then
+    return nil
+  end
+  if resolveCoordinateAhead(self, direction) ~= nil or hasCoordinateAhead(self, direction) then
+    return nil
+  end
+  local trigger = TransitionTrigger.inputPath(self.currentMap, self.player.fieldX, self.player.fieldZ, direction)
+  if
+    trigger ~= nil
+    and trigger.warp ~= nil
+    and trigger.kind ~= "directional"
+    and WarpSystem.isSuppressed(self.transition.suppression, self.currentMap.mapId, trigger.warp.x, trigger.warp.z)
+  then
+    return nil
+  end
+  return trigger
 end
 
 local function hasCoordinateAt(self, fieldX, fieldZ)
@@ -1159,10 +1721,12 @@ end
 ---@field naming boolean
 ---@field party boolean
 ---@field mart boolean
+---@field bank boolean the Mom bank amount screen owns the lane
 ---@field kurt boolean
 ---@field pc boolean
 ---@field pokegear boolean
 ---@field easyChat boolean script-owned word editor child
+---@field care boolean script-owned care child (hatch/trade/reminder/Summary) owns the lane
 
 -- One modal-status snapshot per tick edge: each host is probed exactly
 -- once per snapshot, and the currently prohibited combinations fail here
@@ -1176,8 +1740,10 @@ local function snapshotModalStatus(self)
   local starterChoice = self.starterChoice
   local partySelection = self.partySelection
   local martHost = self.martHost
+  local bankHost = self.bankHost
   local kurtBoxHost = self.kurtBoxHost
   local monNaming = self.monNaming
+  local careHost = self.pokemonCareApplications
   local status = {
     menu = self.menuHost:isModal(),
     contextChoice = self.contextChoice:isActive(),
@@ -1186,10 +1752,12 @@ local function snapshotModalStatus(self)
     naming = monNaming ~= nil and monNaming:isActive(),
     party = partySelection ~= nil and partySelection:isActive(),
     mart = martHost ~= nil and martHost:isActive(),
+    bank = bankHost ~= nil and bankHost:isActive(),
     kurt = kurtBoxHost ~= nil and kurtBoxHost:isActive(),
     pc = self.pcApplications:isActive(),
     pokegear = self.pokegearApplications ~= nil and self.pokegearApplications:isActive() or false,
     easyChat = self.easyChatScriptHost ~= nil and self.easyChatScriptHost:isActive() or false,
+    care = careHost ~= nil and careHost:isActive() or false,
   }
   assert(
     not (status.yesNo and status.contextChoice),
@@ -1198,6 +1766,10 @@ local function snapshotModalStatus(self)
   assert(not (status.starterChoice and status.naming), "script-owned field modals are mutually exclusive")
   assert(
     not (status.mart and (status.starterChoice or status.naming or status.party or status.pc)),
+    "script-owned field modals are mutually exclusive"
+  )
+  assert(
+    not (status.bank and (status.starterChoice or status.naming or status.party or status.pc or status.mart)),
     "script-owned field modals are mutually exclusive"
   )
   assert(
@@ -1226,6 +1798,24 @@ local function snapshotModalStatus(self)
           or status.kurt
           or status.pc
           or status.pokegear
+          or status.care
+        )
+      ),
+    "script-owned field modals are mutually exclusive"
+  )
+  assert(
+    not (
+        status.care
+        and (
+          status.starterChoice
+          or status.naming
+          or status.party
+          or status.mart
+          or status.bank
+          or status.kurt
+          or status.pc
+          or status.pokegear
+          or status.easyChat
         )
       ),
     "script-owned field modals are mutually exclusive"
@@ -1250,6 +1840,9 @@ local function captureOwner(status)
   if status.mart then
     return "mart"
   end
+  if status.bank then
+    return "bank"
+  end
   if status.pc then
     return "pc"
   end
@@ -1261,6 +1854,9 @@ local function captureOwner(status)
   end
   if status.easyChat then
     return "easyChat"
+  end
+  if status.care then
+    return "care"
   end
   return nil
 end
@@ -1276,6 +1872,14 @@ local function runScriptPhase(self, inputSnapshot)
   schedulerInput.pressedDirection = inputSnapshot.pressedDirection
   schedulerInput.pressedAction = inputSnapshot.actionPressed
   schedulerInput.pressedCancel = inputSnapshot.cancelPressed
+  -- Held button facts travel with the edges: the script dialogue host needs
+  -- them to time the text-speed hold cadence on its script-owned boxes.
+  schedulerInput.actionDown = inputSnapshot.actionDown
+  schedulerInput.cancelDown = inputSnapshot.cancelDown
+  -- The source START key: menu hosts translate it into their own events, and
+  -- a source surface that owns the field directly (the League ending's credit
+  -- roll) reads the raw edge here.
+  schedulerInput.menuPressed = inputSnapshot.menuPressed
   schedulerInput.menuEvents = nil
   schedulerInput.uiEvents = nil
   -- The script-owned starter modal routes the same normalized UI events to
@@ -1291,11 +1895,13 @@ local function runScriptPhase(self, inputSnapshot)
     or before.starterChoice
     or before.party
     or before.mart
+    or before.bank
     or kurtBoxModal
     or before.pc
     or before.naming
     or before.pokegear
     or before.easyChat
+    or before.care
     or self.dialogue:isModal()
     or self.signpost:isModal()
     or self.applicationHost:isActive()
@@ -1313,16 +1919,20 @@ local function runScriptPhase(self, inputSnapshot)
     or before.naming
     or before.party
     or before.mart
+    or before.bank
     or before.kurt
     or before.pc
     or before.yesNo
     or before.pokegear
     or before.easyChat
+    or before.care
   then
     local uiEvents = nil
     local easyChatHost = self.easyChatScriptHost
     if before.easyChat and easyChatHost ~= nil then
       uiEvents = self.input:uiSnapshot(self.tick + 1, easyChatHost:activeUiInput())
+    elseif before.bank then
+      uiEvents = self.input:uiSnapshot(self.tick + 1, { buttons = { start = true } })
     else
       uiEvents = self.input:uiSnapshot(self.tick + 1)
     end
@@ -1346,9 +1956,31 @@ local function runScriptPhase(self, inputSnapshot)
     else
       schedulerInput.uiEvents = uiEvents
     end
-    schedulerInput.pressedDirection = nil
-    schedulerInput.pressedAction = nil
-    schedulerInput.pressedCancel = nil
+    -- The care application keeps its raw scheduler edges: hatch, trade and
+    -- reminder scenes read pressedDirection/Action/Cancel directly, while
+    -- the Summary adapter also forwards the ordered uiEvents batch (which
+    -- carries the pointer queue). Every other modal suppresses the raw
+    -- field edges for its tick so they cannot leak through to the field.
+    local careOnly = before.care
+      and not (
+        before.menu
+        or before.contextChoice
+        or before.starterChoice
+        or before.naming
+        or before.party
+        or before.mart
+        or before.bank
+        or before.kurt
+        or before.pc
+        or before.yesNo
+        or before.pokegear
+        or before.easyChat
+      )
+    if not careOnly then
+      schedulerInput.pressedDirection = nil
+      schedulerInput.pressedAction = nil
+      schedulerInput.pressedCancel = nil
+    end
   end
   self.scriptScheduler:step(self.tick + 1, schedulerInput)
   self.menuHost:advance(self.tick + 1)
@@ -1374,6 +2006,31 @@ function FieldSession:updateFixed(inputSnapshot)
   -- and changed-zone audio are owned by FieldAudioController:enterMap and
   -- FieldAudioController:enterZone respectively.
   inputSnapshot = inputSnapshot or self.input:snapshot()
+  -- Per-tick auto-drive marker: set when a merged navigation intent rides
+  -- the ordinary tail below, consumed at the carry assignment. Early owner
+  -- returns leave it for the next tick's reset, never for a stale carry.
+  self._navigationDroveTick = false
+  -- A buffered menu edge survives only ordinary ticks: a transition,
+  -- entry, battle, foreground hold, or modal owner claiming this tick
+  -- discards it before any branch below can consume it.
+  if self._pendingMenuRequest ~= nil then
+    local transition = self.transition
+    local entry = self.mapEntryController
+    local host = self.applicationHost
+    local dialogue = self.dialogue
+    local kurtBoxHost = self.kurtBoxHost
+    local ownerClaimed = self.battleActive == true
+      or self.foregroundHold == true
+      or self.fieldCallHandle ~= nil
+      or (transition ~= nil and (transition.locked == true or transition.completed ~= nil))
+      or (entry ~= nil and type(entry.isActive) == "function" and entry:isActive())
+      or (host ~= nil and type(host.isActive) == "function" and host:isActive())
+      or (dialogue ~= nil and type(dialogue.isModal) == "function" and dialogue:isModal())
+      or (kurtBoxHost ~= nil and type(kurtBoxHost.isBrowseActive) == "function" and kurtBoxHost:isBrowseActive())
+    if ownerClaimed then
+      self._pendingMenuRequest = nil
+    end
+  end
   if self.overworld ~= nil then
     self.overworld:updateFixed()
   end
@@ -1410,6 +2067,11 @@ function FieldSession:updateFixed(inputSnapshot)
     self:_cancelFieldCall("field-transition-started")
   end
   if self.transition.locked or self.transition.completed then
+    -- Every owner-claimed tick below retires tap navigation: a route never
+    -- survives a modal, transition, script, or battle owner, and never
+    -- resumes after one. Manual physical input cancels at admission; these
+    -- branches return before admission runs.
+    self:cancelNavigation()
     if not playerAdvanced and self.player.motion == "idle" then
       self.player:collapseRenderInterpolation()
     end
@@ -1446,6 +2108,7 @@ function FieldSession:updateFixed(inputSnapshot)
 
   local callHandle = self.fieldCallHandle
   if callHandle ~= nil then
+    self:cancelNavigation()
     local host = assert(self.pokegearApplications, "an owned field call keeps its composed host")
     local activeHostHandle = host:activeHandle()
     if activeHostHandle ~= nil and activeHostHandle ~= callHandle then
@@ -1467,6 +2130,7 @@ function FieldSession:updateFixed(inputSnapshot)
 
   local kurtBoxHost = self.kurtBoxHost
   if kurtBoxHost ~= nil and kurtBoxHost:isBrowseActive() then
+    self:cancelNavigation()
     assert(
       not self.applicationHost:isActive()
         and not self.menuHost:isModal()
@@ -1477,6 +2141,7 @@ function FieldSession:updateFixed(inputSnapshot)
         and not (self.starterChoice ~= nil and self.starterChoice:isActive())
         and not (self.partySelection ~= nil and self.partySelection:isActive())
         and not (self.martHost ~= nil and self.martHost:isActive())
+        and not (self.bankHost ~= nil and self.bankHost:isActive())
         and not self.pcApplications:isActive()
         and not (self.monNaming ~= nil and self.monNaming:isActive())
         and not isForegroundActive(self.scriptScheduler),
@@ -1497,6 +2162,7 @@ function FieldSession:updateFixed(inputSnapshot)
   -- simulation (no player/actors/scheduler/interaction/movement). Opening a
   -- second incompatible modal is a programming invariant, asserted here.
   if self.applicationHost:isActive() then
+    self:cancelNavigation()
     assert(
       not self.dialogue:isModal() and not self.signpost:isModal() and not self.menuHost:isModal(),
       "the application host owns the tick; no other modal may be active"
@@ -1535,6 +2201,7 @@ function FieldSession:updateFixed(inputSnapshot)
   -- can still dismiss it instead of stranding the field modal.
   local scriptOwned = self.dialogue.isScriptOwned and self.dialogue:isScriptOwned()
   if self.dialogue:isModal() and (not scriptOwned or not isForegroundActive(self.scriptScheduler)) then
+    self:cancelNavigation()
     self.currentMap:updateAnimated()
     self.dialogue:step(inputSnapshot)
     self:_advanceTick()
@@ -1554,6 +2221,12 @@ function FieldSession:updateFixed(inputSnapshot)
   end
 
   self.actors:beginFixedStep()
+  -- Like the actors' step begin: a still player's render pair settles before
+  -- this tick can move it, so a scripted step keeps its arrival tick's pair
+  -- and a tick that moves nothing renders in place.
+  if self.player.motion == "idle" and type(self.player.collapseRenderInterpolation) == "function" then
+    self.player:collapseRenderInterpolation()
+  end
   -- The pose clock treats a tick as locomoting when the player was locomoting
   -- at either end of it, so a scripted walk's gait phase carries across its
   -- commit tick instead of restarting on every arrival. Capture the state
@@ -1571,6 +2244,7 @@ function FieldSession:updateFixed(inputSnapshot)
   end
 
   if self:_gameplaySuspended() then
+    self:cancelNavigation()
     if self.audio then
       self.audio:updateField()
     end
@@ -1601,8 +2275,50 @@ function FieldSession:updateFixed(inputSnapshot)
   -- and nothing is retained for the settle tick. The player presses again once
   -- settled.
   if self.player.motion == "idle" and self.applicationHost:takeReopen(self.tick + 1) then
+    self:cancelNavigation()
     self:_advanceTick()
     return
+  end
+  -- A pending child resume owns the tick before any new claim: it is an
+  -- already-active owner, not a fresh edge.
+  if self.childResumePending then
+    self:cancelNavigation()
+    self:_advanceTick()
+    return
+  end
+  -- Retail ordinary-input order (field_control.c FieldInput_Process):
+  -- on-frame map scripts, then trainer sight, each consuming the tick on
+  -- success, before ordinary movement/input work. Both run after the
+  -- active-owner gates above and the settled idle boundary, and before
+  -- fresh lower-priority edges (registered item, Start menu, incoming
+  -- phone call) so a trainer standing in a sight ray cannot be postponed
+  -- by opening the menu on the same tick. World presentation has not
+  -- stepped yet, so a successful claim freezes actors/player/camera.
+  if self.initController and self.initController.startLifecycle then
+    local evaluateFrame = self.initController.evaluateFrame
+    -- On-frame map scripts start only on a settled player boundary. A script
+    -- that took the field mid-step would freeze the unfinished step (its
+    -- follower trail included) and could then never move a player that is
+    -- still physically walking. The next step boundary always offers the rule
+    -- again, because the committed tile ends its tick with an idle motion.
+    if evaluateFrame and self.player.motion == "idle" and evaluateFrame(self.initController, self.tick + 1) then
+      self:_advanceTick()
+      return
+    end
+  end
+  -- Retail sight admission, immediately after a refused on-frame script and
+  -- before lower-priority fresh input. A successful claim consumes the tick
+  -- so the same edge cannot also start movement. The claim itself owns the
+  -- modal/field-ready gates through admitsTrainerSight plus the
+  -- coordinator's script/battle guards; a held tick keeps its
+  -- higher-priority owner. Thrown invariant failures propagate: a missing
+  -- trainer encounter must never masquerade as a refused sighting.
+  if not inputSuppressedThisTick and self._trainerSightClaim ~= nil then
+    if self._trainerSightClaim() == true then
+      self:cancelNavigation()
+      self:_advanceTick()
+      return
+    end
   end
   if
     inputSnapshot.registeredSlotPressed
@@ -1611,12 +2327,51 @@ function FieldSession:updateFixed(inputSnapshot)
     and canOpenStartMenu(self)
     and kurtBoxHost:openRegisteredBrowse(inputSnapshot.registeredSlotPressed)
   then
+    self:cancelNavigation()
     self.input:beginUi(self.tick + 1)
     self:_advanceTick()
     return
   end
-  if inputSnapshot.menuPressed and canOpenStartMenu(self) then
+  if
+    inputSnapshot.registeredSlotPressed
+    and self.registeredItemUse ~= nil
+    and not inputSuppressedThisTick
+    and canOpenStartMenu(self)
+    and self.registeredItemUse(inputSnapshot.registeredSlotPressed)
+  then
+    self:cancelNavigation()
+    self:_advanceTick()
+    return
+  end
+  -- A closed-HUD menu tap that lands mid-step waits for the first safe
+  -- idle boundary instead of dying with its tick: buffer one edge while
+  -- the field is otherwise eligible but the avatar is still settling. The
+  -- buffer dies on any ineligible tick or fresh manual direction, and it
+  -- never fires while a direction is held: continued manual movement wins
+  -- over the stale tap. It never re-fires after opening.
+  local menuEdge = inputSnapshot.menuPressed == true
+  local menuOtherwiseEligible = not inputSuppressedThisTick
+    and self.transition.phase == FieldTransition.PHASES.idle
+    and self:isRoamingFree()
+    and not self.player:isForcedMoving()
+  if menuEdge and menuOtherwiseEligible and self.player.motion ~= "idle" then
+    self._pendingMenuRequest = { feedbackSource = inputSnapshot.menuPressedFeedbackSource }
+  elseif inputSnapshot.pressedDirection ~= nil or not menuOtherwiseEligible then
+    self._pendingMenuRequest = nil
+  end
+  local bufferedMenuRequest = self._pendingMenuRequest
+  local bufferedMenu = bufferedMenuRequest ~= nil
+    and inputSnapshot.pressedDirection == nil
+    and inputSnapshot.heldDirection == nil
+  if (menuEdge or bufferedMenu) and canOpenStartMenu(self) then
+    local admittedMenuRequest = bufferedMenuRequest
+    if menuEdge then
+      admittedMenuRequest = { feedbackSource = inputSnapshot.menuPressedFeedbackSource }
+    end
+    self._pendingMenuRequest = nil
     if self.applicationHost:requestOpen(self.tick + 1) then
+      self:_acknowledgeMenu(admittedMenuRequest and admittedMenuRequest.feedbackSource)
+      self:cancelNavigation()
       self:_advanceTick()
       return
     end
@@ -1624,7 +2379,7 @@ function FieldSession:updateFixed(inputSnapshot)
 
   if
     inputSnapshot.actionPressed
-    and self.player.motion == "idle"
+    and playerStationary(self)
     and self.incomingCalls ~= nil
     and not inputSuppressedThisTick
     and not inputSnapshot.menuPressed
@@ -1640,6 +2395,7 @@ function FieldSession:updateFixed(inputSnapshot)
       "accepted incoming call handle belongs to the composed companion host"
     )
     self.input:beginUi(self.tick + 1)
+    self:cancelNavigation()
     self:_advanceTick()
     return
   end
@@ -1658,31 +2414,12 @@ function FieldSession:updateFixed(inputSnapshot)
   self.actors:step(self.tick + 1, actorContext)
   self:emitCommittedActorSteps()
 
-  if self.childResumePending then
-    self:_advanceTick()
-    return
-  end
-
-  if self.initController and self.initController.startLifecycle then
-    local evaluateFrame = self.initController.evaluateFrame
-    -- On-frame map scripts start only on a settled player boundary. A script
-    -- that took the field mid-step would freeze the unfinished step (its
-    -- follower trail included) and could then never move a player that is
-    -- still physically walking. The next step boundary always offers the rule
-    -- again, because the committed tile ends its tick with an idle motion.
-    if evaluateFrame and self.player.motion == "idle" and evaluateFrame(self.initController, self.tick + 1) then
-      self:_advanceTick()
-      return
-    end
-  end
-
   if inputSuppressedThisTick then
+    self:cancelNavigation()
     -- A held tick belongs to its higher-priority owner: an ambient ring
     -- quiets here while its pending trigger survives for a settled tick.
     offerPhoneOpportunity(self, true)
-    if self.player.motion == "idle" and type(self.player.collapseRenderInterpolation) == "function" then
-      self.player:collapseRenderInterpolation()
-    end
+    self.player:playOutWallBump()
     collapseCameraInterpolation(self.camera)
     if self.playerVisual then
       local suppressedPresentation = self.player:presentationStateInto(self._tickScratch.playerPresentation)
@@ -1706,6 +2443,12 @@ function FieldSession:updateFixed(inputSnapshot)
     )
   end
 
+  -- Tap navigation rides the ordinary tail as the lowest-priority admitted
+  -- input, merged here before the facing-trigger, Action, and movement
+  -- branches so auto edges flow through the exact production gates manual
+  -- edges use. At most one controller edge per tick; the physical snapshot
+  -- is never mutated and no auto edge reaches scheduler/modal arbitration.
+  local effectiveSnapshot = self:_admitNavigationIntent(inputSnapshot, foregroundActive, inputSuppressedThisTick)
   if not foregroundActive then
     -- Facing-trigger path: an idle player pressing a direction
     -- evaluates the HGSS input path -- a blocked DOOR tile ahead, or a
@@ -1716,31 +2459,16 @@ function FieldSession:updateFixed(inputSnapshot)
     -- A seam the navigation boundary already owns is never also an input-path
     -- trigger: the boundary evaluates and commits its own zone crossing once
     -- the step completes.
-    local direction = inputSnapshot.pressedDirection or inputSnapshot.heldDirection
-    if self.player.motion == "idle" and direction then
+    local direction = effectiveSnapshot.pressedDirection or effectiveSnapshot.heldDirection
+    if playerStationary(self) and direction then
       -- A coordinate event on the tile being entered owns the step, even when
       -- that tile is also a direction-triggered warp. The ROM evaluates the
       -- arrival event after the step; pre-empting it here would leave the
       -- generated coordinate script unresolved.
-      local coordinateAhead = resolveCoordinateAhead(self, direction)
       local seam = self.navigationBoundary
         and self.navigationBoundary:crossesLogicalZone(self.currentMap, self.player, direction)
-      local trigger = seam and nil
-        or TransitionTrigger.inputPath(self.currentMap, self.player.fieldX, self.player.fieldZ, direction)
-      if
-        trigger
-        and coordinateAhead == nil
-        and not hasCoordinateAhead(self, direction)
-        and (
-          trigger.kind == "directional"
-          or not WarpSystem.isSuppressed(
-            self.transition.suppression,
-            self.currentMap.mapId,
-            trigger.warp.x,
-            trigger.warp.z
-          )
-        )
-      then
+      local trigger = self:_navigationInputTrigger(direction)
+      if trigger and not seam then
         self.player.facing = direction
         self.transition:start(self.currentMap, trigger, direction)
         self:_advanceTick()
@@ -1756,7 +2484,7 @@ function FieldSession:updateFixed(inputSnapshot)
     -- interactions retain their explicit-button semantics regardless of
     -- traversal precedence -- they are only eligible when the action button
     -- itself is the initiating input.
-    if self.player.motion == "idle" and inputSnapshot.actionPressed then
+    if playerStationary(self) and effectiveSnapshot.actionPressed then
       local interactionSnapshot = self._tickScratch.interactionSnapshot
       interactionSnapshot.runtimeMap = self.currentMap
       interactionSnapshot.fieldX = self.player.fieldX
@@ -1764,28 +2492,35 @@ function FieldSession:updateFixed(inputSnapshot)
       interactionSnapshot.surfaceId = self.player.surfaceId
       interactionSnapshot.worldY = self.player.worldY
       interactionSnapshot.facing = self.player.facing
-      local avatar = self.playerAvatar
-      interactionSnapshot.surfing = avatar ~= nil and avatar:durableState() == "surfing"
-      interactionSnapshot.surfAllowed = self.progression ~= nil
-        and self.partyKnowsMove ~= nil
-        and self.progression:hasBadge("fog")
-        and self.partyKnowsMove("surf")
+      interactionSnapshot.surfing, interactionSnapshot.surfAllowed = surfFlags(self)
       interactionSnapshot.tick = self.tick + 1
       local intent = self.interactions:resolve(interactionSnapshot)
+      if intent and intent.kind == "object" then
+        -- FieldInput_Process: talking to an object stops the avatar first.
+        self.player:stopAndFace()
+      end
       if intent then
         -- The script client resolves the binding, starts the composed script,
         -- and runs it during this tick. There is no fallback client: the
         -- binding audit at load time guarantees every interactable event is
         -- bound, so an unmapped intent here is a composition fault, not a
-        -- silent absorption.
+        -- silent absorption. An intent whose raw script id addresses a global
+        -- standard script the composition does not carry has nothing to run
+        -- and claims nothing.
         local result = self.scriptClient:consume(intent, self.tick + 1)
         local results = ScriptInteractionClient.RESULTS
-        assert(
-          result == results.started or result == results.blocked,
-          "an interactable event must be bound: " .. tostring(intent.mapId)
-        )
-        self:_advanceTick()
-        return
+        if result == results.unavailable then
+          -- The intent addresses a global standard script this composition
+          -- does not carry yet: there is no runnable script to start, so the
+          -- press claims nothing and the tick runs on.
+        else
+          assert(
+            result == results.started or result == results.blocked,
+            "an interactable event must be bound: " .. tostring(intent.mapId)
+          )
+          self:_advanceTick()
+          return
+        end
       end
     end
 
@@ -1795,11 +2530,15 @@ function FieldSession:updateFixed(inputSnapshot)
     -- the passive sign here, before the step, would hijack the field ahead of
     -- that traversal ever being attempted, so the passive sign yields to a
     -- pending coordinate on the same tile and lets the step proceed normally.
-    local passiveDirection = inputSnapshot.pressedDirection or inputSnapshot.heldDirection
+    local passiveDirection = effectiveSnapshot.pressedDirection or effectiveSnapshot.heldDirection
     if
-      self.player.motion == "idle"
+      playerStationary(self)
       and passiveDirection == self.player.facing
       and not hasCoordinateAhead(self, passiveDirection)
+      -- A tap-to-walk leg never stops to read en route: the passive sign
+      -- only fires for hand-steered input. Tapping the sign itself still
+      -- reads it through the Action branch below.
+      and (self._navigation == nil or not self._navigation:isActive())
     then
       local intent = resolvePassiveSign(self)
       if intent then
@@ -1818,7 +2557,7 @@ function FieldSession:updateFixed(inputSnapshot)
   local ordinaryPresentation = self.player:presentationStateInto(self._tickScratch.playerPresentation)
   local ordinaryStepSpeedAtTickStart = ordinaryPresentation.ordinaryStepSpeed
 
-  local movementInput = inputSnapshot
+  local movementInput = effectiveSnapshot
   if carriedBoundaryDirection then
     movementInput = self._tickScratch.carriedMovementInput
     -- A carried completion direction is a fresh one-shot command. Keeping
@@ -1849,6 +2588,23 @@ function FieldSession:updateFixed(inputSnapshot)
   if self.playerAvatar ~= nil and self.player.motion == "idle" then
     local durable = self.playerAvatar:durableState()
     self.player:setTraversalMode(durable == "surfing" and "surfing" or "walking")
+    self.player:setCycling(durable == "cycling")
+  end
+  -- FieldSystem_TryPushIceBlock: a slide running into a pushable ice block
+  -- stops on the ice and starts the push, which holds the field until the
+  -- block settles; nothing else moves the player this tick.
+  if
+    not foregroundActive
+    and self.player.motion == "idle"
+    and self.player:isForcedMoving()
+    and IceBlocks.facingBlock(self.actors, self.currentMap, self.player) ~= nil
+  then
+    self.player:stopForcedMovement()
+    local started = self.scriptClient:startApplicationScript(BuiltinScripts.ICE_BLOCK_PUSH_SCRIPT, self.tick + 1)
+    if started ~= ScriptInteractionClient.RESULTS.blocked then
+      self:_advanceTick()
+      return
+    end
   end
   -- Strength-push arbitration: an idle player's step into an enabled
   -- strength boulder starts the single push task instead of stepping. The
@@ -1856,8 +2612,8 @@ function FieldSession:updateFixed(inputSnapshot)
   -- foreground entry script synchronously, then consumes the attempt
   -- without stepping the player. Disarmed, busy, refused, and ordinary
   -- collision all fall through to normal movement below.
-  local pushDirection = inputSnapshot.pressedDirection or inputSnapshot.heldDirection
-  if self.fieldMoves ~= nil and not foregroundActive and self.player.motion == "idle" and pushDirection then
+  local pushDirection = effectiveSnapshot.pressedDirection or effectiveSnapshot.heldDirection
+  if self.fieldMoves ~= nil and not foregroundActive and playerStationary(self) and pushDirection then
     local boulderActorId = facingBoulder(self, pushDirection)
     if boulderActorId ~= nil then
       local attempt = self.fieldMoves:tryStrengthPush({
@@ -1881,7 +2637,7 @@ function FieldSession:updateFixed(inputSnapshot)
   -- the foreground entry script synchronously, then consumes the attempt
   -- without stepping the player. Refusals and ordinary water steps fall
   -- through to normal movement below (which refuses them).
-  local disembarkDirection = inputSnapshot.pressedDirection or inputSnapshot.heldDirection
+  local disembarkDirection = effectiveSnapshot.pressedDirection or effectiveSnapshot.heldDirection
   if self.fieldMoves ~= nil and not foregroundActive and self.player.motion == "idle" and disembarkDirection then
     local decision = self.player:stepDecision(disembarkDirection)
     -- Source Field_PlayerAvatar_TryWaterfallUp: a facing surfer stepping
@@ -1912,15 +2668,35 @@ function FieldSession:updateFixed(inputSnapshot)
     end
   end
 
-  local stepCompleted = self.player:updateFixed(movementInput, shouldRun(self, inputSnapshot)) == true
+  local beforeStepX, beforeStepZ = self.player.fieldX, self.player.fieldZ
+  local stepCompleted = self.player:updateFixed(movementInput, shouldRun(self, effectiveSnapshot)) == true
+  self:_playInputMovementSounds()
+  if self._navigationDroveTick and not stepCompleted and self.player.motion == "idle" then
+    self._navigation:observeRefusal()
+  end
+  if
+    stepCompleted
+    and (self.player.fieldX ~= beforeStepX or self.player.fieldZ ~= beforeStepZ)
+    and self._navigation:isActive()
+  then
+    -- Only a real tile change observes an auto commit: turns complete
+    -- without moving and must not consume the pending edge. A mismatch
+    -- (blocked, or a multi-tile landing production never predicted)
+    -- replans inside the shared budgets instead of advancing.
+    self._navigation:observeCommit({
+      fieldX = self.player.fieldX,
+      fieldZ = self.player.fieldZ,
+      surfaceId = self.player.surfaceId,
+    })
+  end
   if motionAtPlayerUpdateStart == "idle" and self.player.motion == "jumping" and self.audio then
     self.audio:play("SEQ_SE_DP_DANSA")
   end
   local completionDirection
   if motionAtPlayerUpdateStart == "walking" and stepCompleted then
-    completionDirection = inputSnapshot.pressedDirection or inputSnapshot.heldDirection
+    completionDirection = effectiveSnapshot.pressedDirection or effectiveSnapshot.heldDirection
   elseif motionAtPlayerUpdateStart == "turning" and self.player.motion == "idle" then
-    completionDirection = inputSnapshot.pressedDirection or inputSnapshot.heldDirection
+    completionDirection = effectiveSnapshot.pressedDirection or effectiveSnapshot.heldDirection
   end
   if stepCompleted then
     local zoneChanged = false
@@ -1928,6 +2704,7 @@ function FieldSession:updateFixed(inputSnapshot)
       local boundaryResult = self.navigationBoundary:afterCommittedMove(self.currentMap, self.player, self.camera)
       if boundaryResult and boundaryResult.newMapId then
         zoneChanged = true
+        local sourceMapId = self.currentMap.mapId
         self.currentMap = self.navigationBoundary.zoneController.currentMap
         self.transition.suppression = {
           mapId = boundaryResult.newMapId,
@@ -1942,6 +2719,13 @@ function FieldSession:updateFixed(inputSnapshot)
         if self.fieldMoves ~= nil then
           self.fieldMoves:clearTransient()
         end
+        self:_markEntryFlypoint()
+        -- The source connection entry records the arrival and the map the
+        -- player left, then moves every active roamer along the route graph.
+        if self.roamerTransitions ~= nil then
+          self.roamerTransitions.connection(sourceMapId, boundaryResult.newMapId)
+        end
+        self:_announceEntryMap()
         self.mapEntryController:begin("connection")
       end
     end
@@ -1949,7 +2733,28 @@ function FieldSession:updateFixed(inputSnapshot)
     if self.audio and not zoneChanged then
       self.audio:updateField()
     end
-    if not zoneChanged then
+    -- Retail PlayerAvatar_UpdateMovement: an arrival on ice that slides on
+    -- never ends the avatar's movement, so it raises no completed-step
+    -- event; the slide's last tile off the ice does.
+    if not zoneChanged and not self.player:isForcedMoving() then
+      -- The one gym mechanism owner is asked first: the source tries its
+      -- completed-step action straight after the physical move and before the
+      -- coordinate event, warp and ordinary-step owners run. A claimed step
+      -- finishes this tick without publishing an ordinary step.
+      if
+        self.gymMechanism ~= nil
+        and self.gymMechanism:tryClaimCompletedStep({
+          mapId = self.currentMap.mapId,
+          fieldX = self.player.fieldX,
+          fieldZ = self.player.fieldZ,
+          surfaceId = self.player.surfaceId,
+          worldY = self.player.worldY,
+          facing = self.player.facing,
+        })
+      then
+        self:_advanceTick()
+        return
+      end
       local coordinateIntent = resolveCoordinate(self)
       if coordinateIntent then
         consumeCoordinateIntent(self, coordinateIntent)
@@ -1975,7 +2780,14 @@ function FieldSession:updateFixed(inputSnapshot)
         self:_advanceTick()
         return
       end
-      local passiveIntent = resolvePassiveSign(self)
+      -- A tap-to-walk leg never stops to read en route: the completed
+      -- step only offers its passive sign while hand-steered. The request
+      -- is still active through its arrival step, so arrivals retire
+      -- quietly; tapping the sign itself still reads it.
+      local passiveIntent = nil
+      if self._navigation == nil or not self._navigation:isActive() then
+        passiveIntent = resolvePassiveSign(self)
+      end
       if passiveIntent then
         consumePassiveIntent(self, passiveIntent)
         self:_advanceTick()
@@ -1987,7 +2799,13 @@ function FieldSession:updateFixed(inputSnapshot)
       self:_recordCommittedStep()
     end
   end
-  if completionDirection then
+  if self._navigationDroveTick == true then
+    -- An auto-driven edge never chains into an automatic next step: the
+    -- generated hold clears before the next-step boundary so the
+    -- controller revalidates every edge from the actual commit.
+    self._boundaryMovementDirection = nil
+    self._navigationDroveTick = false
+  elseif completionDirection then
     self._boundaryMovementDirection = completionDirection
   end
   -- Pose clocks advance only on a tick that could change the world, so a fade or
@@ -2000,36 +2818,15 @@ function FieldSession:updateFixed(inputSnapshot)
   -- every higher-priority owner declined the tick by falling through.
   -- A claimed tick quiets the line; a settled idle tick evaluates. Ticks
   -- that moved the player offer nothing.
-  if self.incomingCalls ~= nil and self.player.motion == "idle" then
+  if self.incomingCalls ~= nil and playerStationary(self) then
     offerPhoneOpportunity(self, self:_phoneClaimed())
   end
   self:_advanceTick()
 end
 
----@param dt number
----@param _ table<string, unknown>? legacy snapshot, intentionally ignored
----@return integer
-function FieldSession:update(dt, _)
-  assert(type(dt) == "number" and dt >= 0, "non-negative update dt required")
-  self.accumulator = self.accumulator + dt
-  local executed = 0
-  while
-    self.accumulator + ACCUMULATOR_EPSILON >= FieldSession.FIXED_DT and executed < FieldSession.MAX_CATCH_UP_TICKS
-  do
-    self.accumulator = self.accumulator - FieldSession.FIXED_DT
-    self:updateFixed()
-    executed = executed + 1
-  end
-  if self.accumulator + ACCUMULATOR_EPSILON >= FieldSession.FIXED_DT then
-    local discarded = math.floor((self.accumulator + ACCUMULATOR_EPSILON) / FieldSession.FIXED_DT)
-    self.accumulator = self.accumulator - discarded * FieldSession.FIXED_DT
-  end
-  return executed
-end
-
--- The render interpolation factor. The catch-up cap and the drop branch can
--- leave a small float residual outside the tick interval, so the factor is
--- clamped defensively into [0, 1] for presentation consumers.
+-- The render interpolation factor. The host's catch-up cap and drop branch
+-- can leave a small float residual outside the tick interval, so the factor
+-- is clamped defensively into [0, 1] for presentation consumers.
 function FieldSession:renderAlpha()
   local alpha = self.accumulator / FieldSession.FIXED_DT
   return math.min(1, math.max(0, alpha))

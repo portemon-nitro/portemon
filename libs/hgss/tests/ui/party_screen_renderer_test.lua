@@ -11,6 +11,7 @@ local FieldDialogueFixture = require("tests.support.FieldDialogueFixture")
 local PartyPresentationFixture = require("tests.support.PartyPresentationFixture")
 local PartyScreenLayout = require("libs.hgss.src.ui.PartyScreenLayout")
 local PartyScreenRenderer = require("libs.hgss.src.ui.PartyScreenRenderer")
+local RasterEncoder = require("tests.support.RasterEncoder")
 
 local T = {}
 
@@ -46,10 +47,10 @@ local function sourceManifest()
       cursorSequence = 1,
       size = { width = 128, height = 48 },
       chrome = {
-        normal = imageRef("assets/generated/party/panel.png", 128, 48),
-        selected = imageRef("assets/generated/party/panel-selected.png", 128, 48),
-        fainted = imageRef("assets/generated/party/panel-fainted.png", 128, 48),
-        selectedFainted = imageRef("assets/generated/party/panel-selected-fainted.png", 128, 48),
+        normal = imageRef("assets/generated/party/panel.g4im", 128, 48),
+        selected = imageRef("assets/generated/party/panel-selected.g4im", 128, 48),
+        fainted = imageRef("assets/generated/party/panel-fainted.g4im", 128, 48),
+        selectedFainted = imageRef("assets/generated/party/panel-selected-fainted.g4im", 128, 48),
       },
       text = {
         name = rect(origin[1] + 48, origin[2] + 8, 72, 16),
@@ -65,7 +66,7 @@ local function sourceManifest()
   end
   local digits = {}
   for digit = 0, 9 do
-    digits[digit + 1] = imageRef("assets/generated/party/digit-" .. digit .. ".png", 8, 8)
+    digits[digit + 1] = imageRef("assets/generated/party/digit-" .. digit .. ".g4im", 8, 8)
   end
   local function dpadBox(up, down, leftNeighbor, rightNeighbor)
     return {
@@ -94,43 +95,43 @@ local function sourceManifest()
     visuals = {
       balls = {
         sequences = {
-          sequence("assets/generated/party/ball-0.png"),
-          sequence("assets/generated/party/ball-1.png"),
+          sequence("assets/generated/party/ball-0.g4im"),
+          sequence("assets/generated/party/ball-1.g4im"),
         },
       },
       held = {
         sequences = {
-          sequence("assets/generated/party/held.png", 8, 8),
-          sequence("assets/generated/party/mail.png", 8, 8),
-          sequence("assets/generated/party/capsule.png", 8, 8),
+          sequence("assets/generated/party/held.g4im", 8, 8),
+          sequence("assets/generated/party/mail.g4im", 8, 8),
+          sequence("assets/generated/party/capsule.g4im", 8, 8),
         },
       },
-      cursor = { sequences = { sequence("assets/generated/party/cursor.png", 128, 48) } },
+      cursor = { sequences = { sequence("assets/generated/party/cursor.g4im", 128, 48) } },
       buttons = {
         sequences = {
-          sequence("assets/generated/party/button-normal.png", 56, 32),
-          sequence("assets/generated/party/button-selected.png", 56, 32),
-          sequence("assets/generated/party/button-extra-0.png", 56, 16),
-          sequence("assets/generated/party/button-extra-1.png", 56, 16),
+          sequence("assets/generated/party/button-normal.g4im", 56, 32),
+          sequence("assets/generated/party/button-selected.g4im", 56, 32),
+          sequence("assets/generated/party/button-extra-0.g4im", 56, 16),
+          sequence("assets/generated/party/button-extra-1.g4im", 56, 16),
         },
       },
       status = {
-        paralysis = imageRef("assets/generated/party/status-paralysis.png", 24, 8),
-        freeze = imageRef("assets/generated/party/status-freeze.png", 24, 8),
-        sleep = imageRef("assets/generated/party/status-sleep.png", 24, 8),
-        poison = imageRef("assets/generated/party/status-poison.png", 24, 8),
-        burn = imageRef("assets/generated/party/status-burn.png", 24, 8),
-        faint = imageRef("assets/generated/party/status-faint.png", 24, 8),
+        paralysis = imageRef("assets/generated/party/status-paralysis.g4im", 24, 8),
+        freeze = imageRef("assets/generated/party/status-freeze.g4im", 24, 8),
+        sleep = imageRef("assets/generated/party/status-sleep.g4im", 24, 8),
+        poison = imageRef("assets/generated/party/status-poison.g4im", 24, 8),
+        burn = imageRef("assets/generated/party/status-burn.g4im", 24, 8),
+        faint = imageRef("assets/generated/party/status-faint.g4im", 24, 8),
       },
       hpBars = {
-        green = imageRef("assets/generated/party/hp-green.png", 48, 4),
-        yellow = imageRef("assets/generated/party/hp-yellow.png", 48, 4),
-        red = imageRef("assets/generated/party/hp-red.png", 48, 4),
+        green = imageRef("assets/generated/party/hp-green.g4im", 48, 4),
+        yellow = imageRef("assets/generated/party/hp-yellow.g4im", 48, 4),
+        red = imageRef("assets/generated/party/hp-red.g4im", 48, 4),
       },
-      backdropMain = imageRef("assets/generated/party/backdrop-main.png", 256, 256),
-      backdropSub = imageRef("assets/generated/party/backdrop-sub.png", 256, 256),
-      detailSub = imageRef("assets/generated/party/detail-sub.png", 256, 256),
-      auxPanel = imageRef("assets/generated/party/aux-panel.png", 128, 48),
+      backdropMain = imageRef("assets/generated/party/backdrop-main.g4im", 256, 256),
+      backdropSub = imageRef("assets/generated/party/backdrop-sub.g4im", 256, 256),
+      detailSub = imageRef("assets/generated/party/detail-sub.g4im", 256, 256),
+      auxPanel = imageRef("assets/generated/party/aux-panel.g4im", 128, 48),
     },
     controls = {
       cancel = {
@@ -179,8 +180,8 @@ local function sourceManifest()
       advance = 8,
       height = 8,
       digits = digits,
-      level = imageRef("assets/generated/party/level.png", 16, 8),
-      slash = imageRef("assets/generated/party/slash.png", 8, 8),
+      level = imageRef("assets/generated/party/level.g4im", 16, 8),
+      slash = imageRef("assets/generated/party/slash.g4im", 8, 8),
       placement = v3.numberGlyphs.placement,
     },
     text = v3.text,
@@ -202,8 +203,20 @@ local function v5Manifest()
     browse = rect(16, 168, 160, 16),
     context = rect(16, 152, 104, 32),
     action = rect(16, 152, 216, 32),
+    levelUpStats = rect(8, 8, 112, 96),
     prompt = { x = 200, y = 80 },
   }
+  for name, value in pairs({
+    statMaxHp = "MAX HP",
+    statAttack = "ATTACK",
+    statDefense = "DEFENSE",
+    statSpecialAttack = "SP. ATK",
+    statSpecialDefense = "SP. DEF",
+    statSpeed = "SPEED",
+    statPlus = "+",
+  }) do
+    manifest.text.labels[name] = value
+  end
   local function triple(fr, fg, fb, sr, sg, sb, br, bg, bb)
     return {
       foreground = { r = fr, g = fg, b = fb },
@@ -231,7 +244,7 @@ local function v5Manifest()
   contextMenu.topLevel[6][5].style = "field"
   for _, panel in ipairs(assert(manifest.panels, "the v4 manifest carries panels")) do
     assert(panel.chrome, "panels carry chrome").switchSelection =
-      imageRef("assets/generated/party/panel-switch-selection.png", 128, 48)
+      imageRef("assets/generated/party/panel-switch-selection.g4im", 128, 48)
   end
   local templates = assert(manifest.text.templates, "the v4 manifest carries templates")
   templates.takeNoItem = {
@@ -260,9 +273,15 @@ end
 
 local function fakeCacheFs()
   local fonts = FieldDialogueFixture.cacheWithFontId(4)
+  local stubBytes = RasterEncoder.encode(1, 1, string.char(40, 40, 56, 255))
   return {
     read = function(_, path)
-      return fonts:read(path) or "stub-bytes"
+      local bytes = fonts:read(path)
+      if bytes ~= nil then
+        return bytes
+      end
+      Assert.equal(path:sub(-5), ".g4im", "party fixtures carry canonical raster paths")
+      return stubBytes
     end,
     loadLua = function(_, path)
       return fonts:loadLua(path)
@@ -349,6 +368,7 @@ local function presentation(overrides)
     menu = nil,
     menuSlot = nil,
     message = nil,
+    messagePage = 1,
     swap = nil,
     anim = { tick = 0, sequences = {}, sequenceTicks = {}, panelSlide = 0 },
     view = { revision = 1, slots = {} },
@@ -2158,7 +2178,7 @@ function T.switch_selection_uses_generated_bank_seven_chrome()
   local manifest = v5Manifest()
   local graphics = fakeGraphics()
   local renderer = newRenderer(graphics, paletteText({}), manifest)
-  local switchPath = "assets/generated/party/panel-switch-selection.png"
+  local switchPath = "assets/generated/party/panel-switch-selection.g4im"
   local switchImage = renderer._images["asset:" .. switchPath]
   Assert.notNil(switchImage, "bank-7 switch-selection chrome acquires")
   local status = presentation({
@@ -2192,13 +2212,61 @@ end
 -- Action descriptors resolve generated templates in the action window:
 -- the empty-take template expands with its display name, and unknown
 -- keys fail instead of defaulting to invented text.
+function T.level_up_stats_window_draws_gains_then_right_aligned_totals()
+  local manifest = v5Manifest()
+  local texts = {}
+  local window = recordingWindow({})
+  local renderer = PartyScreenRenderer.new({
+    graphics = fakeGraphics(),
+    cacheFs = fakeCacheFs(),
+    manifest = manifest,
+    text = paletteText(texts),
+    window = window,
+    frameIndex = 1,
+  })
+  local resolved = v5Layout(manifest)
+  local stats = {
+    page = "gains",
+    before = { maxHp = 20, attack = 10, defense = 11, specialAttack = 12, specialDefense = 13, speed = 14 },
+    after = { maxHp = 22, attack = 11, defense = 11, specialAttack = 13, specialDefense = 14, speed = 116 },
+  }
+  local status = presentation({ cursorNode = 0, state = "level_up_stats", levelUpStats = stats })
+  status.view.slots[1] = occupiedSlot(0)
+  local function at(value, x, y)
+    for _, call in ipairs(texts) do
+      if call.kind == "palette" and call.value == value and call.x == x and call.y == y then
+        return true
+      end
+    end
+    return false
+  end
+  local box = manifest.windows.levelUpStats
+  renderer:draw(status, resolved, frameIcons({}))
+  Assert.deepEqual(window.draws[#window.draws].box, box, "the stats window uses its generated rectangle")
+  Assert.isTrue(at("MAX HP", box.x, box.y), "stat names start at the window origin")
+  Assert.isTrue(at("SPEED", box.x, box.y + 80), "rows advance 16 pixels in retail order")
+  Assert.isTrue(at("+", box.x + 80, box.y + 16), "the sign prints at x 80")
+  Assert.isTrue(at("2", box.x + 94, box.y), "gains print at x 94")
+  Assert.isTrue(at("102", box.x + 94, box.y + 80), "wide gains keep their left edge")
+  stats.page = "totals"
+  local before = #texts
+  renderer:draw(status, resolved, frameIcons({}))
+  local drawn = {}
+  for index = before + 1, #texts do
+    drawn[texts[index].value] = true
+  end
+  Assert.isNil(drawn["+"], "the totals page drops the sign")
+  Assert.isTrue(at("22", box.x + 104 - 16, box.y), "totals right-align to x 104")
+  Assert.isTrue(at("116", box.x + 104 - 24, box.y + 80), "wider totals shift left")
+end
+
 function T.generated_action_descriptors_render_in_the_action_window()
   local manifest = v5Manifest()
   manifest.text.templates.giveHeldItem = {
     segments = {
       { kind = "name" },
       { kind = "text", value = " was given the " },
-      { kind = "item" },
+      { kind = "item", slot = 1 },
       { kind = "text", value = " to hold." },
     },
   }
@@ -2206,9 +2274,9 @@ function T.generated_action_descriptors_render_in_the_action_window()
     segments = {
       { kind = "name" },
       { kind = "text", value = " held " },
-      { kind = "item" },
+      { kind = "item", slot = 1 },
       { kind = "text", value = " for " },
-      { kind = "item" },
+      { kind = "item", slot = 2 },
     },
   }
   local graphics = fakeGraphics()
@@ -2293,6 +2361,75 @@ function T.generated_action_descriptors_render_in_the_action_window()
     renderer:draw(bad, resolved, frameIcons({}))
   end, "unknown template keys fail instead of defaulting")
   Assert.isTrue(tostring(err):find("noSuchTemplate", 1, true) ~= nil, "the failure names the unknown template key")
+end
+
+-- A paged template prints only its current printer page at the window
+-- top, and a move buffer printed on two pages reads one ordered name.
+function T.paged_templates_draw_only_their_current_page()
+  local manifest = v5Manifest()
+  manifest.text.templates.learnMove = {
+    segments = {
+      { kind = "name" },
+      { kind = "text", value = " wants " },
+      { kind = "move", slot = 1 },
+      { kind = "lineBreak", flow = "prompt" },
+      { kind = "text", value = "Four moves known." },
+      { kind = "lineBreak", flow = "prompt" },
+      { kind = "text", value = "Replace with " },
+      { kind = "move", slot = 1 },
+      { kind = "text", value = "?" },
+    },
+  }
+  local texts = {}
+  local renderer = PartyScreenRenderer.new({
+    graphics = fakeGraphics(),
+    cacheFs = fakeCacheFs(),
+    manifest = manifest,
+    text = paletteText(texts),
+    window = recordingWindow({}),
+    frameIndex = 1,
+  })
+  local resolved = v5Layout(manifest)
+  local box = assert(manifest.windows.action, "the manifest carries the action window")
+  local function drawPage(page)
+    for index = #texts, 1, -1 do
+      texts[index] = nil
+    end
+    local status = presentation({
+      state = "message",
+      message = { templateKey = "learnMove", displayName = "LEAD", moveNames = { "RAZOR LEAF" } },
+      messagePage = page,
+    })
+    status.view.slots[1] = occupiedSlot(0)
+    renderer:draw(status, resolved, frameIcons({}))
+    local drawn = {}
+    for _, call in ipairs(texts) do
+      if
+        call.kind == "palette"
+        and call.x >= box.x
+        and call.x < box.x + box.width
+        and call.y >= box.y
+        and call.y < box.y + box.height
+        and call.value ~= "CANCEL"
+      then
+        drawn[#drawn + 1] = { value = call.value, y = call.y }
+      end
+    end
+    return drawn
+  end
+  local first = drawPage(1)
+  local top = assert(first[1], "the first page draws").y
+  Assert.deepEqual(first, {
+    { value = "LEAD", y = top },
+    { value = " wants ", y = top },
+    { value = "RAZOR LEAF", y = top },
+  }, "the first page prints alone")
+  Assert.deepEqual(drawPage(2), { { value = "Four moves known.", y = top } }, "the second page restarts at the top")
+  Assert.deepEqual(drawPage(3), {
+    { value = "Replace with ", y = top },
+    { value = "RAZOR LEAF", y = top },
+    { value = "?", y = top },
+  }, "the repeated buffer reads the same move name")
 end
 
 -- The generated empty-take template leads with the acting mon's name:

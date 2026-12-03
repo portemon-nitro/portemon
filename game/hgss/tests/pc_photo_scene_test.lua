@@ -9,12 +9,14 @@ local FakeCache = require("tests.support.FakeCache")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
 local FieldActorCache = require("libs.assets.src.field.FieldActorCache")
 local FieldActorFixture = require("tests.support.FieldActorFixture")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local FieldCellCache = require("libs.assets.src.field.FieldCellCache")
 local FieldMapDataCache = require("libs.assets.src.field.FieldMapDataCache")
 local CollisionFixture = require("tests.support.CollisionFixture")
 local FieldMapLoader = require("libs.hgss.src.world.FieldMapLoader")
 local MapAssetCache = require("libs.assets.src.MapAssetCache")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
+local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local HgssFieldEdgeColors = require("romdump.src.digest.field.HgssFieldEdgeColors")
 local HgssFieldFog = require("romdump.src.digest.field.HgssFieldFog")
 
@@ -227,6 +229,7 @@ local function indoorFieldData()
       icePathB2F = false,
       cave = false,
       unionOrColosseum = false,
+      bikeAllowed = true,
     },
     events = { background = {}, objects = {}, warps = {}, coordinates = {} },
     music = { day = "SEQ_X", night = "SEQ_X", flagOverrides = {}, traversalOverrides = {} },
@@ -315,13 +318,21 @@ local function indoorCache()
   cache:writeLua(FieldActorCache.visualPath(AVATAR_SPRITE), FieldActorFixture.visual(AVATAR_SPRITE, { frameCount = 5 }))
   cache:write(
     FieldActorCache.atlasPath(AVATAR_SPRITE),
-    PngWriter.encode(160, 32, string.rep(string.char(180, 60, 80, 255), 160 * 32))
+    RasterEncoder.encode(160, 32, string.rep(string.char(180, 60, 80, 255), 160 * 32))
   )
   return cache
 end
 
+-- The staged fixture cache read the way an installed epoch is read: the
+-- private field load borrows its collision payload instead of copying it.
+local function residentReader(cache)
+  return GeneratedCacheFixture.residentReader(cache, "pc-photo-fixture")
+end
+
 local function indoorLoader(cache, pool)
-  return FieldMapLoader.new(cache, world(), {
+  local reader = residentReader(cache)
+  local selectedRuntime = SelectedAssetRuntimeFixture.new(reader)
+  return FieldMapLoader.new(reader, world(), {
     derivedAssets = readyDerivedAssets(),
     sceneLoader = {
       load = function(_, scene)
@@ -332,6 +343,9 @@ local function indoorLoader(cache, pool)
       end,
     },
     imageAssets = pool,
+    assetPreparation = selectedRuntime.preparationQueue,
+    decoded = selectedRuntime.decoded,
+    acquireSource = SelectedAssetRuntimeFixture.acquireSource(selectedRuntime),
   })
 end
 
@@ -539,7 +553,7 @@ local function multiSubjectCache()
     cache:writeLua(FieldActorCache.visualPath(spriteId), FieldActorFixture.visual(spriteId, { frameCount = 5 }))
     cache:write(
       FieldActorCache.atlasPath(spriteId),
-      PngWriter.encode(160, 32, string.rep(string.char(180, 60, 80, 255), 160 * 32))
+      RasterEncoder.encode(160, 32, string.rep(string.char(180, 60, 80, 255), 160 * 32))
     )
   end
   return cache

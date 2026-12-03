@@ -13,11 +13,12 @@ local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
 local FieldDialogueTheme = require("libs.hgss.src.ui.FieldDialogueTheme")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
 local FieldWindowRenderer = require("libs.hgss.src.ui.FieldWindowRenderer")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
 local StartMenuInterface = require("game.hgss.src.field.StartMenuInterface")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
-local CacheFs = require("libs.storage.src.CacheFs")
+local GameVersion = require("romdump.src.source.GameVersion")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local FieldUiAssetCache = require("libs.assets.src.field.FieldUiAssetCache")
 
 local T = {}
@@ -413,7 +414,7 @@ function T.application_frame_side_art_reads_along_the_band(scope)
   local cache = FieldUiFixture.cacheWithFontAndFrames()
   -- Application decoration samples the dialogue atlas, so the marker
   -- addresses that strip directly.
-  cache:write(FieldUiFixture.STRIP_PATH, PngWriter.encode(144, FieldUiFixture.FRAME_COUNT * 8, strip))
+  cache:write(FieldUiFixture.STRIP_PATH, RasterEncoder.encode(144, FieldUiFixture.FRAME_COUNT * 8, strip))
   local window = scope:own(openFrameAtlas(cache))
   local placement = assert(frame.placement, "the frame carries its host placement")
   local canvas = scope:own(lg.newCanvas(1280, 720))
@@ -441,7 +442,20 @@ function T.application_frame_side_art_reads_along_the_band(scope)
 end
 
 function T.real_frame_keying_removes_fill_but_preserves_patterned_overlay(scope, context)
-  local cache = CacheFs.forVersion("soulsilver")
+  -- The runner prepares exactly the selected source for its invocation, so the
+  -- real field-UI class is read from whichever prepared version carries it.
+  local versionId = nil
+  for _, candidate in ipairs(GameVersion.ORDER) do
+    if GeneratedCacheFixture.isPrepared(candidate) then
+      versionId = candidate
+      break
+    end
+  end
+  if versionId == nil then
+    context:skip("no prepared derived cache publishes a field-UI class")
+    return
+  end
+  local cache = GeneratedCacheFixture.reader(versionId)
   if cache:getInfo(FieldUiAssetCache.manifestPath()) == nil then
     context:skip("no field-UI class in the shared derived cache")
     return

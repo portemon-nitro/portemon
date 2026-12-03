@@ -1,6 +1,8 @@
 local Assert = require("tests.support.Assert")
 local Errors = require("libs.errors.src.Errors")
 local FieldEffectAssetCache = require("libs.assets.src.field.FieldEffectAssetCache")
+local MapAssetCache = require("libs.assets.src.MapAssetCache")
+local ModelAsset = require("libs.assets.src.model.ModelAsset")
 local SourceFieldEffects = require("romdump.src.config.FieldEffects")
 
 local T = { tests = {} }
@@ -50,16 +52,22 @@ local function installCenterHealingMocks()
       Assert.equal(opts.requiredModelMembers[1], 107, "the ball model is compiled without a map placement")
       local function descriptor(key, name, memberId)
         return {
-          schema = "g4-model-v6",
+          schema = ModelAsset.SCHEMA,
           key = key,
           memberId = memberId,
           kind = "nitro-dynamic",
           dynamic = {
             nodes = {},
             transformProgram = {},
-            batches = { { geometry = "assets/generated/maps/geometry/mesh.g4mesh" } },
+            batches = { { geometry = { file = MapAssetCache.modelBankPath("mesh"), drawIndex = 0 } } },
           },
-          materials = { { id = 0, name = "effect", texture = "assets/generated/maps/textures/texture.png" } },
+          materials = {
+            {
+              id = 0,
+              name = "effect",
+              texture = { file = MapAssetCache.textureBankPath("texture"), textureName = "effect" },
+            },
+          },
           animations = { { name = name, frameCount = name == "moniter_mb" and 32 or 16 } },
         }
       end
@@ -118,6 +126,69 @@ local function installHoOhCompilerMock()
   }
 end
 
+-- The mechanism-prop compiler decodes its own map archives; this suite owns
+-- the bundle merge, so the source compilation is mocked here and covered
+-- against the real archive by the ROM source suites.
+local function installStoryEffectCompilerMock()
+  local function descriptor(key)
+    return {
+      schema = "g4-model-v1",
+      key = "field-effect:" .. key,
+      kind = "nitro-dynamic",
+      dynamic = {
+        nodes = {},
+        transformProgram = {},
+        batches = { { geometry = "assets/generated/maps/geometry/mesh.g4mesh" } },
+      },
+      materials = { { id = 0, name = "effect", texture = "assets/generated/maps/textures/texture.png" } },
+      animations = { { id = key, name = key, category = "joint", kind = "trs", frameCount = 8 } },
+    }
+  end
+  -- The mock answers every mechanism prop the source selection declares, so the
+  -- compiler's own coverage of that list never has to be restated here.
+  package.loaded["romdump.src.digest.field.StoryEffectAssetCompiler"] = {
+    compile = function(_, meshes, textures)
+      assert(type(meshes) == "table" and type(textures) == "table", "mechanism props share the asset accumulators")
+      local definitions, memberHashes = {}, {}
+      for _, source in ipairs(SourceFieldEffects.mechanismPropModels) do
+        definitions[source.key] = { model = descriptor(source.key) }
+        memberHashes[#memberHashes + 1] = { memberId = source.modelMemberId, sha1 = source.key .. "-model" }
+      end
+      for _, source in ipairs(SourceFieldEffects.hideoutTrapModels) do
+        definitions[source.key] = { model = descriptor(source.key) }
+        memberHashes[#memberHashes + 1] = { memberId = source.memberId, sha1 = source.key .. "-model" }
+      end
+      local overlay = SourceFieldEffects.hideoutAlarmOverlay
+      definitions[overlay.key] = {
+        overlay = {
+          texture = "assets/generated/maps/textures/overlay.png",
+          width = 256,
+          height = 256,
+        },
+      }
+      memberHashes[#memberHashes + 1] = { memberId = overlay.screenMemberId, sha1 = "alarm-overlay" }
+      -- The legendary-story scenes travel in the same story-effect bundle with
+      -- their own member provenance, so the mock answers every kind the effect
+      -- root publishes.
+      for index, kind in ipairs(FieldEffectAssetCache.LEGEND_SCENE_KINDS) do
+        definitions[kind] = { parts = { { model = descriptor(kind), clips = {} } } }
+        memberHashes[#memberHashes + 1] = { memberId = 900 + index, sha1 = kind .. "-source" }
+      end
+      definitions.lance_departure = {
+        model = descriptor("lance_departure"),
+        clipIds = { "lance.departure.joint" },
+        trainerSequences = {
+          [1] = { frames = { {} } },
+          [3] = { frames = { {} } },
+        },
+        flyer = {},
+      }
+      memberHashes[#memberHashes + 1] = { memberId = 950, sha1 = "lance-departure-source" }
+      return { definitions = definitions, memberHashes = memberHashes }
+    end,
+  }
+end
+
 local function installLugiaCompilerMock()
   package.loaded["romdump.src.digest.field.LugiaAppearanceAssetCompiler"] = {
     compile = function()
@@ -137,6 +208,7 @@ T.tests["compiles source-derived renderer 8 and 12 resources"] = function()
     "romdump.src.digest.field.CelebiTimeTravelAssetCompiler",
     "romdump.src.digest.field.HoOhAppearanceAssetCompiler",
     "romdump.src.digest.field.LugiaAppearanceAssetCompiler",
+    "romdump.src.digest.field.StoryEffectAssetCompiler",
     "libs.nds.src.nitro.g3d.Nsbmd",
     "libs.nds.src.nitro.g3d.Nsbtx",
     "libs.nds.src.nitro.g3d.NitroAnimation",
@@ -162,6 +234,28 @@ T.tests["compiles source-derived renderer 8 and 12 resources"] = function()
   package.loaded["romdump.src.config.FieldEffects"] = {
     archive = { alias = "field_static_models" },
     animationArchive = { alias = "field_static_models" },
+    scriptMoveEffects = {
+      archive = { alias = "script_field_move_models" },
+      models = {
+        cut = { modelMemberId = 3, animationMembers = { 0, 1, 2 } },
+        rock_smash = { modelMemberId = 8, animationMembers = { 4, 5, 6, 7 } },
+        headbutt = { modelMemberId = 19, animationMembers = { 17, 18 } },
+        sweet_scent = { modelMemberId = 23, animationMembers = { 21, 22, 20 } },
+        waterfall_splash = { modelMemberId = 14, animationMembers = { 12, 13 } },
+        waterfall_loop = { modelMemberId = 11, animationMembers = { 9, 10 } },
+        whirlpool = { modelMemberId = 16, animationMembers = { 15 } },
+        rock_climb_attachment = {
+          archive = { alias = "field_static_models", path = "a/1/0/3" },
+          modelMemberId = 0x57,
+          animationMembers = {},
+        },
+        fly_with_follower = {
+          archive = { alias = "field_static_models", path = "a/1/0/3" },
+          modelMemberId = 0x83,
+          animationMembers = { 0xA7, 0xA5 },
+        },
+      },
+    },
     effects = {
       warp_entrance = { renderer = 3, modelMembers = { 85 }, animationMembers = {} },
       tall_grass = {
@@ -196,6 +290,7 @@ T.tests["compiles source-derived renderer 8 and 12 resources"] = function()
           yawDegrees = { north = 180, south = 0, west = 270, east = 90 },
         },
       },
+      flash_darkness = { modelMembers = { 0x6A }, animationMembers = {} },
       follower_transition = {
         modelMembers = { 129, 104 },
         animationMembers = { 164 },
@@ -221,6 +316,24 @@ T.tests["compiles source-derived renderer 8 and 12 resources"] = function()
         },
       },
     },
+    hallOfFame = SourceFieldEffects.hallOfFame,
+    mechanismPropModels = {
+      { key = "violet_gym_car", mapSymbol = "MAP_VIOLET_GYM", modelMemberId = 111 },
+      { key = "azalea_gym_spinarak", mapSymbol = "MAP_AZALEA_GYM", modelMemberId = 118 },
+      { key = "hall_of_fame_ball", mapSymbol = "MAP_POKEMON_LEAGUE_HALL_OF_FAME", modelMemberId = 107 },
+    },
+    hideoutEffectArchive = SourceFieldEffects.hideoutEffectArchive,
+    hideoutTrapModels = {
+      {
+        key = "rocket_trap_electric",
+        id = "electric",
+        memberId = 10,
+        animations = {
+          { memberId = 11, format = "NSBCA", id = "rocket.trap.electric.joint", category = "joint", kind = "trs" },
+        },
+      },
+    },
+    hideoutAlarmOverlay = SourceFieldEffects.hideoutAlarmOverlay,
     followerReactions = SourceFieldEffects.followerReactions,
     followerReactionBase = SourceFieldEffects.followerReactionBase,
   }
@@ -228,6 +341,7 @@ T.tests["compiles source-derived renderer 8 and 12 resources"] = function()
   installCelebiCompilerMock()
   installHoOhCompilerMock()
   installLugiaCompilerMock()
+  installStoryEffectCompilerMock()
   package.loaded["libs.nds.src.nitro.g3d.Nsbmd"] = {
     decode = function(_, context)
       assert(context and context.section, "Nsbmd.decode context.section is required")
@@ -284,8 +398,13 @@ T.tests["compiles source-derived renderer 8 and 12 resources"] = function()
     compileModel = function(_, _, _, _, context)
       return {
         unresolved = {},
-        batches = { { geometry = "assets/generated/maps/geometry/mesh.g4mesh" } },
-        materials = { { name = context.modelName, texture = "assets/generated/maps/textures/texture.png" } },
+        batches = { { geometry = { file = MapAssetCache.modelBankPath("mesh"), drawIndex = 0 } } },
+        materials = {
+          {
+            name = context.modelName,
+            texture = { file = MapAssetCache.textureBankPath("texture"), textureName = context.modelName },
+          },
+        },
       }
     end,
   }
@@ -306,8 +425,8 @@ T.tests["compiles source-derived renderer 8 and 12 resources"] = function()
   }
   package.loaded["romdump.src.digest.model.DynamicModelCompiler"] = {
     compile = function(_, _, _, animResult, _, memberId, meshes, textures)
-      meshes["mesh"] = {}
-      textures["texture"] = { width = 1, height = 1, pixels = "pixel" }
+      meshes["mesh"] = "G4GX-bank-bytes"
+      textures["texture"] = "G4TX-bank-bytes"
       return {
         schema = "g4-model-v1",
         memberId = memberId,
@@ -315,13 +434,13 @@ T.tests["compiles source-derived renderer 8 and 12 resources"] = function()
         dynamic = {
           nodes = {},
           transformProgram = {},
-          batches = { { geometry = "assets/generated/maps/geometry/mesh.g4mesh" } },
+          batches = { { geometry = { file = MapAssetCache.modelBankPath("mesh"), drawIndex = 0 } } },
         },
         materials = {
           {
             id = 0,
             name = "effect",
-            texture = "assets/generated/maps/textures/texture.png",
+            texture = { file = MapAssetCache.textureBankPath("texture"), textureName = "effect" },
             wrap = { x = "clamp", y = "clamp" },
             flip = { x = false, y = false },
           },
@@ -333,6 +452,8 @@ T.tests["compiles source-derived renderer 8 and 12 resources"] = function()
   package.loaded["libs.assets.src.model.ModelAsset"] = {
     SCHEMA = "g4-model-v1",
     validate = function() end,
+    retargetGeometry = ModelAsset.retargetGeometry,
+    retargetTexture = ModelAsset.retargetTexture,
   }
   package.loaded["romdump.src.digest.Hashing"] = {
     sha1hex = function(bytes)
@@ -381,6 +502,31 @@ T.tests["compiles source-derived renderer 8 and 12 resources"] = function()
   package.loaded["romdump.src.digest.field.FieldEntranceIndicatorCompiler"] = nil
 
   Assert.isTrue(ok, tostring(result))
+  Assert.notNil(result.effects.script_move_effects, "source script move models compile into the field-effect bundle")
+  Assert.notNil(
+    result.effects.script_move_effects.modelByMove.sweet_scent,
+    "the Sweet Scent follower prelude consumes its source model"
+  )
+  Assert.notNil(result.effects.script_move_effects.modelByMove.waterfall_splash)
+  Assert.notNil(result.effects.script_move_effects.modelByMove.waterfall_loop)
+  Assert.notNil(result.effects.script_move_effects.modelByMove.whirlpool)
+  Assert.notNil(result.effects.script_move_effects.modelByMove.rock_climb_attachment)
+  Assert.notNil(result.effects.script_move_effects.modelByMove.fly_with_follower)
+  Assert.equal(
+    result.effects.script_move_effects.modelByMove.rock_debris,
+    result.effects.script_move_effects.modelByMove.rock_smash,
+    "Dig and climbing debris reuse Rock Smash's source model and four clips"
+  )
+  local climbModelKey = result.effects.script_move_effects.modelByMove.rock_climb_attachment
+  local climbModel
+  for _, model in ipairs(result.effects.script_move_effects.models) do
+    if model.key == climbModelKey then
+      climbModel = model
+      break
+    end
+  end
+  Assert.notNil(climbModel, "the Rock Climb attachment is included in the prepared model bundle")
+  Assert.equal(#climbModel.animations, 0, "the source attachment is a static model with no animation clips")
   Assert.deepEqual(distinctMembers(modelMembersBySection, "warp-entrance-effect"), { 85 }, "warp-entrance-effect")
   Assert.deepEqual(distinctMembers(modelMembersBySection, "tall-grass-renderer-8"), { 126 }, "tall-grass-renderer-8")
   Assert.deepEqual(distinctMembers(modelMembersBySection, "tall-grass-renderer-12"), { 122 }, "tall-grass-renderer-12")
@@ -391,10 +537,20 @@ T.tests["compiles source-derived renderer 8 and 12 resources"] = function()
     "follower-reaction-model"
   )
   Assert.deepEqual(distinctMembers(modelMembersBySection, "surf-attachment-effect"), { 86 }, "surf-attachment-effect")
+  Assert.deepEqual(distinctMembers(modelMembersBySection, "flash-darkness-effect"), { 0x6A }, "flash-darkness-effect")
   Assert.deepEqual(
     distinctMembers(modelMembersBySection, "follower-transition-effect"),
     { 104, 129 },
     "follower-transition-effect"
+  )
+  Assert.equal(result.effects.violet_gym_car.model.key, "field-effect:violet_gym_car")
+  Assert.equal(result.effects.azalea_gym_spinarak.model.key, "field-effect:azalea_gym_spinarak")
+  Assert.equal(result.index.effects.violet_gym_car.kind, "animated_model")
+  Assert.equal(result.index.effects.azalea_gym_spinarak.kind, "animated_model")
+  Assert.equal(
+    result.index.effects.violet_gym_car.path,
+    FieldEffectAssetCache.definitionPath("violet_gym_car"),
+    "the mechanism props publish their own definition paths"
   )
   Assert.equal(result.effects.warp_entrance.model.kind, "static")
   Assert.isNil(result.effects.warp_entrance.model.animations)
@@ -456,6 +612,9 @@ T.tests["compiles source-derived renderer 8 and 12 resources"] = function()
   Assert.equal(surf.presentation.yawDegrees.east, 90)
   Assert.equal(result.index.effects.surf_attachment.kind, "model")
   Assert.equal(result.index.effects.surf_attachment.definition, "surf_attachment")
+  Assert.equal(result.effects.flash_darkness.model.kind, "static")
+  Assert.equal(result.effects.flash_darkness.model.key, "field-effect:flash-darkness")
+  Assert.equal(result.index.effects.flash_darkness.kind, "model")
   local transition = result.effects.follower_transition
   Assert.notNil(transition, "the transition must compile from the traced members")
   Assert.equal(#transition.models, 2)
@@ -499,7 +658,33 @@ T.tests["compiles source-derived renderer 8 and 12 resources"] = function()
   Assert.deepEqual(centerHeal.ballPositions[5].offset, { x = -0.28125, y = 0.75, z = 0.28125 })
   Assert.equal(centerHeal.ballPositions[6].role, "southeast")
   Assert.deepEqual(centerHeal.ballPositions[6].offset, { x = 0.28125, y = 0.75, z = 0.28125 })
-  Assert.equal(centerHeal.models[1].dynamic.batches[1].geometry, FieldEffectAssetCache.geometryPath("mesh"))
+  Assert.deepEqual(centerHeal.models[1].dynamic.batches[1].geometry, {
+    file = FieldEffectAssetCache.geometryPath("mesh"),
+    drawIndex = 0,
+  })
+
+  -- The League ending's Hall of Fame machine: the ball model travels alone
+  -- with its one source clip, and the machine itself is the room's placement.
+  local hallOfFame = result.effects.hall_of_fame_machine
+  Assert.equal(result.index.effects.hall_of_fame_machine.kind, "hall_of_fame")
+  Assert.equal(result.index.effects.hall_of_fame_machine.definition, "hall_of_fame_machine")
+  Assert.equal(result.index.effects.lance_departure.kind, "lance_departure")
+  Assert.equal(result.index.effects.lance_departure.definition, "lance_departure")
+  Assert.equal(hallOfFame.machineModelMemberId, 38)
+  Assert.equal(#hallOfFame.models, 1)
+  Assert.equal(hallOfFame.models[1].key, "field-effect:hall_of_fame_ball")
+  Assert.equal(hallOfFame.ballAnimation, "hall_of_fame_ball")
+  Assert.equal(hallOfFame.ballAnimationFrameCount, 8)
+  Assert.equal(hallOfFame.spawnIntervalSourceFrames, 15)
+  Assert.equal(hallOfFame.placementSound, "SEQ_SE_DP_BOWA")
+  Assert.equal(#hallOfFame.ballPositions, 6)
+  Assert.deepEqual(
+    hallOfFame.ballPositions[1],
+    { role = "northwest", offset = { x = -0.28125, y = 0.75, z = -0.28125 } }
+  )
+  for _, kind in ipairs(FieldEffectAssetCache.LEGEND_SCENE_KINDS) do
+    Assert.notNil(result.effects[kind], kind .. " is published as an effect definition")
+  end
 
   invalidSelector = true
   local invalidOk, invalidErr = pcall(compiler.compile, romFs)
@@ -514,6 +699,7 @@ T.tests["rewrites compiled geometry and texture references into the effect root"
     "romdump.src.digest.field.CelebiTimeTravelAssetCompiler",
     "romdump.src.digest.field.HoOhAppearanceAssetCompiler",
     "romdump.src.digest.field.LugiaAppearanceAssetCompiler",
+    "romdump.src.digest.field.StoryEffectAssetCompiler",
     "libs.nds.src.nitro.g3d.Nsbmd",
     "libs.nds.src.nitro.g3d.Nsbtx",
     "libs.nds.src.nitro.g3d.NitroAnimation",
@@ -574,12 +760,14 @@ T.tests["rewrites compiled geometry and texture references into the effect root"
   }
   package.loaded["romdump.src.digest.model.ModelAssetCompiler"] = {
     compileModel = function(_, _, meshes, textures)
-      meshes.mesh = {}
-      textures.texture = { width = 1, height = 1, pixels = "pixel" }
+      meshes.mesh = "G4GX-bank-bytes"
+      textures.texture = "G4TX-bank-bytes"
       return {
         unresolved = {},
-        batches = { { geometry = "assets/generated/maps/geometry/mesh.g4mesh" } },
-        materials = { { name = "effect", texture = "assets/generated/maps/textures/texture.png" } },
+        batches = { { geometry = { file = MapAssetCache.modelBankPath("mesh"), drawIndex = 0 } } },
+        materials = {
+          { name = "effect", texture = { file = MapAssetCache.textureBankPath("texture"), textureName = "effect" } },
+        },
       }
     end,
   }
@@ -600,8 +788,8 @@ T.tests["rewrites compiled geometry and texture references into the effect root"
   }
   package.loaded["romdump.src.digest.model.DynamicModelCompiler"] = {
     compile = function(_, _, _, animResult, _, memberId, meshes, textures)
-      meshes.mesh = {}
-      textures.texture = { width = 1, height = 1, pixels = "pixel" }
+      meshes.mesh = "G4GX-bank-bytes"
+      textures.texture = "G4TX-bank-bytes"
       return {
         schema = "g4-model-v1",
         memberId = memberId,
@@ -609,14 +797,25 @@ T.tests["rewrites compiled geometry and texture references into the effect root"
         dynamic = {
           nodes = {},
           transformProgram = {},
-          batches = { { geometry = "assets/generated/maps/geometry/mesh.g4mesh" } },
+          batches = { { geometry = { file = MapAssetCache.modelBankPath("mesh"), drawIndex = 0 } } },
         },
-        materials = { { id = 0, name = "effect", texture = "assets/generated/maps/textures/texture.png" } },
+        materials = {
+          {
+            id = 0,
+            name = "effect",
+            texture = { file = MapAssetCache.textureBankPath("texture"), textureName = "effect" },
+          },
+        },
         animations = animResult.clips,
       }, {}
     end,
   }
-  package.loaded["libs.assets.src.model.ModelAsset"] = { SCHEMA = "g4-model-v1", validate = function() end }
+  package.loaded["libs.assets.src.model.ModelAsset"] = {
+    SCHEMA = "g4-model-v1",
+    validate = function() end,
+    retargetGeometry = ModelAsset.retargetGeometry,
+    retargetTexture = ModelAsset.retargetTexture,
+  }
   package.loaded["romdump.src.digest.Hashing"] = {
     sha1hex = function()
       return "rom-hash"
@@ -629,6 +828,7 @@ T.tests["rewrites compiled geometry and texture references into the effect root"
   installCelebiCompilerMock()
   installHoOhCompilerMock()
   installLugiaCompilerMock()
+  installStoryEffectCompilerMock()
   package.loaded["romdump.src.digest.field.FieldEntranceIndicatorCompiler"] = nil
 
   local ok, result = pcall(function()
@@ -655,8 +855,14 @@ T.tests["rewrites compiled geometry and texture references into the effect root"
   end
   package.loaded["romdump.src.digest.field.FieldEntranceIndicatorCompiler"] = nil
   Assert.isTrue(ok, tostring(result))
-  Assert.equal(result.model.batches[1].geometry, FieldEffectAssetCache.geometryPath("mesh"))
-  Assert.equal(result.model.materials[1].texture, FieldEffectAssetCache.texturePath("texture"))
+  Assert.deepEqual(result.model.batches[1].geometry, {
+    file = FieldEffectAssetCache.geometryPath("mesh"),
+    drawIndex = 0,
+  })
+  Assert.deepEqual(result.model.materials[1].texture, {
+    file = FieldEffectAssetCache.texturePath("texture"),
+    textureName = "effect",
+  })
   Assert.notNil(result.effects.follower_transition, "the transition compiles alongside the entrance effects")
   Assert.isNil(result.model.memberId)
   Assert.isNil(result.manifest)

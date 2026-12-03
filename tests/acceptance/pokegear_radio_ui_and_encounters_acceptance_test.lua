@@ -10,6 +10,7 @@
 -- expectations compare resolved tables and provider outcomes, never the
 -- implementation as its own oracle.
 
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local Assert = require("tests.support.Assert")
 local Errors = require("libs.errors.src.Errors")
 local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
@@ -328,7 +329,7 @@ function T.tests.live_broadcast_music_changes_land_encounters_until_stopped(cont
   local RomImporter = require("romdump.src.source.RomImporter")
   local ready = {}
   for _, versionId in ipairs(GameVersion.ORDER) do
-    if RomImporter.isReady(versionId) then
+    if RomImporter.isReady(versionId) and GeneratedCacheFixture.isPrepared(versionId) then
       ready[#ready + 1] = versionId
     end
   end
@@ -618,8 +619,8 @@ function T.tests.special_music_query_reads_the_retained_audio_latch_until_the_so
   }
   bundle.samples = { [keyA] = AudioFixture.pcm16le({ 1000, 2000, 3000, 4000 }) }
   bundle.sampleMetadata = { [keyA] = AudioFixture.sampleMetadata(keyA, { frames = 4 }) }
-  local cacheFs = AudioFixture.readyCache(bundle)
-  local provider = AudioAssetProvider.new(cacheFs)
+  local cacheFs = AudioFixture.residentCache(bundle)
+  local provider = AudioAssetProvider.new(cacheFs, { acquireSource = AudioFixture.acquireSource() })
   local mixer = VoiceMixer.new({ sampleRate = sampleRate })
   local player = SequencePlayer.new({ sampleRate = sampleRate, mixer = mixer, provider = provider })
   local sound = GameSound.new({

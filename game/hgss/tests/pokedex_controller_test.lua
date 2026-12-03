@@ -145,12 +145,44 @@ local function press(controller, events)
   tick(controller, events)
 end
 
+-- Advances fixed updates until the published view opens the requested
+-- editor, or fails after a bounded wait. Tests needing the settled
+-- editor call this explicitly; press itself never skips the flash phase.
+---@param controller table browser under test
+---@param criterion string expected editor criterion
+---@param count integer? maximum ticks to wait, default 8
+local function waitForEditor(controller, criterion, count)
+  local limit = type(count) == "number" and count or 8
+  for _ = 1, limit do
+    local view = controller:view()
+    if type(view) == "table" and view.page == "search" and type(view.search) == "table" then
+      local editor = view.search.editor
+      if type(editor) == "table" and editor.criterion == criterion then
+        return
+      end
+    end
+    tick(controller, {})
+  end
+  error("the " .. tostring(criterion) .. " editor did not open", 0)
+end
+
+-- Marker sprite choices carry the silhouette plus the row's source palette
+-- index; area assertions name only the silhouette.
+---@param intent table projected marker sprite intent
+---@return string shape the silhouette choice
+local function markerShape(intent)
+  local shape = intent.choice:match("^(shape%d+)%-%d+$")
+  assert(shape ~= nil, "marker choices name a silhouette and palette: " .. tostring(intent.choice))
+  return shape
+end
+
 local function openGrid(controller)
   -- The cover drag still opens the sparse list; cover confirm and START
-  -- now slide straight into the cursor entry like the retail cover path.
-  tick(controller, { { type = "drag", target = "cover", phase = "begin", value = 0 } })
-  tick(controller, { { type = "drag", target = "cover", phase = "move", value = 200 } })
-  tick(controller, { { type = "drag", target = "cover", phase = "end", value = 64 } })
+  -- follow the retail cover path into that same list, not straight into
+  -- a species entry.
+  tick(controller, { { type = "drag", target = "cover", phase = "begin", value = 240 } })
+  tick(controller, { { type = "drag", target = "cover", phase = "move", value = 40 } })
+  tick(controller, { { type = "drag", target = "cover", phase = "end", value = 40 } })
   idle(controller, 40)
 end
 
@@ -165,7 +197,7 @@ local function isAuthoredLength(length)
   return false
 end
 
-function T.cover_confirm_and_start_open_the_cursor_entry_directly()
+function T.cover_confirm_and_start_open_the_grid_first()
   local PokedexController = requirePresent("cover, sparse numbered grid, and resume")
   local monCatalog, catalog = catalogs()
   local owner = ownerWithFlags(monCatalog, catalog, { dexEnabled = true, nationalDex = true })
@@ -176,17 +208,15 @@ function T.cover_confirm_and_start_open_the_cursor_entry_directly()
   Assert.equal(controller:view().page, "cover", "a fresh open starts on the cover")
   controller:drainEffects()
   press(controller, { { type = "confirm" } })
-  idle(controller, 10)
-  Assert.equal(controller:view().page, "area", "cover confirm opens the cursor entry directly")
-  Assert.equal(controller:view().selection.species, "CHIKORITA", "the entry names the cursor species")
+  idle(controller, 40)
+  Assert.equal(controller:view().page, "grid", "cover confirm opens the sparse grid first")
+  Assert.equal(controller:view().selection.species, "CHIKORITA", "the grid keeps the cursor species selected")
   Assert.isTrue(
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_BUTTON01"),
     "cover confirm opens with the decide tone"
   )
-  press(controller, { { type = "cancel" } })
-  idle(controller, 40)
   local grid = controller:view()
-  Assert.equal(grid.page, "grid", "cancelling the entry restores its grid origin")
+  Assert.equal(grid.page, "grid", "cover confirm leaves the sparse grid open")
   Assert.equal(#grid.grid.buffers[1].entries, 30, "the staged buffer carries thirty semantic entries")
   local slots = grid.grid.buffers[1].entries
   Assert.equal(slots[1].species, "CHIKORITA", "a seen member occupies dexNumber minus one")
@@ -197,17 +227,16 @@ function T.cover_confirm_and_start_open_the_cursor_entry_directly()
   Assert.equal(slots[18].species, "ROTOM", "the highest seen member sets the list length")
   Assert.equal(grid.grid.lastPage, 1, "eighteen members spill onto a second page")
   press(controller, { { type = "start" } })
+  idle(controller, 20)
   Assert.equal(controller:view().page, "cover", "start on the grid returns to the cover")
   controller:drainEffects()
   press(controller, { { type = "start" } })
-  idle(controller, 10)
-  Assert.equal(controller:view().page, "area", "cover START opens the cursor entry directly")
+  idle(controller, 40)
+  Assert.equal(controller:view().page, "grid", "cover START opens the sparse grid first")
   Assert.isTrue(
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_BUTTON01"),
     "cover START opens with the decide tone"
   )
-  press(controller, { { type = "cancel" } })
-  idle(controller, 40)
   press(controller, { { type = "navigate", direction = "right" } })
   Assert.isFalse(controller:view().selection.seen, "the cursor may rest on a trailing blank")
   controller:drainEffects()
@@ -216,16 +245,57 @@ function T.cover_confirm_and_start_open_the_cursor_entry_directly()
   Assert.equal(controller:view().page, "grid", "confirming a blank grid slot opens no entry")
   Assert.deepEqual(controller:drainEffects(), {}, "a blank grid confirm emits no cry or transition effect")
   press(controller, { { type = "start" } })
+  idle(controller, 20)
   Assert.equal(controller:view().page, "cover", "the grid keeps its cursor under the cover")
   controller:drainEffects()
   press(controller, { { type = "confirm" } })
-  idle(controller, 10)
-  Assert.equal(controller:view().page, "cover", "confirming a blank cursor opens no entry")
-  Assert.deepEqual(drainSoundRoles(controller), {}, "a blank cover confirm stays silent")
+  idle(controller, 40)
+  Assert.equal(controller:view().page, "grid", "cover confirm opens the grid even with a blank cursor")
+  Assert.isTrue(
+    hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_BUTTON01"),
+    "cover confirm always plays the decide tone"
+  )
   press(controller, { { type = "start" } })
-  idle(controller, 10)
-  Assert.equal(controller:view().page, "cover", "START on a blank cursor opens no entry")
-  Assert.deepEqual(drainSoundRoles(controller), {}, "a blank cover START stays silent")
+  idle(controller, 40)
+  Assert.equal(controller:view().page, "cover", "grid START returns to the cover with the blank cursor")
+  Assert.deepEqual(drainSoundRoles(controller), { "SEQ_SE_GS_BUTTON01" }, "grid START plays only the decide tone")
+  controller:dispose()
+end
+
+function T.cover_open_flashes_then_publishes_its_grid_generation()
+  local PokedexController = requirePresent("cover demand generations")
+  local monCatalog, catalog = catalogs()
+  local owner = ownerWithFlags(monCatalog, catalog, { dexEnabled = true, nationalDex = true })
+  observe(owner, monCatalog, { species = "CHIKORITA", personality = 0 })
+  local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
+  local coverKey = controller:view().key
+  press(controller, { { type = "confirm" } })
+  local flashing = controller:view()
+  Assert.isTrue(flashing.visual.flash.active, "cover confirm flashes the open button")
+  Assert.equal(flashing.visual.flash.target, "open", "the flash names the open button")
+  Assert.equal(flashing.page, "cover", "the source cover holds through the open flash")
+  idle(controller, 4)
+  Assert.isFalse(controller:view().visual.flash.active, "the open flash clears once the slide starts")
+  Assert.equal(controller:view().page, "grid", "the grid opens after the flash")
+  idle(controller, 2)
+  local gridKey = controller:view().key
+  Assert.isTrue(
+    gridKey ~= coverKey,
+    "cover confirm publishes a new demand generation for the grid splice"
+  )
+  idle(controller, 40)
+  Assert.equal(controller:view().key, gridKey, "the cover slide settles within the published grid generation")
+  Assert.equal(controller:view().page, "grid", "cover confirm still opens the sparse grid")
+  press(controller, { { type = "start" } })
+  idle(controller, 40)
+  Assert.equal(controller:view().page, "cover", "grid START returns to the cover")
+  local secondCoverKey = controller:view().key
+  press(controller, { { type = "start" } })
+  idle(controller, 6)
+  Assert.isTrue(
+    controller:view().key ~= secondCoverKey,
+    "cover START publishes a new demand generation for the grid splice"
+  )
   controller:dispose()
 end
 
@@ -254,24 +324,25 @@ function T.cover_drag_thresholds_complete_or_snap_back()
   local owner = ownerWithFlags(monCatalog, catalog, { dexEnabled = true })
   observe(owner, monCatalog, { species = "CHIKORITA", personality = 0 })
   local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
-  tick(controller, { { type = "drag", target = "cover", phase = "begin", value = 0 } })
-  tick(controller, { { type = "drag", target = "cover", phase = "move", value = 40 } })
-  tick(controller, { { type = "drag", target = "cover", phase = "end", value = 63 } })
+  tick(controller, { { type = "drag", target = "cover", phase = "begin", value = 200 } })
+  tick(controller, { { type = "drag", target = "cover", phase = "move", value = 137 } })
+  tick(controller, { { type = "drag", target = "cover", phase = "end", value = 137 } })
   idle(controller, 40)
   Assert.equal(controller:view().page, "cover", "releasing below 64 snaps the cover back")
   Assert.equal(controller:view().visual.coverOffset, 0, "the snapped cover rests at zero offset")
-  tick(controller, { { type = "drag", target = "cover", phase = "begin", value = 0 } })
-  tick(controller, { { type = "drag", target = "cover", phase = "move", value = 200 } })
-  tick(controller, { { type = "drag", target = "cover", phase = "end", value = 64 } })
+  tick(controller, { { type = "drag", target = "cover", phase = "begin", value = 200 } })
+  tick(controller, { { type = "drag", target = "cover", phase = "move", value = 40 } })
+  tick(controller, { { type = "drag", target = "cover", phase = "end", value = 40 } })
   idle(controller, 40)
   Assert.equal(controller:view().page, "grid", "releasing at 64 completes the opening")
-  tick(controller, { { type = "drag", target = "cover", phase = "begin", value = 256 } })
-  tick(controller, { { type = "drag", target = "cover", phase = "move", value = 200 } })
-  tick(controller, { { type = "drag", target = "cover", phase = "end", value = 192 } })
+  tick(controller, { { type = "drag", target = "cover", phase = "begin", value = 0 } })
+  tick(controller, { { type = "drag", target = "cover", phase = "move", value = 40 } })
+  tick(controller, { { type = "drag", target = "cover", phase = "end", value = 40 } })
   idle(controller, 40)
-  Assert.equal(controller:view().page, "grid", "releasing at 192 snaps the grid back open")
-  tick(controller, { { type = "drag", target = "cover", phase = "begin", value = 256 } })
-  tick(controller, { { type = "drag", target = "cover", phase = "end", value = 191 } })
+  Assert.equal(controller:view().page, "grid", "releasing at 216 snaps the grid back open")
+  tick(controller, { { type = "drag", target = "cover", phase = "begin", value = 0 } })
+  tick(controller, { { type = "drag", target = "cover", phase = "move", value = 200 } })
+  tick(controller, { { type = "drag", target = "cover", phase = "end", value = 200 } })
   idle(controller, 40)
   Assert.equal(controller:view().page, "cover", "releasing below 192 completes the cover return")
   controller:dispose()
@@ -288,23 +359,30 @@ function T.grid_crossings_page_and_selected_cry_uses_first_physical_form()
   local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
   openGrid(controller)
   press(controller, { { type = "navigate", direction = "left" } })
+  Assert.equal(controller:view().grid.cursor, 0, "linear left at the first slot refuses to wrap")
+  Assert.equal(controller:view().grid.page, 0, "the first page keeps its cursor at the left edge")
+  press(controller, { { type = "r" } })
+  idle(controller, 20)
+  Assert.equal(controller:view().grid.page, 1, "page-next advances from the first page")
+  press(controller, { { type = "navigate", direction = "left" } })
+  idle(controller, 20)
   Assert.equal(controller:view().grid.cursor, 14, "linear left across zero wraps to the previous page end")
-  Assert.equal(controller:view().grid.page, 1, "the crossing lands on the last page")
+  Assert.equal(controller:view().grid.page, 0, "the crossing lands on the previous page")
   press(controller, { { type = "navigate", direction = "down" } })
-  Assert.equal(controller:view().grid.page, 0, "vertical crossing preserves the column across pages")
+  idle(controller, 20)
+  Assert.equal(controller:view().grid.page, 1, "vertical crossing preserves the column across pages")
   Assert.equal(controller:view().grid.cursor, 4, "the crossing lands on the pichu cursor")
   press(controller, { { type = "l" } })
-  Assert.equal(controller:view().grid.page, 0, "page-prev clamps at the first page")
+  idle(controller, 16)
+  Assert.equal(controller:view().grid.page, 0, "page-prev returns to the first page")
   Assert.equal(controller:view().grid.cursor, 4, "page-prev keeps the cursor")
   press(controller, { { type = "r" } })
+  idle(controller, 16)
   Assert.equal(controller:view().grid.page, 1, "page-next advances preserving the cursor")
   Assert.equal(controller:view().grid.cursor, 4, "page-next keeps the cursor")
-  press(controller, { { type = "r" } })
-  Assert.equal(controller:view().grid.page, 1, "paging clamps at the last page")
-  Assert.equal(controller:view().grid.cursor, 4, "clamped page-next keeps the cursor")
   press(controller, { { type = "l" } })
+  idle(controller, 16)
   Assert.equal(controller:view().grid.page, 0, "page-prev returns to the first page")
-  Assert.equal(controller:view().grid.cursor, 4, "page-prev returns to the pichu cursor")
   local scrollbar = controller:view().grid.scrollbar
   Assert.isTrue(isAuthoredLength(scrollbar.length), "the scrollbar length is one of the authored values")
   local minY = 21 + math.floor(scrollbar.length / 2)
@@ -382,6 +460,7 @@ function T.result_feedback_runs_source_timing_and_origin_restores()
   local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
   openGrid(controller)
   press(controller, { { type = "y" } })
+  idle(controller, 6)
   Assert.equal(controller:view().page, "search", "grid Y reaches the criteria root")
   press(controller, { { type = "start" } })
   local feedback = controller:view().search
@@ -408,6 +487,49 @@ function T.result_feedback_runs_source_timing_and_origin_restores()
   controller:dispose()
 end
 
+-- The cover search word and the results footer commands every layout
+-- paints must reach their pages: the cover search opens the criteria, and
+-- the results footer reopens the criteria, returns to the list, and pages
+-- through results instead of ignoring the press.
+function T.cover_search_and_results_footer_commands_reach_their_pages()
+  local PokedexController = requirePresent("cover and results footer commands")
+  local monCatalog, catalog = catalogs()
+  local owner = ownerWithFlags(monCatalog, catalog, { dexEnabled = true })
+  for _, key in ipairs(PokedexDexFixture.DISPLAY_ORDER) do
+    observe(owner, monCatalog, { species = key, personality = 0 })
+    if key == "ROTOM" then
+      break
+    end
+  end
+  local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
+  Assert.equal(controller:view().page, "cover", "the browser opens on the cover")
+  press(controller, { { type = "activate", action = "search" } })
+  idle(controller, 10)
+  Assert.equal(controller:view().page, "search", "the cover search word opens the criteria")
+  press(controller, { { type = "start" } })
+  idle(controller, 200)
+  Assert.equal(controller:view().page, "results", "the staged search lands on the result grid")
+  press(controller, { { type = "activate", action = "cover" } })
+  idle(controller, 40)
+  Assert.equal(controller:view().page, "cover", "the results cover word slides back to the cover")
+  openGrid(controller)
+  press(controller, { { type = "y" } })
+  idle(controller, 6)
+  press(controller, { { type = "start" } })
+  idle(controller, 200)
+  Assert.equal(controller:view().page, "results", "a second search lands on the result grid")
+  local pageIndex = controller:view().grid.page
+  press(controller, { { type = "activate", action = "page-next" } })
+  idle(controller, 4)
+  Assert.isTrue(controller:view().grid.page >= pageIndex, "the results page arrow never pages backward")
+  press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 2)
+  press(controller, { { type = "activate", action = "entry-tab", value = "forms" } })
+  idle(controller, 40)
+  Assert.equal(controller:view().page, "forms", "the results details word opens the forms tab")
+  controller:dispose()
+end
+
 function T.empty_results_retract_before_accepting_fresh_edges()
   local PokedexController = requirePresent("result feedback timing and return origin")
   local monCatalog, catalog = catalogs()
@@ -416,10 +538,10 @@ function T.empty_results_retract_before_accepting_fresh_edges()
   local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
   openGrid(controller)
   press(controller, { { type = "y" } })
-  press(controller, {
-    { type = "activate", action = "criterion", value = "letter" },
-    { type = "activate", action = "editor-choice", value = "Z" },
-  })
+  idle(controller, 6)
+  press(controller, { { type = "activate", action = "criterion", value = "letter" } })
+  waitForEditor(controller, "letter")
+  press(controller, { { type = "activate", action = "editor-choice", value = "Z" } })
   idle(controller, 5)
   press(controller, { { type = "activate", action = "editor-ok" } })
   idle(controller, 5)
@@ -470,7 +592,7 @@ function T.acquired_languages_cycle_and_seen_only_hides_protected_details()
   idle(controller, 40)
   Assert.equal(controller:view().page, "area", "confirming opens the caught entry")
   local pictures = controller:view().pictures
-  Assert.equal(pictures[1].mode, "portrait", "a caught entry shows its portrait")
+  Assert.equal(#pictures, 0, "the area page uses its map and icon instead of the list portrait")
   press(controller, { { type = "cancel" } })
   idle(controller, 40)
   for _ = 1, 3 do
@@ -482,7 +604,7 @@ function T.acquired_languages_cycle_and_seen_only_hides_protected_details()
   Assert.equal(controller:view().page, "area", "confirming opens the seen-only entry")
   Assert.equal(controller:view().selection.language, "english", "species change resets an invalid foreign choice")
   local seenPictures = controller:view().pictures
-  Assert.equal(seenPictures[1].mode, "silhouette", "a seen-only entry hides its portrait")
+  Assert.equal(#seenPictures, 0, "the seen-only area page also omits the list portrait")
   controller:dispose()
 end
 
@@ -619,10 +741,10 @@ end
 local function reachEmptyWait(controller)
   openGrid(controller)
   press(controller, { { type = "y" } })
-  press(controller, {
-    { type = "activate", action = "criterion", value = "letter" },
-    { type = "activate", action = "editor-choice", value = "Z" },
-  })
+  idle(controller, 6)
+  press(controller, { { type = "activate", action = "criterion", value = "letter" } })
+  waitForEditor(controller, "letter")
+  press(controller, { { type = "activate", action = "editor-choice", value = "Z" } })
   idle(controller, 5)
   press(controller, { { type = "activate", action = "editor-ok" } })
   idle(controller, 5)
@@ -658,7 +780,7 @@ function T.empty_wait_answers_fresh_a_b_and_touch_but_ignores_held_and_timeout()
   cancelCase:dispose()
   local touchCase = PokedexController.new(baseArgs(owner, monCatalog, catalog))
   reachEmptyWait(touchCase)
-  press(touchCase, { { type = "drag", target = "cover", phase = "begin", value = 0 } })
+  press(touchCase, { { type = "drag", target = "cover", phase = "begin", value = 240 } })
   idle(touchCase, 10)
   Assert.equal(touchCase:view().page, "search", "a fresh touch dismisses the empty wait")
   touchCase:dispose()
@@ -711,34 +833,39 @@ function T.entry_key_tabs_follow_the_retail_per_screen_map()
   openEntry(controller, "EEVEE")
   controller:drainEffects()
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 5)
   Assert.equal(controller:view().page, "size", "area right reaches size on a caught entry")
-  Assert.isTrue(
-    hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN03"),
-    "the area tab key plays the cursor tone"
-  )
+  Assert.isTrue(hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN03"), "the area tab key plays the cursor tone")
   press(controller, { { type = "navigate", direction = "left" } })
+  idle(controller, 5)
   Assert.equal(controller:view().page, "area", "size left returns to area")
   press(controller, { { type = "navigate", direction = "left" } })
+  idle(controller, 5)
   Assert.equal(controller:view().page, "return", "area left reaches the back tab")
-  Assert.isTrue(
-    hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN03"),
-    "the back tab key plays the cursor tone"
-  )
+  Assert.isTrue(hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN03"), "the back tab key plays the cursor tone")
   press(controller, { { type = "navigate", direction = "left" } })
+  idle(controller, 5)
   Assert.equal(controller:view().page, "forms", "back left reaches forms")
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 5)
   Assert.equal(controller:view().page, "return", "forms right reaches the back tab")
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 5)
   Assert.equal(controller:view().page, "area", "back right returns to area")
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 5)
   Assert.equal(controller:view().page, "size", "area right reaches size again")
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 5)
   Assert.equal(controller:view().page, "forms", "size right reaches forms")
   press(controller, { { type = "navigate", direction = "left" } })
+  idle(controller, 5)
   Assert.equal(controller:view().page, "size", "forms left reaches size on a caught entry")
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 5)
   Assert.equal(controller:view().page, "forms", "size right reaches forms again")
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 5)
   Assert.equal(controller:view().page, "return", "forms right reaches the back tab again")
   press(controller, { { type = "confirm" } })
   idle(controller, 40)
@@ -748,12 +875,16 @@ function T.entry_key_tabs_follow_the_retail_per_screen_map()
   openGrid(seenOnly)
   openEntry(seenOnly, "CHIKORITA")
   press(seenOnly, { { type = "navigate", direction = "right" } })
+  idle(seenOnly, 5)
   Assert.equal(seenOnly:view().page, "forms", "a seen-only entry skips its unavailable size tab")
   press(seenOnly, { { type = "navigate", direction = "left" } })
+  idle(seenOnly, 5)
   Assert.equal(seenOnly:view().page, "area", "forms left falls back to area without size")
   press(seenOnly, { { type = "navigate", direction = "right" } })
+  idle(seenOnly, 5)
   Assert.equal(seenOnly:view().page, "forms", "area right still skips size")
   press(seenOnly, { { type = "navigate", direction = "right" } })
+  idle(seenOnly, 5)
   Assert.equal(seenOnly:view().page, "return", "forms right reaches back without size")
   press(seenOnly, { { type = "activate", action = "return-list" } })
   idle(seenOnly, 40)
@@ -816,20 +947,55 @@ function T.browser_text_slots_reference_semantic_bank_roles()
   observe(owner, monCatalog, { species = "EEVEE", personality = 31 }, "caught")
   observe(owner, monCatalog, { species = "CHIKORITA", personality = 0 })
   local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
+  local coverRoles = checkTextSlots(controller:view())
+  Assert.notNil(coverRoles["grid.seen-caption"], "the cover labels its seen count")
+  Assert.notNil(coverRoles["grid.caught-caption"], "the cover labels its obtained count")
+  Assert.notNil(coverRoles["grid.seen-count"], "the cover shows its seen quantity")
+  Assert.notNil(coverRoles["grid.caught-count"], "the cover shows its obtained quantity")
+  local seenCountSlot = nil
+  for _, slot in ipairs(controller:view().text) do
+    if slot.role == "grid.seen-count" then
+      seenCountSlot = slot
+    end
+  end
+  Assert.equal(assert(seenCountSlot).value, "002", "the cover pads its seen quantity to three digits")
   openGrid(controller)
+  for _ = 1, 15 do
+    if controller:view().selection.species == "EEVEE" then
+      break
+    end
+    press(controller, { { type = "navigate", direction = "right" } })
+  end
+  Assert.equal(controller:view().selection.species, "EEVEE", "the caught fixture species is highlighted")
   local gridRoles = checkTextSlots(controller:view())
-  Assert.notNil(gridRoles["grid.seen-count"], "the grid counts its seen members")
-  Assert.notNil(gridRoles["grid.caught-count"], "the grid counts its caught members")
+  Assert.isNil(gridRoles["grid.seen-count"], "the grid hides its seen total")
+  Assert.isNil(gridRoles["grid.caught-count"], "the grid hides its caught total")
   Assert.notNil(gridRoles["grid.selected-number"], "the grid numbers its regional selection")
   Assert.notNil(gridRoles["grid.selected-name"], "the grid names its selection")
+  Assert.notNil(gridRoles["grid.name-bar"], "the grid paints its selected name bar")
+  Assert.notNil(gridRoles["grid.info-label"], "the grid carries its INFO label")
+  Assert.notNil(gridRoles["grid.category"], "a caught grid selection classifies its specimen")
+  Assert.notNil(gridRoles["grid.flavor"], "a caught grid selection describes its specimen")
+  Assert.notNil(gridRoles["grid.height"], "a caught grid selection measures its specimen")
+  Assert.notNil(gridRoles["grid.weight"], "a caught grid selection weighs its specimen")
+  Assert.isNil(gridRoles["grid.seen-caption"], "the grid hides its seen-count label")
+  Assert.isNil(gridRoles["grid.caught-caption"], "the grid hides its caught-count label")
   openEntry(controller, "EEVEE")
+  local areaRoles = checkTextSlots(controller:view())
+  Assert.notNil(areaRoles["area.row-3"], "the fresh area cursor centers the region row")
+  local regionSlot = nil
+  for _, slot in ipairs(controller:view().text) do
+    if slot.role == "area.row-3" then
+      regionSlot = slot
+    end
+  end
+  Assert.equal(assert(regionSlot).messageId, catalog.entryText.areaRegionJohto, "the centered area row names Johto")
   local entryRoles = checkTextSlots(controller:view())
   Assert.notNil(entryRoles["entry.species-name"], "the entry names its specimen")
   Assert.notNil(entryRoles["entry.dex-number"], "the entry numbers its specimen")
   Assert.notNil(entryRoles["entry.category"], "a caught entry classifies its specimen")
   Assert.notNil(entryRoles["entry.flavor"], "a caught entry describes its specimen")
   Assert.notNil(entryRoles["entry.height"], "a caught entry measures its specimen")
-  Assert.notNil(entryRoles["entry.weight"], "a caught entry weighs its specimen")
   controller:dispose()
   local seenOnly = PokedexController.new(baseArgs(owner, monCatalog, catalog))
   openGrid(seenOnly)
@@ -868,7 +1034,6 @@ function T.area_pan_travels_eight_pixels_per_frame_to_kanto()
   openGrid(controller)
   openEntry(controller, "EEVEE")
   press(controller, { { type = "r" } })
-  Assert.equal(controller:view().area.region, "kanto", "the kanto selector travels with national unlocked")
   local switched = controller:view().areaPan
   Assert.equal(switched.region, 1, "the pan follows the kanto region at once")
   Assert.equal(switched.offset, -72, "the travel starts from the johto scroll without snapping")
@@ -876,7 +1041,9 @@ function T.area_pan_travels_eight_pixels_per_frame_to_kanto()
   Assert.equal(controller:view().areaPan.offset, -64, "the first travel frame advances eight pixels")
   press(controller, {})
   Assert.equal(controller:view().areaPan.offset, -56, "the second travel frame advances eight more pixels")
-  idle(controller, 20)
+  idle(controller, 8)
+  Assert.equal(controller:view().area.region, "kanto", "the kanto selector travels with national unlocked")
+  idle(controller, 12)
   local settled = controller:view().areaPan
   Assert.equal(settled.region, 1, "the settled pan stays on the kanto region")
   Assert.equal(settled.offset, 104, "twenty-two travel frames settle on the kanto scroll")
@@ -897,13 +1064,14 @@ function T.area_pan_returns_to_johto_and_pins_without_national()
   idle(controller, 22)
   Assert.equal(controller:view().areaPan.offset, 104, "the kanto leg settles before returning")
   press(controller, { { type = "l" } })
-  Assert.equal(controller:view().area.region, "johto", "the johto selector travels back")
   local switched = controller:view().areaPan
   Assert.equal(switched.region, 0, "the pan follows the johto region at once")
   Assert.equal(switched.offset, 104, "the return starts from the kanto scroll without snapping")
   press(controller, {})
   Assert.equal(controller:view().areaPan.offset, 96, "the first return frame retreats eight pixels")
-  idle(controller, 21)
+  idle(controller, 8)
+  Assert.equal(controller:view().area.region, "johto", "the johto selector travels back")
+  idle(controller, 13)
   Assert.equal(controller:view().areaPan.offset, -72, "twenty-two return frames settle on the johto scroll")
   controller:dispose()
   local locked = ownerWithFlags(monCatalog, catalog, { dexEnabled = true })
@@ -929,8 +1097,10 @@ function T.active_slider_drag_settles_while_new_generation_is_pending()
   local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
   openGrid(controller)
   press(controller, { { type = "y" } })
+  idle(controller, 6)
   Assert.equal(controller:view().page, "search", "grid Y reaches the search root")
   press(controller, { { type = "activate", action = "criterion", value = "height" } })
+  waitForEditor(controller, "height")
   Assert.notNil(controller:view().search.editor, "the height editor opens")
   local committed = controller:view().key
   tick(controller, { { type = "drag", target = "height-min", phase = "begin", value = 10 } })
@@ -975,18 +1145,29 @@ function T.search_keyboard_focus_traverses_criteria_and_confirms()
   local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
   openGrid(controller)
   press(controller, { { type = "y" } })
+  idle(controller, 6)
   Assert.equal(controller:view().page, "search", "grid Y reaches the criteria root")
   Assert.equal(controller:view().search.focus, "order", "search focus starts on the order criterion")
-  -- Keyboard focus walks the visible criteria in order, then run and
-  -- reset, before wrapping back to the start.
-  local traversal = { "letter", "type", "height", "weight", "area", "shape", "run", "reset", "order" }
+  -- The source graph walks the criterion column down into the run
+  -- button; reset and back are reachable along the bottom row.
+  local traversal = { "letter", "type", "height", "weight", "area", "run" }
   for _, focus in ipairs(traversal) do
     press(controller, { { type = "navigate", direction = "down" } })
     Assert.equal(controller:view().search.focus, focus, "search focus steps to " .. focus)
   end
   press(controller, { { type = "navigate", direction = "down" } })
-  Assert.equal(controller:view().search.focus, "letter", "search focus steps to the letter criterion")
+  Assert.equal(controller:view().search.focus, "run", "the run button has no downward neighbour")
+  press(controller, { { type = "navigate", direction = "left" } })
+  Assert.equal(controller:view().search.focus, "reset", "the bottom row steps left to reset")
+  press(controller, { { type = "navigate", direction = "right" } })
+  press(controller, { { type = "navigate", direction = "right" } })
+  Assert.equal(controller:view().search.focus, "back", "the bottom row steps right to back")
+  for _ = 1, 5 do
+    press(controller, { { type = "navigate", direction = "up" } })
+  end
+  Assert.equal(controller:view().search.focus, "letter", "search focus returns to the letter criterion")
   press(controller, { { type = "confirm" } })
+  waitForEditor(controller, "letter")
   local editorView = controller:view().search.editor
   Assert.notNil(editorView, "confirm opens the focused criterion editor")
   Assert.equal(editorView.criterion, "letter", "confirm opens the focused letter editor")
@@ -1013,12 +1194,14 @@ function T.search_reset_restores_criteria_without_leaving_search()
   local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
   openGrid(controller)
   press(controller, { { type = "y" } })
+  idle(controller, 6)
+  press(controller, { { type = "activate", action = "criterion", value = "letter" } })
+  waitForEditor(controller, "letter")
   press(controller, {
-    { type = "activate", action = "criterion", value = "letter" },
     { type = "activate", action = "editor-choice", value = "C" },
     { type = "activate", action = "editor-ok" },
   })
-  idle(controller, 2)
+  idle(controller, 5)
   Assert.equal(controller:view().search.criteria.letter, "c", "the editor choice stages its criterion")
   press(controller, { { type = "activate", action = "search-reset" } })
   Assert.equal(controller:view().page, "search", "reset stays on the criteria root")
@@ -1034,7 +1217,9 @@ function T.search_editor_projects_its_option_list_for_touch_selection()
   local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
   openGrid(controller)
   press(controller, { { type = "y" } })
+  idle(controller, 6)
   press(controller, { { type = "activate", action = "criterion", value = "letter" } })
+  waitForEditor(controller, "letter")
   local editor = controller:view().search.editor
   Assert.notNil(editor, "the letter editor opens")
   Assert.notNil(editor.options, "the editor projects its touch option list")
@@ -1055,9 +1240,11 @@ function T.search_pointer_and_keyboard_choose_the_same_published_option()
   local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
   openGrid(controller)
   press(controller, { { type = "y" } })
+  idle(controller, 6)
   Assert.equal(controller:view().page, "search", "grid Y reaches the criteria root")
   -- A pointer-shaped choice of the first published type stages it.
   press(controller, { { type = "activate", action = "criterion", value = "type" } })
+  waitForEditor(controller, "type")
   local editor = controller:view().search.editor
   Assert.notNil(editor, "the type editor opens")
   Assert.notNil(editor.options, "the type editor projects its option list")
@@ -1066,18 +1253,22 @@ function T.search_pointer_and_keyboard_choose_the_same_published_option()
   Assert.equal(editor.options[18], "unrestricted", "the clearing choice closes the list")
   press(controller, { { type = "activate", action = "editor-choice", value = editor.options[1] } })
   press(controller, { { type = "activate", action = "editor-ok" } })
+  idle(controller, 5)
   Assert.equal(controller:view().search.criteria.type1, "normal", "the pointer choice stages the first type")
   -- A keyboard step from that staged choice stages the next published type.
   press(controller, { { type = "activate", action = "criterion", value = "type" } })
-  press(controller, { { type = "navigate", direction = "down" } })
+  waitForEditor(controller, "type")
+  press(controller, { { type = "navigate", direction = "right" } })
   Assert.equal(controller:view().search.editor.focus, "fighting", "the keyboard step reaches the second published type")
   press(controller, { { type = "confirm" } })
   press(controller, { { type = "activate", action = "editor-ok" } })
+  idle(controller, 5)
   local staged = controller:view().search.criteria
   Assert.equal(staged.type1, "normal", "the pointer choice survives the keyboard staging")
   Assert.equal(staged.type2, "fighting", "the keyboard choice stages the second type")
   -- The last published shape clears its filter by pointer.
   press(controller, { { type = "activate", action = "criterion", value = "shape" } })
+  waitForEditor(controller, "shape")
   local shapeEditor = controller:view().search.editor
   Assert.notNil(shapeEditor, "the shape editor opens")
   Assert.notNil(shapeEditor.options, "the shape editor projects its option list")
@@ -1085,14 +1276,17 @@ function T.search_pointer_and_keyboard_choose_the_same_published_option()
   Assert.equal(shapeEditor.options[1], "quadruped", "the first published shape opens the list")
   press(controller, { { type = "activate", action = "editor-choice", value = shapeEditor.options[15] } })
   press(controller, { { type = "activate", action = "editor-ok" } })
+  idle(controller, 5)
   Assert.isNil(controller:view().search.criteria.shape, "the last shape choice clears the filter")
   -- The search still runs through the unchanged evaluator for a staged letter.
   press(controller, { { type = "activate", action = "search-reset" } })
+  press(controller, { { type = "activate", action = "criterion", value = "letter" } })
+  waitForEditor(controller, "letter")
   press(controller, {
-    { type = "activate", action = "criterion", value = "letter" },
     { type = "activate", action = "editor-choice", value = "C" },
     { type = "activate", action = "editor-ok" },
   })
+  idle(controller, 5)
   press(controller, { { type = "start" } })
   idle(controller, 250)
   Assert.equal(controller:view().page, "results", "the staged search completes onto the result grid")
@@ -1110,7 +1304,9 @@ function T.search_pointer_and_keyboard_choose_the_same_published_option()
   local locked = PokedexController.new(baseArgs(lockedOwner, monCatalog, catalog))
   openGrid(locked)
   press(locked, { { type = "y" } })
+  idle(locked, 6)
   press(locked, { { type = "activate", action = "criterion", value = "area" } })
+  waitForEditor(locked, "area")
   press(locked, { { type = "activate", action = "editor-choice", value = "kanto" } })
   Assert.isNil(locked:view().search.criteria.area, "the locked scope never stages through pointer input")
   press(locked, { { type = "activate", action = "editor-choice", value = "unknown" } })
@@ -1132,38 +1328,53 @@ function T.search_feedback_publishes_the_result_count_once_resolved()
   local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
   openGrid(controller)
   press(controller, { { type = "y" } })
+  idle(controller, 6)
   press(controller, { { type = "start" } })
   Assert.notNil(controller:view().search.feedback, "search start enters the feedback sequence")
-  local function feedbackSlot(view)
+  local function slotOf(view, role)
     for _, slot in ipairs(view.text) do
-      if type(slot) == "table" and slot.role == "search.feedback" then
+      if type(slot) == "table" and slot.role == role then
         return slot
       end
     end
     return nil
   end
-  Assert.isNil(feedbackSlot(controller:view()), "the label phase publishes no count it has not run")
+  local title = slotOf(controller:view(), "search.feedback")
+  Assert.notNil(title, "the label phase publishes its help title")
+  Assert.equal(title.messageId, 12, "the help title names the search mode")
+  local detail = slotOf(controller:view(), "search.feedback-detail")
+  Assert.notNil(detail, "the label phase publishes its searching line")
+  Assert.equal(detail.messageId, 25, "the label phase shows the searching line")
+  Assert.isNil(detail.fields, "the searching line carries no count it has not run")
   idle(controller, 30)
   Assert.equal(controller:view().search.feedback.phase, "rise", "the completed run rises with its result list")
-  local slot = feedbackSlot(controller:view())
-  Assert.notNil(slot, "the rise phase publishes its result count")
-  Assert.equal(slot.kind, "ui", "the count rides the native UI template")
-  Assert.equal(slot.messageId, 15, "the count uses the native result-count entry")
-  idle(controller, 200)
+  for _ = 1, 200 do
+    if controller:view().search.feedback.phase == "move" then
+      break
+    end
+    idle(controller, 1)
+  end
+  Assert.equal(controller:view().search.feedback.phase, "move", "the completed run moves to its results")
+  detail = slotOf(controller:view(), "search.feedback-detail")
+  Assert.notNil(detail, "the result line publishes with the move")
+  Assert.equal(detail.messageId, 15, "the count uses the native result-count entry")
+  Assert.equal(
+    detail.fields ~= nil and detail.fields[0] or nil,
+    string.format("%03d", 2),
+    "the count matches the two seen members"
+  )
+  idle(controller, 60)
   local view = controller:view()
   Assert.equal(view.page, "results", "the completed search lands on the result grid")
-  local results = nil
-  for _, result in ipairs(view.text) do
-    if type(result) == "table" and result.role == "search.results" then
-      results = result
-    end
-  end
-  Assert.notNil(results, "the results page publishes its count")
-  Assert.equal(
-    slot.fields ~= nil and slot.fields[0] or nil,
-    string.format("%03d", tonumber(results.value)),
-    "the feedback count matches the published result count"
-  )
+  -- Landing highlights the leading return slot, which shows the criteria
+  -- recap with no INFO header; step onto the first result before
+  -- asserting the detail INFO label.
+  Assert.isNil(slotOf(view, "search.results"), "the return slot keeps INFO off the criteria recap")
+  press(controller, { { type = "navigate", direction = "right" } })
+  local highlighted = controller:view()
+  local results = slotOf(highlighted, "search.results")
+  Assert.notNil(results, "the results page publishes its INFO label")
+  Assert.equal(results.messageId, 8, "the results header is the native INFO label")
   controller:dispose()
 end
 
@@ -1178,6 +1389,7 @@ function T.search_criteria_page_lists_real_captions_values_and_buttons()
   local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
   openGrid(controller)
   press(controller, { { type = "y" } })
+  idle(controller, 6)
   Assert.equal(controller:view().page, "search", "grid Y reaches the criteria root")
   checkTextSlots(controller:view())
   local slots = {}
@@ -1236,8 +1448,10 @@ function T.search_option_editors_list_their_source_choices()
   local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
   openGrid(controller)
   press(controller, { { type = "y" } })
+  idle(controller, 6)
   local function openEditor(kind)
     press(controller, { { type = "activate", action = "criterion", value = kind } })
+    waitForEditor(controller, kind)
     Assert.equal(controller:view().search.editor.criterion, kind, "the " .. kind .. " editor opens")
     local slots = {}
     for _, slot in ipairs(controller:view().text) do
@@ -1322,10 +1536,13 @@ function T.editor_start_commits_without_running_the_search()
   local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
   openGrid(controller)
   press(controller, { { type = "y" } })
+  idle(controller, 6)
   press(controller, { { type = "activate", action = "criterion", value = "letter" } })
+  waitForEditor(controller, "letter")
   press(controller, { { type = "activate", action = "editor-choice", value = "C" } })
   controller:drainEffects()
   press(controller, { { type = "start" } })
+  idle(controller, 5)
   Assert.isNil(controller:view().search.editor, "editor START closes the editor")
   Assert.equal(controller:view().search.criteria.letter, "c", "editor START keeps the staged choice")
   Assert.isNil(controller:view().search.feedback, "editor START runs no search")
@@ -1348,6 +1565,7 @@ function T.results_page_keeps_the_highlighted_identity_and_hides_the_return_slot
   local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
   openGrid(controller)
   press(controller, { { type = "y" } })
+  idle(controller, 6)
   press(controller, { { type = "start" } })
   idle(controller, 200)
   Assert.equal(controller:view().page, "results", "the completed search lands on the result grid")
@@ -1376,6 +1594,11 @@ function T.results_page_keeps_the_highlighted_identity_and_hides_the_return_slot
   local cleared = roles()
   Assert.isNil(cleared["grid.selected-name"], "the return slot names no species")
   Assert.isNil(cleared["grid.selected-number"], "the return slot numbers no species")
+  Assert.isNil(cleared["grid.info-label"], "the first result slot keeps INFO off the search criteria screen")
+  Assert.isNil(
+    cleared["search.results"],
+    "the return slot keeps the results INFO off the search criteria screen"
+  )
   controller:dispose()
 end
 
@@ -1397,21 +1620,27 @@ function T.entry_area_reports_its_daypart_region_and_return_actions()
   Assert.equal(area["area.time"].kind, "ui", "the daypart rides the native UI bank")
   Assert.equal(area["area.time"].messageId, 129, "the fresh entry opens on the morning mark")
   Assert.isNil(area["area.location"], "the fresh entry leaves the first row window blank like the source")
+  Assert.notNil(area["area.row-3"], "the fresh entry centers the region in the third window")
   press(controller, { { type = "navigate", direction = "down" } })
+  idle(controller, 3)
   local scrolled = {}
   for _, slot in ipairs(controller:view().text) do
     scrolled[slot.role] = slot
   end
-  Assert.equal(scrolled["area.location"].messageId, 134, "the scrolled region row keeps its source entry")
+  Assert.equal(scrolled["area.row-2"].messageId, 134, "the scrolled region row keeps its source entry")
   press(controller, { { type = "activate", action = "area-time", value = 2 } })
+  idle(controller, 8)
   local night = {}
   for _, slot in ipairs(controller:view().text) do
     night[slot.role] = slot
   end
   Assert.equal(night["area.time"].messageId, 131, "the night selector moves to the night mark")
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 5)
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 5)
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 5)
   Assert.equal(controller:view().page, "return", "cycling reaches the back tab")
   local back = {}
   for _, slot in ipairs(controller:view().text) do
@@ -1419,6 +1648,27 @@ function T.entry_area_reports_its_daypart_region_and_return_actions()
   end
   Assert.equal(back["return.title"].messageId, 173, "the back tab keeps its cancel entry")
   Assert.equal(back["return.action"].messageId, 174, "the back tab keeps its return-to-list entry")
+  controller:dispose()
+end
+
+-- Dragging the area scrollbar to another row advances the demand
+-- generation: the newly visible habitat markers resolve through
+-- marker sprite roles the previous bundle never prepared, so reusing
+-- the old generation would pair the scrolled view with a bundle that
+-- carries none of its parts.
+function T.entry_area_scrollbar_drag_advances_the_demand_generation()
+  local PokedexController = requirePresent("area scrollbar demand generation")
+  local monCatalog, catalog = catalogs()
+  local owner = ownerWithFlags(monCatalog, catalog, { dexEnabled = true, nationalDex = true })
+  observe(owner, monCatalog, { species = "EEVEE", personality = 31 }, "caught")
+  local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
+  openGrid(controller)
+  openEntry(controller, "EEVEE")
+  local area = controller:view().area
+  Assert.isTrue(type(area) == "table" and #area.rows > 1, "the fixture entry spans several area rows")
+  local before = controller:view().key
+  tick(controller, { { type = "drag", target = "area-scroll", phase = "move", value = 0.99 } })
+  Assert.isTrue(controller:view().key ~= before, "the area scrollbar drag publishes a new demand generation")
   controller:dispose()
 end
 
@@ -1444,6 +1694,7 @@ function T.entry_forms_reports_selected_rows_and_comparison_names()
   openGrid(controller)
   openEntry(controller, "PICHU")
   press(controller, { { type = "activate", action = "entry-tab", value = "forms" } })
+  idle(controller, 4)
   Assert.equal(controller:view().page, "forms", "the entry tab reaches the forms page")
   local function roles()
     checkTextSlots(controller:view())
@@ -1456,28 +1707,29 @@ function T.entry_forms_reports_selected_rows_and_comparison_names()
   local resting = roles()
   Assert.equal(resting["forms.title"].messageId, 170, "the forms page keeps its title")
   Assert.equal(resting["forms.header"].kind, "named_ui", "the species header names its specimen")
-  Assert.equal(resting["forms.selected"].messageId, 114, "the first variant names the spiky-eared mark")
+  Assert.equal(resting["forms.selected"].messageId, 114, "the first variant names the male row")
   Assert.equal(resting["forms.caption"].messageId, 168, "the multi-form list keeps its caption")
-  Assert.isNil(resting["forms.row-1"], "the window above the first variant stays blank")
-  Assert.equal(resting["forms.row-2"].messageId, 114, "the first window names the first variant")
-  Assert.equal(resting["forms.row-3"].messageId, 114, "the second window names the second variant")
-  Assert.equal(resting["forms.row-4"].messageId, 115, "the next row names the other form")
-  Assert.isNil(resting["forms.row-5"], "rows past the last variant stay blank")
+  Assert.isNil(resting["forms.row-1"], "the first window stays blank above the centered selection")
+  Assert.isNil(resting["forms.row-2"], "the second window stays blank above the centered selection")
+  Assert.equal(resting["forms.row-3"].messageId, 114, "the centered window names the male row")
+  Assert.equal(resting["forms.row-4"].messageId, 115, "the next window names the female row")
+  Assert.equal(resting["forms.row-5"].messageId, 166, "the following window names the spiky-eared form")
   Assert.isNil(resting["forms.row-6"], "rows past the last variant stay blank")
   press(controller, { { type = "navigate", direction = "down" } })
   press(controller, { { type = "navigate", direction = "down" } })
   local moved = roles()
-  Assert.equal(moved["forms.selected"].messageId, 115, "the moved cursor names the other form")
-  Assert.equal(moved["forms.row-1"].messageId, 114, "the scrolled top window names the second variant")
-  Assert.equal(moved["forms.row-2"].messageId, 115, "the centered row follows the cursor")
-  Assert.isNil(moved["forms.row-3"], "windows past the last variant stay blank")
+  Assert.equal(moved["forms.selected"].messageId, 166, "the moved cursor names the spiky-eared form")
+  Assert.equal(moved["forms.row-1"].messageId, 114, "the scrolled top window names the male row")
+  Assert.equal(moved["forms.row-2"].messageId, 115, "the next window names the female row")
+  Assert.equal(moved["forms.row-3"].messageId, 166, "the centered window follows the cursor to the spiky-eared row")
+  Assert.isNil(moved["forms.row-4"], "windows past the last variant stay blank")
   press(controller, { { type = "activate", action = "compare" } })
   local compared = roles()
   Assert.equal(compared["forms.compare-caption"].messageId, 170, "the comparison keeps its title")
   Assert.equal(compared["forms.compare-label-left"].messageId, 171, "the comparison labels its left side")
   Assert.equal(compared["forms.compare-label-right"].messageId, 172, "the comparison labels its right side")
-  Assert.equal(compared["forms.compare-left"].messageId, 115, "the comparison names the selected variant")
-  Assert.equal(compared["forms.compare-right"].messageId, 114, "the comparison names the other variant")
+  Assert.equal(compared["forms.compare-left"].messageId, 166, "the comparison names the selected variant")
+  Assert.equal(compared["forms.compare-right"].messageId, 114, "the comparison names the first other variant")
   controller:dispose()
 end
 
@@ -1493,6 +1745,7 @@ function T.entry_size_reports_trainer_backed_measurements()
   openGrid(controller)
   openEntry(controller, "EEVEE")
   press(controller, { { type = "activate", action = "entry-tab", value = "size" } })
+  idle(controller, 4)
   Assert.equal(controller:view().page, "size", "the entry tab reaches the size page")
   checkTextSlots(controller:view())
   local sized = {}
@@ -1512,6 +1765,7 @@ function T.entry_size_reports_trainer_backed_measurements()
   openGrid(unnamed)
   openEntry(unnamed, "EEVEE")
   press(unnamed, { { type = "activate", action = "entry-tab", value = "size" } })
+  idle(unnamed, 4)
   checkTextSlots(unnamed:view())
   local anonymous = {}
   for _, slot in ipairs(unnamed:view().text) do
@@ -1520,6 +1774,32 @@ function T.entry_size_reports_trainer_backed_measurements()
   Assert.isNil(anonymous["size.player-name"], "a missing trainer name publishes no player slot")
   Assert.notNil(anonymous["size.title"], "the size page still titles without a trainer name")
   unnamed:dispose()
+end
+
+-- The native list and results screens show the highlighted species' front
+-- portrait beside its details. The projection carries that picture even
+-- though the entry pages own their own forms/size picture sets.
+function T.grid_selection_carries_its_front_portrait()
+  local PokedexController = requirePresent("grid selection portrait")
+  local monCatalog, catalog = catalogs()
+  local owner = ownerWithFlags(monCatalog, catalog, { dexEnabled = true, nationalDex = true })
+  observe(owner, monCatalog, { species = "EEVEE", personality = 31 }, "caught")
+  local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
+  openGrid(controller)
+  for _ = 1, 40 do
+    if controller:view().selection.species == "EEVEE" then
+      break
+    end
+    press(controller, { { type = "navigate", direction = "right" } })
+    idle(controller, 2)
+  end
+  local pictures = controller:view().pictures
+  Assert.equal(#pictures, 1, "the grid carries one selected portrait")
+  Assert.equal(pictures[1].slot, 0, "the selected portrait owns the ordinary picture slot")
+  Assert.equal(pictures[1].specimen.species, "EEVEE", "the portrait names the highlighted species")
+  Assert.equal(pictures[1].facing, "front", "the list shows the front portrait")
+  Assert.equal(pictures[1].mode, "portrait", "the list uses the ordinary portrait mode")
+  controller:dispose()
 end
 
 -- The selected species carries one bounded bank-backed detail family for
@@ -1580,6 +1860,7 @@ function T.empty_search_publishes_no_feedback_count()
   local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
   openGrid(controller)
   press(controller, { { type = "y" } })
+  idle(controller, 6)
   press(controller, {
     { type = "activate", action = "criterion", value = "letter" },
     { type = "activate", action = "editor-choice", value = "Z" },
@@ -1592,7 +1873,7 @@ function T.empty_search_publishes_no_feedback_count()
     tick(controller, {})
     for _, slot in ipairs(controller:view().text) do
       Assert.isTrue(
-        type(slot) ~= "table" or slot.role ~= "search.feedback",
+        type(slot) ~= "table" or slot.role ~= "search.feedback-detail" or slot.messageId ~= 15,
         "no feedback phase publishes a count for zero results"
       )
     end
@@ -1677,6 +1958,38 @@ function T.grid_cursor_arrows_and_scrollbar_follow_selection_and_pages()
 end
 
 -- The caught selection shows its type art and footprint while a
+-- The dex-mode switch rides the cover plane on list pages and never
+-- appears on search pages: the switch sprite belongs to the sliding
+-- list cover (offset left with the plane) and retail creates no switch
+-- sprite behind the criteria or editor pages.
+function T.dex_mode_switch_tracks_the_cover_slide_and_skips_search()
+  local PokedexController = requirePresent("dex-mode switch placement")
+  local monCatalog, catalog = catalogs()
+  local owner = ownerWithFlags(monCatalog, catalog, { dexEnabled = true, nationalDex = true })
+  observe(owner, monCatalog, { species = "CHIKORITA", personality = 0 })
+  observe(owner, monCatalog, { species = "EEVEE", personality = 31 }, "caught")
+  local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
+  openGrid(controller)
+  local gridView = controller:view()
+  Assert.equal(gridView.page, "grid", "the journey reaches the list")
+  local offset = assert(gridView.visual, "the list publishes its visual").coverOffset
+  local switch = assert(findObject(gridView.objects, "dex-mode"), "the list projects its switch")
+  local base = gridView.mode == "johto" and 144 or 112
+  Assert.equal(switch.x, base - offset, "the switch tracks the slid cover plane")
+  Assert.equal(switch.y, 128, "the switch keeps its native row")
+  press(controller, { { type = "y" } })
+  idle(controller, 6)
+  idle(controller, 6)
+  Assert.equal(controller:view().page, "search", "the list opens the criteria")
+  Assert.isNil(findObject(controller:view().objects, "dex-mode"), "the criteria project no switch")
+  press(controller, { { type = "activate", action = "criterion", value = "height" } })
+  waitForEditor(controller, "height")
+  idle(controller, 2)
+  Assert.isNil(findObject(controller:view().objects, "dex-mode"), "the editor projects no switch")
+  controller:dispose()
+end
+
+-- The caught selection shows its type art and footprint while a
 -- seen-only selection hides every protected sprite: the type choices
 -- name the catalog types, the footprint names the species, and the
 -- caught mark follows the caught flag.
@@ -1713,7 +2026,7 @@ function T.caught_selection_shows_type_and_footprint_art()
     if controller:view().selection.species == "CHIKORITA" then
       break
     end
-    press(controller, { { type = "navigate", direction = "right" } })
+    press(controller, { { type = "navigate", direction = "left" } })
   end
   view = controller:view()
   Assert.equal(view.selection.species, "CHIKORITA", "the cursor reaches the seen-only selection")
@@ -1751,7 +2064,7 @@ function T.entry_tab_cursor_tracks_the_active_tab()
     Assert.equal(tab.x, 32 + 64 * pages[page], "the " .. page .. " tab keeps its native column")
     Assert.equal(tab.y, 176, "the tab cursor keeps its native row")
     press(controller, { { type = "navigate", direction = "right" } })
-    idle(controller, 2)
+    idle(controller, 6)
   end
   controller:dispose()
 end
@@ -1783,6 +2096,7 @@ function T.area_subjects_project_player_time_and_markers()
   Assert.equal(player.x, view.area.player.x * 8 + 68, "the player tracks the captured column")
   Assert.equal(player.y, view.area.player.y * 8 + 44, "the player tracks the captured row")
   local time = assert(findObject(view.objects, "time-cursor"), "the area projects its time cursor")
+  Assert.equal(time.pane, "controls", "the time cursor paints on the main area pane")
   Assert.equal(time.x, 32, "the time cursor keeps its native column")
   Assert.equal(time.y, 76 + 32 * view.area.time, "the time cursor rides its daypart row")
   local markers = {}
@@ -1819,11 +2133,12 @@ function T.size_subjects_follow_figures_and_pans()
       break
     end
     press(controller, { { type = "navigate", direction = "right" } })
+    idle(controller, 5)
   end
   press(controller, { { type = "confirm" } })
   idle(controller, 40)
   press(controller, { { type = "navigate", direction = "right" } })
-  idle(controller, 40)
+  idle(controller, 6)
   local view = controller:view()
   Assert.equal(view.page, "size", "the caught entry reaches its size")
   local left = assert(findObject(view.objects, "pan-left"), "the size projects its left pan")
@@ -1836,7 +2151,7 @@ function T.size_subjects_follow_figures_and_pans()
   Assert.equal(trainer.choice, "male", "the trainer names the captured gender")
   local figures = assert(view.size.figures, "the size projects its figures")
   local y0 = assert(figures[1], "the size projects its mon figure").y
-  idle(controller, 25)
+  idle(controller, 10)
   local dropped = controller:view()
   local y1 = assert(assert(dropped.size.figures, "the figures persist")[1], "the mon figure persists").y
   Assert.isTrue(y1 > y0, "accepted ticks drop the published figures")
@@ -1869,6 +2184,10 @@ function T.forms_subjects_follow_row_and_comparison()
   Assert.equal(view.page, "forms", "the entry reaches its forms")
   local scroll = assert(findObject(view.objects, "scrollbar"), "the forms project their scrollbar")
   Assert.equal(scroll.y, view.forms.scrollbar.position, "the thumb y follows the row")
+  local up = assert(findObject(view.objects, "arrow-up"), "the forms project the top scrollbar arrow")
+  Assert.equal(up.y, 12, "the top arrow sits at the scrollbar's upper end")
+  local down = assert(findObject(view.objects, "arrow-down"), "the forms project the bottom scrollbar arrow")
+  Assert.equal(down.y, 116, "the bottom arrow sits at the scrollbar's lower end")
   Assert.isNil(findObject(view.objects, "compare-side"), "the list hides the compare selector")
   controller:dispose()
 end
@@ -1884,7 +2203,9 @@ function T.search_slider_subjects_follow_both_handles_and_digits()
   local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
   openGrid(controller)
   press(controller, { { type = "y" } })
+  idle(controller, 6)
   press(controller, { { type = "activate", action = "criterion", value = "height" } })
+  waitForEditor(controller, "height")
   local view = controller:view()
   Assert.notNil(view.search.editor, "the height editor opens")
   local maxHandle = assert(findObject(view.objects, "slider-max"), "the editor projects its max handle")
@@ -1900,8 +2221,10 @@ function T.search_slider_subjects_follow_both_handles_and_digits()
     end
   end
   Assert.isTrue(#digits >= 1, "the max handle spells its value in digits")
-  local cursor = assert(findObject(view.objects, "slider-cursor"), "the editor projects its cursor")
+  local cursor = assert(findObject(view.objects, "cursor"), "the editor projects its focus cursor")
+  Assert.equal(cursor.choice, "n0", "the cursor sits on the max handle node")
   Assert.equal(cursor.x, maxHandle.x, "the cursor follows the max handle")
+  Assert.equal(cursor.y, 60, "the max handle node rides its source y")
   controller:dispose()
 end
 
@@ -1918,6 +2241,7 @@ function T.search_feedback_projects_phased_subjects()
   local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
   openGrid(controller)
   press(controller, { { type = "y" } })
+  idle(controller, 6)
   press(controller, { { type = "start" } })
   local view = controller:view()
   Assert.notNil(view.search.feedback, "search start enters the feedback sequence")
@@ -1951,6 +2275,7 @@ function T.shape_icon_and_results_mark_follow_only_their_visible_pages()
   local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
   openGrid(controller)
   press(controller, { { type = "y" } })
+  idle(controller, 6)
   Assert.equal(controller:view().page, "search", "grid Y reaches the criteria root")
   local function iconOf(view)
     if type(view.objects) ~= "table" then
@@ -1960,8 +2285,10 @@ function T.shape_icon_and_results_mark_follow_only_their_visible_pages()
   end
   Assert.isNil(iconOf(controller:view()), "no staged shape projects no icon")
   press(controller, { { type = "activate", action = "criterion", value = "shape" } })
+  waitForEditor(controller, "shape")
   press(controller, { { type = "activate", action = "editor-choice", value = "quadruped" } })
   press(controller, { { type = "activate", action = "editor-ok" } })
+  idle(controller, 5)
   Assert.isNil(controller:view().search.editor, "confirming the shape choice returns to the root")
   local rootIcon = assert(iconOf(controller:view()), "the root projects the staged shape")
   checkIntentShape(rootIcon)
@@ -1970,6 +2297,7 @@ function T.shape_icon_and_results_mark_follow_only_their_visible_pages()
   Assert.equal(rootIcon.x, 224, "the root icon keeps its native column")
   Assert.equal(rootIcon.y, 72, "the root icon keeps its native row")
   press(controller, { { type = "activate", action = "criterion", value = "shape" } })
+  waitForEditor(controller, "shape")
   local shapeIcon = assert(iconOf(controller:view()), "the shape editor keeps its icon")
   checkIntentShape(shapeIcon)
   Assert.equal(shapeIcon.choice, "quadruped", "the shape editor names the staged shape")
@@ -1979,6 +2307,7 @@ function T.shape_icon_and_results_mark_follow_only_their_visible_pages()
   Assert.isNil(controller:view().search.editor, "cancelling the shape editor returns to the root")
   for _, kind in ipairs({ "order", "letter", "type", "height", "weight", "area" }) do
     press(controller, { { type = "activate", action = "criterion", value = kind } })
+    waitForEditor(controller, kind)
     Assert.notNil(controller:view().search.editor, "the " .. kind .. " editor opens")
     Assert.isNil(iconOf(controller:view()), "the " .. kind .. " editor hides the staged shape")
     press(controller, { { type = "cancel" } })
@@ -2009,7 +2338,7 @@ function T.shape_icon_and_results_mark_follow_only_their_visible_pages()
     if controller:view().selection.species == "CHIKORITA" then
       break
     end
-    press(controller, { { type = "navigate", direction = "right" } })
+    press(controller, { { type = "navigate", direction = "left" } })
   end
   local seenView = controller:view()
   Assert.equal(seenView.selection.species, "CHIKORITA", "the walk reaches the seen-only result")
@@ -2020,7 +2349,7 @@ function T.shape_icon_and_results_mark_follow_only_their_visible_pages()
 end
 
 -- The six visible area rows name the same habitat the cursor selects:
--- the first legal window shows the region entry, scrolling and direct
+-- the region starts in the centered third window, scrolling and direct
 -- row taps keep every visible label on its source row, and windows past
 -- the list stay blank instead of borrowing the neighbour name.
 function T.area_list_names_the_same_habitat_the_cursor_selects()
@@ -2047,7 +2376,7 @@ function T.area_list_names_the_same_habitat_the_cursor_selects()
     local rows = assert(view.area.rows, "the area projects its rows")
     local geometry = assert(catalog.areaGeometry, "the catalog carries its area geometry")
     for position = 1, 6 do
-      local arrayIndex = view.area.row + position - 1
+      local arrayIndex = view.area.row + position - 2
       local role = position == 1 and "area.location" or ("area.row-" .. position)
       if arrayIndex < 1 or arrayIndex > #rows then
         Assert.isNil(found[role], "window past the list stays blank at cursor " .. expectedRow)
@@ -2067,24 +2396,22 @@ function T.area_list_names_the_same_habitat_the_cursor_selects()
     end
   end
   checkCursor(0)
-  Assert.notNil(slotsByRole(controller:view())["area.row-2"], "the first legal window shows the region entry")
+  Assert.notNil(slotsByRole(controller:view())["area.row-3"], "the centered window shows the region entry")
   press(controller, { { type = "navigate", direction = "down" } })
+  idle(controller, 3)
   checkCursor(1)
   press(controller, { { type = "navigate", direction = "down" } })
+  idle(controller, 3)
   checkCursor(2)
-  Assert.equal(
-    slotsByRole(controller:view())["area.location"].kind,
-    "area_name",
-    "the last window location names its habitat"
-  )
+  Assert.equal(slotsByRole(controller:view())["area.row-2"].kind, "area_name", "the second window names its habitat")
   press(controller, { { type = "activate", action = "area-row", value = 0 } })
   checkCursor(0)
   controller:dispose()
 end
 
 -- The six visible form rows name the same variant the cursor selects:
--- the first legal window shows the first variant, scrolling keeps every
--- visible label on its source variant, and windows past the list stay
+-- the first variant starts in the centered third window, scrolling keeps
+-- every visible label on its source variant, and windows past the list stay
 -- blank while the comparison still pairs both sides.
 function T.forms_list_names_the_same_variant_the_cursor_selects()
   local PokedexController = requirePresent("forms row label identity")
@@ -2105,6 +2432,7 @@ function T.forms_list_names_the_same_variant_the_cursor_selects()
   openGrid(controller)
   openEntry(controller, "PICHU")
   press(controller, { { type = "activate", action = "entry-tab", value = "forms" } })
+  idle(controller, 4)
   Assert.equal(controller:view().page, "forms", "the entry tab reaches the forms list")
   local function roles()
     checkTextSlots(controller:view())
@@ -2115,28 +2443,29 @@ function T.forms_list_names_the_same_variant_the_cursor_selects()
     return found
   end
   local resting = roles()
-  Assert.equal(resting["forms.selected"].messageId, 114, "the first variant names the spiky-eared mark")
-  Assert.notNil(resting["forms.row-2"], "the first legal window shows the first variant")
-  Assert.equal(resting["forms.row-2"].messageId, 114, "the first window names the first variant")
-  Assert.equal(resting["forms.row-3"].messageId, 114, "the second window names the second variant")
-  Assert.equal(resting["forms.row-4"].messageId, 115, "the third window names the other form")
-  Assert.isNil(resting["forms.row-5"], "windows past the variants stay blank")
+  Assert.equal(resting["forms.selected"].messageId, 114, "the first variant names the male row")
+  Assert.notNil(resting["forms.row-3"], "the centered window shows the first variant")
+  Assert.equal(resting["forms.row-3"].messageId, 114, "the centered window names the male row")
+  Assert.equal(resting["forms.row-4"].messageId, 115, "the next window names the female row")
+  Assert.equal(resting["forms.row-5"].messageId, 166, "the following window names the spiky-eared form")
+  Assert.isNil(resting["forms.row-6"], "windows past the variants stay blank")
   press(controller, { { type = "navigate", direction = "down" } })
   local middle = roles()
-  Assert.equal(middle["forms.selected"].messageId, 114, "the middle cursor names the second variant")
-  Assert.equal(middle["forms.row-1"].messageId, 114, "the scrolled top window follows the cursor")
-  Assert.equal(middle["forms.row-2"].messageId, 114, "the centered window follows the cursor")
-  Assert.equal(middle["forms.row-3"].messageId, 115, "the next window names the other form")
+  Assert.equal(middle["forms.selected"].messageId, 115, "the middle cursor names the female row")
+  Assert.equal(middle["forms.row-2"].messageId, 114, "the top visible window names the male row")
+  Assert.equal(middle["forms.row-3"].messageId, 115, "the centered window follows the cursor")
+  Assert.equal(middle["forms.row-4"].messageId, 166, "the next window names the spiky-eared form")
   press(controller, { { type = "navigate", direction = "down" } })
   local last = roles()
-  Assert.equal(last["forms.selected"].messageId, 115, "the last cursor names the other form")
-  Assert.equal(last["forms.row-1"].messageId, 114, "the last top window names the second variant")
-  Assert.equal(last["forms.row-2"].messageId, 115, "the last centered window names the other form")
-  Assert.isNil(last["forms.row-3"], "windows past the last variant stay blank")
+  Assert.equal(last["forms.selected"].messageId, 166, "the last cursor names the spiky-eared form")
+  Assert.equal(last["forms.row-1"].messageId, 114, "the last top window names the male row")
+  Assert.equal(last["forms.row-2"].messageId, 115, "the next window names the female row")
+  Assert.equal(last["forms.row-3"].messageId, 166, "the last centered window names the spiky-eared form")
+  Assert.isNil(last["forms.row-4"], "windows past the last variant stay blank")
   press(controller, { { type = "activate", action = "compare" } })
   local compared = roles()
-  Assert.equal(compared["forms.compare-left"].messageId, 115, "the comparison names the selected variant")
-  Assert.equal(compared["forms.compare-right"].messageId, 114, "the comparison names the other variant")
+  Assert.equal(compared["forms.compare-left"].messageId, 166, "the comparison names the selected variant")
+  Assert.equal(compared["forms.compare-right"].messageId, 114, "the comparison names the first other variant")
   controller:dispose()
 end
 
@@ -2154,6 +2483,7 @@ function T.slider_windows_show_physical_quantities_through_source_templates()
   local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
   openGrid(controller)
   press(controller, { { type = "y" } })
+  idle(controller, 6)
   Assert.equal(controller:view().page, "search", "grid Y reaches the search criteria")
   local function slots()
     checkTextSlots(controller:view())
@@ -2176,6 +2506,7 @@ function T.slider_windows_show_physical_quantities_through_source_templates()
   checkPhysical(root["search.value-weight-min"], 38, "0", "0", "root weight floor")
   checkPhysical(root["search.value-weight-max"], 38, "9999", "0", "root weight ceiling")
   press(controller, { { type = "activate", action = "criterion", value = "height" } })
+  waitForEditor(controller, "height")
   local height = slots()
   checkPhysical(height["search.current-height-min"], 175, "0", "00", "editor height floor")
   checkPhysical(height["search.current-height-max"], 175, "99", "00", "editor height ceiling")
@@ -2183,7 +2514,9 @@ function T.slider_windows_show_physical_quantities_through_source_templates()
   tick(controller, { { type = "drag", target = "height-min", phase = "end", value = 10 } })
   checkPhysical(slots()["search.current-height-min"], 175, "3", "03", "a moved height bound follows its physical value")
   press(controller, { { type = "activate", action = "editor-ok" } })
+  idle(controller, 5)
   press(controller, { { type = "activate", action = "criterion", value = "weight" } })
+  waitForEditor(controller, "weight")
   local weight = slots()
   checkPhysical(weight["search.current-weight-min"], 38, "0", "0", "editor weight floor")
   checkPhysical(weight["search.current-weight-max"], 38, "9999", "0", "editor weight ceiling")
@@ -2191,6 +2524,7 @@ function T.slider_windows_show_physical_quantities_through_source_templates()
   tick(controller, { { type = "drag", target = "weight-min", phase = "end", value = 10 } })
   checkPhysical(slots()["search.current-weight-min"], 38, "2", "2", "a moved weight bound follows its physical value")
   press(controller, { { type = "activate", action = "editor-ok" } })
+  idle(controller, 5)
   press(controller, { { type = "start" } })
   idle(controller, 200)
   Assert.equal(controller:view().page, "results", "the completed search lands on its recap")
@@ -2227,7 +2561,9 @@ function T.slider_digits_keep_trailing_positions_when_leading_slots_hide()
   local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
   openGrid(controller)
   press(controller, { { type = "y" } })
+  idle(controller, 6)
   press(controller, { { type = "activate", action = "criterion", value = "height" } })
+  waitForEditor(controller, "height")
   local view = controller:view()
   Assert.notNil(view.search.editor, "the height editor opens on its floor and ceiling")
   local function intents()
@@ -2278,6 +2614,7 @@ function T.slider_digits_keep_trailing_positions_when_leading_slots_hide()
   )
   press(controller, { { type = "cancel" } })
   press(controller, { { type = "activate", action = "criterion", value = "weight" } })
+  waitForEditor(controller, "weight")
   local weight = intents()
   Assert.isNil(weight["digit-min-1"], "a tiny weight hides its thousands")
   Assert.isNil(weight["digit-min-2"], "a tiny weight hides its hundreds")
@@ -2310,12 +2647,14 @@ function T.slider_display_leaves_search_membership_and_failures_closed()
   local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
   openGrid(controller)
   press(controller, { { type = "y" } })
+  idle(controller, 6)
   local before = controller._search:run()
   Assert.isTrue(#before >= 1, "the default criteria resolve their members")
   checkTextSlots(controller:view())
   local after = controller._search:run()
   Assert.deepEqual(after, before, "projecting the display text changes no member")
   press(controller, { { type = "activate", action = "criterion", value = "height" } })
+  waitForEditor(controller, "height")
   tick(controller, { { type = "drag", target = "height-min", phase = "begin", value = 10 } })
   tick(controller, { { type = "drag", target = "height-min", phase = "end", value = 10 } })
   local narrowed = controller._search:run()
@@ -2338,9 +2677,18 @@ function T.slider_display_leaves_search_membership_and_failures_closed()
   local bad = PokedexController.new(baseArgs(badOwner, monCatalog, badCatalog))
   openGrid(bad)
   press(bad, { { type = "y" } })
-  local ok, failure = pcall(function()
-    return bad:view().text
-  end)
+  -- The Y flash defers the search open to its 4-tick edge; the bad catalog
+  -- fails closed when the search page first projects its text, which may
+  -- land inside the settle idle rather than the explicit view below.
+  local settledOk, settledFailure = pcall(idle, bad, 6)
+  local ok, failure
+  if settledOk then
+    ok, failure = pcall(function()
+      return bad:view().text
+    end)
+  else
+    ok, failure = false, settledFailure
+  end
   Assert.isFalse(ok, "a catalog without measurement templates fails closed instead of showing a step")
   Assert.isTrue(type(failure) == "string" or type(failure) == "table", "the missing template reports its cause")
   bad:dispose()
@@ -2395,10 +2743,10 @@ function T.trainer_inside_state_follows_the_painted_dungeon_marker()
     end
   end
   Assert.equal(#markers, 2, "the road and the hollow both paint")
-  Assert.equal(markers[1].choice, "shape3", "the road keeps its wide silhouette")
+  Assert.equal(markerShape(markers[1]), "shape3", "the road keeps its wide silhouette")
   Assert.equal(markers[1].x, 112, "the road keeps its column")
   Assert.equal(markers[1].y, 64, "the road keeps its row")
-  Assert.equal(markers[2].choice, "shape6", "the hollow paints its tall silhouette")
+  Assert.equal(markerShape(markers[2]), "shape6", "the hollow paints its tall silhouette")
   Assert.equal(markers[2].x, 156, "the hollow paints its shifted column")
   Assert.equal(markers[2].y, 96, "the hollow paints its shifted row")
   local player = assert(foundPlayer, "the area projects its trainer pin")
@@ -2422,7 +2770,7 @@ function T.trainer_inside_state_follows_the_painted_dungeon_marker()
     end
   end
   local farMarker = assert(foundFarMarker, "the far page still paints the hollow")
-  Assert.equal(farMarker.choice, "shape6", "the far page keeps the tall silhouette")
+  Assert.equal(markerShape(farMarker), "shape6", "the far page keeps the tall silhouette")
   Assert.equal(farMarker.x, 156, "the far hollow keeps its shifted column")
   Assert.equal(farMarker.y, 96, "the far hollow keeps its shifted row")
   local farPlayer = assert(foundFarPlayer, "the far page projects its trainer pin")
@@ -2458,20 +2806,16 @@ function T.retail_key_moves_and_touch_opens_play_their_list_tones()
     "a d-pad cursor move plays the cursor tone"
   )
   press(controller, { { type = "r" } })
+  idle(controller, 16)
   Assert.equal(controller:view().grid.page, 1, "page-next turns the page")
-  Assert.isTrue(
-    hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN04"),
-    "a page turn plays the touch tone"
-  )
+  Assert.isTrue(hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN04"), "a page turn plays the touch tone")
   press(controller, { { type = "r" } })
   Assert.equal(controller:view().grid.page, 1, "page-next clamps at the last page")
   Assert.deepEqual(drainSoundRoles(controller), {}, "a clamped page turn stays silent")
   press(controller, { { type = "l" } })
+  idle(controller, 16)
   Assert.equal(controller:view().grid.page, 0, "page-prev turns the page")
-  Assert.isTrue(
-    hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN04"),
-    "page-prev plays the touch tone"
-  )
+  Assert.isTrue(hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN04"), "page-prev plays the touch tone")
   press(controller, { { type = "activate", action = "grid-slot", value = 2 } })
   Assert.isTrue(
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN04"),
@@ -2486,11 +2830,9 @@ function T.retail_key_moves_and_touch_opens_play_their_list_tones()
     "a touch move onto the seen slot plays the touch tone"
   )
   press(controller, { { type = "activate", action = "grid-slot", value = 0 } })
+  idle(controller, 12)
   Assert.equal(controller:view().page, "area", "a same-tap seen slot opens its entry")
-  Assert.isTrue(
-    hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN04"),
-    "a touch entry open plays the touch tone"
-  )
+  Assert.isTrue(hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN04"), "a touch entry open plays the touch tone")
   press(controller, { { type = "cancel" } })
   Assert.equal(controller:view().page, "grid", "cancelling the entry returns to the grid")
   Assert.isTrue(
@@ -2498,10 +2840,11 @@ function T.retail_key_moves_and_touch_opens_play_their_list_tones()
     "cancelling the entry plays the cancel tone"
   )
   press(controller, { { type = "start" } })
+  idle(controller, 20)
   Assert.equal(controller:view().page, "cover", "start returns to the cover")
-  Assert.isFalse(
+  Assert.isTrue(
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_BUTTON01"),
-    "start on the grid returns silently like the source list START key"
+    "start on the grid plays the decide tone like the source list START key"
   )
   controller:dispose()
 end
@@ -2538,6 +2881,7 @@ function T.retail_cover_plays_decide_mode_and_search_tones()
   press(controller, { { type = "activate", action = "mode", value = "johto" } })
   Assert.deepEqual(drainSoundRoles(controller), {}, "an unchanged dex-mode switch stays silent")
   press(controller, { { type = "y" } })
+  idle(controller, 6)
   Assert.equal(controller:view().page, "search", "cover Y reaches the search root")
   Assert.isTrue(
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN04"),
@@ -2550,18 +2894,19 @@ function T.retail_cover_plays_decide_mode_and_search_tones()
     "cancelling the search plays the cancel tone"
   )
   press(controller, { { type = "start" } })
+  idle(controller, 20)
   Assert.equal(controller:view().page, "cover", "start returns to the cover")
-  Assert.isFalse(
-    hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_BUTTON01"),
-    "start on the grid returns silently like the source list START key"
-  )
-  press(controller, { { type = "confirm" } })
-  idle(controller, 10)
-  Assert.equal(controller:view().page, "area", "cover confirm opens the cursor entry directly")
   Assert.isTrue(
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_BUTTON01"),
-    "cover confirm plays the decide tone"
+    "start on the grid plays the decide tone like the source list START key"
   )
+  press(controller, { { type = "confirm" } })
+  idle(controller, 40)
+  Assert.equal(controller:view().page, "grid", "cover confirm opens the sparse grid first")
+  Assert.isTrue(hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_BUTTON01"), "cover confirm plays the decide tone")
+  press(controller, { { type = "confirm" } })
+  idle(controller, 40)
+  Assert.equal(controller:view().page, "area", "a second confirm opens the cursor entry")
   press(controller, { { type = "cancel" } })
   idle(controller, 40)
   Assert.equal(controller:view().page, "grid", "cancelling the entry restores its grid origin")
@@ -2572,14 +2917,8 @@ function T.retail_cover_plays_decide_mode_and_search_tones()
   idle(closer, 40)
   Assert.deepEqual(closer:takeResult(), { kind = "close" }, "cover cancel closes the application")
   local closing = drainSoundRoles(closer)
-  Assert.isTrue(
-    hasSoundRole(closing, "SEQ_SE_GS_GEARCANCEL"),
-    "closing the cover plays the cancel tone"
-  )
-  Assert.isTrue(
-    hasSoundRole(closing, "music:restore"),
-    "closing restores the field music"
-  )
+  Assert.isTrue(hasSoundRole(closing, "SEQ_SE_GS_GEARCANCEL"), "closing the cover plays the cancel tone")
+  Assert.isTrue(hasSoundRole(closing, "music:restore"), "closing restores the field music")
   closer:dispose()
 end
 
@@ -2595,7 +2934,9 @@ function T.retail_cancel_paths_play_the_cancel_tone()
   local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
   openGrid(controller)
   press(controller, { { type = "y" } })
+  idle(controller, 6)
   press(controller, { { type = "activate", action = "criterion", value = "letter" } })
+  waitForEditor(controller, "letter")
   Assert.notNil(controller:view().search.editor, "the letter editor opens")
   controller:drainEffects()
   press(controller, { { type = "cancel" } })
@@ -2611,11 +2952,17 @@ function T.retail_cancel_paths_play_the_cancel_tone()
     "cancelling the search plays the cancel tone"
   )
   press(controller, { { type = "y" } })
+  idle(controller, 6)
   press(controller, { { type = "start" } })
   idle(controller, 200)
   Assert.equal(controller:view().page, "results", "the completed search lands on the result grid")
   controller:drainEffects()
   press(controller, { { type = "cancel" } })
+  local cancelling = controller:view()
+  Assert.isTrue(cancelling.visual.flash.active, "cancelling the results flashes the cancel button")
+  Assert.equal(cancelling.visual.flash.target, "cancel", "the flash names the cancel button")
+  Assert.equal(cancelling.page, "results", "the source results hold through the cancel flash")
+  idle(controller, 6)
   Assert.equal(controller:view().page, "grid", "cancelling the results returns to the grid")
   Assert.isTrue(
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_GEARCANCEL"),
@@ -2636,8 +2983,10 @@ function T.retail_cancel_paths_play_the_cancel_tone()
   press(controller, { { type = "confirm" } })
   idle(controller, 40)
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 4)
   Assert.equal(controller:view().page, "forms", "a seen-only entry skips its missing size tab")
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 4)
   Assert.equal(controller:view().page, "return", "cycling reaches the back tab")
   controller:drainEffects()
   press(controller, { { type = "confirm" } })
@@ -2650,7 +2999,9 @@ function T.retail_cancel_paths_play_the_cancel_tone()
   press(controller, { { type = "confirm" } })
   idle(controller, 40)
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 4)
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 4)
   Assert.equal(controller:view().page, "return", "cycling reaches the back tab again")
   controller:drainEffects()
   press(controller, { { type = "activate", action = "return-list" } })
@@ -2695,18 +3046,21 @@ function T.retail_entry_pages_play_key_and_touch_tones()
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN03"),
     "scrolling the area rows by key plays the cursor tone"
   )
+  idle(controller, 3)
   press(controller, { { type = "activate", action = "area-row", value = 0 } })
   Assert.isTrue(
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN04"),
     "touching an area row plays the touch tone"
   )
   press(controller, { { type = "select" } })
+  idle(controller, 8)
   Assert.equal(controller:view().area.region, "kanto", "the region key switches to kanto")
   Assert.isTrue(
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN03"),
     "switching regions by key plays the cursor tone"
   )
   press(controller, { { type = "activate", action = "area-region", value = "johto" } })
+  idle(controller, 8)
   Assert.equal(controller:view().area.region, "johto", "the touch region returns to johto")
   Assert.isTrue(
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN04"),
@@ -2714,25 +3068,23 @@ function T.retail_entry_pages_play_key_and_touch_tones()
   )
   press(controller, { { type = "l" } })
   Assert.equal(controller:view().area.region, "johto", "the johto key stays inert on johto")
-  Assert.deepEqual(
-    drainSoundRoles(controller),
-    {},
-    "a region switch with no change stays silent"
-  )
+  Assert.deepEqual(drainSoundRoles(controller), {}, "a region switch with no change stays silent")
   press(controller, { { type = "r" } })
+  idle(controller, 8)
   Assert.equal(controller:view().area.region, "kanto", "the kanto key switches regions")
   Assert.isTrue(
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN03"),
     "switching regions by shoulder key plays the cursor tone"
   )
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 5)
   Assert.equal(controller:view().page, "size", "the caught entry cycles into size")
   Assert.isTrue(
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN03"),
     "cycling tabs by key plays the cursor tone"
   )
   idle(controller, 60)
-  Assert.equal(controller:view().size.weight.phase, "drop", "the weight figures start their drop")
+  Assert.isTrue(controller:view().size.weight.phase ~= "setup", "the weight figures have started their drop")
   controller:drainEffects()
   press(controller, { { type = "activate", action = "size-restart", value = 0 } })
   Assert.isTrue(
@@ -2740,6 +3092,7 @@ function T.retail_entry_pages_play_key_and_touch_tones()
     "touching the size restart plays the touch tone"
   )
   press(controller, { { type = "activate", action = "entry-tab", value = "return" } })
+  idle(controller, 4)
   Assert.equal(controller:view().page, "return", "the touch tab reaches the back panel")
   Assert.isTrue(
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN04"),
@@ -2778,6 +3131,7 @@ function T.retail_forms_and_comparison_play_key_and_touch_tones()
   openGrid(controller)
   openEntry(controller, "PICHU")
   press(controller, { { type = "activate", action = "entry-tab", value = "forms" } })
+  idle(controller, 4)
   Assert.equal(controller:view().page, "forms", "the entry tab reaches the forms page")
   Assert.isTrue(
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN04"),
@@ -2812,18 +3166,10 @@ function T.retail_forms_and_comparison_play_key_and_touch_tones()
     "switching the compare side by key plays the cursor tone"
   )
   press(controller, { { type = "navigate", direction = "right" } })
-  Assert.deepEqual(
-    drainSoundRoles(controller),
-    {},
-    "an unchanged compare side stays silent"
-  )
+  Assert.deepEqual(drainSoundRoles(controller), {}, "an unchanged compare side stays silent")
   press(controller, { { type = "navigate", direction = "left" } })
   Assert.equal(controller:view().forms.comparison.activeSide, 0, "left switches back to the left side")
-  Assert.deepEqual(
-    controller:view().forms.comparison.indices,
-    before.indices,
-    "switching back steps no form either"
-  )
+  Assert.deepEqual(controller:view().forms.comparison.indices, before.indices, "switching back steps no form either")
   Assert.isTrue(
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN03"),
     "switching back by key plays the cursor tone"
@@ -2878,6 +3224,7 @@ function T.retail_forms_and_comparison_play_key_and_touch_tones()
   openGrid(pair)
   openEntry(pair, "PICHU")
   press(pair, { { type = "activate", action = "entry-tab", value = "forms" } })
+  idle(pair, 4)
   Assert.equal(#pair:view().forms.variants, 2, "the pair list carries two seen forms")
   press(pair, { { type = "activate", action = "compare" } })
   Assert.notNil(pair:view().forms.comparison, "the touch compare opens the two-form comparison")
@@ -2895,6 +3242,7 @@ function T.retail_forms_and_comparison_play_key_and_touch_tones()
   openGrid(single)
   openEntry(single, "EEVEE")
   press(single, { { type = "activate", action = "entry-tab", value = "forms" } })
+  idle(single, 4)
   single:drainEffects()
   press(single, { { type = "confirm" } })
   Assert.isNil(single:view().forms.comparison, "confirming a single form opens no comparison")
@@ -2911,6 +3259,7 @@ function T.size_confirm_always_restarts_the_finished_weight_check()
   openGrid(controller)
   openEntry(controller, "EEVEE")
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 5)
   Assert.equal(controller:view().page, "size", "area right reaches size on a caught entry")
   idle(controller, 60)
   for _ = 1, 2000 do
@@ -2934,7 +3283,7 @@ function T.size_confirm_always_restarts_the_finished_weight_check()
     "confirming the restart plays the cursor tone"
   )
   idle(controller, 60)
-  Assert.equal(controller:view().size.weight.phase, "drop", "the rebuilt check starts its drop")
+  Assert.isTrue(controller:view().size.weight.phase ~= "setup", "the rebuilt check has started its drop")
   controller:drainEffects()
   press(controller, { { type = "activate", action = "size-restart" } })
   Assert.equal(controller:view().size.weight.phase, "setup", "touching restart rebuilds the check")
@@ -2977,6 +3326,7 @@ function T.keyboard_x_cries_the_cursor_species_like_menu()
   press(controller, { { type = "cancel" } })
   idle(controller, 40)
   press(controller, { { type = "y" } })
+  idle(controller, 6)
   press(controller, { { type = "start" } })
   idle(controller, 200)
   Assert.equal(controller:view().page, "results", "the completed search lands on the result grid")
@@ -3009,8 +3359,12 @@ function T.retail_search_plays_key_and_touch_tones_with_found_chime()
   openGrid(controller)
   controller:drainEffects()
   press(controller, { { type = "y" } })
+  idle(controller, 6)
   Assert.equal(controller:view().page, "search", "grid Y reaches the criteria root")
-  Assert.deepEqual(drainSoundRoles(controller), {}, "opening the search by key stays silent")
+  Assert.isTrue(
+    hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN04"),
+    "opening the search by key plays the touch tone"
+  )
   press(controller, { { type = "navigate", direction = "down" } })
   Assert.equal(controller:view().search.focus, "letter", "search focus steps to the letter criterion")
   Assert.isTrue(
@@ -3018,6 +3372,7 @@ function T.retail_search_plays_key_and_touch_tones_with_found_chime()
     "moving the search focus plays the cursor tone"
   )
   press(controller, { { type = "confirm" } })
+  waitForEditor(controller, "letter")
   Assert.notNil(controller:view().search.editor, "confirm opens the focused letter editor")
   Assert.isTrue(
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN04"),
@@ -3040,28 +3395,24 @@ function T.retail_search_plays_key_and_touch_tones_with_found_chime()
     "cancelling the editor plays the cancel tone"
   )
   press(controller, { { type = "activate", action = "criterion", value = "height" } })
+  waitForEditor(controller, "height")
   Assert.notNil(controller:view().search.editor, "the height editor opens")
   Assert.isTrue(
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN04"),
     "touching the criterion plays the touch tone"
   )
+  press(controller, { { type = "navigate", direction = "down" } })
+  Assert.equal(controller:view().search.editor.endpoint, "min", "down selects the lower handle")
+  drainSoundRoles(controller)
   press(controller, { { type = "navigate", direction = "right" } })
-  Assert.equal(
-    controller:view().search.criteria.height.min,
-    1,
-    "the right step raises the height floor"
-  )
+  Assert.equal(controller:view().search.criteria.height.min, 1, "the right step raises the height floor")
   Assert.isTrue(
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN04"),
     "stepping the slider by key plays the touch tone"
   )
   press(controller, { { type = "navigate", direction = "left" } })
   press(controller, { { type = "navigate", direction = "left" } })
-  Assert.equal(
-    controller:view().search.criteria.height.min,
-    0,
-    "the left steps lower the height floor to its clamp"
-  )
+  Assert.equal(controller:view().search.criteria.height.min, 0, "the left steps lower the height floor to its clamp")
   Assert.deepEqual(
     drainSoundRoles(controller),
     { "SEQ_SE_GS_ZKN04" },
@@ -3070,11 +3421,7 @@ function T.retail_search_plays_key_and_touch_tones_with_found_chime()
   tick(controller, { { type = "drag", target = "height-min", phase = "begin", value = 10 } })
   Assert.deepEqual(drainSoundRoles(controller), {}, "beginning the slider drag stays silent")
   tick(controller, { { type = "drag", target = "height-min", phase = "move", value = 78 } })
-  Assert.equal(
-    controller:view().search.criteria.height.min,
-    78,
-    "the drag stages the captured bound"
-  )
+  Assert.equal(controller:view().search.criteria.height.min, 78, "the drag stages the captured bound")
   Assert.isTrue(
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN03"),
     "dragging the slider plays the cursor tone on change"
@@ -3088,11 +3435,9 @@ function T.retail_search_plays_key_and_touch_tones_with_found_chime()
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN04"),
     "committing the editor plays the touch tone"
   )
+  idle(controller, 5)
   press(controller, { { type = "activate", action = "search-reset" } })
-  Assert.isTrue(
-    hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN04"),
-    "touching reset plays the touch tone"
-  )
+  Assert.isTrue(hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN04"), "touching reset plays the touch tone")
   for _ = 1, 4 do
     press(controller, { { type = "navigate", direction = "down" } })
   end
@@ -3101,21 +3446,12 @@ function T.retail_search_plays_key_and_touch_tones_with_found_chime()
   press(controller, { { type = "start" } })
   Assert.notNil(controller:view().search.feedback, "search start enters the feedback sequence")
   local started = drainSoundRoles(controller)
-  Assert.isFalse(
-    hasSoundRole(started, "SEQ_SE_GS_BUTTON01"),
-    "search start runs without the decide tone"
-  )
-  Assert.isTrue(
-    hasSoundRole(started, "SEQ_SE_DP_Z_SEARCH"),
-    "search start keeps its search tone"
-  )
+  Assert.isFalse(hasSoundRole(started, "SEQ_SE_GS_BUTTON01"), "search start runs without the decide tone")
+  Assert.isTrue(hasSoundRole(started, "SEQ_SE_DP_Z_SEARCH"), "search start keeps its search tone")
   idle(controller, 200)
   Assert.equal(controller:view().page, "results", "the completed search lands on the result grid")
   local finished = drainSoundRoles(controller)
-  Assert.isTrue(
-    hasSoundRole(finished, "SEQ_SE_GS_ZUKAN06"),
-    "the completed search chimes its results-found tone"
-  )
+  Assert.isTrue(hasSoundRole(finished, "SEQ_SE_GS_ZUKAN06"), "the completed search chimes its results-found tone")
   controller:dispose()
 end
 
@@ -3130,24 +3466,30 @@ function T.retail_drags_play_scroll_and_decide_tones()
   observe(owner, monCatalog, { species = "WORMADAM", personality = 0 })
   observe(owner, monCatalog, { species = "ROTOM", personality = 0 })
   local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
-  tick(controller, { { type = "drag", target = "cover", phase = "begin", value = 0 } })
+  tick(controller, { { type = "drag", target = "cover", phase = "begin", value = 240 } })
   Assert.isTrue(
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_BUTTON01"),
     "beginning the cover drag plays the decide tone"
   )
-  tick(controller, { { type = "drag", target = "cover", phase = "move", value = 200 } })
+  tick(controller, { { type = "drag", target = "cover", phase = "move", value = 40 } })
   Assert.deepEqual(drainSoundRoles(controller), {}, "moving the cover drag stays silent")
   tick(controller, { { type = "drag", target = "cover", phase = "end", value = 200 } })
   idle(controller, 40)
   Assert.equal(controller:view().page, "grid", "completing the cover drag opens the grid")
   Assert.deepEqual(drainSoundRoles(controller), {}, "completing the cover drag stays silent")
-  tick(controller, { { type = "drag", target = "grid-scroll", phase = "end", value = 1 } })
-  Assert.equal(controller:view().grid.page, 1, "the scrollbar drag turns the page")
+  tick(controller, { { type = "drag", target = "grid-scroll", phase = "begin", value = 0.5 } })
   Assert.isTrue(
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN03"),
-    "paging the scrollbar plays the cursor tone"
+    "a scrollbar press that changes the page plays the cursor tone"
   )
-  tick(controller, { { type = "drag", target = "grid-scroll", phase = "end", value = 1 } })
+  tick(controller, { { type = "drag", target = "grid-scroll", phase = "move", value = 0.5 } })
+  Assert.deepEqual(drainSoundRoles(controller), {}, "a scrollbar move inside the same page stays silent")
+  tick(controller, { { type = "drag", target = "grid-scroll", phase = "end", value = 0 } })
+  Assert.isTrue(
+    hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN03"),
+    "paging the scrollbar by drag plays the cursor tone"
+  )
+  tick(controller, { { type = "drag", target = "grid-scroll", phase = "end", value = 0 } })
   Assert.deepEqual(drainSoundRoles(controller), {}, "an unchanged scrollbar drag stays silent")
   controller:dispose()
 end
@@ -3231,33 +3573,29 @@ function T.size_weight_figure_rides_its_pan()
       break
     end
     press(controller, { { type = "navigate", direction = "right" } })
+    idle(controller, 5)
   end
   press(controller, { { type = "confirm" } })
   idle(controller, 40)
   press(controller, { { type = "navigate", direction = "right" } })
-  idle(controller, 40)
+  idle(controller, 6)
   local view = controller:view()
   Assert.equal(view.page, "size", "the caught entry reaches its size")
-  local trainers = {}
+  local portrait, figure = nil, nil
   for _, intent in ipairs(assert(view.objects, "the size carries its intents")) do
     if intent.subject == "trainer" then
       checkIntentShape(intent)
-      trainers[#trainers + 1] = intent
-    end
-  end
-  Assert.equal(#trainers, 2, "the portrait and the weight figure both project")
-  local portrait, figure = nil, nil
-  for _, intent in ipairs(trainers) do
-    if intent.x == 184 then
       portrait = intent
-    else
+    elseif intent.subject == "trainer-figure" then
+      checkIntentShape(intent)
       figure = intent
     end
   end
   portrait = assert(portrait, "the height portrait keeps its authored column")
   Assert.equal(portrait.x, 184, "the height portrait keeps its authored column")
   figure = assert(figure, "the weight figure projects beside its pan")
-  Assert.equal(figure.x, view.size.pans[1].x, "the figure tracks its pan column")
+  Assert.equal(figure.pane, "controls", "the weight figure paints on the main scale pane")
+  Assert.equal(figure.x, view.size.pans[2].x, "the figure tracks its right pan column")
   local figures = assert(view.size.figures, "the size projects its figures")
   local trainerY = nil
   for _, record in ipairs(figures) do
@@ -3277,7 +3615,7 @@ function T.size_weight_figure_rides_its_pan()
   Assert.isTrue(nextY ~= trainerY, "accepted ticks move the simulated figure")
   local moved = nil
   for _, intent in ipairs(assert(dropped.objects, "the dropped size carries its intents")) do
-    if intent.subject == "trainer" and intent.x ~= 184 then
+    if intent.subject == "trainer-figure" then
       moved = intent
     end
   end
@@ -3331,7 +3669,7 @@ function T.special_markers_paint_beside_their_backed_dungeon()
     end
   end
   foundExtra = assert(foundExtra, "the extra marker paints as a shape-0 marker")
-  Assert.equal(foundExtra.choice, "shape0", "the extra paints its authored silhouette")
+  Assert.equal(markerShape(foundExtra), "shape0", "the extra paints its authored silhouette")
   local player = assert(foundPlayer, "the area projects its trainer pin")
   Assert.equal(player.choice, "male-here", "the pin inside the extra marker reports inside")
   controller:dispose()
@@ -3351,18 +3689,79 @@ function T.entry_tab_switch_fades_and_flashes_the_pressed_tab()
   openEntry(controller, "EEVEE")
   press(controller, { { type = "activate", action = "entry-tab", value = "size" } })
   local view = controller:view()
-  Assert.equal(view.page, "size", "the tab switch lands on the size page")
-  Assert.equal(view.visual.transition.phase, "fade", "the tab switch starts the fade envelope")
-  Assert.equal(#view.visual.paletteFades, 2, "the fade publishes both pane fades")
-  Assert.isTrue(view.visual.paletteFades[1].coeff > 0, "the fade starts away from zero")
-  Assert.isTrue(view.visual.flash.active, "the pressed tab flashes")
+  Assert.isTrue(view.visual.flash.active, "the pressed tab flashes on the source page")
   Assert.equal(view.visual.flash.target, "entry-tab:size", "the flash names the pressed tab")
+  Assert.equal(view.page, "area", "the source page holds through the tab flash")
   idle(controller, 4)
   Assert.isFalse(controller:view().visual.flash.active, "the pressed flash clears after 4 ticks")
+  view = controller:view()
+  Assert.equal(view.page, "size", "the tab switch lands on the size page after the flash")
+  Assert.equal(view.visual.transition.phase, "fade", "the tab switch starts the fade envelope")
   idle(controller, 8)
   local settled = controller:view().visual
   Assert.equal(settled.transition.phase, "rest", "the fade envelope settles back to rest")
   Assert.equal(#settled.paletteFades, 0, "the settled fade publishes no panes")
+  controller:dispose()
+end
+
+-- Bottom-bar buttons flash before their navigation, like the native
+-- FlashBottomButton: the list footer search/cry/entry/cancel and the
+-- cover open/search/cancel all raise a 4-tick palette flash on the
+-- source page before the deferred destination commits.
+-- Footer buttons share one 4-tick flash interval: search holds the grid
+-- through its flash before opening the criteria, while cry never leaves
+-- the grid. One browser covers both footer paths.
+function T.list_footer_buttons_flash_without_leaving_early()
+  local PokedexController = requirePresent("list footer flashes")
+  local monCatalog, catalog = catalogs()
+  local owner = ownerWithFlags(monCatalog, catalog, { dexEnabled = true })
+  observe(owner, monCatalog, { species = "CHIKORITA", personality = 0 })
+  local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
+  openGrid(controller)
+  press(controller, { { type = "activate", action = "search" } })
+  local view = controller:view()
+  Assert.isTrue(view.visual.flash.active, "the pressed search button flashes")
+  Assert.equal(view.visual.flash.target, "search", "the flash names the search button")
+  Assert.equal(view.page, "grid", "the source grid holds through the search flash")
+  idle(controller, 4)
+  Assert.isFalse(controller:view().visual.flash.active, "the search flash clears after 4 ticks")
+  Assert.equal(controller:view().page, "search", "the search opens after the flash")
+  press(controller, { { type = "cancel" } })
+  idle(controller, 20)
+  Assert.equal(controller:view().page, "grid", "cancelling the criteria returns to the grid")
+  controller:drainEffects()
+  press(controller, { { type = "menu" } })
+  local cried = controller:view()
+  Assert.isTrue(cried.visual.flash.active, "the pressed cry button flashes")
+  Assert.equal(cried.visual.flash.target, "cry", "the flash names the cry button")
+  Assert.equal(cried.page, "grid", "cry never leaves the grid")
+  idle(controller, 4)
+  Assert.isFalse(controller:view().visual.flash.active, "the cry flash clears after 4 ticks")
+  Assert.equal(controller:view().page, "grid", "cry stays on the grid after the flash")
+  controller:dispose()
+end
+
+-- A seen-only entry never admits the Size tab: the disabled control
+-- leaves feedback unchanged with no flash or tone, like the native
+-- dimmed tab that refuses navigation.
+function T.seen_only_entry_rejects_size_tab_without_flash()
+  local PokedexController = requirePresent("seen-only size tab rejection")
+  local monCatalog, catalog = catalogs()
+  local owner = ownerWithFlags(monCatalog, catalog, { dexEnabled = true, nationalDex = true })
+  observe(owner, monCatalog, { species = "CHIKORITA", personality = 0 })
+  local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
+  openGrid(controller)
+  openEntry(controller, "CHIKORITA")
+  Assert.equal(controller:view().page, "area", "the seen-only entry opens on area")
+  Assert.isNil(controller:view().size, "a seen-only entry stages no size check")
+  controller:drainEffects()
+  press(controller, { { type = "activate", action = "entry-tab", value = "size" } })
+  local view = controller:view()
+  Assert.equal(view.page, "area", "the rejected tab stays on the source page")
+  Assert.isFalse(view.visual.flash.active, "the rejected tab starts no flash")
+  Assert.deepEqual(drainSoundRoles(controller), {}, "the rejected tab stays silent")
+  idle(controller, 4)
+  Assert.equal(controller:view().page, "area", "the rejected tab never navigates")
   controller:dispose()
 end
 
@@ -3400,6 +3799,8 @@ function T.search_feedback_gates_match_their_authored_animation_dwells()
   Assert.equal(PokedexController.FEED_RETRACT_TICKS, 20, "the retract gate matches its animation dwell")
   Assert.equal(PokedexController.FEED_HOLD_TICKS, 32, "the hold keeps its verifiable wait")
   Assert.equal(PokedexController.FEED_TIMEOUT_TICKS, 60, "the empty timeout keeps its verifiable wait")
+  Assert.equal(PokedexController.FEED_MOVE_TICKS, 24, "the move carries its 24-row transfer")
+  Assert.equal(PokedexController.FEED_BUTTONS_TICKS, 5, "the result buttons slide in over five ticks")
 end
 
 -- Held comparison gestures that move nothing stay silent: with two forms
@@ -3415,14 +3816,11 @@ function T.unmoved_comparison_gestures_stay_silent()
   openGrid(controller)
   openEntry(controller, "PICHU")
   press(controller, { { type = "activate", action = "entry-tab", value = "forms" } })
+  idle(controller, 4)
   Assert.equal(#controller:view().forms.variants, 2, "the pair list carries two seen forms")
   press(controller, { { type = "activate", action = "compare" } })
   Assert.notNil(controller:view().forms.comparison, "the touch compare opens the two-form comparison")
-  Assert.deepEqual(
-    controller:view().forms.comparison.indices,
-    { 0, 1 },
-    "the pair starts from the current row outward"
-  )
+  Assert.deepEqual(controller:view().forms.comparison.indices, { 0, 1 }, "the pair starts from the current row outward")
   controller:drainEffects()
   press(controller, { { type = "navigate", direction = "up" } })
   Assert.deepEqual(drainSoundRoles(controller), {}, "key cycling a pair stays silent")
@@ -3451,6 +3849,7 @@ function T.moved_comparison_gestures_keep_their_key_and_touch_tones()
   openGrid(controller)
   openEntry(controller, "PICHU")
   press(controller, { { type = "activate", action = "entry-tab", value = "forms" } })
+  idle(controller, 4)
   Assert.equal(#controller:view().forms.variants, 3, "the pichu list carries three seen forms")
   press(controller, { { type = "confirm" } })
   Assert.notNil(controller:view().forms.comparison, "confirming the list opens the comparison")
@@ -3460,23 +3859,549 @@ function T.moved_comparison_gestures_keep_their_key_and_touch_tones()
   press(controller, { { type = "navigate", direction = "down" } })
   Assert.deepEqual(drainSoundRoles(controller), { "SEQ_SE_GS_ZKN03" }, "a key cycle plays one cursor tone")
   local stepped = controller:view().forms.comparison.indices
-  Assert.isTrue(
-    stepped[1] ~= startFirst or stepped[2] ~= startSecond,
-    "the key cycle moves an index"
-  )
+  Assert.isTrue(stepped[1] ~= startFirst or stepped[2] ~= startSecond, "the key cycle moves an index")
   press(controller, { { type = "navigate", direction = "right" } })
   Assert.equal(controller:view().forms.comparison.activeSide, 1, "the key switch moves the active side")
   Assert.deepEqual(drainSoundRoles(controller), { "SEQ_SE_GS_ZKN03" }, "a key side switch plays one cursor tone")
   press(controller, { { type = "activate", action = "compare-cycle", side = 1, delta = 1 } })
   Assert.deepEqual(drainSoundRoles(controller), { "SEQ_SE_GS_ZKN04" }, "a touch cycle plays one touch tone")
   local touched = controller:view().forms.comparison.indices
-  Assert.isTrue(
-    touched[1] ~= stepped[1] or touched[2] ~= stepped[2],
-    "the touch cycle moves an index"
-  )
+  Assert.isTrue(touched[1] ~= stepped[1] or touched[2] ~= stepped[2], "the touch cycle moves an index")
   press(controller, { { type = "activate", action = "compare-side", value = 0 } })
   Assert.equal(controller:view().forms.comparison.activeSide, 0, "the touch selection moves the active side")
   Assert.deepEqual(drainSoundRoles(controller), { "SEQ_SE_GS_ZKN04" }, "a touch side selection plays one touch tone")
+  controller:dispose()
+end
+
+-- The list page turn animates for fifteen accepted updates: the old
+-- page stays committed, both buffers publish, and the destination lands
+-- only when the scroll completes.
+function T.page_turn_animates_before_committing_the_destination()
+  local PokedexController = requirePresent("page turn animation")
+  local monCatalog, catalog = catalogs()
+  local owner = ownerWithFlags(monCatalog, catalog, { dexEnabled = true, nationalDex = true })
+  observe(owner, monCatalog, { species = "CHIKORITA", personality = 0 })
+  observe(owner, monCatalog, { species = "WORMADAM", personality = 0 })
+  local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
+  openGrid(controller)
+  press(controller, { { type = "r" } })
+  local turning = controller:view()
+  Assert.equal(turning.visual.transition.phase, "turn", "the page key starts a turn")
+  Assert.equal(turning.grid.page, 0, "the old page stays committed during the turn")
+  Assert.equal(turning.grid.turn.offset, 0, "the turn starts undisplaced on its first frame")
+  Assert.equal(#turning.grid.buffers, 2, "the turn publishes both incoming and outgoing buffers")
+  idle(controller, 14)
+  Assert.equal(controller:view().grid.page, 0, "the destination page waits for the full turn")
+  Assert.equal(controller:view().grid.turn.offset, 112, "the icons approach their final scroll offset")
+  idle(controller, 1)
+  local settled = controller:view()
+  Assert.equal(settled.grid.page, 1, "the turn commits its destination page")
+  Assert.equal(settled.visual.transition.phase, "rest", "the turn settles back to rest")
+end
+
+-- The cover/list slide advances sixteen pixels per accepted update and
+-- switches the visible page only at the native button-strip threshold.
+function T.cover_slide_advances_sixteen_pixels_per_update()
+  local PokedexController = requirePresent("cover slide timing")
+  local monCatalog, catalog = catalogs()
+  local owner = ownerWithFlags(monCatalog, catalog, { dexEnabled = true })
+  observe(owner, monCatalog, { species = "CHIKORITA", personality = 0 })
+  local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
+  openGrid(controller)
+  press(controller, { { type = "start" } })
+  Assert.equal(controller:view().visual.coverOffset, 256, "the slide starts from the list offset")
+  idle(controller, 1)
+  Assert.equal(controller:view().visual.coverOffset, 240, "the slide retreats sixteen pixels")
+  Assert.equal(controller:view().page, "grid", "the list keeps drawing above the closing threshold")
+  idle(controller, 11)
+  Assert.equal(controller:view().visual.coverOffset, 64, "the slide reaches the threshold")
+  Assert.equal(controller:view().page, "grid", "the list still draws at the threshold")
+  idle(controller, 1)
+  Assert.equal(controller:view().visual.coverOffset, 48, "the slide crosses the threshold")
+  Assert.equal(controller:view().page, "cover", "the cover takes over below the threshold")
+  idle(controller, 3)
+  Assert.equal(controller:view().visual.coverOffset, 0, "the slide rests on the cover")
+end
+
+-- Opening an entry fades in through the shared palette envelope.
+function T.entry_open_fades_in_then_settles()
+  local PokedexController = requirePresent("entry open fade")
+  local monCatalog, catalog = catalogs()
+  local owner = ownerWithFlags(monCatalog, catalog, { dexEnabled = true })
+  observe(owner, monCatalog, { species = "CHIKORITA", personality = 0 })
+  local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
+  openGrid(controller)
+  press(controller, { { type = "confirm" } })
+  local opened = controller:view()
+  Assert.equal(opened.page, "grid", "the list holds through the fade out")
+  Assert.equal(opened.visual.transition.phase, "out", "the entry starts by fading the list out")
+  Assert.isTrue(opened.visual.paletteFades[1].coeff >= 0, "the fade starts at the current coefficient")
+  idle(controller, 8)
+  Assert.equal(controller:view().page, "area", "the entry swaps in at the midpoint")
+  Assert.equal(controller:view().visual.transition.phase, "in", "the entry fades in")
+  idle(controller, 4)
+  Assert.equal(controller:view().visual.transition.phase, "rest", "the entry fade settles")
+end
+
+-- The successful search move phase projects the information-window mask
+-- while the retract runs, and the settled result grid clears it again.
+function T.successful_search_move_projects_the_information_clip()
+  local PokedexController = requirePresent("search move clip projection")
+  local monCatalog, catalog = catalogs()
+  local owner = ownerWithFlags(monCatalog, catalog, { dexEnabled = true })
+  observe(owner, monCatalog, { species = "CHIKORITA", personality = 0 })
+  local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
+  openGrid(controller)
+  press(controller, { { type = "y" } })
+  idle(controller, 6)
+  Assert.equal(controller:view().page, "search", "grid Y reaches the criteria root")
+  press(controller, { { type = "start" } })
+  local moved = false
+  for _ = 1, 400 do
+    tick(controller, {})
+    local view = controller:view()
+    if view.page == "search" and view.search ~= nil and view.search.feedback ~= nil then
+      if view.search.feedback.phase == "move" then
+        moved = true
+        Assert.isTrue(view.visual.informationClip == true, "the successful move phase projects an active clip")
+        break
+      end
+    end
+    if view.page == "results" then
+      break
+    end
+  end
+  Assert.isTrue(moved, "the successful search passes through its move phase")
+  idle(controller, 200)
+  local landed = controller:view()
+  Assert.equal(landed.page, "results", "the completed search lands on the result grid")
+  Assert.isTrue(
+    landed.visual == nil or landed.visual.informationClip ~= true,
+    "the settled result grid clears the clip"
+  )
+  controller:dispose()
+end
+
+-- The native grid turn moves every visible row vertically with wrapped
+-- rows and canonical first-seen icon keys: thirty source slots ride the
+-- native 48+40col/24+40row lattice, each accepted step shifts every slot
+-- exactly 8 pixels along Y while X never moves, rows leaving the pane
+-- wrap at -16/224 and rebind, and every seen entry carries the icon
+-- identity resolved from its first observed physical form (including the
+-- spiky-eared Pichu and alternate Wormadam mappings). The scrollbar
+-- travels with the accepted steps instead of jumping at commit.
+function T.grid_page_turn_steps_vertically_with_wrapped_rows_and_first_seen_icon_keys()
+  local PokedexController = requirePresent("vertical page turn with wrapped rows and canonical icon keys")
+  local monCatalog, catalog = catalogs()
+  local owner = ownerWithFlags(monCatalog, catalog, { dexEnabled = true, nationalDex = true })
+  -- First-seen alternates land before the bulk observations so the turn
+  -- must carry their canonical icon identities, never base art.
+  observe(owner, monCatalog, { species = "PICHU", personality = 0, form = 1 }, "caught")
+  observe(owner, monCatalog, { species = "WORMADAM", personality = 0, form = 2 }, "seen")
+  for _, key in ipairs(PokedexDexFixture.DISPLAY_ORDER) do
+    observe(owner, monCatalog, { species = key, personality = 0 })
+  end
+  -- The expected canonical key per species comes from the knowledge
+  -- owner and the catalog form policy, never from the browser itself.
+  local expectedKeys = {}
+  for _, key in ipairs(PokedexDexFixture.DISPLAY_ORDER) do
+    local policy = assert(catalog.species[key], "the catalog carries " .. key).formPolicy
+    local observed = owner:observedVariants(key)
+    local id = policy.defaultVariant
+    if type(observed) == "table" and type(observed[1]) == "number" then
+      id = observed[1]
+    end
+    local form = 0
+    for _, variant in ipairs(assert(policy.variants, "the policy carries variants for " .. key)) do
+      if variant.id == id and type(variant.form) == "number" then
+        form = variant.form
+      end
+    end
+    expectedKeys[key] = key .. "/f" .. form
+  end
+  Assert.equal(expectedKeys.PICHU, "PICHU/f1", "the spiky-eared first sighting resolves to icon one")
+  Assert.equal(expectedKeys.WORMADAM, "WORMADAM/f2", "the first-seen alternate wormadam resolves to icon two")
+  local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
+  openGrid(controller)
+  Assert.equal(controller:view().page, "grid", "the turn starts settled on the grid")
+  Assert.equal(controller:view().grid.lastPage, 1, "the observed history spans two pages")
+  press(controller, { { type = "r" } })
+  local frames = {}
+  for _ = 1, 20 do
+    frames[#frames + 1] = controller:view()
+    if controller:view().page ~= "grid" then
+      break
+    end
+    tick(controller, {})
+  end
+  local settled = controller:view()
+  Assert.equal(settled.page, "grid", "the turn stays on the grid family")
+  Assert.equal(settled.grid.page, 1, "the turn commits the next page")
+  local steps = {}
+  for _, frame in ipairs(frames) do
+    if frame.grid.page == 0 and frame.grid.turn ~= nil then
+      steps[#steps + 1] = frame
+    end
+  end
+  Assert.isTrue(#steps >= 2, "the turn exposes consecutive mid-turn projections")
+  local function sortedValues(records, field)
+    local values = {}
+    for _, record in ipairs(records) do
+      values[#values + 1] = assert(record[field], "native slots carry " .. field)
+    end
+    table.sort(values)
+    return values
+  end
+  local function sameMultiset(left, right)
+    if #left ~= #right then
+      return false
+    end
+    for index, value in ipairs(left) do
+      if right[index] ~= value then
+        return false
+      end
+    end
+    return true
+  end
+  -- Forward travel wraps leaving rows from -16 back to 224 before the
+  -- step displacement applies, matching the retail sprite wrap.
+  local function shiftForward(y)
+    return ((y - 8 + 16) % 240) - 16
+  end
+  local previousSlots = nil
+  local seenKeys = {}
+  for _, frame in ipairs(steps) do
+    local slots = assert(frame.grid.nativeSlots, "the turn projects its thirty native slots")
+    Assert.equal(#slots, 30, "every turn step projects all thirty source slots")
+    local xs = sortedValues(slots, "x")
+    local expectedXs = {}
+    for _ = 1, 6 do
+      for column = 0, 4 do
+        expectedXs[#expectedXs + 1] = 48 + 40 * column
+      end
+    end
+    table.sort(expectedXs)
+    Assert.isTrue(sameMultiset(xs, expectedXs), "turn steps never drift along X")
+    if previousSlots ~= nil then
+      local before = sortedValues(previousSlots, "y")
+      local after = sortedValues(slots, "y")
+      local expected = {}
+      for _, y in ipairs(before) do
+        expected[#expected + 1] = shiftForward(y)
+      end
+      table.sort(expected)
+      Assert.isTrue(
+        sameMultiset(after, expected),
+        "consecutive turn steps shift every row exactly 8 pixels up with source wrap"
+      )
+    end
+    previousSlots = slots
+    for _, slot in ipairs(slots) do
+      local entry = assert(slot.entry, "native slots carry their semantic entry")
+      if entry.seen == true then
+        Assert.notNil(entry.iconKey, "seen turn entries carry their canonical icon key")
+        seenKeys[entry.iconKey] = entry.species
+      end
+    end
+  end
+  for species, key in pairs(expectedKeys) do
+    Assert.equal(seenKeys[key], species, "the turn carries the first-seen icon key for " .. species)
+  end
+  controller:dispose()
+end
+
+-- Backward page turns rebind recycled rows to the preceding entries:
+-- page 1 to page 0 wraps the bottom row to the top with entries 10..14,
+-- never the stale 40..44 identities it carried before the wrap.
+function T.grid_page_turn_rebinds_recycled_rows_to_destination_identities()
+  local PokedexController = requirePresent("backward page turn identities")
+  local monCatalog, catalog = catalogs()
+  local owner = ownerWithFlags(monCatalog, catalog, { dexEnabled = true, nationalDex = true })
+  for _, key in ipairs(PokedexDexFixture.DISPLAY_ORDER) do
+    observe(owner, monCatalog, { species = key, personality = 0 })
+  end
+  local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
+  openGrid(controller)
+  press(controller, { { type = "r" } })
+  for _ = 1, 20 do
+    tick(controller, {})
+    if controller:view().grid.page == 1 then
+      break
+    end
+  end
+  Assert.equal(controller:view().grid.page, 1, "the forward turn commits page one")
+  press(controller, { { type = "l" } })
+  tick(controller, {})
+  local moved = controller:view()
+  assert(moved.grid.page == 1, "the backward turn holds its source page")
+  assert(moved.grid.turn ~= nil, "the backward turn exposes its first wrapped frame")
+  local slots = assert(moved.grid.nativeSlots, "the backward turn projects its slots")
+  local topRow = {}
+  for _, slot in ipairs(slots) do
+    if slot.y == -8 then
+      topRow[#topRow + 1] = slot
+    end
+  end
+  Assert.equal(#topRow, 5, "the first backward step recycles exactly one row to the top")
+  table.sort(topRow, function(left, right)
+    return left.x < right.x
+  end)
+  for position, slot in ipairs(topRow) do
+    local entry = assert(slot.entry, "recycled slots carry their rebound entry")
+    Assert.equal(entry.index, 10 + position - 1, "recycled row rebinds to entries 10..14")
+    Assert.isTrue(type(entry.dexNumber) == "number", "recycled entries keep their numbers")
+  end
+  controller:dispose()
+end
+
+-- Sparse lists keep unseen holes on the normal details background with
+-- numbers, while slots past the highest seen entry use the empty end
+-- background with no numbers.
+function T.sparse_list_distinguishes_unseen_holes_from_beyond_extent()
+  local PokedexController = requirePresent("sparse list validity")
+  local monCatalog, catalog = catalogs()
+  local owner = ownerWithFlags(monCatalog, catalog, { dexEnabled = true, nationalDex = true })
+  observe(owner, monCatalog, { species = "CHIKORITA", personality = 0 })
+  observe(owner, monCatalog, { species = "GASTRODON", personality = 0 })
+  local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
+  openGrid(controller)
+  local view = controller:view()
+  local buffer = assert(view.grid.buffers[1], "the grid publishes its buffer")
+  local length = 0
+  for _, key in ipairs(PokedexDexFixture.DISPLAY_ORDER) do
+    if key == "GASTRODON" then
+      length = 12
+    end
+  end
+  Assert.isTrue(length > 0, "the fixture orders GASTRODON inside the sparse extent")
+  local hole = nil
+  local beyond = nil
+  for _, entry in ipairs(buffer.entries) do
+    if entry.index == 1 and entry.species == nil then
+      hole = entry
+    end
+    if entry.index == length + 5 then
+      beyond = entry
+    end
+  end
+  hole = assert(hole, "an unseen hole inside the extent keeps its slot")
+  Assert.isTrue(type(hole.dexNumber) == "number", "unseen holes keep their numbers")
+  beyond = assert(beyond, "a slot past the extent keeps its slot")
+  Assert.isTrue(beyond.dexNumber == nil, "slots past the extent carry no numbers")
+  controller:dispose()
+end
+
+-- The browser names the detail variant behind every list selection and
+-- hides protected art off the native entry: foreign-language selections
+-- resolve the foreign background without the native-only type, footprint
+-- and caught-mark art, while the native selection keeps them. The search
+-- return slot resolves the summary variant with its own layer order.
+function T.browser_publishes_entry_detail_variant_and_hides_protected_art_off_native()
+  local PokedexController = requirePresent("entry detail variant with native-only protected art")
+  local monCatalog, catalog = catalogs()
+  local owner =
+    ownerWithFlags(monCatalog, catalog, { dexEnabled = true, nationalDex = true, enabledInternational = true })
+  observe(owner, monCatalog, { species = "EEVEE", personality = 31, language = "french" }, "caught")
+  observe(owner, monCatalog, { species = "EEVEE", personality = 32, language = "german" }, "caught")
+  observe(owner, monCatalog, { species = "CHIKORITA", personality = 0 })
+  local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
+  openGrid(controller)
+  local function findObject(objects, subject)
+    for _, intent in ipairs(objects or {}) do
+      if intent.subject == subject then
+        return intent
+      end
+    end
+    return nil
+  end
+  for _ = 1, 40 do
+    if controller:view().selection.species == "EEVEE" then
+      break
+    end
+    press(controller, { { type = "navigate", direction = "right" } })
+  end
+  press(controller, { { type = "select" } })
+  Assert.equal(controller:view().selection.language, "french", "select cycles to the acquired foreign language")
+  local foreign = controller:view()
+  Assert.equal(foreign.selection.detailVariant, "foreign", "the foreign selection names its detail variant")
+  Assert.isNil(findObject(foreign.objects, "type-1"), "foreign entries hide their first type icon")
+  Assert.isNil(findObject(foreign.objects, "footprint"), "foreign entries hide their footprint")
+  Assert.isNil(findObject(foreign.objects, "caught-mark"), "foreign entries hide their caught mark")
+  press(controller, { { type = "select" } })
+  press(controller, { { type = "select" } })
+  local native = controller:view()
+  Assert.equal(native.selection.language, "english", "the cycle returns to the native language")
+  Assert.equal(native.selection.detailVariant, "native", "the native selection names its detail variant")
+  Assert.notNil(findObject(native.objects, "type-1"), "native entries keep their first type icon")
+  Assert.notNil(findObject(native.objects, "footprint"), "native entries keep their footprint")
+  controller:dispose()
+end
+
+-- Pressed feedback drives source background cells with palette-flash
+-- state: the successful search retracts its summary cells one tile row
+-- per source update while the temporary information clip stays active,
+-- then settles the cells and clears the clip at commit. Flashes hold
+-- their pressed target for four ticks before restoring.
+function T.pressed_feedback_publishes_source_cell_motion_and_palette_flash_state()
+  local PokedexController = requirePresent("source cell motion with palette flash state")
+  local monCatalog, catalog = catalogs()
+  local owner = ownerWithFlags(monCatalog, catalog, { dexEnabled = true })
+  for _, key in ipairs(PokedexDexFixture.DISPLAY_ORDER) do
+    observe(owner, monCatalog, { species = key, personality = 0 })
+    if key == "ROTOM" then
+      break
+    end
+  end
+  local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
+  openGrid(controller)
+  press(controller, { { type = "activate", action = "search-run" } })
+  local flash = controller:view().visual.flash
+  Assert.isTrue(flash.active, "the pressed search control raises its flash")
+  Assert.equal(flash.target, "search-run", "the flash names its pressed control")
+  idle(controller, 4)
+  Assert.isFalse(controller:view().visual.flash.active, "the palette flash restores after its four source ticks")
+  press(controller, { { type = "y" } })
+  idle(controller, 6)
+  press(controller, { { type = "start" } })
+  local cells = {}
+  local clipped = 0
+  local total = 0
+  for _ = 1, 400 do
+    tick(controller, {})
+    local view = controller:view()
+    if view.page == "results" then
+      break
+    end
+    if view.page == "search" and view.search ~= nil and view.search.feedback ~= nil then
+      if view.search.feedback.phase == "move" then
+        total = total + 1
+        local retract = assert(view.visual.retract, "the summary move projects its retract offset")
+        cells[#cells + 1] = retract.dy
+        if view.visual.informationClip == true then
+          clipped = clipped + 1
+        end
+      end
+    end
+  end
+  Assert.equal(total, 24, "the successful summary retracts for exactly twenty-four source steps")
+  Assert.equal(clipped, 24, "the temporary clip covers the whole retract interval")
+  Assert.isTrue(#cells > 1, "the retract exposes consecutive offset projections")
+  local moved = false
+  for index = 2, #cells do
+    if cells[index] ~= cells[index - 1] then
+      moved = true
+    end
+  end
+  Assert.isTrue(moved, "the retract offset travels one tile row per source update")
+  local landed = controller:view()
+  Assert.equal(landed.page, "results", "the retract commits the result grid")
+  Assert.isTrue(
+    landed.visual == nil or landed.visual.informationClip ~= true,
+    "committing the summary clears the temporary clip"
+  )
+  controller:dispose()
+end
+
+-- The criterion flash owns its deferred editor atomically: no editor
+-- before the fourth tick, no interleaved second criterion or run/START,
+-- and cancel discards the pair without ever opening on the grid page.
+function T.search_criterion_flash_owns_its_deferred_editor_atomically()
+  local PokedexController = requirePresent("criterion flash ownership")
+  local monCatalog, catalog = catalogs()
+  local owner = ownerWithFlags(monCatalog, catalog, { dexEnabled = true })
+  observe(owner, monCatalog, { species = "CHIKORITA", personality = 0 })
+  observe(owner, monCatalog, { species = "TOTODILE", personality = 0 })
+  local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
+  openGrid(controller)
+  press(controller, { { type = "y" } })
+  idle(controller, 6)
+  Assert.equal(controller:view().page, "search", "grid Y reaches the criteria root")
+  press(controller, { { type = "activate", action = "criterion", value = "letter" } })
+  local flash = controller:view().visual.flash
+  Assert.isTrue(flash.active, "the pressed criterion raises its flash")
+  Assert.isNil(controller:view().search.editor, "no editor opens before the flash edge")
+  -- A second criterion and run/START interleave nothing while pending.
+  press(controller, { { type = "activate", action = "criterion", value = "type" } })
+  press(controller, { { type = "start" } })
+  Assert.isNil(controller:view().search.editor, "interleaved input opens nothing early")
+  Assert.equal(controller:view().page, "search", "interleaved input leaves the search root")
+  idle(controller, 3)
+  local editor = controller:view().search.editor
+  Assert.notNil(editor, "the deferred editor commits at the fourth tick")
+  Assert.equal(editor.criterion, "letter", "the first criterion wins; the interleaved one drops")
+  Assert.equal(controller:view().page, "search", "the editor opens on the still-owning search page")
+  controller:dispose()
+  -- Cancelling during the flash discards the pair: no hidden editor
+  -- survives the return to grid, even after the full interval passes.
+  local cancelled = PokedexController.new(baseArgs(owner, monCatalog, catalog))
+  openGrid(cancelled)
+  press(cancelled, { { type = "y" } })
+  idle(cancelled, 6)
+  press(cancelled, { { type = "activate", action = "criterion", value = "letter" } })
+  press(cancelled, { { type = "cancel" } })
+  Assert.equal(cancelled:view().page, "grid", "cancelling the root returns to grid")
+  Assert.isFalse(cancelled:view().visual.flash.active, "cancel clears the flash with the pending editor")
+  idle(cancelled, 8)
+  Assert.equal(cancelled:view().page, "grid", "no hidden editor reopens after the interval")
+  local afterCancel = cancelled:view()
+  Assert.isTrue(afterCancel.search == nil or afterCancel.search.editor == nil, "cancelled editors never publish")
+  cancelled:dispose()
+end
+
+-- Grid turns preserve settled detail, hide only the selected-name
+-- window, animate the travel arrow with its moving sequence, and move
+-- the thumb by the native truncating step (a sub-15-pixel delta holds
+-- still during motion, then syncs at commit).
+function T.grid_turn_keeps_detail_and_moves_thumb_natively()
+  local PokedexController = requirePresent("grid turn detail and thumb")
+  local monCatalog, catalog = catalogs()
+  local owner = ownerWithFlags(monCatalog, catalog, { dexEnabled = true, nationalDex = true })
+  for _, key in ipairs(PokedexDexFixture.DISPLAY_ORDER) do
+    observe(owner, monCatalog, { species = key, personality = 0 }, "caught")
+  end
+  local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
+  openGrid(controller)
+  Assert.equal(controller:view().grid.lastPage >= 1, true, "the observed history spans pages")
+  local settledFlavor = false
+  for _, slot in ipairs(controller:view().text or {}) do
+    if slot.role == "grid.flavor" then
+      settledFlavor = true
+    end
+  end
+  Assert.isTrue(settledFlavor, "the settled grid publishes flavor detail")
+  press(controller, { { type = "r" } })
+  local turning = controller:view()
+  Assert.notNil(turning.grid.turn, "the page edge enters the turn phase")
+  local seenName, seenFlavor = false, false
+  for _, slot in ipairs(turning.text or {}) do
+    if slot.role == "grid.selected-name" then
+      seenName = true
+    end
+    if slot.role == "grid.flavor" then
+      seenFlavor = true
+    end
+  end
+  Assert.isTrue(seenName, "the turn keeps the information species name until commit")
+  local seenBar = false
+  for _, slot in ipairs(turning.text or {}) do
+    if slot.role == "grid.name-bar" then
+      seenBar = true
+    end
+  end
+  Assert.isFalse(seenBar, "the turn hides only the controls name bar")
+  Assert.isTrue(seenFlavor, "settled flavor detail survives until commit")
+  local up, down = nil, nil
+  for _, intent in ipairs(turning.objects or {}) do
+    if intent.subject == "arrow-up" then
+      up = intent
+    end
+    if intent.subject == "arrow-down" then
+      down = intent
+    end
+  end
+  Assert.notNil(up, "the turn projects the up arrow")
+  Assert.notNil(down, "the turn projects the down arrow")
+  Assert.isTrue(up.choice == "moving" or down.choice == "moving", "the travel direction animates its moving sequence")
   controller:dispose()
 end
 

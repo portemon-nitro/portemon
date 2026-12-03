@@ -1,5 +1,6 @@
 -- Owns the concrete GPU, UI, and field-effect resources used by FieldState.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Errors = require("libs.errors.src.Errors")
 local BagCache = require("libs.assets.src.BagCache")
 local ApricornBoxAssetCache = require("libs.assets.src.ApricornBoxAssetCache")
@@ -18,10 +19,14 @@ local SummaryRenderer = require("libs.hgss.src.ui.SummaryRenderer")
 local EasyChatPresentationResources = require("game.hgss.src.easychat.EasyChatPresentationResources")
 local PokedexPresentationResources = require("game.hgss.src.pokedex.PokedexPresentationResources")
 local FieldPresentationConfig = require("game.hgss.src.field.FieldPresentationConfig")
+local FieldMonPictureWindow = require("game.hgss.src.field.FieldMonPictureWindow")
+local MonCache = require("libs.assets.src.MonCache")
+local FieldMoveCutInBannerAssetCache = require("libs.assets.src.field.FieldMoveCutInBannerAssetCache")
 local FieldDialogueRenderer = require("libs.hgss.src.ui.FieldDialogueRenderer")
 local FieldWindowRenderer = require("libs.hgss.src.ui.FieldWindowRenderer")
 local FieldYesNoRenderer = require("libs.hgss.src.ui.FieldYesNoRenderer")
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
+local Button = require("libs.ui.src.Button")
 local PixelScale = require("libs.ui.src.PixelScale")
 local NativeDisplay = require("libs.ui.src.NativeDisplay")
 local FieldMenuRenderer = require("libs.hgss.src.ui.FieldMenuRenderer")
@@ -30,17 +35,24 @@ local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
 local FieldStaticEffectRenderer = require("libs.hgss.src.presentation.FieldStaticEffectRenderer")
 local FieldActorEmoteRenderer = require("libs.hgss.src.presentation.FieldActorEmoteRenderer")
 local FieldTerrainEffectRenderer = require("libs.hgss.src.presentation.FieldTerrainEffectRenderer")
+local FieldMoveEffectRenderer = require("libs.hgss.src.presentation.FieldMoveEffectRenderer")
+local StoryEffectRenderer = require("libs.hgss.src.presentation.StoryEffectRenderer")
+
+-- The hideout's three source trap kinds, in their own selector order.
+local ROCKET_TRAP_KINDS = { "rocket_trap_electric", "rocket_trap_poison", "rocket_trap_rock" }
 local GpuAssetPool = require("libs.hgss.src.presentation.GpuAssetPool")
 local FieldRenderer = require("libs.hgss.src.presentation.FieldRenderer")
 local StartMenuRenderer = require("libs.hgss.src.ui.StartMenuRenderer")
 local FieldCallNoticeRenderer = require("game.hgss.src.field.FieldCallNoticeRenderer")
 local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
+local StartMenuInterface = require("game.hgss.src.field.StartMenuInterface")
 local TrainerCardRenderer = require("libs.hgss.src.ui.TrainerCardRenderer")
 local PartyScreenRenderer = require("libs.hgss.src.ui.PartyScreenRenderer")
 local PartyCache = require("libs.assets.src.PartyCache")
 local MonIconAssetProvider = require("libs.hgss.src.presentation.MonIconAssetProvider")
 local ItemIconAssetProvider = require("libs.hgss.src.presentation.ItemIconAssetProvider")
+local InputGlyphs = require("libs.hgss.src.ui.InputGlyphs")
 local FollowingMonTransitionRenderer = require("libs.hgss.src.presentation.FollowingMonTransitionRenderer")
 local PokemonCenterHealRenderer = require("libs.hgss.src.presentation.PokemonCenterHealRenderer")
 local NamingScreenRenderer = require("libs.hgss.src.ui.NamingScreenRenderer")
@@ -61,7 +73,10 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@class FieldPresentationResourcesRuntime
 ---@field cacheFs CacheFs
 ---@field imageAssets table<string, unknown>? the runtime-owned shared image owner borrowed by menu chrome
+---@field presentationDisplay DisplayMeasurement? the live measured display the start menu resolves against
+---@field presentationOverrides table<string, table<string, unknown>>? product-root per-case function overrides by application
 ---@field assetPreparation table<string, unknown>? the runtime-owned preparation worker borrowed by scene owners
+---@field decoded table<string, unknown>? the selected decoded CPU owner borrowed by scene owners
 ---@field derivedAssets table<string, function>? semantic derived-asset host in presented composition
 ---@field bindPartyIconPreparation fun(runtime: FieldPresentationResourcesRuntime, prepare: PartyIconPrepare, cancel: PartyIconCancel): integer? runtime party preparation binding in presented composition
 ---@field unbindPartyIconPreparation fun(runtime: FieldPresentationResourcesRuntime, binding: integer)? runtime preparation unbinding in presented composition
@@ -80,21 +95,37 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field messageProvider table<string, unknown>? the borrowed field message provider
 ---@field audio table<string, unknown>? the borrowed field audio owner
 ---@field uiManifest table<string, unknown>
+---@field inputProfile table<string, function>? borrowed host input record for the badge resolver
+---@field closedHudPlan fun(self: FieldPresentationResources, usable: LayoutGeometry.Rect, registeredCount: integer, shoesVisible: boolean, slideOffset: integer, menuProfile: table<string, unknown>?, menuVisible: boolean): ClosedHudPlan? resolved field HUD geometry
+---@field drawFieldShortcuts fun(self: FieldPresentationResources, shortcuts: FieldShortcuts, plan: ClosedHudPlan) draw controls from the shared plan
 ---@field playerData table<string, unknown> the validated profile/options authority
 ---@field windowStyles FieldWindowStyles
 ---@field fieldEntryManifest FieldEntryAssetCache.Manifest? the compiled map-name banner skins, palettes, and eligibility
 ---@field fieldEntranceIndicatorAsset table<string, unknown>
 ---@field fieldEmoteModels table<string, table<string, unknown>>
 ---@field fieldEffectAssets table<string, unknown>
+---@field _flyCutInAssets table<string, unknown>
+---@field _flyCutInImages table<string, love.Image>
 ---@field fieldTerrainEffectController FieldTerrainEffectController
 ---@field followerTransitionDefinition table<string, unknown>?
 ---@field followingMonTransition FollowingMonTransitionController?
 ---@field pokemonCenterHeal PokemonCenterHealFlow? active healing choreography
 ---@field pokemonCenterHealDefinition table<string, unknown>? generated healing-ball asset definition
+---@field gymMechanism GymMechanism? the runtime mechanism whose presented source props this composition owns
+---@field rocketHideoutEffects RocketHideoutEffects? the runtime hideout effects whose presented trap this composition owns
+---@field legendEventScene LegendEventScene? the runtime legend scenes whose presented parts and montage this composition owns
+---@field pokemonCareHost PokemonCareScriptHost? the runtime's script-owned care child host
+---@field bindPokemonCarePresentation fun(runtime: FieldPresentationResourcesRuntime, acquire: fun(request: table<string, unknown>): table<string, unknown>): integer runtime care preparation binding in presented composition
+---@field unbindPokemonCarePresentation fun(runtime: FieldPresentationResourcesRuntime, binding: integer) runtime care preparation unbinding in presented composition
 
 ---@class FieldPresentationResources
 ---@field cacheFs CacheFs generated asset filesystem
 ---@field uiManifest table<string, unknown> validated field UI manifest
+---@field inputProfile table<string, function>? borrowed host input record for the badge resolver
+---@field _inputGlyphs InputGlyphs? prepared badge resolver
+---@field _inputGlyphLease ImageAssetPoolLease? shared image lease, released on dispose
+---@field _inputGlyphToken integer? shared image preparation request
+---@field _menuBadgeQuad { key: string, lease: ImageAssetPoolLease, quad: love.Quad }? cached badge viewport for the closed menu
 ---@field renderer FieldRenderer?
 ---@field windowRenderer FieldWindowRenderer? the one shared frame-strip atlas owner lent to dialogue rendering
 ---@field applicationFrameIndex integer? the snapshotted player-owned frame choice for application borders
@@ -104,6 +135,8 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field menuRenderer FieldMenuRenderer
 ---@field signpostRenderer FieldSignpostRenderer?
 ---@field startMenuRenderer StartMenuRenderer?
+---@field _shortcutLayout ApplicationPresentation? the start menu's layout resolution, giving the closed-menu shortcuts the menu's scale
+---@field _measureDisplay fun(): DisplayMeasurement the live display facts the start menu resolves against
 ---@field _callNoticeRenderer FieldCallNoticeRenderer? the lazily built incoming-call notice
 ---@field trainerCardRenderer TrainerCardRenderer?
 ---@field partyScreenRenderer PartyScreenRenderer?
@@ -124,8 +157,12 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field _easyChatBinding integer? installed editor preparation binding identity
 ---@field _mailBinding integer? installed Mail preparation binding identity
 ---@field easyChatResources EasyChatPresentationResources? the one lazily owned field editor preparation leaf
+---@field _pokemonCareBinding integer? installed care presentation binding identity
+---@field pokemonCareResources PokemonCarePresentationResources? the one care presentation leaf
 ---@field itemIconProvider ItemIconAssetProvider the one shared bag item-icon atlas
 ---@field _apricornBoxRenderer ApricornBoxRenderer? owned source graphics and row renderer
+---@field _battleText table<string, unknown>? memoized battle-style text services
+---@field _battleWindows table<string, unknown>? memoized battle-style window services
 ---@field heroRenderer BagHeroRenderer the one bag hero model renderer borrowed by the bag renderer
 ---@field bagRenderer BagRenderer the one field-bag pane renderer
 ---@field bagManifest table<string, unknown> validated native bag presentation geometry
@@ -145,6 +182,10 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field areaPreviewRenderer FieldAreaPreviewRenderer? the borrowed area-preview draw leaf
 ---@field _previewImage love.Image? the one retained selected area-preview image
 ---@field _previewImageKey string? the semantic key of the retained area-preview image
+---@field _fieldMoveCutInManifest FieldMoveCutInBannerAssetCache.Manifest?
+---@field _fieldMovePortraitManifest table<string, unknown>?
+---@field _fieldMoveCutInImage love.Image?
+---@field _fieldMoveCutInPortraitReceipt { id: integer, image: love.Image, quad: love.Quad, width: integer, height: integer }?
 ---@field battleTextRenderers table<string, FieldTextRenderer>?
 ---@field fieldEntranceIndicatorPool GpuAssetPool?
 ---@field fieldEntranceIndicatorRenderer FieldStaticEffectRenderer?
@@ -153,9 +194,15 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field fieldEmotePool GpuAssetPool?
 ---@field fieldEmoteRenderer FieldActorEmoteRenderer?
 ---@field fieldTerrainEffectRenderer FieldTerrainEffectRenderer?
+---@field fieldMoveEffectRenderer FieldMoveEffectRenderer?
+---@field flashDarknessRenderer FieldStaticEffectRenderer?
+---@field flashFogRenderer FieldRenderer? exact compositor used only while the retail Flash aperture is live
+---@field _flyCutInAssets { trainers: table<string, table<string, unknown>>, flyer: table<string, unknown> }?
+---@field gymMechanismRenderer StoryEffectRenderer?
 ---@field presenters table<string, FieldPresentationApplicationPresenter>? the per-instance application presenter map
 ---@field _warmPartyRevision integer? last observed live party revision behind the idle selector memo
 ---@field _warmPortraitSelectors string[]? predicted non-egg portrait selectors in stable slot order
+---@field endingTradeKindIds table<string, integer>? in-game trade identities by record species
 ---@field _warmNext string? next idle owner to progress first, summary or pokedex
 ---@field _applicationWarmupFailure string? last idle staging diagnostic, never a demand failure
 local FieldPresentationResources = {}
@@ -314,7 +361,7 @@ local function buildPresenters(owner)
       mainId, subId = "interaction", "hero"
     elseif inputKey == "party" then
       mainId, subId = "content", "detail"
-    elseif inputKey == "summary" then
+    elseif inputKey == "summary" or inputKey == "evolution" then
       mainId, subId = "main", "sub"
       summaryExit = true
     elseif inputKey == "apricorn-box" then
@@ -374,7 +421,8 @@ local function buildPresenters(owner)
   -- another application surface.
   ---@param presentation table<string, unknown>?
   ---@param applicationId string
-  local function drawMenuFlow(presentation, applicationId)
+  ---@param runtime FieldRuntime?
+  local function drawMenuFlow(presentation, applicationId, runtime)
     local transition = presentation and presentation.transition
     if transition ~= nil and transition.phase == "menu_return" then
       local hostGraphics = love and love.graphics
@@ -449,6 +497,14 @@ local function buildPresenters(owner)
         windowRenderer = assert(owner.windowRenderer, "Mailbox drawing borrows the shared field-window renderer"),
         applicationFrameIndex = assert(owner.applicationFrameIndex, "Mailbox drawing borrows the selected frame"),
       }, status, plan)
+    elseif inputKey == "evolution" then
+      local text, windows = owner:battleDrawServices(assert(runtime, "evolution drawing borrows the field runtime"))
+      ApplicationPresentation.draw(hostGraphics, {
+        graphics = hostGraphics,
+        text = text,
+        windows = windows,
+        summaryRenderer = assert(owner.summaryRenderer, "evolution drawing borrows the Summary renderer"),
+      }, status, plan)
     elseif inputKey == "easy-chat" or inputKey == "easy-chat-inactive" then
       owner:drawEasyChat(status)
     else
@@ -457,8 +513,8 @@ local function buildPresenters(owner)
     drawMenuFlowTransition(hostGraphics, status.transition, plan)
     drawApplicationFrames(hostGraphics, owner, plan)
   end
-  local function drawPokemon(presentation, _)
-    drawMenuFlow(presentation, FieldApplicationIds.POKEMON)
+  local function drawPokemon(presentation, runtime)
+    drawMenuFlow(presentation, FieldApplicationIds.POKEMON, runtime)
   end
   local function drawTrainerCard(presentation, _)
     local status = assert(presentation, "the card application presents its status")
@@ -472,8 +528,8 @@ local function buildPresenters(owner)
     }, status, plan)
     drawApplicationFrames(hostGraphics, owner, plan)
   end
-  local function drawBag(presentation, _)
-    drawMenuFlow(presentation, FieldApplicationIds.BAG)
+  local function drawBag(presentation, runtime)
+    drawMenuFlow(presentation, FieldApplicationIds.BAG, runtime)
   end
   -- The pokedex presenter draws the committed whole bundle through the
   -- resolved plan: pending initial state keeps the existing host cover
@@ -528,7 +584,11 @@ end
 ---@param runtime FieldPresentationResourcesRuntime
 ---@return FieldPresentationResources
 function FieldPresentationResources.new(runtime)
-  local self = setmetatable({ cacheFs = runtime.cacheFs, uiManifest = runtime.uiManifest }, FieldPresentationResources)
+  local self = setmetatable({
+    cacheFs = runtime.cacheFs,
+    uiManifest = runtime.uiManifest,
+    inputProfile = runtime.inputProfile,
+  }, FieldPresentationResources)
   local ok, err = pcall(function()
     self.renderer = FieldRenderer.new({
       clearColor = { 0, 0, 0, 1 },
@@ -545,10 +605,27 @@ function FieldPresentationResources.new(runtime)
     -- leases and fails fast below.
     local sharedImages = assert(runtime.imageAssets, "field presentation borrows the runtime-owned shared image owner")
     self._imagePool = sharedImages
+    local glyphSection = assert(self.uiManifest.inputGlyphs, "field UI manifest carries no badge section")
+    local glyphRecord =
+      assert(self.uiManifest.assets[glyphSection.asset], "badge section resolves through the asset index")
+    local glyphPath = assert(glyphRecord.image, "badge image asset names its generated raster")
+    self._inputGlyphToken = sharedImages:request(glyphPath, {
+      wrapX = "clamp",
+      wrapY = "clamp",
+      minFilter = "nearest",
+      magFilter = "nearest",
+    }, "demand")
     self.windowRenderer =
       FieldWindowRenderer.new({ cacheFs = runtime.cacheFs, manifest = runtime.uiManifest, imagePool = sharedImages })
     local textRenderer = FieldTextRenderer.new({ cacheFs = runtime.cacheFs, imagePool = sharedImages })
     self.textRenderer = textRenderer
+    -- PC framed plates print with the source's small button font (font 4)
+    -- while info text keeps the field font and prompts keep the message font.
+    self.labelTextRenderer = FieldTextRenderer.new({ cacheFs = runtime.cacheFs, imagePool = sharedImages, fontId = 4 })
+    -- PCBox_PrintMessage and PCBox_PrintPanelHint print with font 1, never
+    -- the field font behind the info text.
+    self.pcMessageTextRenderer =
+      FieldTextRenderer.new({ cacheFs = runtime.cacheFs, imagePool = sharedImages, fontId = 1 })
     -- The transient area-name banner borrows this one text atlas and the
     -- generated field-entry skins. The renderer holds no image itself; the
     -- selected skin is leased lazily here and released on replacement or
@@ -614,6 +691,16 @@ function FieldPresentationResources.new(runtime)
       imagePool = sharedImages,
       selectionCursor = FieldPresentationResources._apricornSelectionCursor(runtime.cacheFs),
     })
+    -- The closed-menu shortcuts draw at the scale the start menu resolves
+    -- to on the current display, through the menu's own resolvers.
+    self._shortcutLayout = ApplicationPresentation.new(
+      StartMenuInterface.defaults(),
+      runtime.presentationOverrides ~= nil and runtime.presentationOverrides.start_menu or nil
+    )
+    local function measureDisplay()
+      return assert(runtime.presentationDisplay, "the shortcut placement requires the measured display")
+    end
+    self._measureDisplay = measureDisplay
     self.trainerCardRenderer = TrainerCardRenderer.new({
       cacheFs = runtime.cacheFs,
       manifest = runtime.uiManifest,
@@ -688,6 +775,13 @@ function FieldPresentationResources.new(runtime)
     self._easyChatBinding = bindEasyChatPreparation(runtime, function()
       return self:easyChat():acquire()
     end)
+    -- The care presentation binding is installed by the presented field so a
+    -- headless runtime keeps running the hatch scene without a renderer.
+    local bindCarePreparation =
+      assert(runtime.bindPokemonCarePresentation, "presented care requires the runtime preparation binding")
+    self._pokemonCareBinding = bindCarePreparation(runtime, function(request)
+      return self:pokemonCare():acquire(request)
+    end)
     -- Bag presentation resolves eagerly beside the party icons: field entry
     -- boots only when the compiled item/bag caches are present, and the
     -- launch-time capability gate in the FieldRuntime bag factory still
@@ -701,6 +795,8 @@ function FieldPresentationResources.new(runtime)
       cacheFs = runtime.cacheFs,
       manifest = bagManifest,
       imageAssets = sharedImages,
+      assetPreparation = assert(runtime.assetPreparation, "the bag hero borrows the runtime preparation worker"),
+      decoded = assert(runtime.decoded, "the bag hero borrows the selected decoded CPU owner"),
     })
     self.bagRenderer = BagRenderer.new({
       cacheFs = runtime.cacheFs,
@@ -731,6 +827,8 @@ function FieldPresentationResources.new(runtime)
       cacheFs = runtime.cacheFs,
       manifest = self.pcManifest,
       text = textRenderer,
+      labelText = assert(self.labelTextRenderer, "PC labels borrow the button-font text renderer"),
+      messageText = assert(self.pcMessageTextRenderer, "PC prompts borrow the message-font text renderer"),
       imagePool = sharedImages,
     })
     self.mailboxRenderer = MailboxRenderer.new({
@@ -799,12 +897,134 @@ function FieldPresentationResources.new(runtime)
     local fieldEffectAssets = assert(runtime.fieldEffectAssets, "field terrain-effect assets are unavailable")
     local terrainEffectRenderer = FieldTerrainEffectRenderer.new(fieldEffectAssets, entrancePool)
     self.fieldTerrainEffectRenderer = terrainEffectRenderer
+    self.fieldMoveEffectRenderer = FieldMoveEffectRenderer.new(
+      assert(fieldEffectAssets.effects.script_move_effects, "script-move effect assets are unavailable"),
+      entrancePool
+    )
+    local flashDarkness = assert(fieldEffectAssets.effects.flash_darkness, "field effects require Flash darkness art")
+    self.flashDarknessRenderer = FieldStaticEffectRenderer.new(flashDarkness.model, entrancePool)
+    self._flyCutInAssets =
+      assert(fieldEffectAssets.effects.lance_departure.flyCutIn, "field effects require generated Fly cut-in sprites")
+    self._flyCutInImages = {}
     local function terrainModelFactory(kind)
       return terrainEffectRenderer:newInstance(kind)
     end
     local fieldTerrainEffectController =
       assert(runtime.fieldTerrainEffectController, "field terrain-effect controller is unavailable")
     fieldTerrainEffectController:setModelFactory(terrainModelFactory)
+    -- The gym mechanisms load their source props at runtime instead of the map
+    -- scene placing them, so their generated definitions travel with this
+    -- field-effect family and borrow the same pool. A definition-less
+    -- composition keeps the renderer nil and the mechanism presents nothing.
+    local carDefinition = fieldEffectAssets.effects.violet_gym_car
+    local spiderDefinition = fieldEffectAssets.effects.azalea_gym_spinarak
+    local candleDefinition = fieldEffectAssets.effects.ecruteak_gym_candle
+    local widePlatformDefinition = fieldEffectAssets.effects.blackthorn_gym_platform_wide
+    local narrowPlatformDefinition = fieldEffectAssets.effects.blackthorn_gym_platform_narrow
+    local platformDefinitions
+    if widePlatformDefinition ~= nil and narrowPlatformDefinition ~= nil then
+      platformDefinitions = { wide = widePlatformDefinition, narrow = narrowPlatformDefinition }
+    end
+    -- The Rocket hideout's own script-driven effects travel with the same
+    -- generated bundle: its three trap models and the alarm's prepared overlay.
+    local trapDefinitions = {}
+    for _, kind in ipairs(ROCKET_TRAP_KINDS) do
+      if fieldEffectAssets.effects[kind] ~= nil then
+        trapDefinitions[kind] = fieldEffectAssets.effects[kind]
+      end
+    end
+    -- The legendary-story scenes' own models travel with the same bundle: the
+    -- wing effect, the Mystri Stage, the Sinjoh Unown circle and egg cutscenes
+    -- and the Arceus montage's prepared layers and sprite.
+    local legendDefinitions = {}
+    for _, kind in ipairs({
+      "legend_wing",
+      "sinjoh_stage",
+      "sinjoh_unown",
+      "sinjoh_egg",
+      "hall_of_fame_machine",
+      "lance_departure",
+    }) do
+      if fieldEffectAssets.effects[kind] ~= nil then
+        legendDefinitions[kind] = fieldEffectAssets.effects[kind]
+      end
+    end
+    local montageDefinition = fieldEffectAssets.effects.arceus_cinematic
+    local alarmOverlayDefinition = fieldEffectAssets.effects.rocket_alarm_overlay
+    local mechanismRenderer = nil
+    if
+      (carDefinition ~= nil and spiderDefinition ~= nil)
+      or next(trapDefinitions) ~= nil
+      or alarmOverlayDefinition ~= nil
+      or next(legendDefinitions) ~= nil
+      or montageDefinition ~= nil
+    then
+      mechanismRenderer = StoryEffectRenderer.new({
+        car = carDefinition,
+        spider = spiderDefinition,
+        candle = candleDefinition,
+        platform = platformDefinitions,
+        trap = next(trapDefinitions) ~= nil and trapDefinitions or nil,
+        overlay = alarmOverlayDefinition ~= nil and alarmOverlayDefinition.overlay or nil,
+        legend = next(legendDefinitions) ~= nil and legendDefinitions or nil,
+        montage = montageDefinition,
+      }, entrancePool)
+    end
+    if mechanismRenderer ~= nil and runtime.gymMechanism ~= nil then
+      self.gymMechanismRenderer = mechanismRenderer
+      local function newMechanismCar()
+        return mechanismRenderer:newCar()
+      end
+      local function newMechanismSpider(slot)
+        return mechanismRenderer:newSpider(slot)
+      end
+      local function newMechanismCandle(index)
+        return mechanismRenderer:newCandle(index)
+      end
+      local function newMechanismPlatform(slot, kind)
+        return mechanismRenderer:newPlatform(slot, kind)
+      end
+      -- The candle and the platforms load only where their generated
+      -- definitions exist; an absent factory is an absent source prop.
+      runtime.gymMechanism:setModelFactory({
+        car = newMechanismCar,
+        spider = newMechanismSpider,
+        candle = candleDefinition ~= nil and newMechanismCandle or nil,
+        platform = platformDefinitions ~= nil and newMechanismPlatform or nil,
+        sinjohStage = legendDefinitions.sinjoh_stage ~= nil and function(slot)
+          return mechanismRenderer:newSceneModel("sinjoh_stage", slot)
+        end or nil,
+      })
+    end
+    if mechanismRenderer ~= nil and runtime.legendEventScene ~= nil and next(legendDefinitions) ~= nil then
+      self.gymMechanismRenderer = self.gymMechanismRenderer or mechanismRenderer
+      local legendRenderer = mechanismRenderer
+      local function newSceneModel(kind, part, index)
+        return legendRenderer:newSceneModel(kind, index, part)
+      end
+      runtime.legendEventScene:setModelFactory(newSceneModel)
+      runtime.legendEventScene:setDepartureFactory(function(definition, positions)
+        return legendRenderer:newLanceDeparture(definition, positions)
+      end)
+      if montageDefinition ~= nil then
+        runtime.legendEventScene:setMontage(legendRenderer:newMontage(montageDefinition))
+      end
+    end
+    if mechanismRenderer ~= nil and runtime.rocketHideoutEffects ~= nil then
+      self.gymMechanismRenderer = self.gymMechanismRenderer or mechanismRenderer
+      local rocketRenderer = mechanismRenderer
+      local function newTrapModel(kind)
+        return rocketRenderer:newTrap(kind)
+      end
+      runtime.rocketHideoutEffects:setModelFactory(next(trapDefinitions) ~= nil and { trap = newTrapModel } or nil)
+      if alarmOverlayDefinition ~= nil then
+        -- The alarm's overlay is an already-prepared screen image: claiming it
+        -- only marks the pulse as presented.
+        runtime.rocketHideoutEffects:setOverlayFactory(function()
+          return rocketRenderer.overlay
+        end)
+      end
+    end
     self.presenters = buildPresenters(self)
   end)
   if not ok then
@@ -812,6 +1032,25 @@ function FieldPresentationResources.new(runtime)
     error(err, 0)
   end
   return self
+end
+
+function FieldPresentationResources:prepareFlashFogRenderer()
+  if self.flashFogRenderer == nil then
+    self.flashFogRenderer = FieldRenderer.new({
+      clearColor = { 0, 0, 0, 1 },
+      worldRasterScale = FieldPresentationConfig.WORLD_3D_RASTER_SCALE,
+      translucencyMode = "exact",
+    })
+  end
+  return self.flashFogRenderer
+end
+
+function FieldPresentationResources:releaseFlashFogRenderer()
+  local renderer = self.flashFogRenderer
+  if renderer ~= nil then
+    renderer:release()
+    self.flashFogRenderer = nil
+  end
 end
 
 -- Creates naming chrome only after the shared icon provider reports readiness.
@@ -912,6 +1151,68 @@ function FieldPresentationResources:callNoticeRenderer()
   return renderer
 end
 
+-- Borrowed battle-style draw services over the shared field renderers:
+-- text measures through the live field font at the field line height, and
+-- window borders resolve the selected application frame through the live
+-- player frame option. Only the player-selected default frame exists in
+-- production; any other key fails explicitly instead of substituting.
+-- One pair serves the field lifetime, so battles and menu-opened evolution
+-- scenes draw through the same services.
+---@param runtime FieldRuntime live owner of the player frame option
+---@return table<string, unknown> text services
+---@return table<string, unknown> window services
+function FieldPresentationResources:battleDrawServices(runtime)
+  if self._battleText ~= nil then
+    return self._battleText, self._battleWindows
+  end
+  local textRenderer = assert(self.textRenderer, "battle text borrows the field text renderer")
+  local battleTextRenderers = assert(self.battleTextRenderers, "battle text has source-role renderers")
+  local windowRenderer = assert(self.windowRenderer, "battle windows borrow the field window renderer")
+  local text = {}
+  text.fontDef = textRenderer.fontDef
+  function text.drawText(content, x, y)
+    return textRenderer:drawText(content, x, y)
+  end
+  function text.drawTextForRole(role, content, x, y, palette)
+    local renderer = assert(battleTextRenderers[role], "battle text role has a source font renderer")
+    if palette ~= nil then
+      return renderer:drawTextWithPalette(content, x, y, palette)
+    end
+    return renderer:drawText(content, x, y)
+  end
+  function text.measureForRole(role, content)
+    local renderer = assert(battleTextRenderers[role], "battle text role has a source font renderer")
+    return { width = renderer:textWidth(content), height = renderer.fontDef.lineHeight }
+  end
+  if type(textRenderer.drawTextWithPalette) == "function" then
+    function text.drawTextWithPalette(content, x, y, palette)
+      return textRenderer:drawTextWithPalette(content, x, y, palette)
+    end
+  end
+  function text.measure(content)
+    return { width = textRenderer:textWidth(content), height = 16 }
+  end
+  function text.windowBackgroundColor()
+    return textRenderer:windowBackgroundColor()
+  end
+  local windows = {}
+  local function frameIndexOf(frameKey)
+    if frameKey == nil or frameKey == "default" then
+      local playerData = assert(runtime.playerData, "battle frames read the player frame option")
+      return assert(playerData.options.textFrame, "battle frames read the player frame option")
+    end
+    error("unknown battle frame: " .. tostring(frameKey), 0)
+  end
+  function windows.drawWindow(box, frameKey, background)
+    return windowRenderer:drawWindow(box, frameIndexOf(frameKey), background)
+  end
+  function windows.drawApplicationFrame(box, frameKey)
+    return windowRenderer:drawApplicationFrame(box, frameIndexOf(frameKey))
+  end
+  self._battleText, self._battleWindows = text, windows
+  return text, windows
+end
+
 -- Draws the current application through its registered presenter. The map is
 -- built once per instance alongside the renderers it borrows; a draw never
 -- acquires resources. An application id without a presenter is a composition
@@ -1006,6 +1307,9 @@ local function iconKeysForStorageView(view, iconKeys, seen)
   if type(view.carry) == "table" then
     add(view.carry.mon)
   end
+  if type(view.release) == "table" then
+    add(view.release.mon)
+  end
   return iconKeys
 end
 
@@ -1026,23 +1330,15 @@ function FieldPresentationResources:preparePcApplication(status, runtime)
         assert(status.bagChildStatus, "Storage picker preparation requires its Bag leaf")
       )
     end
-    for _, mon in ipairs(assert(status.boxSlots, "Storage status publishes box icon snapshots")) do
-      if mon ~= false then
-        iconKeys[#iconKeys + 1] = mon.iconKey
-      end
-    end
-    for _, mon in ipairs(assert(status.party, "Storage status publishes party icon snapshots")) do
-      iconKeys[#iconKeys + 1] = mon.iconKey
-    end
-    local carry = status.carry
-    if type(carry) == "table" and type(carry.mon) == "table" then
-      iconKeys[#iconKeys + 1] = carry.mon.iconKey
+    local seen = {} ---@type table<string, boolean>
+    local visualView = assert(status.visualView, "Storage preparation requires its published view")
+    iconKeysForStorageView(visualView, iconKeys, seen)
+    -- Animations keep painting the icons of the views they started from
+    -- (a box scroll's outgoing box, moving mons).
+    for _, view in ipairs(assert(self.storageRenderer, "Storage borrows its owned renderer"):animatedViews(visualView)) do
+      iconKeysForStorageView(view, iconKeys, seen)
     end
     local desiredCount = #iconKeys
-    local seen = {} ---@type table<string, boolean>
-    for _, key in ipairs(iconKeys) do
-      seen[key] = true
-    end
     -- The previously presented parent stays drawable while its replacement
     -- prepares, so its icon pages join the demand until the full cutover.
     iconKeysForStorageView(status.admittedParentView, iconKeys, seen)
@@ -1063,7 +1359,6 @@ function FieldPresentationResources:preparePcApplication(status, runtime)
     -- leases until an editor-free replacement commits. Installing the
     -- editor chrome would retire paths a later pending fallback still
     -- needs, and the fallback must never show transient chooser state.
-    local visualView = assert(status.visualView, "Storage preparation requires its published view")
     if status.editor == nil then
       assert(self.storageRenderer, "Storage borrows its owned renderer"):commitPrepared(visualView)
       if #iconKeys > desiredCount then
@@ -1133,6 +1428,9 @@ function FieldPresentationResources:pcApplicationResources(runtime)
     drawEasyChat = drawEasyChat,
     graphics = assert(love and love.graphics, "PC applications draw through the host graphics namespace"),
     mailViewGeometry = MailViewInterface.TEXT,
+    cacheFs = runtime.cacheFs,
+    versionId = runtime.versionId,
+    messageProvider = runtime.messageProvider,
     icons = assert(self.monIconProvider, "PC applications borrow the shared mon icon provider"),
     itemIcons = assert(self.itemIconProvider, "Storage borrows the shared item icon provider"),
     storageRenderer = assert(self.storageRenderer, "Storage borrows its owned renderer"),
@@ -1164,6 +1462,196 @@ function FieldPresentationResources:drawPcApplication(host, runtime)
   end
 end
 
+-- Draws the active League ending through its prepared presentation owner:
+-- the registration party, the save-status message, the credit roll and
+-- The End, from the coordinator's immutable snapshot plus the live party
+-- the congratulations phase registers. A pending bundle draws nothing; the
+-- field world stays visible behind it. Draws only from admitted images and
+-- the cached text the admission warmed: static lines admit before the first
+-- draw, party species/move names cache on their first draw and never lease
+-- again, and no new image is ever uploaded mid-frame.
+---@param runtime FieldRuntime the live field runtime owning the ending
+function FieldPresentationResources:drawEnding(runtime)
+  local coordinator = runtime.gameClear
+  if coordinator == nil or not coordinator:isActive() then
+    return
+  end
+  local presentation = runtime.endingPresentation
+  if presentation == nil or not presentation:isReady() then
+    return
+  end
+  local status = coordinator:status()
+  assert(type(status) == "table", "the active ending publishes its status")
+  -- A pending required receipt paints nothing: the field world stays
+  -- visible behind the held phase instead of drawing a partial surface.
+  -- The requirement comes from the one feature-owned mapping; the
+  -- presentation is required, so a missing mapping fails loudly.
+  do
+    local phase = status.phase
+    local required =
+      assert(presentation.requiredSectionsForPhase, "the ending presentation owns its phase receipt")(phase)
+    if not presentation:isDrawReady(required) then
+      return
+    end
+  end
+  status.saveMessage = runtime.saveStatus
+  -- Atomic state-to-render boundary: a ready receipt without its
+  -- initialized immutable scene paints nothing. The scene constructs on
+  -- the first fixed tick after admission; an outer update with a
+  -- cold-to-ready receipt but no fixed tick yet (zero ticks from the
+  -- accumulator) must keep the previous complete view instead of
+  -- asserting in drawRegistration/drawCredits. The clock already holds
+  -- on the missing scene; this holds the surface as well.
+  if status.phase == "congratulations" and type(status.registration) ~= "table" then
+    return
+  end
+  if status.phase == "credits" and type(status.credits) ~= "table" then
+    return
+  end
+  if status.phase == "congratulations" and type(status.party) ~= "table" then
+    status.party = self:endingRegistrationParty(runtime)
+  end
+  status.versionId = runtime.versionId
+  local playerData = runtime.playerData
+  if type(playerData) == "table" and type(playerData.profile) == "table" then
+    status.playerName = playerData.profile.name
+    -- Whole-party and cutscene drawing resolve trainer-conditional text
+    -- and the cutscene player/friend variants from the same profile.
+    if type(playerData.profile.trainerId) == "number" then
+      status.trainerId = playerData.profile.trainerId
+    end
+    status.playerGender = playerData.profile.gender == 1 and "female" or "male"
+  end
+  presentation:draw({
+    graphics = assert(love and love.graphics, "ending drawing requires its host graphics namespace"),
+    textRenderer = assert(self.textRenderer, "ending drawing borrows the field text renderer"),
+    windowRenderer = assert(self.windowRenderer, "ending drawing borrows the shared window renderer"),
+    icons = self.monIconProvider,
+    monCatalog = runtime.monCatalog,
+    messageProvider = runtime.messageProvider,
+    images = self._imagePool,
+    cacheFs = runtime.cacheFs,
+  }, status)
+  -- A painted saving frame is the publication gate: catch-up fixed ticks
+  -- in one outer update must not publish over a surface the player never
+  -- saw. Headless compositions advance without a surface.
+  if status.phase == "saving" and type(coordinator.noteSavingPresented) == "function" then
+    coordinator:noteSavingPresented()
+  end
+end
+
+-- The live non-Egg party the congratulations surface registers, snapshotted
+-- for one draw. The staged candidate owns the durable record; this snapshot
+-- only paints the surface the transaction is about to store.
+---@param runtime FieldRuntime the live field runtime owning the party
+---@return table<string, unknown>[] party
+function FieldPresentationResources:endingRegistrationParty(runtime)
+  local party = {}
+  local monService = runtime.monService
+  if monService == nil or type(monService.partyCount) ~= "function" then
+    return party
+  end
+  local countOk, count = pcall(monService.partyCount, monService)
+  if not countOk or type(count) ~= "number" then
+    return party
+  end
+  local catalog = monService.catalog and monService:catalog() or nil
+  for slot0 = 0, count - 1 do
+    local monOk, mon = pcall(monService.partyMon, monService, slot0)
+    if monOk and type(mon) == "table" and mon.isEgg ~= true and type(mon.species) == "string" then
+      local level = mon.level
+      if type(monService.partyMonDerived) == "function" then
+        local derivedOk, derived = pcall(monService.partyMonDerived, monService, slot0)
+        if derivedOk and type(derived) == "table" and type(derived.level) == "number" then
+          level = derived.level
+        end
+      end
+      local nickname = mon.nickname
+      if (nickname == nil or nickname == "") and catalog ~= nil and type(catalog.species) == "table" then
+        local speciesOk, species = pcall(catalog.species, catalog, mon.species)
+        if speciesOk and type(species) == "table" and type(species.name) == "string" then
+          nickname = species.name
+        end
+      end
+      local otName
+      local origin
+      if type(mon.origin) == "table" then
+        if type(mon.origin.trainerName) == "string" then
+          otName = mon.origin.trainerName
+        end
+        origin = {
+          trainerId = mon.origin.trainerId,
+          trainerName = mon.origin.trainerName,
+          game = mon.origin.game,
+        }
+      end
+      party[#party + 1] = {
+        species = mon.species,
+        level = level,
+        form = mon.form,
+        personality = mon.personality,
+        nickname = nickname or mon.species,
+        otName = otName,
+        origin = origin,
+        met = mon.met,
+        egg = mon.egg,
+        fatefulEncounter = mon.fatefulEncounter == true,
+        tradeKind = self:endingTradeKind(mon, runtime),
+      }
+    end
+  end
+  return party
+end
+
+-- The in-game trade behind one recorded member, matched exactly like the
+-- trade service matches its loans (species, OT identity, personality).
+-- Discovered once from the generated trade records; a missing trade owner
+-- leaves every member on the ordinary link-trade branch.
+---@param mon table<string, unknown> recorded member
+---@param runtime FieldRuntime the live field runtime
+---@return string? "shuckie", "kenya", or nil
+function FieldPresentationResources:endingTradeKind(mon, runtime)
+  local npcTrade = runtime ~= nil and runtime.npcTrade or nil
+  if npcTrade == nil or type(npcTrade.tradeIdentity) ~= "function" then
+    return nil
+  end
+  if self.endingTradeKindIds == nil then
+    local found = {}
+    for tradeId = 0, 31 do
+      local ok, record = pcall(npcTrade.tradeIdentity, npcTrade, tradeId)
+      if not ok or type(record) ~= "table" then
+        break
+      end
+      if record.offeredSpecies == "SHUCKLE" then
+        found.shuckie = tradeId
+      elseif record.offeredSpecies == "SPEAROW" then
+        found.kenya = tradeId
+      end
+    end
+    self.endingTradeKindIds = found
+  end
+  local ids = self.endingTradeKindIds
+  if ids == nil then
+    return nil
+  end
+  if npcTrade == nil or type(npcTrade.isLoanMon) ~= "function" then
+    return nil
+  end
+  if ids.shuckie ~= nil then
+    local ok, isShuckie = pcall(npcTrade.isLoanMon, npcTrade, ids.shuckie, mon)
+    if ok and isShuckie then
+      return "shuckie"
+    end
+  end
+  if ids.kenya ~= nil then
+    local ok, isKenya = pcall(npcTrade.isLoanMon, npcTrade, ids.kenya, mon)
+    if ok and isKenya then
+      return "kenya"
+    end
+  end
+  return nil
+end
+
 ---@param status table<string, unknown> Kurt selector status carrying its resolved plan
 function FieldPresentationResources:drawApricornBox(status)
   local hostGraphics = love and love.graphics
@@ -1189,6 +1677,7 @@ function FieldPresentationResources:drawStartMenu(status, graphics)
   ApplicationPresentation.draw(hostGraphics, {
     graphics = hostGraphics,
     startMenuRenderer = assert(self.startMenuRenderer, "start menu renderer is unavailable"),
+    itemIcons = assert(self.itemIconProvider, "the start menu borrows the shared item icon provider"),
   }, status, presentation)
   drawApplicationFrames(hostGraphics, self, presentation)
 end
@@ -1268,7 +1757,7 @@ function FieldPresentationResources:_bannerSkinFor(styleKey)
   }
   local bytes = assert(self.cacheFs:read(path), "missing generated banner image " .. path)
   local graphics = assert(love and love.graphics, "the map-name banner needs its graphics namespace")
-  local image = graphics.newImage(love.filesystem.newFileData(bytes, path))
+  local image = ImageDerivative.imageFromBytes(bytes, path, graphics)
   local filterOk, filterErr = pcall(function()
     image:setFilter("nearest", "nearest")
   end)
@@ -1296,6 +1785,517 @@ function FieldPresentationResources:drawMapNameBanner(banner, bounds)
     return
   end
   assert(self.bannerRenderer, "field presentation owns no map-name banner renderer"):draw(status, bounds)
+end
+
+local NO_VIEW = {}
+
+-- The closed-field HUD reserves pointer-sized targets, never bare
+-- visuals: every target covers at least 44 host pixels per axis.
+local MIN_HUD_HIT = 44
+
+-- The compact closed-field menu label and its logical box metrics: a
+-- 6px margin from the usable corner and a 22px tall button holding the
+-- native label plus the optional badge. The height fits the 16px field
+-- font inside the 1px border/rim/inner chrome with no overlap.
+local MENU_LABEL = "MENU"
+local MENU_MARGIN = 6
+local MENU_BOX_HEIGHT = 22
+local MENU_LABEL_PAD = 8
+local MENU_BADGE_GAP = 4
+
+-- The MENU button chrome, sampled from the green button reference: the dark
+-- outer border, the light mint rim, the mid-green inner border, and the
+-- split green face (darker top, brighter bottom).
+local MENU_BUTTON_COLORS = {
+  border = { 36 / 255, 36 / 255, 36 / 255, 1 },
+  rim = { 178 / 255, 243 / 255, 211 / 255, 1 },
+  innerBorder = { 24 / 255, 170 / 255, 89 / 255, 1 },
+  faceTop = { 24 / 255, 130 / 255, 65 / 255, 1 },
+  faceBottom = { 24 / 255, 203 / 255, 113 / 255, 1 },
+}
+local MENU_BUTTON_CORNER_RADIUS = 4
+
+-- The MENU face mid-band: the intermediate shading stripe between the
+-- split tones, reusing the inner-border green. Two logical pixels tall,
+-- sitting on the split so the dark top keeps its full half.
+local MENU_BUTTON_MID_HEIGHT = 2
+
+-- The MENU label shadow: the darker reference gray for contrast against
+-- the green face. The dialogue shadow stays too light on this chrome.
+local MENU_LABEL_SHADOW = { r = 105, g = 105, b = 105 }
+
+-- The MENU badge scale: the key glyph renders slightly under native size
+-- so its cap height sits closer to the label text beside it.
+local MENU_BADGE_SCALE = 0.75
+
+-- Grows one host span toward its minimum size inside its bounds, claiming
+-- free room on the low side first so a stack keeps its resting edges.
+---@param low number span start in host pixels
+---@param high number span end in host pixels (exclusive)
+---@param minSize number minimum host span
+---@param boundLow number lowest admissible start
+---@param boundHigh number highest admissible end
+---@return number? start
+---@return number? finish
+local function expandSpan(low, high, minSize, boundLow, boundHigh)
+  local start, finish = math.max(low, boundLow), math.min(high, boundHigh)
+  if finish <= start then
+    return nil, nil
+  end
+  local need = minSize - (finish - start)
+  if need > 0 then
+    local growth = math.min(start - boundLow, need)
+    start = start - growth
+    need = need - growth
+  end
+  if need > 0 then
+    finish = finish + math.min(boundHigh - finish, need)
+  end
+  return start, finish
+end
+
+-- The closed-menu cluster's placement: the start menu surface at the scale
+-- the menu itself resolves to on this display, translated so the cluster's
+-- bottom-right corner rests on the actual screen's bottom-right corner,
+-- displaced right by the slide offset. Nil when the menu has no placement.
+---@param self FieldPresentationResources
+---@param slideOffset integer logical displacement toward the right edge
+---@param bounds LayoutGeometry.Rect actual host screen bounds
+---@return LayoutGeometry.Placement?
+local function shortcutPlacement(self, slideOffset, bounds)
+  local layout = assert(self._shortcutLayout, "the shortcut placement requires the start menu layout")
+  local pane = layout:resolve(self._measureDisplay(), NO_VIEW).panes[1]
+  if pane == nil then
+    return nil
+  end
+  local scale = pane.placement.scale
+  local measurement = self._measureDisplay()
+  local ratio = type(measurement) == "table" and measurement.pixelRatio or 1
+  if type(ratio) ~= "number" or ratio ~= ratio or ratio <= 0 then
+    ratio = 1
+  end
+  -- The closed HUD never magnifies past two framebuffer pixels per
+  -- source pixel, whatever an overriding resolver fits: the cap applies
+  -- in host units here, not in a second layout pass.
+  scale = math.min(scale, 2 / ratio)
+  local cluster = StartMenuRenderer.shortcutBounds(self.uiManifest.startMenu)
+  local origin = {
+    x = bounds.x + bounds.width - (cluster.x + cluster.width - slideOffset) * scale,
+    y = bounds.y + bounds.height - (cluster.y + cluster.height) * scale,
+  }
+  return {
+    frame = {
+      x = origin.x,
+      y = origin.y,
+      width = NativeDisplay.WIDTH * scale,
+      height = NativeDisplay.HEIGHT * scale,
+    },
+    origin = origin,
+    scale = scale,
+    logicalWidth = NativeDisplay.WIDTH,
+    logicalHeight = NativeDisplay.HEIGHT,
+    clipRect = bounds,
+  }
+end
+
+-- The closed-field menu target: a compact bottom-left box with the native
+-- label and, only when the semantic badge resolves for the observed
+-- family, the reserved badge space beside it. Pointer-only families get
+-- the label alone, never a misleading hint. The hit rect covers the
+-- pointer minimum; the missing badge section fails admission, while an
+-- unreadable atlas in a headless composition simply draws label-only.
+---@param self FieldPresentationResources
+---@param usable LayoutGeometry.Rect the usable world rect in host pixels
+---@param scale number host pixels per source pixel
+---@param profile table<string, unknown>? observed host input snapshot; nil draws label-only
+---@param origin { x: number, y: number } the placement origin mapping cluster-local zero
+---@param slideOffset integer? logical displacement toward the left edge; the menu slides left with the shared HUD offset
+---@return { visual: LayoutGeometry.Rect, visualLogical: LayoutGeometry.Rect, hit: LayoutGeometry.Rect, hint: table<string, integer>? }?
+local function closedHudMenu(self, usable, scale, profile, origin, slideOffset)
+  local offset = slideOffset or 0
+  assert(type(offset) == "number" and offset % 1 == 0 and offset >= 0, "the menu slide needs a non-negative offset")
+  local text = assert(self.textRenderer, "the closed menu needs its text renderer")
+  local section = assert(self.uiManifest.inputGlyphs, "field UI manifest carries no badge section")
+  local slotWidth = 0
+  for _, glyph in pairs(section.glyphs) do
+    slotWidth = math.max(slotWidth, glyph.width)
+  end
+  local boxWidth = MENU_LABEL_PAD * 2 + text:textWidth(MENU_LABEL) + MENU_BADGE_GAP + slotWidth
+  local hint = profile ~= nil and self._inputGlyphs ~= nil and self._inputGlyphs:resolve("x", profile) or nil
+  local visual = {
+    x = usable.x + MENU_MARGIN * scale - offset * scale,
+    y = usable.y + usable.height - MENU_MARGIN * scale - MENU_BOX_HEIGHT * scale,
+    width = boxWidth * scale,
+    height = MENU_BOX_HEIGHT * scale,
+  }
+  -- The draw transform maps the cluster placement's logical frame, whose
+  -- origin is the cluster-local zero: convert the host box back once so
+  -- drawing lands exactly on the hit box.
+  local visualLogical = {
+    x = (visual.x - origin.x) / scale,
+    y = (visual.y - origin.y) / scale,
+    width = visual.width / scale,
+    height = visual.height / scale,
+  }
+  local hitLeft, hitRight =
+    expandSpan(visual.x, visual.x + visual.width, MIN_HUD_HIT, usable.x, usable.x + usable.width)
+  local hitTop, hitBottom =
+    expandSpan(visual.y, visual.y + visual.height, MIN_HUD_HIT, usable.y, usable.y + usable.height)
+  if hitLeft == nil or hitRight == nil or hitTop == nil or hitBottom == nil then
+    return nil
+  end
+  return {
+    visual = visual,
+    visualLogical = visualLogical,
+    hit = { x = hitLeft, y = hitTop, width = hitRight - hitLeft, height = hitBottom - hitTop },
+    hint = hint,
+  }
+end
+
+-- One closed-field HUD geometry snapshot: the capped-scale placement for
+-- drawing plus host hit rects for every visible target. Draw and hit
+-- mapping consume the same value, so a painted control answers exactly
+-- where it paints. Hit rects cover at least 44 host pixels per axis,
+-- expand into free room low-side first, chain top-down without overlap,
+-- and clip to the usable bounds; when room runs out the survivors stay
+-- valid and disjoint instead of turning invisible.
+---@class ClosedHudPlanSlot
+---@field visual LayoutGeometry.Rect
+---@field hit LayoutGeometry.Rect
+
+---@class ClosedHudPlanMenu
+---@field visual LayoutGeometry.Rect
+---@field visualLogical LayoutGeometry.Rect
+---@field hit LayoutGeometry.Rect
+---@field hint table<string, integer>?
+
+---@class ClosedHudPlan
+---@field placement table<string, unknown>
+---@field scale number
+---@field usable LayoutGeometry.Rect
+---@field menu ClosedHudPlanMenu?
+---@field slots table<integer, ClosedHudPlanSlot>
+---@field shoes ClosedHudPlanSlot?
+
+---@param self FieldPresentationResources
+---@param usable LayoutGeometry.Rect the usable world rect in host pixels
+---@param slideOffset integer logical displacement toward the right edge
+---@param registeredCount integer how many slots hold a registered item
+---@param shoesVisible boolean whether the Running Shoes button shows
+---@param menuProfile table<string, unknown>? observed host input snapshot
+---@param menuVisible boolean? whether the closed menu is included in this plan
+---@return ClosedHudPlan? plan
+local function closedHudPlan(self, usable, slideOffset, registeredCount, shoesVisible, menuProfile, menuVisible)
+  local placement = shortcutPlacement(self, slideOffset, usable)
+  if placement == nil then
+    return nil
+  end
+  local scale = placement.scale
+  local origin = assert(placement.origin, "the closed-HUD placement carries its origin")
+  local plan = {
+    placement = placement,
+    scale = scale,
+    usable = { x = usable.x, y = usable.y, width = usable.width, height = usable.height },
+    menu = nil,
+    slots = {},
+    shoes = nil,
+  }
+  if menuVisible == true or menuProfile ~= nil then
+    plan.menu = closedHudMenu(self, usable, scale, menuProfile, origin, slideOffset)
+    if plan.menu == nil then
+      return nil
+    end
+  end
+  local startMenu = assert(self.uiManifest.startMenu, "the field UI manifest carries no start menu section")
+  local tabs = assert(startMenu.registeredItems, "the start menu must carry its registered-item tabs")
+  local farRight = usable.x + usable.width
+  local farBottom = usable.y + usable.height
+  -- The next visible control's top bounds this one; the menu only narrows
+  -- the horizontal span while their rows intersect.
+  local visualTops = {}
+  for slot = 1, registeredCount do
+    local tab = assert(tabs[slot], "the start menu carries its registered-item tab")
+    local button = assert(tab.button, "the registered-item tab carries its button")
+    local anchor = assert(button.anchor, "the registered-item button carries its anchor")
+    local visual = assert(button.visual, "the registered-item button carries its visual")
+    local offset = assert(visual.offset, "the registered-item visual carries its offset")
+    assert(visual.rect, "the registered-item visual carries its rect")
+    visualTops[slot] = origin.y + (anchor.y + offset.y) * scale
+  end
+  local shoesTop = nil
+  if shoesVisible then
+    local shoesSection = assert(startMenu.runningShoes, "the start menu carries its running-shoes section")
+    local shoesHit = assert(shoesSection.hitRect, "the running-shoes section carries its hit rect")
+    shoesTop = origin.y + shoesHit.y * scale
+  end
+  local previousBottom = usable.y
+  for slot = 1, registeredCount do
+    local tab = assert(tabs[slot], "the start menu carries its registered-item tab")
+    local button = assert(tab.button, "the registered-item tab carries its button")
+    local anchor = assert(button.anchor, "the registered-item button carries its anchor")
+    local visual = assert(button.visual, "the registered-item button carries its visual")
+    local offset = assert(visual.offset, "the registered-item visual carries its offset")
+    local rect = assert(visual.rect, "the registered-item visual carries its rect")
+    local visualLeft = origin.x + (anchor.x + offset.x) * scale
+    local visualTop = assert(visualTops[slot], "the cluster tab carries its top")
+    local visualWidth = rect.width * scale
+    local visualHeight = rect.height * scale
+    local nextTop = farBottom
+    if slot < registeredCount then
+      nextTop = visualTops[slot + 1]
+    elseif shoesTop ~= nil then
+      nextTop = shoesTop
+    end
+    local hitTop, hitBottom = expandSpan(visualTop, visualTop + visualHeight, MIN_HUD_HIT, previousBottom, nextTop)
+    if hitTop ~= nil and hitBottom ~= nil then
+      local visibleLeft, visibleRight = expandSpan(visualLeft, visualLeft + visualWidth, 0, usable.x, farRight)
+      if visibleLeft ~= nil and visibleRight ~= nil then
+        local boundLeft = usable.x
+        local menu = plan.menu
+        if menu ~= nil and hitTop < menu.hit.y + menu.hit.height and hitBottom > menu.hit.y then
+          boundLeft = math.max(boundLeft, menu.hit.x + menu.hit.width)
+        end
+        local hitLeft, hitRight = expandSpan(visibleLeft, visibleRight, MIN_HUD_HIT, boundLeft, farRight)
+        if hitLeft ~= nil and hitRight ~= nil then
+          plan.slots[slot] = {
+            visual = {
+              x = visibleLeft,
+              y = math.max(visualTop, usable.y),
+              width = visibleRight - visibleLeft,
+              height = math.min(visualTop + visualHeight, farBottom) - math.max(visualTop, usable.y),
+            },
+            hit = { x = hitLeft, y = hitTop, width = hitRight - hitLeft, height = hitBottom - hitTop },
+          }
+          previousBottom = hitBottom
+        end
+      end
+    end
+  end
+  if shoesVisible then
+    local shoesSection = assert(startMenu.runningShoes, "the start menu carries its running-shoes section")
+    local shoesRect = assert(shoesSection.hitRect, "the running-shoes section carries its hit rect")
+    local visualLeft = origin.x + shoesRect.x * scale
+    local visualTop = origin.y + shoesRect.y * scale
+    local visualWidth = shoesRect.width * scale
+    local visualHeight = shoesRect.height * scale
+    local hitTop, hitBottom = expandSpan(visualTop, visualTop + visualHeight, MIN_HUD_HIT, previousBottom, farBottom)
+    local visibleLeft, visibleRight = expandSpan(visualLeft, visualLeft + visualWidth, 0, usable.x, farRight)
+    if hitTop ~= nil and hitBottom ~= nil and visibleLeft ~= nil and visibleRight ~= nil then
+      local boundLeft = usable.x
+      local menu = plan.menu
+      if menu ~= nil and hitTop < menu.hit.y + menu.hit.height and hitBottom > menu.hit.y then
+        boundLeft = math.max(boundLeft, menu.hit.x + menu.hit.width)
+      end
+      local hitLeft, hitRight = expandSpan(visibleLeft, visibleRight, MIN_HUD_HIT, boundLeft, farRight)
+      if hitLeft ~= nil and hitRight ~= nil then
+        plan.shoes = {
+          visual = {
+            x = visibleLeft,
+            y = math.max(visualTop, usable.y),
+            width = visibleRight - visibleLeft,
+            height = math.min(visualTop + visualHeight, farBottom) - math.max(visualTop, usable.y),
+          },
+          hit = { x = hitLeft, y = hitTop, width = hitRight - hitLeft, height = hitBottom - hitTop },
+        }
+      end
+    end
+  end
+  return plan
+end
+
+-- The closed-field menu target: a compact bottom-left box with the native
+-- label and, only when the semantic badge resolves for the observed
+-- family, the reserved badge space beside it. Pointer-only families get
+-- the label alone, never a misleading hint.
+---@param self FieldPresentationResources
+---@param usable LayoutGeometry.Rect the usable world rect in host pixels
+---@param profile table<string, unknown>? observed host input snapshot; nil draws label-only
+---@return { visual: LayoutGeometry.Rect, visualLogical: LayoutGeometry.Rect, hit: LayoutGeometry.Rect, hint: table<string, integer>? }? the menu record, nil when no valid menu target fits
+function FieldPresentationResources:closedHudMenuRect(usable, profile)
+  local plan = FieldPresentationResources.closedHudPlan(self, usable, 0, false, 0, profile, true)
+  return plan ~= nil and plan.menu or nil
+end
+
+---@param usable LayoutGeometry.Rect host bounds
+---@param registeredCount integer visible registered shortcuts
+---@param shoesVisible boolean whether the Running Shoes shortcut is visible
+---@param slideOffset integer cluster displacement
+---@param menuProfile table<string, unknown>? observed host input profile
+---@param menuVisible boolean whether the menu target is included
+---@return ClosedHudPlan? resolved plan
+function FieldPresentationResources:closedHudPlan(
+  usable,
+  registeredCount,
+  shoesVisible,
+  slideOffset,
+  menuProfile,
+  menuVisible
+)
+  return closedHudPlan(self, usable, slideOffset, registeredCount, shoesVisible, menuProfile, menuVisible)
+end
+
+---@param usable LayoutGeometry.Rect the usable world rect in host pixels
+---@param profile table<string, unknown>? observed host input snapshot; nil draws label-only
+---@param registeredCount integer? visible registered shortcut count
+---@param shoesVisible boolean? whether the Running Shoes shortcut is visible
+---@param slideOffset integer? visible shortcut slide displacement
+---@return { menu: ClosedHudPlanMenu, placement: LayoutGeometry.Placement }? shared menu plan and placement, nil when the cluster has no placement
+function FieldPresentationResources:closedHudMenuPlan(usable, profile, registeredCount, shoesVisible, slideOffset)
+  local plan = FieldPresentationResources.closedHudPlan(
+    self,
+    usable,
+    registeredCount or 0,
+    shoesVisible == true,
+    slideOffset or 0,
+    profile,
+    true
+  )
+  if plan == nil then
+    return nil
+  end
+  return { menu = plan.menu, placement = plan.placement }
+end
+
+-- Draws the Running Shoes toggle and registered-item tabs over the field
+-- while it is free: the cluster keeps its start menu layout at the
+-- bottom-right corner and slides off the right edge by the slide offset.
+-- The shared plan paints the visuals; hit mapping reads the same value.
+---@param shortcuts FieldShortcuts
+---@param plan ClosedHudPlan resolved plan also used for input hit testing
+function FieldPresentationResources:drawFieldShortcuts(shortcuts, plan)
+  assert(self.startMenuRenderer, "start menu renderer is unavailable"):drawShortcuts(
+    shortcuts,
+    plan.placement,
+    assert(self.itemIconProvider, "the shortcuts borrow the shared item icon provider")
+  )
+end
+
+-- Draws the compact closed-field menu button from its plan record: the
+-- shared green Button chrome with its intermediate mid-band, the
+-- high-contrast label, and the family-truthful badge only when the plan
+-- reserved its space.
+---@param menu { visualLogical: LayoutGeometry.Rect, hint: table<string, integer>? } the menu plan record
+---@param placement LayoutGeometry.Placement the closed-HUD placement
+function FieldPresentationResources:drawClosedHudMenu(menu, placement)
+  local graphics = assert(love and love.graphics, "the closed menu needs its host graphics namespace")
+  local text = assert(self.textRenderer, "the closed menu needs its text renderer")
+  local logical = assert(menu.visualLogical, "the menu plan carries its logical box")
+  local palette = FieldTextRenderer.dialoguePalette(assert(text.fontDef, "menu text requires the field font"))
+  -- The glyph background class must stay transparent here: the dialogue
+  -- palette's window fill suits window frames, but on the button it would
+  -- paint an opaque box behind each glyph over the green face. The ink
+  -- goes white for contrast against the green; the shadow goes darker
+  -- than the dialogue shadow, which stays too light on this chrome.
+  palette.background = { r = 0, g = 0, b = 0, a = 0 }
+  palette.foreground = { r = 255, g = 255, b = 255 }
+  palette.shadow = MENU_LABEL_SHADOW
+  local button = Button.resolve({
+    rect = { x = logical.x, y = logical.y, width = logical.width, height = logical.height },
+    borderWidth = 1,
+    rimWidth = 1,
+    innerBorderWidth = 1,
+    cornerRadius = MENU_BUTTON_CORNER_RADIUS,
+    faceSplit = 0.5,
+    contentInsetX = 4,
+    contentInsetY = 2,
+  })
+  graphics.push("all")
+  LogicalSurface.draw(graphics, placement, function()
+    graphics.setColor(1, 1, 1, 1)
+    Button.draw(graphics, button, MENU_BUTTON_COLORS)
+    local faceRect = button.face.rect
+    local mid = MENU_BUTTON_COLORS.innerBorder
+    graphics.setColor(mid[1], mid[2], mid[3], mid[4])
+    graphics.rectangle("fill", faceRect.x, button.face.splitY, faceRect.width, MENU_BUTTON_MID_HEIGHT)
+    graphics.setColor(1, 1, 1, 1)
+    local labelY = logical.y + (logical.height - 16) / 2
+    if menu.hint ~= nil then
+      local badgeWidth = menu.hint.width * MENU_BADGE_SCALE
+      local badgeHeight = menu.hint.height * MENU_BADGE_SCALE
+      local badgeX = logical.x + MENU_LABEL_PAD
+      local badgeY = logical.y + (logical.height - badgeHeight) / 2
+      local lease = assert(self._inputGlyphLease, "a reserved badge needs its prepared atlas lease")
+      local quadKey = string.format("%d:%d:%d:%d", menu.hint.x, menu.hint.y, menu.hint.width, menu.hint.height)
+      local cached = self._menuBadgeQuad
+      if cached == nil or cached.key ~= quadKey or cached.lease ~= lease then
+        cached = {
+          key = quadKey,
+          lease = lease,
+          quad = graphics.newQuad(
+            menu.hint.x,
+            menu.hint.y,
+            menu.hint.width,
+            menu.hint.height,
+            lease.width,
+            lease.height
+          ),
+        }
+        self._menuBadgeQuad = cached
+      end
+      lease:drawQuad(graphics, cached.quad, badgeX, badgeY, 0, MENU_BADGE_SCALE, MENU_BADGE_SCALE)
+      text:drawTextWithPalette(MENU_LABEL, badgeX + badgeWidth + MENU_BADGE_GAP, labelY, palette)
+    else
+      local labelWidth = text:textWidth(MENU_LABEL)
+      text:drawTextWithPalette(MENU_LABEL, logical.x + (logical.width - labelWidth) / 2, labelY, palette)
+    end
+  end)
+  graphics.pop()
+end
+
+-- The closed-menu shortcut under a host point: the Running Shoes button
+-- while it shows, or the registered slot whose tab lies there among the first
+-- `registeredCount` tabs; nil when the point misses them all. The shared
+-- plan answers, so hit testing matches the painted cluster exactly.
+---@param registeredCount integer how many slots hold a registered item
+---@param shoesVisible boolean whether the Running Shoes button shows
+---@param slideOffset integer shared HUD slide displacement in logical pixels
+---@param bounds LayoutGeometry.Rect actual host screen bounds
+---@param x number host x
+---@param y number host y
+---@param menuProfile table<string, unknown>? profile when the menu target is visible
+---@param menuVisible boolean? whether the menu target is visible
+---@return "menu"|integer|"running_shoes"|nil
+function FieldPresentationResources:shortcutAt(
+  registeredCount,
+  shoesVisible,
+  slideOffset,
+  bounds,
+  x,
+  y,
+  menuProfile,
+  menuVisible
+)
+  if x < bounds.x or y < bounds.y or x >= bounds.x + bounds.width or y >= bounds.y + bounds.height then
+    return nil
+  end
+  local plan = FieldPresentationResources.closedHudPlan(
+    self,
+    bounds,
+    registeredCount,
+    shoesVisible,
+    slideOffset,
+    menuProfile,
+    menuVisible == true
+  )
+  if plan == nil then
+    return nil
+  end
+  local function inside(hit)
+    return x >= hit.x and y >= hit.y and x < hit.x + hit.width and y < hit.y + hit.height
+  end
+  if plan.menu ~= nil and inside(plan.menu.hit) then
+    return "menu"
+  end
+  if plan.shoes ~= nil and inside(plan.shoes.hit) then
+    return "running_shoes"
+  end
+  for slot = 1, registeredCount do
+    local entry = plan.slots[slot]
+    if entry ~= nil and inside(entry.hit) then
+      return slot
+    end
+  end
+  return nil
 end
 
 -- The one placement every source main-display window paints through: the
@@ -1346,8 +2346,29 @@ end
 -- Leases the one selected area-preview image the status names. A replacement
 -- materializes the new image before releasing the outgoing one, so a failed
 -- construction preserves the current selection and at most one preview image
--- is retained for the field lifetime. A missing generated PNG is a terminal
+-- is retained for the field lifetime. A missing generated G4IM raster is a terminal
 -- cache-integrity error named by its path; it never degrades to a substitute.
+-- Completes the required glyph atlas request outside draw. The prepared
+-- resolver is pure and borrows the shared pool's single image lease.
+---@return boolean ready
+function FieldPresentationResources:prepareInputGlyphs()
+  if self._inputGlyphs ~= nil then
+    return true
+  end
+  local pool = assert(self._imagePool, "field presentation borrows the shared image owner")
+  local token = assert(self._inputGlyphToken, "field presentation requested its required glyph atlas")
+  local status, failure = pool:poll(token)
+  if status == "pending" then
+    return false
+  end
+  assert(status == "ready", "missing required field input glyph atlas: " .. tostring(failure))
+  local lease = pool:acquire(token)
+  self._inputGlyphToken = nil
+  self._inputGlyphLease = lease
+  self._inputGlyphs = InputGlyphs.new(assert(self.uiManifest.inputGlyphs))
+  return true
+end
+
 ---@param imageKey string
 ---@return love.Image
 function FieldPresentationResources:_previewImageFor(imageKey)
@@ -1360,7 +2381,7 @@ function FieldPresentationResources:_previewImageFor(imageKey)
   local path = assert(asset.image, "preview asset " .. imageKey .. " names no image")
   local bytes = assert(self.cacheFs:read(path), "missing generated preview image " .. path)
   local graphics = assert(love and love.graphics, "the area preview needs its graphics namespace")
-  local image = graphics.newImage(love.filesystem.newFileData(bytes, path))
+  local image = ImageDerivative.imageFromBytes(bytes, path, graphics)
   image:setFilter("nearest", "nearest")
   if retained ~= nil then
     retained:release()
@@ -1379,8 +2400,455 @@ function FieldPresentationResources:drawAreaPreview(status, referenceFrame)
   assert(self.areaPreviewRenderer, "field presentation owns no area-preview renderer"):draw(status, referenceFrame)
 end
 
+-- The species picture of one open field picture window (opcodes 452/453): the
+-- generated portrait page the selector belongs to, realized once per page and
+-- kept while it is the live picture. A replaced page releases its image exactly
+-- once; the window only names a selector and a frame.
+---@param pageId integer generated portrait page identity
+---@return love.Image
+function FieldPresentationResources:_monPictureImageFor(pageId)
+  local cached = self._monPictureImage
+  if cached ~= nil and self._monPicturePageId == pageId then
+    return cached
+  end
+  local path = MonCache.portraitPagePath(pageId)
+  local bytes = assert(self.cacheFs:read(path), "missing generated portrait page image " .. path)
+  local graphics = assert(love and love.graphics, "the field picture window needs its graphics namespace")
+  local image = ImageDerivative.imageFromBytes(bytes, path, graphics)
+  local filterOk, filterErr = pcall(function()
+    image:setFilter("nearest", "nearest")
+  end)
+  if not filterOk then
+    image:release()
+    error(filterErr, 0)
+  end
+  if cached ~= nil then
+    cached:release()
+  end
+  self._monPictureImage = image
+  self._monPicturePageId = pageId
+  return image
+end
+
+-- Paints the open species picture window at the source's own MAIN-layer tiles:
+-- the portrait frame sits at the window's authored placement and scales with
+-- the field's resolved pixel scale, exactly like the other MAIN-display
+-- windows. A closed window paints nothing.
+---@param status table<string, unknown>? the open picture window status
+---@param referenceFrame LayoutGeometry.Rect canonical MAIN field screen
+---@param fieldScale integer the resolved field pixel scale
+function FieldPresentationResources:drawMonPicture(status, referenceFrame, fieldScale)
+  if status == nil then
+    return
+  end
+  assert(type(status) == "table", "the picture window reports a record while open")
+  local frame = assert(status.frame, "the open picture window carries its picture frame")
+  local image = self:_monPictureImageFor(assert(status.pageId, "the open picture window carries its page"))
+  local placement = FieldPresentationResources.mainDisplayPlacement(referenceFrame, fieldScale)
+  local placementFrame = placement.frame
+  local originX = FieldMonPictureWindow.SOURCE_TILE_X * FieldMonPictureWindow.TILE_PIXELS + frame.x
+  local originY = FieldMonPictureWindow.SOURCE_TILE_Y * FieldMonPictureWindow.TILE_PIXELS + frame.y
+  local lg = love.graphics
+  local prevR, prevG, prevB, prevA = lg.getColor()
+  local prevScissorX, prevScissorY, prevScissorW, prevScissorH = lg.getScissor()
+  lg.setColor(1, 1, 1, 1)
+  local x = placementFrame.x + originX * placement.scale
+  local y = placementFrame.y + originY * placement.scale
+  local width = frame.width * placement.scale
+  local height = frame.height * placement.scale
+  lg.setScissor(x, y, width, height)
+  lg.draw(image, x - frame.x * placement.scale, y - frame.y * placement.scale, 0, placement.scale, placement.scale)
+  if prevScissorW ~= nil then
+    lg.setScissor(prevScissorX, prevScissorY, prevScissorW, prevScissorH)
+  else
+    lg.setScissor()
+  end
+  lg.setColor(prevR, prevG, prevB, prevA)
+end
+
+-- Progresses live field-move model clips on the host update and reports
+-- terminal requests back to the cue owner for fixed-tick completion.
+---@param cue table<string, unknown> live field-move cue owner
+function FieldPresentationResources:updateFieldMoveEffects(cue)
+  local requests = assert(cue.effectPresentations, "field-move presentation needs the cue owner")(cue)
+  local renderer = self.fieldMoveEffectRenderer
+  if renderer == nil then
+    assert(#requests == 0, "active field-move effects require their live model presenter")
+    return
+  end
+  local completed = renderer:updateFixed(requests)
+  for _, id in ipairs(completed) do
+    assert(cue.reportEffectCompletion, "field-move cue owns presenter completion reports")(cue, id)
+  end
+end
+
+-- Admits the banner, selected mon icon, and gendered trainer frames before the
+-- source timeline can advance.
+---@param status table<string, unknown>?
+---@return integer? requestId resource receipt bound to the admitted cut-in
+function FieldPresentationResources:prepareFieldMoveCutIn(status)
+  if status == nil then
+    return nil
+  end
+  assert(
+    status.variant == "banner" or status.variant == "fly" or status.variant == "fly_with_follower",
+    "unknown field-move cut-in variant"
+  )
+  if status.variant == "fly_with_follower" then
+    for _, sequence in ipairs({ 1, 3 }) do
+      self:prepareFlySpriteImages({
+        playerGender = status.playerGender,
+        trainerSequence = sequence,
+        showTrainer = true,
+        showFlyer = false,
+      })
+    end
+    self:prepareFlySpriteImages({ showTrainer = false, showFlyer = true })
+    return assert(status.id, "cut-in preparation returns its request receipt")
+  end
+  if status.variant == "fly" then
+    for _, sequence in ipairs({ 6, 1, 3 }) do
+      self:prepareFlySpriteImages({
+        playerGender = status.playerGender,
+        trainerSequence = sequence,
+        showTrainer = true,
+        showFlyer = false,
+      })
+    end
+    self:prepareFlySpriteImages({ showTrainer = false, showFlyer = true })
+  else
+    self:prepareFlySpriteImages({
+      playerGender = status.playerGender,
+      trainerSequence = status.trainerSequence,
+      showTrainer = true,
+      showFlyer = status.showFlySprites == true,
+    })
+  end
+  local manifest = self._fieldMoveCutInManifest
+  if manifest == nil then
+    manifest = FieldMoveCutInBannerAssetCache.loadManifest(self.cacheFs)
+    self._fieldMoveCutInManifest = manifest
+  end
+  if self._fieldMoveCutInImage == nil then
+    local asset = assert(manifest.assets[manifest.banner], "cut-in manifest carries its banner image")
+    local bytes = assert(self.cacheFs:read(asset.image), "missing generated field-move cut-in banner " .. asset.image)
+    local graphics = assert(love and love.graphics, "field-move cut-in preparation requires love.graphics")
+    local image = ImageDerivative.imageFromBytes(bytes, asset.image, graphics)
+    image:setFilter("nearest", "nearest")
+    self._fieldMoveCutInImage = image
+  end
+  for _, scrollSprite in ipairs(manifest.scrollSprites) do
+    for _, frame in ipairs(scrollSprite.frames) do
+      local path = frame.image
+      if self._flyCutInImages[path] == nil then
+        local bytes = assert(self.cacheFs:read(path), "missing generated cut-in scroll frame " .. path)
+        local graphics = assert(love and love.graphics, "cut-in scroll preparation requires love.graphics")
+        local image = ImageDerivative.imageFromBytes(bytes, path, graphics)
+        image:setFilter("nearest", "nearest")
+        self._flyCutInImages[path] = image
+      end
+    end
+  end
+  local mon = assert(status.mon, "a move cut-in carries its selected mon identity")
+  if self._fieldMovePortraitManifest == nil then
+    local portraitManifest = assert(
+      self.cacheFs:loadLua(MonCache.portraitManifestPath()),
+      "field-move cut-ins require the generated Pokémon portrait manifest"
+    )
+    assert(
+      require("libs.assets.src.MonAssetSchema").isValidPortraitManifest(portraitManifest),
+      "field-move cut-in portraits satisfy the generated mon contract"
+    )
+    self._fieldMovePortraitManifest = portraitManifest
+  end
+  local selector = assert(mon.portraitSelector, "cut-in mon identity carries its resolved portrait selector")
+  local portrait = assert(self._fieldMovePortraitManifest.entries[selector], "selected mon has a front portrait")
+  local pageId = assert(portrait.pageId, "selected mon portrait carries its page")
+  local page = assert(self._fieldMovePortraitManifest.pages[pageId])
+  local frame = assert(portrait.frames[1], "selected mon portrait carries its opening frame")
+  local graphics = assert(love and love.graphics, "field-move portrait admission requires love.graphics")
+  self._fieldMoveCutInPortraitReceipt = {
+    id = assert(status.id, "portrait receipt is bound to its cut-in"),
+    image = self:_monPictureImageFor(pageId),
+    quad = graphics.newQuad(frame.x, frame.y, frame.width, frame.height, page.width, page.height),
+    width = frame.width,
+    height = frame.height,
+  }
+  return assert(status.id, "cut-in preparation returns its request receipt")
+end
+
+---@param status table<string, unknown>
+function FieldPresentationResources:prepareFieldMoveLanding(status)
+  self:prepareFlySpriteImages(status)
+end
+
+---@param status table<string, unknown>
+function FieldPresentationResources:prepareFlySpriteImages(status)
+  local function prepare(record)
+    local path = assert(record.path, "Fly sprite frames carry generated texture paths")
+    if self._flyCutInImages[path] == nil then
+      local bytes = assert(self.cacheFs:read(path), "missing generated Fly sprite " .. path)
+      local graphics = assert(love and love.graphics, "Fly sprite preparation requires love.graphics")
+      local image = ImageDerivative.imageFromBytes(bytes, path, graphics)
+      image:setFilter("nearest", "nearest")
+      self._flyCutInImages[path] = image
+    end
+  end
+  if status.showTrainer ~= false then
+    local gender = assert(status.playerGender, "Fly trainer sprites use the player profile gender")
+    local trainer = assert(self._flyCutInAssets.trainers[gender], "Fly assets include both trainer genders")
+    local sequence = assert(trainer.sequences[status.trainerSequence], "Fly trainer animation state is compiled")
+    local frames = assert(sequence.frames, "Fly trainer animation carries its frames")
+    for _, frame in ipairs(frames) do
+      prepare(frame)
+    end
+  end
+  if status.showFlyer ~= false then
+    prepare(assert(self._flyCutInAssets.flyer))
+  end
+end
+
+-- Draws the source banner, selected mon and trainer in their window planes;
+-- Fly objects leave the window after takeoff begins.
+---@param status table<string, unknown>?
+---@param referenceFrame LayoutGeometry.Rect canonical MAIN field screen
+---@param fieldScale integer resolved field pixel scale
+function FieldPresentationResources:drawFieldMoveCutIn(status, referenceFrame, fieldScale)
+  if status == nil then
+    return
+  end
+  assert(
+    status.variant == "banner" or status.variant == "fly" or status.variant == "fly_with_follower",
+    "unknown field-move cut-in variant"
+  )
+  local image, portraitReceipt
+  if status.variant ~= "fly_with_follower" then
+    image = assert(self._fieldMoveCutInImage, "field-move cut-in art is admitted before draw")
+    portraitReceipt = assert(self._fieldMoveCutInPortraitReceipt, "selected mon portrait is admitted before draw")
+    assert(portraitReceipt.id == status.id, "cut-in draw consumes its own admitted portrait")
+  end
+  local placement = FieldPresentationResources.mainDisplayPlacement(referenceFrame, fieldScale)
+  local frame = placement.frame
+  local scale = placement.scale
+  local x = frame.x + status.left * scale
+  local y = frame.y + status.top * scale
+  local width = math.max(1, (256 - status.left) * scale)
+  local height = math.max(1, (status.bottom - status.top) * scale)
+  local graphics = love.graphics
+  graphics.push("all")
+  local ok, err = pcall(function()
+    graphics.setColor(1, 1, 1, 1)
+    local function drawFlyImage(record, localX, localY, spriteScale, rotationDegrees)
+      local path = assert(record.path, "Fly sprite frames carry generated texture paths")
+      local sprite = assert(self._flyCutInImages[path], "Fly sprite images are prepared before draw")
+      graphics.draw(
+        sprite,
+        frame.x + (localX + record.offsetX) * scale,
+        frame.y + (localY + record.offsetY) * scale,
+        math.rad(rotationDegrees or 0),
+        scale * (spriteScale or 1),
+        scale * (spriteScale or 1),
+        record.width / 2,
+        record.height / 2
+      )
+    end
+    local function drawScrollLayer(layer)
+      local manifest = assert(self._fieldMoveCutInManifest, "cut-in scroll manifest is admitted before draw")
+      local tick = assert(status.scrollTick, "cut-in scroll presentation carries its fixed source tick")
+      graphics.setScissor(x, y, width, height)
+      for _, scrollSprite in ipairs(manifest.scrollSprites) do
+        if scrollSprite.layer == layer then
+          local localY = scrollSprite.y
+          if localY - 2 >= status.top and localY + 2 <= status.bottom then
+            local totalDuration = 0
+            for _, spriteFrame in ipairs(scrollSprite.frames) do
+              totalDuration = totalDuration + spriteFrame.duration
+            end
+            local frameTick = totalDuration == 0 and 0 or tick % totalDuration
+            local frameIndex = 1
+            for index, spriteFrame in ipairs(scrollSprite.frames) do
+              if frameTick < spriteFrame.duration then
+                frameIndex = index
+                break
+              end
+              frameTick = frameTick - spriteFrame.duration
+            end
+            local spriteFrame = scrollSprite.frames[frameIndex]
+            local sprite =
+              assert(self._flyCutInImages[spriteFrame.image], "cut-in scroll images are prepared before draw")
+            for copy = 0, 1 do
+              local localX = (scrollSprite.x + scrollSprite.speed * tick + copy * 256) % 512
+              graphics.draw(
+                sprite,
+                frame.x + (localX + spriteFrame.offsetX) * scale,
+                frame.y + (localY + spriteFrame.offsetY) * scale,
+                0,
+                scale,
+                scale
+              )
+            end
+          end
+        end
+      end
+    end
+    local function animationFrame(sequence, tick)
+      local frames = assert(sequence.frames, "cut-in sprite animation carries its frames")
+      local duration = 0
+      for _, spriteFrame in ipairs(frames) do
+        duration = duration + spriteFrame.duration
+      end
+      local frameTick = duration == 0 and 0 or tick % duration
+      for _, spriteFrame in ipairs(frames) do
+        if frameTick < spriteFrame.duration then
+          return spriteFrame
+        end
+        frameTick = frameTick - spriteFrame.duration
+      end
+      return assert(frames[#frames], "cut-in sprite animation has at least one frame")
+    end
+    if status.variant ~= "fly_with_follower" then
+      graphics.setScissor(x, y, width, height)
+      graphics.draw(assert(image), frame.x, frame.y, 0, scale, scale)
+      drawScrollLayer("rear")
+      if status.flyObjectsOutsideWindow ~= true and status.phase ~= "open_width" and status.phase ~= "open_height" then
+        local gender = assert(status.playerGender, "the field cut-in trainer uses the player profile gender")
+        local trainer = assert(self._flyCutInAssets.trainers[gender], "cut-in assets carry both trainer genders")
+        local sequence = assert(trainer.sequences[status.trainerSequence], "the cut-in trainer sequence is compiled")
+        drawFlyImage(animationFrame(sequence, status.trainerTick or 0), status.trainerX or 128, status.trainerY or 96)
+      end
+      graphics.draw(
+        assert(portraitReceipt).image,
+        assert(portraitReceipt).quad,
+        frame.x + (status.monX - assert(portraitReceipt).width / 2) * scale,
+        frame.y + (96 - assert(portraitReceipt).height / 2) * scale,
+        0,
+        scale,
+        scale
+      )
+      drawScrollLayer("front")
+    else
+      graphics.setScissor()
+    end
+    if status.variant == "fly_with_follower" then
+      graphics.setScissor()
+      local gender = assert(status.playerGender, "Fly trainer sprites use the player profile gender")
+      local trainer = assert(self._flyCutInAssets.trainers[gender], "Fly cut-in assets include both trainer genders")
+      local sequence = assert(trainer.sequences[status.trainerSequence], "Fly trainer animation state is compiled")
+      drawFlyImage(
+        animationFrame(sequence, status.trainerTick or 0),
+        status.trainerX or 128,
+        status.trainerY or 84,
+        status.trainerScale
+      )
+      if status.showFlySprites == true then
+        drawFlyImage(
+          assert(self._flyCutInAssets.flyer),
+          assert(status.flyerX),
+          assert(status.flyerY),
+          status.flyerScale,
+          status.flyerRotation
+        )
+      end
+    end
+    if status.variant ~= "fly_with_follower" and status.showFlySprites == true then
+      if status.flyObjectsOutsideWindow == true then
+        -- The banner and its scroll layers own the window scissor. Ordinary
+        -- Fly's trainer and flyer switch back to the MAIN viewport plane.
+        graphics.setScissor(frame.x, frame.y, frame.width, frame.height)
+      end
+      local gender = assert(status.playerGender, "Fly trainer sprites use the player profile gender")
+      local trainer = assert(self._flyCutInAssets.trainers[gender], "Fly cut-in assets include both trainer genders")
+      local sequence = assert(trainer.sequences[status.trainerSequence], "Fly trainer animation state is compiled")
+      drawFlyImage(
+        animationFrame(sequence, status.trainerTick or 0),
+        status.trainerX or 128,
+        status.trainerY or 96,
+        status.trainerScale
+      )
+      drawFlyImage(
+        assert(self._flyCutInAssets.flyer),
+        assert(status.flyerX),
+        assert(status.flyerY),
+        status.flyerScale,
+        status.flyerRotation
+      )
+    end
+  end)
+  graphics.pop()
+  if not ok then
+    error(err, 0)
+  end
+end
+
+---@param status table<string, unknown>?
+---@param referenceFrame LayoutGeometry.Rect canonical MAIN field screen
+---@param fieldScale integer resolved field pixel scale
+function FieldPresentationResources:drawFieldMoveLanding(status, referenceFrame, fieldScale)
+  if status == nil then
+    return
+  end
+  local graphics = assert(love and love.graphics, "Fly landing drawing requires love.graphics")
+  local placement = FieldPresentationResources.mainDisplayPlacement(referenceFrame, fieldScale)
+  local frame, scale = placement.frame, placement.scale
+  local gender = assert(status.playerGender, "Fly landing sprites use the player profile gender")
+  local trainer = assert(self._flyCutInAssets.trainers[gender], "Fly assets include both trainer genders")
+  local sequence = assert(trainer.sequences[status.trainerSequence], "Fly landing selects a compiled trainer sequence")
+  local trainerFrames = assert(sequence.frames, "Fly landing trainer sequences carry frames")
+  local frameIndex, elapsed = 1, math.max(0, status.tick or 0)
+  for index, frameRecord in ipairs(trainerFrames) do
+    elapsed = elapsed - frameRecord.duration
+    frameIndex = index
+    if elapsed < 0 then
+      break
+    end
+  end
+  local trainerFrame = assert(trainerFrames[frameIndex], "Fly landing trainer sequence has a current frame")
+  local function drawFlyImage(record, x, y, spriteScale)
+    local path = assert(record.path, "Fly sprite frames carry generated texture paths")
+    local sprite = assert(self._flyCutInImages[path], "Fly landing images are prepared before draw")
+    graphics.draw(
+      sprite,
+      frame.x + (x + record.offsetX * spriteScale) * scale,
+      frame.y + (y + record.offsetY * spriteScale) * scale,
+      math.rad(status.rotationDegrees or 0),
+      scale * spriteScale,
+      scale * spriteScale,
+      record.width / 2,
+      record.height / 2
+    )
+  end
+  graphics.push("all")
+  local ok, err = pcall(function()
+    graphics.setColor(1, 1, 1, 1)
+    if status.showFlyer == true then
+      drawFlyImage(self._flyCutInAssets.flyer, status.x, status.y, status.scale)
+    end
+    if status.showTrainer == true then
+      drawFlyImage(trainerFrame, status.x, status.y - 18, status.scale)
+    end
+  end)
+  graphics.pop()
+  if not ok then
+    error(err, 0)
+  end
+end
+
 function FieldPresentationResources:dispose()
+  if self._inputGlyphToken ~= nil then
+    assert(self._imagePool):cancel(self._inputGlyphToken)
+    self._inputGlyphToken = nil
+  end
+  if self._inputGlyphLease ~= nil then
+    assert(self._imagePool):release(self._inputGlyphLease)
+    self._inputGlyphLease = nil
+  end
+  self._inputGlyphs = nil
+  self._menuBadgeQuad = nil
   self.presenters = nil
+  if self._shortcutLayout ~= nil then
+    self._shortcutLayout:dispose()
+    self._shortcutLayout = nil
+  end
   -- A still-open options child returns its renderer here: borrowed owners
   -- are released after this, so the per-open leases return first.
   if self._optionsRenderer ~= nil then
@@ -1455,12 +2923,14 @@ function FieldPresentationResources:dispose()
   local summaryBinding = self._summaryBinding
   local pokedexBinding = self._pokedexBinding
   local easyChatBinding = self._easyChatBinding
+  local careBinding = self._pokemonCareBinding
   local mailBinding = self._mailBinding
   local presentationRuntime = self._presentationRuntime
   self._partyIconBinding = nil
   self._summaryBinding = nil
   self._pokedexBinding = nil
   self._easyChatBinding = nil
+  self._pokemonCareBinding = nil
   self._mailBinding = nil
   self._presentationRuntime = nil
   if partyIconBinding ~= nil and presentationRuntime ~= nil then
@@ -1491,6 +2961,13 @@ function FieldPresentationResources:dispose()
     )
     unbindEasyChat(presentationRuntime, easyChatBinding)
   end
+  if careBinding ~= nil and presentationRuntime ~= nil then
+    local unbindCare = assert(
+      presentationRuntime.unbindPokemonCarePresentation,
+      "the installed care binding requires its runtime unbinding"
+    )
+    unbindCare(presentationRuntime, careBinding)
+  end
   if mailBinding ~= nil and presentationRuntime ~= nil then
     local unbindMail =
       assert(presentationRuntime.unbindMailPreparation, "the installed Mail binding requires its runtime unbinding")
@@ -1503,6 +2980,10 @@ function FieldPresentationResources:dispose()
   if self.easyChatResources then
     self.easyChatResources:release()
     self.easyChatResources = nil
+  end
+  if self.pokemonCareResources then
+    self.pokemonCareResources:release()
+    self.pokemonCareResources = nil
   end
   if self.summaryResources then
     self.summaryResources:release()
@@ -1544,7 +3025,31 @@ function FieldPresentationResources:dispose()
     self._previewImage = nil
     self._previewImageKey = nil
   end
+  if self._fieldMoveCutInImage ~= nil then
+    self._fieldMoveCutInImage:release()
+    self._fieldMoveCutInImage = nil
+    self._fieldMoveCutInManifest = nil
+  end
+  if self._flyCutInImages ~= nil then
+    for _, image in pairs(self._flyCutInImages) do
+      image:release()
+    end
+    self._flyCutInImages = {}
+  end
+  if self._monPictureImage then
+    self._monPictureImage:release()
+    self._monPictureImage = nil
+    self._monPicturePageId = nil
+  end
   self.fieldEntryManifest = nil
+  if self.labelTextRenderer then
+    self.labelTextRenderer:release()
+    self.labelTextRenderer = nil
+  end
+  if self.pcMessageTextRenderer then
+    self.pcMessageTextRenderer:release()
+    self.pcMessageTextRenderer = nil
+  end
   if self.textRenderer then
     self.textRenderer:release()
     self.textRenderer = nil
@@ -1569,6 +3074,18 @@ function FieldPresentationResources:dispose()
     self.fieldTerrainEffectRenderer:dispose()
     self.fieldTerrainEffectRenderer = nil
   end
+  if self.fieldMoveEffectRenderer then
+    self.fieldMoveEffectRenderer:dispose()
+    self.fieldMoveEffectRenderer = nil
+  end
+  if self.flashDarknessRenderer then
+    self.flashDarknessRenderer:dispose()
+    self.flashDarknessRenderer = nil
+  end
+  if self.gymMechanismRenderer then
+    self.gymMechanismRenderer:dispose()
+    self.gymMechanismRenderer = nil
+  end
   if self.fieldEntranceIndicatorPool then
     self.fieldEntranceIndicatorPool:release()
     self.fieldEntranceIndicatorPool = nil
@@ -1585,6 +3102,7 @@ function FieldPresentationResources:dispose()
     self.renderer:release()
     self.renderer = nil
   end
+  self:releaseFlashFogRenderer()
 end
 
 -- Advances the field-owned idle application warmup under the shared one
@@ -1738,6 +3256,78 @@ function FieldPresentationResources:easyChat()
   })
   self.easyChatResources = created
   return created
+end
+
+-- The lazily owned hatch presentation leaf: one per-open lease over the
+-- generated hatch family, constructed against the presented runtime's cache
+-- and the shared image owner.
+---@return PokemonCarePresentationResources
+function FieldPresentationResources:pokemonCare()
+  local owned = self.pokemonCareResources
+  if owned ~= nil then
+    return owned
+  end
+  local runtime = assert(self._presentationRuntime, "care preparation borrows the presented runtime")
+  local PokemonCarePresentationResources = require("game.hgss.src.field.PokemonCarePresentationResources")
+  -- The reminder draws the source's two screens, so it resolves the pair
+  -- from the same live display facts every other dual-screen child uses.
+  local function measureDisplay()
+    return runtime.presentationDisplay
+  end
+  local created = PokemonCarePresentationResources.new({
+    cacheFs = runtime.cacheFs,
+    graphics = assert(love and love.graphics, "care preparation needs the graphics namespace"),
+    imagePool = assert(self._imagePool, "care preparation borrows the shared image owner"),
+    text = assert(self.textRenderer, "care preparation borrows the field text renderer"),
+    window = assert(self.windowRenderer, "care preparation borrows the window renderer"),
+    fontDef = assert(self.textRenderer.fontDef, "care preparation borrows the field font definition"),
+    frameIndex = runtime.playerData and runtime.playerData.options and runtime.playerData.options.textFrame or nil,
+    measureDisplay = measureDisplay,
+  })
+  self.pokemonCareResources = created
+  return created
+end
+
+-- Draws one hatch snapshot through the committed care bundle. A pending or
+-- failed bundle draws nothing: the scene's own gameplay path never waits for
+-- the renderer.
+---@param status table<string, unknown> the live hatch snapshot
+function FieldPresentationResources:drawPokemonCare(status)
+  assert(type(status) == "table", "the care scene presents its snapshot")
+  if self.pokemonCareResources == nil then
+    return
+  end
+  local runtime = self._presentationRuntime
+  local host = runtime ~= nil and runtime.pokemonCareHost or nil
+  if host == nil then
+    return
+  end
+  local presentation = host:presentation()
+  if presentation == nil then
+    return
+  end
+  presentation.renderer:draw(status, presentation.name)
+end
+
+-- Draws the script-owned Summary child the care host runs: the same summary
+-- family and renderer the menus use, gated on the child's own preparation.
+---@param status table<string, unknown> the child Summary's live status
+function FieldPresentationResources:drawCareSummary(status)
+  local renderer = self.summaryRenderer
+  if renderer == nil then
+    return
+  end
+  if status.preparationState ~= "ready" then
+    return
+  end
+  local plan = assert(status.presentation, "the care summary presents its plan")
+  local hostGraphics = love and love.graphics
+  assert(type(hostGraphics) == "table", "care summary drawing requires its host graphics namespace")
+  ApplicationPresentation.draw(hostGraphics, {
+    graphics = hostGraphics,
+    summaryRenderer = renderer,
+    summaryBundle = assert(status.resources, "the care summary carries its ready bundle"),
+  }, status, plan)
 end
 
 -- Draws the committed editor bundle through the supplied application

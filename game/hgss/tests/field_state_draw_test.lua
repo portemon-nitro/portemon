@@ -8,11 +8,13 @@
 local AssetNeedsRegistry = require("libs.hgss.src.field.AssetNeedsRegistry")
 local SourceTick = require("libs.hgss.src.field.SourceTick")
 local Assert = require("tests.support.Assert")
+local FieldReflections = require("libs.hgss.src.world.FieldReflections")
 local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
 local FieldActorCache = require("libs.assets.src.field.FieldActorCache")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
 local FieldState = require("game.hgss.src.field.FieldState")
+local FieldStatePresentationFixture = require("tests.support.FieldStatePresentationFixture")
 local FieldActorPresentation = require("game.hgss.src.field.FieldActorPresentation")
 local FieldSession = require("libs.hgss.src.field.FieldSession")
 local FieldInput = require("libs.hgss.src.field.FieldInput")
@@ -218,6 +220,7 @@ local function stagedPresentationRuntime(spriteIds, records)
   end
   local runtime = {
     actors = actors,
+    fieldReflections = FieldReflections.new(),
     playerVisual = {
       spriteId = 99,
       drawRecord = function()
@@ -262,6 +265,11 @@ local function presentationResourcesStub(renderer)
         return {}
       end,
     },
+    gymMechanismRenderer = {
+      drawItems = function(_, status)
+        return { { kind = "gym-mechanism-prop", status = status } }
+      end,
+    },
     dispose = function() end,
   }
 end
@@ -289,6 +297,7 @@ local function presentationState(assets, actorIds)
     update = function() end,
     dispose = function() end,
     actors = actors,
+    fieldReflections = FieldReflections.new(),
     playerVisual = {
       spriteId = 99,
       drawRecord = function()
@@ -296,6 +305,7 @@ local function presentationState(assets, actorIds)
       end,
     } --[[@as any]],
     runtimeMap = { sceneRuntime = { mapDraws = {}, staticBuildingDraws = {}, animatedBuildingDraws = {} } },
+    fishingHost = { updateFixed = function() end, notice = function() end },
     fieldEntranceIndicator = {
       status = function()
         return { visible = false }
@@ -305,14 +315,14 @@ local function presentationState(assets, actorIds)
   local actorPresentation = FieldActorPresentation.new(runtime --[[@as FieldActorPresentationRuntime]], {
     assets = assets --[[@as FieldActorPresentationAssets]],
   })
-  return setmetatable({
+  return FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = runtime,
     actorPresentation = actorPresentation,
     worldParts = {},
     worldActorItems = {},
     spriteItems = {},
     presentationResources = presentationResourcesStub(),
-  }, FieldState),
+  }, FieldState)),
     actors,
     runtime
 end
@@ -422,12 +432,13 @@ end
 -- fields: no `runtime` sceneRuntime alias and no `actor` player alias.
 local function stateWith(runtime)
   runtime.pcApplicationHost = runtime.pcApplicationHost or idlePcApplicationHost()
+  runtime.fishingHost = { updateFixed = function() end, notice = function() end }
   runtime.fieldEntranceIndicator = {
     status = function()
       return { visible = false }
     end,
   }
-  return setmetatable({
+  return FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = runtime,
     _pollPresentationTopology = false,
     -- The HUD only runs while the developer overlay is visible, which
@@ -442,7 +453,7 @@ local function stateWith(runtime)
       end,
     }),
     actorPresentation = actorPresentationStub(),
-  }, FieldState)
+  }, FieldState))
 end
 
 local function drawOrderState(starterActive)
@@ -460,7 +471,7 @@ local function drawOrderState(starterActive)
       end,
     }
   end
-  local state = setmetatable({
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = {
       runtimeMap = { sceneRuntime = { mapDraws = {}, staticBuildingDraws = {}, animatedBuildingDraws = {} } },
       session = {
@@ -538,7 +549,7 @@ local function drawOrderState(starterActive)
       renderer = { draw = function() end },
       drawMart = function() end,
     },
-  }, FieldState)
+  }, FieldState))
   state._worldParts = function()
     return {}
   end
@@ -616,7 +627,7 @@ function T.draw_passes_the_render_environment_and_queries_the_menu_host()
   }
   local presentations = 0
   local received
-  local state = setmetatable({
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
     battleEnvelope = {
       ownsInput = function()
         return false
@@ -634,14 +645,21 @@ function T.draw_passes_the_render_environment_and_queries_the_menu_host()
         renderEnvironment = renderEnvironment,
       },
       player = { fieldX = 3, fieldZ = 7, worldY = 1.5, surfaceId = 0, facing = "east", motion = "idle" },
+      fieldReflections = FieldReflections.new(),
       playerVisual = {
         drawRecord = function()
           return { visible = false }
         end,
       },
+      fishingHost = { updateFixed = function() end, notice = function() end },
       fieldEntranceIndicator = {
         status = function()
           return { visible = false }
+        end,
+      },
+      gymMechanism = {
+        presentation = function()
+          return { car = { x = 15.5, y = 31, z = 20.5, rotationDegrees = 0 }, spiders = nil }
         end,
       },
       actors = {
@@ -730,7 +748,7 @@ function T.draw_passes_the_render_environment_and_queries_the_menu_host()
     spriteItems = {},
     actorPresentation = actorPresentationStub(),
     _actorDesiredReady = true,
-  }, FieldState)
+  }, FieldState))
   state:draw()
   Assert.equal(received.environment, renderEnvironment, "the renderer receives the runtime map's render environment")
   Assert.equal(received.camera, state.runtime.camera, "the draw path forwards the runtime camera")
@@ -740,6 +758,9 @@ function T.draw_passes_the_render_environment_and_queries_the_menu_host()
   Assert.isTrue(received.worldParts[3] == sceneRuntime.animatedBuildingDraws)
   Assert.deepEqual(received.worldParts[4], {})
   Assert.deepEqual(received.worldParts[5], {})
+  local mechanismDraw = assert(received.worldParts[16][1], "the mechanism's own snapshot draws as a world part")
+  Assert.equal(mechanismDraw.kind, "gym-mechanism-prop")
+  Assert.equal(mechanismDraw.status.car.y, 31, "the draw reads the mechanism's own presentation snapshot")
   Assert.isNil(received.capture, "ordinary field draw does not create transition planes")
   Assert.equal(presentations, 1, "draw always queries the menu host presentation")
 end
@@ -767,7 +788,7 @@ function T.transition_capture_reads_fresh_field_planes_without_drawing_the_field
   }
   local environment = { lighting = { records = {} } }
   local alpha = 0.25
-  local state = setmetatable({
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = {
       runtimeMap = { renderEnvironment = environment },
       camera = camera,
@@ -789,7 +810,7 @@ function T.transition_capture_reads_fresh_field_planes_without_drawing_the_field
     _worldParts = function()
       return fieldParts
     end,
-  }, FieldState)
+  }, FieldState))
 
   local first = state:_captureTransitionLayers()
   alpha = 0.75
@@ -825,7 +846,7 @@ function T.physical_coverage_draws_without_a_realized_scene()
     fog = { enabled = false },
   }
   local received
-  local state = setmetatable({
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = {
       pcApplicationHost = idlePcApplicationHost(),
       runtimeMap = {
@@ -840,11 +861,13 @@ function T.physical_coverage_draws_without_a_realized_scene()
         },
       },
       player = { fieldX = 3, fieldZ = 7, worldY = 1.5, surfaceId = 0, facing = "east", motion = "idle" },
+      fieldReflections = FieldReflections.new(),
       playerVisual = {
         drawRecord = function()
           return { visible = false }
         end,
       },
+      fishingHost = { updateFixed = function() end, notice = function() end },
       fieldEntranceIndicator = {
         status = function()
           return { visible = false }
@@ -927,7 +950,7 @@ function T.physical_coverage_draws_without_a_realized_scene()
     spriteItems = {},
     actorPresentation = actorPresentationStub(),
     _actorDesiredReady = true,
-  }, FieldState)
+  }, FieldState))
   state:draw()
   Assert.notNil(received, "the draw reaches the renderer with coverage geometry")
   Assert.equal(
@@ -974,15 +997,17 @@ function T.draw_sends_static_actor_models_to_world_and_billboards_to_presentatio
     dimensionReads = dimensionReads + 1
     return 640, 480
   end
-  local state = setmetatable({
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = {
       pcApplicationHost = idlePcApplicationHost(),
       runtimeMap = { sceneRuntime = sceneRuntime },
+      fieldReflections = FieldReflections.new(),
       playerVisual = {
         drawRecord = function()
           return { visible = false }
         end,
       },
+      fishingHost = { updateFixed = function() end, notice = function() end },
       fieldEntranceIndicator = {
         status = function()
           return { visible = false }
@@ -1076,7 +1101,7 @@ function T.draw_sends_static_actor_models_to_world_and_billboards_to_presentatio
     spriteItems = {},
     actorPresentation = actorPresentationStub(),
     _actorDesiredReady = true,
-  }, FieldState)
+  }, FieldState))
   state._actorDraws = function()
     return { staticModel, sprite }
   end
@@ -1116,15 +1141,17 @@ function T.draw_sends_billboard_emote_items_to_presentation_not_world_queue()
   }
   local emoteItem = { kind = "emote", billboardProjection = true }
   local received
-  local state = setmetatable({
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = {
       pcApplicationHost = idlePcApplicationHost(),
       runtimeMap = { sceneRuntime = sceneRuntime },
+      fieldReflections = FieldReflections.new(),
       playerVisual = {
         drawRecord = function()
           return { visible = false }
         end,
       },
+      fishingHost = { updateFixed = function() end, notice = function() end },
       fieldEntranceIndicator = {
         status = function()
           return { visible = false }
@@ -1222,7 +1249,7 @@ function T.draw_sends_billboard_emote_items_to_presentation_not_world_queue()
     spriteItems = {},
     actorPresentation = actorPresentationStub(),
     _actorDesiredReady = true,
-  }, FieldState)
+  }, FieldState))
   state._actorDraws = function()
     return {}
   end
@@ -1231,6 +1258,46 @@ function T.draw_sends_billboard_emote_items_to_presentation_not_world_queue()
 
   Assert.equal(received.spriteItems[1], emoteItem, "a billboard emote composites in the presentation sprite layer")
   Assert.equal(#received.worldParts[7], 0, "the billboard emote must not be left in the bounded-resolution world queue")
+end
+
+function T.field_move_emote_is_composed_at_the_live_subject_world_position()
+  local playerRecord = actorRecord("field:player", 1)
+  local followerRecord = actorRecord("field:partner", 2)
+  local cueRecord = {
+    actorId = "field:partner",
+    anchor = { fieldX = 4, fieldZ = 5, worldY = 0.5, facing = "east" },
+    kind = "exclamation",
+    tick = 12,
+  }
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
+    actorPresentation = {
+      records = function()
+        return { playerRecord, followerRecord }
+      end,
+    },
+    runtime = {
+      fishingHost = {
+        notice = function()
+          return nil
+        end,
+      },
+      scripts = {
+        fieldMoveCue = {
+          emotePresentation = function()
+            return cueRecord
+          end,
+        },
+      },
+    },
+    _emoteRecordScratch = {},
+  }, FieldState))
+  local records = state:_emoteRecords()
+  Assert.equal(#records, 3, "the cue mark joins the current actor records")
+  Assert.equal(records[3].actorId, "field:partner:field_move_mark")
+  Assert.isTrue(records[3].world == followerRecord.world, "the mark follows the presented actor")
+  Assert.equal(records[3].activeEmoteKind, "exclamation")
+  Assert.equal(records[3].activeEmoteTick, 12)
+  Assert.isNil(followerRecord.activeEmoteKind, "composition does not mutate a borrowed actor record")
 end
 
 function T.draw_hud_reads_the_player_state()
@@ -1246,7 +1313,7 @@ end
 -- without one has no zombie mode: drawing it is a programming error, not a
 -- silently skipped menu query.
 function T.draw_without_a_menu_host_is_a_programming_error()
-  local state = setmetatable({
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = {
       runtimeMap = {
         mapId = 61,
@@ -1254,6 +1321,7 @@ function T.draw_without_a_menu_host_is_a_programming_error()
         sceneRuntime = { mapDraws = {}, staticBuildingDraws = {}, animatedBuildingDraws = {} },
       },
       player = { fieldX = 3, fieldZ = 7, worldY = 1.5, surfaceId = 0, facing = "east", motion = "idle" },
+      fieldReflections = FieldReflections.new(),
       playerVisual = {
         drawRecord = function()
           return { visible = false }
@@ -1333,7 +1401,7 @@ function T.draw_without_a_menu_host_is_a_programming_error()
     spriteItems = {},
     presentationResources = presentationResourcesStub({ draw = function() end }),
     actorPresentation = actorPresentationStub(),
-  }, FieldState)
+  }, FieldState))
   Assert.throws(function()
     state:draw()
   end)
@@ -1491,6 +1559,7 @@ function T.draw_rejects_a_sprite_without_presentation_residency()
   }
   local actorPresentation = FieldActorPresentation.new({
     runtimeMap = { mapId = 61 },
+    fieldReflections = FieldReflections.new(),
     playerVisual = {
       drawRecord = function()
         return actorRecord("field:player", 99)
@@ -1504,8 +1573,9 @@ function T.draw_rejects_a_sprite_without_presentation_residency()
   }, {
     assets = assets --[[@as FieldActorPresentationAssets]],
   })
-  local state = setmetatable({
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = {
+      fieldReflections = FieldReflections.new(),
       playerVisual = {
         drawRecord = function()
           return actorRecord("field:player", 99)
@@ -1518,7 +1588,7 @@ function T.draw_rejects_a_sprite_without_presentation_residency()
       },
     },
     actorPresentation = actorPresentation,
-  }, FieldState)
+  }, FieldState))
   Assert.throws(function()
     state:_actorDraws(0)
   end)
@@ -1575,14 +1645,16 @@ end
 
 function T.destination_world_is_not_drawn_before_entry_presentation_is_ready()
   local draws = 0
-  local state = setmetatable({
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = {
       runtimeMap = { sceneRuntime = { mapDraws = {}, staticBuildingDraws = {}, animatedBuildingDraws = {} } },
+      fishingHost = { updateFixed = function() end, notice = function() end },
       fieldEntranceIndicator = {
         status = function()
           return { visible = false }
         end,
       },
+      fieldReflections = FieldReflections.new(),
       playerVisual = {
         drawRecord = function()
           return { visible = false }
@@ -1674,7 +1746,7 @@ function T.destination_world_is_not_drawn_before_entry_presentation_is_ready()
     worldActorItems = {},
     spriteItems = {},
     actorPresentation = actorPresentationStub(),
-  }, FieldState)
+  }, FieldState))
 
   state:draw()
   Assert.equal(draws, 0, "destination world presentation waits for load completion")
@@ -1828,6 +1900,7 @@ local function gatedSessionOptions(input, lifecycles, enterMapActors)
     bagUnlocked = function()
       return true
     end,
+    fishingHost = { updateFixed = function() end, notice = function() end },
     fieldEntranceIndicator = {
       updateFixed = function() end,
     },
@@ -1839,6 +1912,7 @@ local function gatedSessionOptions(input, lifecycles, enterMapActors)
       getVar = function()
         return 0
       end,
+      setFlag = function() end,
     },
   }
 end
@@ -1904,6 +1978,7 @@ local function gatedEntryState(renderer, options)
     update = function() end,
     monNaming = InactiveMonNaming.new(),
     actors = actors,
+    fieldReflections = FieldReflections.new(),
     playerVisual = {
       spriteId = 99,
       drawRecord = function()
@@ -1977,6 +2052,7 @@ local function gatedEntryState(renderer, options)
     menuKeys = options.menuKeys or {},
     input = input,
     resizePresentation = function() end,
+    fishingHost = { updateFixed = function() end, notice = function() end },
     fieldEntranceIndicator = {
       status = function()
         return { visible = false }
@@ -1986,7 +2062,7 @@ local function gatedEntryState(renderer, options)
   local presentation = FieldActorPresentation.new(runtime --[[@as FieldActorPresentationRuntime]], {
     assets = assets --[[@as FieldActorPresentationAssets]],
   })
-  local state = setmetatable({
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = runtime,
     _pollPresentationTopology = false,
     presentationResources = presentationResourcesStub(renderer),
@@ -1994,7 +2070,7 @@ local function gatedEntryState(renderer, options)
     worldActorItems = {},
     spriteItems = {},
     actorPresentation = presentation,
-  }, FieldState)
+  }, FieldState))
   return {
     state = state,
     session = session,
@@ -2196,6 +2272,7 @@ function T.destination_frames_draw_and_acknowledge_only_after_successful_present
       bagUnlocked = function()
         return true
       end,
+      fishingHost = { updateFixed = function() end, notice = function() end },
       fieldEntranceIndicator = {
         updateFixed = function() end,
       },
@@ -2207,17 +2284,20 @@ function T.destination_frames_draw_and_acknowledge_only_after_successful_present
         getVar = function()
           return 0
         end,
+        setFlag = function() end,
       },
     })
     session:beginMapEntry()
     local runtime = {
       runtimeMap = { sceneRuntime = { mapDraws = {}, staticBuildingDraws = {}, animatedBuildingDraws = {} } },
       pcApplicationHost = idlePcApplicationHost(),
+      fishingHost = { updateFixed = function() end, notice = function() end },
       fieldEntranceIndicator = {
         status = function()
           return { visible = false }
         end,
       },
+      fieldReflections = FieldReflections.new(),
       playerVisual = {
         drawRecord = function()
           return { visible = false }
@@ -2287,7 +2367,7 @@ function T.destination_frames_draw_and_acknowledge_only_after_successful_present
       yesNoHost = idleChoiceHost(),
       resizePresentation = function() end,
     }
-    local state = setmetatable({
+    local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
       runtime = runtime,
       _pollPresentationTopology = false,
       presentationResources = presentationResourcesStub(renderer),
@@ -2296,7 +2376,7 @@ function T.destination_frames_draw_and_acknowledge_only_after_successful_present
       spriteItems = {},
       actorPresentation = actorPresentationStub(),
       _actorDesiredReady = true,
-    }, FieldState)
+    }, FieldState))
     return state, session
   end
 
@@ -2731,7 +2811,7 @@ function T.surf_draw_items_adapt_active_state_and_bypass_inactive_surf()
       return out
     end,
   }
-  local state = setmetatable({
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = {
       playerAvatar = {
         presentationState = function()
@@ -2758,7 +2838,7 @@ function T.surf_draw_items_adapt_active_state_and_bypass_inactive_surf()
     },
     _surfPresentation = { playerOffset = {}, surf = {} },
     _surfAnchor = { x = 0, y = 0, z = 0 },
-  }, FieldState)
+  }, FieldState))
 
   local first = state:_surfDrawItems(0.25)
   Assert.equal(#first, 1)
@@ -2800,6 +2880,7 @@ function T.actor_presentation_forwards_render_alpha_to_actor_records()
   local assets = presentationAssets({ [99] = presentationEntry(99) })
   local presentation = FieldActorPresentation.new({
     runtimeMap = { mapId = 61 },
+    fieldReflections = FieldReflections.new(),
     playerVisual = {
       drawRecord = function()
         return actorRecord("field:player", 99)
@@ -2950,6 +3031,88 @@ function T.idle_field_draw_resolves_no_modal_status_or_layout()
   if not ok then
     error(err, 0)
   end
+end
+
+function T.cut_in_created_during_runtime_update_is_prepared_and_admitted_before_draw()
+  local events = {}
+  local cue
+  cue = {
+    cutInAdmissionRequest = function()
+      if not cue.pending then
+        return nil
+      end
+      return { id = 7, playerGender = nil }
+    end,
+    admitCutIn = function(_, id)
+      Assert.equal(id, 7)
+      cue.pending = false
+      cue.admitted = true
+      events[#events + 1] = "admit"
+    end,
+    cutInPresentation = function()
+      return cue.admitted and { id = 7 } or nil
+    end,
+    landingPresentation = function()
+      return nil
+    end,
+  }
+  local runtime = {
+    update = function()
+      events[#events + 1] = "runtime"
+      cue.pending = true
+    end,
+    playerData = { profile = { gender = 0 }, options = {} },
+    scripts = { fieldMoveCue = cue },
+    runtimeMap = { sceneRuntime = { mapDraws = {}, staticBuildingDraws = {}, animatedBuildingDraws = {} } },
+    monNaming = InactiveMonNaming.new(),
+    pcApplicationHost = idlePcApplicationHost(),
+    fishingHost = { updateFixed = function() end, notice = function() end },
+    fieldEntranceIndicator = { status = function() return { visible = false } end },
+    applicationHost = { isActive = function() return false end },
+    session = { mapEntryMode = "initial" },
+  }
+  local state = stateWith(runtime)
+  state.actorPresentation = { sync = function() return true end }
+  state.presentationResources.prepareFieldMoveCutIn = function(_, request)
+    events[#events + 1] = "prepare"
+    Assert.equal(request.id, 7)
+    Assert.equal(request.playerGender, "male")
+    return 7
+  end
+  state.presentationResources.syncPlayerOptions = function() end
+  state:update(0)
+  Assert.deepEqual(events, { "runtime", "prepare", "admit" })
+  Assert.equal(state.runtime.scripts.fieldMoveCue:cutInPresentation().id, 7)
+end
+
+function T.dark_weather_prepares_exact_composition_and_releases_it_on_exit()
+  local runtime = {
+    update = function() end,
+    playerData = { profile = { gender = 0 }, options = {} },
+    runtimeMap = { flashDarknessScale = 1, sceneRuntime = { mapDraws = {}, staticBuildingDraws = {}, animatedBuildingDraws = {} } },
+    monNaming = InactiveMonNaming.new(),
+    pcApplicationHost = idlePcApplicationHost(),
+    fishingHost = { updateFixed = function() end, notice = function() end },
+    fieldEntranceIndicator = { status = function() return { visible = false } end },
+    applicationHost = { isActive = function() return false end },
+  }
+  local state = stateWith(runtime)
+  state.actorPresentation = { sync = function() return true end }
+  local prepared, released = 0, 0
+  state.presentationResources.prepareFlashFogRenderer = function()
+    prepared = prepared + 1
+  end
+  state.presentationResources.releaseFlashFogRenderer = function()
+    released = released + 1
+  end
+  state.presentationResources.syncPlayerOptions = function() end
+  state:update(0)
+  Assert.equal(prepared, 1, "a live Flash aperture prepares its exact field compositor before draw")
+  Assert.equal(released, 0)
+  runtime.runtimeMap.flashDarknessScale = nil
+  state:update(0)
+  Assert.equal(prepared, 1, "leaving dark weather does not prepare another compositor")
+  Assert.equal(released, 1, "leaving dark weather releases its exact field compositor")
 end
 
 -- The field update prepares Bag visuals before drawing: the active menu

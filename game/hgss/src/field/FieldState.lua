@@ -1,6 +1,11 @@
 -- Interactive presentation over the non-rendering field runtime.
 
 local SourceTick = require("libs.hgss.src.field.SourceTick")
+local FieldPicker = require("libs.hgss.src.field.FieldPicker")
+local FieldGrid = require("libs.hgss.src.world.FieldGrid")
+local FieldCoordinates = require("libs.hgss.src.field.FieldCoordinates")
+local FieldActorPlacement = require("libs.hgss.src.actors.FieldActorPlacement")
+local FieldInput = require("libs.hgss.src.field.FieldInput")
 local FieldRuntime = require("game.hgss.src.field.FieldRuntime")
 local FieldBattlePresentation = require("game.hgss.src.field.FieldBattlePresentation")
 local DisplayContext = require("libs.ui.src.DisplayContext")
@@ -20,6 +25,8 @@ local HoOhAppearanceRenderer = require("libs.hgss.src.presentation.HoOhAppearanc
 local LugiaAppearanceRenderer = require("libs.hgss.src.presentation.LugiaAppearanceRenderer")
 local HoOhAssetPreparer = require("game.hgss.src.field.HoOhAssetPreparer")
 local FieldMoneyBox = require("game.hgss.src.field.FieldMoneyBox")
+local FieldPlayerVisual = require("libs.hgss.src.actors.FieldPlayerVisual")
+local FieldPointsBox = require("game.hgss.src.field.FieldPointsBox")
 
 local KEY_DIRECTIONS =
   { w = "north", up = "north", s = "south", down = "south", a = "west", left = "west", d = "east", right = "east" }
@@ -47,73 +54,18 @@ local POKEGEAR_SAMPLER = { wrapX = "clamp", wrapY = "clamp", minFilter = "linear
 ---@field topologyProvider (fun(width: number, height: number): ScreenTopology)?
 ---@field displayContext DisplayContext? shared actual-display measurement owner (defaults to a state-owned context)
 ---@field localClock LocalClock? injectable host-local civil-time boundary
+---@field cacheFs table<string, unknown>? selected epoch's installed generated view
+---@field assetRuntime { cacheFs: table<string, unknown>, decoded: table<string, unknown>, preparationQueue: table<string, unknown> }? borrowed selected CPU runtime
 ---@field presentationOverrides table<string, table<string, unknown>>? product-root per-case function overrides by application
 ---@field saveStore table<string, unknown>? global GameSaveStore
 ---@field audioOutput table<string, unknown>? audio-output host namespace for deterministic runtime audio
----@field audioPreferences table<string, function>? borrowed app-wide volume port for the Options factory
+---@field devicePreferences table<string, function>? borrowed installation-wide device port for the Options factory
+---@field hapticFeedback fun(kind: string, source: string?)? optional host haptic effect callable, presentation-only
+---@field inputProfile table<string, function>? borrowed host input record for the field presentation
 ---@field splRandomState table<string, integer>? borrowed boot stream record shared by one boot
 ---@field derivedAssets table<string, function>? semantic derived-asset host
 ---@field martStockResolver (fun(descriptor: table<string, unknown>, context: table<string, unknown>, catalog: table<string, unknown>): table<string, unknown>)? game-root provider for live script mart stock
 ---@field preparedEntry table<string, unknown>? one-shot staged New Game entry; the runtime claims its loader and queue
-
--- Borrowed battle draw services over the shared field renderers: text
--- measures through the live field font at the field line height, and
--- window borders resolve the selected application frame through the live
--- player frame option. Only the player-selected default frame exists in
--- production; any other key fails explicitly instead of substituting.
----@param state FieldState
----@param resources FieldPresentationResources
----@param runtime FieldRuntime
----@return table<string, unknown> text services
----@return table<string, unknown> window services
-local function battleDrawServices(state, resources, runtime)
-  local textRenderer = assert(resources.textRenderer, "battle text borrows the field text renderer")
-  local battleTextRenderers = assert(resources.battleTextRenderers, "battle text has source-role renderers")
-  local windowRenderer = assert(resources.windowRenderer, "battle windows borrow the field window renderer")
-  local _ = state
-  local text = {}
-  text.fontDef = textRenderer.fontDef
-  function text.drawText(content, x, y)
-    return textRenderer:drawText(content, x, y)
-  end
-  function text.drawTextForRole(role, content, x, y, palette)
-    local renderer = assert(battleTextRenderers[role], "battle text role has a source font renderer")
-    if palette ~= nil then
-      return renderer:drawTextWithPalette(content, x, y, palette)
-    end
-    return renderer:drawText(content, x, y)
-  end
-  function text.measureForRole(role, content)
-    local renderer = assert(battleTextRenderers[role], "battle text role has a source font renderer")
-    return { width = renderer:textWidth(content), height = renderer.fontDef.lineHeight }
-  end
-  if type(textRenderer.drawTextWithPalette) == "function" then
-    function text.drawTextWithPalette(content, x, y, palette)
-      return textRenderer:drawTextWithPalette(content, x, y, palette)
-    end
-  end
-  function text.measure(content)
-    return { width = textRenderer:textWidth(content), height = 16 }
-  end
-  function text.windowBackgroundColor()
-    return textRenderer:windowBackgroundColor()
-  end
-  local windows = {}
-  local function frameIndexOf(frameKey)
-    if frameKey == nil or frameKey == "default" then
-      local playerData = assert(runtime.playerData, "battle frames read the player frame option")
-      return assert(playerData.options.textFrame, "battle frames read the player frame option")
-    end
-    error("unknown battle frame: " .. tostring(frameKey), 0)
-  end
-  function windows.drawWindow(box, frameKey, background)
-    return windowRenderer:drawWindow(box, frameIndexOf(frameKey), background)
-  end
-  function windows.drawApplicationFrame(box, frameKey)
-    return windowRenderer:drawApplicationFrame(box, frameIndexOf(frameKey))
-  end
-  return text, windows
-end
 
 ---@class FieldState
 ---@field runtime FieldRuntime?
@@ -121,6 +73,7 @@ end
 ---@field _battleText table<string, unknown>? borrowed battle text services
 ---@field _battleWindows table<string, unknown>? borrowed battle window services
 ---@field _battlePresentationBinding integer? factory binding identity behind the envelope
+---@field _evolutionPresentationBinding integer? menu evolution lease binding identity behind the envelope
 ---@field presentationResources FieldPresentationResources?
 ---@field _optionsPresentationFactory (fun(): table<string, unknown>)? installed field-lifetime options factory identity
 ---@field _celebiRenderer table<string, unknown>? lazy field-scene model presenter
@@ -134,18 +87,32 @@ end
 ---@field _gameplayHoldEngaged boolean whether the gameplay input hold is currently engaged
 ---@field _lastGeometrySignature string? the structural presentation-geometry signature the last sync consumed
 ---@field _pollPresentationTopology boolean whether injected topology changes are polled during draw
----@field _surfPresentation { playerOffset: { x: number, y: number, z: number }, surf: { active: boolean, attachmentOffsetY: number } }
+---@field _surfPresentation { playerOffset: { x: number, y: number, z: number }, surf: { active: boolean, bobbing: boolean, attachmentOffsetY: number, mountPosition: { x: number, y: number, z: number }? } }
 ---@field _surfAnchor { x: number, y: number, z: number }
----@field worldParts table[][] ordered map, static building, animated building, neighbor, entrance-indicator, actor, movement-emote, and terrain-effect draw arrays
+---@field worldParts table[][] ordered map and field draw arrays
 ---@field worldActorItems table[] persistent actor items kept in the world raster
 ---@field spriteItems table[] persistent presentation-resolution actor sprites
 ---@field _terrainItems table[] reusable terrain-effect draw storage refilled every frame
+---@field _emoteRecordScratch table[] reusable actor-emote draw records
 ---@field _transitionItems table[] reusable follower-transition draw storage refilled every frame
 ---@field _dialogueGeometry { boundsX: number, boundsY: number, boundsWidth: number, boundsHeight: number, fieldScale: integer, placement: table<string, unknown>, presentation: table<string, unknown> }? retained dialogue presentation geometry, rebuilt only when bounds/scale/placement changes
 ---@field _fadeCover { topology: ScreenTopology, main: { x: number, y: number, width: number, height: number }[], both: { x: number, y: number, width: number, height: number }[] }? retained screen-fade cover rectangles, rebuilt only when the topology changes
 ---@field _entryFade StandardFade? one-shot covered-entry reveal, nil when inactive or complete
 ---@field _entryAccumulator number source-frame time held for the covered-entry reveal
 ---@field _incomingCallStartTick integer? field fixed tick when the current ring first published a caller
+---@field _shortcutTabPresses table<string, integer|"running_shoes"> the closed-menu shortcut each pressed pointer holds
+---@field _menuPresses table<string, integer> the closed-menu button press each pointer holds, by plan revision
+---@field _suppressedHudPointers table<string, boolean> invalidated HUD pointers consumed until their physical release
+---@field _stalePointerTails table<string, boolean> invalidated pointer releases consumed until their physical tail
+---@field _closedHudRevision integer the closed-HUD plan revision owned by the current captures
+---@field _presentedClosedHudPlan ClosedHudPlan? last plan drawn successfully for the field HUD
+---@field _presentedClosedHudRevision integer revision paired with the presented HUD plan
+---@field _signpostCapture { source: string, x: number, y: number, signpost: table<string, unknown>, modalGeneration: integer, dragged: boolean? }? one active signpost tap
+---@field _pressSignpostCapture fun(self: FieldState, source: string, x: number, y: number, forTouch: boolean): boolean
+---@field _moveSignpostCapture fun(self: FieldState, source: string, x: number, y: number): boolean
+---@field _releaseSignpostCapture fun(self: FieldState, source: string, x: number, y: number): boolean
+---@field _hapticFeedback fun(kind: string, source: string?)? borrowed host haptic effect callable, presentation-only
+---@field _navigationHapticSource string? pointer source awaiting a deferred route outcome
 ---@field development boolean product mode (default) hides the developer overlay; dev mode shows it only after the F3 toggle and unbound keys stay inert
 ---@field _developmentOverlayVisible boolean dev-only overlay visibility, always false at construction
 ---@field _fpsElapsed number active-overlay seconds accumulated toward the current fps sample
@@ -155,6 +122,7 @@ end
 ---@field displayContext DisplayContext the shared actual-display measurement owner
 ---@field presentationOverrides table<string, table<string, unknown>>? product-root per-case function overrides by application
 ---@field _starterUiSuspended boolean whether modal UI semantics are suspended while the open starter chooser prepares
+---@field _endingPortraitManifestCache FieldState.EndingPortraitManifest? cached ending portrait-manifest projection, nil until the first demand loads it
 local FieldState = {}
 FieldState.__index = FieldState
 
@@ -178,11 +146,20 @@ local FPS_SAMPLE_SECONDS = 0.5
 local PHONE_SURFACE_WIDTH = 256
 local PHONE_SURFACE_HEIGHT = 192
 
+---@param options FieldStateOptions? field state options under construction
+---@return nil
+local function assertFieldStateOptions(options)
+  if options ~= nil and options.hapticFeedback ~= nil then
+    assert(type(options.hapticFeedback) == "function", "field haptic feedback arrives as an optional effect callable")
+  end
+end
+
 ---@param game table<string, unknown> finalized unpublished game or validated loaded GameSave
----@param options FieldStateOptions?
+---@param options FieldStateOptions? field state options under construction
 ---@return FieldState
 function FieldState.new(game, options)
   options = options or {}
+  assertFieldStateOptions(options)
   -- Only the documented runtime contract crosses the boundary: the finalized
   -- or loaded game is the runtime's save authority, while state-only options
   -- such as development must never become runtime options. The shared
@@ -192,10 +169,13 @@ function FieldState.new(game, options)
   local runtimeOptions = {
     fieldScaleConfig = options.fieldScaleConfig,
     presentation = true,
+    cacheFs = options.cacheFs,
+    assetRuntime = options.assetRuntime,
     preparedEntry = options.preparedEntry,
     saveStore = options.saveStore,
     audioOutput = options.audioOutput,
-    audioPreferences = options.audioPreferences,
+    devicePreferences = options.devicePreferences,
+    inputProfile = options.inputProfile,
     derivedAssets = options.derivedAssets,
     martStockResolver = options.martStockResolver,
     displayContext = displayContext,
@@ -220,6 +200,7 @@ function FieldState.new(game, options)
     worldActorItems = {},
     spriteItems = {},
     _terrainItems = {},
+    _emoteRecordScratch = {},
     _transitionItems = {},
     _dialogueGeometry = nil,
     _fadeCover = nil,
@@ -228,6 +209,29 @@ function FieldState.new(game, options)
     _entryFade = options.initialFadeIn == true and StandardFade.new({ direction = "in", color = 0 }) or nil,
     _entryAccumulator = 0,
     _incomingCallStartTick = nil,
+    _shortcutTabPresses = {},
+    _menuPresses = {},
+    _suppressedHudPointers = {},
+    _closedHudRevision = 0,
+    _presentedClosedHudPlan = nil,
+    _presentedClosedHudRevision = -1,
+    -- Presented-frame tap navigation: the last successfully presented
+    -- ordinary world frame (renderer-owned facts plus map/origin/
+    -- closed-HUD revision) and at most one in-flight primary world gesture. Mouse
+    -- and touch share this lane; the session owns the resulting route.
+    _pickFrame = nil,
+    _worldCapture = nil,
+    _stalePointerTails = {},
+    -- Ordinary-dialogue tap: at most one in-flight primary gesture that
+    -- feeds a single ordinary Action edge. Mouse and touch share this
+    -- lane; the session and dialogue controller stay the real owners of
+    -- the advance, and no route is ever queued from this capture.
+    _dialogueCapture = nil,
+    _signpostCapture = nil,
+    -- Optional host haptic effect borrowed from the application shell:
+    -- presentation-only, never gameplay state. Nil keeps every changed
+    -- path silent for fixture construction without a host port.
+    _hapticFeedback = options.hapticFeedback,
     _starterUiSuspended = false,
     _developmentOverlayVisible = false,
     _fpsElapsed = 0,
@@ -266,12 +270,12 @@ function FieldState.new(game, options)
     -- presentation seam (minimal test doubles) keep their headless
     -- behavior instead of failing construction.
     self._battleText, self._battleWindows =
-      battleDrawServices(self, assert(self.presentationResources, "battle draw needs its resources"), runtime)
+      assert(self.presentationResources, "battle draw needs its resources"):battleDrawServices(runtime)
     local function battleDisplay()
       return runtime.presentationDisplay
     end
-    local function captureFieldLayers()
-      return self:_captureTransitionLayers()
+    local function captureFieldLayers(spare)
+      return self:_captureTransitionLayers(spare)
     end
     local function currentFieldCamera()
       return runtime.camera
@@ -314,6 +318,7 @@ function FieldState.new(game, options)
     end
     self.battleEnvelope = FieldBattlePresentation.new({
       splRandomState = options.splRandomState,
+      hapticFeedback = options.hapticFeedback,
       captureAnimationRng = captureAnimationRng,
       cacheFs = runtime.cacheFs,
       graphics = love.graphics,
@@ -344,9 +349,32 @@ function FieldState.new(game, options)
       fieldCamera = currentFieldCamera,
       captureFieldLayers = captureFieldLayers,
       measureDisplay = battleDisplay,
+      namingProvider = (function()
+        local providerResources =
+          assert(self.presentationResources, "the presented battle envelope borrows its field presentation resources")
+        local function prepareNamingSubject(subject)
+          return providerResources:prepareMonNamingSubject(subject)
+        end
+        local function resolveNamingRenderer()
+          return providerResources:monNamingRenderer()
+        end
+        return {
+          prepare = prepareNamingSubject,
+          renderer = resolveNamingRenderer,
+        }
+      end)(),
     })
     if type(runtime.bindBattlePresentation) == "function" then
       self._battlePresentationBinding = runtime:bindBattlePresentation(self.battleEnvelope:factory())
+    end
+    if type(runtime.bindEvolutionPresentation) == "function" then
+      local envelope = assert(self.battleEnvelope, "menu evolution borrows the battle presentation services")
+      self._evolutionPresentationBinding = runtime:bindEvolutionPresentation(function(sceneId)
+        return {
+          assets = envelope:evolutionAssets(sceneId),
+          splRandomState = assert(options.splRandomState, "menu evolution borrows the boot SPL stream"),
+        }
+      end)
     end
     -- The Ho-Oh scene renderer exists for the whole session so its models can
     -- be prepared in the background from map entry.
@@ -367,7 +395,178 @@ function FieldState.new(game, options)
 end
 
 function FieldState:update(dt)
+  local presentationResources = self.presentationResources
+  if presentationResources ~= nil and type(presentationResources.prepareInputGlyphs) == "function" then
+    presentationResources:prepareInputGlyphs()
+  end
+  -- The League ending admits its full phase receipt before the next fixed
+  -- tick can advance its clock: published images upload plus required
+  -- source text warms outside draw, the live party's species/move names
+  -- warm outside draw, and cold icons/names hold their phases exactly like
+  -- cold images/text. A missing published image or message fails instead
+  -- of drawing a partial roll. This runs before runtime fixed ticks so
+  -- catch-up ticks cannot run ahead of the surface.
+  if self.runtime.gameClear ~= nil and self.runtime.gameClear:isActive() then
+    local leaguePresentation = self.runtime.endingPresentation
+    if leaguePresentation ~= nil and leaguePresentation:isReady() then
+      local phase = self.runtime.gameClear:phase()
+      -- The single authoritative receipt comes from the feature-owned
+      -- mapping; the presentation is a required collaborator, so a
+      -- missing mapping fails loudly instead of falling back. Only the
+      -- advancing phase's own resources admit here: Red starting at
+      -- saving never touches portrait/detail loaders, and credits never
+      -- warms party art.
+      local required =
+        assert(leaguePresentation.requiredSectionsForPhase, "the ending presentation owns its phase receipt")(phase)
+      local needsRegistration = false
+      local needsSave = false
+      local needsCredits = false
+      for _, name in ipairs(required) do
+        if name == "registration" then
+          needsRegistration = true
+        elseif name == "save" then
+          needsSave = true
+        elseif name == "credits" then
+          needsCredits = true
+        end
+      end
+      local admitResources = {
+        cacheFs = self.runtime.cacheFs,
+        graphics = love ~= nil and love.graphics or nil,
+        messageProvider = self.runtime.messageProvider,
+        fontDef = self.runtime.fontDef,
+      }
+      local _, admitFailure = leaguePresentation:admitImages(admitResources, required)
+      if admitFailure ~= nil then
+        error("League ending image preparation failed: " .. tostring(admitFailure), 0)
+      end
+      if needsRegistration then
+        local iconsReady, leagueFailure = self:_prepareLeagueEndingIcons()
+        if leagueFailure ~= nil then
+          error("League ending icon preparation failed: " .. tostring(leagueFailure), 0)
+        end
+        if iconsReady then
+          leaguePresentation:noteIconsAdmitted()
+        end
+      end
+      if needsSave then
+        -- Warm the save-result line with the live player name so the
+        -- saving/result surface performs no bank acquisition while drawing.
+        local playerName = nil
+        local playerData = self.runtime.playerData
+        if type(playerData) == "table" and type(playerData.profile) == "table" then
+          playerName = playerData.profile.name
+        end
+        if type(playerName) == "string" and playerName ~= "" then
+          local _, saveFailure = leaguePresentation:admitSaveResult(playerName, admitResources)
+          if saveFailure ~= nil then
+            error("League ending text preparation failed: " .. tostring(saveFailure), 0)
+          end
+        end
+      end
+      -- Warm the live registration party's localized names outside draw so
+      -- a steady congratulations phase performs no bank acquisition. The
+      -- snapshot is the same normalized record draw paints (derived level,
+      -- meeting records, trade kind), so warmed keys always cover drawn lines.
+      if needsRegistration and self.runtime.monService ~= nil then
+        local party =
+          assert(self.presentationResources, "ending detail snapshot needs its resources"):endingRegistrationParty(
+            self.runtime
+          )
+        if #party > 0 then
+          local _, partyFailure = leaguePresentation:admitParty(party, {
+            monCatalog = self.runtime.monCatalog,
+            messageProvider = self.runtime.messageProvider,
+            fontDef = self.runtime.fontDef,
+          })
+          if partyFailure ~= nil then
+            error("League ending text preparation failed: " .. tostring(partyFailure), 0)
+          end
+        else
+          leaguePresentation:invalidateParty()
+          leaguePresentation:admitParty({}, {
+            monCatalog = self.runtime.monCatalog,
+            messageProvider = self.runtime.messageProvider,
+            fontDef = self.runtime.fontDef,
+          })
+        end
+        -- Warm the registration reveal's own art outside draw: the
+        -- recorded party's front/back portrait pages plus the memo
+        -- landmark maps and every member's header/detail lines with real
+        -- names, levels, dates and landmarks.
+        local portraitsOk, portraitsFailure = self:_prepareLeagueEndingPortraits(party)
+        if portraitsFailure ~= nil then
+          error("League ending portrait preparation failed: " .. tostring(portraitsFailure), 0)
+        end
+        if portraitsOk then
+          leaguePresentation:notePortraitsAdmitted()
+        end
+        local detailReady, detailFailure = self:_prepareLeagueEndingDetails(party)
+        if detailFailure ~= nil then
+          error("League ending text preparation failed: " .. tostring(detailFailure), 0)
+        end
+        if detailReady then
+          leaguePresentation:noteDetailsAdmitted()
+        end
+      end
+      if needsCredits then
+        -- The credits cutscenes resolve their player/friend sprites by
+        -- gender: note the live profile once so the choreography builds
+        -- with the same identity the whole-party windows draw.
+        local profile = type(self.runtime.playerData) == "table" and self.runtime.playerData.profile or nil
+        if type(profile) == "table" and type(leaguePresentation.noteCutsceneGender) == "function" then
+          leaguePresentation:noteCutsceneGender(profile.gender == 1 and "female" or "male")
+        end
+      end
+    end
+  end
+  local cue = self.runtime.scripts and self.runtime.scripts.fieldMoveCue
+  self.runtime.fieldMoveEffectStep = self.presentationResources ~= nil
+      and function(activeCue)
+        self.presentationResources:updateFieldMoveEffects(activeCue)
+      end
+    or nil
   self.runtime:update(dt)
+  local session = self.runtime.session
+  if session ~= nil and type(session.takeMenuAcknowledgementOutcome) == "function" then
+    local outcome = session:takeMenuAcknowledgementOutcome()
+    if outcome ~= nil and outcome.accepted then
+      self:_emitHaptic("accept", outcome.source)
+    end
+  end
+  if self._navigationHapticSource ~= nil then
+    local navigationSession = assert(self.runtime.session, "deferred navigation feedback requires its session")
+    if navigationSession:takeNavigationFailure() then
+      self:_emitHaptic("reject", self._navigationHapticSource)
+      self._navigationHapticSource = nil
+    elseif navigationSession:navigationMarker() == nil then
+      self._navigationHapticSource = nil
+    end
+  end
+  local runtimeMap = self.runtime.runtimeMap
+  local flashResources = self.presentationResources
+  if runtimeMap ~= nil and runtimeMap.flashDarknessScale ~= nil and flashResources ~= nil then
+    assert(
+      flashResources.prepareFlashFogRenderer,
+      "the field presentation owns exact fog composition while the Flash aperture is active"
+    )(flashResources)
+  elseif flashResources ~= nil and type(flashResources.releaseFlashFogRenderer) == "function" then
+    flashResources:releaseFlashFogRenderer()
+  end
+  local pendingCutIn = cue and cue:cutInAdmissionRequest() or nil
+  if pendingCutIn ~= nil and self.presentationResources ~= nil then
+    pendingCutIn.playerGender = self.runtime.playerData.profile.gender == 1 and "female" or "male"
+    local receipt = assert(
+      self.presentationResources:prepareFieldMoveCutIn(pendingCutIn),
+      "active cut-in preparation returns its request receipt"
+    )
+    assert(cue.admitCutIn, "field-move cue owns presentation admission receipt")(cue, receipt)
+  end
+  local landing = cue and cue:landingPresentation() or nil
+  if landing ~= nil and self.presentationResources ~= nil then
+    landing.playerGender = self.runtime.playerData.profile.gender == 1 and "female" or "male"
+    self.presentationResources:prepareFieldMoveLanding(landing)
+  end
   -- Publish committed player-frame changes before presentation: the owned
   -- resources follow the live options with scalar defaults, so the next
   -- draw uses the confirmed frame without rebuilding the field.
@@ -389,7 +588,13 @@ function FieldState:update(dt)
   if pcHost ~= nil and pcHost:isActive() then
     local handle = assert(pcHost:activeHandle(), "active PC host publishes its handle")
     local resources = assert(self.presentationResources, "PC presentation resources are unavailable")
-    local ready, failure = resources:preparePcApplication(assert(pcHost:status()), self.runtime)
+    local hostStatus = assert(pcHost:status(), "active PC host publishes its status")
+    local ready, failure
+    if hostStatus.app == "hallOfFame" then
+      ready, failure = self:_prepareHallOfFameShowcase()
+    else
+      ready, failure = resources:preparePcApplication(hostStatus, self.runtime)
+    end
     pcHost:setPresentationReady(handle, ready == true)
     if failure ~= nil then
       self.runtime:failPcApplicationPresentation("PC application presentation failed: " .. tostring(failure))
@@ -594,6 +799,430 @@ function FieldState:_toggleDevelopmentOverlay()
   self._fps = 0
 end
 
+-- Prepares the open Hall of Fame showcase through its own child: the
+-- generated ending bundle through the shared semantic demand, then the
+-- recorded party's own icon pages plus its required localized names. GPU
+-- upload is selective to the showcase section, but the generated bundle
+-- load still validates all sections; a malformed credits section fails the
+-- showcase as well. A cold bundle stays pending with no failure and input
+-- stays gated; a malformed bundle attributes its failure.
+---@return boolean ready
+---@return string? failure
+function FieldState:_prepareHallOfFameShowcase()
+  local runtime = assert(self.runtime, "Hall of Fame preparation needs its runtime")
+  local pcHost = assert(runtime.pcApplicationHost, "Hall of Fame preparation needs its PC host")
+  local child = assert(pcHost:activeChild(), "active PC host publishes its showcase child")
+  assert(type(child.preparePresentation) == "function", "the Hall of Fame showcase prepares its own presentation")
+  local resources = assert(self.presentationResources, "Hall of Fame preparation needs its resources")
+  local derived = runtime.derivedAssets
+  local requestEnding
+  if derived ~= nil and type(derived.requestEnding) == "function" then
+    requestEnding = derived.requestEnding
+  end
+  local ready, failure = child:preparePresentation({
+    cacheFs = runtime.cacheFs,
+    icons = resources.monIconProvider,
+    monCatalog = runtime.monCatalog,
+    requestEnding = requestEnding,
+  })
+  if ready ~= true or failure ~= nil then
+    return ready, failure
+  end
+  -- Admit the showcase's own required receipt outside draw: required text
+  -- plus the recorded party's icons and localized names. GPU upload is
+  -- selective to showcase art; bundle validation still covers all sections.
+  local presentation = assert(child.presentation, "the showcase child carries its presentation")
+  if type(presentation.admitImages) == "function" then
+    local admitResources = {
+      cacheFs = runtime.cacheFs,
+      graphics = love ~= nil and love.graphics or nil,
+      messageProvider = runtime.messageProvider,
+      fontDef = runtime.fontDef,
+    }
+    local admitted, admitFailure = presentation:admitImages(admitResources, { "showcase" })
+    if admitFailure ~= nil then
+      return false, admitFailure
+    end
+    if not admitted then
+      return false, nil
+    end
+    -- Warm the record header with its real record number/date so the
+    -- showcase draws an expanded header with no bank acquisition.
+    if type(presentation.admitShowcaseHeader) == "function" then
+      local status = child:status()
+      local headerAdmitted, headerFailure = presentation:admitShowcaseHeader(
+        status ~= nil and status.recordNumber or 0,
+        status ~= nil and status.date or nil,
+        admitResources
+      )
+      if headerFailure ~= nil then
+        return false, headerFailure
+      end
+      if not headerAdmitted then
+        return false, nil
+      end
+    end
+  end
+  if type(presentation.admitParty) == "function" then
+    local status = child:status()
+    local party = status ~= nil and status.party or nil
+    if type(party) == "table" and #party > 0 then
+      local partyAdmitted, partyFailure = presentation:admitParty(party, {
+        monCatalog = runtime.monCatalog,
+        messageProvider = runtime.messageProvider,
+        fontDef = runtime.fontDef,
+      })
+      if partyFailure ~= nil then
+        return false, partyFailure
+      end
+      if not partyAdmitted then
+        return false, nil
+      end
+    else
+      presentation:invalidateParty()
+      presentation:admitParty({}, {
+        monCatalog = runtime.monCatalog,
+        messageProvider = runtime.messageProvider,
+        fontDef = runtime.fontDef,
+      })
+    end
+    if type(presentation.noteIconsAdmitted) == "function" then
+      presentation:noteIconsAdmitted()
+    end
+  end
+  -- Admit the showcase's front portraits only: the viewer draws the
+  -- selected front and never draws backs or silhouettes, so demanding
+  -- backs would pin unneeded pages across 30 history records. Fronts for
+  -- the whole open party warm together so cursor movement never stalls;
+  -- history mons carry otId (not origin) and may omit form/personality.
+  do
+    local status = child:status()
+    local party = status ~= nil and status.party or nil
+    local portraitParty = {}
+    if type(party) == "table" then
+      for _, mon in ipairs(party) do
+        if type(mon) == "table" and type(mon.species) == "string" then
+          portraitParty[#portraitParty + 1] = {
+            species = mon.species,
+            form = tonumber(mon.form) or 0,
+            personality = tonumber(mon.personality) or 0,
+            origin = { trainerId = tonumber(mon.otId) or 0 },
+          }
+        end
+      end
+    end
+    if #portraitParty > 0 and type(presentation.admitPortraits) == "function" then
+      -- Enroll all front pages through the one shared demand owner before
+      -- waiting: a ready receipt authorizes byte uploads, and a ready
+      -- receipt with missing bytes is terminal, never an endless pending.
+      local HallOfFamePresentationShowcase = require("game.hgss.src.ending.HallOfFamePresentation")
+      local frontSelectors = {}
+      do
+        local seen = {}
+        for _, mon in ipairs(portraitParty) do
+          local pair = HallOfFamePresentationShowcase.portraitSelectorsFor(mon, runtime.monCatalog)
+          if pair ~= nil and not seen[pair.front] then
+            seen[pair.front] = true
+            frontSelectors[#frontSelectors + 1] = pair.front
+          end
+        end
+      end
+      if #frontSelectors > 0 then
+        local allReady, demandFailure = self:_demandPortraitPages(frontSelectors)
+        if demandFailure ~= nil then
+          return false, demandFailure
+        end
+        if not allReady then
+          return false, nil
+        end
+      end
+      local admitted, admitFailure = presentation:admitPortraits({
+        cacheFs = runtime.cacheFs,
+        graphics = love ~= nil and love.graphics or nil,
+        messageProvider = runtime.messageProvider,
+        fontDef = runtime.fontDef,
+        monCatalog = runtime.monCatalog,
+      }, portraitParty)
+      if admitFailure ~= nil then
+        return false, admitFailure
+      end
+      if not admitted then
+        return false, "Showcase portrait page is ready but its bytes are missing"
+      end
+      if type(presentation.notePortraitsAdmitted) == "function" then
+        presentation:notePortraitsAdmitted()
+      end
+    else
+      if type(presentation.notePortraitsAdmitted) == "function" then
+        presentation:notePortraitsAdmitted()
+      end
+    end
+  end
+  return true, nil
+end
+
+-- Admits the League ending's registration party icons through the shared mon
+-- icon provider. Icons are required draw resources for the mandatory story
+-- sequence: a cold icon page holds its phase like cold images/text, and a
+-- terminal icon demand fails instead of drawing tolerantly.
+---@return boolean ready
+---@return string? failure
+function FieldState:_prepareLeagueEndingIcons()
+  local runtime = assert(self.runtime, "League ending icon preparation needs its runtime")
+  local resources = assert(self.presentationResources, "League ending icon preparation needs its resources")
+  local icons = resources.monIconProvider
+  local catalog = runtime.monCatalog
+  local monService = runtime.monService
+  if icons == nil or catalog == nil or monService == nil then
+    return false, nil
+  end
+  if type(icons.prepareKeys) ~= "function" or type(catalog.iconSelection) ~= "function" then
+    return false, nil
+  end
+  local keys = {}
+  local countOk, count = pcall(monService.partyCount, monService)
+  if not countOk or type(count) ~= "number" then
+    return false, nil
+  end
+  for slot0 = 0, count - 1 do
+    local monOk, mon = pcall(monService.partyMon, monService, slot0)
+    if monOk and type(mon) == "table" and mon.isEgg ~= true and type(mon.species) == "string" then
+      local ok, key = pcall(catalog.iconSelection, catalog, mon)
+      if ok and type(key) == "string" and key ~= "" then
+        keys[#keys + 1] = key
+      end
+    end
+  end
+  if #keys == 0 then
+    return true, nil
+  end
+  local ok, ready, failure = pcall(icons.prepareKeys, icons, keys)
+  if not ok then
+    return false, "League ending icons failed: " .. tostring(ready)
+  end
+  if ready then
+    return true, nil
+  end
+  return false, failure
+end
+
+-- Cached portrait manifest behind ending demands: loaded once per field
+-- lifetime instead of on every fixed-tick admission, so the update holds
+-- its receipt without filesystem churn. A missing cache stays pending;
+-- a malformed manifest attributes terminally.
+--
+-- The ending portrait-manifest projection this state reads: the full
+-- generated manifest carries pages and personalizations, but the demand
+-- path resolves only each selector's page identity.
+---@class FieldState.EndingPortraitEntry
+---@field pageId integer zero-based portrait atlas page the selector resolves to
+
+---@class FieldState.EndingPortraitManifest
+---@field entries table<string, FieldState.EndingPortraitEntry> portrait entries by canonical selector
+---@return FieldState.EndingPortraitManifest? manifest, nil while pending
+---@return string? failure terminal failure, nil while pending
+function FieldState:_endingPortraitManifest()
+  if self._endingPortraitManifestCache ~= nil then
+    return self._endingPortraitManifestCache, nil
+  end
+  local runtime = assert(self.runtime, "ending portrait manifest needs its runtime")
+  local ok, manifest =
+    pcall(runtime.cacheFs.loadLua, runtime.cacheFs, require("libs.assets.src.MonCache").portraitManifestPath())
+  if not ok then
+    -- The manifest is immutable build output with no runtime producer: an
+    -- unreadable artifact can never become ready by waiting.
+    return nil, "League ending portrait manifest is unreadable"
+  end
+  if type(manifest) ~= "table" or type(manifest.entries) ~= "table" then
+    return nil, "League ending portrait manifest is malformed"
+  end
+  self._endingPortraitManifestCache = manifest
+  return manifest, nil
+end
+
+-- Enrolls every required portrait page through the shared provisioner
+-- before waiting: one owner for selector resolution, deduplicated page
+-- enrollment and terminal receipt checking. Never returns early on a
+-- single pending page; independent pages enroll together so one cold page
+-- never serializes the rest. Receipt readiness is authoritative: the
+-- caller must not read/upload pending pages.
+---@param selectors string[] portrait selectors to demand
+---@return boolean allReady true once every page receipt is ready
+---@return string? failure terminal demand failure, nil while pending/ready
+function FieldState:_demandPortraitPages(selectors)
+  local runtime = assert(self.runtime, "portrait demand needs its runtime")
+  local derived = runtime.derivedAssets
+  if derived == nil or type(derived.requestMonPortraitPage) ~= "function" then
+    return false, nil
+  end
+  local manifest, manifestFailure = self:_endingPortraitManifest()
+  if manifestFailure ~= nil then
+    return false, manifestFailure
+  end
+  if manifest == nil then
+    return false, nil
+  end
+  local seenPages = {}
+  local allReady = true
+  for _, selector in ipairs(selectors) do
+    local entry = manifest.entries[selector]
+    if type(entry) ~= "table" then
+      -- The manifest is already admitted and immutable: a missing selector
+      -- can never become valid by waiting.
+      return false, "League ending portrait manifest carries no page for " .. tostring(selector)
+    end
+    if type(entry.pageId) ~= "number" or entry.pageId % 1 ~= 0 or entry.pageId < 0 then
+      return false, "League ending portrait page id is invalid for " .. tostring(selector)
+    end
+    local pageId = entry.pageId
+    if not seenPages[pageId] then
+      seenPages[pageId] = true
+      local okDemand, ready, demandFailure = pcall(derived.requestMonPortraitPage, pageId, "required")
+      if not okDemand then
+        return false, "League ending portrait demand failed: " .. tostring(ready)
+      end
+      if demandFailure ~= nil then
+        return false, tostring(demandFailure)
+      end
+      if ready ~= true then
+        allReady = false
+      end
+    end
+  end
+  return allReady, nil
+end
+
+-- Admits the recorded party's own front/back portrait pages through the
+-- shared mon portrait provider. Selectors resolve through the same
+-- gender/shiny projection draw uses; a missing provider, catalog, or page
+-- stays pending while a malformed selector fails terminally.
+---@param party table<string, unknown>[] live non-Egg party members by value
+---@return boolean ready
+---@return string? failure
+function FieldState:_prepareLeagueEndingPortraits(party)
+  local runtime = assert(self.runtime, "League ending portrait preparation needs its runtime")
+  local leaguePresentation = assert(runtime.endingPresentation, "League ending needs its presentation")
+  local catalog = runtime.monCatalog
+  local monCatalog = catalog
+  if monCatalog == nil then
+    return false, nil
+  end
+  local HallOfFamePresentation = require("game.hgss.src.ending.HallOfFamePresentation")
+  local selectors = {}
+  local seen = {}
+  for _, mon in ipairs(party) do
+    if type(mon) == "table" and type(mon.species) == "string" then
+      local pair = HallOfFamePresentation.portraitSelectorsFor(mon, monCatalog)
+      if pair == nil then
+        return false, "League ending portrait needs its selector: " .. tostring(mon.species)
+      end
+      for _, selector in ipairs({ pair.front, pair.back }) do
+        if not seen[selector] then
+          seen[selector] = true
+          selectors[#selectors + 1] = selector
+        end
+      end
+    end
+  end
+  if #selectors == 0 then
+    return true, nil
+  end
+  -- The provisioner owns compilation; admission below only uploads ready
+  -- bytes. Receipt readiness is authoritative: pending pages hold without
+  -- attempting uploads, so readable bytes never substitute for the receipt.
+  local allReady, demandFailure = self:_demandPortraitPages(selectors)
+  if demandFailure ~= nil then
+    return false, demandFailure
+  end
+  if not allReady then
+    return false, nil
+  end
+  local admitted, failure = leaguePresentation:admitPortraits({
+    cacheFs = runtime.cacheFs,
+    graphics = love ~= nil and love.graphics or nil,
+    messageProvider = runtime.messageProvider,
+    fontDef = runtime.fontDef,
+    monCatalog = runtime.monCatalog,
+  }, party)
+  if failure ~= nil then
+    return false, failure
+  end
+  if admitted == true then
+    return true, nil
+  end
+  -- The provisioner reported every page ready yet bytes are still missing:
+  -- the page is terminally unavailable, not indefinitely pending.
+  return false, "League ending portrait page is ready but its bytes are missing"
+end
+
+-- Warms the registration reveal's text outside draw: the memo landmark
+-- maps, every member's header/detail lines with real names and landmarks,
+-- and the whole-party windows with the live player identity and clock.
+---@param party table<string, unknown>[] live non-Egg party members by value
+---@return boolean ready
+---@return string? failure terminal admission failure, nil while pending
+function FieldState:_prepareLeagueEndingDetails(party)
+  local runtime = assert(self.runtime, "League ending detail preparation needs its runtime")
+  local leaguePresentation = assert(runtime.endingPresentation, "League ending needs its presentation")
+  local admitResources = {
+    cacheFs = runtime.cacheFs,
+    graphics = love ~= nil and love.graphics or nil,
+    messageProvider = runtime.messageProvider,
+    monCatalog = runtime.monCatalog,
+    fontDef = runtime.fontDef,
+  }
+  local _, memoFailure = leaguePresentation:admitMemoMaps(runtime.cacheFs)
+  if memoFailure ~= nil then
+    return false, memoFailure
+  end
+  local memo = leaguePresentation:memoMaps()
+  if memo == nil then
+    return false, nil
+  end
+  local playerName = ""
+  local trainerId = 0
+  local profile = type(runtime.playerData) == "table" and runtime.playerData.profile or nil
+  if type(profile) == "table" then
+    if type(profile.name) == "string" then
+      playerName = profile.name
+    end
+    if type(profile.trainerId) == "number" then
+      trainerId = profile.trainerId
+    end
+  end
+  for _, mon in ipairs(party) do
+    if type(mon) == "table" and type(mon.species) == "string" then
+      local admitted, failure = leaguePresentation:admitRegistrationDetail(mon, admitResources, memo, {
+        name = playerName,
+        trainerId = trainerId,
+      })
+      if failure ~= nil then
+        return false, failure
+      end
+      if not admitted then
+        return false, nil
+      end
+    end
+  end
+  local hours, minutes = 0, 0
+  if runtime.playTime ~= nil and type(runtime.playTime.seconds) == "function" then
+    local okSeconds, seconds = pcall(runtime.playTime.seconds, runtime.playTime)
+    if okSeconds and type(seconds) == "number" then
+      hours = math.floor(seconds / 3600)
+      minutes = math.floor(seconds % 3600 / 60)
+    end
+  end
+  local wholeAdmitted, wholeFailure =
+    leaguePresentation:admitWholePartyLines(playerName, trainerId, hours, minutes, admitResources)
+  if wholeFailure ~= nil then
+    return false, wholeFailure
+  end
+  if not wholeAdmitted then
+    return false, nil
+  end
+  return true, nil
+end
+
 -- Advances the open starter chooser's presentation preparation by one
 -- resource step. The semantic app opening is the only start: idle choosers
 -- and prepared choosers do nothing here.
@@ -613,6 +1242,7 @@ function FieldState:_advanceStarterPreparation()
   local fieldRenderer = assert(resources.renderer, "field renderer is unavailable")
   starter:advancePresentationPreparation({
     assetPreparation = runtime.assetPreparation,
+    decoded = runtime.decoded,
     imageAssets = runtime.imageAssets,
     gxRenderer = assert(fieldRenderer.gxRenderer, "field graphics backend is unavailable"),
     derivedAssets = runtime.derivedAssets,
@@ -805,6 +1435,60 @@ end
 -- Every actor the frame draws: the ROM-derived player billboard first, then the
 -- object actors the manager considers present. Records stay presentation-neutral;
 -- FieldActorDraw turns them into world draw items against the resident visuals.
+-- The actor presentation records the emote renderer reads, plus source marks
+-- attached to the fishing target and active field-move actor.
+---@return table[]
+function FieldState:_emoteRecords()
+  local records = assert(self.actorPresentation):records()
+  local notice = self.runtime.fishingHost:notice()
+  local cue = self.runtime.scripts and self.runtime.scripts.fieldMoveCue
+  local moveMark = cue and cue:emotePresentation() or nil
+  if notice == nil and moveMark == nil then
+    return records
+  end
+  local combined = self._emoteRecordScratch
+  for index = #combined, 1, -1 do
+    combined[index] = nil
+  end
+  for index, record in ipairs(records) do
+    combined[index] = record
+  end
+  if notice ~= nil then
+    local subjectId = FieldPlayerVisual.ACTOR_ID --[[@as string?]]
+    if notice.onFollower then
+      subjectId = self.runtime.followingMon:partnerActorId()
+    end
+    for _, record in ipairs(records) do
+      if record.actorId == subjectId then
+        combined[#combined + 1] = {
+          actorId = record.actorId .. ":fishing_mark",
+          world = record.world,
+          activeEmoteKind = "exclamation",
+          activeEmoteTick = notice.tick,
+        }
+        break
+      end
+    end
+  end
+  if moveMark ~= nil then
+    local found = false
+    for _, record in ipairs(records) do
+      if record.actorId == moveMark.actorId then
+        combined[#combined + 1] = {
+          actorId = record.actorId .. ":field_move_mark",
+          world = record.world,
+          activeEmoteKind = moveMark.kind,
+          activeEmoteTick = moveMark.tick,
+        }
+        found = true
+        break
+      end
+    end
+    assert(found, "field-move emote subject must be present in the current actor draw set")
+  end
+  return combined
+end
+
 function FieldState:_actorDraws(alpha)
   return assert(self.actorPresentation, "field actor presentation is unavailable"):drawItems(alpha)
 end
@@ -832,12 +1516,13 @@ function FieldState:_surfDrawItems(alpha)
   local anchor = runtime.player:renderPositionInto(self._surfAnchor, alpha)
   local surfPresentation = assert(resources.surfPresentation, "surf presentation is unavailable")
   local yaw = assert(surfPresentation.yawDegrees[runtime.player.facing], "surf presentation is missing facing yaw")
+  local mountPosition = presentation.surf.mountPosition or anchor
   return renderer:drawItems({
     visible = true,
     position = {
-      x = anchor.x,
-      y = anchor.y + presentation.surf.attachmentOffsetY,
-      z = anchor.z,
+      x = mountPosition.x,
+      y = mountPosition.y + presentation.surf.attachmentOffsetY,
+      z = mountPosition.z,
     },
     rotationDegrees = yaw,
     scale = 1,
@@ -886,7 +1571,7 @@ function FieldState:_worldParts(alpha)
   -- resolution world queue resolves first and the sprite layer composites
   -- unconditionally on top of it, so an emote left in the world queue could
   -- never win visibility against the actor it floats above.
-  local emoteItems = resources.fieldEmoteRenderer:drawItems(assert(self.actorPresentation):records())
+  local emoteItems = resources.fieldEmoteRenderer:drawItems(self:_emoteRecords())
   for _, item in ipairs(actorItems) do
     if item.billboardProjection == true then
       spriteItems[#spriteItems + 1] = item
@@ -999,18 +1684,77 @@ function FieldState:_worldParts(alpha)
     end
     worldParts[15] = NO_DRAWS
   end
+  -- The gym mechanisms' runtime-loaded source props draw from the mechanism's
+  -- own per-tick snapshot; the renderer only applies the transforms it carries.
+  local mechanismRenderer = resources.gymMechanismRenderer
+  local mechanism = self.runtime.gymMechanism
+  worldParts[16] = (mechanismRenderer and mechanism) and mechanismRenderer:drawItems(mechanism:presentation())
+    or NO_DRAWS
+  -- The Rocket hideout's trap model draws from the effect owner's own snapshot
+  -- the same way: the effect owns the anchor and the clip clock, the renderer
+  -- only applies the transform and the source clips.
+  local rocketEffects = self.runtime.rocketHideoutEffects
+  worldParts[17] = (mechanismRenderer and rocketEffects) and mechanismRenderer:drawItems(rocketEffects:presentation())
+    or NO_DRAWS
+  -- The legendary-story scenes publish their own per-tick snapshot: the
+  -- presented source models draw through the world queue and the Arceus
+  -- montage's prepared layers draw under this scene's own blend.
+  local legendScene = self.runtime.legendEventScene
+  worldParts[18] = (mechanismRenderer and legendScene) and mechanismRenderer:drawItems(legendScene:presentation())
+    or NO_DRAWS
+  local cue = self.runtime.scripts and self.runtime.scripts.fieldMoveCue
+  local moveRenderer = resources.fieldMoveEffectRenderer
+  if cue ~= nil and moveRenderer ~= nil then
+    self._fieldMoveItems = self._fieldMoveItems or {}
+    worldParts[19] = moveRenderer:drawItems(cue:effectPresentations(), runtimeMap, self._fieldMoveItems)
+  else
+    worldParts[19] = NO_DRAWS
+  end
+  local darknessScale = runtimeMap.flashDarknessScale
+  local darknessRenderer = resources.flashDarknessRenderer
+  if darknessScale ~= nil and darknessRenderer ~= nil then
+    local playerPosition = self.runtime.player:renderPositionInto(self._flashDarknessPlayerPosition or {}, alpha)
+    self._flashDarknessPlayerPosition = playerPosition
+    local darknessOffset = runtimeMap.flashDarknessCameraOffset
+    if darknessOffset == nil then
+      local eye = self.runtime.camera.eye
+      darknessOffset = {
+        x = (eye.x - playerPosition.x) / 3,
+        y = (eye.y - playerPosition.y) / 3,
+        z = (eye.z - playerPosition.z) / 3,
+      }
+      runtimeMap.flashDarknessCameraOffset = darknessOffset
+    end
+    worldParts[20] = darknessRenderer:drawItems({
+      visible = true,
+      position = {
+        x = playerPosition.x + darknessOffset.x,
+        y = playerPosition.y + darknessOffset.y,
+        z = playerPosition.z + darknessOffset.z,
+      },
+      rotationDegrees = 0,
+      scale = darknessScale,
+      fieldEffect = "flash_darkness",
+    })
+  else
+    worldParts[20] = NO_DRAWS
+  end
   return worldParts
 end
 
 -- Captures the current native field planes after a transition source tick
 -- changed camera or plane state. This path prepares the transition input
--- without drawing or advancing the ordinary field composition.
-function FieldState:_captureTransitionLayers()
+-- without drawing or advancing the ordinary field composition. A spare
+-- launch-owned slot reuses its compatible surfaces in place; nil keeps the
+-- standalone one-shot path.
+---@param slot table<string, unknown>? reusable launch-owned capture record or nil
+---@return FieldRenderer.Capture independent capture surfaces owned by the caller
+function FieldState:_captureTransitionLayers(slot)
   local runtime = assert(self.runtime, "field transition capture requires its runtime")
-  local renderer = assert(
-    self.presentationResources and self.presentationResources.renderer,
-    "field transition capture requires its renderer"
-  )
+  local resources = assert(self.presentationResources, "field transition capture requires presentation resources")
+  local runtimeMap = assert(runtime.runtimeMap, "field transition capture requires its runtime map")
+  local renderer = runtimeMap.flashDarknessScale ~= nil and resources.flashFogRenderer or resources.renderer
+  renderer = assert(renderer, "field transition capture requires its active compositor")
   local alpha = runtime.session:renderAlpha()
   return renderer:captureTransitionLayers(
     assert(
@@ -1022,8 +1766,26 @@ function FieldState:_captureTransitionLayers()
     self.spriteItems,
     assert(runtime.viewport, "transition capture requires the active field viewport"),
     alpha,
-    assert(runtime.fieldPixelScale, "transition capture requires its pixel scale"):resolvedScale()
+    assert(runtime.fieldPixelScale, "transition capture requires its pixel scale"):resolvedScale(),
+    slot
   )
+end
+
+-- Whether the encounter compositor provably covers the ordinary field
+-- world this frame: the current map already presented, so this is never
+-- the first destination draw, and the envelope's effect frame writes the
+-- entire viewport with an opaque replace composite and no wipe. Backdrop,
+-- UI, and acknowledgement of actual draws are unaffected.
+---@return boolean true only when the ordinary renderer draw is demonstrably hidden
+function FieldState:_envelopeReplacesFieldWorld()
+  if self._presentedRuntimeMap ~= self.runtime.runtimeMap then
+    return false
+  end
+  local envelope = self.battleEnvelope
+  if envelope == nil or type(envelope.replacesFieldWorld) ~= "function" then
+    return false
+  end
+  return envelope:replacesFieldWorld()
 end
 
 -- The structural presentation-geometry signature: the window dimensions plus
@@ -1040,14 +1802,22 @@ function FieldState:_geometrySignature(width, height, topology)
   for _, surface in ipairs(topology.surfaces) do
     local safe = surface.safeRect or surface.rect
     parts[#parts + 1] = string.format(
-      "|%s:%s:%d:%d:%d:%d",
+      "|%s:%s:%s:%d:%d:%d:%d:%d:%d:%d:%d",
       tostring(surface.id),
       tostring(surface.role),
+      tostring(surface.touch),
+      surface.rect.x,
+      surface.rect.y,
+      surface.rect.width,
+      surface.rect.height,
       safe.x,
       safe.y,
       safe.width,
       safe.height
     )
+    for _, region in ipairs(surface.occupiedRegions) do
+      parts[#parts + 1] = string.format("|occupied:%d:%d:%d:%d", region.x, region.y, region.width, region.height)
+    end
   end
   return table.concat(parts)
 end
@@ -1056,10 +1826,25 @@ function FieldState:_recordGeometrySignature(width, height, topology)
   self._lastGeometrySignature = self:_geometrySignature(width, height, topology)
 end
 
+---@param width integer
+---@param height integer
+---@param topology ScreenTopology
+function FieldState:_publishPresentationGeometry(width, height, topology)
+  self.runtime:resizePresentation(width, height, topology)
+  self:_cancelHudCaptures()
+  local applicationHost = self.runtime.applicationHost
+  if applicationHost ~= nil and type(applicationHost.cancelPointerCapture) == "function" then
+    applicationHost:cancelPointerCapture()
+  end
+  if self._pollPresentationTopology then
+    self:_recordGeometrySignature(width, height, topology)
+  end
+end
+
 function FieldState:resize(width, height)
   local provider = assert(self.topologyProvider, "field presentation needs its topology provider")
   local topology = provider(width, height)
-  self.runtime:resizePresentation(width, height, topology)
+  self:_publishPresentationGeometry(width, height, topology)
   if self._celebiRenderer ~= nil then
     self._celebiRenderer:dispose()
     self._celebiRenderer = nil
@@ -1079,9 +1864,6 @@ function FieldState:resize(width, height)
   local easyChatHost = self.runtime.easyChatScriptHost
   if easyChatHost ~= nil then
     easyChatHost:cancelPointerCapture()
-  end
-  if self._pollPresentationTopology then
-    self:_recordGeometrySignature(width, height, topology)
   end
 end
 
@@ -1130,7 +1912,21 @@ function FieldState:_drawFieldAttachedUi(resources, hostStatus, alpha)
     )
   local moneyBox = self.runtime.moneyBox
   local moneyBoxVisible = moneyBox ~= nil and moneyBox:snapshot().visible
-  if not (dialogueModal or yesNo or signpostModal or blackoutMessage or moneyBoxVisible) then
+  local pointsBox = self.runtime.pointsBox
+  local pointsBoxVisible = pointsBox ~= nil and pointsBox:snapshot().visible
+  local savingsBox = self.runtime.savingsBox
+  local savingsBoxVisible = savingsBox ~= nil and savingsBox:snapshot().visible
+  if
+    not (
+      dialogueModal
+      or yesNo
+      or signpostModal
+      or blackoutMessage
+      or moneyBoxVisible
+      or pointsBoxVisible
+      or savingsBoxVisible
+    )
+  then
     return
   end
   local fieldScale = self.runtime.fieldPixelScale:resolvedScale()
@@ -1150,6 +1946,14 @@ function FieldState:_drawFieldAttachedUi(resources, hostStatus, alpha)
     -- The source money window is field-attached presentation beneath the
     -- dialogue and choice layers; it never takes focus from them.
     self:_drawMoneyBox(resources)
+  end
+  if pointsBoxVisible then
+    -- The points window is the same field-attached layer.
+    self:_drawPointsBox(resources)
+  end
+  if savingsBoxVisible then
+    -- The savings window is the same field-attached layer.
+    self:_drawSavingsBox(resources)
   end
   if blackoutMessage and blackoutStatus ~= nil then
     FieldBlackoutRenderer.draw(blackoutStatus, assert(resources.windowRenderer), assert(resources.textRenderer), bounds)
@@ -1208,6 +2012,173 @@ function FieldState:_drawMoneyBox(resources)
   end)
 end
 
+-- The source points window paints its own 10x2-tile frame at the source tile
+-- position on the main display; its one row is the expanded message the last
+-- show/update captured, right-aligned inside the frame
+-- (PointsBox_Update draws `80 - width`).
+---@param resources FieldPresentationResources
+function FieldState:_drawPointsBox(resources)
+  local runtime = assert(self.runtime, "field presentation needs its runtime")
+  local pointsBox = runtime.pointsBox
+  if pointsBox == nil then
+    return
+  end
+  local snapshot = pointsBox:snapshot()
+  if not snapshot.visible then
+    return
+  end
+  local windowRenderer = resources.windowRenderer
+  local textRenderer = resources.textRenderer
+  if windowRenderer == nil or textRenderer == nil then
+    return
+  end
+  local tileX = assert(snapshot.tileX, "an open points window carries its source column")
+  local tileY = assert(snapshot.tileY, "an open points window carries its source row")
+  local text = assert(snapshot.text, "an open points window carries its value row")
+  local viewport = assert(runtime.viewport, "field presentation needs its viewport")
+  -- The points window shares the floor window's main-display placement, so its
+  -- source tile coordinates land on the source field tiles at any scale.
+  local placement = FieldPresentationResources.mainDisplayPlacement(
+    assert(viewport.referenceFrame, "the points window draws in the canonical field frame"),
+    runtime.fieldPixelScale:resolvedScale()
+  )
+  local frameIndex = assert(resources.applicationFrameIndex, "field presentation owns no application frame index")
+  local box = { x = tileX * 8, y = tileY * 8, width = FieldPointsBox.WIDTH, height = FieldPointsBox.HEIGHT }
+  local textWidth = textRenderer:textWidth(text) or 0
+  local background = textRenderer:windowBackgroundColor()
+  local lg = love.graphics
+  LogicalSurface.draw(lg, placement, function()
+    windowRenderer:drawWindow(box, frameIndex, background)
+    textRenderer:drawText(text, box.x + FieldPointsBox.WIDTH - textWidth, box.y)
+  end)
+end
+
+-- The source savings window paints its own 16x8-tile frame at the source tile
+-- position on the main display: a label and a right-aligned balance on each of
+-- its two rows, both captured by the last show/update (SavingsBox_Update draws
+-- each value at `128 - width`).
+---@param resources FieldPresentationResources
+function FieldState:_drawSavingsBox(resources)
+  local runtime = assert(self.runtime, "field presentation needs its runtime")
+  local savingsBox = runtime.savingsBox
+  if savingsBox == nil then
+    return
+  end
+  local snapshot = savingsBox:snapshot()
+  if not snapshot.visible then
+    return
+  end
+  local windowRenderer = resources.windowRenderer
+  local textRenderer = resources.textRenderer
+  if windowRenderer == nil or textRenderer == nil then
+    return
+  end
+  local tileX = assert(snapshot.tileX, "an open savings window carries its source column")
+  local tileY = assert(snapshot.tileY, "an open savings window carries its source row")
+  local rows = assert(snapshot.rows, "an open savings window carries its two rows")
+  local viewport = assert(runtime.viewport, "field presentation needs its viewport")
+  local placement = FieldPresentationResources.mainDisplayPlacement(
+    assert(viewport.referenceFrame, "the savings window draws in the canonical field frame"),
+    runtime.fieldPixelScale:resolvedScale()
+  )
+  local frameIndex = assert(resources.applicationFrameIndex, "field presentation owns no application frame index")
+  local FieldSavingsBox = require("game.hgss.src.field.FieldSavingsBox")
+  local box = { x = tileX * 8, y = tileY * 8, width = FieldSavingsBox.WIDTH, height = FieldSavingsBox.HEIGHT }
+  local background = textRenderer:windowBackgroundColor()
+  local lg = love.graphics
+  LogicalSurface.draw(lg, placement, function()
+    windowRenderer:drawWindow(box, frameIndex, background)
+    for _, row in ipairs(rows) do
+      textRenderer:drawText(row.label, box.x, box.y + row.labelY)
+      local textWidth = textRenderer:textWidth(row.text) or 0
+      textRenderer:drawText(row.text, box.x + FieldSavingsBox.WIDTH - textWidth, box.y + row.y)
+    end
+  end)
+end
+
+-- The Mom bank keypad paints the source number-entry display on the lower
+-- surface: the composited source layer, the entered digit glyphs, the underline
+-- cursor, the pressed-key feedback and the three button labels. The images are
+-- leased from the shared image owner for the transfer's lifetime and drawn
+-- inside the auxiliary surface's own placement; a transfer whose presentation
+-- is not loaded paints nothing.
+---@param resources FieldPresentationResources
+function FieldState:_drawBankKeypad(resources)
+  local runtime = assert(self.runtime, "field presentation needs its runtime")
+  local host = runtime.bankHost
+  if host == nil or not host:isActive() then
+    return
+  end
+  local presentation = host:presentation()
+  if presentation == nil then
+    return
+  end
+  local interface = presentation.interface --[[@as table<string, unknown>]]
+  local plan = interface:plan(presentation.status)
+  local pool = runtime.imageAssets
+  local text = resources.textRenderer
+  if pool == nil or text == nil then
+    return
+  end
+  local placement = interface:placement("native")
+  local measured = runtime.presentationDisplay
+  local auxiliary = type(measured) == "table" and measured.auxiliary or nil
+  local surface = { x = 0, y = 0, width = placement.width, height = placement.height }
+  if type(auxiliary) == "table" and type(auxiliary.width) == "number" and auxiliary.width > 0 then
+    local scale = math.max(
+      1,
+      math.min(math.floor(auxiliary.width / placement.width), math.floor(auxiliary.height / placement.height))
+    )
+    surface = {
+      x = auxiliary.x + math.floor((auxiliary.width - placement.width * scale) / 2),
+      y = auxiliary.y + math.floor((auxiliary.height - placement.height * scale) / 2),
+      width = placement.width * scale,
+      height = placement.height * scale,
+    }
+  end
+  local BankInterface = require("game.hgss.src.bank.BankInterface")
+  local leases = self._bankLeases
+  if leases == nil then
+    leases = {}
+    self._bankLeases = leases
+  end
+  local function image(path)
+    local lease = leases[path]
+    if lease ~= nil then
+      return lease.image
+    end
+    local token = pool:request(path, POKEGEAR_SAMPLER, "demand")
+    local status = pool:poll(token)
+    if status ~= "ready" then
+      return nil
+    end
+    local acquired = pool:acquire(token)
+    leases[path] = acquired
+    return acquired.image
+  end
+  local lg = love.graphics
+  local surfacePlacement = {
+    frame = { x = surface.x, y = surface.y, width = surface.width, height = surface.height },
+    scale = surface.width / placement.width,
+    logicalWidth = placement.width,
+    logicalHeight = placement.height,
+    pixelRatio = 1,
+  }
+  LogicalSurface.draw(lg, surfacePlacement, function()
+    BankInterface.draw(plan, image)
+    for _, label in ipairs(plan.labels) do
+      local width = text:textWidth(label.text) or 0
+      text:drawText(
+        label.text,
+        label.rect.x + math.floor((label.rect.width - width) / 2),
+        -- The three source windows are two tiles high; the label centers on
+        -- that 16-pixel row.
+        label.rect.y + math.floor((label.rect.height - 16) / 2)
+      )
+    end
+  end)
+end
+
 -- Realizes companion plan images through the shared image owner: one
 -- lease per generated path, retained for the field lifetime and
 -- returned exactly once at disposal. The realized table carries the
@@ -1252,7 +2223,7 @@ function FieldState:_realizeCompanionImages(nodes)
       for _, value in pairs(node) do
         realize(value)
       end
-    elseif type(node) == "string" and node:sub(-4) == ".png" and images[node] == nil then
+    elseif type(node) == "string" and node:sub(-5) == ".g4im" and images[node] == nil then
       acquire(node)
     end
   end
@@ -1519,21 +2490,59 @@ function FieldState:_drawBattleEnvelopeIfNeeded(width, height)
   end
 end
 
+-- The borrowed host input snapshot behind AUTO visibility and the menu
+-- badge. Missing ports read as an unobserved host, never as a held one.
+---@param self FieldState
+---@return table<string, unknown>?
+local function hudObservedProfile(self)
+  local runtime = self.runtime
+  local port = runtime ~= nil and runtime.inputProfile or nil
+  if port == nil then
+    return nil
+  end
+  assert(type(port) == "table" and type(port.current) == "function", "field input profile has a current snapshot port")
+  local snapshot = port.current()
+  assert(type(snapshot) == "table", "field input profile publishes a snapshot")
+  return snapshot
+end
+
+---@param topology table<string, unknown>?
+---@return boolean
+local function hudTopologyIsSingle(topology)
+  if type(topology) ~= "table" or type(topology.surfaces) ~= "table" then
+    return true
+  end
+  local count = 0
+  for _, surface in ipairs(topology.surfaces) do
+    count = count + 1
+    if surface.role == "auxiliary" then
+      return false
+    end
+  end
+  return count == 1
+end
+
 function FieldState:draw()
   local lg = love.graphics
   local resources = assert(self.presentationResources, "field presentation resources are unavailable")
+  self._presentedClosedHudPlan = nil
+  self._presentedClosedHudRevision = self._closedHudRevision or 0
   local width = self.runtime.viewport.width
   local height = self.runtime.viewport.height
+  -- The draw's settled topology: read once for the geometry sync below and
+  -- reused by the closed-HUD capability checks, so one draw polls the
+  -- injected provider at most once and paints settled facts until the next
+  -- explicit resize.
+  local settledTopology = nil
   if self._pollPresentationTopology then
     local provider = assert(self.topologyProvider, "field presentation needs its topology provider")
-    local topology = provider(width, height)
+    settledTopology = provider(width, height)
     local integerWidth = width --[[@as integer]]
     local integerHeight = height --[[@as integer]]
-    if self:_geometrySignature(integerWidth, integerHeight, topology) ~= self._lastGeometrySignature then
+    if self:_geometrySignature(integerWidth, integerHeight, settledTopology) ~= self._lastGeometrySignature then
       -- Injected providers remain polling-enabled so same-size structural
       -- topology changes still reach the runtime geometry owner.
-      self.runtime:resizePresentation(integerWidth, integerHeight, topology)
-      self:_recordGeometrySignature(width, height, topology)
+      self:_publishPresentationGeometry(integerWidth, integerHeight, settledTopology)
     end
   end
   if self._celebiRenderer ~= nil or self._celebiBlur ~= nil then
@@ -1627,8 +2636,12 @@ function FieldState:draw()
     -- draws back shifted, exactly like a transition frame.
     local poison = self.runtime.poisonEffect
     local poisonFrame = poison ~= nil and poison:frame() or nil
+    local runtimeMap = self.runtime.runtimeMap
+    local fieldRenderer = runtimeMap.flashDarknessScale ~= nil and resources.flashFogRenderer or resources.renderer
+    fieldRenderer = assert(fieldRenderer, "field world draws through its active compositor")
+    local suppressWorldDraw = poisonFrame == nil and self:_envelopeReplacesFieldWorld()
     if poisonFrame ~= nil then
-      local capture = resources.renderer:captureTransitionLayers(
+      local capture = fieldRenderer:captureTransitionLayers(
         self.runtime.runtimeMap.renderEnvironment,
         self.runtime.camera,
         self:_worldParts(alpha),
@@ -1638,14 +2651,14 @@ function FieldState:draw()
         self.runtime.fieldPixelScale:resolvedScale()
       ) --[[@as FieldRenderer.Capture]]
       local ok, err = pcall(function()
-        resources.renderer:drawTransition(capture, poisonFrame, self.runtime.viewport.worldViewport)
+        fieldRenderer:drawTransition(capture, poisonFrame, self.runtime.viewport.worldViewport)
       end)
       capture:dispose()
       if not ok then
         error(err, 0)
       end
-    else
-      resources.renderer:draw(
+    elseif not suppressWorldDraw then
+      fieldRenderer:draw(
         self.runtime.runtimeMap.renderEnvironment,
         self.runtime.camera,
         self:_worldParts(alpha),
@@ -1654,12 +2667,17 @@ function FieldState:draw()
         alpha,
         self.runtime.fieldPixelScale:resolvedScale()
       )
+      -- Only the actually presented ordinary world becomes selectable:
+      -- transition captures, poison planes, and suppressed draws never
+      -- replace the pick facts.
+      self:_recordPresentedFrame()
     end
     local hoOhStatus = hoOhScene and hoOhScene:status() or nil
     if hoOhStatus and hoOhStatus["leavesActive"] == true then
       local renderer = assert(self._hoOhAppearanceRenderer, "Ho-Oh scene renderer is ready before drawing its layers")
       renderer:drawLeaves(hoOhStatus, self.runtime.viewport)
     end
+    return not suppressWorldDraw
   end
   if overworldPresent then
     if visualHold then
@@ -1668,20 +2686,31 @@ function FieldState:draw()
     else
       local scene = self.runtime.celebiTimeTravelScene
       local status = scene and scene:status() or nil
+      local worldPresented = true
       if status ~= nil and status.active and status.blurActive then
         if self._celebiBlur == nil then
           self._celebiBlur = CelebiTimeTravelBlur.new()
         end
-        self._celebiBlur:draw(status, self.runtime.viewport, drawFieldWorld)
+        local function drawWorldOnce()
+          worldPresented = drawFieldWorld()
+        end
+        self._celebiBlur:draw(status, self.runtime.viewport, drawWorldOnce)
       else
         if self._celebiBlur ~= nil then
           self._celebiBlur:release()
           self._celebiBlur = nil
         end
-        drawFieldWorld()
+        worldPresented = drawFieldWorld()
       end
-      self._presentedRuntimeMap = self.runtime.runtimeMap
-      self.runtime:acknowledgeDestinationPresentation()
+      if worldPresented then
+        local departure = self.runtime.legendEventScene and self.runtime.legendEventScene:presentation().departure
+        if departure ~= nil and resources.gymMechanismRenderer ~= nil then
+          resources.gymMechanismRenderer:drawLanceDeparture(departure, self.runtime.viewport)
+        end
+        self._presentedRuntimeMap = self.runtime.runtimeMap
+        self.runtime:acknowledgeDestinationPresentation()
+        self:_drawNavigationMarker(lg)
+      end
     end
   elseif legendCinematic then
     local cinematicStatus = drawLegendCinematic()
@@ -1692,6 +2721,34 @@ function FieldState:draw()
       lg.setColor(color, color, color, cinematicStatus.cinematicFadeAlpha)
       lg.rectangle("fill", bounds.x, bounds.y, bounds.width, bounds.height)
       lg.pop()
+    end
+  end
+  -- The hatch application is the field's own screen takeover: the source
+  -- leaves the overworld for it, so its generated scene paints over the
+  -- cleared screen and under nothing else. A pending bundle paints nothing;
+  -- the scene's gameplay path never waits for the renderer.
+  -- The script Summary child and the reminder both ride this takeover: a care
+  -- scene draws through its own renderer, a Summary child through the field's
+  -- summary presentation, and a pending bundle draws nothing.
+  local careHost = self.runtime.pokemonCareHost
+  if careHost ~= nil and careHost:isActive() then
+    local careStatus = careHost:snapshot()
+    if careStatus ~= nil then
+      if careStatus.presentationReady then
+        resources:drawPokemonCare(careStatus)
+      elseif careStatus.presentation ~= nil then
+        resources:drawCareSummary(careStatus)
+      end
+    end
+  end
+  -- The League ending is the field's own screen takeover like the hatch
+  -- application: its prepared registration, save-status, credit roll and
+  -- The End surfaces paint over the cleared screen. A pending bundle draws
+  -- nothing, so the field world stays visible behind the held phases.
+  do
+    local gameClear = self.runtime.gameClear
+    if gameClear ~= nil and gameClear:isActive() then
+      resources:drawEnding(self.runtime)
     end
   end
   -- The retained Start Menu draws first and the foreground child second,
@@ -1729,6 +2786,70 @@ function FieldState:draw()
   local banner = self.runtime.mapNameBanner
   if banner ~= nil then
     resources:drawMapNameBanner(banner, self.runtime.viewport.worldViewport)
+  end
+  local cue = self.runtime.scripts and self.runtime.scripts.fieldMoveCue
+  local cutIn = cue and cue:cutInPresentation() or nil
+  if cutIn ~= nil then
+    cutIn.playerGender = self.runtime.playerData.profile.gender == 1 and "female" or "male"
+    resources:drawFieldMoveCutIn(
+      cutIn,
+      self.runtime.viewport.referenceFrame,
+      self.runtime.fieldPixelScale:resolvedScale()
+    )
+  end
+  local landing = cue and cue:landingPresentation() or nil
+  if landing ~= nil then
+    landing.playerGender = self.runtime.playerData.profile.gender == 1 and "female" or "male"
+    resources:drawFieldMoveLanding(
+      landing,
+      self.runtime.viewport.referenceFrame,
+      self.runtime.fieldPixelScale:resolvedScale()
+    )
+  end
+  -- Resolve one closed-HUD plan for this presented frame; rendering and the
+  -- next pointer event consume these same rectangles. The plan stays drawn
+  -- while a hold slides it out, so the MENU button and the shortcut cluster
+  -- never just vanish (dialogue, the Start Menu, and warp transitions slide
+  -- them out and back in); only a fully slid-out cluster draws nothing.
+  if overworldPresent and hudTopologyIsSingle(settledTopology or self:_hudTopology()) then
+    local usable = self:_hudUsableBounds()
+    if usable ~= nil then
+      local shortcutSlide = self.runtime.shortcutSlide
+      local slideOffset = shortcutSlide ~= nil and shortcutSlide:offset() or 0
+      local menuUnlocked = self:_closedHudMenuUnlocked()
+      local shortcuts = nil
+      if shortcutSlide ~= nil and not shortcutSlide:isHidden() and self:_closedHudVisible(settledTopology) then
+        shortcuts = self.runtime:fieldShortcuts()
+      end
+      local plan = resources:closedHudPlan(
+        usable,
+        shortcuts ~= nil and #shortcuts.registeredItems or 0,
+        shortcuts ~= nil and shortcuts.runningShoes ~= nil,
+        slideOffset,
+        hudObservedProfile(self),
+        menuUnlocked
+      )
+      if plan ~= nil then
+        if shortcuts ~= nil and (shortcuts.runningShoes ~= nil or #shortcuts.registeredItems > 0) then
+          resources:drawFieldShortcuts(shortcuts, plan)
+        end
+        if plan.menu ~= nil and type(resources.drawClosedHudMenu) == "function" then
+          resources:drawClosedHudMenu(plan.menu, plan.placement)
+        end
+        self._presentedClosedHudPlan = plan
+      end
+    end
+  end
+  -- The source Pokémon picture window (opcodes 452/453) owns the species
+  -- picture at its own MAIN-layer tiles above the world and under every modal
+  -- surface until the scene closes it.
+  local monPicture = self.runtime.monPicture
+  if monPicture ~= nil then
+    resources:drawMonPicture(
+      monPicture:status(),
+      self.runtime.viewport.referenceFrame,
+      self.runtime.fieldPixelScale:resolvedScale()
+    )
   end
   -- The source floor box is a non-modal main-display window that outlives the
   -- script that showed it: it draws at its own source tiles above the world and
@@ -1770,6 +2891,7 @@ function FieldState:draw()
       local menuPresentation = hostStatus.menu
       local gender = self.runtime.playerData.profile.gender
       menuPresentation.trainerGender = ({ [0] = "male", [1] = "female" })[gender]
+      menuPresentation.registeredItems = self.runtime:fieldShortcuts().registeredItems
       resources:drawStartMenu(menuPresentation --[[@as table<string, unknown>]])
     end
     if hostStatus.application then
@@ -1788,6 +2910,7 @@ function FieldState:draw()
     )
   end
   resources:drawMart(self.runtime.martHost)
+  self:_drawBankKeypad(resources)
   if self.runtime.pcApplicationHost:isActive() then
     resources:drawPcApplication(self.runtime.pcApplicationHost, self.runtime)
   end
@@ -1805,8 +2928,23 @@ function FieldState:draw()
     resources:drawEasyChat(assert(easyChatHost:status(), "active word editor host publishes its status"))
   end
   self:_drawEntryCoverIfNeeded(width, height)
+  -- The hideout alarm's own red overlay paints over the world under every
+  -- modal surface and under the script's own screen covers, exactly where the
+  -- source loads it into the main background layer.
+  self:_drawRocketAlarmOverlay(resources)
+  -- The Arceus montage's prepared layers paint over the world like the alarm
+  -- overlay: it is the scene's own screen takeover, presented in-field.
+  self:_drawLegendMontage(resources)
   if not legendCinematic then
     self:_drawScriptScreenFadeIfNeeded()
+  end
+  -- The script-owned party selection draws over the faded field: the source
+  -- opens it after fading the overworld to black, so it paints after the
+  -- screen fade like the starter choice. An idle host or the plan-less
+  -- empty shell draws nothing and fails nothing.
+  local partySelection = self.runtime.partySelection
+  if partySelection ~= nil and partySelection:isActive() then
+    resources:drawScriptParty(partySelection)
   end
   -- The script-owned companion child draws through the shared companion
   -- pipeline above the field's own covers: an accepted incoming call or a
@@ -1911,6 +3049,40 @@ end
 
 -- The Honey/Sweet Scent tint over the world, then the script screen fade
 -- over everything.
+-- Paint the hideout alarm's prepared source overlay when the effect owner
+-- reports one; the renderer owns the image and the pulse alpha.
+---@param resources FieldPresentationResources
+function FieldState:_drawRocketAlarmOverlay(resources)
+  local effects = self.runtime.rocketHideoutEffects
+  if effects == nil then
+    return
+  end
+  local renderer = resources.gymMechanismRenderer
+  if renderer == nil then
+    return
+  end
+  renderer:drawAlarmOverlay(effects:presentation())
+end
+
+-- Paint the Arceus montage's prepared layers over the world while the scene
+-- presents them; the scene owns which layers are visible and their blend.
+---@param resources FieldPresentationResources
+function FieldState:_drawLegendMontage(resources)
+  local scene = self.runtime.legendEventScene
+  if scene == nil then
+    return
+  end
+  local presentation = scene:presentation()
+  if presentation.cinematic == nil then
+    return
+  end
+  local renderer = resources.gymMechanismRenderer
+  if renderer == nil then
+    return
+  end
+  renderer:drawMontage(presentation.cinematic)
+end
+
 function FieldState:_drawScriptScreenFadeIfNeeded()
   local scentTint = self.runtime.scentTint
   if scentTint ~= nil then
@@ -2110,13 +3282,12 @@ function FieldState:_routeBattleGamepadButton(source, button)
   if envelope == nil or not envelope:ownsInput() then
     return false
   end
-  local _ = source
   if button == "a" then
-    envelope:input({ { type = "confirm" } })
+    envelope:input({ { type = "confirm", source = source } })
     return true
   end
   if button == "b" then
-    envelope:input({ { type = "cancel" } })
+    envelope:input({ { type = "cancel", source = source } })
     return true
   end
   local direction = GAMEPAD_UI_DIRECTIONS[button]
@@ -2262,6 +3433,7 @@ function FieldState:focus(focused)
       self.battleEnvelope:cancelPointerCapture()
     end
     self.runtime.input:clearAll()
+    self:_cancelHudCaptures()
     local host = self.runtime.applicationHost
     if host ~= nil and type(host.cancelPointerCapture) == "function" then
       host:cancelPointerCapture()
@@ -2294,20 +3466,24 @@ function FieldState:focus(focused)
   end
 end
 
--- Gamepad Action is the south face button ("a"), Cancel the east face
--- button ("b"), and Menu the west face button ("x"), mapped alongside the
--- keyboard bindings. The physical source identity includes the joystick id
--- so two pads cannot alias one button.
+-- Gamepad Action is the normalized "a" token, Cancel "b", and Menu "x",
+-- mapped alongside the keyboard bindings. The host input record already
+-- translated printed face letters to these semantic tokens, so the field
+-- never interprets raw positions here. The physical source identity includes
+-- joystick id and raw button so distinct held buttons stay independent across
+-- a committed layout change; the virtual prefix identifies its feedback lane.
 ---@param joystick love.Joystick
 ---@param button string
-function FieldState:gamepadpressed(joystick, button)
+---@param physicalButton string? raw host button identity, stable across layout changes
+function FieldState:gamepadpressed(joystick, button, physicalButton)
   if self:_entryCoverActive() then
     return
   end
   if self:_starterPresentationHolding() then
     return
   end
-  local source = "gamepad:" .. joystick:getID() .. ":" .. button
+  local isVirtual = joystick:getID() == -1
+  local source = (isVirtual and "virtual:" or "") .. "gamepad:" .. joystick:getID() .. ":" .. (physicalButton or button)
   if self:_routeBattleGamepadButton(source, button) then
     return
   end
@@ -2318,7 +3494,11 @@ function FieldState:gamepadpressed(joystick, button)
     self.runtime.input:pressCancel(source)
   end
   if button == "x" then
-    self.runtime.input:pressMenu(source)
+    if isVirtual then
+      self.runtime.input:pressMenu(source, "virtual")
+    else
+      self.runtime.input:pressMenu(source)
+    end
   end
   if button == "y" then
     self.runtime.input:pressRegisteredSlot(1, source)
@@ -2337,8 +3517,10 @@ end
 
 ---@param joystick love.Joystick
 ---@param button string
-function FieldState:gamepadreleased(joystick, button)
-  local source = "gamepad:" .. joystick:getID() .. ":" .. button
+---@param physicalButton string? raw host button identity, stable across layout changes
+function FieldState:gamepadreleased(joystick, button, physicalButton)
+  local isVirtual = joystick:getID() == -1
+  local source = (isVirtual and "virtual:" or "") .. "gamepad:" .. joystick:getID() .. ":" .. (physicalButton or button)
   if button == "a" then
     self.runtime.input:releaseAction(source)
   end
@@ -2372,32 +3554,1286 @@ function FieldState:gamepadaxis(joystick, axis, value)
   if axis ~= "leftx" and axis ~= "lefty" then
     return
   end
-  if self:_entryCoverActive() then
-    return
-  end
-  local envelope = self.battleEnvelope
-  if envelope ~= nil and envelope:ownsInput() then
-    return
+  if value ~= 0 then
+    if self:_entryCoverActive() then
+      return
+    end
+    local envelope = self.battleEnvelope
+    if envelope ~= nil and envelope:ownsInput() then
+      return
+    end
   end
   local source = "gamepad:" .. joystick:getID() .. ":left"
   self.runtime.input:setStickAxis(source, axis == "leftx" and "x" or "y", value)
+end
+
+---@param joystick love.Joystick
+function FieldState:retireGamepadStick(joystick)
+  self.runtime.input:retireStick("gamepad:" .. joystick:getID() .. ":left")
+end
+
+-- The committed installation-wide device record behind the closed HUD.
+-- A missing port predates the preference UI: legacy behavior applies.
+---@return table<string, unknown>?
+local function hudCommittedSettings(self)
+  local runtime = self.runtime
+  local port = runtime ~= nil and runtime.devicePreferences or nil
+  if port == nil then
+    return nil
+  end
+  assert(type(port) == "table" and type(port.current) == "function", "field device preferences have a current port")
+  local settings = port.current()
+  assert(type(settings) == "table", "field device preferences publish a committed record")
+  return settings
+end
+
+---@param topology table<string, unknown>?
+---@return boolean
+local function hudTopologyIsTouch(topology)
+  if type(topology) ~= "table" or type(topology.surfaces) ~= "table" then
+    return true
+  end
+  for _, surface in ipairs(topology.surfaces) do
+    if surface.role ~= "auxiliary" and surface.touch == true then
+      return true
+    end
+  end
+  return false
+end
+
+---@param rect { x: number, y: number, width: number, height: number }
+---@param x number
+---@param y number
+---@return boolean
+local function hudContains(rect, x, y)
+  return x >= rect.x and y >= rect.y and x < rect.x + rect.width and y < rect.y + rect.height
+end
+
+---@param topology table<string, unknown>?
+---@param x number
+---@param y number
+---@return table<string, unknown>?
+local function touchSurfaceAt(topology, x, y)
+  if type(topology) ~= "table" or type(topology.surfaces) ~= "table" then
+    return nil
+  end
+  for _, surface in ipairs(topology.surfaces) do
+    local bounds = surface.safeRect or surface.rect
+    if surface.touch == true and type(bounds) == "table" and hudContains(bounds, x, y) then
+      local occupied = false
+      for _, region in ipairs(surface.occupiedRegions or {}) do
+        occupied = occupied or hudContains(region, x, y)
+      end
+      if not occupied then
+        return surface
+      end
+    end
+  end
+  return nil
+end
+
+---@param topology table<string, unknown>?
+---@return boolean
+local function topologyHasTouch(topology)
+  if type(topology) ~= "table" or type(topology.surfaces) ~= "table" then
+    return true
+  end
+  for _, surface in ipairs(topology.surfaces) do
+    if surface.touch == true then
+      return true
+    end
+  end
+  return false
+end
+
+-- Maps a pointer source to the host effect family: real touches and the
+-- mouse pointer share the touch-like lane; every other source (including
+-- held physical input) stays silent. Defined beside the other file-local
+-- pointer helpers so the HUD, world, and dialogue lanes all see it.
+---@param source string the pointer identity
+---@return string? touch-like effect source, nil when the source never pulses
+local function dialogueHapticSource(source)
+  if type(source) ~= "string" then
+    return nil
+  end
+  if source:sub(1, 6) == "touch:" then
+    return "touch"
+  end
+  if source:sub(1, 6) == "mouse:" then
+    return "pointer"
+  end
+  return nil
+end
+
+-- The per-gesture HUD capture tables: the menu each pressed pointer holds,
+-- the shortcut each pressed pointer holds, and invalidated pointers
+-- consumed until their physical release.
+---@return table<string, { x: number, y: number, revision: integer, dragged: boolean? }> menuPresses
+---@return table<string, integer|"running_shoes"> tabPresses
+---@return table<string, boolean> suppressed
+local function hudCaptures(self)
+  return self._menuPresses, self._shortcutTabPresses, self._suppressedHudPointers
+end
+
+-- The usable world rect in host pixels: the presented world viewport, or
+-- the drawable itself for headless compositions without a viewport.
+---@return { x: number, y: number, width: number, height: number }?
+function FieldState:_hudUsableBounds()
+  local runtime = self.runtime
+  local viewport = runtime ~= nil and runtime.viewport or nil
+  local bounds = viewport ~= nil and viewport.worldViewport or nil
+  if
+    type(bounds) == "table"
+    and type(bounds.x) == "number"
+    and type(bounds.y) == "number"
+    and type(bounds.width) == "number"
+    and type(bounds.height) == "number"
+    and bounds.width > 0
+    and bounds.height > 0
+  then
+    return bounds
+  end
+  local graphics = love ~= nil and love.graphics or nil
+  if graphics == nil or type(graphics.getDimensions) ~= "function" then
+    return nil
+  end
+  local width, height = graphics.getDimensions()
+  if type(width) ~= "number" or type(height) ~= "number" or width <= 0 or height <= 0 then
+    return nil
+  end
+  return { x = 0, y = 0, width = width, height = height }
+end
+
+-- The live host topology behind single-display and touch-capability
+-- checks: the injected provider over the usable size, else the runtime's
+-- retained screen topology. Nil when neither exists.
+---@return table<string, unknown>?
+function FieldState:_hudTopology()
+  local provider = self.topologyProvider
+  if type(provider) == "function" then
+    local usable = self:_hudUsableBounds()
+    local width = usable ~= nil and usable.width or 0
+    local height = usable ~= nil and usable.height or 0
+    if width > 0 and height > 0 then
+      return provider(width, height)
+    end
+    return nil
+  end
+  local runtime = self.runtime
+  local topology = runtime ~= nil and runtime.screenTopology or nil
+  if type(topology) == "table" then
+    return topology
+  end
+  return nil
+end
+
+-- Whether the closed-field shortcuts show: an explicit choice always wins;
+-- AUTO shows them only on a single touch-capable display with neither an
+-- observed keyboard nor a connected physical pad. Without a committed
+-- record the legacy cluster stays visible. A draw passes its settled
+-- topology so the checks reuse it instead of re-polling the provider;
+-- pointer paths pass none and keep the live poll.
+---@param drawTopology table<string, unknown>? the draw's settled topology, when called from draw
+---@return boolean
+function FieldState:_closedHudVisible(drawTopology)
+  local settings = hudCommittedSettings(self)
+  if settings == nil then
+    return true
+  end
+  if not hudTopologyIsSingle(drawTopology or self:_hudTopology()) then
+    return false
+  end
+  local mode = settings.shortcuts
+  if mode == "on" then
+    return true
+  end
+  if mode == "off" then
+    return false
+  end
+  if not hudTopologyIsTouch(drawTopology or self:_hudTopology()) then
+    return false
+  end
+  local profile = hudObservedProfile(self)
+  if profile == nil then
+    return true
+  end
+  return profile.keyboardPresent ~= true and profile.physicalGamepadPresent ~= true
+end
+
+-- Whether the closed-HUD MENU button has anything to open yet: the Mom
+-- opening grants the first actions, so the button stays hidden before that.
+-- A missing runtime owner cannot lock the field, so headless compositions
+-- without that owner stay admissible.
+---@return boolean
+function FieldState:_closedHudMenuUnlocked()
+  local runtime = self.runtime
+  if runtime == nil then
+    return true
+  end
+  if type(runtime.closedHudMenuUnlocked) == "function" then
+    return runtime:closedHudMenuUnlocked()
+  end
+  return true
+end
+
+-- Whether a soft overlay owns the screen: the Start Menu or a child
+-- application, a companion screen, or a naming/starter modal. HUD chrome
+-- taps over these never toggle or leak; they stay owned by the HUD.
+---@return boolean
+function FieldState:_hudOverlayOpen()
+  local runtime = self.runtime
+  if runtime == nil then
+    return false
+  end
+  local overlayHosts = {
+    runtime.applicationHost,
+    runtime.pcApplicationHost,
+    runtime.martHost,
+    runtime.kurtBoxHost,
+  }
+  for _, host in ipairs(overlayHosts) do
+    if host ~= nil and type(host.isActive) == "function" and host:isActive() then
+      return true
+    end
+  end
+  local naming = runtime.monNaming
+  if naming ~= nil and type(naming.isActive) == "function" and naming:isActive() then
+    return true
+  end
+  local starter = runtime.starterChoice
+  if starter ~= nil and type(starter.isActive) == "function" and starter:isActive() then
+    return true
+  end
+  return false
+end
+
+-- Whether the closed HUD may act right now, from the actual session,
+-- transition, modal, battle, entry, and presentation owners -- never the
+-- roaming guard alone. A missing owner cannot hold the field, so headless
+-- compositions without that owner stay admissible.
+---@return boolean
+function FieldState:_closedHudAvailable()
+  if not self:_hudMenuOwnersClear() then
+    return false
+  end
+  local runtime = self.runtime
+  if runtime == nil then
+    return false
+  end
+  local slide = runtime.shortcutSlide
+  if slide ~= nil and slide:isHidden() then
+    return false
+  end
+  return true
+end
+
+-- Whether field-level pointer gestures may capture before another owner.
+---@return boolean
+function FieldState:_hudMenuOwnersClear()
+  if self:_entryCoverActive() then
+    return false
+  end
+  if self:_starterPresentationHolding() then
+    return false
+  end
+  local envelope = self.battleEnvelope
+  if envelope ~= nil and type(envelope.ownsInput) == "function" and envelope:ownsInput() then
+    return false
+  end
+  local runtime = self.runtime
+  if runtime == nil then
+    return false
+  end
+  local input = runtime.input
+  if self:_hudOverlayOpen() or (input ~= nil and input.uiActive == true) then
+    return false
+  end
+  local dialogue, signpost, menuHost = runtime.dialogue, runtime.signpost, runtime.menuHost
+  if dialogue ~= nil and type(dialogue.isModal) == "function" and dialogue:isModal() then
+    return false
+  end
+  if signpost ~= nil and type(signpost.isModal) == "function" and signpost:isModal() then
+    return false
+  end
+  if menuHost ~= nil and type(menuHost.isModal) == "function" and menuHost:isModal() then
+    return false
+  end
+  local session = runtime.session
+  if session ~= nil then
+    if type(session.isRoamingFree) ~= "function" or not session:isRoamingFree() then
+      return false
+    end
+  end
+  local transition = runtime.transition
+  if transition ~= nil then
+    local FieldTransition = require("libs.hgss.src.transition.FieldTransition")
+    if transition.phase ~= FieldTransition.PHASES.idle then
+      return false
+    end
+  end
+  if type(runtime.destinationWorldPresentable) == "function" and not runtime:destinationWorldPresentable() then
+    return false
+  end
+  local overworld = runtime.overworld
+  if overworld ~= nil and type(overworld.isPresent) == "function" and not overworld:isPresent() then
+    return false
+  end
+  return true
+end
+
+-- The closed-HUD target under a host point: the menu first, then the
+-- committed shortcut cluster through the shared seam. Nil while hidden,
+-- held, or missed.
+---@param x number host x
+---@param y number host y
+---@return "menu"|integer|"running_shoes"|nil
+function FieldState:_hitClosedHud(x, y)
+  local presented = self._presentedClosedHudPlan
+  if presented == nil or self._presentedClosedHudRevision ~= (self._closedHudRevision or 0) then
+    return nil
+  end
+  if not self:_hudMenuOwnersClear() then
+    return nil
+  end
+  if presented.menu ~= nil and self:_closedHudMenuUnlocked() and hudContains(presented.menu.hit, x, y) then
+    return "menu"
+  end
+  if not self:_closedHudVisible() or not self:_closedHudAvailable() then
+    return nil
+  end
+  if presented.shoes ~= nil and hudContains(presented.shoes.hit, x, y) then
+    return "running_shoes"
+  end
+  for slot, entry in pairs(presented.slots) do
+    if hudContains(entry.hit, x, y) then
+      return slot
+    end
+  end
+  return nil
+end
+
+-- A press on the closed HUD never reaches the field pointer: the menu
+-- sends one semantic edge through the existing session gate, the Running
+-- Shoes button flips the auto-run lock, and a registered-item tab holds
+-- its slot until it lifts. The gesture stays consumed even when the
+-- session later blocks the edge.
+---@param source string the pointer identity
+---@param x number host x
+---@param y number host y
+---@return boolean consumed
+function FieldState:_pressClosedHud(source, x, y)
+  local target = self:_hitClosedHud(x, y)
+  if target == nil then
+    return false
+  end
+  local menuPresses, tabPresses, suppressed = hudCaptures(self)
+  local input = self.runtime ~= nil and self.runtime.input or nil
+  if target == "menu" then
+    menuPresses[source] = { x = x, y = y, revision = self._closedHudRevision or 0 }
+    suppressed[source] = nil
+    return true
+  end
+  if target == "running_shoes" then
+    if type(self.runtime.toggleRunningShoesLock) == "function" then
+      self.runtime:toggleRunningShoesLock()
+      self:_emitHaptic("accept", dialogueHapticSource(source))
+    end
+  elseif input ~= nil and type(input.pressRegisteredSlot) == "function" then
+    input:pressRegisteredSlot(target --[[@as integer]], source)
+  end
+  assert(target == "running_shoes" or type(target) == "number", "a captured HUD tab holds its slot or shoes")
+  tabPresses[source] = target --[[@as integer|"running_shoes"]]
+  suppressed[source] = nil
+  return true
+end
+
+-- A captured HUD gesture owns its pointer until release: moves never leak
+-- into the field pointer lane. Suppressed tails of invalidated gestures
+-- stay consumed without touching the field.
+---@param source string the pointer identity
+---@param x number host x
+---@param y number host y
+---@return boolean consumed
+function FieldState:_moveClosedHud(source, x, y)
+  local menuPresses, tabPresses, suppressed = hudCaptures(self)
+  local menuCapture = menuPresses[source]
+  if menuCapture ~= nil then
+    local threshold = FieldInput.TOUCH_DRAG_THRESHOLD_PIXELS
+    local dx, dy = x - menuCapture.x, y - menuCapture.y
+    if dx * dx + dy * dy > threshold * threshold then
+      menuCapture.dragged = true
+    end
+    return true
+  end
+  if tabPresses[source] ~= nil then
+    return true
+  end
+  return suppressed[source] == true
+end
+
+-- Lifts a captured HUD gesture: the menu releases its own semantic edge,
+-- a held registered slot releases, and the shoes toggle already happened
+-- on the press. Invalidated tails stay consumed until their release.
+---@param source string the pointer identity
+---@param x number host x
+---@param y number host y
+---@return boolean consumed
+function FieldState:_releaseClosedHud(source, x, y)
+  local menuPresses, _, suppressed = hudCaptures(self)
+  local capture = menuPresses[source]
+  if capture ~= nil then
+    menuPresses[source] = nil
+    local threshold = FieldInput.TOUCH_DRAG_THRESHOLD_PIXELS
+    local dx, dy = x - capture.x, y - capture.y
+    if
+      capture.revision == (self._closedHudRevision or 0)
+      and capture.dragged ~= true
+      and dx * dx + dy * dy <= threshold * threshold
+      and self:_hitClosedHud(x, y) == "menu"
+    then
+      local input = self.runtime ~= nil and self.runtime.input or nil
+      if input ~= nil and type(input.pressMenu) == "function" then
+        input:pressMenu(source, dialogueHapticSource(source))
+        if type(input.releaseMenu) == "function" then
+          input:releaseMenu(source)
+        end
+      end
+    end
+    return true
+  end
+  if self:_releaseShortcutTab(source) then
+    return true
+  end
+  if suppressed[source] then
+    suppressed[source] = nil
+    return true
+  end
+  return false
+end
+
+-- Forgets every held HUD gesture: releases held semantic sources and
+-- suppresses their tails until the physical release, so a stale release
+-- can never activate after remeasure, ownership change, or blur. The
+-- pending session menu edge drops with the same invalidation.
+function FieldState:_cancelHudCaptures()
+  self._closedHudRevision = (self._closedHudRevision or 0) + 1
+  self._presentedClosedHudPlan = nil
+  self._presentedClosedHudRevision = self._closedHudRevision
+  local menuPresses, tabPresses, suppressed = hudCaptures(self)
+  local runtime = self.runtime
+  local input = runtime ~= nil and runtime.input or nil
+  for source in pairs(menuPresses) do
+    menuPresses[source] = nil
+    suppressed[source] = true
+  end
+  for source, target in pairs(tabPresses) do
+    tabPresses[source] = nil
+    suppressed[source] = true
+    if target ~= "running_shoes" and input ~= nil and type(input.releaseRegisteredSlot) == "function" then
+      input:releaseRegisteredSlot(target --[[@as integer]], source)
+    end
+  end
+  local session = runtime ~= nil and runtime.session or nil
+  if session ~= nil and type(session.cancelPendingMenu) == "function" then
+    session:cancelPendingMenu()
+  end
+  -- A geometry/ownership invalidation also voids the presented frame,
+  -- any in-flight world gesture, and any in-flight dialogue tap; the
+  -- session route dies with the same seam above.
+  self:_clearWorldPointer()
+end
+
+-- Whether a non-HUD pointer may become world input: false under any overlay, modal, script, transition, battle,
+-- entry, or visual hold, and for touch on a world surface that cannot be
+-- touched. Mouse remains usable on desktop hosts.
+---@param forTouch boolean? true when the asking pointer is a real touch
+---@return boolean
+function FieldState:_acceptsWorldPointer(forTouch)
+  if not self:_hudMenuOwnersClear() then
+    return false
+  end
+  if forTouch == true and not hudTopologyIsTouch(self:_hudTopology()) then
+    return false
+  end
+  if forTouch == true then
+    local settings = hudCommittedSettings(self)
+    if settings == nil or settings.touchMode ~= "tap" then
+      return false
+    end
+  end
+  return true
+end
+
+-- Copies the just-presented ordinary frame's pick facts out of the renderer
+-- with the map, origin, and closed-HUD revision they were presented under. The
+-- facts table itself is renderer-owned and replaced (never mutated) per
+-- normal draw, so holding the reference keeps a stable snapshot across
+-- later camera overwrites without retaining any mutable camera buffer.
+function FieldState:_recordPresentedFrame()
+  local resources = self.presentationResources
+  local renderer = resources ~= nil and resources.renderer or nil
+  if renderer == nil or type(renderer.presentedFrameFacts) ~= "function" then
+    return
+  end
+  local facts = renderer:presentedFrameFacts()
+  if facts == nil then
+    return
+  end
+  local runtime = self.runtime
+  local runtimeMap = runtime ~= nil and runtime.runtimeMap or nil
+  if runtimeMap == nil then
+    self._pickFrame = nil
+    return
+  end
+  local origin = runtimeMap.coordinateOrigin
+  local physicalOrigin = runtimeMap.physicalOrigin
+  self._pickFrame = {
+    facts = facts,
+    map = runtimeMap,
+    mapId = runtimeMap.mapId,
+    terrain = runtimeMap.terrain,
+    fieldRegion = runtimeMap.fieldRegion,
+    terrainDependencyHash = runtimeMap.terrainDependencyHash,
+    originX = origin ~= nil and origin.x or nil,
+    originZ = origin ~= nil and origin.z or nil,
+    physicalOriginX = physicalOrigin ~= nil and physicalOrigin.x or nil,
+    physicalOriginY = physicalOrigin ~= nil and physicalOrigin.y or nil,
+    physicalOriginZ = physicalOrigin ~= nil and physicalOrigin.z or nil,
+    hudRevision = self._closedHudRevision or 0,
+  }
+end
+
+---@param frame table<string, unknown> presented resident frame
+---@param runtimeMap table<string, unknown> current resident map
+---@return boolean
+local function matchesPresentedResidentFrame(frame, runtimeMap)
+  local origin = runtimeMap.coordinateOrigin
+  local physicalOrigin = runtimeMap.physicalOrigin
+  return frame.map == runtimeMap
+    and frame.terrain == runtimeMap.terrain
+    and frame.fieldRegion == runtimeMap.fieldRegion
+    and frame.terrainDependencyHash == runtimeMap.terrainDependencyHash
+    and frame.originX == (origin ~= nil and origin.x or nil)
+    and frame.originZ == (origin ~= nil and origin.z or nil)
+    and frame.physicalOriginX == (physicalOrigin ~= nil and physicalOrigin.x or nil)
+    and frame.physicalOriginY == (physicalOrigin ~= nil and physicalOrigin.y or nil)
+    and frame.physicalOriginZ == (physicalOrigin ~= nil and physicalOrigin.z or nil)
+end
+
+-- Draws the subtle neutral destination marker while a navigation request is
+-- active: the pick-time marker triple reprojected onto the eligible frame.
+-- Hidden whenever the point no longer presents (behind the camera,
+-- clipped, outside the viewport, or on a replaced map).
+---@param lg love.graphics host graphics namespace
+function FieldState:_drawNavigationMarker(lg)
+  local runtime = self.runtime
+  if runtime == nil then
+    return
+  end
+  local session = runtime.session
+  if session == nil or type(session.navigationMarker) ~= "function" then
+    return
+  end
+  local marker = session:navigationMarker()
+  if marker == nil then
+    return
+  end
+  local frame = self._pickFrame
+  if frame == nil then
+    return
+  end
+  local runtimeMap = runtime.runtimeMap
+  if runtimeMap == nil or not matchesPresentedResidentFrame(frame, runtimeMap) then
+    return
+  end
+  if marker.fieldX ~= nil and marker.fieldZ ~= nil then
+    local origin = runtimeMap.coordinateOrigin
+    if origin == nil then
+      return
+    end
+    local localX, localZ = FieldGrid.tileCenterToWorld(marker.fieldX - origin.x, marker.fieldZ - origin.z)
+    marker = {
+      x = localX,
+      y = marker.y + (marker.originY or 0) - (runtimeMap.physicalOrigin and runtimeMap.physicalOrigin.y or 0),
+      z = localZ,
+    }
+  end
+  local x, y = FieldPicker.reproject(marker, frame.facts)
+  if x == nil or y == nil then
+    return
+  end
+  local red, green, blue, alpha = lg.getColor()
+  local lineWidth = lg.getLineWidth()
+  lg.setLineWidth(1)
+  lg.setColor(0, 0, 0, 0.75)
+  lg.polygon("line", x - 6, y, x, y - 6, x + 6, y, x, y + 6)
+  lg.setColor(1, 1, 1, 0.9)
+  lg.polygon("line", x - 4, y, x, y - 4, x + 4, y, x, y + 4)
+  lg.setColor(red, green, blue, alpha)
+  lg.setLineWidth(lineWidth)
+end
+
+-- Forgets the presented frame and any in-flight world gesture without
+-- touching the session route (the session owns that lifetime): resize,
+-- focus loss, and HUD invalidation share this seam.
+function FieldState:_clearWorldPointer()
+  self._pickFrame = nil
+  if self._worldCapture ~= nil then
+    self._stalePointerTails[self._worldCapture.source] = true
+  end
+  self._worldCapture = nil
+  self:_clearDialogueCapture()
+  if self._signpostCapture ~= nil then
+    self._stalePointerTails[self._signpostCapture.source] = true
+  end
+  self._signpostCapture = nil
+end
+
+-- The picker's resident read queries over the live runtime map: terrain
+-- and coverage conversions through FieldCoordinates (never duplicated
+-- origin literals), the resident-uncovered test, the player's committed
+-- height for the flat fallback, and live actor tiles with the player's
+-- own sprite excluded from interaction targets.
+---@return FieldPickerWorld resident read queries for the picker
+function FieldState:_pickWorld()
+  local runtime = assert(self.runtime, "world picking requires its runtime")
+  local runtimeMap = assert(runtime.runtimeMap, "world picking requires its runtime map")
+  local player = assert(runtime.player, "world picking requires its player")
+  local function pickToField(localX, localZ)
+    return FieldCoordinates.localToField(runtimeMap, localX, localZ)
+  end
+  local function pickToLocal(globalX, globalZ)
+    return FieldCoordinates.fieldToLocal(runtimeMap, globalX, globalZ)
+  end
+  local function pickIsUncovered(globalX, globalZ)
+    return FieldActorPlacement.isUncovered(runtimeMap, globalX, globalZ)
+  end
+  local function pickActorTile(actorId)
+    local actors = runtime.actors
+    if actors == nil or type(actors.getById) ~= "function" then
+      return nil
+    end
+    local actor = actors:getById(actorId)
+    if actor == nil then
+      return nil
+    end
+    if type(actor.numericState) == "function" then
+      local state = actor:numericState()
+      if type(state) == "table" and type(state.fieldX) == "number" and type(state.fieldZ) == "number" then
+        return { fieldX = state.fieldX, fieldZ = state.fieldZ, worldY = state.worldY }
+      end
+      return nil
+    end
+    local placed = actor --[[@as { fieldX: number?, fieldZ: number?, worldY: number? }]]
+    if type(placed.fieldX) == "number" and type(placed.fieldZ) == "number" then
+      return { fieldX = placed.fieldX, fieldZ = placed.fieldZ, worldY = placed.worldY }
+    end
+    return nil
+  end
+  return {
+    terrain = runtimeMap.terrain,
+    originY = runtimeMap.physicalOrigin ~= nil and runtimeMap.physicalOrigin.y or nil,
+    toField = pickToField,
+    toLocal = pickToLocal,
+    isUncovered = pickIsUncovered,
+    committedWorldY = player.worldY,
+    actorTile = pickActorTile,
+    ownActorId = FieldPlayerVisual.ACTOR_ID,
+  }
+end
+
+-- Captures a primary world press from the last presented ordinary frame.
+-- Exactly one world gesture owns the lane: mouse and touch share it, and
+-- a second concurrent pointer never becomes a second route.
+---@param source string the pointer identity
+---@param x number host x
+---@param y number host y
+---@param forTouch boolean? true when the asking pointer is a real touch
+---@return boolean consumed
+function FieldState:_pressWorldPointer(source, x, y, forTouch)
+  if self._worldCapture ~= nil then
+    return false
+  end
+  if not self:_acceptsWorldPointer(forTouch) then
+    return false
+  end
+  local frame = self._pickFrame
+  if frame == nil then
+    return false
+  end
+  if frame.hudRevision ~= (self._closedHudRevision or 0) then
+    return false
+  end
+  local runtimeMap = self.runtime ~= nil and self.runtime.runtimeMap or nil
+  if runtimeMap == nil or not matchesPresentedResidentFrame(frame, runtimeMap) then
+    return false
+  end
+  self._worldCapture = { source = source, x = x, y = y, forTouch = forTouch, frame = frame }
+  return true
+end
+
+-- Tracks a captured world press for the drag threshold: motion between
+-- press and release never changes the picked tile (the press frame and
+-- press point decide), a drag only cancels the route at release.
+---@param source string the pointer identity
+---@param x number host x
+---@param y number host y
+---@return boolean consumed
+function FieldState:_moveWorldPointer(source, x, y)
+  local capture = self._worldCapture
+  if capture == nil or capture.source ~= source then
+    return false
+  end
+  local threshold = FieldInput.TOUCH_DRAG_THRESHOLD_PIXELS
+  local dx, dy = x - capture.x, y - capture.y
+  if dx * dx + dy * dy > threshold * threshold then
+    capture.dragged = true
+  end
+  return true
+end
+
+-- Releases a captured world press: a deliberate non-drag release with the
+-- same closed-HUD revision, owner, map, and geometry submits exactly one stable
+-- target to the session; every stale, dragged, or invalid tail is
+-- consumed without a route and never reenters another owner.
+---@param source string the pointer identity
+---@param x number host x
+---@param y number host y
+---@return boolean consumed
+function FieldState:_releaseWorldPointer(source, x, y)
+  local capture = self._worldCapture
+  if capture == nil or capture.source ~= source then
+    return false
+  end
+  self._worldCapture = nil
+  local threshold = FieldInput.TOUCH_DRAG_THRESHOLD_PIXELS
+  local dx, dy = x - capture.x, y - capture.y
+  if capture.dragged or dx * dx + dy * dy > threshold * threshold then
+    return true
+  end
+  if capture.frame.hudRevision ~= (self._closedHudRevision or 0) then
+    return true
+  end
+  if not self:_acceptsWorldPointer(capture.forTouch) then
+    return true
+  end
+  local runtime = self.runtime
+  if runtime == nil then
+    return true
+  end
+  local runtimeMap = runtime.runtimeMap
+  if runtimeMap == nil or not matchesPresentedResidentFrame(capture.frame, runtimeMap) then
+    return true
+  end
+  local viewport = runtime.viewport ~= nil and runtime.viewport.worldViewport or nil
+  local filmed = capture.frame.facts.worldViewport
+  if viewport == nil or filmed == nil then
+    return true
+  end
+  if
+    viewport.x ~= filmed.x
+    or viewport.y ~= filmed.y
+    or viewport.width ~= filmed.width
+    or viewport.height ~= filmed.height
+  then
+    return true
+  end
+  local target = FieldPicker.pick(capture.frame.facts, capture.x, capture.y, self:_pickWorld())
+  if target == nil then
+    return true
+  end
+  local session = runtime.session
+  if session ~= nil and type(session.requestNavigation) == "function" then
+    if session:requestNavigation(target) == false then
+      self:_emitHaptic("reject", dialogueHapticSource(capture.source))
+      self._navigationHapticSource = nil
+    else
+      self._navigationHapticSource = dialogueHapticSource(capture.source)
+    end
+  end
+  return true
+end
+
+-- Whether one deliberate pointer tap may advance ordinary field dialogue:
+-- the battle envelope and every explicit modal owner (application hosts,
+-- naming, starter choice, choice host, signpost, menu host, script
+-- transition, unpresentable world) decline first, and only the ordinary
+-- dialogue modal remains. Roaming freedom is never required here: an
+-- open dialogue owns input precisely while the field is not roaming.
+---@param forTouch boolean? true when the asking pointer is a real touch
+---@return boolean
+function FieldState:_dialogueOwnsTap(forTouch)
+  if self:_entryCoverActive() then
+    return false
+  end
+  if self:_starterPresentationHolding() then
+    return false
+  end
+  local envelope = self.battleEnvelope
+  if envelope ~= nil and type(envelope.ownsInput) == "function" and envelope:ownsInput() then
+    return false
+  end
+  local runtime = self.runtime
+  if runtime == nil then
+    return false
+  end
+  local overlayHosts = {
+    runtime.applicationHost,
+    runtime.pcApplicationHost,
+    runtime.martHost,
+    runtime.kurtBoxHost,
+  }
+  for _, host in ipairs(overlayHosts) do
+    if host ~= nil and type(host.isActive) == "function" then
+      local ok, active = pcall(function()
+        return host:isActive()
+      end)
+      if ok and active then
+        return false
+      end
+    end
+  end
+  local naming = runtime.monNaming
+  if naming ~= nil and type(naming.isActive) == "function" then
+    local ok, active = pcall(function()
+      return naming:isActive()
+    end)
+    if ok and active then
+      return false
+    end
+  end
+  local starter = runtime.starterChoice
+  if starter ~= nil and type(starter.isActive) == "function" then
+    local ok, active = pcall(function()
+      return starter:isActive()
+    end)
+    if ok and active then
+      return false
+    end
+  end
+  local dialogue = runtime.dialogue
+  if dialogue == nil or type(dialogue.isModal) ~= "function" then
+    return false
+  end
+  local okModal, modal = pcall(function()
+    return dialogue:isModal()
+  end)
+  if not okModal or modal ~= true then
+    return false
+  end
+  -- An explicit choice keeps its own hit regions: tapping outside the
+  -- choice rows never synthesizes an Action edge while it is open. This
+  -- covers both the live opcode-63 choice and the contextual two-choice
+  -- prompt, which owns the same pointer lane through the shared host.
+  local yesNoHost = runtime.yesNoHost
+  if yesNoHost ~= nil and type(yesNoHost.presentation) == "function" then
+    local okChoice, presentation = pcall(function()
+      return yesNoHost:presentation()
+    end)
+    if okChoice and presentation ~= nil then
+      return false
+    end
+  end
+  local contextChoice = runtime.contextChoiceProvider
+  if contextChoice ~= nil and type(contextChoice.isActive) == "function" then
+    local okContext, contextActive = pcall(function()
+      return contextChoice:isActive()
+    end)
+    if okContext and contextActive then
+      return false
+    end
+  end
+  local signpost = runtime.signpost
+  if signpost ~= nil and type(signpost.isModal) == "function" then
+    local okSign, signModal = pcall(function()
+      return signpost:isModal()
+    end)
+    if okSign and signModal then
+      return false
+    end
+  end
+  local menuHost = runtime.menuHost
+  if menuHost ~= nil and type(menuHost.isModal) == "function" then
+    local okMenu, menuModal = pcall(function()
+      return menuHost:isModal()
+    end)
+    if okMenu and menuModal then
+      return false
+    end
+  end
+  local transition = runtime.transition
+  if transition ~= nil then
+    local FieldTransition = require("libs.hgss.src.transition.FieldTransition")
+    if transition.phase ~= FieldTransition.PHASES.idle then
+      return false
+    end
+  end
+  if type(runtime.destinationWorldPresentable) == "function" and not runtime:destinationWorldPresentable() then
+    return false
+  end
+  local overworld = runtime.overworld
+  if overworld ~= nil and type(overworld.isPresent) == "function" and not overworld:isPresent() then
+    return false
+  end
+  -- A real touch needs a touchable surface; an unknown topology cannot
+  -- prove the surface untouchable, so only a positively non-touch host
+  -- declines the gesture.
+  if forTouch == true then
+    if not topologyHasTouch(self:_hudTopology()) then
+      return false
+    end
+  end
+  return true
+end
+
+-- Emits one optional host pulse: presentation-only, never gameplay
+-- state, and never allowed to fail into the activating path.
+---@param kind string effect kind under emission
+---@param source string? originating effect source under emission
+function FieldState:_emitHaptic(kind, source)
+  local feedback = self._hapticFeedback
+  if type(feedback) ~= "function" then
+    return
+  end
+  pcall(feedback, kind, source)
+end
+
+-- Captures a primary dialogue tap while ordinary dialogue alone owns
+-- input: exactly one gesture owns the lane, shared by mouse and touch,
+-- and no world navigation is ever queued from this capture.
+---@param source string the pointer identity
+---@param x number host x
+---@param y number host y
+---@param forTouch boolean? true when the asking pointer is a real touch
+---@return boolean consumed
+function FieldState:_pressDialogueCapture(source, x, y, forTouch)
+  if self._dialogueCapture ~= nil then
+    return false
+  end
+  if not self:_dialogueOwnsTap(forTouch) then
+    return false
+  end
+  local runtime = self.runtime
+  local dialogue = runtime ~= nil and runtime.dialogue or nil
+  local status = dialogue ~= nil and type(dialogue.status) == "function" and dialogue:status() or nil
+  local topology = forTouch == true and self:_hudTopology() or nil
+  local surface = forTouch == true and touchSurfaceAt(topology, x, y) or nil
+  if forTouch == true and surface == nil then
+    return false
+  end
+  self._dialogueCapture = {
+    source = source,
+    x = x,
+    y = y,
+    dialogue = dialogue,
+    requestGeneration = type(status) == "table" and status.requestGeneration or nil,
+    forTouch = forTouch == true,
+    surface = surface ~= nil and {
+      id = surface.id,
+      rect = {
+        x = (surface.safeRect or surface.rect).x,
+        y = (surface.safeRect or surface.rect).y,
+        width = (surface.safeRect or surface.rect).width,
+        height = (surface.safeRect or surface.rect).height,
+      },
+    } or nil,
+  }
+  return true
+end
+
+-- Tracks a captured dialogue tap for the gesture threshold: motion
+-- between press and release never advances the dialogue, a drag only
+-- cancels the tap at release.
+---@param source string the pointer identity
+---@param x number host x
+---@param y number host y
+---@return boolean consumed
+function FieldState:_moveDialogueCapture(source, x, y)
+  local capture = self._dialogueCapture
+  if capture == nil or capture.source ~= source then
+    return false
+  end
+  local threshold = FieldInput.TOUCH_DRAG_THRESHOLD_PIXELS
+  local dx, dy = x - capture.x, y - capture.y
+  if dx * dx + dy * dy > threshold * threshold then
+    capture.dragged = true
+  end
+  return true
+end
+
+-- Releases a captured dialogue tap: a deliberate in-threshold release
+-- against the unchanged dialogue owner delivers exactly one ordinary
+-- Action edge through the existing input source pair, press first so a
+-- same-host-frame release still retains the press edge. Every stale,
+-- dragged, or owner-changed tail is consumed without an edge and never
+-- routes, opens the menu, or leaks a release into the field.
+---@param source string the pointer identity
+---@param x number host x
+---@param y number host y
+---@return boolean consumed
+function FieldState:_releaseDialogueCapture(source, x, y)
+  local capture = self._dialogueCapture
+  if capture == nil or capture.source ~= source then
+    return false
+  end
+  self._dialogueCapture = nil
+  if capture.dragged then
+    return true
+  end
+  local threshold = FieldInput.TOUCH_DRAG_THRESHOLD_PIXELS
+  local dx, dy = x - capture.x, y - capture.y
+  if dx * dx + dy * dy > threshold * threshold then
+    return true
+  end
+  local runtime = self.runtime
+  if runtime == nil then
+    return true
+  end
+  local dialogue = runtime.dialogue
+  if dialogue == nil or dialogue ~= capture.dialogue then
+    return true
+  end
+  if type(dialogue.isModal) ~= "function" then
+    return true
+  end
+  local okModal, modal = pcall(function()
+    return dialogue:isModal()
+  end)
+  if not okModal or modal ~= true then
+    return true
+  end
+  local status = type(dialogue.status) == "function" and dialogue:status() or nil
+  if
+    type(status) ~= "table"
+    or status.requestGeneration ~= capture.requestGeneration
+    or not self:_dialogueOwnsTap(capture.forTouch)
+  then
+    return true
+  end
+  if capture.forTouch then
+    local topology = self:_hudTopology()
+    local surface = touchSurfaceAt(topology, capture.x, capture.y)
+    local releaseSurface = touchSurfaceAt(topology, x, y)
+    local rect = surface ~= nil and (surface.safeRect or surface.rect) or nil
+    local captured = capture.surface
+    if
+      surface == nil
+      or releaseSurface == nil
+      or captured == nil
+      or rect == nil
+      or surface.id ~= captured.id
+      or releaseSurface.id ~= captured.id
+      or rect.x ~= captured.rect.x
+      or rect.y ~= captured.rect.y
+      or rect.width ~= captured.rect.width
+      or rect.height ~= captured.rect.height
+    then
+      return true
+    end
+  end
+  local input = runtime.input
+  if input == nil or type(input.pressAction) ~= "function" or type(input.releaseAction) ~= "function" then
+    return true
+  end
+  input:pressAction(source)
+  input:releaseAction(source)
+  self:_emitHaptic("accept", dialogueHapticSource(source))
+  return true
+end
+
+-- Forgets any in-flight dialogue tap without emitting: modal, battle,
+-- geometry, focus, and disposal transitions share this seam.
+function FieldState:_clearDialogueCapture()
+  if self._dialogueCapture ~= nil then
+    self._stalePointerTails[self._dialogueCapture.source] = true
+  end
+  self._dialogueCapture = nil
+end
+
+-- A deliberate pointer tap acknowledges the active signpost through the
+-- same Action edge consumed by its retail script task.
+function FieldState:_pressSignpostCapture(source, x, y, forTouch)
+  if self._signpostCapture ~= nil then
+    return false
+  end
+  local runtime = self.runtime
+  local signpost = runtime ~= nil and runtime.signpost or nil
+  if signpost == nil or not signpost:isModal() then
+    return false
+  end
+  if forTouch and touchSurfaceAt(self:_hudTopology(), x, y) == nil then
+    return false
+  end
+  self._signpostCapture = {
+    source = source,
+    x = x,
+    y = y,
+    signpost = signpost,
+    modalGeneration = signpost:status().modalGeneration,
+  }
+  return true
+end
+
+function FieldState:_moveSignpostCapture(source, x, y)
+  local capture = self._signpostCapture
+  if capture == nil or capture.source ~= source then
+    return false
+  end
+  local dx, dy = x - capture.x, y - capture.y
+  if dx * dx + dy * dy > FieldInput.TOUCH_DRAG_THRESHOLD_PIXELS ^ 2 then
+    capture.dragged = true
+  end
+  return true
+end
+
+function FieldState:_releaseSignpostCapture(source, x, y)
+  local capture = self._signpostCapture
+  if capture == nil or capture.source ~= source then
+    return false
+  end
+  self._signpostCapture = nil
+  local dx, dy = x - capture.x, y - capture.y
+  if capture.dragged or dx * dx + dy * dy > FieldInput.TOUCH_DRAG_THRESHOLD_PIXELS ^ 2 then
+    return true
+  end
+  local runtime = self.runtime
+  if runtime == nil then
+    return true
+  end
+  local signpost = runtime.signpost
+  if
+    signpost == nil
+    or signpost ~= capture.signpost
+    or not signpost:isModal()
+    or signpost:status().modalGeneration ~= capture.modalGeneration
+  then
+    return true
+  end
+  local input = assert(runtime.input, "a modal signpost requires field input")
+  input:pressAction(source)
+  input:releaseAction(source)
+  return true
+end
+
+-- Lifts whatever shortcut a pointer pressed: a held registered slot releases,
+-- and the shoes toggle already happened on the press.
+---@param source string the pointer identity
+---@return boolean consumed
+function FieldState:_releaseShortcutTab(source)
+  local _, tabPresses = hudCaptures(self)
+  local target = tabPresses[source]
+  if target == nil then
+    return false
+  end
+  self._shortcutTabPresses[source] = nil
+  if target ~= "running_shoes" then
+    local input = self.runtime ~= nil and self.runtime.input or nil
+    if input ~= nil and type(input.releaseRegisteredSlot) == "function" then
+      input:releaseRegisteredSlot(target --[[@as integer]], source)
+    end
+  end
+  return true
+end
+
+-- Every mouse/touch edge enters the same field ownership order: battle,
+-- closed HUD, ordinary dialogue, world tap, then the field pointer port.
+---@param kind "down"|"move"|"up" pointer edge under dispatch
+---@param source string stable host pointer identity
+---@param x number host x
+---@param y number host y
+---@param forTouch boolean true for native touch input
+---@param ignoreMouseTouch boolean? mouse-move event generated by touch
+---@return boolean consumed
+local function dispatchFieldPointer(self, kind, source, x, y, forTouch, ignoreMouseTouch)
+  if kind ~= "up" and (self:_entryCoverActive() or self:_starterPresentationHolding()) then
+    return true
+  end
+  if kind == "move" and ignoreMouseTouch then
+    return true
+  end
+  if self._stalePointerTails[source] then
+    if kind == "down" then
+      self._stalePointerTails[source] = nil
+    elseif kind == "up" then
+      self._stalePointerTails[source] = nil
+      return true
+    else
+      return true
+    end
+  end
+  if kind ~= "down" then
+    local menuPresses, tabPresses, suppressed = hudCaptures(self)
+    if menuPresses[source] ~= nil then
+      return kind == "move" and self:_moveClosedHud(source, x, y) or self:_releaseClosedHud(source, x, y)
+    end
+    if tabPresses[source] ~= nil or suppressed[source] == true then
+      if kind == "up" then
+        return self:_releaseClosedHud(source, x, y)
+      end
+      return true
+    end
+    local dialogueCapture = self._dialogueCapture
+    if dialogueCapture ~= nil and dialogueCapture.source == source then
+      if kind == "move" then
+        return self:_moveDialogueCapture(source, x, y)
+      end
+      return self:_releaseDialogueCapture(source, x, y)
+    end
+    local signpostCapture = self._signpostCapture
+    if signpostCapture ~= nil and signpostCapture.source == source then
+      if kind == "move" then
+        return self:_moveSignpostCapture(source, x, y)
+      end
+      return self:_releaseSignpostCapture(source, x, y)
+    end
+    local worldCapture = self._worldCapture
+    if worldCapture ~= nil and worldCapture.source == source then
+      if kind == "move" then
+        return self:_moveWorldPointer(source, x, y)
+      end
+      return self:_releaseWorldPointer(source, x, y)
+    end
+  end
+  local eventType = kind == "down" and "pointer_down" or kind == "up" and "pointer_up" or "pointer_move"
+  if self:_routeBattlePointer(eventType, source, x, y) then
+    return true
+  end
+  local signpost = kind == "down" and self._pressSignpostCapture
+    or kind == "move" and self._moveSignpostCapture
+    or self._releaseSignpostCapture
+  if signpost(self, source, x, y, forTouch) then
+    return true
+  end
+  local hud = kind == "down" and self._pressClosedHud
+    or kind == "move" and self._moveClosedHud
+    or self._releaseClosedHud
+  if hud(self, source, x, y) then
+    return true
+  end
+  local dialogue = kind == "down" and self._pressDialogueCapture
+    or kind == "move" and self._moveDialogueCapture
+    or self._releaseDialogueCapture
+  if dialogue(self, source, x, y, forTouch) then
+    return true
+  end
+  local world = kind == "down" and self._pressWorldPointer
+    or kind == "move" and self._moveWorldPointer
+    or self._releaseWorldPointer
+  if world(self, source, x, y, forTouch) then
+    return true
+  end
+  local input = assert(self.runtime, "field pointer dispatch requires its runtime").input
+  local pointer = kind == "down" and input.pointerDown or kind == "move" and input.pointerMove or input.pointerUp
+  pointer(input, source, x, y)
+  return true
 end
 
 ---@param x number
 ---@param y number
 ---@param button integer
 function FieldState:mousepressed(x, y, button, _, _)
-  if self:_entryCoverActive() then
-    return
-  end
-  if self:_starterPresentationHolding() then
-    return
-  end
   if button == 1 then
-    if self:_routeBattlePointer("pointer_down", "mouse:1", x, y) then
-      return
-    end
-    self.runtime.input:pointerDown("mouse:1", x, y)
+    dispatchFieldPointer(self, "down", "mouse:1", x, y, false)
   end
 end
 
@@ -2405,18 +4841,7 @@ end
 ---@param y number
 ---@param istouch boolean
 function FieldState:mousemoved(x, y, _, _, istouch)
-  if self:_entryCoverActive() then
-    return
-  end
-  if self:_starterPresentationHolding() then
-    return
-  end
-  if not istouch then
-    if self:_routeBattlePointer("pointer_move", "mouse:1", x, y) then
-      return
-    end
-    self.runtime.input:pointerMove("mouse:1", x, y)
-  end
+  dispatchFieldPointer(self, "move", "mouse:1", x, y, false, istouch)
 end
 
 ---@param x number
@@ -2424,10 +4849,7 @@ end
 ---@param button integer
 function FieldState:mousereleased(x, y, button, _, _)
   if button == 1 then
-    if self:_routeBattlePointer("pointer_up", "mouse:1", x, y) then
-      return
-    end
-    self.runtime.input:pointerUp("mouse:1", x, y)
+    dispatchFieldPointer(self, "up", "mouse:1", x, y, false)
   end
 end
 
@@ -2451,42 +4873,21 @@ end
 ---@param x number
 ---@param y number
 function FieldState:touchpressed(id, x, y)
-  if self:_entryCoverActive() then
-    return
-  end
-  if self:_starterPresentationHolding() then
-    return
-  end
-  if self:_routeBattlePointer("pointer_down", "touch:" .. tostring(id), x, y) then
-    return
-  end
-  self.runtime.input:pointerDown("touch:" .. tostring(id), x, y)
+  dispatchFieldPointer(self, "down", "touch:" .. tostring(id), x, y, true)
 end
 
 ---@param id unknown
 ---@param x number
 ---@param y number
 function FieldState:touchmoved(id, x, y)
-  if self:_entryCoverActive() then
-    return
-  end
-  if self:_starterPresentationHolding() then
-    return
-  end
-  if self:_routeBattlePointer("pointer_move", "touch:" .. tostring(id), x, y) then
-    return
-  end
-  self.runtime.input:pointerMove("touch:" .. tostring(id), x, y)
+  dispatchFieldPointer(self, "move", "touch:" .. tostring(id), x, y, true)
 end
 
 ---@param id unknown
 ---@param x number
 ---@param y number
 function FieldState:touchreleased(id, x, y)
-  if self:_routeBattlePointer("pointer_up", "touch:" .. tostring(id), x, y) then
-    return
-  end
-  self.runtime.input:pointerUp("touch:" .. tostring(id), x, y)
+  dispatchFieldPointer(self, "up", "touch:" .. tostring(id), x, y, true)
 end
 
 function FieldState:dispose()
@@ -2525,6 +4926,10 @@ function FieldState:dispose()
     end
     self._battlePresentationBinding = nil
   end
+  if self._evolutionPresentationBinding ~= nil and self.runtime ~= nil then
+    self.runtime:unbindEvolutionPresentation(self._evolutionPresentationBinding)
+    self._evolutionPresentationBinding = nil
+  end
   self._battleText, self._battleWindows = nil, nil
   self._actorDesiredReady = nil
   self._presentedRuntimeMap = nil
@@ -2549,6 +4954,8 @@ function FieldState:dispose()
     self.worldParts[13] = nil
     self.worldParts[14] = nil
     self.worldParts[15] = nil
+    self.worldParts[16] = nil
+    self.worldParts[19] = nil
   end
   if self._hoOhAppearanceRenderer then
     -- The registry cancels the preparer's jobs before the renderer goes.
@@ -2562,6 +4969,7 @@ function FieldState:dispose()
   end
   self.worldActorItems = nil
   self.spriteItems = nil
+  self:_clearWorldPointer()
   if self.actorPresentation then
     self.actorPresentation:dispose()
     self.actorPresentation = nil

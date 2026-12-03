@@ -463,4 +463,205 @@ BattleSources.encounterSources = {
   },
 }
 
+-- src/field_roamer.c::sRoamerLocations and the four roaming species. The
+-- source indexes its eligible routes once and both the location bag and the
+-- adjacency table address that same order (Johto first, then Kanto), so the
+-- route list below is the one authoritative transcription of the graph.
+BattleSources.roamerSources = {
+  routes = {
+    "MAP_ROUTE_29",
+    "MAP_ROUTE_30",
+    "MAP_ROUTE_31",
+    "MAP_ROUTE_32",
+    "MAP_ROUTE_33",
+    "MAP_ROUTE_34",
+    "MAP_ROUTE_35",
+    "MAP_ROUTE_36",
+    "MAP_ROUTE_37",
+    "MAP_ROUTE_38",
+    "MAP_ROUTE_39",
+    "MAP_ROUTE_42",
+    "MAP_ROUTE_43",
+    "MAP_ROUTE_44",
+    "MAP_ROUTE_45",
+    "MAP_ROUTE_46",
+    "MAP_ROUTE_1",
+    "MAP_ROUTE_2",
+    "MAP_ROUTE_3",
+    "MAP_ROUTE_4",
+    "MAP_ROUTE_5",
+    "MAP_ROUTE_6",
+    "MAP_ROUTE_7",
+    "MAP_ROUTE_8",
+    "MAP_ROUTE_9",
+    "MAP_ROUTE_10",
+    "MAP_ROUTE_11",
+    "MAP_ROUTE_12",
+    "MAP_ROUTE_13",
+    "MAP_ROUTE_14",
+    "MAP_ROUTE_15",
+    "MAP_ROUTE_16",
+    "MAP_ROUTE_17",
+    "MAP_ROUTE_18",
+    "MAP_ROUTE_19",
+    "MAP_ROUTE_20",
+    "MAP_ROUTE_21",
+    "MAP_ROUTE_22",
+    "MAP_ROUTE_24",
+    "MAP_ROUTE_26",
+    "MAP_ROUTE_28",
+  },
+  -- sRoamerAdjacencyTable: the neighbour route indexes of each route index,
+  -- in source order.
+  adjacency = {
+    { 1, 15 },
+    { 0, 2 },
+    { 1, 3, 7 },
+    { 2, 4, 7 },
+    { 3, 5 },
+    { 4, 6 },
+    { 5, 7 },
+    { 2, 3, 8 },
+    { 7, 9, 11 },
+    { 8, 10, 11 },
+    { 9 },
+    { 8, 9, 12, 13 },
+    { 11, 13 },
+    { 11, 12, 15 },
+    { 13, 15 },
+    { 0, 14 },
+    { 17, 37 },
+    { 16, 37, 18 },
+    { 17, 19 },
+    { 18, 20, 38 },
+    { 19, 21, 22, 23, 24, 38 },
+    { 22, 23, 26 },
+    { 20, 21, 23, 31 },
+    { 20, 21, 22, 25, 27 },
+    { 19, 20, 25, 38 },
+    { 23, 24, 27 },
+    { 21, 27 },
+    { 23, 25, 26, 28 },
+    { 27, 29 },
+    { 28, 30 },
+    { 29, 33, 34 },
+    { 22, 37 },
+    { 31, 33 },
+    { 30, 32, 34 },
+    { 30, 33 },
+    { 34, 36 },
+    { 16, 34 },
+    { 16, 17, 39, 40 },
+    { 19, 20, 24 },
+    { 37, 40 },
+    { 37, 39, 24 },
+  },
+  -- Save_CreateRoamerByID: the four roaming slots in native index order with
+  -- the species and level the source creates them at. Raikou and Entei pick
+  -- a Johto route, Latias and Latios a Kanto one
+  -- (ROAMER_LOC_JOHTO_START/COUNT, ROAMER_LOC_KANTO_START/COUNT).
+  slots = {
+    { slot = 0, key = "native.raikou", species = "RAIKOU", level = 40, regionMin = 0, regionCount = 16 },
+    { slot = 1, key = "native.entei", species = "ENTEI", level = 40, regionMin = 0, regionCount = 16 },
+    { slot = 2, key = "native.latias", species = "LATIAS", level = 35, regionMin = 16, regionCount = 25 },
+    { slot = 3, key = "native.latios", species = "LATIOS", level = 35, regionMin = 16, regionCount = 25 },
+  },
+}
+
+-- Native trainer field speech, src/trainer_data.c::GetTrainerMessageByIdPair:
+-- member 0 of the offset archive carries one little-endian u16 byte offset per
+-- trainer into member 0 of the pair archive, whose records are
+-- { trainerIndex, messageKind }. A trainer's scan starts at its own offset and
+-- stops at the first record naming another trainer; a matched record's own
+-- zero-based index names the msgdata bank 728 message, and an unmatched pair
+-- answers no message.
+BattleSources.trainerFieldMessages = {
+  offsetNarc = "NARC_poketool_trmsg_trtblofs",
+  pairNarc = "NARC_poketool_trmsg_trtbl",
+  memberId = 0,
+  offsetSize = 2,
+  pairSize = 4,
+  messageBank = 728,
+}
+
+-- Native trainer display names, src/message_format.c::BufferTrainerName:
+-- msgdata bank 729 message trainerIndex holds the name as one packed
+-- TRNAME substitution.
+BattleSources.trainerNames = {
+  messageArchive = "NARC_msgdata_msg",
+  messageBank = 729,
+}
+
+-- src/field_bgm.c::FieldBGM_GetEyesMeetForTrainer and its
+-- sTrainerEncounterMusicParam table: the trainer class selects the eyes-meet
+-- sequence for the Johto and Kanto region variants, and a class outside the
+-- table keeps the source default. Class identities stay symbolic here; the
+-- numeric projection below reuses the pinned class table above.
+local TRAINER_ENCOUNTER_MUSIC = {
+  { "YOUNGSTER", "SEQ_GS_EYE_J_SHOUNEN", "SEQ_GS_EYE_J_SHOUNEN" },
+  { "LASS", "SEQ_GS_EYE_K_SHOUJO", "SEQ_GS_EYE_K_SHOUJO" },
+  { "CAMPER", "SEQ_GS_EYE_J_SHOUNEN", "SEQ_GS_EYE_J_SHOUNEN" },
+  { "PICNICKER", "SEQ_GS_EYE_K_SHOUJO", "SEQ_GS_EYE_K_SHOUJO" },
+  { "BUG_CATCHER", "SEQ_GS_EYE_J_SHOUNEN", "SEQ_GS_EYE_J_SHOUNEN" },
+  { "TWINS", "SEQ_GS_EYE_K_SHOUJO", "SEQ_GS_EYE_K_SHOUJO" },
+  { "HIKER", "SEQ_GS_EYE_K_AYASHII", "SEQ_GS_EYE_K_AYASHII" },
+  { "FISHERMAN", "SEQ_GS_EYE_K_AYASHII", "SEQ_GS_EYE_K_AYASHII" },
+  { "BLACK_BELT", "SEQ_GS_EYE_K_AYASHII", "SEQ_GS_EYE_K_AYASHII" },
+  { "POKEFAN_M", "SEQ_GS_EYE_K_AYASHII", "SEQ_GS_EYE_K_AYASHII" },
+  { "POKEFAN", "SEQ_GS_EYE_J_SHOUJO", "SEQ_GS_EYE_J_SHOUJO" },
+  { "ACE_TRAINER_M", "SEQ_GS_EYE_K_AYASHII", "SEQ_GS_EYE_K_AYASHII" },
+  { "ACE_TRAINER_F", "SEQ_GS_EYE_J_SHOUJO", "SEQ_GS_EYE_J_SHOUJO" },
+  { "BIRD_KEEPER_GS", "SEQ_GS_EYE_J_SHOUNEN", "SEQ_GS_EYE_J_SHOUNEN" },
+  { "JUGGLER", "SEQ_GS_EYE_J_AYASHII", "SEQ_GS_EYE_J_AYASHII" },
+  { "GENTLEMAN", "SEQ_GS_EYE_K_AYASHII", "SEQ_GS_EYE_K_AYASHII" },
+  { "BEAUTY", "SEQ_GS_EYE_J_SHOUJO", "SEQ_GS_EYE_J_SHOUJO" },
+  { "POLICEMAN", "SEQ_GS_EYE_K_SHOUNEN", "SEQ_GS_EYE_K_SHOUNEN" },
+  { "SWIMMER_M", "SEQ_GS_EYE_K_AYASHII", "SEQ_GS_EYE_K_AYASHII" },
+  { "SWIMMER_F", "SEQ_GS_EYE_J_SHOUJO", "SEQ_GS_EYE_J_SHOUJO" },
+  { "SAILOR", "SEQ_GS_EYE_K_AYASHII", "SEQ_GS_EYE_K_AYASHII" },
+  { "KIMONO_GIRL", "SEQ_GS_EYE_MAIKO", "SEQ_GS_EYE_MAIKO" },
+  { "PSYCHIC_M", "SEQ_GS_EYE_J_SHOUNEN", "SEQ_GS_EYE_J_SHOUNEN" },
+  { "GUITARIST", "SEQ_GS_EYE_K_AYASHII", "SEQ_GS_EYE_K_AYASHII" },
+  { "TEAM_ROCKET", "SEQ_GS_EYE_ROCKET", "SEQ_GS_EYE_ROCKET" },
+  { "SKIER", "SEQ_GS_EYE_J_SHOUJO", "SEQ_GS_EYE_J_SHOUJO" },
+  { "SCHOOL_KID_M", "SEQ_GS_EYE_J_SHOUNEN", "SEQ_GS_EYE_J_SHOUNEN" },
+  { "TEAM_ROCKET_F", "SEQ_GS_EYE_ROCKET", "SEQ_GS_EYE_ROCKET" },
+  { "BURGLAR", "SEQ_GS_EYE_J_AYASHII", "SEQ_GS_EYE_J_AYASHII" },
+  { "FIREBREATHER", "SEQ_GS_EYE_K_AYASHII", "SEQ_GS_EYE_K_AYASHII" },
+  { "BIKER", "SEQ_GS_EYE_K_AYASHII", "SEQ_GS_EYE_K_AYASHII" },
+  { "POKE_MANIAC", "SEQ_GS_EYE_J_AYASHII", "SEQ_GS_EYE_J_AYASHII" },
+  { "TEACHER", "SEQ_GS_EYE_J_SHOUJO", "SEQ_GS_EYE_J_SHOUJO" },
+  { "SUPER_NERD", "SEQ_GS_EYE_J_AYASHII", "SEQ_GS_EYE_J_AYASHII" },
+  { "SAGE", "SEQ_GS_EYE_BOUZU", "SEQ_GS_EYE_BOUZU" },
+  { "MEDIUM", "SEQ_GS_EYE_BOUZU", "SEQ_GS_EYE_BOUZU" },
+  { "SCIENTIST_GS", "SEQ_GS_EYE_ROCKET", "SEQ_GS_EYE_J_AYASHII" },
+  { "BOARDER", "SEQ_GS_EYE_K_AYASHII", "SEQ_GS_EYE_K_AYASHII" },
+  { "DOUBLE_TEAM", "SEQ_GS_EYE_K_SHOUNEN", "SEQ_GS_EYE_K_SHOUNEN" },
+  { "YOUNG_COUPLE", "SEQ_GS_EYE_J_SHOUJO", "SEQ_GS_EYE_J_SHOUJO" },
+  { "EXECUTIVE_ARCHER", "SEQ_GS_EYE_ROCKET", "SEQ_GS_EYE_ROCKET" },
+  { "EXECUTIVE_ARIANA", "SEQ_GS_EYE_ROCKET", "SEQ_GS_EYE_ROCKET" },
+  { "EXECUTIVE_PROTON", "SEQ_GS_EYE_ROCKET", "SEQ_GS_EYE_ROCKET" },
+  { "EXECUTIVE_PETREL", "SEQ_GS_EYE_ROCKET", "SEQ_GS_EYE_ROCKET" },
+}
+
+---@type table<integer, { johto: string, kanto: string }>
+BattleSources.trainerEncounterMusic = { default = { johto = "SEQ_GS_EYE_J_SHOUNEN", kanto = "SEQ_GS_EYE_J_SHOUNEN" } }
+
+-- The regions a field map header reports, in the source's own order: the
+-- encounter-music selector indexes the two-variant table above.
+BattleSources.trainerEncounterMusicRegions = { "johto", "kanto" }
+
+do
+  local classNumberByKey = {}
+  for classNumber, key in pairs(BattleSources.trainerClassKeys) do
+    classNumberByKey[key] = classNumber
+  end
+  local byClass = BattleSources.trainerEncounterMusic --[[@as table<integer, table<string, string>>]]
+  for _, row in ipairs(TRAINER_ENCOUNTER_MUSIC) do
+    local classNumber =
+      assert(classNumberByKey[row[1]], "encounter music names a pinned trainer class: " .. tostring(row[1]))
+    byClass[classNumber] = { johto = row[2], kanto = row[3] }
+  end
+end
+
 return BattleSources

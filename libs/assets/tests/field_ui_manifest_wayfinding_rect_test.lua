@@ -26,79 +26,85 @@ local function baseManifest()
     reference = { width = 256, height = 192 },
     assets = {
       ["hgss.dialogue_frame.tiles"] = {
-        image = "assets/generated/field/ui/dialogue-frame-tiles.png",
+        image = "assets/generated/field/ui/dialogue-frame-tiles.g4im",
         width = 144,
         height = 168,
       },
       ["hgss.dialogue_continue_cursor"] = {
-        image = "assets/generated/field/ui/dialogue-continue-cursor.png",
+        image = "assets/generated/field/ui/dialogue-continue-cursor.g4im",
         width = 48,
         height = 320,
       },
-      ["hgss.signpost.tiles"] = { image = "assets/generated/field/ui/signpost-tiles.png", width = 288, height = 16 },
+      ["hgss.signpost.tiles"] = { image = "assets/generated/field/ui/signpost-tiles.g4im", width = 288, height = 16 },
       ["hgss.signpost.wayfinding"] = {
-        image = "assets/generated/field/ui/wayfinding-tiles.png",
+        image = "assets/generated/field/ui/wayfinding-tiles.g4im",
         width = 192,
         height = 64,
       },
-      ["hgss.start_menu.background"] = { image = "assets/generated/field/ui/start-menu.png", width = 256, height = 192 },
+      ["hgss.start_menu.background"] = {
+        image = "assets/generated/field/ui/start-menu.g4im",
+        width = 256,
+        height = 192,
+      },
       ["hgss.start_menu.icons"] = {
-        image = "assets/generated/field/ui/start-menu-icons.png",
+        image = "assets/generated/field/ui/start-menu-icons.g4im",
         width = 352,
         height = 80,
       },
       ["hgss.start_menu.icon_palette"] = {
-        image = "assets/generated/field/ui/start-menu-icon-palette.png",
+        image = "assets/generated/field/ui/start-menu-icon-palette.g4im",
         width = 16,
         height = 2,
       },
       ["hgss.start_menu.chrome_sub"] = {
-        image = "assets/generated/field/ui/start-menu-chrome-sub.png",
+        image = "assets/generated/field/ui/start-menu-chrome-sub.g4im",
         width = 256,
         height = 256,
       },
-      ["hgss.trainer_card.front"] = { image = "assets/generated/field/ui/trainer-card.png", width = 256, height = 192 },
+      ["hgss.trainer_card.front"] = { image = "assets/generated/field/ui/trainer-card.g4im", width = 256, height = 192 },
       ["hgss.naming_screen.base"] = {
-        image = "assets/generated/field/ui/naming-screen-base.png",
+        image = "assets/generated/field/ui/naming-screen-base.g4im",
         width = 256,
         height = 192,
       },
       ["hgss.naming_screen.page_upper"] = {
-        image = "assets/generated/field/ui/naming-screen-page-upper.png",
+        image = "assets/generated/field/ui/naming-screen-page-upper.g4im",
         width = 256,
         height = 112,
       },
       ["hgss.naming_screen.page_lower"] = {
-        image = "assets/generated/field/ui/naming-screen-page-lower.png",
+        image = "assets/generated/field/ui/naming-screen-page-lower.g4im",
         width = 256,
         height = 112,
       },
       ["hgss.naming_screen.page_symbols"] = {
-        image = "assets/generated/field/ui/naming-screen-page-symbols.png",
+        image = "assets/generated/field/ui/naming-screen-page-symbols.g4im",
         width = 256,
         height = 112,
       },
       ["hgss.yes_no_prompt.yes_normal"] = {
-        image = "assets/generated/field/ui/yes-no-prompt-yes-normal.png",
+        image = "assets/generated/field/ui/yes-no-prompt-yes-normal.g4im",
         width = 48,
         height = 32,
       },
       ["hgss.yes_no_prompt.yes_selected"] = {
-        image = "assets/generated/field/ui/yes-no-prompt-yes-selected.png",
+        image = "assets/generated/field/ui/yes-no-prompt-yes-selected.g4im",
         width = 48,
         height = 32,
       },
       ["hgss.yes_no_prompt.no_normal"] = {
-        image = "assets/generated/field/ui/yes-no-prompt-no-normal.png",
+        image = "assets/generated/field/ui/yes-no-prompt-no-normal.g4im",
         width = 48,
         height = 32,
       },
       ["hgss.yes_no_prompt.no_selected"] = {
-        image = "assets/generated/field/ui/yes-no-prompt-no-selected.png",
+        image = "assets/generated/field/ui/yes-no-prompt-no-selected.g4im",
         width = 48,
         height = 32,
       },
+      ["hgss.input_glyphs"] = FieldUiFixture.badgeAsset(),
     },
+    inputGlyphs = FieldUiFixture.badgeSection(),
     dialogueFrames = {
       count = 20,
       frameTiles = frameTiles,
@@ -178,6 +184,7 @@ local function baseManifest()
       },
       interactive = FieldUiFixture.startMenuInteractive(),
       runningShoes = FieldUiFixture.startMenuRunningShoes(),
+      registeredItems = FieldUiFixture.startMenuRegisteredItems(),
       iconTable = (function()
         local rows = {}
         local cell = 0
@@ -281,7 +288,7 @@ function T.final_surface_48x32_is_accepted_under_the_current_schema()
   -- The expected final contract is 48x32 per wayfinding entry.
   manifest.schema = DerivedAssetContract.fieldUi.schema
   manifest.assets["hgss.signpost.wayfinding"] =
-    { image = "assets/generated/field/ui/wayfinding-tiles.png", width = 48, height = 32 }
+    { image = "assets/generated/field/ui/wayfinding-tiles.g4im", width = 48, height = 32 }
   manifest.signposts.types[0].wayfinding[0] = { x = 0, y = 0, width = 48, height = 32 }
   local ok, err = FieldUiAssetCache.validateManifest(manifest)
   Assert.isTrue(ok, "48x32 final surface under the current schema should be accepted")
@@ -292,7 +299,7 @@ function T.old_strip_192x8_is_rejected_under_final_surface_contract()
   local manifest = baseManifest()
   manifest.schema = DerivedAssetContract.fieldUi.schema
   manifest.assets["hgss.signpost.wayfinding"] =
-    { image = "assets/generated/field/ui/wayfinding-tiles.png", width = 192, height = 32 }
+    { image = "assets/generated/field/ui/wayfinding-tiles.g4im", width = 192, height = 32 }
   manifest.signposts.types[0].wayfinding[0] = { x = 0, y = 0, width = 192, height = 8 }
   local ok, err = FieldUiAssetCache.validateManifest(manifest)
   Assert.isFalse(ok, "old 192x8 strip must be rejected under final surface contract")
@@ -315,7 +322,7 @@ function T.final_surface_must_be_inside_atlas_bounds()
   local manifest = baseManifest()
   manifest.schema = DerivedAssetContract.fieldUi.schema
   manifest.assets["hgss.signpost.wayfinding"] =
-    { image = "assets/generated/field/ui/wayfinding-tiles.png", width = 48, height = 32 }
+    { image = "assets/generated/field/ui/wayfinding-tiles.g4im", width = 48, height = 32 }
   manifest.signposts.types[0].wayfinding[0] = { x = 10, y = 10, width = 48, height = 32 }
   local ok, err = FieldUiAssetCache.validateManifest(manifest)
   Assert.isFalse(ok, "wayfinding rect escaping atlas must be rejected")
@@ -327,14 +334,14 @@ function T.final_surface_must_be_exactly_48x32()
   local manifest = baseManifest()
   manifest.schema = DerivedAssetContract.fieldUi.schema
   manifest.assets["hgss.signpost.wayfinding"] =
-    { image = "assets/generated/field/ui/wayfinding-tiles.png", width = 48, height = 32 }
+    { image = "assets/generated/field/ui/wayfinding-tiles.g4im", width = 48, height = 32 }
   manifest.signposts.types[0].wayfinding[0] = { x = 0, y = 0, width = 47, height = 32 }
   local ok, _ = FieldUiAssetCache.validateManifest(manifest)
   Assert.isFalse(ok, "47x32 must be rejected - exactly 48x32 required")
   local manifest2 = baseManifest()
   manifest2.schema = DerivedAssetContract.fieldUi.schema
   manifest2.assets["hgss.signpost.wayfinding"] =
-    { image = "assets/generated/field/ui/wayfinding-tiles.png", width = 48, height = 32 }
+    { image = "assets/generated/field/ui/wayfinding-tiles.g4im", width = 48, height = 32 }
   manifest2.signposts.types[0].wayfinding[0] = { x = 0, y = 0, width = 48, height = 31 }
   local ok2, _ = FieldUiAssetCache.validateManifest(manifest2)
   Assert.isFalse(ok2, "48x31 must be rejected")
@@ -344,7 +351,7 @@ function T.missing_wayfinding_map_is_rejected()
   local manifest = baseManifest()
   manifest.schema = DerivedAssetContract.fieldUi.schema
   manifest.assets["hgss.signpost.wayfinding"] =
-    { image = "assets/generated/field/ui/wayfinding-tiles.png", width = 48, height = 32 }
+    { image = "assets/generated/field/ui/wayfinding-tiles.g4im", width = 48, height = 32 }
   manifest.signposts.types[0].wayfinding = {}
   local ok, err = FieldUiAssetCache.validateManifest(manifest)
   Assert.isFalse(ok)

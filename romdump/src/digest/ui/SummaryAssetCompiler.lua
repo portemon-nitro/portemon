@@ -6,7 +6,7 @@
 -- and memo records. Source member selection and geometry live in
 -- romdump/src/config/SummarySources.lua; this module owns the decode,
 -- rasterization, and the normalized bundle. 2D mechanics reuse
--- G2dDecoder/G2dRasterizer/PngWriter; front-picture pixels resolve
+-- G2dDecoder/G2dRasterizer/RasterEncoder; front-picture pixels resolve
 -- through the existing mon presentation helper and are never repacked
 -- here; species portraits stay in the mon class and are referenced, never
 -- copied. The runtime consumes only the manifest and the generated
@@ -16,7 +16,7 @@
 
 local Errors = require("libs.errors.src.Errors")
 local Hashing = require("romdump.src.digest.Hashing")
-local PngWriter = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
 local HgssArchives = require("romdump.src.config.HgssArchives")
 local ItemSources = require("romdump.src.config.ItemSources")
@@ -80,8 +80,8 @@ local function paletteSlice(colors, bank, role)
   return slice
 end
 
-local function writePng(rendered, path, assets)
-  assets[path] = PngWriter.encode(rendered.width, rendered.height, rendered.pixels)
+local function writeRaster(rendered, path, assets)
+  assets[path] = RasterEncoder.encode(rendered.width, rendered.height, rendered.pixels)
   return { image = path, width = rendered.width, height = rendered.height }
 end
 
@@ -237,10 +237,10 @@ local function compileChromeSequence(charData, paletteColors, cellData, animatio
     if visuals[visualName] ~= nil then
       sourceError(role .. " reuses a frame visual name", { visual = visualName })
     end
-    assets[SummaryCache.assetDir() .. "/" .. visualName .. ".png"] =
-      PngWriter.encode(rendered.width, rendered.height, rendered.pixels)
+    assets[SummaryCache.assetDir() .. "/" .. visualName .. ".g4im"] =
+      RasterEncoder.encode(rendered.width, rendered.height, rendered.pixels)
     local visual = {
-      image = SummaryCache.assetDir() .. "/" .. visualName .. ".png",
+      image = SummaryCache.assetDir() .. "/" .. visualName .. ".g4im",
       width = rendered.width,
       height = rendered.height,
     }
@@ -1152,8 +1152,8 @@ local function compileBackgrounds(archive, dependencies, assets)
         else
           image = rasterizeScreen(charSub, palette.colors, screen, "backdrop-" .. map)
         end
-        local path = SummaryCache.assetDir() .. "/backdrop-" .. map .. ".png"
-        visuals["backdrop" .. map] = writePng(image, path, assets)
+        local path = SummaryCache.assetDir() .. "/backdrop-" .. map .. ".g4im"
+        visuals["backdrop" .. map] = writeRaster(image, path, assets)
       end
     end
   end
@@ -1163,7 +1163,7 @@ local function compileBackgrounds(archive, dependencies, assets)
     "detail-backing"
   )
   local backingImage = rasterizeScreen(charMove, palette.colors, backing, "detail-backing")
-  visuals.detailBacking = writePng(backingImage, SummaryCache.assetDir() .. "/detail-backing.png", assets)
+  visuals.detailBacking = writeRaster(backingImage, SummaryCache.assetDir() .. "/detail-backing.g4im", assets)
   return visuals, palette, charMain, charSub
 end
 
@@ -1188,7 +1188,7 @@ local function compileStamps(archive, charSub, paletteColors, dependencies, asse
     local cropped = { width = stamp.width, height = stamp.height, entries = entries }
     local image = rasterizeScreen(charSub, paletteColors, cropped, "stamp-" .. stamp.member)
     visuals["stamp" .. stamp.member] =
-      writePng(image, SummaryCache.assetDir() .. "/stamp-" .. stamp.member .. ".png", assets)
+      writeRaster(image, SummaryCache.assetDir() .. "/stamp-" .. stamp.member .. ".g4im", assets)
     if stamp.pressed ~= nil then
       local pressedEntries = {}
       for index, entry in ipairs(entries) do
@@ -1200,7 +1200,7 @@ local function compileStamps(archive, charSub, paletteColors, dependencies, asse
       local pressed = { width = stamp.width, height = stamp.height, entries = pressedEntries }
       local pressedImage = rasterizeScreen(charSub, paletteColors, pressed, "stamp-" .. stamp.member .. "-pressed")
       visuals["stamp" .. stamp.member .. "Pressed"] =
-        writePng(pressedImage, SummaryCache.assetDir() .. "/stamp-" .. stamp.member .. "-pressed.png", assets)
+        writeRaster(pressedImage, SummaryCache.assetDir() .. "/stamp-" .. stamp.member .. "-pressed.g4im", assets)
     end
   end
   return visuals
@@ -1239,8 +1239,8 @@ local function compileRibbonArt(sharedArchive, dependencies, assets)
     if opaquePixelCount(image.pixels) == 0 then
       sourceError("ribbon art addresses no visible pixels", { ribbon = entry.key })
     end
-    local path = SummaryCache.assetDir() .. "/ribbon-" .. entry.key .. ".png"
-    visuals[entry.key] = writePng(image, path, assets)
+    local path = SummaryCache.assetDir() .. "/ribbon-" .. entry.key .. ".g4im"
+    visuals[entry.key] = writeRaster(image, path, assets)
   end
   return visuals
 end
@@ -1310,8 +1310,8 @@ local function compileBars(charMain, charSub, palette, assets)
       sourceError("the " .. name .. " full track addresses no visible pixels", { member = memberId })
     end
     local dir = SummaryCache.assetDir()
-    visuals[tileName .. "-empty"] = writePng(emptyTile, dir .. "/" .. tileName .. "-empty.png", assets)
-    visuals[tileName .. "-full"] = writePng(fullTile, dir .. "/" .. tileName .. "-full.png", assets)
+    visuals[tileName .. "-empty"] = writeRaster(emptyTile, dir .. "/" .. tileName .. "-empty.g4im", assets)
+    visuals[tileName .. "-full"] = writeRaster(fullTile, dir .. "/" .. tileName .. "-full.g4im", assets)
     local colors = nil
     if name == "hp" then
       colors = {
@@ -1331,8 +1331,8 @@ local function compileBars(charMain, charSub, palette, assets)
       length = spec.length,
       origin = { x = spec.origin.x, y = spec.origin.y },
       colors = colors,
-      empty = writePng(emptyImage, dir .. "/" .. tileName .. "-track-empty.png", assets),
-      full = writePng(fullImage, dir .. "/" .. tileName .. "-track-full.png", assets),
+      empty = writeRaster(emptyImage, dir .. "/" .. tileName .. "-track-empty.g4im", assets),
+      full = writeRaster(fullImage, dir .. "/" .. tileName .. "-track-full.g4im", assets),
     }
   end
   compileRule("hp", "hp")
@@ -1433,8 +1433,8 @@ local function writeEggVisual(romFs, form, dependencies, assets)
     sourceError("egg art addresses no visible pixels", { form = form })
   end
   dependencies[#dependencies + 1] = { name = "egg:front:" .. form, role = "egg art" }
-  local path = SummaryCache.assetDir() .. "/egg-f" .. form .. ".png"
-  assets[path] = PngWriter.encode(80, 80, rgba)
+  local path = SummaryCache.assetDir() .. "/egg-f" .. form .. ".g4im"
+  assets[path] = RasterEncoder.encode(80, 80, rgba)
   return { image = path, width = 80, height = 80 }
 end
 
@@ -1941,8 +1941,8 @@ local function compileBallIcons(archive, sharedArchive, dependencies, assets, vi
       role
     )
     local name = "ballIcon_" .. itemKey
-    local path = SummaryCache.assetDir() .. "/ball-" .. (itemKey:lower():gsub("_", "-")) .. ".png"
-    assets[path] = PngWriter.encode(rendered.width, rendered.height, rendered.pixels)
+    local path = SummaryCache.assetDir() .. "/ball-" .. (itemKey:lower():gsub("_", "-")) .. ".g4im"
+    assets[path] = RasterEncoder.encode(rendered.width, rendered.height, rendered.pixels)
     local visual = { image = path, width = rendered.width, height = rendered.height }
     if rendered.offset.x ~= 0 or rendered.offset.y ~= 0 then
       visual.offset = { x = rendered.offset.x, y = rendered.offset.y }
@@ -1974,8 +1974,8 @@ local function compileMarkings(archive, sharedArchive, dependencies, assets, vis
       sourceError(role .. " selects a missing animation sequence", { sequence = sequenceNo })
     end
     local rendered = renderChromeFrame(char, palette.colors, cell, sequence, 1, role)
-    local path = SummaryCache.assetDir() .. "/" .. kebabName(name) .. ".png"
-    assets[path] = PngWriter.encode(rendered.width, rendered.height, rendered.pixels)
+    local path = SummaryCache.assetDir() .. "/" .. kebabName(name) .. ".g4im"
+    assets[path] = RasterEncoder.encode(rendered.width, rendered.height, rendered.pixels)
     local visual = { image = path, width = rendered.width, height = rendered.height }
     if rendered.offset.x ~= 0 or rendered.offset.y ~= 0 then
       visual.offset = { x = rendered.offset.x, y = rendered.offset.y }
@@ -2029,9 +2029,9 @@ local function compileLevelPrefix(fontArchive, ink, dependencies, assets)
       end
     end
   end
-  local path = SummaryCache.assetDir() .. "/level-prefix.png"
+  local path = SummaryCache.assetDir() .. "/level-prefix.g4im"
   local width = facts.tiles * 8
-  assets[path] = PngWriter.encode(width, 8, table.concat(out))
+  assets[path] = RasterEncoder.encode(width, 8, table.concat(out))
   return { image = path, width = width, height = 8 }
 end
 

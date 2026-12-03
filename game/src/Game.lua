@@ -67,21 +67,27 @@ function Game:keyreleased(key, scancode)
   end
 end
 
-function Game:gamepadpressed(joystick, button)
+function Game:gamepadpressed(joystick, button, physicalButton)
   if self.state and self.state.gamepadpressed then
-    self.state:gamepadpressed(joystick, button)
+    self.state:gamepadpressed(joystick, button, physicalButton)
   end
 end
 
-function Game:gamepadreleased(joystick, button)
+function Game:gamepadreleased(joystick, button, physicalButton)
   if self.state and self.state.gamepadreleased then
-    self.state:gamepadreleased(joystick, button)
+    self.state:gamepadreleased(joystick, button, physicalButton)
   end
 end
 
 function Game:gamepadaxis(joystick, axis, value)
   if self.state and self.state.gamepadaxis then
     self.state:gamepadaxis(joystick, axis, value)
+  end
+end
+
+function Game:retireGamepadStick(joystick)
+  if self.state and self.state.retireGamepadStick then
+    self.state:retireGamepadStick(joystick)
   end
 end
 
@@ -131,6 +137,23 @@ function Game:focus(focused)
   if self.state and self.state.focus then
     self.state:focus(focused)
   end
+end
+
+-- Presentation policy asks the running game whether its current child owns a
+-- blocking asset-preparation screen. The host forwards the child's optional
+-- query so the launcher never inspects a concrete game composition, and a
+-- child without the query is ordinary gameplay.
+---@return boolean
+function Game:isPreparingAssets()
+  local state = self.state
+  if state == nil then
+    return false
+  end
+  local query = state.isPreparingAssets
+  if type(query) ~= "function" then
+    return false
+  end
+  return query(state) == true
 end
 
 ---@param result table<string, unknown>|nil

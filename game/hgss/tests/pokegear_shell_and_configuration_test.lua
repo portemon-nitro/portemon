@@ -33,7 +33,7 @@ end
 -- requires the dim roles on every validating manifest.
 local function phoneDimSection()
   local section = {
-    panel = visualRef("assets/generated/pokegear/phone-panel.png"),
+    panel = visualRef("assets/generated/pokegear/phone-panel.g4im"),
     foregroundDim = {},
     foregroundDimChoice = {},
     dimShellForeground = {},
@@ -55,7 +55,7 @@ local function phoneDimSection()
     dimSprites[sequence] = {
       frames = {
         {
-          image = "assets/generated/pokegear/phone-sprite-dim-phone-" .. sequence .. "-1.png",
+          image = "assets/generated/pokegear/phone-sprite-dim-phone-" .. sequence .. "-1.g4im",
           width = 16,
           height = 16,
           anchorX = -8,
@@ -77,14 +77,14 @@ end
 ---@return table
 local function fixtureManifest()
   return {
-    schema = "g4-pokegear-assets-v4",
+    schema = "g4-pokegear-assets-v6",
     skins = { 0, 1, 2, 3, 4, 5 },
-    shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.png") },
-    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.png") },
+    shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
+    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
     phone = phoneDimSection(),
-    map = { base = visualRef("assets/generated/pokegear/map-base.png") },
-    fly = { base = visualRef("assets/generated/pokegear/fly-base.png") },
-    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.png") },
+    map = { base = visualRef("assets/generated/pokegear/map-base.g4im") },
+    fly = { base = visualRef("assets/generated/pokegear/fly-base.g4im") },
+    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.g4im") },
     catalog = {
       contacts = {
         { key = "custom.elm", family = "elm", sortWeight = 10 },
@@ -1285,7 +1285,7 @@ end
 function T.tests.shell_prepares_the_active_cards_presentation_images()
   local FieldState = require("game.hgss.src.field.FieldState")
   local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
-  local path = "assets/generated/pokegear/phone-upper-skin-0.png"
+  local path = "assets/generated/pokegear/phone-upper-skin-0.g4im"
   local requested = {}
   local pool = {
     request = function(_, imagePath)
@@ -1358,7 +1358,7 @@ local function skinAwareManifest()
   local function skinVisuals(prefix)
     local visuals = {}
     for skin = 0, 5 do
-      visuals[skin] = visualRef("assets/generated/pokegear/" .. prefix .. "-skin-" .. skin .. ".png")
+      visuals[skin] = visualRef("assets/generated/pokegear/" .. prefix .. "-skin-" .. skin .. ".g4im")
     end
     return visuals
   end
@@ -1374,14 +1374,14 @@ local function skinAwareManifest()
   local sequences = {}
   for _, sequenceId in ipairs({ 1, 2, 3, 4, 5, 6, 7, 8 }) do
     sequences["shell.cursor." .. sequenceId] =
-      cursorSequence("assets/generated/pokegear/shell-cursor-" .. sequenceId .. "-1.png")
+      cursorSequence("assets/generated/pokegear/shell-cursor-" .. sequenceId .. "-1.g4im")
   end
   local skins = {}
   for skin = 0, 5 do
     local map = {}
     for _, sequenceId in ipairs({ 1, 2, 3, 4, 5, 6, 7, 8 }) do
       map["shell.cursor." .. sequenceId] =
-        cursorSequence("assets/generated/pokegear/shell-cursor-skin-" .. skin .. "-" .. sequenceId .. "-1.png")
+        cursorSequence("assets/generated/pokegear/shell-cursor-skin-" .. skin .. "-" .. sequenceId .. "-1.g4im")
     end
     skins[skin] = map
   end
@@ -1410,7 +1410,7 @@ function T.tests.skin_swap_restyles_setup_plan_and_clock_font()
   end
   Assert.equal(
     content().configureForeground,
-    "assets/generated/pokegear/configure-foreground-skin-0.png",
+    "assets/generated/pokegear/configure-foreground-skin-0.g4im",
     "the setup card opens on the saved skin"
   )
   -- Committing a new skin is the ConfigureController CHANGE boundary: one
@@ -1426,34 +1426,34 @@ function T.tests.skin_swap_restyles_setup_plan_and_clock_font()
     local tag = "skin " .. skin
     Assert.equal(
       restyled.configureForeground,
-      "assets/generated/pokegear/configure-foreground-skin-" .. skin .. ".png",
+      "assets/generated/pokegear/configure-foreground-skin-" .. skin .. ".g4im",
       "the setup card follows the committed " .. tag
     )
     Assert.equal(
       restyled.configurePatch,
-      "assets/generated/pokegear/configure-patch-skin-" .. skin .. ".png",
+      "assets/generated/pokegear/configure-patch-skin-" .. skin .. ".g4im",
       "the setup lock patch follows the committed " .. tag
     )
     Assert.equal(
       restyled.shellForeground,
-      "assets/generated/pokegear/shell-foreground-skin-" .. skin .. ".png",
+      "assets/generated/pokegear/shell-foreground-skin-" .. skin .. ".g4im",
       "the strip follows the committed " .. tag
     )
     Assert.equal(
       restyled.shellInformation,
-      "assets/generated/pokegear/shell-information-skin-" .. skin .. ".png",
+      "assets/generated/pokegear/shell-information-skin-" .. skin .. ".g4im",
       "the information plane follows the committed " .. tag
     )
     local digits = assert(restyled.clockSprites, "the plan carries its clock sprites").digits
     Assert.equal(
       digits[1].image,
-      "assets/generated/pokegear/shell-cursor-skin-" .. skin .. "-1-1.png",
+      "assets/generated/pokegear/shell-cursor-skin-" .. skin .. "-1-1.g4im",
       "the clock font follows the committed " .. tag
     )
     local corners = assert(restyled.cursorCorners, "the plan carries its strip corners")[1]
     Assert.equal(
       corners[1].image,
-      "assets/generated/pokegear/shell-cursor-skin-" .. skin .. "-5-1.png",
+      "assets/generated/pokegear/shell-cursor-skin-" .. skin .. "-5-1.g4im",
       "the strip corners follow the committed " .. tag
     )
   end

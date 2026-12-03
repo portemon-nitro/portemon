@@ -6,7 +6,9 @@
 -- once; the battle side delegates to that mechanism instead of a
 -- substitute prompt.
 
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local Assert = require("tests.support.Assert")
+local FakeGraphics = require("tests.support.FakeGraphics")
 local CatalogFixture = require("libs.mons.tests.catalog_fixture")
 local ItemFixture = require("libs.items.tests.item_fixture")
 local Lcrng = require("libs.mons.src.gen4.Lcrng")
@@ -101,7 +103,10 @@ local function screenManifest()
   -- The capture harness binds one launch view, never the global
   -- inventory: the exact backpic and ball behind these rigs stage as
   -- launch entries.
-  local manifest = BattlePresentationManifestFixture.launchView({ "back:PKMN_TRAINER_ETHAN" }, { "ball:POKE_BALL" })
+  local manifest = BattlePresentationManifestFixture.launchView(
+    { "back:PKMN_TRAINER_ETHAN" },
+    { "ball:POKE_BALL", "ball:MASTER_BALL" }
+  )
   manifest.scenes = { { key = "general/plain/day", background = "general", terrain = "plain", time = "day" } }
   return manifest
 end
@@ -312,6 +317,8 @@ local function openCaptureRig(opts)
     text = rig.text,
     windows = rig.windows,
     audio = rig.audio,
+    pokedex = opts.pokedex,
+    registrationAudio = opts.registrationAudio,
   })
   rig.screen = screen
   rig.port = screen:presentationPort()
@@ -409,8 +416,17 @@ local function driveToNicknameQuestion(rig, budget)
     rig.pump(1)
     ackNarration(rig)
     local completion = rig.screen:status().completion
+    -- The native prompt waits for the restored fade: the stage opens
+    -- before the rows do, so hold until the handoff settles and the
+    -- Yes/No rows are actually offered instead of answering behind the
+    -- fade. Initial and final zero are not interchangeable.
     if type(completion) == "table" and completion.stage == "question" then
-      return completion
+      if rig.screen:_captureHandoffSettled() then
+        local childView = rig.screen:_completionChildView(nil)
+        if type(childView) == "table" and type(childView.rows) == "table" and #childView.rows > 0 then
+          return completion
+        end
+      end
     end
   end
   local screen = rig.screen:status()
@@ -424,6 +440,141 @@ local function driveToNicknameQuestion(rig, budget)
       .. tostring(battle.phase)
       .. ")"
   )
+end
+
+-- The nickname question centers the caught specimen at (128,72) over the
+-- restored battle background instead of leaving black battlefield +
+-- question with no mon. Both new and repeat catches enter the same scene
+-- from the hidden foe, and the centered specimen composes behind the
+-- parent's planned dock. Native ReinitMainBgLayers restores the same BG3,
+-- so the background raster stays visible; black was a mistaken premise.
+function T.nickname_question_centers_caught_specimen_over_restored_background()
+  local rig = openCaptureRig({
+    launchId = "launch-centered-specimen",
+    party = { "CHIKORITA", "TOTODILE", "EEVEE", "CHIKORITA", "TOTODILE" },
+    bag = makeBallBag(),
+  })
+  local opening = driveToDecision(rig, 600)
+  local request = assert(opening.request, "the capture battle asks its opening decision")
+  local SessionFixture = require("libs.battle.tests.session_fixture")
+  local options = rig.battle:decisionOptions(request.requestId)
+  local fragment = nil
+  for _, actor in ipairs(options.actors) do
+    for _, choice in ipairs(actor.choices or {}) do
+      if
+        choice.enabled == true
+        and type(choice.choice) == "table"
+        and type(choice.choice.payload) == "table"
+        and choice.choice.payload.item == "MASTER_BALL"
+      then
+        fragment = choice.choice
+      end
+    end
+  end
+  Assert.notNil(fragment, "the opening decision offers the stocked ball")
+  local thrown, throwErr = rig.battle:submit(SessionFixture.replyFor(request, {
+    fragment --[[@as table<string, unknown>]],
+  }))
+  Assert.isTrue(thrown, "the thrown ball is accepted: " .. tostring(throwErr))
+  driveToCommitted(rig, 1200)
+  driveToNicknameQuestion(rig, 1200)
+  local snapshot = rig.screen:_snapshot()
+  local animation = snapshot.sceneAnimation
+  local main = type(animation) == "table" and animation.main or nil
+  local compositor = type(main) == "table" and main.compositor or nil
+  local fade = type(compositor) == "table" and compositor.battlefieldFade or nil
+  local capture = type(compositor) == "table" and compositor.captureFade or nil
+  -- The outgoing/restored fade completes before the prompt appears:
+  -- the question arrives on a settled restored-background specimen scene,
+  -- not mid-fade. Both the BG and the capture-only window/OBJ channels
+  -- release to zero together.
+  Assert.isTrue(type(fade) == "table" and fade.amount == 0, "the nickname prompt arrives after the fade")
+  Assert.isTrue(
+    type(capture) == "table" and capture.amount == 0,
+    "the nickname prompt arrives after the window/OBJ fade"
+  )
+  -- Native ReinitMainBgLayers restores the same battle background from
+  -- its unbaked characters: the snapshot retains the unbaked intro
+  -- raster when the scene stages one, and the renderer falls back to a
+  -- realized static scene drawable otherwise. Either path must paint a
+  -- realized background, never black or a bare image key.
+  local hasRaster = snapshot.backgroundRaster ~= nil
+  local hasSceneDrawable = false
+  local sceneKey = rig.screen._assets:sceneImage()
+  if type(sceneKey) == "string" then
+    local handle = rig.screen._assets:drawable(sceneKey)
+    hasSceneDrawable = handle ~= nil
+  end
+  Assert.isTrue(hasRaster or hasSceneDrawable, "the reinitialized BG3 stays visible through the specimen scene")
+  Assert.isTrue(snapshot.nicknameScene == true, "the specimen scene replaces the battle main")
+  -- The retired opening still states its visibility facts: the renderer
+  -- draws the specimen scene without old trainers or HUD gauges.
+  rig.screen:draw({ graphics = FakeGraphics.new({}) })
+  Assert.isTrue(rig.screen._mode ~= "failed", "the specimen scene renders: " .. tostring(rig.screen._error))
+  if hasRaster and rig.screen._scene:hasIntro() then
+    local introPixels = rig.screen._scene:introRaster()
+    Assert.equal(
+      snapshot.backgroundRaster.pixels,
+      introPixels.pixels,
+      "the real capture restores the unbaked background"
+    )
+  end
+  Assert.equal(snapshot.bgScroll.x, 0, "the real capture resets its BG scroll X")
+  Assert.equal(snapshot.bgScroll.y, 0, "the real capture resets its BG scroll Y")
+  -- Scene replacement: exactly one visible specimen owns the main
+  -- scene; the old player, donor foe, shadows, and HUD retire with
+  -- the battle main instead of lingering behind the question.
+  local visible = {}
+  for _, battler in ipairs(snapshot.battlers) do
+    if
+      type(battler) == "table"
+      and battler.visible == true
+      and battler.dontDraw ~= true
+      and battler.vanished ~= true
+    then
+      visible[#visible + 1] = battler
+    end
+  end
+  Assert.equal(#visible, 1, "the nickname scene shows exactly one main-scene picture")
+  Assert.equal(#snapshot.effectInstances, 0, "the specimen scene carries no battle effects")
+  Assert.equal(#snapshot.moveParticleSystems, 0, "the specimen scene carries no move particles")
+  Assert.equal(#snapshot.ballParticleSystems, 0, "the specimen scene carries no ball particles")
+  Assert.equal(#snapshot.encounterParticleSystems, 0, "the specimen scene carries no encounter particles")
+  local specimen = nil
+  for _, battler in ipairs(snapshot.battlers) do
+    if
+      type(battler) == "table"
+      and battler.side ~= 1
+      and battler.visible == true
+      and type(battler.portraitSelector) == "string"
+    then
+      specimen = battler
+      break
+    end
+  end
+  Assert.notNil(specimen, "the nickname scene shows the centered caught specimen")
+  assert(specimen ~= nil, "the centered specimen exists")
+  Assert.isTrue(specimen.hudVisible == false, "the specimen carries no health box")
+  Assert.isTrue(specimen.affineMode == nil, "the specimen stands unscaled")
+  Assert.isTrue(specimen.shadowVisible == false, "the specimen disables its battle shadow")
+  Assert.isTrue((specimen.shadowSize or 0) == 0, "the specimen carries no shadow size")
+  Assert.isTrue((specimen.shadowHeight or 0) == 0, "the specimen carries no shadow lift")
+  Assert.isTrue(specimen.paletteFade == nil, "the specimen carries no battle tint")
+  for _, battler in ipairs(snapshot.battlers) do
+    if type(battler) == "table" and battler ~= specimen and battler.visible == true then
+      error("the nickname scene retains a stale battle picture", 0)
+    end
+    if type(battler) == "table" and battler.side == 1 and battler.hudVisible ~= false then
+      error("the old player HUD survives into the nickname scene", 0)
+    end
+  end
+  local BattleScene = require("libs.hgss.src.presentation.BattleScene")
+  local row = BattleScene.slotRow(specimen, nil, rig.screen._manifest.battlefield.slots)
+  local sourceHeight = type(specimen.sourceHeight) == "number" and specimen.sourceHeight or 0
+  Assert.equal(row.settledX + (specimen.entryDx or 0), 128, "the specimen centers at native x=128")
+  Assert.equal(row.settledY + sourceHeight + (specimen.entryDy or 0), 72, "the specimen centers at native y=72")
+  rig.battle:dispose()
+  rig.screen:dispose()
 end
 
 -- A caught mon keeps its exact identity through the native nickname
@@ -526,6 +677,73 @@ function T.caught_mon_keeps_typed_nickname_through_save_and_reload()
   rig.screen:dispose()
 end
 
+-- Retail seals an empty naming submit as noInput: the committed catch
+-- keeps its default species name with no error and no extra message,
+-- exactly like declining at the Yes/No question for a party catch.
+-- (src/battle/battle_command.c STATE_GET_POKEMON_WAIT_FOR_NAMING_SCREEN
+-- checks noInput; src/naming_screen.c NamingScreen_SetDefaultName sets
+-- noInput for an empty pokemon entry.)
+function T.empty_naming_submit_keeps_default_name_without_error()
+  local rig = openCaptureRig({
+    launchId = "launch-empty-nickname",
+    party = { "CHIKORITA", "TOTODILE", "EEVEE", "CHIKORITA", "TOTODILE" },
+    bag = makeBallBag(),
+  })
+  local opening = driveToDecision(rig, 600)
+  local request = assert(opening.request, "the capture battle asks its opening decision")
+  local SessionFixture = require("libs.battle.tests.session_fixture")
+  local options = rig.battle:decisionOptions(request.requestId)
+  local fragment = nil
+  for _, actor in ipairs(options.actors) do
+    for _, choice in ipairs(actor.choices or {}) do
+      if
+        choice.enabled == true
+        and type(choice.choice) == "table"
+        and type(choice.choice.payload) == "table"
+        and choice.choice.payload.item == "MASTER_BALL"
+      then
+        fragment = choice.choice
+      end
+    end
+  end
+  Assert.notNil(fragment, "the opening decision offers the stocked ball")
+  local thrown, throwErr = rig.battle:submit(SessionFixture.replyFor(request, {
+    fragment --[[@as table<string, unknown>]],
+  }))
+  Assert.isTrue(thrown, "the thrown ball is accepted: " .. tostring(throwErr))
+  driveToCommitted(rig, 1200)
+  driveToNicknameQuestion(rig, 1200)
+  rig.screen:input({ { type = "confirm" } })
+  rig.pump(3)
+  local naming = rig.screen:status().completion
+  Assert.notNil(naming, "answering yes keeps the completion open")
+  assert(naming ~= nil, "the naming stage reports itself")
+  Assert.equal(naming.stage, "naming", "answering yes opens the native naming lane")
+  -- OK with no typed text: the source noInput path keeps the default.
+  rig.screen:input({ { type = "name_control", id = "ok" } })
+  for _ = 1, 600 do
+    rig.pump(1)
+    ackNarration(rig)
+    if rig.battle:status().phase == "complete" then
+      break
+    end
+  end
+  Assert.equal(rig.battle:status().phase, "complete", "the empty submit still returns to the field")
+  Assert.isNil(rig.battle:status().completionError, "the empty submit raises no rename error")
+  Assert.isNil(rig.screen:status().completion, "the empty submit consumes its completion")
+  local stored = rig.party:partyMon(5)
+  Assert.equal(stored.species, "EEVEE", "the appended mon keeps its caught species")
+  Assert.isNil(stored.nickname, "the empty submit stages no explicit nickname")
+  local Mon = require("libs.mons.src.Mon")
+  Assert.equal(
+    Mon.displayName(stored, CatalogFixture.makeCatalog()),
+    "EEVEE",
+    "the empty submit keeps the default species name"
+  )
+  rig.battle:dispose()
+  rig.screen:dispose()
+end
+
 function T.declined_full_party_catch_shows_the_saved_pc_transfer_message()
   local rig = openCaptureRig({
     launchId = "launch-declined-pc-transfer",
@@ -568,6 +786,69 @@ function T.declined_full_party_catch_shows_the_saved_pc_transfer_message()
   end
   Assert.equal(rig.battle:status().phase, "complete", "the transfer wait auto-advances before field return")
   Assert.isTrue(rig.screen:_portLeave({}), "the source transfer line releases the battle without acknowledgment")
+  rig.battle:dispose()
+  rig.screen:dispose()
+end
+
+-- A named full-party catch announces the same saved PC transfer line the
+-- source shows inside its naming screen: the shared renderer has no
+-- battle-message lane, so the sealed name carries the destination box
+-- after the seal instead of leaving it unsaid.
+function T.named_full_party_catch_announces_the_saved_pc_transfer()
+  local rig = openCaptureRig({
+    launchId = "launch-named-pc-transfer",
+    party = { "CHIKORITA", "TOTODILE", "EEVEE", "CHIKORITA", "TOTODILE", "EEVEE" },
+    bag = makeBallBag(),
+    metBill = false,
+  })
+  local opening = driveToDecision(rig, 600)
+  local request = assert(opening.request, "the transfer battle opens its item decision")
+  local SessionFixture = require("libs.battle.tests.session_fixture")
+  local options = assert(rig.battle:decisionOptions(request.requestId), "the item decision carries choices")
+  local ball = nil
+  for _, actor in ipairs(options.actors) do
+    for _, choice in ipairs(actor.choices or {}) do
+      local payload = type(choice.choice) == "table" and choice.choice.payload or nil
+      if choice.enabled == true and type(payload) == "table" and payload.item == "MASTER_BALL" then
+        ball = choice.choice
+      end
+    end
+  end
+  Assert.notNil(ball, "the named transfer test can catch with its stocked ball")
+  local ballChoice = assert(ball, "the stocked ball choice exists")
+  local caught, catchErr = rig.battle:submit(SessionFixture.replyFor(request, { ballChoice }))
+  Assert.isTrue(caught, "the capture is accepted: " .. tostring(catchErr))
+  driveToCommitted(rig, 1200)
+  driveToNicknameQuestion(rig, 1200)
+  rig.screen:input({ { type = "confirm" } })
+  rig.pump(3)
+  Assert.equal(rig.screen:status().completion.stage, "naming", "answering yes opens the naming lane")
+  rig.screen:input({ { type = "text", text = "AB" } })
+  rig.pump(1)
+  rig.screen:input({ { type = "name_control", id = "ok" } })
+  rig.pump(120)
+  local message = rig.screen:view().message
+  Assert.isTrue(
+    message:find("PC", 1, true) ~= nil,
+    "the named box catch announces the PC transfer after its seal"
+  )
+  Assert.isTrue(
+    message:find(rig.party:boxMetadata(0).name, 1, true) ~= nil,
+    "the named transfer names the destination box"
+  )
+  for _ = 1, 600 do
+    if rig.battle:status().phase == "complete" then
+      break
+    end
+    rig.pump(1)
+    ackNarration(rig)
+  end
+  Assert.equal(rig.battle:status().phase, "complete", "the named transfer returns to the field")
+  local stored = rig.party:boxMon(
+    rig.battle:status().outcomeReceipt.placements[1].box,
+    rig.battle:status().outcomeReceipt.placements[1].slot
+  )
+  Assert.equal(stored.nickname, "AB", "the boxed mon keeps its typed nickname")
   rig.battle:dispose()
   rig.screen:dispose()
 end
@@ -778,19 +1059,16 @@ function T.declined_nickname_keeps_default_name_and_finished_battle()
   local caughtPersonality = caught.personality
   local foe = makeFoe("EEVEE", 4, 0xDEC11E02)
   local launchId = "launch-declined-nickname"
-  local scenario = ScenarioFactory.fromEncounter(
-    { attemptId = launchId .. "-attempt", mon = foe },
-    {
-      party = party,
-      player = {
-        trainerId = 99,
-        trainerName = "MINT",
-        language = "french",
-        trainerClassKey = "PKMN_TRAINER_ETHAN",
-        metBill = false,
-      },
-    }
-  )
+  local scenario = ScenarioFactory.fromEncounter({ attemptId = launchId .. "-attempt", mon = foe }, {
+    party = party,
+    player = {
+      trainerId = 99,
+      trainerName = "MINT",
+      language = "french",
+      trainerClassKey = "PKMN_TRAINER_ETHAN",
+      metBill = false,
+    },
+  })
   local record = { enters = 0, packets = {}, leaves = 0, disposed = 0, opened = {}, answered = {} }
   local battle = BattleRuntime.new({
     request = {
@@ -862,13 +1140,10 @@ function T.stale_revision_before_rename_keeps_committed_mon()
   local caught = factory:createNormal(CatalogFixture.normalRequest({ species = "EEVEE", level = 4 }))
   local foe = makeFoe("EEVEE", 4, 0x57A1E002)
   local launchId = "launch-stale-rename"
-  local scenario = ScenarioFactory.fromEncounter(
-    { attemptId = launchId .. "-attempt", mon = foe },
-    {
-      party = party,
-      player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN" },
-    }
-  )
+  local scenario = ScenarioFactory.fromEncounter({ attemptId = launchId .. "-attempt", mon = foe }, {
+    party = party,
+    player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN" },
+  })
   local record = { enters = 0, packets = {}, leaves = 0, disposed = 0, opened = {}, answered = {} }
   local port = decliningPort(record)
   -- The port answers with a typed name instead of a decline so the stale
@@ -948,7 +1223,7 @@ function T.versioned_species_replay_the_capture_naming_and_storage_flow(context)
     context:skip("the versioned capture flow needs a ready user-owned dump with a derived cache")
   end
   for _, versionId in ipairs(versions) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     local root = MonCache.loadCatalog(cacheFs)
     Assert.equal(root.version.id, versionId, "the owned catalog names its own version, never a shared fallback")
     local items = ItemCatalog.new(ItemCache.loadCatalog(cacheFs))
@@ -1028,6 +1303,184 @@ function T.versioned_species_replay_the_capture_naming_and_storage_flow(context)
     rig.battle:dispose()
     rig.screen:dispose()
   end
+end
+
+-- A genuine first catch runs the whole ordinary card lifetime through the
+-- real battle screen: the card opens with its banner bank at zero, the cry
+-- plays once with its fixed pattern, an A dismissal makes no select sound,
+-- the departure slides the picture exactly twenty steps to the centered
+-- pose with the sprites hidden under a black terminal cover, the screen
+-- releases the card exactly once before the nickname question, and the
+-- restored scene keeps the same centered specimen while the question waits
+-- for its incoming fade before accepting an answer.
+function T.first_catch_card_runs_ordinary_lifetime_into_a_gated_nickname_prompt()
+  local PokedexKnowledge = require("libs.hgss.src.mons.PokedexKnowledge")
+  local PokedexDexFixture = require("libs.hgss.tests.mons.pokedex_dex_fixture")
+  local dex = PokedexKnowledge.new(PokedexDexFixture.refsForSpecies({ "CHIKORITA", "TOTODILE", "EEVEE" }))
+  Assert.isFalse(dex:isCaught("EEVEE"), "setup: the driven catch is a genuine first catch")
+
+  local selectCalls = 0
+  local cryCalls = {}
+  local registrationAudio = {}
+  function registrationAudio.playCry(species, pattern, form)
+    cryCalls[#cryCalls + 1] = { species = species, pattern = pattern, form = form }
+    return true
+  end
+  function registrationAudio.isCryFinished()
+    return true
+  end
+  function registrationAudio.select()
+    selectCalls = selectCalls + 1
+    return true
+  end
+
+  local releases = 0
+  local pokedex = {}
+  local lease = {}
+  function lease:prepare(_demand)
+    return {
+      kind = "ready",
+      key = "card",
+      assets = {
+        messages = { registrationAnnouncement = "GOTCHA EEVEE" },
+        renderer = {
+          drawRegistration = function() end,
+        },
+        animations = {},
+        chrome = {},
+        pictures = {},
+        icons = {},
+      },
+    }
+  end
+  function lease:release()
+    releases = releases + 1
+  end
+  function pokedex:acquire(_options)
+    return lease
+  end
+  function pokedex:typesFor(_species, _form)
+    return { "normal" }
+  end
+
+  local rig = openCaptureRig({
+    launchId = "launch-first-catch-card-lifetime",
+    party = { "CHIKORITA", "TOTODILE", "EEVEE", "CHIKORITA", "TOTODILE" },
+    bag = makeBallBag(),
+    foeSpecies = "EEVEE",
+    foeLevel = 3,
+    dex = dex,
+    pokedex = pokedex,
+    registrationAudio = registrationAudio,
+  })
+  local SessionFixture = require("libs.battle.tests.session_fixture")
+  local opening = driveToDecision(rig, 600)
+  local request = assert(opening.request, "the capture battle asks its opening decision")
+  local options = rig.battle:decisionOptions(request.requestId)
+  local fragment = nil
+  for _, actor in ipairs(options.actors) do
+    for _, choice in ipairs(actor.choices or {}) do
+      local payload = type(choice.choice) == "table" and choice.choice.payload or nil
+      if choice.enabled == true and type(payload) == "table" and payload.item == "MASTER_BALL" then
+        fragment = choice.choice
+      end
+    end
+  end
+  Assert.notNil(fragment, "the opening decision offers the stocked ball")
+  local thrown, throwErr = rig.battle:submit(SessionFixture.replyFor(request, { fragment }))
+  Assert.isTrue(thrown, "the thrown ball is accepted: " .. tostring(throwErr))
+
+  local function fadeAmount()
+    local snapshot = rig.screen:_snapshot()
+    local animation = snapshot.sceneAnimation
+    local main = type(animation) == "table" and animation.main or nil
+    local compositor = type(main) == "table" and main.compositor or nil
+    local fade = type(compositor) == "table" and compositor.battlefieldFade or nil
+    if type(fade) == "table" and type(fade.amount) == "number" then
+      return fade.amount
+    end
+    return nil
+  end
+
+  local bannerAtOpen = nil
+  local moves = {}
+  local terminal = nil
+  local questionSeen = false
+  for _ = 1, 4000 do
+    rig.pump(1)
+    ackNarration(rig)
+    local child = rig.screen._registrationChild
+    if child ~= nil then
+      if bannerAtOpen == nil then
+        bannerAtOpen = child:view().banner
+      end
+      if child:status().acceptsDismissal == true then
+        rig.screen:input({ { type = "confirm" } })
+      end
+      if child:status().phase == "departure" then
+        moves[#moves + 1] = child:view().pictureX
+      end
+      if child:status().complete == true and terminal == nil then
+        local view = child:view()
+        terminal = {
+          pictureX = view.pictureX,
+          spritesHidden = view.spritesHidden,
+          paletteFade = view.paletteFade,
+        }
+      end
+    end
+    local completion = rig.screen:status().completion
+    if type(completion) == "table" and completion.stage == "question" then
+      questionSeen = true
+      break
+    end
+    if rig.battle:status().phase == "failed" then
+      error("the capture battle failed: " .. tostring(rig.battle:status().error), 0)
+    end
+  end
+  Assert.isTrue(questionSeen, "the first catch reaches its nickname question")
+  Assert.notNil(bannerAtOpen, "the capture opens its registration card")
+  Assert.equal(bannerAtOpen, 0, "the card opens with its banner bank at zero")
+  Assert.equal(#cryCalls, 1, "the card cry plays exactly once")
+  Assert.equal(cryCalls[1].species, "EEVEE", "the card cry names the captured species")
+  Assert.equal(cryCalls[1].pattern, 14, "the card cry always uses its fixed pattern")
+  Assert.equal(cryCalls[1].form, 0, "the card cry always uses the base form")
+  Assert.equal(selectCalls, 0, "an A dismissal makes no select sound")
+  Assert.equal(#moves, 20, "the ordinary departure moves exactly twenty source steps")
+  for index, value in ipairs(moves) do
+    Assert.equal(value, 48 + 4 * (index - 1), "departure step " .. tostring(index) .. " keeps the source pace")
+  end
+  terminal = assert(terminal, "the dismissed card freezes its terminal exit")
+  Assert.equal(terminal.pictureX, 128, "the completed card keeps the centered picture")
+  Assert.isTrue(terminal.spritesHidden == true, "the completed card keeps its sprites hidden")
+  Assert.equal(terminal.paletteFade, 16, "the completed card holds its terminal cover")
+  local receipt = assert(rig.battle:status().outcomeReceipt, "completion carries its commit receipt")
+  Assert.isTrue(receipt.committed, "the capture batch commits")
+  Assert.equal(#receipt.placements, 1, "the capture reports its single placement")
+  Assert.equal(receipt.placements[1].destination, "party", "a fitting capture stays in the party")
+  Assert.equal(receipt.placements[1].partySlot, 5, "the fifth slot holds the newcomer")
+  Assert.isTrue(dex:isCaught("EEVEE"), "the capture registers caught knowledge")
+  local stored = rig.party:partyMon(5)
+  Assert.equal(stored.species, "EEVEE", "the appended mon keeps its caught species")
+  Assert.isNil(rig.screen._registrationChild, "the card retires before the nickname prompt paints")
+  Assert.equal(releases, 1, "the handoff releases the card lease exactly once")
+  Assert.equal(fadeAmount(), 16, "the nickname scene starts from the black battlefield")
+  for _ = 1, 5 do
+    rig.pump(1)
+  end
+  Assert.isTrue((fadeAmount() or 16) < 16, "the restored scene fades back in after the card retires")
+  rig.screen:input({ { type = "confirm" } })
+  rig.pump(3)
+  local completion = rig.screen:status().completion
+  Assert.notNil(completion, "the nickname decision stays open")
+  assert(completion ~= nil, "the nickname decision stays open")
+  Assert.equal(
+    completion.stage,
+    "question",
+    "the nickname question waits for its restored fade before accepting an answer"
+  )
+  rig.battle:dispose()
+  rig.screen:dispose()
 end
 
 return {

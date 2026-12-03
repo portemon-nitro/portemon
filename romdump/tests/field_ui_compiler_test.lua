@@ -2,9 +2,9 @@
 -- source archives: every decode path (char/screen/palette/cell/animation)
 -- runs against hand-built members, malformed source and generated metadata
 -- are rejected at the owning layer, and the publication matrix (stage write
--- failure, stage validation failure, first/second publish rename failure)
--- reuses ArtifactPublisher through a FakeCache so the previous ready class
--- stays readable and the marker never claims an incomplete class.
+-- failure, stage validation failure) stages through a prepared artifact over a
+-- FakeCache so the previous ready class stays readable and the marker never
+-- claims an incomplete class.
 
 local Assert = require("tests.support.Assert")
 local Errors = require("libs.errors.src.Errors")
@@ -21,6 +21,7 @@ local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
 local FieldMessageBank = require("romdump.src.digest.ui.FieldMessageBank")
 local G2dBankFixture = require("tests.support.G2dBankFixture")
+local ResidentArtifactFixture = require("tests.support.ResidentArtifactFixture")
 
 local cellBank, animBank = G2dBankFixture.cellBank, G2dBankFixture.animBank
 
@@ -518,6 +519,23 @@ local function fixture(opts)
     prompt[member + 1] = screenDataWH(48, 32, entries)
   end
 
+  -- The synthetic bag archive behind the badge producer: the tab sprite
+  -- char (member 51, 302 4bpp tiles so the A/B badge tiles decode) and its
+  -- palette (member 47, nine 16-color banks so bank 8 resolves). Members
+  -- are zero-based; the Lua table holds member id + 1.
+  local bag = {}
+  for i = 1, 52 do
+    bag[i] = string.rep("\0", 4)
+  end
+  do
+    local colors = {}
+    for i = 1, 144 do
+      colors[i] = (i * 211) % 0x7FFF
+    end
+    bag[48] = paletteData(colors)
+  end
+  bag[52] = charData(302, 7)
+
   -- The synthetic options archive: the curated member selection the
   -- producer compiles (palettes 0/1 with the MAIN base palette 2 and the
   -- SUB base palette 3, chars 4/5/6 with the MAIN base char 7 and the SUB
@@ -725,6 +743,8 @@ local function fixture(opts)
       members = namein
     elseif alias == "touch_subwindow" then
       members = prompt
+    elseif alias == "bag_ui" then
+      members = bag
     elseif alias == "NARC_a_0_7_2" then
       members = options
     elseif alias == "NARC_data_resdat" then
@@ -769,6 +789,13 @@ local function fixture(opts)
       path = "a/9/9/9",
       symbol = "NARC_a_9_9_9",
       alias = "touch_subwindow",
+    },
+    bag_ui = {
+      fileId = 19,
+      narcId = 15,
+      path = "a/0/1/5",
+      symbol = "NARC_a_0_1_5",
+      alias = "bag_ui",
     },
     NARC_a_0_7_2 = {
       fileId = 16,
@@ -815,6 +842,9 @@ local function fixture(opts)
       if fileId == 15 then
         return narcFile("touch_subwindow")
       end
+      if fileId == 19 then
+        return narcFile("bag_ui")
+      end
       if fileId == 16 then
         return narcFile("NARC_a_0_7_2")
       end
@@ -860,9 +890,14 @@ function T.compiles_the_manifest_and_all_assets()
   )
   Assert.isNil(bundle.manifest.signposts.types[2].wayfinding, "type 2 has no map graphic")
   Assert.isNil(bundle.manifest.startMenu.slots, "the normal selector publishes no synthetic slot grid")
-  for path, bytes in pairs(bundle.assets) do
+  for path, asset in pairs(bundle.assets) do
     Assert.isTrue(path:find("^assets/generated/field/ui/") ~= nil)
-    Assert.isTrue(#bytes > 0)
+    if type(asset) == "table" then
+      Assert.isTrue(asset.width > 0 and asset.height > 0, "a deferred image carries positive dimensions")
+      Assert.equal(#asset.pixels, asset.width * asset.height * 4, "a deferred image carries complete RGBA rows")
+    else
+      Assert.isTrue(#asset > 0)
+    end
   end
   Assert.isTrue(FieldUiAssetCache.validateManifest(bundle.manifest))
   Assert.notNil(bundle.manifest.assets[FieldUiAssetCache.ASSET.NAMING_SCREEN_POKEMON_GENDER_MALE])
@@ -873,7 +908,7 @@ end
 -- The normal naming chrome compiles from the producer-selected members: one
 -- opaque 256x192 base and three 256x112 page overlays keyed upper, lower,
 -- and symbols at the canonical y=80 placement, every image indexed by its
--- semantic asset id with PNG bytes matching the declared dimensions.
+-- semantic asset id with raster bytes matching the declared dimensions.
 function T.naming_chrome_compiles_the_normal_base_and_pages()
   local romFs, sha1, hashLua = fixture()
   local bundle = assert(compileWithTestConfig(romFs, sha1, hashLua))
@@ -898,8 +933,8 @@ function T.naming_chrome_compiles_the_normal_base_and_pages()
   for key, assetId in pairs(expectedPages) do
     local entry = assert(bundle.manifest.assets[assetId], "the " .. key .. " page asset is indexed")
     local width, height = PngReader.rgba(assert(bundle.assets[entry.image]))
-    Assert.equal(width, entry.width, key .. " png width")
-    Assert.equal(height, entry.height, key .. " png height")
+    Assert.equal(width, entry.width, key .. " raster width")
+    Assert.equal(height, entry.height, key .. " raster height")
   end
   local baseEntry = assert(bundle.manifest.assets[naming.base.asset], "the naming base asset is indexed")
   local baseWidth, baseHeight = PngReader.rgba(assert(bundle.assets[baseEntry.image]))
@@ -996,12 +1031,12 @@ function T.compilation_is_deterministic()
   local b = assert(compileWithTestConfig(romFs, sha1, hashLua))
   Assert.equal(a.marker, b.marker)
   Assert.equal(LuaWriter.encode(a.manifest), LuaWriter.encode(b.manifest))
-  for path, bytes in pairs(a.assets) do
-    Assert.equal(bytes, b.assets[path])
+  for path, asset in pairs(a.assets) do
+    Assert.deepEqual(asset, b.assets[path])
   end
 end
 
--- The manifest asset entries must describe the actual PNGs: pixel value v
+-- The manifest asset entries must describe the actual rasters: pixel value v
 -- maps to palette color v (the fixture's frame tiles carry value 1, which is
 -- the fixture's second palette color 0x736 = (8,206,181), not the first
 -- 0x39B), every tile value the fixture emits is covered by the 16-color
@@ -1671,7 +1706,9 @@ function T.writer_commits_marker_last_and_reads_back()
   local romFs, sha1, hashLua = fixture()
   local bundle = assert(compileWithTestConfig(romFs, sha1, hashLua))
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
-  FieldUiCacheWriter.write(cache, bundle)
+  ResidentArtifactFixture.publish(cache, "field-ui", "global", function(artifact)
+    return FieldUiCacheWriter.stage(artifact, bundle)
+  end)
   Assert.isTrue(FieldUiAssetCache.isReady(cache, bundle.marker))
   Assert.isFalse(FieldUiAssetCache.isReady(cache, bundle.marker .. "-stale"))
   local manifest = assert(cache:loadLua(FieldUiAssetCache.manifestPath()))
@@ -1683,10 +1720,12 @@ function T.failed_rebuild_preserves_the_previous_class()
   local first = assert(compileWithTestConfig(romFs, sha1, hashLua))
   local backend = FakeCache.new()
   local cache = CacheFs.forVersion("heartgold", backend)
-  FieldUiCacheWriter.write(cache, first)
+  ResidentArtifactFixture.publish(cache, "field-ui", "global", function(artifact)
+    return FieldUiCacheWriter.stage(artifact, first)
+  end)
   local originalWrite = backend.write
   backend.write = function(self, path, data)
-    if path:find("start-menu.png", 1, true) then
+    if path:find("start-menu.g4im", 1, true) then
       error("injected")
     end
     return originalWrite(self, path, data)
@@ -1694,13 +1733,17 @@ function T.failed_rebuild_preserves_the_previous_class()
   local second = assert(compileWithTestConfig(romFs, sha1, hashLua))
   second.marker = FieldUiAssetCache.marker(sha1, "new-dep-hash")
   Assert.throws(function()
-    FieldUiCacheWriter.write(cache, second)
+    ResidentArtifactFixture.publish(cache, "field-ui", "global", function(artifact)
+      return FieldUiCacheWriter.stage(artifact, second)
+    end)
   end)
   Assert.isTrue(FieldUiAssetCache.isReady(cache, first.marker), "the previous class remains ready")
   Assert.equal(cache:read(FieldUiAssetCache.markerPath()), first.marker, "no new marker leaked")
   Assert.isNil(backend:getInfo("staging/heartgold/field-ui"), "the stage is cleaned on failure")
   backend.write = originalWrite
-  FieldUiCacheWriter.write(cache, second)
+  ResidentArtifactFixture.publish(cache, "field-ui", "global", function(artifact)
+    return FieldUiCacheWriter.stage(artifact, second)
+  end)
   Assert.isTrue(FieldUiAssetCache.isReady(cache, second.marker), "a retry publishes the new class")
 end
 
@@ -1710,68 +1753,18 @@ function T.stage_validation_failure_is_typed_and_preserves_the_previous_class()
   local romFs, sha1, hashLua = fixture()
   local first = assert(compileWithTestConfig(romFs, sha1, hashLua))
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
-  FieldUiCacheWriter.write(cache, first)
+  ResidentArtifactFixture.publish(cache, "field-ui", "global", function(artifact)
+    return FieldUiCacheWriter.stage(artifact, first)
+  end)
   local second = assert(compileWithTestConfig(romFs, sha1, hashLua))
   second.manifest.namingScreen.playerSubjects.female.anchor = nil
   second.marker = FieldUiAssetCache.marker(sha1, "new-dep-hash")
   Assert.throws(function()
-    FieldUiCacheWriter.write(cache, second)
+    ResidentArtifactFixture.publish(cache, "field-ui", "global", function(artifact)
+      return FieldUiCacheWriter.stage(artifact, second)
+    end)
   end)
   Assert.isTrue(FieldUiAssetCache.isReady(cache, first.marker), "the previous class remains ready")
-  Assert.equal(cache:read(FieldUiAssetCache.markerPath()), first.marker)
-end
-
--- A first publish rename failure (moving the live asset root aside) rolls
--- back and keeps the old class readable.
-function T.first_publish_rename_failure_rolls_back()
-  local romFs, sha1, hashLua = fixture()
-  local first = assert(compileWithTestConfig(romFs, sha1, hashLua))
-  local backend = FakeCache.new()
-  local cache = CacheFs.forVersion("heartgold", backend)
-  FieldUiCacheWriter.write(cache, first)
-  local originalReplace = backend.replace
-  local calls = 0
-  backend.replace = function(self, source, destination)
-    calls = calls + 1
-    if calls == 1 then
-      error("injected rename failure")
-    end
-    return originalReplace(self, source, destination)
-  end
-  local second = assert(compileWithTestConfig(romFs, sha1, hashLua))
-  second.marker = FieldUiAssetCache.marker(sha1, "new-dep-hash")
-  Assert.throws(function()
-    FieldUiCacheWriter.write(cache, second)
-  end)
-  backend.replace = originalReplace
-  Assert.isTrue(FieldUiAssetCache.isReady(cache, first.marker), "the previous class remains ready after rollback")
-  Assert.equal(cache:read(FieldUiAssetCache.markerPath()), first.marker)
-end
-
--- A second publish rename failure (moving the data root into place after the
--- asset root landed) must also roll back the first move.
-function T.second_publish_rename_failure_rolls_back_both_roots()
-  local romFs, sha1, hashLua = fixture()
-  local first = assert(compileWithTestConfig(romFs, sha1, hashLua))
-  local backend = FakeCache.new()
-  local cache = CacheFs.forVersion("heartgold", backend)
-  FieldUiCacheWriter.write(cache, first)
-  local originalReplace = backend.replace
-  local calls = 0
-  backend.replace = function(self, source, destination)
-    calls = calls + 1
-    if calls == 2 then
-      error("injected second rename failure")
-    end
-    return originalReplace(self, source, destination)
-  end
-  local second = assert(compileWithTestConfig(romFs, sha1, hashLua))
-  second.marker = FieldUiAssetCache.marker(sha1, "new-dep-hash")
-  Assert.throws(function()
-    FieldUiCacheWriter.write(cache, second)
-  end)
-  backend.replace = originalReplace
-  Assert.isTrue(FieldUiAssetCache.isReady(cache, first.marker), "the previous class remains ready after rollback")
   Assert.equal(cache:read(FieldUiAssetCache.markerPath()), first.marker)
 end
 
@@ -2327,6 +2320,28 @@ function T.running_shoes_states_compose_four_distinct_visuals()
   Assert.isTrue(FieldUiAssetCache.validateManifest(bundle.manifest))
 end
 
+-- The registered-item tabs compose through the Running Shoes button
+-- resources: each slot publishes its own tab visual plus the anchors of the
+-- tab and of the item icon it frames, in slot order.
+function T.registered_item_tabs_compose_distinct_slot_visuals()
+  local romFs, sha1, hashLua = iconComposedFixture()
+  local bundle = assert(compileWithTestConfig(romFs, sha1, hashLua))
+  local tabs = assert(bundle.manifest.startMenu.registeredItems, "the start menu publishes the registered-item tabs")
+  Assert.equal(#tabs, 2)
+  local cfg = require("romdump.src.config.FieldUiAssets").startMenu.registeredItems
+  local width, _, rgba = atlasRgba(bundle, FieldUiAssetCache.ASSET.START_MENU_ICONS)
+  local seen = {}
+  for slot, tab in ipairs(tabs) do
+    Assert.deepEqual(tab.button.anchor, cfg[slot].button.anchor)
+    Assert.deepEqual(tab.iconAnchor, cfg[slot].iconAnchor)
+    Assert.equal(tab.button.visual.asset, FieldUiAssetCache.ASSET.START_MENU_ICONS)
+    local pixels = regionPixels(rgba, width, tab.button.visual.rect)
+    Assert.isNil(seen[pixels], "each registered-item tab packs its own pixels")
+    seen[pixels] = true
+  end
+  Assert.isTrue(FieldUiAssetCache.validateManifest(bundle.manifest))
+end
+
 function T.bag_female_variant_carries_its_own_composed_frame()
   local romFs, sha1, hashLua = iconComposedFixture()
   local bundle = assert(compileWithTestConfig(romFs, sha1, hashLua))
@@ -2537,7 +2552,7 @@ function T.naming_keyboard_window_with_a_missing_palette_slot_is_a_source_defect
 end
 
 -- The compiled dialogue frames publish no application record: one RGBA
--- frame atlas beside the continuation cursor, with no second PNG payload.
+-- frame atlas beside the continuation cursor, with no second raster payload.
 function T.compiled_dialogue_frames_publish_no_application_record()
   local romFs, sha1, hashLua = fixture()
   local bundle = assert(compileWithTestConfig(romFs, sha1, hashLua))
@@ -2618,8 +2633,8 @@ function T.two_row_prompt_compiles_four_semantic_button_states()
     )
     local bytes = assert(bundle.assets[entry.image], "prompt state " .. index .. " image has payload")
     local width, height, rgba = PngReader.rgba(bytes)
-    Assert.equal(width, entry.width, "prompt state " .. index .. " png width")
-    Assert.equal(height, entry.height, "prompt state " .. index .. " png height")
+    Assert.equal(width, entry.width, "prompt state " .. index .. " raster width")
+    Assert.equal(height, entry.height, "prompt state " .. index .. " raster height")
     pixels[#pixels + 1] = rgba
   end
   for i = 1, #pixels do
@@ -2695,6 +2710,102 @@ function T.prompt_rows_render_through_their_own_palette_banks()
     { expectedNo.r, expectedNo.g, expectedNo.b },
     "the NO row renders through the second palette bank"
   )
+end
+
+-- The badge atlas rides the same field-UI build: one semantic section with
+-- the mandatory face, symbol, and keyboard rects, staged beside the other
+-- family assets through the existing writer path.
+function T.compiled_field_ui_publishes_the_semantic_badge_section()
+  local romFs, sha1, hashLua = fixture()
+  local bundle = assert(compileWithTestConfig(romFs, sha1, hashLua))
+  local section = bundle.manifest.inputGlyphs
+  Assert.notNil(section, "the compiled field UI must publish the semantic badge section")
+  Assert.isTrue(type(section.glyphs) == "table", "the badge section must carry its glyph table")
+  for _, key in ipairs({
+    "a",
+    "b",
+    "x",
+    "y",
+    "psCross",
+    "psCircle",
+    "psSquare",
+    "psTriangle",
+    "keyTab",
+    "keyEscape",
+    "keyReturn",
+  }) do
+    local rect = section.glyphs[key]
+    Assert.isTrue(type(rect) == "table", "the badge section must carry " .. key)
+    Assert.equal(rect.width >= 1 and rect.width % 1, 0, "badge " .. key .. " keeps an integral width")
+    Assert.equal(rect.height >= 1 and rect.height % 1, 0, "badge " .. key .. " keeps an integral height")
+  end
+  for _, key in ipairs({ "a", "b", "x", "y", "psCross", "psCircle", "psSquare", "psTriangle" }) do
+    Assert.equal(section.glyphs[key].width, 16, "face badge " .. key .. " keeps native width")
+    Assert.equal(section.glyphs[key].height, 16, "face badge " .. key .. " keeps native height")
+  end
+  local assetId = section.asset
+  Assert.isTrue(type(assetId) == "string" and assetId ~= "", "the badge section must name its staged asset")
+  local entry = bundle.manifest.assets[assetId]
+  if entry == nil then
+    local cache = require("libs.assets.src.field.FieldUiAssetCache")
+    Assert.notNil(cache.ASSET.INPUT_GLYPHS, "the badge asset id is a protocol constant")
+    entry = bundle.manifest.assets[cache.ASSET.INPUT_GLYPHS]
+  end
+  Assert.notNil(entry, "the badge asset is staged through the shared asset index")
+  Assert.notNil(bundle.assets[assert(entry).image], "the badge asset bytes resolve")
+end
+
+-- The keyboard badges keep the source sprite white and bake the button
+-- text's own shadow: the outline ink stays white, every ink pixel drops
+-- one shadow pixel down and right in the label shadow gray, and the
+-- background stays transparent, so the key reads exactly like the MENU
+-- text beside it.
+function T.keyboard_badges_keep_white_ink_with_a_text_style_shadow()
+  local romFs, sha1, hashLua = fixture()
+  local bundle = assert(compileWithTestConfig(romFs, sha1, hashLua))
+  local section = assert(bundle.manifest.inputGlyphs, "the compiled field UI publishes its badge section")
+  local rect = assert(section.glyphs.keyTab, "the badge section carries the Tab key")
+  local entry = assert(
+    bundle.manifest.assets[assert(section.asset, "the badge section names its staged asset")],
+    "the badge asset is staged through the shared asset index"
+  )
+  local width, _, rgba = PngReader.rgba(assert(bundle.assets[entry.image], "the badge asset bytes resolve"))
+  local seen = {}
+  local transparent, opaque = 0, 0
+  for y = 0, rect.height - 1 do
+    for x = 0, rect.width - 1 do
+      local r, g, b, a = PngReader.pixel(rgba, width, rect.x + x, rect.y + y)
+      if a == 0 then
+        transparent = transparent + 1
+      else
+        opaque = opaque + 1
+        seen[string.format("%d,%d,%d", r, g, b)] = true
+      end
+    end
+  end
+  Assert.isTrue(transparent > 0, "the key background stays transparent")
+  Assert.isTrue(opaque > 0, "the white ink keeps opaque pixels")
+  Assert.isTrue(seen["251,251,251"], "the outline ink stays white")
+  Assert.isTrue(seen["105,105,105"], "the ink drops the label shadow gray")
+  for color in pairs(seen) do
+    Assert.isTrue(
+      color == "251,251,251" or color == "105,105,105",
+      "opaque key pixels stay white ink or label shadow: " .. color
+    )
+  end
+  for _, corner in ipairs({ { 0, 0 }, { rect.width - 1, 0 }, { 0, rect.height - 1 }, { rect.width - 1, rect.height - 1 } }) do
+    local _, _, _, a = PngReader.pixel(rgba, width, rect.x + corner[1], rect.y + corner[2])
+    Assert.equal(a, 0, "the key corners stay transparent")
+  end
+  for y = 0, rect.height - 1 do
+    for x = 0, rect.width - 1 do
+      local r, g, b, a = PngReader.pixel(rgba, width, rect.x + x, rect.y + y)
+      if a ~= 0 and r == 105 and g == 105 and b == 105 then
+        local pr, pg, pb, pa = PngReader.pixel(rgba, width, rect.x + x - 1, rect.y + y - 1)
+        Assert.deepEqual({ pr, pg, pb, pa }, { 251, 251, 251, 255 }, "every shadow pixel sits down-right of white ink")
+      end
+    end
+  end
 end
 
 return { tests = T }

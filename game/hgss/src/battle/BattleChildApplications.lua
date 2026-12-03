@@ -21,6 +21,7 @@
 -- drained as evidence, never as acceptance.
 
 local BattleBagPockets = require("game.hgss.src.battle.BattleBagPockets")
+local BattleFinger = require("game.hgss.src.battle.BattleFinger")
 local BattlePartyPages = require("game.hgss.src.battle.BattlePartyPages")
 local MonCache = require("libs.assets.src.MonCache")
 local NamingScreenController = require("libs.hgss.src.ui.NamingScreenController")
@@ -30,6 +31,11 @@ local SummaryController = require("libs.hgss.src.ui.SummaryController")
 local SummaryScreenState = require("game.hgss.src.field.SummaryScreenState")
 
 local BattleChildApplications = {}
+
+-- Every tutorial page re-arms the lesson finger
+-- (battle_bag_menu.c BattleBagMenu_UpdateTutorialFinger). The control each tutorial page's finger touches (RunTutorial): the
+-- balls pocket, its first cell, then USE.
+local TUTORIAL_FINGER_TARGETS = { pocket_menu = "bagpocket:2", item_list = "bag:0", use_item = "use" }
 
 -- Canonical battle child hit geometry: the six list rows and the footer
 -- Back share one coordinate space with the rows the battle renderer
@@ -825,6 +831,10 @@ local function newBattleBagBrowser(inventory, catalog, intent)
     -- lesson finger instead of taking input (battle_bag_menu.c
     -- RunTutorial via BattleBagContext.isTutorial).
     _tutorial = intent.isTutorial == true,
+    -- Lesson finger clock: the page the finger was last armed on and the
+    -- ticks it has run there.
+    _fingerPage = nil,
+    _fingerTicks = 0,
     -- D-pad cursor visibility (BattleDpadCursor active flag): set by
     -- the first key press (TryActivate), cleared by touch
     -- (DeactivateCursor), and kept between openings
@@ -1231,6 +1241,23 @@ local function newBattleBagBrowser(inventory, catalog, intent)
     -- Navigate, cancel, and pointer topology stay with the barrier:
     -- the lesson finger alone advances the auto-play.
   end
+  -- Runs the lesson finger one tick: each shown page re-arms it, and it
+  -- touches that page's control once its retail timing elapses.
+  ---@return nil
+  local function stepTutorialFinger()
+    if browser._fingerPage ~= browser._page then
+      browser._fingerPage = browser._page
+      browser._fingerTicks = 0
+    end
+    local target = TUTORIAL_FINGER_TARGETS[browser._page]
+    if target == nil or browser._pending ~= nil then
+      return
+    end
+    browser._fingerTicks = browser._fingerTicks + 1
+    if browser._fingerTicks == BattleFinger.TOUCH_TICKS then
+      tutorialEvent({ type = "tap", id = target })
+    end
+  end
   ---@param events table<integer, table<string, unknown>> semantic input batch under stepping
   function browser:updateFixed(events)
     if browser._disposed then
@@ -1454,6 +1481,9 @@ local function newBattleBagBrowser(inventory, catalog, intent)
         end
       end
     end
+    if browser._tutorial == true then
+      stepTutorialFinger()
+    end
     if animAtStart then
       advanceAnim()
     end
@@ -1613,6 +1643,7 @@ local function newBattleBagBrowser(inventory, catalog, intent)
       -- The tutorial marker rides the status so the finger projection
       -- and the message-page producer read the same auto-play source.
       tutorial = browser._tutorial == true,
+      fingerTicks = browser._fingerTicks,
       -- D-pad cursor visibility (BattleDpadCursor active flag) and the
       -- staged press dip (button + frame) ride the status so paint and
       -- taps resolve through the same focus the browser owns.
@@ -3206,13 +3237,15 @@ local function openNamingChild(intent, services)
     _identity = identity,
     _application = BattleChildApplications.RECEIPTS.naming,
     _controller = controller,
-    _cancellable = intent.cancellable == true,
     _concluded = false,
     _disposed = false,
   }
   -- Routes one semantic edge batch to the native naming controller. Text
-  -- and keyboard-cell edges travel beside navigation, confirmation, and
-  -- cancellation; pointer press topology stays with the barrier.
+  -- and keyboard-cell edges travel beside navigation and confirmation.
+  -- Retail maps B to BACK (delete a glyph): there is no naming-screen
+  -- cancel that exits without a submit, so cancel forwards to the
+  -- controller like every other edge; an empty submit seals noInput
+  -- (keep the default name). Pointer press topology stays with the barrier.
   ---@param events table<integer, table<string, unknown>> semantic input batch under routing
   function child:input(events)
     if self._disposed or self._concluded then
@@ -3234,11 +3267,7 @@ local function openNamingChild(intent, services)
         or event.type == "name_control"
         or event.type == "pointer_cancel"
       then
-        if event.type == "cancel" and self._cancellable then
-          self._concluded = "cancelled"
-        else
-          self._controller:applyEvent(event)
-        end
+        self._controller:applyEvent(event)
       end
     end
   end
@@ -3274,16 +3303,6 @@ local function openNamingChild(intent, services)
   end
   ---@return table<string, unknown>? bound result, exactly once
   function child:takeResult()
-    if self._concluded == "cancelled" then
-      self._concluded = true
-      return {
-        kind = "cancelled",
-        requestId = self._identity.requestId,
-        epoch = self._identity.epoch,
-        controller = self._identity.controller,
-        launchId = self._identity.launchId,
-      }
-    end
     if self._concluded then
       return nil
     end
@@ -3356,6 +3375,7 @@ local function openEvolutionChild(intent, services)
     mon = copyValue(mon),
     context = context,
     catalog = catalog,
+    source = intent.source,
     particles = services.evolutionParticles,
     splRandomState = services.splRandomState,
   })
@@ -3476,6 +3496,12 @@ local function openEvolutionChild(intent, services)
   end
   function child:completeMessage()
     self._state:completeMessage()
+  end
+  function child:completeCry()
+    self._state:completeCry()
+  end
+  function child:completePicture()
+    self._state:completePicture()
   end
   function child:_setCursorFrame(index)
     local playback = assert(self._cursorPlayback, "evolution cursor playback is initialized with the scene")
@@ -3629,11 +3655,15 @@ local function openEvolutionChild(intent, services)
             end
           end
         elseif event.type == "pointer_down" then
+          -- Lower-screen local coordinates against the source's half-open
+          -- {top, bottom, left, right} rectangles.
           local choice = nil
-          if event.x >= 50 and event.x <= 92 and event.y >= 3 and event.y <= 251 then
-            choice = 0
-          elseif event.x >= 99 and event.x <= 140 and event.y >= 3 and event.y <= 251 then
-            choice = 1
+          if type(event.x) == "number" and type(event.y) == "number" and event.x >= 3 and event.x < 251 then
+            if event.y >= 50 and event.y < 92 then
+              choice = 0
+            elseif event.y >= 99 and event.y < 140 then
+              choice = 1
+            end
           end
           if choice ~= nil then
             menu.focus = choice

@@ -5,19 +5,23 @@
 -- The New Game field handoff owns the same selected stage.
 
 local Assert = require("tests.support.Assert")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
+local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local FieldPreparationState = require("game.hgss.src.field.FieldPreparationState")
+local HgssLoadingPresentation = require("libs.hgss.src.ui.HgssLoadingPresentation")
 
 local T = {}
 
-local PAIR_INDEX = 32
+-- The pool's last pair: every owner that forwards the selection accepts it.
+local PAIR_INDEX = HgssLoadingPresentation.walkerPairCount()
 local VERSION_ID = "soulsilver"
 
 local function keyedHost(behavior)
   behavior = behavior or {}
   local calls = { walker = {}, milestones = {} }
   local host = {}
-  -- The typed pair demand is a plain dot call carrying the caller's 1..32
-  -- selection; anything else (including a colon-passed self) fails the
+  -- The typed pair demand is a plain dot call carrying the caller's walking
+  -- pair selection; anything else (including a colon-passed self) fails the
   -- pair identity assertions below.
   function host.requestStartupWalker(urgency)
     calls.walker[#calls.walker + 1] = { urgency = urgency }
@@ -119,10 +123,7 @@ end
 
 local function assertNoLegacyGlobalMilestone(calls)
   for _, call in ipairs(calls.milestones) do
-    Assert.isTrue(
-      call.name ~= "startup-loader",
-      "the legacy global loader milestone is never demanded"
-    )
+    Assert.isTrue(call.name ~= "startup-loader", "the legacy global loader milestone is never demanded")
   end
 end
 
@@ -138,11 +139,7 @@ function T.draws_one_loader_frame_before_an_otherwise_ready_continue_transfer()
   local host, calls = keyedHost(behavior)
   local state, counts = continueEntry(host, {})
   Assert.notNil(state.loading, "continue entry owns its themed loading stage from creation")
-  Assert.equal(
-    state.loading.pairIndex,
-    PAIR_INDEX,
-    "the continue stage names the selected pair"
-  )
+  Assert.equal(state.loading.pairIndex, PAIR_INDEX, "the continue stage names the selected pair")
   local watch = watchStage(state)
   state:update(1 / 60)
   Assert.equal(counts.transfers, 0, "an otherwise-ready entry never transfers before its first loader draw")
@@ -209,11 +206,20 @@ function T.newgame_field_handoff_owns_the_same_selected_stage()
     onCancel = function() end,
   })
   Assert.notNil(state.loading, "the new-game field handoff owns its themed loading stage from creation")
-  Assert.equal(
-    state.loading.pairIndex,
-    PAIR_INDEX,
-    "the handoff stage names the same selected pair"
+  Assert.equal(state.loading.pairIndex, PAIR_INDEX, "the handoff stage names the same selected pair")
+  state:dispose()
+end
+
+function T.initial_game_load_enrolls_the_walking_visual_demand_with_its_loading_screen()
+  local host, calls = keyedHost({ planning = true, runtime = true })
+  local state = continueEntry(host, {})
+  Assert.isTrue(
+    #calls.walker >= 1,
+    "the initial game load requests the walking sprites before its first loader frame"
   )
+  for _, call in ipairs(calls.walker) do
+    Assert.equal(call.urgency, "near", "the initialization demand stays nonblocking")
+  end
   state:dispose()
 end
 
@@ -254,22 +260,23 @@ function T.product_entry_forwards_the_selected_pair_into_continue_preparation()
       end,
     }
   end)
+  -- The product entry borrows the selected epoch's CPU owners; the headless
+  -- entry preparation starts no worker.
+  local cacheFs = GeneratedCacheFixture.resident(VERSION_ID, {}).reader
   local ok, gameOrError = pcall(HgssGame.new, {
     versionId = VERSION_ID,
     entry = { kind = "continue", saveId = "save-00000002" },
     onExit = function() end,
     derivedAssets = {},
+    cacheFs = cacheFs,
+    assetRuntime = SelectedAssetRuntimeFixture.new(cacheFs),
     startupPairIndex = PAIR_INDEX,
   })
   rawset(FieldPreparationState, "new", originalPreparationNew)
   rawset(GameSaveStore, "new", originalStoreNew)
   Assert.isTrue(ok, "the product entry composes: " .. tostring(gameOrError))
   Assert.equal(#seen, 1, "continue entry builds exactly one pending preparation")
-  Assert.equal(
-    seen[1].startupPairIndex,
-    PAIR_INDEX,
-    "the product entry forwards its selected pair without reselection"
-  )
+  Assert.equal(seen[1].startupPairIndex, PAIR_INDEX, "the product entry forwards its selected pair without reselection")
 end
 
 return { tests = T }

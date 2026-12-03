@@ -14,6 +14,9 @@ local HgssFieldFog = require("romdump.src.digest.field.HgssFieldFog")
 local CollisionFixture = require("tests.support.CollisionFixture")
 local MapAssetCache = require("libs.assets.src.MapAssetCache")
 local ScriptCache = require("libs.assets.src.ScriptCache")
+local ScriptCacheFixture = require("tests.support.ScriptCacheFixture")
+local FieldMessageFixture = require("tests.support.FieldMessageFixture")
+local ResidentCache = require("libs.storage.src.ResidentCache")
 local T = {}
 local SCRIPT_GENERATION = string.rep("a", 40)
 local APRICORN_KEYS = {
@@ -305,9 +308,15 @@ end
 local function writeMessageIndex(c, bankIds)
   c:writeLua(FieldMessageCache.indexPath(), {
     schema = FieldMessageCache.INDEX_SCHEMA,
+    version = "heartgold",
     bankIds = bankIds,
   })
-  c:write(FieldMessageCache.markerPath(), "m")
+end
+
+local function messageBank(bankId)
+  return FieldMessageFixture.encode(
+    FieldMessageFixture.bank(bankId, { { FieldMessageFixture.glyph(0x0141, "A"), FieldMessageFixture.eos() } })
+  )
 end
 
 local function mapScene(mapId)
@@ -365,13 +374,25 @@ local function writeFieldRecord(c, mapId, events, audioPolicy, schema)
     mapSymbol = "test",
     transitionEnvironment = "outdoors",
     renderEnvironment = validRenderEnvironment(),
-    -- Every compiled field record carries its catalog battle background
-    -- and its encounter table member; readiness requires both facts.
+    -- Every compiled field record carries its catalog battle background,
+    -- its encounter table member, and its native region; readiness requires
+    -- all three facts.
     battleBackground = "general",
     wildEncounterMemberId = 0,
+    region = "JOHTO",
+    worldMap = { mainMatrix = true, x = 0, y = 0 },
     rockSmash = {
       odds = 0,
-      items = { "MAX_ETHER", "REVIVE", "HEART_SCALE", "RED_SHARD", "BLUE_SHARD", "GREEN_SHARD", "YELLOW_SHARD", "STAR_PIECE" },
+      items = {
+        "MAX_ETHER",
+        "REVIVE",
+        "HEART_SCALE",
+        "RED_SHARD",
+        "BLUE_SHARD",
+        "GREEN_SHARD",
+        "YELLOW_SHARD",
+        "STAR_PIECE",
+      },
     },
     headbutt = { regularTrees = {}, secretTrees = {}, slots = { common = {}, rare = {}, secret = {} } },
     fieldUse = {
@@ -383,6 +404,7 @@ local function writeFieldRecord(c, mapId, events, audioPolicy, schema)
       icePathB2F = false,
       cave = false,
       unionOrColosseum = false,
+      bikeAllowed = true,
     },
     events = events,
     music = audioPolicy.music,
@@ -415,7 +437,17 @@ local function writeFieldObjectRecord(c, object)
   })
 end
 
-local function writeGenerationIndex(c, generation, marker, resources, memberAudioSequences, memberAssetNeeds)
+-- One generated script selection: a real member bundle per member plus the
+-- single active index whose resource mapping and per-member closures are given
+-- explicitly so malformed shapes can be staged.
+local function writeScriptSelection(c, index, members)
+  for memberId, source in pairs(members or {}) do
+    c:write(ScriptCache.memberPath(SCRIPT_GENERATION, memberId), source)
+  end
+  c:writeLua(ScriptCache.activeIndexPath(), index)
+end
+
+local function scriptIndex(resources, memberAudioSequences, memberAssetNeeds)
   local closures = memberAudioSequences
   local needs = memberAssetNeeds
   if closures == nil or needs == nil then
@@ -428,32 +460,24 @@ local function writeGenerationIndex(c, generation, marker, resources, memberAudi
     closures = closures or empty
     needs = needs or empty
   end
-  c:write(ScriptCache.generationMarkerPath(generation), marker)
-  c:writeLua(ScriptCache.generationIndexPath(generation), {
+  return {
     schema = ScriptCache.INDEX_SCHEMA,
-    generation = generation,
-    marker = marker,
+    version = "heartgold",
+    generation = SCRIPT_GENERATION,
+    marker = "m",
+    memberCount = 1,
+    scriptMemberCount = 1,
+    skippedMemberCount = 0,
+    scriptCount = #resources,
+    resourceCount = #resources,
     resources = resources,
     memberAudioSequences = closures,
     memberAssetNeeds = needs,
-  })
+  }
 end
 
-local function writeScriptIndex(c, resources)
-  c:writeLua(ScriptCache.activeIndexPath(), {
-    schema = ScriptCache.INDEX_SCHEMA,
-    generation = SCRIPT_GENERATION,
-    marker = "m",
-  })
-  c:write(ScriptCache.markerPath(), "m")
-  writeGenerationIndex(c, SCRIPT_GENERATION, "m", resources)
-end
-
-local function writeGenerationResource(c, generation, member, id, kind)
-  c:write(
-    ScriptCache.scriptPath(generation, member, id),
-    string.format('return { kind = "%s", id = "%s" }\n', kind or "field_script", id)
-  )
+local function scriptMemberSource(id)
+  return ScriptCacheFixture.memberSource({ { id = id, steps = "S.stop()" } })
 end
 
 function T.actor_index_with_complete_avatar_state_maps_is_ready()
@@ -476,6 +500,21 @@ function T.actor_index_with_complete_avatar_state_maps_is_ready()
     },
   }, 1)
   Assert.isTrue(FieldActorCache.isReady(c, "m"), "complete gendered state maps must be ready")
+end
+
+function T.actor_visual_reflection_is_validated_when_present()
+  local FieldActorFixture = require("tests.support.FieldActorFixture")
+  Assert.isTrue(FieldActorCache.isValidVisual(FieldActorFixture.visual(5)), "a visual without reflection is valid")
+  local visual = FieldActorFixture.visual(5, { reflection = true })
+  Assert.isTrue(FieldActorCache.isValidVisual(visual), "a reflecting visual is valid")
+  visual.render.reflection.geometry.center = nil
+  Assert.isFalse(FieldActorCache.isValidVisual(visual), "reflection geometry requires its model-space center")
+  visual = FieldActorFixture.visual(5, { reflection = true })
+  visual.render.reflection.alphaClass = "translucent"
+  Assert.isFalse(FieldActorCache.isValidVisual(visual), "a reflection draws as an ordinary billboard")
+  visual = FieldActorFixture.visual(5, { reflection = true })
+  visual.render.reflection.geometry.baseTransform = nil
+  Assert.isFalse(FieldActorCache.isValidVisual(visual), "a reflection is a billboard draw")
 end
 
 function T.actor_visual_with_wrong_identity_is_not_ready()
@@ -610,21 +649,134 @@ end
 function T.message_index_with_missing_bank_is_not_ready()
   local c = cache()
   writeMessageIndex(c, { 542 })
-  Assert.isFalse(FieldMessageCache.isReady(c, "m"), "an indexed bank file is required")
+  Assert.isFalse(FieldMessageCache.isReady(c), "an indexed bank file is required")
 end
 
-function T.message_bank_with_wrong_schema_is_not_ready()
+function T.message_bank_with_wrong_identity_is_not_ready()
   local c = cache()
   writeMessageIndex(c, { 542 })
-  c:writeLua(FieldMessageCache.bankPath(542), { schema = "g4-other-v1", bankId = 542 })
-  Assert.isFalse(FieldMessageCache.isReady(c, "m"), "bank file must carry the expected schema")
+  c:write(FieldMessageCache.bankPath(542), messageBank(999))
+  Assert.isFalse(FieldMessageCache.isReady(c), "a bank payload must carry the expected bank identity")
+end
+
+function T.message_bank_with_truncated_payload_is_not_ready()
+  local c = cache()
+  writeMessageIndex(c, { 542 })
+  c:write(FieldMessageCache.bankPath(542), messageBank(542):getString():sub(1, -2))
+  Assert.isFalse(FieldMessageCache.isReady(c), "a truncated bank payload is never ready")
 end
 
 function T.message_valid_artifact_is_ready()
   local c = cache()
   writeMessageIndex(c, { 542 })
-  c:writeLua(FieldMessageCache.bankPath(542), { schema = FieldMessageCache.SCHEMA, bankId = 542 })
-  Assert.isTrue(FieldMessageCache.isReady(c, "m"))
+  c:write(FieldMessageCache.bankPath(542), messageBank(542))
+  Assert.isTrue(FieldMessageCache.isReady(c))
+end
+
+function T.message_readiness_releases_owned_data_after_bounded_validation()
+  local sourceId = "base:message-readiness-lifetime"
+  local store = ResidentCache.new("heartgold", sourceId)
+  local messages = {}
+  for index = 1, 80 do
+    messages[index] = { FieldMessageFixture.glyph(0x0141, string.rep("A", 80)), FieldMessageFixture.eos() }
+  end
+  local valid = FieldMessageFixture.encode(FieldMessageFixture.bank(542, messages))
+  local malformed = assert(love.data.newByteData("G4MS" .. string.rep("\0", 256)))
+  local borrowed = FieldMessageFixture.encode(FieldMessageFixture.bank(543, { { FieldMessageFixture.eos() } }))
+  local entries = {}
+  for _, item in ipairs({
+    { bankId = 542, data = valid },
+    { bankId = 544, data = malformed },
+    { bankId = 543, data = borrowed, store = true },
+  }) do
+    local path = FieldMessageCache.bankPath(item.bankId)
+    local packed = ResidentCache.pack(item.data, path)
+    if item.store then
+      if packed.body ~= item.data then
+        packed.body:release()
+      end
+      packed.body = item.data
+      packed.method = 0
+      packed.compressedSha256 = (
+        love.data.hash("sha256", item.data):gsub(".", function(char)
+          return string.format("%02x", string.byte(char))
+        end)
+      )
+    end
+    entries[#entries + 1] = {
+      path = path,
+      body = packed.body,
+      size = packed.size,
+      method = packed.method,
+      unsignedCrc32 = packed.unsignedCrc32,
+      compressedSha256 = packed.compressedSha256,
+      sourceId = sourceId,
+      contentId = "message-readiness-lifetime\0" .. path,
+    }
+    if packed.method == 8 then
+      item.data:release()
+    end
+  end
+  store:commit(store:prepare(entries))
+  Assert.equal(
+    store:resolveAsset(FieldMessageCache.bankPath(542)).method,
+    8,
+    "the readiness bank is freshly materialized"
+  )
+  Assert.equal(
+    store:resolveAsset(FieldMessageCache.bankPath(544)).method,
+    8,
+    "the malformed bank is freshly materialized"
+  )
+  Assert.equal(
+    store:resolveAsset(FieldMessageCache.bankPath(543)).method,
+    0,
+    "the small bank remains a borrowed STORE body"
+  )
+  local reader = CacheFs.fromStore(store)
+  local realDecompress = love.data.decompress
+  local materialized = {}
+  love.data.decompress = function(...)
+    local data = realDecompress(...)
+    materialized[#materialized + 1] = data
+    return data
+  end
+  local function releaseIfLive(data)
+    local live = pcall(data.getSize, data)
+    if live then
+      data:release()
+    end
+    return live
+  end
+  local ok, failure = xpcall(function()
+    Assert.isTrue(FieldMessageCache.isBankReady(reader, 542), "a valid materialized bank is ready")
+    Assert.isFalse(releaseIfLive(materialized[1]), "valid readiness releases its logical Data")
+    Assert.isFalse(FieldMessageCache.isBankReady(reader, 544), "recognized malformed bytes are not ready")
+    Assert.isFalse(releaseIfLive(materialized[2]), "failed readiness releases its logical Data")
+    local body = store:resolveAsset(FieldMessageCache.bankPath(543)).body
+    Assert.isTrue(FieldMessageCache.isBankReady(reader, 543), "a valid STORE bank is ready")
+    Assert.equal(body:getString(), borrowed:getString(), "the borrowed STORE body keeps its exact bytes")
+
+    local packageReader = {
+      resolveAsset = function(_, path)
+        return { path = path, size = store:getInfo(path).size, physicalPath = "__package/" .. path }
+      end,
+      readData = function(_, path)
+        return store:readData(path)
+      end,
+    }
+    Assert.isTrue(FieldMessageCache.isBankReady(packageReader, 542), "package readiness keeps the same validation")
+    Assert.isFalse(releaseIfLive(materialized[3]), "package readiness releases its owned logical Data")
+  end, debug.traceback)
+  love.data.decompress = realDecompress
+  for _, data in ipairs(materialized) do
+    releaseIfLive(data)
+  end
+  store:close()
+  borrowed:release()
+  if not ok then
+    error(failure, 0)
+  end
 end
 
 -- Map scene, model descriptors, and neighbor cells
@@ -711,58 +863,57 @@ function T.field_data_rejects_malformed_init_descriptor_union()
   Assert.isFalse(FieldMapDataCache.isReady(c, 60, "m"))
 end
 
-function T.script_generation_with_wrong_marker_is_not_ready()
+function T.script_selection_with_wrong_marker_is_not_ready()
   local c = cache()
-  writeGenerationIndex(c, SCRIPT_GENERATION, "m", {})
-  Assert.isFalse(ScriptCache.isGenerationReady(c, SCRIPT_GENERATION, "other"))
+  writeScriptSelection(c, scriptIndex({}), {})
+  Assert.isFalse(ScriptCache.isReady(c, "other"))
 end
 
-function T.script_generation_with_missing_or_malformed_resource_is_not_ready()
+function T.script_selection_with_a_missing_member_bundle_is_not_ready()
   local c = cache()
   local resources = { { id = "a.b", member = 1, scriptIndex = 0 } }
-  writeGenerationIndex(c, SCRIPT_GENERATION, "m", resources)
-  Assert.isFalse(ScriptCache.isGenerationReady(c, SCRIPT_GENERATION, "m"))
+  writeScriptSelection(c, scriptIndex(resources), {})
+  Assert.isFalse(ScriptCache.isReady(c, "m"))
 
-  writeGenerationResource(c, SCRIPT_GENERATION, 1, "a.b", "other")
-  Assert.isFalse(ScriptCache.isGenerationReady(c, SCRIPT_GENERATION, "m"))
-end
-
-function T.script_generation_with_duplicate_entries_is_not_ready()
-  local c = cache()
-  local resources = {
-    { id = "a.b", member = 1, scriptIndex = 0, resourceHash = string.rep("1", 64) },
-    { id = "a.b", member = 1, scriptIndex = 0, resourceHash = string.rep("1", 64) },
-  }
-  writeGenerationIndex(c, SCRIPT_GENERATION, "m", resources)
-  writeGenerationResource(c, SCRIPT_GENERATION, 1, "a.b")
-  Assert.isFalse(ScriptCache.isGenerationReady(c, SCRIPT_GENERATION, "m"), "duplicate index entries are not ready")
-end
-
-function T.script_valid_artifact_is_ready()
-  local c = cache()
-  writeScriptIndex(c, { { id = "a.b", member = 1, scriptIndex = 0, resourceHash = string.rep("3", 64) } })
-  c:write(
-    ScriptCache.scriptPath(SCRIPT_GENERATION, 1, "a.b"),
-    'local S = require("gen4.script")\nreturn S.script { api = 1, id = "a.b", steps = { S.stop() } }\n'
-  )
+  writeScriptSelection(c, scriptIndex(resources), { [1] = scriptMemberSource("a.b") })
   Assert.isTrue(ScriptCache.isReady(c, "m"))
 end
 
-function T.script_generation_without_member_audio_closure_is_not_ready()
+function T.script_selection_with_duplicate_entries_is_not_ready()
   local c = cache()
-  local resources = { { id = "a.b", member = 1, scriptIndex = 0, resourceHash = string.rep("3", 64) } }
-  c:write(ScriptCache.generationMarkerPath(SCRIPT_GENERATION), "m")
-  c:writeLua(ScriptCache.generationIndexPath(SCRIPT_GENERATION), {
-    schema = ScriptCache.INDEX_SCHEMA,
-    generation = SCRIPT_GENERATION,
-    marker = "m",
-    resources = resources,
+  local resources = {
+    { id = "a.b", member = 1, scriptIndex = 0 },
+    { id = "a.b", member = 1, scriptIndex = 0 },
+  }
+  writeScriptSelection(c, scriptIndex(resources), { [1] = scriptMemberSource("a.b") })
+  Assert.isFalse(ScriptCache.isReady(c, "m"), "duplicate index entries are not ready")
+end
+
+function T.script_selection_without_member_audio_closure_is_not_ready()
+  local c = cache()
+  local resources = { { id = "a.b", member = 1, scriptIndex = 0 } }
+  local index = scriptIndex(resources)
+  index.memberAudioSequences = nil
+  writeScriptSelection(c, index, { [1] = scriptMemberSource("a.b") })
+  Assert.isFalse(ScriptCache.isReady(c, "m"), "every indexed member requires a published audio closure")
+end
+
+function T.script_selection_without_member_asset_needs_is_not_ready()
+  local c = cache()
+  local resources = { { id = "a.b", member = 1, scriptIndex = 0 } }
+  local index = scriptIndex(resources, { ["1"] = {} })
+  index.memberAssetNeeds = nil
+  writeScriptSelection(c, index, { [1] = scriptMemberSource("a.b") })
+  Assert.isFalse(ScriptCache.isReady(c, "m"), "every indexed member requires its published asset needs")
+end
+
+function T.script_selection_with_unsorted_member_asset_needs_is_not_ready()
+  local c = cache()
+  local resources = { { id = "a.b", member = 1, scriptIndex = 0 } }
+  writeScriptSelection(c, scriptIndex(resources, nil, { ["1"] = { "field-effect:b", "field-effect:a" } }), {
+    [1] = scriptMemberSource("a.b"),
   })
-  writeGenerationResource(c, SCRIPT_GENERATION, 1, "a.b")
-  Assert.isFalse(
-    ScriptCache.isGenerationReady(c, SCRIPT_GENERATION, "m"),
-    "every generation member requires a published audio closure"
-  )
+  Assert.isFalse(ScriptCache.isReady(c, "m"), "unsorted needs can never attest a member")
 end
 
 function T.script_member_audio_lookup_returns_the_published_closure()
@@ -775,32 +926,6 @@ function T.script_member_audio_lookup_returns_the_published_closure()
   Assert.isNil(ScriptCache.audioSequencesForMember(index, 2))
   Assert.isNil(ScriptCache.audioSequencesForMember({ memberAudioSequences = { ["1"] = { "B", "A" } } }, 1))
   Assert.isNil(ScriptCache.audioSequencesForMember({}, 1))
-end
-
-function T.script_generation_without_member_asset_needs_is_not_ready()
-  local c = cache()
-  local resources = { { id = "a.b", member = 1, scriptIndex = 0, resourceHash = string.rep("3", 64) } }
-  c:write(ScriptCache.generationMarkerPath(SCRIPT_GENERATION), "m")
-  c:writeLua(ScriptCache.generationIndexPath(SCRIPT_GENERATION), {
-    schema = ScriptCache.INDEX_SCHEMA,
-    generation = SCRIPT_GENERATION,
-    marker = "m",
-    resources = resources,
-    memberAudioSequences = { ["1"] = {} },
-  })
-  writeGenerationResource(c, SCRIPT_GENERATION, 1, "a.b")
-  Assert.isFalse(
-    ScriptCache.isGenerationReady(c, SCRIPT_GENERATION, "m"),
-    "every generation member requires its published asset needs"
-  )
-end
-
-function T.script_generation_with_unsorted_member_asset_needs_is_not_ready()
-  local c = cache()
-  local resources = { { id = "a.b", member = 1, scriptIndex = 0, resourceHash = string.rep("3", 64) } }
-  writeGenerationIndex(c, SCRIPT_GENERATION, "m", resources, nil, { ["1"] = { "field-effect:b", "field-effect:a" } })
-  writeGenerationResource(c, SCRIPT_GENERATION, 1, "a.b")
-  Assert.isFalse(ScriptCache.isGenerationReady(c, SCRIPT_GENERATION, "m"), "unsorted needs can never attest a member")
 end
 
 function T.script_member_asset_needs_lookup_returns_the_published_closure()

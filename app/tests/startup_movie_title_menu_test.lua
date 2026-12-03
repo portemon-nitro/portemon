@@ -7,8 +7,7 @@
 
 local Assert = require("tests.support.Assert")
 local App = require("app.src.App")
-local FirstPlayCompletion = require("romdump.src.FirstPlayCompletion")
-local HgssLoadingPresentation = require("libs.hgss.src.ui.HgssLoadingPresentation")
+local LauncherLoadingPresentation = require("app.src.launcher.LauncherLoadingPresentation")
 local MainMenuComposition = require("app.src.mainmenu.MainMenuComposition")
 local HgssGame = require("game.hgss.src.HgssGame")
 local StartupAudioSession = require("app.src.audio.StartupAudioSession")
@@ -119,6 +118,11 @@ local function fakeMenu()
   return menu
 end
 
+local function resizeWindow(width, height)
+  active.windowWidth, active.windowHeight = width, height
+  App.resize(width, height)
+end
+
 local function withStartup(fn)
   local saved = {
     state = App.state,
@@ -133,17 +137,26 @@ local function withStartup(fn)
     drawableWidth = App.drawableWidth,
     drawableHeight = App.drawableHeight,
     pixelRatio = App.pixelRatio,
-    loadingNew = HgssLoadingPresentation.new,
+    safeRect = App._safeRect,
+    bootSwallowed = App._bootSwallowedInputs,
+    realTouches = App._realTouches,
+    foreground = App._foreground,
+    importAttempt = App._importAttempt,
+    bootIntro = App._bootIntro,
+    displayContext = App._displayContext,
+    iconRepairAttempted = App._iconRepairAttempted,
+    touchSuspended = App._touchGamepadSuspended,
+    forceDisplayPublication = App._forceDisplayPublication,
+    managedPath = require("romdump.src.source.RomArchive").recoverablePath,
+    loadingNew = LauncherLoadingPresentation.new,
     menuNew = MainMenuComposition.new,
-    isCurrent = FirstPlayCompletion.isCurrent,
-    hasStored = FirstPlayCompletion.hasStored,
-    releaseGenerationId = FirstPlayCompletion.releaseGenerationId,
     graphicsDimensions = love.graphics.getDimensions,
     graphicsDpi = love.graphics.getDPIScale,
     graphicsSetColor = love.graphics.setColor,
     graphicsRectangle = love.graphics.rectangle,
     romIsReady = require("romdump.src.source.RomImporter").isReady,
     titleSceneNew = titleSceneModule.new,
+    titleSceneBegin = titleSceneModule.begin,
     movieNew = movieModule.new,
     loadOpeningScene = StartupAssetCache.loadOpeningScene,
     firstPlayFactory = HgssGame.newFirstPlayCachePreparation,
@@ -152,11 +165,11 @@ local function withStartup(fn)
     startupAudioSession = App.startupAudioSession,
     startupAudioError = App.startupAudioError,
     gameFactory = HgssGame.new,
-    recordPlayed = require("app.src.launcher.EditionPreference").recordPlayed,
   }
 
   active = {
     requests = {},
+    executionPolicies = {},
     scenes = {},
     menus = {},
     loaders = {},
@@ -180,12 +193,6 @@ local function withStartup(fn)
     active.requests[#active.requests + 1] = { epoch = epoch, selector = selector }
   end
   function service:observe(_, selector)
-    -- The boot wait demands the selected walking pair as a required
-    -- interest before it transfers: model the healthy worker answer so the
-    -- startup journey under test starts from its transferred loader.
-    if selector.requestKind == "startup-walker" then
-      return true, nil
-    end
     if selector.requestKind == "opening-scene" then
       local sceneNumber = selector.sceneNumber
       local failure = active.sceneFailure[sceneNumber]
@@ -220,9 +227,56 @@ local function withStartup(fn)
   function service:enableSweep(_)
     active.sweeps = (active.sweeps or 0) + 1
   end
+  function service:setExecutionPolicy(epoch, loading)
+    active.executionPolicies[#active.executionPolicies + 1] = { epoch = epoch, loading = loading }
+  end
   function service:generationId(_)
     return "startup-test-generation"
   end
+  -- The selected epoch's installed generated view: these suites stub every
+  -- generated consumer, so one shared reader object stands in for it. The
+  -- selection's overlay is a second reader over that same view, as the App
+  -- composes one per selected epoch.
+  local generatedView = { versionId = "heartgold" }
+  function generatedView:resolveAsset(_)
+    return nil
+  end
+  function generatedView:loadLua(_)
+    return nil, "the startup harness carries no generated payloads"
+  end
+  local selectedView = { versionId = "heartgold", base = generatedView }
+  function selectedView:resolveAsset(path)
+    return generatedView:resolveAsset(path)
+  end
+  function selectedView:loadLua(path)
+    return generatedView:loadLua(path)
+  end
+  function generatedView:withPackages(packageSet)
+    active.packageSets = active.packageSets or {}
+    active.packageSets[#active.packageSets + 1] = packageSet
+    return selectedView
+  end
+  function service:getCacheFs(_)
+    return generatedView
+  end
+  -- The identity the installed bytes were produced under, which a selected
+  -- package manifest must match.
+  function service:cacheIdentity(_)
+    return {
+      schema = "derived-cache",
+      versionId = "heartgold",
+      romSha1 = string.rep("0", 40),
+      mode = "release",
+      producerId = "startup-harness",
+      assetRevision = 19,
+      scriptApi = 1,
+      generationId = "startup-test-generation",
+    }
+  end
+  function service:firstPlayReady(_)
+    return active.firstPlayReady == true
+  end
+  function service:recordFirstPlay(_) end
   function service:shutdown() end
   function service:quiesce(_)
     return nil
@@ -240,6 +294,25 @@ local function withStartup(fn)
   App.startupAudioError = nil
   App.opts = { dev = false }
   App.drawableWidth, App.drawableHeight, App.pixelRatio = 800, 600, 1
+  App._safeRect = { x = 0, y = 0, width = 800, height = 600 }
+  App._bootSwallowedInputs = {}
+  App._realTouches = {}
+  App._foreground = true
+  App._importAttempt = nil
+  App._bootIntro = nil
+  App._displayContext = nil
+  App._iconRepairAttempted = {}
+  App._touchGamepadSuspended = false
+  App._forceDisplayPublication = false
+  require("romdump.src.source.RomArchive").recoverablePath = function(sha1)
+    for _, versionId in ipairs({ "heartgold", "soulsilver" }) do
+      local info = require("romdump.src.source.GameVersion").info(versionId)
+      if info ~= nil and info.sha1 == sha1 then
+        return "managed/" .. sha1 .. ".zip"
+      end
+    end
+    return nil
+  end
   movieModule.new = fakeMovie
   StartupAssetCache.loadOpeningScene = function(_, sceneNumber, versionId)
     if active.sceneReady[sceneNumber] == true then
@@ -307,17 +380,47 @@ local function withStartup(fn)
     active.audioSessions[#active.audioSessions + 1] = session
     return session
   end
-  HgssLoadingPresentation.new = function()
+  LauncherLoadingPresentation.new = function()
     return fakeLoading()
   end
-  titleSceneModule.new = function(options)
+  -- The launcher stages the title through its build task: the fake scene
+  -- realizes on the first advance and transfers like the real build.
+  local function fakeTitleBuild(scene)
+    local build = { _ready = false, _units = 0 }
+    function build:advance(maxWorkUnits)
+      if maxWorkUnits == 0 or self._ready then
+        return 0
+      end
+      local required = active.titleBuildUnits or 1
+      local consumed = math.min(maxWorkUnits, required - self._units)
+      self._units = self._units + consumed
+      if self._units >= required then
+        self._ready = true
+      end
+      return consumed
+    end
+    function build:isReady()
+      return self._ready
+    end
+    function build:takeResult()
+      return scene
+    end
+    function build:release()
+      scene:dispose()
+    end
+    return build
+  end
+  titleSceneModule.begin = function(options)
     local bundle = { crySpeciesId = active.titleCrySpecies or 25 }
     if active.titleTimeoutFrames ~= nil then
       bundle.timeline = { start = { activeDurationFrames = active.titleTimeoutFrames } }
     end
+    -- Like the real build, the scene lays out for the dimensions it began with.
     local scene = {
       versionId = options.versionId,
       bundle = bundle,
+      width = options.width,
+      height = options.height,
       ticks = 0,
       draws = 0,
       disposed = 0,
@@ -339,25 +442,18 @@ local function withStartup(fn)
     function scene:resize(width, height)
       self.resizes = self.resizes or {}
       self.resizes[#self.resizes + 1] = { width, height }
+      self.width, self.height = width, height
     end
     function scene:dispose()
       self.disposed = self.disposed + 1
     end
     active.scenes[#active.scenes + 1] = scene
-    return scene
+    return fakeTitleBuild(scene)
   end
   MainMenuComposition.new = fakeMenu
-  FirstPlayCompletion.isCurrent = function()
-    return false
-  end
-  FirstPlayCompletion.hasStored = function()
-    return false
-  end
-  FirstPlayCompletion.releaseGenerationId = function()
-    return "startup-test-generation"
-  end
+  -- The fake window: `resizeWindow` changes it the way LÖVE reports a resize.
   love.graphics.getDimensions = function()
-    return 800, 600
+    return active.windowWidth or 800, active.windowHeight or 600
   end
   love.graphics.getDPIScale = function()
     return 1
@@ -402,17 +498,26 @@ local function withStartup(fn)
   App.drawableWidth = saved.drawableWidth
   App.drawableHeight = saved.drawableHeight
   App.pixelRatio = saved.pixelRatio
-  HgssLoadingPresentation.new = saved.loadingNew
+  App._safeRect = saved.safeRect
+  App._bootSwallowedInputs = saved.bootSwallowed
+  App._realTouches = saved.realTouches
+  App._foreground = saved.foreground
+  App._importAttempt = saved.importAttempt
+  App._bootIntro = saved.bootIntro
+  App._displayContext = saved.displayContext
+  App._iconRepairAttempted = saved.iconRepairAttempted
+  App._touchGamepadSuspended = saved.touchSuspended
+  App._forceDisplayPublication = saved.forceDisplayPublication
+  LauncherLoadingPresentation.new = saved.loadingNew
   MainMenuComposition.new = saved.menuNew
-  FirstPlayCompletion.isCurrent = saved.isCurrent
-  FirstPlayCompletion.hasStored = saved.hasStored
-  FirstPlayCompletion.releaseGenerationId = saved.releaseGenerationId
   love.graphics.getDimensions = saved.graphicsDimensions
   love.graphics.getDPIScale = saved.graphicsDpi
   love.graphics.setColor = saved.graphicsSetColor
   love.graphics.rectangle = saved.graphicsRectangle
   require("romdump.src.source.RomImporter").isReady = saved.romIsReady
+  require("romdump.src.source.RomArchive").recoverablePath = saved.managedPath
   titleSceneModule.new = saved.titleSceneNew
+  titleSceneModule.begin = saved.titleSceneBegin
   movieModule.new = saved.movieNew
   StartupAssetCache.loadOpeningScene = saved.loadOpeningScene
   HgssGame.newFirstPlayCachePreparation = saved.firstPlayFactory
@@ -421,7 +526,6 @@ local function withStartup(fn)
   App.startupAudioSession = saved.startupAudioSession
   App.startupAudioError = saved.startupAudioError
   HgssGame.new = saved.gameFactory
-  require("app.src.launcher.EditionPreference").recordPlayed = saved.recordPlayed
   if not ok then
     error(err, 0)
   end
@@ -469,10 +573,8 @@ local function demandedScenes()
   return scenes
 end
 
--- The transferred loader animates for its minimum beat behind the staged
--- movie before the opening plays: pump boundedly until the handoff instead
--- of assuming one update suffices. The staged movie holds its source clock
--- at zero throughout, so arrival still proves the loader-first ordering.
+-- The transferred loader stays visible only until all five scenes and the
+-- soundtrack acknowledge readiness; arrival proves loader-first ordering.
 ---@param state table the startup state under test
 local function pumpUntilMovie(state)
   for _ = 1, 60 do
@@ -494,11 +596,7 @@ function T.tests.startup_demands_all_five_opening_scenes_and_keeps_one_menu_thro
     -- The transferred boot presentation is the one startup presentation:
     -- no second loader is constructed on the way into the cinematic.
     Assert.equal(#active.loaders, 1, "the boot presentation transfers without a replacement loader")
-    Assert.equal(
-      state.loading,
-      active.loaders[1],
-      "the startup state adopts the exact transferred presentation"
-    )
+    Assert.equal(state.loading, active.loaders[1], "the startup state adopts the exact transferred presentation")
 
     -- The cinematic journey is demanded as five numbered scenes, scene 1
     -- required first with the rest promoted before playback starts.
@@ -528,39 +626,25 @@ function T.tests.startup_demands_all_five_opening_scenes_and_keeps_one_menu_thro
     Assert.notNil(state.movie, "the movie session is owned by the startup state, not a parallel owner")
     Assert.equal(active.loaders[1].disposals, 0, "the loader is retained until the first movie frame")
 
-    -- A finished movie disposes the movie once and presents the legendary
-    -- title; a pending title keeps the same loader instead of blanking.
-    active.titleAssetsReady = false
-    for _ = 1, 60 do
-      App.update(SourceTick.DT)
-      if state.phase ~= "movie" then
-        break
-      end
-    end
-    Assert.equal(state.phase, "movie", "an unfinished movie keeps playing while the title is pending")
-    paints = active.paints
-    App.draw()
-    Assert.isTrue(active.paints > paints, "the movie keeps painting while the title bundle is pending")
+    -- The opening plays only behind a completely realized title: the admission
+    -- invariant means movie completion has nothing left to build.
+    Assert.notNil(state.title, "the title is realized before the opening plays")
+    Assert.isTrue(state.phase ~= "title", "the realized title stays staged behind the opening")
+    local loaderDraws = active.loaders[1].draws
     while state.movie ~= nil and not state.movie:isFinished() do
       state.movie:updateFixed()
     end
     App.update(SourceTick.DT)
     Assert.isNil(state.movie, "the finished movie is disposed exactly once at the title handoff")
-    Assert.equal(active.loaders[1].draws > 0, true, "the pending title keeps the same loader visible")
-    paints = active.paints
-    local whites = active.whiteOverlays
-    App.draw()
-    Assert.isTrue(
-      active.paints > paints or active.whiteOverlays > whites,
-      "no blank frame appears between the movie and the pending title"
+    Assert.equal(state.phase, "title", "the legendary title follows the completed movie directly")
+    Assert.equal(
+      active.loaders[1].draws,
+      loaderDraws,
+      "no loader frame appears between the movie and its retained title"
     )
+    Assert.equal(#active.scenes, 1, "the realized title is reused, never rebuilt, at the handoff")
 
-    -- The independently ready title appears only after the movie; one
-    -- latched skip then fades white into exactly one staged menu.
-    active.titleAssetsReady = true
-    App.update(SourceTick.DT)
-    Assert.equal(#active.scenes, 1, "the title scene is constructed once after the movie")
-    Assert.equal(state.phase, "title", "the legendary title follows the completed movie")
+    -- One latched skip then fades white into exactly one staged menu.
     pumpTitleEntry(state)
     App.keypressed("return", "return", false)
     Assert.isFalse(state.skipRequested and state.movie ~= nil, "the title press never replays the movie")
@@ -580,43 +664,21 @@ function T.tests.startup_demands_all_five_opening_scenes_and_keeps_one_menu_thro
   end)
 end
 
-function T.tests.warm_movie_starts_at_once_while_a_true_first_import_keeps_its_beat()
+function T.tests.ready_movie_starts_without_an_import_dwell()
   withStartup(function()
-    -- Warm: an ordinary selection enters the staged movie on the next
-    -- eligible update with no loader beat.
     local state = startSelection()
     Assert.notNil(state, "the selected edition installs its startup state")
-    -- Both the warm and the cold entry admit through the same
-    -- soundtrack confirmation, so the banks are ready throughout.
     active.audioReady = true
     for sceneNumber = 1, 5 do
       active.sceneReady[sceneNumber] = true
     end
     App.update(SourceTick.DT)
-    Assert.equal(#active.movies, 1, "the warm entry stages the movie behind the loader")
+    Assert.equal(#active.movies, 1, "the ready opening stages behind the transferred loader")
     App.update(SourceTick.DT)
-    Assert.equal(state.phase, "movie", "the warm entry starts the staged movie without a loader beat")
+    Assert.equal(state.phase, "movie", "readiness enters the movie without a decorative import dwell")
     pumpMovieLeadIn()
     App.draw()
-    Assert.isTrue(active.movies[1].draws >= 1, "the entered movie paints its first frame")
-    -- Cold: a genuinely new import keeps one bounded beat so its freshly
-    -- adopted art stays visible before the same handoff.
-    App._selectVersion("heartgold", { freshImport = true })
-    App.update(1 / 60)
-    App.update(SourceTick.DT)
-    local cold = assert(App.state, "the first import installs its startup state")
-    for _ = 1, 15 do
-      App.update(SourceTick.DT)
-      App.draw()
-    end
-    Assert.equal(cold.phase, "loading", "the true first import keeps its bounded beat while fresh")
-    Assert.equal(#active.movies, 2, "the cold entry stages the same movie behind its loader")
-    Assert.equal(active.movies[2].ticks, 0, "the staged movie holds its source clock at zero during the beat")
-    pumpUntilMovie(cold)
-    Assert.equal(cold.phase, "movie", "the cold entry still reaches its staged movie after the beat")
-    pumpMovieLeadIn()
-    App.draw()
-    Assert.isTrue(active.movies[2].draws >= 1, "the first playable source frame draws at the transition")
+    Assert.isTrue(active.movies[1].draws >= 1, "the first playable source frame draws at the transition")
   end)
 end
 
@@ -796,10 +858,7 @@ function T.tests.accepted_title_input_proceeds_once_and_latches_until_the_staged
     active.bootstrapReady = true
     App.update(SourceTick.DT)
     Assert.equal(#active.menus, 1, "bootstrap readiness stages the menu once under the latched skip")
-    Assert.isTrue(
-      state.phase == "fadeOut" or state.phase == "fadeIn",
-      "the latched skip starts the fade automatically"
-    )
+    Assert.isTrue(state.phase == "fadeOut" or state.phase == "fadeIn", "the latched skip starts the fade automatically")
     App.keypressed("return", "return", false)
     Assert.equal(active.scenes[1].proceeds, 1, "a second press never replays the proceed reveal")
     for _ = 1, 100 do
@@ -818,11 +877,7 @@ function T.tests.opening_and_title_music_follow_their_stages_with_one_late_cry()
   withStartup(function()
     local state = startSelection()
     Assert.notNil(state.audio, "the startup state borrows semantic audio callbacks")
-    Assert.equal(
-      type(state.audio.openingReady),
-      "function",
-      "the borrowed audio covers the movie stage opening cue"
-    )
+    Assert.equal(type(state.audio.openingReady), "function", "the borrowed audio covers the movie stage opening cue")
 
     -- Audio ready during the movie starts the opening track exactly once.
     active.audioReady = true
@@ -952,10 +1007,7 @@ function T.tests.opening_and_title_music_follow_their_stages_with_one_late_cry()
     Assert.equal(#active.audioSessions, 1, "the skip with absent audio constructs no additional session")
     active.bootstrapReady = true
     App.update(SourceTick.DT)
-    Assert.isTrue(
-      state.phase == "fadeOut" or state.phase == "fadeIn",
-      "the latched skip starts the fade without audio"
-    )
+    Assert.isTrue(state.phase == "fadeOut" or state.phase == "fadeIn", "the latched skip starts the fade without audio")
     active.audioReady = true
     for _ = 1, 100 do
       if App.state ~= state then
@@ -999,10 +1051,7 @@ function T.tests.opening_music_starts_once_at_movie_entry_when_audio_is_ready()
       return count
     end
     Assert.equal(openings(), 1, "ready audio starts the opening track once at movie entry")
-    Assert.isTrue(
-      state.movie.ticks <= 1,
-      "the opening decision lands on the entry update before the movie advances"
-    )
+    Assert.isTrue(state.movie.ticks <= 1, "the opening decision lands on the entry update before the movie advances")
     for _ = 1, 30 do
       App.update(SourceTick.DT)
     end
@@ -1090,6 +1139,7 @@ function T.tests.startup_audio_composes_directly_without_the_game_root_wrapper()
   local ok, sessionOrError = pcall(StartupAudioSession.new, {
     versionId = "heartgold",
     cacheFs = {},
+    assetRuntime = { cacheFs = {}, decoded = {}, preparationQueue = {} },
     titleRecord = { crySpeciesId = 250 },
   })
   GameAudio.compose = savedCompose
@@ -1159,7 +1209,8 @@ function T.tests.partial_opening_manifest_keeps_the_loader_without_start_or_erro
     Assert.equal(state.phase, "loading", "four of five scenes never install the movie")
     Assert.isNil(state.movie, "a partial manifest constructs no movie session")
     Assert.isNil(state.sceneError, "a partial manifest reports no terminal failure")
-    Assert.equal(#active.scenes, 0, "no title constructs while the movie is still pending")
+    Assert.equal(state.phase, "loading", "prepared title geometry never presents before the opening")
+    Assert.equal(active.scenes[1].draws, 0, "no title frame paints while the movie is pending")
     local paints = active.paints
     App.draw()
     Assert.isTrue(active.paints > paints, "the loader keeps painting while the last scene compiles")
@@ -1193,11 +1244,7 @@ function T.tests.late_audio_checkpoints_play_only_the_current_stage_cue()
     pumpUntilMovie(state)
     Assert.equal(state.phase, "movie", "readiness admits the staged movie")
     Assert.equal(#active.audioSessions, 1, "admission constructs one session")
-    Assert.deepEqual(
-      active.audioSessions[1].events,
-      { "opening" },
-      "admission starts only the opening track"
-    )
+    Assert.deepEqual(active.audioSessions[1].events, { "opening" }, "admission starts only the opening track")
 
     -- Checkpoint 2: title entry adds the title track on the same session.
     while state.movie ~= nil and not state.movie:isFinished() do
@@ -1221,11 +1268,7 @@ function T.tests.late_audio_checkpoints_play_only_the_current_stage_cue()
     -- Checkpoint 4: the staged-menu fade starts the music fade once.
     active.bootstrapReady = true
     App.update(SourceTick.DT)
-    Assert.deepEqual(
-      session.events,
-      { "opening", "title", "cry", "fade" },
-      "the fade starts once at handoff"
-    )
+    Assert.deepEqual(session.events, { "opening", "title", "cry", "fade" }, "the fade starts once at handoff")
 
     -- Checkpoint 5: the transferred menu keeps the session for cues only.
     for _ = 1, 100 do
@@ -1321,7 +1364,7 @@ function T.tests.resize_during_fade_keeps_clocks_and_overlay()
       active.sceneReady[sceneNumber] = true
     end
     pumpUntilMovie(state)
-    App.resize(1024, 768)
+    resizeWindow(1024, 768)
     Assert.equal(state.phase, "movie", "resize keeps the movie clock")
     Assert.equal(state.width, 1024, "resize reaches the startup dimensions")
     while state.movie ~= nil and not state.movie:isFinished() do
@@ -1329,12 +1372,18 @@ function T.tests.resize_during_fade_keeps_clocks_and_overlay()
     end
     App.update(SourceTick.DT)
     pumpTitleEntry(state)
+    local title = assert(state.title, "the movie hands off to the adopted title")
+    Assert.deepEqual(
+      { title.width, title.height },
+      { 1024, 768 },
+      "a resize while the title was still staged reaches the adopted title"
+    )
     App.keypressed("return", "return", false)
     active.bootstrapReady = true
     App.update(SourceTick.DT)
     Assert.isTrue(state.phase == "fadeOut" or state.phase == "fadeIn", "the latched skip starts the fade")
     local phase, frame = state.phase, state.fadeFrame
-    App.resize(640, 480)
+    resizeWindow(640, 480)
     Assert.equal(state.phase, phase, "resize during the fade keeps the phase")
     Assert.equal(state.fadeFrame, frame, "resize during the fade keeps the fade clock")
     App.update(SourceTick.DT)
@@ -1393,10 +1442,7 @@ function T.tests.failed_opening_scene_is_a_visible_error_and_retirement_disposes
     App._selectVersion("soulsilver")
     Assert.equal(movie.disposed, 1, "edition retirement disposes the active movie exactly once")
     Assert.equal(active.loaders[1].disposals, 1, "edition retirement disposes the retained loader exactly once")
-    Assert.isTrue(
-      active.retired ~= nil and #active.retired == 1,
-      "retirement retires exactly the selected cache epoch"
-    )
+    Assert.isTrue(active.retired ~= nil and #active.retired == 1, "retirement retires exactly the selected cache epoch")
   end)
 end
 
@@ -1529,6 +1575,196 @@ function T.tests.idle_title_replays_both_music_tracks_before_the_final_cry()
       "the loop ends with one cry and one fade behind the replayed tracks"
     )
     Assert.equal(#active.audioSessions, 1, "one session spans every replayed entry")
+  end)
+end
+
+function T.tests.opening_closure_keeps_scene_one_required_and_promotes_the_other_four()
+  withStartup(function()
+    local state = startSelection()
+    Assert.notNil(state, "the selected edition installs its startup state")
+    local firstUrgency = {}
+    for _, request in ipairs(active.requests) do
+      local selector = request.selector
+      if selector.requestKind == "opening-scene" and firstUrgency[selector.sceneNumber] == nil then
+        firstUrgency[selector.sceneNumber] = selector.urgency
+      end
+    end
+    Assert.equal(firstUrgency[1], "required", "scene one leads the opening closure as required work")
+    for sceneNumber = 2, 5 do
+      Assert.equal(firstUrgency[sceneNumber], "near", "scene " .. sceneNumber .. " starts behind scene one")
+    end
+
+    active.sceneReady[1] = true
+    App.update(SourceTick.DT)
+    local promoted = {}
+    for _, request in ipairs(active.requests) do
+      local selector = request.selector
+      if selector.requestKind == "opening-scene" and selector.sceneNumber > 1 and selector.urgency == "required" then
+        promoted[selector.sceneNumber] = true
+      end
+    end
+    for sceneNumber = 2, 5 do
+      Assert.isTrue(promoted[sceneNumber], "scene " .. sceneNumber .. " promotes after scene one readiness")
+    end
+    Assert.equal(state.phase, "loading", "a partial opening closure never starts the movie")
+  end)
+end
+
+function T.tests.pending_title_preparation_does_not_gate_the_ready_opening()
+  withStartup(function()
+    active.titleAssetsReady = false
+    active.audioReady = true
+    for sceneNumber = 1, 5 do
+      active.sceneReady[sceneNumber] = true
+    end
+    local state = startSelection()
+    pumpUntilMovie(state)
+    Assert.equal(state.phase, "movie", "five ready scenes and acknowledged audio admit the movie without a title")
+    Assert.isNil(state.title, "title preparation remains non-gating background work")
+    Assert.equal(active.loaders[1].disposals, 0, "the loader remains owned until the first movie frame")
+  end)
+end
+
+function T.tests.movie_skip_before_title_ready_holds_movie_until_direct_title_handoff()
+  withStartup(function()
+    active.movieDuration = 1000
+    active.movieSkipAfter = 10
+    active.titleAssetsReady = false
+    active.audioReady = true
+    for sceneNumber = 1, 5 do
+      active.sceneReady[sceneNumber] = true
+    end
+    local state = startSelection()
+    pumpUntilMovie(state)
+    Assert.equal(state.phase, "movie", "the opening admits while the title still builds")
+    Assert.isNil(state.title, "no title presents before its geometry is ready")
+    -- Reach skip eligibility, then try to skip before the title is ready:
+    -- intent is recorded and the movie keeps playing, never the loader.
+    for _ = 1, 12 do
+      App.update(SourceTick.DT)
+    end
+    local loaderDraws = active.loaders[1].draws
+    App.keypressed("return", "return", false)
+    Assert.isTrue(state.movieSkipRequested, "the early movie skip records its intent")
+    Assert.isFalse(state.skipRequested, "a movie press never latches title skip intent")
+    Assert.equal(state.phase, "movie", "the latched skip keeps the movie phase")
+    Assert.notNil(state.movie, "the movie is retained while the title builds")
+    Assert.isFalse(state.movie:isFinished(), "the latched movie keeps playing instead of finishing")
+    local ticks = state.movie.ticks
+    for _ = 1, 5 do
+      App.update(SourceTick.DT)
+    end
+    Assert.isTrue(state.movie.ticks > ticks, "the held movie advances while the title builds")
+    Assert.equal(state.phase, "movie", "waiting never shows the loader between movie and title")
+    Assert.equal(active.loaders[1].draws, loaderDraws, "no loader frame appears while the skip waits")
+    -- Once the title realizes, the latched skip drops straight into it.
+    active.titleAssetsReady = true
+    local guard = 0
+    while state.phase ~= "title" and guard < 60 do
+      App.update(SourceTick.DT)
+      guard = guard + 1
+    end
+    Assert.equal(state.phase, "title", "the latched skip hands directly to the realized title")
+    Assert.isNil(state.movie, "the handoff disposes the held movie exactly once")
+    Assert.equal(active.movies[1].disposed, 1, "the skipped movie releases once at the direct handoff")
+    Assert.notNil(state.title, "the title is presented without an intermediate loader")
+    Assert.equal(active.loaders[1].draws, loaderDraws, "no loader frame appears between the movie and its title")
+    Assert.isFalse(state.skipRequested, "the movie press never becomes the title skip")
+    Assert.equal(active.scenes[1].proceeds, 0, "the direct handoff still needs its own title press")
+  end)
+end
+
+function T.tests.natural_movie_finish_before_title_ready_holds_frame_until_direct_title_handoff()
+  withStartup(function()
+    active.movieDuration = 5
+    active.movieSkipAfter = 1000
+    active.titleAssetsReady = false
+    active.audioReady = true
+    for sceneNumber = 1, 5 do
+      active.sceneReady[sceneNumber] = true
+    end
+    local state = startSelection()
+    pumpUntilMovie(state)
+    Assert.equal(state.phase, "movie", "the opening admits while the title still builds")
+    local loaderDraws = active.loaders[1].draws
+    local guard = 0
+    while state.movie ~= nil and not state.movie:isFinished() and guard < 60 do
+      App.update(SourceTick.DT)
+      guard = guard + 1
+    end
+    for _ = 1, 5 do
+      App.update(SourceTick.DT)
+    end
+    Assert.equal(state.phase, "movie", "a natural finish holds the movie frame, never the loader")
+    Assert.notNil(state.movie, "the finished movie is retained while the title builds")
+    Assert.isTrue(state.movie:isFinished(), "the held movie stays finished")
+    Assert.isNil(state.title, "no title presents before its geometry is ready")
+    Assert.equal(active.loaders[1].draws, loaderDraws, "no loader frame appears while the finish waits")
+    active.titleAssetsReady = true
+    guard = 0
+    while state.phase ~= "title" and guard < 60 do
+      App.update(SourceTick.DT)
+      guard = guard + 1
+    end
+    Assert.equal(state.phase, "title", "the held finish hands directly to the realized title")
+    Assert.isNil(state.movie, "the handoff disposes the held movie exactly once")
+    Assert.equal(active.loaders[1].draws, loaderDraws, "no loader frame appears between the finished movie and its title")
+  end)
+end
+
+function T.tests.saved_location_preparation_starts_once_at_movie_entry_and_failure_is_non_gating()
+  withStartup(function()
+    local originalFactory = HgssGame.newSaveLocationPreparation
+    local script = { constructions = 0, polls = 0, disposals = 0, captured = nil }
+    HgssGame.newSaveLocationPreparation = function(options)
+      script.constructions = script.constructions + 1
+      script.captured = options
+      local preparation = {}
+      function preparation:poll()
+        script.polls = script.polls + 1
+        return nil, script.failure
+      end
+      function preparation:dispose()
+        script.disposals = script.disposals + 1
+      end
+      return preparation
+    end
+    local ok, err = xpcall(function()
+      for sceneNumber = 1, 5 do
+        active.sceneReady[sceneNumber] = true
+      end
+      App._selectVersion("heartgold", { entryLocation = { mapId = 60, fieldX = 684, fieldZ = 393 } })
+      for _ = 1, 5 do
+        App.update(SourceTick.DT)
+      end
+      Assert.equal(script.constructions, 0, "pending movie audio starts no saved-location demand")
+      Assert.equal(script.polls, 0, "no speculative job polls before movie entry")
+
+      active.audioReady = true
+      pumpUntilMovie(App.state)
+      Assert.equal(App.state.phase, "movie", "the opening reaches movie entry")
+      Assert.equal(script.constructions, 1, "movie entry creates one saved-location preparation")
+      Assert.deepEqual(
+        script.captured.entryLocation,
+        { mapId = 60, fieldX = 684, fieldZ = 393 },
+        "the job receives only the copied location hint"
+      )
+      for _ = 1, 5 do
+        App.update(SourceTick.DT)
+      end
+      Assert.equal(script.constructions, 1, "repeated movie updates never enroll a duplicate job")
+      Assert.isTrue(script.polls > 0, "the selected epoch polls its optional preparation")
+
+      script.failure = "synthetic saved-location planning failure"
+      App.update(SourceTick.DT)
+      Assert.equal(App.state.phase, "movie", "optional location failure never blocks the movie")
+      Assert.equal(script.disposals, 1, "a failed optional job is released once")
+      Assert.equal(#active.menus, 0, "speculative failure never constructs gameplay or a menu")
+    end, debug.traceback)
+    HgssGame.newSaveLocationPreparation = originalFactory
+    if not ok then
+      error(err, 0)
+    end
   end)
 end
 

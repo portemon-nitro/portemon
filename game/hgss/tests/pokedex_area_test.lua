@@ -110,12 +110,22 @@ local function idle(controller, count)
   end
 end
 
+-- Marker sprite choices carry the silhouette plus the row's source palette
+-- index; area assertions name only the silhouette.
+---@param intent table projected marker sprite intent
+---@return string shape the silhouette choice
+local function markerShape(intent)
+  local shape = intent.choice:match("^(shape%d+)%-%d+$")
+  assert(shape ~= nil, "marker choices name a silhouette and palette: " .. tostring(intent.choice))
+  return shape
+end
+
 ---@param controller table browser under test
 ---@param species string entry to open through the grid
 local function openArea(controller, species)
-  tick(controller, { { type = "drag", target = "cover", phase = "begin", value = 0 } })
-  tick(controller, { { type = "drag", target = "cover", phase = "move", value = 200 } })
-  tick(controller, { { type = "drag", target = "cover", phase = "end", value = 64 } })
+  tick(controller, { { type = "drag", target = "cover", phase = "begin", value = 240 } })
+  tick(controller, { { type = "drag", target = "cover", phase = "move", value = 40 } })
+  tick(controller, { { type = "drag", target = "cover", phase = "end", value = 40 } })
   idle(controller, 40)
   Assert.equal(controller:view().page, "grid", "the cover drag reaches the grid before the entry")
   local slots = controller:view().grid.buffers[1].entries
@@ -250,7 +260,7 @@ function T.summary_only_species_report_unknown_area()
   controller:dispose()
 end
 
-function T.refresh_hides_markers_rebuilds_and_restores_with_pulse()
+function T.refresh_rebuilds_markers_and_restores_with_pulse()
   local PokedexController = requirePresent("typed area lists and region/time travel")
   local monCatalog, catalog = catalogs()
   local owner = enabledOwner(monCatalog, catalog, true)
@@ -258,16 +268,16 @@ function T.refresh_hides_markers_rebuilds_and_restores_with_pulse()
   local controller = newBrowser(PokedexController, owner, monCatalog, catalog, { mapX = 10, mapY = 10 })
   openArea(controller, "EEVEE")
   tick(controller, { { type = "activate", action = "area-time", value = 1 } })
-  local hidden = controller:view()
+  local refreshed = controller:view()
   local anyVisible = false
-  for _, marker in ipairs(hidden.area.markers) do
+  for _, marker in ipairs(refreshed.area.markers) do
     if marker.visible then
       anyVisible = true
     end
   end
-  Assert.isFalse(anyVisible, "a region/time refresh immediately hides every habitat marker")
-  Assert.isFalse(hidden.area.player.visible, "a region/time refresh immediately hides the player marker")
-  local refresh = hidden.visual.blend.controls
+  Assert.isTrue(anyVisible, "the current-time marker set stays drawn through the refresh")
+  Assert.isTrue(refreshed.area.player.visible, "the region-matching player marker stays drawn through the refresh")
+  local refresh = refreshed.visual.blend.controls
   Assert.equal(refresh.eva + refresh.evb, 31, "the refresh blend preserves the hardware complement")
   Assert.isTrue(refresh.eva ~= 6 or refresh.evb ~= 10, "the refresh blend leaves the normal controls coefficients")
   idle(controller, 60)
@@ -276,16 +286,23 @@ function T.refresh_hides_markers_rebuilds_and_restores_with_pulse()
   Assert.equal(restored.visual.blend.controls.evb, 10, "the rebuild restores the normal controls blend")
   Assert.equal(restored.area.player.x, 10, "the player marker keeps its projected global column")
   Assert.equal(restored.area.player.y, 10, "the player marker keeps its projected global row")
-  local seenOn, seenOff = false, false
+  local firstSet, alternated = nil, false
   for _ = 1, 30 do
     tick(controller)
-    if controller:view().area.player.visible then
-      seenOn = true
-    else
-      seenOff = true
+    local view = controller:view()
+    Assert.isTrue(view.area.player.visible, "the region-matching player marker never blinks")
+    local set = {}
+    for index, marker in ipairs(view.area.markers) do
+      set[index] = marker.visible and "1" or "0"
+    end
+    local signature = table.concat(set)
+    if firstSet == nil then
+      firstSet = signature
+    elseif signature ~= firstSet then
+      alternated = true
     end
   end
-  Assert.isTrue(seenOn and seenOff, "the player marker blinks on its authored cycle")
+  Assert.isTrue(alternated, "the marker set alternates between the time-source phases")
   local first = restored.area.alpha
   tick(controller)
   local second = controller:view().area.alpha
@@ -305,6 +322,63 @@ function T.refresh_hides_markers_rebuilds_and_restores_with_pulse()
     pulse.area.alpha,
     "the information blend follows the pulse coefficient"
   )
+  controller:dispose()
+end
+
+-- Content swaps publish a new resource generation: the marker pulse
+-- changes the prepared sprite role (not just visibility), and a
+-- region/time refresh replaces habitat rows and marker choices at its
+-- midpoint. Both edges need a fresh prepared closure so a lease replaces
+-- the old bank before the next draw.
+function T.area_content_swaps_publish_a_new_resource_generation()
+  local PokedexController = requirePresent("marker pulse resource generation")
+  local monCatalog, catalog = catalogs()
+  local owner = enabledOwner(monCatalog, catalog, true)
+  catch(owner, monCatalog, { species = "EEVEE", personality = 31 })
+  local controller = newBrowser(PokedexController, owner, monCatalog, catalog)
+  openArea(controller, "EEVEE")
+  local before = controller:view()
+  local signature = {}
+  for _, intent in ipairs(assert(before.objects, "the area carries marker intents")) do
+    if intent.subject == "marker" then
+      signature[#signature + 1] = intent.choice
+    end
+  end
+  local changed = false
+  for _ = 1, 31 do
+    local previousKey = controller:view().key
+    tick(controller)
+    local view = controller:view()
+    local nextSignature = {}
+    for _, intent in ipairs(assert(view.objects, "the area carries marker intents")) do
+      if intent.subject == "marker" then
+        nextSignature[#nextSignature + 1] = intent.choice
+      end
+    end
+    if table.concat(nextSignature, ",") ~= table.concat(signature, ",") then
+      changed = true
+      Assert.isTrue(view.key ~= before.key, "the marker bank change publishes a new resource generation")
+      break
+    end
+    Assert.equal(view.key, previousKey, "pure marker animation ticks keep the resource generation quiet")
+  end
+  Assert.isTrue(changed, "the fixture reaches the next marker bank")
+  -- A region/time refresh replaces habitat rows and marker choices at its
+  -- midpoint on the same browser: that content swap also needs a fresh
+  -- prepared closure without paying for a second fixture.
+  tick(controller, { { type = "activate", action = "area-time", value = 1 } })
+  local requestedKey = controller:view().key
+  local rebuilt = false
+  for _ = 1, 20 do
+    tick(controller)
+    local view = controller:view()
+    if view.area.time == 1 then
+      rebuilt = true
+      Assert.isTrue(view.key ~= requestedKey, "the refresh midpoint publishes its replacement resource generation")
+      break
+    end
+  end
+  Assert.isTrue(rebuilt, "the fixture reaches the refresh midpoint")
   controller:dispose()
 end
 
@@ -438,7 +512,7 @@ function T.dungeon_markers_apply_their_own_shape_and_pixel_shift_in_both_regions
   Assert.equal(#markers, 5, "every fixture row paints its marker")
   local choices = {}
   for _, marker in ipairs(markers) do
-    choices[#choices + 1] = marker.choice
+    choices[#choices + 1] = markerShape(marker)
     Assert.equal(marker.pane, "information", "markers paint on the upper pane")
   end
   Assert.deepEqual(
@@ -467,7 +541,7 @@ function T.dungeon_markers_apply_their_own_shape_and_pixel_shift_in_both_regions
     end
   end
   Assert.equal(#kantoMarkers, 1, "the kanto leg paints only the shaft")
-  Assert.equal(kantoMarkers[1].choice, "shape6", "the kanto shaft keeps its tall silhouette")
+  Assert.equal(markerShape(kantoMarkers[1]), "shape6", "the kanto shaft keeps its tall silhouette")
   Assert.equal(kantoMarkers[1].x, 132, "the painted kanto shaft matches its projected column")
   Assert.equal(kantoMarkers[1].y, 104, "the painted kanto shaft matches its projected row")
   controller:dispose()

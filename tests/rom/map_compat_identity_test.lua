@@ -4,7 +4,8 @@
 -- sharing that section proves the section identity is never the header id.
 
 local Assert = require("tests.support.Assert")
-local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
+local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local FieldMapLoader = require("libs.hgss.src.world.FieldMapLoader")
 local MapAnalysis = require("romdump.src.digest.map.MapAnalysis")
 local MapAssetCache = require("libs.assets.src.MapAssetCache")
@@ -36,7 +37,7 @@ local function analysisFor(romFs, versionId, mapId)
 end
 
 local function worldEntry(versionId, mapId)
-  local cacheFs = CacheFs.forVersion(versionId)
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
   local world = assert(cacheFs:loadLua(MapAssetCache.worldPath()), "the generated world manifest must load")
   local index = assert(world.byId[mapId], "map " .. mapId .. " must be in the generated world")
   return cacheFs, world, assert(world.maps[index])
@@ -61,7 +62,12 @@ function T.elm_lab_world_record_carries_source_exact_section_identity(romFs, ver
   Assert.equal(entry.symbol, "MAP_NEW_BARK_ELMS_LAB_1F")
   assertElmLabTriple(entry.mapSection, entry.mapSectionNativeId, entry.followMode, "the generated world entry")
 
-  local loader = FieldMapLoader.new(cacheFs, world)
+  -- The loader borrows collision through the selected runtime's compact source
+  -- branch; the headless runtime starts no worker.
+  local selectedRuntime = SelectedAssetRuntimeFixture.new(cacheFs)
+  local loader = FieldMapLoader.new(cacheFs, world, {
+    acquireSource = SelectedAssetRuntimeFixture.acquireSource(selectedRuntime),
+  })
   local runtimeMap = loader:load(61)
   assertElmLabTriple(
     runtimeMap.mapSection,

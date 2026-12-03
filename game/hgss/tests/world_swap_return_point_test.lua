@@ -4,6 +4,7 @@
 -- unrelated swaps never touch the durable travel record.
 
 local Assert = require("tests.support.Assert")
+local FieldRuntimeFixture = require("tests.support.FieldRuntimeFixture")
 local FieldTransition = require("libs.hgss.src.transition.FieldTransition")
 local FieldTravelState = require("libs.hgss.src.field.FieldTravelState")
 local FieldWorldSwapCoordinator = require("game.hgss.src.field.FieldWorldSwapCoordinator")
@@ -47,10 +48,18 @@ local function runtimeDouble(sourceMap, travel, facing)
     fieldTerrainEffectController = {
       clear = function() end,
     },
+    fieldReflections = {
+      clear = function() end,
+    },
     scripts = {
       onMapSwap = function() end,
     },
     resetEncounterStepCounters = function() end,
+    playerAvatar = {
+      durableState = function()
+        return "walking"
+      end,
+    },
     followingMon = nil,
     followingMonTransition = nil,
     audio = nil,
@@ -65,6 +74,10 @@ local function runtimeDouble(sourceMap, travel, facing)
       end,
     },
   }
+  -- Roamer transition publication is the runtime's own owner; this suite only
+  -- exercises the durable special-spawn record.
+  function runtime:publishRoamerTransition() end
+  FieldRuntimeFixture.withSwapPresentationNoops(runtime)
   return runtime
 end
 
@@ -109,6 +122,17 @@ function T.aborted_swaps_leave_travel_untouched()
   local coordinator = setmetatable({ runtime = {} }, FieldWorldSwapCoordinator)
   coordinator:abort({ destinationMap = mapDouble("MAP_DARK_CAVE_ROUTE_31_SIDE", "cave") }, {})
   Assert.isNil(travel:capture().specialSpawn, "an aborted entry must not record")
+end
+
+function T.aborted_fly_preparation_clears_the_pending_transition_form()
+  local source = mapDouble("MAP_ROUTE_46", "outdoors")
+  local runtime = runtimeDouble(source, travelWith(nil))
+  runtime.pendingWarpForm = "fly"
+  local coordinator = setmetatable({ runtime = runtime }, FieldWorldSwapCoordinator)
+
+  coordinator:abort({ destinationMap = mapDouble("MAP_NEW_BARK", "outdoors") }, {})
+
+  Assert.isNil(runtime.pendingWarpForm, "a failed Fly preparation cannot mark the next warp as Fly")
 end
 
 -- A warp trigger record whose destination is the dynamic-warp anchor: the

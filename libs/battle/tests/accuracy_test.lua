@@ -54,15 +54,15 @@ function T.rolled_checks_report_misses_with_exact_draw_counts()
   Assert.equal(hitStream:capture().calls, 1, "full accuracy still rolls its check")
 end
 
-function T.unrelated_prevention_blocks_without_a_roll()
+function T.protection_and_unreachable_checks_follow_the_ordinary_roll()
   local Accuracy = accuracyOwner()
   local BattleRng = streamOwner()
 
   local guarded = BattleRng.new(1)
-  local protection = Accuracy.resolve({ accuracy = 25, target = target(1), cause = cause(), protected = true }, guarded)
+  local protection = Accuracy.resolve({ accuracy = 100, target = target(1), cause = cause(), protected = true }, guarded)
   Assert.equal(protection.kind, "protected", "intact protection reports its own kind")
   Assert.isTrue(type(protection.reason) == "string" and protection.reason ~= "", "protection names its reason")
-  Assert.equal(guarded:capture().calls, 0, "protection is decided before the roll")
+  Assert.equal(guarded:capture().calls, 1, "protection follows the ordinary roll")
 
   local airborne = BattleRng.new(1)
   local unreachable =
@@ -72,23 +72,46 @@ function T.unrelated_prevention_blocks_without_a_roll()
     type(unreachable.reason) == "string" and unreachable.reason ~= "",
     "unreachable targets name their reason"
   )
-  Assert.equal(airborne:capture().calls, 0, "unreachable targets are decided before the roll")
+  Assert.equal(airborne:capture().calls, 1, "semi-invulnerability follows the ordinary roll")
 end
 
--- Retail lesson strikes never hit (battle_controller_player.c:2425,
--- BattleSystem_CheckMoveHit under BATTLE_TYPE_TUTORIAL returns FALSE):
--- the tutorial misses without spending its accuracy draw.
-function T.tutorial_strikes_miss_without_a_roll()
+function T.protection_remains_a_block_after_an_ordinary_miss()
+  local Accuracy = accuracyOwner()
+  local BattleRng = streamOwner()
+  local stream = BattleRng.new(1)
+
+  local result = Accuracy.resolve({
+    accuracy = 25,
+    target = target(1),
+    cause = cause(),
+    protected = true,
+  }, stream)
+
+  Assert.equal(result.kind, "protected", "protection remains an independent later prevention")
+  Assert.equal(stream:capture().calls, 1, "the ordinary accuracy check still consumes one draw")
+end
+
+-- Retail lesson strikes skip the accuracy roll without missing
+-- (battle_controller_player.c:2425, BattleSystem_CheckMoveHit under
+-- BATTLE_TYPE_TUTORIAL returns FALSE before any roll, and the caller
+-- only treats a set MOVE_STATUS_MISSED flag as a miss, which the early
+-- return never sets): the tutorial hits without spending its draw,
+-- while independently applicable prevention still applies.
+function T.tutorial_strikes_skip_the_roll_without_missing()
   local Accuracy = accuracyOwner()
   local BattleRng = streamOwner()
   local lesson = BattleRng.new(1)
-  local missed = Accuracy.resolve(
-    { accuracy = 100, target = target(1), cause = cause(), tutorial = true },
-    lesson
-  )
-  Assert.equal(missed.kind, "miss", "the lesson strike misses")
-  Assert.equal(missed.reason, "tutorial", "the lesson miss names its tutorial")
+  local skipped = Accuracy.resolve({ accuracy = 100, target = target(1), cause = cause(), tutorial = true }, lesson)
+  Assert.equal(skipped.kind, "hit", "the lesson strike lands")
+  Assert.equal(skipped.reason, "tutorial_skipped", "the lesson hit names its skipped roll")
   Assert.equal(lesson:capture().calls, 0, "the lesson spends no accuracy draw")
+  local guarded = BattleRng.new(1)
+  local protection = Accuracy.resolve(
+    { accuracy = 100, target = target(1), cause = cause(), tutorial = true, protected = true },
+    guarded
+  )
+  Assert.equal(protection.kind, "protected", "the lesson never bypasses protection")
+  Assert.equal(guarded:capture().calls, 0, "blocked lesson rolls still draw nothing")
 end
 
 function T.skipped_rolls_never_skip_unrelated_prevention()
@@ -154,6 +177,24 @@ local function cannedStream(draws)
     return out
   end
   return stream
+end
+
+function T.protection_follows_the_ordinary_roll_and_zero_chance_still_rolls()
+  local Accuracy = accuracyOwner()
+  local protectedStream = cannedStream({ 54236 })
+  local protected = Accuracy.resolve({
+    accuracy = 100,
+    target = target(1),
+    cause = cause(),
+    protected = true,
+  }, protectedStream)
+  Assert.equal(protected.kind, "protected", "protection blocks a strike after its successful accuracy check")
+  Assert.equal(protectedStream:calls(), 1, "a protected ordinary strike spends its accuracy draw")
+
+  local zeroStream = cannedStream({ 0 })
+  local zero = Accuracy.resolve({ accuracy = 0, target = target(1), cause = cause() }, zeroStream)
+  Assert.equal(zero.kind, "miss", "a zero final chance cannot become an automatic hit")
+  Assert.equal(zeroStream:calls(), 1, "a zero final chance still consumes the ordinary roll")
 end
 
 function T.combined_stage_vectors_follow_the_literal_stage_table()

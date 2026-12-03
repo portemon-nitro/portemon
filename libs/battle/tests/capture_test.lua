@@ -122,6 +122,8 @@ local function wildBattle(mon, ball, balls)
     battleKind = "wild",
     inventories = { party = { quantities = quantities, revision = 0 } },
     ledger = {},
+    round = 1,
+    environment = {},
     combatants = {
       [1] = { hp = 30, maxHp = 30 },
       [2] = { mon = mon, hp = 1, maxHp = 100, activation = 5 },
@@ -130,9 +132,17 @@ local function wildBattle(mon, ball, balls)
 end
 
 ---@param ball string ball key under test
----@return table throw attempt at the live target slot
-local function wildAttempt(ball)
-  return { actor = 1, inventoryId = "party", ball = ball, target = { combatant = 2, activation = 5 } }
+---@param targetOverrides table<string, unknown>|nil staged target fact replacements
+---@return table throw attempt at the live target slot carrying its staged session facts
+local function wildAttempt(ball, targetOverrides)
+  return {
+    actor = 1,
+    inventoryId = "party",
+    ball = ball,
+    target = { combatant = 2, activation = 5 },
+    sessionTarget = targetFacts(targetOverrides),
+    sessionAttacker = { level = 20, species = "PIDGEY", gender = "female" },
+  }
 end
 
 ---@param err unknown raised value under test
@@ -186,6 +196,22 @@ function T.caught_identity_survives_bit_for_bit()
   Assert.deepEqual(stream:capture(), { used = 0 }, "a guaranteed throw draws nothing extra")
 end
 
+-- A caught mon enters with the health it was captured at: the owned
+-- caught record syncs its condition to the live battle HP instead of
+-- the full-health source record, which stays untouched.
+function T.caught_mon_carries_its_capture_time_health()
+  local Capture = captureOwner("throwing, calculating, and settling own captures")
+  local mon = wildMon(11)
+  local fullHp = mon.condition.currentHp
+  assert(fullHp > 1, "the source record starts above the capture health")
+  local battle = wildBattle(mon, "MASTER_BALL", 1)
+  battle.combatants[2].hp = 1
+  local outcome = Capture.execute(wildAttempt("MASTER_BALL"), battle, scriptedStream({ 0, 0, 0 }))
+  Assert.isTrue(outcome.result.success, "the guaranteed throw lands")
+  Assert.equal(outcome.result.mon.condition.currentHp, 1, "the caught mon keeps its capture-time health")
+  Assert.equal(mon.condition.currentHp, fullHp, "the source record keeps its own health")
+end
+
 -- Every native Ball identity survives success, and Friend Ball applies its
 -- fixed friendship consequence only to the owned caught record.
 function T.success_records_each_thrown_ball_and_friendship()
@@ -204,12 +230,8 @@ function T.success_records_each_thrown_ball_and_friendship()
     local mon = wildMon(101)
     mon.friendship = 70
     local battle = wildBattle(mon, ball, 1)
-    local target = battle.combatants[2]
-    for key, value in pairs(targetFacts({ hp = 1 })) do
-      target[key] = value
-    end
-    battle.combatants[1].mon = { level = 20, species = "PIDGEY", gender = "female" }
-    local outcome = Capture.execute(wildAttempt(ball), battle, scriptedStream({ 0, 0, 0 }))
+    local attempt = wildAttempt(ball, { hp = 1 })
+    local outcome = Capture.execute(attempt, battle, scriptedStream({ 0, 0, 0 }))
     Assert.isTrue(outcome.result.success, ball .. " succeeds on the guaranteed target")
     Assert.equal(outcome.result.ball, ball, ball .. " is named by the result")
     Assert.equal(outcome.result.mon.origin.ball, ball, ball .. " is recorded on the caught mon")
@@ -235,13 +257,8 @@ function T.friend_ball_success_sets_friendship_without_changing_target()
     local mon = wildMon(102)
     mon.friendship = friendship
     local battle = wildBattle(mon, ball, 1)
-    for key, value in pairs(targetFacts({ hp = 1 })) do
-      battle.combatants[2][key] = value
-    end
-    battle.combatants[1].level = 20
-    battle.combatants[1].species = "PIDGEY"
-    battle.combatants[1].gender = "female"
-    local outcome = Capture.execute(wildAttempt(ball), battle, scriptedStream({ 0, 0, 0 }))
+    local attempt = wildAttempt(ball, { hp = 1 })
+    local outcome = Capture.execute(attempt, battle, scriptedStream({ 0, 0, 0 }))
     Assert.isTrue(outcome.result.success, ball .. " succeeds deterministically")
     Assert.equal(
       outcome.result.mon.friendship,
@@ -313,6 +330,45 @@ end
 
 -- Events tell the throw in order: the ball first, one entry per shake, and
 -- a final outcome matching success, with no experience posted anywhere.
+-- The conditional balls read their encounter facts from the battle's
+-- launch environment and live round: across the whole draw range the
+-- boosted battle never catches less, and somewhere catches what the plain
+-- one lets escape.
+function T.conditional_balls_read_the_launch_environment_and_round()
+  local Capture = captureOwner("throwing, calculating, and settling own captures")
+  local species = wildMon(41).species
+  local function caught(ball, draw, environment, round)
+    local battle = wildBattle(wildMon(41), ball, 1)
+    battle.environment = environment
+    battle.round = round
+    local stream = scriptedStream({ draw, draw, draw, draw })
+    return Capture.execute(wildAttempt(ball), battle, stream).result.success
+  end
+  local cases = {
+    { ball = "LURE_BALL", boosted = { { fished = true }, 1 }, plain = { { fished = false }, 1 } },
+    { ball = "QUICK_BALL", boosted = { {}, 1 }, plain = { {}, 2 } },
+    { ball = "TIMER_BALL", boosted = { {}, 31 }, plain = { {}, 1 } },
+    {
+      ball = "REPEAT_BALL",
+      boosted = { { caughtSpecies = { [species] = true } }, 1 },
+      plain = { { caughtSpecies = {} }, 1 },
+    },
+    { ball = "DUSK_BALL", boosted = { { timeOfDay = "night" }, 1 }, plain = { { timeOfDay = "day" }, 1 } },
+    { ball = "DUSK_BALL", boosted = { { terrain = "cave" }, 1 }, plain = { { terrain = "plain" }, 1 } },
+    { ball = "DIVE_BALL", boosted = { { terrain = "water" }, 1 }, plain = { { terrain = "plain" }, 1 } },
+  }
+  for _, case in ipairs(cases) do
+    local helped = false
+    for draw = 0, 65535, 257 do
+      local boosted = caught(case.ball, draw, case.boosted[1], case.boosted[2])
+      local plain = caught(case.ball, draw, case.plain[1], case.plain[2])
+      Assert.isTrue(boosted or not plain, case.ball .. " never catches less when boosted")
+      helped = helped or (boosted and not plain)
+    end
+    Assert.isTrue(helped, case.ball .. " reads its boosting fact")
+  end
+end
+
 function T.events_tell_throw_shakes_and_outcome_in_order()
   local Capture = captureOwner("throwing, calculating, and settling own captures")
   local Context = contextOwner("typed capture environments own the facts each ball reads")
@@ -348,6 +404,26 @@ function T.events_tell_throw_shakes_and_outcome_in_order()
       Assert.isNil(event.expAwarded, "captures award no experience")
     end
   end
+end
+
+-- A throw without staged session facts refuses as a composition defect
+-- instead of guessing a species rate: validation and execution fail with
+-- a missing fact, no draw is spent, and the shared stack is untouched.
+function T.throws_without_staged_session_facts_refuse_without_mutation()
+  local Capture = captureOwner("throwing, calculating, and settling own captures")
+  local mon = wildMon(97)
+  local battle = wildBattle(mon, "POKE_BALL", 1)
+  local attempt = { actor = 1, inventoryId = "party", ball = "POKE_BALL", target = { combatant = 2, activation = 5 } }
+  local stream = scriptedStream({ 0, 0, 0 })
+  local ok, err = pcall(Capture.validate, attempt, battle)
+  Assert.isFalse(ok, "an unstaged throw never validates")
+  Assert.equal(failureCode(err), "missing_fact", "an unstaged throw names its missing facts")
+  local settled, settleErr = pcall(Capture.execute, attempt, battle, stream)
+  Assert.isFalse(settled, "an unstaged throw never executes")
+  Assert.equal(failureCode(settleErr), "missing_fact", "execution names the same missing facts")
+  Assert.deepEqual(stream:capture(), { used = 0 }, "an unstaged throw spends no draw")
+  Assert.equal(battle.inventories.party.quantities.POKE_BALL, 1, "an unstaged throw spends no ball")
+  Assert.deepEqual(battle.ledger, {}, "an unstaged throw records no consumption")
 end
 
 -- Trainer targets are refused without cost: validation fails, no draw is
@@ -487,6 +563,8 @@ function T.bag_throws_delegate_to_the_capture_path()
   local battle = {
     inventories = { party = { quantities = { POKE_BALL = 1 }, revision = 0 } },
     ledger = {},
+    round = 1,
+    environment = {},
     combatants = { [1] = { hp = 10, maxHp = 30 } },
   }
   local outcome = ItemUse.execute(plan, battle)
@@ -514,6 +592,30 @@ function T.fourth_shake_check_decides_the_catch_after_three_visible_shakes()
   Assert.isFalse(missed.success, "a hostile fourth draw breaks free")
   Assert.equal(missed.shakes, 3, "a fourth-check breakout still reports three shakes")
   Assert.deepEqual(missedStream:capture(), { used = 4 }, "a fourth-check breakout spends all four checks")
+end
+
+-- Canonical persistent conditions reshape the modified rate (C02):
+-- sleep and freeze double it, while burn, paralysis, poison, and bad
+-- poison (toxic) add half with integer truncation. The fact carries the
+-- canonical condition key; legacy vocabulary maps onto the same law.
+function T.canonical_conditions_reshape_capture_odds()
+  local Capture = captureOwner("throwing, calculating, and settling own captures")
+  local Context = contextOwner("typed capture environments own the facts each ball reads")
+  local attempt = { actor = 1, inventoryId = "party", ball = "POKE_BALL", target = { combatant = 2 } }
+  local function oddsFor(status, hp)
+    local context = Context.forBall("POKE_BALL", targetFacts({ catchRate = 100, hp = hp, status = status }), wildEnv())
+    return Capture.calculate(attempt, context, scriptedStream({ 0, 0, 0, 0 })).odds
+  end
+  Assert.equal(oddsFor("healthy", 100), 33, "a healthy full-health target stages its plain odds")
+  Assert.equal(oddsFor("sleep", 100), 66, "sleep doubles the modified rate")
+  Assert.equal(oddsFor("freeze", 100), 66, "freeze doubles the modified rate")
+  Assert.equal(oddsFor("burn", 100), 49, "burn adds half with truncation")
+  Assert.equal(oddsFor("paralysis", 100), 49, "paralysis adds half with truncation")
+  Assert.equal(oddsFor("poison", 100), 49, "poison adds half with truncation")
+  Assert.equal(oddsFor("toxic", 100), 49, "bad poison adds half with truncation")
+  Assert.equal(oddsFor("asleep", 100), 66, "legacy sleep vocabulary doubles")
+  Assert.equal(oddsFor("sleep", 1), 198, "sleep doubles damaged odds")
+  Assert.equal(oddsFor("burn", 1), 148, "burn truncates damaged odds")
 end
 
 -- Level and Love bonuses stage on the rate before the neutral multiplier:
@@ -586,6 +688,20 @@ function T.safari_balls_read_the_staged_catch_stage()
   Assert.equal(oddsAt(0), 5, "stage 0 stages the low rate")
   Assert.equal(oddsAt(6), 22, "stage 6 stages the neutral rate")
   Assert.equal(oddsAt(12), 90, "stage 12 stages the high rate")
+  -- Safari sits in the standard-ball branch, so the 255 clamp never
+  -- applies before its 1.5x multiplier: a rate-255 target at maximum
+  -- stage stages 510 odds and catches automatically.
+  local overflow = Context.forBall(
+    "SAFARI_BALL",
+    targetFacts({ catchRate = 255 }),
+    wildEnv({ mode = "safari", safariCatchRateStage = 12 })
+  )
+  local overflowStream = scriptedStream({ 0, 0, 0, 0 })
+  local overflowed =
+    Capture.calculate({ actor = 1, ball = "SAFARI_BALL", target = { combatant = 2 } }, overflow, overflowStream)
+  Assert.equal(overflowed.odds, 510, "the unstaged safari rate crosses 255")
+  Assert.isTrue(overflowed.success, "the crossed safari rate catches automatically")
+  Assert.deepEqual(overflowStream:capture(), { used = 0 }, "the automatic catch spends no draw")
   local env = wildEnv({ mode = "safari", safariCatchRateStage = 6 })
   local staged = Context.forBall("SAFARI_BALL", targetFacts(), env)
   env.safariCatchRateStage = 12
@@ -641,6 +757,8 @@ function T.safari_throws_without_a_staged_stage_fail_before_spend_or_draw()
       formatState = formatState,
       inventories = { party = { quantities = {} } },
       ledger = {},
+      round = 1,
+      environment = {},
       combatants = { [2] = { mon = { species = "PIKACHU" }, hp = 100, maxHp = 100 } },
     }
   end

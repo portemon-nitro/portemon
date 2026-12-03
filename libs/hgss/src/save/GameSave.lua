@@ -14,10 +14,17 @@ local Mailbox = require("libs.hgss.src.save.Mailbox")
 local PhotoAlbum = require("libs.hgss.src.save.PhotoAlbum")
 local FieldPoisonSave = require("libs.hgss.src.save.FieldPoisonSave")
 local SysInfoState = require("libs.hgss.src.save.SysInfoState")
+local DaycareState = require("libs.hgss.src.save.DaycareState")
 
 local GameSave = {}
 
-GameSave.SCHEMA = "g4-game-save-v13"
+GameSave.SCHEMA = "g4-game-save-v19"
+GameSave.LEGACY_V18_SCHEMA = "g4-game-save-v18"
+GameSave.LEGACY_V17_SCHEMA = "g4-game-save-v17"
+GameSave.LEGACY_V16_SCHEMA = "g4-game-save-v16"
+GameSave.LEGACY_V15_SCHEMA = "g4-game-save-v15"
+GameSave.LEGACY_V14_SCHEMA = "g4-game-save-v14"
+GameSave.LEGACY_V13_SCHEMA = "g4-game-save-v13"
 GameSave.LEGACY_V12_SCHEMA = "g4-game-save-v12"
 GameSave.LEGACY_V11_SCHEMA = "g4-game-save-v11"
 GameSave.LEGACY_V10_SCHEMA = "g4-game-save-v10"
@@ -34,11 +41,16 @@ local TOP_LEVEL_FIELDS = {
   audio = true,
   auxiliaryUi = true,
   bag = true,
+  battlePoints = true,
+  daycare = true,
   encounters = true,
   facing = true,
   fashionCase = true,
   fieldPoison = true,
   fieldTravel = true,
+  followingMon = true,
+  gymmick = true,
+  hallOfFame = true,
   pokegear = true,
   fieldX = true,
   fieldZ = true,
@@ -108,6 +120,8 @@ local function validateLegacyShape(record, schema)
       and key ~= "photoAlbum"
       and key ~= "sysInfo"
       and key ~= "fieldPoison"
+      and key ~= "gymmick"
+      and key ~= "followingMon"
     then
       allowed[key] = value
     end
@@ -478,8 +492,145 @@ end
 function GameSave.migrateV12(record)
   assert(type(record) == "table" and record.schema == GameSave.LEGACY_V12_SCHEMA, "GameSave.migrateV12 requires v12")
   local migrated = deepCopy(record)
-  migrated.schema = GameSave.SCHEMA
+  migrated.schema = GameSave.LEGACY_V13_SCHEMA
   migrated.fieldPoison = FieldPoisonSave.initial()
+  return migrated
+end
+
+-- Pure v13 -> v14 conversion. Only the gym delta is applied: v13 records
+-- predate every gym mechanism, so they initialize the single inactive union
+-- and the clear follower inhibit bit. No badge, badge flag, or story flag is
+-- inferred from either bucket, and every other field and bucket passes
+-- through copied. A predecessor that already carries one of the new buckets
+-- is malformed, not migrated.
+---@param record table<string, unknown> a v13 save record
+---@return table<string, unknown> the migrated v14 record
+function GameSave.migrateV13(record)
+  assert(type(record) == "table" and record.schema == GameSave.LEGACY_V13_SCHEMA, "GameSave.migrateV13 requires v13")
+  if record.gymmick ~= nil or record.followingMon ~= nil then
+    Errors.raise(GameSaveErrors.GAME_SAVE_INVALID, "v13 save cannot contain v14 buckets", {})
+  end
+  local GymMechanismState = require("libs.hgss.src.field.GymMechanismState")
+  local FollowingMonState = require("libs.hgss.src.save.FollowingMonState")
+  local migrated = deepCopy(record)
+  migrated.schema = GameSave.LEGACY_V14_SCHEMA
+  migrated.gymmick = GymMechanismState.restore(nil):capture()
+  migrated.followingMon = FollowingMonState.new():capture()
+  return migrated
+end
+
+-- Pure v14 -> v15 conversion. Only the envelope moves: v14 records predate
+-- the source roamer metadata inside the encounter bucket, whose own owner
+-- migrates its stored state on restore without drawing a random value. Every
+-- field and bucket passes through copied; a predecessor that already carries
+-- a migrated encounter bucket is malformed, not silently re-migrated.
+---@param record table<string, unknown> a v14 save record
+---@return table<string, unknown> the migrated v15 record
+function GameSave.migrateV14(record)
+  assert(type(record) == "table" and record.schema == GameSave.LEGACY_V14_SCHEMA, "GameSave.migrateV14 requires v14")
+  local migrated = deepCopy(record)
+  migrated.schema = GameSave.LEGACY_V15_SCHEMA
+  return migrated
+end
+
+-- Pure v15 -> v16 conversion. Only the Hall of Fame delta is applied: v15
+-- records predate the recorded-clear history, so the step initializes the
+-- empty current history and leaves every other field and bucket copied. The
+-- nested SysInfo and game-stats buckets keep their stored shapes until their
+-- own owners migrate them on restore, so no first-clear moment and no League
+-- win is invented here. A predecessor that already carries a Hall of Fame
+-- bucket is malformed, not silently re-migrated.
+---@param record table<string, unknown> a v15 save record
+---@return table<string, unknown> the migrated v16 record
+function GameSave.migrateV15(record)
+  assert(type(record) == "table" and record.schema == GameSave.LEGACY_V15_SCHEMA, "GameSave.migrateV15 requires v15")
+  if record.hallOfFame ~= nil then
+    Errors.raise(GameSaveErrors.GAME_SAVE_INVALID, "v15 save cannot contain a Hall of Fame bucket", {})
+  end
+  local HallOfFameState = require("libs.hgss.src.save.HallOfFameState")
+  local migrated = deepCopy(record)
+  migrated.schema = GameSave.LEGACY_V16_SCHEMA
+  migrated.hallOfFame = HallOfFameState.empty():capture()
+  return migrated
+end
+
+-- Pure v16 -> v17 conversion. Only the Day Care delta is applied: v16 records
+-- predate custody, so the step initializes the empty current Day Care and
+-- leaves every other field and bucket copied. No parent, pending egg, cycle
+-- progress, or gift identity is invented here, and the nested game-stats
+-- bucket keeps its stored shape until its own owner migrates it on restore. A
+-- predecessor that already carries a Day Care bucket is malformed, not
+-- silently re-migrated.
+---@param record table<string, unknown> a v16 save record
+---@return table<string, unknown> the migrated v17 record
+function GameSave.migrateV16(record)
+  assert(type(record) == "table" and record.schema == GameSave.LEGACY_V16_SCHEMA, "GameSave.migrateV16 requires v16")
+  if record.daycare ~= nil then
+    Errors.raise(GameSaveErrors.GAME_SAVE_INVALID, "v16 save cannot contain a Day Care bucket", {})
+  end
+  local migrated = deepCopy(record)
+  migrated.schema = GameSave.LEGACY_V17_SCHEMA
+  migrated.daycare = DaycareState.initial()
+  -- The nested statistics bucket advances with this envelope: its two Day Care
+  -- counters arrive at zero, and the stored registration set rides along
+  -- untouched for the runtime restore that validates it against the catalog.
+  if type(migrated.gameStats) == "table" then
+    local GameStatsSave = require("libs.hgss.src.save.GameStatsSave")
+    migrated.gameStats = GameStatsSave.migrate(migrated.gameStats, nil)
+  end
+  return migrated
+end
+
+-- Pure v17 -> v18 conversion. Only the Battle Point wallet delta is applied:
+-- v17 records predate the source wallet, so the step initializes the empty
+-- balance from its own owner and advances the nested statistics bucket to its
+-- two Point counters at zero. No point, spend, or Frontier challenge record is
+-- invented. A predecessor that already carries a wallet is malformed, not
+-- silently re-migrated.
+---@param record table<string, unknown> a v17 save record
+---@return table<string, unknown> the migrated v18 record
+function GameSave.migrateV17(record)
+  assert(type(record) == "table" and record.schema == GameSave.LEGACY_V17_SCHEMA, "GameSave.migrateV17 requires v17")
+  if record.battlePoints ~= nil then
+    Errors.raise(GameSaveErrors.GAME_SAVE_INVALID, "v17 save cannot contain a Battle Point wallet", {})
+  end
+  local BattlePointsState = require("libs.hgss.src.save.BattlePointsState")
+  local migrated = deepCopy(record)
+  migrated.schema = GameSave.LEGACY_V18_SCHEMA
+  migrated.battlePoints = BattlePointsState.new():capture()
+  -- The nested statistics bucket advances with this envelope: its two Point
+  -- counters arrive at zero and every earlier statistic rides along.
+  if type(migrated.gameStats) == "table" then
+    local GameStatsSave = require("libs.hgss.src.save.GameStatsSave")
+    migrated.gameStats = GameStatsSave.migrate(migrated.gameStats, nil)
+  end
+  return migrated
+end
+
+-- Pure v18 -> v19 conversion. Only the saved Game Corner coin balance is
+-- applied: v18 profiles predate the wallet, so the step initializes the empty
+-- balance the source's Coins_Init writes on the canonical profile. No money,
+-- savings, or points state is invented, and a predecessor that already carries
+-- the coin field is malformed rather than silently re-migrated.
+---@param record table<string, unknown> a v18 save record
+---@return table<string, unknown> the migrated v19 record
+function GameSave.migrateV18(record)
+  assert(type(record) == "table" and record.schema == GameSave.LEGACY_V18_SCHEMA, "GameSave.migrateV18 requires v18")
+  local playerData = record.playerData
+  if type(playerData) ~= "table" or type(playerData.profile) ~= "table" then
+    Errors.raise(GameSaveErrors.GAME_SAVE_BUCKET_INVALID, "v18 save carries no player profile", {
+      bucket = "playerData",
+    })
+  end
+  ---@cast playerData table<string, unknown>
+  local profile = playerData.profile --[[@as table<string, unknown>]]
+  if profile.coins ~= nil then
+    Errors.raise(GameSaveErrors.GAME_SAVE_INVALID, "v18 profile cannot contain a coin balance", {})
+  end
+  local migrated = deepCopy(record)
+  migrated.schema = GameSave.SCHEMA
+  local migratedProfile = assert(migrated.playerData --[[@as table]]).profile --[[@as table<string, unknown>]]
+  migratedProfile.coins = 0
   return migrated
 end
 
@@ -513,6 +664,12 @@ function GameSave.metadata(record)
     assert(type(record) == "table")
     if
       record.schema ~= GameSave.SCHEMA
+      and record.schema ~= GameSave.LEGACY_V18_SCHEMA
+      and record.schema ~= GameSave.LEGACY_V17_SCHEMA
+      and record.schema ~= GameSave.LEGACY_V16_SCHEMA
+      and record.schema ~= GameSave.LEGACY_V15_SCHEMA
+      and record.schema ~= GameSave.LEGACY_V14_SCHEMA
+      and record.schema ~= GameSave.LEGACY_V13_SCHEMA
       and record.schema ~= GameSave.LEGACY_V12_SCHEMA
       and record.schema ~= GameSave.LEGACY_V11_SCHEMA
       and record.schema ~= GameSave.LEGACY_V10_SCHEMA
@@ -600,6 +757,12 @@ function GameSave.normalize(record)
     local schema = record.schema
     if
       schema ~= GameSave.SCHEMA
+      and schema ~= GameSave.LEGACY_V18_SCHEMA
+      and schema ~= GameSave.LEGACY_V17_SCHEMA
+      and schema ~= GameSave.LEGACY_V16_SCHEMA
+      and schema ~= GameSave.LEGACY_V15_SCHEMA
+      and schema ~= GameSave.LEGACY_V14_SCHEMA
+      and schema ~= GameSave.LEGACY_V13_SCHEMA
       and schema ~= GameSave.LEGACY_V12_SCHEMA
       and schema ~= GameSave.LEGACY_V11_SCHEMA
       and schema ~= GameSave.LEGACY_V10_SCHEMA
@@ -643,6 +806,24 @@ function GameSave.normalize(record)
     end
     if current.schema == GameSave.LEGACY_V12_SCHEMA then
       current = GameSave.migrateV12(current)
+    end
+    if current.schema == GameSave.LEGACY_V13_SCHEMA then
+      current = GameSave.migrateV13(current)
+    end
+    if current.schema == GameSave.LEGACY_V14_SCHEMA then
+      current = GameSave.migrateV14(current)
+    end
+    if current.schema == GameSave.LEGACY_V15_SCHEMA then
+      current = GameSave.migrateV15(current)
+    end
+    if current.schema == GameSave.LEGACY_V16_SCHEMA then
+      current = GameSave.migrateV16(current)
+    end
+    if current.schema == GameSave.LEGACY_V17_SCHEMA then
+      current = GameSave.migrateV17(current)
+    end
+    if current.schema == GameSave.LEGACY_V18_SCHEMA then
+      current = GameSave.migrateV18(current)
     end
     return canonicalizeCurrent(current)
   end)

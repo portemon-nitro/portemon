@@ -16,19 +16,17 @@ end
 -- readiness validates the manifest, so the staged family carries them.
 local function phoneDimSection()
   local section = {
-    panel = visualRef("assets/generated/pokegear/phone-panel.png"),
+    panel = visualRef("assets/generated/pokegear/phone-panel.g4im"),
     foregroundDim = {},
     foregroundDimChoice = {},
     dimShellForeground = {},
     listPaletteDim = {},
   }
   for skin = 0, 5 do
-    local suffix = "-skin-" .. skin .. ".png"
+    local suffix = "-skin-" .. skin .. ".g4im"
     section.foregroundDim[skin] = visualRef("assets/generated/pokegear/phone-foreground-dim" .. suffix)
-    section.foregroundDimChoice[skin] =
-      visualRef("assets/generated/pokegear/phone-foreground-dim-choice" .. suffix)
-    section.dimShellForeground[skin] =
-      visualRef("assets/generated/pokegear/phone-dim-shell-foreground" .. suffix)
+    section.foregroundDimChoice[skin] = visualRef("assets/generated/pokegear/phone-foreground-dim-choice" .. suffix)
+    section.dimShellForeground[skin] = visualRef("assets/generated/pokegear/phone-dim-shell-foreground" .. suffix)
     local palette = {}
     for index = 1, 16 do
       palette[index] = { r = index, g = index, b = index }
@@ -40,7 +38,7 @@ local function phoneDimSection()
     dimSprites[sequence] = {
       frames = {
         {
-          image = "assets/generated/pokegear/phone-sprite-dim-phone-" .. sequence .. "-1.png",
+          image = "assets/generated/pokegear/phone-sprite-dim-phone-" .. sequence .. "-1.g4im",
           width = 16,
           height = 16,
           anchorX = -8,
@@ -58,14 +56,14 @@ end
 
 local function fixtureManifest()
   return {
-    schema = "g4-pokegear-assets-v4",
+    schema = "g4-pokegear-assets-v6",
     skins = { 0, 1, 2, 3, 4, 5 },
-    shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.png") },
-    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.png") },
+    shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
+    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
     phone = phoneDimSection(),
-    map = { base = visualRef("assets/generated/pokegear/map-base.png") },
-    fly = { base = visualRef("assets/generated/pokegear/fly-base.png") },
-    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.png") },
+    map = { base = visualRef("assets/generated/pokegear/map-base.g4im") },
+    fly = { base = visualRef("assets/generated/pokegear/fly-base.g4im") },
+    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.g4im") },
     catalog = {
       contacts = {},
       contactOrder = {},
@@ -105,7 +103,7 @@ function T.complete_publication_reads_ready_and_loads_its_manifest()
   local cache = stagedCache(nil, marker)
   Assert.isTrue(PokegearCache.isReady(cache, marker), "a complete publication must read ready")
   local manifest = PokegearCache.loadManifest(cache)
-  Assert.equal(manifest.schema, "g4-pokegear-assets-v4", "the loaded manifest keeps its schema identity")
+  Assert.equal(manifest.schema, "g4-pokegear-assets-v6", "the loaded manifest keeps its schema identity")
 end
 
 function T.stale_markers_and_missing_assets_refuse_without_raising()
@@ -134,6 +132,16 @@ function T.incomplete_manifests_never_read_ready()
   Assert.isFalse(ready, "a marker cannot make an incomplete family ready")
 end
 
+function T.previous_flypoint_contract_is_not_reused_as_current()
+  local PokegearCache = require("libs.assets.src.PokegearCache")
+  local marker = PokegearCache.marker("rom-sha", "deps-sha")
+  local oldManifest = fixtureManifest()
+  oldManifest.schema = "g4-pokegear-assets-v5"
+  local cache = stagedCache(oldManifest, marker, fixtureManifest())
+  Assert.isFalse(PokegearCache.isReady(cache, marker), "the previous flypoint schema must be regenerated")
+  Assert.isFalse(pcall(PokegearCache.loadManifest, cache), "the trusted runtime loader rejects the old schema too")
+end
+
 function T.referenced_paths_cover_every_published_visual_once()
   local PokegearCache = require("libs.assets.src.PokegearCache")
   local manifest = fixtureManifest()
@@ -145,6 +153,18 @@ function T.referenced_paths_cover_every_published_visual_once()
     seen[path] = true
     Assert.equal(path:sub(1, #"assets/generated/pokegear/"), "assets/generated/pokegear/", "assets stay in the family")
   end
+end
+
+function T.predecessor_schema_manifests_never_read_ready()
+  local PokegearCache = require("libs.assets.src.PokegearCache")
+  local marker = PokegearCache.marker("rom-sha", "deps-sha")
+  local manifest = fixtureManifest()
+  manifest.schema = "g4-pokegear-assets-v4"
+  local cache = stagedCache(manifest, marker, fixtureManifest())
+  local ok, ready = pcall(PokegearCache.isReady, cache, marker)
+  Assert.isTrue(ok, "a predecessor manifest is a readiness refusal, not an exception")
+  Assert.isFalse(ready, "a v4 pokegear manifest must not read ready under the v5 contract")
+  Assert.isFalse(pcall(PokegearCache.loadManifest, cache), "a v4 pokegear manifest must not load under the v5 contract")
 end
 
 function T.marker_binds_format_and_source_identities()

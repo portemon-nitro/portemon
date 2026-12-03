@@ -23,6 +23,8 @@ local DOMAINS = {
     "G4MeshFormat",
     "MeshWriter",
     "ModelAsset",
+    "NativeGxFormat",
+    "NativeTextureBank",
     "NsbmdJointTransforms",
     "NsbmdSbcEvaluator",
     "PolygonState",
@@ -40,6 +42,7 @@ local DOMAINS = {
     "FieldFontCache",
     "FieldLightProfile",
     "FieldMapDataCache",
+    "FieldMessageAsset",
     "FieldMessageCache",
     "FieldMessageText",
     "FieldMoveCutInBannerAssetCache",
@@ -56,6 +59,11 @@ local DOMAINS = {
     "IntroAssetCache",
     "NewGameInitCache",
   },
+  -- Hall of Fame registration and credits presentation, produced from the
+  -- ending digest domain.
+  ending = {
+    "EndingAssetCache",
+  },
   battle = {
     "BattleAnimationSchema",
     "BattleDataCache",
@@ -63,11 +71,6 @@ local DOMAINS = {
     "BattlePresentationCache",
     "BattlePresentationParticles",
     "BattlePresentationSchema",
-  },
-  -- The private effective-image derivative format behind worker-side
-  -- image classification: source-independent and love-free.
-  image = {
-    "RuntimeImageCache",
   },
 }
 
@@ -78,6 +81,8 @@ local SHARED = {
   "BagHeroValidation",
   "BagInteractiveValidation",
   "BagManifestChecks",
+  "BankAssetSchema",
+  "BankCache",
   "DerivedAssetContract",
   "ErrorCodes",
   "ItemAssetSchema",
@@ -97,13 +102,15 @@ local SHARED = {
   "PcCache",
   "PokegearAssetSchema",
   "PokegearCache",
+  "PokemonCareAssetSchema",
+  "PokemonCareCache",
   "EasyChatAssetSchema",
   "EasyChatCache",
   "PokedexAssetSchema",
   "PokedexCache",
   "SummaryAssetSchema",
   "SummaryCache",
-  "PngWriter",
+  "RasterImageFormat",
   "SchemaCheck",
   "ScriptCache",
   "ScriptIdentity",

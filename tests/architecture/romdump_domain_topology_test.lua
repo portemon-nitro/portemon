@@ -30,7 +30,6 @@ local DOMAINS = {
     "NeighborChunkCompiler",
     "NeighborPlan",
     "TerrainAnimationCompiler",
-    "TerrainBoundaryConformer",
     "TerrainInspector",
     "WorldManifest",
     "ZoneEvents",
@@ -42,6 +41,8 @@ local DOMAINS = {
     "MaterialCompiler",
     "MeshCompiler",
     "ModelAssetCompiler",
+    "NativeGeometryCompiler",
+    "TerrainBoundaryConformer",
     "NsbcaClipCompiler",
     "NsbmaClipCompiler",
     "NsbmdDynamicModel",
@@ -68,6 +69,7 @@ local DOMAINS = {
     "MonCacheWriter",
     "MonCatalogCompiler",
     "MonPresentationCompiler",
+    "PokemonCareCatalogCompiler",
   },
   battle = {
     "BattleAnimationCompiler",
@@ -114,7 +116,9 @@ local DOMAINS = {
     "HgssPermissionGrid",
     "LegendAppearanceCompiler",
     "LugiaAppearanceAssetCompiler",
+    "StoryEffectAssetCompiler",
     "HgssSoundplate",
+    "HiddenItemParams",
   },
   ui = {
     "ApricornBoxAssetCompiler",
@@ -122,6 +126,8 @@ local DOMAINS = {
     "BagAssetCompiler",
     "BagCacheWriter",
     "BagPresentationCompiler",
+    "BankAssetCompiler",
+    "BankCacheWriter",
     "FieldFontCacheWriter",
     "FieldFontCompiler",
     "FieldFontDecoder",
@@ -142,6 +148,8 @@ local DOMAINS = {
     "OptionsAssetCompiler",
     "G2dDecoder",
     "G2dRasterizer",
+    "InputGlyphCompiler",
+    "InputGlyphMaskSource",
     "PartyAssetCompiler",
     "PartyCacheWriter",
     "PcAssetCompiler",
@@ -152,6 +160,8 @@ local DOMAINS = {
     "PokegearAssetCompiler",
     "PokegearCacheWriter",
     "PokegearCatalogCompiler",
+    "PokemonCareAssetCompiler",
+    "PokemonCareCacheWriter",
     "EasyChatCacheWriter",
     "EasyChatCompiler",
     "RgbaImage",
@@ -172,6 +182,10 @@ local DOMAINS = {
   },
   particle = {
     "SplEmitterCompiler",
+  },
+  ending = {
+    "EndingAssetCompiler",
+    "EndingCacheWriter",
   },
   startup = {
     "StartupCacheWriter",
@@ -216,10 +230,12 @@ local EXISTING_DOMAINS = {
     "lowering/EasyChatHandlers",
     "lowering/Operands",
     "lowering/PokedexHandlers",
+    "lowering/PokemonCareHandlers",
+    "lowering/StoryHandlers",
   },
 }
 
-local ROOT_UTILITIES = { "Hashing", "Lz10", "Lz11", "PngEncoder" }
+local ROOT_UTILITIES = { "Hashing", "Lz10", "Lz11", "RasterEncoder" }
 
 local function pathExists(path)
   local handle = io.open(BASE .. "/" .. path, "r")

@@ -2,6 +2,7 @@
 
 local CivilDate = require("libs.hgss.src.field.CivilDate")
 local FieldScripts = require("game.hgss.src.field.FieldScripts")
+local IceBlocks = require("libs.hgss.src.field.IceBlocks")
 local ScriptSave = require("libs.script.src.ScriptSave")
 local TimeOfDayProps = require("libs.hgss.src.presentation.TimeOfDayProps")
 local TrainerCardStars = require("libs.hgss.src.save.TrainerCardStars")
@@ -31,9 +32,14 @@ local FieldMoveAftermath = require("game.hgss.src.field.FieldMoveAftermath")
 ---@field starterChoice table<string, unknown>? the modal starter-choice surface the blocking task opens and closes
 ---@field partySelection table<string, unknown>? the modal script-party surface the blocking selection task opens and closes
 ---@field mart table<string, unknown>? the script-owned mart child host
+---@field bank table<string, unknown>? the script-owned Mom bank transfer host
+---@field athletePoints table<string, unknown>? the saved Athlete Point wallet
 ---@field travel table<string, unknown>? the durable travel owner for spawn updates
 ---@field fieldMoves table<string, unknown>? the field-move runtime for task execution
 ---@field monNaming table<string, unknown> the script-owned Pokemon Naming Screen host
+---@field pokemonCare table<string, unknown>? the script-owned care child host behind the hatch application
+---@field npcTrade table<string, unknown>? the NPC exchange and loan owner behind the trade commands
+---@field moveTutor table<string, unknown>? the ordered relearn/teaching owner behind the Summary and reminder commands
 ---@field followerTransition table<string, unknown>? the transient follower-transition owner the nonblocking transition command starts
 ---@field starterBalls table<string, unknown>? the Elm starter-ball runtime-prop controller
 ---@field followerInteractionCatalog table<string, unknown> validated generated interaction catalog
@@ -119,6 +125,39 @@ local function companionScreen(fade, companion, calls)
   return { startFade = startFade, fadeDone = fadeDone, isOpaque = isOpaque, clearIfCurrent = clearIfCurrent }
 end
 
+-- The generated dex height of one species in decimetres, the value
+-- SpeciesGetDexHeight answers for the size-record commands. The reversed dex
+-- banks a Giratina-origin browse leaves behind belong to the dex application;
+-- an NPC query reads the base measurement row the generated catalog carries.
+---@param catalog table<string, unknown>?
+---@return fun(species: string): integer?
+function FieldScriptComposition.dexHeights(catalog)
+  local function missingHeight(_)
+    return nil
+  end
+  if type(catalog) ~= "table" then
+    return missingHeight
+  end
+  local profiles = catalog.measurementProfiles
+  local base = type(profiles) == "table" and profiles.base or nil
+  local measurements = type(base) == "table" and base.measurements or nil
+  local function dexHeight(species)
+    if type(measurements) ~= "table" then
+      return nil
+    end
+    local row = measurements[species]
+    if type(row) ~= "table" then
+      return nil
+    end
+    local height = row.heightDm
+    if type(height) ~= "number" then
+      return nil
+    end
+    return height --[[@as integer]]
+  end
+  return dexHeight
+end
+
 -- Builds the compiled phonebook index behind contact-number resolution:
 -- phonebook number to semantic key and trainer number to phonebook
 -- number. Pure data over the compiled catalog; resolution failures
@@ -146,28 +185,31 @@ function FieldScriptComposition.phoneContactIndex(catalog)
   return { byId = byId, byTrainer = byTrainer }
 end
 
--- Builds the contact and parent gift query adapter over the real owners:
--- durable state for pending rewards, the compiled phonebook for fixed
--- gift items, the companion streams for berry draws, and the item
--- catalog for native-id translation. Queries are read-only: a waiting
--- staged reward reports its own key instead of stacking, an
--- unregistered contact waits for nothing, and the berry draw labels its
--- stream. A missing owner yields no adapter and the script operation
--- faults on use instead of answering a fabricated gift.
+-- Builds the contact and parent query adapter over the real owners: durable
+-- state for the pending caller gift, the compiled phonebook for the fixed
+-- gift item and the caller's message bank, the companion streams for the
+-- source berry draw, and the item catalog for native-id translation.
+-- Queries stay source-shaped: the pending gift is read destructively, the
+-- fixed gift only answers after the source Cheri sentinel has drawn once, and
+-- an unregistered contact answers numeric zero. A missing owner yields no
+-- adapter, so the script operation faults on use instead of answering a
+-- fabricated gift.
 ---@param state table<string, unknown>?
 ---@param catalog table<string, unknown>?
 ---@param random table<string, unknown>?
 ---@param itemCatalog table<string, unknown>?
 ---@return table<string, unknown>? the adapter, or nil without its owners
-function FieldScriptComposition.phoneGiftQueries(state, catalog, random, itemCatalog)
+function FieldScriptComposition.phoneContactQueries(state, catalog, random, itemCatalog)
   if
     type(state) ~= "table"
     or type(state.readPhone) ~= "function"
+    or type(state.setContactReward) ~= "function"
     or type(catalog) ~= "table"
     or type(catalog.contacts) ~= "table"
     or type(random) ~= "table"
     or type(random.lc) ~= "function"
     or type(itemCatalog) ~= "table"
+    or type(itemCatalog.item) ~= "function"
     or type(itemCatalog.itemKeyByNativeId) ~= "function"
   then
     return nil
@@ -181,6 +223,9 @@ function FieldScriptComposition.phoneGiftQueries(state, catalog, random, itemCat
       contactsByKey[entry.key] = entry
     end
   end
+  -- ScrCmd_GetPhoneContactRandomGiftBerry draws the ten native berry
+  -- identities starting at the source Cheri sentinel.
+  local CONTACT_BERRY_CHOICES = 10
   local PhoneRewards = require("game.hgss.src.pokegear.PhoneRewards")
   local adapter = {}
   local function nativeId(itemKey)
@@ -188,7 +233,7 @@ function FieldScriptComposition.phoneGiftQueries(state, catalog, random, itemCat
     assert(type(item.nativeId) == "number", "phone gifts resolve to a native item identity")
     return item.nativeId
   end
-  local function stagedReward(contactKey)
+  local function pendingReward(contactKey)
     local phone = state:readPhone()
     assert(type(phone) == "table" and type(phone.contacts) == "table", "gift queries read registered contacts")
     local entry = (phone.contacts --[[@as table<string, unknown>]])[contactKey]
@@ -203,51 +248,59 @@ function FieldScriptComposition.phoneGiftQueries(state, catalog, random, itemCat
     end
     return nil, true
   end
+  local function contactRecord(contactKey)
+    local record = contactsByKey[contactKey]
+    assert(type(record) == "table", "phone queries read catalogued contacts")
+    return record --[[@as table<string, unknown>]]
+  end
   ---@param contactKey string
-  ---@return string|integer the waiting item key, or numeric zero
+  ---@return integer the source berry identity, or numeric zero
   function adapter:berry(contactKey)
-    local waiting, registered = stagedReward(contactKey)
-    if waiting ~= nil then
-      return nativeId(waiting)
-    end
-    if not registered then
-      return 0
+    local gift = contactRecord(contactKey).gift
+    assert(type(gift) == "number", "contact gifts carry their native item")
+    local cheri = nativeId("CHERI_BERRY")
+    if gift ~= cheri then
+      return gift
     end
     local draw = random.lc --[[@as fun(self: table<string, unknown>, label: string): integer]]
-    local pick = draw(random, "contact-berry") % PhoneRewards.BERRY_CHOICES
-    assert(pick >= 0 and pick < PhoneRewards.BERRY_CHOICES, "berry draws stay inside their choices")
-    local berries = catalog.momPurchases --[[@as table<integer, table<string, unknown>>]]
-    local berryIndex = 0
-    for _, entry in ipairs(berries) do
-      if entry.kind == "berry" then
-        if berryIndex == pick then
-          return entry.nativeItemId --[[@as integer]]
-        end
-        berryIndex = berryIndex + 1
-      end
-    end
-    error("the compiled Mom berry table does not cover its source selector", 0)
+    local pick = draw(random, "contact-gift-berry") % CONTACT_BERRY_CHOICES
+    assert(pick >= 0 and pick < CONTACT_BERRY_CHOICES, "berry draws stay inside their choices")
+    return cheri + pick
   end
+  -- ScrCmd_GetPhoneContactGiftItem answers the pending gift and clears it in
+  -- the same read, so a later full Bag can never restore it.
   ---@param contactKey string
-  ---@return string|integer the waiting item key, or numeric zero
+  ---@return integer the handed item identity, or numeric zero
   function adapter:giftItem(contactKey)
-    local waiting, registered = stagedReward(contactKey)
-    if waiting ~= nil then
-      return nativeId(waiting)
-    end
-    if not registered then
+    local waiting, registered = pendingReward(contactKey)
+    if not registered or waiting == nil then
       return 0
     end
-    local record = contactsByKey[contactKey]
-    assert(type(record) == "table", "gift queries read catalogued contacts")
-    local nativeItemId = (record --[[@as table<string, unknown>]]).gift
-    assert(type(nativeItemId) == "number", "contact gifts carry their native item")
-    return nativeItemId
-  end
-  ---@return string|integer the waiting parent gift item ID, or numeric zero
-  function adapter:momGift()
-    local itemId = self:peekMom()
+    local itemId = nativeId(waiting)
+    state:setContactReward(contactKey, nil)
     return itemId
+  end
+  -- ScrCmd_GetPhoneContactMsgIds answers the caller's own message bank and the
+  -- per-kind entry; an index above four folds onto the first entry.
+  ---@param contactKey string
+  ---@param kind integer source message index 0..4
+  ---@return integer, integer message bank and entry
+  function adapter:messageIds(contactKey, kind)
+    assert(
+      type(kind) == "number" and kind % 1 == 0 and kind >= 0 and kind <= 4,
+      "contact messages name a source message index"
+    )
+    local bank = contactRecord(contactKey).messageBank
+    assert(type(bank) == "number", "catalogued contacts carry their message bank")
+    return bank, kind + 1
+  end
+  -- ScrCmd_MomGiftCheck answers whether a parent gift waits: one while
+  -- the queue holds a head entry, else numeric zero. The headed item
+  -- itself is answered separately by PeekMomGift.
+  ---@return integer one while a parent gift waits, else numeric zero
+  function adapter:momGift()
+    local _, quantity = self:peekMom()
+    return quantity == 0 and 0 or 1
   end
   ---@return integer, integer native item ID and quantity, or zero values
   function adapter:peekMom()
@@ -341,7 +394,10 @@ local function fieldMoveAftermathService(runtime)
       return nil
     end
     local lead = mons:partyMon(0)
-    return lead.isEgg and nil or lead.ability
+    if lead.isEgg then
+      return nil
+    end
+    return lead.ability
   end
   local function frontTile()
     local player = assert(runtime.player, "field-move aftermath requires the player")
@@ -387,10 +443,34 @@ local NO_ENCOUNTER_MEMBER = 255
 -- Weather in which Honey and Sweet Scent fail: rain, snow, and the second
 -- mist weather (WEATHER_RAIN, WEATHER_SNOW, WEATHER_UNKNOWN_9).
 local SCENT_BLOCKING_WEATHER = { [1] = true, [5] = true, [9] = true }
+-- The bike's field music (SEQ_GS_BICYCLE).
+local BIKE_MUSIC = "SEQ_GS_BICYCLE"
+
+-- The ice block host seam: the block the stopped player faces and the
+-- block's next-tile checks over the live field.
+local function iceBlocksHost(runtime)
+  local function target()
+    local player = assert(runtime.player, "the ice block push requires the field player")
+    local actorId = IceBlocks.facingBlock(runtime.actors, runtime.runtimeMap, player)
+    return actorId ~= nil and { actorId = actorId, direction = player.facing } or nil
+  end
+  local function slideCheck(_, actorId, direction)
+    return IceBlocks.slideCheck(runtime.actors, runtime.runtimeMap, runtime.player, actorId, direction)
+  end
+  return { target = target, slideCheck = slideCheck }
+end
 
 -- The Sweet Scent host seam: the weather gate, the screen tint, and the
 -- encounter roll over the shared field-move encounter attempt.
 local function sweetScentHost(runtime)
+  local function startPrelude(_, slot)
+    if slot == nil then
+      return nil
+    end
+    assert(type(slot) == "number" and slot % 1 == 0 and slot >= 0 and slot <= 5, "Sweet Scent carries its move user")
+    local scripts = assert(runtime.scripts, "Sweet Scent runs through the live field script composition")
+    return scripts.fieldMoveCue:startSweetScentPrelude(slot, runtime.playerAvatar:durableState())
+  end
   local function hasWildEncounters()
     local session = assert(runtime.session, "sweet scent requires the field session")
     return session.currentMap.fieldData.wildEncounterMemberId ~= NO_ENCOUNTER_MEMBER
@@ -418,6 +498,7 @@ local function sweetScentHost(runtime)
     return result ~= nil and result.kind == "prepared"
   end
   return {
+    startPrelude = startPrelude,
     weatherSuitable = weatherSuitable,
     startTint = startTint,
     tintDone = tintDone,
@@ -425,6 +506,32 @@ local function sweetScentHost(runtime)
     hasWildEncounters = hasWildEncounters,
     encounter = encounter,
   }
+end
+
+-- ScrCmd_PlayerOnBikeSet: mounting sets the bike music as the persisted
+-- override unless the radio is playing, and rides; dismounting clears it
+-- and walks. The traversal music sync on the durable state change plays the
+-- new effective music. ScrCmd_SetBikeStateLock sets the live player's lock.
+local function bicycleService(runtime)
+  local function setRiding(_, riding)
+    assert(type(riding) == "boolean", "the bike is mounted or dismounted")
+    local audio = runtime.audio
+    if audio ~= nil then
+      if not riding then
+        audio:clearMusicOverride()
+      elseif audio:currentRadioSequence() == nil then
+        audio:setMusicOverride(BIKE_MUSIC)
+      end
+    end
+    assert(runtime.playerAvatar, "the bike requires the avatar transition owner"):queueTransition(
+      riding and "cycling" or "walking"
+    )
+    runtime:applyAvatarTransitions()
+  end
+  local function setLocked(_, locked)
+    assert(runtime.player, "the bike lock requires the live player"):setBikeLocked(locked)
+  end
+  return { setRiding = setRiding, setLocked = setLocked }
 end
 
 local function apricornService(runtime)
@@ -730,6 +837,21 @@ function FieldScriptComposition.compose(runtime, options)
     end
     return true
   end
+  local function createNativeRoamer(_, slot)
+    return runtime:createNativeRoamer(slot)
+  end
+  local function showMonPicture(_, args)
+    return runtime.monPicture:show(args)
+  end
+  local function closeMonPicture(_)
+    return runtime.monPicture:close()
+  end
+  local function monPictureStatus(_)
+    return runtime.monPicture:status()
+  end
+  local function setFieldPlayerVisible(visible)
+    assert(runtime.playerVisual, "field move visibility requires the live player visual"):setVisible(visible)
+  end
   local scripts = FieldScripts.new({
     cacheFs = options.cacheFs,
     overrideFs = runtime.overrideFs,
@@ -758,6 +880,9 @@ function FieldScriptComposition.compose(runtime, options)
     -- a test host overrides it: the shake is a view-only displacement the
     -- real camera owns, so there is no separate shake backend to compose.
     camera = (runtime.scriptHosts and runtime.scriptHosts.camera) or runtime.camera,
+    fieldMoveCamera = currentFieldCamera,
+    setFieldPlayerVisible = setFieldPlayerVisible,
+    screenFade = runtime.screenFade,
     screen = companionScreen(runtime.screenFade, gearHost, gearCalls),
     events = runtime.scriptHosts and runtime.scriptHosts.events,
     auxiliaryUi = runtime.auxiliaryFieldUi,
@@ -768,6 +893,7 @@ function FieldScriptComposition.compose(runtime, options)
     versionId = runtime.versionId,
     sysInfo = runtime.sysInfo,
     mons = options.mons,
+    daycare = runtime.daycare,
     pokedex = pokedex,
     specialMonGifts = specialMonGifts,
     items = options.items,
@@ -783,12 +909,33 @@ function FieldScriptComposition.compose(runtime, options)
     starterChoice = options.starterChoice,
     partySelection = options.partySelection,
     mart = options.mart,
+    bank = assert(options.bank, "the Mom bank host is composed before field scripts"),
+    athletePoints = assert(options.athletePoints, "the Athlete Point wallet is composed before field scripts"),
     travel = options.travel,
     gameStats = runtime.gameStats,
+    battlePoints = runtime.battlePoints,
     fieldMoves = options.fieldMoves,
+    scriptMoveEffects = assert(
+      runtime.fieldEffectAssets.effects.script_move_effects,
+      "field scripts require compiled script-move effects"
+    ),
     fieldMoveAftermath = fieldMoveAftermathService(runtime),
     sweetScent = sweetScentHost(runtime),
+    iceBlocks = iceBlocksHost(runtime),
+    fishing = runtime.fishingHost,
+    bicycle = bicycleService(runtime),
     monNaming = options.monNaming,
+    pokemonCare = options.pokemonCare,
+    npcTrade = options.npcTrade,
+    -- The Kenya mailbox scan reads the canonical mailbox when the runtime
+    -- owns one; an isolated script fixture answers the party scan only.
+    mailbox = runtime.mailbox,
+    dexHeights = FieldScriptComposition.dexHeights(runtime.pokedexCatalog),
+    moveTutor = options.moveTutor,
+    -- The one ordered daily dispatcher doubles as the lottery command leaf: the
+    -- radio tower's draw, search and shared daily variable all read the same
+    -- field owner, and an absent owner faults the commands that need it.
+    lottery = runtime.dailyEvents,
     followerTransition = options.followerTransition,
     starterBalls = options.starterBalls,
     pcApplications = runtime.pcApplicationHost,
@@ -798,8 +945,21 @@ function FieldScriptComposition.compose(runtime, options)
     easyChatRandom = assert(runtime.pokegearRandom, "word scripts require the labeled random stream"),
     easyChatScriptHost = assert(runtime.easyChatScriptHost, "word scripts require the script-owned editor host"),
     battle = options.battle,
+    roamers = {
+      create = createNativeRoamer,
+    },
+    monPicture = {
+      show = showMonPicture,
+      close = closeMonPicture,
+      status = monPictureStatus,
+    },
     overworld = runtime.overworld,
     propAnimations = runtime.propAnimations,
+    gymMechanism = runtime.gymMechanism,
+    trainerEncounter = runtime.trainerEncounter,
+    rocketHideout = runtime.rocketHideoutEffects,
+    legendEvents = runtime.legendEventScene,
+    gameClear = runtime.gameClear,
     pokemonCenterHeal = runtime.pokemonCenterHeal,
     blackout = {
       loader = runtime.mapLoader,
@@ -814,7 +974,7 @@ function FieldScriptComposition.compose(runtime, options)
     phoneCalls = gearCalls,
     phoneContactIndex = FieldScriptComposition.phoneContactIndex(gearCatalog),
     pokegearState = runtime.pokegearState,
-    phoneGifts = FieldScriptComposition.phoneGiftQueries(
+    phoneContacts = FieldScriptComposition.phoneContactQueries(
       runtime.pokegearState,
       gearCatalog,
       runtime.pokegearRandom,
@@ -824,6 +984,8 @@ function FieldScriptComposition.compose(runtime, options)
   })
   runtime.blackoutFlow = assert(scripts.blackoutFlow)
   runtime.moneyBox = assert(scripts.moneyBox)
+  runtime.pointsBox = assert(scripts.pointsBox)
+  runtime.savingsBox = assert(scripts.savingsBox, "the bank composition carries its savings window")
   local function restore()
     if options.loadedGame then
       ScriptSave.restore(options.loadedGame.scripts, scripts.scheduler, 0)

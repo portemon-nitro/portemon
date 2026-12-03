@@ -45,7 +45,9 @@ function FieldActorMesh.frameVertices(geometry, frameIndex, frameCount)
   return rows
 end
 
--- One mesh per atlas frame. `graphics` is a love.graphics-shaped namespace.
+-- One mesh per atlas frame, followed by one per frame of the reflection
+-- geometry when the visual casts reflections (mesh frameCount + i draws frame
+-- i reflected). `graphics` is a love.graphics-shaped namespace.
 -- Runtime-only callers use FieldActorDefinitionProvider; this presentation
 -- builder always owns real mesh resources.
 function FieldActorMesh.build(graphics, visual)
@@ -78,10 +80,19 @@ function FieldActorMesh.build(graphics, visual)
   end
   local meshes = {}
   local count = render.kind == "staticModel" and #geometries or render.frameCount
+  if render.kind ~= "staticModel" and render.reflection ~= nil then
+    count = count * 2
+  end
   local ok, err = pcall(function()
     for meshIndex = 1, count do
-      local geometry = render.kind == "staticModel" and geometries[meshIndex] or geometries[1]
-      local frameIndex = render.kind == "staticModel" and 1 or meshIndex
+      local geometry, frameIndex
+      if render.kind == "staticModel" then
+        geometry, frameIndex = geometries[meshIndex], 1
+      elseif meshIndex > render.frameCount then
+        geometry, frameIndex = render.reflection.geometry, meshIndex - render.frameCount
+      else
+        geometry, frameIndex = geometries[1], meshIndex
+      end
       local map = {}
       for i, index in ipairs(geometry.indices) do
         map[i] = index + 1

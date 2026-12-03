@@ -70,7 +70,7 @@ end
 function T.extra_page_is_rejected()
   reject(function(m)
     m.assets["hgss.naming_screen.page_extra"] = {
-      image = "assets/generated/field/ui/naming-screen-page-extra.png",
+      image = "assets/generated/field/ui/naming-screen-page-extra.g4im",
       width = 256,
       height = 112,
     }

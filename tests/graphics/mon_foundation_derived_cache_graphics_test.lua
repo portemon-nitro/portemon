@@ -2,10 +2,12 @@
 -- portrait/icon selectors against the real atlases, and a real
 -- party-application frame cycle through the production menu.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local SourceTick = require("libs.hgss.src.field.SourceTick")
 local Assert = require("tests.support.Assert")
 local FinalizedGameFixture = require("tests.support.FinalizedGameFixture")
-local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
+local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local GameVersion = require("romdump.src.source.GameVersion")
 local GraphicsSmoke = require("tests.support.GraphicsSmoke")
 local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
@@ -25,7 +27,7 @@ local function atlasPages(cache, manifestPath)
     __index = function(self, pageId)
       local page = assert(manifest.pages[pageId], "page must be declared: " .. pageId)
       local imageBytes = assert(cache:read(page.image), "page must be present: " .. tostring(page.image))
-      local data = love.image.newImageData(love.filesystem.newFileData(imageBytes, page.image))
+      local data = ImageDerivative.imageDataFromBytes(imageBytes, page.image)
       rawset(self, pageId, data)
       return data
     end,
@@ -64,7 +66,7 @@ end
 function T.follower_variant_selectors_address_distinct_rendered_pixels(_, _)
   for _, versionId in ipairs(GameVersion.ORDER) do
     if RomImporter.isReady(versionId) then
-      local cache = CacheFs.forVersion(versionId)
+      local cache = GeneratedCacheFixture.reader(versionId)
       local portraits, portraitPages = atlasPages(cache, MonCache.portraitManifestPath())
       local function portraitRect(selector)
         local entry = assert(portraits.entries[selector], versionId .. " portrait resolves: " .. selector)
@@ -118,7 +120,7 @@ function T.party_application_frame_cycle_leaves_no_stale_modal(scope)
 
   for _, versionId in ipairs(GameVersion.ORDER) do
     if RomImporter.isReady(versionId) then
-      local cacheFs = CacheFs.forVersion(versionId)
+      local cacheFs = GeneratedCacheFixture.reader(versionId)
       local catalog = MonBucket.openCatalogs(versionId)
       local fontDef = FieldFontLoader.load(cacheFs)
       local service = HgssMonService.new({
@@ -182,18 +184,45 @@ function T.party_application_frame_cycle_leaves_no_stale_modal(scope)
           return { bootstrap = "ready" }
         end,
       }
-      local state = assert(FieldState.new(game, { derivedAssets = readyHost }))
+      local cacheFs = GeneratedCacheFixture.reader(versionId)
+      -- The presented runtime borrows the selected epoch's CPU owners for the
+      -- boot; the scope releases them after the state disposes.
+      local assetRuntime = SelectedAssetRuntimeFixture.new(cacheFs, scope)
+      local state = assert(FieldState.new(game, {
+        derivedAssets = readyHost,
+        cacheFs = cacheFs,
+        assetRuntime = assetRuntime,
+      }))
       local ok, err = xpcall(function()
         local runtime = assert(state.runtime)
         local function step()
           state:update(SourceTick.DT)
         end
-        local function waitFor(label, predicate, bound)
+        local function waitFor(label, predicate, bound, yieldWorker)
+          if yieldWorker then
+            local deadline = love.timer.getTime() + 10
+            while not predicate() do
+              step()
+              love.timer.sleep(0.001)
+              if love.timer.getTime() >= deadline then
+                error("timed out waiting for " .. label, 0)
+              end
+            end
+            return
+          end
           for _ = 1, bound do
             if predicate() then
               return
             end
             step()
+            -- Icon pages decode on worker threads in wall time: a tight
+            -- step loop can burn the whole bound before the workers
+            -- finish, so the icon wait yields briefly per iteration like
+            -- the battle warmup coverage does. Logical waits need no
+            -- wall time and stay tight.
+            if yieldWorker and love.timer ~= nil and love.timer.sleep ~= nil then
+              love.timer.sleep(0.005)
+            end
           end
           error("timed out waiting for " .. label, 0)
         end
@@ -257,7 +286,7 @@ function T.party_application_frame_cycle_leaves_no_stale_modal(scope)
           local application = hostStatus().application
           local child = application ~= nil and application.child or nil
           return child ~= nil and child.preparationState == "ready" and child.phase == "interactive"
-        end, 300)
+        end, 300, true)
         -- The handover and its settling tick carry no cover; draw only
         -- once the screen forwards so the sample reads party chrome.
         step()
@@ -322,6 +351,13 @@ local suite = GraphicsSmoke.suite(T)
 suite.metadata.capabilities = { "graphics", "rom_dump" }
 suite.metadata.derivedAssets = {
   "field-runtime",
+  "field-font:global",
+  "field-ui:global",
+  "mon-catalog:global",
+  "mon-layout:global",
+  "party:global",
+  "mon-icon-page:0",
+  "mon-icon-page:4",
   "audio-bank:700",
   "audio-bank:702",
   "audio-bank:709",

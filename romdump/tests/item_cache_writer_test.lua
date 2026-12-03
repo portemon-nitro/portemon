@@ -2,13 +2,14 @@
 -- in-memory cache and synthetic bundles. Covers readiness, rejection of a
 -- malformed class, and failed-rebuild preservation of the previous artifact.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
 local Errors = require("libs.errors.src.Errors")
 local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
 local Hashing = require("romdump.src.digest.Hashing")
-local PngWriter = require("tests.support.PngEncoder")
 local ItemFixture = require("libs.items.tests.item_fixture")
+local ResidentArtifactFixture = require("tests.support.ResidentArtifactFixture")
 
 local T = {}
 
@@ -38,7 +39,7 @@ local function bundle(marker)
       schema = "g4-item-index-v1",
       version = { id = "heartgold", language = "en" },
       catalogHash = Hashing.hashLua(catalog),
-      iconHash = Hashing.sha1hex(PngWriter.encode(32, 32, pixels)),
+      iconHash = Hashing.sha1hex(pixels),
       catalog = ItemCache.catalogPath(),
       icons = ItemCache.iconImagePath(),
       iconManifest = ItemCache.iconManifestPath(),
@@ -54,7 +55,12 @@ function T.writes_the_class_and_reports_ready()
   local ItemCache, ItemCacheWriter = contracts()
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
   local marker = ItemCache.marker("abc", "dep")
-  Assert.equal(ItemCacheWriter.write(cache, bundle(marker)), marker)
+  Assert.equal(
+    ResidentArtifactFixture.publish(cache, "items", "global", function(artifact)
+      return ItemCacheWriter.stage(artifact, bundle(marker))
+    end),
+    marker
+  )
   Assert.isTrue(ItemCache.isReady(cache, marker), "ready after write")
   local catalog = ItemCache.loadCatalog(cache)
   Assert.equal(catalog.items.POTION.nativeId, 17, "the published catalog loads back")
@@ -66,7 +72,9 @@ function T.rejects_a_malformed_class_without_publishing()
   local bad = bundle(ItemCache.marker("abc", "dep"))
   bad.catalog = { items = {} }
   local err = Assert.throws(function()
-    ItemCacheWriter.write(cache, bad)
+    ResidentArtifactFixture.publish(cache, "items", "global", function(artifact)
+      return ItemCacheWriter.stage(artifact, bad)
+    end)
   end)
   Assert.isTrue(Errors.is(err), "malformed class must fail structurally")
   Assert.isNil(cache:read(ItemCache.markerPath()), "no ready marker after rejection")
@@ -80,12 +88,16 @@ function T.failed_rebuild_preserves_the_previous_artifact()
   local backend = FakeCache.new()
   local cache = CacheFs.forVersion("heartgold", backend)
   local firstMarker = ItemCache.marker("abc", "dep")
-  ItemCacheWriter.write(cache, bundle(firstMarker))
+  ResidentArtifactFixture.publish(cache, "items", "global", function(artifact)
+    return ItemCacheWriter.stage(artifact, bundle(firstMarker))
+  end)
 
   local broken = bundle(ItemCache.marker("abc", "new-dep"))
   broken.catalog = nil
   Assert.throws(function()
-    ItemCacheWriter.write(cache, broken)
+    ResidentArtifactFixture.publish(cache, "items", "global", function(artifact)
+      return ItemCacheWriter.stage(artifact, broken)
+    end)
   end)
   Assert.isTrue(ItemCache.isReady(cache, firstMarker), "the previous artifact remains ready")
   Assert.equal(cache:read(ItemCache.markerPath()), firstMarker, "the new marker never reached the live tree")
@@ -97,7 +109,9 @@ function T.v3_item_marker_is_not_ready_under_the_current_item_identity()
   local ItemCacheWriter = require("romdump.src.digest.items.ItemCacheWriter")
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
   local previousMarker = "item-cache-v3:abc:dep"
-  ItemCacheWriter.write(cache, bundle(previousMarker))
+  ResidentArtifactFixture.publish(cache, "items", "global", function(artifact)
+    return ItemCacheWriter.stage(artifact, bundle(previousMarker))
+  end)
 
   Assert.isFalse(
     ItemCache.isReady(cache, ItemCache.marker("abc", "dep")),
@@ -120,19 +134,97 @@ function T.stages_through_a_prepared_artifact_without_touching_live_before_publi
     kind = "items",
     key = "global",
     jobKey = "items:global",
-    stageName = "items-stage-test",
   })
   Assert.equal(ItemCacheWriter.stage(artifact, bundle(marker)), marker)
   Assert.isFalse(ItemCache.isReady(cache, marker), "staging alone never reads ready before publication")
+  Assert.isTrue(
+    artifact:exists(ItemCache.iconImagePath(), "file"),
+    "the owning worker stages the canonical raster immediately"
+  )
+  Assert.equal(
+    assert(artifact:readData(ItemCache.iconImagePath()), "the owning worker stages the canonical raster immediately")
+      :getString()
+      :sub(1, 4),
+    "G4IM",
+    "the staged icon atlas uses canonical raster bytes"
+  )
   artifact:finishSuccess({ marker = marker })
-  artifact:publish({
-    generationId = "test-generation",
-    epoch = 1,
-    kind = "items",
-    key = "global",
-    jobKey = "items:global",
-  })
+  ResidentArtifactFixture.materialize(artifact)
   Assert.isTrue(ItemCache.isReady(cache, marker), "the published class reads ready")
+end
+
+-- A purpose-built 2D atlas stays one canonical generated raster with exactly
+-- the pixels and rectangle identities the compiler produced.
+function T.icon_atlas_stays_a_canonical_raster_with_identical_pixels_and_rectangles()
+  local ItemCache, ItemCacheWriter = contracts()
+  local colors = {
+    string.char(200, 20, 30, 255),
+    string.char(20, 200, 30, 128),
+    string.char(20, 30, 200, 0),
+    string.char(240, 240, 240, 255),
+  }
+  local rows = {}
+  for y = 0, 31 do
+    local row = {}
+    for x = 0, 31 do
+      row[#row + 1] = colors[(math.floor(y / 16) * 2 + math.floor(x / 16)) % 4 + 1]
+    end
+    rows[#rows + 1] = table.concat(row)
+  end
+  local atlasPixels = table.concat(rows)
+  local function builtBundle()
+    local value = bundle(ItemCache.marker("abc", "dep"))
+    value.icons.pixels = atlasPixels
+    value.index.iconHash = Hashing.sha1hex(atlasPixels)
+    local names = {}
+    for name in pairs(value.iconManifest.entries) do
+      names[#names + 1] = name
+    end
+    table.sort(names)
+    for offset, name in ipairs(names) do
+      local cell = (offset - 1) % 4
+      value.iconManifest.entries[name] = {
+        x = (cell % 2) * 16,
+        y = math.floor(cell / 2) * 16,
+        width = 16,
+        height = 16,
+      }
+    end
+    return value
+  end
+  local first = builtBundle()
+  local second = builtBundle()
+  local cache = CacheFs.forVersion("heartgold", FakeCache.new())
+  ResidentArtifactFixture.publish(cache, "items", "global", function(artifact)
+    return ItemCacheWriter.stage(artifact, first)
+  end)
+  local published = assert(cache:read(ItemCache.iconImagePath()), "the atlas image is published")
+  Assert.equal(published:sub(1, 4), "G4IM", "the atlas is one canonical raster file on disk")
+
+  local imageData, imageErr = ImageDerivative.imageDataFromBytes(published, "icons.g4im")
+  Assert.notNil(imageData, "the published atlas decodes through the standard image path: " .. tostring(imageErr))
+  Assert.equal(imageData:getWidth(), first.icons.width, "the published atlas keeps the compiled width")
+  Assert.equal(imageData:getHeight(), first.icons.height, "the published atlas keeps the compiled height")
+  local decoded = imageData:getString()
+  Assert.equal(#decoded, #first.icons.pixels, "every pixel of the atlas survives the publish")
+  Assert.equal(decoded, first.icons.pixels, "the published atlas carries the compiled pixels byte for byte")
+
+  local manifest = assert(cache:loadLua(ItemCache.iconManifestPath()), "the atlas rectangles are published")
+  Assert.equal(manifest.atlas, ItemCache.iconImagePath(), "the manifest points at the published raster")
+  for name, rectangle in pairs(first.iconManifest.entries) do
+    Assert.deepEqual(manifest.entries[name], rectangle, "the atlas keeps rectangle " .. tostring(name))
+  end
+  Assert.deepEqual(manifest.representative, first.iconManifest.representative)
+
+  local otherCache = CacheFs.forVersion("heartgold", FakeCache.new())
+  ResidentArtifactFixture.publish(otherCache, "items", "global", function(artifact)
+    return ItemCacheWriter.stage(artifact, second)
+  end)
+  Assert.equal(
+    assert(otherCache:read(ItemCache.iconImagePath())),
+    published,
+    "an unchanged atlas input produces the identical PNG bytes"
+  )
 end
 
 return { tests = T }

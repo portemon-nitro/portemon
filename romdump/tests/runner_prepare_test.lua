@@ -322,13 +322,10 @@ function T.check_rejects_a_foreign_generation_without_mutation()
   withRunnerHarness(function(quitCode)
     local CacheFs = require("libs.storage.src.CacheFs")
     local FakeCache = require("tests.support.FakeCache")
-    local ArtifactState = require("romdump.src.build.ArtifactState")
-    local AudioCache = require("libs.assets.src.audio.AudioCache")
     local FieldActorCache = require("libs.assets.src.field.FieldActorCache")
     local FieldFontCache = require("libs.assets.src.field.FieldFontCache")
     local FieldMessageCache = require("libs.assets.src.field.FieldMessageCache")
     local MapAssetCache = require("libs.assets.src.MapAssetCache")
-    local ScriptCache = require("libs.assets.src.ScriptCache")
     local FieldCameraCache = require("libs.assets.src.field.FieldCameraCache")
     local FieldUiAssetCache = require("libs.assets.src.field.FieldUiAssetCache")
     local FieldWeatherCache = require("libs.assets.src.field.FieldWeatherCache")
@@ -373,7 +370,6 @@ function T.check_rejects_a_foreign_generation_without_mutation()
         FieldActorCache.markerPath(),
         FieldCameraCache.markerPath(),
         FieldFontCache.markerPath(),
-        FieldMessageCache.markerPath(),
         FieldUiAssetCache.markerPath(),
         IntroAssetCache.markerPath(),
         StarterChoiceAssetCache.markerPath(),
@@ -385,19 +381,10 @@ function T.check_rejects_a_foreign_generation_without_mutation()
         MonCache.markerPath(),
         ItemCache.markerPath(),
         BagCache.markerPath(),
-        ScriptCache.markerPath(),
-        AudioCache.markerPath(),
       }) do
         cache:write(path, "complete")
       end
       cache:writeLua(MapAssetCache.worldPath(), { maps = {} })
-      cache:writeLua(ArtifactState.path("field-camera", "global"), {
-        schema = ArtifactState.RECEIPT_SCHEMA,
-        generationId = "foreign-generation",
-        kind = "field-camera",
-        key = "global",
-        marker = "complete",
-      })
       local before = {}
       for path, data in pairs(backend.files) do
         before[path] = data

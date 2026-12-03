@@ -15,7 +15,7 @@
 local FieldWindowStyles = require("libs.hgss.src.field.FieldWindowStyles")
 
 ---@class FieldSignpostController
----@field _layout fun(message: FieldMessageProvider.FormattedMessage): { lines: { tokens: MessageToken[] }[] }
+---@field _layout fun(message: FieldMessageProvider.FormattedMessage): DialogueLayout.Result|{ lines: { tokens: MessageToken[] }[]?, pages: DialogueLayout.Page[]? }
 ---@field _policy table<string, unknown>
 ---@field _defaultStyleId string the construction style id setStyleId(nil) restores
 ---@field _styleId string
@@ -26,7 +26,10 @@ local FieldWindowStyles = require("libs.hgss.src.field.FieldWindowStyles")
 ---@field _presentation FieldSignpostController.Status? retained borrowed presentation record (read-only/ephemeral)
 ---@field _presentationDirty boolean true when the next status() must rebuild the retained record
 ---@field _sourceAppearance { game: string, type: integer, map: integer }?
----@field _print { lines: { tokens: MessageToken[] }[], revealed: integer, revealTicks: integer, total: integer, live: boolean }?
+---@field _pages DialogueLayout.Page[]? paginated layout captured at print start (nil when no print is active)
+---@field _pageIndex integer current 1-based page within _pages
+---@field _instantMode boolean true when the active print reveals each page instantly on arrival
+---@field _print { revealed: integer, revealTicks: integer, total: integer, live: boolean }? current-page printer state
 local FieldSignpostController = {}
 FieldSignpostController.__index = FieldSignpostController
 
@@ -88,12 +91,12 @@ local function visibleLines(lines, revealed)
   return out
 end
 
--- opts.layout(formattedMessage) -> { lines = { { tokens = MessageToken[] } } }
+-- opts.layout(formattedMessage) -> DialogueLayout.Result ({ pages = { { lines, breakKind } } }).
 -- opts.policy supplies the shared field-printer cadence; opts.styleId defaults
 -- to FieldWindowStyles.BUILTIN.SIGNPOST.
 
 ---@class FieldSignpostControllerOptions
----@field layout fun(message: FieldMessageProvider.FormattedMessage): { lines: { tokens: MessageToken[] }[] }
+---@field layout fun(message: FieldMessageProvider.FormattedMessage): DialogueLayout.Result|{ lines: { tokens: MessageToken[] }[]?, pages: DialogueLayout.Page[]? }
 ---@field policy { interGlyphDelay: integer, glyphBudget: integer, abAcceleration: boolean }?
 ---@field styleId string?
 
@@ -116,9 +119,13 @@ function FieldSignpostController.new(opts)
     _previousOffset = HIDDEN_OFFSET,
     _offset = HIDDEN_OFFSET,
     _active = false,
+    _modalGeneration = 0,
     _presentation = nil,
     _presentationDirty = true,
     _sourceAppearance = nil,
+    _pages = nil,
+    _pageIndex = 1,
+    _instantMode = false,
     _print = nil,
     _hasPrintBeenSpedUp = false,
   }, FieldSignpostController)
@@ -172,6 +179,7 @@ end
 ---@field printDone boolean
 ---@field revealedGlyphs integer
 ---@field totalGlyphs integer
+---@field modalGeneration integer identity of the currently opened signpost
 
 -- Marks the retained presentation record stale. Every owner mutation
 -- (commands, appearance/style routing, prints, fixed-tick updates, resets)
@@ -192,9 +200,15 @@ function FieldSignpostController:status()
     return assert(self._presentation, "retained signpost presentation is missing")
   end
   local print = self._print
+  local pages = self._pages
+  local currentLines = {}
+  if pages ~= nil and #pages > 0 then
+    currentLines = pages[self._pageIndex].lines
+  end
   local appearance = self._sourceAppearance
   self._presentation = {
     active = self._active,
+    modalGeneration = self._modalGeneration,
     command = self._command,
     previousLogicalYOffset = self._previousOffset,
     logicalYOffset = self._offset,
@@ -204,8 +218,8 @@ function FieldSignpostController:status()
       map = appearance.map,
     } or nil,
     styleId = self._styleId,
-    visibleLines = print and visibleLines(print.lines, print.revealed) or {},
-    printDone = print ~= nil and print.revealed >= print.total,
+    visibleLines = print and visibleLines(currentLines, print.revealed) or {},
+    printDone = self:isPrintDone(),
     revealedGlyphs = print and print.revealed or 0,
     totalGlyphs = print and print.total or 0,
   }
@@ -233,13 +247,25 @@ function FieldSignpostController:isCommandIdle()
   return self._command == "nop"
 end
 
--- The semantic print query: true exactly when the active printer has
--- revealed every glyph. Tasks ask this question directly; the renderer
+-- The semantic print query: true exactly when every paginated page has
+-- revealed every glyph. An intermediate page that is fully revealed still
+-- waits for an A/B confirmation to advance, so the query stays false until
+-- the final page completes. Tasks ask this question directly; the renderer
 -- snapshot (status) is not the print authority.
 ---@return boolean
 function FieldSignpostController:isPrintDone()
+  local pages = self._pages
+  if pages == nil then
+    return false
+  end
+  if #pages == 0 then
+    return true
+  end
+  if self._pageIndex ~= #pages then
+    return false
+  end
   local print = self._print
-  return print ~= nil and print.revealed >= print.total
+  return print ~= nil and print.revealed >= print.total and not print.live
 end
 
 -- Stores the script-provided source appearance (type/map) as presentation
@@ -287,6 +313,7 @@ function FieldSignpostController:updateFixed(input)
   local command = self._command
   if command == "show" then
     self._active = true
+    self._modalGeneration = self._modalGeneration + 1
     self._offset = HIDDEN_OFFSET
     -- The surface was inactive, so the captured history may hold the rest
     -- 0 across the discontinuity. Rebase the presentation pair to hidden
@@ -324,6 +351,9 @@ end
 function FieldSignpostController:_resetPresentation()
   self:_invalidatePresentation()
   self._active = false
+  self._pages = nil
+  self._pageIndex = 1
+  self._instantMode = false
   self._print = nil
   self._hasPrintBeenSpedUp = false
   self._previousOffset = 0
@@ -334,23 +364,58 @@ end
 
 -- Captures the message layout at print start. The layout's own error
 -- propagates on failure, leaving the prior print and command state
--- untouched.
-
+-- untouched. Accepts the paginated DialogueLayout result ({ pages }) and,
+-- for legacy test layouts, a bare { lines } single page.
 ---@param message FieldMessageProvider.FormattedMessage
----@return { tokens: MessageToken[] }[]
-function FieldSignpostController:_captureLines(message)
+---@return DialogueLayout.Page[]
+function FieldSignpostController:_capturePages(message)
   assert(
     type(message) == "table" and type(message.tokens) == "table",
     "signpost print requires a formatted message with a token stream"
   )
-  local result = self._layout(message)
-  assert(type(result) == "table" and type(result.lines) == "table", "signpost layout must return a lines table")
-  local lines = {}
-  for _, ln in ipairs(result.lines) do
-    assert(type(ln) == "table" and type(ln.tokens) == "table", "signpost layout lines must carry token arrays")
-    lines[#lines + 1] = ln
+  local result = self._layout(message) --[[@as { pages: DialogueLayout.Page[]?, lines: { tokens: MessageToken[] }[]? }]]
+  assert(type(result) == "table", "signpost layout must return a result table")
+  local pages = result.pages
+  if pages == nil and type(result.lines) == "table" then
+    pages = { { lines = result.lines, breakKind = "eos" } }
   end
-  return lines
+  assert(type(pages) == "table", "signpost layout must return a pages table")
+  local out = {}
+  for _, page in ipairs(pages) do
+    assert(type(page) == "table" and type(page.lines) == "table", "signpost layout pages must carry line arrays")
+    local lines = {}
+    for _, ln in ipairs(page.lines) do
+      assert(type(ln) == "table" and type(ln.tokens) == "table", "signpost layout lines must carry token arrays")
+      lines[#lines + 1] = ln
+    end
+    out[#out + 1] = { lines = lines, breakKind = page.breakKind or "eos" }
+  end
+  return out
+end
+
+-- Starts the printer state for the current page: an instant print reveals
+-- the page immediately, a typed print reveals from zero at the injected
+-- cadence. An empty page is complete immediately and never live.
+---@param instant boolean
+function FieldSignpostController:_beginPagePrint(instant)
+  local page = assert(self._pages)[self._pageIndex]
+  local total = glyphCount(page.lines)
+  if instant then
+    self._print = { revealed = total, revealTicks = 0, total = total, live = false }
+  else
+    self._print = { revealed = 0, revealTicks = 0, total = total, live = total > 0 }
+  end
+  self._hasPrintBeenSpedUp = false
+end
+
+-- Advances to the next paginated page on an A/B confirmation edge. The new
+-- page starts from the active print mode: instantly revealed for instant
+-- prints, from zero for typed prints.
+function FieldSignpostController:_advancePage()
+  assert(self._pages ~= nil and self._pageIndex < #self._pages, "signpost page advance requires a further page")
+  self:_invalidatePresentation()
+  self._pageIndex = self._pageIndex + 1
+  self:_beginPagePrint(self._instantMode)
 end
 
 -- Instant print: the whole message is complete immediately (opcode 55
@@ -358,10 +423,16 @@ end
 
 ---@param message FieldMessageProvider.FormattedMessage
 function FieldSignpostController:printInstant(message)
-  local lines = self:_captureLines(message)
+  local pages = self:_capturePages(message)
   self:_invalidatePresentation()
-  local total = glyphCount(lines)
-  self._print = { lines = lines, revealed = total, revealTicks = 0, total = total, live = false }
+  self._pages = pages
+  self._pageIndex = 1
+  self._instantMode = true
+  if #pages == 0 then
+    self._print = nil
+  else
+    self:_beginPagePrint(true)
+  end
   self._hasPrintBeenSpedUp = false
 end
 
@@ -370,16 +441,22 @@ end
 
 ---@param message FieldMessageProvider.FormattedMessage
 function FieldSignpostController:printTyped(message)
-  local lines = self:_captureLines(message)
+  local pages = self:_capturePages(message)
   self:_invalidatePresentation()
-  local total = glyphCount(lines)
-  self._print = { lines = lines, revealed = 0, revealTicks = 0, total = total, live = total > 0 }
+  self._pages = pages
+  self._pageIndex = 1
+  self._instantMode = false
+  if #pages == 0 then
+    self._print = nil
+  else
+    self:_beginPagePrint(false)
+  end
   self._hasPrintBeenSpedUp = false
 end
 
--- The explicit instant-fill operation remains for instant script commands;
--- typed Trainer Tips do not call it.
--- Idempotent.
+-- The explicit instant-fill operation fills the current page only: a live
+-- typed printer reveals its page immediately, and a later A/B edge advances
+-- to the next page through the fixed-tick path. Idempotent.
 function FieldSignpostController:finishPrint()
   local print = self._print
   if print == nil then
@@ -421,6 +498,9 @@ function FieldSignpostController:dispose()
   self._previousOffset = HIDDEN_OFFSET
   self._offset = HIDDEN_OFFSET
   self._sourceAppearance = nil
+  self._pages = nil
+  self._pageIndex = 1
+  self._instantMode = false
   self._print = nil
   self._hasPrintBeenSpedUp = false
   self._styleId = self._defaultStyleId
@@ -428,8 +508,27 @@ end
 
 ---@param input { pressedAction: boolean?, pressedCancel: boolean?, actionDown: boolean?, cancelDown: boolean? }
 function FieldSignpostController:_advancePrint(input)
+  local pages = self._pages
+  if pages == nil or #pages == 0 then
+    return
+  end
   local print = self._print
-  if not print or not print.live or print.revealed >= print.total then
+  if print == nil then
+    return
+  end
+  -- A fully revealed intermediate page waits for an A/B confirmation edge:
+  -- advance to the next page, which starts from the active print mode.
+  -- The edge that finished the reveal never advances on the same tick; the
+  -- confirmation needs its own press, exactly like field dialogue.
+  if print.revealed >= print.total and not print.live then
+    if self._pageIndex < #pages then
+      if input.pressedAction == true or input.pressedCancel == true then
+        self:_advancePage()
+      end
+    end
+    return
+  end
+  if not print.live then
     return
   end
   local sourceNew = input.pressedAction == true or input.pressedCancel == true

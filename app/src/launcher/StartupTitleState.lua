@@ -1,22 +1,28 @@
 -- Holds the selected edition's loader/title while the existing Main Menu is staged.
 
-local CacheFs = require("libs.storage.src.CacheFs")
-local HgssLoadingPresentation = require("libs.hgss.src.ui.HgssLoadingPresentation")
 local HgssOpeningMovie = require("libs.hgss.src.presentation.HgssOpeningMovie")
 local HgssTitleScene = require("libs.hgss.src.presentation.HgssTitleScene")
 local SourceTick = require("libs.hgss.src.field.SourceTick")
 
 ---@class StartupTitleLoading
----@field artFailure unknown?
----@field adoptGeneratedAssets fun(self: StartupTitleLoading, cacheFs: table<string, unknown>): boolean, unknown?
 ---@field update fun(self: StartupTitleLoading, dt: number)
 ---@field draw fun(self: StartupTitleLoading, status: table<string, unknown>?)
----@field resize fun(self: StartupTitleLoading, width: number, height: number)
+---@field resize fun(self: StartupTitleLoading, width: number, height: number, safeRect: { x: number, y: number, width: number, height: number }?, pixelRatio: number)
 ---@field dispose fun(self: StartupTitleLoading)
+---@field keypressed fun(self: StartupTitleLoading, key: string, scancode: string?, isrepeat: boolean?)?
+---@field gamepadpressed fun(self: StartupTitleLoading, joystick: unknown, button: string)?
+---@field mousepressed fun(self: StartupTitleLoading, x: number, y: number, button: integer, istouch: boolean?)?
+---@field mousemoved fun(self: StartupTitleLoading, x: number, y: number)?
+---@field mousereleased fun(self: StartupTitleLoading, x: number, y: number, button: integer, istouch: boolean?)?
+---@field touchpressed fun(self: StartupTitleLoading, id: number, x: number, y: number)?
+---@field touchmoved fun(self: StartupTitleLoading, id: number, x: number, y: number)?
+---@field touchreleased fun(self: StartupTitleLoading, id: number, x: number, y: number)?
+---@field focus fun(self: StartupTitleLoading, focused: boolean)?
 
 ---@class StartupTitleState
 ---@field versionId string
 ---@field epoch integer
+---@field cacheFs table<string, unknown>
 ---@field derivedAssets table<string, function>?
 ---@field stageMenu fun(): table<string, unknown>
 ---@field onFinished fun(menu: table<string, unknown>)
@@ -26,7 +32,6 @@ local SourceTick = require("libs.hgss.src.field.SourceTick")
 ---@field beginWarmup fun()?
 ---@field audio table<string, function>?
 ---@field splRandomState table<string, integer>? borrowed boot stream record shared by one boot
----@field initialImport boolean
 ---@field phase string
 ---@field loading StartupTitleLoading?
 ---@field movie table<string, unknown>?
@@ -36,19 +41,20 @@ local SourceTick = require("libs.hgss.src.field.SourceTick")
 ---@field movieVideoStarted boolean true once the movie has advanced its first tick
 ---@field openingObserved boolean[]
 ---@field openingStarted boolean
----@field promotedScenes boolean
 ---@field promotedBootstrap boolean
 ---@field sceneError unknown?
 ---@field sceneFailed boolean
 ---@field title HgssTitleScene?
 ---@field stagedMenu table<string, unknown>?
 ---@field skipRequested boolean
+---@field movieSkipRequested boolean true once an eligible movie skip arrives before the title is realized
 ---@field pendingLegendaryCry boolean
 ---@field fadeStarted boolean
 ---@field titleElapsed integer
 ---@field titleEntry integer remaining retail title start-up calls before its theme starts
 ---@field titleAnimating boolean true once the adopted title has run its first animation call
----@field titleReadyPending boolean
+---@field titleBuild HgssTitleScene.Build? staged title construction in progress
+---@field assetRuntime { cacheFs: table<string, unknown>, decoded: table<string, unknown>, preparationQueue: table<string, unknown> } borrowed selected CPU runtime
 ---@field menuError unknown?
 ---@field titleError unknown?
 ---@field bootstrapError unknown?
@@ -70,6 +76,10 @@ local SourceTick = require("libs.hgss.src.field.SourceTick")
 ---@field disposed boolean
 ---@field width number
 ---@field height number
+---@field safeRect { x: number, y: number, width: number, height: number }?
+---@field pixelRatio number
+---@field admitOpening (fun(): boolean)?
+---@field openingAdmissionPending boolean
 local StartupTitleState = {}
 StartupTitleState.__index = StartupTitleState
 
@@ -98,18 +108,18 @@ local MOVIE_LEAD_IN_TICKS = 2
 local TITLE_ENTRY_CALLS = 3
 local FADE_OUT_FRAMES = 60
 local FADE_IN_FRAMES = 18
--- Minimum visible loader time after transfer before the staged opening
--- may play on a genuinely new import: the adopted walking pair animates
--- behind the loader while the fully acquired movie waits at its first
--- frame. Warm entries skip this beat and enter as soon as the movie is
--- drawable.
-local LOADER_DWELL_SECONDS = 0.8
+-- Title geometry realization budget per update: one prepared mesh upload per
+-- frame. This preparation advances independently of movie admission.
+local TITLE_BUILD_WORK_UNITS = 1
+local TITLE_LOAD_WORK_UNITS = 4
 local DWELL_DT_CAP = 0.25
 local OPENING_SCENE_COUNT = 5
 
 ---@class StartupTitleState.Options
 ---@field versionId string
 ---@field epoch integer
+---@field cacheFs table<string, unknown> selected epoch's installed generated view
+---@field assetRuntime { cacheFs: table<string, unknown>, decoded: table<string, unknown>, preparationQueue: table<string, unknown> } borrowed selected CPU runtime
 ---@field derivedAssets table<string, function> selected epoch host
 ---@field stageMenu fun(): table<string, unknown> constructs the actual product menu
 ---@field onFinished fun(menu: table<string, unknown>) transfers the staged menu
@@ -117,12 +127,14 @@ local OPENING_SCENE_COUNT = 5
 ---@field isCurrent fun(epoch: integer): boolean
 ---@field onTitleReady (fun())?
 ---@field beginWarmup (fun())? fires the save-agnostic near/sweep prefetch once at title entry
+---@field admitOpening (fun(): boolean)? initial foreground movie admission only
 ---@field audio table<string, function>? borrowed App-owned callbacks
 ---@field splRandomState table<string, integer>? borrowed boot stream record shared by one boot
----@field initialImport boolean?
----@field loading StartupTitleLoading? one transferred C02 presentation; a default is built only on test/special paths
+---@field loading StartupTitleLoading one transferred neutral loading presentation
 ---@field width number
 ---@field height number
+---@field safeRect { x: number, y: number, width: number, height: number }?
+---@field pixelRatio number?
 
 ---@param options StartupTitleState.Options
 ---@return StartupTitleState
@@ -134,6 +146,15 @@ function StartupTitleState.new(options)
   )
   assert(type(options.epoch) == "number" and options.epoch % 1 == 0, "startup title requires its selected epoch")
   assert(type(options.derivedAssets) == "table", "startup title requires the selected derived host")
+  assert(options.cacheFs ~= nil, "startup title requires the selected epoch's installed generated view")
+  local assetRuntime = options.assetRuntime
+  assert(
+    type(assetRuntime) == "table"
+      and assetRuntime.cacheFs == options.cacheFs
+      and assetRuntime.preparationQueue ~= nil
+      and assetRuntime.decoded ~= nil,
+    "startup title requires the selected epoch's CPU runtime"
+  )
   -- Production collaborators are required: the five-scene opening selector
   -- is part of the locked movie-first journey, never an optional feature
   -- with a title-only fallback.
@@ -147,29 +168,27 @@ function StartupTitleState.new(options)
   if options.beginWarmup ~= nil then
     assert(type(options.beginWarmup) == "function", "startup title begins its warmup through a function")
   end
+  if options.admitOpening ~= nil then
+    assert(type(options.admitOpening) == "function", "opening admission is a function")
+  end
   assert(type(options.width) == "number" and type(options.height) == "number")
   assert(
     options.splRandomState == nil or type(options.splRandomState) == "table",
     "startup title borrows the boot stream record"
   )
-  -- The normal App path transfers the single live boot presentation; only
-  -- test and special selection paths that never pass C02 build a default.
-  local loading = options.loading
-  if loading ~= nil then
-    assert(
-      type(loading.update) == "function" and type(loading.draw) == "function" and type(loading.dispose) == "function",
-      "the transferred boot presentation is unusable"
-    )
-  else
-    loading = HgssLoadingPresentation.new({
-      versionId = options.versionId,
-      width = options.width,
-      height = options.height,
-    }) --[[@as StartupTitleLoading]]
-  end
+  local loading = assert(options.loading, "startup title requires the transferred neutral loading presentation")
+  assert(
+    type(loading.update) == "function"
+      and type(loading.draw) == "function"
+      and type(loading.resize) == "function"
+      and type(loading.dispose) == "function",
+    "the transferred boot presentation is unusable"
+  )
   local self = setmetatable({
     versionId = options.versionId,
     epoch = options.epoch,
+    cacheFs = options.cacheFs,
+    assetRuntime = assetRuntime,
     derivedAssets = options.derivedAssets,
     stageMenu = options.stageMenu,
     onFinished = options.onFinished,
@@ -177,9 +196,10 @@ function StartupTitleState.new(options)
     isCurrent = options.isCurrent,
     onTitleReady = options.onTitleReady,
     beginWarmup = options.beginWarmup,
+    admitOpening = options.admitOpening,
+    openingAdmissionPending = options.admitOpening ~= nil,
     audio = options.audio,
     splRandomState = options.splRandomState,
-    initialImport = options.initialImport == true,
     phase = "loading",
     loading = loading,
     movie = nil,
@@ -189,19 +209,19 @@ function StartupTitleState.new(options)
     movieVideoStarted = false,
     openingObserved = { false, false, false, false, false },
     openingStarted = false,
-    promotedScenes = false,
     promotedBootstrap = false,
     sceneError = nil,
     sceneFailed = false,
     title = nil,
     stagedMenu = nil,
     skipRequested = false,
+    movieSkipRequested = false,
     pendingLegendaryCry = false,
     fadeStarted = false,
     titleElapsed = 0,
     titleEntry = 0,
     titleAnimating = false,
-    titleReadyPending = false,
+    titleBuild = nil,
     menuError = nil,
     titleError = nil,
     bootstrapError = nil,
@@ -216,6 +236,7 @@ function StartupTitleState.new(options)
     menuAttempted = false,
     accumulator = 0,
     loaderVisibleTime = 0,
+    warmupFired = false,
     fadeFrame = 0,
     pointerCapture = nil,
     canceledPointers = {},
@@ -223,6 +244,8 @@ function StartupTitleState.new(options)
     disposed = false,
     width = options.width,
     height = options.height,
+    safeRect = options.safeRect,
+    pixelRatio = options.pixelRatio or 1,
   }, StartupTitleState)
   return self
 end
@@ -258,28 +281,32 @@ function StartupTitleState:_startRequests()
     return
   end
   self.requested = true
-  -- The five numbered opening scenes are demanded first: scene 1 starts
-  -- required while scenes 2..5 start near and are promoted to required
-  -- before playback. Optional audio is an independent near demand: it
-  -- never gates the visuals.
-  do
-    local ready, failure = self:_requestOpeningScene(1, "required")
-    if failure ~= nil then
-      self.sceneError = failure
+  -- The later loading stage's walking pair is decorative but visible from
+  -- its first frame: enroll its small shared catalog ahead of the heavy
+  -- scene compiles, so the worker starts it while the loader still owns
+  -- the screen. Later entry states re-affirm and adopt; this stays
+  -- fire-and-forget and never gates the title journey.
+  if type(self.derivedAssets.requestStartupWalker) == "function" then
+    pcall(self.derivedAssets.requestStartupWalker, "near")
+  end
+  -- Scene one leads the closure. The remaining scenes start near and are
+  -- promoted together once scene one is ready; all five still gate adoption.
+  local ready, failure = self:_requestOpeningScene(1, "required")
+  if failure ~= nil then
+    self.sceneError = failure
+    self.sceneFailed = true
+    self.phase = "error"
+  else
+    self.openingObserved[1] = ready
+  end
+  for sceneNumber = 2, OPENING_SCENE_COUNT do
+    local sceneReady, sceneFailure = self:_requestOpeningScene(sceneNumber, "near")
+    if sceneFailure ~= nil then
+      self.sceneError = sceneFailure
       self.sceneFailed = true
       self.phase = "error"
     else
-      self.openingObserved[1] = ready
-    end
-    for sceneNumber = 2, OPENING_SCENE_COUNT do
-      local sceneReady, sceneFailure = self:_requestOpeningScene(sceneNumber, "near")
-      if sceneFailure ~= nil then
-        self.sceneError = sceneFailure
-        self.sceneFailed = true
-        self.phase = "error"
-      else
-        self.openingObserved[sceneNumber] = sceneReady
-      end
+      self.openingObserved[sceneNumber] = sceneReady
     end
   end
   -- Request order preserves title priority ahead of broad menu/gameplay
@@ -287,15 +314,11 @@ function StartupTitleState:_startRequests()
   -- Boot already owns the one shared loader demand and passes the adopted
   -- presentation forward, so the title never demands its own copy.
   do
-    local ready, failure = self:_request("startup-title")
-    if ready then
-      if not self.movieCompleted then
-        self.titleReadyPending = true
-      else
-        self:_adoptTitle()
-      end
-    elseif failure ~= nil then
-      self.titleError = failure
+    local titleReady, titleFailure = self:_request("startup-title")
+    if titleReady then
+      self:_beginTitleBuild()
+    elseif titleFailure ~= nil then
+      self.titleError = titleFailure
       self.phase = "error"
     end
   end
@@ -313,21 +336,12 @@ function StartupTitleState:_startRequests()
     self.audioObserved = true
     self.audioError = audioFailure
   end
-  -- Save-agnostic gameplay prefetch starts while the cinematic still
-  -- plays: the opening scenes above stay ahead on required/near
-  -- priority, so the movie covers the first worker rounds instead of
-  -- the menu. The product owner supplies the hook; without one the
-  -- title simply plays with no head start.
-  if type(self.beginWarmup) == "function" then
-    self.beginWarmup()
-  end
   self:_notifyTitleReady()
   self:_maybeStartAudio()
 end
 
--- Polls the five numbered scene demands, promotes scenes 2..5 to required
--- once scene 1 is ready, and constructs the movie only after all five
--- validated packages are current. A terminal worker failure becomes a
+-- Polls the five numbered scene demands and constructs the movie only after
+-- all five validated packages are current. A terminal worker failure becomes a
 -- visible recoverable error; pending scenes simply keep the loader.
 function StartupTitleState:_pollOpeningScenes()
   if self.sceneFailed or self.movie ~= nil or self.movieCompleted then
@@ -335,9 +349,9 @@ function StartupTitleState:_pollOpeningScenes()
   end
   local allReady = true
   for sceneNumber = 1, OPENING_SCENE_COUNT do
-    local urgency = "required"
-    if sceneNumber > 1 and not self.promotedScenes then
-      urgency = "near"
+    local urgency = sceneNumber == 1 and "required" or "near"
+    if sceneNumber > 1 and self.openingObserved[1] then
+      urgency = "required"
     end
     local ready, failure = self:_requestOpeningScene(sceneNumber, urgency)
     if failure ~= nil then
@@ -350,9 +364,6 @@ function StartupTitleState:_pollOpeningScenes()
     if not ready then
       allReady = false
     end
-  end
-  if self.openingObserved[1] then
-    self.promotedScenes = true
   end
   if allReady and self.phase == "loading" then
     self:_adoptMovie()
@@ -371,18 +382,14 @@ function StartupTitleState:_adoptMovie()
       return
     end
   end
-  local okFs, cacheFs = pcall(CacheFs.forVersion, self.versionId)
-  if not okFs then
-    self.sceneError = cacheFs
-    self.phase = "error"
-    return
-  end
+  local cacheFs = self.cacheFs
   local scenes, failure = HgssOpeningMovie.loadValidatedScenes(cacheFs, self.versionId)
   if scenes == nil then
     self.sceneError = failure
     self.phase = "error"
     return
   end
+  local runtime = self.assetRuntime
   local ok, movie = pcall(HgssOpeningMovie.new, {
     versionId = self.versionId,
     scenes = scenes,
@@ -390,6 +397,8 @@ function StartupTitleState:_adoptMovie()
     splRandomState = self.splRandomState,
     width = self.width,
     height = self.height,
+    assetPreparation = runtime.preparationQueue,
+    decoded = runtime.decoded,
   })
   if not ok then
     self.sceneError = movie
@@ -398,32 +407,59 @@ function StartupTitleState:_adoptMovie()
   end
   self.movie = assert(movie)
   self.movieScenes = scenes
-  -- A zero-length movie completes synchronously instead of waiting a tick.
-  if movie:isFinished() then
-    self:_finishMovie()
-    return
-  end
-  -- Otherwise the fully acquired movie stays staged behind the visible
-  -- loader at its first frame: update() enters the movie phase on the next
-  -- eligible update (at once on a warm entry, after the minimum beat on a
-  -- genuinely new import). No source tick advances and no movie frame
-  -- draws before that handoff.
+  -- The fully acquired movie stays staged behind the visible loader until
+  -- the soundtrack acknowledges its start. Title preparation continues in
+  -- parallel and never delays this admission.
 end
 
--- Enters the staged movie as soon as it is drawable. A genuinely new
--- import keeps one bounded loader beat so freshly adopted art stays
--- visible; a warm entry whose movie is already staged enters on the next
--- eligible update with no cosmetic wait. The staged movie is fully
--- acquired, so the first playable source frame draws directly at the
--- transition with no interstitial.
+-- Enters the staged movie once all five scenes and the soundtrack are ready.
+-- Optional preparation starts at this actual first entry, never while assets
+-- are still pending and never again on attract-loop reentry. Initial
+-- admission stays pending until the soundtrack acknowledgement succeeds, so
+-- a rejected/failed start keeps the App-owned interruption route available
+-- instead of stranding the loader without a way back to selection.
 function StartupTitleState:_maybeEnterMovie()
   if self.phase ~= "loading" or self.movie == nil or not self:_live() then
     return
   end
-  if self.initialImport and self.loaderVisibleTime < LOADER_DWELL_SECONDS then
+  if not self.audioReady then
     return
   end
+  if self.openingAdmissionPending then
+    if self.admitOpening == nil or not self.admitOpening() then
+      return
+    end
+  end
+  -- A missing session/callback or a raised play failure is terminal for
+  -- this entry: leave loading for the recoverable error path. A rejected
+  -- start (unprimed host output, unaccepted voice) stays in loading for
+  -- retry, with an explicit escape route while its diagnostic is visible.
+  -- Pending audio readiness (audioReady false) keeps the loader.
   if not self:_confirmSoundtrackStart() then
+    if self._soundtrackTerminal == true then
+      self._soundtrackTerminal = nil
+      self.phase = "error"
+    end
+    return
+  end
+  self._soundtrackTerminal = nil
+  self.openingAdmissionPending = false
+  if not self.warmupFired and type(self.beginWarmup) == "function" then
+    self.warmupFired = true
+    self.beginWarmup()
+  end
+  local movie = assert(self.movie)
+  if movie:isFinished() then
+    if self.title ~= nil then
+      self:_finishMovie()
+      return
+    end
+    -- An already-completed movie still enters its phase and holds its
+    -- final frame while the title builds: the loader never appears
+    -- between the movie and the title, even for a zero-duration movie.
+    self.phase = "movie"
+    self.movieLeadIn = 0
+    self.movieVideoStarted = true
     return
   end
   self.phase = "movie"
@@ -431,16 +467,13 @@ function StartupTitleState:_maybeEnterMovie()
   -- black for the retail INIT beat before the first video tick.
   self.movieLeadIn = MOVIE_LEAD_IN_TICKS
   self.movieVideoStarted = false
-  local movie = assert(self.movie)
-  if movie:isFinished() then
-    self:_finishMovie()
-  end
 end
 
 -- Confirms the staged movie's soundtrack start without advancing a tick.
--- Pending banks hold the loader; a missing session or callback, a raised
--- play failure, or a rejected start records its diagnostic and admits no
--- movie. Returns true only after the start is acknowledged.
+-- Pending banks and rejected starts hold the loader for retry; a missing
+-- session or callback or a raised play failure is terminal and moves to
+-- the recoverable error path. Returns true only after the start is
+-- acknowledged.
 ---@return boolean
 function StartupTitleState:_confirmSoundtrackStart()
   if not self.audioReady then
@@ -448,8 +481,13 @@ function StartupTitleState:_confirmSoundtrackStart()
   end
   if self.audio == nil or type(self.audio.openingReady) ~= "function" then
     self.audioError = self.audioError or "startup audio unavailable"
+    self._soundtrackTerminal = true
     return false
   end
+  -- A raised priming failure (for example a refused host queue) holds the
+  -- loader for retry: the next update reprimes without restarting the
+  -- accepted voice. The loading diagnostic stays escapable while it
+  -- persists, so no terminal transition is needed here.
   local ok, acknowledged, reason = pcall(self.audio.openingReady)
   if not ok then
     self.audioError = acknowledged
@@ -461,6 +499,7 @@ function StartupTitleState:_confirmSoundtrackStart()
   end
   self.openingStarted = true
   self.audioError = nil
+  self._soundtrackTerminal = nil
   return true
 end
 
@@ -475,54 +514,124 @@ function StartupTitleState:openingAudioFailed(reason)
   self.phase = "error"
 end
 
--- Retires the finished or skipped movie exactly once. An independently
--- ready title follows; otherwise the retained loader stays visible rather
--- than a black interstitial.
+-- Retires the finished or skipped movie exactly once and hands the retained
+-- title over directly. Admission guarantees a realized title, so the ordinary
+-- handoff presents it in the same update; a title that lost its stage keeps the
+-- loader while its rebuild is advanced.
 function StartupTitleState:_finishMovie()
   local movie = self.movie
   if movie == nil then
     return
   end
-  self.movie = nil
-  self.movieCompleted = true
-  movie:dispose()
-  if self.titleReadyPending then
-    self.titleReadyPending = false
-    self:_adoptTitle()
+  if self.title == nil then
+    -- The title is not yet realized: hold the movie frame and never show
+    -- a loader between the movie and the title. The natural finish (or a
+    -- latched skip) is revisited once the title is adopted.
     return
   end
-  local ready, failure = self:_request("startup-title")
-  if failure ~= nil then
-    self.titleError = failure
+  self.movie = nil
+  self.movieCompleted = true
+  self.movieSkipRequested = false
+  movie:dispose()
+  self:_presentTitle()
+end
+
+-- Begins the staged title build once the validated title milestone is ready.
+-- The build asks the presentation worker for the title model banks while the
+-- opening cinematic is still playing, so the handoff frame only uploads
+-- prepared mesh packets instead of decoding GX geometry on this thread.
+function StartupTitleState:_beginTitleBuild()
+  -- A journey that already failed (a terminal scene or milestone failure keeps
+  -- the diagnostic loader) never starts the title presentation behind it.
+  if self.phase == "error" or self.sceneFailed then
+    return
+  end
+  if self.titleBuild ~= nil or self.title ~= nil or self.titleError ~= nil then
+    return
+  end
+  local runtime = self.assetRuntime
+  local ok, build = pcall(HgssTitleScene.begin, {
+    versionId = self.versionId,
+    cacheFs = self.cacheFs,
+    width = self.width,
+    height = self.height,
+    assetPreparation = runtime.preparationQueue,
+    decoded = runtime.decoded,
+  })
+  if not ok then
+    self.titleError = build
     self.phase = "error"
     return
   end
-  if ready then
-    self:_adoptTitle()
-  else
-    self.phase = "loading"
+  self.titleBuild = build
+  self.titleObserved = true
+end
+
+-- Advances the staged title build with the budget its current cover allows and
+-- adopts the finished scene without delaying movie admission.
+function StartupTitleState:_pollTitleBuild()
+  local build = self.titleBuild
+  if build == nil then
+    return
   end
+  if not build:isReady() then
+    local budget = self.phase == "loading" and TITLE_LOAD_WORK_UNITS or TITLE_BUILD_WORK_UNITS
+    local ok, failure = pcall(build.advance, build, budget)
+    if not ok then
+      self.titleError = failure
+      self.phase = "error"
+      pcall(build.release, build)
+      self.titleBuild = nil
+      return
+    end
+    if not build:isReady() then
+      return
+    end
+  end
+  self:_adoptTitle()
 end
 
 function StartupTitleState:_adoptTitle()
-  if self.titleObserved or not self:_live() then
+  if self.title ~= nil or not self:_live() then
     return
   end
-  self.titleObserved = true
-  local ok, result = pcall(function()
-    return HgssTitleScene.new({
-      versionId = self.versionId,
-      cacheFs = CacheFs.forVersion(self.versionId),
-      width = self.width,
-      height = self.height,
-    })
-  end)
+  local build = self.titleBuild
+  if build == nil or not build:isReady() then
+    return
+  end
+  local ok, result = pcall(build.takeResult, build)
+  self.titleBuild = nil
   if not ok then
     self.titleError = result
     self.phase = "error"
     return
   end
   self.title = assert(result)
+  -- The build laid out for the dimensions it began with; resizes while it was
+  -- staged only reached this state.
+  self.title:resize(self.width, self.height)
+  -- A title realized while the opening plays is retained behind it and
+  -- presented by the movie handoff; otherwise it presents right away.
+  if self.movieCompleted then
+    self:_presentTitle()
+  elseif self.phase == "movie" and self.movie ~= nil then
+    -- The movie already wants out (its natural end or a latched skip while
+    -- the title was still building): drop straight into the title without
+    -- ever showing the loader between them.
+    local finished = self.movie:isFinished()
+    if self.movieSkipRequested or finished then
+      self:_finishMovie()
+    end
+  end
+end
+
+-- Makes the retained title the visible presentation, starting its retail entry
+-- cadence from zero. Called once by the movie handoff, or by adoption when no
+-- opening is staged in front of it.
+function StartupTitleState:_presentTitle()
+  if self.phase ~= "loading" and self.phase ~= "movie" then
+    return
+  end
   self.titleElapsed = 0
   self.titleEntry = TITLE_ENTRY_CALLS
   self.titleAnimating = false
@@ -611,13 +720,10 @@ function StartupTitleState:_pollAssets()
       self.phase = "error"
       self.titleObserved = true
     elseif ready then
-      if not self.movieCompleted then
-        self.titleReadyPending = true
-      else
-        self:_adoptTitle()
-      end
+      self:_beginTitleBuild()
     end
   end
+  self:_pollTitleBuild()
   if not self.bootstrapObserved then
     -- Bootstrap rides near until the cinematic pipeline shows progress,
     -- then it is promoted so the menu stages promptly behind the title.
@@ -690,7 +796,9 @@ end
 
 -- Re-enters the movie loop on title idle timeout. The title GPU graph is
 -- released before the movie scenes are re-acquired; the epoch, the staged
--- menu, and bootstrap readiness survive the loop.
+-- menu, and bootstrap readiness survive the loop. The next presentation is
+-- rebuilt behind the loader, so the loop is admitted through exactly the same
+-- title-realized invariant as the first cycle.
 function StartupTitleState:_reenterMovie()
   if not self:_live() or self.phase ~= "title" or self.skipRequested then
     return
@@ -701,18 +809,14 @@ function StartupTitleState:_reenterMovie()
   local title = self.title
   self.title = nil
   self.titleObserved = false
-  self.titleReadyPending = true
   self.movieCompleted = false
+  self.movieSkipRequested = false
   self.titleElapsed = 0
   if title ~= nil then
     title:dispose()
   end
-  local okFs, cacheFs = pcall(CacheFs.forVersion, self.versionId)
-  if not okFs then
-    self.sceneError = cacheFs
-    self.phase = "error"
-    return
-  end
+  local cacheFs = self.cacheFs
+  local runtime = self.assetRuntime
   local ok, movie = pcall(HgssOpeningMovie.new, {
     versionId = self.versionId,
     scenes = self.movieScenes,
@@ -720,6 +824,8 @@ function StartupTitleState:_reenterMovie()
     splRandomState = self.splRandomState,
     width = self.width,
     height = self.height,
+    assetPreparation = runtime.preparationQueue,
+    decoded = runtime.decoded,
   })
   if not ok then
     self.sceneError = movie
@@ -734,18 +840,9 @@ function StartupTitleState:_reenterMovie()
   if self.audio ~= nil and type(self.audio.beginMovieCycle) == "function" then
     self.audio.beginMovieCycle()
   end
-  -- The idle loop admits through the same soundtrack confirmation as
-  -- normal entry; a rejected start holds the loader instead of playing
-  -- silently, and later updates retry the admission.
+  -- The loader covers the title rebuild and the soundtrack acknowledgement;
+  -- the next updates admit the staged movie through _maybeEnterMovie.
   self.phase = "loading"
-  if self:_confirmSoundtrackStart() then
-    self.phase = "movie"
-    self.movieLeadIn = MOVIE_LEAD_IN_TICKS
-    self.movieVideoStarted = false
-    if movie:isFinished() then
-      self:_finishMovie()
-    end
-  end
 end
 
 -- Ownership order only: detach before callback, never restore once the
@@ -769,11 +866,38 @@ function StartupTitleState:_tick()
     end
     local movie = self.movie
     if movie == nil then
-      self.phase = "loading"
+      if self.title ~= nil then
+        self:_presentTitle()
+      else
+        self.phase = "loading"
+      end
       return
     end
+    -- A latched skip drops straight into the title once it is realized,
+    -- without waiting for another press. An ineligible gate keeps playing
+    -- with the intent still latched.
+    if self.movieSkipRequested and self.title ~= nil then
+      if movie:isFinished() then
+        self:_finishMovie()
+        return
+      end
+      local skipOk, skipped = pcall(movie.requestSkip, movie)
+      if not skipOk then
+        self.sceneError = skipped
+        self.phase = "error"
+        self.movie = nil
+        pcall(movie.dispose, movie)
+        return
+      end
+      if skipped then
+        self:_finishMovie()
+        return
+      end
+    end
     -- A finished movie never needs its lead-in: hand off at once instead
-    -- of holding black behind an already-completed session.
+    -- of holding black behind an already-completed session. While the
+    -- title is still building the finished frame is held and the loader
+    -- never appears between the movie and the title.
     if movie:isFinished() then
       self:_finishMovie()
       return
@@ -832,14 +956,41 @@ function StartupTitleState:_tick()
   end
 end
 
+-- The first movie admission owns the boot overlay. A soundtrack failure
+-- before the first frame therefore exposes its loader diagnostic immediately;
+-- later title and attract entries have cleared that admission and own no
+-- boot overlay.
+---@return boolean
+function StartupTitleState:hasInitialAudioFailure()
+  return self:_live()
+    and self.openingAdmissionPending
+    and self.audioError ~= nil
+    and not self.movieCompleted
+    and self.phase ~= "movie"
+end
+
+-- This state is a genuine asset-preparation presentation while its loader owns
+-- the screen: the selected epoch may compile at loader throughput. A failure
+-- diagnostic, the movie, the title and the menu never claim it.
+---@return boolean
+function StartupTitleState:isAwaitingOpening()
+  return self:_live() and self.openingAdmissionPending and self.phase == "loading"
+end
+
+function StartupTitleState:isPreparingAssets()
+  return not self.disposed and self.phase == "loading"
+end
+
 function StartupTitleState:update(dt)
   if not self:_live() then
     self:dispose()
     return
   end
   assert(type(dt) == "number" and dt >= 0, "startup title delta must be non-negative")
+  local stagedMovie = self.movie
   self:_startRequests()
   self:_pollAssets()
+  local movieStagedNow = stagedMovie == nil and self.movie ~= nil
   if self.phase == "loading" or self.phase == "error" then
     self.loading:update(dt)
   end
@@ -847,7 +998,9 @@ function StartupTitleState:update(dt)
   -- a hitch never skips it and later phases never extend it.
   if self.phase == "loading" then
     self.loaderVisibleTime = self.loaderVisibleTime + math.min(dt, DWELL_DT_CAP)
-    self:_maybeEnterMovie()
+    if not movieStagedNow then
+      self:_maybeEnterMovie()
+    end
   end
   self.accumulator = self.accumulator + math.min(dt, MAX_CATCHUP_TICKS * SourceTick.DT)
   while self.accumulator >= SourceTick.DT and not self.disposed do
@@ -867,7 +1020,7 @@ function StartupTitleState:_status()
       detail = "Press Esc to return",
     }
   end
-  if self.audioError ~= nil and self.movie ~= nil and not self.movieCompleted then
+  if self:hasInitialAudioFailure() or (self.audioError ~= nil and self.movie ~= nil and not self.movieCompleted) then
     return {
       label = "Movie unavailable",
       error = tostring(self.audioError),
@@ -955,10 +1108,12 @@ function StartupTitleState:draw()
   graphics.setColor(1, 1, 1, 1)
 end
 
-function StartupTitleState:resize(width, height)
+function StartupTitleState:resize(width, height, safeRect, pixelRatio)
   assert(width > 0 and height > 0, "startup title dimensions must be positive")
   self.width, self.height = width, height
-  self.loading:resize(width, height)
+  self.safeRect = safeRect
+  self.pixelRatio = pixelRatio or self.pixelRatio
+  self.loading:resize(width, height, safeRect, self.pixelRatio)
   if self.movie ~= nil then
     self.movie:resize(width, height)
   end
@@ -972,9 +1127,37 @@ function StartupTitleState:resize(width, height)
   self.canceledPointers = {}
 end
 
-function StartupTitleState:_pressPointer(pointerId)
+local function mouseButtonFromPointerId(pointerId)
+  local button = tonumber(pointerId:sub(7))
+  assert(
+    type(button) == "number" and button == button and math.abs(button) < math.huge and button % 1 == 0,
+    "mouse pointer identity must contain an integer button"
+  )
+  return button --[[@as integer]]
+end
+
+function StartupTitleState:_pressPointer(pointerId, x, y)
   if not self:_live() then
     return
+  end
+  -- Terminal startup errors own an explicit touch/mouse route back to the
+  -- selector: the transferred neutral loader declines cancellation while
+  -- selectionInterrupt is set, so this must precede any loader delegation.
+  -- Any press recovers once; the press is consumed and never becomes a
+  -- movie/title skip. A pending soundtrack failure in loading shows the
+  -- same diagnostic while retrying, so it owns the same escape.
+  if self:_recoverable() then
+    self:_recoverToSelection()
+    return
+  end
+  if self.phase == "loading" and self.loading ~= nil then
+    if pointerId:sub(1, 6) == "touch:" and type(self.loading.touchpressed) == "function" then
+      self.loading:touchpressed(pointerId:sub(7), x, y)
+      return
+    elseif pointerId:sub(1, 6) == "mouse:" and type(self.loading.mousepressed) == "function" then
+      self.loading:mousepressed(x, y, mouseButtonFromPointerId(pointerId))
+      return
+    end
   end
   -- The movie owns its own input: a press that skips the movie is captured
   -- and swallowed here so it can never become the newly presented title's
@@ -985,17 +1168,52 @@ function StartupTitleState:_pressPointer(pointerId)
     self:_requestMovieSkip()
     return
   end
-  if (self.phase == "title" or self.phase == "error") and self.title ~= nil then
-    if self.phase == "title" then
-      self.pointerCapture = pointerId
-      self.canceledPointers[pointerId] = true
-      self:_requestSkip()
-    end
+  if self.phase == "title" and self.title ~= nil then
+    self.pointerCapture = pointerId
+    self.canceledPointers[pointerId] = true
+    self:_requestSkip()
   end
+end
+
+-- A terminal startup failure keeps an explicit route back to the existing
+-- onCancel (edition selector). The transferred loader declines cancellation
+-- while selectionInterrupt is set, so this state must own the recovery for
+-- keyboard, controller and touch. A pending soundtrack failure in loading
+-- shows the same diagnostic while retrying, so it owns the same escape.
+-- The press is consumed once and dispatches no stale movie/save action.
+function StartupTitleState:_recoverable()
+  return self.phase == "error" or (self.phase == "loading" and self.audioError ~= nil and self.movie ~= nil)
+end
+
+function StartupTitleState:_recoverToSelection()
+  if not self:_live() or self.onCancel == nil then
+    return false
+  end
+  if not self:_recoverable() then
+    return false
+  end
+  self.phase = "cancelled"
+  local onCancel = assert(self.onCancel, "recoverable selection owns its cancel route")
+  onCancel()
+  return true
 end
 
 function StartupTitleState:_requestMovieSkip()
   if self.phase ~= "movie" or self.movie == nil then
+    return
+  end
+  -- Only an eligible skip latches intent: an ineligible press is ignored
+  -- exactly as before and never becomes a title skip.
+  if type(self.movie.skipAllowed) == "function" then
+    local ok, allowed = pcall(self.movie.skipAllowed, self.movie)
+    if not ok or allowed ~= true then
+      return
+    end
+  end
+  if self.title == nil then
+    -- The title is not ready yet: record the intent and keep playing the
+    -- movie until the handoff can drop straight into the title screen.
+    self.movieSkipRequested = true
     return
   end
   if self.movie:requestSkip() then
@@ -1062,7 +1280,16 @@ local MODIFIER_KEYS = {
 
 -- Releases one normalized pointer identity. Touch and mouse releases use
 -- the exact identity their press captured, never a doubly prefixed one.
-function StartupTitleState:_releasePointer(pointerId)
+function StartupTitleState:_releasePointer(pointerId, x, y)
+  if self.phase == "loading" and self.loading ~= nil then
+    if pointerId:sub(1, 6) == "touch:" and type(self.loading.touchreleased) == "function" then
+      self.loading:touchreleased(pointerId:sub(7), x, y)
+      return
+    elseif pointerId:sub(1, 6) == "mouse:" and type(self.loading.mousereleased) == "function" then
+      self.loading:mousereleased(x, y, mouseButtonFromPointerId(pointerId))
+      return
+    end
+  end
   if self.canceledPointers[pointerId] then
     self.canceledPointers[pointerId] = nil
     if self.pointerCapture == pointerId then
@@ -1086,6 +1313,21 @@ function StartupTitleState:keypressed(key, _, isrepeat)
   if isrepeat then
     return
   end
+  -- Terminal errors recover before the loader sees the press: the loader
+  -- declines cancellation while selectionInterrupt is set, which would
+  -- otherwise strand the diagnostic screen without a way back. A pending
+  -- soundtrack failure in loading shows the same diagnostic while
+  -- retrying, so it owns the same escape before loader delegation.
+  if self:_recoverable() then
+    if key == "escape" or key == "backspace" then
+      self:_recoverToSelection()
+    end
+    return
+  end
+  if self.phase == "loading" and self.loading ~= nil and type(self.loading.keypressed) == "function" then
+    self.loading:keypressed(key, _, isrepeat)
+    return
+  end
   if key == "escape" then
     self.phase = "cancelled"
     if self.onCancel ~= nil then
@@ -1102,31 +1344,60 @@ function StartupTitleState:keypressed(key, _, isrepeat)
   end
 end
 
-function StartupTitleState:gamepadpressed(_, _)
+function StartupTitleState:gamepadpressed(joystick, button)
+  -- Controller recovery for terminal errors: B returns to selection even
+  -- though the loader declines cancellation. Other buttons are swallowed so
+  -- no stale skip leaks into the next stage. A pending soundtrack failure
+  -- in loading owns the same escape.
+  if self:_recoverable() then
+    if button == "b" then
+      self:_recoverToSelection()
+    end
+    return
+  end
+  if self.phase == "loading" and self.loading ~= nil and type(self.loading.gamepadpressed) == "function" then
+    self.loading:gamepadpressed(joystick, button)
+    return
+  end
   self:_pressAction()
 end
 
-function StartupTitleState:mousepressed(_, _, button)
+function StartupTitleState:mousepressed(x, y, button)
   if button ~= 1 then
     return
   end
-  self:_pressPointer("mouse:" .. tostring(button))
+  self:_pressPointer("mouse:" .. tostring(button), x, y)
 end
 
-function StartupTitleState:mousereleased(_, _, button)
-  self:_releasePointer("mouse:" .. tostring(button))
+function StartupTitleState:mousemoved(x, y)
+  if self.phase == "loading" and self.loading ~= nil and type(self.loading.mousemoved) == "function" then
+    self.loading:mousemoved(x, y)
+  end
 end
 
-function StartupTitleState:touchpressed(id, _, _)
-  self:_pressPointer("touch:" .. tostring(id))
+function StartupTitleState:mousereleased(x, y, button)
+  self:_releasePointer("mouse:" .. tostring(button), x, y)
 end
 
-function StartupTitleState:touchreleased(id)
-  self:_releasePointer("touch:" .. tostring(id))
+function StartupTitleState:touchpressed(id, x, y)
+  self:_pressPointer("touch:" .. tostring(id), x, y)
+end
+
+function StartupTitleState:touchmoved(id, x, y)
+  if self.phase == "loading" and self.loading ~= nil and type(self.loading.touchmoved) == "function" then
+    self.loading:touchmoved(id, x, y)
+  end
+end
+
+function StartupTitleState:touchreleased(id, x, y)
+  self:_releasePointer("touch:" .. tostring(id), x, y)
 end
 
 function StartupTitleState:focus(focused)
   if not focused then
+    if self.loading ~= nil and type(self.loading.focus) == "function" then
+      self.loading:focus(false)
+    end
     self.pointerCapture = nil
     self.canceledPointers = {}
   end
@@ -1148,11 +1419,17 @@ function StartupTitleState:dispose()
   end
   self.disposed = true
   local menu, title, movie, loading = self.stagedMenu, self.title, self.movie, self.loading
+  local titleBuild = self.titleBuild
   self.stagedMenu, self.title, self.movie, self.loading = nil, nil, nil, nil
+  self.titleBuild = nil
+  self.assetRuntime = nil
   self.derivedAssets = nil
   self.audio = nil
   if menu ~= nil then
     menu:dispose()
+  end
+  if titleBuild ~= nil then
+    titleBuild:release()
   end
   if title ~= nil then
     title:dispose()

@@ -10,8 +10,9 @@
 -- baseline.
 
 local Assert = require("tests.support.Assert")
-local CacheFs = require("libs.storage.src.CacheFs")
-local FakeCache = require("tests.support.FakeCache")
+local LuaWriter = require("libs.codec.src.LuaWriter")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
+local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local FieldUiAssetCache = require("libs.assets.src.field.FieldUiAssetCache")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
 local GraphicsSmoke = require("tests.support.GraphicsSmoke")
@@ -63,19 +64,20 @@ local function preparedQuadFor(manifest, chrome)
   end
 end
 
+-- The widget fixture's own manifest, chrome and slider thumb as a fixture-only
+-- resident view: one resident reader serves the renderer's manifest and the
+-- pool worker's payload, and no shared prepared path is read or written.
+---@return GeneratedCacheFixture.ResidentView view
+---@return table<string, unknown> manifest
 local function optionsCache()
-  local cache = CacheFs.forVersion("heartgold", FakeCache.new())
   local manifest = FieldUiFixture.manifest()
   FieldUiFixture.addOptionsContract(manifest)
-  cache:writeLua(FieldUiAssetCache.manifestPath(), manifest)
-  -- The pool worker reads PNG bytes through the versioned love-backend
-  -- cache, never the test FakeCache: publish the fixture chrome and the
-  -- borrowed slider thumb at their fixture-specific paths so production
-  -- bytes are never confused.
-  CacheFs.forVersion("heartgold"):write(FieldUiFixture.OPTIONS_CHROME_PATH, FieldUiFixture.optionsChromeBytes())
-  CacheFs.forVersion("heartgold")
-    :write(FieldUiFixture.OPTIONS_SLIDER_THUMB_PATH, FieldUiFixture.optionsSliderThumbBytes())
-  return cache, manifest
+  local view = GeneratedCacheFixture.resident("heartgold", {
+    [FieldUiAssetCache.manifestPath()] = assert(LuaWriter.encode(manifest)),
+    [FieldUiFixture.OPTIONS_CHROME_PATH] = FieldUiFixture.optionsChromeBytes(),
+    [FieldUiFixture.OPTIONS_SLIDER_THUMB_PATH] = FieldUiFixture.optionsSliderThumbBytes(),
+  })
+  return view, manifest
 end
 
 local function acquireChrome(scope, pool, manifest)
@@ -133,11 +135,15 @@ local function acquireThumb(scope, pool)
 end
 
 local function setup(scope)
-  local cache, manifest = optionsCache()
-  local pool = ImageAssetPool.new(cache)
+  local view, manifest = optionsCache()
+  -- The session image owner borrows the selected CPU pair: one worker and one
+  -- decoded budget for the test's lifetime, released after the pool.
+  local runtime = SelectedAssetRuntimeFixture.new(view.reader, scope)
+  local pool = ImageAssetPool.new(view.reader, { queue = runtime.preparationQueue, decoded = runtime.decoded })
   scope:own({
     release = function()
       pool:dispose()
+      GeneratedCacheFixture.close(view)
     end,
   })
   local chrome = acquireChrome(scope, pool, manifest)
@@ -234,7 +240,6 @@ function T.choice_and_pressed_states_sample_their_compiled_frames(scope)
   end)
   Assert.deepEqual(pixel(pressed, 34, 42), { 200, 200, 90, 255 }, "an aged footer press samples its second frame")
 end
-
 
 -- The slider thumb is the borrowed 32x24 bag visual drawn centered on
 -- the track value: the caller prepares the full-image viewport once and
@@ -378,15 +383,12 @@ function T.missing_art_fails_without_touching_graphics_state(scope)
   assertSameState(before, graphicsState(), "failed quad lookup painting")
 end
 
-function T.release_returns_pool_references_to_baseline(_scope)
+function T.release_returns_pool_references_to_baseline(scope)
   widgetsModule()
-  local cache = CacheFs.forVersion("heartgold", FakeCache.new())
-  local manifest = FieldUiFixture.manifest()
-  FieldUiFixture.addOptionsContract(manifest)
-  cache:writeLua(FieldUiAssetCache.manifestPath(), manifest)
-  CacheFs.forVersion("heartgold"):write(FieldUiFixture.OPTIONS_CHROME_PATH, FieldUiFixture.optionsChromeBytes())
+  local view, manifest = optionsCache()
   local settledImages = love.graphics.getStats().images
-  local pool = ImageAssetPool.new(cache)
+  local runtime = SelectedAssetRuntimeFixture.new(view.reader, scope)
+  local pool = ImageAssetPool.new(view.reader, { queue = runtime.preparationQueue, decoded = runtime.decoded })
   local entry = assert(manifest.assets[FieldUiAssetCache.ASSET.OPTIONS_CHROME])
   local token = pool:request(entry.image, POOLED_SAMPLER, "demand")
   local chrome = nil
@@ -403,6 +405,7 @@ function T.release_returns_pool_references_to_baseline(_scope)
   Assert.notNil(chrome, "chrome resolves through its lease")
   pool:release(chrome)
   pool:dispose()
+  GeneratedCacheFixture.close(view)
   Assert.equal(love.graphics.getStats().images, settledImages, "disposing the pool releases its images")
 end
 

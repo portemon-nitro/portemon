@@ -202,18 +202,18 @@ local function semanticManifest()
     },
     backgrounds = {
       machine = {
-        image = "assets/generated/starter_choice/machine-background.png",
+        image = "assets/generated/starter_choice/machine-background.g4im",
         width = 256,
         height = 192,
       },
       info = {
         base = {
-          image = "assets/generated/starter_choice/info-base.png",
+          image = "assets/generated/starter_choice/info-base.g4im",
           width = 256,
           height = 192,
         },
         overlay = {
-          image = "assets/generated/starter_choice/info-overlay.png",
+          image = "assets/generated/starter_choice/info-overlay.g4im",
           width = 256,
           height = 192,
         },
@@ -264,6 +264,9 @@ local function fakePreparationQueue()
   end
   function queue:poll(token)
     Assert.notNil(self.live[token], "poll observes a live preparation token")
+    if self.failure ~= nil then
+      return "failed", self.failure
+    end
     if self.ready then
       return "ready"
     end
@@ -310,9 +313,9 @@ local function fakePreparationQueue()
           "geometry/shared.g4mesh"
         )
       end
-      return self.sharedMeshPayload
+      return { value = { kind = record.kind, payload = self.sharedMeshPayload } }
     end
-    return { imageData = love.image.newImageData(2, 2) }
+    return { value = { kind = record.kind, payload = { imageData = love.image.newImageData(2, 2) } } }
   end
   function queue:cancel(token)
     self.live[token] = nil
@@ -516,6 +519,24 @@ local function resourceSpies(cacheFs)
   return spies, restore, reset
 end
 
+local PREPARATION_DECODED = {
+  returnLease = function()
+    return true
+  end,
+  trim = function() end,
+}
+
+-- The session image owner the chooser borrows, reporting the same selected
+-- CPU pair the context supplies so the GPU pool's identity check holds.
+local function preparedImages(queue)
+  local images = SummaryAcceptanceFixture.sizedImagePool()
+  images._preparation = { queue = queue, decoded = PREPARATION_DECODED }
+  function images:preparation()
+    return self._preparation
+  end
+  return images
+end
+
 local function assertNoAcquisition(spies, what)
   Assert.equal(spies.cacheReads, 0, what .. " performs no cache reads")
   Assert.equal(spies.queueRequests, 0, what .. " issues no preparation requests")
@@ -531,6 +552,7 @@ local function advanceToReady(host, queue, backend, images, bound)
   for _ = 1, bound do
     local consumed = host:advancePresentationPreparation({
       assetPreparation = queue,
+      decoded = PREPARATION_DECODED,
       gxRenderer = backend,
       imageAssets = images,
     }, 1)
@@ -577,6 +599,7 @@ local function fieldComposition(starter, queue, backend, images)
     monNaming = InactiveMonNaming.new(),
     starterChoice = starter,
     assetPreparation = queue,
+    decoded = PREPARATION_DECODED,
     -- The field update borrows the session image owner for the hidden
     -- chooser exactly like production: the sized pool keeps texture
     -- borrows (portrait quads read dimensions off leases) honest without
@@ -615,7 +638,7 @@ function T.demand_preparation_begins_only_after_the_chooser_opens()
   )
   local queue = fakePreparationQueue()
   local backend = stubBackend()
-  local images = SummaryAcceptanceFixture.sizedImagePool()
+  local images = preparedImages(queue)
 
   Assert.isFalse(host:isActive(), "the chooser starts idle")
   Assert.isFalse(host:isPresentationReady(), "nothing is ready before the chooser opens")
@@ -643,7 +666,7 @@ function T.pending_preparation_keeps_the_field_visible_and_inputs_frozen()
   Assert.isTrue(type(host.isPresentationReady) == "function", "the chooser exposes presentation readiness")
   local queue = fakePreparationQueue()
   local backend = stubBackend()
-  local images = SummaryAcceptanceFixture.sizedImagePool()
+  local images = preparedImages(queue)
   local state, inputCalls = fieldComposition(host, queue, backend, images)
 
   openTrio(host, service)
@@ -663,8 +686,12 @@ function T.pending_preparation_keeps_the_field_visible_and_inputs_frozen()
   end
 
   for _ = 1, 3 do
-    local consumed =
-      host:advancePresentationPreparation({ assetPreparation = queue, gxRenderer = backend, imageAssets = images }, 1)
+    local consumed = host:advancePresentationPreparation({
+      assetPreparation = queue,
+      decoded = PREPARATION_DECODED,
+      gxRenderer = backend,
+      imageAssets = images,
+    }, 1)
     Assert.equal(consumed, 0, "worker-pending preparation consumes no main-thread work")
   end
   Assert.isFalse(host:isPresentationReady(), "the chooser stays invisible while the worker is pending")
@@ -692,8 +719,12 @@ function T.pending_preparation_keeps_the_field_visible_and_inputs_frozen()
   Assert.equal(seen.releaseAction or 0, 1, "the invisible release still clears its physical source")
 
   markQueueReady(queue)
-  local consumed =
-    host:advancePresentationPreparation({ assetPreparation = queue, gxRenderer = backend, imageAssets = images }, 1)
+  local consumed = host:advancePresentationPreparation({
+    assetPreparation = queue,
+    decoded = PREPARATION_DECODED,
+    gxRenderer = backend,
+    imageAssets = images,
+  }, 1)
   Assert.isTrue(consumed <= 1, "one update realizes at most one resource after the worker answers")
   Assert.isTrue(starterDraws == 0, "no starter surface drew before readiness")
 
@@ -703,12 +734,51 @@ function T.pending_preparation_keeps_the_field_visible_and_inputs_frozen()
   host:dispose()
 end
 
+-- A terminal preparation failure (poll answers "failed" instead of raising)
+-- fails the chooser at that step and cancels every ticket it still owns: the
+-- session queue is never left charged for an abandoned preparation.
+function T.terminal_preparation_failure_cancels_the_pending_tickets()
+  local host, service = openHeadlessChoice()
+  local queue = fakePreparationQueue()
+  local backend = stubBackend()
+  local images = preparedImages(queue)
+  local state = fieldComposition(host, queue, backend, images)
+  openTrio(host, service)
+  state:update(SourceTick.DT)
+  demandPrioritiesOnly(queue, "the first field update after the open")
+  local liveBefore = {}
+  for token in pairs(queue.live) do
+    liveBefore[#liveBefore + 1] = token
+  end
+  Assert.isTrue(#liveBefore > 0, "the open chooser keeps preparation tickets live")
+
+  queue.failure = "injected GX failure"
+  local advanced, advanceErr = pcall(function()
+    host:advancePresentationPreparation({
+      assetPreparation = queue,
+      decoded = PREPARATION_DECODED,
+      gxRenderer = backend,
+      imageAssets = images,
+    }, 1)
+  end)
+  Assert.isFalse(advanced, "a terminal preparation failure fails the chooser")
+  Assert.isTrue(
+    tostring(advanceErr):find("injected GX failure", 1, true) ~= nil,
+    "the preparation cause propagates: " .. tostring(advanceErr)
+  )
+  for _, token in ipairs(liveBefore) do
+    Assert.isNil(queue.live[token], "ticket " .. tostring(token) .. " stays charged to the session queue")
+  end
+  Assert.isTrue(#queue.cancels >= #liveBefore, "the failed preparation cancels every outstanding ticket")
+  host:dispose()
+end
+
 function T.ready_draws_acquire_no_resources_and_reuse_stable_records()
   local host, service = openHeadlessChoice()
   Assert.isTrue(type(host.advancePresentationPreparation) == "function", "the chooser advances demand preparation")
   local queue = fakePreparationQueue()
   local backend = stubBackend()
-  local images = SummaryAcceptanceFixture.sizedImagePool()
+  local images = preparedImages(queue)
   markQueueReady(queue)
   openTrio(host, service)
   Assert.isTrue(
@@ -764,7 +834,7 @@ function T.starter_shares_the_field_graphics_backend_without_sharing_ownership()
   Assert.isTrue(type(host.advancePresentationPreparation) == "function", "the chooser advances demand preparation")
   local queue = fakePreparationQueue()
   local backend = stubBackend()
-  local images = SummaryAcceptanceFixture.sizedImagePool()
+  local images = preparedImages(queue)
   markQueueReady(queue)
   openTrio(host, service)
 
@@ -795,7 +865,7 @@ function T.selection_changes_use_only_resident_resources()
   Assert.isTrue(type(host.advancePresentationPreparation) == "function", "the chooser advances demand preparation")
   local queue = fakePreparationQueue()
   local backend = stubBackend()
-  local images = SummaryAcceptanceFixture.sizedImagePool()
+  local images = preparedImages(queue)
   markQueueReady(queue)
   openTrio(host, service)
   Assert.isTrue(advanceToReady(host, queue, backend, images), "selection starts from readiness")
@@ -829,7 +899,7 @@ function T.turntable_and_ball_animation_timing_survives_demand_preparation()
   Assert.isTrue(type(host.advancePresentationPreparation) == "function", "the chooser advances demand preparation")
   local queue = fakePreparationQueue()
   local backend = stubBackend()
-  local images = SummaryAcceptanceFixture.sizedImagePool()
+  local images = preparedImages(queue)
   markQueueReady(queue)
   openTrio(host, service)
   Assert.isTrue(advanceToReady(host, queue, backend, images), "timing starts from readiness")

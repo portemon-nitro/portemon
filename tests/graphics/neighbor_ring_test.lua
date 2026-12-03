@@ -19,7 +19,7 @@
 local Assert = require("tests.support.Assert")
 local Errors = require("libs.errors.src.Errors")
 local MeshWriter = require("libs.assets.src.model.MeshWriter")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local MapAssetCache = require("libs.assets.src.MapAssetCache")
 local NeighborRing = require("libs.hgss.src.presentation.NeighborRing")
 local RenderQueue = require("libs.hgss.src.presentation.RenderQueue")
@@ -60,7 +60,7 @@ end
 local function fakeCacheFs()
   local meshBytes = MeshWriter.encode(triangleBatch())
   local elevatedMeshBytes = MeshWriter.encode(triangleBatch(48))
-  local pngBytes = PngWriter.encode(1, 1, string.char(255, 0, 0, 255))
+  local pngBytes = RasterEncoder.encode(1, 1, string.char(255, 0, 0, 255))
   local geomPath = MapAssetCache.geometryPath("aaaa")
   local elevatedGeomPath = MapAssetCache.geometryPath("cccc")
   local texPath = MapAssetCache.texturePath("bbbb")
@@ -137,9 +137,34 @@ local function descriptors(geomPath, texPath, wraps)
   return { cell(32, 0, 1), cell(-32, -32, 2) }
 end
 
+-- Synchronous stand-in for the selected preparation worker over the fixture
+-- bytes: the ring realizes the same upload shapes the worker publishes.
+local function scenePreparation(cacheFs)
+  local SceneMesh = require("libs.hgss.src.presentation.SceneMesh")
+  local queue = {}
+  function queue:request(kind, path, priority)
+    return { kind = kind, path = path, priority = priority }
+  end
+  function queue:wait(request)
+    local bytes = assert(cacheFs:read(request.path), "missing fixture geometry " .. tostring(request.path))
+    local payload = request.kind == "g4gx" and SceneMesh.prepareNativeBank(bytes) or SceneMesh.prepareUpload(bytes)
+    return { value = { kind = request.kind, payload = payload } }
+  end
+  local decoded = {}
+  function decoded:returnLease()
+    return true
+  end
+  function decoded:trim() end
+  return { queue = queue, decoded = decoded }
+end
+
 function T.builds_one_draw_per_cell_batch_with_offset_in_transform()
   local cacheFs, geomPath, texPath = fakeCacheFs()
-  local ring = NeighborRing.load(cacheFs, descriptors(geomPath, texPath), { imageAssets = SharedImagePoolFake.new() })
+  local ring = NeighborRing.load(
+    cacheFs,
+    descriptors(geomPath, texPath),
+    { imageAssets = SharedImagePoolFake.new({ preparation = scenePreparation(cacheFs) }) }
+  )
 
   Assert.equal(#ring.draws, 2) -- one batch per cell
   Assert.equal(ring.stats.cellCount, 2)
@@ -200,7 +225,7 @@ function T.sorts_translucent_neighbors_using_projected_screen_y_extents()
   local ring = NeighborRing.load(
     cacheFs,
     translucentDescriptors(geomPath, elevatedGeomPath, texPath),
-    { imageAssets = SharedImagePoolFake.new() }
+    { imageAssets = SharedImagePoolFake.new({ preparation = scenePreparation(cacheFs) }) }
   )
 
   -- Both draws carry the cached model-space AABB of their geometry path
@@ -242,7 +267,11 @@ end
 
 function T.dedups_shared_geometry_into_one_owned_mesh()
   local cacheFs, geomPath, texPath = fakeCacheFs()
-  local ring = NeighborRing.load(cacheFs, descriptors(geomPath, texPath), { imageAssets = SharedImagePoolFake.new() })
+  local ring = NeighborRing.load(
+    cacheFs,
+    descriptors(geomPath, texPath),
+    { imageAssets = SharedImagePoolFake.new({ preparation = scenePreparation(cacheFs) }) }
+  )
   -- Both cells reference the same geometry/texture path, so only one mesh and
   -- one image are built and owned.
   Assert.equal(ring.stats.meshCount, 1)
@@ -255,7 +284,7 @@ end
 -- image, never one mutated sampler whose state depends on load order.
 function T.same_texture_with_different_wraps_gets_independent_images()
   local cacheFs, geomPath, texPath = fakeCacheFs()
-  local images = SharedImagePoolFake.new()
+  local images = SharedImagePoolFake.new({ preparation = scenePreparation(cacheFs) })
   local ring = NeighborRing.load(
     cacheFs,
     descriptors(geomPath, texPath, { { x = "clamp", y = "clamp" }, { x = "repeat", y = "repeat" } }),
@@ -291,7 +320,7 @@ function T.failed_cell_acquire_releases_earlier_cells_images()
       },
     }
   end
-  local images = SharedImagePoolFake.new()
+  local images = SharedImagePoolFake.new({ preparation = scenePreparation(cacheFs) })
   local err = Assert.throws(function()
     NeighborRing.load(cacheFs, {
       cell(32, { x = "clamp", y = "clamp" }),
@@ -328,7 +357,7 @@ function T.malformed_cell_descriptor_releases_earlier_cells_images()
     materials = {},
   }
   local graphics = fakeGraphics()
-  local images = SharedImagePoolFake.new()
+  local images = SharedImagePoolFake.new({ preparation = scenePreparation(cacheFs) })
   local ok, err = pcall(NeighborRing.load, cacheFs, { first, second }, { graphics = graphics, imageAssets = images })
   Assert.isFalse(ok, "a descriptor without a batches array fails the load: " .. tostring(err))
   Assert.equal(images.uploads, 1, "the first cell's image was borrowed")
@@ -342,10 +371,10 @@ end
 -- for 18, R2 for 18, loop.
 local function flowerSteps(prefix)
   return {
-    { texture = prefix .. "0.png", durationTicks = 18 },
-    { texture = prefix .. "1.png", durationTicks = 18 },
-    { texture = prefix .. "0.png", durationTicks = 18 },
-    { texture = prefix .. "2.png", durationTicks = 18 },
+    { texture = prefix .. "0.g4im", durationTicks = 18 },
+    { texture = prefix .. "1.g4im", durationTicks = 18 },
+    { texture = prefix .. "0.g4im", durationTicks = 18 },
+    { texture = prefix .. "2.g4im", durationTicks = 18 },
   }
 end
 
@@ -418,7 +447,7 @@ local function animatedCell(ox, oz, geomPath, prefix)
       {
         id = 0,
         name = "flower01",
-        texture = prefix .. "-base.png",
+        texture = prefix .. "-base.g4im",
         wrap = { x = "repeat", y = "repeat" },
         texWidth = 16,
         texHeight = 16,
@@ -431,7 +460,7 @@ local function animatedCell(ox, oz, geomPath, prefix)
       {
         id = 1,
         name = "water",
-        texture = "water.png",
+        texture = "water.g4im",
         wrap = { x = "repeat", y = "repeat" },
         texWidth = 16,
         texHeight = 16,
@@ -450,7 +479,7 @@ end
 function T.neighbor_swap_frames_are_acquired_and_update_in_place()
   local cacheFs, geomPath, _ = fakeCacheFs()
   local clip = terrainSrtClip(4, { 0x0, 0x1000, 0x2000, 0x3000 })
-  local images = SharedImagePoolFake.new()
+  local images = SharedImagePoolFake.new({ preparation = scenePreparation(cacheFs) })
   local ring = NeighborRing.load(
     cacheFs,
     { animatedCell(32, 0, geomPath, "f"), animatedCell(-32, -32, geomPath, "f") },
@@ -475,7 +504,7 @@ function T.neighbor_swap_frames_are_acquired_and_update_in_place()
   local waterMatrix0 = waterA.texMatrix
   Assert.equal(
     image0,
-    images:findPhysical("f-base.png", sampler),
+    images:findPhysical("f-base.g4im", sampler),
     "load binds the base image and leaves it in place -- never the first replacement step"
   )
 
@@ -484,14 +513,14 @@ function T.neighbor_swap_frames_are_acquired_and_update_in_place()
   end
 
   Assert.equal(ring.draws, draws, "the neighbor draw array is not rebuilt on an animation tick")
-  Assert.equal(flowerA.image, images:findPhysical("f1.png", sampler), "the step image switched to step 2 at tick 19")
+  Assert.equal(flowerA.image, images:findPhysical("f1.g4im", sampler), "the step image switched to step 2 at tick 19")
   Assert.isFalse(flowerA.image == image0, "the switched image is a different shared image")
-  Assert.equal(flowerB.image, images:findPhysical("f1.png", sampler), "both cells share the group clock")
+  Assert.equal(flowerB.image, images:findPhysical("f1.g4im", sampler), "both cells share the group clock")
   Assert.near(waterA.texMatrix[7], -3, 1e-9, "the SRT sample advanced to frame 3 (0x3000 scroll)")
   Assert.isFalse(waterA.texMatrix == waterMatrix0, "a targeted matrix is replaced per tick")
 
   local physicals = {}
-  for _, path in ipairs({ "f-base.png", "f0.png", "f1.png", "f2.png", "water.png" }) do
+  for _, path in ipairs({ "f-base.g4im", "f0.g4im", "f1.g4im", "f2.g4im", "water.g4im" }) do
     physicals[#physicals + 1] = images:findPhysical(path, sampler)
   end
   ring:release()
@@ -507,7 +536,7 @@ end
 -- keeps them in phase, each switching to its own image at the same tick.
 function T.same_name_neighbor_cells_stay_in_phase_with_distinct_paths()
   local cacheFs, geomPath, _ = fakeCacheFs()
-  local images = SharedImagePoolFake.new()
+  local images = SharedImagePoolFake.new({ preparation = scenePreparation(cacheFs) })
   local ring = NeighborRing.load(
     cacheFs,
     { animatedCell(32, 0, geomPath, "a"), animatedCell(-32, -32, geomPath, "b") },
@@ -519,20 +548,20 @@ function T.same_name_neighbor_cells_stay_in_phase_with_distinct_paths()
   local sampler = { wrapX = "repeat", wrapY = "repeat" }
   local flowerA = ring.draws[1].material
   local flowerB = ring.draws[3].material
-  Assert.equal(flowerA.image, images:findPhysical("a-base.png", sampler))
-  Assert.equal(flowerB.image, images:findPhysical("b-base.png", sampler))
+  Assert.equal(flowerA.image, images:findPhysical("a-base.g4im", sampler))
+  Assert.equal(flowerB.image, images:findPhysical("b-base.g4im", sampler))
 
   for _ = 1, 19 do
     ring:updateAnimated()
   end
-  Assert.equal(flowerA.image, images:findPhysical("a1.png", sampler), "cell A enters its own step 2 at tick 19")
-  Assert.equal(flowerB.image, images:findPhysical("b1.png", sampler), "cell B enters its own step 2 at the same tick")
+  Assert.equal(flowerA.image, images:findPhysical("a1.g4im", sampler), "cell A enters its own step 2 at tick 19")
+  Assert.equal(flowerB.image, images:findPhysical("b1.g4im", sampler), "cell B enters its own step 2 at the same tick")
 
   for _ = 1, 54 do
     ring:updateAnimated()
   end
-  Assert.equal(flowerA.image, images:findPhysical("a0.png", sampler), "cell A wraps to its own step 1 at tick 73")
-  Assert.equal(flowerB.image, images:findPhysical("b0.png", sampler), "cell B wraps to its own step 1 at tick 73")
+  Assert.equal(flowerA.image, images:findPhysical("a0.g4im", sampler), "cell A wraps to its own step 1 at tick 73")
+  Assert.equal(flowerB.image, images:findPhysical("b0.g4im", sampler), "cell B wraps to its own step 1 at tick 73")
 
   ring:release()
 end
@@ -542,7 +571,7 @@ end
 -- rebuilt.
 function T.empty_neighbor_ring_updates_safely()
   local cacheFs, _, _ = fakeCacheFs()
-  local images = SharedImagePoolFake.new()
+  local images = SharedImagePoolFake.new({ preparation = scenePreparation(cacheFs) })
   local ring = NeighborRing.load(cacheFs, {}, { imageAssets = images, textureSrt = false })
   Assert.equal(#ring.draws, 0)
   ring:updateAnimated()

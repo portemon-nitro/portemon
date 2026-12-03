@@ -462,6 +462,11 @@ function M.restoreOverworld()
   return op("restore_overworld")
 end
 
+function M.pcHallOfFameCount(spec)
+  assert(type(spec) == "table", "Hall of Fame count spec must be a table")
+  return op("pc_hof_count", spec)
+end
+
 function M.pcHallOfFameOpen()
   return op("pc_hof_open")
 end
@@ -699,6 +704,12 @@ function M.setObjectPosition(spec)
 end
 function M.setObjectFacing(spec)
   return op("set_object_facing", spec)
+end
+function M.setObjectDefaultFacing(spec)
+  return op("set_object_default_facing", spec)
+end
+function M.setObjectFacingDraw(spec)
+  return op("set_object_facing_draw", spec)
 end
 function M.setObjectMovementType(spec)
   return op("set_object_movement_type", spec)
@@ -1111,6 +1122,31 @@ end
 -- Sweet Scent task: blocks until the scent finishes and writes its outcome.
 function M.sweetScent(spec)
   return op("sweet_scent", spec)
+end
+
+-- Ice block push task: blocks until the pushed block settles.
+function M.iceBlockPush(spec)
+  return op("ice_block_push", spec)
+end
+
+-- Fishing rod task: the cast stage writes its outcome; put_away stows the rod.
+function M.fishing(spec)
+  return op("fishing", spec)
+end
+
+-- Writes 1 while the player rides the bike (retail ScrCmd_PlayerOnBikeCheck).
+function M.playerOnBikeCheck(spec)
+  return op("player_on_bike_check", spec)
+end
+
+-- Mounts or dismounts the bike (retail ScrCmd_PlayerOnBikeSet).
+function M.playerOnBikeSet(spec)
+  return op("player_on_bike_set", spec)
+end
+
+-- Locks or unlocks the bike state (retail ScrCmd_SetBikeStateLock).
+function M.bikeStateLock(spec)
+  return op("bike_state_lock", spec)
 end
 
 -- Bag and item constructors. Each takes the single canonical spec table

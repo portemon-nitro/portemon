@@ -85,6 +85,7 @@ local SurfaceResolver = require("libs.hgss.src.world.SurfaceResolver")
 ---@field prepare fun(resolution: table<string, unknown>, facing: FieldDirection): table<string, unknown>
 ---@field commit fun(resolution: table<string, unknown>, facing: FieldDirection, prepared: table<string, unknown>)
 ---@field disposePrepared fun(resolution: table<string, unknown>?, prepared: table<string, unknown>?)? -- releases resources owned before commit
+---@field produceDestination fun(sourceMap: table<string, unknown>, warp: table<string, unknown>, dynamicWarp: table<string, unknown>?): table<string, unknown>? -- begins staging the destination under the held cover, before resolution
 ---@field resolveDestination function
 ---@field dynamicWarpSource fun(): table<string, unknown>|nil -- late-read supplier of the saved dynamic-warp destination
 ---@field doorAt fun(runtimeMap: table<string, unknown>, fieldX: integer, fieldZ: integer): table<string, unknown>|nil -- nil = no door choreography
@@ -124,6 +125,9 @@ local SurfaceResolver = require("libs.hgss.src.world.SurfaceResolver")
 ---@field trigger table<string, unknown>? -- the trigger record that started the transition; retained across the metadata wait
 ---@field coveredSwap boolean -- true while a covered scripted swap owns the lifecycle: destination resolution/commit run, but no FieldTransitionFade is created or advanced because an external screen cover already owns visibility
 ---@field dynamicWarp table<string, unknown>|nil -- the saved dynamic-warp destination, resolved once when the transition starts and handed to destination demand and resolution
+---@field clock fun(): number? -- measured-time source bounding one staging slice; defaults to the monotonic presentation clock
+---@field _clock fun(): number -- measured-time source bounding one staging slice
+---@field _destinationSliceDeadline number? -- staging bound of the current host update, shared by its fixed ticks; nil until the first drive of the update
 ---@field selectPreview fun(sourceMap: RuntimeFieldMap, destinationMap: RuntimeFieldMap, profileId: integer|nil): { imageKey: string, timeSlot: integer, profileId: integer|nil }? -- post-commit source-selected area-preview selector
 ---@field follower { isPresent: fun(): boolean, recall: fun(), rejoin: fun(reason: string) }? -- optional presence-gated follower collaborator: panel departure recall, panel/preview arrival rejoin
 ---@field preview FieldAreaPreview? the active time-aware area preview, nil outside the preview substate
@@ -138,6 +142,51 @@ local SurfaceResolver = require("libs.hgss.src.world.SurfaceResolver")
 ---@field destinationWarpZ integer?
 local FieldTransition = {}
 FieldTransition.__index = FieldTransition
+
+-- Nominal real seconds one covered staging drive may spend advancing the
+-- staged destination. The cover hides the work, and the slice keeps input
+-- handling and the source session responsive while it runs. A private policy,
+-- not a contract: readiness, ordering, and publication are unchanged, and
+-- source tick and fade timing stay on the source clock.
+local DESTINATION_STAGE_SLICE_SECONDS = 0.008
+
+-- Advance the staged destination under the held cover in single integral
+-- units until it is ready, the task reports no progress while pending, or
+-- the host update's slice expires. Zero work while not ready yields instead
+-- of spinning; a task that turns ready on zero work still completes. The
+-- slice starts at the first drive of a host update and is shared by every
+-- fixed tick of that update: once expired, later catch-up ticks yield without
+-- staging until the host begins its next update. Staging failures propagate
+-- to the caller's abort path.
+---@param self FieldTransition
+---@param stage table<string, unknown> staged destination window
+---@return boolean ready
+local function advanceDestinationSlice(self, stage)
+  local clock = self._clock
+  local deadline = self._destinationSliceDeadline
+  if deadline == nil then
+    deadline = clock() + DESTINATION_STAGE_SLICE_SECONDS
+    self._destinationSliceDeadline = deadline
+  end
+  while not stage:isReady() and clock() < deadline do
+    local advanced, consumed = pcall(stage.advance, stage, 1)
+    if not advanced then
+      error(consumed, 0)
+    end
+    assert(type(consumed) == "number" and consumed >= 0, "destination staging consumed an invalid step count")
+    if consumed == 0 then
+      break
+    end
+  end
+  return stage:isReady()
+end
+
+-- Opens a host update: the next staging drive starts a fresh slice that the
+-- update's fixed ticks share. The host calls it once per update, before its
+-- fixed ticks; source tick and fade timing are unaffected.
+function FieldTransition:beginHostUpdate()
+  self._destinationSliceDeadline = nil
+end
 
 FieldTransition.PHASES = {
   idle = "idle",
@@ -166,6 +215,7 @@ function FieldTransition.new(options)
     prepare = options.prepare,
     commit = options.commit,
     disposePrepared = options.disposePrepared,
+    produceDestination = options.produceDestination,
     doorAt = options.doorAt,
     playSound = options.playSound,
     stopSound = options.stopSound,
@@ -177,6 +227,7 @@ function FieldTransition.new(options)
     selectPreview = options.selectPreview,
     follower = options.follower,
     player = options.player,
+    waitsForDoorVisual = options.waitsForDoorVisual,
     profileId = nil,
     transitionMode = nil,
     destinationFacing = nil,
@@ -204,6 +255,10 @@ function FieldTransition.new(options)
     _outdoorExitSteps = nil,
     _outdoorEnterSteps = nil,
     _outdoorEnterDestination = nil,
+    destinationStage = nil,
+    destinationStageStarted = false,
+    _clock = options.clock or love.timer.getTime,
+    _destinationSliceDeadline = nil,
   }, FieldTransition)
 end
 
@@ -594,6 +649,12 @@ local function resetTransient(self)
   self._outdoorExitSteps = nil
   self._outdoorEnterSteps = nil
   self._outdoorEnterDestination = nil
+  if self.destinationStage ~= nil and type(self.destinationStage.release) == "function" then
+    pcall(self.destinationStage.release, self.destinationStage)
+  end
+  self.destinationStage = nil
+  self.destinationStageStarted = false
+  self._destinationSliceDeadline = nil
 end
 
 -- Keep the destination warp resolution as the logical anchor and retain the
@@ -1100,10 +1161,26 @@ end
 -- loader; otherwise demand is enrolled and the wait below keeps the field
 -- locked without starting any fade or movement. Hostless loaders keep the
 -- legacy behavior (a loud unresolved-door failure, never a silent fade).
+-- A presented composition (waitsForDoorVisual) additionally waits for the
+-- source door's live instance when generated roles exist: without it the
+-- open would play as a semantic-only timer with sound but no motion
+-- (the Violet gym exterior), so the wait holds the field until the
+-- presentation attaches instead of clipping through a closed door.
 ---@return boolean source visual is realized
 local function realizeSourceVisual(self)
   local sourceMap = assert(self.sourceMap, "door visual wait requires its source map")
   if sourceMap.scene ~= nil or sourceMap.sceneRuntime ~= nil then
+    if self.sourceKind == "door" and self.waitsForDoorVisual and self.doorAt ~= nil then
+      local ok, door = pcall(self.doorAt, sourceMap, self.sourceWarp.x, self.sourceWarp.z)
+      if ok and door ~= nil then
+        local entry = door.entry
+        local roles = entry ~= nil and entry.roles or nil
+        local hasRoles = roles ~= nil and (roles.open ~= nil or roles.close ~= nil)
+        if hasRoles and door.instance == nil then
+          return false
+        end
+      end
+    end
     return true
   end
   local mapId = sourceMap.mapId
@@ -1189,9 +1266,50 @@ function FieldTransition:startCoveredSwap(sourceMap, trigger, facing)
   self.phase = FieldTransition.PHASES.load_destination
 end
 
+-- Release a destination window that was produced under the cover but never
+-- adopted into a resolution. The transition owns the stage from production until
+-- the swap takes it or this release; teardown mid-stage must not orphan the
+-- cell tasks and decoded leases it holds.
+function FieldTransition:releaseDestinationStage()
+  local stage = self.destinationStage
+  self.destinationStage = nil
+  if stage ~= nil then
+    pcall(stage.release, stage)
+  end
+end
+
+-- Transfer ownership of the staged destination window to the caller. The
+-- resolution adopts it; until this call the transition remains its owner, so a
+-- resolution or preparation failure still releases it.
+---@return table<string, unknown>?
+function FieldTransition:takeDestinationStage()
+  local stage = self.destinationStage
+  self.destinationStage = nil
+  return stage
+end
+
+-- The transition-owned stage that describes exactly this destination window, if
+-- there is one. The query leaves ownership where it is: the resolution finishes
+-- the staged window first and transfers it only once that succeeded.
+---@param matrixMemberId integer
+---@param anchorX integer
+---@param anchorZ integer
+---@return table<string, unknown>?
+function FieldTransition:destinationStageFor(matrixMemberId, anchorX, anchorZ)
+  local stage = self.destinationStage
+  if stage == nil or type(stage.matches) ~= "function" then
+    return nil
+  end
+  if not stage:matches(matrixMemberId, anchorX, anchorZ) then
+    return nil
+  end
+  return stage
+end
+
 -- Restore a coherent idle state after failed destination preparation. Map
 -- ownership remains with the runtime throughout this path.
 function FieldTransition:_abort(err)
+  self:releaseDestinationStage()
   if self.disposePrepared and (self.resolution or self.prepared) then
     self.disposePrepared(self.resolution, self.prepared)
   end
@@ -1341,20 +1459,56 @@ function FieldTransition:updateFixed(inputSnapshot)
     -- current world, the input lock and the full-black fade while the source
     -- session keeps pumping; only readiness runs resolution and preparation
     -- once, and failures use the existing abort path.
-    local ok, requestReady, requestError = pcall(function()
-      return self.loader:requestWarp(self.sourceMap, self.sourceWarp, self.dynamicWarp)
-    end)
-    if not ok then
-      return self:_abort(requestReady)
+    if not self.destinationStageStarted then
+      -- One readiness demand for a destination that cannot change under this
+      -- transition: repeating the logical selection, the exit walk, and the
+      -- metadata read on every staging tick would redo settled work.
+      local ok, requestReady, requestError = pcall(function()
+        return self.loader:requestWarp(self.sourceMap, self.sourceWarp, self.dynamicWarp)
+      end)
+      if not ok then
+        return self:_abort(requestReady)
+      end
+      if requestError ~= nil then
+        return self:_abort(requestError)
+      end
+      if not requestReady then
+        return false
+      end
+      -- Stage the destination under the held cover before it is resolved: the
+      -- runtime load, and for an outdoor replacement its physical window, then
+      -- advance here a bounded number of steps per tick, while the source world
+      -- stays valid and visible only as black.
+      self.destinationStageStarted = true
+      if self.produceDestination ~= nil then
+        local started, stageOrError = pcall(function()
+          return self.produceDestination(self.sourceMap, self.sourceWarp, self.dynamicWarp)
+        end)
+        if not started then
+          return self:_abort(stageOrError)
+        end
+        self.destinationStage = stageOrError
+      end
     end
-    if requestError ~= nil then
-      return self:_abort(requestError)
-    end
-    if not requestReady then
-      return false
+    local stage = self.destinationStage
+    local destinationPlan = nil
+    if stage ~= nil then
+      local sliced, slicedReady = pcall(advanceDestinationSlice, self, stage)
+      if not sliced then
+        return self:_abort(slicedReady)
+      end
+      if not slicedReady then
+        return false
+      end
+      -- The transition keeps the finished stage owned through resolution: the
+      -- swap takes it when it adopts this destination, and a resolution or
+      -- preparation failure still releases it through the abort path. Its plan
+      -- is the one authoritative arrival decision for this destination.
+      destinationPlan = stage.plan
     end
     local resolveOk, err = pcall(function()
-      local result = self.resolveDestination(self.loader, self.sourceMap, self.sourceWarp, self.dynamicWarp)
+      local result =
+        self.resolveDestination(self.loader, self.sourceMap, self.sourceWarp, self.dynamicWarp, destinationPlan)
       self.resolution = result
       -- The source entrance facing is the trigger-time snapshot: the
       -- choreography turns the live player before the swap, so the direction

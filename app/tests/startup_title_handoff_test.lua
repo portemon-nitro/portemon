@@ -4,12 +4,52 @@
 
 local Assert = require("tests.support.Assert")
 local App = require("app.src.App")
-local FirstPlayCompletion = require("romdump.src.FirstPlayCompletion")
-local HgssLoadingPresentation = require("libs.hgss.src.ui.HgssLoadingPresentation")
+local LauncherLoadingPresentation = require("app.src.launcher.LauncherLoadingPresentation")
 local MainMenuComposition = require("app.src.mainmenu.MainMenuComposition")
 local HgssGame = require("game.hgss.src.HgssGame")
 local StartupAudioSession = require("app.src.audio.StartupAudioSession")
 local SourceTick = require("libs.hgss.src.field.SourceTick")
+
+-- The selected epoch's installed generated view for one construction: these
+-- cases stub the movie, title and menu consumers, so one reader object stands
+-- in for the epoch's resident bytes.
+---@return table<string, unknown> generatedView
+local sharedView
+local function generatedView()
+  if sharedView == nil then
+    local view = { versionId = "heartgold" }
+    function view:resolveAsset(_)
+      return nil
+    end
+    function view:loadLua(_)
+      return nil, "the startup harness carries no generated payloads"
+    end
+    sharedView = view
+  end
+  return sharedView
+end
+
+-- The borrowed selected CPU runtime each launcher state composes over. The
+-- title/movie consumers are stubbed here, so identity is the contract.
+local sharedRuntime
+local function selectedRuntime()
+  if sharedRuntime == nil then
+    local AssetPreparationQueue = require("libs.hgss.src.presentation.AssetPreparationQueue")
+    local ResidentAssetCache = require("libs.hgss.src.field.ResidentAssetCache")
+    local decoded = ResidentAssetCache.new({
+      idleByteLimit = 64 * 1024 * 1024,
+      release = function(value)
+        value:release()
+      end,
+    })
+    sharedRuntime = {
+      cacheFs = generatedView(),
+      decoded = decoded,
+      preparationQueue = AssetPreparationQueue.new(generatedView(), { decoded = decoded }),
+    }
+  end
+  return sharedRuntime
+end
 
 local TITLE_SCENE_MODULE = "libs.hgss.src.presentation.HgssTitleScene"
 local titleSceneModule = require(TITLE_SCENE_MODULE)
@@ -20,12 +60,37 @@ local StartupAssetCache = require("libs.assets.src.StartupAssetCache")
 local T = { tests = {} }
 local active
 
-local function newLoadingPresentation()
+local function newLoadingPresentation(options)
   return {
+    inputs = {},
+    disposals = 0,
     update = function() end,
     resize = function() end,
     draw = function() end,
-    dispose = function() end,
+    keypressed = function(self, key)
+      self.inputs[#self.inputs + 1] = { kind = "key", key = key }
+      if options and options.onCancel and (key == "escape" or key == "return" or key == "space") then
+        options.onCancel()
+      end
+    end,
+    gamepadpressed = function(self, _, button)
+      self.inputs[#self.inputs + 1] = { kind = "gamepad", button = button }
+      if options and options.onCancel and (button == "a" or button == "b") then
+        options.onCancel()
+      end
+    end,
+    touchpressed = function(self, id, x, y)
+      self.inputs[#self.inputs + 1] = { kind = "touch-down", id = id, x = x, y = y }
+    end,
+    touchreleased = function(self, id, x, y)
+      self.inputs[#self.inputs + 1] = { kind = "touch-up", id = id, x = x, y = y }
+      if options and options.onCancel then
+        options.onCancel()
+      end
+    end,
+    dispose = function(self)
+      self.disposals = self.disposals + 1
+    end,
     adoptGeneratedAssets = function()
       return true
     end,
@@ -61,6 +126,54 @@ local function fakeMenu(options)
   return menu
 end
 
+-- The launcher stages the title through a build task: the fake scene realizes
+-- on the first advance and transfers exactly like the production build.
+local function fakeTitleBuild(scene)
+  local build = { _ready = false }
+  function build:advance(maxWorkUnits)
+    if maxWorkUnits == 0 or self._ready then
+      return 0
+    end
+    self._ready = true
+    return 1
+  end
+  function build:isReady()
+    return self._ready
+  end
+  function build:takeResult()
+    return scene
+  end
+  function build:release()
+    scene:dispose()
+  end
+  return build
+end
+
+-- Replaces the staged title presentation for launcher tests that model the
+-- movie and loader beats rather than the title content: the build stub plus the
+-- preparation worker the launcher borrows for it. Returns the restore function.
+local function stubTitleAssets()
+  local AssetPreparationQueue = require("libs.hgss.src.presentation.AssetPreparationQueue")
+  local savedBegin, savedQueueNew = titleSceneModule.begin, AssetPreparationQueue.new
+  titleSceneModule.begin = function(_)
+    local scene = { bundle = { crySpeciesId = 25 } }
+    function scene:updateFixed() end
+    function scene:update() end
+    function scene:draw() end
+    function scene:resize() end
+    function scene:beginProceed() end
+    function scene:dispose() end
+    return fakeTitleBuild(scene)
+  end
+  AssetPreparationQueue.new = function()
+    return { release = function() end }
+  end
+  return function()
+    titleSceneModule.begin = savedBegin
+    AssetPreparationQueue.new = savedQueueNew
+  end
+end
+
 local function withStartup(fn)
   local saved = {
     state = App.state,
@@ -75,28 +188,38 @@ local function withStartup(fn)
     drawableWidth = App.drawableWidth,
     drawableHeight = App.drawableHeight,
     pixelRatio = App.pixelRatio,
-    loadingNew = HgssLoadingPresentation.new,
+    safeRect = App._safeRect,
+    bootSwallowed = App._bootSwallowedInputs,
+    realTouches = App._realTouches,
+    suspendedTouches = App._suspendedTouchIds,
+    foreground = App._foreground,
+    importAttempt = App._importAttempt,
+    bootIntro = App._bootIntro,
+    displayContext = App._displayContext,
+    iconRepairAttempted = App._iconRepairAttempted,
+    touchSuspended = App._touchGamepadSuspended,
+    forceDisplayPublication = App._forceDisplayPublication,
+    managedPath = require("romdump.src.source.RomArchive").recoverablePath,
+    loadingNew = LauncherLoadingPresentation.new,
     menuNew = MainMenuComposition.new,
-    isCurrent = FirstPlayCompletion.isCurrent,
-    hasStored = FirstPlayCompletion.hasStored,
-    releaseGenerationId = FirstPlayCompletion.releaseGenerationId,
     graphicsDimensions = love.graphics.getDimensions,
     graphicsDpi = love.graphics.getDPIScale,
     graphicsSetColor = love.graphics.setColor,
     graphicsRectangle = love.graphics.rectangle,
     romIsReady = require("romdump.src.source.RomImporter").isReady,
     titleSceneNew = titleSceneModule.new,
+    titleSceneBegin = titleSceneModule.begin,
     movieNew = movieModule.new,
     loadOpeningScene = StartupAssetCache.loadOpeningScene,
     firstPlayFactory = HgssGame.newFirstPlayCachePreparation,
     startupAudioFactory = HgssGame.newStartupAudio,
     startupAudioNew = StartupAudioSession.new,
     gameFactory = HgssGame.new,
-    recordPlayed = require("app.src.launcher.EditionPreference").recordPlayed,
   }
 
   active = {
     requests = {},
+    executionPolicies = {},
     scenes = {},
     menus = {},
     epochs = {},
@@ -115,12 +238,6 @@ local function withStartup(fn)
     active.requests[#active.requests + 1] = { epoch = epoch, selector = selector }
   end
   function service:observe(epoch, selector)
-    -- The boot wait demands the selected walking pair as a required
-    -- interest before it transfers: model the healthy worker answer so the
-    -- startup journey under test starts from its transferred loader.
-    if selector.requestKind == "startup-walker" then
-      return true, nil
-    end
     -- The cinematic scenes are ready by default behind these title-first
     -- compositions: the instant movie below hands off to the legendary
     -- title within the same selection updates, preserving every title,
@@ -134,10 +251,15 @@ local function withStartup(fn)
     if selector.name == "startup-title" then
       return active.titleAssetsReady ~= false, nil
     end
+    -- Movie admission acknowledges the opening soundtrack; the harness models
+    -- the selected edition's milestone as ready unless a case holds it back.
+    if selector.name == "startup-audio" then
+      return active.audioReady ~= false, active.audioReady == false and "synthetic audio bank failure" or nil
+    end
     if selector.name == "bootstrap" then
       return active.bootstrapReady == true, nil
     end
-    return false, nil
+    return true, nil
   end
   function service:requestBootSource(_) end
   function service:bootSourceStatus(_)
@@ -151,9 +273,56 @@ local function withStartup(fn)
   function service:enableSweep(_)
     active.sweeps = (active.sweeps or 0) + 1
   end
+  function service:setExecutionPolicy(epoch, loading)
+    active.executionPolicies[#active.executionPolicies + 1] = { epoch = epoch, loading = loading }
+  end
   function service:generationId(_)
     return "startup-test-generation"
   end
+  -- The selected epoch's installed generated view: these suites stub every
+  -- generated consumer, so one shared reader object stands in for it. The
+  -- selection's overlay is a second reader over that same view, as the App
+  -- composes one per selected epoch.
+  local serviceView = { versionId = "heartgold" }
+  function serviceView:resolveAsset(_)
+    return nil
+  end
+  function serviceView:loadLua(_)
+    return nil, "the startup harness carries no generated payloads"
+  end
+  local selectedView = { versionId = "heartgold", base = serviceView }
+  function selectedView:resolveAsset(path)
+    return serviceView:resolveAsset(path)
+  end
+  function selectedView:loadLua(path)
+    return serviceView:loadLua(path)
+  end
+  function serviceView:withPackages(packageSet)
+    active.packageSets = active.packageSets or {}
+    active.packageSets[#active.packageSets + 1] = packageSet
+    return selectedView
+  end
+  function service:getCacheFs(_)
+    return serviceView
+  end
+  -- The identity the installed bytes were produced under, which a selected
+  -- package manifest must match.
+  function service:cacheIdentity(_)
+    return {
+      schema = "derived-cache",
+      versionId = "heartgold",
+      romSha1 = string.rep("0", 40),
+      mode = "release",
+      producerId = "startup-harness",
+      assetRevision = 19,
+      scriptApi = 1,
+      generationId = "startup-test-generation",
+    }
+  end
+  function service:firstPlayReady(_)
+    return active.firstPlayReady == true
+  end
+  function service:recordFirstPlay(_) end
   function service:shutdown() end
   function service:quiesce(_)
     return nil
@@ -171,8 +340,31 @@ local function withStartup(fn)
   App.selectedVersionId = nil
   App.opts = { dev = false }
   App.drawableWidth, App.drawableHeight, App.pixelRatio = 800, 600, 1
+  App._safeRect = { x = 0, y = 0, width = 800, height = 600 }
+  App._bootSwallowedInputs = {}
+  App._realTouches = {}
+  App._suspendedTouchIds = {}
+  App._foreground = true
+  App._importAttempt = nil
+  App._bootIntro = nil
+  App._displayContext = nil
+  App._iconRepairAttempted = {}
+  App._touchGamepadSuspended = false
+  App._forceDisplayPublication = false
+  require("romdump.src.source.RomArchive").recoverablePath = function(sha1)
+    for _, versionId in ipairs({ "heartgold", "soulsilver" }) do
+      local info = require("romdump.src.source.GameVersion").info(versionId)
+      if info ~= nil and info.sha1 == sha1 then
+        return "managed/" .. sha1 .. ".zip"
+      end
+    end
+    return nil
+  end
   StartupAudioSession.new = function()
     return {
+      beginOpening = function()
+        return active.openingStartAcknowledged ~= false
+      end,
       bindTitleRecord = function(self, record)
         assert(type(record) == "table" and type(record.crySpeciesId) == "number")
         if self.titleRecord ~= nil then
@@ -181,6 +373,7 @@ local function withStartup(fn)
         end
         self.titleRecord = { crySpeciesId = record.crySpeciesId }
       end,
+      beginMovieCycle = function() end,
       beginTitle = function() end,
       notifySkip = function() end,
       beginFade = function() end,
@@ -189,10 +382,10 @@ local function withStartup(fn)
       dispose = function() end,
     }
   end
-  HgssLoadingPresentation.new = newLoadingPresentation
+  LauncherLoadingPresentation.new = newLoadingPresentation
   movieModule.new = function(options)
     assert(type(options.scenes) == "table" and #options.scenes == 5)
-    local movie = { draws = 0, disposed = 0 }
+    local movie = { draws = 0, disposed = 0, ticks = 0 }
     function movie:updateFixed() end
     function movie:draw()
       self.draws = self.draws + 1
@@ -219,7 +412,9 @@ local function withStartup(fn)
   StartupAssetCache.loadOpeningScene = function(_, sceneNumber, versionId)
     return { sceneNumber = sceneNumber, versionId = versionId, generationId = "startup-test-generation" }
   end
-  titleSceneModule.new = function(options)
+  -- The launcher stages the title through its build task: the fake scene
+  -- realizes on the first advance and transfers like the real build.
+  titleSceneModule.begin = function(options)
     local scene = {
       versionId = options.versionId,
       bundle = { crySpeciesId = 25 },
@@ -252,18 +447,9 @@ local function withStartup(fn)
       self.disposed = self.disposed + 1
     end
     active.scenes[#active.scenes + 1] = scene
-    return scene
+    return fakeTitleBuild(scene)
   end
   MainMenuComposition.new = fakeMenu
-  FirstPlayCompletion.isCurrent = function()
-    return false
-  end
-  FirstPlayCompletion.hasStored = function()
-    return false
-  end
-  FirstPlayCompletion.releaseGenerationId = function()
-    return "startup-test-generation"
-  end
   love.graphics.getDimensions = function()
     return 800, 600
   end
@@ -310,24 +496,33 @@ local function withStartup(fn)
   App.drawableWidth = saved.drawableWidth
   App.drawableHeight = saved.drawableHeight
   App.pixelRatio = saved.pixelRatio
-  HgssLoadingPresentation.new = saved.loadingNew
+  App._safeRect = saved.safeRect
+  App._bootSwallowedInputs = saved.bootSwallowed
+  App._realTouches = saved.realTouches
+  App._suspendedTouchIds = saved.suspendedTouches
+  App._foreground = saved.foreground
+  App._importAttempt = saved.importAttempt
+  App._bootIntro = saved.bootIntro
+  App._displayContext = saved.displayContext
+  App._iconRepairAttempted = saved.iconRepairAttempted
+  App._touchGamepadSuspended = saved.touchSuspended
+  App._forceDisplayPublication = saved.forceDisplayPublication
+  LauncherLoadingPresentation.new = saved.loadingNew
   MainMenuComposition.new = saved.menuNew
-  FirstPlayCompletion.isCurrent = saved.isCurrent
-  FirstPlayCompletion.hasStored = saved.hasStored
-  FirstPlayCompletion.releaseGenerationId = saved.releaseGenerationId
   love.graphics.getDimensions = saved.graphicsDimensions
   love.graphics.getDPIScale = saved.graphicsDpi
   love.graphics.setColor = saved.graphicsSetColor
   love.graphics.rectangle = saved.graphicsRectangle
   require("romdump.src.source.RomImporter").isReady = saved.romIsReady
+  require("romdump.src.source.RomArchive").recoverablePath = saved.managedPath
   titleSceneModule.new = saved.titleSceneNew
+  titleSceneModule.begin = saved.titleSceneBegin
   movieModule.new = saved.movieNew
   StartupAssetCache.loadOpeningScene = saved.loadOpeningScene
   HgssGame.newFirstPlayCachePreparation = saved.firstPlayFactory
   HgssGame.newStartupAudio = saved.startupAudioFactory
   StartupAudioSession.new = saved.startupAudioNew
   HgssGame.new = saved.gameFactory
-  require("app.src.launcher.EditionPreference").recordPlayed = saved.recordPlayed
   if not ok then
     error(err, 0)
   end
@@ -392,11 +587,15 @@ function T.tests.opening_movie_queues_only_the_shared_battle_core_once()
     local state = startTitle()
     Assert.isTrue(isStartupTitle(state), "the title journey reaches its movie while the shared core stays pending")
     local shared, sharedUrgency, leaves = 0, nil, {}
+    local dex, dexUrgency = 0, nil
     for _, request in ipairs(active.requests) do
       local selector = request.selector
       if selector.requestKind == "battle-presentation" then
         shared = shared + 1
         sharedUrgency = selector.urgency
+      elseif selector.requestKind == "pokedex" then
+        dex = dex + 1
+        dexUrgency = selector.urgency
       elseif
         selector.requestKind == "battle-trainer-picture"
         or selector.requestKind == "battle-ball"
@@ -407,6 +606,8 @@ function T.tests.opening_movie_queues_only_the_shared_battle_core_once()
     end
     Assert.equal(shared, 1, "the opening movie queues the shared battle core exactly once")
     Assert.equal(sharedUrgency, "near", "the startup core demand never outranks title work")
+    Assert.equal(dex, 1, "the opening movie enrolls the pokedex presentation scope once")
+    Assert.equal(dexUrgency, "near", "the pokedex presentation compiles behind title and field work")
     Assert.deepEqual(leaves, {}, "the opening never bulk-enqueues leaf art")
     Assert.equal(#active.menus, 0, "the core demand precedes any menu transfer")
     Assert.equal(active.sweeps or 0, 1, "the title entry authorizes background completion once")
@@ -423,10 +624,40 @@ function T.tests.opening_movie_queues_only_the_shared_battle_core_once()
   end)
 end
 
+-- The title journey enrolls the loading stage's walking sprites with its
+-- first demand batch: the small shared walker catalog queues ahead of the
+-- heavy scene compiles, so the later field entry adopts ready art instead
+-- of popping sprites in mid-load.
+function T.tests.opening_entry_enrolls_the_loading_stage_walking_sprites_first()
+  withStartup(function()
+    local state = startTitle()
+    Assert.isTrue(isStartupTitle(state), "the title journey reaches its movie")
+    local walker, walkerUrgency, walkerAt = 0, nil, nil
+    local firstNearSceneAt = nil
+    for index, request in ipairs(active.requests) do
+      local selector = request.selector
+      if selector.requestKind == "startup-walker" then
+        walker = walker + 1
+        walkerUrgency = selector.urgency
+        if walkerAt == nil then
+          walkerAt = index
+        end
+      elseif selector.requestKind == "opening-scene" and selector.urgency == "near" and firstNearSceneAt == nil then
+        firstNearSceneAt = index
+      end
+    end
+    Assert.equal(walker, 1, "the opening entry enrolls the shared walking visuals once")
+    Assert.equal(walkerUrgency, "near", "the walker catalog compiles behind title-critical work")
+    Assert.notNil(firstNearSceneAt, "the entry still queues its near scene batch")
+    Assert.isTrue(walkerAt < firstNearSceneAt, "the walking sprites queue ahead of the heavy scene compiles")
+  end)
+end
+
 -- A failed save-agnostic warmup request stays a diagnostic: the title
 -- journey still presents while the failure is recorded.
 function T.tests.failed_core_warmup_keeps_the_title_journey()
   withStartup(function()
+    active.firstPlayReady = true
     local baseRequest = App.service.request
     App.service.request = function(self, epoch, selector)
       if selector.requestKind == "battle-presentation" then
@@ -534,10 +765,7 @@ function T.tests.menu_is_staged_before_first_play_without_claiming_entry_readine
     App.update(SourceTick.DT)
 
     Assert.equal(#active.menus, 1, "bootstrap readiness stages the actual menu while field milestones remain pending")
-    Assert.isFalse(
-      FirstPlayCompletion.isCurrent("heartgold", "startup-test-generation"),
-      "menu readiness does not attest first-play completion"
-    )
+    Assert.isFalse(App.service:firstPlayReady(App.epoch) == true, "menu readiness does not install the first-play fact")
     for _, request in ipairs(active.requests) do
       local selector = request.selector
       Assert.isFalse(
@@ -683,16 +911,13 @@ end
 
 function T.tests.title_audio_events_use_the_bounded_borrowed_callbacks()
   withStartup(function()
-    local baseObserve = App.service.observe
-    App.service.observe = function(self, epoch, selector)
-      if selector.requestKind == "milestone" and selector.name == "startup-audio" then
-        return active.audioReady == true, nil
-      end
-      return baseObserve(self, epoch, selector)
-    end
-    local events = { titleReady = 0, prompt = 0, skip = 0 }
+    local events = { opening = 0, titleReady = 0, prompt = 0, skip = 0 }
     StartupAudioSession.new = function()
       return {
+        beginOpening = function()
+          events.opening = events.opening + 1
+          return true
+        end,
         bindTitleRecord = function(self, record)
           assert(type(record) == "table" and type(record.crySpeciesId) == "number")
           if self.titleRecord ~= nil then
@@ -716,10 +941,9 @@ function T.tests.title_audio_events_use_the_bounded_borrowed_callbacks()
     end
 
     local state = startTitle()
-    Assert.equal(events.titleReady, 0, "pending optional audio emits no title event behind the visible title")
-    active.audioReady = true
-    App.update(SourceTick.DT)
-    Assert.equal(events.titleReady, 1, "audio readiness emits one bounded audio event")
+    Assert.isTrue(isStartupTitle(state), "the acknowledged opening hands off to the realized title")
+    Assert.equal(events.opening, 1, "one acknowledgement starts the opening soundtrack")
+    Assert.equal(events.titleReady, 1, "the title theme starts once at title entry")
     App.keypressed("return", "return", false)
     Assert.equal(events.prompt, 1, "the first title press emits the prompt/cry event")
     Assert.equal(events.skip, 0, "the transition cue waits for actual menu readiness")
@@ -730,7 +954,30 @@ function T.tests.title_audio_events_use_the_bounded_borrowed_callbacks()
     Assert.equal(events.titleReady, 1, "later input never replays title startup audio")
     Assert.equal(events.prompt, 1, "repeat skip intent never replays the prompt event")
     Assert.equal(events.skip, 1, "the fade-start event is emitted once")
-    Assert.isTrue(state.phase == "fadeOut" or state.phase == "fadeIn", "stub audio does not control title readiness")
+    Assert.isTrue(state.phase == "fadeOut" or state.phase == "fadeIn", "audio does not bypass the visual handoff")
+  end)
+end
+
+function T.tests.transferred_loading_routes_touch_cancel_without_skipping_the_movie()
+  withStartup(function()
+    active.titleAssetsReady = false
+    local waiting = startTitle()
+    -- The finished movie is held while the title builds: no loader frame
+    -- appears between them, so Cancel leaves from the held movie phase.
+    Assert.equal(waiting.phase, "movie", "pending title work holds the movie frame, never the loader")
+    local loading = assert(waiting.loading, "the transferred loader remains owned by startup")
+    local movie = assert(waiting.movie, "the finished movie is retained while the title builds")
+    Assert.isFalse(waiting.skipRequested, "holding never latches a title skip")
+    Assert.isFalse(waiting.movieSkipRequested, "holding without input latches no movie skip")
+    App.keypressed("escape", "escape", false)
+    Assert.isNil(App.selectedVersionId, "the held-movie Cancel route retires the selected epoch")
+    Assert.equal(loading.disposals, 1, "returning to selection disposes the transferred loader once")
+    Assert.equal(movie.disposed, 1, "returning to selection disposes the held movie once")
+    Assert.equal(
+      getmetatable(App.state).__index,
+      require("app.src.launcher.GameSelectState"),
+      "Cancel restores game selection"
+    )
   end)
 end
 
@@ -742,6 +989,10 @@ function T.tests.startup_audio_has_one_app_owner_through_title_menu_game_return_
         "the session is bound to the selected edition"
       )
       local session = { versionId = options.versionId, events = {}, updates = 0, disposals = 0 }
+      function session:beginOpening()
+        self.events[#self.events + 1] = "opening"
+        return true
+      end
       function session:bindTitleRecord(record)
         assert(type(record) == "table" and type(record.crySpeciesId) == "number")
         if self.titleRecord ~= nil then
@@ -750,6 +1001,7 @@ function T.tests.startup_audio_has_one_app_owner_through_title_menu_game_return_
         end
         self.titleRecord = { crySpeciesId = record.crySpeciesId }
       end
+      function session:beginMovieCycle() end
       function session:beginTitle()
         self.events[#self.events + 1] = "title"
       end
@@ -780,14 +1032,28 @@ function T.tests.startup_audio_has_one_app_owner_through_title_menu_game_return_
       end
       return baseObserve(self, epoch, selector)
     end
-    active.titleAssetsReady = false
-    local title = startTitle()
-    Assert.equal(#active.audioSessions, 0, "pending startup-title audio assets cannot construct a session")
-    active.titleAssetsReady = true
-    App.update(SourceTick.DT)
-    Assert.isTrue(isStartupTitle(title), "the selected title remains the active App state")
-    Assert.equal(#active.audioSessions, 0, "visual readiness alone cannot construct a session")
     active.audioReady = true
+    active.titleAssetsReady = false
+    local waiting = startTitle()
+    Assert.equal(waiting.phase, "movie", "pending title assets hold the finished movie frame, never the loader")
+    Assert.isTrue(
+      waiting.movie ~= nil and waiting.movie:isFinished(),
+      "the instant movie is retained while the title builds"
+    )
+    Assert.isNil(waiting.title, "no title presents before its geometry is ready")
+    Assert.equal(#active.audioSessions, 1, "movie admission constructs audio independently of title geometry")
+    active.titleAssetsReady = true
+    local title = waiting
+    for _ = 1, 20 do
+      App.update(SourceTick.DT)
+      if title.phase == "title" then
+        break
+      end
+    end
+    Assert.isTrue(isStartupTitle(title), "acknowledged visual and soundtrack readiness present the title")
+    Assert.equal(#active.audioSessions, 1, "movie admission creates one app-owned audio session")
+    local session = active.audioSessions[1]
+    Assert.deepEqual(session.events, { "opening" }, "movie admission starts the opening without a title cue")
     -- The title theme starts on the last retail title start-up call.
     for _ = 1, 10 do
       if title.titleAnimating then
@@ -795,21 +1061,19 @@ function T.tests.startup_audio_has_one_app_owner_through_title_menu_game_return_
       end
       App.update(SourceTick.DT)
     end
-    Assert.equal(#active.audioSessions, 1, "audio readiness creates one app-owned audio session")
-    local session = active.audioSessions[1]
-    Assert.deepEqual(session.events, { "title" }, "the title theme starts once after title readiness")
+    Assert.deepEqual(session.events, { "opening", "title" }, "the title theme starts once after title readiness")
     local menuUpdateCount = session.updates
     App.update(1 / 60)
     Assert.equal(session.updates, menuUpdateCount + 1, "each App host update pumps the one session once")
 
     App.keypressed("return", "return", false)
-    Assert.deepEqual(session.events, { "title", "cry" }, "the first valid skip requests one legendary cry")
+    Assert.deepEqual(session.events, { "opening", "title", "cry" }, "the first valid skip requests one legendary cry")
     for _ = 1, 75 do
       App.update(SourceTick.DT)
     end
     Assert.deepEqual(
       session.events,
-      { "title", "cry" },
+      { "opening", "title", "cry" },
       "the title remains audible and unfaded while the menu is still pending"
     )
 
@@ -818,7 +1082,7 @@ function T.tests.startup_audio_has_one_app_owner_through_title_menu_game_return_
     local stagedMenu = assert(title.stagedMenu)
     local menuAudio = assert(stagedMenu.options.audio, "the staged menu receives a borrowed cue callback")
     Assert.isTrue(type(menuAudio.playMenuCue) == "function", "the staged menu has only its semantic cue operation")
-    Assert.deepEqual(session.events, { "title", "cry", "fade" }, "staging alone emits no menu audio")
+    Assert.deepEqual(session.events, { "opening", "title", "cry", "fade" }, "staging alone emits no menu audio")
     for _ = 1, 80 do
       if App.state == stagedMenu then
         break
@@ -831,7 +1095,7 @@ function T.tests.startup_audio_has_one_app_owner_through_title_menu_game_return_
     menuAudio.playMenuCue()
     Assert.deepEqual(
       session.events,
-      { "title", "cry", "fade", "menu" },
+      { "opening", "title", "cry", "fade", "menu" },
       "the active menu routes its semantic cue through the original session"
     )
 
@@ -843,12 +1107,20 @@ function T.tests.startup_audio_has_one_app_owner_through_title_menu_game_return_
         dispose = function() end,
       }
     end
-    require("app.src.launcher.EditionPreference").recordPlayed = function()
-      return true
-    end
     App._launchGameWithProvisioner("heartgold", { kind = "new_game" })
     Assert.equal(session.disposals, 1, "entering the game releases the startup session exactly once")
     assert(gameOptions, "the production game handoff is composed")
+    local profile = App.inputProfile
+    Assert.equal(
+      gameOptions.inputProfile.current().family,
+      profile:current().family,
+      "the game port reads the live profile snapshot through its narrow convention"
+    )
+    profile:observePointer()
+    Assert.isTrue(
+      gameOptions.inputProfile.current().family == "pointer",
+      "the read-only game port reflects later host observations"
+    )
     gameOptions.onExit({ kind = "main_menu" })
     Assert.equal(#active.audioSessions, 2, "returning to the menu creates an effects-capable session")
     Assert.deepEqual(active.audioSessions[2].events, {}, "returning from gameplay does not replay title music or cry")
@@ -916,331 +1188,77 @@ function T.tests.post_install_warmup_failure_keeps_the_single_installed_menu()
   end)
 end
 
-function T.tests.title_and_menu_proceed_while_optional_audio_is_pending()
-  local function observeAudio(service, baseObserve)
-    service.observe = function(self, epoch, selector)
-      if selector.requestKind == "milestone" and selector.name == "startup-audio" then
-        if active.audioFailed then
-          return false, "synthetic audio bank failure"
-        end
-        if active.audioReady then
-          return true, nil
-        end
-        return false, nil
-      end
-      return baseObserve(self, epoch, selector)
-    end
-  end
-  local function countingAudio(sessions)
-    StartupAudioSession.new = function()
-      local session = { cues = {} }
-      function session:bindTitleRecord(record)
-        assert(type(record) == "table" and type(record.crySpeciesId) == "number")
-        if self.titleRecord ~= nil then
-          assert(self.titleRecord.crySpeciesId == record.crySpeciesId)
-          return
-        end
-        self.titleRecord = { crySpeciesId = record.crySpeciesId }
-      end
-      function session:beginTitle()
-        self.cues[#self.cues + 1] = "title"
-      end
-      function session:notifySkip()
-        self.cues[#self.cues + 1] = "cry"
-      end
-      function session:beginFade()
-        self.cues[#self.cues + 1] = "fade"
-      end
-      function session:playMenuCue()
-        self.cues[#self.cues + 1] = "menu"
-      end
-      function session:update() end
-      function session:dispose() end
-      sessions[#sessions + 1] = session
-      return session
-    end
-  end
-
-  withStartup(function()
-    observeAudio(App.service, App.service.observe)
-    local sessions = {}
-    countingAudio(sessions)
-    local state = startTitle()
-    Assert.isTrue(isStartupTitle(state), "the visual title presents while audio is still pending")
-    Assert.equal(#sessions, 0, "pending optional audio constructs no session behind the visible title")
-    local sawAudio, audioUrgency = false, nil
-    for _, request in ipairs(active.requests) do
-      local selector = request.selector
-      if selector.requestKind == "milestone" and selector.name == "startup-audio" then
-        sawAudio = true
-        audioUrgency = selector.urgency
-      end
-    end
-    Assert.isTrue(sawAudio, "the selected title demands its optional audio milestone independently")
-    Assert.equal(audioUrgency, "near", "optional audio never outranks visual work")
-
-    active.audioReady = true
-    App.update(SourceTick.DT)
-    App.update(SourceTick.DT)
-    Assert.equal(#sessions, 1, "audio readiness starts one session while the title is still visible")
-    Assert.deepEqual(sessions[1].cues, { "title" }, "ready-before-skip starts the title theme once")
-    Assert.isTrue(isStartupTitle(App.state), "audio readiness does not dismiss the unpressed title")
-    Assert.isFalse(state.skipRequested, "audio readiness synthesizes no skip intent")
-
-    App.keypressed("return", "return", false)
-    Assert.deepEqual(sessions[1].cues, { "title", "cry" }, "the first skip requests one cry")
-    for _ = 1, 30 do
-      App.update(SourceTick.DT)
-    end
-    Assert.equal(App.state, state, "the title waits for the pending menu after the skip")
-
-    active.bootstrapReady = true
-    for _ = 1, 120 do
-      App.update(SourceTick.DT)
-      if App.state ~= state then
-        break
-      end
-    end
-    Assert.equal(App.state, active.menus[1], "the staged menu installs after the fade")
-    Assert.equal(#sessions, 1, "handoff constructs no second session")
-    Assert.deepEqual(sessions[1].cues, { "title", "cry", "fade" }, "the skip fade emits one cue only")
-  end)
-
-  withStartup(function()
-    observeAudio(App.service, App.service.observe)
-    local sessions = {}
-    local lateCues = {}
-    StartupAudioSession.new = function()
-      local session = {}
-      function session:bindTitleRecord(record)
-        assert(type(record) == "table" and type(record.crySpeciesId) == "number")
-        if self.titleRecord ~= nil then
-          assert(self.titleRecord.crySpeciesId == record.crySpeciesId)
-          return
-        end
-        self.titleRecord = { crySpeciesId = record.crySpeciesId }
-      end
-      function session:beginTitle()
-        lateCues[#lateCues + 1] = "title"
-      end
-      function session:notifySkip()
-        lateCues[#lateCues + 1] = "cry"
-      end
-      function session:beginFade()
-        lateCues[#lateCues + 1] = "fade"
-      end
-      function session:playMenuCue()
-        lateCues[#lateCues + 1] = "menu"
-      end
-      function session:update() end
-      function session:dispose() end
-      sessions[#sessions + 1] = session
-      return session
-    end
-    active.bootstrapReady = true
-    local state = startTitle()
-    Assert.isTrue(isStartupTitle(state), "the visual title presents while audio is still pending")
-    Assert.equal(#sessions, 0, "pending optional audio constructs no session behind the visible title")
-    App.keypressed("return", "return", false)
-    for _ = 1, 10 do
-      App.update(SourceTick.DT)
-    end
-    Assert.isTrue(state.phase == "fadeOut" or state.phase == "fadeIn", "latched skip starts the fade")
-    active.audioReady = true
-    for _ = 1, 120 do
-      App.update(SourceTick.DT)
-      if App.state ~= state then
-        break
-      end
-    end
-    Assert.equal(App.state, active.menus[1], "the menu installs even though audio arrived mid-fade")
-    for _, cue in ipairs(lateCues) do
-      Assert.isFalse(cue == "title", "audio that arrives after the skip never starts a belated title theme")
-      Assert.isFalse(cue == "cry", "audio that arrives after the skip never plays a belated cry")
-    end
-    Assert.equal(#active.menus, 1, "the late audio never reconstructs the menu")
-  end)
-end
-
-function T.tests.pending_skip_transfers_once_and_the_retry_key_stays_useful()
-  withStartup(function()
-    local state = startTitle()
-    Assert.isTrue(isStartupTitle(state), "the title is active before the skip")
-    App.keypressed("return", "return", false)
-    Assert.isTrue(state.skipRequested, "the first press latches skip intent")
-    for _ = 1, 30 do
-      App.update(SourceTick.DT)
-    end
-    Assert.equal(App.state, state, "the title keeps animating while the menu is pending")
-    Assert.equal(#active.menus, 0, "no menu stages before bootstrap readiness")
-    active.bootstrapReady = true
-    App.update(SourceTick.DT)
-    Assert.equal(#active.menus, 1, "bootstrap readiness stages the menu once")
-    Assert.isTrue(
-      state.phase == "fadeOut" or state.phase == "fadeIn",
-      "latched intent starts the fade without another press"
-    )
-    for _ = 1, 80 do
-      if App.state ~= state then
-        break
-      end
-      App.update(SourceTick.DT)
-    end
-    Assert.equal(App.state, active.menus[1], "the exact staged menu installs after the fade")
-    Assert.equal(#active.menus, 1, "handoff never reconstructs the menu")
-  end)
-
-  withStartup(function()
-    local state = startTitle()
-    Assert.isTrue(isStartupTitle(state), "the title owns the pending menu construction")
-    App.keypressed("return", "return", false)
-    active.failMenuConstruction = true
-    active.bootstrapReady = true
-    App.update(SourceTick.DT)
-    Assert.equal(App.state, state, "a failed menu keeps the title installed")
-    Assert.isTrue(state.skipRequested, "the failure preserves the pending skip")
-    Assert.equal(active.menuAttempts, 1, "the failure consumes exactly one construction attempt")
-    App.keypressed("r", "r", false)
-    Assert.equal(active.menuAttempts, 2, "the retry key rebuilds the menu once")
-    Assert.isTrue(
-      state.phase == "fadeOut" or state.phase == "fadeIn",
-      "the preserved skip starts the fade after the retry"
-    )
-    for _ = 1, 80 do
-      if App.state ~= state then
-        break
-      end
-      App.update(SourceTick.DT)
-    end
-    Assert.equal(App.state, active.menus[1], "the retried menu receives the existing skip intent")
-    Assert.equal(active.menuAttempts, 2, "retry transfers the same menu without reconstructing it")
-  end)
-
-  withStartup(function()
-    local state = startTitle()
-    Assert.isTrue(isStartupTitle(state), "the healthy title is active before the retry key")
-    App.keypressed("r", "r", false)
-    Assert.isTrue(state.skipRequested, "the retry key acts as ordinary skip intent when nothing needs retry")
-  end)
-end
-
-function T.tests.title_skip_honors_the_full_input_family_with_exact_pointer_identity()
-  withStartup(function()
-    App._swallowedPointers = {}
-    local state = startTitle()
-    Assert.isTrue(isStartupTitle(state), "the title is active before secondary input")
-    App.mousepressed(400, 300, 2, false, 1)
-    App.mousepressed(400, 300, 3, false, 1)
-    App.keypressed("lshift", "lshift", false)
-    App.keypressed("lctrl", "lctrl", false)
-    Assert.isFalse(state.skipRequested, "secondary buttons and modifier keys never request skip")
-    Assert.equal(App.state, state, "ignored input keeps the title installed")
-  end)
-
-  withStartup(function()
-    App._swallowedPointers = {}
-    local state = startTitle()
-    App.keypressed("a", "a", false)
-    Assert.isTrue(state.skipRequested, "an ordinary key requests skip")
-  end)
-
-  withStartup(function()
-    App._swallowedPointers = {}
-    local state = startTitle()
-    App.keypressed("left", "left", false)
-    Assert.isTrue(state.skipRequested, "an arrow key requests skip")
-  end)
-
-  withStartup(function()
-    App._swallowedPointers = {}
-    local state = startTitle()
-    App.gamepadpressed({}, "b")
-    Assert.isTrue(state.skipRequested, "a discrete gamepad button requests skip")
-  end)
-
-  withStartup(function()
-    App._swallowedPointers = {}
-    local state = startTitle()
-    App.gamepadpressed({}, "dpleft")
-    Assert.isTrue(state.skipRequested, "a gamepad direction requests skip")
-  end)
-
-  withStartup(function()
-    App._swallowedPointers = {}
-    local state = startTitle()
-    App.mousepressed(400, 300, 1, false, 1)
-    Assert.isTrue(state.skipRequested, "the primary button requests skip")
-  end)
-
-  withStartup(function()
-    App._swallowedPointers = {}
-    local state = startTitle()
-    state:touchpressed(9, 400, 300)
-    Assert.equal(state.pointerCapture, "touch:9", "press captures the normalized touch identity")
-    Assert.isTrue(state.skipRequested, "touch press inside the scene requests skip")
-    state:touchreleased(9)
-    Assert.isNil(state.pointerCapture, "release clears the capture under the same identity")
-    Assert.deepEqual(state.canceledPointers, {}, "release clears the consumed pointer record")
-  end)
-
-  withStartup(function()
-    App._swallowedPointers = {}
-    local state = startTitle()
-    App.touchpressed(11, 400, 300, 0, 0, 1)
-    Assert.equal(state.pointerCapture, "touch:11", "the host press captures the normalized touch identity")
-    App.touchreleased(11, 400, 300, 0, 0, 1)
-    Assert.isNil(state.pointerCapture, "the active title clears its capture before the release is swallowed")
-    Assert.deepEqual(state.canceledPointers, {}, "the active title clears its consumed record on release")
-    Assert.deepEqual(App._swallowedPointers, {}, "the consumed release never reaches a later owner")
-  end)
-
-  withStartup(function()
-    App._swallowedPointers = {}
-    local state = startTitle()
-    App.mousepressed(400, 300, 1, false, 1)
-    Assert.equal(state.pointerCapture, "mouse:1", "press captures the normalized primary identity")
-    App.focus(false)
-    Assert.isNil(state.pointerCapture, "losing focus drops the pending capture")
-    Assert.deepEqual(state.canceledPointers, {}, "losing focus drops consumed records")
-    Assert.deepEqual(App._swallowedPointers, {}, "losing focus drops the host barrier")
-  end)
-end
-
-function T.tests.failed_optional_audio_never_blocks_the_menu()
+function T.tests.soundtrack_readiness_gates_movie_then_title_and_menu()
   withStartup(function()
     local baseObserve = App.service.observe
     App.service.observe = function(self, epoch, selector)
       if selector.requestKind == "milestone" and selector.name == "startup-audio" then
-        return false, "synthetic audio bank failure"
+        return active.audioReady == true, nil
       end
       return baseObserve(self, epoch, selector)
     end
-    local sessions = 0
-    StartupAudioSession.new = function()
-      sessions = sessions + 1
-      return {
-        beginTitle = function() end,
-        notifySkip = function() end,
-        beginFade = function() end,
-        playMenuCue = function() end,
-        update = function() end,
-        dispose = function() end,
-      }
+    App._selectVersion("heartgold")
+    for _ = 1, 5 do
+      App.update(SourceTick.DT)
     end
+    local waiting = assert(App.state, "the selected startup remains owned while audio is pending")
+    Assert.equal(waiting.phase, "loading", "pending soundtrack banks hold the movie and title")
+    Assert.equal(waiting.audioReady, false, "the startup owner has not observed soundtrack readiness")
+    Assert.equal(App.startupAudioSession, nil, "pending soundtrack banks construct no session")
+    Assert.notNil(waiting.movie, "the complete visual closure stages behind the pending soundtrack")
+    Assert.equal(waiting.movie.ticks, 0, "no movie tick advances before soundtrack acknowledgment")
+    Assert.equal(#active.menus, 0)
+
+    active.audioReady = true
+    for _ = 1, 20 do
+      App.update(SourceTick.DT)
+      if App.state ~= nil and App.state.phase == "title" then
+        break
+      end
+    end
+    local state = assert(App.state, "acknowledged audio admits the ordinary startup journey")
+    Assert.equal(state.phase, "title", "the instant fixture movie hands off to the visual title")
+    Assert.equal(#active.menus, 0, "the title still waits for explicit input")
     active.bootstrapReady = true
-    local state = startTitle()
-    Assert.isTrue(isStartupTitle(state), "the visual title presents while audio has failed")
-    Assert.equal(sessions, 0, "failed optional audio constructs no session")
-    App.keypressed("return", "return", false)
-    for _ = 1, 120 do
-      if App.state ~= state then
+    for _ = 1, 10 do
+      if state.titleAnimating then
         break
       end
       App.update(SourceTick.DT)
     end
-    Assert.equal(App.state, active.menus[1], "the staged menu installs despite failed audio")
-    Assert.equal(sessions, 0, "the failed audio never constructs a session")
-    Assert.equal(#active.menus, 1, "the failure never reconstructs the menu")
+    App.keypressed("return", "return", false)
+    for _ = 1, 120 do
+      App.update(SourceTick.DT)
+      if App.state ~= state then
+        break
+      end
+    end
+    Assert.equal(App.state, active.menus[1], "explicit title input reaches the staged menu")
+  end)
+end
+
+function T.tests.failed_soundtrack_keeps_the_loader_until_escape()
+  withStartup(function()
+    local baseObserve = App.service.observe
+    App.service.observe = function(self, epoch, selector)
+      if selector.requestKind == "milestone" and selector.name == "startup-audio" then
+        return false, "synthetic soundtrack failure"
+      end
+      return baseObserve(self, epoch, selector)
+    end
+    App._selectVersion("heartgold")
+    for _ = 1, 5 do
+      App.update(SourceTick.DT)
+    end
+    local state = assert(App.state, "required soundtrack failure keeps the startup owner installed")
+    Assert.equal(state.phase, "loading", "failed soundtrack readiness never admits the movie")
+    Assert.notNil(state.movie, "the visual closure remains staged behind the failed soundtrack")
+    Assert.equal(state.movie.ticks, 0)
+    Assert.notNil(state.audioError, "the required audio failure stays diagnostic")
+    Assert.equal(#active.menus, 0)
+    App.keypressed("escape")
+    Assert.isNil(App.provisioner, "escape retires the failed selected epoch")
+    Assert.equal(type(App.state.view), "function", "recovery returns to game selection")
   end)
 end
 
@@ -1266,6 +1284,8 @@ function T.tests.throwing_transfer_callback_propagates_without_resurrecting_the_
     local state = StartupTitleState.new({
       versionId = "heartgold",
       epoch = 7,
+      cacheFs = generatedView(),
+      assetRuntime = selectedRuntime(),
       derivedAssets = host,
       stageMenu = function()
         return menu
@@ -1279,6 +1299,12 @@ function T.tests.throwing_transfer_callback_propagates_without_resurrecting_the_
       end,
       width = 800,
       height = 600,
+      loading = newLoadingPresentation(),
+      audio = {
+        openingReady = function()
+          return true
+        end,
+      },
     })
     for _ = 1, 5 do
       state:update(SourceTick.DT)
@@ -1305,10 +1331,9 @@ function T.tests.throwing_transfer_callback_propagates_without_resurrecting_the_
   end)
 end
 
--- An already renderable opening movie starts on the next eligible update
--- without waiting out the loader beat on a warm entry, while a true first
--- import keeps its bounded beat until the staged movie is drawable.
-function T.tests.renderable_warm_movie_starts_without_waiting_for_the_loader_beat()
+-- An already renderable opening starts on the next eligible update once all
+-- five scenes and the soundtrack are ready; import origin adds no dwell.
+function T.tests.renderable_movie_waits_for_opening_admission_then_starts_without_dwell()
   local StartupTitleState = require("app.src.launcher.StartupTitleState")
   local CacheFs = require("libs.storage.src.CacheFs")
   local MovieModule = require("libs.hgss.src.presentation.HgssOpeningMovie")
@@ -1317,6 +1342,7 @@ function T.tests.renderable_warm_movie_starts_without_waiting_for_the_loader_bea
     loadScenes = MovieModule.loadValidatedScenes,
     movieNew = MovieModule.new,
   }
+  local restoreTitle = stubTitleAssets()
   local function fakeLoading()
     local presentation = {}
     function presentation:update() end
@@ -1345,8 +1371,10 @@ function T.tests.renderable_warm_movie_starts_without_waiting_for_the_loader_bea
     return host
   end
   local function fakeMovie()
-    local movie = { draws = 0 }
-    function movie:updateFixed() end
+    local movie = { draws = 0, ticks = 0 }
+    function movie:updateFixed()
+      self.ticks = self.ticks + 1
+    end
     function movie:draw()
       self.draws = self.draws + 1
     end
@@ -1366,7 +1394,7 @@ function T.tests.renderable_warm_movie_starts_without_waiting_for_the_loader_bea
     function movie:dispose() end
     return movie
   end
-  local function build(initialImport)
+  local function build(admitOpening)
     local staged = fakeMovie()
     CacheFs.forVersion = function(_)
       return {}
@@ -1380,6 +1408,8 @@ function T.tests.renderable_warm_movie_starts_without_waiting_for_the_loader_bea
     local state = StartupTitleState.new({
       versionId = "soulsilver",
       epoch = 7,
+      cacheFs = generatedView(),
+      assetRuntime = selectedRuntime(),
       derivedAssets = fakeHost(),
       stageMenu = function()
         error("the movie beat test never stages a menu")
@@ -1392,10 +1422,14 @@ function T.tests.renderable_warm_movie_starts_without_waiting_for_the_loader_bea
       end,
       width = 800,
       height = 600,
-      initialImport = initialImport,
       loading = fakeLoading(),
+      admitOpening = admitOpening,
+      beginWarmup = function()
+        staged.warmups = (staged.warmups or 0) + 1
+      end,
       audio = {
         openingReady = function()
+          staged.sounds = (staged.sounds or 0) + 1
           return true
         end,
       },
@@ -1406,33 +1440,41 @@ function T.tests.renderable_warm_movie_starts_without_waiting_for_the_loader_bea
     CacheFs.forVersion = saved.forVersion
     MovieModule.loadValidatedScenes = saved.loadScenes
     MovieModule.new = saved.movieNew
+    restoreTitle()
   end
   local ok, err = xpcall(function()
-    do
-      local state, staged = build(false)
+    local state, staged = build()
+    state:update(SourceTick.DT)
+    Assert.notNil(state.movie, "the five ready scenes stage the movie behind the loader")
+    state:update(SourceTick.DT)
+    Assert.equal(state.phase, "movie", "the ready entry starts without a decorative dwell")
+    for _ = 1, 2 do
       state:update(SourceTick.DT)
-      Assert.notNil(state.movie, "the five ready scenes stage the movie behind the loader")
-      state:update(SourceTick.DT)
-      Assert.equal(state.phase, "movie", "the warm entry enters the staged movie without the loader beat")
-      for _ = 1, 2 do
-        state:update(SourceTick.DT)
-      end
-      state:draw()
-      Assert.isTrue(staged.draws >= 1, "the entered movie paints its first frame")
-      state:dispose()
     end
-    do
-      local state, _ = build(true)
-      state:update(SourceTick.DT)
-      Assert.notNil(state.movie, "the cold entry stages the movie the same way")
-      state:update(SourceTick.DT)
-      Assert.equal(state.phase, "loading", "the true first import keeps its bounded beat while fresh")
-      for _ = 1, 30 do
-        state:update(SourceTick.DT)
-      end
-      Assert.equal(state.phase, "movie", "the cold entry still reaches its staged movie after the beat")
-      state:dispose()
-    end
+    state:draw()
+    Assert.isTrue(staged.draws >= 1, "the entered movie paints its first frame")
+    state:dispose()
+
+    local admitted = false
+    local gated, gatedMovie = build(function()
+      return admitted
+    end)
+    Assert.equal(type(gated.isAwaitingOpening), "function", "startup publishes its pre-opening query")
+    Assert.isTrue(gated:isAwaitingOpening())
+    gated:update(SourceTick.DT)
+    Assert.notNil(gated.movie, "the complete opening stages while admission is closed")
+    gated:update(SourceTick.DT)
+    Assert.equal(gated.phase, "loading", "closed foreground admission keeps the neutral loader visible")
+    Assert.equal(gatedMovie.ticks, 0, "no hidden movie tick advances")
+    Assert.equal(gatedMovie.sounds or 0, 0, "no hidden retail soundtrack starts")
+    Assert.equal(gatedMovie.warmups or 0, 0, "warmup waits for actual entry")
+    admitted = true
+    gated:update(SourceTick.DT)
+    Assert.equal(gated.phase, "movie")
+    Assert.equal(gatedMovie.sounds, 1, "admission acknowledges the soundtrack once")
+    Assert.equal(gatedMovie.warmups, 1, "actual entry fires warmup once")
+    Assert.isFalse(gated:isAwaitingOpening())
+    gated:dispose()
   end, debug.traceback)
   restore()
   if not ok then
@@ -1452,6 +1494,7 @@ function T.tests.movie_holds_loader_until_soundtrack_start_is_confirmed()
     loadScenes = MovieModule.loadValidatedScenes,
     movieNew = MovieModule.new,
   }
+  local restoreTitle = stubTitleAssets()
   local audioPending = true
   local audioUrgencies = {}
   local order = {}
@@ -1529,6 +1572,8 @@ function T.tests.movie_holds_loader_until_soundtrack_start_is_confirmed()
     local state = StartupTitleState.new({
       versionId = "heartgold",
       epoch = 7,
+      cacheFs = generatedView(),
+      assetRuntime = selectedRuntime(),
       derivedAssets = host,
       stageMenu = function()
         error("the soundtrack hold test never stages a menu")
@@ -1541,7 +1586,6 @@ function T.tests.movie_holds_loader_until_soundtrack_start_is_confirmed()
       end,
       width = 800,
       height = 600,
-      initialImport = false,
       loading = fakeLoading(),
       audio = audio,
     })
@@ -1588,6 +1632,7 @@ function T.tests.movie_holds_loader_until_soundtrack_start_is_confirmed()
   CacheFs.forVersion = saved.forVersion
   MovieModule.loadValidatedScenes = saved.loadScenes
   MovieModule.new = saved.movieNew
+  restoreTitle()
   if not ok then
     error(err, 0)
   end
@@ -1605,6 +1650,7 @@ function T.tests.audio_failure_keeps_loader_visible_instead_of_silent_movie()
     loadScenes = MovieModule.loadValidatedScenes,
     movieNew = MovieModule.new,
   }
+  local restoreTitle = stubTitleAssets()
   local function runCase(mode)
     local ticks = 0
     local statuses = {}
@@ -1677,6 +1723,8 @@ function T.tests.audio_failure_keeps_loader_visible_instead_of_silent_movie()
       local state = StartupTitleState.new({
         versionId = "heartgold",
         epoch = 7,
+        cacheFs = generatedView(),
+        assetRuntime = selectedRuntime(),
         derivedAssets = host,
         stageMenu = function()
           error("the " .. mode .. " case never stages a menu")
@@ -1692,7 +1740,6 @@ function T.tests.audio_failure_keeps_loader_visible_instead_of_silent_movie()
         end,
         width = 800,
         height = 600,
-        initialImport = false,
         loading = fakeLoading(),
         audio = audio,
       })
@@ -1710,6 +1757,7 @@ function T.tests.audio_failure_keeps_loader_visible_instead_of_silent_movie()
     CacheFs.forVersion = saved.forVersion
     MovieModule.loadValidatedScenes = saved.loadScenes
     MovieModule.new = saved.movieNew
+    restoreTitle()
     if not ok then
       error(err, 0)
     end
@@ -1731,6 +1779,7 @@ function T.tests.primed_output_precedes_first_tick_and_refusal_holds_loader()
     loadScenes = MovieModule.loadValidatedScenes,
     movieNew = MovieModule.new,
   }
+  local restoreTitle = stubTitleAssets()
   local function fakeLoading()
     local presentation = {}
     function presentation:update() end
@@ -1892,6 +1941,8 @@ function T.tests.primed_output_precedes_first_tick_and_refusal_holds_loader()
       local state = StartupTitleState.new({
         versionId = "heartgold",
         epoch = 11,
+        cacheFs = generatedView(),
+        assetRuntime = selectedRuntime(),
         derivedAssets = fakeHostMilestones(),
         stageMenu = function()
           error("refused queue never stages a menu")
@@ -1904,7 +1955,6 @@ function T.tests.primed_output_precedes_first_tick_and_refusal_holds_loader()
         end,
         width = 800,
         height = 600,
-        initialImport = false,
         loading = fakeLoading(),
         audio = {
           openingReady = function()
@@ -1944,6 +1994,7 @@ function T.tests.primed_output_precedes_first_tick_and_refusal_holds_loader()
   CacheFs.forVersion = saved.forVersion
   MovieModule.loadValidatedScenes = saved.loadScenes
   MovieModule.new = saved.movieNew
+  restoreTitle()
   if not ok then
     error(err, 0)
   end
@@ -1969,9 +2020,9 @@ function T.tests.active_movie_output_loss_is_visible_and_replay_primes_fresh_tra
     appService = App.service,
     appImporter = App.importer,
     appWarmup = App._startupWarmup,
-    appPending = App._pendingImport,
     appProvisioner = App.provisioner,
   }
+  local restoreTitle = stubTitleAssets()
   local function fakeLoading()
     local presentation = {}
     function presentation:update() end
@@ -2028,6 +2079,8 @@ function T.tests.active_movie_output_loss_is_visible_and_replay_primes_fresh_tra
     local state = StartupTitleState.new({
       versionId = "heartgold",
       epoch = 23,
+      cacheFs = generatedView(),
+      assetRuntime = selectedRuntime(),
       derivedAssets = milestones,
       stageMenu = function()
         error("loss test never stages a menu")
@@ -2040,7 +2093,6 @@ function T.tests.active_movie_output_loss_is_visible_and_replay_primes_fresh_tra
       end,
       width = 800,
       height = 600,
-      initialImport = false,
       loading = fakeLoading(),
       audio = {
         openingReady = function()
@@ -2066,6 +2118,8 @@ function T.tests.active_movie_output_loss_is_visible_and_replay_primes_fresh_tra
     local titleState = StartupTitleState.new({
       versionId = "heartgold",
       epoch = 24,
+      cacheFs = generatedView(),
+      assetRuntime = selectedRuntime(),
       derivedAssets = milestones,
       stageMenu = function()
         return { draw = function() end, dispose = function() end }
@@ -2076,7 +2130,6 @@ function T.tests.active_movie_output_loss_is_visible_and_replay_primes_fresh_tra
       end,
       width = 800,
       height = 600,
-      initialImport = false,
       loading = fakeLoading(),
       audio = {
         openingReady = function()
@@ -2234,6 +2287,8 @@ function T.tests.active_movie_output_loss_is_visible_and_replay_primes_fresh_tra
     local appState = StartupTitleState.new({
       versionId = "soulsilver",
       epoch = 31,
+      cacheFs = generatedView(),
+      assetRuntime = selectedRuntime(),
       derivedAssets = milestones,
       stageMenu = function()
         error("app routing test never stages a menu")
@@ -2246,7 +2301,6 @@ function T.tests.active_movie_output_loss_is_visible_and_replay_primes_fresh_tra
       end,
       width = 800,
       height = 600,
-      initialImport = false,
       loading = fakeLoading(),
       audio = {
         openingReady = function()
@@ -2267,7 +2321,6 @@ function T.tests.active_movie_output_loss_is_visible_and_replay_primes_fresh_tra
     App.service = nil
     App.importer = nil
     App._startupWarmup = nil
-    App._pendingImport = nil
     App.provisioner = nil
     App.update(SourceTick.DT)
     Assert.notNil(appState.audioError, "the active movie adopts the routed failure")
@@ -2286,6 +2339,7 @@ function T.tests.active_movie_output_loss_is_visible_and_replay_primes_fresh_tra
   CacheFs.forVersion = saved.forVersion
   MovieModule.loadValidatedScenes = saved.loadScenes
   MovieModule.new = saved.movieNew
+  restoreTitle()
   App.state = saved.appState
   App.startupAudioSession = saved.appAudio
   App.startupAudioError = saved.appError
@@ -2294,8 +2348,238 @@ function T.tests.active_movie_output_loss_is_visible_and_replay_primes_fresh_tra
   App.service = saved.appService
   App.importer = saved.appImporter
   App._startupWarmup = saved.appWarmup
-  App._pendingImport = saved.appPending
   App.provisioner = saved.appProvisioner
+  if not ok then
+    error(err, 0)
+  end
+end
+
+-- A rejected or missing soundtrack never strands the loader: first entry
+-- and attract-loop reentry stay escapable through the indicated
+-- keyboard/controller/touch routes even though the neutral loader
+-- declines cancellation, and a missing session moves to the recoverable
+-- error path with the same recovery.
+function T.tests.soundtrack_failures_stay_escapable_without_stranding_the_loader()
+  local StartupTitleState = require("app.src.launcher.StartupTitleState")
+  local CacheFs = require("libs.storage.src.CacheFs")
+  local MovieModule = require("libs.hgss.src.presentation.HgssOpeningMovie")
+  local saved = {
+    forVersion = CacheFs.forVersion,
+    loadScenes = MovieModule.loadValidatedScenes,
+    movieNew = MovieModule.new,
+  }
+  local restoreTitle = stubTitleAssets()
+  -- Models the real neutral loader: it records presses but never invokes
+  -- cancellation while selectionInterrupt is set.
+  local function decliningLoading(inputs)
+    local presentation = {}
+    function presentation:update() end
+    function presentation:resize() end
+    function presentation:draw() end
+    function presentation:dispose() end
+    function presentation:keypressed(_, key)
+      inputs[#inputs + 1] = { kind = "key", key = key }
+    end
+    function presentation:gamepadpressed(_, _, button)
+      inputs[#inputs + 1] = { kind = "gamepad", button = button }
+    end
+    function presentation:touchpressed() end
+    function presentation:touchreleased() end
+    function presentation:mousepressed() end
+    function presentation:mousereleased() end
+    function presentation:adoptGeneratedAssets()
+      return true
+    end
+    return presentation
+  end
+  local function fakeHost()
+    local host = {}
+    function host.requestMilestone(name, _)
+      if name == "startup-audio" or name == "startup-loader" or name == "startup-title" then
+        return true, nil
+      end
+      return false, nil
+    end
+    function host.requestOpeningScene(_, _)
+      return true, nil
+    end
+    return host
+  end
+  local function fakeMovie()
+    local movie = {}
+    function movie:updateFixed() end
+    function movie:draw() end
+    function movie:resize() end
+    function movie:skipAllowed()
+      return false
+    end
+    function movie:requestSkip()
+      return false
+    end
+    function movie:isFinished()
+      return false
+    end
+    function movie:sceneNumber()
+      return 1
+    end
+    function movie:dispose() end
+    return movie
+  end
+  local ok, err = xpcall(function()
+    CacheFs.forVersion = function(_)
+      return {}
+    end
+    MovieModule.loadValidatedScenes = function()
+      return { {}, {}, {}, {}, {} }
+    end
+    -- First entry: a rejected acknowledgement holds the loader with a
+    -- visible diagnostic instead of admitting the movie.
+    do
+      local staged = fakeMovie()
+      MovieModule.new = function(_)
+        return staged
+      end
+      local inputs, recovered = {}, 0
+      local state = StartupTitleState.new({
+        versionId = "heartgold",
+        epoch = 41,
+        cacheFs = generatedView(),
+        assetRuntime = selectedRuntime(),
+        derivedAssets = fakeHost(),
+        stageMenu = function()
+          error("rejected soundtrack never stages a menu")
+        end,
+        onFinished = function()
+          error("rejected soundtrack never finishes")
+        end,
+        onCancel = function()
+          recovered = recovered + 1
+        end,
+        isCurrent = function()
+          return true
+        end,
+        width = 800,
+        height = 600,
+        loading = decliningLoading(inputs),
+        admitOpening = function()
+          return true
+        end,
+        audio = {
+          openingReady = function()
+            return false, "synthetic soundtrack rejection"
+          end,
+        },
+      })
+      for _ = 1, 5 do
+        state:update(SourceTick.DT)
+      end
+      Assert.equal(state.phase, "loading", "a rejected first soundtrack holds the loader for retry")
+      Assert.notNil(state.audioError, "the rejected soundtrack records its diagnostic")
+      local status = state:_status()
+      Assert.notNil(status, "the rejected soundtrack keeps a visible diagnostic")
+      Assert.equal(#inputs, 0, "no loader input precedes recovery")
+      state:keypressed("escape")
+      Assert.equal(recovered, 1, "keyboard escapes a persistent rejected soundtrack")
+      Assert.equal(state.phase, "cancelled", "the keyboard press is consumed as recovery")
+      state:dispose()
+    end
+    -- Attract-loop reentry: no opening admission remains, yet the same
+    -- rejected soundtrack stays escapable through all three routes.
+    for _, route in ipairs({ "key", "gamepad", "touch" }) do
+      local staged = fakeMovie()
+      MovieModule.new = function(_)
+        return staged
+      end
+      local inputs, recovered = {}, 0
+      local state = StartupTitleState.new({
+        versionId = "heartgold",
+        epoch = 42,
+        cacheFs = generatedView(),
+        assetRuntime = selectedRuntime(),
+        derivedAssets = fakeHost(),
+        stageMenu = function()
+          error("reentry rejection never stages a menu")
+        end,
+        onFinished = function()
+          error("reentry rejection never finishes")
+        end,
+        onCancel = function()
+          recovered = recovered + 1
+        end,
+        isCurrent = function()
+          return true
+        end,
+        width = 800,
+        height = 600,
+        loading = decliningLoading(inputs),
+        audio = {
+          openingReady = function()
+            return false, "synthetic attract soundtrack rejection"
+          end,
+        },
+      })
+      for _ = 1, 5 do
+        state:update(SourceTick.DT)
+      end
+      Assert.equal(state.phase, "loading", "a rejected reentry soundtrack holds the loader")
+      Assert.notNil(state.audioError, "the reentry rejection records its diagnostic")
+      if route == "key" then
+        state:keypressed("escape")
+      elseif route == "gamepad" then
+        state:gamepadpressed(nil, "b")
+      else
+        state:touchpressed(7, 10, 10)
+      end
+      Assert.equal(recovered, 1, "reentry soundtrack escapes through " .. route)
+      state:dispose()
+    end
+    -- Missing audio is terminal: it moves to the recoverable error path
+    -- with the same keyboard recovery.
+    do
+      local staged = fakeMovie()
+      MovieModule.new = function(_)
+        return staged
+      end
+      local recovered = 0
+      local state = StartupTitleState.new({
+        versionId = "heartgold",
+        epoch = 43,
+        cacheFs = generatedView(),
+        assetRuntime = selectedRuntime(),
+        derivedAssets = fakeHost(),
+        stageMenu = function()
+          error("missing audio never stages a menu")
+        end,
+        onFinished = function()
+          error("missing audio never finishes")
+        end,
+        onCancel = function()
+          recovered = recovered + 1
+        end,
+        isCurrent = function()
+          return true
+        end,
+        width = 800,
+        height = 600,
+        loading = decliningLoading({}),
+        admitOpening = function()
+          return true
+        end,
+        audio = nil,
+      })
+      for _ = 1, 5 do
+        state:update(SourceTick.DT)
+      end
+      Assert.equal(state.phase, "error", "missing audio moves to the recoverable error path")
+      state:keypressed("escape")
+      Assert.equal(recovered, 1, "keyboard recovers missing audio")
+      state:dispose()
+    end
+  end, debug.traceback)
+  CacheFs.forVersion = saved.forVersion
+  MovieModule.loadValidatedScenes = saved.loadScenes
+  MovieModule.new = saved.movieNew
+  restoreTitle()
   if not ok then
     error(err, 0)
   end

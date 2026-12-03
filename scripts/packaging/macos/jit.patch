@@ -1,0 +1,19 @@
+--- a/src/modules/love/jitsetup.lua
++++ b/src/modules/love/jitsetup.lua
+@@ -63,9 +63,14 @@
+ 	jit.opt.start("sizemcode=128")
+ 	for i=1, 100 do end
+ 
+-	-- Actually just turn the whole thing off for arm(64). It's very hard to get
++	-- Portemon macOS build: JIT stays enabled on arm64 by default. This is a
++	-- deliberate experimental override of the upstream policy; set the
++	-- PORTEMON_MACOS_JIT environment variable to "0" to restore the upstream
++	-- interpreter-only behavior. Upstream note: it is very hard to get
+ 	-- reliable performance in non-trivial games even with the above workaround.
+-	jit.off()
++	if os.getenv("PORTEMON_MACOS_JIT") == "0" then
++		jit.off()
++	end
+ else
+ 	-- Somewhat arbitrary value (>= the default).
+ 	jit.opt.start("sizemcode=128")

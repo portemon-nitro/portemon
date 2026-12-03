@@ -51,7 +51,7 @@ local UNSUPPORTED_DL_OPCODES = {
 -- Resolve a raw material to its effective field state plus the geometry-engine
 -- color seed a shape inherits when this material is (re)applied. Every field
 -- material sets vertex color, so the seed always resolves a color source.
-local function materialState(rawMaterial)
+function MeshCompiler.materialState(rawMaterial)
   local resolved = HgssFieldMaterial.resolve(rawMaterial)
   local seed
   if rawMaterial.setVertexColor then
@@ -71,7 +71,7 @@ end
 
 -- Reject any in-DL command the compiler cannot honor, and any in-DL POLYGON_ATTR
 -- override (the material owns polygon state for field models).
-local function assertSupportedShape(geom, context)
+function MeshCompiler.assertSupportedShape(geom, context)
   for opcode, info in pairs(UNSUPPORTED_DL_OPCODES) do
     if geom.opcodeCounts[opcode] then
       Errors.raise(info.code, "shape display list issues unsupported " .. info.name .. " command", context)
@@ -92,7 +92,7 @@ end
 -- contract cannot express; no billboard shape in the target world does.
 local MTX_RESTORE = 0x14
 
-local function assertWholeShapeBillboard(geom, context)
+function MeshCompiler.assertWholeShapeBillboard(geom, context)
   if geom.opcodeCounts[MTX_RESTORE] then
     Errors.raise(
       "MAP_COMPILE_BILLBOARD_MATRIX_RESTORE_UNSUPPORTED",
@@ -137,7 +137,7 @@ end
 ---@param dynamic boolean
 ---@param arena GxGeometryBuffer
 ---@param gxScratch GxDisplayList.Scratch|nil
----@return { draw: table<string, unknown>, shape: table<string, unknown>, matState: { polygonAttrRaw: integer, seed: table<string, unknown>|nil }, geom: table<string, unknown> }[]
+---@return { draw: table<string, unknown>, shape: table<string, unknown>, matState: { polygonAttrRaw: integer, seed: table<string, unknown>|nil }, geom: table<string, unknown>, initialState: { color: number[]?, normal: number[]?, colorSource: integer|nil } }[]
 local function decodeDraws(model, draws, dynamic, arena, gxScratch)
   local shapeByIndex = {}
   for _, shp in ipairs(model.shapes) do
@@ -146,7 +146,7 @@ local function decodeDraws(model, draws, dynamic, arena, gxScratch)
 
   local stateByMaterial = {}
   for _, mat in ipairs(model.materials) do
-    stateByMaterial[mat.index] = materialState(mat)
+    stateByMaterial[mat.index] = MeshCompiler.materialState(mat)
   end
 
   local decoded = {}
@@ -189,13 +189,19 @@ local function decodeDraws(model, draws, dynamic, arena, gxScratch)
     if not geom then
       error(err)
     end
-    assertSupportedShape(geom, context)
+    MeshCompiler.assertSupportedShape(geom, context)
     if draw.transformMode == PoseContract.BILLBOARD then
-      assertWholeShapeBillboard(geom, context)
+      MeshCompiler.assertWholeShapeBillboard(geom, context)
     end
     carriedState = geom.finalState
 
-    decoded[#decoded + 1] = { draw = draw, shape = shp, matState = matState, geom = geom }
+    decoded[#decoded + 1] = {
+      draw = draw,
+      shape = shp,
+      matState = matState,
+      geom = geom,
+      initialState = initialState,
+    }
   end
   return decoded
 end
@@ -270,6 +276,9 @@ end
 ---@field materialIndex integer
 ---@field transformMode TransformMode
 ---@field positionSource DrawSource|nil -- nil: fully baked (billboard segments)
+---@field initialState { color: number[]?, normal: number[]?, colorSource: integer|nil } the
+--  geometry-engine color/normal state this draw's source inherited before its
+--  first command, so a native replay seeds the same state
 ---@field polygonAttrRaw integer -- the material's polygon-attr word, the same
 --  state the static path rides on each batch: cull mode, polygon mode, id,
 --  depth flags, polygon alpha
@@ -386,6 +395,7 @@ function MeshCompiler.compileDynamic(model, context)
           materialIndex = draw.materialIndex,
           transformMode = draw.transformMode,
           positionSource = positionSource,
+          initialState = record.initialState,
           polygonAttrRaw = matState.polygonAttrRaw,
           batch = {
             arena = arena,

@@ -7,8 +7,12 @@
 -- computes digests inline; those are the intended reds.
 
 local Assert = require("tests.support.Assert")
+local CompressedCacheFixture = require("tests.support.CompressedCacheFixture")
+local SnapshotBootFixture = require("tests.support.SnapshotBootFixture")
+local SnapshotArchive = require("tests.support.SnapshotArchive")
 
 local T = {}
+local pushInstallation, requireInstalledReader
 
 -- Release-mode producer identity: the selection contract requires the r<int>
 -- release shape (development digests are computed by the selection path the
@@ -340,6 +344,20 @@ function T.controller_death_fails_requests_and_shutdown_joins_exactly_once()
   Assert.equal(host.threads[1].waits, 1, "repeated shutdown joins nothing again")
 end
 
+function T.shutdown_joins_the_controller_exactly_once()
+  local Service = requireService()
+  local host = newChannelHost()
+  local service = assert(Service.new({ thread = host }))
+  local epoch = assert(service:select({ versionId = "heartgold", development = true }))
+  service:request(epoch, { requestKind = "milestone", name = "bootstrap", urgency = "required" })
+  service:update()
+  assert(host.threads[1], "the service owns exactly one controller thread")
+  service:shutdown()
+  Assert.equal(host.threads[1].waits, 1, "quit joins the controller before releasing owners")
+  service:shutdown()
+  Assert.equal(host.threads[1].waits, 1, "repeated shutdown joins nothing again")
+end
+
 function T.selection_answer_caches_the_controller_generation_token()
   local Service = requireService()
   local host = newChannelHost()
@@ -492,13 +510,20 @@ function T.pushed_request_completion_lands_in_the_matching_cached_observation()
   local host = newChannelHost()
   local service = assert(Service.new({ thread = host }))
   local epoch = assert(service:select({ versionId = "heartgold", development = true }))
+  SnapshotBootFixture.installBoot(service, epoch)
   local first = assert(service:request(epoch, { requestKind = "milestone", name = "bootstrap", urgency = "required" }))
   local second =
     assert(service:request(epoch, { requestKind = "milestone", name = "field-planning", urgency = "required" }))
   service:update()
   local pending, _ = service:observe(epoch, { requestKind = "milestone", name = "bootstrap" })
   Assert.isNil(pending, "an unanswered request observes no readiness")
-  service:injectReply({ op = "request-result", epoch = epoch, requestId = first, state = "ready" })
+  service:injectReply({
+    op = "request-result",
+    epoch = epoch,
+    requestId = first,
+    state = "ready",
+    requiredSequence = 1,
+  })
   service:update()
   local ready, failure = service:observe(epoch, { requestKind = "milestone", name = "bootstrap" })
   Assert.isTrue(ready, "the pushed ready event lands in the matching cached observation")
@@ -510,6 +535,7 @@ function T.pushed_request_completion_lands_in_the_matching_cached_observation()
     epoch = epoch,
     requestId = second,
     state = "failed",
+    requiredSequence = 1,
     errorMessage = "background production failed",
   })
   service:update()
@@ -586,6 +612,7 @@ function T.selection_generation_comes_only_from_the_selection_answer()
   local host = newChannelHost()
   local service = assert(Service.new({ thread = host }))
   local epoch = assert(service:select({ versionId = "heartgold", development = true }))
+  SnapshotBootFixture.installBoot(service, epoch)
   service:request(epoch, { requestKind = "milestone", name = "bootstrap", urgency = "required" })
   service:update()
   service:injectReply({ op = "select-result", epoch = epoch, ok = true, generationId = "g4:test:token" })
@@ -596,6 +623,7 @@ function T.selection_generation_comes_only_from_the_selection_answer()
     epoch = epoch,
     requestId = 1,
     state = "ready",
+    requiredSequence = 1,
     generationId = "g4:test:rotated",
   })
   service:update()
@@ -615,7 +643,13 @@ function T.stale_pushed_results_never_enter_a_new_selection()
   local second = assert(service:select({ versionId = "heartgold", development = true }))
   service:injectReply({ op = "select-result", epoch = second, ok = true, generationId = "g4:test:second" })
   service:update()
-  service:injectReply({ op = "request-result", epoch = first, requestId = firstRequest, state = "ready" })
+  service:injectReply({
+    op = "request-result",
+    epoch = first,
+    requestId = firstRequest,
+    state = "ready",
+    requiredSequence = 1,
+  })
   service:injectReply({ op = "barrier-result", epoch = first, barrierId = firstBarrier, kind = "retire" })
   service:injectReply({ op = "select-result", epoch = first, ok = true, generationId = "g4:test:late" })
   service:update()
@@ -743,6 +777,7 @@ function T.scene_demands_dedupe_by_key_and_epoch_with_urgency_promotion()
   local service = assert(Service.new({ thread = host }))
   local provisioner = DerivedAssetProvisioner.new({ versionId = "heartgold", service = service })
   local epoch = assert(provisioner.epoch, "selection borrows an epoch")
+  SnapshotBootFixture.installBoot(service, epoch)
   local gameHost = provisioner:gameHost()
   Assert.isTrue(type(gameHost.requestBattleScene) == "function", "the selected-game host demands its battle scene")
   local day = "general/grass/day"
@@ -785,7 +820,13 @@ function T.scene_demands_dedupe_by_key_and_epoch_with_urgency_promotion()
     "the night demand registers its selector identity"
   )
   Assert.isTrue(dayId ~= nightId, "different scene keys never share a request identity")
-  service:injectReply({ op = "request-result", epoch = epoch, requestId = dayId, state = "ready" })
+  service:injectReply({
+    op = "request-result",
+    epoch = epoch,
+    requestId = dayId,
+    state = "ready",
+    requiredSequence = 1,
+  })
   service:update()
   local ready, failure = gameHost.requestBattleScene(day, "required")
   Assert.isTrue(ready, "the pushed ready event lands in the matching scene observation")
@@ -813,6 +854,7 @@ function T.scene_failure_and_stale_epoch_never_read_ready()
   local service = assert(Service.new({ thread = host }))
   local provisioner = DerivedAssetProvisioner.new({ versionId = "heartgold", service = service })
   local firstEpoch = assert(provisioner.epoch, "selection borrows an epoch")
+  SnapshotBootFixture.installBoot(service, firstEpoch)
   local gameHost = provisioner:gameHost()
   Assert.isTrue(type(gameHost.requestBattleScene) == "function", "the selected-game host demands its battle scene")
   local key = "city/sand/night"
@@ -826,6 +868,7 @@ function T.scene_failure_and_stale_epoch_never_read_ready()
     epoch = firstEpoch,
     requestId = id,
     state = "failed",
+    requiredSequence = 1,
     errorMessage = "probe source read failed",
   })
   service:update()
@@ -843,7 +886,13 @@ function T.scene_failure_and_stale_epoch_never_read_ready()
   local freshPending, freshErr = freshHost.requestBattleScene(key, "required")
   Assert.isNil(freshPending, "the reselected scene starts pending")
   Assert.isNil(freshErr, "the reselected scene starts without failure")
-  service:injectReply({ op = "request-result", epoch = firstEpoch, requestId = id, state = "ready" })
+  service:injectReply({
+    op = "request-result",
+    epoch = firstEpoch,
+    requestId = id,
+    state = "ready",
+    requiredSequence = 1,
+  })
   service:update()
   local staleReady, staleErr = freshHost.requestBattleScene(key, "required")
   Assert.isNil(staleReady, "a retired-epoch ready never satisfies the new selection")
@@ -865,6 +914,7 @@ function T.selective_battle_leaf_demands_route_by_exact_selector()
   local service = assert(Service.new({ thread = host }))
   local provisioner = DerivedAssetProvisioner.new({ versionId = "heartgold", service = service })
   local epoch = assert(provisioner.epoch, "the selection borrows an epoch")
+  SnapshotBootFixture.installBoot(service, epoch)
   local gameHost = provisioner:gameHost()
   Assert.isTrue(
     type(gameHost.requestBattleTrainerPicture) == "function",
@@ -981,7 +1031,13 @@ function T.selective_battle_leaf_demands_route_by_exact_selector()
   )
   Assert.equal(ballCommands, 1, "one ball selector leaves exactly one worker request")
   Assert.equal(evolutionCommands, 1, "evolution leaves exactly one worker request")
-  service:injectReply({ op = "request-result", epoch = epoch, requestId = firstId, state = "ready" })
+  service:injectReply({
+    op = "request-result",
+    epoch = epoch,
+    requestId = firstId,
+    state = "ready",
+    requiredSequence = 1,
+  })
   service:update()
   local ready, failure = gameHost.requestBattleTrainerPicture("front:YOUNGSTER", "required")
   Assert.isTrue(ready, "the pushed ready event lands in the matching trainer observation")
@@ -1001,6 +1057,7 @@ function T.missing_selected_audio_bank_fails_instead_of_staying_silent()
   local service = assert(Service.new({ thread = host }))
   local provisioner = DerivedAssetProvisioner.new({ versionId = "heartgold", service = service })
   local epoch = assert(provisioner.epoch, "the selection borrows an epoch")
+  SnapshotBootFixture.installBoot(service, epoch)
   local gameHost = provisioner:gameHost()
   local pending, pendingErr = gameHost.requestAudioBank(999, "required")
   Assert.isNil(pending, "an unbuilt bank observes no readiness")
@@ -1017,6 +1074,7 @@ function T.missing_selected_audio_bank_fails_instead_of_staying_silent()
     epoch = epoch,
     requestId = id,
     state = "failed",
+    requiredSequence = 1,
     errorMessage = "probe bank read failed",
   })
   service:update()
@@ -1306,6 +1364,906 @@ function T.rejected_offer_fails_the_boot_gate_permanently()
   service:update()
   local foreign, __ = service:bootSourceStatus(epoch)
   Assert.equal(foreign, "failed", "a foreign-epoch answer touches no live state")
+  service:shutdown()
+end
+
+-- Complete and partial v2 snapshots enter through the real archive reader and
+-- production service installation. A complete candidate is independent of its
+-- physical ZIP and source; partial closure resumes only missing work, malformed
+-- candidates publish nothing, and a retired generation cannot install late.
+function T.compressed_snapshot_recovery_preserves_generation_and_resume_boundaries()
+  local Service = requireService()
+  local CacheArchive = require("romdump.src.build.CacheArchive")
+  local identity = SnapshotBootFixture.identity("heartgold")
+  local root = "compressed-recovery-probe"
+  local scenePath = "data/generated/field/30/scene.lua"
+  local imagePath = "assets/generated/field/30/atlas.g4im"
+  local sceneText = string.rep("return { offline = true }\n", 64)
+  local scene = CompressedCacheFixture.blob(identity, scenePath, sceneText, 8)
+  local image = CompressedCacheFixture.blob(identity, imagePath, "PNGDATA", 0)
+  local function cut(sequence, complete, entries)
+    return CompressedCacheFixture.cut(identity, sequence, entries, {
+      complete = complete,
+      milestones = complete and { "bootstrap", "field-runtime" } or { "bootstrap" },
+      artifacts = {
+        {
+          kind = "map",
+          key = "30",
+          marker = complete and "complete-ready" or "partial-ready",
+          dependencies = {},
+          ownedRoots = { "data/generated/field/30" },
+          sharedPaths = { imagePath },
+          files = { scenePath, imagePath },
+        },
+      },
+    })
+  end
+  local full = cut(7, true, { scene, image })
+  local partial = cut(3, false, { scene })
+  partial.artifacts[1].files = { scenePath }
+  partial.artifacts[1].sharedPaths = {}
+  local written = CompressedCacheFixture.write(root, full)
+  local service = assert(Service.new({ thread = newChannelHost() }))
+  local firstEpoch = assert(service:select({ versionId = "heartgold", development = true }))
+  local ok, failure = xpcall(function()
+    local candidate, openFailure = CacheArchive.open(root, identity)
+    Assert.isNil(
+      openFailure,
+      "the complete v2 candidate is accepted: " .. tostring(openFailure and openFailure.message)
+    )
+    candidate = assert(candidate, "the complete candidate exists")
+    Assert.equal(candidate.complete, true, "the complete closure fact survives hydration")
+    Assert.isTrue(love.filesystem.remove(root .. "/cache.zip"), "the physical archive is removed before installation")
+    pushInstallation(service, {
+      epoch = firstEpoch,
+      identity = identity,
+      sequence = candidate.sequence,
+      initial = true,
+      entries = candidate.entries,
+      milestones = candidate.milestones,
+      complete = candidate.complete,
+    })
+    service:update()
+    local reader = requireInstalledReader(service, firstEpoch)
+    Assert.equal(
+      reader:readData(scenePath):getString(),
+      sceneText,
+      "complete offline installation serves exact logical bytes"
+    )
+    Assert.equal(reader:resolveAsset(imagePath).method, 0, "offline STORE member stays body-backed")
+    service:update()
+    local bootCommands = {}
+    local command = service._command:pop()
+    while command ~= nil do
+      bootCommands[#bootCommands + 1] = command
+      command = service._command:pop()
+    end
+    for _, emitted in ipairs(bootCommands) do
+      Assert.isTrue(
+        emitted.op ~= "offer-source" and emitted.op ~= "check-boot-source" and emitted.op ~= "request",
+        "complete offline boot emits no source, rebuild, or missing-work request"
+      )
+    end
+
+    local otherIdentity = {}
+    for key, value in pairs(identity) do
+      otherIdentity[key] = value
+    end
+    otherIdentity.generationId = identity.generationId .. "-other"
+    partial.identity = otherIdentity
+    partial.generationId = otherIdentity.generationId
+    local secondEpoch = assert(service:select({ versionId = "heartgold", development = true }))
+    service:injectReply({
+      op = "select-result",
+      epoch = secondEpoch,
+      ok = true,
+      generationId = otherIdentity.generationId,
+    })
+    service:update()
+    CompressedCacheFixture.write(root, partial)
+    local partialCandidate, partialFailure = CacheArchive.open(root, otherIdentity)
+    Assert.isNil(partialFailure, "a partial current candidate is accepted for resume")
+    partialCandidate = assert(partialCandidate, "the partial candidate exists")
+    Assert.equal(partialCandidate.complete, false, "partial closure never claims completeness")
+    pushInstallation(service, {
+      epoch = secondEpoch,
+      identity = otherIdentity,
+      sequence = partialCandidate.sequence,
+      initial = true,
+      entries = partialCandidate.entries,
+      milestones = partialCandidate.milestones,
+      complete = false,
+    })
+    service:update()
+    local requestId = assert(
+      service:request(secondEpoch, {
+        requestKind = "milestone",
+        name = "field-runtime",
+        urgency = "required",
+      }),
+      "the missing closure is requested"
+    )
+    local staleCommand = service._command:pop()
+    while staleCommand ~= nil do
+      staleCommand = service._command:pop()
+    end
+    service:update()
+    local command = service._command:pop()
+    while command ~= nil and command.op ~= "request" do
+      command = service._command:pop()
+    end
+    Assert.notNil(command, "partial resume emits the missing work to the controller")
+    Assert.equal(command.op, "request", "resume uses the existing request protocol")
+    Assert.equal(command.requestId, requestId, "the request keeps its service identity")
+    Assert.equal(command.name, "field-runtime", "only the missing closure is demanded")
+    local secondReader = requireInstalledReader(service, secondEpoch)
+    local beforeLate = secondReader:resolveAsset(scenePath)
+
+    pushInstallation(service, {
+      epoch = firstEpoch,
+      identity = identity,
+      sequence = 8,
+      entries = { CompressedCacheFixture.blob(identity, "data/generated/field/30/late.lua", "late", 0) },
+    })
+    service:update()
+    Assert.isTrue(
+      secondReader:resolveAsset(scenePath) == beforeLate,
+      "a retired generation cannot replace the live member"
+    )
+    Assert.isNil(
+      secondReader:resolveAsset("data/generated/field/30/late.lua"),
+      "late old-epoch bytes never enter the new generation"
+    )
+    Assert.equal(secondReader:readData(scenePath):getString(), sceneText, "the live generation keeps its exact bytes")
+
+    local canonicalBytes = written.bytes
+    Assert.isTrue(love.filesystem.write(root .. "/cache.zip.bak", canonicalBytes), "a valid backup is staged")
+    Assert.isTrue(
+      love.filesystem.write(root .. "/cache.zip", canonicalBytes:sub(1, 40)),
+      "the canonical candidate is truncated"
+    )
+    local backup, backupFailure = CacheArchive.open(root, identity, "cache.zip.bak")
+    Assert.isNil(backupFailure, "the existing backup remains independently readable")
+    Assert.equal(assert(backup).sequence, 7, "backup recovery keeps the last known-good cut")
+    Assert.isNil(CacheArchive.open(root, identity), "a truncated canonical candidate is refused before publication")
+
+    local function rejectCase(name, mutate, options)
+      options = options or {}
+      local fixtureCut = cut(7, true, { scene, image })
+      if options.schema ~= nil then
+        fixtureCut.schema = options.schema
+      end
+      CompressedCacheFixture.write(root, fixtureCut, mutate)
+      if options.truncate then
+        local bytes = assert(love.filesystem.read(root .. "/cache.zip"))
+        Assert.isTrue(love.filesystem.write(root .. "/cache.zip", bytes:sub(1, 40)), "truncated candidate is written")
+      end
+      local rejected, reason = CacheArchive.open(root, options.identity or identity)
+      Assert.isNil(rejected, name .. " publishes no partial candidate")
+      Assert.notNil(reason, name .. " reports a typed rejection")
+      Assert.isTrue(
+        reason.code == "CACHE_ARCHIVE_SCHEMA_INVALID" or reason.code == "CACHE_ARCHIVE_UNREADABLE",
+        name .. " stays in the archive failure vocabulary: " .. tostring(reason.code)
+      )
+    end
+    rejectCase("stale schema", nil, { schema = "portemon-cache-zip-v1" })
+    rejectCase("truncated archive", nil, { truncate = true })
+    rejectCase("invalid path", function(index)
+      index.entries[1].path = "../escape.lua"
+    end)
+    rejectCase("invalid offset", function(index)
+      index.entries[1].localHeaderOffset = 4294967295
+    end)
+    rejectCase("invalid method", function(index)
+      index.entries[1].method = 7
+    end)
+    rejectCase("invalid logical size", function(index)
+      index.entries[1].uncompressedSize = index.entries[1].uncompressedSize + 1
+    end)
+    rejectCase("compressed body bit flip", function(_, bodies)
+      local original = assert(bodies[scenePath])
+      local changed = original:getString():sub(1, -2) .. string.char((original:getString():byte(-1) + 1) % 256)
+      bodies[scenePath] = assert(love.data.newByteData(changed))
+    end)
+    rejectCase("invalid manifest identity", function(index)
+      index.identity.generationId = identity.generationId .. "-wrong"
+    end)
+    Assert.isTrue(
+      love.filesystem.remove(root .. "/cache.zip.bak"),
+      "the valid backup is removed after the recovery checks"
+    )
+  end, debug.traceback)
+  service:shutdown()
+  SnapshotArchive.removeTree(root)
+  scene.body:release()
+  image.body:release()
+  if not ok then
+    error(failure, 0)
+  end
+end
+
+-- The generated corpus a selected epoch compiles lives in memory: the
+-- controller installs bytes (and the small completion facts) through ordered
+-- packets, and the game thread exposes one stable reader only once the
+-- installation commit has landed. These records name only the locked
+-- transport, so a service that still mirrors scalar readiness has no reader to
+-- hand out.
+
+local hostLove = assert(rawget(_G, "love"), "the suite runs under the host runtime")
+
+local function probeIdentity()
+  local DerivedCacheState = require("romdump.src.DerivedCacheState")
+  return assert(DerivedCacheState.currentForSelection({
+    versionId = "heartgold",
+    romSha1 = string.rep("a", 40),
+    producerId = "r7",
+  }))
+end
+
+local function residentEntry(identity, path, text)
+  local packed = require("libs.storage.src.ResidentCache").pack(
+    assert(hostLove.data.newByteData(text), "the probe needs a real Data buffer"),
+    path
+  )
+  return {
+    path = path,
+    body = packed.body,
+    size = packed.size,
+    method = packed.method,
+    unsignedCrc32 = packed.unsignedCrc32,
+    compressedSha256 = packed.compressedSha256,
+    sourceId = "base:" .. identity.generationId,
+    contentId = identity.generationId .. "\0" .. path,
+  }
+end
+
+-- One installation sequence as the controller publishes it: private begin,
+-- bounded entry parts, then the commit carrying only the small semantic facts.
+pushInstallation = function(service, spec)
+  service:injectReply({
+    op = "cache-install-begin",
+    epoch = spec.epoch,
+    generationId = spec.identity.generationId,
+    sequence = spec.sequence,
+    initial = spec.initial == true,
+    identity = spec.identity,
+    entryCount = #spec.entries,
+  })
+  local part, index = 1, 1
+  while index <= #spec.entries do
+    local slice = {}
+    for position = index, math.min(index + 127, #spec.entries) do
+      slice[#slice + 1] = spec.entries[position]
+    end
+    service:injectReply({
+      op = "cache-install-entries",
+      epoch = spec.epoch,
+      generationId = spec.identity.generationId,
+      sequence = spec.sequence,
+      part = part,
+      entries = slice,
+    })
+    index = index + #slice
+    part = part + 1
+  end
+  service:injectReply({
+    op = "cache-install-commit",
+    epoch = spec.epoch,
+    generationId = spec.identity.generationId,
+    sequence = spec.sequence,
+    milestones = spec.milestones or {},
+    firstPlay = spec.firstPlay == true,
+    complete = spec.complete == true,
+  })
+end
+
+requireInstalledReader = function(service, epoch)
+  Assert.isTrue(
+    type(service.getCacheFs) == "function",
+    "the service hands out no installed generated reader, so gameplay reads physical generated files"
+  )
+  local reader = service:getCacheFs(epoch)
+  Assert.notNil(reader, "an installed epoch exposes one stable generated reader")
+  Assert.isTrue(service:getCacheFs(epoch) == reader, "the epoch's reader is one stable view across frames")
+  return reader
+end
+
+-- A bounded wait on a real channel: a missing packet must fail the record
+-- instead of parking the whole run.
+local function awaitValue(channel, seconds)
+  local deadline = hostLove.timer.getTime() + (seconds or 10)
+  while hostLove.timer.getTime() < deadline do
+    local value = channel:pop()
+    if value ~= nil then
+      return value
+    end
+    hostLove.timer.sleep(0.002)
+  end
+  return nil
+end
+
+-- Stop a test-owned Lua state without ever joining it unconditionally: a
+-- publisher parked on its gate would otherwise park the run with it.
+local function stopThread(thread)
+  for _ = 1, 400 do
+    if not thread:isRunning() then
+      return
+    end
+    hostLove.timer.sleep(0.005)
+  end
+  thread:kill("the recording publisher did not stop")
+  thread:wait()
+end
+
+-- A terminal observation carries the sequence whose bytes it vouches for.
+-- Until that sequence is installed the game thread observes nothing, and once
+-- it is installed the reader lends the very buffers the controller published.
+function T.an_observation_waits_for_installed_bytes_and_the_reader_shares_them()
+  local Service = requireService()
+  local host = newChannelHost()
+  local service = assert(Service.new({ thread = host }))
+  local epoch = assert(service:select({ versionId = "heartgold", development = true }))
+  local identity = probeIdentity()
+  local scene = residentEntry(identity, "data/generated/field/30/scene.lua", "return { mapId = 30 }\n")
+  local atlas = residentEntry(identity, "assets/generated/field/30/atlas.g4im", "PNGDATA")
+  local requestId =
+    assert(service:request(epoch, { requestKind = "milestone", name = "bootstrap", urgency = "required" }))
+  service:update()
+
+  -- The controller's terminal answer for the second publication arrives before
+  -- the bytes it refers to have been installed on this thread.
+  service:injectReply({
+    op = "request-result",
+    epoch = epoch,
+    requestId = requestId,
+    state = "ready",
+    requiredSequence = 2,
+  })
+  pushInstallation(service, {
+    epoch = epoch,
+    identity = identity,
+    sequence = 1,
+    initial = true,
+    entries = { scene },
+    milestones = { "bootstrap" },
+  })
+  service:update()
+  local early = service:observe(epoch, { requestKind = "milestone", name = "bootstrap" })
+  Assert.isNil(early, "a terminal observation never outruns the bytes it requires")
+
+  -- The installation the observation waited for: one more entry, and the fact
+  -- that first play is now recorded for that same captured sequence.
+  pushInstallation(service, {
+    epoch = epoch,
+    identity = identity,
+    sequence = 2,
+    entries = { atlas },
+    milestones = { "bootstrap" },
+    firstPlay = true,
+  })
+  service:update()
+  local ready = service:observe(epoch, { requestKind = "milestone", name = "bootstrap" })
+  Assert.isTrue(ready, "the buffered observation lands once its sequence is installed")
+
+  local reader = requireInstalledReader(service, epoch)
+  local borrowed = assert(reader:readData(atlas.path), "the installed reader lends the freshly installed bytes")
+  Assert.isTrue(borrowed == atlas.body, "the reader lends the published buffer rather than a serialized copy")
+  Assert.equal(borrowed:getString(), "PNGDATA", "the lent buffer carries the committed payload")
+  local resolved = assert(reader:resolveAsset(scene.path), "the installed reader resolves the earlier entry")
+  Assert.equal(resolved.size, scene.size, "the resolved reference reports the payload size")
+  Assert.isTrue(reader:resolveAsset(scene.path).body == scene.body, "earlier entries keep lending their own bodies")
+
+  local identitySeen = service:cacheIdentity(epoch)
+  Assert.notNil(identitySeen, "the installed epoch exposes its full cache identity")
+  Assert.deepEqual(identitySeen, identity, "the installed identity is the controller's generation identity")
+  Assert.isTrue(service:firstPlayReady(epoch), "first play is only reported after its captured closure installed")
+  local duplicated = service:recordFirstPlay(epoch)
+  Assert.isTrue(duplicated ~= false, "recording an already recorded first play stays a no-op")
+  service:retire(epoch)
+  Assert.isNil(service:getCacheFs(epoch), "a retired epoch hands out no reader")
+  Assert.isNil(service:cacheIdentity(epoch), "a retired epoch exposes no identity")
+  Assert.equal(borrowed:getString(), "PNGDATA", "blocks a consumer already borrowed stay readable after retirement")
+  service:shutdown()
+end
+
+-- A terminal observation is a protocol fact: it names the installation
+-- sequence whose bytes and facts it attests. One that omits the sequence can
+-- never stand in for an installed stream, so it is a protocol violation
+-- instead of an instantly exposed readiness.
+function T.a_terminal_observation_without_its_sequence_is_a_protocol_violation()
+  local Service = requireService()
+  local service = assert(Service.new({ thread = newChannelHost() }))
+  local epoch = assert(service:select({ versionId = "heartgold", development = true }))
+  SnapshotBootFixture.installBoot(service, epoch)
+  local requestId = assert(service:request(epoch, {
+    requestKind = "milestone",
+    name = "bootstrap",
+    urgency = "required",
+  }))
+  service:update()
+  service:injectReply({ op = "request-result", epoch = epoch, requestId = requestId, state = "ready" })
+  Assert.throws(function()
+    service:update()
+  end, "a terminal observation without its installation sequence is a protocol violation")
+  service:shutdown()
+end
+
+-- A sequence is a stream position, not a count of entries: a fresh empty
+-- installation establishes sequence 1 with no payload at all, and a hydrated
+-- snapshot may open the stream at any later sequence and continue from there.
+-- A zero-file job settles through its completion fact alone, and a gap is a
+-- protocol violation rather than a miss.
+function T.installation_sequences_open_empty_or_from_a_hydrated_snapshot()
+  local Service = requireService()
+  local identity = probeIdentity()
+  local empty = assert(Service.new({ thread = newChannelHost() }))
+  local emptyEpoch = assert(empty:select({ versionId = "heartgold", development = true }))
+  local emptyRequest = assert(empty:request(emptyEpoch, {
+    requestKind = "milestone",
+    name = "bootstrap",
+    urgency = "required",
+  }))
+  empty:update()
+  empty:injectReply({
+    op = "request-result",
+    epoch = emptyEpoch,
+    requestId = emptyRequest,
+    state = "ready",
+    requiredSequence = 1,
+  })
+  pushInstallation(empty, {
+    epoch = emptyEpoch,
+    identity = identity,
+    sequence = 1,
+    initial = true,
+    entries = {},
+    milestones = { "bootstrap" },
+  })
+  empty:update()
+  Assert.isTrue(
+    empty:observe(emptyEpoch, { requestKind = "milestone", name = "bootstrap" }),
+    "a job with no payload settles through its completion fact"
+  )
+  local emptyReader = requireInstalledReader(empty, emptyEpoch)
+  Assert.isNil(
+    emptyReader:resolveAsset("data/generated/field/30/scene.lua"),
+    "an empty installation exposes an empty store, not a missing reader"
+  )
+  empty:shutdown()
+
+  -- A second selection starts from a snapshot this process did not write.
+  local reloaded = assert(Service.new({ thread = newChannelHost() }))
+  local epoch = assert(reloaded:select({ versionId = "heartgold", development = true }))
+  local scene = residentEntry(identity, "data/generated/field/40/scene.lua", "hydrated")
+  local requestId = assert(reloaded:request(epoch, {
+    requestKind = "milestone",
+    name = "bootstrap",
+    urgency = "required",
+  }))
+  reloaded:update()
+  pushInstallation(reloaded, {
+    epoch = epoch,
+    identity = identity,
+    sequence = 42,
+    initial = true,
+    entries = { scene },
+    milestones = { "bootstrap" },
+  })
+  reloaded:update()
+  Assert.isTrue(
+    reloaded:observe(epoch, { requestKind = "milestone", name = "bootstrap" }),
+    "a hydrated snapshot's own sequence satisfies the observations it captured"
+  )
+  local reader = requireInstalledReader(reloaded, epoch)
+  Assert.equal(reader:readData(scene.path):getString(), "hydrated", "the hydrated payload is readable in place")
+  local resumed = residentEntry(identity, "data/generated/field/40/actors.lua", "compiled")
+  reloaded:injectReply({
+    op = "request-result",
+    epoch = epoch,
+    requestId = requestId,
+    state = "ready",
+    requiredSequence = 43,
+  })
+  pushInstallation(reloaded, {
+    epoch = epoch,
+    identity = identity,
+    sequence = 43,
+    entries = { resumed },
+    milestones = { "bootstrap" },
+  })
+  reloaded:update()
+  Assert.equal(
+    reader:readData(resumed.path):getString(),
+    "compiled",
+    "the stream continues at the hydrated sequence instead of restarting"
+  )
+
+  pushInstallation(reloaded, {
+    epoch = epoch,
+    identity = identity,
+    sequence = 45,
+    entries = {},
+  })
+  Assert.throws(function()
+    reloaded:update()
+  end, "an out-of-order installation sequence is a protocol violation, not an ordinary miss")
+  reloaded:shutdown()
+end
+
+-- The installation stream is a protocol, not a hint: an identical replay of an
+-- already installed part changes nothing, while a differently addressed part
+-- with the same identity is a programming error instead of a silent overwrite.
+function T.a_duplicate_part_must_match_the_installed_bytes()
+  local Service = requireService()
+  local service = assert(Service.new({ thread = newChannelHost() }))
+  local epoch = assert(service:select({ versionId = "heartgold", development = true }))
+  local identity = probeIdentity()
+  local scene = residentEntry(identity, "data/generated/field/30/scene.lua", "stable")
+  pushInstallation(service, {
+    epoch = epoch,
+    identity = identity,
+    sequence = 1,
+    initial = true,
+    entries = { scene },
+  })
+  service:update()
+  local reader = requireInstalledReader(service, epoch)
+  local stable = assert(reader:resolveAsset(scene.path), "the installed entry resolves")
+
+  service:injectReply({
+    op = "cache-install-entries",
+    epoch = epoch,
+    generationId = identity.generationId,
+    sequence = 1,
+    part = 1,
+    entries = { scene },
+  })
+  service:update()
+  Assert.isTrue(reader:resolveAsset(scene.path) == stable, "an identical part replay leaves the reader alone")
+
+  local shadow = residentEntry(identity, scene.path, "shadow")
+  service:injectReply({
+    op = "cache-install-entries",
+    epoch = epoch,
+    generationId = identity.generationId,
+    sequence = 1,
+    part = 1,
+    entries = { shadow },
+  })
+  Assert.throws(function()
+    service:update()
+  end, "a duplicate part with different bytes under one content identity is a protocol violation")
+  service:shutdown()
+end
+
+-- A whole installation stream replayed for a sequence that is already
+-- committed is a no-op when it names the same identity, and a protocol error
+-- when it tries to name another one under that sequence.
+function T.a_replayed_committed_installation_is_a_no_op()
+  local Service = requireService()
+  local identity = probeIdentity()
+  local service = assert(Service.new({ thread = newChannelHost() }))
+  local epoch = assert(service:select({ versionId = "heartgold", development = true }))
+  local scene = residentEntry(identity, "data/generated/field/30/scene.lua", "stable")
+  pushInstallation(service, {
+    epoch = epoch,
+    identity = identity,
+    sequence = 1,
+    initial = true,
+    entries = { scene },
+    milestones = { "bootstrap" },
+  })
+  service:update()
+  local reader = requireInstalledReader(service, epoch)
+  local committed = assert(reader:resolveAsset(scene.path), "the installed entry resolves")
+
+  pushInstallation(service, {
+    epoch = epoch,
+    identity = identity,
+    sequence = 1,
+    initial = true,
+    entries = { scene },
+    milestones = { "bootstrap" },
+  })
+  service:update()
+  Assert.isTrue(reader:resolveAsset(scene.path) == committed, "a replayed committed stream changes nothing")
+
+  local other = {}
+  for field, value in pairs(identity) do
+    other[field] = value
+  end
+  other.generationId = identity.generationId .. "-other"
+  pushInstallation(service, {
+    epoch = epoch,
+    identity = other,
+    sequence = 1,
+    initial = true,
+    entries = {},
+  })
+  Assert.throws(function()
+    service:update()
+  end, "a duplicate committed sequence with another identity is a protocol violation")
+  service:shutdown()
+end
+
+-- Retiring the live epoch and selecting another must strand everything the old
+-- selection still had in flight: late bytes, late terminal facts, and late
+-- first-play facts land nowhere.
+function T.a_retired_epochs_traffic_never_reaches_the_live_view()
+  local Service = requireService()
+  local service = assert(Service.new({ thread = newChannelHost() }))
+  local identity = probeIdentity()
+  local staleEpoch = assert(service:select({ versionId = "heartgold", development = true }))
+  local scene = residentEntry(identity, "data/generated/field/30/scene.lua", "stale")
+  pushInstallation(service, {
+    epoch = staleEpoch,
+    identity = identity,
+    sequence = 1,
+    initial = true,
+    entries = { scene },
+  })
+  service:update()
+  requireInstalledReader(service, staleEpoch)
+
+  service:retire(staleEpoch)
+  local liveEpoch = assert(service:select({ versionId = "heartgold", development = true }))
+  service:update()
+  pushInstallation(service, {
+    epoch = staleEpoch,
+    identity = identity,
+    sequence = 2,
+    entries = { residentEntry(identity, "data/generated/field/30/late.lua", "late") },
+    firstPlay = true,
+  })
+  service:injectReply({
+    op = "request-result",
+    epoch = staleEpoch,
+    requestId = 1,
+    state = "ready",
+    requiredSequence = 2,
+  })
+  service:update()
+  Assert.isNil(service:getCacheFs(liveEpoch), "a retired epoch's installation publishes no live reader")
+  Assert.isNil(service:cacheIdentity(liveEpoch), "a retired epoch's installation publishes no live identity")
+  Assert.isFalse(service:firstPlayReady(liveEpoch), "a stale first-play fact cannot become the live epoch's fact")
+
+  local current = residentEntry(identity, "data/generated/field/31/scene.lua", "current")
+  pushInstallation(service, {
+    epoch = liveEpoch,
+    identity = identity,
+    sequence = 1,
+    initial = true,
+    entries = { current },
+  })
+  service:update()
+  local live = requireInstalledReader(service, liveEpoch)
+  Assert.equal(live:readData(current.path):getString(), "current", "the live epoch installs its own bytes")
+  Assert.isNil(
+    live:readData("data/generated/field/30/late.lua"),
+    "the retired epoch's payload never enters the live epoch's store"
+  )
+  service:shutdown()
+end
+
+-- A publisher in another Lua state hands its packets over through real thread
+-- channels while this thread is already trying to observe readiness: a partial
+-- installation stays invisible until the part it was waiting for arrives, and
+-- the bytes cross by reference rather than as a serialized copy.
+local PUBLISHER_THREAD = [[
+local data = (rawget(_G, "love") and love.data) or require("love.data")
+local ResidentCache = require("libs.storage.src.ResidentCache")
+local reply, arrived, gate, hold, spec = ...
+local function entry(row)
+  local packed = ResidentCache.pack(assert(data.newByteData(row.text)), row.path)
+  return {
+    path = row.path,
+    body = packed.body,
+    size = packed.size,
+    method = packed.method,
+    unsignedCrc32 = packed.unsignedCrc32,
+    compressedSha256 = packed.compressedSha256,
+    sourceId = spec.sourceId,
+    contentId = spec.contentIdPrefix .. row.path,
+  }
+end
+for _, row in ipairs(spec.head) do
+  reply:push(row)
+end
+for _, row in ipairs(spec.headEntries) do
+  reply:push({ op = "cache-install-entries", epoch = spec.epoch, generationId = spec.generationId,
+    sequence = spec.sequence, part = row.part, entries = { entry(row) } })
+end
+arrived:push("head")
+gate:demand()
+for _, row in ipairs(spec.tailEntries) do
+  reply:push({ op = "cache-install-entries", epoch = spec.epoch, generationId = spec.generationId,
+    sequence = spec.sequence, part = row.part, entries = { entry(row) } })
+end
+reply:push({ op = "cache-install-commit", epoch = spec.epoch, generationId = spec.generationId,
+  sequence = spec.sequence, milestones = spec.milestones, firstPlay = false, complete = false })
+arrived:push("tail")
+hold:demand()
+]]
+
+function T.a_real_thread_installs_every_part_before_readiness_is_observed()
+  local Service = requireService()
+  local host = assert(hostLove.thread, "the scenario needs real thread channels")
+  local command = assert(host.newChannel())
+  local reply = assert(host.newChannel())
+  -- The controller itself is not the subject here; its channel endpoints are
+  -- real so a second Lua state can install the packets it would send.
+  local idleController = { alive = true }
+  function idleController:start()
+    return true
+  end
+  function idleController:wait()
+    return true
+  end
+  function idleController:isRunning()
+    return self.alive
+  end
+  function idleController:getError()
+    return nil
+  end
+  local minted = 0
+  local service = assert(Service.new({
+    thread = {
+      newChannel = function()
+        minted = minted + 1
+        if minted == 1 then
+          return command
+        end
+        return reply
+      end,
+      newThread = function()
+        return idleController
+      end,
+    },
+  }))
+  local arrived = assert(host.newChannel())
+  local gate = assert(host.newChannel())
+  local hold = assert(host.newChannel())
+  local identity = probeIdentity()
+  local epoch = assert(service:select({ versionId = "heartgold", development = true }))
+  local requestId =
+    assert(service:request(epoch, { requestKind = "milestone", name = "bootstrap", urgency = "required" }))
+  service:update()
+
+  local thread = assert(host.newThread(PUBLISHER_THREAD))
+  local started, startError = pcall(function()
+    thread:start(reply, arrived, gate, hold, {
+      epoch = epoch,
+      generationId = identity.generationId,
+      sequence = 2,
+      sourceId = "base:" .. identity.generationId,
+      contentIdPrefix = identity.generationId .. "\0",
+      milestones = { "bootstrap" },
+      head = {
+        { op = "request-result", epoch = epoch, requestId = requestId, state = "ready", requiredSequence = 2 },
+        {
+          op = "cache-install-begin",
+          epoch = epoch,
+          generationId = identity.generationId,
+          sequence = 2,
+          initial = true,
+          identity = identity,
+          entryCount = 2,
+        },
+      },
+      headEntries = {
+        { part = 1, path = "data/generated/field/30/scene.lua", text = "return { mapId = 30 }\n" },
+      },
+      tailEntries = {
+        { part = 2, path = "assets/generated/field/30/atlas.g4im", text = "PNGDATA" },
+      },
+    })
+  end)
+  Assert.isTrue(started, "the publisher Lua state starts: " .. tostring(startError))
+
+  local ok, err = pcall(function()
+    Assert.equal(awaitValue(arrived, 20), "head", "the publisher sends the terminal fact and a first part")
+    service:update()
+    Assert.isNil(
+      service:observe(epoch, { requestKind = "milestone", name = "bootstrap" }),
+      "no readiness is exposed before the installation commit"
+    )
+    Assert.isNil(
+      type(service.getCacheFs) == "function" and service:getCacheFs(epoch) or nil,
+      "no reader is exposed before the installation commit"
+    )
+
+    gate:push(true)
+    Assert.equal(awaitValue(arrived, 20), "tail", "the publisher sends the remaining part and the commit")
+    service:update()
+    Assert.isTrue(
+      service:observe(epoch, { requestKind = "milestone", name = "bootstrap" }),
+      "the closure is playable once every part is installed"
+    )
+    local reader = requireInstalledReader(service, epoch)
+    local borrowed = assert(reader:readData("assets/generated/field/30/atlas.g4im"), "the installed bytes are readable")
+    Assert.equal(borrowed:getString(), "PNGDATA", "bytes published from another Lua state arrive intact")
+    Assert.isTrue(
+      reader:readData("data/generated/field/30/scene.lua") ~= nil,
+      "the earlier part's bytes are still installed"
+    )
+  end)
+  pcall(function()
+    gate:push(true)
+    hold:push(true)
+  end)
+  stopThread(thread)
+  service:shutdown()
+  if not ok then
+    error(err, 0)
+  end
+end
+
+function T.persistence_observations_are_live_epoch_scoped_and_do_not_fail_play()
+  local service = requireService().new({ thread = newChannelHost() })
+  local first = assert(service:select({ versionId = "heartgold" }))
+  service:update()
+  local identity = probeIdentity()
+  pushInstallation(service, {
+    epoch = first,
+    identity = identity,
+    sequence = 1,
+    initial = true,
+    entries = {},
+    milestones = { "bootstrap" },
+  })
+  service:update()
+  local reader = assert(service:getCacheFs(first), "the installed reader is available before any archive error")
+  service:request(first, { requestKind = "milestone", name = "bootstrap", urgency = "required" })
+  Assert.isTrue(
+    service:observe(first, { requestKind = "milestone", name = "bootstrap" }),
+    "the installed request is ready"
+  )
+  Assert.deepEqual(
+    service:persistenceStatus(first),
+    { sequence = 0, observedSequence = 0 },
+    "a selected epoch starts with no persisted snapshot"
+  )
+
+  service:injectReply({
+    op = "cache-persistence-failed",
+    epoch = first,
+    sequence = 4,
+    error = { code = "CACHE_ARCHIVE_WRITE_FAILED", message = "disk full" },
+  })
+  service:update()
+  local failed = assert(service:persistenceStatus(first))
+  Assert.equal(failed.sequence, 0, "a failed snapshot advances no durable sequence")
+  Assert.equal(failed.error.code, "CACHE_ARCHIVE_WRITE_FAILED", "the writer failure stays observable")
+  Assert.isNil(service._failure, "an archive failure never becomes a controller failure")
+  Assert.notNil(service:getCacheFs(first), "the failed persistence report leaves the installed reader available")
+  Assert.isTrue(service:getCacheFs(first) == reader, "the persistence report preserves the reader identity")
+  Assert.isTrue(
+    service:observe(first, { requestKind = "milestone", name = "bootstrap" }),
+    "the persistence report leaves request readiness intact"
+  )
+
+  service:injectReply({ op = "cache-persistence-succeeded", epoch = first - 1, sequence = 5 })
+  service:injectReply({ op = "cache-persistence-succeeded", epoch = first, sequence = 3 })
+  service:update()
+  Assert.notNil(service:persistenceStatus(first).error, "an older success cannot clear a newer failure")
+
+  service:injectReply({ op = "cache-persistence-succeeded", epoch = first, sequence = 4 })
+  service:update()
+  local recovered = assert(service:persistenceStatus(first))
+  Assert.equal(recovered.sequence, 4, "a successful acknowledgement advances durability")
+  Assert.isNil(recovered.error, "a later successful write clears the failure")
+
+  local second = assert(service:select({ versionId = "soulsilver" }))
+  service:update()
+  service:injectReply({
+    op = "cache-persistence-failed",
+    epoch = first,
+    sequence = 6,
+    error = { message = "stale" },
+  })
+  service:update()
+  Assert.isNil(service:persistenceStatus(first), "a retired selection exposes no status")
+  Assert.equal(assert(service:persistenceStatus(second)).sequence, 0, "old reports cannot alter the new selection")
   service:shutdown()
 end
 

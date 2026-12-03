@@ -17,7 +17,7 @@ local Assert = require("tests.support.Assert")
 local AcceptanceHarness = require("tests.acceptance.support.AcceptanceHarness")
 local NavigationFacts = require("tests.rom.support.NavigationFacts")
 local OpeningLifecycle = require("tests.acceptance.support.OpeningLifecycle")
-local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local FieldRuntime = require("game.hgss.src.field.FieldRuntime")
 local BattleTask = require("libs.hgss.src.script.tasks.BattleTask")
 local BattleDataCache = require("libs.assets.src.battle.BattleDataCache")
@@ -30,6 +30,20 @@ local T = {
     capabilities = { "rom_dump", "derived_assets" },
     derivedAssets = {
       "field-runtime",
+      "audio-bank:721",
+      "mon-portrait-page:30",
+      "mon-portrait-page:34",
+      "mon-icon-page:0",
+      "audio-bank:720",
+      "audio-bank:702",
+      "audio-bank:709",
+      -- BANK_SE_BATTLE voices the battle sound effects; the CHIKORITA lead
+      -- cries through its own bank.
+      "audio-bank:751",
+      "audio-bank:152",
+      "mon-summary:global",
+      "message-bank:203",
+      "message-bank:545",
       "map-data:31",
       "map-data:33",
       "map-data:34",
@@ -50,6 +64,8 @@ local T = {
       "trainers:global",
       "encounters:global",
       "battle-presentation:global",
+      "battle-scene:building_1/building/day",
+      "battle-scene:general/grass/day",
       -- The presented battles strike with TACKLE through the live
       -- native-effect cue, so the cue's selected program must be
       -- staged from the verified dump instead of wedging pending.
@@ -92,9 +108,17 @@ local T = {
       -- backpic and the lead ball behind every leg. Foe fronts and the
       -- evolution bundle extend this list exactly as journeys name them.
       "battle-trainer-picture:back-PKMN_TRAINER_ETHAN",
+      -- The catching lesson's friend fights with the player's opposite
+      -- backpic.
+      "battle-trainer-picture:back-PKMN_TRAINER_LYRA",
       "battle-trainer-picture:front-RIVAL",
       "battle-ball:POKE_BALL",
       "battle-evolution:global",
+      -- The field starts the encounter track on its transition tick: the wild
+      -- and ordinary-trainer tracks share one source bank, the rival track
+      -- lives in the next one.
+      "audio-bank:720",
+      "audio-bank:721",
     },
     tags = { "field", "battle" },
   },
@@ -372,6 +396,8 @@ local function uploadCapableGraphics()
   function graphics.newImage(source)
     local handle = {}
     function handle.setFilter(...) end
+    function handle.setWrap(...) end
+    function handle.release() end
     -- Staged ImageData carries its exact extents, so the owned handle
     -- answers them verbatim for UV math; a foreign payload keeps a
     -- degenerate but well-formed size instead of failing the draw.
@@ -407,8 +433,33 @@ local function uploadCapableGraphics()
   return graphics
 end
 
-local function scriptedPool()
+local function scriptedPool(cacheFs)
   local pool = {}
+  local paths = {}
+  local nextToken = 0
+  local queue = {}
+  function queue:request(_, path)
+    nextToken = nextToken + 1
+    paths[nextToken] = path
+    return nextToken
+  end
+  function queue:poll()
+    return "ready"
+  end
+  function queue:takeSource(token)
+    local bytes = assert(cacheFs:read(assert(paths[token])), "fixture source is staged")
+    local value = assert(love.data.newByteData(bytes))
+    return {
+      value = value,
+      release = function()
+        value:release()
+      end,
+    }
+  end
+  function queue:cancel() end
+  function pool:preparation()
+    return { queue = queue }
+  end
   function pool:request(_, _, _)
     return 1
   end
@@ -429,13 +480,20 @@ end
 ---@return table envelope live field-local presented-battle envelope
 ---@return integer binding token-guarded factory binding identity
 ---@return table doubles recording host boundaries behind the envelope
+---@param bankId integer retained bank identity under test driving
+---@return boolean ready true without touching bank files
+local function stubbedRequireBattleBankSources(_, bankId)
+  assert(type(bankId) == "number", "retained bank identities arrive as numbers")
+  return true
+end
+
 local function bindEnvelope(game, versionId, measurement, overrides)
   local doubles = { audio = recordingAudio(), windows = recordingWindows(), text = recordingText() }
   local options = {
     splRandomState = { state = 0 },
-    cacheFs = CacheFs.forVersion(versionId),
+    cacheFs = GeneratedCacheFixture.reader(versionId),
     graphics = uploadCapableGraphics(),
-    imagePool = scriptedPool(),
+    imagePool = scriptedPool(GeneratedCacheFixture.reader(versionId)),
     windows = doubles.windows,
     text = doubles.text,
     audio = doubles.audio,
@@ -447,6 +505,11 @@ local function bindEnvelope(game, versionId, measurement, overrides)
     -- is owned by the battle staging tests with a controllable host.
     -- Selected leaves answer ready because the suite stages exactly the
     -- receipts its journeys declare; nothing prefetches a family.
+    -- The retained-source seam answers ready with the bank seam: the
+    -- music gate retains pre-seeded cry banks beside the files, so a
+    -- missing closure must not fail a launch this suite stages no
+    -- files for. Retention itself rides the same staging-suite
+    -- ownership as bank files.
     derivedAssets = {
       requestAudioBank = function()
         return true
@@ -467,6 +530,17 @@ local function bindEnvelope(game, versionId, measurement, overrides)
   }
   for key, value in pairs(overrides or {}) do
     options[key] = value
+  end
+  -- Substitute the retained-source seam on the live runtime audio the
+  -- coordinator carries into launch descriptors: with no bank files
+  -- staged, retention answers ready exactly like the bank seam above.
+  local runtimeAudio = game.runtime.audio
+  if
+    type(runtimeAudio) == "table"
+    and type(runtimeAudio.requireBattleBankSources) == "function"
+    and runtimeAudio.requireBattleBankSources ~= stubbedRequireBattleBankSources
+  then
+    runtimeAudio.requireBattleBankSources = stubbedRequireBattleBankSources
   end
   local Presentation = require(PRESENTATION_OWNER)
   local envelope = Presentation.new(options)
@@ -676,7 +750,7 @@ end
 ---@param versionId string ready game version under test driving
 ---@return unknown generated rival trainer identity resolving without story state
 local function weakestRivalKey(versionId)
-  local compiled = BattleDataCache.loadTrainers(CacheFs.forVersion(versionId))
+  local compiled = BattleDataCache.loadTrainers(GeneratedCacheFixture.reader(versionId))
   assert(type(compiled) == "table" and type(compiled.trainers) == "table", "generated trainers carry records")
   local keys = {}
   for key in pairs(compiled.trainers) do
@@ -709,7 +783,7 @@ local function routeFacts(versionId)
   local RomSourcePath = require("tests.rom.support.RomSourcePath")
   local romFs, romSource = RomSourcePath.openReader(versionId)
   assert(romFs, tostring(romSource))
-  local ok, facts = pcall(NavigationFacts.discover, CacheFs.forVersion(versionId), romFs)
+  local ok, facts = pcall(NavigationFacts.discover, GeneratedCacheFixture.reader(versionId), romFs)
   romFs:close()
   romSource:release()
   if not ok then
@@ -916,6 +990,100 @@ function T.tests.scripted_launches_keep_their_result_ownership()
   harness = nil
 end
 
+-- The catching tutorial (ScrCmd_CatchingTutorial) launches through the
+-- script battle host onto the covered presented route and completes its
+-- lesson through the real screen: the lesson finger fights on the first
+-- command and opens the bag on the next, where the browser auto-plays
+-- the throw (battle_input.c BattleInput_CatchingTutorialMain). The player
+-- only acknowledges narration; menu input never reaches the lesson, and
+-- the driver never submits a decision behind the screen.
+function T.tests.catching_tutorial_completes_its_presented_lesson()
+  local harness = AcceptanceHarness.new({ versions = { AcceptanceHarness.defaultVersion() } })
+  harness:forEachVersion(function(versionId)
+    local _, game = bootFieldGame(versionId, "MAP_NEW_BARK_ELMS_LAB_1F")
+    local runtime = game.runtime
+    local envelope, binding = bindEnvelope(game, versionId, dualMeasurement("presented-tutorial:dual"))
+    local ok, failure = xpcall(function()
+      local partyCount = runtime.monService:partyCount()
+      local boxCount = runtime.monService:boxCount()
+      local balls = runtime.bagService:quantity("POKE_BALL")
+      local foeSeen = runtime.dexKnowledge:isSeen("RATTATA")
+      local money = runtime.playerData.profile.money
+      local context = { services = { battle = assert(runtime._battleHost, "the runtime composes its battle host") } }
+      local task = BattleTask.start({ kind = "tutorial", details = {} }, context)
+      local coordinator = runtime.battleCoordinator
+      local menus = {}
+      local author = nil
+      local ticks = 0
+      while coordinator._battleLaunch ~= nil and ticks < SETTLE_BUDGET do
+        local battle = coordinator:activeBattle()
+        if battle ~= nil and battle:status().phase == "failed" then
+          error("the tutorial battle failed: " .. tostring(battle:status().error), 0)
+        end
+        local screen = envelope:liveScreen()
+        if screen ~= nil then
+          local shown = screen:status()
+          Assert.isFalse(shown.mode == "failed", "the tutorial screen stays live: " .. tostring(shown.error))
+          if
+            shown.mode == "intro"
+            or shown.mode == "narration"
+            or shown.mode == "outcome"
+            or hasAwaitingNarration(screen)
+          then
+            envelope:input({ { type = "confirm" } })
+          elseif shown.mode == "command" or shown.mode == "moves" then
+            menus[shown.mode] = true
+            author = screen:view().playerTrainer
+            envelope:input({ { type = "navigate", direction = "down" }, { type = "cancel" } })
+          end
+        end
+        game:step()
+        envelope:updateFixed(TICK)
+        ticks = ticks + 1
+      end
+      Assert.isTrue(menus.command == true and menus.moves == true, "the lesson shows its command and move menus")
+      -- The player's friend fights the lesson (BattleSetup_New_Tutorial):
+      -- the opposite trainer under the staged author name.
+      local ownClass = ({ [0] = "PKMN_TRAINER_ETHAN", [1] = "PKMN_TRAINER_LYRA" })[runtime.playerData.profile.gender]
+      Assert.isTrue(type(author) == "table", "the lesson names its player-side trainer")
+      Assert.isFalse(author.classKey == ownClass, "the lesson author is the player's opposite trainer")
+      Assert.isTrue(
+        type(author.name) == "string" and author.name ~= "" and author.name ~= runtime.playerData.profile.name,
+        "the lesson author carries the staged friend name"
+      )
+      local screen = envelope:liveScreen()
+      local battle = coordinator:activeBattle()
+      local status = battle ~= nil and battle:status() or nil
+      Assert.isNil(
+        coordinator._battleLaunch,
+        "the tutorial lesson settles its presented launch; launch="
+          .. tostring(coordinator._battleLaunch and coordinator._battleLaunch.phase)
+          .. " screen="
+          .. tostring(screen and screen:status().mode)
+          .. " battle="
+          .. tostring(status and status.phase)
+          .. " request="
+          .. tostring(status and status.request and table.concat(status.request.legalChoices.kinds, ","))
+      )
+      Assert.isNil(runtime.errorText, "the tutorial returns to the field without a fault")
+      Assert.isTrue(BattleTask.poll(task, context).complete, "the tutorial completes its script task")
+      -- Source Task_TutorialBattle discards its own setup: the lesson's
+      -- party, balls, capture, and sightings never reach the player.
+      Assert.equal(runtime.monService:partyCount(), partyCount, "the lesson capture never joins the party")
+      Assert.equal(runtime.monService:boxCount(), boxCount, "the lesson capture never reaches the boxes")
+      Assert.equal(runtime.bagService:quantity("POKE_BALL"), balls, "the lesson balls never touch the bag")
+      Assert.equal(runtime.dexKnowledge:isSeen("RATTATA"), foeSeen, "the lesson foe never registers in the Pokedex")
+      Assert.equal(runtime.playerData.profile.money, money, "the lesson pays no money")
+      Assert.equal(game:renderAttempts(), 0, "the tutorial route stops before GPU rendering")
+    end, debug.traceback)
+    runtime:unbindBattlePresentation(binding)
+    game:close()
+    if not ok then
+      error(failure, 0)
+    end
+  end)
+end
+
 -- Covered entry and return wait for real readiness while music stays with
 -- its owner: cover completes before semantic leave, reveal follows actual
 -- restoration readiness, battle roles start once and survive children and
@@ -983,10 +1151,7 @@ function T.tests.covered_entry_waits_for_readiness_and_holds_music()
       -- Construction holds full cover: the entry blanket releases
       -- atomically on the accepted tick that publishes the first native
       -- battle visual, never as an alpha blend over live source frames.
-      Assert.isTrue(
-        type(cover) == "table" and cover.coefficient == 16,
-        "the battle starts under full entry cover"
-      )
+      Assert.isTrue(type(cover) == "table" and cover.coefficient == 16, "the battle starts under full entry cover")
       -- The wild role starts once and survives presentation pumping and
       -- a layout change without restarting.
       local function wildPlays()
@@ -1522,6 +1687,7 @@ function T.tests.completion_port_rejects_stale_and_replayed_results()
         hp = 0,
         maxHp = 18,
         active = true,
+        portraitSelector = "EEVEE/f0/male/plain",
       },
     },
   }
@@ -1561,6 +1727,12 @@ function T.tests.completion_port_rejects_stale_and_replayed_results()
     "a foreign launch never opens through the bound port"
   )
   Assert.isNil(port.takeCompletion(), "the unanswered decision seals nothing")
+  for _ = 1, 120 do
+    screen:updateFixed(TICK)
+    if screen._captureHandoffSettled and screen:_captureHandoffSettled() then
+      break
+    end
+  end
   screen:input({ { type = "cancel" } })
   screen:updateFixed(TICK)
   local declined = port.takeCompletion()
@@ -1585,7 +1757,7 @@ function T.tests.pending_facade_forwards_completion_through_the_live_screen()
   local CacheFs = require("libs.storage.src.CacheFs")
   local BattlePresentationCache = require("libs.assets.src.battle.BattlePresentationCache")
   local versionId = AcceptanceHarness.defaultVersion()
-  local cacheFs = CacheFs.forVersion(versionId)
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
   local manifest = BattlePresentationCache.load(cacheFs)
   Assert.isTrue(
     type(manifest) == "table" and type(manifest.scenes) == "table" and #manifest.scenes > 0,

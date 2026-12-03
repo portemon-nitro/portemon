@@ -23,6 +23,17 @@ local function fakeSelf()
         table.insert(self.calls, player)
       end,
     },
+    fieldMoveCue = {
+      calls = {},
+      cancelAll = function(self)
+        table.insert(log, "fieldMoveCue.cancelAll")
+        table.insert(self.calls, { kind = "cancelAll" })
+      end,
+      setPlayer = function(self, player)
+        table.insert(log, "fieldMoveCue.setPlayer")
+        table.insert(self.calls, { kind = "setPlayer", player = player })
+      end,
+    },
     mapsService = {
       calls = {},
       setSourceMap = function(self, sourceMap)
@@ -48,6 +59,13 @@ local function fakeSelf()
       disposes = 0,
       dispose = function(self)
         table.insert(log, "moneyBox.dispose")
+        self.disposes = self.disposes + 1
+      end,
+    },
+    pointsBox = {
+      disposes = 0,
+      dispose = function(self)
+        table.insert(log, "pointsBox.dispose")
         self.disposes = self.disposes + 1
       end,
     },
@@ -83,6 +101,7 @@ function T.tests.zone_change_establishes_complete_destination_map_context()
   Assert.equal(fake.mapSource, destination)
   Assert.equal(#fake.player.calls, 0, "onZoneChange must never replace the player facade")
   Assert.equal(fake.moneyBox.disposes, 0, "a zone change keeps the map's money window")
+  Assert.equal(fake.pointsBox.disposes, 0, "a zone change keeps the map's points window")
 end
 
 function T.tests.map_swap_retains_player_rebind_while_sharing_map_context()
@@ -95,6 +114,9 @@ function T.tests.map_swap_retains_player_rebind_while_sharing_map_context()
 
   Assert.equal(#fake.player.calls, 1, "setPlayer must be called exactly once")
   Assert.equal(fake.player.calls[1], newPlayer)
+  Assert.equal(#fake.fieldMoveCue.calls, 2, "field-move cues are cancelled and rebound exactly once")
+  Assert.deepEqual(fake.fieldMoveCue.calls[1], { kind = "cancelAll" })
+  Assert.deepEqual(fake.fieldMoveCue.calls[2], { kind = "setPlayer", player = newPlayer })
   Assert.equal(#fake.mapsService.calls, 1, "setSourceMap must be called exactly once")
   Assert.equal(fake.mapsService.calls[1], destination)
   Assert.equal(#fake.client.calls, 1, "setScriptBankId must be called exactly once")
@@ -106,8 +128,11 @@ function T.tests.map_swap_retains_player_rebind_while_sharing_map_context()
   })
   Assert.equal(fake.mapSource, destination)
   Assert.equal(fake.moneyBox.disposes, 1, "the swapped-away map's money window closes exactly once")
+  Assert.equal(fake.pointsBox.disposes, 1, "the swapped-away map's points window closes exactly once")
 
-  Assert.equal(fake.log[1], "player.setPlayer", "the player must be rebound before map-scoped collaborators")
+  Assert.equal(fake.log[1], "fieldMoveCue.cancelAll")
+  Assert.equal(fake.log[2], "fieldMoveCue.setPlayer")
+  Assert.equal(fake.log[3], "player.setPlayer", "the player must be rebound before map-scoped collaborators")
   Assert.isTrue(#fake.log >= 2, "map-scoped collaborators must be invoked after the player rebind")
 end
 

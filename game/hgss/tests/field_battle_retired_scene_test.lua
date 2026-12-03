@@ -4,7 +4,7 @@
 -- released leases on the next launch at the retired scene.
 local Assert = require("tests.support.Assert")
 local BattlePresentationCache = require("libs.assets.src.battle.BattlePresentationCache")
-local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local FieldBattlePresentation = require("game.hgss.src.field.FieldBattlePresentation")
 local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
@@ -104,14 +104,14 @@ end
 -- before publishing per-path pixel identity, like the real background
 -- worker. Sized to the largest staged battle page so frame bounds checks
 -- pass against stub pixels.
-local function stubQueue()
+local function stubQueue(cacheFs)
   local jobs = {}
   local nextJob = 0
   local queue = {}
   function queue:request(kind, path, _)
-    assert(kind == "image-derivative", "the stub queue serves image derivatives only")
+    assert(kind == "image-derivative" or kind == "source", "the stub queue serves image derivatives and sources")
     nextJob = nextJob + 1
-    jobs[nextJob] = { state = "pending", polls = 0, path = path }
+    jobs[nextJob] = { state = "pending", polls = 0, path = path, kind = kind }
     return nextJob
   end
   function queue:poll(job)
@@ -119,18 +119,22 @@ local function stubQueue()
     if record.state == "pending" then
       record.polls = record.polls + 1
       if record.polls >= 3 then
-        local pixels = string.rep("\7\11\13\255", 640 * 320)
         record.state = "ready"
-        record.payload = {
-          sourceHash = "stub-source-for-" .. record.path,
-          pixelHash = "stub-pixels-for-" .. record.path,
-          width = 640,
-          height = 320,
-          kind = "rgba8",
-          colors = 0,
-          indexData = love.data.newByteData(pixels),
-          paletteData = nil,
-        }
+        if record.kind == "source" then
+          record.data = assert(cacheFs:read(record.path), "fixture source is staged")
+        else
+          local pixels = string.rep("\7\11\13\255", 640 * 320)
+          record.payload = {
+            sourceHash = "stub-source-for-" .. record.path,
+            pixelHash = "stub-pixels-for-" .. record.path,
+            width = 640,
+            height = 320,
+            kind = "rgba8",
+            colors = 0,
+            indexData = love.data.newByteData(pixels),
+            paletteData = nil,
+          }
+        end
       end
     end
     return record.state
@@ -139,7 +143,21 @@ local function stubQueue()
     local record = assert(jobs[job], "unknown preparation token")
     assert(record.state == "ready", "preparation result is not ready")
     jobs[job] = nil
-    return record.payload
+    -- The stub worker publishes an already-classified payload, so its take
+    -- hands back the kernel lease shape the session owner returns through.
+    return { value = { kind = record.kind, payload = record.payload } }
+  end
+  function queue:takeSource(job)
+    local record = assert(jobs[job], "unknown preparation token")
+    assert(record.state == "ready" and record.kind == "source", "source result is not ready")
+    jobs[job] = nil
+    local value = assert(love.data.newByteData(record.data))
+    return {
+      value = value,
+      release = function()
+        value:release()
+      end,
+    }
   end
   function queue:cancel(job)
     assert(jobs[job], "unknown preparation token")
@@ -149,11 +167,23 @@ local function stubQueue()
   return queue
 end
 
+-- The selected decoded owner paired with the stub worker: the stub serves its
+-- already-classified payload directly, so the owner only accepts the lease the
+-- pool returns once the image is uploaded.
+local function stubDecoded()
+  return {
+    returnLease = function()
+      return true
+    end,
+    trim = function() end,
+  }
+end
+
 local function readyVersions()
   local GameVersion = require("romdump.src.source.GameVersion")
   local RomImporter = require("romdump.src.source.RomImporter")
   for _, versionId in ipairs(GameVersion.ORDER) do
-    if RomImporter.isReady(versionId) then
+    if RomImporter.isReady(versionId) and GeneratedCacheFixture.isPrepared(versionId) then
       return { versionId }
     end
   end
@@ -172,11 +202,50 @@ local function demandFor(launchId, sceneKey)
   }
 end
 
+-- Cooperative preparation settles across drives: a scene may stay pending
+-- while pooled tickets resolve, so pump until ready or terminal failure.
+-- End-state assertions below stay identical; only the removed synchronous
+-- wait is gone.
+local function pumpPrepare(services, demand)
+  local timer = love ~= nil and love.timer or nil
+  local ready, failure = nil, nil
+  for _ = 1, 1000 do
+    ready, failure = services.prepare(demand)
+    if ready ~= false then
+      return ready, failure
+    end
+    Assert.isNil(failure, "a waiting drive reports no terminal failure")
+    if timer ~= nil and timer.sleep ~= nil then
+      timer.sleep(0.001)
+    end
+  end
+  return ready, failure
+end
+
+-- Cooperative drawables resolve across drives while pooled tickets
+-- settle: pump until the handle arrives or a terminal failure names
+-- the key. End-state assertions below stay identical.
+local function pumpDrawable(services, key)
+  local timer = love ~= nil and love.timer or nil
+  local handle, failure = nil, nil
+  for _ = 1, 1000 do
+    handle, failure = services.drawable(key)
+    if handle ~= nil or failure ~= nil then
+      return handle, failure
+    end
+    if timer ~= nil and timer.sleep ~= nil then
+      timer.sleep(0.001)
+    end
+  end
+  return handle, failure
+end
+
 function T.retired_scene_layer_reacquires_before_its_next_launch()
   for _, versionId in ipairs(readyVersions()) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     local graphics = stubGraphics()
-    local pool = ImageAssetPool.new(cacheFs, { graphics = graphics, queue = stubQueue() })
+    local pool =
+      ImageAssetPool.new(cacheFs, { graphics = graphics, queue = stubQueue(cacheFs), decoded = stubDecoded() })
     local envelope = FieldBattlePresentation.new({
       cacheFs = cacheFs,
       windows = recordingWindows(),
@@ -200,8 +269,10 @@ function T.retired_scene_layer_reacquires_before_its_next_launch()
     })
     local ok, failure = xpcall(function()
       local services = envelope._services
-      Assert.isTrue(services.prepare(demandFor("first", SCENE_A)), "the first scene prepares")
-      local sceneImage = assert(services.drawable("scene:" .. SCENE_A), "the first scene image resolves")
+      local firstReady, firstFailure = pumpPrepare(services, demandFor("first", SCENE_A))
+      Assert.isTrue(firstReady, "the first scene prepares: " .. tostring(firstFailure))
+      local sceneImage, sceneFailure = pumpDrawable(services, "scene:" .. SCENE_A)
+      Assert.isTrue(sceneImage ~= nil, "the first scene image resolves: " .. tostring(sceneFailure))
       local firstLayer = assert(services.sceneLayer(), "the first launch stages its layer")
       -- Battle teardown releases the holder-owned scene image while the
       -- envelope pins keep the group; the layer drawables stay staged.
@@ -212,19 +283,23 @@ function T.retired_scene_layer_reacquires_before_its_next_launch()
       for _ = 1, 60 do
         envelope:advanceWarmup(SCENE_B, 1)
       end
-      Assert.isNil(
-        envelope._warmPinned["scene-intro:" .. SCENE_A],
-        "warmup retires the superseded scene group"
-      )
+      Assert.isNil(envelope._warmPinned["scene-intro:" .. SCENE_A], "warmup retires the superseded scene group")
       Assert.notNil(envelope._warmPinned["scene-intro:" .. SCENE_B], "warmup completes the successor group")
       -- The next launch at the retired scene re-acquires instead of
       -- drawing released leases through the stale memo.
-      Assert.isTrue(services.prepare(demandFor("second", SCENE_A)), "the retired scene prepares again")
+      local secondReady, secondFailure = pumpPrepare(services, demandFor("second", SCENE_A))
+      Assert.isTrue(secondReady, "the retired scene prepares again: " .. tostring(secondFailure))
       local secondLayer = assert(services.sceneLayer(), "the second launch stages its layer")
-      local introOk, introErr = pcall(secondLayer.introLayer.drawable.draw, secondLayer.introLayer.drawable, graphics, 0, 0)
+      local introOk, introErr =
+        pcall(secondLayer.introLayer.drawable.draw, secondLayer.introLayer.drawable, graphics, 0, 0)
       Assert.isTrue(introOk, "the re-acquired intro draws: " .. tostring(introErr))
-      local playerOk, playerErr =
-        pcall(secondLayer.terrainSprites.player.drawable.draw, secondLayer.terrainSprites.player.drawable, graphics, 0, 0)
+      local playerOk, playerErr = pcall(
+        secondLayer.terrainSprites.player.drawable.draw,
+        secondLayer.terrainSprites.player.drawable,
+        graphics,
+        0,
+        0
+      )
       Assert.isTrue(playerOk, "the re-acquired player terrain draws: " .. tostring(playerErr))
       local foeOk, foeErr =
         pcall(secondLayer.terrainSprites.foe.drawable.draw, secondLayer.terrainSprites.foe.drawable, graphics, 0, 0)

@@ -13,6 +13,8 @@ local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
 local FieldUiAssetCache = require("libs.assets.src.field.FieldUiAssetCache")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
+local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local GraphicsSmoke = require("tests.support.GraphicsSmoke")
 local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
@@ -37,33 +39,37 @@ end
 
 local POOLED_SAMPLER = { wrapX = "clamp", wrapY = "clamp", minFilter = "nearest", magFilter = "nearest" }
 
--- Private worker-readable namespace for this suite's synthetic option art.
--- Never a real game version: the pool worker resolves every image through
--- this version's love-backend root, and teardown removes only this root
--- after pool disposal, so suites never share staged bytes or touch ROM
--- derived files.
+-- Private fixture namespace for this suite's synthetic option art. Never a
+-- real game version: the art is staged into a fixture cache root and installed
+-- as one resident view, so suites never share staged bytes, never write under
+-- a game version's prepared root, and the pool worker resolves every image the
+-- way an installed epoch serves it.
 local ISOLATED_VERSION = "test-options-menu"
 
-local function ownPool(scope, pool)
+local function ownPool(scope, pool, view)
   scope:own({
     release = function()
       pcall(function()
         pool:dispose()
       end)
-      CacheFs.forVersion(ISOLATED_VERSION):removeTree("")
+      GeneratedCacheFixture.close(view)
     end,
   })
 end
 
+-- Fixture art is staged into a private fixture cache root and then installed
+-- as one resident view: the pool worker resolves every image through the same
+-- immutable references an epoch installs, and nothing is written under a game
+-- version's prepared root.
 local function optionsCache()
-  local cache = CacheFs.forVersion(ISOLATED_VERSION, FakeCache.new())
+  local staging = CacheFs.forVersion(ISOLATED_VERSION, FakeCache.new())
   local manifest = FieldUiFixture.manifest()
   FieldUiFixture.addNamingSemantics(manifest)
   FieldUiFixture.addStartMenuIconContract(manifest)
   FieldUiFixture.addOptionsContract(manifest)
-  cache:writeLua(FieldUiAssetCache.manifestPath(), manifest)
-  FieldUiFixture.writeOptionsPngs(CacheFs.forVersion(ISOLATED_VERSION))
-  return cache, manifest
+  staging:writeLua(FieldUiAssetCache.manifestPath(), manifest)
+  FieldUiFixture.writeOptionsPngs(staging)
+  return GeneratedCacheFixture.fromCache(staging), manifest
 end
 
 -- Source token text collaborators behind direct renderer construction: they
@@ -259,13 +265,15 @@ local function assertSameState(before, after, label)
   Assert.equal(after.lineWidth, before.lineWidth, label .. " restores its line width")
 end
 
-
-
 function T.tests.preparing_renderer_paints_and_returns_leases_to_baseline(scope)
   local _, Renderer = modules()
-  local cache, manifest = optionsCache()
-  local pool = ImageAssetPool.new(cache)
-  ownPool(scope, pool)
+  local view, manifest = optionsCache()
+  local cache = view.reader
+  -- The session image owner borrows the selected CPU pair: one worker and one
+  -- decoded budget for the test's lifetime, released after the pool.
+  local runtime = SelectedAssetRuntimeFixture.new(cache, scope)
+  local pool = ImageAssetPool.new(cache, { queue = runtime.preparationQueue, decoded = runtime.decoded })
+  ownPool(scope, pool, view)
   local before = pool:stats()
   local renderer = Renderer.new({
     cacheFs = cache,
@@ -310,9 +318,6 @@ function T.tests.preparing_renderer_paints_and_returns_leases_to_baseline(scope)
   Assert.equal(after.pinnedBytes, before.pinnedBytes, "disposal returns every lease to the pool")
 end
 
-
-
-
 local function drawPlan(scope, renderer, view, plan, width, height, prepaint)
   local canvas = scope:own(love.graphics.newCanvas(width, height))
   love.graphics.setCanvas(canvas)
@@ -330,9 +335,13 @@ end
 
 local function preparedPlacedPainter(scope)
   local _, Renderer = modules()
-  local cache, manifest = optionsCache()
-  local pool = ImageAssetPool.new(cache)
-  ownPool(scope, pool)
+  local view, manifest = optionsCache()
+  local cache = view.reader
+  -- The session image owner borrows the selected CPU pair: one worker and one
+  -- decoded budget for the test's lifetime, released after the pool.
+  local runtime = SelectedAssetRuntimeFixture.new(cache, scope)
+  local pool = ImageAssetPool.new(cache, { queue = runtime.preparationQueue, decoded = runtime.decoded })
+  ownPool(scope, pool, view)
   local text = recordingPlacedText()
   local window = recordingWindow()
   local renderer = Renderer.new({
@@ -418,29 +427,35 @@ local function headlessSourceView(overrides, navigateToQuit)
     end
   end
   local port = {
-    read = function()
-      return 80
+    current = function()
+      return {
+        schema = "portemon-device-preferences-v1",
+        volumePercent = 80,
+        touchMode = "tap",
+        shortcuts = "auto",
+        vibration = false,
+        gamepadLayout = "auto",
+      }
     end,
-    preview = function(_) end,
+    previewVolume = function(_) end,
     commit = function(_) end,
     restore = function() end,
   }
   local state = ScreenState.new({
     playerOptions = playerOptions,
-    volume = 80,
     preparePlayerOptions = function()
       return {
         apply = function() end,
         rollback = function() end,
       }
     end,
-    audioPreferences = port,
+    devicePreferences = port,
     applyChannelMode = function(_) end,
     effect = function(_) end,
     semantic = FieldUiFixture.optionsSourceSemantic(),
   })
   if navigateToQuit then
-    for _ = 1, 7 do
+    for _ = 1, 11 do
       state:updateFixed({ { type = "navigate", direction = "down" } })
     end
     state:updateFixed({ { type = "navigate", direction = "right" } })
@@ -498,15 +513,16 @@ end
 -- footer or arrow chrome lingering at the old broad rectangles once the
 -- native anchors move in.
 
-
-
-
 function T.tests.pane_backing_stays_opaque_while_host_pixels_outside_stay_untouched(scope)
   local Interface, Renderer = modules()
   local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
-  local cache, manifest = optionsCache()
-  local pool = ImageAssetPool.new(cache)
-  ownPool(scope, pool)
+  local view, manifest = optionsCache()
+  local cache = view.reader
+  -- The session image owner borrows the selected CPU pair: one worker and one
+  -- decoded budget for the test's lifetime, released after the pool.
+  local runtime = SelectedAssetRuntimeFixture.new(cache, scope)
+  local pool = ImageAssetPool.new(cache, { queue = runtime.preparationQueue, decoded = runtime.decoded })
+  ownPool(scope, pool, view)
   local renderer = Renderer.new({
     cacheFs = cache,
     manifest = manifest,
@@ -547,14 +563,17 @@ function T.tests.pane_backing_stays_opaque_while_host_pixels_outside_stay_untouc
   renderer:dispose()
 end
 
-
 function T.tests.prepared_art_is_reused_across_draws_and_failures_release_everything(scope)
   local Interface, Renderer = modules()
   local measurements = topologies()
   local resolvers = Interface.defaults()
-  local cache, manifest = optionsCache()
-  local pool = ImageAssetPool.new(cache)
-  ownPool(scope, pool)
+  local view, manifest = optionsCache()
+  local cache = view.reader
+  -- The session image owner borrows the selected CPU pair: one worker and one
+  -- decoded budget for the test's lifetime, released after the pool.
+  local runtime = SelectedAssetRuntimeFixture.new(cache, scope)
+  local pool = ImageAssetPool.new(cache, { queue = runtime.preparationQueue, decoded = runtime.decoded })
+  ownPool(scope, pool, view)
   local baseline = pool:stats()
   local realNewQuad = love.graphics.newQuad
   local quadCalls = 0
@@ -620,8 +639,10 @@ function T.tests.prepared_art_is_reused_across_draws_and_failures_release_everyt
   local ok, err = pcall(run)
   love.graphics.newQuad = realNewQuad
   Assert.isTrue(ok, "the reuse check runs: " .. tostring(err))
-  local cache2, manifest2 = optionsCache()
-  local pool2 = ImageAssetPool.new(cache2)
+  local view2, manifest2 = optionsCache()
+  local cache2 = view2.reader
+  local runtime2 = SelectedAssetRuntimeFixture.new(cache2, scope)
+  local pool2 = ImageAssetPool.new(cache2, { queue = runtime2.preparationQueue, decoded = runtime2.decoded })
   scope:own({
     release = function()
       pool2:dispose()
@@ -702,10 +723,8 @@ function T.tests.prepared_art_is_reused_across_draws_and_failures_release_everyt
   Assert.equal(resettled.pinnedBytes, baseline2.pinnedBytes, "the fresh renderer releases its leases")
 end
 
-
 -- A failed open hands its pooled renderer back: the retained per-open
 -- owner clears, every lease returns, and a fresh open paints normally.
-
 
 -- A failed open hands its pooled renderer back: the retained per-open
 -- owner clears, every lease returns, and a fresh open paints normally.
@@ -713,9 +732,13 @@ function T.tests.failed_open_returns_the_pooled_renderer_for_a_fresh_open(scope)
   local Resources = require("game.hgss.src.field.FieldPresentationResources")
   local Coordinator = require("game.hgss.src.field.FieldMenuCompositionCoordinator")
   local FieldApplicationIds = require("libs.hgss.src.field.FieldApplicationIds")
-  local cache, manifest = optionsCache()
-  local pool = ImageAssetPool.new(cache)
-  ownPool(scope, pool)
+  local view, manifest = optionsCache()
+  local cache = view.reader
+  -- The session image owner borrows the selected CPU pair: one worker and one
+  -- decoded budget for the test's lifetime, released after the pool.
+  local runtime = SelectedAssetRuntimeFixture.new(cache, scope)
+  local pool = ImageAssetPool.new(cache, { queue = runtime.preparationQueue, decoded = runtime.decoded })
+  ownPool(scope, pool, view)
   local stubText = {
     fontDef = {
       glyphs = { [0] = { advance = 8 } },
@@ -771,7 +794,9 @@ function T.tests.failed_open_returns_the_pooled_renderer_for_a_fresh_open(scope)
     end,
   })
   local baseline = pool:stats().pinnedBytes
-  FieldUiFixture.writeFont(cache, 1)
+  for path, bytes in pairs(FieldUiFixture.fontAssets(1)) do
+    GeneratedCacheFixture.put(view, path, bytes)
+  end
   local frameIndexes = {}
   for slot = 0, 19 do
     frameIndexes[slot] = true
@@ -790,11 +815,18 @@ function T.tests.failed_open_returns_the_pooled_renderer_for_a_fresh_open(scope)
       },
     },
     playerDataContext = { frameIndexes = frameIndexes },
-    audioPreferences = {
-      read = function()
-        return 80
+    devicePreferences = {
+      current = function()
+        return {
+          schema = "portemon-device-preferences-v1",
+          volumePercent = 80,
+          touchMode = "tap",
+          shortcuts = "auto",
+          vibration = false,
+          gamepadLayout = "auto",
+        }
       end,
-      preview = function(_) end,
+      previewVolume = function(_) end,
       commit = function(_) end,
       restore = function() end,
     },
@@ -852,22 +884,24 @@ end
 -- shell bands, preview, strip, and row plates) where the pool worker
 -- reads them, and never equals a real game version.
 
-
 -- Every suite stages its own complete synthetic image set under its own
 -- disposable namespace: the namespace starts clean without another suite
 -- having run first, carries every required role (chrome, header/footer
 -- shell bands, preview, strip, and row plates) where the pool worker
 -- reads them, and never equals a real game version.
 function T.tests.stages_a_private_complete_image_set(scope)
-  local workerVisible = CacheFs.forVersion(ISOLATED_VERSION)
-  workerVisible:removeTree("")
+  local fresh = GeneratedCacheFixture.fromCache(CacheFs.forVersion(ISOLATED_VERSION, FakeCache.new()))
   Assert.isNil(
-    workerVisible:read(FieldUiFixture.OPTIONS_HEADER_BACKGROUND_PATH),
+    fresh.reader:read(FieldUiFixture.OPTIONS_HEADER_BACKGROUND_PATH),
     "the private namespace starts clean without another suite running first"
   )
-  local cache, manifest = optionsCache()
-  local pool = ImageAssetPool.new(cache)
-  ownPool(scope, pool)
+  local view, manifest = optionsCache()
+  local cache = view.reader
+  -- The session image owner borrows the selected CPU pair: one worker and one
+  -- decoded budget for the test's lifetime, released after the pool.
+  local runtime = SelectedAssetRuntimeFixture.new(cache, scope)
+  local pool = ImageAssetPool.new(cache, { queue = runtime.preparationQueue, decoded = runtime.decoded })
+  ownPool(scope, pool, view)
   Assert.equal(cache.versionId, ISOLATED_VERSION, "the staged cache carries the private namespace")
   Assert.isTrue(ISOLATED_VERSION ~= "heartgold", "the private namespace is not the HeartGold cache")
   Assert.isTrue(ISOLATED_VERSION ~= "soulsilver", "the private namespace is not the SoulSilver cache")
@@ -888,7 +922,7 @@ function T.tests.stages_a_private_complete_image_set(scope)
     FieldUiFixture.OPTIONS_ROW_FRAME_PATH,
     FieldUiFixture.OPTIONS_SLIDER_THUMB_PATH,
   }) do
-    Assert.notNil(workerVisible:read(path), "the worker-readable namespace stages " .. path)
+    Assert.notNil(cache:read(path), "the resident fixture view stages " .. path)
   end
   local overlay =
     assert(manifest.assets[FieldUiFixture.optionsSelectionOverlayKey()], "the selected-row strip asset is indexed")
@@ -904,7 +938,6 @@ end
 -- A rejected confirmation paints a bounded failure note in the reserved
 -- header band beside the intact title, suppresses the migration note,
 -- and disappears once the retry succeeds.
-
 
 -- A rejected confirmation paints a bounded failure note in the reserved
 -- header band beside the intact title, suppresses the migration note,
@@ -949,7 +982,6 @@ end
 -- footer actions, the frame value and its sample only when revealed, the
 -- bounded failure note when set, and no diagnostic marker text.
 
-
 -- The full corrected screen reads clean on every layout: the title at
 -- its header origin, all seven row labels inside their bands, distinct
 -- footer actions, the frame value and its sample only when revealed, the
@@ -965,15 +997,21 @@ function T.tests.corrected_options_screen_reads_clean_on_every_layout(scope)
     "BATTLE STYLE",
     "SOUND",
     "FRAME",
-    "VOLUME",
     "BATTLE SPEED",
+  }
+  local clippedLabels = {
+    "TOUCH",
+    "SHORTCUTS",
+    "VIBRATION",
+    "GAMEPAD",
+    "VOLUME",
   }
   for _, case in ipairs({ "dualDisplay", "nativeLike", "wide", "tall" }) do
     local context = contextFor(case, measurements)
     local top = headlessSourceView()
     local topPlan = resolvers[case](context, top)
     local content = assert(topPlan.content, case .. " publishes its list")
-    Assert.equal(#content.rows, 7, case .. " lays out all seven settings")
+    Assert.equal(#content.rows, 11, case .. " lays out all eleven settings")
     Assert.equal(content.footer.y, 168, case .. " pins its footer")
     text.draws = {}
     window.draws = 0
@@ -984,12 +1022,11 @@ function T.tests.corrected_options_screen_reads_clean_on_every_layout(scope)
     Assert.equal(title.y, 5, case .. " keeps the title header row")
     for _, label in ipairs(expectedLabels) do
       local drawn = findPlacedLine(text.draws, label)
-      if label == "FRAME" then
-        Assert.isNil(drawn, case .. " clips the frame row at the top")
-      else
-        Assert.notNil(drawn, case .. " paints " .. label)
-        Assert.isTrue(drawn.x >= 12 and drawn.x <= 112, case .. " keeps " .. label .. " in its band")
-      end
+      Assert.notNil(drawn, case .. " paints " .. label)
+      Assert.isTrue(drawn.x >= 12 and drawn.x <= 112, case .. " keeps " .. label .. " in its band")
+    end
+    for _, label in ipairs(clippedLabels) do
+      Assert.isNil(findPlacedLine(text.draws, label), case .. " clips " .. label .. " below the top")
     end
     local confirm = findPlacedLine(text.draws, "CONFIRM")
     local quit = findPlacedLine(text.draws, "QUIT")
@@ -1000,15 +1037,15 @@ function T.tests.corrected_options_screen_reads_clean_on_every_layout(scope)
     for _, draw in ipairs(text.draws) do
       Assert.isNil(draw.line:find("{", 1, true), case .. " paints no diagnostic marker")
     end
-    Assert.equal(window.draws, 0, case .. " hides the sample at the top")
-    local bottom = headlessSourceView()
-    bottom.focusId = "textFrame"
-    bottom.scrollOffset = 72
-    bottom.error = "SAVE_WRITE_FAILED: disk is full"
-    local bottomPlan = resolvers[case](contextFor(case, measurements), bottom)
+    Assert.equal(window.draws, 1, case .. " paints the sample with its partially revealed row")
+    local middle = headlessSourceView()
+    middle.focusId = "textFrame"
+    middle.scrollOffset = 48
+    middle.error = "SAVE_WRITE_FAILED: disk is full"
+    local middlePlan = resolvers[case](contextFor(case, measurements), middle)
     text.draws = {}
     window.draws = 0
-    drawPlan(scope, renderer, bottom, bottomPlan, measurements[case].width, measurements[case].height)
+    drawPlan(scope, renderer, middle, middlePlan, measurements[case].width, measurements[case].height)
     local frameLabel = findPlacedLine(text.draws, "FRAME")
     Assert.notNil(frameLabel, case .. " paints its frame row when revealed")
     local value = findPlacedLine(text.draws, "TYPE 1")
@@ -1017,12 +1054,25 @@ function T.tests.corrected_options_screen_reads_clean_on_every_layout(scope)
     Assert.equal(window.draws, 1, case .. " paints the revealed sample exactly once")
     Assert.deepEqual(
       { x = window.lastBox.x, y = window.lastBox.y, width = window.lastBox.width, height = window.lastBox.height },
-      { x = 16, y = 176, width = 216, height = 32 },
+      { x = 16, y = 152, width = 216, height = 32 },
       case .. " nests the revealed sample in its row"
     )
     local failed = findPlacedLine(text.draws, "APPLY FAILED")
     Assert.notNil(failed, case .. " keeps its failure note on the corrected screen")
     Assert.isTrue(failed.x >= 116 and failed.x + #failed.line * 8 <= 248, case .. " bounds its failure note")
+    local bottom = headlessSourceView()
+    bottom.focusId = "volume"
+    bottom.scrollOffset = 168
+    local bottomPlan = resolvers[case](contextFor(case, measurements), bottom)
+    text.draws = {}
+    window.draws = 0
+    drawPlan(scope, renderer, bottom, bottomPlan, measurements[case].width, measurements[case].height)
+    local volumeLabel = findPlacedLine(text.draws, "VOLUME")
+    Assert.notNil(volumeLabel, case .. " paints its volume row when revealed")
+    local percent = findPlacedLine(text.draws, "80%")
+    Assert.notNil(percent, case .. " paints its volume value when revealed")
+    local deviceLabel = findPlacedLine(text.draws, "TOUCH")
+    Assert.notNil(deviceLabel, case .. " paints its device rows when revealed")
   end
   renderer:dispose()
 end
@@ -1074,12 +1124,16 @@ function T.tests.options_composition_gate_uses_real_window_and_source_art(scope)
   local Widgets = require("game.hgss.src.ui.OptionsWidgets")
   local measurements = topologies()
   local resolvers = Interface.defaults()
-  local cache, manifest = optionsCache()
-  CacheFs.forVersion(ISOLATED_VERSION):write(FieldUiFixture.STRIP_PATH, FieldUiFixture.stripBytes())
-  local pool = ImageAssetPool.new(cache)
-  ownPool(scope, pool)
+  local view, manifest = optionsCache()
+  local cache = view.reader
+  GeneratedCacheFixture.put(view, FieldUiFixture.STRIP_PATH, FieldUiFixture.stripBytes())
+  -- The session image owner borrows the selected CPU pair: one worker and one
+  -- decoded budget for the test's lifetime, released after the pool.
+  local runtime = SelectedAssetRuntimeFixture.new(cache, scope)
+  local pool = ImageAssetPool.new(cache, { queue = runtime.preparationQueue, decoded = runtime.decoded })
+  ownPool(scope, pool, view)
   local text = tokenRecordingText()
-  local window = scope:own(FieldWindowRenderer.new({ cacheFs = CacheFs.forVersion(ISOLATED_VERSION), manifest = manifest }))
+  local window = scope:own(FieldWindowRenderer.new({ cacheFs = cache, manifest = manifest }))
   local renderer = Renderer.new({
     cacheFs = cache,
     manifest = manifest,
@@ -1221,12 +1275,12 @@ function T.tests.options_composition_gate_uses_real_window_and_source_art(scope)
       "the narrow second row keeps its own plate above the spill at offset " .. offset
     )
     Assert.deepEqual(
-      at(data, placement, 120, 146 - shift),
+      at(data, placement, 120, 117 - shift),
       { evenR, evenG, evenB, 255 },
       "the slider band top keeps its plate below the wide spill at offset " .. offset
     )
     Assert.deepEqual(
-      at(data, placement, 200, 146 - shift),
+      at(data, placement, 200, 117 - shift),
       { evenR, evenG, evenB, 255 },
       "the slider band keeps its plate clear of the neighbor faces at offset " .. offset
     )
@@ -1237,6 +1291,7 @@ function T.tests.options_composition_gate_uses_real_window_and_source_art(scope)
   -- remain anywhere near the stop.
   for _, stop in ipairs({ { index = 1 }, { index = 51 }, { index = 101 } }) do
     local view = headlessSourceView()
+    view.scrollOffset = 168
     for _, row in ipairs(view.rows) do
       if row.id == "volume" then
         row.valueIndex = stop.index
@@ -1273,17 +1328,17 @@ function T.tests.options_composition_gate_uses_real_window_and_source_art(scope)
     )
     Assert.deepEqual(
       at(data, placement, stopX, railY + 2),
-      { evenR, evenG, evenB, 255 },
+      { oddR, oddG, oddB, 255 },
       "the plate stays clear below the rail once the tip stops in the bar at volume stop " .. stop.index
     )
     Assert.deepEqual(
       at(data, placement, stopX - 12, railY - 5),
-      { evenR, evenG, evenB, 255 },
+      { oddR, oddG, oddB, 255 },
       "the plate stays clear beside the half-size thumb at volume stop " .. stop.index
     )
     Assert.deepEqual(
       at(data, placement, stopX - 20, railY - 8),
-      { evenR, evenG, evenB, 255 },
+      { oddR, oddG, oddB, 255 },
       "the plate stays clear beside the thumb at volume stop " .. stop.index
     )
     local white, whiteAt = false, ""
@@ -1310,7 +1365,7 @@ function T.tests.options_composition_gate_uses_real_window_and_source_art(scope)
   for _, case in ipairs({ "nativeLike", "wide" }) do
     local view = headlessSourceView()
     view.focusId = "confirm"
-    view.scrollOffset = 72
+    view.scrollOffset = 48
     local plan = planFor(view, case)
     local placement = assert(plan.panes[1].placement, case .. " places its pane")
     local canvas = drawPlan(scope, renderer, view, plan, measurements[case].width, measurements[case].height)
@@ -1361,11 +1416,7 @@ function T.tests.options_composition_gate_uses_real_window_and_source_art(scope)
       { footR, footG, footB, 255 },
       "the footer shell keeps its band over the hostile base"
     )
-    Assert.deepEqual(
-      at(data, placement, 50, 36),
-      { oddR, oddG, oddB, 255 },
-      "the list plates cover the hostile base"
-    )
+    Assert.deepEqual(at(data, placement, 50, 36), { oddR, oddG, oddB, 255 }, "the list plates cover the hostile base")
     for ly = 24, 167, 4 do
       for lx = 0, 255, 8 do
         local sampled = at(data, placement, lx, ly)
@@ -1395,7 +1446,6 @@ end
 -- rects start at x112, so the divider samples only pass when each band
 -- paints its own ink at the laid-out boundary. Stock fixture plates keep
 -- this test honest: no custom art carries the divider.
-
 
 -- The label/control divider follows the layout instead of baked pixels:
 -- every row paints its band's audited divider ink at the control

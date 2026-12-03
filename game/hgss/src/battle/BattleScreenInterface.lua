@@ -10,8 +10,68 @@
 local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
 local NativeDisplay = require("libs.ui.src.NativeDisplay")
+local NamingScreenLayout = require("libs.hgss.src.ui.NamingScreenLayout")
 local BattleBagPockets = require("game.hgss.src.battle.BattleBagPockets")
 local BattleMenuRegions = require("game.hgss.src.battle.BattleMenuRegions")
+
+-- The capture-nickname naming lane stays on the outcome mode while the
+-- centered specimen owns the detail pane: the child view names the
+-- naming keyboard while the question predicate is already false. Input
+-- and paint own that lane ahead of the shared dialogue fallback so a
+-- Yes answer actually opens an operable keyboard instead of an empty
+-- modal behind dialogue taps.
+---@param view table<string, unknown> internal semantic snapshot under testing
+---@return boolean naming true while the outcome naming lane owns input and paint
+local function isNamingLane(view)
+  return type(view) == "table"
+    and view.mode == "outcome"
+    and type(view.childView) == "table"
+    and view.childView.kind == "naming"
+    and view.completionQuestion ~= true
+end
+
+-- Maps one naming-lane pointer to the native controller edges through
+-- the published canonical naming layout when the snapshot carries one,
+-- falling back to the freshly computed canonical layout on
+-- headless/pre-chrome paths: activation stays on downs, cancellation
+-- stays mute, and taps outside every cell map to nothing instead of
+-- acknowledging battle dialogue.
+---@param view table<string, unknown> internal semantic snapshot carrying the naming snapshot
+---@param event table<string, unknown> session-inverted logical input under mapping
+---@return table<string, unknown>? semantic naming input, nil when naming ignores it
+local function mapNamingPointer(view, event)
+  local eventType = event.type
+  if eventType == "pointer_cancel" then
+    return { type = "pointer_cancel", pointerId = event.pointerId }
+  end
+  if eventType ~= "pointer_down" or event.outside == true then
+    return nil
+  end
+  local x, y = event.x, event.y
+  if type(x) ~= "number" or type(y) ~= "number" then
+    return nil
+  end
+  local naming = type(view) == "table" and view.namingScreen or nil
+  local layout = type(naming) == "table" and naming.layout or nil
+  if type(layout) ~= "table" then
+    layout = NamingScreenLayout.compute({ x = 0, y = 0, width = NativeDisplay.WIDTH, height = NativeDisplay.HEIGHT })
+  end
+  for _, id in ipairs({ "upper", "lower", "symbols", "back", "ok" }) do
+    local control = layout.controls ~= nil and layout.controls[id] or nil
+    if control ~= nil and NamingScreenLayout.contains(control, x, y) then
+      return { type = "name_control", id = id }
+    end
+  end
+  for row = 1, 6 do
+    for column = 1, 13 do
+      local cell = layout.cells ~= nil and layout.cells[row] ~= nil and layout.cells[row][column] or nil
+      if cell ~= nil and NamingScreenLayout.contains(cell, x, y) then
+        return { type = "name_cell", row = row, column = column }
+      end
+    end
+  end
+  return nil
+end
 
 ---@class BattleScreenInterface
 local BattleScreenInterface = {}
@@ -57,6 +117,15 @@ end
 ---@return table<integer, table<string, unknown>>? child hit regions, nil while the child is not interactive
 local function childRegions(child)
   if type(child) ~= "table" or child.interactive ~= true then
+    return nil
+  end
+  -- The evolution learn menu tests its source rectangles against the
+  -- full lower-screen touch point itself.
+  if child.kind == "evolution" then
+    local presentation = child.presentation --[[@as table<string, unknown>?]]
+    if type(presentation) == "table" and type(presentation.learnMenu) == "table" then
+      return { { id = "native", x = 0, y = 0, w = 256, h = 192 } }
+    end
     return nil
   end
   local native = child.native --[[@as table<string, unknown>?]]
@@ -164,7 +233,7 @@ local function mapDialogue(event, view)
     return { type = "pointer_cancel", pointerId = event.pointerId }
   end
   if eventType == "confirm" or eventType == "cancel" then
-    return { type = eventType }
+    return { type = eventType, source = event.source }
   end
   if eventType == "navigate" then
     return { type = "navigate", direction = event.direction, pointerId = event.pointerId }
@@ -260,6 +329,10 @@ local function regionsFor(view)
     -- The held Shift offer and the wild replacement offer answer through
     -- the source Yes/No planes behind their staged questions.
     return BattleMenuRegions.forLayout("two-option")
+  elseif mode == "outcome" and view.completionQuestion == true then
+    -- The capture-nickname Yes/No question answers through the source
+    -- two-option planes while the outcome narration holds its prompt.
+    return BattleMenuRegions.forLayout("two-option")
   end
   return nil
 end
@@ -279,6 +352,8 @@ local function scopeFor(view)
     end
   elseif mode == "shift" or mode == "use-next" then
     return "two-option"
+  elseif mode == "outcome" and view.completionQuestion == true then
+    return "two-option"
   end
   return "command"
 end
@@ -289,6 +364,9 @@ end
 ---@return string input scope behind the current mode
 local function inputScopeFor(view)
   local mode = view.mode
+  if mode == "outcome" and view.completionQuestion == true then
+    return "two-option"
+  end
   if mode == "shift" or mode == "use-next" then
     return mode --[[@as string]]
   end
@@ -367,6 +445,41 @@ local function mapBattleInput(event, view, plan)
     return mapChildPointer(event, regions)
   end
   if view.mode == "narration" or view.mode == "outcome" then
+    if view.mode == "outcome" and view.completionQuestion == true and regions ~= nil then
+      -- Pointer taps answer the nickname Yes/No directly through the
+      -- two-option regions; keys keep the shared toggle-plus-confirm
+      -- edges below. Dialogue taps would only acknowledge settled text.
+      return mapPointer(event, view, regions)
+    end
+    -- The open naming lane owns its semantic edges ahead of the battle
+    -- handlers: text, keyboard cells/controls, and the shared keys
+    -- travel to the native controller instead of the dialogue tap.
+    if isNamingLane(view) then
+      local naming = mapNamingPointer(view, event)
+      if naming ~= nil then
+        return naming
+      end
+      if
+        event.type == "confirm"
+        or event.type == "cancel"
+        or event.type == "navigate"
+        or event.type == "text"
+        or event.type == "name_cell"
+        or event.type == "name_control"
+        or event.type == "pointer_cancel"
+      then
+        return {
+          type = event.type,
+          text = event.text,
+          row = event.row,
+          column = event.column,
+          id = event.id,
+          direction = event.direction,
+          pointerId = event.pointerId,
+        }
+      end
+      return nil
+    end
     return mapDialogue(event, view)
   end
   if regions == nil then
@@ -386,14 +499,10 @@ local function renderBattle(resources, view, plan)
   local graphics = assert(resources.graphics, "the battle render borrows its host graphics")
   local panes = assert(plan.panes, "the battle plan carries its panes")
   for _, pane in ipairs(panes) do
-    if os.getenv("PORTEMON_PROBE_PANES") == "21" and pane.id == "detail" then
-      -- Skip the detail pane: isolate the interaction render.
-    else
-      local placement = assert(pane.placement, "battle panes carry placements")
-      LogicalSurface.draw(graphics, placement, function()
-        BattleRenderer.drawPane(resources, view, pane.id --[[@as string]], plan.content, placement)
-      end)
-    end
+    local placement = assert(pane.placement, "battle panes carry placements")
+    LogicalSurface.draw(graphics, placement, function()
+      BattleRenderer.drawPane(resources, view, pane.id --[[@as string]], plan.content, placement)
+    end)
   end
 end
 

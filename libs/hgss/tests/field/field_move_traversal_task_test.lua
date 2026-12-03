@@ -13,6 +13,7 @@ local FieldPlayer = require("libs.hgss.src.actors.FieldPlayer")
 local FieldPlayerAvatarState = require("libs.hgss.src.actors.FieldPlayerAvatarState")
 local FieldEventState = require("libs.hgss.src.field.FieldEventState")
 local TerrainSurface = require("libs.hgss.src.world.TerrainSurface")
+local FieldMoveCutInBannerAssetCache = require("libs.assets.src.field.FieldMoveCutInBannerAssetCache")
 
 local T = {}
 
@@ -71,6 +72,74 @@ local function rigMap(behaviorAt, plates)
   } --[[@as RuntimeFieldMap]]
 end
 
+local function cutinPresenter()
+  local presenter = {
+    starts = {},
+    effects = {},
+    cancelledEffects = {},
+    manifest = {
+      schema = FieldMoveCutInBannerAssetCache.SCHEMA,
+      reference = {
+        width = FieldMoveCutInBannerAssetCache.BANNER_WIDTH,
+        height = FieldMoveCutInBannerAssetCache.BANNER_HEIGHT,
+      },
+      assets = {
+        banner = {
+          image = "assets/generated/field/cutin-banner/banner.png",
+          width = FieldMoveCutInBannerAssetCache.BANNER_WIDTH,
+          height = FieldMoveCutInBannerAssetCache.BANNER_HEIGHT,
+        },
+      },
+      banner = "banner",
+      paletteSlot = FieldMoveCutInBannerAssetCache.PALETTE_SLOT,
+    },
+    startCutIn = function(self, request)
+      self.starts[#self.starts + 1] = request
+    end,
+    cutInDone = function()
+      return true
+    end,
+    cancelCutIn = function() end,
+    startFieldEffect = function(self, request)
+      local id = #self.effects + 1
+      self.effects[id] = request
+      if not request.loop then
+        request.onFinished()
+      end
+      return id
+    end,
+    cancelFieldEffect = function(self, id)
+      self.cancelledEffects[#self.cancelledEffects + 1] = id
+    end,
+    setFieldEffectAnchorMode = function(self, id, anchorMode)
+      assert(self.effects[id], "field effect anchor updates name an active request").anchorMode = anchorMode
+    end,
+    setFieldEffectFollowing = function(self, id, following)
+      assert(self.effects[id], "field effect follow updates name an active request").followActor = following
+    end,
+    restoreFlyPlayer = function() end,
+    startFollowerFlash = function() end,
+    followerFlashDone = function()
+      return true
+    end,
+    cancelFollowerFlash = function() end,
+    startFollowerJump = function() end,
+    followerJumpDone = function()
+      return true
+    end,
+    cancelFollowerJump = function() end,
+    startLanding = function() end,
+    landingClimbStarted = function()
+      return true
+    end,
+    landingDone = function()
+      return true
+    end,
+    cancelLanding = function() end,
+  }
+  return presenter
+end
+
 local function avatarStates()
   local states = {}
   for _, name in ipairs({
@@ -112,6 +181,8 @@ end
 local function setup(map, player, avatar)
   local events = FieldEventState.new()
   local knownMoves = {}
+  local cutin = cutinPresenter()
+  local playedEffects = {}
   local world = FieldMoveWorld.new({
     actors = {
       getActor = function()
@@ -157,6 +228,9 @@ local function setup(map, player, avatar)
       facing = function()
         return player.facing
       end,
+      avatarMode = function()
+        return "walking"
+      end,
       beginScriptedAction = function(_, action, advancement)
         return player:beginScriptedAction(action, advancement)
       end,
@@ -178,6 +252,21 @@ local function setup(map, player, avatar)
       applyAvatarTransitions = function()
         return avatar:applyTransitions()
       end,
+      setSurfBobbing = function(_, active)
+        return avatar:setSurfBobbing(active)
+      end,
+      beginSurfMount = function(_, mountPosition)
+        return avatar:beginSurfMount(mountPosition)
+      end,
+      cancelSurfMount = function()
+        return avatar:cancelSurfMount()
+      end,
+      beginSurfDismount = function(_, mountPosition)
+        return avatar:beginSurfDismount(mountPosition)
+      end,
+      cancelSurfDismount = function()
+        return avatar:cancelSurfDismount()
+      end,
     },
     profile = { badges = BadgeSets.all() },
     party = {
@@ -187,6 +276,33 @@ local function setup(map, player, avatar)
       leadSlot = function()
         return nil
       end,
+      slotWithMove = function()
+        return nil
+      end,
+      cheerFollower = function()
+        error("no follower performs in the traversal runtime tests", 2)
+      end,
+      leadHasType = function()
+        return false
+      end,
+    },
+    cutin = cutin,
+    followingMon = {
+      recallToPlayer = function() end,
+      recallToPlayerForTraversal = function()
+        return {}
+      end,
+      restoreTraversalRecall = function() end,
+      moveToPlayer = function()
+        return false
+      end,
+      hideUntilNextStep = function() end,
+    },
+    audio = {
+      play = function(_, sequence)
+        playedEffects[#playedEffects + 1] = sequence
+      end,
+      processSoundplate = function() end,
     },
     weather = {
       change = function()
@@ -207,6 +323,8 @@ local function setup(map, player, avatar)
     avatar = avatar,
     map = map,
     knownMoves = knownMoves,
+    cutin = cutin,
+    playedEffects = playedEffects,
   }
 end
 
@@ -239,6 +357,9 @@ local function shoreRig()
     facingWhirlpool = false,
     climbTile = false,
     headbuttTree = false,
+    fishingWater = false,
+    bikeHostileGround = false,
+    bikeLocked = false,
     alphFlashSpot = false,
     alphEscapeRopeSpot = false,
   }
@@ -414,13 +535,18 @@ function T.cancel_mid_traversal_restores_the_committed_tile()
     end
   end
   Assert.isTrue(rig.player:isScriptedMoving())
-  for _ = 1, 3 do
+  for _ = 1, 20 do
     rig.player:updateFixed({})
+    if rig.player.fieldX ~= 2 or rig.player.fieldZ ~= 3 then
+      break
+    end
   end
+  Assert.equal(plan.segmentIndex, 0, "the traversal task has not observed its committed segment")
+  Assert.isTrue(rig.player.fieldX ~= 2 or rig.player.fieldZ ~= 3, "the field tick commits the first water tile")
   rig.runtime:cancel(plan)
   Assert.equal(rig.player.motion, "idle")
-  Assert.equal(rig.player.fieldX, 2)
-  Assert.equal(rig.player.fieldZ, 3)
+  Assert.equal(rig.player.fieldX, plan.segments[1].fieldX)
+  Assert.equal(rig.player.fieldZ, plan.segments[1].fieldZ)
   Assert.equal(rig.avatar:status().durableState, "surfing", "the mount precedes the hop and is never rolled back")
   Assert.isFalse(rig.runtime:isBusy())
 end
@@ -446,10 +572,51 @@ function T.surfing_fall_descent_needs_a_party_waterfall_user_and_runs_the_fall()
   Assert.equal(rig.runtime:requestWaterfallDescent().kind, "accepted")
   local plan = rig.runtime:plan(rig.runtime:takePending())
   Assert.equal(plan.kind, "waterfall")
-  Assert.isNil(plan.effect, "the unannounced descent is silent")
+  Assert.equal(plan.effect, "SEQ_SE_DP_FW463", "WaterfallEffect plays its sound on an unannounced descent")
   driveToDone(rig, plan)
   Assert.equal(rig.player.fieldZ, 4)
+  Assert.deepEqual(rig.playedEffects, { "SEQ_SE_DP_FW463" }, "automatic descent only starts its effect sound")
+  Assert.equal(rig.cutin.effects[1].move, "waterfall_splash")
+  Assert.isTrue(rig.cutin.effects[2].loop, "the splash hands off to the looping waterfall model")
   Assert.isFalse(rig.runtime:isBusy())
+end
+
+function T.explicit_waterfall_waits_for_the_selected_mon_cut_in_before_traversal()
+  local rig = fallRig()
+  local plan = rig.runtime:plan({ move = "waterfall", slot = 2 })
+  Assert.equal(plan.kind, "waterfall")
+  Assert.equal(plan.slot, 2)
+  driveToDone(rig, plan)
+  Assert.equal(#rig.cutin.starts, 1, "explicit Waterfall runs the selected user's cut-in")
+  Assert.equal(rig.cutin.starts[1].slot, 2)
+  Assert.deepEqual(
+    rig.playedEffects,
+    { "SEQ_SE_DP_FW463", "SEQ_SE_DP_FW463" },
+    "explicit use plays the cut-in follow-up and effect-start sound events"
+  )
+  Assert.equal(rig.cutin.effects[1].move, "waterfall_splash")
+  Assert.isTrue(rig.cutin.effects[2].loop)
+  Assert.equal(#rig.cutin.cancelledEffects, 2, "the settled waterfall releases both effect requests")
+end
+
+function T.whirlpool_waits_for_the_selected_mon_cut_in_and_preserves_both_sound_events()
+  local map = rigMap({ ["5:3"] = 17, ["5:4"] = 16 }, {
+    flatPlate(0, 0, 0, 32, 3, 4),
+    flatPlate(1, 0, 3, 32, 32, 0),
+  })
+  local player = FieldPlayer.new({ currentMap = map, fieldX = 5, fieldZ = 2, surfaceId = 0, facing = "south" })
+  player:setTraversalMode("surfing")
+  local rig = setup(map, player, rigAvatar("surfing"))
+  local plan = rig.runtime:plan({ move = "whirlpool", slot = 1 })
+  Assert.equal(plan.kind, "whirlpool")
+  driveToDone(rig, plan)
+  Assert.equal(#rig.cutin.starts, 1, "Whirlpool runs the selected user's cut-in")
+  Assert.equal(rig.cutin.starts[1].slot, 1)
+  Assert.deepEqual(rig.playedEffects, { "SEQ_SE_DP_FW463", "SEQ_SE_DP_FW463" })
+  Assert.equal(rig.cutin.effects[1].move, "whirlpool")
+  Assert.isTrue(rig.cutin.effects[1].loop)
+  Assert.equal(#rig.cutin.cancelledEffects, 1, "leaving the whirlpool retires its follower effect")
+  Assert.equal(rig.player.fieldZ, 4)
 end
 
 function T.traversal_plans_pass_the_scheduler_task_gate()

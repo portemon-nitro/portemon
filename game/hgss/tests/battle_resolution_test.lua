@@ -123,6 +123,7 @@ local function playerFacts(money)
       gender = 0,
       trainerId = 1,
       money = money,
+      coins = 0,
       badges = {},
       nationalDex = false,
       runningShoes = false,
@@ -251,8 +252,16 @@ function T.trainer_win_pays_the_native_prize_once_without_injected_inputs()
       aiPasses = {},
     },
   }
-  local scenario =
-    trainerScenario(trainers, { party = party, player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN", metBill = false } })
+  local scenario = trainerScenario(trainers, {
+    party = party,
+    player = {
+      trainerId = 99,
+      trainerName = "MINT",
+      language = "french",
+      trainerClassKey = "PKMN_TRAINER_ETHAN",
+      metBill = false,
+    },
+  })
   local battle = BattleRuntime.new({
     request = { id = "launch-native-prize", kind = "trainer", payload = { trainer = "rival-early" } },
     scenario = scenario,
@@ -270,8 +279,16 @@ function T.trainer_win_pays_the_native_prize_once_without_injected_inputs()
   battle:dispose()
   -- Replaying the same terminal outcome under its launch identity reuses
   -- the recorded receipt instead of crediting the prize a second time.
-  local replayScenario =
-    trainerScenario(trainers, { party = party, player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN", metBill = false } })
+  local replayScenario = trainerScenario(trainers, {
+    party = party,
+    player = {
+      trainerId = 99,
+      trainerName = "MINT",
+      language = "french",
+      trainerClassKey = "PKMN_TRAINER_ETHAN",
+      metBill = false,
+    },
+  })
   local replay = BattleRuntime.new({
     request = { id = "launch-native-prize", kind = "trainer", payload = { trainer = "rival-early" } },
     scenario = replayScenario,
@@ -305,7 +322,16 @@ function T.trainer_win_doubles_the_prize_while_a_money_up_holder_stands()
       program = { key = "rival_opening", revision = "native-1", instructions = {}, entryPoints = {} },
       aiPasses = {},
     },
-  }, { party = party, player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN", metBill = false } })
+  }, {
+    party = party,
+    player = {
+      trainerId = 99,
+      trainerName = "MINT",
+      language = "french",
+      trainerClassKey = "PKMN_TRAINER_ETHAN",
+      metBill = false,
+    },
+  })
   local battle = BattleRuntime.new({
     request = { id = "launch-coin-prize", kind = "trainer", payload = { trainer = "rival-coin" } },
     scenario = scenario,
@@ -358,10 +384,16 @@ function T.capture_stages_party_dex_and_bag_through_the_committer()
   local caught = foeRecord("TOTODILE", 4, 0xC0FFEE01)
   local foe = tackleOnly(foeRecord("TOTODILE", 4, 0xC0FFEE02))
   local launch = { id = "launch-capture-wire", kind = "wild", payload = { species = "TOTODILE", level = 4, mon = foe } }
-  local scenario = ScenarioFactory.fromEncounter(
-    launch.payload,
-    { party = party, player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN", metBill = false } }
-  )
+  local scenario = ScenarioFactory.fromEncounter(launch.payload, {
+    party = party,
+    player = {
+      trainerId = 99,
+      trainerName = "MINT",
+      language = "french",
+      trainerClassKey = "PKMN_TRAINER_ETHAN",
+      metBill = false,
+    },
+  })
   local battle = BattleRuntime.new({
     request = launch,
     scenario = scenario,
@@ -408,10 +440,16 @@ function T.full_party_capture_spills_into_the_first_empty_box_slot()
   local dex = newDexOwner()
   local foe = tackleOnly(foeRecord("EEVEE", 4, 0xAAAA0004))
   local launch = { id = "launch-full-party-wire", kind = "wild", payload = { species = "EEVEE", level = 4, mon = foe } }
-  local scenario = ScenarioFactory.fromEncounter(
-    launch.payload,
-    { party = party, player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN", metBill = false } }
-  )
+  local scenario = ScenarioFactory.fromEncounter(launch.payload, {
+    party = party,
+    player = {
+      trainerId = 99,
+      trainerName = "MINT",
+      language = "french",
+      trainerClassKey = "PKMN_TRAINER_ETHAN",
+      metBill = false,
+    },
+  })
   local caught = foeRecord("EEVEE", 4, 0xAAAA0002)
   local battle = BattleRuntime.new({
     request = launch,
@@ -445,17 +483,28 @@ function T.roamer_battle_advances_the_roamer_revision()
   local ScenarioFactory = requirePresent(SCENARIO_FACTORY_MODULE, "field sources mapped to one detached scenario")
 
   local party = newPartyOwner()
+  local lead = party:partyMon(0)
+  lead.moves = { { move = "QUICK_ATTACK", pp = 30, ppUps = 0 } }
+  local leadBatch = party:preparePartyBatch(party:partyRevision(), { { slot = 0, mon = lead } }, {})
+  Assert.notNil(leadBatch, "the roamer fixture stages its always-accurate quick strike")
+  leadBatch.publish()
   local roamer = newRoamerOwner()
   local standin = foeRecord("EEVEE", 14, 0x90A4E001, 1)
   local launch =
     { id = "launch-roamer-wire", kind = "wild", payload = { species = "EEVEE", level = 14, mon = standin } }
-  local scenario = ScenarioFactory.fromEncounter(
-    launch.payload,
-    { party = party, player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN", metBill = false } }
-  )
+  local scenario = ScenarioFactory.fromEncounter(launch.payload, {
+    party = party,
+    player = {
+      trainerId = 99,
+      trainerName = "MINT",
+      language = "french",
+      trainerClassKey = "PKMN_TRAINER_ETHAN",
+      metBill = false,
+    },
+  })
   -- The roaming record tracks its own battle health; the scenario foe is a
-  -- 1-HP stand-in so the executed battle settles the standing. The stand-in
-  -- races at level 14 so the level-5 lead still answers under exact STAB.
+  -- 1-HP stand-in so the executed battle settles the standing. The lead's
+  -- Quick Attack always connects and acts before the stand-in.
   local battle = BattleRuntime.new({
     request = launch,
     scenario = scenario,
@@ -468,9 +517,79 @@ function T.roamer_battle_advances_the_roamer_revision()
   Assert.isTrue(receipt.committed, "the roamer batch commits")
   Assert.equal(receipt.roamer.lifecycle, "defeated", "the receipt carries the settled roamer")
   Assert.equal(receipt.roamer.revision, 1, "the roamer revision advances exactly once")
+  Assert.equal(
+    receipt.roamer.mon.condition.currentHp,
+    0,
+    "the executed battle health of the defeated foe persists on the record"
+  )
   local ok = pcall(roamer.prepareEncounter, roamer, "roamer-eevee")
   Assert.isFalse(ok, "a defeated roamer no longer offers encounters")
   battle:dispose()
+end
+
+-- The source's other outcomes settle the same record: a capture closes the
+-- slot with the identity it was met with, while a battle the player did not
+-- win keeps it roaming with the settled battle health and the route it was met
+-- on. Capture never settles as defeat and defeat never as capture.
+function T.roamer_capture_and_loss_settle_the_source_lifecycle()
+  local BattleRuntime = requirePresent(RUNTIME_MODULE, "application battle lifetime with consequence staging")
+  local ScenarioFactory = requirePresent(SCENARIO_FACTORY_MODULE, "field sources mapped to one detached scenario")
+
+  local party = newPartyOwner()
+  local roamer = newRoamerOwner()
+  local caught = foeRecord("TOTODILE", 4, 0xD0D0EE01)
+  local foe = tackleOnly(foeRecord("TOTODILE", 4, 0xD0D0EE02))
+  local launch =
+    { id = "launch-roamer-captured", kind = "wild", payload = { species = "TOTODILE", level = 4, mon = foe } }
+  local scenario = ScenarioFactory.fromEncounter(launch.payload, { party = party, player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN", metBill = false } })
+  local battle = BattleRuntime.new({
+    request = launch,
+    scenario = scenario,
+    party = party,
+    roamer = { owner = roamer, key = "roamer-eevee", expectedRevision = 0, details = { location = 11 } },
+    captures = { { captureId = 31, ball = "POKE_BALL", success = true, mon = caught } },
+  })
+  driveToSettlement(battle, scenario)
+  Assert.equal(battle:status().phase, "complete", "answered decisions finish the capture battle")
+  local receipt = assert(battle:status().outcomeReceipt, "completion carries its commit receipt")
+  Assert.equal(receipt.roamer.lifecycle, "caught", "a captured roamer closes its slot instead of defeating")
+  Assert.equal(receipt.roamer.revision, 1, "the capture advances the revision once")
+  Assert.equal(
+    receipt.roamer.mon.species,
+    "EEVEE",
+    "the caught roamer keeps the identity the encounter borrowed"
+  )
+  battle:dispose()
+
+  -- A battle the player loses keeps the slot roaming: the settled foe health
+  -- replaces the stored damage, and the met route stays until the source's own
+  -- post-battle relocation.
+  local losingParty = newPartyOwner(1)
+  local roaming = newRoamerOwner()
+  local hardFoe = tackleOnly(foeRecord("TOTODILE", 40, 0xD0D0EE03))
+  local lossLaunch =
+    { id = "launch-roamer-fled", kind = "wild", payload = { species = "TOTODILE", level = 40, mon = hardFoe } }
+  local lossScenario = ScenarioFactory.fromEncounter(lossLaunch.payload, { party = losingParty, player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN", metBill = false } })
+  local lossBattle = BattleRuntime.new({
+    request = lossLaunch,
+    scenario = lossScenario,
+    party = losingParty,
+    player = playerFacts(3000),
+    roamer = { owner = roaming, key = "roamer-eevee", expectedRevision = 0, details = { location = 11 } },
+  })
+  driveToSettlement(lossBattle, lossScenario)
+  Assert.equal(lossBattle:status().result, "loss", "a fainted player side reports the loss")
+  local lossReceipt = assert(lossBattle:status().outcomeReceipt, "the lost battle commits its receipt")
+  Assert.equal(lossReceipt.roamer.lifecycle, "roaming", "a battle the player did not win keeps the roamer roaming")
+  Assert.equal(lossReceipt.roamer.revision, 1, "the fled delta advances the revision once")
+  Assert.equal(lossReceipt.roamer.location, 11, "the fled delta keeps the route the player met it on")
+  Assert.equal(
+    lossReceipt.roamer.mon.condition.currentHp,
+    hardFoe.condition.currentHp,
+    "the settled battle health persists on the roaming record"
+  )
+  Assert.equal(roaming:prepareEncounter("roamer-eevee").mon.condition.currentHp, hardFoe.condition.currentHp)
+  lossBattle:dispose()
 end
 
 function T.unknown_capture_species_fails_the_resolution()
@@ -480,10 +599,16 @@ function T.unknown_capture_species_fails_the_resolution()
   local foe = tackleOnly(foeRecord("TOTODILE", 4, 0xAAAA0005))
   local launch =
     { id = "launch-unknown-capture", kind = "wild", payload = { species = "TOTODILE", level = 4, mon = foe } }
-  local scenario = ScenarioFactory.fromEncounter(
-    launch.payload,
-    { party = party, player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN", metBill = false } }
-  )
+  local scenario = ScenarioFactory.fromEncounter(launch.payload, {
+    party = party,
+    player = {
+      trainerId = 99,
+      trainerName = "MINT",
+      language = "french",
+      trainerClassKey = "PKMN_TRAINER_ETHAN",
+      metBill = false,
+    },
+  })
   local bogus = foeRecord("EEVEE", 4, 0xAAAA0003)
   bogus.species = "MISSINGNO"
   local battle = BattleRuntime.new({
@@ -509,10 +634,16 @@ function T.unstaged_dex_reference_fails_the_resolution()
   local dex = PokedexKnowledge.new(PokedexDexFixture.refsForSpecies({ "CHIKORITA" }))
   local foe = tackleOnly(foeRecord("TOTODILE", 4, 0xAAAA0006))
   local launch = { id = "launch-unstaged-dex", kind = "wild", payload = { species = "TOTODILE", level = 4, mon = foe } }
-  local scenario = ScenarioFactory.fromEncounter(
-    launch.payload,
-    { party = party, player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN", metBill = false } }
-  )
+  local scenario = ScenarioFactory.fromEncounter(launch.payload, {
+    party = party,
+    player = {
+      trainerId = 99,
+      trainerName = "MINT",
+      language = "french",
+      trainerClassKey = "PKMN_TRAINER_ETHAN",
+      metBill = false,
+    },
+  })
   local battle = BattleRuntime.new({
     request = launch,
     scenario = scenario,
@@ -612,6 +743,8 @@ local function weakenedThrow(mon)
     mode = "wild",
     inventories = { party = { quantities = { GREAT_BALL = 1 }, revision = 0 } },
     ledger = {},
+    round = 1,
+    environment = {},
     combatants = { [1] = { hp = 30, maxHp = 30 }, [2] = { mon = mon, hp = 1, maxHp = 30 } },
   }
 end
@@ -620,11 +753,19 @@ end
 local function thrownCapture()
   local Capture = requirePresent("libs.battle.src.gen4.Capture", "throwing owns live captures")
   local caught = foeRecord("TOTODILE", 4, 0xC0FFEE11)
-  local outcome = Capture.execute(
-    { actor = 1, inventoryId = "party", ball = "GREAT_BALL", target = { combatant = 2 } },
-    weakenedThrow(caught),
-    thrownStream({ 0, 0, 0 })
-  )
+  local outcome = Capture.execute({
+    actor = 1,
+    inventoryId = "party",
+    ball = "GREAT_BALL",
+    target = { combatant = 2 },
+    sessionTarget = {
+      catchRate = 255,
+      maxHp = 30,
+      hp = 1,
+      status = "healthy",
+      species = "TOTODILE",
+    },
+  }, weakenedThrow(caught), thrownStream({ 0, 0, 0 }))
   Assert.isTrue(outcome.result.success, "the thrown ball lands deterministically")
   return outcome.result
 end
@@ -655,10 +796,16 @@ function T.thrown_captures_commit_through_the_runtime_without_reconstruction()
   local foe = tackleOnly(foeRecord("TOTODILE", 4, 0xC0FFEE12))
   local launch =
     { id = "launch-thrown-capture", kind = "wild", payload = { species = "TOTODILE", level = 4, mon = foe } }
-  local scenario = ScenarioFactory.fromEncounter(
-    launch.payload,
-    { party = party, player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN", metBill = false } }
-  )
+  local scenario = ScenarioFactory.fromEncounter(launch.payload, {
+    party = party,
+    player = {
+      trainerId = 99,
+      trainerName = "MINT",
+      language = "french",
+      trainerClassKey = "PKMN_TRAINER_ETHAN",
+      metBill = false,
+    },
+  })
   local battle = BattleRuntime.new({
     request = launch,
     scenario = scenario,
@@ -708,10 +855,16 @@ function T.thrown_captures_commit_through_the_runtime_without_reconstruction()
   local fullFoe = tackleOnly(foeRecord("TOTODILE", 4, 0xBBBB0004))
   local fullLaunch =
     { id = "launch-thrown-capture-full", kind = "wild", payload = { species = "TOTODILE", level = 4, mon = fullFoe } }
-  local fullScenario = ScenarioFactory.fromEncounter(
-    fullLaunch.payload,
-    { party = fullParty, player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN", metBill = false } }
-  )
+  local fullScenario = ScenarioFactory.fromEncounter(fullLaunch.payload, {
+    party = fullParty,
+    player = {
+      trainerId = 99,
+      trainerName = "MINT",
+      language = "french",
+      trainerClassKey = "PKMN_TRAINER_ETHAN",
+      metBill = false,
+    },
+  })
   local fullBattle = BattleRuntime.new({
     request = fullLaunch,
     scenario = fullScenario,
@@ -736,6 +889,94 @@ function T.thrown_captures_commit_through_the_runtime_without_reconstruction()
   Assert.isTrue(fullDex:isCaught("TOTODILE"), "the spillover registers caught knowledge")
   Assert.equal(fullBag:quantity("GREAT_BALL"), 0, "the spillover consumes its ball exactly once")
   fullBattle:dispose()
+end
+
+-- The scripted catching lesson stages no Dex observation or first-catch
+-- registration for its temporary catch: the lesson is a nonpersistent
+-- isolated setup (BattleSetup_New_Tutorial), so an uncaught lesson
+-- target opens no registration card and mutates no Dex knowledge while
+-- the battle still settles normally. The ordinary first catches above
+-- prove the positive control.
+function T.tutorial_captures_stage_no_dex_registration()
+  local BattleRuntime = requirePresent(RUNTIME_MODULE, "application battle lifetime with consequence staging")
+  local ScenarioFactory = requirePresent(SCENARIO_FACTORY_MODULE, "field sources mapped to one detached scenario")
+
+  local party = newPartyOwner()
+  local bag = newBagOwner()
+  local dex = newDexOwner()
+  local caught = foeRecord("TOTODILE", 4, 0xC0FFEE21)
+  local foe = tackleOnly(foeRecord("TOTODILE", 4, 0xC0FFEE22))
+  local launch =
+    { id = "launch-tutorial-capture", kind = "wild", payload = { species = "TOTODILE", level = 4, mon = foe } }
+  local scenario = ScenarioFactory.fromEncounter(launch.payload, {
+    party = party,
+    player = {
+      trainerId = 99,
+      trainerName = "MINT",
+      language = "french",
+      trainerClassKey = "PKMN_TRAINER_ETHAN",
+      metBill = false,
+    },
+  })
+  scenario.tutorial = true
+  local intents = {}
+  local port = headlessDecliningPort()
+  local recordOpen = port.openCompletion
+  port.openCompletion = function(intent)
+    intents[#intents + 1] = intent
+    return recordOpen(intent)
+  end
+  local battle = BattleRuntime.new({
+    request = launch,
+    scenario = scenario,
+    party = party,
+    bag = bag,
+    bagDeltas = { { op = "take", item = "POKE_BALL", quantity = 1 } },
+    dex = dex,
+    captures = { { captureId = 31, ball = "POKE_BALL", success = true, mon = caught } },
+    presentation = port,
+  })
+  driveToSettlement(battle, scenario)
+  Assert.equal(battle:status().phase, "complete", "the lesson battle settles normally")
+  Assert.isFalse(dex:isCaught("TOTODILE"), "the lesson mutates no caught knowledge")
+  Assert.isFalse(dex:isSeen("TOTODILE"), "the lesson records no observation")
+  for _, intent in ipairs(intents) do
+    Assert.isTrue(intent.kind ~= "capture_nickname", "the lesson opens no registration card")
+  end
+  battle:dispose()
+end
+
+function T.roaming_foe_flees_instead_of_striking()
+  local BattleRuntime = requirePresent(RUNTIME_MODULE, "application battle lifetime with consequence staging")
+  local ScenarioFactory = requirePresent(SCENARIO_FACTORY_MODULE, "field sources mapped to one detached scenario")
+  local party = newPartyOwner()
+  local roamer = newRoamerOwner()
+  local standin = foeRecord("EEVEE", 14, 0x90A4E001, 20)
+  local launch =
+    { id = "launch-roamer-flees", kind = "wild", payload = { species = "EEVEE", level = 14, mon = standin } }
+  local scenario = ScenarioFactory.fromEncounter(launch.payload, {
+    party = party,
+    player = {
+      trainerId = 99,
+      trainerName = "MINT",
+      language = "french",
+      trainerClassKey = "PKMN_TRAINER_ETHAN",
+      metBill = false,
+    },
+  })
+  local battle = BattleRuntime.new({
+    request = launch,
+    scenario = scenario,
+    party = party,
+    roamer = { owner = roamer, key = "roamer-eevee", expectedRevision = 0, details = { location = 11 } },
+    roamerBattle = true,
+  })
+  driveToSettlement(battle, scenario)
+  Assert.equal(battle:status().phase, "complete", "the roaming battle settles")
+  local receipt = assert(battle:status().outcomeReceipt, "completion carries its commit receipt")
+  Assert.isTrue(receipt.committed, "the roamer batch commits")
+  Assert.equal(receipt.roamer.lifecycle, "roaming", "a fled roamer stays roaming")
+  battle:dispose()
 end
 
 return { tests = T }

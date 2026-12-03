@@ -5,17 +5,19 @@
 -- disposal cannot leak across children. Real flow, real owner, real
 -- renderer, and real caches throughout; sibling dispatch is preserved.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
 local ImageSampling = require("libs.nds.src.love.ImageSampling")
 local MoveIconCache = require("libs.assets.src.MoveIconCache")
 local RosterIconStandIn = require("tests.support.RosterIconStandIn")
-local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local EasyChatCache = require("libs.assets.src.EasyChatCache")
 local EasyChatCatalog = require("libs.hgss.src.ui.EasyChatCatalog")
 local CatalogFixture = require("libs.mons.tests.catalog_fixture")
 local FieldFontCache = require("libs.assets.src.field.FieldFontCache")
 local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
+local FieldStatePresentationFixture = require("tests.support.FieldStatePresentationFixture")
 local GameVersion = require("romdump.src.source.GameVersion")
 local GraphicsSmoke = require("tests.support.GraphicsSmoke")
 local Lcrng = require("libs.mons.src.gen4.Lcrng")
@@ -26,6 +28,7 @@ local PartyCache = require("libs.assets.src.PartyCache")
 local RomImporter = require("romdump.src.source.RomImporter")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
+local FakePreparationQueue = require("tests.support.FakePreparationQueue")
 local SummaryAcceptanceFixture = require("tests.support.SummaryAcceptanceFixture")
 local SummaryModel = require("libs.hgss.src.ui.SummaryModel")
 local SummaryRenderer = require("libs.hgss.src.ui.SummaryRenderer")
@@ -164,7 +167,7 @@ local function openProductionPartyFlow(versionId, summaryManifest, class, specie
   local HgssBagService = require("libs.hgss.src.items.HgssBagService")
   local ItemFixture = require("libs.items.tests.item_fixture")
   local PartyActions = require("libs.hgss.src.field.PartyActions")
-  local cacheFs = CacheFs.forVersion(versionId)
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
   local helper = SummaryAcceptanceFixture.preparationDoubles({})
   local Owner = requireOwner(versionId, helper)
   local service = openService(realCatalog(cacheFs), 0x5EED5001)
@@ -181,6 +184,12 @@ local function openProductionPartyFlow(versionId, summaryManifest, class, specie
   local mailbox = Mailbox.new()
   local pcManifest = PcPresentationFixture.manifest()
   local flow = PartyMenuFlow.new({
+    evolutionWorld = function()
+      return nil
+    end,
+    makeEvolutionScene = function()
+      error("this test opens no evolution scene", 0)
+    end,
     root = "party",
     mons = service,
     bag = bag,
@@ -349,7 +358,7 @@ end
 
 local function realizedImage(scope, cacheFs, path)
   local bytes = assert(cacheFs:read(path), "cache carries " .. path)
-  local file = assert(love.filesystem.newFileData(bytes, path), "file data wraps " .. path)
+  local file = assert(ImageDerivative.imageDataFromBytes(bytes, path), "file data wraps " .. path)
   return scope:own(love.graphics.newImage(file))
 end
 
@@ -580,7 +589,7 @@ end
 ---@param versionId string
 ---@return table<string, unknown> production-shaped presentation runtime over the real cache
 local function fprRuntime(versionId)
-  local cacheFs = CacheFs.forVersion(versionId)
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
   local runtime = {
     cacheFs = cacheFs,
     easyChatCatalog = EasyChatCatalog.new(assert(EasyChatCache.loadCatalog(cacheFs))),
@@ -592,7 +601,7 @@ local function fprRuntime(versionId)
       effects = { surf_attachment = { presentation = {}, model = {} } },
     },
     fieldEmoteModels = {},
-    fieldEffectAssets = {},
+    fieldEffectAssets = FieldStatePresentationFixture.runtimeEffectAssets(),
     fieldTerrainEffectController = {
       setModelFactory = function(_, _) end,
     },
@@ -601,6 +610,16 @@ local function fprRuntime(versionId)
     -- through it: the injected pool keeps construction honest without
     -- staging anything behind the doubles.
     imageAssets = SharedImagePoolFake.new(),
+    -- The bag hero the presented runtime constructs decodes its model bank
+    -- through the preparation worker; this suite's doubles answer ready and
+    -- accept the returned lease.
+    assetPreparation = FakePreparationQueue.new(),
+    decoded = {
+      returnLease = function()
+        return true
+      end,
+      trim = function() end,
+    },
   }
   runtime.derivedAssets = {}
   runtime.bindPartyIconPreparation = function(_, _, _)
@@ -624,6 +643,25 @@ local function fprRuntime(versionId)
     local current = runtime._summaryPreparation
     if current ~= nil and current.id == binding then
       runtime._summaryPreparation = nil
+    end
+  end
+  -- The recording care seam mirrors the production runtime binding: one live
+  -- acquire callback with an identity, removed only by its own identity so a
+  -- stale unbind can never drop a replacement owner.
+  runtime.careBindCalls = 0
+  runtime.careUnbindCalls = {}
+  runtime.bindPokemonCarePresentation = function(_, acquire)
+    assert(type(acquire) == "function", "care presentation binding requires its acquire function")
+    assert(runtime._pokemonCarePresentation == nil, "one care presentation binding owns the presented lifetime")
+    runtime.careBindCalls = runtime.careBindCalls + 1
+    runtime._pokemonCarePresentation = { id = runtime.careBindCalls, acquire = acquire }
+    return runtime._pokemonCarePresentation.id
+  end
+  runtime.unbindPokemonCarePresentation = function(_, binding)
+    runtime.careUnbindCalls[#runtime.careUnbindCalls + 1] = binding
+    local current = runtime._pokemonCarePresentation
+    if current ~= nil and current.id == binding then
+      runtime._pokemonCarePresentation = nil
     end
   end
   -- The recording pokedex seam mirrors the production runtime binding:
@@ -714,7 +752,7 @@ end
 
 function T.production_presenters_draw_the_live_summary_without_a_stand_in(scope)
   local versionId = readyVersion()
-  local cacheFs = CacheFs.forVersion(versionId)
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
   local _, summaryManifest = SummaryAcceptanceFixture.loadSummaryManifest(versionId)
   local rig = openProductionPartyFlow(versionId, summaryManifest, "nativeLike")
   local active, exitCoefficients, entryCoefficients = openNestedSummary(rig)
@@ -812,7 +850,7 @@ function T.native_content_ignores_host_topology_with_a_guarded_fallback()
   -- The too-small pair cannot keep 1x logical resolution, so it keeps
   -- the existing nativeLike fallback instead of distorting widgets.
   local SummaryScreenState = require("game.hgss.src.field.SummaryScreenState")
-  local service = openService(realCatalog(CacheFs.forVersion(versionId)), 0x5EED5002)
+  local service = openService(realCatalog(GeneratedCacheFixture.reader(versionId)), 0x5EED5002)
   SummaryAcceptanceFixture.gift(service, "CHIKORITA", 12)
   local context = SummaryAcceptanceFixture.displayContext(summaryManifest, service:partyCount())
   local helper = SummaryAcceptanceFixture.preparationDoubles({})
@@ -1139,7 +1177,7 @@ end
 -- repeat identically.
 function T.production_summary_draws_through_the_ready_bundle_without_party_graft(scope)
   local versionId = readyVersion()
-  local cacheFs = CacheFs.forVersion(versionId)
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
   local _, summaryManifest = SummaryAcceptanceFixture.loadSummaryManifest(versionId)
   local rig = openProductionPartyFlow(versionId, summaryManifest, "nativeLike")
   local active = openNestedSummary(rig)
@@ -1183,7 +1221,7 @@ end
 -- party.
 function T.production_summary_moves_member_chrome_through_its_ready_bundle(scope)
   local versionId = readyVersion()
-  local cacheFs = CacheFs.forVersion(versionId)
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
   local _, summaryManifest = SummaryAcceptanceFixture.loadSummaryManifest(versionId)
   local rig = openProductionPartyFlow(versionId, summaryManifest, "nativeLike", { "CHIKORITA", "CHIKORITA" })
   local active = openNestedSummary(rig)

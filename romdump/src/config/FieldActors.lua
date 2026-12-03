@@ -28,6 +28,9 @@ return {
     -- Flat u16 (key, memberId) pair arrays, terminated by key 255.
     modelKeys = { address = 0x02207294 },
     timelineKeys = { address = 0x022072CC },
+    -- gSpriteEffectFlags: ten u16 MapObjectEffectFlags words selected by
+    -- packed bits 0-4.
+    effectFlags = { address = 0x02206D00, count = 10 },
   },
 
   -- The NitroFS path of the field-actor archive (`data/mmodel/mmodel`).
@@ -40,6 +43,11 @@ return {
     table = { address = 0x02208E30, count = 12 },
     archive = { alias = "field_static_models", path = "a/1/0/3" },
   },
+
+  -- Reflection_LoadGfx binds these static-model members as the reflection
+  -- geometry: `mirror` for every map object, `mirror_p` for a large following
+  -- Pokemon (its LARGE reflection kinds).
+  reflection = { memberId = 0x23, largeMemberId = 0x69 },
 
   -- global_fieldmap.h direction order. The index is the animation-range index
   -- inside a descriptor's range table; east is never a mirror of west.

@@ -164,7 +164,7 @@ end
 -- A rect must be an exact HGSS strip (`width` x 8) inside its atlas.
 -- Dialogue/signpost frames are the 18-tile 144x8 row; wayfinding rects
 -- are validated separately as 48x32 final surfaces. The atlas-bound check
--- additionally proves the rect is addressable in its PNG.
+-- additionally proves the rect is addressable in its G4IM raster.
 
 local function checkFrameOffset(offset, message, context)
   if

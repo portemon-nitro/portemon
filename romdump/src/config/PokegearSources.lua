@@ -415,166 +415,106 @@ PokegearSources.broadcastText = {
 }
 
 -- Region-map location and flypoint records for the compiled map catalog.
--- Identities stay in five distinct roles because several places share a
--- label: the field map symbol, the world-matrix anchor, the displayed
--- location, the map section, and the flypoint. Outdoor main-matrix maps
--- carry a matrix anchor in world coordinates and no header coordinates;
--- their world cell is the anchor divided by thirty-two. Indoor and cave
--- maps carry their explicit header world coordinates verbatim from the
--- frozen map-header reference (romdump/src/catalog/hgss/maps.lua); a
--- map with both header coordinates zero resolves through the
--- last-exterior fallback instead. The four special locations keep their
--- tabled source coordinates: Mt Silver and Indigo resolve through the
--- header coordinates tabled for their areas rather than matrix division,
--- and the Sinjoh and S.S. Aqua maps keep their tabled coordinates
--- regardless of exterior state. Matrix anchors for outdoor maps are the
--- destination-global arrival coordinates transcribed in
--- FieldMoveSources.SPAWN_DESTINATIONS; indoor matrix anchors repeat the
--- explicit coordinates times thirty-two so the anchor divided by
--- thirty-two stays the header cell. mapRef is the numeric map-header id
--- from the same frozen reference, letting runtime marker projections
--- match encounter map facts without parsing ROM data. Region follows the
--- header region field. Flypoint keys name the retail fly destinations
--- among these locations; other locations carry no flypoint.
+-- Each location names its semantic place key, its numeric map-header id
+-- (mapRef, from the frozen map-header reference
+-- romdump/src/catalog/hgss/maps.lua) so runtime marker projections match
+-- encounter and contact map facts without parsing ROM data, and the retail
+-- fly destination it is, if any. The player's region-map cell and the
+-- radio region come from each field map's own header facts, never from
+-- this table.
 PokegearSources.mapVersions = { heartgold = true, soulsilver = true }
 
 PokegearSources.mapLocations = {
   {
     key = "hg.place.new-bark",
-    fieldMap = "MAP_NEW_BARK",
     mapRef = 60,
-    matrix = { x = 695, y = 397 },
-    location = "hg.location.new-bark-town",
-    section = "hg.section.new-bark-town",
-    region = "johto",
     flypoint = "hg.flypoint.new-bark",
   },
   {
     key = "hg.place.violet",
-    fieldMap = "MAP_VIOLET",
     mapRef = 73,
-    matrix = { x = 497, y = 272 },
-    location = "hg.location.violet-city",
-    section = "hg.section.violet-city",
-    region = "johto",
     flypoint = "hg.flypoint.violet",
   },
   {
+    key = "hg.place.cherrygrove",
+    mapRef = 67,
+    flypoint = "hg.flypoint.cherrygrove",
+  },
+  {
     key = "hg.place.route-26",
-    fieldMap = "MAP_ROUTE_26",
     mapRef = 30,
-    matrix = { x = 909, y = 297 },
-    location = "hg.location.route-26",
-    section = "hg.section.route-26",
-    region = "kanto",
     flypoint = false,
   },
   {
     key = "hg.place.pallet",
-    fieldMap = "MAP_PALLET",
     mapRef = 49,
-    matrix = { x = 1033, y = 364 },
-    location = "hg.location.pallet-town",
-    section = "hg.section.pallet-town",
-    region = "kanto",
     flypoint = "hg.flypoint.pallet",
   },
   {
     key = "hg.place.mount-silver",
-    fieldMap = "MAP_MOUNT_SILVER",
     mapRef = 90,
-    matrix = { x = 820, y = 266 },
-    location = "hg.location.mount-silver",
-    section = "hg.section.mount-silver",
-    region = "johto",
     flypoint = "hg.flypoint.mount-silver",
-    explicitX = 25,
-    explicitY = 8,
-    special = "mt-silver",
   },
   {
     key = "hg.place.indigo-plateau",
-    fieldMap = "MAP_INDIGO_PLATEAU",
     mapRef = 58,
-    matrix = { x = 912, y = 201 },
-    location = "hg.location.indigo-plateau",
-    section = "hg.section.indigo-plateau",
-    region = "kanto",
     flypoint = "hg.flypoint.indigo-plateau",
-    explicitX = 28,
-    explicitY = 6,
-    special = "indigo",
   },
   {
     key = "hg.place.sinjoh-ruins",
-    fieldMap = "MAP_SINJOH_RUINS_EXTERIOR",
     mapRef = 521,
-    matrix = { x = 640, y = 32 },
-    location = "hg.location.sinjoh-ruins",
-    section = "hg.section.sinjoh-ruins",
-    region = "johto",
     flypoint = false,
-    explicitX = 20,
-    explicitY = 1,
-    special = "sinjoh",
   },
   {
     key = "hg.place.ss-aqua",
-    fieldMap = "MAP_SS_AQUA_1F",
     mapRef = 307,
-    matrix = { x = 800, y = 448 },
-    location = "hg.location.ss-aqua",
-    section = "hg.section.ss-aqua",
-    region = "johto",
     flypoint = false,
-    explicitX = 25,
-    explicitY = 14,
-    special = "aqua",
   },
   {
     key = "hg.place.new-bark-player-house",
-    fieldMap = "MAP_NEW_BARK_PLAYER_HOUSE_1F",
     mapRef = 63,
-    matrix = { x = 672, y = 384 },
-    location = "hg.location.new-bark-town",
-    section = "hg.section.new-bark-town",
-    region = "johto",
     flypoint = false,
-    explicitX = 21,
-    explicitY = 12,
   },
   {
     key = "hg.place.ecruteak-gym",
-    fieldMap = "MAP_ECRUTEAK_GYM",
     mapRef = 80,
-    matrix = { x = 352, y = 160 },
-    location = "hg.location.ecruteak-city",
-    section = "hg.section.ecruteak-city",
-    region = "johto",
     flypoint = false,
-    explicitX = 11,
-    explicitY = 5,
   },
   {
     key = "hg.place.league-wifi-room",
-    fieldMap = "MAP_POKEMON_LEAGUE_ENTRANCE_WIFI_ROOM",
     mapRef = 539,
-    matrix = { x = 896, y = 192 },
-    location = "hg.location.pokemon-league",
-    section = "hg.section.pokemon-league",
-    region = "johto",
     flypoint = false,
-    explicitX = 0,
-    explicitY = 0,
   },
 }
 
 PokegearSources.mapFlypoints = {
-  { key = "hg.flypoint.new-bark" },
-  { key = "hg.flypoint.violet" },
   { key = "hg.flypoint.pallet" },
-  { key = "hg.flypoint.mount-silver" },
+  { key = "hg.flypoint.viridian" },
+  { key = "hg.flypoint.pewter" },
+  { key = "hg.flypoint.cerulean" },
+  { key = "hg.flypoint.lavender" },
+  { key = "hg.flypoint.vermilion" },
+  { key = "hg.flypoint.celadon" },
+  { key = "hg.flypoint.fuchsia" },
+  { key = "hg.flypoint.cinnabar" },
   { key = "hg.flypoint.indigo-plateau" },
+  { key = "hg.flypoint.saffron" },
+  { key = "hg.flypoint.new-bark" },
+  { key = "hg.flypoint.cherrygrove" },
+  { key = "hg.flypoint.violet" },
+  { key = "hg.flypoint.azalea" },
+  { key = "hg.flypoint.goldenrod" },
+  { key = "hg.flypoint.ecruteak" },
+  { key = "hg.flypoint.olivine" },
+  { key = "hg.flypoint.cianwood" },
+  { key = "hg.flypoint.mahogany" },
+  { key = "hg.flypoint.lake-of-rage" },
+  { key = "hg.flypoint.blackthorn" },
+  { key = "hg.flypoint.mount-silver" },
+  { key = "hg.flypoint.safari" },
+  { key = "hg.flypoint.frontier" },
+  { key = "hg.flypoint.pokeathlon" },
+  { key = "hg.flypoint.victory-road" },
 }
 
 -- Version-qualified catalog location records for one game version. Both
@@ -591,11 +531,9 @@ function PokegearSources.mapLocationRecords(versionId)
   )
   local records = {}
   for _, entry in ipairs(PokegearSources.mapLocations) do
-    local copy = { matrix = { x = entry.matrix.x, y = entry.matrix.y } }
+    local copy = {}
     for key, value in pairs(entry) do
-      if key ~= "matrix" then
-        copy[key] = value
-      end
+      copy[key] = value
     end
     records[#records + 1] = copy
   end
@@ -837,6 +775,78 @@ function PokegearSources.phoneMessageBankIds()
   return ids
 end
 
+-- Native trainer rematch sets, in source row order
+-- (src/trainer_rematch.c::sTrainerRematchSets). Each row holds the six u16
+-- source entries: entry 0 is the row's own base trainer, the phonebook
+-- contact's trainer identity the set is looked up by; 0 is TRAINER_NONE and
+-- 0xFFFF is the source's hole, which the scan skips and the group fallback
+-- steps over. Trainer numbers are native identities (constants/trainers.h).
+PokegearSources.trainerRematchSets = {
+  { 414, 414, 303, 446, 602, 0 }, -- TRAINER_BIRD_KEEPER_GS_JOSE_2
+  { 151, 151, 335, 453, 603, 0 }, -- TRAINER_PICNICKER_ERIN
+  { 27, 27, 276, 277, 518, 0 }, -- TRAINER_PICNICKER_LIZ
+  { 397, 397, 434, 435, 507, 0 }, -- TRAINER_SCHOOL_KID_M_CHAD
+  { 211, 211, 440, 441, 509, 0 }, -- TRAINER_SAILOR_HUEY
+  { 4, 4, 461, 460, 512, 0 }, -- TRAINER_BUG_CATCHER_WADE
+  { 8, 8, 279, 280, 510, 0 }, -- TRAINER_YOUNGSTER_JOEY
+  { 178, 178, 430, 431, 503, 0 }, -- TRAINER_SCHOOL_KID_M_JACK
+  { 102, 102, 456, 457, 604, 0 }, -- TRAINER_ACE_TRAINER_M_GAVEN
+  { 17, 17, 250, 278, 605, 0 }, -- TRAINER_BLACK_BELT_KENJI
+  { 145, 145, 451, 452, 606, 0 }, -- TRAINER_HIKER_PARRY
+  { 402, 402, 466, 467, 522, 0 }, -- TRAINER_PICNICKER_TIFFANY
+  { 61, 61, 100, 155, 523, 0 }, -- TRAINER_HIKER_ANTHONY
+  { 114, 114, 444, 445, 607, 0 }, -- TRAINER_ACE_TRAINER_F_REENA
+  { 124, 124, 325, 450, 608, 0 }, -- TRAINER_FISHERMAN_WILTON
+  { 113, 113, 458, 459, 609, 0 }, -- TRAINER_ACE_TRAINER_F_JAMIE
+  { 7, 7, 454, 455, 527, 0 }, -- TRAINER_JUGGLER_IRWIN
+  { 131, 131, 172, 173, 530, 0 }, -- TRAINER_POKE_MANIAC_BRENT
+  { 24, 24, 432, 433, 505, 0 }, -- TRAINER_SCHOOL_KID_M_ALAN
+  { 44, 44, 438, 439, 610, 0 }, -- TRAINER_POKEFAN_M_DEREK
+  { 65, 65, 142, 334, 520, 0 }, -- TRAINER_PICNICKER_GINA
+  { 123, 123, 323, 324, 517, 0 }, -- TRAINER_FISHERMAN_TULLY
+  { 182, 182, 436, 437, 611, 0 }, -- TRAINER_POKEFAN_BEVERLY
+  { 137, 137, 447, 448, 612, 0 }, -- TRAINER_BIRD_KEEPER_GS_VANCE
+  { 57, 57, 462, 463, 515, 0 }, -- TRAINER_FISHERMAN_RALPH
+  { 66, 66, 274, 275, 525, 0 }, -- TRAINER_CAMPER_TODD
+  { 78, 78, 360, 449, 513, 0 }, -- TRAINER_BUG_CATCHER_ARNIE
+  { 400, 400, 464, 465, 528, 0 }, -- TRAINER_LASS_DANA
+  { 184, 184, 613, 614, 615, 0 }, -- TRAINER_LASS_KRISE
+  { 64, 64, 616, 617, 618, 0 }, -- TRAINER_YOUNGSTER_IAN
+  { 388, 388, 619, 620, 621, 0 }, -- TRAINER_FIREBREATHER_WALT
+  { 140, 140, 622, 623, 624, 0 }, -- TRAINER_BUG_CATCHER_DOUG
+  { 48, 48, 625, 626, 627, 0 }, -- TRAINER_BUG_CATCHER_ROB
+  { 313, 313, 628, 629, 630, 0 }, -- TRAINER_BIKER_REESE
+  { 574, 574, 631, 632, 633, 0 }, -- TRAINER_BIKER_AIDEN
+  { 579, 579, 634, 635, 636, 0 }, -- TRAINER_BIKER_ERNEST
+  { 382, 382, 637, 638, 639, 0 }, -- TRAINER_TEACHER_HILLARY
+  { 331, 331, 640, 641, 642, 0 }, -- TRAINER_SCHOOL_KID_M_BILLY
+  { 569, 569, 643, 644, 645, 0 }, -- TRAINER_TWINS_KAY_AND_TIA
+  { 565, 565, 646, 647, 648, 0 }, -- TRAINER_BIRD_KEEPER_GS_JOSH
+  { 567, 567, 649, 650, 651, 0 }, -- TRAINER_SCHOOL_KID_M_TORIN
+  { 559, 559, 652, 653, 654, 0 }, -- TRAINER_YOUNG_COUPLE_TIM_AND_SUE
+  { 358, 358, 655, 656, 657, 0 }, -- TRAINER_HIKER_KENNY
+  { 561, 561, 658, 659, 660, 0 }, -- TRAINER_CAMPER_TANNER
+  { 59, 59, 661, 662, 663, 0 }, -- TRAINER_FISHERMAN_KYLE
+  { 558, 558, 664, 665, 666, 0 }, -- TRAINER_FISHERMAN_KYLER
+  { 401, 401, 672, 673, 674, 0 }, -- TRAINER_GENTLEMAN_ALFRED
+  { 20, 20, 712, 0, 0, 0 }, -- TRAINER_LEADER_FALKNER_FALKNER
+  { 21, 21, 713, 0, 0, 0 }, -- TRAINER_LEADER_BUGSY_BUGSY
+  { 30, 30, 714, 0, 0, 0 }, -- TRAINER_LEADER_WHITNEY
+  { 31, 31, 715, 0, 0, 0 }, -- TRAINER_LEADER_MORTY_MORTY
+  { 33, 33, 717, 0, 0, 0 }, -- TRAINER_LEADER_JASMINE_JASMINE
+  { 34, 34, 718, 0, 0, 0 }, -- TRAINER_LEADER_CHUCK_CHUCK
+  { 32, 32, 716, 0, 0, 0 }, -- TRAINER_LEADER_PRYCE_PRYCE
+  { 35, 35, 719, 0, 0, 0 }, -- TRAINER_LEADER_CLAIR_CLAIR
+  { 253, 253, 720, 0, 0, 0 }, -- TRAINER_LEADER_BROCK_BROCK
+  { 254, 254, 721, 0, 0, 0 }, -- TRAINER_LEADER_MISTY_MISTY
+  { 255, 255, 722, 0, 0, 0 }, -- TRAINER_LEADER_LT_SURGE_LT__SURGE
+  { 256, 256, 723, 0, 0, 0 }, -- TRAINER_LEADER_ERIKA_ERIKA
+  { 257, 257, 724, 0, 0, 0 }, -- TRAINER_LEADER_JANINE_JANINE
+  { 258, 258, 725, 0, 0, 0 }, -- TRAINER_LEADER_SABRINA_SABRINA
+  { 259, 259, 726, 0, 0, 0 }, -- TRAINER_LEADER_BLAINE_BLAINE
+  { 261, 261, 727, 0, 0, 0 }, -- TRAINER_LEADER_BLUE_BLUE
+}
+
 -- The full thirteen-slot retail trigger table behind
 -- GearPhoneRingManager (sPhoneCallTriggers order): caller, incoming
 -- script identity, and the force-pickup flag per slot. Caller contacts
@@ -926,24 +936,25 @@ PokegearSources.momPurchases = {
   { sourceIndex = 8, nativeItemId = 275, threshold = 50000, cost = 200 },
 }
 
+-- sGiftBerryTable order: ITEM_OCCA_BERRY through ITEM_CHILAN_BERRY.
 PokegearSources.momBerryItemIds = {
-  149,
-  150,
-  151,
-  152,
-  153,
-  154,
-  155,
-  156,
-  157,
-  158,
-  159,
-  160,
-  161,
-  162,
-  163,
-  164,
-  165,
+  184,
+  185,
+  186,
+  187,
+  188,
+  189,
+  190,
+  191,
+  192,
+  193,
+  194,
+  195,
+  196,
+  197,
+  198,
+  199,
+  200,
 }
 
 -- Version-qualified catalog phone-trigger records for one game version.

@@ -1,7 +1,9 @@
 -- Production-composed graphics coverage for both Apricorn Box modes.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
-local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
+local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local ApricornBoxAssetCache = require("libs.assets.src.ApricornBoxAssetCache")
 local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
 local FieldFontLoader = require("libs.hgss.src.ui.FieldFontLoader")
@@ -37,8 +39,12 @@ local function stock(manifest)
 end
 
 local function messageProvider(cacheFs)
-  local provider = require("libs.hgss.src.interaction.FieldMessageProvider").new(cacheFs)
-  return provider
+  -- The box labels resolve through the selected runtime's compact source branch,
+  -- so the provider borrows each open bank from the resident view.
+  local selectedRuntime = SelectedAssetRuntimeFixture.new(cacheFs)
+  return require("libs.hgss.src.interaction.FieldMessageProvider").new(cacheFs, {
+    acquireSource = SelectedAssetRuntimeFixture.acquireSource(selectedRuntime),
+  })
 end
 
 -- Versions with an imported ROM and a prepared Apricorn Box manifest:
@@ -47,8 +53,8 @@ end
 local function readyVersions()
   local versions = {}
   for _, versionId in ipairs(GameVersion.ORDER) do
-    if RomImporter.isReady(versionId) then
-      local cacheFs = CacheFs.forVersion(versionId)
+    if RomImporter.isReady(versionId) and GeneratedCacheFixture.isPrepared(versionId) then
+      local cacheFs = GeneratedCacheFixture.reader(versionId)
       if cacheFs:exists(ApricornBoxAssetCache.manifestPath()) then
         versions[#versions + 1] = versionId
       end
@@ -117,7 +123,7 @@ local function assertPromptButtons(image, cacheFs, uiManifest, placement, prompt
     local visual = assert(uiManifest.yesNoPrompt.shapes.compact[choice][state])
     local asset = assert(uiManifest.assets[visual.asset])
     local data = assert(cacheFs:read(asset.image), "the source prompt-button image exists")
-    local source = love.image.newImageData(love.filesystem.newFileData(data, asset.image))
+    local source = ImageDerivative.imageDataFromBytes(data, asset.image)
     local button = assert(prompt.buttons[choice], "the active prompt exposes its button rectangle")
     local matchingPixels = 0
     local opaquePixels = 0
@@ -241,7 +247,10 @@ end
 local function assertSourceLabels(cacheFs, manifest)
   local FieldMessageCache = require("libs.assets.src.field.FieldMessageCache")
   local FieldMessageProvider = require("libs.hgss.src.interaction.FieldMessageProvider")
-  local provider = FieldMessageProvider.new(cacheFs)
+  local selectedRuntime = SelectedAssetRuntimeFixture.new(cacheFs)
+  local provider = FieldMessageProvider.new(cacheFs, {
+    acquireSource = SelectedAssetRuntimeFixture.acquireSource(selectedRuntime),
+  })
   Assert.isTrue(cacheFs:exists(FieldMessageCache.bankPath(21)), "the focused Box import publishes bank 21")
   local bank = assert(provider:acquireBank(manifest.messageBankId))
   Assert.equal(bank.bankId, 21)
@@ -330,7 +339,13 @@ local function trackingGraphics(failAt, failFilterAt)
 end
 
 local function textStub()
-  return { drawText = function() end, drawTextWithPalette = function() end, textWidth = function() return 0 end }
+  return {
+    drawText = function() end,
+    drawTextWithPalette = function() end,
+    textWidth = function()
+      return 0
+    end,
+  }
 end
 
 function T.box_renderer_releases_prompt_and_source_images_once(_, context)
@@ -339,7 +354,7 @@ function T.box_renderer_releases_prompt_and_source_images_once(_, context)
     context:skip("the Box smoke needs a ready user-owned ROM with a derived cache")
   end
   for _, versionId in ipairs(versions) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     local manifest = ApricornBoxAssetCache.loadManifest(cacheFs)
     local uiManifest = assert(cacheFs:loadLua(FieldUiAssetCache.manifestPath()))
     local promptAssets = {}
@@ -459,7 +474,7 @@ function T.source_box_renders_browse_and_kurt_modes(scope, context)
   -- already pinned cheaply by the screen unit tests, so the GPU pass only
   -- proves the production composition draws visible pixels with its prompt.
   for _, versionId in ipairs(versions) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     local manifest = ApricornBoxAssetCache.loadManifest(cacheFs)
     assertSourceLabels(cacheFs, manifest)
     local text = scope:own(FieldTextRenderer.new({ cacheFs = cacheFs, graphics = love.graphics }))

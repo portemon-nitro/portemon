@@ -21,8 +21,30 @@ local DerivedCacheState = require("romdump.src.DerivedCacheState")
 local GameVersion = require("romdump.src.source.GameVersion")
 local Schema = require("libs.script.src.Schema")
 local Sha256 = require("libs.script.src.Sha256")
+local ResidentArtifactFixture = require("tests.support.ResidentArtifactFixture")
 
 local T = {}
+
+-- A structural copy of a compiled bundle so one case can mutate it without
+-- touching the compiled record.
+local function deepCopy(value)
+  if type(value) ~= "table" then
+    return value
+  end
+  local copy = {}
+  for key, entry in pairs(value) do
+    copy[key] = deepCopy(entry)
+  end
+  return copy
+end
+
+-- Publish one compiled field record through its real stage function.
+local function publishFieldRecord(cache, bundle)
+  local marker = ResidentArtifactFixture.publish(cache, "map-data", tostring(bundle.mapId), function(artifact)
+    return FieldMapDataCacheWriter.stage(artifact, bundle)
+  end)
+  return marker
+end
 
 local function fixture()
   local member = Builder.build({
@@ -47,6 +69,22 @@ local function allMapsFixture()
     return "dependency-sha"
   end
   return romFs, sha1, hashLua
+end
+
+local function hiddenItemTableBytes()
+  local function u16(value)
+    return string.char(value % 256, math.floor(value / 256) % 256)
+  end
+  local function row(itemId, index)
+    return u16(itemId) .. string.char(1, 0) .. u16(0) .. u16(index)
+  end
+  local rows = { row(17, 0), row(92, 1), row(92, 225) }
+  for index = 2, 230 do
+    if index ~= 225 then
+      rows[#rows + 1] = row(index == 230 and 53 or index + 1, index)
+    end
+  end
+  return "arm9-prefix" .. table.concat(rows) .. "arm9-suffix"
 end
 
 local function playerHouseHeader()
@@ -78,7 +116,6 @@ function T.compiles_catalog_identity_source_and_events()
   local romFs, sha1, hashLua = fixture()
   local bundle = assert(FieldMapDataCompiler.compile(romFs, 60, sha1, hashLua))
   Assert.equal(bundle.mapId, 60)
-  Assert.equal(bundle.field.schema, "g4-field-map-v15")
   Assert.equal(bundle.field.mapSymbol, "MAP_NEW_BARK")
   Assert.equal(bundle.field.cameraType, 0)
   -- Source identity lives only in the dependency record; the runtime asset
@@ -102,16 +139,65 @@ function T.compiles_catalog_identity_source_and_events()
   -- The audio policy resolves through the map matrix: the matrix cell of map
   -- 60 names land member 244, whose BGS payload feeds the soundplates array.
   Assert.equal(bundle.dependencies.landDataMemberId, 244)
-  Assert.equal(bundle.marker, "g4-field-map-cache-v1:rom-sha:60:dependency-sha")
+  Assert.equal(bundle.marker, "g4-field-map-cache-v2:rom-sha:60:dependency-sha")
 
   local again = assert(FieldMapDataCompiler.compile(romFs, "MAP_NEW_BARK", sha1, hashLua))
   Assert.equal(LuaWriter.encode(bundle.field), LuaWriter.encode(again.field))
 end
 
+function T.normalizes_hidden_item_source_rows_before_script_identity()
+  local member = Builder.build({
+    backgroundEvents = {
+      { scriptId = 8000, type = 2, x = 682, z = 391, y = 0, direction = 7 },
+      { scriptId = 10, type = 11, x = 1, z = 2, y = 0, direction = 3 },
+    },
+  })
+  local romFs = FieldMapDataFixture.build({ zoneEventsMember = member })
+  local arm9Reads = 0
+  romFs.readArm9 = function()
+    arm9Reads = arm9Reads + 1
+    return hiddenItemTableBytes()
+  end
+
+  local bundle = assert(FieldMapDataCompiler.compile(romFs, 60))
+  Assert.equal(bundle.field.schema, "g4-field-map-v19")
+  Assert.equal(arm9Reads, 1)
+  Assert.deepEqual(bundle.field.events.background[1].hiddenItem, { itemId = 17, quantity = 1, flagId = 800 })
+  Assert.equal(bundle.field.events.background[1].scriptId, "common.hiddenitem_t20_potion")
+  Assert.isNil(bundle.field.events.background[1].hiddenItemIndex)
+  Assert.isNil(bundle.field.events.background[1].hiddenItemFlagId)
+  Assert.isNil(bundle.field.events.background[2].hiddenItem)
+  Assert.isTrue(FieldMapDataCache.hasRequiredEvents(bundle.field.events))
+end
+
+function T.loads_hidden_item_source_lazily_once_per_map_session()
+  local plainRomFs = FieldMapDataFixture.build()
+  plainRomFs.readArm9 = function()
+    error("a map without hidden items must not read ARM9")
+  end
+  Assert.notNil(FieldMapDataCompiler.compile(plainRomFs, 60))
+
+  local member = Builder.build({
+    backgroundEvents = {
+      { scriptId = 8000, type = 2, x = 0, z = 0, y = 0, direction = 0 },
+    },
+  })
+  local romFs = FieldMapDataFixture.build({ zoneEventsMember = member })
+  local arm9Reads = 0
+  romFs.readArm9 = function()
+    arm9Reads = arm9Reads + 1
+    return hiddenItemTableBytes()
+  end
+  local session = assert(FieldMapDataCompiler.newSession(romFs))
+  Assert.notNil(session:compile(60))
+  Assert.notNil(session:compile(61))
+  Assert.equal(arm9Reads, 1)
+  session:close()
+end
+
 function T.emits_strict_init_script_array_for_every_map()
   local romFs, sha1, hashLua = fixture()
   local bundle = assert(FieldMapDataCompiler.compile(romFs, 60, sha1, hashLua))
-  Assert.equal(bundle.field.schema, "g4-field-map-v15")
   Assert.deepEqual(bundle.field.initScripts, {})
 end
 
@@ -122,7 +208,6 @@ end
 function T.emits_normalized_render_environment_without_a_visual_scene()
   local romFs, sha1, hashLua = fixture()
   local bundle = assert(FieldMapDataCompiler.compile(romFs, 60, sha1, hashLua))
-  Assert.equal(bundle.field.schema, "g4-field-map-v15")
   local environment = bundle.field.renderEnvironment
   Assert.notNil(environment, "the field record carries its render environment")
   environment = assert(environment)
@@ -501,11 +586,11 @@ function T.map_header_message_and_script_banks_are_emitted()
   Assert.equal(elmsLab.field.scriptBankId, 843)
 end
 
-function T.writer_commits_marker_last_and_inspector_is_stable()
+function T.writer_commits_its_marker_and_inspector_is_stable()
   local romFs, sha1, hashLua = fixture()
   local bundle = assert(FieldMapDataCompiler.compile(romFs, 60, sha1, hashLua))
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
-  Assert.equal(FieldMapDataCacheWriter.write(cache, bundle), bundle.marker)
+  Assert.equal(publishFieldRecord(cache, bundle), bundle.marker)
   Assert.isTrue(FieldMapDataCache.isReady(cache, 60, bundle.marker))
   Assert.isFalse(FieldMapDataCache.isReady(cache, 60, bundle.marker .. "-old"))
 
@@ -516,21 +601,16 @@ function T.writer_commits_marker_last_and_inspector_is_stable()
   Assert.equal(lines[2], "warp\tmap=60\tindex=0\tx=684\tz=393\ty=0\tdestination=61:0")
 end
 
-function T.writer_failure_rolls_back_only_its_map()
+function T.writer_failure_publishes_nothing_for_its_map()
   local romFs, sha1, hashLua = fixture()
   local bundle = assert(FieldMapDataCompiler.compile(romFs, 60, sha1, hashLua))
-  local backend = FakeCache.new()
-  local originalWrite = backend.write
-  backend.write = function(self, path, data)
-    if path:find("dependencies.lua", 1, true) then
-      error("injected")
-    end
-    return originalWrite(self, path, data)
-  end
-  local cache = CacheFs.forVersion("heartgold", backend)
+  local cache = CacheFs.forVersion("heartgold", FakeCache.new())
   cache:write("rom-dump.complete", "raw")
+  -- A bundle the stage refuses publishes neither payload nor marker.
+  local refused = deepCopy(bundle)
+  refused.field = nil
   Assert.throws(function()
-    FieldMapDataCacheWriter.write(cache, bundle)
+    publishFieldRecord(cache, refused)
   end)
   Assert.isFalse(cache:exists(FieldMapDataCache.mapDir(60)))
   Assert.isTrue(cache:exists("rom-dump.complete"))
@@ -539,26 +619,18 @@ end
 function T.failed_rebuild_preserves_the_previous_record()
   local romFs, sha1, hashLua = fixture()
   local first = assert(FieldMapDataCompiler.compile(romFs, 60, sha1, hashLua))
-  local backend = FakeCache.new()
-  local cache = CacheFs.forVersion("heartgold", backend)
-  FieldMapDataCacheWriter.write(cache, first)
-  local originalWrite = backend.write
-  backend.write = function(self, path, data)
-    if path:find("field.lua", 1, true) then
-      error("injected")
-    end
-    return originalWrite(self, path, data)
-  end
+  local cache = CacheFs.forVersion("heartgold", FakeCache.new())
+  publishFieldRecord(cache, first)
   local second = assert(FieldMapDataCompiler.compile(romFs, 60, sha1, hashLua))
   second.marker = FieldMapDataCache.marker(sha1, 60, "new-dep-hash")
+  local refused = deepCopy(second)
+  refused.field.schema = "g4-field-map-v0"
   Assert.throws(function()
-    FieldMapDataCacheWriter.write(cache, second)
+    publishFieldRecord(cache, refused)
   end)
   Assert.isTrue(FieldMapDataCache.isReady(cache, 60, first.marker), "the previous record remains ready")
   Assert.equal(cache:read(FieldMapDataCache.markerPath(60)), first.marker, "no new marker leaked")
-  Assert.isNil(backend:getInfo("staging/heartgold/field-map-data-60"), "the stage is cleaned on failure")
-  backend.write = originalWrite
-  FieldMapDataCacheWriter.write(cache, second)
+  publishFieldRecord(cache, second)
   Assert.isTrue(FieldMapDataCache.isReady(cache, 60, second.marker), "a retry publishes the new record")
 end
 
@@ -640,10 +712,9 @@ function T.field_map_data_stage_writes_exactly_its_own_map_record()
     kind = "map-data",
     key = "60",
     jobKey = "map-data:60",
-    stageName = "map-data-60",
   })
   FieldMapDataCacheWriter.stage(artifact, bundle)
-  local stage = artifact:stageFs()
+  local stage = artifact
   Assert.deepEqual(stage:loadLua(FieldMapDataCache.fieldPath(60)), bundle.field, "the staged record matches")
   Assert.deepEqual(
     stage:loadLua(FieldMapDataCache.dependenciesPath(60)),
@@ -653,13 +724,7 @@ function T.field_map_data_stage_writes_exactly_its_own_map_record()
   Assert.equal(stage:read(FieldMapDataCache.markerPath(60)), bundle.marker, "the marker stages with the record")
   Assert.isFalse(stage:exists(FieldMapDataCache.mapDir(61)), "no sibling map record is staged")
   artifact:finishSuccess({ marker = bundle.marker })
-  artifact:publish({
-    generationId = generation,
-    epoch = 1,
-    kind = "map-data",
-    key = "60",
-    jobKey = "map-data:60",
-  })
+  ResidentArtifactFixture.materialize(artifact)
   Assert.isTrue(FieldMapDataCache.isReady(cache, 60, bundle.marker), "the staged record publishes ready")
 
   local malformed = {
@@ -675,7 +740,6 @@ function T.field_map_data_stage_writes_exactly_its_own_map_record()
     kind = "map-data",
     key = "60",
     jobKey = "map-data:60",
-    stageName = "field-map-data-60-retry",
   })
   local ok, stageErr = pcall(FieldMapDataCacheWriter.stage, retry, malformed)
   Assert.isFalse(ok, "a malformed record fails its stage: " .. tostring(stageErr))
@@ -773,6 +837,106 @@ function T.rejects_a_scripted_reuse_of_an_object_event_id()
   Assert.equal(err.context.mapId, 60)
   Assert.equal(err.context.mapSymbol, "MAP_NEW_BARK")
   Assert.equal(err.context.objectEventId, 5)
+end
+
+-- include/constants/std_script.h trainer groups: an object whose raw script id
+-- sits in a trainer group addresses that group's shared trainer scripts, so the
+-- produced record carries the native trainer identity, the engagement-pair
+-- slot, the authored sight, the shared approach scene identity, and the shared
+-- talk body as its peer interaction script. The approach sentinel at
+-- LAST_TRAINER_INDEX is a scene, never a trainer, and objects outside the
+-- groups keep their own script identity.
+function T.publishes_native_trainer_subject_and_shared_scripts()
+  local member = Builder.build({
+    objectEvents = {
+      objectEvent({
+        objectEventId = 0,
+        type = 1,
+        scriptId = 3046,
+        facingDirection = 1,
+        param0 = 3,
+        x = 10,
+        z = 20,
+      }),
+      objectEvent({ objectEventId = 1, type = 2, scriptId = 5046, param0 = 5, x = 11, z = 21 }),
+      objectEvent({ objectEventId = 2, spriteId = 99, scriptId = 9 }),
+      objectEvent({ objectEventId = 3, type = 1, scriptId = 3739, param0 = 1 }),
+    },
+  })
+  local romFs = FieldMapDataFixture.build({ zoneEventsMember = member })
+  local bundle = assert(FieldMapDataCompiler.compile(romFs, 60, function()
+    return "hash"
+  end, function()
+    return "dependency"
+  end))
+  local objects = bundle.field.events.objects
+  Assert.equal(#objects, 4)
+
+  local lead = objects[1]
+  Assert.equal(lead.scriptId, "vanilla.hgss.scr_seq.0953.script_738", "a trainer talks through the shared body")
+  Assert.deepEqual(lead.trainer, {
+    trainerId = 47,
+    partner = "first",
+    sightType = 1,
+    sightRange = 3,
+    approachScript = "vanilla.hgss.scr_seq.0953.script_739",
+  })
+
+  local partner = objects[2]
+  Assert.equal(partner.trainer.trainerId, 47, "the second group names the same native trainer")
+  Assert.equal(partner.trainer.partner, "second", "the second group fills the pair's second slot")
+  Assert.equal(partner.trainer.sightType, 2, "an all-direction sight type survives as itself")
+
+  Assert.isNil(objects[3].trainer, "a non-trainer object carries no trainer subject")
+  Assert.equal(objects[3].scriptId, 9, "a non-trainer object keeps its own script identity")
+
+  Assert.equal(
+    objects[4].scriptId,
+    "vanilla.hgss.scr_seq.0953.script_739",
+    "the approach sentinel addresses the approach scene"
+  )
+  Assert.isNil(objects[4].trainer, "the approach sentinel is never a trainer")
+end
+
+-- The map's native region rides the field record so the encounter-music policy
+-- can pick the source's Johto or Kanto variant.
+function T.publishes_the_map_region()
+  local romFs = FieldMapDataFixture.build()
+  local bundle = assert(FieldMapDataCompiler.compile(romFs, 60, function()
+    return "hash"
+  end, function()
+    return "dependency"
+  end))
+  Assert.equal(bundle.field.region, "JOHTO")
+  Assert.isTrue(FieldMapDataCache.hasRegion(bundle.field.region))
+end
+
+-- The header's world-map cell and main-matrix membership ride the field
+-- record for the region-map player position, and a retail fly map names
+-- the flypoint flag entering it sets (sSpawnPoints isFlyPoint rows only).
+function T.publishes_the_world_map_position_and_entry_flypoint()
+  local romFs = FieldMapDataFixture.build()
+  local function compile(mapId)
+    return assert(FieldMapDataCompiler.compile(romFs, mapId, function()
+      return "hash"
+    end, function()
+      return "dependency"
+    end)).field
+  end
+  local newBark = compile(60)
+  Assert.deepEqual(newBark.worldMap, { mainMatrix = true, x = 0, y = 0 })
+  Assert.equal(newBark.entryFlypoint, 11)
+  local house = compile(63)
+  Assert.deepEqual(house.worldMap, { mainMatrix = false, x = 21, y = 12 })
+  Assert.isNil(house.entryFlypoint, "a map no spawn row flies to sets no flypoint")
+  -- The source row order differs from the flypoint names around Cianwood:
+  -- the Cianwood row carries flypoint fifteen.
+  Assert.equal(compile(75).entryFlypoint, 15)
+  -- The Union Cave spawn is a fly landing but not a fly point.
+  Assert.isNil(compile(36).entryFlypoint)
+  Assert.isTrue(FieldMapDataCache.hasWorldMap(house.worldMap))
+  Assert.isTrue(FieldMapDataCache.hasEntryFlypoint(newBark.entryFlypoint))
+  Assert.isTrue(FieldMapDataCache.hasEntryFlypoint(nil))
 end
 
 return { tests = T }

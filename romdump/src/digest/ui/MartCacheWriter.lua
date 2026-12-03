@@ -2,8 +2,8 @@
 -- transaction. The family marker is written after payload readback succeeds.
 
 local Errors = require("libs.errors.src.Errors")
-local ArtifactPublisher = require("libs.storage.src.ArtifactPublisher")
 local MartAssetSchema = require("libs.assets.src.MartAssetSchema")
+local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 local MartCache = require("libs.assets.src.MartCache")
 
 local MartCacheWriter = {}
@@ -12,6 +12,15 @@ MartCacheWriter.ERROR = {
   BUNDLE_INVALID = "MART_CACHE_BUNDLE_INVALID",
   READBACK_FAILED = "MART_CACHE_READBACK_FAILED",
 }
+
+local function isRaster(bytes)
+  if type(bytes) ~= "string" then
+    return false
+  end
+  return pcall(RasterImageFormat.read, bytes, function()
+    return ""
+  end)
+end
 
 function MartCacheWriter.isReady(cacheFs, marker)
   return MartCache.isReady(cacheFs, marker)
@@ -56,7 +65,7 @@ local function validateBundle(bundle)
       or path:sub(1, #MartCache.assetDir() + 1) ~= MartCache.assetDir() .. "/"
       or path:find("..", 1, true)
       or type(bytes) ~= "string"
-      or bytes:sub(1, 8) ~= "\137PNG\r\n\26\n"
+      or not isRaster(bytes)
       or not referenced[path]
     then
       Errors.raise(MartCacheWriter.ERROR.BUNDLE_INVALID, "mart bundle carries an invalid or unreferenced image", {
@@ -105,27 +114,11 @@ end
 ---@param bundle table<string, unknown>
 ---@return string
 function MartCacheWriter.stage(artifact, bundle)
-  assert(artifact and artifact.stageFs, "mart staging requires a PreparedArtifact")
+  assert(artifact and artifact.write, "mart staging requires a PreparedArtifact")
   validateBundle(bundle)
   artifact:addOwnedRoot(MartCache.assetDir())
   artifact:addOwnedRoot(MartCache.dir())
-  stageBundle(artifact:stageFs(), bundle)
-  return bundle.marker
-end
-
----@param cacheFs CacheFs
----@param bundle table<string, unknown>
----@return string
-function MartCacheWriter.write(cacheFs, bundle)
-  assert(cacheFs and bundle, "mart publication requires a cache and a bundle")
-  validateBundle(bundle)
-  local tx = ArtifactPublisher.begin(cacheFs, "mart", { MartCache.assetDir(), MartCache.dir() })
-  local ok, err = pcall(stageBundle, tx.stage, bundle)
-  if not ok then
-    tx:abort()
-    error(err, 0)
-  end
-  tx:publish()
+  stageBundle(artifact, bundle)
   return bundle.marker
 end
 

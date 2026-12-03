@@ -10,12 +10,40 @@ local T = {
     capabilities = { "rom_dump" },
     derivedAssets = {
       "field-runtime",
+      "audio-catalog:global",
+      "audio-bank:702",
+      "audio-bank:709",
       "map:60",
       "map:61",
       "map:63",
       "map:64",
+      "map-data:60",
+      "map-data:61",
+      "map-data:63",
+      "map-data:64",
+      "map-data:51",
+      "map-data:33",
+      "map-data:34",
+      "map-data:31",
+      "map-data:47",
+      "map-data:48",
+      "field-cell:0-535",
+      "field-cell:0-537",
+      "field-cell:0-538",
+      "field-cell:0-539",
+      "field-cell:0-582",
+      "field-cell:0-584",
+      "field-cell:0-585",
+      "field-cell:0-586",
+      "field-cell:0-629",
+      "field-cell:0-630",
+      "field-cell:0-631",
+      "field-cell:0-632",
+      "field-cell:0-633",
       "map-data:67",
       "map-data:68",
+      "map-data:63",
+      "map-data:64",
       "map:67",
       "map:68",
     },
@@ -56,19 +84,6 @@ local function driveStep(game, direction, label)
     end
   end
   error("no committable step " .. direction .. " for " .. label, 0)
-end
-
--- Presses `direction` until a transition starts (bounded): single presses
--- can fall between fixed ticks, and the first press may only turn.
-local function driveTransitionStart(game, direction, label)
-  game:face(direction)
-  for _ = 1, 20 do
-    game:move(direction)
-    if game.runtime.transition.phase ~= "idle" then
-      return
-    end
-  end
-  error("no transition started for " .. label, 0)
 end
 
 -- Source facts for the two transitions; identical across ready versions.
@@ -115,6 +130,78 @@ local function hasEffect(game, sequence)
   return false
 end
 
+function T.tests.field_move_effects_borrow_the_published_actors_after_a_door_swap()
+  withDefaultGame(TOWN, function(game)
+    OpeningLifecycle.seedNewBarkWestExitScene(game)
+    OpeningLifecycle.settleNewBarkFriendScene(game)
+    freezeAutonomousActors(game)
+    Assert.isTrue(
+      game.runtime.monService:giveMon({ species = "CHIKORITA", level = 5, form = 0 }),
+      "the field installs a real following mon before the map swap"
+    )
+    game:advanceUntil("the follower is installed before the door", function()
+      return game.runtime.actors:partnerId() ~= nil
+    end, 120)
+    freezeAutonomousActors(game)
+    game:moveTo(TOWN_DOOR_APPROACH)
+    game:move("north")
+    if game.runtime.transition.phase == "idle" then
+      driveTransitionStart(game, "north", "the lab door entry for field-effect rebinding")
+    end
+    game:waitForTransition()
+    Assert.equal(game:snapshot().mapSymbol, LAB_1F, "the effect journey crosses the production door swap")
+    game:advanceUntil("the arrival follower is installed", function()
+      return game.runtime.actors:partnerId() ~= nil
+    end, 180)
+    freezeAutonomousActors(game)
+
+    local runtime = game.runtime
+    local cue = assert(runtime.scripts.fieldMoveCue, "the same script session retains its cue owner")
+    local playerId = cue:startFieldEffect({
+      move = "waterfall_splash", loop = false, onFinished = function() end, actor = "player", followActor = false,
+    })
+    local followerId = cue:startFieldEffect({
+      move = "waterfall_splash", loop = false, onFinished = function() end, actor = "follower", followActor = false,
+    })
+    local traversalId = cue:startFieldEffect({
+      move = "waterfall_loop", loop = true, onFinished = function() end, actor = "player", followActor = true,
+    })
+    local function requestFor(id)
+      for _, request in ipairs(cue:effectPresentations()) do
+        if request.id == id then
+          return request
+        end
+      end
+      error("the live field cue lost effect request " .. tostring(id), 0)
+    end
+    local player = runtime.player
+    local playerAnchor = requestFor(playerId).anchor
+    Assert.equal(playerAnchor.fieldX, player.fieldX, "a one-shot uses the replacement player's committed tile")
+    Assert.equal(playerAnchor.fieldZ, player.fieldZ, "a one-shot uses the replacement player's committed tile")
+    Assert.equal(playerAnchor.facing, player.facing, "a one-shot uses the replacement player's facing")
+    local follower = assert(runtime.actors:partnerId(), "the arrival follower remains installed")
+    Assert.equal(requestFor(followerId).actorId, follower, "follower effects bind to the arrival actor")
+    local traversalAnchor = requestFor(traversalId).anchor.worldPosition
+    Assert.deepEqual(traversalAnchor, player:renderPosition(), "a following traversal effect reads the live player")
+
+    local origin = { fieldX = player.fieldX, fieldZ = player.fieldZ }
+    local stepped = driveStep(game, "north", "movement after the map swap advances the live effect anchor")
+    Assert.isTrue(
+      stepped.player.fieldX ~= origin.fieldX or stepped.player.fieldZ ~= origin.fieldZ,
+      "the player moves on the destination map"
+    )
+    traversalAnchor = requestFor(traversalId).anchor.worldPosition
+    Assert.deepEqual(
+      traversalAnchor,
+      runtime.player:renderPosition(),
+      "the traversal effect follows the replacement player after movement"
+    )
+    cue:cancelEffect(playerId)
+    cue:cancelEffect(followerId)
+    cue:cancelEffect(traversalId)
+  end, { recordingScriptHosts = true })
+end
+
 local function stepOntoHouseStairs(game)
   game:moveTo(HOUSE_WARP)
   game:advanceUntil("player reaches the stair landing", function(snapshot)
@@ -145,19 +232,30 @@ function T.tests.door_entry_lands_on_the_warp_tile_with_the_follower_hidden_unti
     end, 120)
     freezeAutonomousActors(game)
     game:moveTo(TOWN_DOOR_APPROACH)
-    game:move("north")
     local transition = game.runtime.transition
-    local neededRetry = transition.phase == "idle"
-    if neededRetry then
-      -- A single press can fall between fixed ticks; retry until the edge registers.
-      driveTransitionStart(game, "north", "the lab door entry")
-    end
+    local player = game:snapshot().player
+    Assert.deepEqual(
+      { player.fieldX, player.fieldZ },
+      { TOWN_DOOR_APPROACH.fieldX, TOWN_DOOR_APPROACH.fieldZ },
+      "the composed request starts on the intended door stand"
+    )
+    Assert.isTrue(
+      game.runtime.session:requestNavigation({
+        kind = "tile",
+        fieldX = TOWN_DOOR_APPROACH.fieldX,
+        fieldZ = TOWN_DOOR_APPROACH.fieldZ - 1,
+        surfaceId = player.surfaceId,
+        worldY = player.worldY,
+      }),
+      "the selected directional door becomes a production navigation request"
+    )
+    game:advanceUntil("tap navigation starts the lab door transition", function()
+      return transition.phase ~= "idle"
+    end, 120)
     Assert.equal(transition.phase, "fade_out", "the production door input must start a transition")
     Assert.isTrue(hasEffect(game, "SEQ_SE_DP_DOOR_OPEN"), "door audio follows the selected source animation")
     Assert.notNil(transition.sourceDoor, "the production transition must resolve the source door")
-    if not neededRetry then
-      Assert.isNil(transition.resolution, "destination preparation waits for source door ingress")
-    end
+    Assert.isNil(transition.resolution, "destination preparation waits for source door ingress")
     game:advanceUntil("source door ingress completes", function()
       return transition.resolution ~= nil
     end, 120)
@@ -212,10 +310,7 @@ function T.tests.door_entry_lands_on_the_warp_tile_with_the_follower_hidden_unti
         and actor.fieldZ == vacated.fieldZ
         and followingMon:isMovementSettled()
     end, 180)
-    Assert.isTrue(
-      game.runtime.actors:isVisible(id),
-      "the first trail step re-shows the follower on the vacated tile"
-    )
+    Assert.isTrue(game.runtime.actors:isVisible(id), "the first trail step re-shows the follower on the vacated tile")
   end, { recordingScriptHosts = true })
 end
 

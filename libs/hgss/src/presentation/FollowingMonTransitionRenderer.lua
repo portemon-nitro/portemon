@@ -11,6 +11,10 @@ local FieldCoordinates = require("libs.hgss.src.field.FieldCoordinates")
 local ModelDefinition = require("libs.hgss.src.presentation.ModelDefinition")
 local ModelInstance = require("libs.hgss.src.presentation.ModelInstance")
 local SceneDescriptor = require("libs.hgss.src.presentation.SceneDescriptor")
+local BillboardTransform = require("libs.hgss.src.presentation.BillboardTransform")
+local PoseContract = require("libs.assets.src.model.PoseContract")
+
+local IDENTITY_MODEL_NORMAL = Matrix3.identity()
 
 ---@class FollowingMonTransitionRenderer
 ---@field resources table<string, unknown> prepared static/dynamic part resources
@@ -84,10 +88,16 @@ local function prepareStatic(descriptor, pool)
   local batches = {}
   for _, batch in ipairs(descriptor.batches) do
     local mesh = pool:meshFor(batch.geometry)
+    local isBillboard = batch.transformMode == PoseContract.BILLBOARD
+    if batch.transformMode ~= nil and not isBillboard then
+      error("unknown transition companion transform mode " .. tostring(batch.transformMode))
+    end
     batches[#batches + 1] = {
       mesh = mesh.mesh,
       material = materialById[batch.material],
       center = mesh.center,
+      isBillboard = isBillboard,
+      baseTransform = batch.baseTransform,
       alphaClass = batch.alphaClass,
       cullMode = batch.cullMode,
       polygonAlpha = batch.polygonAlpha / FixedPoint.RGB5_MAX,
@@ -203,16 +213,31 @@ function FollowingMonTransitionRenderer:newInstance(part)
 end
 
 ---@param resource table<string, unknown>
----@param transform number[]
+---@param anchorTransform number[]
 ---@param part string
 ---@param items table<string, unknown>
-local function drawStatic(resource, transform, part, items)
+local function drawStatic(resource, anchorTransform, part, items)
   for _, batch in ipairs(assert(resource.staticBatches, "transition companion batches are missing")) do
+    local transform, modelNormal, billboardCenter, billboardScale
+    if batch.isBillboard then
+      transform = Matrix4.multiply(
+        anchorTransform,
+        assert(batch.baseTransform, "billboard companion batch is missing baseTransform")
+      )
+      billboardCenter, billboardScale = BillboardTransform.components(transform)
+      modelNormal = IDENTITY_MODEL_NORMAL
+    else
+      transform = anchorTransform
+      modelNormal = Matrix3.modelNormal(transform)
+    end
     items[#items + 1] = {
       mesh = batch.mesh,
       material = batch.material,
       transform = transform,
-      modelNormal = Matrix3.modelNormal(transform),
+      modelNormal = modelNormal,
+      billboardCenter = billboardCenter,
+      billboardScale = billboardScale,
+      billboardProjection = batch.isBillboard,
       center = batch.center,
       alphaClass = batch.alphaClass,
       cullMode = batch.cullMode,
@@ -260,7 +285,8 @@ end
 ---@return table<string, unknown>[]
 function FollowingMonTransitionRenderer:drawItems(status, runtimeMap, items)
   assert(status and type(status.instances) == "table", "transition status instances are required")
-  if #status.instances == 0 then
+  assert(type(status.balls) == "table", "transition status balls are required")
+  if #status.instances == 0 and next(status.balls) == nil then
     if items ~= nil then
       assert(type(items) == "table", "transition draw storage must be a table")
       for index = #items, 1, -1 do
@@ -297,6 +323,19 @@ function FollowingMonTransitionRenderer:drawItems(status, runtimeMap, items)
     else
       local modelInstance = part == "initial" and effect.initialInstance or effect.animatedInstance
       drawDynamic(resource, modelInstance, transform, part, items)
+    end
+  end
+  for _, ball in pairs(status.balls) do
+    if ball.visible then
+      local point = FieldCoordinates.fieldToWorld(runtimeMap, ball.fieldX, ball.fieldZ, ball.worldY)
+      local ballOffset = assert(ball.offset, "follower ball offset is required")
+      local transform = Matrix4.translate(point.x + ballOffset.x, point.y + ballOffset.y, point.z + ballOffset.z)
+      drawStatic(
+        assert(self.resources.initial, "transition renderer is missing its companion model"),
+        transform,
+        "initial",
+        items
+      )
     end
   end
   return items

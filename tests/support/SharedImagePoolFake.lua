@@ -28,9 +28,20 @@ SharedImagePoolFake.__index = SharedImagePoolFake
 ---@param path string
 ---@param sampler table<string, string>
 ---@return string
+-- One generated texture reference as a stable identity: a PNG path or the
+-- named texture/palette pair a native texture-bank selector carries.
+---@param source string|table
+---@return string
+local function sourceIdentity(source)
+  if type(source) == "string" then
+    return source
+  end
+  return string.format("%s#%s#%s", source.file, tostring(source.textureName), tostring(source.paletteName))
+end
+
 local function keyFor(path, sampler)
   return table.concat({
-    path,
+    sourceIdentity(path),
     "|",
     sampler.wrapX,
     "|",
@@ -65,11 +76,29 @@ local function fakeImage()
 end
 
 ---@return SharedImagePoolFake
-function SharedImagePoolFake.new()
-  return setmetatable(
-    { uploads = 0, _requests = {}, _nextToken = 0, _physicals = {}, _failAfter = nil },
-    SharedImagePoolFake
-  )
+---@param opts { preparation: { queue: table, decoded: table } }?
+---@return SharedImagePoolFake
+function SharedImagePoolFake.new(opts)
+  opts = opts or {}
+  return setmetatable({
+    uploads = 0,
+    _requests = {},
+    _nextToken = 0,
+    _physicals = {},
+    _failAfter = nil,
+    -- The borrowed CPU preparation a real session image owner exposes to the
+    -- scene GPU pool. Texture-only fixtures never read through it; a suite
+    -- that realizes prepared geometry injects its own pair, and otherwise the
+    -- pair exists so construction runs the same required capability.
+    _preparation = opts.preparation or { queue = {}, decoded = {} },
+  }, SharedImagePoolFake)
+end
+
+-- The stable borrowed CPU-owner record the scene GPU pool resolves when it
+-- has no explicit pair.
+---@return { queue: table, decoded: table }
+function SharedImagePoolFake:preparation()
+  return self._preparation
 end
 
 -- Fail staged requests once the pool has published `count` physical images:
@@ -88,14 +117,22 @@ function SharedImagePoolFake:clearFailure()
   self._failAfter = nil
 end
 
+-- Declare one staged ticket a current need. The fake stages synchronously, so
+-- promotion has no scheduling effect; it exists so the shared owner's required
+-- promote capability is modeled exactly as production composes it.
+---@param token integer
+function SharedImagePoolFake:promote(token)
+  assert(self._requests[token] ~= nil, "unknown shared image token")
+end
+
 -- Record logical interest in one texture under one immutable sampler state.
 -- Returns an opaque token; the fake stages synchronously, so poll is ready.
----@param logicalPath string
+---@param logicalPath string|table
 ---@param sampler table<string, string>
 ---@param _priority string?
 ---@return integer
 function SharedImagePoolFake:request(logicalPath, sampler, _priority)
-  assert(type(logicalPath) == "string", "shared image request path is required")
+  assert(type(logicalPath) == "string" or type(logicalPath) == "table", "shared image reference is required")
   assert(
     type(sampler) == "table" and type(sampler.wrapX) == "string" and type(sampler.wrapY) == "string",
     "shared image request needs an immutable sampler state"

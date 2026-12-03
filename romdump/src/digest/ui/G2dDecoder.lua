@@ -11,7 +11,6 @@
 local Errors = require("libs.errors.src.Errors")
 local BinaryReader = require("libs.codec.src.BinaryReader")
 local Rgb555 = require("libs.codec.src.Rgb555")
-local FieldFontDecoder = require("romdump.src.digest.ui.FieldFontDecoder")
 
 local G2dDecoder = {}
 
@@ -374,6 +373,21 @@ local function decodeScreenBlock(data, opts)
   end
   local width = reader:u16le(blk.payload)
   local height = reader:u16le(blk.payload + 2)
+  -- The header's colour mode describes the palette arrangement, not the map
+  -- entry width: a 256-colour *text* background still stores two bytes per
+  -- entry (tile index plus flips and a 256-colour bank index), while a
+  -- 256-colour *affine* background stores the tile index alone in one byte.
+  -- The map width therefore follows the caller's background template, which
+  -- knows its own type (GfGfxLoader_LoadScrnData loads into a
+  -- GF_BG_TYPE_TEXT or GF_BG_TYPE_AFFINE layer): pass entryBytes = 1 for an
+  -- affine 256-colour map, and the default two bytes everywhere else.
+  local colorMode = reader:u32le(blk.payload + 4) % 16
+  local bytesPerEntry = opts.entryBytes == nil and 2 or opts.entryBytes
+  if bytesPerEntry ~= 1 and bytesPerEntry ~= 2 then
+    Errors.raise(G2dDecoder.ERROR.CHUNK_INVALID, "SCRN entry width must be one or two bytes", {
+      entryBytes = bytesPerEntry,
+    })
+  end
   local dataSize = reader:u32le(blk.payload + 8)
   if width == 0 or height == 0 or width % 8 ~= 0 or height % 8 ~= 0 then
     Errors.raise(
@@ -382,15 +396,17 @@ local function decodeScreenBlock(data, opts)
       { width = width, height = height }
     )
   end
-  -- The entry bytes must match the tile geometry exactly: metadata describing
-  -- one geometry while supplying another amount of map data is malformed.
-  local expectedBytes = width / 8 * (height / 8) * 2
+  -- The entry bytes must match the tile geometry and colour mode exactly:
+  -- metadata describing one geometry while supplying another amount of map
+  -- data is malformed.
+  local expectedBytes = width / 8 * (height / 8) * bytesPerEntry
   if dataSize ~= expectedBytes then
     Errors.raise(G2dDecoder.ERROR.CHUNK_INVALID, "SCRN data size does not match the screen dimensions", {
       width = width,
       height = height,
       dataSize = dataSize,
       expectedBytes = expectedBytes,
+      bytesPerEntry = bytesPerEntry,
     })
   end
   if 12 + dataSize > blk.size then
@@ -405,31 +421,42 @@ local function decodeScreenBlock(data, opts)
   -- row-major, and other widths are not hardware block layouts. Screens
   -- retail reads piece-wise through CopyToBgTilemapRect (stride = width/8)
   -- instead of a VRAM upload, such as the pokegear world map, store
-  -- row-major: pass layout "linear" to keep the stored order.
+  -- row-major: pass layout "linear" to keep the stored order. The blocked
+  -- order belongs to the two-byte text form only: a 256-colour map stores one
+  -- byte per entry and has no palette bits to split a screen block on.
   local layout = opts.layout or "hardware-blocks"
   assert(
     layout == "hardware-blocks" or layout == "linear",
     "screen layouts are hardware-blocks or linear, got " .. tostring(opts.layout)
   )
-  local blocked = width == 512 and height % 256 == 0 and layout == "hardware-blocks"
+  local blocked = bytesPerEntry == 2 and width == 512 and height % 256 == 0 and layout == "hardware-blocks"
   local entries = {}
-  local count = math.floor(dataSize / 2)
+  local count = math.floor(dataSize / bytesPerEntry)
   for i = 0, count - 1 do
-    local e = reader:u16le(blk.payload + 12 + i * 2)
     local position = i
     if blocked then
       local blockIndex, within = math.floor(i / 1024), i % 1024
       local row = math.floor(blockIndex / 2) * 32 + math.floor(within / 32)
       position = row * 64 + (blockIndex % 2) * 32 + within % 32
     end
-    entries[position + 1] = {
-      tile = e % 1024,
-      flipH = math.floor(e / 1024) % 2 == 1,
-      flipV = math.floor(e / 2048) % 2 == 1,
-      palette = math.floor(e / 4096),
-    }
+    if bytesPerEntry == 1 then
+      entries[position + 1] = {
+        tile = reader:u8(blk.payload + 12 + i),
+        flipH = false,
+        flipV = false,
+        palette = 0,
+      }
+    else
+      local e = reader:u16le(blk.payload + 12 + i * 2)
+      entries[position + 1] = {
+        tile = e % 1024,
+        flipH = math.floor(e / 1024) % 2 == 1,
+        flipV = math.floor(e / 2048) % 2 == 1,
+        palette = math.floor(e / 4096),
+      }
+    end
   end
-  return { width = width, height = height, entries = entries }
+  return { width = width, height = height, entries = entries, colorMode = colorMode }
 end
 
 ---@param data string
@@ -450,8 +477,8 @@ function G2dDecoder.decodeChar(data, opts)
 end
 
 ---@param data string
----@param opts? { label?: string, layout?: string }
----@return { width: integer, height: integer, entries: table[] }?
+---@param opts? { label?: string, layout?: string, entryBytes?: integer }
+---@return { width: integer, height: integer, entries: table[], colorMode: integer }?
 ---@return Errors.Error?
 function G2dDecoder.decodeScreen(data, opts)
   assert(type(data) == "string", "G2dDecoder.decodeScreen requires a string")
@@ -466,6 +493,98 @@ function G2dDecoder.decodeScreen(data, opts)
   error(result)
 end
 
+-- One RLCN-wrapped TTLP palette (NNS G2D compressed palette container):
+-- header, TTLP chunk with its own depth and colour byte count, and an optional
+-- PMCP chunk marking a truncated all-transparent palette tail.
+local function decodeRlcnPalette(data, opts)
+  local reader = BinaryReader.new(data, opts.label or "g2d-palette")
+  local size = reader:length()
+  if size < 0x10 or reader:ascii(0, 4) ~= "RLCN" then
+    Errors.raise(G2dDecoder.ERROR.CHUNK_INVALID, "palette member lacks the RLCN header", { size = size })
+  end
+  if reader:u16le(4) ~= 0xFEFF then
+    Errors.raise(G2dDecoder.ERROR.CHUNK_INVALID, "palette RLCN byte order is not 0xFEFF", {
+      byteOrder = reader:u16le(4),
+    })
+  end
+  local totalSize = reader:u32le(8)
+  if totalSize ~= size then
+    Errors.raise(G2dDecoder.ERROR.CHUNK_INVALID, "palette RLCN declares a different size", {
+      declared = totalSize,
+      size = size,
+    })
+  end
+  local ttlpOffset = reader:u16le(0x0C)
+  local chunkCount = reader:u16le(0x0E)
+  if chunkCount < 1 or ttlpOffset + 0x18 > size or reader:ascii(ttlpOffset, 4) ~= "TTLP" then
+    Errors.raise(G2dDecoder.ERROR.CHUNK_INVALID, "palette RLCN has no valid TTLP chunk", {
+      ttlpOffset = ttlpOffset,
+      size = size,
+    })
+  end
+  local chunkSize = reader:u32le(ttlpOffset + 4)
+  local depth = reader:u32le(ttlpOffset + 8)
+  local paletteBytes = reader:u32le(ttlpOffset + 0x10)
+  local dataOffset = reader:u32le(ttlpOffset + 0x14)
+  -- Single-palette RLCN members carry the advisory depth word 0xA0004 with
+  -- the same colour layout; retail's NNS loader consumes both forms.
+  if depth ~= 3 and depth ~= 4 and depth ~= 0xA0004 then
+    Errors.raise(G2dDecoder.ERROR.CHUNK_INVALID, "palette RLCN depth is not 4bpp, 8bpp or single-palette", {
+      depth = depth,
+    })
+  end
+  if chunkCount >= 2 then
+    local pcmpOffset = ttlpOffset + chunkSize
+    if pcmpOffset + 8 > size or reader:ascii(pcmpOffset, 4) ~= "PMCP" then
+      Errors.raise(G2dDecoder.ERROR.CHUNK_INVALID, "palette RLCN compressed-palette chunk is invalid", {
+        pcmpOffset = pcmpOffset,
+        size = size,
+      })
+    end
+    local fullPaletteBytes = depth == 3 and 0x200 or depth == 0xA0004 and 0x20 or 0x2000
+    if ttlpOffset + 8 + dataOffset + paletteBytes > ttlpOffset + chunkSize then
+      if paletteBytes >= fullPaletteBytes then
+        Errors.raise(G2dDecoder.ERROR.CHUNK_INVALID, "compressed palette size exceeds the full palette", {
+          paletteBytes = paletteBytes,
+          fullPaletteBytes = fullPaletteBytes,
+        })
+      end
+      paletteBytes = fullPaletteBytes - paletteBytes
+    end
+  end
+  local colorsOffset = ttlpOffset + 8 + dataOffset
+  if paletteBytes == 0 then
+    -- An 8bpp TTLP member stores its whole palette and leaves the advisory
+    -- byte count zero; the chunk bounds then carry the real colour count.
+    -- Retail's trade-sequence backdrops are the evidenced case: their depth-4
+    -- members hold a full 256-colour palette behind a zero byte count.
+    if colorsOffset > ttlpOffset + chunkSize then
+      Errors.raise(G2dDecoder.ERROR.CHUNK_INVALID, "palette colour offset exceeds the TTLP chunk", {
+        colorsOffset = colorsOffset,
+        chunkSize = chunkSize,
+      })
+    end
+    paletteBytes = ttlpOffset + chunkSize - colorsOffset
+    if paletteBytes % 2 ~= 0 then
+      Errors.raise(G2dDecoder.ERROR.CHUNK_INVALID, "palette colour bytes are not whole colours", {
+        paletteBytes = paletteBytes,
+      })
+    end
+  end
+  if dataOffset < 8 or colorsOffset + paletteBytes > ttlpOffset + chunkSize or colorsOffset + paletteBytes > size then
+    Errors.raise(G2dDecoder.ERROR.CHUNK_INVALID, "palette data exceeds the TTLP chunk bounds", {
+      colorsOffset = colorsOffset,
+      paletteBytes = paletteBytes,
+    })
+  end
+  local colorCount = math.floor(paletteBytes / 2)
+  local colors = {}
+  for i = 0, colorCount - 1 do
+    colors[i + 1] = Rgb555.decode(reader:u16le(colorsOffset + i * 2))
+  end
+  return { colors = colors }
+end
+
 ---@param data string
 ---@param opts? { label?: string }
 ---@return { colors: { r: integer, g: integer, b: integer }[] }?
@@ -474,12 +593,19 @@ function G2dDecoder.decodePalette(data, opts)
   assert(type(data) == "string", "G2dDecoder.decodePalette requires a string")
   opts = opts or {}
   if data:sub(1, 4) == "RLCN" then
-    -- RLCN-wrapped TTLP palette data (NNS_G2dGetUnpackedPaletteData).
-    local pal, err = FieldFontDecoder.decodePalette(data, { label = opts.label })
-    if not pal then
-      return nil, err
+    -- RLCN-wrapped TTLP palette data (NNS_G2dGetUnpackedPaletteData). The
+    -- container is the general Nitro compressed-palette form: an 8-bit or
+    -- 4-bit palette of any bank count, whose trailing all-transparent entries
+    -- the converter may have truncated. This is not the font's own palette
+    -- limit: a BG palette carries sixteen 256-colour banks.
+    local ok, pal = pcall(decodeRlcnPalette, data, opts)
+    if not ok then
+      if Errors.is(pal) then
+        return nil, pal
+      end
+      error(pal)
     end
-    return { colors = pal.colors }
+    return pal
   end
   local function decodePaletteBlock()
     local _, blks, reader = blocks(data, { magics = CONTAINER_MAGICS }, opts.label or "g2d-palette")

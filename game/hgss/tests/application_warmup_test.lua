@@ -22,6 +22,7 @@ local MoveIconFixture = require("tests.support.MoveIconFixture")
 local PokedexDexFixture = require("libs.hgss.tests.mons.pokedex_dex_fixture")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local SummaryAcceptanceFixture = require("tests.support.SummaryAcceptanceFixture")
+local ScenePreparationFixture = require("tests.support.ScenePreparationFixture")
 local SummaryPresentationFixture = require("tests.support.SummaryPresentationFixture")
 
 local T = {}
@@ -32,6 +33,13 @@ local T = {}
 local function stubPresentationRuntime(cache)
   cache = cache or FieldStatePresentationFixture.cache()
   local effects = FieldStatePresentationFixture.terrainEffects(cache)
+  effects.flash_darkness = { model = { batches = {}, materials = {} } }
+  -- The bag hero and the staged effect builds borrow the selected CPU pair from
+  -- the session image owner and receive the same pair explicitly, exactly like
+  -- the production runtime. The fixture worker realizes the produced geometry
+  -- synchronously, so the real pool consumes the same upload shape a worker
+  -- publishes.
+  local assetPreparation, decoded = ScenePreparationFixture.new(cache)
   return setmetatable({
     monNaming = InactiveMonNaming.new(),
     monService = {
@@ -43,7 +51,9 @@ local function stubPresentationRuntime(cache)
     cacheFs = cache or FieldStatePresentationFixture.cache(),
     assetNeeds = AssetNeedsRegistry.new(),
     derivedAssets = FieldStatePresentationFixture.iconHost().derivedAssets,
-    imageAssets = SummaryAcceptanceFixture.sizedImagePool(),
+    imageAssets = SummaryAcceptanceFixture.sizedImagePool({ queue = assetPreparation, decoded = decoded }),
+    assetPreparation = assetPreparation,
+    decoded = decoded,
     uiManifest = FieldUiFixture.fieldStateManifest(),
     itemCatalog = ItemFixture.makeCatalog(),
     monCatalog = CatalogFixture.makeCatalog(),
@@ -391,8 +401,8 @@ local function warmDemand(key, selectors)
     iconKeys = icons,
     cryBanks = {},
     chrome = {
-      "assets/generated/summary/syn-ball.png",
-      "assets/generated/summary/syn-ribbon-syn_ds1_00.png",
+      "assets/generated/summary/syn-ball.g4im",
+      "assets/generated/summary/syn-ribbon-syn_ds1_00.g4im",
     },
   }
 end

@@ -2,6 +2,8 @@
 
 local Assert = require("tests.support.Assert")
 local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
+local CacheArchive = require("romdump.src.build.CacheArchive")
 local DisplayContext = require("libs.ui.src.DisplayContext")
 local GameVersion = require("romdump.src.source.GameVersion")
 local GraphicsSmoke = require("tests.support.GraphicsSmoke")
@@ -64,15 +66,41 @@ local function countTitleImageDraws(scene, scope, width, height)
   return counts
 end
 
+-- The title scene builds through the presentation preparation worker: each
+-- scene owns the worker it prepared its model banks with, so the scope releases
+-- it after the scene.
+local function titlePreparation(scope, cacheFs)
+  local AssetPreparationQueue = require("libs.hgss.src.presentation.AssetPreparationQueue")
+  local ResidentAssetCache = require("libs.hgss.src.field.ResidentAssetCache")
+  local decoded = ResidentAssetCache.new({
+    idleByteLimit = 64 * 1024 * 1024,
+    release = function(value)
+      value:release()
+    end,
+  })
+  local queue = AssetPreparationQueue.new(cacheFs, { decoded = decoded })
+  scope:own({
+    release = function()
+      queue:release()
+      decoded:clear()
+    end,
+  })
+  return queue, decoded
+end
+
 local function renderEdition(scope, versionId)
   local HgssTitleScene = require("libs.hgss.src.presentation.HgssTitleScene")
   local context = DisplayContext.new({ graphics = love.graphics, topologyProvider = topology("single") })
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
+  local queue, decoded = titlePreparation(scope, cacheFs)
   local scene = HgssTitleScene.new({
     versionId = versionId,
-    cacheFs = CacheFs.forVersion(versionId),
+    cacheFs = cacheFs,
     width = 512,
     height = 384,
     displayContext = context,
+    assetPreparation = queue,
+    decoded = decoded,
   })
   scope:own({
     release = function()
@@ -159,7 +187,7 @@ end
 local function renderAvailableEditions(scope, context)
   local versions = {}
   for _, versionId in ipairs(GameVersion.ORDER) do
-    if RomImporter.isReady(versionId) then
+    if RomImporter.isReady(versionId) and GeneratedCacheFixture.isPrepared(versionId) then
       versions[#versions + 1] = versionId
     end
   end
@@ -174,7 +202,7 @@ end
 local function readyVersionsOrSkip(context)
   local versions = {}
   for _, versionId in ipairs(GameVersion.ORDER) do
-    if RomImporter.isReady(versionId) then
+    if RomImporter.isReady(versionId) and GeneratedCacheFixture.isPrepared(versionId) then
       versions[#versions + 1] = versionId
     end
   end
@@ -187,12 +215,16 @@ end
 local function openTitleScene(scope, versionId, width, height, kind)
   local HgssTitleScene = require("libs.hgss.src.presentation.HgssTitleScene")
   local context = DisplayContext.new({ graphics = love.graphics, topologyProvider = topology(kind) })
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
+  local queue, decoded = titlePreparation(scope, cacheFs)
   local scene = HgssTitleScene.new({
     versionId = versionId,
-    cacheFs = CacheFs.forVersion(versionId),
+    cacheFs = cacheFs,
     width = width,
     height = height,
     displayContext = context,
+    assetPreparation = queue,
+    decoded = decoded,
   })
   scope:own({
     release = function()
@@ -256,19 +288,15 @@ local function titleDeliversSourceCameraAndLighting(scope, context)
     local rawTarget = timeline.camera.target
     Assert.deepEqual(
       camera.view(),
-      Matrix4.lookAt(
-        {
-          rawEye[1] / SOURCE_UNITS_PER_WORLD_UNIT,
-          rawEye[2] / SOURCE_UNITS_PER_WORLD_UNIT,
-          rawEye[3] / SOURCE_UNITS_PER_WORLD_UNIT,
-        },
-        {
-          rawTarget[1] / SOURCE_UNITS_PER_WORLD_UNIT,
-          rawTarget[2] / SOURCE_UNITS_PER_WORLD_UNIT,
-          rawTarget[3] / SOURCE_UNITS_PER_WORLD_UNIT,
-        },
-        { 0, 1, 0 }
-      ),
+      Matrix4.lookAt({
+        rawEye[1] / SOURCE_UNITS_PER_WORLD_UNIT,
+        rawEye[2] / SOURCE_UNITS_PER_WORLD_UNIT,
+        rawEye[3] / SOURCE_UNITS_PER_WORLD_UNIT,
+      }, {
+        rawTarget[1] / SOURCE_UNITS_PER_WORLD_UNIT,
+        rawTarget[2] / SOURCE_UNITS_PER_WORLD_UNIT,
+        rawTarget[3] / SOURCE_UNITS_PER_WORLD_UNIT,
+      }, { 0, 1, 0 }),
       "title opens on its sourced end pose"
     )
     withRendererCapture(scene, function(seen)
@@ -454,15 +482,20 @@ local function compactAndWideFillWithTheLegend(scope, context)
       local canvasDraws = drawsOf(draws, scene.canvas)
       Assert.isTrue(#canvasDraws >= 1, "cinematic stages render the legendary")
       local legendRect = rectOf(canvasDraws[1], canvasWidth, canvasHeight)
-      -- Fade-anchored 3D: the visible scene centers in the right
-      -- sub-region beginning at the fade (its left edge hides under
-      -- the opaque logo), covering the right edge.
+      -- Cinematic 3D accounts for the left background: the legendary
+      -- centers in the unobstructed region right of fadeEnd (its left
+      -- edge hides under the opaque logo at fadeStart), covering the
+      -- right edge. The draw stays clamped so the stage stays covered.
       local region = assert(composition.stage3D, "cinematic composition has a 3D stage")
+      local visibleCenter = bounds.x + bounds.width * (composition.fadeEnd + 1) / 2
+      local low = region.x + region.width - legendRect.width / 2
+      local high = region.x + legendRect.width / 2
+      local expected = math.min(high, math.max(low, visibleCenter))
       Assert.near(
         legendRect.x + legendRect.width / 2,
-        region.x + region.width / 2,
+        expected,
         2,
-        "legendary centers in the visible 3D region right of the logo"
+        "legendary centers clear of the left background"
       )
       Assert.isTrue(
         legendRect.x + legendRect.width >= bounds.x + bounds.width - 1,
@@ -533,12 +566,7 @@ local function compactAndWideFillWithTheLegend(scope, context)
       Assert.isTrue(drawOk, "the cinematic prompt frame draws: " .. tostring(drawFailure))
       local line = assert(seenLine, "prompt draws through the palette path while visible")
       local lineAt = assert(line.at, "prompt line follows a translate")
-      Assert.near(
-        lineAt.x + expectedWidth / 2,
-        prompt.x + prompt.width / 2,
-        2,
-        "ROM prompt centers in its strip"
-      )
+      Assert.near(lineAt.x + expectedWidth / 2, prompt.x + prompt.width / 2, 2, "ROM prompt centers in its strip")
       Assert.near(lineAt.y, prompt.y, 2, "ROM prompt sits at the strip top")
       local fg = assert(scene.bundle.prompt.color.foregroundRgb, "prompt carries its edition ink")
       local function byte(channel)
@@ -575,8 +603,7 @@ local function tallAndDualKeepTheirSourceRoles(scope, context)
     local draws = captureComposedDraws(scene, scope, 600, 1000)
     local surfaces = assert(scene.surfaces)
     local bounds = assert(scene.layout.composition.bounds, "tall composition has drawable bounds")
-    local upperHalf =
-      { x = bounds.x, y = bounds.y, width = bounds.width, height = bounds.height / 2 }
+    local upperHalf = { x = bounds.x, y = bounds.y, width = bounds.width, height = bounds.height / 2 }
     local lowerHalf =
       { x = bounds.x, y = bounds.y + bounds.height / 2, width = bounds.width, height = bounds.height / 2 }
     local logoDraws = drawsOf(draws, surfaces.editionLogo)
@@ -664,18 +691,24 @@ local function titleCanvasStaysBoundedOnLargeHosts(scope, context)
     local canvasDraws = drawsOf(draws, scene.canvas)
     Assert.isTrue(#canvasDraws >= 1, "large hosts still render the legendary")
     local legendRect = rectOf(canvasDraws[1], canvasWidth, canvasHeight)
-    -- Fade-anchored 3D covers its right sub-region and the stage right
-    -- edge; the left stays 2D/backdrop by design.
+    -- Cinematic 3D centers clear of the left background (right of
+    -- fadeEnd) while covering the stage right edge.
     local region = composition.stage3D or bounds
+    local fadeEnd = composition.fadeEnd or 0
+    local visibleCenter = bounds.x + bounds.width * (fadeEnd + 1) / 2
+    local low = region.x + region.width - legendRect.width / 2
+    local high = region.x + legendRect.width / 2
+    local expected = composition.stage3D ~= nil and math.min(high, math.max(low, visibleCenter))
+      or (region.x + region.width / 2)
     Assert.isTrue(
       legendRect.x + legendRect.width >= bounds.x + bounds.width - 1,
       "the bounded target covers the stage right edge"
     )
     Assert.near(
       legendRect.x + legendRect.width / 2,
-      region.x + region.width / 2,
+      expected,
       2,
-      "the bounded target centers in the visible 3D region"
+      "the bounded target centers clear of the left background"
     )
     scene:dispose()
   end
@@ -704,13 +737,17 @@ local function titleMissingSurfaceFailsCleanly(scope, context)
   local CacheFs = require("libs.storage.src.CacheFs")
   local HgssTitleScene = require("libs.hgss.src.presentation.HgssTitleScene")
   for _, versionId in ipairs(readyVersionsOrSkip(context)) do
-    local realFs = CacheFs.forVersion(versionId)
+    local realFs = GeneratedCacheFixture.reader(versionId)
     local hollowFs = {
+      versionId = realFs.versionId,
       loadLua = function(_, path)
         return realFs:loadLua(path)
       end,
       exists = function(_, path, kind)
         return realFs:exists(path, kind)
+      end,
+      resolve = function(_, path)
+        return realFs:resolve(path)
       end,
       read = function(_, path)
         if path:find("subscreen", 1, true) ~= nil then
@@ -720,12 +757,15 @@ local function titleMissingSurfaceFailsCleanly(scope, context)
       end,
     }
     local before = love.graphics.getStats()
+    local queue, decoded = titlePreparation(scope, realFs)
     local ok, failure = pcall(HgssTitleScene.new, {
       versionId = versionId,
       cacheFs = hollowFs,
       width = 512,
       height = 384,
       displayContext = DisplayContext.new({ graphics = love.graphics, topologyProvider = topology("single") }),
+      assetPreparation = queue,
+      decoded = decoded,
     })
     Assert.isFalse(ok, "a missing title surface stops title construction")
     Assert.isTrue(tostring(failure):find("subscreen") ~= nil, "the failure names the missing surface")
@@ -960,13 +1000,7 @@ local function legendaryMatchesItsSourcedReferenceFrame(scope, context)
     scene:_drawModel()
     assertSilhouetteNearProduction(
       silhouetteFractions(scene.canvas, "the native title frame"),
-      renderWorldReferenceSilhouette(
-        scene,
-        scope,
-        scene.cameraPos,
-        rawTarget,
-        "the world-unit reference frame"
-      ),
+      renderWorldReferenceSilhouette(scene, scope, scene.cameraPos, rawTarget, "the world-unit reference frame"),
       "the " .. versionId .. " legendary"
     )
     scene:dispose()
@@ -1162,7 +1196,12 @@ local function assertCinematicWideLens(scene, view, tick, label)
   -- aspect while preserving the source vertical FOV: no stretch.
   Assert.near(lens[6] / lens[1], canvasWidth / canvasHeight, 1e-9, label .. " 3D target carries a 16:9 projection")
   Assert.near(canvasWidth / canvasHeight, 16 / 9, 0.05, label .. " 3D target is 16:9")
-  Assert.near(sourceVerticalFov(lens), sourceVerticalFov(expectedSourceProjection()), 0.02, label .. " preserves the source vertical FOV")
+  Assert.near(
+    sourceVerticalFov(lens),
+    sourceVerticalFov(expectedSourceProjection()),
+    0.02,
+    label .. " preserves the source vertical FOV"
+  )
 end
 
 local function assertCenteredLegendPlacement(scene, scope, width, height, label)
@@ -1180,19 +1219,28 @@ local function assertCenteredLegendPlacement(scene, scope, width, height, label)
     label .. " host never stretches the legendary"
   )
   -- Cinematic single-screen anchors the 3D at the fade: the legendary
-  -- centers in the right sub-region so it clears the left logo;
-  -- tall/dual (no 3D sub-region) keep it centered on the stage.
+  -- centers clear of the left logo in the unobstructed region right of
+  -- fadeEnd; tall/dual (no 3D sub-region) keep it centered on the stage.
   local region = composition.stage3D or stage
+  local bounds = composition.bounds or stage
+  local fadeEnd = composition.fadeEnd or 0
+  local expectedCenter = region.x + region.width / 2
+  if composition.stage3D ~= nil then
+    local visibleCenter = bounds.x + bounds.width * (fadeEnd + 1) / 2
+    local low = region.x + region.width - rect.width / 2
+    local high = region.x + rect.width / 2
+    expectedCenter = math.min(high, math.max(low, visibleCenter))
+  end
   Assert.near(
     rect.x + rect.width / 2,
-    region.x + region.width / 2,
+    expectedCenter,
     2,
-    label .. " host centers the legendary in its 3D region"
+    label .. " host centers the legendary clear of the left background"
   )
   if composition.stage3D ~= nil then
-    -- Cover centers the canvas in the 3D sub-region with symmetric
-    -- overflow cropped, so the draw may start left of the fade while
-    -- its center stays anchored in the visible region.
+    -- Cover into the fade-anchored stage with the center pushed toward
+    -- the unobstructed region, so the draw may start left of the fade
+    -- while its center stays clear of the logo.
     Assert.isTrue(rect.x <= region.x + 1, label .. " host begins the 3D scene at or left of the fade")
   else
     Assert.near(rect.x + rect.width / 2, stage.x + stage.width / 2, 1, label .. " host keeps the legendary centered")
@@ -1241,8 +1289,8 @@ end
 -- centroid must hold within per-pixel tolerance, and a resize plus a
 -- repeated draw must not move the pose or the pixels.
 local function soulsilverLegendaryFramingMatchesSourceProjectionAtTwoPoses(scope, context)
-  if not RomImporter.isReady("soulsilver") then
-    context:skip("no user-owned SoulSilver dump is ready")
+  if CacheArchive.recoverableFileName("soulsilver") == nil then
+    context:skip("no runner-prepared SoulSilver snapshot is available")
   end
   local scene = openTitleScene(scope, "soulsilver", REFERENCE_WIDTH, REFERENCE_HEIGHT, "single")
   local timeline = assert(scene.bundle.timeline, "title bundle carries its camera timeline")
@@ -1339,6 +1387,35 @@ local function soulsilverLegendaryFramingMatchesSourceProjectionAtTwoPoses(scope
   scene:dispose()
 end
 
+-- The staged title build resolves every model texture before it reports ready,
+-- so the first title frame only binds handles the shared image owner already
+-- classified: no texture bank is read and no texels are decoded on the render
+-- thread that paints the handoff frame.
+local function titleFirstFrameResolvesNoModelTexture(scope, context)
+  local CacheFs = require("libs.storage.src.CacheFs")
+  local TextureDecoder = require("libs.nds.src.gx.TextureDecoder")
+  for _, versionId in ipairs(readyVersionsOrSkip(context)) do
+    local scene = openTitleScene(scope, versionId, 512, 384, "single")
+    local counts = { textureReads = 0, decodes = 0 }
+    local realRead, realDecodeInto = CacheFs.read, TextureDecoder.decodeInto
+    CacheFs.read = function(fs, path)
+      if type(path) == "string" and path:sub(-5) == ".g4tx" then
+        counts.textureReads = counts.textureReads + 1
+      end
+      return realRead(fs, path)
+    end
+    TextureDecoder.decodeInto = function(...)
+      counts.decodes = counts.decodes + 1
+      return realDecodeInto(...)
+    end
+    local ok, failure = pcall(drawBytes, scene, scope, 512, 384)
+    CacheFs.read, TextureDecoder.decodeInto = realRead, realDecodeInto
+    Assert.isTrue(ok, "the first title frame draws: " .. tostring(failure))
+    Assert.equal(counts.textureReads, 0, "the first title frame reads no texture bank")
+    Assert.equal(counts.decodes, 0, "the first title frame decodes no texels")
+  end
+end
+
 local function heartgoldTitleFramingIsBlockedWithoutADump(scope, context)
   if not RomImporter.isReady("heartgold") then
     context:skip(
@@ -1362,6 +1439,7 @@ local T = GraphicsSmoke.suite({
   ["title canvas stays bounded on large hosts"] = titleCanvasStaysBoundedOnLargeHosts,
   ["title canvas failure releases staged assets"] = titleCanvasFailureReleasesStagedAssets,
   ["title missing surface fails cleanly"] = titleMissingSurfaceFailsCleanly,
+  ["first title frame resolves no model texture"] = titleFirstFrameResolvesNoModelTexture,
   ["title delivers its compiled lighting record"] = titleDeliversItsCompiledLightingRecord,
   ["title holds its prompt without staging copy"] = titleHoldsPromptWithoutStagingCopy,
   ["legendary silhouette matches its sourced reference frame at native size"] = legendaryMatchesItsSourcedReferenceFrame,

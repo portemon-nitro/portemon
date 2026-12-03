@@ -45,79 +45,85 @@ local function validManifest()
     reference = { width = 256, height = 192 },
     assets = {
       ["hgss.dialogue_frame.tiles"] = {
-        image = "assets/generated/field/ui/dialogue-frame-tiles.png",
+        image = "assets/generated/field/ui/dialogue-frame-tiles.g4im",
         width = 144,
         height = 168,
       },
-      ["hgss.signpost.tiles"] = { image = "assets/generated/field/ui/signpost-tiles.png", width = 288, height = 16 },
+      ["hgss.signpost.tiles"] = { image = "assets/generated/field/ui/signpost-tiles.g4im", width = 288, height = 16 },
       ["hgss.signpost.wayfinding"] = {
-        image = "assets/generated/field/ui/wayfinding-tiles.png",
+        image = "assets/generated/field/ui/wayfinding-tiles.g4im",
         width = 48,
         height = 64,
       },
-      ["hgss.start_menu.background"] = { image = "assets/generated/field/ui/start-menu.png", width = 256, height = 192 },
+      ["hgss.start_menu.background"] = {
+        image = "assets/generated/field/ui/start-menu.g4im",
+        width = 256,
+        height = 192,
+      },
       ["hgss.start_menu.icons"] = {
-        image = "assets/generated/field/ui/start-menu-icons.png",
+        image = "assets/generated/field/ui/start-menu-icons.g4im",
         width = 352,
         height = 80,
       },
       ["hgss.start_menu.icon_palette"] = {
-        image = "assets/generated/field/ui/start-menu-icon-palette.png",
+        image = "assets/generated/field/ui/start-menu-icon-palette.g4im",
         width = 16,
         height = 2,
       },
       ["hgss.start_menu.chrome_sub"] = {
-        image = "assets/generated/field/ui/start-menu-chrome-sub.png",
+        image = "assets/generated/field/ui/start-menu-chrome-sub.g4im",
         width = 256,
         height = 256,
       },
-      ["hgss.trainer_card.front"] = { image = "assets/generated/field/ui/trainer-card.png", width = 256, height = 192 },
+      ["hgss.trainer_card.front"] = { image = "assets/generated/field/ui/trainer-card.g4im", width = 256, height = 192 },
       ["hgss.dialogue_continue_cursor"] = {
-        image = "assets/generated/field/ui/dialogue-continue-cursor.png",
+        image = "assets/generated/field/ui/dialogue-continue-cursor.g4im",
         width = 48,
         height = 320,
       },
       ["hgss.naming_screen.base"] = {
-        image = "assets/generated/field/ui/naming-screen-base.png",
+        image = "assets/generated/field/ui/naming-screen-base.g4im",
         width = 256,
         height = 192,
       },
       ["hgss.naming_screen.page_upper"] = {
-        image = "assets/generated/field/ui/naming-screen-page-upper.png",
+        image = "assets/generated/field/ui/naming-screen-page-upper.g4im",
         width = 256,
         height = 112,
       },
       ["hgss.naming_screen.page_lower"] = {
-        image = "assets/generated/field/ui/naming-screen-page-lower.png",
+        image = "assets/generated/field/ui/naming-screen-page-lower.g4im",
         width = 256,
         height = 112,
       },
       ["hgss.naming_screen.page_symbols"] = {
-        image = "assets/generated/field/ui/naming-screen-page-symbols.png",
+        image = "assets/generated/field/ui/naming-screen-page-symbols.g4im",
         width = 256,
         height = 112,
       },
       ["hgss.yes_no_prompt.yes_normal"] = {
-        image = "assets/generated/field/ui/yes-no-prompt-yes-normal.png",
+        image = "assets/generated/field/ui/yes-no-prompt-yes-normal.g4im",
         width = 48,
         height = 32,
       },
       ["hgss.yes_no_prompt.yes_selected"] = {
-        image = "assets/generated/field/ui/yes-no-prompt-yes-selected.png",
+        image = "assets/generated/field/ui/yes-no-prompt-yes-selected.g4im",
         width = 48,
         height = 32,
       },
       ["hgss.yes_no_prompt.no_normal"] = {
-        image = "assets/generated/field/ui/yes-no-prompt-no-normal.png",
+        image = "assets/generated/field/ui/yes-no-prompt-no-normal.g4im",
         width = 48,
         height = 32,
       },
       ["hgss.yes_no_prompt.no_selected"] = {
-        image = "assets/generated/field/ui/yes-no-prompt-no-selected.png",
+        image = "assets/generated/field/ui/yes-no-prompt-no-selected.g4im",
         width = 48,
         height = 32,
       },
+      ["hgss.input_glyphs"] = FieldUiFixture.badgeAsset(),
     },
+    inputGlyphs = FieldUiFixture.badgeSection(),
     dialogueFrames = {
       count = 20,
       frameTiles = frameTiles,
@@ -192,6 +198,7 @@ local function validManifest()
       },
       interactive = FieldUiFixture.startMenuInteractive(),
       runningShoes = FieldUiFixture.startMenuRunningShoes(),
+      registeredItems = FieldUiFixture.startMenuRegisteredItems(),
       iconTable = (function()
         local rows = {}
         local spriteIcons = {
@@ -374,7 +381,7 @@ function T.ready_requires_marker_manifest_and_every_indexed_file()
   cache:remove(FieldUiAssetCache.markerPath())
   Assert.isFalse(FieldUiAssetCache.isReady(cache, FieldUiAssetCache.marker("rom-sha", "dep-hash")))
   local cache2 = publishedCache()
-  cache2:remove("assets/generated/field/ui/start-menu.png")
+  cache2:remove("assets/generated/field/ui/start-menu.g4im")
   Assert.isFalse(
     FieldUiAssetCache.isReady(cache2, FieldUiAssetCache.marker("rom-sha", "dep-hash")),
     "a missing indexed file is not ready"
@@ -733,6 +740,32 @@ local function interactiveManifest()
   return manifest
 end
 
+function T.registered_item_tabs_record_is_required_and_strict()
+  Assert.isTrue(FieldUiAssetCache.validateManifest(validManifest()))
+  local function rejects(mutate)
+    local manifest = validManifest()
+    mutate(manifest.startMenu)
+    local ok, err = FieldUiAssetCache.validateManifest(manifest)
+    Assert.isFalse(ok)
+    Assert.equal(assert(err).code, "FIELD_UI_MANIFEST_INVALID")
+  end
+  rejects(function(startMenu)
+    startMenu.registeredItems = nil
+  end)
+  rejects(function(startMenu)
+    startMenu.registeredItems[2] = nil
+  end)
+  rejects(function(startMenu)
+    startMenu.registeredItems[1].button.anchor.x = 1.5
+  end)
+  rejects(function(startMenu)
+    startMenu.registeredItems[2].button.visual = nil
+  end)
+  rejects(function(startMenu)
+    startMenu.registeredItems[1].iconAnchor = nil
+  end)
+end
+
 function T.running_shoes_toggle_record_is_required_and_strict()
   Assert.isTrue(FieldUiAssetCache.validateManifest(validManifest()))
   local function rejects(mutate)
@@ -989,13 +1022,13 @@ end
 -- generated record: a manifest without it is stale and must fail.
 local function promptAssets(manifest)
   manifest.assets["hgss.yes_no_prompt.yes_normal"] =
-    { image = "assets/generated/field/ui/yes-no-prompt-yes-normal.png", width = 48, height = 32 }
+    { image = "assets/generated/field/ui/yes-no-prompt-yes-normal.g4im", width = 48, height = 32 }
   manifest.assets["hgss.yes_no_prompt.yes_selected"] =
-    { image = "assets/generated/field/ui/yes-no-prompt-yes-selected.png", width = 48, height = 32 }
+    { image = "assets/generated/field/ui/yes-no-prompt-yes-selected.g4im", width = 48, height = 32 }
   manifest.assets["hgss.yes_no_prompt.no_normal"] =
-    { image = "assets/generated/field/ui/yes-no-prompt-no-normal.png", width = 48, height = 32 }
+    { image = "assets/generated/field/ui/yes-no-prompt-no-normal.g4im", width = 48, height = 32 }
   manifest.assets["hgss.yes_no_prompt.no_selected"] =
-    { image = "assets/generated/field/ui/yes-no-prompt-no-selected.png", width = 48, height = 32 }
+    { image = "assets/generated/field/ui/yes-no-prompt-no-selected.g4im", width = 48, height = 32 }
 end
 
 local function promptSection()
@@ -1284,7 +1317,7 @@ function T.readiness_reports_ready_without_repeating_the_deep_contract_audit()
     cache:write(entry.image, "png")
   end
   Assert.isTrue(FieldUiAssetCache.isReady(cache, marker), "a published safe variant reads ready")
-  cache:remove("assets/generated/field/ui/start-menu.png")
+  cache:remove("assets/generated/field/ui/start-menu.g4im")
   Assert.isFalse(FieldUiAssetCache.isReady(cache, marker), "a missing indexed file is not ready")
   local wrongSchema = validManifest()
   wrongSchema.schema = "stale-schema"
@@ -1437,6 +1470,108 @@ function T.phone_notification_requires_the_caller_bubble()
     mutate(stale)
     Assert.isFalse(FieldUiAssetCache.validateManifest(stale), "a stale call projection is rejected: " .. name)
   end
+end
+
+local function badgeGlyphs(overrides)
+  local glyphs = {
+    a = { x = 0, y = 0, width = 16, height = 16 },
+    b = { x = 16, y = 0, width = 16, height = 16 },
+    x = { x = 32, y = 0, width = 16, height = 16 },
+    y = { x = 48, y = 0, width = 16, height = 16 },
+    psCross = { x = 64, y = 0, width = 16, height = 16 },
+    psCircle = { x = 80, y = 0, width = 16, height = 16 },
+    psSquare = { x = 96, y = 0, width = 16, height = 16 },
+    psTriangle = { x = 112, y = 0, width = 16, height = 16 },
+    keyTab = { x = 0, y = 16, width = 48, height = 16 },
+    keyEscape = { x = 48, y = 16, width = 16, height = 16 },
+    keyReturn = { x = 64, y = 16, width = 32, height = 32 },
+  }
+  if overrides ~= nil then
+    for key, rect in pairs(overrides) do
+      glyphs[key] = rect
+    end
+  end
+  return glyphs
+end
+
+local function manifestWithBadges(overrides)
+  local manifest = validManifest()
+  manifest.assets["hgss.input_glyphs"] = {
+    image = "assets/generated/field/ui/input-glyphs.g4im",
+    width = 128,
+    height = 64,
+  }
+  manifest.inputGlyphs = { asset = "hgss.input_glyphs", glyphs = badgeGlyphs(overrides) }
+  return manifest
+end
+
+local function rejectBadges(mutate)
+  local manifest = manifestWithBadges()
+  mutate(manifest)
+  local ok, err = FieldUiAssetCache.validateManifest(manifest)
+  Assert.isFalse(ok, "a malformed badge section is rejected")
+  Assert.equal(assert(err).code, "FIELD_UI_MANIFEST_INVALID")
+end
+
+function T.badge_asset_id_is_a_protocol_constant()
+  Assert.equal(FieldUiAssetCache.ASSET.INPUT_GLYPHS, "hgss.input_glyphs")
+end
+
+function T.stale_manifests_without_the_badge_section_are_rejected()
+  local manifest = manifestWithBadges()
+  manifest.inputGlyphs = nil
+  manifest.assets["hgss.input_glyphs"] = nil
+  local ok, err = FieldUiAssetCache.validateManifest(manifest)
+  Assert.isFalse(ok, "a manifest without the badge section is stale")
+  Assert.equal(assert(err).code, "FIELD_UI_MANIFEST_INVALID")
+end
+
+function T.well_formed_badge_sections_validate()
+  Assert.isTrue(FieldUiAssetCache.validateManifest(manifestWithBadges()))
+end
+
+function T.badge_sections_require_every_mandatory_glyph()
+  for _, key in ipairs({
+    "a",
+    "b",
+    "x",
+    "y",
+    "psCross",
+    "psCircle",
+    "psSquare",
+    "psTriangle",
+    "keyTab",
+    "keyEscape",
+    "keyReturn",
+  }) do
+    rejectBadges(function(m)
+      m.inputGlyphs.glyphs[key] = nil
+    end)
+  end
+end
+
+function T.badge_rects_stay_bounded_disjoint_and_native_sized()
+  rejectBadges(function(m)
+    m.inputGlyphs.glyphs.keyTab = { x = 100, y = 48, width = 48, height = 16 }
+  end)
+  rejectBadges(function(m)
+    m.inputGlyphs.glyphs.keyEscape = { x = 0, y = 16, width = 48, height = 16 }
+  end)
+  rejectBadges(function(m)
+    m.inputGlyphs.glyphs.a = { x = 0, y = 0, width = 15, height = 16 }
+  end)
+  rejectBadges(function(m)
+    m.inputGlyphs.glyphs.psCircle = { x = 80, y = 0, width = 0, height = 16 }
+  end)
+end
+
+function T.badge_sections_resolve_through_the_shared_asset_index()
+  rejectBadges(function(m)
+    m.inputGlyphs.asset = "hgss.missing_badges"
+  end)
+  rejectBadges(function(m)
+    m.assets["hgss.input_glyphs"] = nil
+  end)
 end
 
 return { tests = T }

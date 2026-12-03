@@ -10,6 +10,7 @@
 local Assert = require("tests.support.Assert")
 local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
+local ResidentArtifactFixture = require("tests.support.ResidentArtifactFixture")
 
 local T = {}
 
@@ -21,7 +22,7 @@ end
 -- family validates, so the synthetic manifest carries them.
 local function phoneDimSection()
   local section = {
-    panel = visualRef("assets/generated/pokegear/phone-panel.png"),
+    panel = visualRef("assets/generated/pokegear/phone-panel.g4im"),
     foregroundDim = {},
     foregroundDimChoice = {},
     dimShellForeground = {},
@@ -30,10 +31,8 @@ local function phoneDimSection()
   for skin = 0, 5 do
     local suffix = "-skin-" .. skin .. ".png"
     section.foregroundDim[skin] = visualRef("assets/generated/pokegear/phone-foreground-dim" .. suffix)
-    section.foregroundDimChoice[skin] =
-      visualRef("assets/generated/pokegear/phone-foreground-dim-choice" .. suffix)
-    section.dimShellForeground[skin] =
-      visualRef("assets/generated/pokegear/phone-dim-shell-foreground" .. suffix)
+    section.foregroundDimChoice[skin] = visualRef("assets/generated/pokegear/phone-foreground-dim-choice" .. suffix)
+    section.dimShellForeground[skin] = visualRef("assets/generated/pokegear/phone-dim-shell-foreground" .. suffix)
     local palette = {}
     for index = 1, 16 do
       palette[index] = { r = index, g = index, b = index }
@@ -45,7 +44,7 @@ local function phoneDimSection()
     dimSprites[sequence] = {
       frames = {
         {
-          image = "assets/generated/pokegear/phone-sprite-dim-phone-" .. sequence .. "-1.png",
+          image = "assets/generated/pokegear/phone-sprite-dim-phone-" .. sequence .. "-1.g4im",
           width = 16,
           height = 16,
           anchorX = -8,
@@ -65,14 +64,14 @@ end
 -- section is present so validation exercises references, not missing keys.
 local function syntheticManifest()
   return {
-    schema = "g4-pokegear-assets-v4",
+    schema = "g4-pokegear-assets-v6",
     skins = { 0, 1, 2, 3, 4, 5 },
-    shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.png") },
-    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.png") },
+    shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
+    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
     phone = phoneDimSection(),
-    map = { base = visualRef("assets/generated/pokegear/map-base.png") },
-    fly = { base = visualRef("assets/generated/pokegear/fly-base.png") },
-    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.png") },
+    map = { base = visualRef("assets/generated/pokegear/map-base.g4im") },
+    fly = { base = visualRef("assets/generated/pokegear/fly-base.g4im") },
+    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.g4im") },
     catalog = {
       contacts = {
         { key = "custom.elm", sortWeight = 10 },
@@ -167,7 +166,12 @@ function T.failed_rebuild_preserves_the_prior_ready_family_and_warm_reads_avoid_
   local cacheFs = CacheFs.forVersion("heartgold", backend)
   local oldMarker = PokegearCache.marker("rom-sha", "deps-sha")
   local oldBundle = syntheticBundle(oldMarker)
-  Assert.isTrue(PokegearCacheWriter.write(cacheFs, oldBundle), "the first publication must succeed")
+  Assert.isTrue(
+    ResidentArtifactFixture.publish(cacheFs, "pokegear", "global", function(artifact)
+      return PokegearCacheWriter.stage(artifact, oldBundle)
+    end),
+    "the first publication must succeed"
+  )
   Assert.isTrue(PokegearCache.isReady(cacheFs, oldMarker), "the first publication must report its family ready")
 
   -- A late backend failure must not report success and must leave the
@@ -182,7 +186,12 @@ function T.failed_rebuild_preserves_the_prior_ready_family_and_warm_reads_avoid_
 
   -- A successful rebuild publishes a complete receipt: every referenced
   -- path is present under the new marker.
-  Assert.isTrue(PokegearCacheWriter.write(cacheFs, syntheticBundle(newMarker)), "the retry must succeed")
+  Assert.isTrue(
+    ResidentArtifactFixture.publish(cacheFs, "pokegear", "global", function(artifact)
+      return PokegearCacheWriter.stage(artifact, syntheticBundle(newMarker))
+    end),
+    "the retry must succeed"
+  )
   Assert.isTrue(PokegearCache.isReady(cacheFs, newMarker), "the retried publication must report ready")
   local published = PokegearCache.loadManifest(cacheFs)
   for _, path in ipairs(referencedPaths(PokegearCache, published, syntheticBundle(newMarker))) do
@@ -203,7 +212,7 @@ function T.failed_rebuild_preserves_the_prior_ready_family_and_warm_reads_avoid_
   local warmFs = CacheFs.forVersion("heartgold", backend)
   Assert.isTrue(PokegearCache.isReady(warmFs, newMarker), "the warm read must trust the current receipt")
   local warm = PokegearCache.loadManifest(warmFs)
-  Assert.equal(warm.schema, "g4-pokegear-assets-v4", "the warm read must return the published manifest")
+  Assert.equal(warm.schema, "g4-pokegear-assets-v6", "the warm read must return the published manifest")
 end
 
 local function walkKeys(node, seen)

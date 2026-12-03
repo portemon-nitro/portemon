@@ -11,7 +11,7 @@ function MoveIconFixture.manifest()
     local set = {}
     for _, key in ipairs(keys) do
       set[key] = {
-        image = MoveIconCache.assetDir() .. "/" .. prefix .. "-" .. key .. ".png",
+        image = MoveIconCache.assetDir() .. "/" .. prefix .. "-" .. key .. ".g4im",
         width = 32,
         height = 16,
       }

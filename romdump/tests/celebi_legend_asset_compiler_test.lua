@@ -1,5 +1,6 @@
 local Assert = require("tests.support.Assert")
 local Errors = require("libs.errors.src.Errors")
+local ModelAsset = require("libs.assets.src.model.ModelAsset")
 
 local T = { tests = {} }
 
@@ -42,15 +43,24 @@ local function compileWith(memberBytes, animationFormat)
         textureOutput.texture = { pixels = "pixel" }
         meshOutput.mesh = {}
         return {
-          schema = "g4-model-v6",
+          schema = ModelAsset.SCHEMA,
           kind = "nitro-dynamic",
-          dynamic = { batches = { { geometry = "assets/generated/maps/geometry/mesh.g4mesh" } } },
-          materials = { { texture = "assets/generated/maps/textures/texture.png", variants = {} } },
+          dynamic = {
+            batches = { { geometry = { file = "assets/generated/maps/models/mesh.g4gx", drawIndex = 0 } } },
+          },
+          materials = {
+            {
+              texture = { file = "assets/generated/maps/texture-banks/texture.g4tx", textureName = "tex0" },
+              variants = {},
+            },
+          },
           animations = animations.clips,
         }, {}
       end,
     },
     ["libs.assets.src.model.ModelAsset"] = {
+      retargetGeometry = ModelAsset.retargetGeometry,
+      retargetTexture = ModelAsset.retargetTexture,
       validate = function(descriptor)
         Assert.equal(descriptor.kind, "nitro-dynamic")
         Assert.equal(#descriptor.animations, 3)
@@ -104,14 +114,11 @@ T.tests["compiles the original legend model with all ordered animation roles"] =
   })
   Assert.isTrue(ok, tostring(compiled))
   Assert.equal(compiled.definition.model.key, "field-effect:celebi-time-travel")
-  Assert.deepEqual(
-    {
-      compiled.definition.model.animations[1].id,
-      compiled.definition.model.animations[2].id,
-      compiled.definition.model.animations[3].id,
-    },
-    { "celebi.joint", "celebi.pattern", "celebi.srt" }
-  )
+  Assert.deepEqual({
+    compiled.definition.model.animations[1].id,
+    compiled.definition.model.animations[2].id,
+    compiled.definition.model.animations[3].id,
+  }, { "celebi.joint", "celebi.pattern", "celebi.srt" })
   for _, clip in ipairs(compiled.definition.model.animations) do
     Assert.isNil(clip.source, "the runtime descriptor omits physical source identity")
   end

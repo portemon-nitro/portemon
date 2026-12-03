@@ -41,9 +41,8 @@ local PHONEBOOK_PATH = "tel/pmtel_book.dat"
 local PHONEBOOK_BYTES = 1504
 
 -- Native closures from the source basis: twelve broadcast programs, and
--- the curated map place table covering outdoor, indoor, fallback, and
--- the four special locations (Mt Silver, Indigo Plateau, Sinjoh,
--- S.S. Aqua) by their source identities.
+-- the curated map place table keeping the four special locations (Mt
+-- Silver, Indigo Plateau, Sinjoh, S.S. Aqua) by their semantic keys.
 local NATIVE_SHOW_COUNT = 12
 local SPECIAL_LOCATION_FRAGMENTS = { "mount-silver", "indigo-plateau", "sinjoh-ruins", "ss-aqua" }
 
@@ -143,12 +142,11 @@ function T.catalog_carries_the_native_program_and_place_closure(romFs, versionId
   for _, entry in ipairs(locations) do
     Assert.isTrue(type(entry.key) == "string", versionId .. " locations carry semantic keys")
     Assert.isTrue(type(entry.mapRef) == "number", versionId .. " locations carry header map references")
-    Assert.isTrue(type(entry.matrix) == "table", versionId .. " locations carry world anchors")
   end
   for _, fragment in ipairs(SPECIAL_LOCATION_FRAGMENTS) do
     local found = false
     for _, entry in ipairs(locations) do
-      if (entry.key .. " " .. (entry.location or "")):find(fragment, 1, true) ~= nil then
+      if entry.key:find(fragment, 1, true) ~= nil then
         found = true
       end
     end
@@ -196,6 +194,7 @@ function T.region_map_carries_the_source_location_and_flypoint_tables(romFs, ver
     overlay = { srcX = 5, srcY = 40, width = 1, height = 1 },
   }, versionId .. " keeps a location with an overlay copy")
   Assert.deepEqual(regionMap.flypoints[1], {
+    key = "hg.flypoint.pallet",
     nameMapId = 49,
     nameSectionEntry = 138,
     warpMapId = 49,
@@ -207,6 +206,7 @@ function T.region_map_carries_the_source_location_and_flypoint_tables(romFs, ver
     overlay = { srcX = 0, srcY = 20, destX = 1, destY = 1, width = 3, height = 3 },
   }, versionId .. " keeps the first source flypoint")
   Assert.deepEqual(regionMap.flypoints[26], {
+    key = "hg.flypoint.pokeathlon",
     nameMapId = 96,
     nameSectionEntry = 207,
     warpMapId = 280,

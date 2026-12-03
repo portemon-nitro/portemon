@@ -33,7 +33,9 @@ local WarpSystem = require("libs.hgss.src.transition.WarpSystem")
 
 local T = {}
 
+-- One host update carrying one fixed tick.
 local function step(transition)
+  transition:beginHostUpdate()
   local moved = transition:updateFixed()
   transition:updateSourceFrame()
   return moved
@@ -1992,6 +1994,68 @@ function T.door_visual_wait_failure_aborts_before_ownership_changes()
   Assert.isFalse(transition.locked, "a failed visual wait releases the field")
 end
 
+-- A presented door-kind warp whose generated roles exist but whose live
+-- instance is not yet attached must wait for its visual instead of playing
+-- a semantic-only timer with no motion: the wait locks the field without
+-- fading or opening, and once the presentation attaches the fade begins
+-- with the live open. Headless compositions omit waitsForDoorVisual and
+-- keep the legacy semantic-timer path.
+function T.door_with_roles_but_no_instance_waits_for_its_visual_when_presented()
+  local sourceDoor = doorStub({ animated = false })
+  sourceDoor.entry = { roles = { open = { frameCount = 8 }, close = { frameCount = 8 } } }
+  local player = stubPlayer()
+  local source = {
+    mapId = 61,
+    scene = { type = "outdoor" },
+    fieldData = { transitionEnvironment = "outdoors" },
+  }
+  local transition = FieldTransition.new({
+    loader = {
+      requestWarp = function()
+        return true
+      end,
+    },
+    doorAt = function()
+      return sourceDoor
+    end,
+    playSound = function() end,
+    resolveDestination = function()
+      return {
+        destinationMap = { mapId = 60 },
+        destinationWarp = { x = 684, z = 393 },
+        fieldX = 684,
+        fieldZ = 393,
+        surfaceId = 0,
+        worldY = 0,
+      }
+    end,
+    prepare = function() end,
+    commit = function() end,
+    waitsForDoorVisual = true,
+    player = player,
+  })
+  transition:start(source, makeTrigger("door", DOOR_WARP), "south")
+  Assert.equal(
+    transition.phase,
+    "await_source_visual",
+    "a role-bearing door without its live instance waits for its visual"
+  )
+  Assert.isTrue(transition.locked, "the door visual wait locks the field")
+  Assert.equal(sourceDoor.opened, 0, "no door opens while its visual is pending")
+  Assert.equal(transition.fadeAlpha, 0, "no fade starts while the door visual is pending")
+  step(transition)
+  Assert.equal(
+    transition.phase,
+    "await_source_visual",
+    "a still-detached door keeps waiting"
+  )
+  Assert.equal(sourceDoor.opened, 0, "the pending visual still opens nothing")
+  sourceDoor.instance = {}
+  step(transition)
+  Assert.equal(transition.phase, "fade_out", "the fade begins once the live instance attaches")
+  Assert.equal(sourceDoor.opened, 1, "the attached door opens at transition start")
+end
+
 function T.absent_door_resolver_is_a_data_contract_failure_not_a_synthetic_success()
   local transition, source, _, swaps, sounds = transitionFixture({ player = stubPlayer() })
   local ok, err = pcall(transition.start, transition, source, makeTrigger("door", DOOR_WARP), "north")
@@ -2109,6 +2173,7 @@ local function outdoorFixture(opts)
       return camera
     end,
     doorAt = opts.doorAt,
+    clock = opts.clock,
   })
   if opts.player then
     transition.player = opts.player
@@ -2833,6 +2898,406 @@ function T.door_arrival_without_a_present_follower_never_rejoins()
   Assert.equal(transition.phase, "idle", "the door transition completes without a present follower")
   Assert.deepEqual(rejoins, {}, "no rejoin fires without a present partner")
   Assert.deepEqual(player.steps, { "north", "south" }, "the choreography still walks without a follower")
+end
+
+-- A covered swap stages the destination's physical window under the cover and
+-- advances it a bounded number of steps per tick instead of building it in the
+-- frame that finishes loading; the resolution then runs against the finished
+-- window and the commit happens only after it is ready.
+function T.covered_swap_advances_the_destination_stage_across_cover_ticks()
+  local advances = {}
+  local ready = false
+  local stageReleased = 0
+  local fixture
+  fixture = outdoorFixture({
+    produceDestination = nil,
+    loader = {
+      requestWarp = function()
+        return true
+      end,
+    },
+    resolveDestination = function()
+      -- The swap adopts the staged window exactly as production does; the
+      -- transition's ownership ends with that transfer.
+      Assert.notNil(fixture.transition:takeDestinationStage(), "the resolution adopts the staged destination")
+      return {
+        destinationMap = { mapId = 60 },
+        destinationWarp = { x = 4, z = 14 },
+        fieldX = 684,
+        fieldZ = 393,
+        surfaceId = 0,
+        worldY = 0,
+        suppression = { mapId = 60, fieldX = 684, fieldZ = 393 },
+      }
+    end,
+  })
+  fixture.transition.produceDestination = function()
+    return {
+      advance = function(_, units)
+        advances[#advances + 1] = units
+        if #advances >= 3 then
+          ready = true
+        end
+        return ready and 1 or 0
+      end,
+      isReady = function()
+        return ready
+      end,
+      release = function()
+        stageReleased = stageReleased + 1
+      end,
+    }
+  end
+  local prepared = 0
+  fixture.transition.prepare = function()
+    prepared = prepared + 1
+    return {}
+  end
+  fixture.transition:startCoveredSwap(
+    fixture.source,
+    { warp = { index = 0, destinationMapId = 60, destinationWarpId = 0 } },
+    "south"
+  )
+  for _ = 1, 16 do
+    if fixture.transition.phase == "idle" then
+      break
+    end
+    step(fixture.transition)
+  end
+  Assert.equal(#advances, 3, "the destination window was staged over three cover ticks")
+  Assert.equal(prepared, 1, "preparation runs once, after the staged window is ready")
+  Assert.equal(#fixture.swaps, 1, "the swap commits once")
+  Assert.equal(stageReleased, 0, "a committed stage is not released")
+end
+
+-- The staging slice belongs to one host update: catch-up fixed ticks of the
+-- same update share it and yield once it is spent, while the next host update
+-- starts a fresh slice. Source tick timing is never held back by the yield.
+function T.destination_slice_is_shared_by_the_fixed_ticks_of_one_host_update()
+  local now = 0
+  local advances = 0
+  local fixture = outdoorFixture({
+    clock = function()
+      return now
+    end,
+  })
+  fixture.transition.produceDestination = function()
+    return {
+      advance = function()
+        advances = advances + 1
+        now = now + 0.005
+        return 1
+      end,
+      isReady = function()
+        return false
+      end,
+      release = function() end,
+    }
+  end
+  fixture.transition:startCoveredSwap(
+    fixture.source,
+    { warp = { index = 0, destinationMapId = 60, destinationWarpId = 0 } },
+    "south"
+  )
+  fixture.transition:beginHostUpdate()
+  fixture.transition:updateFixed()
+  Assert.equal(fixture.transition.phase, "load_destination", "the covered swap reaches destination staging")
+  local firstTick = advances
+  Assert.isTrue(firstTick >= 1, "the first drive of a host update stages")
+  fixture.transition:updateFixed()
+  fixture.transition:updateFixed()
+  Assert.equal(advances, firstTick, "catch-up ticks of the same host update yield once the slice is spent")
+  fixture.transition:beginHostUpdate()
+  fixture.transition:updateFixed()
+  Assert.isTrue(advances > firstTick, "the next host update starts a fresh slice")
+end
+
+-- Destination readiness is demanded once per transition: once the required
+-- closure is ready, later cover ticks advance that immutable destination instead
+-- of re-running the logical selection, the exit walk, and the metadata read.
+function T.covered_swap_demands_destination_readiness_once()
+  local requests = 0
+  local advances = 0
+  local fixture = outdoorFixture({
+    produceDestination = nil,
+    loader = {
+      requestWarp = function()
+        requests = requests + 1
+        -- A settled closure must never be re-interrogated: a repeated demand
+        -- here would report a stale failure this warp cannot act on.
+        if requests > 1 then
+          return false, "destination demand repeated"
+        end
+        return true
+      end,
+    },
+  })
+  fixture.transition.produceDestination = function()
+    return {
+      advance = function()
+        advances = advances + 1
+        return 0
+      end,
+      isReady = function()
+        return advances >= 3
+      end,
+      release = function() end,
+    }
+  end
+  fixture.transition:startCoveredSwap(
+    fixture.source,
+    { warp = { index = 0, destinationMapId = 60, destinationWarpId = 0 } },
+    "south"
+  )
+  for _ = 1, 16 do
+    if fixture.transition.phase == "idle" then
+      break
+    end
+    step(fixture.transition)
+  end
+  Assert.equal(requests, 1, "the destination closure is demanded exactly once")
+  Assert.isTrue(advances >= 3, "every later cover tick advances the staged destination")
+  Assert.equal(#fixture.swaps, 1, "the swap still commits once")
+end
+
+-- A destination stage that fails mid-cover releases what it built, aborts to the
+-- coherent idle state, and never commits.
+function T.aborted_covered_swap_releases_partial_destination_stage()
+  local stageReleased = 0
+  local fixture = outdoorFixture()
+  fixture.transition.produceDestination = function()
+    return {
+      advance = function()
+        error("synthetic destination staging failure", 0)
+      end,
+      isReady = function()
+        return false
+      end,
+      release = function()
+        stageReleased = stageReleased + 1
+      end,
+    }
+  end
+  fixture.transition:startCoveredSwap(
+    fixture.source,
+    { warp = { index = 0, destinationMapId = 60, destinationWarpId = 0 } },
+    "south"
+  )
+  for _ = 1, 4 do
+    if fixture.transition.phase == "idle" then
+      break
+    end
+    step(fixture.transition)
+  end
+  Assert.equal(fixture.transition.phase, "idle", "the staging failure aborts to idle")
+  Assert.isTrue(
+    tostring(fixture.transition.error):find("synthetic destination staging failure", 1, true) ~= nil,
+    "the staging failure keeps its cause"
+  )
+  Assert.equal(stageReleased, 1, "the partial destination stage is released exactly once")
+  Assert.equal(#fixture.swaps, 0, "a failed stage never commits")
+end
+
+-- A destination stage is owned by the transition until the swap adopts it. A
+-- resolution failure after the stage finished releases it through the abort
+-- path, so the window and its cell work never survive a failed warp; a field
+-- teardown mid-stage releases it through the same owner exactly once.
+function T.a_staged_destination_is_released_through_its_owner_until_adopted()
+  local stageReleased = 0
+  local fixture = outdoorFixture({
+    resolveDestination = function()
+      error("synthetic resolution failure", 0)
+    end,
+  })
+  fixture.transition.produceDestination = function()
+    return {
+      advance = function()
+        return 0
+      end,
+      isReady = function()
+        return true
+      end,
+      release = function()
+        stageReleased = stageReleased + 1
+      end,
+    }
+  end
+  fixture.transition:startCoveredSwap(
+    fixture.source,
+    { warp = { index = 0, destinationMapId = 60, destinationWarpId = 0 } },
+    "south"
+  )
+  for _ = 1, 8 do
+    if fixture.transition.phase == "idle" then
+      break
+    end
+    step(fixture.transition)
+  end
+  Assert.equal(fixture.transition.phase, "idle", "the resolution failure aborts to idle")
+  Assert.equal(stageReleased, 1, "an unadopted finished stage is released exactly once")
+  Assert.equal(#fixture.swaps, 0, "a failed resolution never commits")
+
+  -- Teardown while the destination is still staging: the same owner drops it.
+  local midStageReleased = 0
+  local teardownFixture = outdoorFixture()
+  teardownFixture.transition.produceDestination = function()
+    return {
+      advance = function()
+        return 0
+      end,
+      isReady = function()
+        return false
+      end,
+      release = function()
+        midStageReleased = midStageReleased + 1
+      end,
+    }
+  end
+  teardownFixture.transition:startCoveredSwap(
+    teardownFixture.source,
+    { warp = { index = 0, destinationMapId = 60, destinationWarpId = 0 } },
+    "south"
+  )
+  step(teardownFixture.transition)
+  teardownFixture.transition:releaseDestinationStage()
+  teardownFixture.transition:releaseDestinationStage()
+  Assert.equal(midStageReleased, 1, "field teardown releases the mid-stage destination exactly once")
+end
+
+-- A pending destination keeps the covered swap under the cover: the source map
+-- and the input lock stay until the staged window is ready, the destination
+-- plan is applied exactly once, and an aborted stage releases exactly once.
+-- Covered ticks drive the stage one integral unit at a time under the measured
+-- slice instead of spending a fixed multi-unit batch per tick.
+function T.pending_destination_with_resumable_aggregate_state_stays_covered_until_ready()
+  local advances = {}
+  local pendingCalls = 2
+  local progressed = 0
+  local needed = 3
+  local ready = false
+  local stageReleased = 0
+  local plan = { anchorX = 2, anchorZ = 2 }
+  local requests = 0
+  local resolveCalls = 0
+  local observedPlan = nil
+  local prepared = 0
+  local fixture
+  fixture = outdoorFixture({
+    produceDestination = nil,
+    loader = {
+      requestWarp = function()
+        requests = requests + 1
+        return true
+      end,
+    },
+    resolveDestination = function(_, _, _, _, destinationPlan)
+      resolveCalls = resolveCalls + 1
+      observedPlan = destinationPlan
+      -- The swap adopts the staged window exactly as production does; the
+      -- transition's ownership ends with that transfer.
+      Assert.notNil(fixture.transition:takeDestinationStage(), "the resolution adopts the staged destination")
+      return {
+        destinationMap = { mapId = 60 },
+        destinationWarp = { x = 4, z = 14 },
+        fieldX = 684,
+        fieldZ = 393,
+        surfaceId = 0,
+        worldY = 0,
+        suppression = { mapId = 60, fieldX = 684, fieldZ = 393 },
+      }
+    end,
+  })
+  local source = fixture.source
+  fixture.transition.prepare = function()
+    prepared = prepared + 1
+    return {}
+  end
+  fixture.transition.produceDestination = function()
+    return {
+      plan = plan,
+      advance = function(_, units)
+        advances[#advances + 1] = units
+        if pendingCalls > 0 then
+          -- The worker data is not available yet: no progress, still pending.
+          pendingCalls = pendingCalls - 1
+          return 0
+        end
+        progressed = progressed + 1
+        if progressed >= needed then
+          ready = true
+        end
+        return 1
+      end,
+      isReady = function()
+        return ready
+      end,
+      release = function()
+        stageReleased = stageReleased + 1
+      end,
+    }
+  end
+  fixture.transition:startCoveredSwap(
+    source,
+    { warp = { index = 0, destinationMapId = 60, destinationWarpId = 0 } },
+    "south"
+  )
+  -- The pending ticks hold the cover: no swap, no preparation, source kept.
+  step(fixture.transition)
+  Assert.equal(fixture.transition.phase, "load_destination", "a pending destination keeps the cover")
+  Assert.isTrue(fixture.transition.locked, "the input lock holds while the destination pends")
+  Assert.equal(#fixture.swaps, 0, "no swap commits while the destination pends")
+  Assert.equal(prepared, 0, "no preparation runs while the destination pends")
+  Assert.isTrue(fixture.transition.sourceMap == source, "the source map stays until the staged window is ready")
+  for _ = 1, 16 do
+    if fixture.transition.phase == "idle" then
+      break
+    end
+    step(fixture.transition)
+  end
+  Assert.equal(fixture.transition.phase, "idle", "the staged destination completes the covered swap")
+  Assert.equal(#fixture.swaps, 1, "the destination commits exactly once")
+  Assert.equal(prepared, 1, "preparation runs once, after the staged window is ready")
+  Assert.equal(resolveCalls, 1, "the destination plan is applied exactly once")
+  Assert.isTrue(observedPlan == plan, "resolution sees the staged destination plan")
+  Assert.equal(requests, 1, "destination readiness is demanded exactly once")
+  Assert.equal(stageReleased, 0, "a committed stage is not released")
+
+  -- Abort variant: a stage that fails mid-cover releases what it built once
+  -- and never commits.
+  local abortReleased = 0
+  local abortFixture = outdoorFixture()
+  local abortCalls = 0
+  abortFixture.transition.produceDestination = function()
+    return {
+      advance = function()
+        abortCalls = abortCalls + 1
+        if abortCalls > 1 then
+          error("synthetic resumable staging failure", 0)
+        end
+        return 0
+      end,
+      isReady = function()
+        return false
+      end,
+      release = function()
+        abortReleased = abortReleased + 1
+      end,
+    }
+  end
+  abortFixture.transition:startCoveredSwap(
+    abortFixture.source,
+    { warp = { index = 0, destinationMapId = 60, destinationWarpId = 0 } },
+    "south"
+  )
+  for _ = 1, 4 do
+    if abortFixture.transition.phase == "idle" then
+      break
+    end
+    step(abortFixture.transition)
+  end
+  Assert.equal(abortFixture.transition.phase, "idle", "the staging failure aborts to idle")
+  Assert.equal(abortReleased, 1, "the partial resumable stage is released exactly once")
+  Assert.equal(#abortFixture.swaps, 0, "a failed stage never commits")
 end
 
 return { tests = T }

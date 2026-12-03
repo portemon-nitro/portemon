@@ -6,9 +6,12 @@
 -- `mons`; only the table assembly lives here.
 
 local BagSave = require("libs.hgss.src.save.BagSave")
+local DaycareState = require("libs.hgss.src.save.DaycareState")
 local FashionCaseState = require("libs.hgss.src.save.FashionCaseState")
 local FieldEventState = require("libs.hgss.src.field.FieldEventState")
 local FieldPoisonSave = require("libs.hgss.src.save.FieldPoisonSave")
+local FollowingMonState = require("libs.hgss.src.save.FollowingMonState")
+local GymMechanismState = require("libs.hgss.src.field.GymMechanismState")
 local Mailbox = require("libs.hgss.src.save.Mailbox")
 local MartSave = require("libs.hgss.src.save.MartSave")
 local MonBucket = require("tests.support.MonBucket")
@@ -34,6 +37,7 @@ local FinalizedGameFixture = {}
 ---@field saveId string?
 ---@field textSpeed string?
 ---@field textFrame integer?
+---@field profile table?
 
 ---@param versionId string
 ---@param options FinalizedGameOptions?
@@ -41,22 +45,27 @@ local FinalizedGameFixture = {}
 function FinalizedGameFixture.build(versionId, options)
   assert(type(versionId) == "string", "finalized games are version-scoped")
   options = options or {}
+  local profile = {
+    name = "GOLD",
+    gender = 0,
+    trainerId = 1,
+    money = 3000,
+    coins = 0,
+    badges = {},
+    nationalDex = false,
+    runningShoes = false,
+    runningShoesLock = false,
+    rivalName = "Silver",
+  }
+  for key, value in pairs(options.profile or {}) do
+    profile[key] = value
+  end
   return {
     saveId = options.saveId or "save-00000001",
     versionId = versionId,
     location = options.location or { mapSymbol = "MAP_NEW_BARK", fieldX = 10, fieldZ = 10, facing = "south" },
     playerData = {
-      profile = {
-        name = "GOLD",
-        gender = 0,
-        trainerId = 1,
-        money = 3000,
-        badges = {},
-        nationalDex = false,
-        runningShoes = false,
-        runningShoesLock = false,
-        rivalName = "Silver",
-      },
+      profile = profile,
       options = { textSpeed = options.textSpeed or "fastest", textFrame = options.textFrame or 0 },
     },
     fieldTravel = options.fieldTravel or { lastHealSpawn = "SPAWN_NEW_BARK" },
@@ -70,6 +79,9 @@ function FinalizedGameFixture.build(versionId, options)
     photoAlbum = PhotoAlbum.new():capture(),
     sysInfo = SysInfoState.empty(),
     fieldPoison = FieldPoisonSave.initial(),
+    gymmick = GymMechanismState.restore(nil):capture(),
+    followingMon = FollowingMonState.new():capture(),
+    daycare = DaycareState.initial(),
   }
 end
 

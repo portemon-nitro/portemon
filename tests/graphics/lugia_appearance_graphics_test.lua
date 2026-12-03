@@ -2,13 +2,14 @@
 -- the production field renderer.
 
 local Assert = require("tests.support.Assert")
-local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local FieldCamera = require("libs.hgss.src.field.FieldCamera")
 local FieldEffectAssetCache = require("libs.assets.src.field.FieldEffectAssetCache")
 local FieldRenderer = require("libs.hgss.src.presentation.FieldRenderer")
 local FieldViewport = require("libs.hgss.src.presentation.FieldViewport")
 local LugiaAppearanceRenderer = require("libs.hgss.src.presentation.LugiaAppearanceRenderer")
 local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
+local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local GameVersion = require("romdump.src.source.GameVersion")
 local GraphicsSmoke = require("tests.support.GraphicsSmoke")
 local RomImporter = require("romdump.src.source.RomImporter")
@@ -35,10 +36,11 @@ local function status(fields)
 end
 
 local function runVersion(scope)
-  local cache = CacheFs.forVersion("soulsilver")
+  local cache = GeneratedCacheFixture.reader("soulsilver")
   local index = assert(cache:loadLua(FieldEffectAssetCache.indexPath()))
   assert(index.effects.lugia_appearance, "the cache index publishes original Lugia reveal models")
-  local images = ImageAssetPool.new(cache)
+  local imagesRuntime = SelectedAssetRuntimeFixture.new(cache, scope)
+  local images = ImageAssetPool.new(cache, { queue = imagesRuntime.preparationQueue, decoded = imagesRuntime.decoded })
   scope:own({
     release = function()
       images:dispose()

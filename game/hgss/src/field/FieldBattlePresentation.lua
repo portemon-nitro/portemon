@@ -7,6 +7,7 @@
 -- and the blackout flow owns defeat recovery. Draw calls are read-only;
 -- the fixed clock is the only thing that advances presentation.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local SourceTick = require("libs.hgss.src.field.SourceTick")
 local AudioCache = require("libs.assets.src.audio.AudioCache")
 local BattleAudio = require("libs.hgss.src.audio.BattleAudio")
@@ -15,14 +16,18 @@ local BattlePresentationCache = require("libs.assets.src.battle.BattlePresentati
 local MoveIconCache = require("libs.assets.src.MoveIconCache")
 local BattlePresentationModel = require("game.hgss.src.battle.BattlePresentationModel")
 local BattleScreenState = require("game.hgss.src.battle.BattleScreenState")
+local EvolutionScenePresenter = require("game.hgss.src.battle.EvolutionScenePresenter")
+local FieldEvolutionAssets = require("game.hgss.src.field.FieldEvolutionAssets")
 local MonCache = require("libs.assets.src.MonCache")
 local SummaryModel = require("libs.hgss.src.ui.SummaryModel")
 local BattleEncounterTransition = require("libs.hgss.src.transition.BattleEncounterTransition")
+local BattleEncounterPaletteImage = require("game.hgss.src.battle.BattleEncounterPaletteImage")
 local BattleMusicSelection = require("game.hgss.src.battle.BattleMusicSelection")
 local TransitionFamilyFactory = require("libs.hgss.src.transition.TransitionFamilyFactory")
 
 ---@class FieldBattlePresentation
 ---@field _cacheFs table<string, unknown> versioned derived cache behind demand validation
+---@field _hapticFeedback fun(kind: string, source: string?)? borrowed host haptic effect callable, presentation-only
 ---@field _derivedAssets table<string, function>? borrowed staged battle-art demand host, never disposed here
 ---@field _text table<string, unknown> borrowed text services behind plan rendering
 ---@field _windows table<string, unknown> borrowed window services behind plan rendering
@@ -34,9 +39,10 @@ local TransitionFamilyFactory = require("libs.hgss.src.transition.TransitionFami
 ---@field _monIconProvider table<string, unknown>? field-owned icon page provider borrowed for battle command icons
 ---@field _battleMenus table<string, unknown> borrowed field-owned bag and party presentation services
 ---@field _summary table<string, unknown>? field-owned Summary application dependencies
+---@field _namingProvider table<string, unknown>? borrowed field naming services behind the capture nickname screen
 ---@field _imageFailures table<string, string> terminal upload failures by key, latched for the envelope lifetime
 ---@field _pendingSceneImage { path: string, token: integer }? pre-enrolled scene image ticket behind the pending build
----@field _pendingUploads table<string, integer> pre-enrolled pool tickets by staged image path behind the pending build
+---@field _pendingUploads table<string, { token: integer, sampler: table<string, string> }[]> live pool tickets by staged image path, each carrying its effective sampler
 ---@field _enrolledUploads table<string, boolean> staged image paths already enrolled this launch
 ---@field _warmPinned table<string, FieldBattlePresentation.PooledHandle> scene-independent borrows kept across launches
 ---@field _warmPaths table<string, string> staged image path behind each warm pin, for exact reuse matching
@@ -48,8 +54,10 @@ local TransitionFamilyFactory = require("libs.hgss.src.transition.TransitionFami
 ---@field _warmPlanFailure string? terminal speculative planning failure behind the desired scene
 ---@field _warmBg3Key string? scene key behind the staged speculative BG3 source values
 ---@field _warmBg3 table<string, unknown>? staged speculative BG3 characters/map/palette source values by exact scene
+---@field _warmBg3Request FieldBattlePresentation.SourceRequest? pending speculative character source
+---@field _warmBg3Metadata table<string, unknown>? speculative BG3 map/palette waiting on its character source
 ---@field _warmFailure string? last attributable idle warmup diagnostic, never raised into field update
----@field _manifestDocs table<string, table<string, unknown>> parsed staged documents by cache-relative path
+---@field _manifestDocs table<string, table<string, unknown>> parsed core presentation manifest, portrait manifest, and audio index for the envelope lifetime
 ---@field _launchManifest table<string, unknown>? shallow per-launch battle view over the verified core
 ---@field _portraitSources table<string, table<string, unknown>>? per-selector immutable CPU portrait sources behind single sidecar reads
 ---@field _launchLeafRecords { trainerPictures: table<string, table<string, unknown>>, battleBalls: table<string, table<string, unknown>>, evolution: table<string, unknown>? } per-launch staged leaf entries, released with the launch
@@ -57,7 +65,7 @@ local TransitionFamilyFactory = require("libs.hgss.src.transition.TransitionFami
 ---@field _graphics table<string, unknown>? host graphics namespace enabling GPU upload, nil for data descriptors
 ---@field _manifest table<string, unknown> staged or planning presentation manifest
 ---@field _services table<string, unknown> cache-backed preparation services carrying prepare/drawable/release
----@field _preparedDemands table<integer, table<string, unknown>> exact launch demands requested, in order
+---@field _paletteOwner table<string, unknown>? battle-local indexed palette sampler owner behind launch uploads
 ---@field _launchId string? active launch identity, nil outside launches
 ---@field _descriptor table<string, unknown>? active launch descriptor from the runtime
 ---@field _battleSpeed integer admitted presentation speed factor behind the launch, 1 outside launches
@@ -76,6 +84,8 @@ local TransitionFamilyFactory = require("libs.hgss.src.transition.TransitionFami
 ---@field _musicStarted boolean true once battle music was attempted for the launch
 ---@field _musicNote string? battle-music start note, set once the staged track voices
 ---@field _musicBankIds integer[]? admission snapshot behind the gated music start, refreshed while empty
+---@field _cryBankIds integer[]? admission snapshot of demanded cry banks behind the gated music start
+---@field _effectBankIds table<integer, boolean> effect sound banks whose required sources this launch retains
 ---@field _musicRole string? chosen battle-music symbol behind the exact demand closure
 ---@field _resultMusicPlayed boolean true once the result music swap was attempted for the launch
 ---@field _captureAnimationRng (fun(): table<string, unknown>) | nil detached visual-launch capture closure behind the shared seed
@@ -86,10 +96,11 @@ local TransitionFamilyFactory = require("libs.hgss.src.transition.TransitionFami
 ---@field _warmParticles table<string, FieldBattlePresentation.ParticleEntry[]> encounter particle textures each scene group holding or acquiring pins must carry
 ---@field _fieldRenderer table<string, unknown>? field-local native plane compositor
 ---@field _fieldCamera fun(): table<string, unknown>? current field camera provider
----@field _captureFieldLayers fun(): table<string, unknown>? fresh launch-owned native field planes
+---@field _captureFieldLayers fun(spare: table<string, unknown>?): table<string, unknown>? fresh launch-owned native field planes, reusing the spare slot when compatible
 ---@field _transition table<string, unknown>? selected launch-owned native transition
 ---@field _transitionContext table<string, unknown>? immutable context captured before field mutation
----@field _transitionCapture table<string, unknown>? latest source-tick native field planes
+---@field _transitionCapture table<string, unknown>? published source-tick native field planes drawn by the envelope
+---@field _transitionCaptureSpare table<string, unknown>? unpublished reusable slot filled by the next source tick
 ---@field _transitionFailed boolean true after a reported native transition failure
 ---@field _disposed boolean
 local FieldBattlePresentation = {}
@@ -123,11 +134,22 @@ FieldBattlePresentation.MAX_CATCH_UP = 6
 ---@field captureFieldLayers fun(): table<string, unknown>? fresh launch-owned native field planes
 ---@field captureAnimationRng (fun(): table<string, unknown>) | nil detached visual-launch capture closure behind the shared seed
 ---@field splRandomState table<string, integer>? borrowed boot stream record shared by one boot
+---@field hapticFeedback fun(kind: string, source: string?)? optional host haptic effect callable, presentation-only
 ---@field overrides table<string, unknown>? per-instance scene, frame, and case inputs
+---@field namingProvider table<string, unknown>? borrowed field naming services behind the capture nickname screen
 
 ---@class FieldBattlePresentation.PooledHandle
 ---@field lease table<string, unknown> shared-owner borrow returned at release or disposal
 ---@field handle table<string, unknown> resolved drawable behind the borrow: the pool lease itself for whole images, or a lease-plus-quad pair for atlas cells. Renderers draw through the lease sampler surface, never the bare image.
+
+---@class FieldBattlePresentation.LiveEffectResource
+---@field kind string staged descriptor kind
+---@field payloadPath string cache-relative staged payload path behind the entry
+---@field contentIdentity unknown staged content identity the descriptor declared
+---@field payload table<string, unknown> immutable normalized payload every lease borrows
+---@field handle table<string, unknown>? uploaded image for a graphical texture, nil otherwise
+---@field leases table<table<string, unknown>, boolean> outstanding semantic lease identities
+---@field count integer outstanding lease count
 
 ---@return table<string, unknown> silent cue sink used when no audio boundary is composed
 local function nullAudio()
@@ -242,18 +264,21 @@ local WARM_PINNED_KEYS = {
   ["shadow"] = true,
 }
 
--- Parses one staged Lua document once per envelope lifetime: manifests
--- never change under a live envelope, so repeat launches share the
--- single parse instead of re-reading and re-compiling the same chunk
--- on every preparation round. Missing documents stay uncached and keep
--- retrying instead of pinning an absence. The global core path always
--- answers the single verified core once the envelope verified it,
+-- Parses the three fixed immutable staged documents once per envelope
+-- lifetime: the core presentation manifest, portrait manifest, and audio
+-- index never change under a live envelope. Missing documents stay uncached
+-- and keep retrying instead of pinning an absence. The global core path
+-- always answers the single verified core once the envelope verified it,
 -- without another disk read or validation.
 ---@param envelope FieldBattlePresentation
 ---@param path string cache-relative Lua document path
 ---@return table<string, unknown>? parsed document, nil when the document is missing
+---@return unknown? failure load failure behind a missing document, nil otherwise
 local function stagedDoc(envelope, path)
-  local cached = envelope._manifestDocs[path]
+  local memoized = path == BattlePresentationCache.manifestPath()
+    or path == MonCache.portraitManifestPath()
+    or path == AudioCache.indexPath()
+  local cached = memoized and envelope._manifestDocs[path] or nil
   if cached ~= nil then
     return cached
   end
@@ -264,13 +289,37 @@ local function stagedDoc(envelope, path)
       return envelope._manifest
     end
   end
-  local doc = envelope._cacheFs:loadLua(path)
+  local doc, failure = envelope._cacheFs:loadLua(path)
   if type(doc) ~= "table" then
-    return nil
+    return nil, failure
   end
-  envelope._manifestDocs[path] = doc
+  if memoized then
+    envelope._manifestDocs[path] = doc
+  end
   return doc
 end
+
+---@class FieldBattlePresentation.SceneCandidate
+---@field sceneKey string validated scene key under staging
+---@field record BattlePresentationCache.SceneRecord validated scene record the attempt read once and stages from
+---@field introKey string drawable key behind the staged intro borrow
+---@field playerKey string drawable key behind the staged player terrain borrow
+---@field foeKey string drawable key behind the staged foe terrain borrow
+---@field intro { image: string, width: integer, height: integer } staged intro layer behind the borrow
+---@field sprites table<string, { image: string, width: integer, height: integer, origin: { x: integer, y: integer }, sourceIndices: BattlePresentationCache.SourceIndices }> staged terrain sprites behind the borrows
+---@field characters string? staged BG3 character bytes, nil until its source request settles
+---@field baseCharacters string? staged intro character bytes, nil until its source request settles
+---@field map table<string, unknown> staged BG3 tilemap
+---@field palette table<string, unknown> staged BG3 palette
+---@field paletteSource table<string, unknown>? staged native palette source, nil until its staged load completes
+---@field particles FieldBattlePresentation.ParticleEntry[] encounter particle texture entries in set, then texture order
+---@field sourceMeta table<string, unknown> indexed staged source-map metadata behind the exact reader
+---@field sourceIndices table<string, table<string, unknown>> terrain source descriptors by side
+---@field sourceMapFor fun(descriptor: table<string, unknown>?): table<string, unknown> exact-demand source-map reader
+---@field sourceRequests table<string, FieldBattlePresentation.SourceRequest> character source requests by logical role
+---@field warmBefore table<string, boolean> warm pins predating the attempt behind rollback
+---@field acquired table<string, boolean> drawable keys the attempt resolved, by key
+---@field acquiredKeys string[] drawable keys the attempt resolved, in acquisition order
 
 ---@class FieldBattlePresentation.ParticleEntry
 ---@field key string drawable key of one encounter particle texture
@@ -562,12 +611,25 @@ local function enrollWarmEntries(envelope, pool, entries, ticketed)
   end
 end
 
+---@param request FieldBattlePresentation.SourceRequest?
+local function cancelBattleSource(request)
+  if request == nil or request.token == nil then
+    return
+  end
+  pcall(request.queue.cancel, request.queue, request.token)
+  request.token = nil
+  request.consumed = true
+end
+
 -- Cancels every outstanding speculative ticket exactly once and forgets
 -- it: a late worker response for an abandoned ticket can never publish
 -- into a newer prediction, and a cancelled token is never consumed.
 -- Adopted pins and launch tickets are untouched.
 ---@param envelope FieldBattlePresentation
 local function cancelWarmTickets(envelope)
+  cancelBattleSource(envelope._warmBg3Request)
+  envelope._warmBg3Request = nil
+  envelope._warmBg3Metadata = nil
   local tickets = envelope._warmTickets
   envelope._warmTickets = {}
   if tickets == nil then
@@ -657,6 +719,50 @@ local function retireIncompleteWarmGroups(envelope)
   end
 end
 
+-- Remembers one live pool ticket behind its staged image path: the
+-- effective sampler rides along so a later demand never consumes a
+-- ticket behind a different sampler. Storing is idempotent for a
+-- repeated poll of the same ticket.
+---@param envelope FieldBattlePresentation
+---@param path string cache-relative staged image path
+---@param token integer live pool ticket behind the path
+---@param sampler table<string, string>? effective pool sampler behind the ticket, clamped by default
+local function stashPendingUpload(envelope, path, token, sampler)
+  local wanted = sampler or POOLED_SAMPLER
+  local entries = envelope._pendingUploads[path]
+  if entries == nil then
+    entries = {}
+    envelope._pendingUploads[path] = entries
+  end
+  for _, entry in ipairs(entries) do
+    if entry.token == token then
+      return
+    end
+  end
+  entries[#entries + 1] = { token = token, sampler = wanted }
+end
+
+-- Whether a live pool ticket behind the staged path already waits under
+-- the effective sampler: preparation never stacks a second enrollment
+-- behind the shared decode.
+---@param envelope FieldBattlePresentation
+---@param path string cache-relative staged image path
+---@param sampler table<string, string>? effective pool sampler under comparison, clamped by default
+---@return boolean waiting
+local function uploadTicketPending(envelope, path, sampler)
+  local wanted = sampler or POOLED_SAMPLER
+  local entries = envelope._pendingUploads[path]
+  if entries == nil then
+    return false
+  end
+  for _, entry in ipairs(entries) do
+    if sameSampler(entry.sampler, wanted) then
+      return true
+    end
+  end
+  return false
+end
+
 -- Enrolls one staged image decode on the shared owner without waiting:
 -- preparation overlaps worker work for art the pending build will draw,
 -- and the drawable takes over the ticket instead of enrolling again.
@@ -669,25 +775,38 @@ local function enrollUpload(envelope, path)
   if pool == nil then
     return
   end
-  if envelope._enrolledUploads[path] == true or envelope._pendingUploads[path] ~= nil then
+  if envelope._enrolledUploads[path] == true or uploadTicketPending(envelope, path, POOLED_SAMPLER) then
     return
   end
   envelope._enrolledUploads[path] = true
-  envelope._pendingUploads[path] = pool:request(path, POOLED_SAMPLER, "demand")
+  stashPendingUpload(envelope, path, pool:request(path, POOLED_SAMPLER, "demand"), POOLED_SAMPLER)
 end
 
--- Takes over one pre-enrolled upload ticket for the staged path, if the
--- pending build enrolled it: the drawable awaits the shared decode
--- instead of stacking a second enrollment behind it.
+-- Takes over one pre-enrolled upload ticket for the staged path under
+-- the effective sampler, if the pending build enrolled one: the drawable
+-- awaits the shared decode instead of stacking a second enrollment
+-- behind it. A ticket behind a different sampler stays untouched so a
+-- repeating demand never shares a clamped handle.
 ---@param envelope FieldBattlePresentation
 ---@param path string cache-relative staged image path
----@return integer? pre-enrolled pool ticket, nil when preparation enrolled nothing
-local function takePendingUpload(envelope, path)
-  local token = envelope._pendingUploads[path]
-  if token ~= nil then
-    envelope._pendingUploads[path] = nil
+---@param sampler table<string, string>? effective pool sampler behind the takeover, clamped by default
+---@return integer? pre-enrolled pool ticket, nil when preparation enrolled nothing under the sampler
+local function takePendingUpload(envelope, path, sampler)
+  local wanted = sampler or POOLED_SAMPLER
+  local entries = envelope._pendingUploads[path]
+  if entries == nil then
+    return nil
   end
-  return token
+  for index, entry in ipairs(entries) do
+    if sameSampler(entry.sampler, wanted) then
+      table.remove(entries, index)
+      if #entries == 0 then
+        envelope._pendingUploads[path] = nil
+      end
+      return entry.token
+    end
+  end
+  return nil
 end
 
 ---@param manifest table<string, unknown> staged or planning presentation manifest
@@ -887,13 +1006,15 @@ local function ballImagePaths(entry)
   end
   addCells(entry.frames)
   addCells(assert(entry.opening, "a staged ball carries its opening animation").frames)
-  local particles = entry.particles --[[@as { seal: table<string, unknown>, burst: table<string, unknown> }?]]
+  local particles = entry.particles --[[@as { seal: table<string, unknown>?, burst: table<string, unknown>?, genericBurst: table<string, unknown>? }?]]
   if particles ~= nil then
-    for _, set in ipairs({ particles.seal, particles.burst }) do
-      for _, texture in
-        ipairs(set.textures --[[@as table<string, unknown>[] ]])
-      do
-        paths[#paths + 1] = texture.image --[[@as string]]
+    for _, set in ipairs({ particles.seal, particles.burst, particles.genericBurst }) do
+      if type(set) == "table" then
+        for _, texture in
+          ipairs(set.textures --[[@as table<string, unknown>[] ]])
+        do
+          paths[#paths + 1] = texture.image --[[@as string]]
+        end
       end
     end
   end
@@ -987,10 +1108,15 @@ function FieldBattlePresentation.new(opts)
   if opts.captureAnimationRng ~= nil then
     assert(type(opts.captureAnimationRng) == "function", "the visual launch seed arrives as a detached capture closure")
   end
-  assert(
-    opts.splRandomState == nil or type(opts.splRandomState) == "table",
-    "the presented battle envelope borrows the boot stream record"
-  )
+  if opts.splRandomState ~= nil then
+    assert(type(opts.splRandomState) == "table", "the presented battle envelope borrows the boot stream record")
+  end
+  if opts.hapticFeedback ~= nil then
+    assert(
+      type(opts.hapticFeedback) == "function",
+      "the presented battle envelope takes its host haptic effect as an optional callable"
+    )
+  end
   local envelope = setmetatable({
     _cacheFs = opts.cacheFs,
     _text = opts.text,
@@ -1008,7 +1134,6 @@ function FieldBattlePresentation.new(opts)
     _summary = opts.summary,
     _overrides = opts.overrides or {},
     _manifest = loadManifest(opts.cacheFs),
-    _preparedDemands = {},
     _launchId = nil,
     _descriptor = nil,
     _battleSpeed = 1,
@@ -1027,10 +1152,13 @@ function FieldBattlePresentation.new(opts)
     _musicStarted = false,
     _musicNote = nil,
     _musicBankIds = nil,
+    _cryBankIds = nil,
+    _effectBankIds = {},
     _musicRole = nil,
     _resultMusicPlayed = false,
     _captureAnimationRng = opts.captureAnimationRng,
     _splRandomState = opts.splRandomState,
+    _hapticFeedback = opts.hapticFeedback,
     _animationRngState = nil,
     _fieldRenderer = opts.fieldRenderer,
     _fieldCamera = opts.fieldCamera,
@@ -1058,6 +1186,7 @@ function FieldBattlePresentation.new(opts)
     _leases = {},
     _portraitSources = {},
     _warmParticles = {},
+    _namingProvider = opts.namingProvider,
   }, FieldBattlePresentation)
   -- Pool interface validation stays at composition: graphical resolution
   -- requires the pool at first use (acquirePooled asserts it), so pending
@@ -1082,39 +1211,36 @@ end
 ---@param path string cache-relative staged page path behind diagnostics
 ---@param token integer? already-enrolled pool ticket to await instead of requesting again
 ---@param sampler table<string, string>? pool sampler behind a fresh request, clamped by default
----@return table<string, unknown>? resolved page lease, nil on terminal failure
----@return string? terminal failure naming the key and path, nil on success
+---@return table<string, unknown>? resolved page lease, nil while pending or on terminal failure
+---@return string? terminal failure naming the key and path, nil while pending or on success
 local function borrowPage(envelope, key, path, token, sampler)
   local pool = assert(envelope._pool, "pooled battle uploads borrow the shared image owner")
+  local wanted = sampler or POOLED_SAMPLER
   if token == nil then
-    token = pool:request(path, sampler or POOLED_SAMPLER, "demand")
+    token = pool:request(path, wanted, "demand")
   end
-  local stalled = 0
-  while true do
-    local status, failure = pool:poll(token)
-    if status == "ready" then
-      local ok, leaseOrCause = pcall(function()
-        return pool:acquire(token)
-      end)
-      if ok then
-        return leaseOrCause
-      end
-      return nil,
-        "battle image " .. tostring(key) .. " upload failed: " .. tostring(path) .. ": " .. tostring(leaseOrCause)
+  -- One cooperative poll per drive: a ready ticket is taken exactly
+  -- once, a failed ticket is relinquished through the pool contract,
+  -- and a pending ticket is retained under its effective sampler so the
+  -- next drive resumes without blocking or re-enrolling.
+  local status, failure = pool:poll(token)
+  if status == "ready" then
+    local ok, leaseOrCause = pcall(function()
+      return pool:acquire(token)
+    end)
+    if ok then
+      return leaseOrCause
     end
-    if status == "failed" then
-      return nil, "battle image " .. tostring(key) .. " upload failed: " .. tostring(path) .. ": " .. tostring(failure)
-    end
-    assert(status == "pending", "battle preparation reports pending or ready")
-    stalled = stalled + 1
-    if stalled > 10000 then
-      return nil, "battle image " .. tostring(key) .. " upload failed: " .. tostring(path) .. ": stalled"
-    end
-    local timer = love and love.timer
-    if timer ~= nil and timer.sleep ~= nil then
-      timer.sleep(0.001)
-    end
+    return nil,
+      "battle image " .. tostring(key) .. " upload failed: " .. tostring(path) .. ": " .. tostring(leaseOrCause)
   end
+  if status == "failed" then
+    pcall(pool.cancel, pool, token)
+    return nil, "battle image " .. tostring(key) .. " upload failed: " .. tostring(path) .. ": " .. tostring(failure)
+  end
+  assert(status == "pending", "battle preparation reports pending or ready")
+  stashPendingUpload(envelope, path, token, wanted)
+  return nil, nil
 end
 
 -- Borrows one staged whole battle visual through the shared owner,
@@ -1127,8 +1253,8 @@ end
 ---@param path string cache-relative staged image path behind diagnostics
 ---@param token integer? already-enrolled pool ticket to await instead of requesting again
 ---@param sampler table<string, string>? pool sampler behind a fresh request, clamped by default
----@return table<string, unknown>? resolved drawable lease, nil on terminal failure
----@return string? terminal failure naming the key and path, nil on success
+---@return table<string, unknown>? resolved drawable lease, nil while pending or on terminal failure
+---@return string? terminal failure naming the key and path, nil while pending or on success
 local function acquirePooled(envelope, key, path, token, sampler)
   -- A matching warm pin answers with no new borrow: the envelope owns
   -- the borrow across launches, and the scene staging closure calls
@@ -1159,11 +1285,11 @@ local function acquirePooled(envelope, key, path, token, sampler)
       envelope._leases[key] = nil
     end
   end
-  -- A pre-enrolled ticket from preparation rides instead of a fresh
-  -- request so the drawable awaits the shared decode instead of
+  -- A pre-enrolled ticket under the same sampler rides instead of a
+  -- fresh request so the drawable awaits the shared decode instead of
   -- stacking a second enrollment behind it.
   if token == nil then
-    token = takePendingUpload(envelope, path)
+    token = takePendingUpload(envelope, path, wanted)
   end
   local lease, failure = borrowPage(envelope, key, path, token, wanted)
   if lease == nil then
@@ -1194,8 +1320,7 @@ end
 ---@return string? terminal failure naming the key and path, nil on success
 local function uploadStaged(graphics, key, path, bytes)
   local ok, imageOrErr = pcall(function()
-    local pixels = love.image.newImageData(love.filesystem.newFileData(bytes, path))
-    local uploaded = graphics.newImage(pixels)
+    local uploaded = ImageDerivative.imageFromBytes(bytes, path, graphics)
     assert(uploaded ~= nil, "the graphics driver handed out no image")
     uploaded:setFilter("nearest", "nearest")
     return uploaded
@@ -1209,12 +1334,16 @@ end
 
 -- Resolves one staged image through the shared pool or a direct upload.
 -- Pool misses and upload failures latch their reason and answer nil plus
--- the reason; a missing direct read is a legitimate wait and answers nil
--- alone. Answers the image on success.
+-- the reason; a pending pool borrow answers nil alone so the caller polls
+-- again instead of failing closed, while a missing direct read is a
+-- legitimate wait and answers nil alone. Answers the image on success.
 local function resolveStagedImage(envelope, graphics, images, failures, cacheFs, key, path, stagedToken)
   if envelope._pool ~= nil then
     local image, failure = acquirePooled(envelope, key, path, stagedToken)
     if image == nil then
+      if failure == nil then
+        return nil
+      end
       assert(type(failure) == "string", "staged upload failures carry their reason")
       failures[key] = failure --[[@as string]]
       return nil, failure
@@ -1259,62 +1388,48 @@ local function resolveCatalogImage(envelope, graphics, images, failures, cacheFs
   return image
 end
 
--- Uploads one staged effect texture descriptor through the host graphics
--- namespace: validate the exact typed RGBA payload dimensions and byte
--- length, expand the bytes into one nearest-filtered image, and answer
--- the owned handle. Anything short of an exact payload, a missing
--- graphics namespace, or a driver failure answers a terminal failure
--- naming the effect, resource, and payload path so the caller fails
--- closed instead of holding forever on a deterministic corrupt image.
----@param graphics table<string, unknown>? host graphics namespace enabling GPU upload
+---@param payload unknown staged effect texture payload under validation
+---@return boolean exact true when the payload carries positive integral dimensions and exactly width*height*4 bytes
+local function exactEffectTexture(payload)
+  if type(payload) ~= "table" then
+    return false
+  end
+  local width, height, rgba = payload.width, payload.height, payload.rgba8888
+  return type(width) == "number"
+    and width % 1 == 0
+    and width >= 1
+    and type(height) == "number"
+    and height % 1 == 0
+    and height >= 1
+    and type(rgba) == "string"
+    and #rgba == width * height * 4
+end
+
+-- Uploads one exact staged effect texture through the host graphics
+-- namespace: the normalized straight-RGBA bytes are already the final
+-- raster, so the packed bytes construct the image data natively, then one
+-- nearest-filtered image uploads with its staged wrap. A driver or
+-- configuration failure answers a terminal failure naming the effect,
+-- resource, and payload path, and a created image that failed configuration
+-- is released here, never published.
+---@param graphics table<string, unknown> host graphics namespace performing the upload
 ---@param effectKey string selected semantic effect key behind diagnostics
 ---@param resourceKey string semantic texture resource key behind diagnostics
 ---@param path string cache-relative staged payload path behind diagnostics
----@param payload table<string, unknown> staged typed texture payload under upload
+---@param payload table<string, unknown> exact staged texture payload under upload
 ---@return table<string, unknown>? owned image handle, nil on terminal failure
 ---@return string? terminal failure naming effect, resource, and path, nil on success
 local function uploadEffectTexture(graphics, effectKey, resourceKey, path, payload)
-  local function invalid(cause)
-    return nil,
-      "battle effect image "
-        .. tostring(resourceKey)
-        .. " failed for effect "
-        .. tostring(effectKey)
-        .. ": "
-        .. tostring(path)
-        .. ": "
-        .. tostring(cause)
-  end
-  local width = type(payload) == "table" and payload.width or nil
-  local height = type(payload) == "table" and payload.height or nil
-  local rgba = type(payload) == "table" and payload.rgba8888 or nil
-  if
-    type(width) ~= "number"
-    or width % 1 ~= 0
-    or width < 1
-    or type(height) ~= "number"
-    or height % 1 ~= 0
-    or height < 1
-    or type(rgba) ~= "string"
-    or #rgba ~= width * height * 4
-  then
-    return invalid("staged texture has no exact dimensions and bytes")
-  end
-  if graphics == nil then
-    return invalid("no graphics namespace stages effect images")
-  end
-  local textureWidth = width --[[@as integer]]
-  local textureHeight = height --[[@as integer]]
-  local textureBytes = rgba --[[@as string]]
+  assert(exactEffectTexture(payload), "effect uploads take an exact staged texture")
   -- Particle quads tile their texture by repeat powers (texRepeat), so the
   -- handle must wrap instead of clamping: with clamp sampling a 2x2 repeat
   -- shows only its top-left tile while the remaining viewport clamps to the
   -- transparent edge. The staged sampler names the hardware wrap per axis:
   -- a mirrored-repeat quarter-wave must mirror to reconstruct the full wave,
   -- not repeat its top-left quadrant four times. Payloads without a sampler
-  -- (older caches) keep the repeat borrow; the particle system corrects
-  -- handles from its compiled sampler afterwards.
-  local sampler = type(payload) == "table" and payload.sampler or nil
+  -- keep the repeat borrow; the particle system corrects handles from its
+  -- compiled sampler afterwards.
+  local sampler = payload.sampler
   local wrapX, wrapY = "repeat", "repeat"
   if
     type(sampler) == "table"
@@ -1323,32 +1438,24 @@ local function uploadEffectTexture(graphics, effectKey, resourceKey, path, paylo
   then
     wrapX, wrapY = sampler.wrapX, sampler.wrapY
   end
-  local ok, imageOrErr = pcall(function()
-    local pixels = love.image.newImageData(textureWidth, textureHeight)
-    local at = 1
-    for y = 0, textureHeight - 1 do
-      for x = 0, textureWidth - 1 do
-        local red, green, blue, alpha = string.byte(textureBytes, at, at + 3)
-        assert(
-          red ~= nil and green ~= nil and blue ~= nil and alpha ~= nil,
-          "the staged texture bytes cover every pixel"
-        )
-        pixels:setPixel(x, y, red / 255, green / 255, blue / 255, alpha / 255)
-        at = at + 4
-      end
-    end
-    local uploaded = graphics.newImage(pixels)
+  local uploaded = nil
+  local ok, failure = pcall(function()
+    local pixels = love.image.newImageData(payload.width, payload.height, "rgba8", payload.rgba8888)
+    uploaded = graphics.newImage(pixels)
     assert(uploaded ~= nil, "the graphics driver handed out no image")
     uploaded:setFilter("nearest", "nearest")
-    if type(uploaded.setWrap) == "function" then
-      uploaded:setWrap(wrapX, wrapY)
-    end
-    return uploaded
+    uploaded:setWrap(wrapX, wrapY)
   end)
-  if ok and imageOrErr ~= nil then
-    return imageOrErr
+  if ok then
+    return uploaded
   end
-  return invalid(ok and "empty image handle" or tostring(imageOrErr))
+  if uploaded ~= nil and type(uploaded.release) == "function" then
+    uploaded:release()
+  end
+  return nil,
+    "battle effect image " .. tostring(resourceKey) .. " failed for effect " .. tostring(effectKey) .. ": " .. tostring(
+      path
+    ) .. ": " .. tostring(failure)
 end
 
 -- Loads one portrait's exact CPU source beside its raster, cached per
@@ -1412,6 +1519,7 @@ local function uploadPortraitCell(graphics, envelope, selector)
       entry = entries[selector]
     end
   end
+  local page, frames
   local ok, handleOrErr = pcall(function()
     assert(graphics ~= nil, "portrait upload stages through its host graphics namespace")
     assert(type(graphics.newImage) == "function", "portrait upload needs host image construction")
@@ -1422,21 +1530,42 @@ local function uploadPortraitCell(graphics, envelope, selector)
     pagePath = path
     local bytes = cacheFs:read(path)
     assert(type(bytes) == "string", "the staged portrait page is not staged: " .. tostring(path))
-    local page = love.image.newImageData(love.filesystem.newFileData(bytes, path))
-    local frames = {}
+    page = ImageDerivative.imageDataFromBytes(bytes, path)
+    frames = {}
     for index, frame in ipairs(entry.frames) do
       local cropped = love.image.newImageData(frame.width, frame.height)
-      cropped:paste(page, 0, 0, frame.x, frame.y, frame.width, frame.height)
-      local uploaded = graphics.newImage(cropped)
+      local pasted, pasteError = pcall(cropped.paste, cropped, page, 0, 0, frame.x, frame.y, frame.width, frame.height)
+      if not pasted then
+        cropped:release()
+        error(pasteError, 0)
+      end
+      local uploaded
+      local cropOk, cropResult = pcall(graphics.newImage, cropped)
+      cropped:release()
+      if not cropOk then
+        error(cropResult, 0)
+      end
+      uploaded = cropResult
       assert(uploaded ~= nil, "the graphics driver handed out no portrait frame image")
       uploaded:setFilter("nearest", "nearest")
       frames[index] = uploaded
     end
     return { frames = frames }
   end)
+  if page then
+    page:release()
+  end
+  if not ok then
+    for _, uploaded in ipairs(frames or {}) do
+      uploaded:release()
+    end
+  end
   if ok and handleOrErr ~= nil then
     local source, sourceCause = portraitCpuSource(envelope, selector)
     if source == nil then
+      for _, uploaded in ipairs(handleOrErr.frames) do
+        uploaded:release()
+      end
       return nil, tostring(sourceCause)
     end
     handleOrErr.source = source
@@ -1486,11 +1615,11 @@ local function borrowPortraitCell(envelope, graphics, key, selector)
   assert(type(entry) == "table", "the staged manifest plans no such portrait: " .. tostring(selector))
   assert(type(entry.frames) == "table" and #entry.frames == 2, "the staged battle portrait names both Pokepic frames")
   assert(type(pagePath) == "string", "the staged portrait names its page: " .. tostring(selector))
-  -- A pre-enrolled ticket rides when preparation staged one; a second
-  -- battler on the same page enrolls its own borrow instead of
-  -- starving behind the consumed ticket, exactly like whole-image
-  -- borrows fall back to a fresh request.
-  local token = takePendingUpload(envelope, pagePath)
+  -- A pre-enrolled ticket under the shared clamp sampler rides when
+  -- preparation staged one; a second battler on the same page enrolls
+  -- its own borrow instead of starving behind the consumed ticket,
+  -- exactly like whole-image borrows fall back to a fresh request.
+  local token = takePendingUpload(envelope, pagePath, POOLED_SAMPLER)
   if token == nil then
     token = pool:request(pagePath, POOLED_SAMPLER, "demand")
   end
@@ -1501,7 +1630,7 @@ local function borrowPortraitCell(envelope, graphics, key, selector)
   end
   if status ~= "ready" then
     assert(status == "pending", "portrait preparation reports pending or ready")
-    envelope._pendingUploads[pagePath] = token
+    stashPendingUpload(envelope, pagePath, token, POOLED_SAMPLER)
     return nil, nil
   end
   local ok, leaseOrCause = pcall(pool.acquire, pool, token)
@@ -1543,6 +1672,7 @@ local function borrowPortraitCell(envelope, graphics, key, selector)
   -- exact CPU source beside its frames for native copy operations.
   local source, sourceCause = portraitCpuSource(envelope, selector)
   if source == nil then
+    pool:release(lease)
     return nil,
       "battle image mon:" .. tostring(selector) .. " " .. tostring(pagePath) .. " upload failed: " .. tostring(
         sourceCause
@@ -2147,6 +2277,74 @@ local function indexLeafSourceMaps(index, leaves)
   end
 end
 
+---@class FieldBattlePresentation.SourceRequest
+---@field path string logical generated path
+---@field queue table<string, unknown>? existing source-stage queue for compressed/package members
+---@field token integer? pending source token
+---@field consumed boolean? terminal source request whose bytes or failure were observed
+---@field data string? logical bytes for an immediately borrowed STORE/physical member
+
+-- Resolve one graphical source without inflating a compressed base member on
+-- the gameplay thread. Physical fixture readers keep their explicit synchronous
+-- path; STORE members borrow their body; package and DEFLATE members use the
+-- existing queue owned by the envelope's image pool.
+---@param envelope FieldBattlePresentation
+---@param path string
+---@param priority "demand"|"prefetch"
+---@return FieldBattlePresentation.SourceRequest
+local function requestBattleSource(envelope, path, priority)
+  local reference = envelope._cacheFs:resolveAsset(path)
+  if reference == nil then
+    return { path = path, data = envelope._cacheFs:read(path) }
+  end
+  if type(reference.body) == "userdata" and reference.method == 0 then
+    return { path = path, data = reference.body:getString() }
+  end
+  local pool = assert(envelope._pool, "compressed battle sources require the shared image pool")
+  assert(type(pool.preparation) == "function", "the shared image pool must expose its existing preparation queue")
+  local queue = assert(pool:preparation().queue, "the shared image pool has no preparation queue")
+  return { path = path, queue = queue, token = queue:request("source", path, priority or "demand") }
+end
+
+---@param request FieldBattlePresentation.SourceRequest
+---@return boolean? ready, nil while pending
+---@return string? data logical bytes on readiness
+---@return string? failure attributable source failure
+local function pollBattleSource(request)
+  if request.consumed or request.token == nil then
+    return true, request.data, nil
+  end
+  local queue = assert(request.queue, "a pending battle source has no queue")
+  local token = request.token
+  local ok, status, cause = pcall(queue.poll, queue, token)
+  if not ok then
+    pcall(queue.cancel, queue, token)
+    request.token = nil
+    request.consumed = true
+    return nil, nil, "battle source poll failed for " .. request.path .. ": " .. tostring(status)
+  end
+  if status == "pending" then
+    return false, nil, nil
+  end
+  request.token = nil
+  request.consumed = true
+  if status == "failed" then
+    return nil, nil, "battle source read failed for " .. request.path .. ": " .. tostring(cause)
+  end
+  local taken, lease = pcall(queue.takeSource, queue, token)
+  if not taken or type(lease) ~= "table" or type(lease.value) ~= "userdata" then
+    pcall(queue.cancel, queue, token)
+    return nil, nil, "battle source take failed for " .. request.path .. ": " .. tostring(lease)
+  end
+  local converted, bytes = pcall(lease.value.getString, lease.value)
+  lease:release()
+  if not converted or type(bytes) ~= "string" then
+    return nil, nil, "battle source bytes are unreadable for " .. request.path .. ": " .. tostring(bytes)
+  end
+  request.data = bytes
+  return true, bytes, nil
+end
+
 -- The cache-backed preparation services behind one envelope: prepare
 -- validates the exact launch demand against the staged or planning
 -- manifest and the portrait manifest, then stages only the demanded
@@ -2170,11 +2368,252 @@ function FieldBattlePresentation:_preparationServices()
   local stagedSourceMeta = nil
   local backgroundPixels = nil
   local backgroundImage = nil
-  local fadedIntroPixels = nil
+  local fadedIntroSource = nil
+  local fadedIntroPalette = nil
   local fadedIntroImage = nil
-  local palettePixels = {} ---@type table<string, { width: integer, height: integer, pixels: string }>
-  local effectRefs = {} ---@type table<string, integer> outstanding texture leases by semantic resource key
+  local paletteStages = {} ---@type table<string, { source: table<string, unknown>, palette: string, handle: table<string, unknown> }>
+  -- The battle-local indexed sampler owner behind the faded intro and
+  -- palette image services: stable source indices stay shared across
+  -- generations while each displayed palette uploads its own tiny
+  -- image. Created on first use and released at envelope disposal; no
+  -- cache outlives the live handles.
+  local function indexedPaletteOwner()
+    local owner = envelope._paletteOwner
+    if owner == nil then
+      owner = BattleEncounterPaletteImage.new({ graphics = graphics })
+      envelope._paletteOwner = owner
+    end
+    return owner
+  end
+  -- One live entry per effect resource key while any semantic lease borrows
+  -- it: the validated staged identity, its normalized payload, the optional
+  -- uploaded handle (projected into `images` for drawable lookup), and the
+  -- exact outstanding lease identities. The entry leaves at its last return;
+  -- no idle effect resource is retained.
+  local liveEffects = {} ---@type table<string, FieldBattlePresentation.LiveEffectResource>
   local services = { headless = graphics == nil }
+  -- One private pending scene candidate per selected scene: preparation
+  -- retains its partially acquired handles, parsed metadata, and
+  -- acquisition provenance across pending polls and publishes the scene
+  -- layer only once every required piece is complete. A superseding
+  -- scene or a terminal failure releases exactly the attempt-owned refs;
+  -- pre-existing warm ownership survives either.
+  local pendingCandidate = nil ---@type FieldBattlePresentation.SceneCandidate?
+  -- Returns every handle and pin the candidate installed itself to the
+  -- shared owner, preserving pre-existing warm ownership. Pins the
+  -- attempt only reused stay warm.
+  ---@param candidate FieldBattlePresentation.SceneCandidate abandoned scene candidate under rollback
+  local function rollbackCandidate(candidate)
+    for _, key in ipairs(candidate.acquiredKeys) do
+      services.release(key)
+      local attemptPin = envelope._warmPinned[key]
+      if attemptPin ~= nil and candidate.warmBefore[key] == nil then
+        envelope._warmPinned[key] = nil
+        if envelope._warmPaths ~= nil then
+          envelope._warmPaths[key] = nil
+        end
+        if envelope._warmSamplers ~= nil then
+          envelope._warmSamplers[key] = nil
+        end
+        local attemptPool = envelope._pool
+        if attemptPool ~= nil then
+          pcall(attemptPool.release, attemptPool, attemptPin.lease)
+        end
+      end
+    end
+  end
+  -- Cancels the candidate's still-queued tickets under their exact
+  -- path and sampler identity: taken-over tickets already left the
+  -- ledger, so only attempt-owned waits are retired.
+  ---@param candidate FieldBattlePresentation.SceneCandidate candidate whose queued tickets retire
+  local function dropCandidateTickets(candidate)
+    local pool = envelope._pool
+    if pool == nil then
+      return
+    end
+    local function drop(path, sampler)
+      local entries = envelope._pendingUploads[path]
+      if entries == nil then
+        return
+      end
+      local wanted = sampler or POOLED_SAMPLER
+      for index = #entries, 1, -1 do
+        if sameSampler(entries[index].sampler, wanted) then
+          local entry = table.remove(entries, index)
+          pcall(pool.cancel, pool, entry.token)
+        end
+      end
+      if #entries == 0 then
+        envelope._pendingUploads[path] = nil
+      end
+    end
+    drop(candidate.intro.image, nil)
+    drop(candidate.sprites.player.image, nil)
+    drop(candidate.sprites.foe.image, nil)
+    for _, entry in ipairs(candidate.particles) do
+      drop(entry.path, entry.sampler)
+    end
+    for _, request in pairs(candidate.sourceRequests) do
+      cancelBattleSource(request)
+    end
+  end
+  -- Ends the pending candidate's attempt: only its attempt-owned refs and
+  -- queued tickets return, pre-existing warm ownership stays. The launch
+  -- teardown and a superseding scene share this one boundary, so a later
+  -- launch of the same scene starts a fresh attempt.
+  function services.abandonScene()
+    local candidate = pendingCandidate
+    if candidate == nil then
+      return
+    end
+    pendingCandidate = nil
+    rollbackCandidate(candidate)
+    dropCandidateTickets(candidate)
+  end
+  -- Stages the launch-independent scene inputs behind a new candidate:
+  -- BG3 bytes, intro characters, indexed source metadata with its exact
+  -- reader, registered particle entries, and the pre-existing pin
+  -- snapshot the rollback distinguishes from attempt-owned work.
+  -- Answers nil plus a terminal reason when staged bytes are missing.
+  ---@param sceneKey string validated scene key under staging
+  ---@param record BattlePresentationCache.SceneRecord validated staged scene record
+  ---@param core table<string, unknown> verified presentation core behind source metadata
+  ---@return FieldBattlePresentation.SceneCandidate? candidate retained across pending polls
+  ---@return string? failure terminal reason naming the scene and path, nil on success
+  local function beginSceneCandidate(sceneKey, record, core)
+    local layer = record.layers[1]
+    -- An idle-warmed exact scene reuses its staged BG3 source values
+    -- instead of rereading them; anything else takes the original read
+    -- path with its validation intact. The key match is never trusted
+    -- alone: the staged values revalidate below.
+    local warmStage = envelope._warmBg3
+    local characters, map, palette ---@type string?, table?, table?
+    local sourceRequests = {}
+    if
+      warmStage ~= nil
+      and envelope._warmBg3Key == sceneKey
+      and warmStage.sceneKey == sceneKey
+      and type(warmStage.characters) == "string"
+      and type(warmStage.map) == "table"
+      and type(warmStage.palette) == "table"
+    then
+      characters = warmStage.characters --[[@as string]]
+      map = warmStage.map --[[@as table]]
+      palette = warmStage.palette --[[@as table]]
+    else
+      local requested, request = pcall(requestBattleSource, envelope, layer.characters.path)
+      if not requested then
+        return nil, "battle scene characters could not be requested: " .. tostring(request)
+      end
+      sourceRequests.characters = request --[[@as FieldBattlePresentation.SourceRequest]]
+      characters = sourceRequests.characters.data
+      map = cacheFs:loadLua(layer.map.path)
+      palette = cacheFs:loadLua(layer.palette.path)
+    end
+    if type(map) ~= "table" or type(palette) ~= "table" then
+      cancelBattleSource(sourceRequests.characters)
+      return nil, "battle scene BG3 payload is not staged: " .. tostring(sceneKey)
+    end
+    -- Only the BG3 inputs the rasterizer actually consumes are read
+    -- here; staged G4IM textures prove themselves through the shared
+    -- image owner below, never through an existence census.
+    local requestedBase, baseRequest = pcall(requestBattleSource, envelope, layer.baseCharacters.path)
+    if not requestedBase then
+      cancelBattleSource(sourceRequests.characters)
+      return nil, "battle scene intro characters could not be requested: " .. tostring(baseRequest)
+    end
+    sourceRequests.baseCharacters = baseRequest --[[@as FieldBattlePresentation.SourceRequest]]
+    local baseCharacters = sourceRequests.baseCharacters.data
+    -- Exact-demand source bytes: descriptors index their staged paths
+    -- and geometry with no file reads, while the reader below loads
+    -- only the maps a visible palette request names, once each.
+    -- Physical variants stage under distinct sidecars, so one path
+    -- entry covers its variant.
+    local sourceMeta = {}
+    indexManifestSourceMaps(sourceMeta, core)
+    local sprites = record.terrainSprites
+    local sourceIndices = {}
+    for _, side in ipairs({ "player", "foe" }) do
+      local descriptor = sprites[side].sourceIndices
+      indexSourceDescriptor(sourceMeta, descriptor)
+      sourceIndices[side] = descriptor
+    end
+    local sourceMemo = {}
+    local function sourceMapFor(descriptor)
+      if type(descriptor) == "table" and type(descriptor.pixels) == "string" then
+        return descriptor
+      end
+      local path = type(descriptor) == "table" and descriptor.path or nil
+      assert(type(path) == "string" and path ~= "", "source-index descriptor names its map")
+      local mapPath = path --[[@as string]]
+      local memoized = sourceMemo[mapPath]
+      if memoized ~= nil then
+        return memoized
+      end
+      local meta = sourceMeta[mapPath]
+      local plane = type(descriptor) == "table" and descriptor.plane or nil
+      local width = type(descriptor) == "table" and descriptor.width or nil
+      local height = type(descriptor) == "table" and descriptor.height or nil
+      local sourcePalette = type(descriptor) == "table" and descriptor.paletteSource or nil
+      if meta ~= nil then
+        plane = plane or meta.plane
+        width = width or meta.width
+        height = height or meta.height
+        sourcePalette = sourcePalette or meta.paletteSource
+      end
+      assert(type(plane) == "string" and plane ~= "", "staged source-index map names its plane: " .. mapPath)
+      assert(
+        type(width) == "number" and type(height) == "number",
+        "staged source-index map names its geometry: " .. mapPath
+      )
+      local bytes = cacheFs:read(mapPath)
+      assert(
+        type(bytes) == "string" and #bytes > 0,
+        "battle source-index map is not staged for " .. tostring(sceneKey) .. ": " .. mapPath
+      )
+      local staged = {
+        plane = plane,
+        width = width,
+        height = height,
+        pixels = bytes,
+        paletteSource = sourcePalette,
+      }
+      sourceMemo[mapPath] = staged
+      return staged
+    end
+    local particles = registerParticleEntries(envelope, sceneKey, record)
+    -- The warm pins this attempt did not create: a failed attempt
+    -- drops only pins it installed itself, so a pre-existing complete
+    -- group survives while partial debris from the failure returns to
+    -- the shared owner exactly once. A failed launch is never a valid
+    -- successor, so its partial group must not linger as warm state.
+    local warmBefore = {} ---@type table<string, boolean>
+    for pinnedKey in pairs(envelope._warmPinned) do
+      warmBefore[pinnedKey] = true
+    end
+    return {
+      sceneKey = sceneKey,
+      record = record,
+      introKey = "scene-intro:" .. sceneKey,
+      playerKey = "scene-terrain:" .. sceneKey .. ":player",
+      foeKey = "scene-terrain:" .. sceneKey .. ":foe",
+      intro = record.introLayer,
+      sprites = sprites,
+      characters = characters,
+      baseCharacters = baseCharacters,
+      map = map,
+      palette = palette,
+      paletteSource = nil,
+      particles = particles,
+      sourceMeta = sourceMeta,
+      sourceIndices = sourceIndices,
+      sourceMapFor = sourceMapFor,
+      sourceRequests = sourceRequests,
+      warmBefore = warmBefore,
+      acquired = {},
+      acquiredKeys = {},
+    }
+  end
   -- Whether every encounter particle texture of the staged scene still
   -- answers through its live warm pin, matching the staged drawables.
   ---@param layer table<string, unknown>?
@@ -2196,11 +2635,73 @@ function FieldBattlePresentation:_preparationServices()
     end
     return true
   end
+  -- Enrolls every upload this demand already knows without waiting, so the
+  -- worker decodes portrait pages, fixed art, and party wrapper layers while
+  -- a pending scene or leaf still builds. Each path enrolls once per launch;
+  -- the drawables take over the tickets.
+  ---@param demand table<string, unknown> launch demand carrying the known pages and party keys
+  local function enrollKnownUploads(demand)
+    -- Staged portrait pages decode while icons and audio still pend:
+    -- the battler drawables take over each page ticket instead of
+    -- decoding the shared atlas behind the remaining build.
+    if envelope._pool ~= nil then
+      local portraitsDoc = stagedDoc(envelope, MonCache.portraitManifestPath())
+      local entries = type(portraitsDoc) == "table" and portraitsDoc.entries or nil
+      if type(entries) == "table" then
+        for _, selector in ipairs(demand.pages or {}) do
+          local entry = entries[selector]
+          local pageId = type(entry) == "table" and entry.pageId or nil
+          if type(pageId) == "number" and pageId % 1 == 0 and pageId >= 0 then
+            enrollUpload(envelope, MonCache.pageImagePath("portraits", pageId --[[@as integer]]))
+          end
+        end
+      end
+    end
+    -- Battle art stages only for demands carrying a scene; a menu-opened
+    -- evolution demands portraits and audio alone.
+    if graphics ~= nil and #(demand.scenes or {}) > 0 then
+      local staged = stagedManifest(envelope._manifest)
+      assert(staged ~= nil, "a launched battle owns its verified core")
+      -- Fixed art decodes while the remaining launch-specific members
+      -- still pend: every graphical launch draws these paths, so
+      -- preparation enrolls them once per launch and the drawables take
+      -- over each ticket instead of serializing behind the build.
+      for _, key in ipairs(REQUIRED_FIXED_ART) do
+        local path = fixedArt(staged, FIXED_ART[key])
+        if type(path) == "string" then
+          enrollUpload(envelope, path)
+        end
+      end
+      -- Party wrapper backgrounds decode alongside fixed art so opening
+      -- Summary/Check Moves never serializes behind its first drawable:
+      -- each demanded party:page key enrolls both staged layers.
+      local partySection = type(staged.party) == "table" and staged.party or nil
+      local partyPages = type(partySection) == "table" and partySection.pages or nil
+      if type(partyPages) == "table" then
+        local wantedPages = type(demand.partyPages) == "table" and demand.partyPages or {}
+        for _, wantedKey in ipairs(wantedPages) do
+          for _, page in ipairs(partyPages) do
+            if type(page) == "table" and page.key == wantedKey then
+              local layers = page.layers
+              if type(layers) == "table" then
+                for _, layer in ipairs(layers) do
+                  local imagePath = type(layer) == "table" and layer.image or nil
+                  if type(imagePath) == "string" then
+                    enrollUpload(envelope, imagePath)
+                  end
+                end
+              end
+              break
+            end
+          end
+        end
+      end
+    end
+  end
   function services.prepare(demand)
     if type(demand) ~= "table" then
       return nil, "battle demands arrive as records"
     end
-    envelope._preparedDemands[#envelope._preparedDemands + 1] = demand
     -- The verified core gates every launch demand: repeat preparation
     -- shares the single verified parse while a pending global worker
     -- holds the launch and a terminal core failure names its cause.
@@ -2232,14 +2733,6 @@ function FieldBattlePresentation:_preparationServices()
           if ready ~= true then
             return false, nil
           end
-        end
-        local record, recordErr = BattlePresentationCache.loadScene(cacheFs, sceneKey)
-        if record == nil then
-          local cause = tostring(recordErr or ("no staged battle scene for " .. sceneKey))
-          if not scheduled then
-            return nil, cause .. ": no scene demand host to schedule battle scene " .. tostring(sceneKey)
-          end
-          return nil, "battle scene " .. tostring(sceneKey) .. ": " .. cause
         end
         -- A staged layer stays usable only while its drawables are still
         -- the live warm pins: idle warmup retires a superseded scene's
@@ -2273,196 +2766,173 @@ function FieldBattlePresentation:_preparationServices()
           end
         end
         if stagedSceneKey ~= sceneKey then
-          local previousSceneKey = stagedSceneKey
-          local previousParticleKeys = stagedSceneParticleKeys
-          local layer = record.layers[1]
-          -- An idle-warmed exact scene reuses its staged BG3 source
-          -- values instead of rereading them; anything else takes the
-          -- original read path with its validation intact. The key match
-          -- is never trusted alone: the staged values revalidate below.
-          local warmStage = envelope._warmBg3
-          local characters, map, palette ---@type string?, table?, table?
-          if
-            warmStage ~= nil
-            and envelope._warmBg3Key == sceneKey
-            and warmStage.sceneKey == sceneKey
-            and type(warmStage.characters) == "string"
-            and type(warmStage.map) == "table"
-            and type(warmStage.palette) == "table"
-          then
-            characters = warmStage.characters --[[@as string]]
-            map = warmStage.map --[[@as table]]
-            palette = warmStage.palette --[[@as table]]
-          else
-            characters = cacheFs:read(layer.characters.path)
-            map = cacheFs:loadLua(layer.map.path)
-            palette = cacheFs:loadLua(layer.palette.path)
-          end
-          if type(characters) ~= "string" or type(map) ~= "table" or type(palette) ~= "table" then
-            return nil, "battle scene BG3 payload is not staged: " .. tostring(sceneKey)
-          end
-          -- Only the BG3 inputs the rasterizer actually consumes are
-          -- read here; staged texture PNGs prove themselves through the
-          -- shared image owner below, never through an existence census.
-          local baseCharacters = cacheFs:read(layer.baseCharacters.path)
-          if type(baseCharacters) ~= "string" then
-            return nil, "battle scene intro characters are not staged: " .. tostring(sceneKey)
-          end
-          local intro = record.introLayer
-          local sprites = record.terrainSprites
-          local introKey = "scene-intro:" .. sceneKey
-          -- The warm pins this attempt did not create: a failed attempt
-          -- below drops only pins it installed itself, so a pre-existing
-          -- complete group survives while partial debris from the failure
-          -- returns to the shared owner exactly once. A failed launch is
-          -- never a valid successor, so its partial group must not linger
-          -- as warm state.
-          local warmBefore = {} ---@type table<string, boolean>
-          for pinnedKey in pairs(envelope._warmPinned) do
-            warmBefore[pinnedKey] = true
-          end
-          local particles = registerParticleEntries(envelope, sceneKey, record)
-          local acquiredKeys = {} ---@type string[]
-          -- A failed attempt returns its own partial pins to the shared
-          -- owner: services.release forgets the launch lease but retains
-          -- the pin by design, so an attempt-installed pin is dropped
-          -- here before its borrow is returned. Pins the attempt only
-          -- reused (already present above) stay warm.
-          local function failAttempt(failure)
-            for _, key in ipairs(acquiredKeys) do
-              services.release(key)
-              local attemptPin = envelope._warmPinned[key]
-              if attemptPin ~= nil and warmBefore[key] == nil then
-                envelope._warmPinned[key] = nil
-                if envelope._warmPaths ~= nil then
-                  envelope._warmPaths[key] = nil
-                end
-                if envelope._warmSamplers ~= nil then
-                  envelope._warmSamplers[key] = nil
-                end
-                local attemptPool = envelope._pool
-                if attemptPool ~= nil then
-                  pcall(attemptPool.release, attemptPool, attemptPin.lease)
-                end
+          -- Only a new candidate reads the scene record: a pending
+          -- candidate of this scene keeps polling its retained record,
+          -- and a staged scene answering through its live pins needs none.
+          if pendingCandidate == nil or pendingCandidate.sceneKey ~= sceneKey then
+            local record, recordErr = BattlePresentationCache.loadScene(cacheFs, sceneKey)
+            if record == nil then
+              local cause = tostring(recordErr or ("no staged battle scene for " .. sceneKey))
+              if not scheduled then
+                return nil, cause .. ": no scene demand host to schedule battle scene " .. tostring(sceneKey)
               end
+              return nil, "battle scene " .. tostring(sceneKey) .. ": " .. cause
+            end
+            -- A superseding scene abandons the pending candidate: only its
+            -- attempt-owned refs return, pre-existing warm ownership stays.
+            services.abandonScene()
+            local candidate, candidateFailure = beginSceneCandidate(sceneKey, record, core)
+            if candidate == nil then
+              return nil, candidateFailure
+            end
+            pendingCandidate = candidate
+          end
+          local candidate = pendingCandidate --[[@as FieldBattlePresentation.SceneCandidate]]
+          -- A terminal failure releases the attempt-owned refs and drops
+          -- the candidate; pre-existing warm ownership survives.
+          ---@param failure string terminal reason naming the scene and path
+          ---@return nil no scene publishes on terminal failure
+          ---@return string terminal reason naming the scene and path
+          local function failCandidate(failure)
+            rollbackCandidate(candidate)
+            dropCandidateTickets(candidate)
+            if pendingCandidate == candidate then
+              pendingCandidate = nil
             end
             return nil, failure
           end
-          local introDrawable, introFailure = acquirePooled(envelope, introKey, intro.image)
+          local sourcesReady = true
+          for role, request in pairs(candidate.sourceRequests) do
+            local ready, bytes, sourceFailure = pollBattleSource(request)
+            if sourceFailure ~= nil then
+              return failCandidate("battle scene " .. tostring(sceneKey) .. " " .. role .. ": " .. sourceFailure)
+            end
+            if not ready then
+              sourcesReady = false
+            elseif role == "characters" then
+              candidate.characters = bytes
+            else
+              candidate.baseCharacters = bytes
+            end
+          end
+          if not sourcesReady then
+            enrollKnownUploads(demand)
+            return false, nil
+          end
+          if type(candidate.characters) ~= "string" or type(candidate.baseCharacters) ~= "string" then
+            return failCandidate("battle scene character payload is not staged: " .. tostring(sceneKey))
+          end
+          local record = candidate.record
+          local sprites = candidate.sprites
+          local function noteAcquired(key)
+            if not candidate.acquired[key] then
+              candidate.acquired[key] = true
+              candidate.acquiredKeys[#candidate.acquiredKeys + 1] = key
+            end
+          end
+          -- Every required piece polls once per drive: ready pieces are
+          -- taken exactly once while pending pieces hold the launch
+          -- without publishing partial work. Partial handles, metadata,
+          -- and provenance stay retained in the candidate.
+          local waiting = false
+          local introDrawable, introFailure = acquirePooled(envelope, candidate.introKey, candidate.intro.image)
           if introDrawable == nil then
-            return nil, assert(introFailure, "scene intro lease failures carry a reason")
+            if introFailure ~= nil then
+              return failCandidate(introFailure)
+            end
+            waiting = true
+          else
+            noteAcquired(candidate.introKey)
           end
-          acquiredKeys[#acquiredKeys + 1] = introKey
-          local playerKey = "scene-terrain:" .. sceneKey .. ":player"
-          local playerDrawable, playerFailure = acquirePooled(envelope, playerKey, sprites.player.image)
+          local playerDrawable, playerFailure = acquirePooled(envelope, candidate.playerKey, sprites.player.image)
           if playerDrawable == nil then
-            return failAttempt(assert(playerFailure, "player terrain lease failures carry a reason"))
+            if playerFailure ~= nil then
+              return failCandidate(playerFailure)
+            end
+            waiting = true
+          else
+            noteAcquired(candidate.playerKey)
           end
-          acquiredKeys[#acquiredKeys + 1] = playerKey
-          local foeKey = "scene-terrain:" .. sceneKey .. ":foe"
-          local foeDrawable, foeFailure = acquirePooled(envelope, foeKey, sprites.foe.image)
+          local foeDrawable, foeFailure = acquirePooled(envelope, candidate.foeKey, sprites.foe.image)
           if foeDrawable == nil then
-            return failAttempt(assert(foeFailure, "foe terrain lease failures carry a reason"))
+            if foeFailure ~= nil then
+              return failCandidate(foeFailure)
+            end
+            waiting = true
+          else
+            noteAcquired(candidate.foeKey)
           end
-          acquiredKeys[#acquiredKeys + 1] = foeKey
           -- The requested native palette source stages with the scene;
           -- its slots are consumed by the palette evaluator, never
-          -- audited here.
-          local paletteSource = cacheFs:loadLua(record.paletteSource.path)
-          if type(paletteSource) ~= "table" then
-            return failAttempt(
-              "battle scene " .. tostring(sceneKey) .. " palette source is not staged: " .. record.paletteSource.path
-            )
-          end
-          -- Exact-demand source bytes: descriptors index their staged
-          -- paths and geometry with no file reads, while the reader
-          -- below loads only the maps a visible palette request names,
-          -- once each. Physical variants stage under distinct sidecars,
-          -- so one path entry covers its variant.
-          local sourceMeta = {}
-          local sourceMemo = {}
-          indexManifestSourceMaps(sourceMeta, core)
-          local sourceIndices = {}
-          for _, side in ipairs({ "player", "foe" }) do
-            local descriptor = sprites[side].sourceIndices
-            indexSourceDescriptor(sourceMeta, descriptor)
-            sourceIndices[side] = descriptor
-          end
-          local function sourceMapFor(descriptor)
-            if type(descriptor) == "table" and type(descriptor.pixels) == "string" then
-              return descriptor
+          -- audited here. Images stage before this read so an unstaged
+          -- palette source still rolls back the acquired image leases.
+          if candidate.paletteSource == nil and not waiting then
+            local stagedPalette = cacheFs:loadLua(record.paletteSource.path)
+            if type(stagedPalette) ~= "table" then
+              return failCandidate(
+                "battle scene " .. tostring(sceneKey) .. " palette source is not staged: " .. record.paletteSource.path
+              )
             end
-            local path = type(descriptor) == "table" and descriptor.path or nil
-            assert(type(path) == "string" and path ~= "", "source-index descriptor names its map")
-            local mapPath = path --[[@as string]]
-            local memoized = sourceMemo[mapPath]
-            if memoized ~= nil then
-              return memoized
-            end
-            local meta = sourceMeta[mapPath]
-            local plane = type(descriptor) == "table" and descriptor.plane or nil
-            local width = type(descriptor) == "table" and descriptor.width or nil
-            local height = type(descriptor) == "table" and descriptor.height or nil
-            local sourcePalette = type(descriptor) == "table" and descriptor.paletteSource or nil
-            if meta ~= nil then
-              plane = plane or meta.plane
-              width = width or meta.width
-              height = height or meta.height
-              sourcePalette = sourcePalette or meta.paletteSource
-            end
-            assert(type(plane) == "string" and plane ~= "", "staged source-index map names its plane: " .. mapPath)
-            assert(
-              type(width) == "number" and type(height) == "number",
-              "staged source-index map names its geometry: " .. mapPath
-            )
-            local bytes = cacheFs:read(mapPath)
-            assert(
-              type(bytes) == "string" and #bytes > 0,
-              "battle source-index map is not staged for " .. tostring(sceneKey) .. ": " .. mapPath
-            )
-            local staged = {
-              plane = plane,
-              width = width,
-              height = height,
-              pixels = bytes,
-              paletteSource = sourcePalette,
-            }
-            sourceMemo[mapPath] = staged
-            return staged
+            candidate.paletteSource = stagedPalette
           end
+          local paletteSource = candidate.paletteSource --[[@as table<string, unknown>]]
+          local sourceMeta = candidate.sourceMeta
+          local sourceIndices = candidate.sourceIndices
+          local sourceMapFor = candidate.sourceMapFor
+          local particleDrawables = {} ---@type table<integer, table<string, unknown>>
+          for index, entry in ipairs(candidate.particles) do
+            local drawable, failure = acquirePooled(envelope, entry.key, entry.path, nil, entry.sampler)
+            if drawable == nil then
+              if failure ~= nil then
+                return failCandidate(failure)
+              end
+              waiting = true
+            else
+              noteAcquired(entry.key)
+              particleDrawables[index] = drawable
+            end
+          end
+          if waiting then
+            enrollKnownUploads(demand)
+            return false, nil
+          end
+          -- The particle sets assemble once, from the candidate's own
+          -- record, when every texture of the group has resolved.
           local particleSets = {}
           for setIndex, set in ipairs(record.encounterParticles) do
             particleSets[setIndex] = { startTick = set.startTick, emitters = set.emitters, textures = {} }
           end
-          for _, entry in ipairs(particles) do
-            local drawable, failure = acquirePooled(envelope, entry.key, entry.path, nil, entry.sampler)
-            if drawable == nil then
-              return failAttempt(assert(failure, "encounter particle lease failures carry a reason"))
-            end
-            acquiredKeys[#acquiredKeys + 1] = entry.key
+          for index, entry in ipairs(candidate.particles) do
             local textures = particleSets[entry.set].textures
             textures[#textures + 1] = {
               id = entry.texture.id,
               width = entry.texture.width,
               height = entry.texture.height,
-              drawable = drawable,
+              drawable = particleDrawables[index],
               -- The staged descriptor's exact coverage flags ride into
               -- the scene layer: the particle owners preserve them for
               -- the shared depth/blend classification.
               alphaUsage = entry.texture.alphaUsage,
             }
           end
+          -- Publish only the complete candidate: the predecessor layer
+          -- stays live until every required piece resolves, and the
+          -- completed successor retires its predecessor then. Pending
+          -- drives leave every staged memo untouched.
+          local previousSceneKey = stagedSceneKey
+          local previousParticleKeys = stagedSceneParticleKeys
           stagedSceneKey = sceneKey
           stagedSourceMeta = sourceMeta
           stagedSceneParticleKeys = {}
-          for _, entry in ipairs(particles) do
+          for _, entry in ipairs(candidate.particles) do
             stagedSceneParticleKeys[#stagedSceneParticleKeys + 1] = entry.key
           end
+          local intro = candidate.intro
           stagedSceneLayer = {
-            characters = characters,
-            baseCharacters = baseCharacters,
-            map = map,
-            palette = palette,
+            characters = candidate.characters,
+            baseCharacters = candidate.baseCharacters,
+            map = candidate.map,
+            palette = candidate.palette,
             paletteSource = paletteSource,
             mainObjBallPaletteSources = {},
             mainObjTrainerPaletteSources = {},
@@ -2503,6 +2973,7 @@ function FieldBattlePresentation:_preparationServices()
               services.release(key)
             end
           end
+          pendingCandidate = nil
         end
       end
     end
@@ -2513,22 +2984,7 @@ function FieldBattlePresentation:_preparationServices()
     if portraitsOk == false then
       return false, nil
     end
-    -- Staged portrait pages decode while icons and audio still pend:
-    -- the battler drawables take over each page ticket instead of
-    -- decoding the shared atlas behind the remaining build.
-    if envelope._pool ~= nil then
-      local portraitsDoc = stagedDoc(envelope, MonCache.portraitManifestPath())
-      local entries = type(portraitsDoc) == "table" and portraitsDoc.entries or nil
-      if type(entries) == "table" then
-        for _, selector in ipairs(demand.pages or {}) do
-          local entry = entries[selector]
-          local pageId = type(entry) == "table" and entry.pageId or nil
-          if type(pageId) == "number" and pageId % 1 == 0 and pageId >= 0 then
-            enrollUpload(envelope, MonCache.pageImagePath("portraits", pageId --[[@as integer]]))
-          end
-        end
-      end
-    end
+    enrollKnownUploads(demand)
     -- Every leaf demand issues before any wait: a pending trainer leaf
     -- never starves the ball demand behind it, and the launch holds
     -- only after all selected workers are queued.
@@ -2544,7 +3000,9 @@ function FieldBattlePresentation:_preparationServices()
       return false, nil
     end
     local iconKeys = demand.iconKeys or {}
-    if envelope._monIconProvider ~= nil or #iconKeys > 0 then
+    -- A scene-less demand never touches the icon provider: an empty demand
+    -- would retire the icon pages another open application holds.
+    if (envelope._monIconProvider ~= nil and #(demand.scenes or {}) > 0) or #iconKeys > 0 then
       local icons = assert(envelope._monIconProvider, "battle icon demand borrows the field icon provider")
       local iconsReady, iconsFailure = icons:prepareKeys(iconKeys)
       if iconsFailure ~= nil then
@@ -2565,42 +3023,6 @@ function FieldBattlePresentation:_preparationServices()
     -- actually required: headless composition keeps its descriptor
     -- behavior so recording views prove without staged art.
     if graphics ~= nil then
-      local staged = stagedManifest(envelope._manifest)
-      assert(staged ~= nil, "a launched battle owns its verified core")
-      -- Fixed art decodes while the remaining launch-specific members
-      -- still pend: every graphical launch draws these paths, so
-      -- preparation enrolls them once per launch and the drawables take
-      -- over each ticket instead of serializing behind the build.
-      for _, key in ipairs(REQUIRED_FIXED_ART) do
-        local path = fixedArt(staged, FIXED_ART[key])
-        if type(path) == "string" then
-          enrollUpload(envelope, path)
-        end
-      end
-      -- Party wrapper backgrounds decode alongside fixed art so opening
-      -- Summary/Check Moves never serializes behind its first drawable:
-      -- each demanded party:page key enrolls both staged layers.
-      local partySection = type(staged.party) == "table" and staged.party or nil
-      local partyPages = type(partySection) == "table" and partySection.pages or nil
-      if type(partyPages) == "table" then
-        local wantedPages = type(demand.partyPages) == "table" and demand.partyPages or {}
-        for _, wantedKey in ipairs(wantedPages) do
-          for _, page in ipairs(partyPages) do
-            if type(page) == "table" and page.key == wantedKey then
-              local layers = page.layers
-              if type(layers) == "table" then
-                for _, layer in ipairs(layers) do
-                  local imagePath = type(layer) == "table" and layer.image or nil
-                  if type(imagePath) == "string" then
-                    enrollUpload(envelope, imagePath)
-                  end
-                end
-              end
-              break
-            end
-          end
-        end
-      end
       -- Cry and music banks stage through the same provisioner seam so
       -- the launch never voices a bank whose file is not yet generated:
       -- an unstaged bank waits under cover while its fixed art already
@@ -2649,87 +3071,102 @@ function FieldBattlePresentation:_preparationServices()
     images["battle-background"] = backgroundImage
     return backgroundImage
   end
-  -- Uploads one composed faded intro raster through the bulk pixel path:
-  -- the raster already carries packed RGBA8 pixels, so no per-pixel Lua
-  -- runs on the frame loop. Ownership mirrors the background upload: an
-  -- unchanged raster reuses its image, a changed raster releases its
-  -- predecessor exactly once, and failures adopt nothing.
-  function services.fadedIntro(raster)
+  -- Uploads one source-indexed faded intro generation through the
+  -- battle-local sampler owner: the immutable source indices stay
+  -- shared while each displayed palette uploads its own tiny image.
+  -- Ownership mirrors the background upload: an unchanged generation
+  -- reuses its handle, a changed generation releases its predecessor
+  -- exactly once, and failures adopt nothing.
+  function services.fadedIntro(source, palette)
     assert(graphics ~= nil, "faded intro upload requires host graphics")
-    assert(type(raster) == "table" and type(raster.pixels) == "string", "faded intro upload takes a composed raster")
-    if raster == fadedIntroPixels then
+    assert(
+      type(source) == "table" and type(source.id) == "string" and type(source.pixels) == "string",
+      "faded intro upload takes immutable source indices"
+    )
+    assert(type(palette) == "string", "faded intro upload takes exact palette bytes")
+    if fadedIntroImage ~= nil and fadedIntroSource == source and fadedIntroPalette == palette then
       return fadedIntroImage
     end
-    local ok, uploadedOrError = pcall(function()
-      local imageData = love.image.newImageData(raster.width, raster.height, "rgba8", raster.pixels)
-      local uploaded = graphics.newImage(imageData)
-      assert(uploaded ~= nil, "the graphics driver handed out no faded intro image")
-      uploaded:setFilter("nearest", "nearest")
-      return uploaded
-    end)
-    if not ok or uploadedOrError == nil then
-      local cause = ok and "empty faded intro image handle" or tostring(uploadedOrError)
-      return nil, "battle scene faded intro upload failed for " .. tostring(stagedSceneKey) .. ": " .. cause
+    local handle, failure = indexedPaletteOwner():acquire(source, palette)
+    if handle == nil then
+      return nil, "battle scene faded intro upload failed for " .. tostring(stagedSceneKey) .. ": " .. tostring(failure)
     end
     if fadedIntroImage ~= nil and type(fadedIntroImage.release) == "function" then
       fadedIntroImage:release()
     end
-    fadedIntroPixels = raster
-    fadedIntroImage = uploadedOrError
+    fadedIntroSource = source
+    fadedIntroPalette = palette
+    fadedIntroImage = handle
     images["battle-faded-intro"] = fadedIntroImage
     return fadedIntroImage
   end
-  -- Uploads one battle-private sampled palette image. The source image pool
-  -- never sees these keys; replacement adopts only a fully created image.
-  function services.paletteImage(key, raster)
+  -- Uploads one battle-private source-indexed palette generation through
+  -- the battle-local sampler owner. The source image pool never sees
+  -- these keys; replacement adopts only a fully created handle. An
+  -- unchanged generation reuses its handle while a changed one
+  -- releases its predecessor exactly once, and failures adopt nothing.
+  function services.paletteImage(key, source, palette)
     assert(graphics ~= nil, "battle palette upload requires host graphics")
     assert(type(key) == "string" and key:match("^battle%-palette:") ~= nil, "palette images use battle-scoped keys")
-    assert(type(raster) == "table" and type(raster.pixels) == "string", "palette upload takes packed RGBA8 pixels")
     assert(
-      type(raster.width) == "number"
-        and raster.width % 1 == 0
-        and raster.width > 0
-        and type(raster.height) == "number"
-        and raster.height % 1 == 0
-        and raster.height > 0
-        and #raster.pixels == raster.width * raster.height * 4,
-      "palette image pixels match their raster dimensions"
+      type(source) == "table" and type(source.id) == "string" and type(source.pixels) == "string",
+      "palette upload takes immutable source indices"
     )
-    local existingPixels = palettePixels[key]
-    local existingImage = images[key]
-    if
-      existingPixels ~= nil
-      and existingPixels.width == raster.width
-      and existingPixels.height == raster.height
-      and existingPixels.pixels == raster.pixels
-      and existingImage ~= nil
-    then
-      return existingImage
+    assert(type(palette) == "string", "palette upload takes exact palette bytes")
+    local staged = paletteStages[key]
+    if staged ~= nil and staged.source == source and staged.palette == palette and images[key] == staged.handle then
+      return staged.handle
     end
-    local uploaded = nil
-    local ok, uploadedOrError = pcall(function()
-      local imageData = love.image.newImageData(raster.width, raster.height, "rgba8", raster.pixels)
-      uploaded = graphics.newImage(imageData)
-      assert(uploaded ~= nil, "the graphics driver handed out no palette image")
-      uploaded:setFilter("nearest", "nearest")
-      return uploaded
-    end)
-    if not ok or uploadedOrError == nil then
-      if uploaded ~= nil and type(uploaded.release) == "function" then
-        pcall(function()
-          uploaded:release()
-        end)
-      end
-      local cause = ok and "empty palette image handle" or tostring(uploadedOrError)
+    local handle, failure = indexedPaletteOwner():acquire(source, palette)
+    if handle == nil then
       return nil,
-        "battle palette image upload failed for " .. key .. " in " .. tostring(stagedSceneKey) .. ": " .. cause
+        "battle palette image upload failed for " .. key .. " in " .. tostring(stagedSceneKey) .. ": " .. tostring(
+          failure
+        )
     end
+    local existingImage = images[key]
     if existingImage ~= nil and type(existingImage.release) == "function" then
       existingImage:release()
     end
-    palettePixels[key] = { width = raster.width, height = raster.height, pixels = raster.pixels }
-    images[key] = uploadedOrError
-    return uploadedOrError
+    paletteStages[key] = { source = source, palette = palette, handle = handle }
+    images[key] = handle
+    return handle
+  end
+  -- Returns the staged layer borrows one party page composite holds behind
+  -- its suffixed sub-keys, so a later resolution borrows them again instead
+  -- of leaking or overwriting a held lease.
+  ---@param pageKey string requested party page drawable key
+  local function returnPageLayers(pageKey)
+    for _, suffix in ipairs({ "#layer1", "#layer2" }) do
+      local subKey = pageKey .. suffix
+      local subLeases = envelope._leases --[[@as table<string, FieldBattlePresentation.PooledHandle>]]
+      local subPooled = subLeases[subKey]
+      if subPooled ~= nil then
+        subLeases[subKey] = nil
+        if envelope._warmPinned[subKey] == nil and envelope._pool ~= nil then
+          envelope._pool:release(subPooled.lease)
+        end
+      end
+      images[subKey] = nil
+      envelope._imageFailures[subKey] = nil
+    end
+  end
+  -- Resolves one composite layer, resuming the borrow an earlier attempt
+  -- already holds: a pending sibling layer never re-borrows a ready one.
+  ---@param subKey string layer sub-key behind the page
+  ---@param image string staged layer image path
+  ---@param failures table<string, string> latched terminal failures by drawable key
+  ---@return table<string, unknown>? layer borrow, nil while pending or on terminal failure
+  ---@return string? terminal failure, nil while pending or on success
+  local function resolvePageLayer(subKey, image, failures)
+    local held = envelope._leases[subKey]
+    if held ~= nil then
+      return held.handle
+    end
+    if images[subKey] ~= nil then
+      return images[subKey]
+    end
+    return resolveStagedImage(envelope, graphics, images, failures, cacheFs, subKey, image)
   end
   function services.drawable(key)
     assert(type(key) == "string" and key ~= "", "image resolution names its key")
@@ -2777,6 +3214,12 @@ function FieldBattlePresentation:_preparationServices()
     end
     if iconKey ~= nil then
       local icons = assert(envelope._monIconProvider, "battle command icons borrow the field icon provider")
+      -- Icon pages stage asynchronously behind the demand: a page still
+      -- preparing answers unavailable so the battle frame skips the icon
+      -- instead of raising mid-draw, and the icon appears once adopted.
+      if not icons:isPrepared(iconKey) then
+        return nil
+      end
       local dimensions = icons:dimensions(iconKey)
       local handle = icons:handleFor(iconKey)
       local frameIndex = frameIndexText ~= nil and tonumber(frameIndexText) or 1
@@ -2961,19 +3404,19 @@ function FieldBattlePresentation:_preparationServices()
       if type(firstImage) ~= "string" or type(secondImage) ~= "string" then
         return nil
       end
-      local firstHandle, firstFailure =
-        resolveStagedImage(envelope, graphics, images, failures, cacheFs, key .. "#layer1", firstImage)
+      local firstHandle, firstFailure = resolvePageLayer(key .. "#layer1", firstImage, failures)
       if firstHandle == nil then
         if firstFailure ~= nil then
+          returnPageLayers(key)
           failures[key] = firstFailure
           return nil, firstFailure
         end
         return nil
       end
-      local secondHandle, secondFailure =
-        resolveStagedImage(envelope, graphics, images, failures, cacheFs, key .. "#layer2", secondImage)
+      local secondHandle, secondFailure = resolvePageLayer(key .. "#layer2", secondImage, failures)
       if secondHandle == nil then
         if secondFailure ~= nil then
+          returnPageLayers(key)
           failures[key] = secondFailure
           return nil, secondFailure
         end
@@ -3263,11 +3706,22 @@ function FieldBattlePresentation:_preparationServices()
       end
       return resolveCatalogImage(envelope, graphics, images, failures, cacheFs, key, path)
     end
+    -- Throw cells and opening-animation cells both resolve through the
+    -- staged ball leaf; ball actors without a battler palette instance
+    -- (capture throws, break-outs, recalls) draw these keys directly.
     local ballKey, ballFrameText = key:match("^battle%-ball:([%w_]+):(%d+)$")
+    local opening = false
+    if ballKey == nil then
+      ballKey, ballFrameText = key:match("^battle%-ball%-open:([%w_]+):(%d+)$")
+      opening = ballKey ~= nil
+    end
     if ballKey ~= nil then
       local selectorKey = "ball:" .. ballKey
       local entry = envelope._launchLeafRecords.battleBalls[selectorKey]
-      local frames = type(entry) == "table" and entry.frames or nil
+      local frames = nil
+      if type(entry) == "table" then
+        frames = opening and assert(entry.opening, "a staged ball carries its opening animation").frames or entry.frames
+      end
       local frameIndex = assert(tonumber(ballFrameText), "battle ball drawable names a numeric frame") + 1
       local frame = type(frames) == "table" and frames[frameIndex] or nil
       if type(frame) ~= "table" or frame.drawableKey ~= key then
@@ -3277,7 +3731,9 @@ function FieldBattlePresentation:_preparationServices()
       return resolveCatalogImage(envelope, graphics, images, failures, cacheFs, key, path)
     end
     local particleBall, particleKind, particleTexture = key:match("^battle%-ball%-particle:([%w_]+):(%a+):(%d+)$")
-    if particleBall ~= nil and (particleKind == "seal" or particleKind == "burst") then
+    if
+      particleBall ~= nil and (particleKind == "seal" or particleKind == "burst" or particleKind == "genericBurst")
+    then
       local entry = envelope._launchLeafRecords.battleBalls["ball:" .. particleBall]
       local particles = type(entry) == "table" and entry.particles or nil
       local set = type(particles) == "table" and particles[particleKind] or nil
@@ -3299,22 +3755,9 @@ function FieldBattlePresentation:_preparationServices()
   end
   function services.release(key)
     -- Party page composites own two staged layer borrows behind
-    -- suffixed sub-keys: releasing the page releases its layers so a
-    -- later resolution borrows them again instead of leaking.
+    -- suffixed sub-keys: releasing the page releases its layers.
     if tostring(key):match("^party:page/") ~= nil then
-      for _, suffix in ipairs({ "#layer1", "#layer2" }) do
-        local subKey = tostring(key) .. suffix
-        local subLeases = envelope._leases --[[@as table<string, FieldBattlePresentation.PooledHandle>]]
-        local subPooled = subLeases[subKey]
-        if subPooled ~= nil then
-          subLeases[subKey] = nil
-          if envelope._warmPinned[subKey] == nil and envelope._pool ~= nil then
-            envelope._pool:release(subPooled.lease)
-          end
-        end
-        images[subKey] = nil
-        envelope._imageFailures[subKey] = nil
-      end
+      returnPageLayers(tostring(key))
       envelope._imageFailures[key] = nil
     end
     -- Returned borrows rest resident under the shared owner until its own
@@ -3340,15 +3783,16 @@ function FieldBattlePresentation:_preparationServices()
     if key == "battle-faded-intro" and fadedIntroImage ~= nil and type(fadedIntroImage.release) == "function" then
       fadedIntroImage:release()
       fadedIntroImage = nil
-      fadedIntroPixels = nil
+      fadedIntroSource = nil
+      fadedIntroPalette = nil
     end
-    local palette = palettePixels[key]
-    if palette ~= nil then
+    local staged = paletteStages[key]
+    if staged ~= nil then
       local image = images[key]
       if image ~= nil and type(image.release) == "function" then
         image:release()
       end
-      palettePixels[key] = nil
+      paletteStages[key] = nil
     end
     images[key] = nil
   end
@@ -3433,14 +3877,16 @@ function FieldBattlePresentation:_preparationServices()
     end
     return BattlePresentationCache.loadEffect(cacheFs, key)
   end
-  -- Resolves one dependency of a loaded effect into a semantic lease.
-  -- Texture descriptors validate exact dimensions and bytes, upload
-  -- once through the host graphics namespace, and share the one owned
-  -- image across duplicate resolves; other kinds arrive as immutable
-  -- decoded records beside their staged path, never the path alone.
-  -- Malformed payloads and driver failures are terminal naming effect,
-  -- resource, and path; nothing is cached on failure so a retry never
-  -- observes a half upload.
+  -- Resolves one dependency of a loaded effect into a distinct semantic
+  -- lease over the one live entry for its resource key. A resident entry
+  -- whose staged identity (kind, payload path, content identity) matches
+  -- answers without reading, evaluating, or uploading anything again; a
+  -- conflicting descriptor never shares the entry. A miss loads the selected
+  -- payload once, validates its required representation (exact texture
+  -- dimensions and bytes, or a normalized record for other kinds), uploads a
+  -- graphical texture, and publishes the entry only once fully usable.
+  -- Headless composition validates the same data and answers handle-less
+  -- leases. Failures are terminal naming effect, resource, and path.
   function services.resolveEffectResource(effect, resourceKey)
     if envelope._disposed then
       return nil, "battle effect resources are released: the presented battle envelope is disposed"
@@ -3457,96 +3903,212 @@ function FieldBattlePresentation:_preparationServices()
     if type(descriptor) ~= "table" then
       return nil, "unknown battle effect resource " .. tostring(resourceKey) .. " for effect " .. effectKey
     end
-    if descriptor.kind ~= "texture" then
-      if type(descriptor.payload) ~= "string" or descriptor.payload == "" then
-        return nil, "battle effect resource " .. tostring(resourceKey) .. " is not staged for effect " .. effectKey
-      end
-      -- Non-texture payloads decode here, once per resolve: tasks only
-      -- ever read the decoded record and must never mistake the staged
-      -- path for data. The decoded table is borrowed immutable.
-      local data = cacheFs:loadLua(descriptor.payload)
-      if type(data) ~= "table" then
+    local path = descriptor.payload
+    if type(path) ~= "string" or path == "" then
+      return nil, "battle effect resource " .. tostring(resourceKey) .. " is not staged for effect " .. effectKey
+    end
+    local texture = descriptor.kind == "texture"
+    local entry = liveEffects[resourceKey]
+    if entry ~= nil then
+      if
+        entry.kind ~= descriptor.kind
+        or entry.payloadPath ~= path
+        or entry.contentIdentity ~= descriptor.contentIdentity
+      then
         return nil,
-          "battle effect resource " .. tostring(resourceKey) .. " failed for effect " .. effectKey .. ": " .. tostring(
-            descriptor.payload
-          ) .. ": staged payload is not a normalized record"
+          "battle effect resource "
+            .. resourceKey
+            .. " for effect "
+            .. effectKey
+            .. " conflicts with its live staged identity: "
+            .. tostring(path)
       end
-      return {
+    else
+      local payload = cacheFs:loadLua(path)
+      if texture then
+        if not exactEffectTexture(payload) then
+          return nil,
+            "battle effect image "
+              .. resourceKey
+              .. " failed for effect "
+              .. effectKey
+              .. ": "
+              .. path
+              .. ": staged texture has no exact dimensions and bytes"
+        end
+      elseif type(payload) ~= "table" then
+        return nil,
+          "battle effect resource "
+            .. resourceKey
+            .. " failed for effect "
+            .. effectKey
+            .. ": "
+            .. path
+            .. ": staged payload is not a normalized record"
+      end
+      local normalized = payload --[[@as table<string, unknown>]]
+      local handle = nil
+      if texture and graphics ~= nil then
+        local uploaded, failure = uploadEffectTexture(graphics, effectKey, resourceKey, path, normalized)
+        if uploaded == nil then
+          return nil, assert(failure, "effect upload failures carry their reason")
+        end
+        handle = uploaded
+      end
+      entry = {
+        kind = descriptor.kind --[[@as string]],
+        payloadPath = path,
+        contentIdentity = descriptor.contentIdentity,
+        payload = normalized,
+        handle = handle,
+        leases = {},
+        count = 0,
+      }
+      liveEffects[resourceKey] = entry
+      if handle ~= nil then
+        images[resourceKey] = handle
+      end
+    end
+    local lease
+    if texture then
+      lease = {
+        key = resourceKey,
+        kind = "texture",
+        width = entry.payload.width,
+        height = entry.payload.height,
+        rgba8888 = entry.payload.rgba8888,
+        payload = path,
+        contentIdentity = descriptor.contentIdentity,
+        handle = entry.handle,
+      }
+    else
+      lease = {
         key = resourceKey,
         kind = descriptor.kind,
-        payloadPath = descriptor.payload,
+        payloadPath = path,
         contentIdentity = descriptor.contentIdentity,
-        data = data,
+        data = entry.payload,
       }
     end
-    local payload = cacheFs:loadLua(descriptor.payload)
-    if type(payload) ~= "table" then
-      return nil,
-        "battle effect image " .. tostring(resourceKey) .. " failed for effect " .. effectKey .. ": " .. tostring(
-          descriptor.payload
-        ) .. ": staged texture is not staged"
-    end
-    -- Without a graphics namespace there is no GPU to upload through:
-    -- the validated staged payload still answers a handle-less descriptor
-    -- lease (like every non-texture kind), so headless presentation can
-    -- complete its audio and timing contract without inventing pixels.
-    local image = images[resourceKey]
-    if image == nil and graphics ~= nil then
-      local uploaded, failure = uploadEffectTexture(
-        graphics,
-        effectKey,
-        resourceKey,
-        descriptor.payload,
-        payload --[[@as table<string, unknown>]]
-      )
-      if uploaded == nil then
-        assert(type(failure) == "string", "effect upload failures carry their reason")
-        return nil, failure
-      end
-      image = uploaded
-      images[resourceKey] = image
-    end
-    effectRefs[resourceKey] = (effectRefs[resourceKey] or 0) + 1
-    local staged = payload --[[@as table<string, unknown>]]
-    return {
-      key = resourceKey,
-      kind = "texture",
-      width = staged.width,
-      height = staged.height,
-      rgba8888 = staged.rgba8888,
-      payload = descriptor.payload,
-      contentIdentity = descriptor.contentIdentity,
-      handle = image,
-    }
+    entry.leases[lease] = true
+    entry.count = entry.count + 1
+    return lease
   end
-  -- Returns one effect lease: texture refcounts drop the shared image
-  -- at the last release, other kinds validate only. A release the
-  -- holder already returned reports its double release instead of
-  -- freeing a foreign handle.
+  -- Returns one semantic lease by identity: exactly that borrow leaves its
+  -- live entry and drops its payload and image references, and the last
+  -- return forgets the entry and its drawable projection, then releases
+  -- the entry's image exactly once. A lease the entry does not hold
+  -- (unknown or already returned) is refused without touching anyone
+  -- else's borrow.
   function services.releaseEffectResource(lease)
     if type(lease) ~= "table" or type(lease.key) ~= "string" or lease.key == "" then
       return nil, "effect releases name their lease"
     end
     local resourceKey = lease.key --[[@as string]]
-    if lease.kind ~= nil and lease.kind ~= "texture" then
-      return true
+    local entry = liveEffects[resourceKey]
+    if entry == nil or entry.leases[lease] == nil then
+      return nil, "effect lease " .. resourceKey .. " is not held"
     end
-    local left = (effectRefs[resourceKey] or 0) - 1
-    if left < 0 then
-      return nil, "effect lease " .. resourceKey .. " is already released"
-    end
-    effectRefs[resourceKey] = left
-    if left == 0 then
-      images[resourceKey] = nil
+    entry.leases[lease] = nil
+    entry.count = entry.count - 1
+    lease.handle = nil
+    lease.rgba8888 = nil
+    lease.data = nil
+    if entry.count == 0 then
+      liveEffects[resourceKey] = nil
+      local handle = entry.handle
+      if handle ~= nil then
+        if images[resourceKey] == handle then
+          images[resourceKey] = nil
+        end
+        handle:release()
+      end
     end
     return true
   end
+  -- Projects the named sequence symbols of one loaded effect onto their
+  -- distinct sound banks through the selected audio index, parsed once per
+  -- envelope. Required effect sound is strict: an unresolvable declared
+  -- sequence or bank fails naming the effect and symbol instead of
+  -- reporting an empty set.
+  function services.effectSoundBanks(effectKey, symbols)
+    assert(type(symbols) == "table", "effect sound projection takes its sequence symbols")
+    local index, indexErr = stagedDoc(envelope, AudioCache.indexPath())
+    if type(index) ~= "table" then
+      return nil, "battle effect " .. tostring(effectKey) .. " has no staged audio index: " .. tostring(indexErr)
+    end
+    local sequences = index.sequences --[[@as table<integer, table<string, unknown>>?]]
+    local bySymbol = index.sequenceBySymbol --[[@as table<string, integer>?]]
+    local banks, seen = {}, {} ---@type integer[], table<integer, boolean>
+    for _, symbol in ipairs(symbols) do
+      local id = type(bySymbol) == "table" and bySymbol[symbol] or nil
+      local entry = type(id) == "number" and type(sequences) == "table" and sequences[id] or nil
+      local bank = type(entry) == "table" and entry.bankId or nil
+      if type(bank) ~= "number" then
+        return nil, "battle effect " .. tostring(effectKey) .. " sound " .. tostring(symbol) .. " has no staged bank"
+      end
+      if not seen[bank] then
+        seen[bank] = true
+        banks[#banks + 1] = bank
+      end
+    end
+    table.sort(banks)
+    return banks
+  end
+  -- Stages one effect sound bank for the current launch: the derived bank
+  -- closure first, then the required selected sample sources retained
+  -- through the launch audio owner. Pending answers false without voicing;
+  -- a terminal bank or sample failure answers its cause. Audio owners
+  -- without the required-source contract keep derived-bank readiness,
+  -- exactly like the battle music gate.
+  function services.requireEffectBank(bankId)
+    assert(type(bankId) == "number" and bankId % 1 == 0, "effect sound banks are numeric identities")
+    if envelope._disposed then
+      return nil, "battle effect sound bank " .. bankId .. " is not staged: the presented battle envelope is disposed"
+    end
+    local staged, failure = checkAudioBanks(envelope, { audio = { banks = { bankId }, cries = {} } })
+    if staged ~= true then
+      return staged, failure
+    end
+    local descriptor = envelope._descriptor
+    local audio = descriptor ~= nil and descriptor.audio or nil
+    local requireSources = type(audio) == "table" and audio.requireBattleBankSources or nil
+    if type(requireSources) ~= "function" then
+      return true
+    end
+    envelope._effectBankIds[bankId] = true
+    local ok, ready, sourceFailure = pcall(requireSources, audio, bankId)
+    if not ok then
+      return nil, tostring(ready)
+    end
+    if sourceFailure ~= nil then
+      return nil, tostring(sourceFailure)
+    end
+    return ready == true
+  end
+  -- Returns one effect sound bank the launch no longer needs. Banks the
+  -- battle music or demanded cries also hold stay retained for their own
+  -- launch-long lifetime and return at the launch drop instead.
+  function services.releaseEffectBank(bankId)
+    if not envelope._effectBankIds[bankId] then
+      return
+    end
+    envelope._effectBankIds[bankId] = nil
+    for _, held in ipairs({ envelope._musicBankIds or {}, envelope._cryBankIds or {} }) do
+      for _, launchBank in ipairs(held) do
+        if launchBank == bankId then
+          return
+        end
+      end
+    end
+    local descriptor = envelope._descriptor
+    local audio = descriptor ~= nil and descriptor.audio or nil
+    local releaseSources = type(audio) == "table" and audio.releaseBattleBankSources or nil
+    if type(releaseSources) == "function" then
+      pcall(releaseSources, audio, bankId)
+    end
+  end
   return services
-end
-
----@return table<integer, table<string, unknown>> exact launch demands requested, in order
-function FieldBattlePresentation:preparedDemands()
-  return self._preparedDemands
 end
 
 -- Advances idle speculation for one predicted scene without blocking the
@@ -3624,6 +4186,7 @@ local function warmupFastSettled(self, sceneKey)
     self._warmDesired == sceneKey
     and self._warmBg3Key == sceneKey
     and type(self._warmBg3) == "table"
+    and self._warmBg3Request == nil
     and #self._warmTickets == 0
   then
     local settledFast = warmGroupComplete(self, sceneKey)
@@ -3748,10 +4311,12 @@ local function buildWarmPlan(self, sceneKey)
 end
 
 local function stageWarmBg3(self, sceneKey, record)
-  -- The BG3 source values stage once per predicted scene as pure cache
-  -- reads under any allowance; a pending replacement keeps the preceding
-  -- usable record until its own successor stages.
-  if self._warmBg3Key ~= sceneKey then
+  -- A pending replacement keeps the preceding usable record until its
+  -- character source and metadata are both ready.
+  if self._warmBg3Key == sceneKey then
+    return true
+  end
+  if self._warmBg3Metadata == nil then
     local layers = record.layers
     local layer = type(layers) == "table" and layers[1] or nil
     local charactersEntry = type(layer) == "table" and layer.characters or nil
@@ -3769,15 +4334,41 @@ local function stageWarmBg3(self, sceneKey, record)
     if type(charactersPath) ~= "string" or type(mapPath) ~= "string" or type(palettePath) ~= "string" then
       return failWarmPlan(self, sceneKey, " BG3 source paths are not staged")
     end
-    local characters = self._cacheFs:read(charactersPath)
     local map = self._cacheFs:loadLua(mapPath)
     local palette = self._cacheFs:loadLua(palettePath)
-    if type(characters) ~= "string" or type(map) ~= "table" or type(palette) ~= "table" then
+    if type(map) ~= "table" or type(palette) ~= "table" then
       return failWarmPlan(self, sceneKey, " BG3 payload is not staged")
     end
-    self._warmBg3 = { sceneKey = sceneKey, characters = characters, map = map, palette = palette }
-    self._warmBg3Key = sceneKey
+    local requested, request = pcall(requestBattleSource, self, charactersPath, "prefetch")
+    if not requested then
+      return failWarmPlan(self, sceneKey, " BG3 characters could not be requested: " .. tostring(request))
+    end
+    self._warmBg3Request = request --[[@as FieldBattlePresentation.SourceRequest]]
+    self._warmBg3Metadata = { map = map, palette = palette }
   end
+  local ready, characters, sourceFailure = pollBattleSource(assert(self._warmBg3Request))
+  if sourceFailure ~= nil then
+    cancelBattleSource(self._warmBg3Request)
+    self._warmBg3Request = nil
+    self._warmBg3Metadata = nil
+    return failWarmPlan(self, sceneKey, " BG3 characters: " .. sourceFailure)
+  end
+  if not ready then
+    return false, nil
+  end
+  if type(characters) ~= "string" then
+    return failWarmPlan(self, sceneKey, " BG3 payload is not staged")
+  end
+  local metadata = assert(self._warmBg3Metadata, "ready BG3 characters keep their metadata")
+  self._warmBg3 = {
+    sceneKey = sceneKey,
+    characters = characters,
+    map = metadata.map,
+    palette = metadata.palette,
+  }
+  self._warmBg3Key = sceneKey
+  self._warmBg3Request = nil
+  self._warmBg3Metadata = nil
   return true
 end
 
@@ -3899,11 +4490,11 @@ function FieldBattlePresentation._advanceWarmupInner(self, sceneKey, gpuAllowanc
   for _, ticket in ipairs(self._warmTickets) do
     ticketed[ticket.key] = true
   end
-  enrollWarmEntries(self, pool, ordered, ticketed)
   local stagedOk, stageErr = stageWarmBg3(self, sceneKey, record)
   if not stagedOk then
     return false, stageErr
   end
+  enrollWarmEntries(self, pool, ordered, ticketed)
   if warmupGroupSettled(self, sceneKey, ordered) then
     return false, nil
   end
@@ -3935,6 +4526,59 @@ function FieldBattlePresentation:factory()
     return envelope:_admitLaunch(descriptor)
   end
   return buildPort
+end
+
+-- Resolves sequence symbols to their bank identities through the staged
+-- audio index. A cold or unstaged index resolves nothing.
+---@param cacheFs table<string, unknown> versioned derived cache behind the index
+---@param symbols string[] sequence symbols under resolution
+---@return integer[] bank identities in ascending order
+local function sequenceBanks(cacheFs, symbols)
+  local ok, index = pcall(function()
+    return cacheFs:loadLua(AudioCache.indexPath())
+  end)
+  if not ok or type(index) ~= "table" then
+    return {}
+  end
+  local sequences = index.sequences --[[@as table<integer, table<string, unknown>>?]]
+  local bySymbol = index.sequenceBySymbol --[[@as table<string, integer>?]]
+  if type(sequences) ~= "table" or type(bySymbol) ~= "table" then
+    return {}
+  end
+  local banks, seen = {}, {}
+  for _, symbol in ipairs(symbols) do
+    local id = bySymbol[symbol]
+    local entry = type(id) == "number" and sequences[id] or nil
+    local bank = type(entry) == "table" and entry.bankId or nil
+    if type(bank) == "number" and not seen[bank] then
+      seen[bank] = true
+      banks[#banks + 1] = bank
+    end
+  end
+  table.sort(banks)
+  return banks
+end
+
+-- Leases the asset holder behind one menu-opened evolution scene over this
+-- envelope's preparation services and verified core. The scene owns the
+-- holder and disposes it exactly once.
+---@param sceneId string unique scene identity behind demands and failures
+---@return FieldEvolutionAssets
+function FieldBattlePresentation:evolutionAssets(sceneId)
+  assert(not self._disposed, "the presented battle envelope is disposed")
+  local envelope = self
+  local function verifiedManifest()
+    return envelope:_verifiedManifest()
+  end
+  local function audioBanks()
+    return sequenceBanks(envelope._cacheFs, EvolutionScenePresenter.AUDIO_SEQUENCES)
+  end
+  return FieldEvolutionAssets.new({
+    services = self._services,
+    verifiedManifest = verifiedManifest,
+    audioBanks = audioBanks,
+    sceneId = sceneId,
+  })
 end
 
 -- Admits one launch behind its identity: validates the descriptor shape
@@ -3988,10 +4632,12 @@ function FieldBattlePresentation:_admitLaunch(descriptor)
   self._musicStarted = false
   self._musicNote = nil
   self._musicBankIds = nil
+  self._cryBankIds = nil
   self._musicRole = descriptor.musicRole
   self._resultMusicPlayed = false
   self._transition = nil
   self._transitionCapture = nil
+  self._transitionCaptureSpare = nil
   self._transitionFailed = false
   self:_startTransition(descriptor)
   -- Enroll the scene image on the shared owner while the transition
@@ -4448,7 +5094,9 @@ function FieldBattlePresentation:_buildPort(descriptor)
     monIconProvider = self._monIconProvider,
     battleMenus = self._battleMenus,
     summary = self._summary,
+    namingProvider = self._namingProvider,
     splRandomState = self._splRandomState,
+    hapticFeedback = self._hapticFeedback,
     overrides = { sceneKey = sceneKey },
   }
   if self._animationRngState ~= nil then
@@ -4603,17 +5251,6 @@ end
 -- a later-staging index still resolves before the voice.
 ---@return integer[] battle audio bank identities, empty without a staged index
 function FieldBattlePresentation:_audioBanks()
-  local ok, index = pcall(function()
-    return self._cacheFs:loadLua(AudioCache.indexPath())
-  end)
-  if not ok or type(index) ~= "table" then
-    return {}
-  end
-  local sequences = index.sequences --[[@as table<integer, table<string, unknown>>?]]
-  local bySymbol = index.sequenceBySymbol --[[@as table<string, integer>?]]
-  if type(sequences) ~= "table" or type(bySymbol) ~= "table" then
-    return {}
-  end
   local roles = {}
   if type(self._musicRole) == "string" and self._musicRole ~= "" then
     roles[#roles + 1] = self._musicRole
@@ -4621,24 +5258,77 @@ function FieldBattlePresentation:_audioBanks()
   for _, symbol in pairs(BattleAudio.SINK_SOUNDS) do
     roles[#roles + 1] = symbol
   end
-  local banks, seen = {}, {}
-  for _, role in ipairs(roles) do
-    local id = type(role) == "string" and bySymbol[role] or nil
-    local entry = type(id) == "number" and sequences[id] or nil
-    local bank = type(entry) == "table" and entry.bankId or nil
-    if type(bank) == "number" and not seen[bank] then
-      seen[bank] = true
-      banks[#banks + 1] = bank
-    end
-  end
-  table.sort(banks)
-  return banks
+  return sequenceBanks(self._cacheFs, roles)
 end
 
 -- Demands one combatant's portrait page and cry bank at required urgency
 -- from tick one: eggs and unresolvable records pre-seed nothing and the
 -- required preparation path reports with its context later. Never raises:
 -- admission must not fail on speculative demands.
+-- Resolves the cry sample bank behind one launch combatant, or nothing
+-- when the record cannot voice: eggs, unresolvable records, unknown
+-- species, and malformed forms pre-seed nothing, and the required
+-- preparation path reports with its context later. Never raises.
+---@param catalog table<string, unknown>? borrowed mon catalog behind species facts
+---@param mon table<string, unknown>? party lead or foe mon record under pre-seeding
+---@return integer? cry bank id behind the combatant, nil when it voices nothing
+local function cryBankForMon(catalog, mon)
+  if type(mon) ~= "table" or mon.isEgg == true then
+    return nil
+  end
+  if type(catalog) ~= "table" or type(catalog.species) ~= "function" then
+    return nil
+  end
+  local speciesKey = mon.species
+  local form = mon.form
+  if type(speciesKey) ~= "string" or speciesKey == "" then
+    return nil
+  end
+  if type(form) ~= "number" or form % 1 ~= 0 or form < 0 then
+    return nil
+  end
+  local okFacts, facts = pcall(catalog.species, catalog, speciesKey)
+  if not okFacts or type(facts) ~= "table" then
+    return nil
+  end
+  local nativeId = facts.nativeId
+  if type(nativeId) ~= "number" or nativeId % 1 ~= 0 or nativeId < 0 then
+    return nil
+  end
+  return CryPlayer.bankFor(nativeId --[[@as integer]], form --[[@as integer]])
+end
+
+-- Snapshots the demanded cry banks behind the admitted launch combatants:
+-- the lead and foe send-out cries voice before any screen demand exists,
+-- so the music gate retains their selected sources from this admission
+-- snapshot instead of the later launch demand. Banks already covered by
+-- the music closure keep their single music hold.
+---@param envelope FieldBattlePresentation launch envelope behind the snapshot
+---@param musicBanks integer[] music-closure bank ids already retaining their holds
+---@return integer[] distinct demanded cry bank ids in stable ascending order
+local function demandedCryBanks(envelope, musicBanks)
+  local musicSeen = {}
+  for _, bankId in ipairs(musicBanks) do
+    musicSeen[bankId] = true
+  end
+  local seen = {}
+  local banks = {}
+  local descriptor = envelope._descriptor
+  local combatants = {}
+  if type(descriptor) == "table" then
+    combatants = { descriptor.leadMon, descriptor.foeMon, descriptor.foeMon2, descriptor.allyMon }
+  end
+  for _, mon in ipairs(combatants) do
+    local bankId = cryBankForMon(envelope._monCatalog, mon)
+    if bankId ~= nil and not musicSeen[bankId] and not seen[bankId] then
+      seen[bankId] = true
+      banks[#banks + 1] = bankId
+    end
+  end
+  table.sort(banks)
+  return banks
+end
+
 ---@param mon table<string, unknown>? party lead or foe mon record under pre-seeding
 function FieldBattlePresentation:_preseedCombatant(mon)
   if type(mon) ~= "table" or mon.isEgg == true then
@@ -4650,21 +5340,10 @@ function FieldBattlePresentation:_preseedCombatant(mon)
     return
   end
   local speciesKey = mon.species
-  local form = mon.form
   if type(speciesKey) == "string" and speciesKey ~= "" then
-    local okFacts, facts = pcall(catalog.species, catalog, speciesKey)
-    if
-      okFacts
-      and type(facts) == "table"
-      and type(facts.nativeId) == "number"
-      and facts.nativeId % 1 == 0
-      and facts.nativeId >= 0
-      and type(form) == "number"
-      and form % 1 == 0
-      and form >= 0
-      and type(derived.requestAudioBank) == "function"
-    then
-      pcall(derived.requestAudioBank, CryPlayer.bankFor(facts.nativeId, form --[[@as integer]]), "required")
+    local cryBank = cryBankForMon(catalog, mon)
+    if cryBank ~= nil and type(derived.requestAudioBank) == "function" then
+      pcall(derived.requestAudioBank, cryBank, "required")
     end
     local okSelector, selector = pcall(SummaryModel.portraitSelectorFor, catalog, mon)
     if okSelector and type(selector) == "string" and selector ~= "" and self._cacheFs ~= nil then
@@ -4687,6 +5366,11 @@ end
 -- host method.
 ---@param descriptor table<string, unknown> admitted launch descriptor under pre-seeding
 function FieldBattlePresentation:_preseedLaunchDemands(descriptor)
+  -- The demanded cry banks snapshot before any derived demand: the
+  -- send-out cries voice before the screen issues its launch demand, so
+  -- the music gate retains their selected sources from admission. Needs
+  -- only the descriptor and the catalog, never the derived host.
+  self._cryBankIds = demandedCryBanks(self, self._musicBankIds or {})
   local derived = self._derivedAssets
   if type(derived) ~= "table" then
     return
@@ -4708,6 +5392,8 @@ function FieldBattlePresentation:_preseedLaunchDemands(descriptor)
   end
   self:_preseedCombatant(descriptor.leadMon)
   self:_preseedCombatant(descriptor.foeMon)
+  self:_preseedCombatant(descriptor.foeMon2)
+  self:_preseedCombatant(descriptor.allyMon)
 end
 
 -- Seeds the exact trainer picture behind a descriptor-carried class:
@@ -4804,8 +5490,10 @@ function FieldBattlePresentation:_startReadyTransition()
   local transition = assert(self._transition, "selected transition handle is retained by the launch")
   transition:start()
   local capture = assert(self._captureFieldLayers, "the field launch supplies fresh source captures")
-  self._transitionCapture = capture()
-  transition:acceptFieldLayers(self._transitionCapture)
+  local fresh = capture(self._transitionCaptureSpare)
+  self._transitionCaptureSpare = fresh
+  transition:acceptFieldLayers(fresh)
+  self._transitionCapture, self._transitionCaptureSpare = fresh, self._transitionCapture
 end
 
 -- Advances one selected source callback, then captures the field after its
@@ -4851,25 +5539,29 @@ function FieldBattlePresentation:_stepTransition()
     if state.phase == "running" then
       local frame = transition:frame()
       if frame.requiresCurrentFieldLayers == true then
-        local nextCapture = self._captureFieldLayers()
+        local spare = self._transitionCaptureSpare
+        local nextCapture = self._captureFieldLayers(spare)
+        self._transitionCaptureSpare = nextCapture
+        if spare ~= nil and spare ~= nextCapture then
+          spare:dispose()
+        end
         local accepted, acceptErr = pcall(transition.acceptFieldLayers, transition, nextCapture)
         if not accepted then
-          if nextCapture ~= nil then
-            nextCapture:dispose()
-          end
           error(acceptErr, 0)
         end
-        local previous = self._transitionCapture
-        self._transitionCapture = nextCapture
-        if previous ~= nil then
-          previous:dispose()
-        end
+        -- The published frame swaps only after acceptance: a rejected or
+        -- failed tick keeps the previous active untouched, and teardown
+        -- releases both distinct slots exactly once.
+        self._transitionCapture, self._transitionCaptureSpare = nextCapture, self._transitionCapture
       end
     elseif state.phase == "complete" then
-      local previous = self._transitionCapture
-      self._transitionCapture = nil
-      if previous ~= nil then
-        previous:dispose()
+      local active, spare = self._transitionCapture, self._transitionCaptureSpare
+      self._transitionCapture, self._transitionCaptureSpare = nil, nil
+      if active ~= nil then
+        active:dispose()
+      end
+      if spare ~= nil and spare ~= active then
+        spare:dispose()
       end
     end
   end)
@@ -4893,7 +5585,7 @@ function FieldBattlePresentation:drawTransition(destination)
   end
   local ok, err = pcall(function()
     assert(self._transitionCapture ~= nil, "a running field transition owns its native source planes")
-    self._fieldRenderer:drawTransition(self._transitionCapture, transition:frame(), destination)
+    self._fieldRenderer:drawTransition(self._transitionCapture, transition:frame(), destination, self._text)
   end)
   if not ok then
     self:_reportTransitionFailure("draw", err)
@@ -5216,7 +5908,61 @@ function FieldBattlePresentation:_battleMusicStaged()
     bankIds = self:_audioBanks()
     self._musicBankIds = bankIds
   end
-  return checkAudioBanks(self, { audio = { banks = bankIds, cries = {} } })
+  -- Every bank whose selected sources this gate requires must first have its
+  -- derived closure staged: the music banks and the demanded send-out cries.
+  local gatedBanks = {} ---@type integer[]
+  for _, bankId in ipairs(bankIds) do
+    gatedBanks[#gatedBanks + 1] = bankId
+  end
+  for _, bankId in ipairs(self._cryBankIds or {}) do
+    gatedBanks[#gatedBanks + 1] = bankId
+  end
+  local staged, failure = checkAudioBanks(self, { audio = { banks = gatedBanks, cries = {} } })
+  if staged ~= true then
+    return staged, failure
+  end
+  -- The derived banks are staged; the battle voice additionally needs the
+  -- required selected sample sources retained through first use. Pending
+  -- holds the same cover without voicing or suspending field policy; a
+  -- terminal selected read fails through the existing music failure path.
+  -- Audio owners without the required-source contract keep the
+  -- derived-bank-only behavior.
+  local descriptor = self._descriptor
+  local audio = descriptor ~= nil and descriptor.audio or nil
+  local requireSources = type(audio) == "table" and audio.requireBattleBankSources or nil
+  if type(requireSources) ~= "function" then
+    return true
+  end
+  for _, bankId in ipairs(bankIds) do
+    local ok, ready, sourceFailure = pcall(requireSources, audio, bankId)
+    if not ok then
+      return nil, tostring(ready)
+    end
+    if sourceFailure ~= nil then
+      return nil, sourceFailure
+    end
+    if ready ~= true then
+      return false
+    end
+  end
+  -- The demanded send-out cry banks retain their selected sources through
+  -- the same gate: a pending cry read holds the same cover without voicing
+  -- or suspending field policy, and a terminal cry read fails through the
+  -- existing music failure path. Voice-time acquisition then hits the
+  -- retained or resident lease instead of a disk wait.
+  for _, bankId in ipairs(self._cryBankIds or {}) do
+    local ok, ready, sourceFailure = pcall(requireSources, audio, bankId)
+    if not ok then
+      return nil, tostring(ready)
+    end
+    if sourceFailure ~= nil then
+      return nil, sourceFailure
+    end
+    if ready ~= true then
+      return false
+    end
+  end
+  return true
 end
 
 -- Starts the source-defined battle music role once its files stage: an
@@ -5398,6 +6144,67 @@ end
 -- observation or full disposal, never from port disposal.
 function FieldBattlePresentation:_dropLaunch()
   self:_disposeTransition()
+  -- Required selected sample sources retained for the battle voice return
+  -- with the launch: first use already owns its own source lease, so the
+  -- admission hold must not outlive the launch. The demanded cry holds
+  -- release with the music holds, exactly once per bank.
+  local musicBanks = self._musicBankIds
+  local cryBanks = self._cryBankIds
+  local launchAudio = self._descriptor ~= nil and self._descriptor.audio or nil
+  if (musicBanks ~= nil or cryBanks ~= nil) and type(launchAudio) == "table" then
+    local releaseSources = launchAudio.releaseBattleBankSources
+    if type(releaseSources) == "function" then
+      local released = {}
+      for _, bankId in ipairs(musicBanks or {}) do
+        if not released[bankId] then
+          released[bankId] = true
+          pcall(releaseSources, launchAudio, bankId)
+        end
+      end
+      for _, bankId in ipairs(cryBanks or {}) do
+        if not released[bankId] then
+          released[bankId] = true
+          pcall(releaseSources, launchAudio, bankId)
+        end
+      end
+    end
+  end
+  -- Effect sound banks a live screen interest still retains return with the
+  -- launch exactly once, beside (never twice with) the music and cry holds.
+  local releaseEffectSources = type(launchAudio) == "table" and launchAudio.releaseBattleBankSources or nil
+  if type(releaseEffectSources) == "function" then
+    local launchHeld = {} ---@type table<integer, boolean>
+    for _, bankId in ipairs(musicBanks or {}) do
+      launchHeld[bankId] = true
+    end
+    for _, bankId in ipairs(cryBanks or {}) do
+      launchHeld[bankId] = true
+    end
+    for bankId in pairs(self._effectBankIds) do
+      if not launchHeld[bankId] then
+        pcall(releaseEffectSources, launchAudio, bankId)
+      end
+    end
+  end
+  self._effectBankIds = {}
+  -- A party page whose second layer never resolved still holds its first
+  -- layer borrow: the screen never held the page, so the launch returns it.
+  local abandonScene = self._services.abandonScene
+  if type(abandonScene) == "function" then
+    abandonScene()
+  end
+  local releaseDrawable = self._services.release
+  if type(releaseDrawable) == "function" then
+    local layerKeys = {} ---@type string[]
+    for key in pairs(self._leases) do
+      if key:match("^party:page/.+#layer%d$") ~= nil then
+        layerKeys[#layerKeys + 1] = key
+      end
+    end
+    for _, key in ipairs(layerKeys) do
+      releaseDrawable(key)
+    end
+  end
   local staged = self._pendingSceneImage
   self._pendingSceneImage = nil
   if staged ~= nil and self._pool ~= nil then
@@ -5407,9 +6214,11 @@ function FieldBattlePresentation:_dropLaunch()
   -- interest behind an undrawn ticket is discarded instead of retained
   -- unclaimed, and the next launch enrolls its own paths.
   if self._pool ~= nil then
-    for path, token in pairs(self._pendingUploads) do
+    for path, entries in pairs(self._pendingUploads) do
       self._pendingUploads[path] = nil
-      pcall(self._pool.cancel, self._pool, token)
+      for _, entry in ipairs(entries) do
+        pcall(self._pool.cancel, self._pool, entry.token)
+      end
     end
   else
     self._pendingUploads = {}
@@ -5435,13 +6244,14 @@ function FieldBattlePresentation:_dropLaunch()
   self._musicStarted = false
   self._musicNote = nil
   self._musicBankIds = nil
+  self._cryBankIds = nil
   self._musicRole = nil
   self._resultMusicPlayed = false
   self._transitionFailed = false
 end
 
--- Releases the active native task and its latest launch-owned field planes
--- exactly once, including completion, failure, and envelope disposal.
+-- Releases the active native task and both launch-owned field slots exactly
+-- once, including completion, failure, and envelope disposal.
 function FieldBattlePresentation:_disposeTransition()
   local transition = self._transition
   self._transition = nil
@@ -5454,6 +6264,54 @@ function FieldBattlePresentation:_disposeTransition()
   if capture ~= nil then
     capture:dispose()
   end
+  local spare = self._transitionCaptureSpare
+  self._transitionCaptureSpare = nil
+  if spare ~= nil and spare ~= capture then
+    spare:dispose()
+  end
+end
+
+-- Whether the encounter compositor provably covers the ordinary field
+-- world this frame: the launch owns a running transition with published
+-- planes, and the current effect frame draws its full-viewport motion-blur
+-- composite with replace and no wipe. A read-only query for the field
+-- composition owner; it never advances, accepts, or releases anything.
+---@return boolean true only when the ordinary world draw is demonstrably hidden
+function FieldBattlePresentation:replacesFieldWorld()
+  if self._transitionFailed then
+    return false
+  end
+  local transition = self._transition
+  if transition == nil then
+    return false
+  end
+  local statusOk, status = pcall(function()
+    return transition:status()
+  end)
+  if not statusOk or type(status) ~= "table" or status.phase ~= "running" then
+    return false
+  end
+  local capture = self._transitionCapture
+  if capture == nil or capture._disposed == true then
+    return false
+  end
+  local frameOk, frame = pcall(function()
+    return transition:frame()
+  end)
+  if not frameOk or type(frame) ~= "table" then
+    return false
+  end
+  if frame.motionBlur == nil or frame.motionBlur._disposed == true then
+    return false
+  end
+  if frame.wipe ~= nil then
+    return false
+  end
+  local blendAlpha = frame.blendAlpha
+  if blendAlpha ~= nil and blendAlpha < 16 then
+    return false
+  end
+  return true
 end
 
 -- Idempotent release of the envelope lifetime: the live screen releases
@@ -5509,6 +6367,12 @@ function FieldBattlePresentation:dispose()
   self._warmBg3 = nil
   self._warmFailure = nil
   self:_dropLaunch()
+  self._manifestDocs = {}
+  local owner = self._paletteOwner
+  if owner ~= nil then
+    self._paletteOwner = nil
+    owner:dispose()
+  end
   self._cover = 0
   self._accumulator = 0
 end

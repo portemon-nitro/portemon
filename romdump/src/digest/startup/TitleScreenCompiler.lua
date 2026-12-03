@@ -2,10 +2,11 @@
 -- Source basis: the retail HGSS title resources in NARC_demo_title_titledemo.
 
 local Errors = require("libs.errors.src.Errors")
+local DerivedAssetContract = require("libs.assets.src.DerivedAssetContract")
 local Hashing = require("romdump.src.digest.Hashing")
 local Nsbmd = require("libs.nds.src.nitro.g3d.Nsbmd")
 local NitroAnimation = require("libs.nds.src.nitro.g3d.NitroAnimation")
-local PngWriter = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
 local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
 local RgbaImage = require("romdump.src.digest.ui.RgbaImage")
@@ -239,8 +240,8 @@ local function compileSurface(archive, spec, role, dependencies, files)
     role = role,
   })
   local surface = RgbaImage.crop(rendered, { x = 0, y = 0, width = 256, height = 192 }, "title " .. role)
-  local path = "assets/generated/startup/title/surfaces/" .. role .. ".png"
-  files[path] = PngWriter.encode(surface.width, surface.height, surface.pixels)
+  local path = "assets/generated/startup/title/surfaces/" .. role .. ".g4im"
+  files[path] = RasterEncoder.encode(surface.width, surface.height, surface.pixels)
   return {
     width = surface.width,
     height = surface.height,
@@ -417,28 +418,24 @@ local function baseTexturePack(model, modelPack)
   return modelPack
 end
 
+local function titleGeometryPath(key)
+  return "assets/generated/startup/title/geometry/" .. key .. ".g4gx"
+end
+
+local function titleTexturePath(key)
+  return "assets/generated/startup/title/textures/" .. key .. ".g4tx"
+end
+
 local function rewriteAssetPaths(model)
-  local function rewrite(path)
-    assert(type(path) == "string", "compiled title asset path is missing")
-    local geometry = path:match("^assets/generated/maps/geometry/(.+)$")
-    if geometry then
-      return "assets/generated/startup/title/geometry/" .. geometry
-    end
-    local texture = path:match("^assets/generated/maps/textures/(.+)$")
-    if texture then
-      return "assets/generated/startup/title/textures/" .. texture
-    end
-    return path
-  end
   for _, batch in ipairs(model.dynamic.batches) do
-    batch.geometry = rewrite(batch.geometry)
+    batch.geometry = ModelAsset.retargetGeometry(batch.geometry, titleGeometryPath)
   end
   for _, material in ipairs(model.materials) do
     if material.texture then
-      material.texture = rewrite(material.texture)
+      material.texture = ModelAsset.retargetTexture(material.texture, titleTexturePath)
     end
     for _, variant in ipairs(material.variants or {}) do
-      variant.texture = rewrite(variant.texture)
+      variant.texture = ModelAsset.retargetTexture(variant.texture, titleTexturePath)
     end
   end
 end
@@ -594,11 +591,11 @@ local function compile(romFs, versionId)
   ModelAsset.validate(sparkleModel)
 
   local files = {}
-  for sha1, mesh in pairs(meshes) do
-    files["assets/generated/startup/title/geometry/" .. sha1 .. ".g4mesh"] = finalizedData(mesh, "geometry")
+  for key, bank in pairs(meshes) do
+    files[titleGeometryPath(key)] = finalizedData(bank, "geometry")
   end
-  for sha1, texture in pairs(textures) do
-    files["assets/generated/startup/title/textures/" .. sha1 .. ".png"] = finalizedData(texture.data, "texture")
+  for key, bank in pairs(textures) do
+    files[titleTexturePath(key)] = finalizedData(bank, "texture")
   end
 
   local surfaces = {}
@@ -613,7 +610,7 @@ local function compile(romFs, versionId)
   dependencies.modelMembers = memberIds
   return {
     manifest = {
-      schema = "g4-startup-title-v2",
+      schema = DerivedAssetContract.startupTitle.schema,
       versionId = versionId,
       kind = "animated-title",
       legendary = resources.legendary,

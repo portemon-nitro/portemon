@@ -497,14 +497,15 @@ function HgssTrainerFactory:build(context)
   end
   local name = nil
   local reference = record.nameReference
-  if type(reference) == "table" and reference.rival == true then
+  assert(type(reference) == "table", "trainer templates carry their name reference")
+  if reference.rival == true then
     assert(
       type(context.rivalName) == "string" and context.rivalName ~= "",
       "rival parties resolve their display name from the saved rival name"
     )
     name = context.rivalName
   else
-    name = tostring(context.trainerKey)
+    name = assert(reference.name, "ordinary trainers carry their source display name") --[[@as string]]
   end
   local memberContext = {
     rng = context.rng,
@@ -536,12 +537,25 @@ function HgssTrainerFactory:build(context)
     local prize = record.prizeMoney --[[@as table<string, unknown>]]
     prizeMoney = { trainerClass = prize.trainerClass, classRate = prize.classRate }
   end
+  -- The TRMSG kinds the trainer's message table carries gate the battle
+  -- speeches (TrainerMessageWithIdPairExists); a trainer without message
+  -- pairs carries none.
+  local speechKinds = {} ---@type integer[]
+  if record.fieldMessages ~= nil then
+    for kind in
+      pairs(record.fieldMessages --[[@as table<integer, integer>]])
+    do
+      speechKinds[#speechKinds + 1] = kind
+    end
+    table.sort(speechKinds)
+  end
   return {
     name = name,
     mons = mons,
     trainerKey = context.trainerKey,
     trainerClass = record.trainerClass,
-    loseSpeechSelector = record.loseSpeechSelector,
+    speechSelector = record.speechSelector,
+    speechKinds = speechKinds,
     partyLevels = partyLevels,
     prizeMoney = prizeMoney,
     doubleBattle = record.doubleBattle == true,

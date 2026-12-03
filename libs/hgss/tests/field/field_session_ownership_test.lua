@@ -42,6 +42,14 @@ local function basePlayer(overrides)
     takeCommittedTerrainSteps = function()
       return nil
     end,
+    takeInputMovementStart = function()
+      return nil
+    end,
+    playOutWallBump = function() end,
+    isForcedMoving = function()
+      return false
+    end,
+    stopAndFace = function() end,
     collisionCandidates = function(self)
       return { { fieldX = self.fieldX, fieldZ = self.fieldZ, surfaceId = self.surfaceId } }
     end,
@@ -97,10 +105,9 @@ local function makeSession(opts)
       end,
     }
   ) --[[@as FieldActorManager]]
-  actors.takeCommittedSteps = actors.takeCommittedSteps
-    or function()
-      return nil
-    end
+  actors.takeCommittedSteps = actors.takeCommittedSteps or function()
+    return nil
+  end
   local scheduler = opts.scheduler
     or {
       step = function() end,
@@ -208,7 +215,7 @@ local function makeSession(opts)
         return nil
       end,
     },
-    eventState = opts.eventState or { getVar = function() end },
+    eventState = opts.eventState or { getVar = function() end, setFlag = function() end },
     playerVisual = opts.playerVisual,
   })
 end
@@ -287,6 +294,45 @@ function T.foreground_without_player_lock_permits_movement_but_blocks_menu_and_i
     0,
     "new foreground interactions must remain blocked while a foreground owns the field"
   )
+end
+
+-- Roaming is free while only the player's own walking or a map transition
+-- runs, and held by an open dialogue or a foreground script (a cutscene).
+function T.roaming_is_free_until_dialogue_or_a_foreground_script_holds_the_field()
+  local walking = makeSession({ player = basePlayer({ motion = "walking" }) })
+  Assert.isTrue(walking:isRoamingFree(), "walking alone keeps roaming free")
+  local dialogueOpen = makeSession({
+    dialogue = {
+      isModal = function()
+        return true
+      end,
+    },
+  })
+  Assert.isFalse(dialogueOpen:isRoamingFree(), "an open dialogue holds the field")
+  local cutscene = makeSession({
+    scheduler = {
+      step = function() end,
+      playerInputLocked = function()
+        return true
+      end,
+      playerInputOwned = function()
+        return true
+      end,
+      foregroundEnvironmentId = function()
+        return "env-cutscene"
+      end,
+      foregroundTrigger = function()
+        return nil
+      end,
+      autonomousActorsLocked = function()
+        return true
+      end,
+      autonomousActorLocked = function()
+        return true
+      end,
+    },
+  })
+  Assert.isFalse(cutscene:isRoamingFree(), "a foreground script holds the field")
 end
 
 function T.actor_world_continues_while_foreground_holds_the_field_and_release_tick_stays_suppressed()

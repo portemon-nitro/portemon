@@ -14,6 +14,20 @@ local SurfaceResolver = require("libs.hgss.src.world.SurfaceResolver")
 local Errors = require("libs.errors.src.Errors")
 local FieldErrors = require("libs.hgss.src.field.FieldErrors")
 
+-- How many halo cells may be staged at once. A staged cell holds a partially
+-- built runtime (descriptor reads, collision source and terrain artifact), so
+-- this is a memory bound as much as a scheduling one: one cell waits on the
+-- shared preparation worker without blocking the others, and the rest of the
+-- halo stays queued.
+local MAX_STAGED_CELLS = 4
+
+-- Field tiles from an edge of the current anchor cell within which the player is
+-- treated as about to cross it: the composite window and draw lists of that
+-- neighbor are then built ahead of the move, so the crossing frame only swaps
+-- them in. One staged destination is kept, never a set of candidate windows.
+local IMMINENT_BOUNDARY_TILES = 3
+local TILES_PER_CELL = 32
+
 ---@class PhysicalProbeContext
 ---@field currentCellKey string
 ---@field currentSourceSurfaceId integer
@@ -25,6 +39,8 @@ local FieldErrors = require("libs.hgss.src.field.FieldErrors")
 ---@field index table<string, unknown>
 ---@field matrixMemberId integer
 ---@field loadCell fun(descriptor: table<string, unknown>): table<string, unknown>
+---@field acquireSource fun(reference: ResidentCache.BlobRef|CacheFs.PackageRef): AssetPreparationQueueSourceLease selected runtime's compact source acquirer
+---@field sourceQueue table<string, unknown>? cooperative selected-source queue behind staged collision reads
 ---@field mapPropsFactory (fun(runtime: table<string, unknown>, descriptor: table<string, unknown>): table<string, unknown>?)?
 ---@field presentationLoader fun(runtime: table<string, unknown>, descriptor: table<string, unknown>): table<string, unknown>?
 ---@field presentationTaskFactory fun(runtime: table<string, unknown>, descriptor: table<string, unknown>): table<string, unknown>?
@@ -34,13 +50,22 @@ local FieldErrors = require("libs.hgss.src.field.FieldErrors")
 ---@field prefetchQueue table[]
 ---@field prefetchError unknown?
 ---@field synchronousPhysicalFallbackLoads integer
+---@field aggregateStageResumes integer matching partial windows finished at commit
+---@field aggregateFallbackBuilds integer crossings that built a window without a usable stage
 ---@field anchorX integer
 ---@field anchorZ integer
 ---@field origin { x: number, y: number, z: number }
 ---@field region table<string, unknown>
 ---@field terrainDependencyHash string
 ---@field released boolean
----@field pendingPrefetch table<string, unknown>?
+---@field pendingPrefetches table<string, unknown>[] staged halo cells, nearest first
+---@field prefetchStageLimit integer staged halo cells this owner may hold at once
+---@field focusX number? player field position driving halo ordering
+---@field focusZ number?
+---@field focusFacing string? the facing intent that breaks an equally-near crossing tie
+---@field _stagedAggregate table<string, unknown>? one prebuilt destination window awaiting its commit
+---@field _aggregateStage FieldCoverage.AggregateStage? the predicted window assembling across frames
+---@field _clock fun(): number measured-time source bounding one assembly slice
 ---@field _cellKeys string[]
 ---@field _worldParts table[]
 ---@field _cellPresentation { staticParts: table[], dynamicCount: integer, stagedDynamicCount: integer }[]
@@ -146,26 +171,55 @@ local function ownPresentation(runtime, presentation)
   return runtime
 end
 
+-- One cell's collision wrapper over the resident compact bytes, with the source
+-- interest it must return when the cell dies. The bytes are borrowed through the
+-- selected runtime's acquirer, so a coverage cell costs no expanded cell array
+-- and no second native buffer.
+---@param self FieldCoverage
+---@param descriptor { file: string }
+---@return CollisionGrid collision, fun()
+local function acquireCellCollision(self, descriptor)
+  local collisionPath = assert(descriptor.file, "field cell descriptor names no collision asset")
+  local reference = assert(self.cacheFs:resolveAsset(collisionPath), "field cell collision is unavailable")
+  local acquireSource =
+    assert(self.acquireSource, "loading field cell collision requires the selected runtime's source acquirer")
+  local sourceLease = acquireSource(reference)
+  local view, openErr = CollisionGridAsset.open(sourceLease.value, { path = collisionPath })
+  if view == nil then
+    sourceLease:release()
+    error(openErr, 0)
+  end
+  local collision = CollisionGrid.new(view, { sourceLease = sourceLease })
+  local released = false
+  local function releaseCollision()
+    if released then
+      return
+    end
+    released = true
+    collision:dispose()
+  end
+  return collision, releaseCollision
+end
+
 local function runtimeFromDescriptor(self, descriptor, acquirePresentation)
   local runtime
   if self.loadCell then
     runtime = self.loadCell(descriptor)
   else
     local cell = assert(self.cacheFs:loadLua(descriptor.file), "field cell descriptor is missing")
-    local collisionBytes = assert(self.cacheFs:read(cell.collision.file), "field cell collision is missing")
-    local collision = assert(CollisionGridAsset.decode(collisionBytes))
+    local collisionPath = assert(cell.collision.file, "field cell descriptor names no collision asset")
+    local collision, releaseCollision = acquireCellCollision(self, { file = collisionPath })
     local terrainArtifact = assert(self.cacheFs:loadLua(cell.terrain.file), "field cell terrain is missing")
-    local function release() end
     runtime = {
       key = key(cell.x, cell.z),
       x = cell.x,
       z = cell.z,
       altitude = cell.altitude,
       origin = cell.origin,
-      collision = CollisionGrid.new(collision),
+      collision = collision,
       terrain = TerrainSurface.new(terrainArtifact),
       descriptor = cell,
-      release = release,
+      release = releaseCollision,
     }
   end
   runtime = assert(runtime, "field cell loader returned no runtime")
@@ -231,6 +285,24 @@ local function releasePending(pending)
       runtime:release()
     end
   end
+  -- A staged cell that never reached a runtime still holds its source interest.
+  local sourceLease = pending.sourceLease
+  if sourceLease ~= nil then
+    pending.sourceLease = nil
+    sourceLease:release()
+  end
+  -- A staged cell waiting on its cooperative source read drops only its
+  -- own token; the shared physical read survives for its siblings.
+  local sourceToken = pending.sourceToken
+  if sourceToken ~= nil then
+    pending.sourceToken = nil
+    pending.collisionPath = nil
+    local queue = pending.sourceQueue
+    if queue ~= nil then
+      pending.sourceQueue = nil
+      pcall(queue.cancel, queue, sourceToken)
+    end
+  end
 end
 
 local function publishPending(pending, presentation)
@@ -263,12 +335,53 @@ local function advancePending(self, pending, maxWorkUnits)
       pending.phase = "readCollision"
       consumed = consumed + 1
     elseif pending.phase == "readCollision" then
-      pending.collisionBytes =
-        assert(self.cacheFs:read(assert(pending.cell).collision.file), "field cell collision is missing")
-      pending.phase = "decodeCollision"
-      consumed = consumed + 1
+      local collisionPath = assert(assert(pending.cell).collision.file, "field cell descriptor names no collision")
+      local reference = assert(self.cacheFs:resolveAsset(collisionPath), "field cell collision is unavailable")
+      local queue = self.sourceQueue
+      if queue == nil then
+        local acquireSource =
+          assert(self.acquireSource, "loading field cell collision requires the selected runtime's source acquirer")
+        pending.sourceLease = acquireSource(reference)
+        pending.collisionPath = collisionPath
+        pending.phase = "decodeCollision"
+        consumed = consumed + 1
+      else
+        -- Cooperative staged borrow: enroll the selected source read once
+        -- and yield without advancing until its lease transfers. Pending
+        -- keeps the descriptor and the collision phase intact instead of
+        -- treating the wait as missing collision.
+        if pending.sourceToken == nil then
+          pending.collisionPath = collisionPath
+          pending.sourceQueue = queue
+          pending.sourceToken = queue:requestSource(reference, "demand")
+        end
+        local status, cause = queue:poll(pending.sourceToken)
+        if status == "failed" then
+          local token = pending.sourceToken
+          pending.sourceToken = nil
+          pending.sourceQueue = nil
+          pending.collisionPath = nil
+          pcall(queue.cancel, queue, token)
+          error(cause or ("selected collision source failed: " .. tostring(collisionPath)), 0)
+        end
+        if status ~= "ready" then
+          break
+        end
+        pending.sourceLease = queue:takeSource(assert(pending.sourceToken, "a ready source token transfers"))
+        pending.sourceToken = nil
+        pending.sourceQueue = nil
+        pending.phase = "decodeCollision"
+        consumed = consumed + 1
+      end
     elseif pending.phase == "decodeCollision" then
-      pending.collision = assert(CollisionGridAsset.decode(assert(pending.collisionBytes)))
+      local sourceLease = assert(pending.sourceLease, "a staged cell carries no collision source")
+      local view, openErr = CollisionGridAsset.open(sourceLease.value, { path = pending.collisionPath })
+      if view == nil then
+        pending.sourceLease = nil
+        sourceLease:release()
+        error(openErr, 0)
+      end
+      pending.collision = view
       pending.phase = "readTerrain"
       consumed = consumed + 1
     elseif pending.phase == "readTerrain" then
@@ -278,14 +391,24 @@ local function advancePending(self, pending, maxWorkUnits)
       consumed = consumed + 1
     elseif pending.phase == "buildRuntime" then
       local cell = assert(pending.cell)
-      local function release() end
+      local sourceLease = assert(pending.sourceLease, "a staged cell carries no collision source")
+      local collision = CollisionGrid.new(assert(pending.collision), { sourceLease = sourceLease })
+      pending.sourceLease = nil
+      local released = false
+      local function release()
+        if released then
+          return
+        end
+        released = true
+        collision:dispose()
+      end
       pending.runtime = {
         key = pending.cellKey,
         x = cell.x,
         z = cell.z,
         altitude = cell.altitude,
         origin = cell.origin,
-        collision = CollisionGrid.new(assert(pending.collision)),
+        collision = collision,
         terrain = TerrainSurface.new(assert(pending.terrainArtifact)),
         descriptor = cell,
         release = release,
@@ -348,7 +471,46 @@ end
 
 local function finishPending(self, pending)
   while not pending.complete do
-    if pending.phase == "presentationTask" then
+    if pending.phase == "readCollision" and self.sourceQueue ~= nil then
+      -- Explicit synchronous finish stays a true blocking boundary:
+      -- enroll the cooperative read when the staged passes never ran,
+      -- transfer a settled read through the same task, and borrow
+      -- through the blocking acquirer for anything still unsettled
+      -- instead of looping on a pending token.
+      local queue = self.sourceQueue --[[@as table<string, unknown>]]
+      if pending.sourceToken == nil then
+        local collisionPath = assert(assert(pending.cell).collision.file, "field cell descriptor names no collision")
+        local reference = assert(self.cacheFs:resolveAsset(collisionPath), "field cell collision is unavailable")
+        pending.collisionPath = collisionPath
+        pending.sourceQueue = queue
+        pending.sourceToken = queue:requestSource(reference, "demand")
+      end
+      local status, cause = queue:poll(pending.sourceToken)
+      if status == "ready" then
+        pending.sourceLease = queue:takeSource(pending.sourceToken)
+        pending.sourceToken = nil
+        pending.sourceQueue = nil
+        pending.phase = "decodeCollision"
+      else
+        if status == "failed" then
+          local token = pending.sourceToken
+          pending.sourceToken = nil
+          pending.sourceQueue = nil
+          pending.collisionPath = nil
+          pcall(queue.cancel, queue, token)
+          error(cause or "selected collision source failed", 0)
+        end
+        queue:cancel(pending.sourceToken)
+        pending.sourceToken = nil
+        pending.sourceQueue = nil
+        local collisionPath = assert(pending.collisionPath, "a staged cell carries its collision path")
+        local reference = assert(self.cacheFs:resolveAsset(collisionPath), "field cell collision is unavailable")
+        local acquireSource =
+          assert(self.acquireSource, "loading field cell collision requires the selected runtime's source acquirer")
+        pending.sourceLease = acquireSource(reference)
+        pending.phase = "decodeCollision"
+      end
+    elseif pending.phase == "presentationTask" then
       local task = assert(pending.presentationTask)
       publishPending(pending, task:finish())
       pending.presentationTask = nil
@@ -376,7 +538,12 @@ local function finishPendingSafely(self, pending)
   return assert(runtime)
 end
 
-local function buildRegion(cells, anchor)
+-- The resumable region composition: a caller with a frame budget advances it
+-- plate by plate instead of paying for the whole window at once.
+---@param cells table<string, table<string, unknown>>
+---@param anchor { x: integer, z: integer }
+---@return FieldRegion.Task
+local function beginRegion(cells, anchor)
   local central = assert(cells[key(anchor.x, anchor.z)], "coverage anchor cell is missing")
   local neighbors = {}
   local centralOrigin = assert(central.origin, "coverage cell origin is missing")
@@ -396,7 +563,11 @@ local function buildRegion(cells, anchor)
   table.sort(neighbors, function(a, b)
     return a.key < b.key
   end)
-  return FieldRegion.new(central.collision, central.terrain, neighbors, central.key, 1)
+  return FieldRegion.begin(central.collision, central.terrain, neighbors, central.key, 1)
+end
+
+local function buildRegion(cells, anchor)
+  return beginRegion(cells, anchor):finish()
 end
 
 local function presentationDraws(presentation, static)
@@ -478,34 +649,121 @@ local function appendDynamicParts(presentation, cell, origin, out)
   end
 end
 
-local function buildWorldParts(cells, origin)
+-- Append one cell's translated draw parts (static first, then dynamic). A cell
+-- is not indivisible: up to maxParts parts may be copied before the slice
+-- yields, and its presentation record is published only when the cell is complete.
+---@param task table<string, unknown>
+---@param cellKey string
+---@param maxParts number
+---@return integer consumed, boolean complete
+local function appendCellWorldParts(task, cellKey, maxParts)
+  local cell = assert(task.cells[cellKey])
+  local origin = assert(task.origin)
+  if task.cellStaticParts == nil then
+    task.cellStaticParts = presentationDraws(cell.presentation, true)
+    task.cellDynamicParts = presentationDraws(cell.presentation, false)
+    task.nextPartIndex = 1
+  end
+  local staticParts = task.cellStaticParts
+  local dynamicParts = task.cellDynamicParts
+  local worldParts = task.worldParts
+  local consumed = 0
+  while consumed < maxParts do
+    local partIndex = task.nextPartIndex
+    if partIndex <= #staticParts then
+      local part = translatedPart(staticParts[partIndex], cell, origin)
+      staticParts[partIndex] = part
+      worldParts[#worldParts + 1] = part
+    elseif partIndex <= #staticParts + #dynamicParts then
+      local dynamicIndex = partIndex - #staticParts
+      worldParts[#worldParts + 1] = translatedPart(dynamicParts[dynamicIndex], cell, origin)
+    else
+      task.cellPresentation[#task.cellPresentation + 1] = {
+        staticParts = staticParts,
+        dynamicCount = #dynamicParts,
+        stagedDynamicCount = #dynamicParts,
+      }
+      task.cellStaticParts = nil
+      task.cellDynamicParts = nil
+      task.nextPartIndex = nil
+      return consumed, true
+    end
+    task.nextPartIndex = partIndex + 1
+    consumed = consumed + 1
+  end
+  return consumed, false
+end
+
+-- Refresh the committed draw list's dynamic slots from current cell state.
+-- Presentation and semantic timers are deliberately not advanced here: normal
+-- ticks call this after updateAnimated/updateFixed, while candidate publication
+-- calls it to replace stale staged snapshots at the same boundary.
+---@param cellKeys string[]
+---@param cells table<string, table<string, unknown>>
+---@param origin { x: number, y: number, z: number }
+---@param worldParts table[]
+---@param cellPresentation table[]
+---@param dynamicParts table[]
+local function refreshDynamicParts(cellKeys, cells, origin, worldParts, cellPresentation, dynamicParts)
+  for index = #dynamicParts, 1, -1 do
+    dynamicParts[index] = nil
+  end
+  for index, cellKey in ipairs(cellKeys) do
+    local cell = assert(cells[cellKey])
+    local firstDynamic = #dynamicParts + 1
+    appendDynamicParts(cell.presentation, cell, origin, dynamicParts)
+    cellPresentation[index].stagedDynamicCount = #dynamicParts - firstDynamic + 1
+  end
+  local countChanged = false
+  for _, presentation in ipairs(cellPresentation) do
+    if presentation.stagedDynamicCount ~= presentation.dynamicCount then
+      countChanged = true
+      break
+    end
+  end
+  local previousLength = #worldParts
+  local slot = 1
+  local dynamicIndex = 1
+  for _, presentation in ipairs(cellPresentation) do
+    for _, part in ipairs(presentation.staticParts) do
+      if countChanged then
+        worldParts[slot] = part
+      end
+      slot = slot + 1
+    end
+    for _ = 1, presentation.stagedDynamicCount do
+      worldParts[slot] = dynamicParts[dynamicIndex]
+      dynamicIndex = dynamicIndex + 1
+      slot = slot + 1
+    end
+    presentation.dynamicCount = presentation.stagedDynamicCount
+  end
+  for index = slot, previousLength do
+    worldParts[index] = nil
+  end
+  for index = #dynamicParts, 1, -1 do
+    dynamicParts[index] = nil
+  end
+end
+
+---@param cells table<string, table<string, unknown>>
+---@return string[] sorted cell keys
+local function sortedCellKeys(cells)
   local keys = {}
   for cellKey in pairs(cells) do
     keys[#keys + 1] = cellKey
   end
   table.sort(keys)
-  local result = {}
-  local cellPresentation = {}
+  return keys
+end
+
+local function buildWorldParts(cells, origin)
+  local task = { cells = cells, origin = origin, worldParts = {}, cellPresentation = {} }
+  local keys = sortedCellKeys(cells)
   for _, cellKey in ipairs(keys) do
-    local cell = assert(cells[cellKey])
-    local staticParts = {}
-    for _, part in ipairs(presentationDraws(cell.presentation, true)) do
-      staticParts[#staticParts + 1] = translatedPart(part, cell, origin)
-    end
-    for _, part in ipairs(staticParts) do
-      result[#result + 1] = part
-    end
-    local dynamicParts = presentationDraws(cell.presentation, false)
-    for _, part in ipairs(dynamicParts) do
-      result[#result + 1] = translatedPart(part, cell, origin)
-    end
-    cellPresentation[#cellPresentation + 1] = {
-      staticParts = staticParts,
-      dynamicCount = #dynamicParts,
-      stagedDynamicCount = #dynamicParts,
-    }
+    appendCellWorldParts(task, cellKey, math.huge)
   end
-  return keys, result, cellPresentation
+  return keys, task.worldParts, task.cellPresentation
 end
 
 local function descriptorsAtAnchor(self, anchorX, anchorZ)
@@ -521,6 +779,8 @@ local function blankCoverage(options, index)
     index = index,
     matrixMemberId = options.matrixMemberId,
     loadCell = options.loadCell,
+    acquireSource = options.acquireSource,
+    sourceQueue = options.sourceQueue,
     mapPropsFactory = options.mapPropsFactory,
     presentationLoader = options.presentationLoader,
     presentationTaskFactory = options.presentationTaskFactory,
@@ -528,9 +788,18 @@ local function blankCoverage(options, index)
     cells = {},
     prefetched = {},
     prefetchQueue = {},
-    pendingPrefetch = nil,
+    pendingPrefetches = {},
+    prefetchStageLimit = MAX_STAGED_CELLS,
+    _stagedAggregate = nil,
+    _aggregateStage = nil,
+    _clock = options.clock or love.timer.getTime,
+    focusX = nil,
+    focusZ = nil,
+    focusFacing = nil,
     prefetchError = nil,
     synchronousPhysicalFallbackLoads = 0,
+    aggregateStageResumes = 0,
+    aggregateFallbackBuilds = 0,
     _cellKeys = {},
     _worldParts = {},
     _cellPresentation = {},
@@ -549,11 +818,128 @@ end
 ---@field _ensured table<integer, boolean> per-descriptor derived-readiness record
 ---@field _pending table<string, unknown>? current cell pending state owned by the task
 ---@field _candidate table<string, table<string, unknown>> acquired cells awaiting publication
+---@field _aggregate FieldCoverage.AggregateStage? resumable aggregate assembly over the staged cells, private until publication
 ---@field _ready boolean
 ---@field _result FieldCoverage?
 ---@field _failed unknown?
 ---@field _released boolean
 ---@field _transferred boolean
+---@field advance fun(self: FieldCoverage.InitialTask, maxWorkUnits: integer): integer cooperative cell staging within the caller budget
+---@field isReady fun(self: FieldCoverage.InitialTask): boolean true once the coverage is published
+---@field takeResult fun(self: FieldCoverage.InitialTask): FieldCoverage the fully published coverage; ownership transfers once
+---@field release fun(self: FieldCoverage.InitialTask) pending initial-coverage task cleanup, exactly once
+---@field finish fun(self: FieldCoverage.InitialTask): FieldCoverage the fully published coverage
+
+-- Shared resumable aggregate construction, also driven by the recenter
+-- candidate path below: the initial task assembles the same stages
+-- incrementally instead of building a second synchronous aggregate.
+-- Whether one prediction window has finished every resumable unit.
+---@param stage FieldCoverage.AggregateStage
+---@return boolean
+local function aggregateStageReady(stage)
+  return stage.region:isReady() and stage.nextCellIndex > #stage.keys
+end
+
+-- The units one frame may spend assembling the predicted window. The assembly
+-- runs under a measured allowance rather than the caller's indivisible step
+-- budget: a window is one logical step, but its region copy and draw-list
+-- translation can take longer than a frame, so the slice -- not a step count --
+-- is what bounds the frame.
+local AGGREGATE_ASSEMBLY_SECONDS = 0.002
+local AGGREGATE_ASSEMBLY_MAX_UNITS = 4096
+-- Work taken between two measured-time checks: small enough that the slice
+-- boundary is tight, large enough that the clock is not read per plate.
+local AGGREGATE_ASSEMBLY_CHUNK = 16
+
+-- One prediction window's assembly in progress: the cells it will compose, the
+-- resumable region composition, and the translated draw parts accumulated so
+-- far. Every piece is completed before the window is published, so a partial
+-- stage is never observable as a candidate.
+---@class FieldCoverage.AggregateStage
+---@field anchorX integer
+---@field anchorZ integer
+---@field cells table<string, table<string, unknown>>
+---@field origin { x: number, y: number, z: number }
+---@field region FieldRegion.Task
+---@field keys string[]
+---@field nextCellIndex integer
+---@field worldParts table[]
+---@field cellPresentation table[]
+---@field prefetchDescriptors table[]
+
+---@param self FieldCoverage
+---@param anchorX integer
+---@param anchorZ integer
+---@param cells table<string, table<string, unknown>>
+---@return FieldCoverage.AggregateStage
+local function beginAggregateStage(self, anchorX, anchorZ, cells)
+  local anchorCell = assert(cells[key(anchorX, anchorZ)], "aggregate stage needs its anchor cell")
+  return {
+    anchorX = anchorX,
+    anchorZ = anchorZ,
+    cells = cells,
+    origin = assert(anchorCell.origin),
+    region = beginRegion(cells, { x = anchorX, z = anchorZ }),
+    keys = sortedCellKeys(cells),
+    nextCellIndex = 1,
+    worldParts = {},
+    cellPresentation = {},
+    prefetchDescriptors = descriptorsAtAnchor(self, anchorX, anchorZ),
+  }
+end
+
+-- Advance one assembly stage by at most `maxUnits` indivisible steps: a copied
+-- terrain plate, or one cell's translated draw parts. `deadline`/`clock` bound
+-- the measured time the call may spend, checked between small chunks.
+---@param stage FieldCoverage.AggregateStage
+---@param maxUnits number
+---@param clock fun(): number
+---@param deadline number?
+---@return integer consumed
+local function advanceAggregateStage(stage, maxUnits, clock, deadline)
+  local consumed = 0
+  while consumed < maxUnits and not aggregateStageReady(stage) do
+    if not stage.region:isReady() then
+      local chunk = math.min(maxUnits - consumed, AGGREGATE_ASSEMBLY_CHUNK)
+      consumed = consumed + stage.region:advance(chunk)
+    else
+      local used, complete = appendCellWorldParts(
+        stage,
+        stage.keys[stage.nextCellIndex],
+        math.min(maxUnits - consumed, AGGREGATE_ASSEMBLY_CHUNK)
+      )
+      consumed = consumed + used
+      if complete then
+        stage.nextCellIndex = stage.nextCellIndex + 1
+      end
+    end
+    if deadline ~= nil and clock() >= deadline then
+      break
+    end
+  end
+  return consumed
+end
+
+-- Publish a completed stage as the candidate window the crossing frame adopts.
+---@param self FieldCoverage
+---@param stage FieldCoverage.AggregateStage
+---@return table<string, unknown>
+local function finishAggregateStage(self, stage)
+  advanceAggregateStage(stage, math.huge, self._clock)
+  return {
+    anchorX = stage.anchorX,
+    anchorZ = stage.anchorZ,
+    cells = stage.cells,
+    region = stage.region:finish(),
+    origin = stage.origin,
+    terrainDependencyHash = dependencyIdentity(stage.cells, self.matrixMemberId, stage.anchorX, stage.anchorZ),
+    cellKeys = stage.keys,
+    worldParts = stage.worldParts,
+    cellPresentation = stage.cellPresentation,
+    prefetchDescriptors = stage.prefetchDescriptors,
+  }
+end
+
 local InitialCoverageTask = {}
 InitialCoverageTask.__index = InitialCoverageTask
 
@@ -575,37 +961,35 @@ local function failInitial(task, err)
     end
   end
   task._candidate = {}
+  task._aggregate = nil
   task._failed = err
 end
 
--- Publishes the staged candidate into the task-owned coverage once every
--- committed cell is complete: region, origin, dependency identity, world
--- parts, and halo prefetch are built from the same helpers synchronous
--- replacement uses, then assigned atomically before the task goes ready.
+-- Publishes a completed aggregate into the task-owned coverage: region,
+-- origin, dependency identity, world parts, and halo prefetch take the same
+-- shape the synchronous recenter candidate publishes, assigned atomically
+-- before the task goes ready. The aggregate arrives through the same
+-- resumable construction the recenter path uses, so no second builder exists.
 ---@param task FieldCoverage.InitialTask
-local function publishInitial(task)
+---@param finished table<string, unknown> completed aggregate window
+local function publishInitial(task, finished)
   assert(task._pending == nil, "publication requires no outstanding pending cell")
   local coverage = task._coverage
   local anchorX, anchorZ = task._anchorX, task._anchorZ
-  local staged = task._candidate
-  assert(staged[key(anchorX, anchorZ)], "coverage anchor is not a generated cell")
-  local region = buildRegion(staged, { x = anchorX, z = anchorZ })
-  local origin = assert(staged[key(anchorX, anchorZ)].origin)
-  local terrainDependencyHash = dependencyIdentity(staged, coverage.matrixMemberId, anchorX, anchorZ)
-  local cellKeys, worldParts, cellPresentation = buildWorldParts(staged, origin)
-  local prefetchDescriptors = descriptorsAtAnchor(coverage, anchorX, anchorZ)
-  coverage.cells = staged
+  assert(finished.cells[key(anchorX, anchorZ)], "coverage anchor is not a generated cell")
+  coverage.cells = finished.cells
   coverage.prefetched = {}
   coverage.anchorX, coverage.anchorZ = anchorX, anchorZ
-  coverage.region = region
-  coverage.origin = origin
-  coverage.terrainDependencyHash = terrainDependencyHash
-  coverage._cellKeys = cellKeys
-  coverage._worldParts = worldParts
-  coverage._cellPresentation = cellPresentation
-  coverage._prefetchDescriptors = prefetchDescriptors
+  coverage.region = finished.region
+  coverage.origin = finished.origin
+  coverage.terrainDependencyHash = finished.terrainDependencyHash
+  coverage._cellKeys = finished.cellKeys
+  coverage._worldParts = finished.worldParts
+  coverage._cellPresentation = finished.cellPresentation
+  coverage._prefetchDescriptors = finished.prefetchDescriptors
   coverage:queuePrefetch(anchorX, anchorZ)
   task._candidate = {}
+  task._aggregate = nil
   task._result = coverage
   task._ready = true
 end
@@ -631,13 +1015,23 @@ function InitialCoverageTask:advance(maxWorkUnits)
   local ok, driveErr = pcall(function()
     while consumed < maxWorkUnits and not self._ready do
       if self._nextIndex > #self._descriptors then
-        -- Publication is task-owned work: with no budget left the task
-        -- stays pending until a later positive-budget advance funds it.
-        if consumed >= maxWorkUnits then
+        -- The committed cells are staged; the aggregate assembles from them
+        -- through the same resumable construction the recenter candidate
+        -- uses, funded by the caller's remaining units. Publication waits
+        -- until every plate and draw part is complete, and zero progress
+        -- while pending yields instead of spinning.
+        local aggregate = self._aggregate
+        if aggregate == nil then
+          aggregate = beginAggregateStage(self._coverage, self._anchorX, self._anchorZ, self._candidate)
+          self._aggregate = aggregate
+        end
+        local worked = advanceAggregateStage(aggregate, maxWorkUnits - consumed, self._coverage._clock, nil)
+        consumed = consumed + worked
+        if aggregateStageReady(aggregate) then
+          publishInitial(self, finishAggregateStage(self._coverage, aggregate))
+        elseif worked == 0 then
           break
         end
-        publishInitial(self)
-        consumed = consumed + 1
       else
         local descriptor = self._descriptors[self._nextIndex]
         if not self._ensured[self._nextIndex] then
@@ -704,7 +1098,12 @@ function InitialCoverageTask:finish()
     local ok, finishErr = pcall(function()
       while not self._ready do
         if self._nextIndex > #self._descriptors then
-          publishInitial(self)
+          local aggregate = self._aggregate
+          if aggregate == nil then
+            aggregate = beginAggregateStage(self._coverage, self._anchorX, self._anchorZ, self._candidate)
+            self._aggregate = aggregate
+          end
+          publishInitial(self, finishAggregateStage(self._coverage, aggregate))
         else
           local descriptor = self._descriptors[self._nextIndex]
           if not self._ensured[self._nextIndex] then
@@ -759,6 +1158,9 @@ function InitialCoverageTask:release()
     end
   end
   self._candidate = {}
+  -- The aggregate borrows the candidate cells and owns no release of its
+  -- own; dropping it publishes nothing.
+  self._aggregate = nil
 end
 
 -- Begins staged initial committed-cell acquisition around an already
@@ -791,6 +1193,7 @@ function FieldCoverage.begin(options)
     _failed = nil,
     _released = false,
     _transferred = false,
+    _aggregate = nil,
   }, InitialCoverageTask)
 end
 
@@ -815,29 +1218,39 @@ function FieldCoverage:recenter(anchorX, anchorZ)
     return self
   end
   local targetFootprint = self:_descriptorSet(anchorX, anchorZ, 2)
-  local targetCommitted = self:_descriptorSet(anchorX, anchorZ, 1)
-  if self.pendingPrefetch then
-    local pendingKey = self.pendingPrefetch.cellKey
-    if targetCommitted[pendingKey] then
-      -- The pending cell is consumed by the new committed window below.
-    elseif targetFootprint[pendingKey] then
-      -- The pending cell remains owned by the halo prefetch until it completes.
+  -- A staged halo cell that still belongs to the halo stays owned here with its
+  -- partial preparation intact; one that fell out of the footprint (or that the
+  -- new committed window will realize) is released now.
+  local survivingPendings = {}
+  for _, pending in ipairs(self.pendingPrefetches) do
+    if targetFootprint[pending.cellKey] and not self.cells[pending.cellKey] then
+      survivingPendings[#survivingPendings + 1] = pending
     else
-      local pending = self.pendingPrefetch
-      self.pendingPrefetch = nil
       releasePending(pending)
     end
   end
+  self.pendingPrefetches = survivingPendings
+  -- A destination staged ahead of the move commits its already built window
+  -- instead of rebuilding the composite region and draw lists on the frame that
+  -- crosses the boundary.
+  local prepared = self:_takeStagedAggregate(anchorX, anchorZ)
+  if prepared ~= nil then
+    return self:_commitCandidate(prepared, targetFootprint)
+  end
+  self.aggregateFallbackBuilds = self.aggregateFallbackBuilds + 1
   local staged, acquired = {}, {}
   local hadCommittedCells = next(self.cells) ~= nil
+  local stagedPendings = {}
+  for _, stagedPending in ipairs(self.pendingPrefetches) do
+    stagedPendings[stagedPending.cellKey] = stagedPending
+  end
   local candidate
   local ok, err = pcall(function()
-    local pending = self.pendingPrefetch
     for _, position in ipairs(desired(anchorX, anchorZ)) do
       local descriptor = FieldCellCache.find(self.index, self.matrixMemberId, position.x, position.z)
       if descriptor then
         local cellKey = key(position.x, position.z)
-        if not self.cells[cellKey] and not self.prefetched[cellKey] and (not pending or pending.cellKey ~= cellKey) then
+        if not self.cells[cellKey] and not self.prefetched[cellKey] and not stagedPendings[cellKey] then
           if self.derivedAssets then
             self.derivedAssets.ensureCell(descriptor)
           end
@@ -852,10 +1265,17 @@ function FieldCoverage:recenter(anchorX, anchorZ)
         if existing then
           staged[cellKey] = existing
         else
-          local currentPending = self.pendingPrefetch
+          local currentPending = stagedPendings[cellKey]
           local runtime
-          if currentPending and currentPending.cellKey == cellKey then
-            self.pendingPrefetch = nil
+          if currentPending ~= nil then
+            stagedPendings[cellKey] = nil
+            local remaining = {}
+            for _, other in ipairs(self.pendingPrefetches) do
+              if other ~= currentPending then
+                remaining[#remaining + 1] = other
+              end
+            end
+            self.pendingPrefetches = remaining
             runtime = finishPendingSafely(self, currentPending)
           else
             runtime = finishPendingSafely(self, newPending(self, descriptor))
@@ -891,7 +1311,247 @@ function FieldCoverage:recenter(anchorX, anchorZ)
     end
     error(err, 0)
   end
-  candidate = assert(candidate)
+  return self:_commitCandidate(assert(candidate), targetFootprint)
+end
+
+-- The anchor the player is about to enter: the cell of the last known field
+-- position (movement already crossed it), or the neighbor whose boundary the
+-- position is within IMMINENT_BOUNDARY_TILES of. A corner position is near two
+-- boundaries at once, and physical coverage crosses one cardinal edge at a time:
+-- the edge the player is closest to crossing wins, an exact tie follows the
+-- facing intent, and a tie without one keeps one stable axis. A diagonal is
+-- never a crossing. Nil when neither applies, and nil for a focus that no
+-- longer describes the live window, which leaves the ordinary on-demand build
+-- as the only path.
+---@return integer?, integer?
+function FieldCoverage:_imminentAnchor()
+  local focusX, focusZ = self.focusX, self.focusZ
+  if focusX == nil or focusZ == nil or self.anchorX == nil then
+    return nil, nil
+  end
+  local cellX = math.floor(focusX / TILES_PER_CELL)
+  local cellZ = math.floor(focusZ / TILES_PER_CELL)
+  if cellX ~= self.anchorX or cellZ ~= self.anchorZ then
+    return nil, nil
+  end
+  local localX = focusX - cellX * TILES_PER_CELL
+  local localZ = focusZ - cellZ * TILES_PER_CELL
+  -- Tiles between the position and the boundary it would cross, plus the step
+  -- into that neighboring cell. Nil distance when this axis is not near its
+  -- boundary.
+  local function frontier(localCoordinate)
+    if localCoordinate < IMMINENT_BOUNDARY_TILES then
+      return localCoordinate, -1
+    end
+    if localCoordinate > TILES_PER_CELL - IMMINENT_BOUNDARY_TILES then
+      return TILES_PER_CELL - 1 - localCoordinate, 1
+    end
+    return nil, 0
+  end
+  local distanceX, deltaX = frontier(localX)
+  local distanceZ, deltaZ = frontier(localZ)
+  if distanceX == nil and distanceZ == nil then
+    return nil, nil
+  end
+  local predictedX, predictedZ
+  if distanceZ == nil or (distanceX ~= nil and distanceX < distanceZ) then
+    predictedX, predictedZ = cellX + deltaX, cellZ
+  elseif distanceX == nil or distanceZ < distanceX then
+    predictedX, predictedZ = cellX, cellZ + deltaZ
+  else
+    -- Both edges are equally close: facing selects a candidate only when it
+    -- points toward that candidate. Otherwise the stable X-axis fallback still
+    -- chooses one of the two computed near edges.
+    local facingX = self.focusFacing == "east" and 1 or (self.focusFacing == "west" and -1 or 0)
+    local facingZ = self.focusFacing == "south" and 1 or (self.focusFacing == "north" and -1 or 0)
+    if facingX == deltaX and facingX ~= 0 then
+      predictedX, predictedZ = cellX + deltaX, cellZ
+    elseif facingZ == deltaZ and facingZ ~= 0 then
+      predictedX, predictedZ = cellX, cellZ + deltaZ
+    else
+      predictedX, predictedZ = cellX + deltaX, cellZ
+    end
+  end
+  return predictedX, predictedZ
+end
+
+-- Whether a staged window still describes cells this owner holds by identity:
+-- a cell released or replaced since staging invalidates the whole window.
+---@param candidate table<string, unknown>
+---@return boolean
+function FieldCoverage:_stagedAggregateIsLive(candidate)
+  for cellKey, cell in pairs(candidate.cells) do
+    if self.cells[cellKey] ~= cell and self.prefetched[cellKey] ~= cell then
+      return false
+    end
+  end
+  return true
+end
+
+-- The prediction target whose window is still owed, or nil when nothing is
+-- owed: the imminent anchor is known, every cell of its committed set is
+-- already realized, and the crossing has not happened.
+---@return integer?, integer?
+function FieldCoverage:_imminentAggregateTarget()
+  local anchorX, anchorZ = self:_imminentAnchor()
+  if anchorX == nil or anchorZ == nil then
+    return nil, nil
+  end
+  if anchorX == self.anchorX and anchorZ == self.anchorZ then
+    return nil, nil
+  end
+  -- A target without its own generated cell cannot be assembled: no window is
+  -- owed at the matrix edge even when the frontier is otherwise realized.
+  if FieldCellCache.find(self.index, self.matrixMemberId, anchorX, anchorZ) == nil then
+    return nil, nil
+  end
+  for _, position in ipairs(desired(anchorX, anchorZ)) do
+    if FieldCellCache.find(self.index, self.matrixMemberId, position.x, position.z) ~= nil then
+      local cellKey = key(position.x, position.z)
+      if self.cells[cellKey] == nil and self.prefetched[cellKey] == nil then
+        return nil, nil
+      end
+    end
+  end
+  return anchorX, anchorZ
+end
+
+-- Whether one prediction-derived window is still owed under the same staging
+-- budget as the halo cells: the imminent target is resolvable and no live
+-- candidate already describes exactly that target. A stale candidate for a
+-- different target is not satisfied work -- the frontier moved.
+---@return boolean
+function FieldCoverage:predictedWindowPending()
+  local anchorX, anchorZ = self:_imminentAggregateTarget()
+  if anchorX == nil or anchorZ == nil then
+    return false
+  end
+  local cached = self._stagedAggregate
+  local stage = self._aggregateStage
+  local cachedMatches = cached ~= nil
+    and self:_stagedAggregateIsLive(cached)
+    and cached.anchorX == anchorX
+    and cached.anchorZ == anchorZ
+  if cachedMatches then
+    return false
+  end
+  if stage ~= nil and self:_stagedAggregateIsLive(stage) and stage.anchorX == anchorX and stage.anchorZ == anchorZ then
+    return not aggregateStageReady(stage)
+  end
+  return true
+end
+
+-- Build, and keep, the destination window for the imminent anchor when every
+-- cell of its committed set is already realized. This is the same construction
+-- the crossing frame would otherwise run, spread over frames: a bounded slice
+-- copies region plates and translates draw parts, and the finished window is
+-- published only when every piece is complete. A stage for a superseded frontier
+-- is dropped, whether or not it became invalid: keeping it would leave the build
+-- optimizing the window the player already turned away from. Returns whether this
+-- call advanced any assembly.
+---@return boolean
+function FieldCoverage:_stageImminentAggregate()
+  local anchorX, anchorZ = self:_imminentAggregateTarget()
+  local stage = self._aggregateStage
+  if stage ~= nil then
+    if not self:_stagedAggregateIsLive(stage) or stage.anchorX ~= anchorX or stage.anchorZ ~= anchorZ then
+      self._aggregateStage = nil
+      stage = nil
+    end
+  end
+  local cached = self._stagedAggregate
+  if cached ~= nil then
+    local live = self:_stagedAggregateIsLive(cached)
+    local owed = anchorX ~= nil and anchorZ ~= nil and cached.anchorX == anchorX and cached.anchorZ == anchorZ
+    if not live or not owed then
+      self._stagedAggregate = nil
+      cached = nil
+    end
+  end
+  if anchorX == nil or anchorZ == nil or cached ~= nil then
+    return false
+  end
+  local started = self._clock()
+  if stage == nil then
+    local staged = {}
+    for _, position in ipairs(desired(anchorX, anchorZ)) do
+      local descriptor = FieldCellCache.find(self.index, self.matrixMemberId, position.x, position.z)
+      if descriptor then
+        local cellKey = key(position.x, position.z)
+        local cell = self.cells[cellKey] or self.prefetched[cellKey]
+        if cell == nil then
+          return false
+        end
+        staged[cellKey] = cell
+      end
+    end
+    if staged[key(anchorX, anchorZ)] == nil then
+      return false
+    end
+    stage = beginAggregateStage(self, anchorX, anchorZ, staged)
+    self._aggregateStage = stage
+  end
+  local deadline = started + AGGREGATE_ASSEMBLY_SECONDS
+  local consumed = advanceAggregateStage(stage, AGGREGATE_ASSEMBLY_MAX_UNITS, self._clock, deadline)
+  if aggregateStageReady(stage) then
+    self._aggregateStage = nil
+    self._stagedAggregate = finishAggregateStage(self, stage)
+  end
+  return consumed > 0
+end
+
+-- Take the staged window for exactly this anchor, if it is still valid. A
+-- matching partial stage is finished through the same resumable path; work
+-- already copied before the crossing is never repeated.
+---@param anchorX integer
+---@param anchorZ integer
+---@return table<string, unknown>?
+function FieldCoverage:_takeStagedAggregate(anchorX, anchorZ)
+  local cached = self._stagedAggregate
+  local stage = self._aggregateStage
+  if cached ~= nil and (cached.anchorX ~= anchorX or cached.anchorZ ~= anchorZ) then
+    self._stagedAggregate = nil
+    cached = nil
+  end
+  if stage ~= nil and (stage.anchorX ~= anchorX or stage.anchorZ ~= anchorZ) then
+    self._aggregateStage = nil
+    stage = nil
+  end
+  if stage ~= nil then
+    self._aggregateStage = nil
+    self._stagedAggregate = nil
+    if self:_stagedAggregateIsLive(stage) then
+      self.aggregateStageResumes = self.aggregateStageResumes + 1
+      return finishAggregateStage(self, stage)
+    end
+    return nil
+  end
+  if cached == nil or not self:_stagedAggregateIsLive(cached) then
+    self._stagedAggregate = nil
+    return nil
+  end
+  self._stagedAggregate = nil
+  return cached
+end
+
+-- Publish one built candidate window as the committed world: adopt its
+-- aggregates, keep the cells still inside the new footprint for the halo, and
+-- release the rest. Both the on-demand build and a staged destination commit
+-- through this one path, so a staged window is indistinguishable once committed.
+---@param candidate table<string, unknown> built window
+---@param targetFootprint table<string, boolean> radius-2 descriptor set of the anchor
+---@return FieldCoverage
+function FieldCoverage:_commitCandidate(candidate, targetFootprint)
+  -- Refresh before publication so malformed live presentation cannot leave a
+  -- half-replaced committed window. The candidate owns this scratch.
+  refreshDynamicParts(
+    candidate.cellKeys,
+    candidate.cells,
+    candidate.origin,
+    candidate.worldParts,
+    candidate.cellPresentation,
+    {}
+  )
   local old = {}
   for cellKey, cell in pairs(self.cells) do
     old[cellKey] = cell
@@ -909,9 +1569,10 @@ function FieldCoverage:recenter(anchorX, anchorZ)
   self._worldParts = candidate.worldParts
   self._cellPresentation = candidate.cellPresentation
   self._prefetchDescriptors = candidate.prefetchDescriptors
-  local newFootprint = targetFootprint
+  self._stagedAggregate = nil
+  self._aggregateStage = nil
   for cellKey, cell in pairs(old) do
-    if not self.cells[cellKey] and newFootprint[cellKey] then
+    if not self.cells[cellKey] and targetFootprint[cellKey] then
       self.prefetched[cellKey] = cell
     elseif not self.cells[cellKey] and cell.release then
       cell:release()
@@ -1025,9 +1686,100 @@ function FieldCoverage:prefetchDescriptorsView()
   return self._prefetchDescriptors
 end
 
+-- Background staging still owes work when a halo cell is queued or pending, or
+-- when the imminent window is still to be assembled. A completed halo is not a
+-- finished frontier: the cell across the boundary may become imminent later
+-- without any new halo work, and that window is exactly what the crossing frame
+-- would otherwise build synchronously.
 ---@return boolean
 function FieldCoverage:hasPrefetchWork()
-  return self.pendingPrefetch ~= nil or #self.prefetchQueue > 0
+  return #self.pendingPrefetches > 0 or #self.prefetchQueue > 0 or self:predictedWindowPending()
+end
+
+---@return integer staged halo cells awaiting publication
+function FieldCoverage:stagedCellCount()
+  return #self.pendingPrefetches
+end
+
+-- The player's field position drives halo ordering: the distance from the actual
+-- position to each halo cell (not the anchor's cell distance) is what makes the
+-- imminent frontier -- the cell on the other side of the boundary the player is
+-- walking toward -- arrive before the cells behind them. A new focus re-orders
+-- the still-queued cells immediately, because waiting for the next full queue
+-- pass would keep the previous position's order for the whole walk across a
+-- cell. The halo is a handful of cells, so this is a bounded insertion sort.
+-- The facing intent rides along for the one decision distance cannot make: which
+-- cardinal edge an equally-near corner crossing takes.
+---@param fieldX number
+---@param fieldZ number
+---@param facing string?
+function FieldCoverage:setPrefetchFocus(fieldX, fieldZ, facing)
+  assert(type(fieldX) == "number" and type(fieldZ) == "number", "prefetch focus requires a field position")
+  if self.focusX == fieldX and self.focusZ == fieldZ and self.focusFacing == facing then
+    return
+  end
+  self.focusX, self.focusZ, self.focusFacing = fieldX, fieldZ, facing
+  if #self.prefetchQueue > 1 then
+    self.prefetchQueue = self:_orderPrefetch(self.prefetchQueue)
+  end
+end
+
+-- Squared distance in cell units from the focus position to the covered tiles of
+-- one halo cell. Measuring to the cell's own tiles instead of its top-left
+-- corner is what makes the strip across the boundary the player is walking
+-- toward -- already a fraction of a cell away -- the nearest frontier rather
+-- than an arbitrarily early corner. Nil without a focus, which keeps the
+-- generated halo order.
+---@param descriptor table<string, unknown>
+---@return number?
+function FieldCoverage:_prefetchScore(descriptor)
+  if self.focusX == nil or self.focusZ == nil then
+    return nil
+  end
+  local focusCellX = self.focusX / TILES_PER_CELL
+  local focusCellZ = self.focusZ / TILES_PER_CELL
+  local cellX = assert(descriptor.x)
+  local cellZ = assert(descriptor.z)
+  local nearestX = math.max(cellX, math.min(focusCellX, cellX + 1))
+  local nearestZ = math.max(cellZ, math.min(focusCellZ, cellZ + 1))
+  local dx = focusCellX - nearestX
+  local dz = focusCellZ - nearestZ
+  return dx * dx + dz * dz
+end
+
+-- Order the halo nearest-first around the focus position, keeping the canonical
+-- cell order as the deterministic tie-break. The halo is a handful of cells, so
+-- this is a bounded insertion sort, never a corpus-wide sort.
+---@param descriptors table[]
+---@return table[]
+function FieldCoverage:_orderPrefetch(descriptors)
+  if self.focusX == nil then
+    return descriptors
+  end
+  local scored = {}
+  for index, descriptor in ipairs(descriptors) do
+    scored[#scored + 1] = { descriptor = descriptor, score = self:_prefetchScore(descriptor), order = index }
+  end
+  for left = 2, #scored do
+    local candidate = scored[left]
+    local position = left
+    while position > 1 do
+      local previous = scored[position - 1]
+      local closer = candidate.score < previous.score
+        or (candidate.score == previous.score and candidate.order < previous.order)
+      if not closer then
+        break
+      end
+      scored[position] = previous
+      position = position - 1
+    end
+    scored[position] = candidate
+  end
+  local ordered = {}
+  for index, entry in ipairs(scored) do
+    ordered[index] = entry.descriptor
+  end
+  return ordered
 end
 
 ---@param anchorX integer?
@@ -1038,21 +1790,23 @@ function FieldCoverage:queuePrefetch(anchorX, anchorZ)
   assert(anchorX and anchorZ, "coverage anchor is required before prefetching")
   local committed = self:_descriptorSet(anchorX, anchorZ, 1)
   local required = self:_descriptorSet(anchorX, anchorZ, 2)
-  if self.pendingPrefetch and not required[self.pendingPrefetch.cellKey] then
-    local pending = self.pendingPrefetch
-    self.pendingPrefetch = nil
-    releasePending(pending)
+  local staged = {}
+  local surviving = {}
+  for _, pending in ipairs(self.pendingPrefetches) do
+    if required[pending.cellKey] then
+      staged[pending.cellKey] = true
+      surviving[#surviving + 1] = pending
+    else
+      releasePending(pending)
+    end
   end
-  local queued = {}
+  self.pendingPrefetches = surviving
   local descriptors = anchorX == self.anchorX and anchorZ == self.anchorZ and self._prefetchDescriptors
     or descriptorsAtAnchor(self, anchorX, anchorZ)
-  for _, descriptor in ipairs(descriptors) do
+  local queued = {}
+  for _, descriptor in ipairs(self:_orderPrefetch(descriptors)) do
     local cellKey = key(descriptor.x, descriptor.z)
-    if
-      not committed[cellKey]
-      and not self.prefetched[cellKey]
-      and (not self.pendingPrefetch or self.pendingPrefetch.cellKey ~= cellKey)
-    then
+    if not committed[cellKey] and not self.prefetched[cellKey] and not staged[cellKey] then
       if self.derivedAssets then
         self.derivedAssets.requestCell(descriptor, "near")
       end
@@ -1064,39 +1818,64 @@ function FieldCoverage:queuePrefetch(anchorX, anchorZ)
   return self
 end
 
+-- Stage the next halo cells the preparation worker can take, skipping cells
+-- whose generated assets are still compiling instead of blocking the whole
+-- pass behind them. Staging stops once the bounded staged set is full.
+function FieldCoverage:_admitPendingPrefetches()
+  local index = 1
+  while #self.pendingPrefetches < self.prefetchStageLimit and index <= #self.prefetchQueue do
+    local descriptor = self.prefetchQueue[index]
+    local cellKey = key(assert(descriptor.x), assert(descriptor.z))
+    if self.cells[cellKey] ~= nil or self.prefetched[cellKey] ~= nil then
+      table.remove(self.prefetchQueue, index)
+    elseif self.derivedAssets and not self.derivedAssets.requestCell(descriptor, "near") then
+      index = index + 1
+    else
+      table.remove(self.prefetchQueue, index)
+      self.pendingPrefetches[#self.pendingPrefetches + 1] = newPending(self, descriptor)
+    end
+  end
+end
+
+-- Advance the staged halo cells within the caller's frame budget. A staged cell
+-- whose preparation worker is still busy consumes no units, so the pass moves on
+-- to the next staged cell instead of waiting at one cell's head; the real
+-- blocking fallback stays exclusive to an actual boundary commit.
 ---@param maxWorkUnits integer
 ---@return integer
 function FieldCoverage:updatePrefetch(maxWorkUnits)
   assert(not self.released, "coverage is released")
   assert(type(maxWorkUnits) == "number" and maxWorkUnits >= 0 and maxWorkUnits % 1 == 0)
   local consumed = 0
-  while consumed < maxWorkUnits do
-    if not self.pendingPrefetch then
-      local descriptor = table.remove(self.prefetchQueue, 1)
-      if not descriptor then
-        break
-      end
-      if self.derivedAssets and not self.derivedAssets.requestCell(descriptor, "near") then
-        table.insert(self.prefetchQueue, 1, descriptor)
-        break
-      end
-      self.pendingPrefetch = newPending(self, descriptor)
-    end
-    local pending = assert(self.pendingPrefetch)
+  self:_admitPendingPrefetches()
+  local index = 1
+  while consumed < maxWorkUnits and index <= #self.pendingPrefetches do
+    local pending = self.pendingPrefetches[index]
     local ok, work = pcall(advancePending, self, pending, maxWorkUnits - consumed)
     if not ok then
-      self.pendingPrefetch = nil
+      table.remove(self.pendingPrefetches, index)
       releasePending(pending)
       self.prefetchError = work
-      break
+      return consumed
     end
     consumed = consumed + assert(work)
     if pending.complete then
       self.prefetched[pending.cellKey] = assert(pending.runtime)
-      self.pendingPrefetch = nil
+      table.remove(self.pendingPrefetches, index)
+      self:_admitPendingPrefetches()
     elseif work == 0 then
-      break
+      -- Waiting on the shared worker: give the next staged cell the budget.
+      index = index + 1
     end
+  end
+  -- The imminent window's assembly is a separate, measured resource: the halo
+  -- steps above are indivisible reads and realizations, while the window copies
+  -- region plates and translates draw lists. It runs in time-bounded slices so
+  -- the prediction fills in across frames, and it holds one of the caller's
+  -- steps because it does occupy the frame. A frame with no budget left defers
+  -- the slice rather than assembling a whole region and draw list unbudgeted.
+  if consumed < maxWorkUnits and self:_stageImminentAggregate() then
+    consumed = consumed + 1
   end
   ---@cast consumed integer
   return consumed
@@ -1117,6 +1896,10 @@ function FieldCoverage:status()
     prefetched[#prefetched + 1] = cellKey
   end
   table.sort(prefetched)
+  local stagedKeys = {}
+  for _, pending in ipairs(self.pendingPrefetches) do
+    stagedKeys[#stagedKeys + 1] = pending.cellKey
+  end
   return {
     matrixMemberId = self.matrixMemberId,
     anchorX = self.anchorX,
@@ -1126,9 +1909,12 @@ function FieldCoverage:status()
     committedCount = #resident,
     readyPrefetchCount = #prefetched,
     queuedPrefetchCount = #self.prefetchQueue,
-    pendingPrefetchCellKey = self.pendingPrefetch and self.pendingPrefetch.cellKey or nil,
+    pendingPrefetchCellKey = self.pendingPrefetches[1] and self.pendingPrefetches[1].cellKey or nil,
+    stagedCellKeys = stagedKeys,
     prefetchedCellKeys = prefetched,
     synchronousPhysicalFallbackLoads = self.synchronousPhysicalFallbackLoads,
+    aggregateStageResumes = self.aggregateStageResumes,
+    aggregateFallbackBuilds = self.aggregateFallbackBuilds,
     prefetchError = self.prefetchError,
     terrainDependencyHash = self.terrainDependencyHash,
     physicalOrigin = { x = self.origin.x, y = self.origin.y, z = self.origin.z },
@@ -1285,47 +2071,14 @@ function FieldCoverage:updateAnimated()
       cell.mapProps:updateFixed()
     end
   end
-  local dynamicParts = self._dynamicPartScratch
-  for index = #dynamicParts, 1, -1 do
-    dynamicParts[index] = nil
-  end
-  for index, cellKey in ipairs(self._cellKeys) do
-    local cell = assert(self.cells[cellKey])
-    local firstDynamic = #dynamicParts + 1
-    appendDynamicParts(cell.presentation, cell, self.origin, dynamicParts)
-    self._cellPresentation[index].stagedDynamicCount = #dynamicParts - firstDynamic + 1
-  end
-  local countChanged = false
-  for _, cellPresentation in ipairs(self._cellPresentation) do
-    if cellPresentation.stagedDynamicCount ~= cellPresentation.dynamicCount then
-      countChanged = true
-      break
-    end
-  end
-  local worldParts = self._worldParts
-  local previousLength = #worldParts
-  local slot = 1
-  local dynamicIndex = 1
-  for _, cellPresentation in ipairs(self._cellPresentation) do
-    for _, part in ipairs(cellPresentation.staticParts) do
-      if countChanged then
-        worldParts[slot] = part
-      end
-      slot = slot + 1
-    end
-    for _ = 1, cellPresentation.stagedDynamicCount do
-      worldParts[slot] = dynamicParts[dynamicIndex]
-      dynamicIndex = dynamicIndex + 1
-      slot = slot + 1
-    end
-    cellPresentation.dynamicCount = cellPresentation.stagedDynamicCount
-  end
-  for index = slot, previousLength do
-    worldParts[index] = nil
-  end
-  for index = #dynamicParts, 1, -1 do
-    dynamicParts[index] = nil
-  end
+  refreshDynamicParts(
+    self._cellKeys,
+    self.cells,
+    self.origin,
+    self._worldParts,
+    self._cellPresentation,
+    self._dynamicPartScratch
+  )
 end
 
 -- Read-only generated-cache lookup used by route planning before a committed
@@ -1496,11 +2249,12 @@ function FieldCoverage:release()
     return
   end
   self.released = true
-  if self.pendingPrefetch then
-    local pending = self.pendingPrefetch
-    self.pendingPrefetch = nil
+  for _, pending in ipairs(self.pendingPrefetches) do
     releasePending(pending)
   end
+  self.pendingPrefetches = {}
+  self._stagedAggregate = nil
+  self._aggregateStage = nil
   for _, cell in pairs(self.cells) do
     if cell.release then
       cell:release()

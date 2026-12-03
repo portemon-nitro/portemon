@@ -12,6 +12,7 @@
 -- strip is a typed error and a quad failure after the image was created
 -- releases the acquired image before rethrowing.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Errors = require("libs.errors.src.Errors")
 local FieldErrors = require("libs.hgss.src.field.FieldErrors")
 local ImageSampling = require("libs.nds.src.love.ImageSampling")
@@ -239,8 +240,8 @@ function FieldWindowRenderer.new(opts)
       self._frameBytes = frameData
       return
     end
-    local imageData = love.image.newImageData(love.filesystem.newFileData(frameData, frameImagePath))
-    self._frameImage = graphics.newImage(imageData)
+    local image = ImageDerivative.imageFromBytes(frameData, frameImagePath, graphics)
+    self._frameImage = image
     self._frameImage:setFilter("nearest", "nearest")
     self._frameBytes = frameData
   end)
@@ -263,10 +264,17 @@ local function ensureKeyed(self)
   local frameBytes = assert(self._frameBytes, "the window renderer owns no retained frame bytes")
   local manifest = assert(self._manifest, "the window renderer owns no manifest")
   local asset = assert(manifest.assets[FieldUiAssetCache.ASSET.DIALOGUE_FRAME_TILES])
-  local keyedData = love.image.newImageData(love.filesystem.newFileData(frameBytes, assert(asset.image)))
-  FieldWindowRenderer.keyApplicationCopy(keyedData, assert(manifest.dialogueFrames))
   local graphics = assert(self._graphics, "the window renderer owns no graphics")
-  local keyedImage = graphics.newImage(keyedData)
+  local keyedData = ImageDerivative.imageDataFromBytes(frameBytes, assert(asset.image))
+  local keyedImage
+  local ok, err = pcall(function()
+    FieldWindowRenderer.keyApplicationCopy(keyedData, assert(manifest.dialogueFrames))
+    keyedImage = graphics.newImage(keyedData)
+  end)
+  keyedData:release()
+  if not ok then
+    error(err, 0)
+  end
   keyedImage:setFilter("nearest", "nearest")
   self._applicationFrameImage = keyedImage
 end

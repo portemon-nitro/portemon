@@ -151,7 +151,7 @@ local function countKeyedBackgrounds(state)
     local variants = {}
     for count = 0, 6 do
       variants[count] =
-        imageRef("assets/generated/bag/background-" .. state .. "-" .. pocket .. "-count-" .. count .. ".png")
+        imageRef("assets/generated/bag/background-" .. state .. "-" .. pocket .. "-count-" .. count .. ".g4im")
     end
     pockets[pocket] = variants
   end
@@ -168,11 +168,11 @@ local function backgrounds()
     local counts = {}
     for count = 0, 6 do
       local origins = {
-        none = imageRef("assets/generated/bag/background-move-" .. pocket .. "-count-" .. count .. "-origin-none.png"),
+        none = imageRef("assets/generated/bag/background-move-" .. pocket .. "-count-" .. count .. "-origin-none.g4im"),
       }
       for _, origin in ipairs({ "0", "1", "2", "3", "4", "5" }) do
         origins[origin] = imageRef(
-          "assets/generated/bag/background-move-" .. pocket .. "-count-" .. count .. "-origin-" .. origin .. ".png"
+          "assets/generated/bag/background-move-" .. pocket .. "-count-" .. count .. "-origin-" .. origin .. ".g4im"
         )
       end
       counts[count] = origins
@@ -185,7 +185,7 @@ local function backgrounds()
     local variants = {}
     for count = 0, 6 do
       variants[#variants + 1] =
-        imageRef("assets/generated/bag/background-browse-" .. pocket .. "-count-" .. count .. ".png")
+        imageRef("assets/generated/bag/background-browse-" .. pocket .. "-count-" .. count .. ".g4im")
     end
     browse[pocket] = variants
   end
@@ -217,13 +217,13 @@ local function layeredBackgrounds()
     local rows = {}
     for row = 0, 2 do
       rows[#rows + 1] = {
-        image = "assets/generated/bag/background-browse-row-" .. pocket .. "-" .. row .. ".png",
+        image = "assets/generated/bag/background-browse-row-" .. pocket .. "-" .. row .. ".g4im",
         width = 124,
         height = 38,
       }
     end
     browse[pocket] = {
-      base = imageRef("assets/generated/bag/background-browse-base-" .. pocket .. ".png"),
+      base = imageRef("assets/generated/bag/background-browse-base-" .. pocket .. ".g4im"),
       rows = rows,
     }
   end
@@ -233,15 +233,14 @@ local function layeredBackgrounds()
   for _, state in ipairs({ "action", "quantity" }) do
     local pockets = {}
     for _, pocket in ipairs(POCKETS) do
-      pockets[pocket] =
-        imageRef("assets/generated/bag/background-" .. state .. "-overlay-" .. pocket .. ".png")
+      pockets[pocket] = imageRef("assets/generated/bag/background-" .. state .. "-overlay-" .. pocket .. ".g4im")
     end
     overlays[state] = pockets
   end
   do
     local pockets = {}
     for _, pocket in ipairs(POCKETS) do
-      pockets[pocket] = imageRef("assets/generated/bag/background-sale-quantity-" .. pocket .. ".png")
+      pockets[pocket] = imageRef("assets/generated/bag/background-sale-quantity-" .. pocket .. ".g4im")
     end
     overlays.sale = pockets
   end
@@ -252,7 +251,7 @@ local function layeredBackgrounds()
   for _, pocket in ipairs(POCKETS) do
     local counts = {}
     for count = 0, 4 do
-      counts[count] = imageRef("assets/generated/bag/background-move-" .. pocket .. "-count-" .. count .. ".png")
+      counts[count] = imageRef("assets/generated/bag/background-move-" .. pocket .. "-count-" .. count .. ".g4im")
     end
     counts[5] = counts[0]
     counts[6] = counts[0]
@@ -260,7 +259,7 @@ local function layeredBackgrounds()
   end
   out.move = move
   local function markerImage(pocket, band)
-    return { image = "assets/generated/bag/move-marker-" .. pocket .. "-" .. band .. ".png", width = 128, height = 48 }
+    return { image = "assets/generated/bag/move-marker-" .. pocket .. "-" .. band .. ".g4im", width = 128, height = 48 }
   end
   local images = {}
   for _, pocket in ipairs(POCKETS) do
@@ -328,12 +327,12 @@ local function validManifest()
     logicalSize = { width = 256, height = 192 },
     hero = {
       background = {
-        male = imageRef("assets/generated/bag/hero-backdrop-male.png"),
-        female = imageRef("assets/generated/bag/hero-backdrop-female.png"),
+        male = imageRef("assets/generated/bag/hero-backdrop-male.g4im"),
+        female = imageRef("assets/generated/bag/hero-backdrop-female.g4im"),
       },
       description = {
         frame = {
-          image = "assets/generated/bag/description-frame.png",
+          image = "assets/generated/bag/description-frame.g4im",
           rect = rect(0, 144, 256, 48),
         },
         textRect = rect(20, 144, 228, 40),
@@ -382,22 +381,22 @@ local function validManifest()
       pocketTabs = {
         rects = tabs(),
         normal = {
-          visualRef("assets/generated/bag/tab-normal-1.png"),
-          visualRef("assets/generated/bag/tab-normal-2.png"),
-          visualRef("assets/generated/bag/tab-normal-3.png"),
-          visualRef("assets/generated/bag/tab-normal-4.png"),
-          visualRef("assets/generated/bag/tab-normal-5.png"),
-          visualRef("assets/generated/bag/tab-normal-6.png"),
-          visualRef("assets/generated/bag/tab-normal-7.png"),
-          visualRef("assets/generated/bag/tab-normal-8.png"),
+          visualRef("assets/generated/bag/tab-normal-1.g4im"),
+          visualRef("assets/generated/bag/tab-normal-2.g4im"),
+          visualRef("assets/generated/bag/tab-normal-3.g4im"),
+          visualRef("assets/generated/bag/tab-normal-4.g4im"),
+          visualRef("assets/generated/bag/tab-normal-5.g4im"),
+          visualRef("assets/generated/bag/tab-normal-6.g4im"),
+          visualRef("assets/generated/bag/tab-normal-7.g4im"),
+          visualRef("assets/generated/bag/tab-normal-8.g4im"),
         },
-        highlight = visualRef("assets/generated/bag/tab-highlight-frame-1.png"),
+        highlight = visualRef("assets/generated/bag/tab-highlight-frame-1.g4im"),
       },
       itemSlots = {
         slots = slots(),
         registration = {
-          slot1 = markerImage("assets/generated/bag/registration-slot-1.png"),
-          slot2 = markerImage("assets/generated/bag/registration-slot-2.png"),
+          slot1 = markerImage("assets/generated/bag/registration-slot-1.g4im"),
+          slot2 = markerImage("assets/generated/bag/registration-slot-2.g4im"),
           offset = { x = 0, y = 16 },
         },
       },
@@ -406,7 +405,7 @@ local function validManifest()
       text = semanticText(),
       overlays = {
         actionMenu = {
-          face = visualRef("assets/generated/bag/action-face.png"),
+          face = visualRef("assets/generated/bag/action-face.g4im"),
           slots = {
             { center = { x = 48, y = 144 }, textRect = rect(8, 136, 80, 16), hitRect = rect(0, 128, 94, 32) },
             { center = { x = 144, y = 144 }, textRect = rect(104, 136, 80, 16), hitRect = rect(96, 128, 96, 32) },
@@ -426,23 +425,23 @@ local function validManifest()
           },
           visuals = {
             increment = {
-              normal = visualRef("assets/generated/bag/quantity-increment-normal.png"),
-              pressed = visualRef("assets/generated/bag/quantity-increment-pressed.png"),
+              normal = visualRef("assets/generated/bag/quantity-increment-normal.g4im"),
+              pressed = visualRef("assets/generated/bag/quantity-increment-pressed.g4im"),
             },
             decrement = {
-              normal = visualRef("assets/generated/bag/quantity-decrement-normal.png"),
-              pressed = visualRef("assets/generated/bag/quantity-decrement-pressed.png"),
+              normal = visualRef("assets/generated/bag/quantity-decrement-normal.g4im"),
+              pressed = visualRef("assets/generated/bag/quantity-decrement-pressed.g4im"),
             },
           },
           pressTicks = 2,
           confirm = {
-            visual = visualRef("assets/generated/bag/quantity-confirm.png"),
+            visual = visualRef("assets/generated/bag/quantity-confirm.g4im"),
             center = { x = 136, y = 176 },
             hitRect = rect(96, 168, 78, 24),
             labelAt = { x = 117, y = 168 },
           },
           cancel = {
-            visual = visualRef("assets/generated/bag/quantity-cancel.png"),
+            visual = visualRef("assets/generated/bag/quantity-cancel.g4im"),
             center = { x = 224, y = 176 },
             labelAt = { x = 197, y = 168 },
           },
@@ -502,7 +501,7 @@ local function framingByGender()
 end
 
 local function stripVisual(pocket)
-  return { image = "assets/generated/bag/tabs-" .. pocket .. ".png", width = 256, height = 32 }
+  return { image = "assets/generated/bag/tabs-" .. pocket .. ".g4im", width = 256, height = 32 }
 end
 
 local function retailEdgeColors()
@@ -532,13 +531,13 @@ local function salePresentation()
       { delta = -1, role = "decrement", center = { x = 168, y = 152 }, hitRect = rect(152, 136, 32, 24) },
     },
     confirm = {
-      visual = visualRef("assets/generated/bag/quantity-confirm.png"),
+      visual = visualRef("assets/generated/bag/quantity-confirm.g4im"),
       center = { x = 136, y = 176 },
       hitRect = rect(96, 168, 78, 24),
       labelAt = { x = 117, y = 168 },
     },
     cancel = {
-      visual = visualRef("assets/generated/bag/quantity-cancel.png"),
+      visual = visualRef("assets/generated/bag/quantity-cancel.g4im"),
       center = { x = 224, y = 176 },
       hitRect = rect(178, 168, 78, 24),
       labelAt = { x = 197, y = 168 },
@@ -610,26 +609,26 @@ local function validFocusManifest()
   manifest.interactive.feedback = {
     totalTicks = 4,
     actionFace = {
-      normal = visualRef("assets/generated/bag/action-face.png"),
-      selected = visualRef("assets/generated/bag/action-face-selected.png"),
+      normal = visualRef("assets/generated/bag/action-face.g4im"),
+      selected = visualRef("assets/generated/bag/action-face-selected.g4im"),
     },
     cancelFace = {
-      normal = visualRef("assets/generated/bag/cancel-face-selected-base.png"),
-      selected = visualRef("assets/generated/bag/cancel-face-selected.png"),
+      normal = visualRef("assets/generated/bag/cancel-face-selected-base.g4im"),
+      selected = visualRef("assets/generated/bag/cancel-face-selected.g4im"),
     },
     quantityConfirm = {
-      normal = visualRef("assets/generated/bag/quantity-confirm.png"),
-      selected = visualRef("assets/generated/bag/quantity-confirm-selected.png"),
+      normal = visualRef("assets/generated/bag/quantity-confirm.g4im"),
+      selected = visualRef("assets/generated/bag/quantity-confirm-selected.g4im"),
     },
     quantityCancel = {
-      normal = visualRef("assets/generated/bag/quantity-cancel.png"),
-      selected = visualRef("assets/generated/bag/quantity-cancel-selected.png"),
+      normal = visualRef("assets/generated/bag/quantity-cancel.g4im"),
+      selected = visualRef("assets/generated/bag/quantity-cancel-selected.g4im"),
     },
   }
   local function moveClip(name, total)
     return {
       frames = {
-        { image = "assets/generated/bag/" .. name .. "-0.png", width = 32, height = 32, durationTicks = total },
+        { image = "assets/generated/bag/" .. name .. "-0.g4im", width = 32, height = 32, durationTicks = total },
       },
       playback = "once",
       totalTicks = total,
@@ -638,8 +637,8 @@ local function validFocusManifest()
   manifest.interactive.moveTransition =
     { unchanged = moveClip("move-unchanged", 2), changed = moveClip("move-changed", 3) }
   manifest.interactive.moveCursor = {
-    original = visualRef("assets/generated/bag/move-cursor-original.png"),
-    candidate = visualRef("assets/generated/bag/move-cursor-candidate.png"),
+    original = visualRef("assets/generated/bag/move-cursor-original.g4im"),
+    candidate = visualRef("assets/generated/bag/move-cursor-candidate.g4im"),
   }
   manifest.interactive.text.tossResult = {
     segments = {
@@ -659,14 +658,14 @@ local function validFocusManifest()
   }
   manifest.interactive.selectionEntry = {
     frames = {
-      { image = "assets/generated/bag/selection-entry-0.png", width = 96, height = 40, durationTicks = 2 },
-      { image = "assets/generated/bag/selection-entry-1.png", width = 96, height = 40, durationTicks = 3 },
+      { image = "assets/generated/bag/selection-entry-0.g4im", width = 96, height = 40, durationTicks = 2 },
+      { image = "assets/generated/bag/selection-entry-1.g4im", width = 96, height = 40, durationTicks = 3 },
     },
     playback = "once",
     totalTicks = 5,
   }
   manifest.hero.moveSummary = {
-    background = imageRef("assets/generated/bag/hero-move-summary.png"),
+    background = imageRef("assets/generated/bag/hero-move-summary.g4im"),
     labels = {
       type = "TYPE",
       pp = "PP",
@@ -710,10 +709,10 @@ local function validFocusManifest()
   }
   local targets = focusTargets()
   manifest.interactive.focus = {
-    tabs = { visual = focusVisual("assets/generated/bag/focus-tabs.png"), targets = targets.tabs },
-    items = { visual = focusVisual("assets/generated/bag/focus-items.png"), targets = targets.items },
-    cancel = { visual = focusVisual("assets/generated/bag/focus-cancel.png"), target = targets.cancel },
-    actions = { visual = focusVisual("assets/generated/bag/focus-actions.png"), targets = targets.actions },
+    tabs = { visual = focusVisual("assets/generated/bag/focus-tabs.g4im"), targets = targets.tabs },
+    items = { visual = focusVisual("assets/generated/bag/focus-items.g4im"), targets = targets.items },
+    cancel = { visual = focusVisual("assets/generated/bag/focus-cancel.g4im"), target = targets.cancel },
+    actions = { visual = focusVisual("assets/generated/bag/focus-actions.g4im"), targets = targets.actions },
   }
   return manifest
 end
@@ -787,7 +786,7 @@ function T.schema_rejects_source_identities_in_the_runtime_manifest()
   Assert.isFalse(BagAssetSchema.isValidManifest(manifest), "a member identity must fail")
   manifest = validFocusManifest()
   manifest.interactive.backgrounds.browse = {
-    image = "assets/generated/bag/list-slots.png",
+    image = "assets/generated/bag/list-slots.g4im",
     width = 256,
     height = 192,
     narcId = 15,
@@ -806,7 +805,7 @@ function T.cache_reports_ready_only_with_every_referenced_file()
   cacheFs:writeLua(BagCache.provenancePath(), { cacheFormat = BagCache.FORMAT, schema = BagCache.SCHEMA })
   cacheFs:write(BagCache.markerPath(), marker)
   Assert.isTrue(BagCache.isReady(cacheFs, marker))
-  cacheFs:remove("assets/generated/bag/tabs-mail.png")
+  cacheFs:remove("assets/generated/bag/tabs-mail.g4im")
   Assert.isFalse(BagCache.isReady(cacheFs, marker), "a missing tab image is not ready")
 end
 
@@ -862,10 +861,10 @@ function T.cache_reports_not_ready_without_the_quantity_cancel_visuals()
   cacheFs:writeLua(BagCache.provenancePath(), { cacheFormat = BagCache.FORMAT, schema = BagCache.SCHEMA })
   cacheFs:write(BagCache.markerPath(), marker)
   Assert.isTrue(BagCache.isReady(cacheFs, marker), "the complete class is ready before damage")
-  cacheFs:remove("assets/generated/bag/quantity-cancel.png")
+  cacheFs:remove("assets/generated/bag/quantity-cancel.g4im")
   Assert.isFalse(BagCache.isReady(cacheFs, marker), "a missing quantity cancel visual is not ready")
-  cacheFs:write("assets/generated/bag/quantity-cancel.png", "payload")
-  cacheFs:remove("assets/generated/bag/quantity-cancel-selected.png")
+  cacheFs:write("assets/generated/bag/quantity-cancel.g4im", "payload")
+  cacheFs:remove("assets/generated/bag/quantity-cancel-selected.g4im")
   Assert.isFalse(BagCache.isReady(cacheFs, marker), "a missing quantity cancel flash is not ready")
 end
 
@@ -888,11 +887,11 @@ end
 
 function T.registration_markers_are_exactly_sized()
   local wide = validFocusManifest()
-  wide.interactive.itemSlots.registration.slot1 = markerImage("assets/generated/bag/registration-slot-1.png")
+  wide.interactive.itemSlots.registration.slot1 = markerImage("assets/generated/bag/registration-slot-1.g4im")
   wide.interactive.itemSlots.registration.slot1.width = 41
   assertInvalid(wide, "a 41-pixel marker must fail")
   local short = validFocusManifest()
-  short.interactive.itemSlots.registration.slot2 = markerImage("assets/generated/bag/registration-slot-2.png")
+  short.interactive.itemSlots.registration.slot2 = markerImage("assets/generated/bag/registration-slot-2.g4im")
   short.interactive.itemSlots.registration.slot2.height = 15
   assertInvalid(short, "a 15-pixel marker must fail")
 end
@@ -918,30 +917,30 @@ function T.control_visuals_are_current_and_each_is_referenced_once()
   -- feedback latch, so each appears twice; every flash, cursor, and
   -- move-clip visual appears once.
   for _, path in ipairs({
-    "assets/generated/bag/action-face.png",
+    "assets/generated/bag/action-face.g4im",
   }) do
     Assert.equal(counts[path], 2, path .. " backs its control and the feedback latch")
   end
   for _, path in ipairs({
-    "assets/generated/bag/quantity-confirm.png",
-    "assets/generated/bag/quantity-cancel.png",
+    "assets/generated/bag/quantity-confirm.g4im",
+    "assets/generated/bag/quantity-cancel.g4im",
   }) do
     Assert.equal(counts[path], 3, path .. " backs both quantity-mode controls and the feedback latch")
   end
   for _, path in ipairs({
-    "assets/generated/bag/quantity-increment-normal.png",
-    "assets/generated/bag/quantity-increment-pressed.png",
-    "assets/generated/bag/quantity-decrement-normal.png",
-    "assets/generated/bag/quantity-decrement-pressed.png",
-    "assets/generated/bag/action-face-selected.png",
-    "assets/generated/bag/cancel-face-selected-base.png",
-    "assets/generated/bag/cancel-face-selected.png",
-    "assets/generated/bag/quantity-confirm-selected.png",
-    "assets/generated/bag/quantity-cancel-selected.png",
-    "assets/generated/bag/move-cursor-original.png",
-    "assets/generated/bag/move-cursor-candidate.png",
-    "assets/generated/bag/move-unchanged-0.png",
-    "assets/generated/bag/move-changed-0.png",
+    "assets/generated/bag/quantity-increment-normal.g4im",
+    "assets/generated/bag/quantity-increment-pressed.g4im",
+    "assets/generated/bag/quantity-decrement-normal.g4im",
+    "assets/generated/bag/quantity-decrement-pressed.g4im",
+    "assets/generated/bag/action-face-selected.g4im",
+    "assets/generated/bag/cancel-face-selected-base.g4im",
+    "assets/generated/bag/cancel-face-selected.g4im",
+    "assets/generated/bag/quantity-confirm-selected.g4im",
+    "assets/generated/bag/quantity-cancel-selected.g4im",
+    "assets/generated/bag/move-cursor-original.g4im",
+    "assets/generated/bag/move-cursor-candidate.g4im",
+    "assets/generated/bag/move-unchanged-0.g4im",
+    "assets/generated/bag/move-changed-0.g4im",
   }) do
     Assert.equal(counts[path], 1, path .. " is referenced exactly once")
   end
@@ -959,10 +958,7 @@ function T.layered_backgrounds_share_bases_rows_and_overlays_across_states()
     counts[path] = (counts[path] or 0) + 1
   end
   for _, pocket in ipairs(POCKETS) do
-    local browseEntry = assert(
-      manifest.interactive.backgrounds.browse[pocket],
-      "browse covers pocket " .. pocket
-    )
+    local browseEntry = assert(manifest.interactive.backgrounds.browse[pocket], "browse covers pocket " .. pocket)
     Assert.equal(browseEntry.base.width, 256, "pocket " .. pocket .. " base keeps the pane width")
     Assert.equal(browseEntry.base.height, 192, "pocket " .. pocket .. " base keeps the pane height")
     Assert.equal(#browseEntry.rows, 3, "pocket " .. pocket .. " publishes three row patches")
@@ -972,24 +968,22 @@ function T.layered_backgrounds_share_bases_rows_and_overlays_across_states()
       Assert.equal(patch.height, 38, "pocket " .. pocket .. " row " .. row .. " keeps the art height")
     end
     for row = 0, 2 do
-      local patch = "assets/generated/bag/background-browse-row-" .. pocket .. "-" .. row .. ".png"
+      local patch = "assets/generated/bag/background-browse-row-" .. pocket .. "-" .. row .. ".g4im"
       Assert.equal(counts[patch], 1, patch .. " must be referenced exactly once")
     end
     for count = 1, 4 do
-      local moveBase = "assets/generated/bag/background-move-" .. pocket .. "-count-" .. count .. ".png"
+      local moveBase = "assets/generated/bag/background-move-" .. pocket .. "-count-" .. count .. ".g4im"
       Assert.equal(counts[moveBase], 1, moveBase .. " must be referenced exactly once")
     end
-    local sharedMove = "assets/generated/bag/background-move-" .. pocket .. "-count-0.png"
+    local sharedMove = "assets/generated/bag/background-move-" .. pocket .. "-count-0.g4im"
     Assert.equal(counts[sharedMove], 3, sharedMove .. " backs the identical counts 0, 5, and 6")
     for _, state in ipairs({ "action", "quantity" }) do
-      local overlay = "assets/generated/bag/background-" .. state .. "-overlay-" .. pocket .. ".png"
+      local overlay = "assets/generated/bag/background-" .. state .. "-overlay-" .. pocket .. ".g4im"
       Assert.equal(counts[overlay], 1, overlay .. " must be referenced exactly once")
     end
   end
-  local cells = assert(
-    manifest.interactive.backgrounds.browseCells,
-    "the layered manifest carries its six browse cell rects"
-  )
+  local cells =
+    assert(manifest.interactive.backgrounds.browseCells, "the layered manifest carries its six browse cell rects")
   Assert.equal(#cells, 6, "browse publishes all six cell placements")
   for index, cell in ipairs(cells) do
     Assert.equal(cell.width, 124, "browse cell " .. index .. " keeps the audited art width")
@@ -1031,10 +1025,10 @@ end
 -- The strip contract is the current focus-manifest shape above.
 
 function T.pocket_strips_and_edge_colors_validate_as_the_current_contract()
-  Assert.equal(BagAssetSchema.SCHEMA, "g4-bag-assets-v20")
-  Assert.equal(DerivedAssetContract.bag.schema, "g4-bag-assets-v20")
-  Assert.equal(BagCache.SCHEMA, "g4-bag-assets-v20")
-  Assert.equal(BagCache.FORMAT, "bag-cache-v2")
+  Assert.equal(BagAssetSchema.SCHEMA, "g4-bag-assets-v21")
+  Assert.equal(DerivedAssetContract.bag.schema, "g4-bag-assets-v21")
+  Assert.equal(BagCache.SCHEMA, "g4-bag-assets-v21")
+  Assert.equal(BagCache.FORMAT, "bag-cache-v3")
   local manifest = validStripManifest()
   Assert.isTrue(BagAssetSchema.isValidManifest(manifest), "the pocket-strip manifest must pass the schema")
   Assert.keySet(manifest.interactive.pocketTabs, "rects,strips", "pocket tabs carry only rects and strips")
@@ -1134,7 +1128,7 @@ function T.path_enumeration_lists_referenced_files_without_reauditing_the_contra
   Assert.isTrue(type(paths) == "table" and #paths > 0, "traversal lists referenced files")
   local found = false
   for _, path in ipairs(paths) do
-    if path == "assets/generated/bag/tabs-mail.png" then
+    if path == "assets/generated/bag/tabs-mail.g4im" then
       found = true
     end
   end

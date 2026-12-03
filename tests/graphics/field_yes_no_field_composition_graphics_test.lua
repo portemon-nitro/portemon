@@ -1,5 +1,7 @@
 -- Production FieldState composition for adapted field Yes/No presentation.
 
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
+local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local Assert = require("tests.support.Assert")
 local FinalizedGameFixture = require("tests.support.FinalizedGameFixture")
 local FieldRuntime = require("game.hgss.src.field.FieldRuntime")
@@ -85,6 +87,8 @@ local function fieldStateWithAcceptanceScripts()
   local ok, stateOrError = xpcall(function()
     return FieldState.new(freshGame(readyVersion()), {
       derivedAssets = FieldStatePresentationFixture.iconHost().derivedAssets,
+      cacheFs = GeneratedCacheFixture.reader(readyVersion()),
+      assetRuntime = SelectedAssetRuntimeFixture.new(GeneratedCacheFixture.reader(readyVersion()), scope),
     })
   end, debug.traceback)
   FieldRuntime.new = originalNew
@@ -164,9 +168,15 @@ local function assertContextChoiceComposition(scope, width, height, safeRect, du
         return topology(width, height, safeRect)
       end
     end
+    local cacheFs = GeneratedCacheFixture.reader(readyVersion())
+    -- The presented runtime borrows the selected epoch's CPU owners for the
+    -- boot; the scope releases them after the state disposes.
+    local assetRuntime = SelectedAssetRuntimeFixture.new(cacheFs, scope)
     state = FieldState.new(freshGame(readyVersion()), {
       topologyProvider = topologyProvider,
       derivedAssets = FieldStatePresentationFixture.iconHost().derivedAssets,
+      cacheFs = cacheFs,
+      assetRuntime = assetRuntime,
     })
     scope:own({
       release = function()
@@ -359,11 +369,17 @@ local function assertMenuComposition(scope, width, height, safeRect)
   local resolvedYesNoInputs
   local resolvedDialoguePresentation
   local ok, err = xpcall(function()
+    local cacheFs = GeneratedCacheFixture.reader(readyVersion())
+    -- The presented runtime borrows the selected epoch's CPU owners for the
+    -- boot; the scope releases them after the state disposes.
+    local assetRuntime = SelectedAssetRuntimeFixture.new(cacheFs, scope)
     state = FieldState.new(freshGame(readyVersion()), {
       topologyProvider = function()
         return topology(width, height, safeRect)
       end,
       derivedAssets = FieldStatePresentationFixture.iconHost().derivedAssets,
+      cacheFs = cacheFs,
+      assetRuntime = assetRuntime,
     })
     scope:own({
       release = function()
@@ -527,5 +543,24 @@ end
 
 local suite = GraphicsSmoke.suite(T)
 suite.metadata.capabilities = { "graphics", "rom_dump" }
-suite.metadata.derivedAssets = { "field-runtime", "map:60" }
+suite.metadata.derivedAssets = {
+  "field-runtime",
+  -- The finalized game sits in New Bark; the composed field admits the
+  -- surrounding maps' logical data with it.
+  "map-data:60",
+  "map-data:48",
+  "map-data:31",
+  "map-data:47",
+  "map-data:33",
+  "map-data:67",
+  "map-data:99",
+  "map:60",
+  "map:48",
+  "map:31",
+  "map:47",
+  "map:33",
+  "map:67",
+  "map:99",
+  "message-bank:542",
+}
 return suite

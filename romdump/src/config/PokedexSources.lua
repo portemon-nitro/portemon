@@ -7,7 +7,7 @@
 local PokedexSources = {}
 
 PokedexSources.provenance = {
-  decompRevision = "ctrl-cheeb-del/pokeheartgold@98ebf77a3f4cebd6de953824550d962c971301b7",
+  decompRevision = "ctrl-cheeb-del/pokeheartgold@6d2947303134256e90144b6aaedc5c3cf6e92a568",
   symbols = {
     "filesystem.mk",
     "include/constants/filesystem_files_def.h",
@@ -40,18 +40,87 @@ PokedexSources.bgPriority = {
   information = { [0] = 0, [1] = 1, [2] = 2, [3] = 3 },
 }
 
--- Per-screen native priority overrides. SetupScreen installs one
--- Set*BgPriorities assignment per screen alongside its graphics loader;
--- the area screen (case 1) uses SetAreaBgPriorities, which keeps the SUB
--- BG0 area map behind the SUB BG1 entry windows (BG0 pri 3 back vs BG1
--- pri 0 front). The SUB BG0 scroll plane is 512 wide and area setup pans
--- it to the settled region offsets (-72 Johto, +104 Kanto), so the bound
--- layer-0 composition stays the full pannable map shifted by the published
--- pan offset, never an X=0-state foreground over the windows.
+-- Per-screen native priority vectors: one dense BG0..BG3 assignment per
+-- pane for every native page (MAIN feeds the controls pane, SUB the
+-- information pane). SetupScreen installs one Set*BgPriorities assignment
+-- per screen alongside its graphics loader: the list/cover/results family
+-- keeps 2/0/1/3 + 0/1/2/3, the search editors install 1/0/2/3 + 0/1/2/3,
+-- area installs 1/0/2/3 + 3/0/1/2 (the SUB BG0 area map stays behind the
+-- SUB BG1 entry windows), size and return install 1/0/2/3 + 0/1/3/2,
+-- forms and compare install 1/0/2/3 + 0/1/2/3, and the registration
+-- popup runs the battle Main engine at 0/1/2/3. The SUB BG0 scroll plane
+-- is 512 wide and area setup pans it to the settled region offsets
+-- (-72 Johto, +104 Kanto), so the bound layer-0 composition stays the
+-- full pannable map shifted by the published pan offset, never an
+-- X=0-state foreground over the windows.
 PokedexSources.pagePriorities = {
+  cover = {
+    controls = { [0] = 2, [1] = 0, [2] = 1, [3] = 3 },
+    information = { [0] = 0, [1] = 1, [2] = 2, [3] = 3 },
+  },
+  grid = {
+    controls = { [0] = 2, [1] = 0, [2] = 1, [3] = 3 },
+    information = { [0] = 0, [1] = 1, [2] = 2, [3] = 3 },
+  },
+  results = {
+    controls = { [0] = 2, [1] = 0, [2] = 1, [3] = 3 },
+    information = { [0] = 0, [1] = 1, [2] = 2, [3] = 3 },
+  },
+  ["search.criteria"] = {
+    controls = { [0] = 1, [1] = 0, [2] = 2, [3] = 3 },
+    information = { [0] = 0, [1] = 1, [2] = 2, [3] = 3 },
+  },
+  ["search.order"] = {
+    controls = { [0] = 1, [1] = 0, [2] = 2, [3] = 3 },
+    information = { [0] = 0, [1] = 1, [2] = 2, [3] = 3 },
+  },
+  ["search.name"] = {
+    controls = { [0] = 1, [1] = 0, [2] = 2, [3] = 3 },
+    information = { [0] = 0, [1] = 1, [2] = 2, [3] = 3 },
+  },
+  ["search.type"] = {
+    controls = { [0] = 1, [1] = 0, [2] = 2, [3] = 3 },
+    information = { [0] = 0, [1] = 1, [2] = 2, [3] = 3 },
+  },
+  ["search.height"] = {
+    controls = { [0] = 1, [1] = 0, [2] = 2, [3] = 3 },
+    information = { [0] = 0, [1] = 1, [2] = 2, [3] = 3 },
+  },
+  ["search.weight"] = {
+    controls = { [0] = 1, [1] = 0, [2] = 2, [3] = 3 },
+    information = { [0] = 0, [1] = 1, [2] = 2, [3] = 3 },
+  },
+  ["search.area"] = {
+    controls = { [0] = 1, [1] = 0, [2] = 2, [3] = 3 },
+    information = { [0] = 0, [1] = 1, [2] = 2, [3] = 3 },
+  },
+  ["search.shape"] = {
+    controls = { [0] = 1, [1] = 0, [2] = 2, [3] = 3 },
+    information = { [0] = 0, [1] = 1, [2] = 2, [3] = 3 },
+  },
   ["entry.area"] = {
     controls = { [0] = 1, [1] = 0, [2] = 2, [3] = 3 },
     information = { [0] = 3, [1] = 0, [2] = 1, [3] = 2 },
+  },
+  ["entry.size"] = {
+    controls = { [0] = 1, [1] = 0, [2] = 2, [3] = 3 },
+    information = { [0] = 0, [1] = 1, [2] = 3, [3] = 2 },
+  },
+  ["entry.forms"] = {
+    controls = { [0] = 1, [1] = 0, [2] = 2, [3] = 3 },
+    information = { [0] = 0, [1] = 1, [2] = 2, [3] = 3 },
+  },
+  ["entry.compare"] = {
+    controls = { [0] = 1, [1] = 0, [2] = 2, [3] = 3 },
+    information = { [0] = 0, [1] = 1, [2] = 2, [3] = 3 },
+  },
+  ["entry.return"] = {
+    controls = { [0] = 1, [1] = 0, [2] = 2, [3] = 3 },
+    information = { [0] = 0, [1] = 1, [2] = 3, [3] = 2 },
+  },
+  registration = {
+    controls = { [0] = 0, [1] = 1, [2] = 2, [3] = 3 },
+    information = { [0] = 0, [1] = 1, [2] = 2, [3] = 3 },
   },
 }
 
@@ -82,79 +151,138 @@ PokedexSources.pagePriorities = {
 -- public snapshot.
 --
 -- `screenJapanese` selects the foreign-language list variant (NSCR 21)
--- when the dump is not English; `screenNational` stages the
+-- when the dump is not English; `screenEmpty` selects the empty slot
+-- past the list length (NSCR 22). The runtime chooses among the bound
+-- native/foreign/empty roles by selected language and list position.
+-- `screenNational` stages the
 -- national-mode area variant (NSCR 81) as a separately selectable image
 -- while the default johto variant (NSCR 80) stays referenced.
-local listLayers = {
-  { pane = "controls", layer = 0, char = 1, screen = 0, palette = 2 },
-  { pane = "controls", layer = 2, char = 4, palette = 2 },
-  { pane = "controls", layer = 3, char = 3, palette = 2 },
-  { pane = "information", layer = 0, char = 17, screen = 16, palette = 18 },
-  { pane = "information", layer = 3, char = 19, screen = 20, screenJapanese = 21, palette = 18 },
+-- `screenPatch` stages the single-observed-form replacement tilemap
+-- (NSCR 100) beside the multi-form base art on the forms page.
+local numberStripCells = {
+  { screen = 10, x = 0, y = 0 },
+  { screen = 10, x = 0, y = 5 },
+  { screen = 10, x = 0, y = 10 },
+  { screen = 10, x = 0, y = 15 },
+  { screen = 10, x = 0, y = 20 },
 }
 
--- Grid depicts the scrolled entry-view state, not the list-browse state the
--- loader leaves behind. SUB BG0 is a 512-wide map carrying art on its left
--- half only; the list/entry sequences scroll MAIN BG0 and SUB BG0 together
--- to X=256 on entry (open/resume and list-to-entry slides) and back to X=0
--- on return to the list. At X=256 SUB BG0 shows its cleared half (clear
--- fill tile 0 of the loaded character data is fully blank), so the SUB BG1
--- header windows stay visible; at X=0 the dial art covers them at priority
--- 0. The grid information pane therefore binds no layer-0 composition while
--- the windowless cover keeps the loaded art.
-local gridLayers = {
-  { pane = "controls", layer = 0, char = 1, screen = 0, palette = 2 },
-  { pane = "controls", layer = 2, char = 4, palette = 2 },
-  { pane = "controls", layer = 3, char = 3, palette = 2 },
-  { pane = "information", layer = 3, char = 19, screen = 20, screenJapanese = 21, palette = 18 },
-}
+---@param buttonCells table[] MAIN2 bottom-strip cells behind one list page
+---@return table[] page layers binding the shared 512-wide scroll plane
+local function listLayers(buttonCells)
+  return {
+    { pane = "controls", layer = 0, char = 1, screen = 0, palette = 2, scroll = "cover" },
+    { pane = "controls", layer = 2, char = 4, palette = 2, cells = buttonCells },
+    { pane = "controls", layer = 3, char = 3, palette = 2, cells = numberStripCells },
+    { pane = "information", layer = 0, char = 17, screen = 16, palette = 18, scroll = "cover" },
+    { pane = "information", layer = 3, char = 19, screen = 20, screenJapanese = 21, screenEmpty = 22, palette = 18 },
+  }
+end
 
-local searchBaseLayers = {
-  { pane = "controls", layer = 1, char = 4, palette = 2 },
+-- Results keep the list footer/count planes and search SUB2 criteria.
+-- Search setup clears MAIN0 and SUB0, so neither cover's scroll planes
+-- belong to the results composition. SUB2 retains the upper-screen
+-- search layer; the special return slot copies the lower-screen search
+-- criteria art onto SUB3, while entry slots use the list detail tilemap.
+---@param buttonCells table[] MAIN2 bottom-strip cells behind the results page
+---@return table[] page layers behind the results grid
+local function resultsLayers(buttonCells)
+  local layers = {
+    { pane = "controls", layer = 2, char = 4, palette = 2, cells = buttonCells },
+    { pane = "controls", layer = 3, char = 3, palette = 2, cells = numberStripCells },
+    {
+      pane = "information",
+      layer = 3,
+      char = 19,
+      screen = 20,
+      screenJapanese = 21,
+      screenEmpty = 22,
+      charSummary = 58,
+      screenSummary = 57,
+      paletteSummary = 2,
+      palette = 18,
+    },
+  }
+  layers[#layers + 1] = { pane = "information", layer = 2, char = 58, screen = 60, palette = 18 }
+  return layers
+end
+
+-- MAIN BG1 bottom-button strips: menu uses cell 6 (NCGR4 + NSCR69),
+-- criterion editors use cell 7 (NCGR4 + NSCR70); entry tabs use
+-- cell 16 (NCGR4 + NSCR11). All placed at tile y20 over a cleared plane.
+-- The compiler composes these cells through the shared cell path so the
+-- base art preserves source tile IDs, flips and transparency.
+local searchMenuBottomCells = { { screen = 69, x = 0, y = 20 } }
+local searchEditorBottomCells = { { screen = 70, x = 0, y = 20 } }
+local entryTabCells = { { screen = 11, x = 0, y = 20 } }
+
+local searchCommonBaseLayers = {
   { pane = "controls", layer = 3, char = 3, palette = 2 },
   { pane = "information", layer = 2, char = 58, screen = 60, palette = 18 },
   { pane = "information", layer = 3, char = 58, screen = 59, palette = 18 },
 }
 
 ---@param screenMember integer
----@return { pane: string, layer: integer, char: integer, screen: integer|nil, screenJapanese: integer|nil, screenNational: integer|nil, palette: integer }[]
-local function searchLayers(screenMember)
+---@param bottomCells { screen: integer, x: integer?, y: integer? }[] bottom-button source cells behind the single differing strip
+---@return { pane: string, layer: integer, char: integer, screen: integer|nil, screenJapanese: integer|nil, screenNational: integer|nil, screenEmpty: integer|nil, screenPatch: integer|nil, palette: integer }[]
+local function searchLayersWith(screenMember, bottomCells)
   local layers = {
     { pane = "controls", layer = 2, char = 58, screen = screenMember, palette = 2 },
   }
-  for _, entry in ipairs(searchBaseLayers) do
+  layers[#layers + 1] = { pane = "controls", layer = 1, char = 4, palette = 2, cells = bottomCells }
+  for _, entry in ipairs(searchCommonBaseLayers) do
     layers[#layers + 1] = entry
   end
   return layers
 end
 
+---@param screenMember integer
+local function searchLayers(screenMember)
+  return searchLayersWith(screenMember, searchMenuBottomCells)
+end
+
+---@param screenMember integer
+local function searchEditorLayers(screenMember)
+  return searchLayersWith(screenMember, searchEditorBottomCells)
+end
+
 PokedexSources.pageLayers = {
-  cover = listLayers,
-  grid = gridLayers,
-  results = listLayers,
+  cover = listLayers({ { screen = 5, x = 0, y = 19 } }),
+  grid = listLayers({ { screen = 9, x = 0, y = 15 }, { screen = 6, x = 0, y = 19 } }),
+  results = resultsLayers({ { screen = 9, x = 0, y = 15 }, { screen = 71, x = 0, y = 19 } }),
   ["search.criteria"] = searchLayers(57),
-  ["search.order"] = searchLayers(62),
-  ["search.name"] = searchLayers(63),
-  ["search.type"] = searchLayers(64),
-  ["search.height"] = searchLayers(65),
-  ["search.weight"] = searchLayers(66),
-  ["search.area"] = searchLayers(67),
-  ["search.shape"] = searchLayers(68),
+  ["search.order"] = searchEditorLayers(62),
+  ["search.name"] = searchEditorLayers(63),
+  ["search.type"] = searchEditorLayers(64),
+  ["search.height"] = searchEditorLayers(65),
+  ["search.weight"] = searchEditorLayers(66),
+  ["search.area"] = searchEditorLayers(67),
+  ["search.shape"] = searchEditorLayers(68),
   ["entry.area"] = {
     { pane = "controls", layer = 0, char = 83, screen = 80, screenNational = 81, palette = 2 },
-    { pane = "controls", layer = 1, char = 4, palette = 2 },
+    { pane = "controls", layer = 1, char = 4, palette = 2, cells = entryTabCells, dimsSize = true },
     { pane = "controls", layer = 3, char = 83, screen = 82, palette = 2 },
-    { pane = "information", layer = 0, char = 87, screen = 86, palette = 18 },
-    { pane = "information", layer = 3, char = 85, screen = 84, palette = 18 },
+    { pane = "information", layer = 0, char = 87, screen = 86, palette = 18, scroll = "areaPan", mirrorUnlock = true },
+    -- The Area Unknown banner travels on this plane: ShowAreaUnknownBanner
+    -- draws BG cell 23 (NSCR 88) at tile (10,11) over the text screen while
+    -- the list is empty, so the unknown label keeps its native backdrop.
+    {
+      pane = "information",
+      layer = 3,
+      char = 85,
+      screen = 84,
+      palette = 18,
+      unknownCells = { { screen = 88, x = 10, y = 11 } },
+    },
   },
   ["entry.size"] = {
-    { pane = "controls", layer = 1, char = 4, palette = 2 },
+    { pane = "controls", layer = 1, char = 4, palette = 2, cells = entryTabCells, dimsSize = true },
     { pane = "controls", layer = 3, char = 90, screen = 89, palette = 2 },
     { pane = "information", layer = 2, char = 92, screen = 91, palette = 18 },
   },
   ["entry.forms"] = {
-    { pane = "controls", layer = 0, char = 93, screen = 95, palette = 2 },
-    { pane = "controls", layer = 1, char = 4, palette = 2 },
+    { pane = "controls", layer = 0, char = 93, screen = 95, screenPatch = 100, palette = 2 },
+    { pane = "controls", layer = 1, char = 4, palette = 2, cells = entryTabCells, dimsSize = true },
     { pane = "controls", layer = 3, char = 93, screen = 96, palette = 2 },
     { pane = "information", layer = 3, char = 94, screen = 97, palette = 18 },
   },
@@ -163,12 +291,433 @@ PokedexSources.pageLayers = {
     { pane = "information", layer = 3, char = 94, screen = 99, palette = 18 },
   },
   ["entry.return"] = {
-    { pane = "controls", layer = 1, char = 4, palette = 2 },
+    { pane = "controls", layer = 1, char = 4, palette = 2, cells = entryTabCells, dimsSize = true },
     { pane = "controls", layer = 3, char = 102, screen = 101, palette = 2 },
     { pane = "information", layer = 2, char = 104, screen = 103, palette = 18 },
   },
   registration = {
     { pane = "information", layer = 2, char = 19, screen = 20, palette = 18 },
+  },
+}
+
+-- Producer-only pressed-control flash patches: per-action tile-row
+-- palette-bank mutations on one BG layer. Each record names the flash
+-- action the controller publishes, the target pane/layer, the source
+-- triple to re-render, the native tile rows to mutate with the flash
+-- bank (tile IDs, flips, geometry and transparency preserved), and the
+-- plane rect the renderer replaces while the flash is active. Search
+-- bottom buttons flash MAIN BG1 rows 20..23 from bank 4 to bank 5
+-- (FlashSearchButton at tile x 0/11/22 width 10); search menu options
+-- flash MAIN BG2 from bank 2 to bank 3 (FlashSearchMenuOption); entry
+-- tabs flash MAIN BG1 rows 20..23 from bank 0 to bank 6 (FlashEntryTab
+-- at tile x 0/8/16/24 width 8). Unmapped actions keep their base art
+-- with no overlay.
+-- Shared entry-tab flash records: the MAIN BG1 tab strip (NCGR4 +
+-- NSCR11 at tile y20) mutated from bank 0 to bank 6 over rows 20..23.
+-- All four entry pages bind the same table.
+local entryTabFlashes = {
+  {
+    action = "entry-tab:area",
+    pane = "controls",
+    layer = 1,
+    char = 4,
+    cells = entryTabCells,
+    palette = 2,
+    x = 0,
+    y = 160,
+    width = 64,
+    height = 32,
+    bankRows = { 20, 21, 22, 23 },
+    flashBank = 6,
+  },
+  {
+    action = "entry-tab:size",
+    pane = "controls",
+    layer = 1,
+    char = 4,
+    cells = entryTabCells,
+    palette = 2,
+    x = 64,
+    y = 160,
+    width = 64,
+    height = 32,
+    bankRows = { 20, 21, 22, 23 },
+    flashBank = 6,
+  },
+  {
+    action = "entry-tab:forms",
+    pane = "controls",
+    layer = 1,
+    char = 4,
+    cells = entryTabCells,
+    palette = 2,
+    x = 128,
+    y = 160,
+    width = 64,
+    height = 32,
+    bankRows = { 20, 21, 22, 23 },
+    flashBank = 6,
+  },
+  {
+    action = "entry-tab:return",
+    pane = "controls",
+    layer = 1,
+    char = 4,
+    cells = entryTabCells,
+    palette = 2,
+    x = 192,
+    y = 160,
+    width = 64,
+    height = 32,
+    bankRows = { 20, 21, 22, 23 },
+    flashBank = 6,
+  },
+}
+
+local searchEditorFlashes = {
+  {
+    action = "editor-ok",
+    pane = "controls",
+    layer = 1,
+    char = 4,
+    cells = searchEditorBottomCells,
+    palette = 2,
+    x = 0,
+    y = 160,
+    width = 80,
+    height = 32,
+    bankRows = { 20, 21, 22, 23 },
+    flashBank = 5,
+  },
+  {
+    action = "editor-cancel",
+    pane = "controls",
+    layer = 1,
+    char = 4,
+    cells = searchEditorBottomCells,
+    palette = 2,
+    x = 176,
+    y = 160,
+    width = 80,
+    height = 32,
+    bankRows = { 20, 21, 22, 23 },
+    flashBank = 5,
+  },
+}
+
+PokedexSources.pageFlashes = {
+  ["search.criteria"] = {
+    {
+      action = "search-reset",
+      pane = "controls",
+      layer = 1,
+      char = 4,
+      cells = searchMenuBottomCells,
+      palette = 2,
+      x = 0,
+      y = 160,
+      width = 80,
+      height = 32,
+      bankRows = { 20, 21, 22, 23 },
+      flashBank = 5,
+    },
+    {
+      action = "search-run",
+      pane = "controls",
+      layer = 1,
+      char = 4,
+      cells = searchMenuBottomCells,
+      palette = 2,
+      x = 88,
+      y = 160,
+      width = 80,
+      height = 32,
+      bankRows = { 20, 21, 22, 23 },
+      flashBank = 5,
+    },
+    {
+      action = "search-back",
+      pane = "controls",
+      layer = 1,
+      char = 4,
+      cells = searchMenuBottomCells,
+      palette = 2,
+      x = 176,
+      y = 160,
+      width = 80,
+      height = 32,
+      bankRows = { 20, 21, 22, 23 },
+      flashBank = 5,
+    },
+    {
+      action = "search-option:order",
+      pane = "controls",
+      layer = 2,
+      char = 58,
+      screen = 57,
+      palette = 2,
+      x = 128,
+      y = 8,
+      width = 88,
+      height = 16,
+      bankRows = { 1, 2 },
+      flashBank = 3,
+    },
+    {
+      action = "search-option:letter",
+      pane = "controls",
+      layer = 2,
+      char = 58,
+      screen = 57,
+      palette = 2,
+      x = 56,
+      y = 32,
+      width = 72,
+      height = 16,
+      bankRows = { 4, 5 },
+      flashBank = 3,
+    },
+    {
+      action = "search-option:type",
+      pane = "controls",
+      layer = 2,
+      char = 58,
+      screen = 57,
+      palette = 2,
+      x = 56,
+      y = 56,
+      width = 128,
+      height = 16,
+      bankRows = { 7, 8 },
+      flashBank = 3,
+    },
+    {
+      action = "search-option:height",
+      pane = "controls",
+      layer = 2,
+      char = 58,
+      screen = 57,
+      palette = 2,
+      x = 56,
+      y = 80,
+      width = 112,
+      height = 16,
+      bankRows = { 10, 11 },
+      flashBank = 3,
+    },
+    {
+      action = "search-option:weight",
+      pane = "controls",
+      layer = 2,
+      char = 58,
+      screen = 57,
+      palette = 2,
+      x = 56,
+      y = 104,
+      width = 160,
+      height = 16,
+      bankRows = { 13, 14 },
+      flashBank = 3,
+    },
+    {
+      action = "search-option:area",
+      pane = "controls",
+      layer = 2,
+      char = 58,
+      screen = 57,
+      palette = 2,
+      x = 56,
+      y = 128,
+      width = 56,
+      height = 16,
+      bankRows = { 16, 17 },
+      flashBank = 3,
+    },
+    {
+      action = "search-option:shape",
+      pane = "controls",
+      layer = 2,
+      char = 58,
+      screen = 57,
+      palette = 2,
+      x = 208,
+      y = 56,
+      width = 32,
+      height = 32,
+      bankRows = { 7, 8, 9, 10 },
+      flashBank = 3,
+    },
+  },
+  ["search.order"] = searchEditorFlashes,
+  ["search.name"] = searchEditorFlashes,
+  ["search.type"] = searchEditorFlashes,
+  ["search.height"] = searchEditorFlashes,
+  ["search.weight"] = searchEditorFlashes,
+  ["search.area"] = searchEditorFlashes,
+  ["search.shape"] = searchEditorFlashes,
+  ["entry.area"] = entryTabFlashes,
+  ["entry.size"] = entryTabFlashes,
+  ["entry.forms"] = entryTabFlashes,
+  ["entry.return"] = entryTabFlashes,
+  cover = {
+    {
+      action = "search",
+      pane = "controls",
+      layer = 2,
+      char = 4,
+      cells = { { screen = 5, x = 0, y = 19 } },
+      palette = 2,
+      x = 0,
+      y = 152,
+      width = 64,
+      height = 40,
+      bankRows = { 19, 20, 21, 22, 23 },
+      flashBank = 6,
+    },
+    {
+      action = "open",
+      pane = "controls",
+      layer = 2,
+      char = 4,
+      cells = { { screen = 5, x = 0, y = 19 } },
+      palette = 2,
+      x = 64,
+      y = 152,
+      width = 128,
+      height = 40,
+      bankRows = { 19, 20, 21, 22, 23 },
+      flashBank = 6,
+    },
+    {
+      action = "cancel",
+      pane = "controls",
+      layer = 2,
+      char = 4,
+      cells = { { screen = 5, x = 0, y = 19 } },
+      palette = 2,
+      x = 192,
+      y = 152,
+      width = 64,
+      height = 40,
+      bankRows = { 19, 20, 21, 22, 23 },
+      flashBank = 6,
+    },
+  },
+  grid = {
+    {
+      action = "search",
+      pane = "controls",
+      layer = 2,
+      char = 4,
+      cells = { { screen = 9, x = 0, y = 15 }, { screen = 6, x = 0, y = 19 } },
+      palette = 2,
+      x = 0,
+      y = 152,
+      width = 64,
+      height = 40,
+      bankRows = { 19, 20, 21, 22, 23 },
+      flashBank = 6,
+    },
+    {
+      action = "cry",
+      pane = "controls",
+      layer = 2,
+      char = 4,
+      cells = { { screen = 9, x = 0, y = 15 }, { screen = 6, x = 0, y = 19 } },
+      palette = 2,
+      x = 64,
+      y = 152,
+      width = 64,
+      height = 40,
+      bankRows = { 19, 20, 21, 22, 23 },
+      flashBank = 6,
+    },
+    {
+      action = "entry-tab:area",
+      pane = "controls",
+      layer = 2,
+      char = 4,
+      cells = { { screen = 9, x = 0, y = 15 }, { screen = 6, x = 0, y = 19 } },
+      palette = 2,
+      x = 128,
+      y = 152,
+      width = 64,
+      height = 40,
+      bankRows = { 19, 20, 21, 22, 23 },
+      flashBank = 6,
+    },
+    {
+      action = "cancel",
+      pane = "controls",
+      layer = 2,
+      char = 4,
+      cells = { { screen = 9, x = 0, y = 15 }, { screen = 6, x = 0, y = 19 } },
+      palette = 2,
+      x = 192,
+      y = 152,
+      width = 64,
+      height = 40,
+      bankRows = { 19, 20, 21, 22, 23 },
+      flashBank = 6,
+    },
+  },
+  results = {
+    {
+      action = "search",
+      pane = "controls",
+      layer = 2,
+      char = 4,
+      cells = { { screen = 9, x = 0, y = 15 }, { screen = 71, x = 0, y = 19 } },
+      palette = 2,
+      x = 0,
+      y = 152,
+      width = 64,
+      height = 40,
+      bankRows = { 19, 20, 21, 22, 23 },
+      flashBank = 6,
+    },
+    {
+      action = "cry",
+      pane = "controls",
+      layer = 2,
+      char = 4,
+      cells = { { screen = 9, x = 0, y = 15 }, { screen = 71, x = 0, y = 19 } },
+      palette = 2,
+      x = 64,
+      y = 152,
+      width = 64,
+      height = 40,
+      bankRows = { 19, 20, 21, 22, 23 },
+      flashBank = 6,
+    },
+    {
+      action = "entry-tab:area",
+      pane = "controls",
+      layer = 2,
+      char = 4,
+      cells = { { screen = 9, x = 0, y = 15 }, { screen = 71, x = 0, y = 19 } },
+      palette = 2,
+      x = 128,
+      y = 152,
+      width = 64,
+      height = 40,
+      bankRows = { 19, 20, 21, 22, 23 },
+      flashBank = 6,
+    },
+    {
+      action = "cancel",
+      pane = "controls",
+      layer = 2,
+      char = 4,
+      cells = { { screen = 9, x = 0, y = 15 }, { screen = 71, x = 0, y = 19 } },
+      palette = 2,
+      x = 192,
+      y = 152,
+      width = 64,
+      height = 40,
+      bankRows = { 19, 20, 21, 22, 23 },
+      flashBank = 6,
+    },
   },
 }
 
@@ -283,7 +832,36 @@ for slot = 0, 13 do
   }
 end
 
+local listTrack = {
+  [5] = { x = 242, y = 76, pane = "controls" },
+}
+local searchTrack = { [14] = listTrack }
+
 PokedexSources.spriteAnchors = {
+  grid = searchTrack,
+  results = searchTrack,
+  -- Search criteria and editor pages create no scrollbar rail:
+  -- CreateSearchSprites builds menu, feedback, body-type and icon
+  -- sprites only, so the list rail anchor stays grid/results-only.
+  -- Otherwise the rail would paint over the search criteria.
+  ["search.criteria"] = {},
+  ["search.order"] = {},
+  ["search.name"] = {},
+  ["search.type"] = {},
+  ["search.height"] = {},
+  ["search.weight"] = {},
+  ["search.area"] = {},
+  ["entry.area"] = {
+    [14] = {
+      [27] = { x = 32, y = 108, pane = "controls" },
+      [64] = { x = 242, y = 96, pane = "controls" },
+    },
+  },
+  ["entry.forms"] = {
+    [14] = {
+      [64] = { x = 242, y = 64, pane = "controls" },
+    },
+  },
   ["search.shape"] = {
     [74] = shapeAnchors,
   },
@@ -328,8 +906,8 @@ PokedexSources.typeIconArt = {
 -- with animations 107 for both). Member ids stop here and never reach
 -- the runtime.
 PokedexSources.trainerArt = {
-  male = { char = 105, palette = 108 },
-  female = { char = 109, palette = 110 },
+  male = { char = 105, palette = 108, standingChar = 111, standingCells = 112, standingAnims = 113 },
+  female = { char = 109, palette = 110, standingChar = 114, standingCells = 112, standingAnims = 113 },
 }
 
 -- Producer-only OBJ character palettes: the tile grids backing cell art
@@ -338,7 +916,7 @@ PokedexSources.trainerArt = {
 -- the pre-existing bank-0 staging). Keys are character members.
 PokedexSources.objPalettes = {
   [12] = 15,
-  [23] = 18,
+  [23] = 32,
   [26] = 32,
   [29] = 32,
   [53] = 56,
@@ -346,11 +924,130 @@ PokedexSources.objPalettes = {
   [76] = 75,
   [77] = 75,
   [105] = 108,
-  [109] = 108,
-  [111] = 110,
+  [109] = 110,
+  [111] = 108,
   [114] = 110,
   [115] = 118,
-  [119] = 118,
+  [119] = 122,
+}
+
+-- Source sprite palette banks per page animation member. `default` is the
+-- sequence bank, and numeric keys override individual sequences (the exact
+-- `template->pal` / explicit `SetPaletteOverride` slot for that family).
+PokedexSources.spriteBanks = {
+  cover = {},
+  grid = { [14] = { default = 1, [2] = 0, [4] = 4 } },
+  results = { [14] = { default = 1, [2] = 0, [4] = 4 } },
+  ["search.criteria"] = { [14] = { default = 0 } },
+  ["search.order"] = { [14] = { default = 0 } },
+  ["search.name"] = { [14] = { default = 0 } },
+  ["search.type"] = { [14] = { default = 0 } },
+  ["search.height"] = {
+    [14] = { default = 0, [42] = 1, [43] = 1, [54] = 1, [56] = 1, [57] = 1, [59] = 1, [68] = 1, [69] = 1 },
+  },
+  ["search.weight"] = {
+    [14] = { default = 0, [42] = 1, [43] = 1, [54] = 1, [56] = 1, [57] = 1, [59] = 1, [68] = 1, [69] = 1 },
+  },
+  ["search.area"] = { [14] = { default = 0 } },
+  ["search.shape"] = { [14] = { default = 0 }, [74] = { default = 0 } },
+  ["entry.area"] = {
+    [14] = { default = 1, [4] = 4, [27] = 3, [28] = 0 },
+    [117] = { default = 0 },
+    [121] = { default = 0 },
+  },
+  ["entry.size"] = { [14] = { default = 1, [4] = 4 }, [113] = { default = 0 } },
+  ["entry.forms"] = { [14] = { default = 1, [4] = 4, [67] = 0 } },
+  ["entry.compare"] = { [14] = { default = 1, [4] = 4, [67] = 0 } },
+  ["entry.return"] = { [14] = { default = 1, [4] = 4 } },
+  registration = { [31] = { default = 0 }, [34] = { default = 0 }, [79] = { default = 0 } },
+}
+
+-- Source OBJ priority (the template's bgPriority) per page animation
+-- member. Origin-anchored and live subjects use their own choice priority.
+PokedexSources.spritePriorities = {
+  cover = {},
+  grid = { [14] = { default = 3, [24] = 0, [25] = 0, [26] = 0 } },
+  results = { [14] = { default = 3, [24] = 0, [25] = 0, [26] = 0 } },
+  ["search.criteria"] = { [14] = { default = 0 }, [25] = { default = 3 }, [74] = { default = 0 } },
+  ["search.order"] = { [14] = { default = 0 }, [25] = { default = 3 } },
+  ["search.name"] = { [14] = { default = 0 }, [25] = { default = 3 } },
+  ["search.type"] = { [14] = { default = 0 }, [25] = { default = 3 } },
+  ["search.height"] = { [14] = { default = 0 }, [25] = { default = 3 } },
+  ["search.weight"] = { [14] = { default = 0 }, [25] = { default = 3 } },
+  ["search.area"] = { [14] = { default = 0 }, [25] = { default = 3 } },
+  ["search.shape"] = { [14] = { default = 0 }, [25] = { default = 3 }, [74] = { default = 0 } },
+  ["entry.area"] = { [14] = { default = 0 }, [117] = { default = 3 }, [121] = { default = 3 } },
+  ["entry.size"] = { [14] = { default = 1, [4] = 0 }, [113] = { default = 1 } },
+  ["entry.forms"] = { [14] = { default = 0 } },
+  ["entry.compare"] = { [14] = { default = 0 } },
+  ["entry.return"] = { [14] = { default = 0 } },
+  registration = { [31] = { default = 0 }, [34] = { default = 0 }, [79] = { default = 0 } },
+}
+
+---@param spec table<integer|string, integer>? bank or priority specification
+---@param sequence integer one-based sequence
+---@return integer bank or priority
+function PokedexSources.spriteSpecValue(spec, sequence)
+  if type(spec) ~= "table" then
+    return 0
+  end
+  local value = spec[sequence]
+  if type(value) == "number" then
+    return value
+  end
+  return type(spec.default) == "number" and spec.default or 0
+end
+
+-- Runtime dex-mode label cells: MAIN0 char member 1 with NSCR 7 (JOHTO)
+-- or NSCR 8 (NATIONAL), a 22x4 cell block drawn at tile (5,3) = (40,24).
+PokedexSources.dexModeLabel = {
+  johto = { char = 1, screen = 7, palette = 2 },
+  national = { char = 1, screen = 8, palette = 2 },
+  x = 40,
+  y = 24,
+  -- Locked national mode erases the switch row of the scroll plane before
+  -- the label cell is drawn: `PokedexApp_LoadListGraphics` fills the
+  -- MAIN0 tilemap rect at tile (3,15) size 26x2 with tile 0x16 keeping
+  -- each cell's palette bits, and `SetupListSprites` hides the switch
+  -- sprite. The compiled patch reproduces that fill from the same char
+  -- member and scroll map.
+  locked = {
+    char = 1,
+    screen = 0,
+    palette = 2,
+    tile = 0x16,
+    tileX = 3,
+    tileY = 15,
+    tilesWide = 26,
+    tilesHigh = 2,
+  },
+}
+
+-- Runtime dex-number glyphs from MAIN3 char member 3 with palette member 2,
+-- palette bank 1: caught digits start at tile 3, seen digits at tile 14,
+-- and the caught marker is tile 2 (PokedexApp_3DigitNumToTiles ORs the
+-- 0x1000 palette bit).
+PokedexSources.numberAtlas = {
+  char = 3,
+  palette = 2,
+  bank = 1,
+  caughtBase = 3,
+  seenBase = 14,
+  marker = 2,
+  digits = 10,
+}
+
+-- Seen/caught quantities use MessagePrinter_New's dedicated font member 5,
+-- not the window's body font. The printer remaps its 2bpp glyph classes to
+-- the count window's palette-9 foreground/shadow/background slots.
+PokedexSources.countAtlas = {
+  char = 5,
+  palette = 2,
+  bank = 9,
+  foreground = 15,
+  shadow = 8,
+  background = 7,
+  digits = 10,
 }
 
 -- Native application/data source archives with their verified HG member
@@ -358,6 +1055,7 @@ PokedexSources.objPalettes = {
 PokedexSources.archives = {
   graphics = { path = "a/0/6/8", memberCount = 123 },
   footprints = { path = "a/0/6/9", memberCount = 497 },
+  font = { path = "a/0/1/6", memberCount = 11 },
   measuresOrigin = { path = "a/0/7/4", memberCount = 102 },
   measuresBase = { path = "a/2/1/4", memberCount = 102 },
   slider = { path = "a/0/7/5", memberCount = 2 },
@@ -385,10 +1083,9 @@ PokedexSources.habitatBases = { 2, 497, 992, 1487, 1982, 2477, 2972, 3467 }
 
 -- Search mask bits of file 204 member 1 (one byte per species slot).
 PokedexSources.maskBits = {
+  unknown = 0x01,
   johto = 0x02,
   kanto = 0x04,
-  unknown = 0x10,
-  unrestricted = 0x80,
 }
 
 -- Type lists of file 203/343 members 62..78 in source order (mystery has
@@ -470,12 +1167,13 @@ PokedexSources.completionExclusions = {
 }
 
 -- Native ordered form families (fixed logical variant IDs). Unown alone
--- persists caught variants; Spinda alone persists its first personality.
+-- persists caught variants. Spinda is an ordinary gender-row species in
+-- the forms screen (pokedex_screen_setup.c has no Spinda form case) but
+-- still persists its first personality for its generated spot picture.
 -- Pichu carries three fixed gender/form variants; additional forms use
 -- ID = form + 1 so unrelated additions never renumber saved variants.
 PokedexSources.orderedPolicies = {
   UNOWN = { capacity = 28, rememberCaughtVariants = true },
-  SPINDA = { capacity = 1, rememberFirstPersonality = true },
   DEOXYS = { capacity = 4 },
   BURMY = { capacity = 3 },
   WORMADAM = { capacity = 3 },
@@ -487,16 +1185,22 @@ PokedexSources.orderedPolicies = {
   PICHU = { capacity = 2, gendered = true },
 }
 
--- Native automatic families expose every declared variant once seen and
+-- Native automatic families expose every declared variant unconditionally
+-- (pokedex_screen_setup.c hard-codes Castform = 4 rows, Cherrim = 2) and
 -- persist no automatic form history.
-PokedexSources.automaticFamilies = { CASTFORM = true, CHERRIM = true }
+PokedexSources.automaticFamilies = { CASTFORM = 4, CHERRIM = 2 }
+
+-- Spinda has no form list in the source forms screen but persists the first
+-- personality behind its generated spot picture.
+PokedexSources.personalityFamilies = { SPINDA = true }
 
 -- Fixed Pichu gender/form variants: normal male, normal female, then the
--- spiky form. Additional forms use ID = form + 1.
+-- spiky-eared form, which is always female. Additional forms use
+-- ID = form + 1.
 PokedexSources.pichuVariants = {
   { id = 0, form = 0, gender = "male" },
   { id = 1, form = 0, gender = "female" },
-  { id = 2, form = 1 },
+  { id = 2, form = 1, gender = "female" },
 }
 
 -- Ordinary portrait Y member in a/0/0/5 for a species, facing (0 back,
@@ -578,6 +1282,12 @@ function PokedexSources.textBindings(versionId)
     -- (`BufferLandmarkName`): bank 279 by map-section id, falling back
     -- to bank 280 entry 2 when the section id is zero or past the bank.
     landmarks = { bankId = 279, fallbackBankId = 280, fallbackMessageId = 2 },
+    -- The registration card's own banner text (bank 802 entry 144,
+    -- "Pokédex registration completed."); the entry popup prints it
+    -- verbatim and no battle/trainer message supplies it.
+    registrationHeader = { bankId = 802, messageId = 144 },
+    -- The battle line printed before the card (bank 197 entry 871,
+    -- "{name}'s data was added to the Pokédex.").
     registrationAnnouncement = { bankId = 197, messageId = 871 },
   }
 end
@@ -629,6 +1339,27 @@ function PokedexSources.searchText()
     timeBase = 129,
     returnCancel = 173,
     returnAction = 174,
+    -- List/result captions and count marks (bank 802 entries 0/1/8/10/11)
+    -- and the two-line search help window (`PokedexApp_DrawSearchMessage`):
+    -- line 1 names the mode or the result page, line 2 the active page's
+    -- instruction, the searching label, or the empty-result notice.
+    list = { seen = 0, caught = 1, info = 8, heightMark = 10, weightMark = 11 },
+    help = {
+      title = 12,
+      criteria = 13,
+      resultsTitle = 14,
+      resultsCount = 15,
+      order = 16,
+      name = 17,
+      type = 18,
+      height = 20,
+      weight = 19,
+      area = 22,
+      shape = 21,
+      searching = 25,
+      noResultsTitle = 23,
+      noResultsDetail = 24,
+    },
   }
 end
 
@@ -839,6 +1570,7 @@ function PokedexSources.messageBankIds()
       banks[#banks + 1] = bindings.landmarks.bankId
       banks[#banks + 1] = bindings.landmarks.fallbackBankId
     end
+    banks[#banks + 1] = bindings.registrationHeader.bankId
     banks[#banks + 1] = bindings.registrationAnnouncement.bankId
     for _, bankId in ipairs(banks) do
       if not seen[bankId] then
@@ -865,6 +1597,19 @@ end
 -- entry view or the first native page that draws them. The popup is a
 -- Main-engine card staged on the information surface, so its windows
 -- project to the information pane at their native Main layer.
+-- Every window carries its source-resolved ink triple: the NCLR palette
+-- member behind its native engine (member 2 for MAIN-engine prints,
+-- member 18 for SUB-engine prints and the popup Main card, which loads
+-- member 18 into its Main palette), the template palette bank, and the
+-- MAKE_TEXT_COLOR foreground/shadow indices from the print call that
+-- paints it (pokedex_windows.c, pokedex_entry_popup.c). The member follows
+-- the native engine, not the projected pane: the size weight caption
+-- prints on MAIN but projects to the information pane. The compiler
+-- resolves each triple through its decoded NCLR palette; no window
+-- carries a default color. The compact inspector entries are
+-- host-adapted (no native window paints them) and carry an explicit
+-- deliberate white/black triple instead.
+
 ---@param pane string
 ---@param layer integer
 ---@param x integer
@@ -874,8 +1619,55 @@ end
 ---@param font integer
 ---@param align string
 ---@param paletteSlot integer
----@return { pane: string, layer: integer, x: integer, y: integer, width: integer, height: integer, font: integer, foreground: { r: integer, g: integer, b: integer, a: integer }, shadow: { r: integer, g: integer, b: integer, a: integer }, background: { r: integer, g: integer, b: integer, a: integer }, align: string, paletteGroup: string }
-local function dexWindow(pane, layer, x, y, width, height, font, align, paletteSlot)
+---@param printX integer? native local print origin x (defaults to the alignment anchor)
+---@param printY integer? native local print origin y (defaults to 0)
+---@param lineAdvance integer? native line step (defaults to 16)
+---@param textRole string? prepared message role behind the window (defaults to the window key)
+---@param ink { member: integer, bank: integer, fg: integer, sh: integer } source-resolved NCLR bank and print color indices (required, no default)
+---@return { pane: string, layer: integer, x: integer, y: integer, width: integer, height: integer, font: integer, ink: { member: integer, bank: integer, fg: integer, sh: integer }, background: { r: integer, g: integer, b: integer, a: integer }, align: string, paletteGroup: string, printX: integer, printY: integer, lineAdvance: integer, textRole: string? }
+local function dexWindow(
+  pane,
+  layer,
+  x,
+  y,
+  width,
+  height,
+  font,
+  align,
+  paletteSlot,
+  printX,
+  printY,
+  lineAdvance,
+  textRole,
+  ink
+)
+  assert(type(ink) == "table", "pokedex windows carry their source ink triple")
+  assert(
+    type(ink.member) == "number" and ink.member % 1 == 0 and (ink.member == 2 or ink.member == 18),
+    "pokedex ink names its engine NCLR member"
+  )
+  assert(
+    type(ink.bank) == "number" and ink.bank % 1 == 0 and ink.bank >= 0 and ink.bank <= 15,
+    "pokedex ink names its template palette bank"
+  )
+  assert(
+    type(ink.fg) == "number" and ink.fg % 1 == 0 and ink.fg >= 0 and ink.fg <= 15,
+    "pokedex ink names its print foreground index"
+  )
+  assert(
+    type(ink.sh) == "number" and ink.sh % 1 == 0 and ink.sh >= 0 and ink.sh <= 15,
+    "pokedex ink names its print shadow index"
+  )
+  local originX = printX
+  if originX == nil then
+    if align == "right" then
+      originX = width
+    elseif align == "center" then
+      originX = math.floor(width / 2)
+    else
+      originX = 0
+    end
+  end
   return {
     pane = pane,
     layer = layer,
@@ -884,43 +1676,262 @@ local function dexWindow(pane, layer, x, y, width, height, font, align, paletteS
     width = width,
     height = height,
     font = font,
-    foreground = { r = 255, g = 255, b = 255, a = 255 },
-    shadow = { r = 0, g = 0, b = 0, a = 255 },
+    ink = { member = ink.member, bank = ink.bank, fg = ink.fg, sh = ink.sh },
     background = { r = 0, g = 0, b = 0, a = 0 },
     align = align,
     paletteGroup = "window-" .. paletteSlot,
+    printX = originX,
+    printY = printY or 0,
+    lineAdvance = lineAdvance or 16,
+    textRole = textRole,
   }
 end
 
 PokedexSources.windows = {
-  ["grid.seen-count"] = dexWindow("controls", 0, 88, 88, 24, 16, 0, "left", 9),
-  ["grid.caught-count"] = dexWindow("controls", 0, 216, 88, 24, 16, 0, "left", 9),
-  ["grid.selected-number"] = dexWindow("information", 1, 120, 24, 32, 16, 4, "left", 0),
-  ["grid.selected-name"] = dexWindow("information", 1, 152, 24, 72, 16, 4, "left", 0),
-  ["entry.species-name"] = dexWindow("information", 1, 0, 128, 72, 16, 0, "center", 1),
-  ["entry.dex-number"] = dexWindow("information", 1, 120, 24, 32, 16, 4, "left", 0),
-  ["entry.category"] = dexWindow("information", 1, 104, 40, 144, 16, 4, "right", 0),
-  ["entry.flavor"] = dexWindow("information", 1, 16, 136, 224, 48, 0, "left", 1),
-  ["entry.height"] = dexWindow("information", 1, 56, 168, 64, 16, 0, "center", 2),
-  ["entry.weight"] = dexWindow("controls", 1, 56, 184, 64, 16, 0, "center", 1),
-  ["search.criteria"] = dexWindow("controls", 0, 128, 8, 88, 16, 4, "center", 2),
-  ["search.feedback"] = dexWindow("information", 1, 16, 152, 224, 40, 0, "center", 2),
-  ["search.results"] = dexWindow("information", 1, 16, 0, 64, 16, 4, "left", 2),
-  ["area.time"] = dexWindow("information", 1, 8, 24, 56, 16, 0, "center", 1),
-  ["area.location"] = dexWindow("controls", 2, 80, 40, 144, 16, 4, "center", 1),
-  ["size.title"] = dexWindow("information", 1, 16, 0, 72, 16, 4, "left", 2),
-  ["forms.selected"] = dexWindow("information", 1, 104, 40, 120, 16, 0, "center", 1),
-  ["forms.compare-left"] = dexWindow("controls", 1, 0, 96, 128, 16, 0, "center", 1),
-  ["forms.compare-right"] = dexWindow("controls", 1, 128, 96, 128, 16, 0, "center", 1),
-  ["return.title"] = dexWindow("information", 1, 16, 0, 72, 16, 4, "left", 2),
-  ["return.action"] = dexWindow("information", 1, 128, 150, 120, 14, 4, "center", 2),
-  ["registration.header"] = dexWindow("information", 1, 16, 0, 224, 16, 4, "center", 2),
-  ["registration.dex-number"] = dexWindow("information", 1, 120, 24, 32, 16, 4, "left", 0),
-  ["registration.species-name"] = dexWindow("information", 1, 152, 24, 72, 16, 4, "left", 0),
-  ["registration.category"] = dexWindow("information", 1, 104, 40, 144, 16, 4, "right", 0),
-  ["registration.flavor"] = dexWindow("information", 1, 16, 136, 224, 48, 0, "left", 1),
-  ["registration.height"] = dexWindow("information", 1, 184, 88, 64, 16, 0, "left", 1),
-  ["registration.weight"] = dexWindow("information", 1, 184, 104, 64, 16, 0, "left", 1),
+  ["grid.seen-caption"] = dexWindow(
+    "controls",
+    0,
+    16,
+    72,
+    96,
+    16,
+    0,
+    "right",
+    9,
+    96,
+    0,
+    nil,
+    nil,
+    { member = 2, bank = 9, fg = 15, sh = 8 }
+  ),
+  ["grid.caught-caption"] = dexWindow(
+    "controls",
+    0,
+    144,
+    72,
+    96,
+    16,
+    0,
+    "right",
+    9,
+    96,
+    0,
+    nil,
+    nil,
+    { member = 2, bank = 9, fg = 15, sh = 8 }
+  ),
+  ["grid.seen-count"] = dexWindow(
+    "controls",
+    0,
+    88,
+    88,
+    24,
+    16,
+    0,
+    "left",
+    9,
+    0,
+    4,
+    nil,
+    nil,
+    { member = 2, bank = 9, fg = 15, sh = 8 }
+  ),
+  ["grid.caught-count"] = dexWindow(
+    "controls",
+    0,
+    216,
+    88,
+    24,
+    16,
+    0,
+    "left",
+    9,
+    0,
+    4,
+    nil,
+    nil,
+    { member = 2, bank = 9, fg = 15, sh = 8 }
+  ),
+  ["grid.selected-number"] = dexWindow("information", 1, 121, 24, 31, 16, 4, "left", 0, nil, nil, nil, nil, { member = 18, bank = 0, fg = 2, sh = 1 }),
+  ["grid.selected-name"] = dexWindow("information", 1, 152, 24, 72, 16, 4, "left", 0, nil, nil, nil, nil, { member = 18, bank = 0, fg = 2, sh = 1 }),
+  ["grid.info-label"] = dexWindow("information", 1, 16, 0, 64, 16, 4, "left", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 }),
+  ["grid.category"] = dexWindow("information", 1, 104, 40, 140, 16, 4, "right", 0, nil, nil, nil, nil, { member = 18, bank = 0, fg = 2, sh = 1 }),
+  ["grid.flavor"] = dexWindow("information", 1, 16, 136, 224, 48, 0, "center", 1, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 }),
+  ["grid.height-mark"] = dexWindow("information", 1, 144, 88, 40, 16, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 }),
+  ["grid.height"] = dexWindow("information", 1, 188, 88, 64, 16, 0, "left", 2, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 }),
+  ["grid.weight-mark"] = dexWindow("information", 1, 144, 104, 40, 16, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 }),
+  ["grid.weight"] = dexWindow("information", 1, 188, 104, 64, 16, 0, "left", 2, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 }),
+  ["grid.name-bar"] = dexWindow("controls", 1, 80, 128, 88, 16, 0, "center", 0, nil, nil, nil, nil, { member = 2, bank = 0, fg = 2, sh = 1 }),
+  ["entry.species-name"] = dexWindow("information", 1, 0, 128, 72, 16, 0, "center", 1, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 }),
+  ["entry.dex-number"] = dexWindow("information", 1, 121, 24, 31, 16, 4, "left", 0, nil, nil, nil, nil, { member = 18, bank = 0, fg = 2, sh = 1 }),
+  ["entry.category"] = dexWindow("information", 1, 104, 40, 140, 16, 4, "right", 0, nil, nil, nil, nil, { member = 18, bank = 0, fg = 2, sh = 1 }),
+  ["entry.flavor"] = dexWindow("information", 1, 16, 136, 224, 48, 0, "center", 1, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 }),
+  ["entry.height"] = dexWindow("information", 1, 56, 168, 64, 16, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 }),
+  -- Compact-inspector-only weight slot (host-adapted; no native list
+  -- window uses this rect, and no native page list paints it). The ink
+  -- is deliberate host-adapted white over black, not a native print.
+  ["entry.weight"] = dexWindow("controls", 1, 56, 184, 64, 16, 0, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 15, sh = 2 }),
+  ["search.criteria"] = dexWindow("controls", 0, 128, 8, 88, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 }),
+  ["search.feedback"] = dexWindow("information", 1, 16, 158, 224, 16, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 }),
+  ["search.feedback-detail"] = dexWindow("information", 1, 16, 174, 224, 16, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 }),
+  ["search.results"] = dexWindow("information", 1, 16, 0, 64, 16, 4, "left", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 }),
+  ["area.time"] = dexWindow("information", 1, 8, 24, 56, 16, 0, "center", 1, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 }),
+  ["area.location"] = dexWindow("controls", 2, 80, 40, 144, 16, 4, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 15, sh = 12 }),
+  ["size.title"] = dexWindow("information", 1, 16, 0, 72, 16, 4, "left", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 }),
+  ["forms.selected"] = dexWindow("information", 1, 104, 40, 120, 16, 0, "center", 1, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 }),
+  ["forms.compare-left"] = dexWindow("controls", 1, 0, 96, 128, 16, 0, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 5, sh = 9 }),
+  ["forms.compare-right"] = dexWindow("controls", 1, 128, 96, 128, 16, 0, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 5, sh = 9 }),
+  ["return.title"] = dexWindow("information", 1, 16, 0, 72, 16, 4, "left", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 }),
+  -- Registration popup windows transcribed from the native popup window
+  -- templates and print calls (sEntryPopupWindowTemplates,
+  -- pokedex_entry_popup.c): the header centers on local x 112 in bank 2,
+  -- number/name/category print from bank 0, the flavor block centers on
+  -- its widest line in bank 1, marks center on local x 20 and values print
+  -- at local x 4 in bank 1.
+  ["registration.header"] = dexWindow(
+    "information",
+    1,
+    16,
+    0,
+    224,
+    16,
+    4,
+    "center",
+    2,
+    112,
+    0,
+    16,
+    "registration.header",
+    { member = 18, bank = 2, fg = 2, sh = 1 }
+  ),
+  ["registration.dex-number"] = dexWindow(
+    "information",
+    1,
+    120,
+    24,
+    32,
+    16,
+    4,
+    "left",
+    0,
+    1,
+    0,
+    16,
+    "registration.dex-number",
+    { member = 18, bank = 0, fg = 2, sh = 1 }
+  ),
+  ["registration.species-name"] = dexWindow(
+    "information",
+    1,
+    152,
+    24,
+    72,
+    16,
+    4,
+    "left",
+    0,
+    0,
+    0,
+    16,
+    "registration.species-name",
+    { member = 18, bank = 0, fg = 2, sh = 1 }
+  ),
+  ["registration.category"] = dexWindow(
+    "information",
+    1,
+    104,
+    40,
+    144,
+    16,
+    4,
+    "right",
+    0,
+    140,
+    0,
+    16,
+    "registration.category",
+    { member = 18, bank = 0, fg = 2, sh = 1 }
+  ),
+  ["registration.flavor"] = dexWindow(
+    "information",
+    1,
+    16,
+    136,
+    224,
+    48,
+    0,
+    "block-center",
+    1,
+    0,
+    0,
+    16,
+    "registration.flavor",
+    { member = 18, bank = 1, fg = 2, sh = 1 }
+  ),
+  ["registration.mark-height"] = dexWindow(
+    "information",
+    1,
+    144,
+    88,
+    40,
+    16,
+    0,
+    "center",
+    1,
+    20,
+    0,
+    16,
+    "registration.mark-height",
+    { member = 18, bank = 1, fg = 2, sh = 1 }
+  ),
+  ["registration.height"] = dexWindow(
+    "information",
+    1,
+    184,
+    88,
+    64,
+    16,
+    0,
+    "left",
+    1,
+    4,
+    0,
+    16,
+    "registration.height",
+    { member = 18, bank = 1, fg = 2, sh = 1 }
+  ),
+  ["registration.mark-weight"] = dexWindow(
+    "information",
+    1,
+    144,
+    104,
+    40,
+    16,
+    0,
+    "center",
+    1,
+    20,
+    0,
+    16,
+    "registration.mark-weight",
+    { member = 18, bank = 1, fg = 2, sh = 1 }
+  ),
+  ["registration.weight"] = dexWindow(
+    "information",
+    1,
+    184,
+    104,
+    64,
+    16,
+    0,
+    "left",
+    1,
+    4,
+    0,
+    16,
+    "registration.weight",
+    { member = 18, bank = 1, fg = 2, sh = 1 }
+  ),
 }
 
 -- Source-transcribed text-run windows for the search/entry bindings above.
@@ -935,66 +1946,71 @@ PokedexSources.windows = {
 -- 0-100, area 0-13, size-check 0-12, forms 0-15, entry-menu 0-1.
 -- bgId 0/1/2 are MAIN BG0/BG1/BG2 (controls pane layers 0/1/2) and bgId 5
 -- is SUB BG1 (information pane layer 1). Native print colors name window
--- palette slots (`MAKE_TEXT_COLOR` fg/sh/bg); the runtime keeps the
--- established white/black/transparent triple, recorded per family here.
--- Menu labels/values and the return-slot summary share tile geometry on
+-- palette slots (`MAKE_TEXT_COLOR` fg/sh/bg); every record below carries
+-- its source-resolved (bank, fg, sh) triple, and the compiler resolves
+-- each triple through the decoded NCLR palette. Menu labels/values and
+-- the return-slot summary share tile geometry on
 -- different panes (MAIN vs SUB), so captions/values exist twice: once
 -- for the menu rects, once for the summary rects.
 do
   -- Menu labels (search templates 20-26, MAIN BG0; prints font 0,
   -- color (2,1,0), centered on the print x).
-  PokedexSources.windows["search.caption-order"] = dexWindow("controls", 0, 32, 8, 72, 16, 0, "center", 2)
-  PokedexSources.windows["search.caption-letter"] = dexWindow("controls", 0, 8, 32, 40, 16, 0, "center", 2)
-  PokedexSources.windows["search.caption-type"] = dexWindow("controls", 0, 8, 56, 40, 16, 0, "center", 2)
-  PokedexSources.windows["search.caption-height"] = dexWindow("controls", 0, 8, 80, 40, 16, 0, "center", 2)
-  PokedexSources.windows["search.caption-weight"] = dexWindow("controls", 0, 8, 104, 40, 16, 0, "center", 2)
-  PokedexSources.windows["search.caption-area"] = dexWindow("controls", 0, 8, 128, 40, 16, 0, "center", 2)
-  PokedexSources.windows["search.caption-shape"] = dexWindow("controls", 0, 200, 32, 48, 16, 0, "center", 2)
+  PokedexSources.windows["search.caption-order"] = dexWindow("controls", 0, 32, 8, 72, 16, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.caption-letter"] = dexWindow("controls", 0, 8, 32, 40, 16, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.caption-type"] = dexWindow("controls", 0, 8, 56, 40, 16, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.caption-height"] = dexWindow("controls", 0, 8, 80, 40, 16, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.caption-weight"] = dexWindow("controls", 0, 8, 104, 40, 16, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.caption-area"] = dexWindow("controls", 0, 8, 128, 40, 16, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.caption-shape"] = dexWindow("controls", 0, 200, 32, 48, 16, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
   -- Menu values (templates 27-35; order/letter/height/weight/area print
   -- centered in font 4, types print at x=29 in font 4).
-  PokedexSources.windows["search.value-order"] = dexWindow("controls", 0, 128, 8, 88, 16, 4, "center", 2)
-  PokedexSources.windows["search.value-letter"] = dexWindow("controls", 0, 56, 32, 72, 16, 4, "center", 2)
-  PokedexSources.windows["search.value-type-1"] = dexWindow("controls", 0, 56, 56, 58, 16, 4, "center", 2)
-  PokedexSources.windows["search.value-type-2"] = dexWindow("controls", 0, 120, 56, 58, 16, 4, "center", 2)
-  PokedexSources.windows["search.value-height-min"] = dexWindow("controls", 0, 56, 80, 48, 16, 4, "center", 2)
-  PokedexSources.windows["search.value-height-max"] = dexWindow("controls", 0, 120, 80, 48, 16, 4, "center", 2)
-  PokedexSources.windows["search.value-weight-min"] = dexWindow("controls", 0, 56, 104, 48, 16, 4, "center", 2)
-  PokedexSources.windows["search.value-weight-max"] = dexWindow("controls", 0, 120, 104, 48, 16, 4, "center", 2)
-  PokedexSources.windows["search.value-area"] = dexWindow("controls", 0, 56, 128, 56, 16, 4, "center", 2)
+  PokedexSources.windows["search.value-order"] = dexWindow("controls", 0, 128, 8, 88, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.value-letter"] = dexWindow("controls", 0, 56, 32, 72, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.value-type-1"] = dexWindow("controls", 0, 56, 56, 58, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.value-type-2"] = dexWindow("controls", 0, 120, 56, 58, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.value-height-min"] = dexWindow("controls", 0, 56, 80, 48, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.value-height-max"] = dexWindow("controls", 0, 120, 80, 48, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.value-weight-min"] = dexWindow("controls", 0, 56, 104, 72, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.value-weight-max"] = dexWindow("controls", 0, 144, 104, 72, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.value-area"] = dexWindow("controls", 0, 56, 128, 56, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
   -- Menu and editor commit buttons (templates 17-19, MAIN BG1, palette
   -- slot 4; labels centered in font 4 over the 8-tile button frame).
-  PokedexSources.windows["search.button-run"] = dexWindow("controls", 1, 8, 8, 64, 16, 4, "center", 4)
-  PokedexSources.windows["search.button-reset"] = dexWindow("controls", 1, 96, 8, 64, 16, 4, "center", 4)
-  PokedexSources.windows["search.button-back"] = dexWindow("controls", 1, 184, 8, 64, 16, 4, "center", 4)
-  PokedexSources.windows["search.button-ok"] = dexWindow("controls", 1, 8, 8, 64, 16, 4, "center", 4)
-  PokedexSources.windows["search.button-cancel"] = dexWindow("controls", 1, 184, 8, 64, 16, 4, "center", 4)
+  -- The window tiles travel in the sliding bottom-button cell settled
+  -- at tile y20, so the inventory carries the settled screen rect
+  -- (cell y160 plus the template y8): reset/OK left, run center,
+  -- back/cancel right.
+  PokedexSources.windows["search.button-run"] = dexWindow("controls", 1, 96, 168, 64, 16, 4, "center", 4, nil, nil, nil, nil, { member = 2, bank = 4, fg = 2, sh = 1 })
+  PokedexSources.windows["search.button-reset"] = dexWindow("controls", 1, 8, 168, 64, 16, 4, "center", 4, nil, nil, nil, nil, { member = 2, bank = 4, fg = 2, sh = 1 })
+  PokedexSources.windows["search.button-back"] = dexWindow("controls", 1, 184, 168, 64, 16, 4, "center", 4, nil, nil, nil, nil, { member = 2, bank = 4, fg = 2, sh = 1 })
+  PokedexSources.windows["search.button-ok"] = dexWindow("controls", 1, 8, 168, 64, 16, 4, "center", 4, nil, nil, nil, nil, { member = 2, bank = 4, fg = 2, sh = 1 })
+  PokedexSources.windows["search.button-cancel"] = dexWindow("controls", 1, 184, 168, 64, 16, 4, "center", 4, nil, nil, nil, nil, { member = 2, bank = 4, fg = 2, sh = 1 })
   -- Return-slot summary captions (templates 1-7, SUB BG1; same tiles as
   -- the menu labels, same font 0 centered prints).
-  PokedexSources.windows["search.summary-caption-order"] = dexWindow("information", 1, 32, 8, 72, 16, 0, "center", 2)
-  PokedexSources.windows["search.summary-caption-letter"] = dexWindow("information", 1, 8, 32, 40, 16, 0, "center", 2)
-  PokedexSources.windows["search.summary-caption-type"] = dexWindow("information", 1, 8, 56, 40, 16, 0, "center", 2)
-  PokedexSources.windows["search.summary-caption-height"] = dexWindow("information", 1, 8, 80, 40, 16, 0, "center", 2)
-  PokedexSources.windows["search.summary-caption-weight"] = dexWindow("information", 1, 8, 104, 40, 16, 0, "center", 2)
-  PokedexSources.windows["search.summary-caption-area"] = dexWindow("information", 1, 8, 128, 40, 16, 0, "center", 2)
-  PokedexSources.windows["search.summary-caption-shape"] = dexWindow("information", 1, 200, 32, 48, 16, 0, "center", 2)
+  PokedexSources.windows["search.summary-caption-order"] = dexWindow("information", 1, 32, 8, 72, 16, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.summary-caption-letter"] = dexWindow("information", 1, 8, 32, 40, 16, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.summary-caption-type"] = dexWindow("information", 1, 8, 56, 40, 16, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.summary-caption-height"] = dexWindow("information", 1, 8, 80, 40, 16, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.summary-caption-weight"] = dexWindow("information", 1, 8, 104, 40, 16, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.summary-caption-area"] = dexWindow("information", 1, 8, 128, 40, 16, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.summary-caption-shape"] = dexWindow("information", 1, 200, 32, 48, 16, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
   -- Return-slot summary values (templates 8-16; same content as the
   -- menu values, SUB BG1 rects).
-  PokedexSources.windows["search.summary-value-order"] = dexWindow("information", 1, 128, 8, 88, 16, 4, "center", 2)
-  PokedexSources.windows["search.summary-value-letter"] = dexWindow("information", 1, 56, 32, 72, 16, 4, "center", 2)
-  PokedexSources.windows["search.summary-value-type-1"] = dexWindow("information", 1, 56, 56, 58, 16, 4, "center", 2)
-  PokedexSources.windows["search.summary-value-type-2"] = dexWindow("information", 1, 120, 56, 58, 16, 4, "center", 2)
+  PokedexSources.windows["search.summary-value-order"] = dexWindow("information", 1, 128, 8, 88, 16, 4, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.summary-value-letter"] = dexWindow("information", 1, 56, 32, 72, 16, 4, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.summary-value-type-1"] = dexWindow("information", 1, 56, 56, 58, 16, 4, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.summary-value-type-2"] = dexWindow("information", 1, 120, 56, 58, 16, 4, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
   PokedexSources.windows["search.summary-value-height-min"] =
-    dexWindow("information", 1, 56, 80, 48, 16, 4, "center", 2)
+    dexWindow("information", 1, 56, 80, 48, 16, 4, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
   PokedexSources.windows["search.summary-value-height-max"] =
-    dexWindow("information", 1, 120, 80, 48, 16, 4, "center", 2)
+    dexWindow("information", 1, 120, 80, 48, 16, 4, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
   PokedexSources.windows["search.summary-value-weight-min"] =
-    dexWindow("information", 1, 56, 104, 48, 16, 4, "center", 2)
+    dexWindow("information", 1, 56, 104, 72, 16, 4, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
   PokedexSources.windows["search.summary-value-weight-max"] =
-    dexWindow("information", 1, 120, 104, 48, 16, 4, "center", 2)
-  PokedexSources.windows["search.summary-value-area"] = dexWindow("information", 1, 56, 128, 56, 16, 4, "center", 2)
+    dexWindow("information", 1, 144, 104, 72, 16, 4, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.summary-value-area"] = dexWindow("information", 1, 56, 128, 56, 16, 4, "center", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
   -- Order editor: title 36, current value 37, six options 38-43.
-  PokedexSources.windows["search.title-order"] = dexWindow("controls", 0, 24, 8, 88, 16, 0, "center", 2)
-  PokedexSources.windows["search.current-order"] = dexWindow("controls", 0, 144, 8, 88, 16, 4, "center", 2)
+  PokedexSources.windows["search.title-order"] = dexWindow("controls", 0, 24, 8, 88, 16, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.current-order"] = dexWindow("controls", 0, 144, 8, 88, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
   local orderNames = { "numerical", "alphabetical", "heaviest", "lightest", "tallest", "shortest" }
   local orderRects = {
     { 24, 48 },
@@ -1007,7 +2023,7 @@ do
   for index, name in ipairs(orderNames) do
     local rect = orderRects[index]
     PokedexSources.windows["search.option-order-" .. name] =
-      dexWindow("controls", 0, rect[1], rect[2], 88, 16, 4, "center", 2)
+      dexWindow("controls", 0, rect[1], rect[2], 88, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
   end
   -- Letter editor: title 65, current value 66, and the 27 marks sharing
   -- window 67 (origin (8,40)). Each mark prints at column*32+24,
@@ -1015,113 +2031,178 @@ do
   -- sLetterGridCells (identity except the empty mark at cell 27); the
   -- logical cell (24+column*32, 40+row*32, 16, 16) matches both the
   -- print center and the 2x2-tile highlight rect.
-  PokedexSources.windows["search.title-letter"] = dexWindow("controls", 0, 56, 8, 48, 16, 0, "center", 2)
-  PokedexSources.windows["search.current-letter"] = dexWindow("controls", 0, 120, 8, 72, 16, 4, "center", 2)
+  PokedexSources.windows["search.title-letter"] = dexWindow("controls", 0, 56, 8, 48, 16, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.current-letter"] = dexWindow("controls", 0, 120, 8, 72, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
   for position = 0, 26 do
     local label = position < 26 and string.char(string.byte("A") + position) or "unrestricted"
     local cell = position < 26 and position or 27
     local column, row = cell % 7, math.floor(cell / 7)
     PokedexSources.windows["search.option-letter-" .. label] =
-      dexWindow("controls", 0, 24 + column * 32, 40 + row * 32, 16, 16, 4, "center", 2)
+      dexWindow("controls", 0, 24 + column * 32, 40 + row * 32, 16, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
   end
   -- Type editor: title 44, current values 45-46, and the 18 marks in a
   -- 4-column grid (windows 47-64 in `typeOrder` sequence with the empty
   -- mark last, per `sSearchTypeMsgIds`).
-  PokedexSources.windows["search.title-type"] = dexWindow("controls", 0, 24, 8, 56, 16, 0, "center", 2)
-  PokedexSources.windows["search.current-type-1"] = dexWindow("controls", 0, 104, 8, 58, 16, 4, "center", 2)
-  PokedexSources.windows["search.current-type-2"] = dexWindow("controls", 0, 168, 8, 70, 16, 4, "center", 2)
+  PokedexSources.windows["search.title-type"] = dexWindow("controls", 0, 24, 8, 56, 16, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.current-type-1"] = dexWindow("controls", 0, 104, 8, 58, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.current-type-2"] = dexWindow("controls", 0, 168, 8, 70, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
   for index, name in ipairs(PokedexSources.typeOrder) do
     local column, row = (index - 1) % 4, math.floor((index - 1) / 4)
     PokedexSources.windows["search.option-type-" .. name] =
-      dexWindow("controls", 0, column * 64, 40 + row * 24, 64, 16, 4, "center", 2)
+      dexWindow("controls", 0, column * 64, 40 + row * 24, 64, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
   end
-  PokedexSources.windows["search.option-type-unrestricted"] = dexWindow("controls", 0, 64, 136, 64, 16, 4, "center", 2)
+  PokedexSources.windows["search.option-type-unrestricted"] = dexWindow("controls", 0, 64, 136, 64, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
   -- Height/weight editors: titles 68/71 plus the staged min/max bounds
   -- (69-70, 72-73; the native integer slider values).
-  PokedexSources.windows["search.title-height"] = dexWindow("controls", 0, 24, 8, 40, 16, 0, "center", 2)
-  PokedexSources.windows["search.current-height-min"] = dexWindow("controls", 0, 80, 8, 56, 16, 4, "center", 2)
-  PokedexSources.windows["search.current-height-max"] = dexWindow("controls", 0, 152, 8, 56, 16, 4, "center", 2)
-  PokedexSources.windows["search.title-weight"] = dexWindow("controls", 0, 8, 8, 48, 16, 0, "center", 2)
-  PokedexSources.windows["search.current-weight-min"] = dexWindow("controls", 0, 64, 8, 72, 16, 4, "center", 2)
-  PokedexSources.windows["search.current-weight-max"] = dexWindow("controls", 0, 152, 8, 72, 16, 4, "center", 2)
+  PokedexSources.windows["search.title-height"] = dexWindow("controls", 0, 24, 8, 40, 16, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.current-height-min"] = dexWindow("controls", 0, 80, 8, 56, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.current-height-max"] = dexWindow("controls", 0, 152, 8, 56, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.title-weight"] = dexWindow("controls", 0, 8, 8, 48, 16, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.current-weight-min"] = dexWindow("controls", 0, 64, 8, 72, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.current-weight-max"] = dexWindow("controls", 0, 152, 8, 72, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
   -- Area editor: title 74, staged value 75, four scopes 76-79.
-  PokedexSources.windows["search.title-area"] = dexWindow("controls", 0, 56, 8, 48, 16, 0, "center", 2)
-  PokedexSources.windows["search.current-area"] = dexWindow("controls", 0, 128, 8, 56, 16, 4, "center", 2)
+  PokedexSources.windows["search.title-area"] = dexWindow("controls", 0, 56, 8, 48, 16, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["search.current-area"] = dexWindow("controls", 0, 128, 8, 56, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
   local areaEditorNames = { "johto", "kanto", "unknown", "unrestricted" }
   local areaEditorRects = { { 48, 64 }, { 152, 64 }, { 48, 120 }, { 152, 120 } }
   for index, name in ipairs(areaEditorNames) do
     local rect = areaEditorRects[index]
     PokedexSources.windows["search.option-area-" .. name] =
-      dexWindow("controls", 0, rect[1], rect[2], 56, 16, 4, "center", 2)
+      dexWindow("controls", 0, rect[1], rect[2], 56, 16, 4, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
   end
   -- Shape editor: the title window 80 only; the 14 silhouettes are OBJ
   -- art (see `spriteAnchors`) and the source prints no option labels.
-  PokedexSources.windows["search.title-shape"] = dexWindow("controls", 0, 64, 8, 48, 24, 0, "center", 2)
+  PokedexSources.windows["search.title-shape"] = dexWindow("controls", 0, 64, 8, 48, 24, 0, "center", 2, nil, nil, nil, nil, { member = 2, bank = 2, fg = 2, sh = 1 })
   -- Area screen: title 0 (msg 142), daypart 1, unknown banner 3
   -- (msg 128, shown when the list holds only the region entry), caption
   -- 4 (msg 132), region tabs (5/7 national, 6 solo), rows 8-13.
   -- `area.time` and `area.location` keep their oracle records above;
   -- `area.location` is the first visible row window.
-  PokedexSources.windows["area.title"] = dexWindow("information", 1, 16, 0, 72, 16, 4, "left", 2)
-  PokedexSources.windows["area.unknown"] = dexWindow("information", 1, 104, 96, 112, 16, 0, "center", 2)
-  PokedexSources.windows["area.caption"] = dexWindow("information", 1, 8, 40, 48, 16, 0, "center", 1)
-  PokedexSources.windows["area.tab-johto"] = dexWindow("information", 1, 72, 8, 56, 16, 4, "center", 1)
-  PokedexSources.windows["area.tab-kanto"] = dexWindow("information", 1, 192, 8, 56, 16, 4, "center", 1)
-  PokedexSources.windows["area.tab-johto-solo"] = dexWindow("information", 1, 144, 8, 56, 16, 0, "center", 1)
+  PokedexSources.windows["area.title"] = dexWindow("information", 1, 16, 0, 72, 16, 4, "left", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["area.unknown"] = dexWindow("information", 1, 104, 96, 112, 16, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 })
+  PokedexSources.windows["area.caption"] = dexWindow("controls", 1, 8, 40, 48, 16, 0, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 5, sh = 9 })
+  PokedexSources.windows["area.tab-johto"] = dexWindow("controls", 1, 72, 8, 56, 16, 4, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 15, sh = 12 })
+  PokedexSources.windows["area.tab-kanto"] = dexWindow("controls", 1, 192, 8, 56, 16, 4, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 15, sh = 12 })
+  PokedexSources.windows["area.tab-johto-solo"] = dexWindow("controls", 1, 144, 8, 56, 16, 0, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 5, sh = 9 })
   for row = 2, 6 do
     PokedexSources.windows["area.row-" .. row] =
-      dexWindow("controls", 2, 80, 40 + (row - 1) * 24, 144, 16, 4, "center", 1)
+      dexWindow("controls", 2, 80, 40 + (row - 1) * 24, 144, 16, 4, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 15, sh = 12 })
   end
   -- Size screen: title 0 (143), species name 1, player name 2, height
   -- caption 3 (136), height marks 4/6 (10), gender height 7 (138/139),
   -- weight caption 8 (137), weight marks 9/11 (11), gender weight 12
   -- (140/141). `entry.height` is the species height window 5;
   -- `entry.weight` keeps its oracle record.
-  PokedexSources.windows["size.species-name"] = dexWindow("information", 1, 32, 24, 64, 16, 0, "center", 1)
-  PokedexSources.windows["size.player-name"] = dexWindow("information", 1, 160, 24, 64, 16, 0, "center", 1)
-  PokedexSources.windows["size.caption-height"] = dexWindow("information", 1, 80, 48, 96, 16, 0, "center", 1)
-  PokedexSources.windows["size.mark-height-left"] = dexWindow("information", 1, 16, 168, 32, 16, 0, "center", 1)
-  PokedexSources.windows["size.mark-height-right"] = dexWindow("information", 1, 136, 168, 32, 16, 0, "center", 1)
-  PokedexSources.windows["size.gender-height"] = dexWindow("information", 1, 176, 168, 64, 16, 0, "center", 1)
-  PokedexSources.windows["size.caption-weight"] = dexWindow("information", 1, 80, 8, 96, 16, 0, "center", 1)
-  PokedexSources.windows["size.mark-weight-left"] = dexWindow("controls", 1, 16, 136, 32, 16, 0, "center", 1)
-  PokedexSources.windows["size.mark-weight-right"] = dexWindow("controls", 1, 136, 136, 32, 16, 0, "center", 1)
+  PokedexSources.windows["size.species-name"] = dexWindow("information", 1, 32, 24, 64, 16, 0, "center", 1, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 })
+  PokedexSources.windows["size.player-name"] = dexWindow("information", 1, 160, 24, 64, 16, 0, "center", 1, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 })
+  PokedexSources.windows["size.caption-height"] = dexWindow("information", 1, 80, 48, 96, 16, 0, "center", 1, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 })
+  PokedexSources.windows["size.mark-height-left"] = dexWindow("information", 1, 16, 168, 32, 16, 0, "center", 1, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["size.mark-height-right"] = dexWindow("information", 1, 136, 168, 32, 16, 0, "center", 1, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["size.gender-height"] = dexWindow("information", 1, 176, 168, 64, 16, 0, "center", 1, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
+  -- The weight caption prints on the MAIN engine (template 8, bank 1)
+  -- alongside the weight figures and readouts.
+  PokedexSources.windows["size.caption-weight"] = dexWindow(
+    "controls",
+    1,
+    80,
+    8,
+    96,
+    16,
+    0,
+    "center",
+    1,
+    nil,
+    nil,
+    nil,
+    nil,
+    { member = 2, bank = 1, fg = 5, sh = 9 }
+  )
+  PokedexSources.windows["size.mark-weight-left"] = dexWindow("controls", 1, 16, 136, 32, 16, 0, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 15, sh = 5 })
+  PokedexSources.windows["size.mark-weight-right"] = dexWindow("controls", 1, 136, 136, 32, 16, 0, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 15, sh = 5 })
   -- Species weight on the size page is its own lower-pane window 10;
   -- the entry-page `entry.weight` rect would overflow the lower screen.
-  PokedexSources.windows["size.species-weight"] = dexWindow("controls", 1, 56, 136, 64, 16, 0, "center", 1)
-  PokedexSources.windows["size.gender-weight"] = dexWindow("controls", 1, 176, 136, 64, 16, 0, "center", 1)
+  PokedexSources.windows["size.species-weight"] = dexWindow("controls", 1, 56, 136, 64, 16, 0, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 15, sh = 5 })
+  PokedexSources.windows["size.gender-weight"] = dexWindow("controls", 1, 176, 136, 64, 16, 0, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 15, sh = 5 })
   -- Forms screen: title 0 (170), species header 1 (167 + species name),
   -- selected form 2, caption 4 (168, only above one form), six list
   -- rows 10-15. `forms.selected` keeps its oracle record above.
-  PokedexSources.windows["forms.title"] = dexWindow("information", 1, 16, 0, 72, 16, 4, "left", 2)
-  PokedexSources.windows["forms.header"] = dexWindow("information", 1, 32, 40, 72, 16, 0, "right", 1)
-  PokedexSources.windows["forms.caption"] = dexWindow("information", 1, 168, 136, 80, 16, 4, "left", 1)
+  PokedexSources.windows["forms.title"] = dexWindow("information", 1, 16, 0, 72, 16, 4, "left", 2, nil, nil, nil, nil, { member = 18, bank = 2, fg = 2, sh = 1 })
+  PokedexSources.windows["forms.header"] = dexWindow("information", 1, 32, 40, 72, 16, 0, "right", 1, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 })
+  PokedexSources.windows["forms.caption"] = dexWindow("controls", 1, 168, 136, 80, 16, 4, "left", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 15, sh = 12 })
   for row = 1, 6 do
     PokedexSources.windows["forms.row-" .. row] =
-      dexWindow("controls", 2, 64, 8 + (row - 1) * 24, 144, 16, 4, "left", 1)
+      dexWindow("controls", 2, 64, 8 + (row - 1) * 24, 144, 16, 4, "left", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 15, sh = 12 })
   end
   -- Compare screen: title 0 (170, shared with `forms.title`), species
   -- header 3 (169 + species name), caption 5 (170), side labels 8-9
   -- (171/172). `forms.compare-left/right` keep their oracle records.
-  PokedexSources.windows["forms.compare-header"] = dexWindow("information", 1, 56, 40, 144, 16, 0, "center", 1)
-  PokedexSources.windows["forms.compare-caption"] = dexWindow("information", 1, 104, 16, 48, 16, 0, "center", 1)
-  PokedexSources.windows["forms.compare-label-left"] = dexWindow("controls", 1, 24, 164, 96, 16, 4, "center", 1)
-  PokedexSources.windows["forms.compare-label-right"] = dexWindow("controls", 1, 144, 164, 96, 16, 4, "center", 1)
+  PokedexSources.windows["forms.compare-header"] = dexWindow("information", 1, 56, 40, 144, 16, 0, "center", 1, nil, nil, nil, nil, { member = 18, bank = 1, fg = 2, sh = 1 })
+  PokedexSources.windows["forms.compare-caption"] = dexWindow("controls", 1, 104, 16, 48, 16, 0, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 5, sh = 9 })
+  PokedexSources.windows["forms.compare-label-left"] = dexWindow(
+    "controls",
+    1,
+    24,
+    160,
+    96,
+    24,
+    4,
+    "center",
+    1,
+    nil,
+    4,
+    nil,
+    nil,
+    { member = 2, bank = 1, fg = 15, sh = 12 }
+  )
+  PokedexSources.windows["forms.compare-label-right"] = dexWindow(
+    "controls",
+    1,
+    144,
+    160,
+    96,
+    24,
+    4,
+    "center",
+    1,
+    nil,
+    4,
+    nil,
+    nil,
+    { member = 2, bank = 1, fg = 15, sh = 12 }
+  )
   -- Back tab: title 0 (173); the message 1 (174) replaces the invented
   -- cancel/action split with the single authored return-to-list line.
-  PokedexSources.windows["return.action"] = dexWindow("information", 1, 80, 80, 120, 16, 4, "center", 1)
+  PokedexSources.windows["return.action"] = dexWindow("controls", 1, 80, 80, 120, 16, 4, "center", 1, nil, nil, nil, nil, { member = 2, bank = 1, fg = 15, sh = 12 })
+  -- Compact inspector detail slots (host-adapted; no native window
+  -- paints them). The ink is deliberate host-adapted white over black,
+  -- not a native print.
   local detailWindows = {
-    ["compact.detail-number"] = dexWindow("information", 1, 120, 80, 32, 14, 4, "left", 0),
-    ["compact.detail-name"] = dexWindow("information", 1, 152, 80, 72, 14, 4, "left", 0),
-    ["compact.detail-category"] = dexWindow("information", 1, 104, 96, 120, 14, 4, "right", 0),
-    ["compact.detail-flavor"] = dexWindow("information", 1, 16, 130, 224, 48, 0, "left", 1),
-    ["compact.detail-height"] = dexWindow("information", 1, 56, 112, 64, 14, 0, "center", 2),
-    ["compact.detail-weight"] = dexWindow("information", 1, 136, 112, 64, 14, 0, "center", 2),
+    ["compact.detail-number"] = dexWindow("information", 1, 120, 80, 32, 14, 4, "left", 0, nil, nil, nil, nil, { member = 18, bank = 6, fg = 14, sh = 15 }),
+    ["compact.detail-name"] = dexWindow("information", 1, 152, 80, 72, 14, 4, "left", 0, nil, nil, nil, nil, { member = 18, bank = 6, fg = 14, sh = 15 }),
+    ["compact.detail-category"] = dexWindow("information", 1, 104, 96, 120, 14, 4, "right", 0, nil, nil, nil, nil, { member = 18, bank = 6, fg = 14, sh = 15 }),
+    ["compact.detail-flavor"] = dexWindow("information", 1, 16, 130, 224, 48, 0, "left", 1, nil, nil, nil, nil, { member = 18, bank = 6, fg = 14, sh = 15 }),
+    ["compact.detail-height"] = dexWindow("information", 1, 56, 112, 64, 14, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 6, fg = 14, sh = 15 }),
+    ["compact.detail-weight"] = dexWindow("information", 1, 136, 112, 64, 14, 0, "center", 2, nil, nil, nil, nil, { member = 18, bank = 6, fg = 14, sh = 15 }),
   }
   for role, record in pairs(detailWindows) do
     PokedexSources.windows[role] = record
   end
 end
+
+-- Every window resolves its prepared message through its own key unless
+-- the record names a shared role: the registration popup keys are already
+-- page-qualified, so their role is their key.
+for key, record in pairs(PokedexSources.windows) do
+  if record.textRole == nil then
+    record.textRole = key
+  end
+end
+
+-- The footprint assembly anchors on the native NCER part origin: the
+-- 16x16 assembly stages with its top-left eight pixels left and above the
+-- published specimen center, so the prepared offset is (-8,-8) for every
+-- staged species.
+PokedexSources.footprintAnchor = { x = -8, y = -8 }
 
 -- Page-local window inventories over the contracted slots. Menu labels
 -- and values keep the menu rects; each editor carries its own title and
@@ -1131,8 +2212,19 @@ end
 -- grid/results paint: its prepared strings are data for the adapted
 -- inspector surface, and the native list pages never paint entry details.
 -- The inventory records above remain their generated backing.
-local gridWindows = { "grid.seen-count", "grid.caught-count", "grid.selected-number", "grid.selected-name" }
-local searchCriteriaWindows = { "search.criteria", "search.feedback" }
+local gridWindows = {
+  "grid.info-label",
+  "grid.selected-number",
+  "grid.selected-name",
+  "grid.category",
+  "grid.flavor",
+  "grid.height-mark",
+  "grid.height",
+  "grid.weight-mark",
+  "grid.weight",
+  "grid.name-bar",
+}
+local searchCriteriaWindows = { "search.criteria", "search.feedback", "search.feedback-detail" }
 for _, name in ipairs({ "order", "letter", "type", "height", "weight", "area", "shape" }) do
   searchCriteriaWindows[#searchCriteriaWindows + 1] = "search.caption-" .. name
 end
@@ -1172,6 +2264,7 @@ end
 local searchOrderWindows = {
   "search.criteria",
   "search.feedback",
+  "search.feedback-detail",
   "search.title-order",
   "search.current-order",
   "search.button-ok",
@@ -1180,15 +2273,22 @@ local searchOrderWindows = {
 for _, name in ipairs({ "numerical", "alphabetical", "heaviest", "lightest", "tallest", "shortest" }) do
   searchOrderWindows[#searchOrderWindows + 1] = "search.option-order-" .. name
 end
-local searchLetterWindows = { "search.criteria", "search.feedback", "search.title-letter", "search.current-letter" }
+local searchLetterWindows =
+  { "search.criteria", "search.feedback", "search.feedback-detail", "search.title-letter", "search.current-letter" }
 for position = 0, 26 do
   local label = position < 26 and string.char(string.byte("A") + position) or "unrestricted"
   searchLetterWindows[#searchLetterWindows + 1] = "search.option-letter-" .. label
 end
 searchLetterWindows[#searchLetterWindows + 1] = "search.button-ok"
 searchLetterWindows[#searchLetterWindows + 1] = "search.button-cancel"
-local searchTypeWindows =
-  { "search.criteria", "search.feedback", "search.title-type", "search.current-type-1", "search.current-type-2" }
+local searchTypeWindows = {
+  "search.criteria",
+  "search.feedback",
+  "search.feedback-detail",
+  "search.title-type",
+  "search.current-type-1",
+  "search.current-type-2",
+}
 for _, name in ipairs(PokedexSources.typeOrder) do
   searchTypeWindows[#searchTypeWindows + 1] = "search.option-type-" .. name
 end
@@ -1199,6 +2299,7 @@ local function searchSliderWindows(criterion)
   return {
     "search.criteria",
     "search.feedback",
+    "search.feedback-detail",
     "search.title-" .. criterion,
     "search.current-" .. criterion .. "-min",
     "search.current-" .. criterion .. "-max",
@@ -1209,6 +2310,7 @@ end
 local searchAreaWindows = {
   "search.criteria",
   "search.feedback",
+  "search.feedback-detail",
   "search.title-area",
   "search.current-area",
   "search.button-ok",
@@ -1217,14 +2319,46 @@ local searchAreaWindows = {
 for _, name in ipairs({ "johto", "kanto", "unknown", "unrestricted" }) do
   searchAreaWindows[#searchAreaWindows + 1] = "search.option-area-" .. name
 end
-local searchShapeWindows =
-  { "search.criteria", "search.feedback", "search.title-shape", "search.button-ok", "search.button-cancel" }
-local resultsWindows = { "search.results", "grid.selected-number", "grid.selected-name" }
+local searchShapeWindows = {
+  "search.criteria",
+  "search.feedback",
+  "search.feedback-detail",
+  "search.title-shape",
+  "search.button-ok",
+  "search.button-cancel",
+}
+local resultsWindows = {
+  "search.results",
+  "grid.selected-number",
+  "grid.selected-name",
+  "grid.category",
+  "grid.flavor",
+  "grid.height-mark",
+  "grid.height",
+  "grid.weight-mark",
+  "grid.weight",
+  "grid.name-bar",
+  -- The results grid carries no seen/obtained totals: native clears the
+  -- list count windows with the search screen and never paints them over
+  -- the result icons. Result quantities travel through the search
+  -- feedback and return-cell paths instead.
+}
 for _, role in ipairs(searchSummaryWindows) do
   resultsWindows[#resultsWindows + 1] = role
 end
+-- The cover page carries the two count labels and their quantities: the
+-- native list-family windows sit on MAIN0 (the 512-wide cover/list scroll
+-- plane) at plane x16/144, so they ride the cover half and slide out with
+-- it. The list view itself keeps its counts on the fixed-address MAIN3
+-- number strip instead.
+local coverWindows = {
+  "grid.seen-caption",
+  "grid.caught-caption",
+  "grid.seen-count",
+  "grid.caught-count",
+}
 PokedexSources.pageWindows = {
-  cover = {},
+  cover = coverWindows,
   grid = gridWindows,
   results = resultsWindows,
   ["search.criteria"] = searchCriteriaWindows,
@@ -1238,7 +2372,6 @@ PokedexSources.pageWindows = {
   ["entry.area"] = {
     "area.title",
     "entry.species-name",
-    "entry.dex-number",
     "area.time",
     "area.caption",
     "area.tab-johto",
@@ -1272,8 +2405,6 @@ PokedexSources.pageWindows = {
     "forms.header",
     "forms.selected",
     "forms.caption",
-    "entry.species-name",
-    "entry.dex-number",
     "forms.row-1",
     "forms.row-2",
     "forms.row-3",
@@ -1297,7 +2428,9 @@ PokedexSources.pageWindows = {
     "registration.species-name",
     "registration.category",
     "registration.flavor",
+    "registration.mark-height",
     "registration.height",
+    "registration.mark-weight",
     "registration.weight",
   },
 }
@@ -1368,10 +2501,12 @@ local gridSubjects = {
   ["arrow-up"] = {
     enabled = { cells = 13, anims = 14, seq = 6, pane = "controls" },
     disabled = { cells = 13, anims = 14, seq = 8, pane = "controls" },
+    moving = { cells = 13, anims = 14, seq = 7, pane = "controls" },
   },
   ["arrow-down"] = {
     enabled = { cells = 13, anims = 14, seq = 9, pane = "controls" },
     disabled = { cells = 13, anims = 14, seq = 11, pane = "controls" },
+    moving = { cells = 13, anims = 14, seq = 10, pane = "controls" },
   },
   scrollbar = {
     size0 = { cells = 13, anims = 14, seq = 12, pane = "controls" },
@@ -1389,6 +2524,16 @@ local gridSubjects = {
   },
   ["caught-mark"] = {
     shown = { cells = 30, anims = 31, seq = 1, pane = "information" },
+  },
+  ["dex-mode"] = {
+    shown = { cells = 13, anims = 14, seq = 24, pane = "controls" },
+  },
+  placeholder = {
+    shown = { cells = 27, anims = 28, seq = 1, pane = "information" },
+  },
+  ["intl-pair"] = {
+    left = { cells = 13, anims = 14, seq = 25, pane = "controls" },
+    right = { cells = 13, anims = 14, seq = 26, pane = "controls" },
   },
 }
 
@@ -1423,9 +2568,6 @@ local farLimitChoices = {
 -- handle columns and limits reflect the slider ends.
 local function sliderSubjects(digitCount)
   local subjects = {
-    ["slider-cursor"] = {
-      active = { cells = 13, anims = 14, seq = 40, pane = "controls" },
-    },
     ["slider-max"] = {
       height = { cells = 13, anims = 14, seq = 68, pane = "controls" },
       weight = { cells = 13, anims = 14, seq = 42, pane = "controls" },
@@ -1495,7 +2637,10 @@ end
 local function areaMarkerSubjects()
   local choices = {}
   for shape = 0, 11 do
-    choices["shape" .. shape] = { cells = 120, anims = 121, seq = shape + 1, pane = "information" }
+    for bank = 0, 1 do
+      choices["shape" .. shape .. "-" .. bank] =
+        { cells = 120, anims = 121, seq = shape + 1, pane = "information", bank = bank }
+    end
   end
   return { marker = choices }
 end
@@ -1511,7 +2656,7 @@ local areaSubjects = {
     ["female-here"] = { cells = 116, anims = 117, seq = 4, pane = "information" },
   },
   ["time-cursor"] = {
-    active = { cells = 13, anims = 14, seq = 28, pane = "information" },
+    active = { cells = 13, anims = 14, seq = 28, pane = "controls" },
   },
   ["arrow-up"] = gridSubjects["arrow-up"],
   ["arrow-down"] = gridSubjects["arrow-down"],
@@ -1536,6 +2681,16 @@ local sizeSubjects = {
     active = { cells = 13, anims = 14, seq = 32, pane = "controls" },
   },
   trainer = {
+    male = { trainer = "male", pane = "information" },
+    female = { trainer = "female", pane = "information" },
+  },
+  -- The weight-check trainer figure uses the same character/cell family
+  -- as the standing height portrait but rides its own MAIN-screen pan.
+  ["trainer-figure"] = {
+    male = { trainer = "male", pane = "controls" },
+    female = { trainer = "female", pane = "controls" },
+  },
+  ["trainer-copy"] = {
     male = { trainer = "male", pane = "information" },
     female = { trainer = "female", pane = "information" },
   },
@@ -1574,6 +2729,76 @@ local feedbackSubjects = {
   },
 }
 
+-- Source search cursor sequences (sSearch*CursorAnims, one-based). The
+-- cursor family is the page's main OBJ pair (cells 13 / anims 14); each
+-- focus node selects its authored highlight animation.
+local function cursorChoices(sequences)
+  local choices = {}
+  for index, sequence in ipairs(sequences) do
+    choices["n" .. (index - 1)] = { cells = 13, anims = 14, seq = sequence, pane = "controls" }
+  end
+  return choices
+end
+
+local menuCursor = cursorChoices({ 40, 36, 37, 60, 61, 39, 35, 36, 36, 36 })
+local orderCursor = cursorChoices({ 40, 40, 40, 40, 40, 40, 36, 36 })
+local areaCursor = cursorChoices({ 39, 39, 39, 39, 36, 36 })
+local sliderCursor = cursorChoices({ 63, 63, 36, 36 })
+local shapeCursor = cursorChoices({ 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 36, 36 })
+local typeCursor = cursorChoices({
+  39,
+  39,
+  39,
+  39,
+  39,
+  39,
+  39,
+  39,
+  39,
+  39,
+  39,
+  39,
+  39,
+  39,
+  39,
+  39,
+  39,
+  39,
+  36,
+  36,
+})
+local letterCursor = cursorChoices({
+  41,
+  41,
+  41,
+  41,
+  41,
+  41,
+  41,
+  41,
+  41,
+  41,
+  41,
+  41,
+  41,
+  41,
+  41,
+  41,
+  41,
+  41,
+  41,
+  41,
+  41,
+  41,
+  41,
+  41,
+  41,
+  41,
+  41,
+  36,
+  36,
+})
+
 local function searchSubjects(extra)
   local subjects = {
     feedback = feedbackSubjects.feedback,
@@ -1584,10 +2809,18 @@ local function searchSubjects(extra)
   return subjects
 end
 
-local heightSubjects = searchSubjects(sliderSubjects(4))
-local weightSubjects = searchSubjects(sliderSubjects(5))
-local shapeSubjects = searchSubjects(bodyIconSubjects())
-local criteriaSubjects = searchSubjects(bodyIconSubjects())
+local function withCursor(subjects, cursor)
+  subjects.cursor = cursor
+  subjects["dex-mode"] = {
+    shown = { cells = 13, anims = 14, seq = 24, pane = "controls" },
+  }
+  return subjects
+end
+
+local heightSubjects = withCursor(searchSubjects(sliderSubjects(4)), sliderCursor)
+local weightSubjects = withCursor(searchSubjects(sliderSubjects(5)), sliderCursor)
+local shapeSubjects = withCursor(searchSubjects(bodyIconSubjects()), shapeCursor)
+local criteriaSubjects = withCursor(searchSubjects(bodyIconSubjects()), menuCursor)
 
 local gridTypes = typeIconSubjects()
 gridSubjects["type-1"] = gridTypes["type-1"]
@@ -1597,26 +2830,54 @@ gridSubjects["lang-current"] = languageCurrentSubjects()
 local resultTypes = typeIconSubjects()
 local registrationTypes = typeIconSubjects()
 
+-- Deep-copies one subject choice map so grid/results sharing never fuses
+-- their priority mutations: SUBJECT_PRIORITY stamps entry.priority in
+-- place, so shared table references let whichever page iterates first
+-- win (grid 3 vs results 2 for caught-mark/lang-flag/placeholder).
+---@param choices table<string, table<string, unknown>> source choice map
+---@return table<string, table<string, unknown>> independent copy
+local function copySubjectChoices(choices)
+  local copy = {}
+  for choice, entry in pairs(choices) do
+    local entryCopy = {}
+    for key, value in pairs(entry) do
+      entryCopy[key] = value
+    end
+    copy[choice] = entryCopy
+  end
+  return copy
+end
+
 PokedexSources.nativeSpriteSubjects = {
   grid = gridSubjects,
   results = {
-    cursor = gridSubjects.cursor,
-    ["arrow-up"] = gridSubjects["arrow-up"],
-    ["arrow-down"] = gridSubjects["arrow-down"],
-    scrollbar = gridSubjects.scrollbar,
-    ["caught-mark"] = gridSubjects["caught-mark"],
+    cursor = copySubjectChoices(gridSubjects.cursor),
+    ["arrow-up"] = copySubjectChoices(gridSubjects["arrow-up"]),
+    ["arrow-down"] = copySubjectChoices(gridSubjects["arrow-down"]),
+    scrollbar = copySubjectChoices(gridSubjects.scrollbar),
+    ["caught-mark"] = copySubjectChoices(gridSubjects["caught-mark"]),
     ["type-1"] = resultTypes["type-1"],
     ["type-2"] = resultTypes["type-2"],
-    ["lang-flag"] = gridSubjects["lang-flag"],
-    ["lang-current"] = gridSubjects["lang-current"],
+    ["lang-flag"] = copySubjectChoices(gridSubjects["lang-flag"]),
+    ["lang-current"] = copySubjectChoices(gridSubjects["lang-current"]),
+    ["dex-mode"] = copySubjectChoices(gridSubjects["dex-mode"]),
+    placeholder = copySubjectChoices(gridSubjects.placeholder),
+    ["intl-pair"] = copySubjectChoices(gridSubjects["intl-pair"]),
+    -- The leading return slot carries its own arrow over the first grid
+    -- cell (sprite 25 at 48,24 on page 0, hidden once the list pages).
+    -- It rides the main OBJ family like the cursor, using the template
+    -- animation behind sprite 25.
+    ["return"] = {
+      shown = { cells = 13, anims = 14, seq = 29, pane = "controls" },
+    },
   },
   ["search.criteria"] = criteriaSubjects,
-  ["search.order"] = searchSubjects({}),
-  ["search.name"] = searchSubjects({}),
-  ["search.type"] = searchSubjects({}),
+  ["search.order"] = withCursor(searchSubjects({}), orderCursor),
+  ["search.name"] = withCursor(searchSubjects({}), letterCursor),
+  ["search.type"] = withCursor(searchSubjects({}), typeCursor),
   ["search.height"] = heightSubjects,
   ["search.weight"] = weightSubjects,
-  ["search.area"] = searchSubjects({}),
+  ["search.area"] = withCursor(searchSubjects({}), areaCursor),
   ["search.shape"] = shapeSubjects,
   ["entry.area"] = areaSubjects,
   ["entry.size"] = sizeSubjects,
@@ -1625,5 +2886,97 @@ PokedexSources.nativeSpriteSubjects = {
   ["entry.return"] = tabCursorSubjects(),
   registration = registrationTypes,
 }
+
+-- Source OBJ priorities (template bgPriority) per page subject. A
+-- subject family that shares an animation member with another priority
+-- family carries it explicitly here (language flags vs the current
+-- language icon, search feedback vs the search cursor).
+local SUBJECT_PRIORITY = {
+  grid = {
+    cursor = 3,
+    ["arrow-up"] = 3,
+    ["arrow-down"] = 3,
+    scrollbar = 3,
+    ["caught-mark"] = 3,
+    ["type-1"] = 3,
+    ["type-2"] = 3,
+    ["lang-flag"] = 3,
+    ["lang-current"] = 0,
+    ["dex-mode"] = 0,
+    placeholder = 3,
+    ["intl-pair"] = 0,
+  },
+  results = {
+    cursor = 3,
+    ["arrow-up"] = 3,
+    ["arrow-down"] = 3,
+    scrollbar = 3,
+    -- CreateSearchEntrySprites overrides every entry SUB sprite (frames,
+    -- portrait, footprint, types, and language flags) to priority 2.
+    ["caught-mark"] = 2,
+    ["type-1"] = 2,
+    ["type-2"] = 2,
+    ["lang-flag"] = 2,
+    ["lang-current"] = 0,
+    ["dex-mode"] = 0,
+    placeholder = 2,
+    ["intl-pair"] = 0,
+    ["return"] = 3,
+  },
+  ["search.criteria"] = { cursor = 0, feedback = 3, ["body-icon"] = 0 },
+  ["search.order"] = { cursor = 0, feedback = 3 },
+  ["search.name"] = { cursor = 0, feedback = 3 },
+  ["search.type"] = { cursor = 0, feedback = 3 },
+  ["search.height"] = { cursor = 0, feedback = 3 },
+  ["search.weight"] = { cursor = 0, feedback = 3 },
+  ["search.area"] = { cursor = 0, feedback = 3 },
+  ["search.shape"] = { cursor = 0, feedback = 3, ["body-icon"] = 0 },
+  ["entry.area"] = {
+    ["tab-cursor"] = 0,
+    player = 3,
+    ["time-cursor"] = 0,
+    ["arrow-up"] = 0,
+    ["arrow-down"] = 0,
+    scrollbar = 0,
+    marker = 3,
+  },
+  ["entry.size"] = {
+    ["tab-cursor"] = 0,
+    ["pan-left"] = 1,
+    ["pan-right"] = 1,
+    ["beam-top"] = 1,
+    ["beam-bottom"] = 1,
+    trainer = 1,
+    ["trainer-figure"] = 0,
+    ["trainer-copy"] = 0,
+    ["trainer-height"] = 1,
+  },
+  ["entry.forms"] = {
+    ["tab-cursor"] = 0,
+    ["arrow-up"] = 0,
+    ["arrow-down"] = 0,
+    scrollbar = 0,
+    ["compare-frame"] = 0,
+    ["compare-side"] = 0,
+  },
+  ["entry.compare"] = { ["tab-cursor"] = 0, ["compare-frame"] = 0, ["compare-side"] = 0 },
+  ["entry.return"] = { ["tab-cursor"] = 0 },
+  registration = { ["type-1"] = 0, ["type-2"] = 0 },
+}
+
+for page, subjects in pairs(PokedexSources.nativeSpriteSubjects) do
+  local overrides = SUBJECT_PRIORITY[page] or {}
+  for subject, choices in pairs(subjects) do
+    local priority = overrides[subject]
+    if type(priority) ~= "number" then
+      priority = 0
+    end
+    for _, entry in pairs(choices) do
+      if entry.priority == nil then
+        entry.priority = priority
+      end
+    end
+  end
+end
 
 return PokedexSources

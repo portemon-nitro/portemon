@@ -11,23 +11,17 @@ local PreparedArtifact = require("romdump.src.build.PreparedArtifact")
 local ScriptCache = require("libs.assets.src.ScriptCache")
 local ScriptCacheWriter = require("romdump.src.digest.script.ScriptCacheWriter")
 local LuaWriter = require("libs.codec.src.LuaWriter")
-local Sha256 = require("libs.script.src.Sha256")
+local ResidentArtifactFixture = require("tests.support.ResidentArtifactFixture")
 
 local T = {}
 local GENERATION_A = string.rep("a", 40)
 local GENERATION_B = string.rep("b", 40)
-local SOURCE_HASH = string.rep("c", 40)
 
-local function resource(id, generation)
+local function resource(id)
   return {
     api = 1,
     id = id,
-    metadata = {
-      generated = true,
-      generation = generation,
-      source = { sourceHash = SOURCE_HASH },
-      coverage = { complete = true, unsupportedCount = 0 },
-    },
+    metadata = { generated = true },
     steps = { { op = "stop" } },
   }
 end
@@ -36,7 +30,6 @@ local function member(memberId, id, generation)
   return {
     memberId = memberId,
     marker = generation .. ":member:" .. tostring(memberId),
-    sourceHash = SOURCE_HASH,
     coverage = {
       source = { repository = "portemon", romSha1 = generation },
       totals = {
@@ -61,8 +54,7 @@ local function member(memberId, id, generation)
         id = id,
         member = memberId,
         scriptIndex = 0,
-        sourceHash = SOURCE_HASH,
-        resource = resource(id, generation),
+        resource = resource(id),
         report = { complete = true, unsupportedCount = 0 },
         directDependencies = { audioSequences = {}, scriptTargets = {}, assetNeeds = {} },
       },
@@ -107,7 +99,7 @@ local function plan(generation, marker)
   return result
 end
 
-local function preparation(cache, key, stageName, outerGeneration, epoch)
+local function preparation(cache, key, outerGeneration, epoch)
   return PreparedArtifact.new({
     cacheFs = cache,
     generationId = outerGeneration,
@@ -115,41 +107,28 @@ local function preparation(cache, key, stageName, outerGeneration, epoch)
     kind = "script-member",
     key = key,
     jobKey = "script-member:" .. key,
-    stageName = stageName,
   })
 end
 
-local function publishMember(cache, currentPlan, staged, stageName, outerGeneration)
-  local artifact = preparation(cache, tostring(staged.memberId), stageName, outerGeneration)
+local function publishMember(cache, currentPlan, staged, outerGeneration)
+  local artifact = preparation(cache, tostring(staged.memberId), outerGeneration)
   Assert.isTrue(ScriptCacheWriter.stageMember(artifact, currentPlan, staged))
   artifact:finishSuccess({ marker = staged.marker })
-  Assert.isTrue(artifact:publish({
-    generationId = outerGeneration,
-    epoch = 1,
-    kind = "script-member",
-    key = tostring(staged.memberId),
-    jobKey = "script-member:" .. tostring(staged.memberId),
-  }))
+  Assert.isTrue(ResidentArtifactFixture.materialize(artifact))
 end
 
-local function publishSummary(cache, currentPlan, stageName, outerGeneration)
-  local artifact = preparation(cache, "global", stageName, outerGeneration)
+local function publishSummary(cache, currentPlan, outerGeneration)
+  local artifact = preparation(cache, "global", outerGeneration)
   Assert.isTrue(ScriptCacheWriter.stageSummary(artifact, currentPlan) ~= nil)
   artifact:finishSuccess({ marker = currentPlan.marker })
-  Assert.isTrue(artifact:publish({
-    generationId = outerGeneration,
-    epoch = 1,
-    kind = "script-member",
-    key = "global",
-    jobKey = "script-member:global",
-  }))
+  Assert.isTrue(ResidentArtifactFixture.materialize(artifact))
 end
 
 local function writeGeneration(cache, generation, marker, prefix, outerGeneration)
   local currentPlan = plan(generation, marker)
-  publishMember(cache, currentPlan, member(0, "stable.script", generation), prefix .. "-member-0", outerGeneration)
-  publishMember(cache, currentPlan, member(1, "second.script", generation), prefix .. "-member-1", outerGeneration)
-  publishSummary(cache, currentPlan, prefix .. "-summary", outerGeneration)
+  publishMember(cache, currentPlan, member(0, "stable.script", generation), outerGeneration)
+  publishMember(cache, currentPlan, member(1, "second.script", generation), outerGeneration)
+  publishSummary(cache, currentPlan, outerGeneration)
 end
 
 function T.failed_member_keeps_the_previous_active_generation_ready()
@@ -166,11 +145,11 @@ function T.failed_member_keeps_the_previous_active_generation_ready()
   Assert.isTrue(ScriptCache.isReady(cache, "marker-a"), "the initial generation must be ready")
 
   local nextPlan = plan(GENERATION_B, "marker-b")
-  publishMember(cache, nextPlan, member(0, "stable.script", GENERATION_B), "next-member-0", "outer-b")
+  publishMember(cache, nextPlan, member(0, "stable.script", GENERATION_B), "outer-b")
 
   local failed = member(1, "second.script", GENERATION_B)
   failed.resources[1].resource.id = "wrong.script"
-  local artifact = preparation(cache, "1", "next-member-1", "outer-b")
+  local artifact = preparation(cache, "1", "outer-b")
   local failure = Assert.throws(function()
     ScriptCacheWriter.stageMember(artifact, nextPlan, failed)
   end, "a malformed member must fail before summary publication")
@@ -178,14 +157,18 @@ function T.failed_member_keeps_the_previous_active_generation_ready()
   Assert.isTrue(Errors.is(failure))
   artifact:abort()
 
-  local summary = preparation(cache, "global", "next-summary", "outer-b")
+  local summary = preparation(cache, "global", "outer-b")
   local summaryFailure = Assert.throws(function()
     ScriptCacheWriter.stageSummary(summary, nextPlan)
   end, "an incomplete generation must not publish a summary")
   summaryFailure = summaryFailure --[[@as { code: string }]]
   Assert.equal(summaryFailure.code, "SCRIPT_SUMMARY_INCOMPLETE")
   summary:abort()
-  Assert.equal(cache:read(ScriptCache.markerPath()), "marker-a", "member failure must not replace active selection")
+  Assert.equal(
+    assert(ScriptCache.loadActive(cache)).marker,
+    "marker-a",
+    "member failure must not replace active selection"
+  )
   Assert.isTrue(ScriptCache.isReady(cache, "marker-a"), "the previous generation remains complete and readable")
   Assert.isFalse(ScriptCache.isReady(cache, "marker-b"), "the failed generation is never active-ready")
 end
@@ -194,120 +177,108 @@ function T.failed_repair_stage_leaves_the_live_member_untouched()
   local backend = FakeCache.new()
   local cache = CacheFs.forVersion("heartgold", backend)
   writeGeneration(cache, GENERATION_A, "marker-a", "initial", "outer-a")
-  local original = assert(cache:read(ScriptCache.scriptPath(GENERATION_A, 0, "stable.script")))
+  local original = assert(cache:read(ScriptCache.memberPath(GENERATION_A, 0)))
   local rebuild = member(0, "stable.script", GENERATION_A)
   local realWrite = backend.write
   backend.write = function(self, path, data)
-    if path:find("/scripts/", 1, true) then
+    if path:find("/generations/", 1, true) then
       error("injected repair failure")
     end
     return realWrite(self, path, data)
   end
-  local artifact = preparation(cache, "0", "repair-member", "outer-a")
+  local artifact = preparation(cache, "0", "outer-a")
   Assert.throws(function()
     ScriptCacheWriter.stageMember(artifact, rebuild, plan(GENERATION_A, "marker-a"))
   end, "a failed repair stage must not complete")
   backend.write = realWrite
   artifact:abort()
   Assert.equal(
-    cache:read(ScriptCache.scriptPath(GENERATION_A, 0, "stable.script")),
+    cache:read(ScriptCache.memberPath(GENERATION_A, 0)),
     original,
-    "a failed repair stage must preserve the live resource"
+    "a failed repair stage must preserve the live member bundle"
   )
-  Assert.equal(cache:read(ScriptCache.markerPath()), "marker-a", "the active marker must remain selected")
+  Assert.equal(assert(ScriptCache.loadActive(cache)).marker, "marker-a", "the active selection must remain current")
   Assert.isTrue(ScriptCache.isReady(cache, "marker-a"), "the last-known-good generation remains ready")
 end
 
+-- The member stage reads its own emitted bundle back before it returns a
+-- marker, so a bundle that does not load refuses the whole member.
 function T.member_completion_requires_resource_readback_before_marker()
-  local backend = FakeCache.new()
-  local cache = CacheFs.forVersion("heartgold", backend)
+  local cache = CacheFs.forVersion("heartgold", FakeCache.new())
   local currentPlan = plan(GENERATION_A, "marker-a")
-  local originalWrite = backend.write
-  backend.write = function(self, path, data)
-    local result = originalWrite(self, path, data)
-    if path:find("/scripts/", 1, true) then
-      self.files[path] = "not a generated script"
-    end
-    return result
+  local LuaEmitter = require("romdump.src.digest.script.LuaEmitter")
+  local realEmitMember = LuaEmitter.emitMember
+  LuaEmitter.emitMember = function()
+    return "this is not a generated bundle {{{"
   end
 
-  local artifact = preparation(cache, "0", "tampered-member", "outer-a")
-  local failure = Assert.throws(function()
-    ScriptCacheWriter.stageMember(artifact, currentPlan, member(0, "stable.script", GENERATION_A))
-  end, "a member must not complete when an emitted resource fails readback")
-  failure = failure --[[@as { code: string }]]
-  Assert.equal(failure.code, "SCRIPT_MEMBER_READBACK_FAILED")
-  backend.write = originalWrite
-  Assert.isNil(artifact:stageFs():read(ScriptCache.memberMarkerPath(GENERATION_A, 0)))
+  local artifact = preparation(cache, "0", "outer-a")
+  local ok = pcall(ScriptCacheWriter.stageMember, artifact, currentPlan, member(0, "stable.script", GENERATION_A))
+  LuaEmitter.emitMember = realEmitMember
+  Assert.isFalse(ok, "a member must not complete when its emitted bundle fails readback")
   artifact:abort()
+  Assert.isNil(cache:read(ScriptCache.memberPath(GENERATION_A, 0)), "a failed readback publishes no member")
 end
 
-function T.member_readback_requires_the_planned_source_identity()
-  local backend = FakeCache.new()
-  local cache = CacheFs.forVersion("heartgold", backend)
+-- The readback compares the bundle against the plan, so a bundle carrying a
+-- different resource identity refuses the whole member.
+function T.member_readback_requires_the_planned_resource_identity()
+  local cache = CacheFs.forVersion("heartgold", FakeCache.new())
   local currentPlan = plan(GENERATION_A, "marker-a")
-  local originalWrite = backend.write
-  backend.write = function(self, path, data)
-    local result = originalWrite(self, path, data)
-    if path:find("/scripts/", 1, true) then
-      self.files[path] = data:gsub("      member = 0,", "      member = 1,")
-    end
-    return result
+  local LuaEmitter = require("romdump.src.digest.script.LuaEmitter")
+  local realEmitMember = LuaEmitter.emitMember
+  LuaEmitter.emitMember = function(stagedMember)
+    return (realEmitMember(stagedMember):gsub('id = "stable.script"', 'id = "wrong.script"'))
   end
 
-  local artifact = preparation(cache, "0", "mistaken-member", "outer-a")
-  Assert.throws(function()
-    ScriptCacheWriter.stageMember(artifact, currentPlan, member(0, "stable.script", GENERATION_A))
-  end, "a member must not complete when its serialized source identity is wrong")
-  backend.write = originalWrite
-  Assert.isNil(artifact:stageFs():read(ScriptCache.memberMarkerPath(GENERATION_A, 0)))
+  local artifact = preparation(cache, "0", "outer-a")
+  local ok = pcall(ScriptCacheWriter.stageMember, artifact, currentPlan, member(0, "stable.script", GENERATION_A))
+  LuaEmitter.emitMember = realEmitMember
+  Assert.isFalse(ok, "a member must not complete when its serialized resource identity is wrong")
   artifact:abort()
+  Assert.isNil(cache:read(ScriptCache.memberPath(GENERATION_A, 0)), "a mismatched readback publishes no member")
 end
 
 function T.repaired_member_stages_into_the_private_stage_without_touching_live()
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
   local currentPlan = plan(GENERATION_A, "marker-a")
   writeGeneration(cache, GENERATION_A, "marker-a", "initial", "outer-a")
-  local liveBefore = assert(cache:read(ScriptCache.scriptPath(GENERATION_A, 0, "stable.script")))
+  local liveBefore = assert(cache:read(ScriptCache.memberPath(GENERATION_A, 0)))
 
-  local artifact = preparation(cache, "0", "repair-private", "outer-a")
+  local artifact = preparation(cache, "0", "outer-a")
   local staged = ScriptCacheWriter.stageMember(artifact, currentPlan, member(0, "stable.script", GENERATION_A))
   Assert.equal(staged, GENERATION_A .. ":member:0", "repair staging returns the exact member marker")
   Assert.equal(
-    cache:read(ScriptCache.scriptPath(GENERATION_A, 0, "stable.script")),
+    cache:read(ScriptCache.memberPath(GENERATION_A, 0)),
     liveBefore,
     "repair staging must not rewrite the live member"
   )
-  Assert.equal(
-    artifact:stageFs():read(ScriptCache.memberMarkerPath(GENERATION_A, 0)),
-    GENERATION_A .. ":member:0",
-    "the repair lands in the private stage"
-  )
+  local stagedBundle = artifact:loadModule(ScriptCache.memberPath(GENERATION_A, 0))
+  Assert.equal(stagedBundle.scripts[1].id, "stable.script", "the repair lands in the private stage")
   artifact:abort()
 end
 
 function T.summary_attests_member_coverage_and_plan_identity()
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
   local currentPlan = plan(GENERATION_A, "marker-a")
-  publishMember(cache, currentPlan, member(0, "stable.script", GENERATION_A), "coverage-member-0", "outer-a")
-  publishMember(cache, currentPlan, member(1, "second.script", GENERATION_A), "coverage-member-1", "outer-a")
+  publishMember(cache, currentPlan, member(0, "stable.script", GENERATION_A), "outer-a")
+  publishMember(cache, currentPlan, member(1, "second.script", GENERATION_A), "outer-a")
 
-  local coverage = assert(cache:loadLua(ScriptCache.memberCoveragePath(GENERATION_A, 0)))
-  coverage = coverage --[[@as { scripts: { [1]: { publicId: string } } }]]
-  coverage.scripts[1].publicId = "wrong.script"
-  cache:writeLua(ScriptCache.memberCoveragePath(GENERATION_A, 0), coverage)
-  local summary = preparation(cache, "global", "coverage-summary", "outer-a")
+  local published = assert(cache:read(ScriptCache.memberPath(GENERATION_A, 0)))
+  local drifted, replacements = published:gsub('id = "stable.script"', 'id = "wrong.script"', 1)
+  Assert.equal(replacements, 1, "the drift edits the published resource identity")
+  cache:write(ScriptCache.memberPath(GENERATION_A, 0), drifted)
+  local summary = preparation(cache, "global", "outer-a")
   local failure = Assert.throws(function()
     ScriptCacheWriter.stageSummary(summary, currentPlan)
-  end, "summary staging must attest member coverage against the plan")
+  end, "summary staging must attest the published member against the plan")
   failure = failure --[[@as { code: string }]]
   Assert.equal(failure.code, "SCRIPT_SUMMARY_INCOMPLETE")
   summary:abort()
 
-  coverage.scripts[1].publicId = "stable.script"
-  cache:writeLua(ScriptCache.memberCoveragePath(GENERATION_A, 0), coverage)
+  cache:write(ScriptCache.memberPath(GENERATION_A, 0), published)
   currentPlan.index.resources[1].id = "wrong.script"
-  local mismatch = preparation(cache, "global", "identity-summary", "outer-a")
+  local mismatch = preparation(cache, "global", "outer-a")
   Assert.throws(function()
     ScriptCacheWriter.stageSummary(mismatch, currentPlan)
   end, "summary staging must attest the complete plan identity")
@@ -323,12 +294,11 @@ function T.member_with_no_resources_stages_without_a_fake_job()
   currentPlan.index.resources = currentPlan.resources
   currentPlan.index.scriptCount = 1
   currentPlan.index.resourceCount = 1
-  publishMember(cache, currentPlan, member(0, "stable.script", GENERATION_A), "empty-member-0", "outer-a")
+  publishMember(cache, currentPlan, member(0, "stable.script", GENERATION_A), "outer-a")
 
   local empty = {
     memberId = 7,
     marker = GENERATION_A .. ":member:7",
-    sourceHash = SOURCE_HASH,
     coverage = {
       source = { repository = "portemon", romSha1 = GENERATION_A },
       totals = {
@@ -343,17 +313,11 @@ function T.member_with_no_resources_stages_without_a_fake_job()
     },
     resources = {},
   }
-  local artifact = preparation(cache, "7", "empty-member-7", "outer-a")
+  local artifact = preparation(cache, "7", "outer-a")
   Assert.equal(ScriptCacheWriter.stageMember(artifact, currentPlan, empty), GENERATION_A .. ":member:7")
   artifact:finishSuccess({ marker = GENERATION_A .. ":member:7" })
-  Assert.isTrue(artifact:publish({
-    generationId = "outer-a",
-    epoch = 1,
-    kind = "script-member",
-    key = "7",
-    jobKey = "script-member:7",
-  }))
-  publishSummary(cache, currentPlan, "empty-summary", "outer-a")
+  Assert.isTrue(ResidentArtifactFixture.materialize(artifact))
+  publishSummary(cache, currentPlan, "outer-a")
   Assert.isTrue(ScriptCache.isReady(cache, "marker-a"))
 end
 
@@ -362,14 +326,14 @@ function T.duplicate_resource_ids_fail_member_staging()
   local currentPlan = plan(GENERATION_A, "marker-a")
   local duplicated = member(0, "stable.script", GENERATION_A)
   duplicated.resources[#duplicated.resources + 1] = duplicated.resources[1]
-  local artifact = preparation(cache, "0", "duplicated-member", "outer-a")
+  local artifact = preparation(cache, "0", "outer-a")
   local failure = Assert.throws(function()
     ScriptCacheWriter.stageMember(artifact, currentPlan, duplicated)
   end, "a member with duplicate resource ids must fail before any write")
   failure = failure --[[@as { code: string }]]
   Assert.equal(failure.code, "SCRIPT_MEMBER_INVALID")
   artifact:abort()
-  Assert.isNil(cache:read(ScriptCache.memberMarkerPath(GENERATION_A, 0)))
+  Assert.isNil(cache:read(ScriptCache.memberPath(GENERATION_A, 0)))
 end
 
 function T.malformed_coverage_fails_member_staging()
@@ -377,76 +341,51 @@ function T.malformed_coverage_fails_member_staging()
   local currentPlan = plan(GENERATION_A, "marker-a")
   local malformed = member(0, "stable.script", GENERATION_A)
   malformed.coverage.totals.scripts = 7
-  local artifact = preparation(cache, "0", "malformed-member", "outer-a")
+  local artifact = preparation(cache, "0", "outer-a")
   local failure = Assert.throws(function()
     ScriptCacheWriter.stageMember(artifact, currentPlan, malformed)
   end, "a member with malformed coverage must fail before any write")
   failure = failure --[[@as { code: string }]]
   Assert.equal(failure.code, "SCRIPT_MEMBER_COVERAGE_INVALID")
   artifact:abort()
-  Assert.isNil(cache:read(ScriptCache.memberMarkerPath(GENERATION_A, 0)))
+  Assert.isNil(cache:read(ScriptCache.memberPath(GENERATION_A, 0)))
 end
 
-function T.stale_summary_publication_is_rejected()
+-- A staged summary owns its bytes until the caller publishes them: the active
+-- generation stays cold while the private output is open, and the committed
+-- bytes activate exactly once. Stale-generation and stale-epoch rejection is
+-- the publishing controller's rule, proven by the compiler-pool retirement
+-- cases.
+function T.staged_summary_activates_only_after_its_publication()
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
   local currentPlan = plan(GENERATION_A, "marker-a")
-  publishMember(cache, currentPlan, member(0, "stable.script", GENERATION_A), "stale-member-0", "outer-a")
-  publishMember(cache, currentPlan, member(1, "second.script", GENERATION_A), "stale-member-1", "outer-a")
+  publishMember(cache, currentPlan, member(0, "stable.script", GENERATION_A), "outer-a")
+  publishMember(cache, currentPlan, member(1, "second.script", GENERATION_A), "outer-a")
 
-  local artifact = preparation(cache, "global", "stale-summary", "outer-a")
-  Assert.isTrue(ScriptCacheWriter.stageSummary(artifact, currentPlan) ~= nil)
+  local artifact = preparation(cache, "global", "outer-a")
+  local marker = ScriptCacheWriter.stageSummary(artifact, currentPlan)
+  Assert.notNil(marker, "summary staging produces its marker")
   artifact:finishSuccess({ marker = currentPlan.marker })
-  Assert.throws(function()
-    artifact:publish({
-      generationId = "stale-outer-generation",
-      epoch = 1,
-      kind = "script-member",
-      key = "global",
-      jobKey = "script-member:global",
-    })
-  end, "a stale generation must not publish a staged summary")
-  Assert.throws(function()
-    artifact:publish({
-      generationId = "outer-a",
-      epoch = 2,
-      kind = "script-member",
-      key = "global",
-      jobKey = "script-member:global",
-    })
-  end, "a stale epoch must not publish a staged summary")
   Assert.isFalse(ScriptCache.isReady(cache, "marker-a"), "a staged summary is not live before publication")
-  Assert.isTrue(artifact:publish({
-    generationId = "outer-a",
-    epoch = 1,
-    kind = "script-member",
-    key = "global",
-    jobKey = "script-member:global",
-  }))
-  Assert.isTrue(ScriptCache.isReady(cache, "marker-a"), "the current summary publication activates")
+  Assert.isTrue(ResidentArtifactFixture.materialize(artifact))
+  Assert.isTrue(ScriptCache.isReady(cache, "marker-a"), "the committed summary publication activates")
 end
 
 function T.stale_dependency_metadata_is_rejected()
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
   local currentPlan = plan(GENERATION_A, "marker-a")
-  publishMember(cache, currentPlan, member(0, "stable.script", GENERATION_A), "stale-deps-member-0", "outer-a")
-  publishMember(cache, currentPlan, member(1, "second.script", GENERATION_A), "stale-deps-member-1", "outer-a")
-  -- Rewind the member attestation to the previous schema shape without
-  -- dependency facts: its hashes still match the current bodies, so only
-  -- the missing metadata can refuse it.
-  local published = assert(cache:loadModule(ScriptCache.scriptPath(GENERATION_A, 0, "stable.script")))
-  cache:writeLua(ScriptCache.memberHashesPath(GENERATION_A, 0), {
-    schema = "g4-script-resource-hashes-v1",
-    generation = GENERATION_A,
-    memberId = 0,
-    marker = GENERATION_A .. ":member:0",
-    resources = {
-      { id = "stable.script", scriptIndex = 0, resourceHash = Sha256.hex(LuaWriter.encode(published)) },
-    },
-  })
+  publishMember(cache, currentPlan, member(0, "stable.script", GENERATION_A), "outer-a")
+  publishMember(cache, currentPlan, member(1, "second.script", GENERATION_A), "outer-a")
+  -- Rewind the published bundle to a shape without usable dependency facts:
+  -- every script body still decodes, so only the missing facts can refuse it.
+  local published = assert(cache:read(ScriptCache.memberPath(GENERATION_A, 0)))
+  local drifted, replacements = published:gsub("assetNeeds = {},", 'assetNeeds = "not a need list",', 1)
+  Assert.equal(replacements, 1, "the drift edits the published dependency facts")
+  cache:write(ScriptCache.memberPath(GENERATION_A, 0), drifted)
   local ready, reason = ScriptCacheWriter.isMemberReady(cache, currentPlan, 0)
-  Assert.isFalse(ready, "a sidecar without dependency metadata must not attest its member")
+  Assert.isFalse(ready, "a bundle without usable dependency facts must not attest its member")
   Assert.isTrue(type(reason) == "string" and reason ~= "", "the refusal names its cause")
-  local summary = preparation(cache, "global", "stale-deps-summary", "outer-a")
+  local summary = preparation(cache, "global", "outer-a")
   local failure = Assert.throws(function()
     ScriptCacheWriter.stageSummary(summary, currentPlan)
   end, "a summary over stale dependency metadata must be refused")
@@ -459,15 +398,15 @@ function T.summary_publishes_explicit_empty_member_audio_closure_deterministical
   local first = CacheFs.forVersion("heartgold", FakeCache.new())
   local second = CacheFs.forVersion("heartgold", FakeCache.new())
   local firstPlan = plan(GENERATION_A, "marker-a")
-  publishMember(first, firstPlan, member(0, "stable.script", GENERATION_A), "empty-member-0", "outer-a")
-  publishMember(first, firstPlan, member(1, "second.script", GENERATION_A), "empty-member-1", "outer-a")
-  publishSummary(first, firstPlan, "empty-summary", "outer-a")
+  publishMember(first, firstPlan, member(0, "stable.script", GENERATION_A), "outer-a")
+  publishMember(first, firstPlan, member(1, "second.script", GENERATION_A), "outer-a")
+  publishSummary(first, firstPlan, "outer-a")
   local secondPlan = plan(GENERATION_A, "marker-a")
-  publishMember(second, secondPlan, member(0, "stable.script", GENERATION_A), "empty-member-0", "outer-a")
-  publishMember(second, secondPlan, member(1, "second.script", GENERATION_A), "empty-member-1", "outer-a")
-  publishSummary(second, secondPlan, "empty-summary", "outer-a")
-  local firstIndex = assert(first:loadLua(ScriptCache.generationIndexPath(GENERATION_A)))
-  local secondIndex = assert(second:loadLua(ScriptCache.generationIndexPath(GENERATION_A)))
+  publishMember(second, secondPlan, member(0, "stable.script", GENERATION_A), "outer-a")
+  publishMember(second, secondPlan, member(1, "second.script", GENERATION_A), "outer-a")
+  publishSummary(second, secondPlan, "outer-a")
+  local firstIndex = assert(first:loadLua(ScriptCache.activeIndexPath()))
+  local secondIndex = assert(second:loadLua(ScriptCache.activeIndexPath()))
   Assert.deepEqual(
     firstIndex.memberAudioSequences,
     { ["0"] = {}, ["1"] = {} },
@@ -480,80 +419,32 @@ function T.summary_publishes_explicit_empty_member_audio_closure_deterministical
   )
 end
 
-function T.summary_metadata_join_reads_each_member_sidecar_once()
+function T.summary_reads_each_member_bundle_once()
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
   local currentPlan = plan(GENERATION_A, "marker-a")
-  publishMember(cache, currentPlan, member(0, "stable.script", GENERATION_A), "counted-member-0", "outer-a")
-  publishMember(cache, currentPlan, member(1, "second.script", GENERATION_A), "counted-member-1", "outer-a")
-  local rawLoad = cache.loadLua
-  local sidecarLoads = 0
-  cache.loadLua = function(self, path)
-    if type(path) == "string" and path:find("resource-hashes", 1, true) ~= nil then
-      sidecarLoads = sidecarLoads + 1
+  publishMember(cache, currentPlan, member(0, "stable.script", GENERATION_A), "outer-a")
+  publishMember(cache, currentPlan, member(1, "second.script", GENERATION_A), "outer-a")
+  local rawLoad = cache.loadModule
+  local memberLoads = 0
+  cache.loadModule = function(self, path)
+    if type(path) == "string" and path:find("/generations/", 1, true) ~= nil then
+      memberLoads = memberLoads + 1
     end
     return rawLoad(self, path)
   end
-  local summary = preparation(cache, "global", "counted-summary", "outer-a")
+  local summary = preparation(cache, "global", "outer-a")
   Assert.isTrue(ScriptCacheWriter.stageSummary(summary, currentPlan) ~= nil)
-  cache.loadLua = rawLoad
+  cache.loadModule = rawLoad
   summary:finishSuccess({ marker = currentPlan.marker })
-  Assert.isTrue(summary:publish({
-    generationId = "outer-a",
-    epoch = 1,
-    kind = "script-member",
-    key = "global",
-    jobKey = "script-member:global",
-  }))
-  -- Readiness proves each member through isMemberReady (one
-  -- resource-hashes load per member) before the metadata join runs,
-  -- so the prescribed single join contributes exactly one more load
-  -- per member: 2 members x (1 readiness + 1 join) == 4. The current
-  -- code performs two separate join scans, yielding 6.
-  Assert.equal(sidecarLoads, 4, "one readiness plus one metadata-join sidecar load per member")
-  local index = assert(cache:loadLua(ScriptCache.generationIndexPath(GENERATION_A)))
+  Assert.isTrue(ResidentArtifactFixture.materialize(summary))
+  -- The summary proves and joins each member from one bundle read: 2 members,
+  -- one load each, no second scan of the published payloads.
+  Assert.equal(memberLoads, 2, "one bundle read per member for the whole summary")
+  local index = assert(cache:loadLua(ScriptCache.activeIndexPath()))
   for _, entry in ipairs(index.resources) do
-    Assert.isTrue(
-      type(entry.resourceHash) == "string" and entry.resourceHash ~= "",
-      "the joined index carries canonical hashes: " .. tostring(entry.id)
-    )
+    Assert.isNil(entry.resourceHash, "the active index stores no per-resource hash: " .. tostring(entry.id))
   end
   Assert.deepEqual(index.memberAudioSequences, { ["0"] = {}, ["1"] = {} })
-end
-
-function T.cleanup_propagates_generation_listing_failure()
-  local backend = FakeCache.new()
-  backend.getDirectoryItems = function()
-    return nil, "injected directory listing failure"
-  end
-  local cache = CacheFs.forVersion("heartgold", backend)
-  Assert.throws(function()
-    ScriptCacheWriter.cleanupGenerations(cache, {})
-  end, "cleanup must not treat a failed generation listing as an empty directory")
-end
-
-function T.cleanup_removes_only_verified_hex_generation_directories()
-  local cache = CacheFs.forVersion("heartgold", FakeCache.new())
-  writeGeneration(cache, GENERATION_A, "marker-a", "initial", "outer-a")
-  local obsoleteSentinel = ScriptCache.generationDir(GENERATION_B) .. "/members/0000/complete"
-  cache:write(obsoleteSentinel, "superseded")
-  local hexFile = ScriptCache.generationsDir() .. "/" .. string.rep("c", 40)
-  cache:write(hexFile, "a file is not a generation tree")
-  local upperDir = ScriptCache.generationsDir() .. "/" .. string.rep("D", 40)
-  cache:createDirectory(upperDir)
-  cache:write(upperDir .. "/keep.txt", "mixed case is not canonical")
-  local shortDir = ScriptCache.generationsDir() .. "/abc123"
-  cache:createDirectory(shortDir)
-  cache:write(shortDir .. "/keep.txt", "short names are not generations")
-  cache:write(ScriptCache.generationsDir() .. "/README.txt", "operator note")
-
-  Assert.isTrue(ScriptCacheWriter.cleanupGenerations(cache, {}))
-
-  Assert.isFalse(cache:exists(obsoleteSentinel), "the obsolete proven tree retires")
-  Assert.isTrue(ScriptCache.isReady(cache, "marker-a"), "the active generation stays complete and readable")
-  Assert.equal(cache:read(hexFile), "a file is not a generation tree", "a hex-named file is never removed")
-  Assert.equal(cache:read(upperDir .. "/keep.txt"), "mixed case is not canonical")
-  Assert.equal(cache:read(shortDir .. "/keep.txt"), "short names are not generations")
-  Assert.equal(cache:read(ScriptCache.generationsDir() .. "/README.txt"), "operator note")
 end
 
 return { tests = T }

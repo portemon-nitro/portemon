@@ -27,16 +27,17 @@ local HgssBagService = require("libs.hgss.src.items.HgssBagService")
 local InactiveMonNaming = require("tests.support.InactiveMonNaming")
 local ItemFixture = require("libs.items.tests.item_fixture")
 local MonCache = require("libs.assets.src.MonCache")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local PokedexDexFixture = require("libs.hgss.tests.mons.pokedex_dex_fixture")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local SummaryAcceptanceFixture = require("tests.support.SummaryAcceptanceFixture")
+local ScenePreparationFixture = require("tests.support.ScenePreparationFixture")
 
 local T = {}
 
 local TICK = 1 / 60
 local SCENE_KEY = "general/grass/day"
-local MENU_IMAGE = "assets/generated/battle/menu-command-1.png"
+local MENU_IMAGE = "assets/generated/battle/menu-command-1.g4im"
 local SELECT_SYMBOL = "SEQ_SE_DP_SELECT"
 local LEAD_SPECIES = "EEVEE"
 local FOE_SPECIES = "CHIKORITA"
@@ -175,7 +176,7 @@ local function solidPng(width, height)
   for _ = 1, width * height do
     pixels[#pixels + 1] = string.char(255, 255, 255, 255)
   end
-  return PngWriter.encode(width, height, table.concat(pixels))
+  return RasterEncoder.encode(width, height, table.concat(pixels))
 end
 
 -- The staged battle manifest the envelope loads: one scene, the shared
@@ -229,8 +230,7 @@ local function stageBattlePresentation(cache)
   -- so the bytes stage with the manifest and leaves they describe.
   stageSourceIndexMaps(staged, cache)
   cache:writeLua(BattlePresentationCache.manifestPath(), staged)
-  local trainerRecord =
-    BattlePresentationManifestFixture.trainerPictureRecord("back:PKMN_TRAINER_ETHAN")
+  local trainerRecord = BattlePresentationManifestFixture.trainerPictureRecord("back:PKMN_TRAINER_ETHAN")
   stageSourceIndexMaps(trainerRecord, cache)
   cache:writeLua(BattlePresentationCache.trainerPicturePath("back:PKMN_TRAINER_ETHAN"), trainerRecord)
   local ballRecord = BattlePresentationManifestFixture.ballRecord("ball:POKE_BALL")
@@ -346,33 +346,33 @@ local function stageBattlePresentation(cache)
         width = 80,
         height = 80,
         origin = { x = -40, y = -40 },
-          sourceIndices = {
-            path = BattlePresentationCache.sceneTerrainSourceIndexPath(SCENE_KEY, "player"),
-            format = "source-index-rgba8",
-            plane = "mainObj",
-            width = 80,
-            height = 80,
-          },
+        sourceIndices = {
+          path = BattlePresentationCache.sceneTerrainSourceIndexPath(SCENE_KEY, "player"),
+          format = "source-index-rgba8",
+          plane = "mainObj",
+          width = 80,
+          height = 80,
+        },
       },
       foe = {
         image = BattlePresentationCache.sceneTerrainSpritePath(SCENE_KEY, "foe"),
         width = 80,
         height = 80,
         origin = { x = -40, y = -40 },
-          sourceIndices = {
-            path = BattlePresentationCache.sceneTerrainSourceIndexPath(SCENE_KEY, "foe"),
-            format = "source-index-rgba8",
-            plane = "mainObj",
-            width = 80,
-            height = 80,
-          },
+        sourceIndices = {
+          path = BattlePresentationCache.sceneTerrainSourceIndexPath(SCENE_KEY, "foe"),
+          format = "source-index-rgba8",
+          plane = "mainObj",
+          width = 80,
+          height = 80,
+        },
       },
     },
-      paletteSource = {
-        key = "battle-scene/general-grass-day/native-palettes",
-        path = nativePalettePath,
-        format = "native-encounter-palettes-v1",
-      },
+    paletteSource = {
+      key = "battle-scene/general-grass-day/native-palettes",
+      path = nativePalettePath,
+      format = "native-encounter-palettes-v1",
+    },
     encounterParticles = ParticlesFixture.sets(SCENE_KEY),
   })
   cache:write(BattlePresentationCache.sceneImagePath(SCENE_KEY), solidPng(512, 256))
@@ -464,8 +464,13 @@ end
 ---@return table presentation runtime stub
 local function stubPresentationRuntime(cache, audio, itemCatalog, monCatalog)
   local effects = FieldStatePresentationFixture.terrainEffects(cache)
+  effects.flash_darkness = { model = { batches = {}, materials = {} } }
   local measurement = dualMeasurement()
   local FieldInput = require("libs.hgss.src.field.FieldInput")
+  -- The staged effect builds realize produced geometry through the selected CPU
+  -- pair: the fixture worker serves the same upload shape a worker publishes,
+  -- and the paired owner accepts the returned lease.
+  local assetPreparation, decoded = ScenePreparationFixture.new(cache)
   return setmetatable({
     monNaming = InactiveMonNaming.new(),
     monService = {
@@ -488,7 +493,9 @@ local function stubPresentationRuntime(cache, audio, itemCatalog, monCatalog)
     -- battle envelope and menu chrome: the sized pool keeps real
     -- consumers (font quads read dimensions off borrows) honest without
     -- a second worker beside the stub.
-    imageAssets = SummaryAcceptanceFixture.sizedImagePool(),
+    imageAssets = SummaryAcceptanceFixture.sizedImagePool({ queue = assetPreparation, decoded = decoded }),
+    assetPreparation = assetPreparation,
+    decoded = decoded,
     uiManifest = FieldUiFixture.fieldStateManifest(),
     audio = audio,
     itemCatalog = itemCatalog,
@@ -1264,7 +1271,7 @@ function T.nonvictory_duplicate_and_rejected_result_music_stays_single_and_safe(
     waitForOutcomeReturn(rig)
     local catalog = CatalogFixture.makeCatalog()
     local factory = CatalogFixture.makeFactory(0x1D000001, catalog)
-    local subject = factory:createNormal(CatalogFixture.normalRequest({ species = "EEVEE", level = 4 }))
+    local subject = factory:createNormal(CatalogFixture.normalRequest({ species = "CHIKORITA", level = 4 }))
     Assert.isTrue(
       rig.port.openCompletion({
         launchId = rig.host.launchId,
@@ -1274,9 +1281,12 @@ function T.nonvictory_duplicate_and_rejected_result_music_stays_single_and_safe(
       }),
       "the settled terminal stores its nickname decision"
     )
-    for _ = 1, 30 do
+    for _ = 1, 120 do
       rig.screen:updateFixed(TICK)
       rig.envelope:updateFixed(TICK)
+      if rig.screen._captureHandoffSettled and rig.screen:_captureHandoffSettled() then
+        break
+      end
     end
     Assert.equal(#rig.fieldAudio.music, 1, "the open completion retriggers no BGM")
     rig.screen:input({ { type = "cancel" } })

@@ -6,6 +6,7 @@
 -- is the single fact a changed-section announcement is allowed to key on.
 
 local Assert = require("tests.support.Assert")
+local FieldRuntimeFixture = require("tests.support.FieldRuntimeFixture")
 local FieldWorldSwapCoordinator = require("game.hgss.src.field.FieldWorldSwapCoordinator")
 local FieldZoneController = require("libs.hgss.src.world.FieldZoneController")
 
@@ -49,8 +50,14 @@ local function commitRuntime()
     camera = nil,
     mapNameBanner = bannerRecorder(),
     fieldTerrainEffectController = { clear = function() end },
+    fieldReflections = { clear = function() end },
     zoneController = {},
     scripts = { onMapSwap = function() end },
+    playerAvatar = {
+      durableState = function()
+        return "walking"
+      end,
+    },
     session = {
       beginMapEntry = function() end,
     },
@@ -66,6 +73,10 @@ local function commitRuntime()
   function runtime:resetEncounterStepCounters()
     self.encounterResets = self.encounterResets + 1
   end
+  -- Roamer transition publication is the runtime's own owner; this suite only
+  -- exercises the banner and counter commit surface.
+  function runtime:publishRoamerTransition() end
+  FieldRuntimeFixture.withSwapPresentationNoops(runtime)
   return runtime
 end
 

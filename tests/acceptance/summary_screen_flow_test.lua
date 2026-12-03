@@ -17,7 +17,7 @@ local FLOW_MODULE = "game.hgss.src.field.PartyMenuFlow"
 local T = {
   metadata = {
     capabilities = { "rom_dump" },
-    derivedAssets = { "field-runtime", "audio-bank:730", "map-data:7", "map:7", "move-icons:global", "summary:global" },
+    derivedAssets = { "field-runtime", "message-bank:146", "audio-bank:730", "map-data:7", "map:7", "move-icons:global", "summary:global" },
     tags = { "summary", "party", "bag", "flow" },
   },
   tests = {},
@@ -143,6 +143,12 @@ local function openFlow(game, root)
   local MailActions = require("libs.hgss.src.field.MailActions")
   local pcManifest = require("libs.assets.src.PcCache").loadManifest(cacheFs)
   return Flow.new({
+    evolutionWorld = function()
+      return nil
+    end,
+    makeEvolutionScene = function()
+      error("this test opens no evolution scene", 0)
+    end,
     root = root,
     mons = mons,
     bag = bag,

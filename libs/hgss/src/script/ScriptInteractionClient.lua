@@ -12,6 +12,7 @@
 ---@field private _bindings table<string, unknown>
 ---@field private _compose fun(scriptId: string): table<string, unknown>|nil
 ---@field private _scheduler Scheduler
+---@field private _worldState WorldState
 ---@field private _initLifecycleActive boolean
 ---@field private _initLifecycleInstanceId string|nil
 local ScriptInteractionClient = {}
@@ -37,12 +38,15 @@ local STANDARD_INTERACTION_SCRIPTS = {
 -- owner; the source object id pins the same retail partner.
 
 -- The consume() outcome protocol shared with FieldSession: a consumed intent
--- either started a foreground script, found the field already owned, or was
--- unmapped (a composition fault the session asserts on). The session and
--- every consumer read these constants, never the literal strings.
+-- either started a foreground script, found the field already owned, was
+-- unavailable (it addresses a global standard script this composition does not
+-- carry yet, so there is nothing to run), or was unmapped (a composition fault
+-- the session asserts on). The session and every consumer read these
+-- constants, never the literal strings.
 ScriptInteractionClient.RESULTS = {
   started = "started",
   blocked = "blocked",
+  unavailable = "unavailable",
   unmapped = "unmapped",
 }
 
@@ -66,13 +70,19 @@ end
 ---@return ScriptInteractionClient
 function ScriptInteractionClient.new(opts)
   assert(
-    opts and opts.bindings and opts.compose and opts.scheduler,
-    "interaction client requires bindings, compose, and scheduler"
+    opts
+      and opts.bindings
+      and opts.compose
+      and opts.scheduler
+      and type(opts.worldState) == "table"
+      and type(opts.worldState.setVar) == "function",
+    "interaction client requires bindings, compose, scheduler, and world state"
   )
   return setmetatable({
     _bindings = opts.bindings,
     _compose = opts.compose,
     _scheduler = opts.scheduler,
+    _worldState = opts.worldState,
     _scriptBankId = opts.scriptBankId,
     _initLifecycleActive = false,
     _initLifecycleInstanceId = nil,
@@ -230,19 +240,40 @@ end
 
 -- Consume one interaction intent. Returns the RESULTS.started outcome when a
 -- script now owns the field, RESULTS.blocked when a foreground script already
--- owns it, or RESULTS.unmapped when nothing is bound (the session treats that
--- as a composition fault: the binding audit guarantees every interactable
--- event is bound). A started script may execute during this tick.
+-- owns it, RESULTS.unavailable when the intent addresses a global standard
+-- script this composition does not carry, or RESULTS.unmapped when nothing is
+-- bound (the session treats that as a composition fault: the binding audit
+-- guarantees every interactable event is bound). A started script may execute
+-- during this tick.
 ---@param intent table<string, unknown> InteractionIntent
 ---@param tick integer
----@return string started|blocked|unmapped
+---@return string started|blocked|unavailable|unmapped
 function ScriptInteractionClient:consume(intent, tick)
   if self._scheduler:foregroundEnvironmentId() ~= nil then
     return ScriptInteractionClient.RESULTS.blocked
   end
   local hit = self:resolve(intent)
   if hit == nil then
+    -- A standard-script sentinel is a global script member, never a map-bank
+    -- index: a composition that does not carry it has no script to run, and
+    -- that is not the map-bank binding fault `unmapped` reports.
+    if self._bindings:isStandardScriptIntent(intent) then
+      return ScriptInteractionClient.RESULTS.unavailable
+    end
     return ScriptInteractionClient.RESULTS.unmapped
+  end
+  if intent.kind == "background" and type(intent.background) == "table" and intent.background.type == 2 then
+    local hiddenItem = intent.background.hiddenItem
+    assert(type(hiddenItem) == "table", "hidden-item intent requires normalized source data")
+    assert(
+      type(hiddenItem.itemId) == "number"
+        and type(hiddenItem.quantity) == "number"
+        and type(hiddenItem.flagId) == "number",
+      "hidden-item intent requires item, quantity, and collection flag"
+    )
+    self._worldState:setVar(0x8000, hiddenItem.itemId)
+    self._worldState:setVar(0x8001, hiddenItem.quantity)
+    self._worldState:setVar(0x8002, hiddenItem.flagId)
   end
   -- The root was selected by field/player/world event arbitration: it owns
   -- player input for its whole environment lifetime, with or without an

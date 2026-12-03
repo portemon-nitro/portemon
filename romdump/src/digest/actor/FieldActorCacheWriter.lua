@@ -2,14 +2,13 @@
 -- publication primitive: atlases, visual definitions, provenance, and the
 -- index are written into a disposable staging root, read back and validated
 -- there, and only then is the completed stage published over the live actor
--- roots with the marker last. A failure at any point leaves the previous live
--- actor artifact untouched; the stage is discarded. The raw ROM dump and any
--- compiled map are never touched.
+-- roots with the marker last. The owning compiler worker encodes each compiled
+-- atlas as a canonical G4IM raster in the same private artifact. A failure at
+-- any point leaves the previous live actor artifact untouched; the stage is
+-- discarded. The raw ROM dump and any compiled map are never touched.
 
 local Errors = require("libs.errors.src.Errors")
-local PngWriter = require("romdump.src.digest.PngEncoder")
 local FieldActorCache = require("libs.assets.src.field.FieldActorCache")
-local ArtifactPublisher = require("libs.storage.src.ArtifactPublisher")
 
 local FieldActorCacheWriter = {}
 
@@ -17,7 +16,12 @@ function FieldActorCacheWriter.isReady(cacheFs, marker)
   return FieldActorCache.isReady(cacheFs, marker)
 end
 
-local function persist(stage, bundle)
+---@param stage table<string, unknown>
+---@param bundle table<string, unknown>
+---@param writeAtlas fun(path: string, atlas: { width: integer, height: integer, pixels: string })
+---@param present fun(path: string): boolean
+---@return string marker
+local function persist(stage, bundle, writeAtlas, present)
   for _, spriteId in ipairs(bundle.index.spriteIds) do
     local atlas = bundle.atlases[spriteId]
     local visual = bundle.visuals[spriteId]
@@ -28,7 +32,7 @@ local function persist(stage, bundle)
         { spriteId = spriteId }
       )
     end
-    stage:write(FieldActorCache.atlasPath(spriteId), PngWriter.encode(atlas.width, atlas.height, atlas.pixels))
+    writeAtlas(FieldActorCache.atlasPath(spriteId), atlas)
     stage:writeLua(FieldActorCache.visualPath(spriteId), visual)
   end
   stage:writeLua(FieldActorCache.provenancePath(), bundle.provenance)
@@ -51,7 +55,7 @@ local function persist(stage, bundle)
         { spriteId = spriteId }
       )
     end
-    if not stage:exists(FieldActorCache.atlasPath(spriteId), "file") then
+    if not present(FieldActorCache.atlasPath(spriteId)) then
       Errors.raise(
         "FIELD_ACTOR_CACHE_MISSING_ATLAS",
         "atlas missing after write for spriteId " .. spriteId,
@@ -68,26 +72,16 @@ end
 ---@param bundle table<string, unknown>
 ---@return string
 function FieldActorCacheWriter.stage(artifact, bundle)
-  assert(artifact and artifact.stageFs, "actor staging requires a PreparedArtifact")
+  assert(artifact and artifact.write, "actor staging requires a PreparedArtifact")
   assert(type(bundle) == "table" and bundle.marker, "invalid actor bundle")
   artifact:addOwnedRoot(FieldActorCache.assetDir())
   artifact:addOwnedRoot(FieldActorCache.dir())
-  return persist(artifact:stageFs(), bundle)
-end
-
-function FieldActorCacheWriter.write(cacheFs, bundle)
-  assert(cacheFs and type(bundle) == "table" and bundle.marker, "invalid actor bundle")
-  local tx = ArtifactPublisher.begin(cacheFs, "field-actors", {
-    FieldActorCache.assetDir(),
-    FieldActorCache.dir(),
-  })
-  local ok, result = pcall(persist, tx.stage, bundle)
-  if not ok then
-    tx:abort()
-    error(result, 0)
-  end
-  tx:publish()
-  return result
+  local stage = artifact
+  return persist(stage, bundle, function(path, atlas)
+    artifact:writeImage(path, atlas.width, atlas.height, atlas.pixels)
+  end, function(path)
+    return artifact:exists(path) or stage:exists(path, "file")
+  end)
 end
 
 return FieldActorCacheWriter

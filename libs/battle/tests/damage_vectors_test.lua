@@ -129,6 +129,39 @@ function T.staged_multipliers_truncate_in_order()
   Assert.equal(doubled.amount, 120, "effectiveness applies after STAB at its own stage")
 end
 
+function T.huge_power_before_choice_band_preserves_native_damage_rounding()
+  local Damage = SessionFixture.requirePresent("libs.battle.src.gen4.Damage", "exact phased arithmetic owns damage")
+  local BattleRng =
+    SessionFixture.requirePresent("libs.battle.src.gen4.BattleRng", "labeled native draws own the battle stream")
+  local function calculate(attack)
+    return Damage.calculate({
+      level = 100,
+      power = 100,
+      attack = attack,
+      defense = 100,
+      rawAttack = attack,
+      rawDefense = 100,
+      attackStage = 0,
+      defenseStage = 0,
+      criticalMultiplier = 1,
+      category = "physical",
+      burned = false,
+      guts = false,
+      stab = { numerator = 1, denominator = 1 },
+      effectiveness = { numerator = 1, denominator = 1 },
+      effectivenessFactors = { { numerator = 1, denominator = 1 } },
+      targetCount = 1,
+      weather = "none",
+      weatherSuppressed = false,
+      moveType = "normal",
+      randomPercent = 100,
+    }, BattleRng.new(3)).amount
+  end
+
+  Assert.equal(calculate(303), 256, "101 doubled before Choice Band gives Attack 303 and 256 damage")
+  Assert.equal(calculate(302), 255, "applying Choice Band before Huge Power loses one damage")
+end
+
 function T.me_first_multiplies_damage_after_critical_and_before_random_roll()
   local owners = arithmeticOwners(
     SessionFixture.requirePresent("libs.battle.src.gen4.Damage", "exact phased arithmetic owns damage"),

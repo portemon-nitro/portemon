@@ -22,6 +22,7 @@ local FieldDialogueRenderer = require("libs.hgss.src.ui.FieldDialogueRenderer")
 local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
 local DialoguePresentationLayout = require("libs.hgss.src.ui.DialoguePresentationLayout")
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
+local RasterEncoder = require("tests.support.RasterEncoder")
 
 local T = {}
 
@@ -48,7 +49,7 @@ local function uiCache()
 end
 
 local CURSOR_ASSET = "hgss.dialogue_continue_cursor"
-local CURSOR_PATH = "assets/generated/field/ui/dialogue-continue-cursor.png"
+local CURSOR_PATH = "assets/generated/field/ui/dialogue-continue-cursor.g4im"
 
 local function cursorManifest()
   local manifest = FieldUiFixture.manifest()
@@ -76,7 +77,14 @@ end
 
 local function cursorCache()
   local cache = uiCache()
-  cache:write(CURSOR_PATH, "cursor")
+  local rows = {}
+  for style = 0, 19 do
+    local row = string.rep(string.char(40 + style * 8, 200 - style * 4, 80 + style * 5, 255), 16)
+      .. string.rep(string.char(70 + style * 8, 170 - style * 4, 110 + style * 5, 255), 16)
+      .. string.rep(string.char(100 + style * 8, 140 - style * 4, 140 + style * 5, 255), 16)
+    rows[#rows + 1] = string.rep(row, 16)
+  end
+  cache:write(CURSOR_PATH, RasterEncoder.encode(48, 320, table.concat(rows)))
   return cache
 end
 
@@ -151,7 +159,7 @@ end
 -- not report a half-built object: the typed error names the missing artifact.
 function T.text_renderer_missing_atlas_is_a_typed_error()
   local cache = uiCache()
-  cache:remove("assets/generated/field/font/font-0.png")
+  cache:remove("assets/generated/field/font/font-0.g4im")
   local lg = fakeGraphics({ imageSizes = { { 16, 16 } } })
   local err = Assert.throws(function()
     FieldTextRenderer.new({ cacheFs = cache, graphics = lg })

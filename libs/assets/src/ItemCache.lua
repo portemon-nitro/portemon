@@ -38,7 +38,7 @@ function ItemCache.iconManifestPath()
   return DATA_DIR .. "/icons.lua"
 end
 function ItemCache.iconImagePath()
-  return ASSET_DIR .. "/icons.png"
+  return ASSET_DIR .. "/icons.g4im"
 end
 function ItemCache.provenancePath()
   return DATA_DIR .. "/provenance.lua"

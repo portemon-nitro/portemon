@@ -74,6 +74,50 @@ function T.tokenizes_packed_trainer_name_without_losing_the_message_eos()
   Assert.deepEqual(tokens[2].raw, { FieldMessageText.EOS })
 end
 
+function T.packed_trainer_names_unpack_to_their_glyphs()
+  local tokens = tokenize({ FieldMessageText.TRNAME, 0x592B, 0x0FFC, 0xFFFF })
+  local glyphs = assert(Tokenizer.trainerNameGlyphs(tokens[1], charmap))
+  Assert.equal(#glyphs, 2, "two packed 9-bit codes precede the terminator")
+  Assert.equal(glyphs[1].code, 0x012B, "the first code reads the low nine bits")
+  Assert.equal(glyphs[2].code, 0x012C, "the second code straddles both units")
+  Assert.equal(glyphs[2].text, charmap.glyphs[0x012C], "codes print their charmap text")
+end
+
+function T.trainer_names_normalize_to_a_validated_glyph_array()
+  -- Ordinary glyphs print through EOS; anything after EOS is ignored.
+  local plain = tokenize({ 0x0141, 0x0153, 0xFFFF, 0x0141 })
+  local glyphs = assert(Tokenizer.trainerNameGlyphArray(plain, charmap))
+  Assert.equal(#glyphs, 2, "normalization stops at EOS")
+  Assert.equal(glyphs[1].text, "W", "plain glyphs keep their text")
+  Assert.equal(glyphs[2].text, charmap.glyphs[0x0153], "plain glyphs keep their charmap text")
+  -- Packed TRNAME substitutions unpack to the same glyph array.
+  local packed = tokenize({ FieldMessageText.TRNAME, 0x592B, 0x0FFC, 0xFFFF })
+  local unpacked = assert(Tokenizer.trainerNameGlyphArray(packed, charmap))
+  Assert.equal(#unpacked, 2, "packed names unpack before EOS")
+  Assert.equal(unpacked[1].code, 0x012B, "packed codes read the low nine bits")
+  Assert.equal(unpacked[2].code, 0x012C, "packed codes straddling units decode")
+  -- Mixed plain and packed content normalizes in order.
+  local mixed = tokenize({ 0x0141, FieldMessageText.TRNAME, 0x592B, 0x0FFC, 0xFFFF })
+  local combined = assert(Tokenizer.trainerNameGlyphArray(mixed, charmap))
+  Assert.equal(#combined, 3, "plain and packed glyphs concatenate")
+  Assert.equal(combined[1].text, "W", "the plain prefix leads")
+  -- Control tokens never smuggle into an expanded name.
+  local broken = tokenize({ 0x0121, 0xE000, 0xFFFF })
+  returnsCode("TRAINER_NAME_INVALID", function()
+    return Tokenizer.trainerNameGlyphArray(broken, charmap)
+  end)
+  -- Unmapped packed codes fail instead of inventing glyphs: 0x001 has no
+  -- charmap text, packed as the first 9-bit code with the terminator's low
+  -- bits filling the first 15-bit unit.
+  local unmapped = {
+    { kind = "substitution", control = FieldMessageText.TRNAME, raw = { FieldMessageText.TRNAME, 0x7E01, 0x0000 } },
+    { kind = "eos" },
+  }
+  returnsCode("MESSAGE_GLYPH_UNMAPPED", function()
+    return Tokenizer.trainerNameGlyphArray(unmapped, charmap)
+  end)
+end
+
 function T.tokenizes_breaks_losslessly()
   local tokens = tokenize({ 0x0121, 0xE000, 0x0122, 0x25BC, 0x0123, 0x25BD, 0x0124, 0xFFFF })
   Assert.equal(tokens[2].kind, "line_break")

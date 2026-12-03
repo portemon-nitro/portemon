@@ -114,7 +114,7 @@ end
 
 local function mailboxAnimationFrame(animId)
   return {
-    image = "assets/generated/pc/test-mailbox-animation-" .. animId .. "-0.png",
+    image = "assets/generated/pc/test-mailbox-animation-" .. animId .. "-0.g4im",
     width = 16,
     height = 16,
     anchorX = 0,

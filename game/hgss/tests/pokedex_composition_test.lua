@@ -7,63 +7,48 @@
 -- stays unavailable. No renderer is ever attached.
 
 local Assert = require("tests.support.Assert")
-local FieldEventState = require("libs.hgss.src.field.FieldEventState")
 local FieldRuntime = require("game.hgss.src.field.FieldRuntime")
+local FinalizedGameFixture = require("tests.support.FinalizedGameFixture")
 local GameVersion = require("romdump.src.source.GameVersion")
-local PlayTime = require("libs.hgss.src.save.PlayTime")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
+local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local RomImporter = require("romdump.src.source.RomImporter")
 
 local T = {}
 
 local MAP = "MAP_NEW_BARK_PLAYER_HOUSE_2F"
 
-local function runtimeOptions()
+---@param versionId string
+---@return table<string, unknown> headless runtime options over the produced corpus
+local function runtimeOptions(versionId)
   local Fixture = require("tests.support.FieldStatePresentationFixture")
-  return { presentation = false, derivedAssets = Fixture.iconHost().derivedAssets }
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
+  -- A headless runtime still borrows the selected epoch's CPU owners; compact
+  -- acquisition needs no worker, so the borrowed queue starts no thread.
+  return {
+    presentation = false,
+    derivedAssets = Fixture.iconHost().derivedAssets,
+    cacheFs = cacheFs,
+    assetRuntime = SelectedAssetRuntimeFixture.new(cacheFs),
+  }
 end
 
 local function validEntry(versionId)
-  return {
-    saveId = "save-00000001",
-    versionId = versionId,
+  return FinalizedGameFixture.build(versionId, {
     location = {
       mapSymbol = MAP,
       fieldX = 6,
       fieldZ = 6,
       facing = "south",
     },
-    playerData = {
-      profile = {
-        name = "GOLD",
-        gender = 0,
-        trainerId = 1,
-        money = 3000,
-        badges = {},
-        nationalDex = false,
-        runningShoes = false,
-        runningShoesLock = false,
-        rivalName = "Silver",
-      },
-      options = { textSpeed = "mid", textFrame = 0 },
-    },
-    fieldTravel = { lastHealSpawn = "SPAWN_NEW_BARK" },
-    fashionCase = require("libs.hgss.src.save.FashionCaseState").empty(),
-    sysInfo = require("libs.hgss.src.save.SysInfoState").empty(),
-    fieldPoison = require("libs.hgss.src.save.FieldPoisonSave").initial(),
-    playTime = PlayTime.new(),
-    worldState = FieldEventState.new(),
-    mons = require("tests.support.MonBucket").emptyForVersion(versionId),
-    bag = require("libs.hgss.src.save.BagSave").empty(),
-    mart = require("libs.hgss.src.save.MartSave").empty(),
-    mailbox = require("libs.hgss.src.save.Mailbox").new():capture(),
-    photoAlbum = require("libs.hgss.src.save.PhotoAlbum").new():capture(),
-  }
+    textSpeed = "mid",
+  })
 end
 
 local function readyVersions()
   local versions = {}
   for _, versionId in ipairs(GameVersion.ORDER) do
-    if RomImporter.isReady(versionId) then
+    if RomImporter.isReady(versionId) and GeneratedCacheFixture.isPrepared(versionId) then
       versions[#versions + 1] = versionId
     end
   end
@@ -126,7 +111,7 @@ end
 local function continueBoot(snapshot, versionId)
   local runtime = nil
   local ok, err = xpcall(function()
-    runtime = FieldRuntime.new(snapshot, runtimeOptions())
+    runtime = FieldRuntime.new(snapshot, runtimeOptions(versionId))
   end, debug.traceback)
   Assert.isTrue(ok, versionId .. " Continue boots its saved record: " .. tostring(err))
   assert(runtime ~= nil, "a successful Continue owns its runtime")
@@ -154,7 +139,7 @@ local function closeRuntime(runtime)
 end
 
 local function runLegacyJourney(versionId)
-  local first = FieldRuntime.new(validEntry(versionId), runtimeOptions())
+  local first = FieldRuntime.new(validEntry(versionId), runtimeOptions(versionId))
   local ok, err = xpcall(function()
     first.eventState:setFlag(107)
     local snapshot = settleCapture(first)
@@ -198,7 +183,7 @@ local function runLegacyJourney(versionId)
 end
 
 local function runMissingJourney(versionId)
-  local first = FieldRuntime.new(validEntry(versionId), runtimeOptions())
+  local first = FieldRuntime.new(validEntry(versionId), runtimeOptions(versionId))
   local ok, err = xpcall(function()
     local snapshot = settleCapture(first)
     snapshot.playerData.profile.nationalDex = false
@@ -225,7 +210,7 @@ local function runMissingJourney(versionId)
 end
 
 local function runCurrentJourney(versionId)
-  local first = FieldRuntime.new(validEntry(versionId), runtimeOptions())
+  local first = FieldRuntime.new(validEntry(versionId), runtimeOptions(versionId))
   local ok, err = xpcall(function()
     local snapshot = settleCapture(first)
     snapshot.playerData.profile.nationalDex = false
@@ -333,8 +318,7 @@ local function syntheticRuntimeWithAudio(current)
   function audio:moveSequenceVolume(sequence, volume, frames)
     self.moves[#self.moves + 1] = { sequence = sequence, volume = volume, frames = frames }
   end
-  function audio:play(sequence)
-  end
+  function audio:play(sequence) end
   local lease = { prepared = {}, released = 0 }
   function lease:prepare(demand)
     assert(type(demand) == "table" and demand.key ~= nil, "the screen prepares keyed demands")
@@ -351,7 +335,7 @@ local function syntheticRuntimeWithAudio(current)
     playerData = { profile = { name = "GOLD", gender = 0 } },
     pokegear = {
       mapContext = function()
-        return { explicitX = 3, explicitY = 5 }
+        return { cellX = 3, cellY = 5 }
       end,
     },
     _pokedexPreparation = {
@@ -382,10 +366,15 @@ end
 -- the browser cell. New Bark town keeps the same town with a location.
 local COVERED_MAP = "MAP_NEW_BARK"
 
-local function withUnlockedRuntime(versionId, fn)
+---@param versionId string
+---@param mapSymbol string? field map to boot on; nil keeps the fixture house interior
+---@param fn fun(runtime: table<string, unknown>)
+local function withUnlockedRuntimeOn(versionId, mapSymbol, fn)
   local entry = validEntry(versionId)
-  entry.location.mapSymbol = COVERED_MAP
-  local booted = FieldRuntime.new(entry, runtimeOptions())
+  if mapSymbol ~= nil then
+    entry.location.mapSymbol = mapSymbol
+  end
+  local booted = FieldRuntime.new(entry, runtimeOptions(versionId))
   local ok, err = xpcall(function()
     booted.eventState:setFlag(107)
     settleCapture(booted)
@@ -400,6 +389,10 @@ local function withUnlockedRuntime(versionId, fn)
   if not ok then
     error(err, 0)
   end
+end
+
+local function withUnlockedRuntime(versionId, fn)
+  withUnlockedRuntimeOn(versionId, COVERED_MAP, fn)
 end
 
 function T.factory_routes_through_the_existing_destination_descriptor(context)
@@ -437,7 +430,6 @@ end
 
 function T.map_context_reaches_the_browser_from_the_existing_authority(context)
   requireComposition("shared player-location authority")
-  local MapProjection = require("game.hgss.src.pokegear.MapProjection")
   for _, versionId in ipairs(requireVersions(context)) do
     withUnlockedRuntime(versionId, function(runtime)
       local pokegear = assert(runtime.pokegear, versionId .. " the runtime composes its gear feature")
@@ -447,11 +439,44 @@ function T.map_context_reaches_the_browser_from_the_existing_authority(context)
       )
       local facts = pokegear.mapContext()
       Assert.equal(type(facts), "table", versionId .. " the context resolves its location facts afresh")
-      local cell = MapProjection.contextCell(facts)
       Assert.isTrue(
-        type(cell.x) == "number" and type(cell.y) == "number",
-        versionId .. " the existing projection resolves numeric block coordinates"
+        type(facts.cellX) == "number" and type(facts.cellY) == "number",
+        versionId .. " the shared context resolves numeric block coordinates"
       )
+    end)
+  end
+end
+
+-- The reported field flow: the browser opens from the player's house, an
+-- interior with no compiled phone location and no recorded exterior. The
+-- source places the player by the map header's world-map cell (New Bark
+-- Town), never at the region map's origin corner.
+function T.indoor_open_places_the_player_on_the_header_world_map_cell(context)
+  requireComposition("indoor capture by header world-map cell")
+  for _, versionId in ipairs(requireVersions(context)) do
+    withUnlockedRuntimeOn(versionId, nil, function(runtime)
+      local pokegear = assert(runtime.pokegear, versionId .. " the runtime composes its gear feature")
+      local facts = pokegear.mapContext()
+      Assert.equal(facts.fieldMap, MAP, versionId .. " the context names the indoor field map")
+      Assert.deepEqual(
+        { facts.cellX, facts.cellY },
+        { 21, 12 },
+        versionId .. " the interior places the player on its header world-map cell"
+      )
+      local descriptor = findPokedexDescriptor(runtime)
+      Assert.notNil(descriptor, versionId .. " the existing catalogue routes the pokedex destination")
+      local binding = runtime:bindPokedexPreparation(function(_)
+        return stubLease()
+      end)
+      local child = nil
+      local ok, err = xpcall(function()
+        child = descriptor.factory()
+      end, debug.traceback)
+      runtime:unbindPokedexPreparation(binding)
+      if ok then
+        child:dispose()
+      end
+      Assert.isTrue(ok, versionId .. " the browser opens indoors: " .. tostring(err))
     end)
   end
 end
@@ -578,9 +603,16 @@ return {
       "field-runtime",
       "map:64",
       "map-data:64",
+      "map:60",
+      "map-data:31",
+      "map-data:33",
+      "map-data:47",
+      "map-data:48",
+      "map-data:60",
       "trainers:global",
       "encounters:global",
       "audio-bank:702",
+      "audio-bank:709",
       "pokedex-data:global",
     },
     tags = { "pokedex" },

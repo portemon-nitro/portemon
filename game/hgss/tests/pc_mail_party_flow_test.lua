@@ -113,7 +113,7 @@ local function pcManifest()
     stationery[type] = {
       itemKey = STATIONERY[type + 1],
       background = {
-        image = "assets/generated/pc/stationery-" .. type .. ".png",
+        image = "assets/generated/pc/stationery-" .. type .. ".g4im",
         width = 256,
         height = 192,
         anchorX = 0,
@@ -186,6 +186,9 @@ local function worldPorts()
       facing = function()
         return "south"
       end,
+      avatarMode = function()
+        return "walking"
+      end,
       beginScriptedAction = function() end,
       advanceScriptedAction = function() end,
       commitScriptedAction = function() end,
@@ -234,6 +237,12 @@ local function makeComposition(attachMail)
   local mailbox = Mailbox.new()
   local GameStats = require("libs.hgss.src.mons.GameStats")
   local composition = PartyMenuComposition.create({
+    evolutionWorld = function()
+      return nil
+    end,
+    makeEvolutionScene = function()
+      error("this test opens no evolution scene", 0)
+    end,
     mons = mons,
     bag = bag,
     mailbox = mailbox,

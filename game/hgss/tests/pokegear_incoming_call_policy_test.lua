@@ -39,7 +39,7 @@ end
 -- requires the dim roles on every validating manifest.
 local function phoneDimSection()
   local section = {
-    panel = visualRef("assets/generated/pokegear/phone-panel.png"),
+    panel = visualRef("assets/generated/pokegear/phone-panel.g4im"),
     foregroundDim = {},
     foregroundDimChoice = {},
     dimShellForeground = {},
@@ -61,7 +61,7 @@ local function phoneDimSection()
     dimSprites[sequence] = {
       frames = {
         {
-          image = "assets/generated/pokegear/phone-sprite-dim-phone-" .. sequence .. "-1.png",
+          image = "assets/generated/pokegear/phone-sprite-dim-phone-" .. sequence .. "-1.g4im",
           width = 16,
           height = 16,
           anchorX = -8,
@@ -95,14 +95,14 @@ local function fixtureManifest(contacts, triggers)
     order[#order + 1] = contact.key
   end
   return assertManifest({
-    schema = "g4-pokegear-assets-v4",
+    schema = "g4-pokegear-assets-v6",
     skins = { 0, 1, 2, 3, 4, 5 },
-    shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.png") },
-    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.png") },
+    shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
+    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
     phone = phoneDimSection(),
-    map = { base = visualRef("assets/generated/pokegear/map-base.png") },
-    fly = { base = visualRef("assets/generated/pokegear/fly-base.png") },
-    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.png") },
+    map = { base = visualRef("assets/generated/pokegear/map-base.g4im") },
+    fly = { base = visualRef("assets/generated/pokegear/fly-base.g4im") },
+    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.g4im") },
     catalog = {
       contacts = contacts,
       contactOrder = order,
@@ -204,6 +204,43 @@ local function freshRig(seed, contacts, triggers, setTriggers)
     end,
   })
   return { calls = calls, state = state, record = record, host = host, audio = audio, scriptStarts = scriptStarts }
+end
+
+-- A coordinator over a stubbed world for pool-exclusion journeys: the
+-- exclusion facts (contest, takeover, civil hour) ride the world read
+-- seam exactly like production, while the companion providers stay
+-- real.
+---@param seed integer
+---@param contacts table[]
+---@param facts table<string, unknown>
+---@return table rig
+local function poolRig(seed, contacts, facts)
+  local record = fixtureManifest(contacts, {})
+  local state = PokegearState.new({ seed = seed }, { catalog = record.catalog })
+  for _, contact in ipairs(contacts) do
+    state:registerContact(contact.key)
+  end
+  local world = {
+    read = function(_, key)
+      return facts[key]
+    end,
+  }
+  local calls = IncomingCalls.new({
+    state = state,
+    catalog = record.catalog,
+    calendar = PokegearCalendar.new(state),
+    random = PokegearRandom.new(seed),
+    world = world,
+    host = recordingHost(),
+    audio = silentAudio(),
+    startCallScript = function()
+      return "scene-1"
+    end,
+    mapReceivesCalls = function()
+      return true
+    end,
+  })
+  return { calls = calls, state = state, record = record }
 end
 
 ---@param calls table
@@ -590,7 +627,9 @@ end
 -- A civil-day advance drives the Kenji errand exactly like the
 -- source daily update: a covering wait decrements with the activity
 -- cleared and the invitation kept, while an expired wait rolls a
--- fresh 1-6 day wait and clears the staged invitation and gift.
+-- fresh 1-6 day wait and clears the staged invitation and gift. The
+-- field's daily dispatcher owns the day call, so the observation itself
+-- never advances the errand.
 function T.tests.a_civil_day_advance_drives_the_kenji_errand_wait()
   local KENJI_KEY = "custom.kenji"
   local contacts = {
@@ -602,13 +641,15 @@ function T.tests.a_civil_day_advance_drives_the_kenji_errand_wait()
   rig.state:setContactReward(KENJI_KEY, { item = "ITEM_PROTEIN", quantity = 1 })
   rig.calls:onFieldClock({ year = 2024, month = 1, day = 8, hour = 23, minute = 59, second = 0 })
   rig.calls:onFieldClock({ year = 2024, month = 1, day = 9, hour = 0, minute = 1, second = 0 })
+  Assert.equal(rig.state:readPhone().kenji.waitDays, 3, "the observation alone advances no errand wait")
+  rig.calls:advanceDays(1)
   local covered = rig.state:readPhone()
   Assert.equal(covered.kenji.waitDays, 2, "a covering wait decrements by the elapsed day")
   Assert.isFalse(covered.kenji.active, "the daily update always clears the activity flag")
   Assert.notNil(covered.rematches[KENJI_KEY], "a covering wait keeps the staged invitation")
   Assert.notNil(covered.contacts[KENJI_KEY].reward, "a covering wait keeps the staged gift")
   rig.state:setKenjiErrand(1, true)
-  rig.calls:onFieldClock({ year = 2024, month = 1, day = 11, hour = 0, minute = 1, second = 0 })
+  rig.calls:advanceDays(2)
   local expired = rig.state:readPhone()
   local reroll = expired.kenji.waitDays
   Assert.isTrue(reroll >= 1 and reroll <= 6, "an expired wait rolls a fresh one-to-six day wait")
@@ -999,6 +1040,106 @@ function T.tests.a_forced_trigger_starts_the_source_call_scene_script()
   Assert.equal(pending.callScriptID, 142, "the pending request carries the trigger script identity")
   Assert.isNil(rig.state:readPhone().triggers["custom.forced"], "the launch clears the trigger flag")
   Assert.isFalse(rig.calls:notification(), "the consumed request leaves no window behind")
+  rig.calls:dispose()
+end
+
+-- Buena stays silent during her password hour (the civil hour modulo
+-- three is two, like Phone_IsBuenasPasswordHour) yet rings the same pool
+-- off the hour: the exclusion reads the live clock through the world,
+-- never the category draw.
+function T.tests.buena_stays_silent_during_its_password_hour_but_rings_otherwise()
+  local seed = findPassingSeed()
+  local contacts = {
+    {
+      key = "custom.buena",
+      name = "BUENA",
+      sortWeight = 10,
+      family = "buena",
+      id = 8,
+      entryType = 10,
+      randomCallGroup = 0,
+      mapId = 10,
+    },
+  }
+  local silenced =
+    poolRig(seed, contacts, { ["contest.live"] = false, ["takeover.active"] = false, ["clock.hour"] = 8 })
+  driveEligible(silenced.calls)
+  silenced.calls:onOpportunity(opportunityOn("custom.new-bark-town"))
+  Assert.isFalse(silenced.calls:notification(), "the password hour silences the Buena pool")
+  silenced.calls:dispose()
+  local ringing = poolRig(seed, contacts, { ["contest.live"] = false, ["takeover.active"] = false, ["clock.hour"] = 9 })
+  driveEligible(ringing.calls)
+  ringing.calls:onOpportunity(opportunityOn("custom.new-bark-town"))
+  local notice = ringing.calls:notification()
+  assert(type(notice) == "table", "off the password hour the pool rings")
+  Assert.equal(notice.contactKey, "custom.buena", "the admitted ring names Buena")
+  ringing.calls:dispose()
+end
+
+-- A takeover silences Buena while a live contest silences National Park
+-- callers, and neither rule touches an ordinary caller elsewhere: the
+-- pool still rings its one eligible contact.
+function T.tests.takeover_and_contest_exclusions_scope_to_their_constrained_callers()
+  local seed = findPassingSeed()
+  local contacts = {
+    {
+      key = "custom.buena",
+      name = "BUENA",
+      sortWeight = 10,
+      family = "buena",
+      id = 8,
+      entryType = 10,
+      randomCallGroup = 0,
+      mapId = 10,
+    },
+    {
+      key = "custom.park-ranger",
+      name = "RANGER",
+      sortWeight = 20,
+      family = "trainer",
+      entryType = 0,
+      randomCallGroup = 0,
+      mapId = 96,
+    },
+    {
+      key = TRAINER_KEY,
+      name = "JACE",
+      sortWeight = 30,
+      family = "trainer",
+      entryType = 0,
+      randomCallGroup = 0,
+      mapId = 10,
+    },
+  }
+  local rig = poolRig(seed, contacts, { ["contest.live"] = true, ["takeover.active"] = true, ["clock.hour"] = 9 })
+  driveEligible(rig.calls)
+  rig.calls:onOpportunity(opportunityOn("custom.new-bark-town"))
+  local notice = rig.calls:notification()
+  assert(type(notice) == "table", "the constrained pool still rings its eligible caller")
+  Assert.equal(notice.contactKey, TRAINER_KEY, "takeover and contest silence only their own callers")
+  rig.calls:dispose()
+end
+
+-- A pool of only National Park callers stays silent while the contest
+-- runs: the exclusion gates on the native park map, never the caller
+-- family.
+function T.tests.park_only_pools_stay_silent_during_the_bug_contest()
+  local seed = findPassingSeed()
+  local contacts = {
+    {
+      key = "custom.park-ranger",
+      name = "RANGER",
+      sortWeight = 20,
+      family = "trainer",
+      entryType = 0,
+      randomCallGroup = 0,
+      mapId = 96,
+    },
+  }
+  local rig = poolRig(seed, contacts, { ["contest.live"] = true, ["takeover.active"] = false, ["clock.hour"] = 9 })
+  driveEligible(rig.calls)
+  rig.calls:onOpportunity(opportunityOn("custom.new-bark-town"))
+  Assert.isFalse(rig.calls:notification(), "the live contest silences the park-only pool")
   rig.calls:dispose()
 end
 

@@ -22,6 +22,7 @@ local RgbaImage = require("romdump.src.digest.ui.RgbaImage")
 local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
 local RomSuite = require("tests.rom.support.RomSuite")
+local ResidentArtifactFixture = require("tests.support.ResidentArtifactFixture")
 
 local T = {}
 
@@ -79,7 +80,7 @@ function T.every_selected_member_is_attributable_and_frames_resolve(romFs, versi
     end
   end
   local manifest = bundle.manifest
-  Assert.equal(manifest.schema, "g4-party-presentation-v7")
+  Assert.equal(manifest.schema, "g4-party-presentation-v9")
   local referenced = PartyCache.referencedPaths(manifest)
   Assert.isTrue(#referenced > 0, "the manifest references realized images")
   for _, path in ipairs(referenced) do
@@ -285,7 +286,12 @@ function T.failed_publication_preserves_the_prior_family(romFs, versionId)
   local bundle = bundleFor(romFs, versionId)
   local backend = FakeCache.new()
   local cache = CacheFs.forVersion(versionId, backend)
-  Assert.isTrue(PartyCacheWriter.write(cache, bundle), "the real bundle publishes")
+  Assert.isTrue(
+    ResidentArtifactFixture.publish(cache, "party", "global", function(artifact)
+      return PartyCacheWriter.stage(artifact, bundle)
+    end),
+    "the real bundle publishes"
+  )
   Assert.isTrue(PartyCache.isReady(cache, bundle.marker), "the real family reads as ready")
   local broken = {
     marker = bundle.marker .. "-broken",
@@ -299,7 +305,9 @@ function T.failed_publication_preserves_the_prior_family(romFs, versionId)
   local victim = PartyCache.referencedPaths(bundle.manifest)[1]
   broken.assets[victim] = nil
   Assert.throws(function()
-    PartyCacheWriter.write(cache, broken)
+    ResidentArtifactFixture.publish(cache, "party", "global", function(artifact)
+      return PartyCacheWriter.stage(artifact, broken)
+    end)
   end)
   Assert.isTrue(PartyCache.isReady(cache, bundle.marker), "the prior family remains valid")
 end
@@ -345,7 +353,12 @@ function T.party_markers_bind_rom_identity_and_content(romFs, versionId)
   local backend = FakeCache.new()
   local cache = CacheFs.forVersion(versionId, backend)
   local PartyCacheWriter = require("romdump.src.digest.ui.PartyCacheWriter")
-  Assert.isTrue(PartyCacheWriter.write(cache, bundle), "the real bundle publishes")
+  Assert.isTrue(
+    ResidentArtifactFixture.publish(cache, "party", "global", function(artifact)
+      return PartyCacheWriter.stage(artifact, bundle)
+    end),
+    "the real bundle publishes"
+  )
   Assert.isTrue(PartyCache.isReady(cache, bundle.marker), "the true marker reads as ready")
   local forged = PartyCache.FORMAT .. ":" .. string.rep("0", 40) .. ":" .. depHash
   Assert.isFalse(PartyCache.isReady(cache, forged), "a marker with a foreign ROM identity never reads as ready")
@@ -950,7 +963,7 @@ end
 
 function T.generated_party_manifest_declares_the_full_bag_schema(romFs, versionId)
   local bundle = bundleFor(romFs, versionId)
-  Assert.equal(bundle.manifest.schema, "g4-party-presentation-v7")
+  Assert.equal(bundle.manifest.schema, "g4-party-presentation-v9")
   Assert.notNil(bundle.manifest.text.templates.bagFull, "the full-bag template resolves")
 end
 

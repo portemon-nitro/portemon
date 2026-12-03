@@ -31,6 +31,7 @@ local Matrix4 = require("libs.math.src.Matrix4")
 local FixedPoint = require("libs.math.src.FixedPoint")
 local GpuAssetPool = require("libs.hgss.src.presentation.GpuAssetPool")
 local SceneDescriptor = require("libs.hgss.src.presentation.SceneDescriptor")
+local SynchronousWait = require("libs.hgss.src.presentation.SynchronousWait")
 local TerrainMaterialAnimator = require("libs.hgss.src.presentation.TerrainMaterialAnimator")
 
 local NeighborRing = {}
@@ -93,8 +94,9 @@ end
 ---@param clip table<string, unknown>|false
 ---@param wait fun() staged checkpoint yielded while a shared image is pending
 ---@param checkpoint fun() charges one bounded main-thread work unit
+---@param acquireMesh fun(geometry: string|ModelAsset.GeometryReference): table<string, unknown>
 ---@return table<string, unknown> ring with draws, stats, updateAnimated, release
-local function buildRing(pool, descriptors, clip, wait, checkpoint)
+local function buildRing(pool, descriptors, clip, wait, checkpoint, acquireMesh)
   -- One draw per (cell, batch), with the cell's 32-tile world offset baked into
   -- the transform only -- the mesh center stays in model space for queue
   -- sorting -- and one { record, runtime } binding per source material: the
@@ -116,7 +118,7 @@ local function buildRing(pool, descriptors, clip, wait, checkpoint)
       }
     end
     for _, batch in ipairs(cell.batches) do
-      local entry = pool:meshFor(batch.geometry)
+      local entry = acquireMesh(batch.geometry)
       local c = entry.center
       local draw = {
         cullMode = batch.cullMode,
@@ -170,17 +172,24 @@ local function buildRing(pool, descriptors, clip, wait, checkpoint)
   return ring
 end
 
--- One resumable neighbor-ring build. The task owns its pool until the
--- completed ring is transferred or the task is cancelled/failed. `advance`
--- executes bounded main-thread work and yields promptly (consuming no work
--- unit) while a shared image is still pending; `finish` is the explicitly
--- blocking path for synchronous callers. A failure releases everything the
--- task acquired exactly once and stays loud on every later call.
+-- One resumable neighbor-ring build. The task owns its pool and its
+-- outstanding preparation ticket until the completed ring is transferred or
+-- the task is cancelled/failed. `advance` executes bounded main-thread work and
+-- yields promptly (consuming no work unit) while the preparation worker is
+-- still busy; `finish` is the explicitly blocking path for synchronous
+-- callers. A failure releases everything the task acquired and cancels its
+-- outstanding ticket exactly once, and stays loud on every later call.
 ---@class NeighborRing.BuildTask
 ---@field _pool GpuAssetPool
 ---@field _thread thread
 ---@field _state string "active", "ready", "transferred", "released", or "failed"
 ---@field _poolReleased boolean
+---@field _queue table<string, unknown>? borrowed preparation queue
+---@field _decoded table<string, unknown>? borrowed selected decoded CPU owner
+---@field _outstanding integer? preparation token the suspended coroutine waits on
+---@field _transfer table<string, unknown>? kernel lease a take or wait transferred but the build has not consumed
+---@field _stashed table<integer, table<string, unknown>>? waited leases by token, consumed by the resumed coroutine
+---@field _finishing boolean the explicit synchronous caller blocks instead of yielding
 ---@field _result table<string, unknown>?
 ---@field _failed unknown?
 local NeighborBuildTask = {}
@@ -191,6 +200,14 @@ NeighborBuildTask.__index = NeighborBuildTask
 local function failBuildTask(task, err)
   if task._state == "active" then
     task._state = "failed"
+    local token = task._outstanding
+    task._outstanding = nil
+    if token ~= nil and task._queue ~= nil then
+      -- Cancellation must not mask the original failure (the queue may
+      -- already be gone when unwinding through layered releases).
+      pcall(task._queue.cancel, task._queue, token)
+    end
+    task:returnPreparedLeases()
     if not task._poolReleased then
       task._poolReleased = true
       task._pool:release()
@@ -253,17 +270,44 @@ function NeighborBuildTask:takeResult()
   return result
 end
 
--- Finish the build synchronously: keep advancing (re-polling pending
--- shared images, the same wait a direct image acquisition performs) until
--- the ring completes. Only explicit synchronous owners call this; staged
--- map assembly advances cooperatively instead.
+-- Finish the build synchronously: the outstanding preparation ticket becomes
+-- demand and blocks once for its payload, which the resumed build consumes
+-- from the task stash. Later acquisitions while finishing request demand.
+-- Only explicit synchronous owners call this; staged map assembly advances
+-- cooperatively instead.
 ---@return table<string, unknown> the completed ring
 function NeighborBuildTask:finish()
   if self._failed ~= nil then
     error(self._failed, 0)
   end
+  self._finishing = true
   while self._state == "active" do
-    self:advance(1)
+    -- A coroutine suspended on worker preparation block-waits its
+    -- outstanding token instead of polling in a tight loop; the waited
+    -- payload is stashed for the resumed build to consume.
+    local outstanding = self._outstanding
+    if outstanding ~= nil and self._queue ~= nil then
+      -- The token stays owned until a wait consumed it: a failed promote or
+      -- wait leaves the ticket with the queue, and the task's failure unwind
+      -- cancels it.
+      local promoteOk, promoteErr = pcall(self._queue.promote, self._queue, outstanding, "demand")
+      if not promoteOk then
+        failBuildTask(self, promoteErr)
+      end
+      local ok, payload = pcall(self._queue.wait, self._queue, outstanding)
+      if not ok then
+        failBuildTask(self, payload)
+      end
+      self._stashed = self._stashed or {}
+      self._stashed[outstanding] = payload
+      self._outstanding = nil
+    end
+    -- A coroutine suspended on a shared image yields without charging a work
+    -- unit, so an empty advance means the worker still owes the payload: sleep
+    -- instead of hot-polling it.
+    if self:advance(1) == 0 then
+      SynchronousWait.block()
+    end
   end
   return self:takeResult()
 end
@@ -277,9 +321,40 @@ function NeighborBuildTask:release()
   end
   self._state = "released"
   self._result = nil
+  local token = self._outstanding
+  self._outstanding = nil
+  if token ~= nil and self._queue ~= nil then
+    -- Release stays infallible even if the queue is already gone.
+    pcall(self._queue.cancel, self._queue, token)
+  end
+  self:returnPreparedLeases()
   if not self._poolReleased then
     self._poolReleased = true
     self._pool:release()
+  end
+end
+
+-- Return every decoded lease this task transferred out of the queue but whose
+-- GPU realization has not consumed it yet: the in-flight transfer and any
+-- lease the finishing wait stashed for a build that never resumed.
+function NeighborBuildTask:returnPreparedLeases()
+  local decoded = self._decoded
+  if decoded == nil then
+    return
+  end
+  local transfer = self._transfer
+  self._transfer = nil
+  if transfer ~= nil then
+    decoded:returnLease(transfer)
+    decoded:trim()
+  end
+  local stashed = self._stashed
+  self._stashed = nil
+  if stashed ~= nil then
+    for _, lease in pairs(stashed) do
+      decoded:returnLease(lease)
+      decoded:trim()
+    end
   end
 end
 
@@ -287,26 +362,94 @@ end
 -- the completed ring is transferred or the task is cancelled/failed.
 -- `cacheFs` is a CacheFs.forVersion; `descriptors` is scene.neighbors;
 -- `opts` passes through to the asset pool (injectable graphics for headless
--- tests), and `opts.textureSrt` carries the central scene's compiled
--- texture-SRT clip (false/nil = no area animation).
+-- tests), `opts.textureSrt` carries the central scene's compiled texture-SRT
+-- clip (false/nil = no area animation), and `opts.assetPreparation` routes
+-- geometry decode through the preparation worker exactly like the central
+-- scene build.
 ---@param cacheFs table<string, unknown>
 ---@param descriptors table[]
----@param opts { graphics?: GpuAssetPool.Graphics, textureSrt?: table<string, unknown>|false, imageAssets?: table<string, unknown> }?
+---@param opts { graphics?: GpuAssetPool.Graphics, textureSrt?: table<string, unknown>|false, imageAssets?: table<string, unknown>, assetPreparation?: table<string, unknown>, decoded?: table<string, unknown> }?
 ---@return NeighborRing.BuildTask
 function NeighborRing.begin(cacheFs, descriptors, opts)
   opts = opts or {}
   local pool = GpuAssetPool.new(cacheFs, opts)
+  local queue = opts.assetPreparation
   local function waitShared()
     coroutine["yield"](WAIT)
   end
   local function checkpoint()
     coroutine["yield"](1)
   end
+  -- Geometry arrives the same way the central scene's does: the preparation
+  -- worker frames and copies the persisted native bank once for every draw the
+  -- ring selects, and this build only realizes the prepared upload packets,
+  -- yielding WAIT while the worker is still busy. The task owns the outstanding
+  -- ticket from the request until the queue consumed it, so finish() can
+  -- block-wait it and every failure unwind can cancel it exactly once.
+  local meshEntries = {}
   ---@type NeighborRing.BuildTask
-  local task = setmetatable({
+  local task
+  local function awaitPrepared(kind, path)
+    local prepareQueue = assert(queue, "prepared mesh realization requires a preparation queue")
+    local priority = task._finishing and "demand" or "prefetch"
+    local token = prepareQueue:request(kind, path, priority)
+    -- The ring build blocks on this one resource: promote it rather than the
+    -- whole pre-enrolled halo.
+    prepareQueue:promote(token, "demand")
+    task._outstanding = token
+    while true do
+      if task._stashed ~= nil and task._stashed[token] ~= nil then
+        -- The finishing wait already consumed the ticket.
+        local stashed = task._stashed[token]
+        task._stashed[token] = nil
+        task._outstanding = nil
+        task._transfer = stashed
+        return stashed
+      end
+      local status, failure = prepareQueue:poll(token)
+      if status == "ready" then
+        local lease = prepareQueue:take(token)
+        task._outstanding = nil
+        task._transfer = lease
+        return lease
+      end
+      if status == "failed" then
+        error("prepared asset " .. tostring(path) .. " (" .. kind .. ") failed: " .. tostring(failure), 0)
+      end
+      coroutine["yield"](WAIT)
+    end
+  end
+  local function acquireMesh(geometry)
+    local entry = meshEntries[geometry]
+    if entry == nil then
+      if queue ~= nil then
+        -- The pool borrows the awaited lease's shared value for the upload;
+        -- the task returns that lease immediately afterwards, on success or
+        -- failure.
+        local realizedOk, realized = pcall(pool.preparedMesh, pool, geometry, awaitPrepared)
+        task:returnPreparedLeases()
+        if not realizedOk then
+          error(realized, 0)
+        end
+        entry = realized
+      else
+        entry = pool:meshFor(geometry)
+      end
+      meshEntries[geometry] = entry
+    end
+    return entry
+  end
+  ---@type NeighborRing.BuildTask
+  task = setmetatable({
     _pool = pool,
     _state = "active",
     _poolReleased = false,
+    _queue = queue,
+    _decoded = opts.decoded,
+    _outstanding = nil,
+    _transfer = nil,
+    _stashed = nil,
+    _finishing = false,
     _result = nil,
     _failed = nil,
   }, NeighborBuildTask)
@@ -329,7 +472,7 @@ function NeighborRing.begin(cacheFs, descriptors, opts)
         end
       end
     end
-    return buildRing(pool, descriptors, opts.textureSrt, waitShared, checkpoint)
+    return buildRing(pool, descriptors, opts.textureSrt, waitShared, checkpoint, acquireMesh)
   end)
   return task
 end
@@ -338,14 +481,16 @@ end
 -- explicitly blocking wrapper over the staged task for standalone callers:
 -- `cacheFs` is a CacheFs.forVersion; `descriptors` is scene.neighbors;
 -- `opts` passes through to the asset pool (injectable graphics for headless
--- tests), and `opts.textureSrt` carries the central scene's compiled
--- texture-SRT clip (false/nil = no area animation). Returns
+-- tests), `opts.textureSrt` carries the central scene's compiled
+-- texture-SRT clip (false/nil = no area animation), and
+-- `opts.assetPreparation` routes geometry decode through the preparation
+-- worker exactly like the central scene build. Returns
 -- { draws, stats, updateAnimated, release }. Any failure -- including a
 -- malformed cell descriptor -- releases every GPU object the construction
 -- acquired before the error propagates.
 ---@param cacheFs table<string, unknown>
 ---@param descriptors table[]
----@param opts { graphics?: GpuAssetPool.Graphics, textureSrt?: table<string, unknown>|false, imageAssets?: table<string, unknown> }?
+---@param opts { graphics?: GpuAssetPool.Graphics, textureSrt?: table<string, unknown>|false, imageAssets?: table<string, unknown>, assetPreparation?: table<string, unknown>, decoded?: table<string, unknown> }?
 ---@return table<string, unknown>
 function NeighborRing.load(cacheFs, descriptors, opts)
   return NeighborRing.begin(cacheFs, descriptors, opts):finish()

@@ -8,12 +8,9 @@
 
 local Assert = require("tests.support.Assert")
 local BagSave = require("libs.hgss.src.save.BagSave")
-local CacheFs = require("libs.storage.src.CacheFs")
 local CatalogFixture = require("libs.mons.tests.catalog_fixture")
-local FakeCache = require("tests.support.FakeCache")
 local FieldEventState = require("libs.hgss.src.field.FieldEventState")
-local FieldMessageCache = require("libs.assets.src.field.FieldMessageCache")
-local FieldMessageProvider = require("libs.hgss.src.interaction.FieldMessageProvider")
+local FieldMessageFixture = require("tests.support.FieldMessageFixture")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local FieldScriptSliceFixture = require("tests.support.FieldScriptSliceFixture")
 local FieldTravelState = require("libs.hgss.src.field.FieldTravelState")
@@ -66,26 +63,23 @@ end
 -- The naming screen's own generated message bank: the source reads the
 -- selected edition's FIRST_DEFAULT_NAME_RIVAL row from bank 254 when the
 -- player commits an empty name (msg_0254_00084 under HeartGold). The provider
--- is the real one over a fake cache, so the task's default travels the same
+-- is the real one over a compact fixture bank, so the task's default travels the same
 -- generated-text path dialogue does.
 ---@param rivalDefaultText string the bank's rival default-name row
 ---@return FieldMessageProvider
 local function namingMessageProvider(rivalDefaultText)
-  local cache = CacheFs.forVersion("heartgold", FakeCache.new())
-  cache:writeLua(FieldMessageCache.bankPath(254), {
-    schema = FieldMessageCache.SCHEMA,
-    bankId = 254,
-    messageCount = 91,
-    messages = {
-      [84] = {
-        id = 84,
-        raw = { 0xFFFF },
-        text = rivalDefaultText,
-        tokens = { { kind = "eos", raw = { 0xFFFF } } },
-      },
-    },
-  })
-  return FieldMessageProvider.new(cache)
+  local messages = {}
+  for index = 1, 91 do
+    messages[index] = { FieldMessageFixture.eos() }
+  end
+  local name = {}
+  for index = 1, #rivalDefaultText do
+    local char = rivalDefaultText:sub(index, index)
+    name[index] = FieldMessageFixture.glyph(0x0100 + char:byte(), char)
+  end
+  name[#name + 1] = FieldMessageFixture.eos()
+  messages[85] = name
+  return FieldMessageFixture.provider({ [254] = messages })
 end
 
 local SAVE_CONTEXT = { charmap = CatalogFixture.CHARMAP, frameIndexes = { [0] = true } }
@@ -99,6 +93,7 @@ local function savedPlayer(rivalName)
       gender = 0,
       trainerId = 0,
       money = 3000,
+      coins = 0,
       badges = {},
       nationalDex = false,
       runningShoes = false,
@@ -268,7 +263,14 @@ function T.tests.production_trainer_card_service_counts_no_frontier_star()
   local double = {
     new = function(opts)
       seen.opts = opts
-      return { scheduler = {}, worldState = {}, blackoutFlow = {}, moneyBox = {} }
+      return {
+        scheduler = {},
+        worldState = {},
+        blackoutFlow = {},
+        moneyBox = {},
+        pointsBox = {},
+        savingsBox = {},
+      }
     end,
   }
   local savedTarget = package.loaded[targetModule]
@@ -325,6 +327,7 @@ function T.tests.production_trainer_card_service_counts_no_frontier_star()
         end,
       },
       fieldTerrainEffectController = {},
+      fieldEffectAssets = { effects = { script_move_effects = { models = {} } } },
       scriptHosts = nil,
       screenFade = require("libs.hgss.src.transition.FieldScriptScreenFade").new(),
       auxiliaryFieldUi = {},
@@ -387,6 +390,8 @@ function T.tests.production_trainer_card_service_counts_no_frontier_star()
       itemCatalog = {},
       followingMon = {},
       clock = {},
+      bank = { savingsBox = {} },
+      athletePoints = {},
     })
     Assert.notNil(result.scripts, "composition still yields its scripts")
     local service = assert(seen.opts and seen.opts.trainerCardStars, "composition wires the star service")
@@ -412,6 +417,7 @@ local function capturePlayerRecord(profile)
       gender = profile.gender,
       trainerId = 0,
       money = profile.money,
+      coins = 0,
       badges = {},
       nationalDex = false,
       runningShoes = false,
@@ -517,6 +523,61 @@ function T.tests.script_money_slice_moves_the_one_live_wallet()
   empty.scheduler:createForeground(assert(empty.composition:effective("test.money_empty")), nil, 100)
   empty.scheduler:step(100, nil)
   Assert.equal(emptyProfile.money, 0, "an unaffordable source subtraction saturates at zero instead of failing")
+end
+
+-- The source Battle Point family moves the one saved wallet and records what
+-- the script asked for: give saturates at the source ceiling, take floors at
+-- zero, and both counters follow the requested amount even when the balance
+-- cannot (ScrCmd_GiveBattlePoints/TakeBattlePoints add their operand to
+-- GAME_STAT_BATTLE_POINTS_RECEIVED/SPENT before FrontierData_BattlePointAction
+-- applies it). The read and the affordability check answer from the same
+-- balance the capture carries.
+function T.tests.script_battle_point_slice_saturates_floors_and_records_the_request()
+  local BattlePointsState = require("libs.hgss.src.save.BattlePointsState")
+  local GameStats = require("libs.hgss.src.mons.GameStats")
+  local saved = { schema = "hgss-battle-points-v1", balance = 9990 }
+  local wallet = BattlePointsState.restore(saved)
+  local stats = GameStats.new({ species = { CHIKORITA = true } })
+  local platform = composeSlice({ battlePoints = wallet, gameStats = stats }, "test.battle_points_slice", {
+    { op = "battle_points_change", action = "give", amount = 48 },
+    { op = "battle_points_change", action = "take", amount = 48 },
+    { op = "battle_points_read", result = "VAR_TEMP_x4002" },
+    { op = "set_var", variable = "VAR_TEMP_x4001", value = 9951 },
+    { op = "battle_points_check", amount = "VAR_TEMP_x4001", result = "VAR_TEMP_x4003" },
+    { op = "set_var", variable = "VAR_TEMP_x4001", value = 9952 },
+    { op = "battle_points_check", amount = "VAR_TEMP_x4001", result = "VAR_TEMP_x4003" },
+  })
+  platform.scheduler:createForeground(assert(platform.composition:effective("test.battle_points_slice")), nil, 100)
+  platform.scheduler:step(100, nil)
+  local variables = require("libs.assets.src.field.FieldScriptSymbols").variablesByName
+  Assert.equal(wallet:balance(), 9951, "the granted point saturates and the charge lands exactly once")
+  Assert.equal(wallet:capture().balance, 9951, "the captured wallet carries the settled balance")
+  Assert.equal(stats:battlePointsReceived(), 48, "the grant records the requested amount")
+  Assert.equal(stats:battlePointsSpent(), 48, "the charge records the requested amount")
+  Assert.equal(platform.worldState:getVar(variables.VAR_TEMP_x4002), 9951, "the read answers the settled balance")
+  Assert.equal(
+    platform.worldState:getVar(variables.VAR_TEMP_x4003),
+    0,
+    "one point past the balance is not affordable"
+  )
+
+  -- The source floors an unaffordable charge at zero and still records it.
+  local floored = BattlePointsState.restore({ schema = "hgss-battle-points-v1", balance = 10 })
+  local flooredStats = GameStats.new({ species = { CHIKORITA = true } })
+  local floorPlatform = composeSlice({ battlePoints = floored, gameStats = flooredStats }, "test.battle_points_floor", {
+    { op = "battle_points_change", action = "take", amount = 48 },
+    { op = "battle_points_change", action = "give", amount = 0 },
+  })
+  floorPlatform.scheduler:createForeground(
+    assert(floorPlatform.composition:effective("test.battle_points_floor")),
+    nil,
+    100
+  )
+  floorPlatform.scheduler:step(100, nil)
+  Assert.equal(floored:balance(), 0, "an unaffordable charge floors at zero instead of failing")
+  Assert.equal(flooredStats:battlePointsSpent(), 48, "the floored charge still records what the script asked")
+  Assert.equal(flooredStats:battlePointsReceived(), 0, "a zero grant records nothing")
+  Assert.equal(flooredStats:revision(), 1, "a zero grant stages no change")
 end
 
 -- The wallet the scripts moved is the wallet the mart transacts on and the
@@ -1022,23 +1083,13 @@ local function floorWindowMessageSource()
   end
   local fontDef = { charmap = charmap }
   local messages = {}
-  for messageId, text in pairs(FLOOR_WINDOW_MESSAGES) do
-    messages[messageId] = {
-      id = messageId,
-      raw = {},
-      text = text,
-      tokens = FieldMessageText.parse(text, fontDef, { eos = true }),
-    }
+  for index = 1, 126 do
+    messages[index] = { FieldMessageFixture.eos() }
   end
-  local cache = CacheFs.forVersion("heartgold", FakeCache.new())
-  cache:writeLua(FieldMessageCache.bankPath(191), {
-    schema = FieldMessageCache.SCHEMA,
-    bankId = 191,
-    messageCount = 126,
-    source = { narc = "NARC_msgdata_msg", memberId = 191, memberSha1 = "synthetic" },
-    messages = messages,
-  })
-  return FieldMessageProvider.new(cache), fontDef
+  for messageId, text in pairs(FLOOR_WINDOW_MESSAGES) do
+    messages[messageId + 1] = FieldMessageText.parse(text, fontDef, { eos = true })
+  end
+  return FieldMessageFixture.provider({ [191] = messages }), fontDef
 end
 
 -- A composed floor-window slice shows the source window through the composed

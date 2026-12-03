@@ -3,7 +3,7 @@
 -- scene 4 particle member through the narrow particle compiler), decodes
 -- 2D art through the shared G2D owners, scene 3 towns through the shared
 -- dynamic model owner, and emits the strictly normalized source-independent
--- scene bundle: versioned manifest, staged PNG/mesh/clip files, closed
+-- scene bundle: versioned manifest, staged G4IM/mesh/clip files, closed
 -- movie event program keyed by source engine, numeric BG slot, sprite
 -- instance, and source step tick, and producer dependencies for the job
 -- receipt. No LÖVE objects, no ROM handles, and no source member identities
@@ -16,7 +16,7 @@ local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
 local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
 local Hashing = require("romdump.src.digest.Hashing")
 local Lz10 = require("romdump.src.digest.Lz10")
-local PngWriter = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local Nsbmd = require("libs.nds.src.nitro.g3d.Nsbmd")
 local NitroAnimation = require("libs.nds.src.nitro.g3d.NitroAnimation")
 local DynamicModelCompiler = require("romdump.src.digest.model.DynamicModelCompiler")
@@ -287,8 +287,8 @@ local function compileBank(sceneNumber, bank, charData, paletteData, cellData, a
       end
     end
     local strip = filmstrip(rendered, bank.name .. "-seq" .. sequence)
-    local path = root .. "/sprites/" .. bank.name .. "-seq" .. sequence .. ".png"
-    files[path] = PngWriter.encode(strip.width, strip.height, strip.pixels)
+    local path = root .. "/sprites/" .. bank.name .. "-seq" .. sequence .. ".g4im"
+    files[path] = RasterEncoder.encode(strip.width, strip.height, strip.pixels)
     local clip = {
       id = path,
       bank = bank.name,
@@ -309,27 +309,21 @@ end
 ---@param model table<string, unknown> compiled dynamic model
 ---@param root string scene asset root the model art stages under
 local function rewriteModelPaths(model, root)
-  local function rewrite(path)
-    assert(type(path) == "string", "compiled opening scene asset path is missing")
-    local geometry = path:match("^assets/generated/maps/geometry/(.+)$")
-    if geometry then
-      return root .. "/geometry/" .. geometry
-    end
-    local texture = path:match("^assets/generated/maps/textures/(.+)$")
-    if texture then
-      return root .. "/textures/" .. texture
-    end
-    return path
+  local function geometryPath(key)
+    return root .. "/geometry/" .. key .. ".g4gx"
+  end
+  local function texturePath(key)
+    return root .. "/textures/" .. key .. ".g4tx"
   end
   for _, batch in ipairs(model.dynamic.batches) do
-    batch.geometry = rewrite(batch.geometry)
+    batch.geometry = ModelAsset.retargetGeometry(batch.geometry, geometryPath)
   end
   for _, material in ipairs(model.materials) do
     if material.texture then
-      material.texture = rewrite(material.texture)
+      material.texture = ModelAsset.retargetTexture(material.texture, texturePath)
     end
     for _, variant in ipairs(material.variants or {}) do
-      variant.texture = rewrite(variant.texture)
+      variant.texture = ModelAsset.retargetTexture(variant.texture, texturePath)
     end
   end
 end
@@ -450,11 +444,11 @@ local function compileTowns(archive, versionId, sceneNumber, root, files, depend
     end
     sourceError("opening scene town asset is not finalized binary data", { scene = sceneNumber, role = role })
   end
-  for sha1, mesh in pairs(meshes) do
-    files[root .. "/geometry/" .. sha1 .. ".g4mesh"] = finalizedData(mesh, "geometry")
+  for key, bank in pairs(meshes) do
+    files[root .. "/geometry/" .. key .. ".g4gx"] = finalizedData(bank, "geometry")
   end
-  for sha1, texture in pairs(textures) do
-    files[root .. "/textures/" .. sha1 .. ".png"] = finalizedData(texture.data, "texture")
+  for key, bank in pairs(textures) do
+    files[root .. "/textures/" .. key .. ".g4tx"] = finalizedData(bank, "texture")
   end
   local _ = versionId
   return models
@@ -525,8 +519,8 @@ local function compileBackgrounds(archive, versionId, sceneNumber, root, files, 
         scene = sceneNumber,
         layer = role,
       })
-      local path = root .. "/layers/" .. base .. suffix .. ".png"
-      files[path] = PngWriter.encode(rendered.width, rendered.height, rendered.pixels)
+      local path = root .. "/layers/" .. base .. suffix .. ".g4im"
+      files[path] = RasterEncoder.encode(rendered.width, rendered.height, rendered.pixels)
       return path, rendered.width, rendered.height
     end
     local image, width, height = renderTriple(background.char, background.screen, background.palette, "", base)

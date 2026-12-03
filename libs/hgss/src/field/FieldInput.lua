@@ -22,6 +22,7 @@
 ---@field menuSources table<string, boolean>
 ---@field menuDown boolean
 ---@field menuPressed boolean
+---@field menuPressedFeedbackSource string?
 ---@field registeredSources table<integer, table<string, boolean>>
 ---@field registeredSlotPressed integer?
 ---@field pressedDirection string?
@@ -146,6 +147,7 @@ function FieldInput.new(options)
     menuSources = {},
     menuDown = false,
     menuPressed = false,
+    menuPressedFeedbackSource = nil,
     registeredSources = { [1] = {}, [2] = {} },
     uiDirections = {},
     uiNextOrder = 0,
@@ -301,7 +303,8 @@ end
 -- menu-close semantics while the Start Menu owns the tick.
 
 ---@param source string
-function FieldInput:pressMenu(source)
+---@param feedbackSource string? optional accepted-edge feedback
+function FieldInput:pressMenu(source, feedbackSource)
   requireSource(source)
   if self.menuSources[source] then
     return
@@ -311,6 +314,7 @@ function FieldInput:pressMenu(source)
   self.menuDown = true
   if not wasDown then
     self.menuPressed = true
+    self.menuPressedFeedbackSource = feedbackSource
   end
 end
 
@@ -442,6 +446,16 @@ function FieldInput:setStickAxis(source, axis, value)
   self.stickAxes[source] = axes
   axes[axis] = value
   self:setStick(source, axes.x, axes.y)
+end
+
+-- Retires the whole paired hardware stick without passing through an
+-- intermediate axis vector that could synthesize a fresh direction edge.
+---@param source string
+function FieldInput:retireStick(source)
+  requireSource(source)
+  self.stickAxes[source] = nil
+  self.stickDirections[source] = nil
+  self:releaseDirection(source)
 end
 
 ---@param pointerId string
@@ -664,6 +678,20 @@ local function normalizeUiProfile(profile)
   return signature, buttons, delay, interval, held
 end
 
+-- Hands the queued pointer edges to the modal that owns them. The care scenes
+-- draw their own source surfaces and hit-test them directly, so they take the
+-- ordered host pointer batch instead of the field's UI lane. Draining is
+-- exactly-once: the batch is cleared here, never replayed.
+---@return table[] events the ordered pointer batch, empty when none is queued
+function FieldInput:takePointerEvents()
+  local events = self.uiPointerEvents
+  if #events == 0 then
+    return {}
+  end
+  self.uiPointerEvents = {}
+  return events
+end
+
 ---@param tick integer
 function FieldInput:beginUi(tick)
   requireNonNegativeInteger(tick, "UI tick")
@@ -671,6 +699,7 @@ function FieldInput:beginUi(tick)
   self.uiConfirmPressed = nil
   self.uiCancelPressed = nil
   self.menuPressed = nil
+  self.menuPressedFeedbackSource = nil
   self.uiPointerEvents = {}
   self.uiPointers = {}
   self.lastUiSample = nil
@@ -768,7 +797,10 @@ function FieldInput:uiSnapshot(tick, profile)
       tick - self.uiRepeatStartedAt >= self.uiRepeatDelay
       and (self.uiRepeatLastAt == nil or tick - self.uiRepeatLastAt >= self.uiRepeatInterval)
     then
-      events[#events + 1] = { type = "navigate", direction = direction }
+      -- Held-direction repeats carry their repeat edge so modal inputs
+      -- with fresh-press-only shortcuts (the PC title arrows) can ignore
+      -- them; grid cursor movement keeps consuming every repeat.
+      events[#events + 1] = { type = "navigate", direction = direction, ["repeat"] = true }
       self.uiRepeatLastAt = tick
     end
   end
@@ -837,6 +869,7 @@ function FieldInput:snapshot()
   end
   if self.menuPressed then
     snapshot.menuPressed = true
+    snapshot.menuPressedFeedbackSource = self.menuPressedFeedbackSource
   end
   if self.registeredSlotPressed then
     snapshot.registeredSlotPressed = self.registeredSlotPressed
@@ -845,6 +878,7 @@ function FieldInput:snapshot()
   self.actionPressed = nil
   self.cancelPressed = nil
   self.menuPressed = nil
+  self.menuPressedFeedbackSource = nil
   self.registeredSlotPressed = nil
   return snapshot
 end
@@ -856,6 +890,7 @@ function FieldInput:clearEdges()
   self.actionPressed = nil
   self.cancelPressed = nil
   self.menuPressed = nil
+  self.menuPressedFeedbackSource = nil
   self.registeredSlotPressed = nil
 end
 
@@ -895,6 +930,7 @@ end
 ---@field cancelPressed boolean?
 ---@field menuDown boolean
 ---@field menuPressed boolean?
+---@field menuPressedFeedbackSource string?
 ---@field registeredSlotPressed integer?
 
 return FieldInput

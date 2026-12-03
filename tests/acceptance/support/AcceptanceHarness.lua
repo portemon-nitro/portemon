@@ -10,12 +10,16 @@ local RomImporter = require("romdump.src.source.RomImporter")
 local FieldRuntime = require("game.hgss.src.field.FieldRuntime")
 local App = require("app.src.App")
 local FinalizedGameFixture = require("tests.support.FinalizedGameFixture")
+local ResidentAssetCache = require("libs.hgss.src.field.ResidentAssetCache")
+local AssetPreparationQueue = require("libs.hgss.src.presentation.AssetPreparationQueue")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local LocalClock = require("game.src.LocalClock")
 local RecordingScriptHosts = require("tests.acceptance.support.RecordingScriptHosts")
 local AcceptanceScriptFs = require("tests.acceptance.support.AcceptanceScriptFs")
 local RepoFs = require("libs.storage.src.RepoFs")
 local FieldMovement = require("tests.acceptance.support.FieldMovement")
 local FieldStatePresentationFixture = require("tests.support.FieldStatePresentationFixture")
+local FieldMoveEffectRenderer = require("libs.hgss.src.presentation.FieldMoveEffectRenderer")
 
 ---@class AcceptanceHarness
 ---@field versions string[]
@@ -23,6 +27,7 @@ local FieldStatePresentationFixture = require("tests.support.FieldStatePresentat
 ---@field gameFactory fun(versionId: string, map: string|integer|nil): table
 ---@field saveNamespace fun(versionId: string, serial: integer): string
 ---@field removeSaveNamespace fun(namespace: string)
+---@field generatedView fun(versionId: string): table<string, unknown>? the selected epoch's installed generated reader
 ---@field primaryVersion fun(self: AcceptanceHarness): string
 ---@field defaultVersion fun(): string
 local AcceptanceHarness = {}
@@ -30,6 +35,43 @@ AcceptanceHarness.__index = AcceptanceHarness
 
 local serial = 0
 local TRACE_LIMIT = 32
+
+-- The selected epoch's one CPU runtime, exactly as the product App owns it:
+-- a 64 MiB idle decoded owner plus the lazy preparation queue over the
+-- installed generated view. A harness runtime borrows it for its lifetime; the
+-- harness releases it after the runtime teardown so screen disposal never
+-- closes the shared queue.
+---@param generatedView table<string, unknown>
+---@return table<string, unknown> record
+local function selectedAssetRuntime(generatedView)
+  local decoded = ResidentAssetCache.new({
+    idleByteLimit = 64 * 1024 * 1024,
+    release = function(value)
+      value:release()
+    end,
+  })
+  local queue = AssetPreparationQueue.new(generatedView, { decoded = decoded })
+  return { cacheFs = generatedView, decoded = decoded, preparationQueue = queue }
+end
+
+---@param record table<string, unknown>?
+local function releaseAssetRuntime(record)
+  if record == nil then
+    return
+  end
+  local failure
+  local ok, err = pcall(record.preparationQueue.release, record.preparationQueue)
+  if not ok then
+    failure = err
+  end
+  local cleared, clearErr = pcall(record.decoded.clear, record.decoded)
+  if not cleared and failure == nil then
+    failure = clearErr
+  end
+  if failure ~= nil then
+    error(failure, 0)
+  end
+end
 
 -- A parallel `scripts/test.sh` worker exports this as a private, run-unique
 -- and worker-unique token so concurrent workers never choose the same
@@ -47,7 +89,7 @@ end
 local function readyVersions()
   local versions = {}
   for _, versionId in ipairs(GameVersion.ORDER) do
-    if RomImporter.isReady(versionId) then
+    if RomImporter.isReady(versionId) and GeneratedCacheFixture.isPrepared(versionId) then
       versions[#versions + 1] = versionId
     end
   end
@@ -202,6 +244,7 @@ end
 ---@field hosts table
 ---@field closed boolean?
 ---@field runtimeDisposed boolean?
+---@field assetRuntime table<string, unknown>? borrowed selected CPU runtime released after the runtime
 ---@field disposeErr any
 ---@field lifecycle { saveWrites: integer, saveReads: integer, runtimeDisposals: integer }
 ---@field worldProbe { flags: table<integer, boolean>, variables: table<integer, integer> }
@@ -213,11 +256,12 @@ end
 ---@field fieldOptions table|nil
 ---@field saveStatus string?
 ---@field ownsNamespace boolean
+---@field fieldMoveEffectRenderer FieldMoveEffectRenderer?
 ---@field hostEvents fun(self: AcceptanceGame): table
 local Game = {}
 Game.__index = Game
 
-function AcceptanceHarness:_newRuntime(game, namespace, faults, lifecycle, fieldOptions, reserveSave)
+function AcceptanceHarness:_newRuntime(game, namespace, faults, lifecycle, fieldOptions, reserveSave, seedSave)
   local versionId = assert(game.versionId, "acceptance game version required")
   local runtimeOptions = {}
   for key, value in pairs(fieldOptions or {}) do
@@ -228,6 +272,17 @@ function AcceptanceHarness:_newRuntime(game, namespace, faults, lifecycle, field
       return { year = 2000, month = 1, day = 1, hour = 12, minute = 0, second = 0 }
     end)
   runtimeOptions.derivedAssets = runtimeOptions.derivedAssets or FieldStatePresentationFixture.iconHost().derivedAssets
+  -- The selected version's installed generated view: the runner-prepared
+  -- snapshot hydrates once per process, exactly the reader a boot installs.
+  -- A harness booting a stub runtime that owns no generated consumer answers
+  -- no view, and that runtime must then construct none.
+  local generatedView = self.generatedView(versionId)
+  local assetRuntime
+  if generatedView ~= nil then
+    runtimeOptions.cacheFs = runtimeOptions.cacheFs or generatedView
+    assetRuntime = runtimeOptions.assetRuntime or selectedAssetRuntime(assert(runtimeOptions.cacheFs))
+    runtimeOptions.assetRuntime = assetRuntime
+  end
   runtimeOptions.saveFs = SaveFs.forVersion(versionId, saveBackend(faults, lifecycle, namespace, versionId))
   if fieldOptions and fieldOptions.acceptanceScripts ~= nil then
     runtimeOptions.overrideFs =
@@ -241,6 +296,14 @@ function AcceptanceHarness:_newRuntime(game, namespace, faults, lifecycle, field
       local reservedSaveId = saveStore:reserve()
       game.saveId = reservedSaveId
     end
+    -- A continued journey starts from a save that is already on this boot's
+    -- own disk: publish the record it continues under the identity it was
+    -- written with, so the production store can load it back.
+    if seedSave ~= nil then
+      assert(type(seedSave) == "table" and type(seedSave.saveId) == "string", "a seeded save names its identity")
+      assert(saveStore:reserve() == seedSave.saveId, "a seeded save keeps the identity it was published with")
+      assert(saveStore:publishFirst(seedSave), "the seeded save publishes through the production store")
+    end
   end
   if fieldOptions and fieldOptions.recordingScriptHosts == true then
     runtimeOptions.scriptHosts = RecordingScriptHosts.new({ audio = fieldOptions.audioHost ~= "production" })
@@ -249,7 +312,12 @@ function AcceptanceHarness:_newRuntime(game, namespace, faults, lifecycle, field
     runtimeOptions.overrideFs =
       AcceptanceScriptFs.new(RepoFs.new(love.filesystem.getSourceBaseDirectory()), fieldOptions.acceptanceScripts)
   end
-  return self.runtimeFactory(game, runtimeOptions)
+  local ok, runtime = pcall(self.runtimeFactory, game, runtimeOptions)
+  if not ok then
+    releaseAssetRuntime(assetRuntime)
+    error(runtime, 0)
+  end
+  return runtime, assetRuntime
 end
 
 local function gameFor(
@@ -262,10 +330,12 @@ local function gameFor(
   fieldOptions,
   faults,
   lifecycle,
-  ownsNamespace
+  ownsNamespace,
+  assetRuntime
 )
   return setmetatable({
     runtime = runtime,
+    assetRuntime = assetRuntime,
     saveNamespace = namespace,
     removeSaveNamespace = harness.removeSaveNamespace,
     trap = trap,
@@ -288,6 +358,10 @@ function Game:_disposeRuntime()
     return
   end
   self.runtimeDisposed = true
+  if self.fieldMoveEffectRenderer ~= nil then
+    self.fieldMoveEffectRenderer:dispose()
+    self.fieldMoveEffectRenderer = nil
+  end
   local runtime = self.runtime
   if not runtime then
     return
@@ -297,8 +371,16 @@ function Game:_disposeRuntime()
     runtime:dispose()
   end)
   self.saveStatus = runtime.saveStatus or self.saveStatus
+  -- The selected CPU runtime outlives the screen that borrowed it: the
+  -- harness releases it only after the runtime's own teardown, in queue then
+  -- kernel order.
+  local assetRuntime = self.assetRuntime
+  self.assetRuntime = nil
+  local released, releaseErr = pcall(releaseAssetRuntime, assetRuntime)
   if not ok then
     self.disposeErr = err
+  elseif not released then
+    self.disposeErr = releaseErr
   end
 end
 
@@ -310,7 +392,7 @@ function Game:restart(options)
     error(self.disposeErr, 0)
   end
   local previousSaveStatus = self.saveStatus
-  local ok, runtime = pcall(
+  local ok, runtime, assetRuntime = pcall(
     self.harness._newRuntime,
     self.harness,
     game,
@@ -328,6 +410,7 @@ function Game:restart(options)
     "acceptance restart runtime boot failed: " .. tostring(runtime and runtime.errorText)
   )
   self.runtime = runtime --[[@as FieldRuntime]]
+  self.assetRuntime = assetRuntime
   self.map = options.map or self.map
   self.hosts = runtime.scriptHosts or {}
   self.runtimeDisposed = false
@@ -352,6 +435,7 @@ function Game:snapshot()
         fieldZ = committed.fieldZ,
         surfaceId = actor:getSurfaceId(),
         facing = actor.facing,
+        spriteId = actor.spriteId,
       }
       if actor:isSolid() then
         occupancy[committed.fieldX .. ":" .. committed.fieldZ] = actor.actorId
@@ -407,12 +491,16 @@ function Game:snapshot()
     screenFade = runtime.screenFade and runtime.screenFade:status() or nil,
     avatarId = runtime.avatar and runtime.avatar.id,
     coverage = runtime.runtimeMap and runtime.runtimeMap.coverage and runtime.runtimeMap.coverage:status() or nil,
+    -- Live frontier counters: a normal corridor traversal is served by the
+    -- staged halo and the imminent window, never by a boundary-time rebuild.
+    residency = runtime.residency and runtime.residency:status() or nil,
     zoneChange = runtime.lastZoneChange and {
       oldMapId = runtime.lastZoneChange.oldMapId,
       newMapId = runtime.lastZoneChange.newMapId,
       mapSectionChanged = runtime.lastZoneChange.mapSectionChanged,
     } or nil,
     terrainEffects = runtime.fieldTerrainEffectController and runtime.fieldTerrainEffectController:status() or nil,
+    reflections = runtime.fieldReflections and runtime.fieldReflections:status() or nil,
     world = self.worldProbe,
     actors = actors,
     occupancy = occupancy,
@@ -624,6 +712,27 @@ function Game:step(input)
   if input and input.direction then
     self.runtime:press(input.direction)
   end
+  local cue = self.runtime.scripts and self.runtime.scripts.fieldMoveCue
+  local pendingCutIn = cue and cue:cutInAdmissionRequest() or nil
+  if pendingCutIn ~= nil then
+    -- Acceptance stops before rendering; its headless presenter admits the
+    -- required cut-in resources at the same boundary the production
+    -- FieldState presenter reports after preparation.
+    cue:admitCutIn(pendingCutIn.id)
+  end
+  self.runtime.fieldMoveEffectStep = function(cue)
+    local requests = cue:effectPresentations()
+    if #requests == 0 and self.fieldMoveEffectRenderer == nil then
+      return
+    end
+    if self.fieldMoveEffectRenderer == nil then
+      local definition = assert(self.runtime.fieldEffectAssets.effects.script_move_effects)
+      self.fieldMoveEffectRenderer = FieldMoveEffectRenderer.new(definition)
+    end
+    for _, id in ipairs(self.fieldMoveEffectRenderer:updateFixed(requests)) do
+      cue:reportEffectCompletion(id)
+    end
+  end
   self.runtime:update(SourceTick.DT)
   if input and input.direction then
     self.runtime:release(input.direction)
@@ -685,11 +794,9 @@ end
 -- up to a bounded number of attempts (a target that stays unreachable after
 -- that many replans is a real routing failure, not a slow one):
 -- - A target beyond the resident physical-coverage region cannot be planned
---   in one pass (`FieldMovement.route` returns a `boundary` instead): only a
---   real committed step, followed by the engine's own
---   `FieldNavigationBoundary:afterCommittedMove` recenter, resolves the next
---   region, so this drives up to the edge and takes that one crossing step
---   for real before replanning the remainder.
+--   in one pass. The planner returns either a useful partial route or a
+--   boundary continuation; each drives only real committed steps before the
+--   helper replans against the newly resident coverage.
 -- - A planned edge can land somewhere other than the plan expected if a
 --   live actor the plan assumed stationary has since moved onto it; the
 --   route was correct when it was drawn, so this just re-asks for a fresh
@@ -707,6 +814,7 @@ function Game:moveTo(target, stopMapId)
   end
   for _ = 1, 20 do
     local route, boundary = FieldMovement.route(self, target)
+    local before = self:snapshot()
     if route then
       local blocked = false
       for _, step in ipairs(route) do
@@ -735,7 +843,7 @@ function Game:moveTo(target, stopMapId)
           return snapshot
         end
       end
-      if not blocked then
+      if not blocked and boundary.kind == "boundary" then
         -- The crossing step's destination is only resolved by the real
         -- recenter it triggers, so it cannot be asserted against an
         -- expected coordinate the way a within-region step can.
@@ -743,6 +851,13 @@ function Game:moveTo(target, stopMapId)
         if stopMapId ~= nil and snapshot.mapId == stopMapId then
           return snapshot
         end
+      end
+      if not blocked and boundary.kind == "partial" then
+        local after = self:snapshot()
+        assert(
+          after.mapId ~= before.mapId or after.player.fieldX ~= before.player.fieldX or after.player.fieldZ ~= before.player.fieldZ,
+          "no production movement progress toward " .. targetLabel
+        )
       end
     end
   end
@@ -975,7 +1090,7 @@ function Game:replaceApplicationState()
   end
 
   local activeLifecycle = { saveWrites = 0, saveReads = 0, runtimeDisposals = 0 }
-  local ok, runtime = pcall(
+  local ok, runtime, assetRuntime = pcall(
     self.harness._newRuntime,
     self.harness,
     assert(self.runtime:captureGameSave(), "application replacement requires a stable captured game"),
@@ -1002,7 +1117,8 @@ function Game:replaceApplicationState()
     self.fieldOptions,
     self.faults,
     activeLifecycle,
-    false
+    false,
+    assetRuntime
   )
   activeState.dispose = function()
     active:_disposeRuntime()
@@ -1071,6 +1187,7 @@ function AcceptanceHarness.new(options)
     end,
     saveNamespace = options.saveNamespace or defaultNamespace,
     removeSaveNamespace = options.removeSaveNamespace or removeNamespace,
+    generatedView = options.generatedView or GeneratedCacheFixture.reader,
   }, AcceptanceHarness)
 end
 
@@ -1095,6 +1212,8 @@ end
 
 ---@param options table
 ---@return AcceptanceGame
+---@param options { versionId: string, map: string|integer|nil, save: string|nil, fieldOptions: table|nil, seedSave: table|nil }
+---@return AcceptanceGame
 function AcceptanceHarness:boot(options)
   assert(options and type(options.versionId) == "string", "acceptance boot version required")
   serial = serial + 1
@@ -1103,13 +1222,15 @@ function AcceptanceHarness:boot(options)
   local faults = {}
   local lifecycle = { saveWrites = 0, saveReads = 0, runtimeDisposals = 0 }
   local game = self.gameFactory(options.versionId, options.map)
-  local ok, runtime = pcall(self._newRuntime, self, game, namespace, faults, lifecycle, options.fieldOptions, true)
+  local ok, runtime, assetRuntime =
+    pcall(self._newRuntime, self, game, namespace, faults, lifecycle, options.fieldOptions, true, options.seedSave)
   if not ok then
     abortBoot(nil, trap, self.removeSaveNamespace, namespace)
     error("acceptance runtime boot failed: " .. tostring(runtime), 0)
   end
   if not runtime or type(runtime.captureGameSave) ~= "function" then
     local errorText = runtime and runtime.errorText
+    releaseAssetRuntime(assetRuntime)
     abortBoot(runtime, trap, self.removeSaveNamespace, namespace)
     error("acceptance runtime boot failed: " .. tostring(errorText), 0)
   end
@@ -1123,7 +1244,8 @@ function AcceptanceHarness:boot(options)
     options.fieldOptions,
     faults,
     lifecycle,
-    true
+    true,
+    assetRuntime
   )
 end
 

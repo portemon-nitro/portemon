@@ -37,6 +37,7 @@ FollowingMonController.__index = FollowingMonController
 ---@field _pendingHiddenLead table<string, unknown>?
 ---@field _rejoinHidden boolean arrival hide-until-step latch: the next publish installs hidden on the player tile and the first trail step reveals
 ---@field _mapEntry boolean
+---@field _stowed boolean whether the follower is put away for the player's bike ride
 ---@field _lastPlayerRevision integer?
 ---@field _lastAnchor table<string, unknown>?
 ---@field _lastMovementTransactionRevision integer?
@@ -44,16 +45,20 @@ FollowingMonController.__index = FollowingMonController
 ---@field _ledgeLanding { mapId: integer, fieldX: integer, fieldZ: integer, direction: string }? where the follower owes a two-tile catch-up after a ledge jump
 ---@field _queue table<string, unknown>[]
 ---@field _paused boolean
----@field _transition table<string, unknown> required follower-transition collaborator { start }
+---@field _transition table<string, unknown> required follower-effect collaborator { start, spawnBall, clearBall }
 ---@field _recallTransitionPending boolean one-shot recall-transition latch for the next actual walk
+---@field _hopReleasePending boolean one-shot release-ball latch after the nurse hop
 ---@field _movementType string persistent follower map-object movement mode
 ---@field _lastFollowerCommand { direction: string, speed: string }? last real follower walk; descriptive only, never an obligation
 ---@field _action { progress: integer, duration: integer }?
+---@field _hopIntoBall { actorId: string, mapId: integer, state: integer, moveStep: integer, step: integer, timer: integer, toLeft: boolean, large: boolean, offset: { x: number, y: number, z: number }, shrinkOriginZ: number?, ballId: integer? }? active nurse-healing follower hop
 ---@field _suspended boolean
+---@field _inhibitState FollowingMonState? the durable inhibit-bit owner; absent compositions have no inhibit path
 ---@field new fun(opts: FollowingMonControllerOptions): FollowingMonController
 ---@field isEnabled fun(self: FollowingMonController): boolean
 ---@field isActive fun(self: FollowingMonController): boolean
 ---@field isSourceActive fun(self: FollowingMonController): boolean
+---@field setStowed fun(self: FollowingMonController, stowed: boolean)
 ---@field isVisible fun(self: FollowingMonController): boolean
 ---@field partnerActorId fun(self: FollowingMonController): string?
 ---@field partnerSourceState fun(self: FollowingMonController): integer
@@ -64,6 +69,8 @@ FollowingMonController.__index = FollowingMonController
 ---@field settleMovement fun(self: FollowingMonController)
 ---@field resetMovement fun(self: FollowingMonController)
 ---@field isPartnerVisible fun(self: FollowingMonController): boolean
+---@field canJumpOnSpot fun(self: FollowingMonController): boolean
+---@field hopIntoBall fun(self: FollowingMonController): boolean
 ---@field hideUntilNextStep fun(self: FollowingMonController): table<string, unknown>
 ---@field restoreCutsceneHide fun(self: FollowingMonController, lease: table<string, unknown>): boolean
 ---@field classifyRecallGeometry fun(self: FollowingMonController): { mirror: boolean, nextState: integer }
@@ -79,7 +86,11 @@ FollowingMonController.__index = FollowingMonController
 ---@field setMovementType fun(self: FollowingMonController, movementType: string)
 ---@field repositionRelativeToPlayer fun(self: FollowingMonController, offsetSelector: integer, directionRaw: integer)
 ---@field facePlayer fun(self: FollowingMonController)
+---@field moveToPlayer fun(self: FollowingMonController, directionRaw: integer?): boolean
+---@field faceDirection fun(self: FollowingMonController, directionRaw: integer)
 ---@field isInactiveOrVisible fun(self: FollowingMonController): boolean
+---@field isInhibited fun(self: FollowingMonController): boolean
+---@field setInhibited fun(self: FollowingMonController, inhibited: boolean)
 ---@field swapPositionsWithPlayer fun(self: FollowingMonController)
 ---@field dispose fun(self: FollowingMonController)
 ---@field _descriptor fun(self: FollowingMonController, snapshot: table<string, unknown>): table<string, unknown>?
@@ -108,6 +119,8 @@ FollowingMonController.__index = FollowingMonController
 ---@field _enqueueReplay fun(self: FollowingMonController, mapId: integer, direction: string, speed: string)
 ---@field _driveQueue fun(self: FollowingMonController, mapId: integer)
 ---@field _advanceAction fun(self: FollowingMonController)
+---@field _advanceHopIntoBall fun(self: FollowingMonController, mapId: integer)
+---@field _clearHopIntoBall fun(self: FollowingMonController)
 
 FollowingMonController.PARTNER_NUMERIC_ID = 253
 FollowingMonController.MAX_QUEUED_ANCHORS = 8
@@ -140,6 +153,15 @@ local BURROWING_BLOCKED_MAPS = {
 }
 
 local BURROWING_SPECIES = { DIGLETT = true, DUGTRIO = true }
+
+-- Eight source updates in FollowMonHopIntoBall's HOP_STATE_JUMP. The
+-- logical tile stays beside the player while these model-space increments
+-- move the rendered follower one tile across and 18/16 tiles north.
+local HOP_INTO_BALL_HEIGHTS = { 1, 2, 2, 3, 3, 2, 2, 0 }
+local HOP_INTO_BALL_Z_OFFSETS = { 4, 4, 4, 2, 2, 2, 0, 0 }
+local HOP_INTO_BALL_X_STEP = 2 / 16
+local HOP_INTO_BALL_BALL_Z_OFFSET = 6 / 16
+local HOP_INTO_BALL_WAIT_FRAMES = 20
 
 -- The source player-relative placement offsets: 0 north, 1 south, 2 west,
 -- 3 east. Any other selector keeps the copied player tile unchanged.
@@ -187,6 +209,7 @@ local KNOWN_TRIGGER_KINDS = { [1] = true, [2] = true }
 ---@field playerOf fun(): FieldPlayer player anchor source { movementRevision, committedAnchor }
 ---@field transition table<string, unknown> required follower-transition collaborator { start }
 ---@field mapOf (fun(mapId: integer): table<string, unknown>?)? read-only runtime map metadata lookup
+---@field inhibitState FollowingMonState? durable inhibit-bit owner { isInhibited, setInhibited }
 
 ---@param opts FollowingMonControllerOptions
 ---@return FollowingMonController
@@ -202,6 +225,14 @@ function FollowingMonController.new(opts)
   )
   if opts.mapOf ~= nil then
     assert(type(opts.mapOf) == "function", "following controller map lookup must be a function")
+  end
+  if opts.inhibitState ~= nil then
+    assert(
+      type(opts.inhibitState) == "table"
+        and type(opts.inhibitState.isInhibited) == "function"
+        and type(opts.inhibitState.setInhibited) == "function",
+      "following controller inhibit state must answer and accept the durable inhibit bit"
+    )
   end
   local actors = assert(opts.actors)
   local mapOf = opts.mapOf
@@ -228,6 +259,7 @@ function FollowingMonController.new(opts)
     _pendingHiddenLead = nil,
     _rejoinHidden = false,
     _mapEntry = false,
+    _stowed = false,
     _lastPlayerRevision = nil,
     _lastAnchor = nil,
     _lastMovementTransactionRevision = nil,
@@ -237,10 +269,13 @@ function FollowingMonController.new(opts)
     _paused = false,
     _transition = opts.transition,
     _recallTransitionPending = false,
+    _hopReleasePending = false,
     _movementType = "follow_player",
     _lastFollowerCommand = nil,
     _action = nil,
+    _hopIntoBall = nil,
     _suspended = false,
+    _inhibitState = opts.inhibitState,
   }, FollowingMonController)
   ---@cast self FollowingMonController
   return self
@@ -448,7 +483,7 @@ end
 ---@return boolean
 ---@param self FollowingMonController
 function FollowingMonController:isVisible()
-  if not self:isActive() then
+  if not self:isActive() or self._stowed then
     return false
   end
   local mapId = self._actors.currentMapId
@@ -476,6 +511,14 @@ function FollowingMonController:partnerSourceState()
     "follower object parameter is required"
   )
   return math.floor(objectParam / 256) % 16
+end
+
+-- FollowMon_JumpOnSpot has no task for Diglett or Dugtrio; those follower
+-- species remain in place while their script continues.
+---@return boolean
+---@param self FollowingMonController
+function FollowingMonController:canJumpOnSpot()
+  return self._lead ~= nil and not BURROWING_SPECIES[self._lead.species]
 end
 
 ---@param self FollowingMonController
@@ -564,6 +607,10 @@ end
 function FollowingMonController:_publish(mapId)
   local partnerId = self._actors:partnerId()
   if partnerId ~= nil then
+    if self._hopIntoBall ~= nil and self._hopIntoBall.actorId == partnerId then
+      self:_clearHopIntoBall()
+    end
+    self._hopReleasePending = false
     self._actors:cancelScriptedMovement(partnerId)
     self._action = nil
     local anchor = self._playerOf():committedAnchor()
@@ -644,6 +691,8 @@ function FollowingMonController:_suppress()
   self._rejoinHidden = false
   self._lastFollowerCommand = nil
   self._recallTransitionPending = false
+  self:_clearHopIntoBall()
+  self._hopReleasePending = false
 end
 
 -- Cancel in-flight presentation, drop the queue and the actor, and forget
@@ -673,6 +722,8 @@ function FollowingMonController:_discontinuity(mapId)
   self._rejoinHidden = false
   self._lastFollowerCommand = nil
   self._recallTransitionPending = false
+  self:_clearHopIntoBall()
+  self._hopReleasePending = false
   if self._lead ~= nil and self:_permitted(mapId) then
     local anchor = self._playerOf():committedAnchor()
     if anchor.mapId == mapId then
@@ -714,7 +765,17 @@ function FollowingMonController:_handleMapChange(mapId, coveredRebuild)
   self._lastMovementTransactionRevision = 0
   self._consumedStep = nil
   self._ledgeLanding = nil
+  self:_clearHopIntoBall()
+  self._hopReleasePending = false
   self._paused = false
+  -- The source inhibit bit is an event-scoped suppression: the map entry
+  -- releases it, so the authored event's own hide never outlives the map it
+  -- belongs to, including a seamless connection that swaps cells without a
+  -- transition. A later set by the executing script still applies to the map
+  -- it runs on.
+  if self._inhibitState ~= nil then
+    self._inhibitState:setInhibited(false)
+  end
 end
 
 -- Observe one movement-start transaction: an ordinary adjacent walk starts
@@ -860,6 +921,12 @@ end
 ---@param self FollowingMonController
 function FollowingMonController:_revealRejoined()
   if not self._rejoinHidden then
+    return
+  end
+  if self._hopReleasePending then
+    assert(self._transition:start(), "pending follower release-ball start must be accepted")
+    self._hopReleasePending = false
+    self._rejoinHidden = false
     return
   end
   self._rejoinHidden = false
@@ -1246,13 +1313,15 @@ function FollowingMonController:update()
     self:_clearAll()
     return
   end
-  if not self:_permitted(mapId) then
-    -- Permission lost: clear the visible partner but keep the party-derived
-    -- lead, so returning to an allowed map republishes the same follower.
-    -- The player baseline keeps tracking so no stale anchor replays later.
+  if self._stowed or self:isInhibited() or not self:_permitted(mapId) then
+    -- Stowed for a ride, inhibited, or permission lost: clear the visible
+    -- partner but keep the party-derived lead, so unstowing, clearing the bit,
+    -- or returning to an allowed map republishes the same follower. The player
+    -- baseline (anchor and movement starts) keeps tracking so no stale step
+    -- replays later.
     self._mapEntry = false
     self:_suppress()
-    self:_observePlayer(mapId)
+    rebaselinePlayerObservation(self)
     return
   end
   if not sameIdentity(self._published, self._lead) then
@@ -1262,6 +1331,168 @@ function FollowingMonController:update()
   self:_observePlayer(mapId)
   self:_driveQueue(mapId)
   self:_advanceAction()
+  self:_advanceHopIntoBall(mapId)
+end
+
+-- Start the background presentation behind ScrCmd_FollowMonHopIntoBall.
+-- The script yields one tick after calling this; the field update advances
+-- the native side classification, aside walk, jump, ball shrink, and hold
+-- independently while the nurse script continues.
+---@return boolean started
+function FollowingMonController:hopIntoBall()
+  if not self:isActive() or not self:isPartnerVisible() then
+    return false
+  end
+  assert(self._hopIntoBall == nil, "the follower is already hopping into a ball")
+  local actorId = assert(self:partnerActorId(), "the active follower actor is required")
+  self._paused = false
+  self._hopIntoBall = {
+    actorId = actorId,
+    mapId = assert(self._actors.currentMapId),
+    state = 0,
+    moveStep = 0,
+    step = 0,
+    timer = 0,
+    toLeft = false,
+    large = false,
+    offset = { x = 0, y = 0, z = 0 },
+  }
+  return true
+end
+
+-- Drop only the transient hop-owned ball, vector, and scale. The ordinary
+-- actor and any release latch keep their own lifetimes.
+---@param self FollowingMonController
+function FollowingMonController:_clearHopIntoBall()
+  local hop = self._hopIntoBall
+  if hop == nil then
+    return
+  end
+  if hop.ballId ~= nil then
+    self._transition:clearBall(hop.ballId)
+  end
+  if self._actors:partnerId() == hop.actorId and self._actors:getById(hop.actorId) ~= nil then
+    self._actors:clearPresentationOffset(hop.actorId)
+    self._actors:clearBillboardPresentationScale(hop.actorId)
+  end
+  self._hopIntoBall = nil
+end
+
+-- Advance Task_FollowMonHopIntoBall and its FollowMonBall recall effect.
+-- State 0 unpauses and falls through to the settlement wait; state 2 issues
+-- the south branch's west/north step pair; state 4 applies the eight source
+-- vectors; state 5 spawns the ball and enters its twenty-update wait. The
+-- ball effect hides the follower on shrink update four, while the task
+-- snaps it onto the player and arms the next-step release at update twenty.
+---@param mapId integer
+---@param self FollowingMonController
+function FollowingMonController:_advanceHopIntoBall(mapId)
+  local hop = self._hopIntoBall
+  if hop == nil or self._action ~= nil or #self._queue > 0 then
+    return
+  end
+  if hop.mapId ~= mapId or self._actors:partnerId() ~= hop.actorId then
+    self:_clearHopIntoBall()
+    self._hopReleasePending = false
+    return
+  end
+  local actor = self._actors:getById(hop.actorId)
+  if actor == nil then
+    self:_clearHopIntoBall()
+    self._hopReleasePending = false
+    return
+  end
+
+  if hop.state == 0 then
+    hop.state = 1
+  end
+  if hop.state == 1 then
+    if not self:isMovementSettled() then
+      return
+    end
+    local geometry = self:classifyRecallGeometry()
+    hop.toLeft = geometry.mirror == true
+    hop.state = geometry.nextState
+    return
+  end
+  if hop.state == 2 then
+    if not self:isMovementSettled() then
+      return
+    end
+    if hop.moveStep == 0 then
+      self:startRecallMovement("walk_west")
+      hop.moveStep = 1
+    else
+      assert(hop.moveStep == 1, "hop aside issues west before north")
+      self:startRecallMovement("walk_north")
+      hop.state = 3
+    end
+    return
+  end
+  if hop.state == 3 then
+    if not self:isMovementSettled() then
+      return
+    end
+    self:startRecallMovement("face_north")
+    hop.state = 4
+    return
+  end
+  if hop.state == 4 then
+    hop.step = hop.step + 1
+    assert(hop.step >= 1 and hop.step <= #HOP_INTO_BALL_HEIGHTS, "hop jump step is invalid")
+    hop.offset.x = hop.offset.x + (hop.toLeft and HOP_INTO_BALL_X_STEP or -HOP_INTO_BALL_X_STEP)
+    hop.offset.y = hop.offset.y + HOP_INTO_BALL_HEIGHTS[hop.step] / 16
+    hop.offset.z = hop.offset.z - HOP_INTO_BALL_Z_OFFSETS[hop.step] / 16
+    self._actors:setPresentationOffset(hop.actorId, hop.offset)
+    if hop.step >= #HOP_INTO_BALL_HEIGHTS then
+      hop.state = 5
+    end
+    return
+  end
+  if hop.state == 5 then
+    local position = actor:getFieldPosition()
+    local world = actor:getWorldPosition()
+    assert(type(world.y) == "number", "hop ball requires the follower world height")
+    local ballOffset = { x = hop.offset.x, y = hop.offset.y, z = hop.offset.z + HOP_INTO_BALL_BALL_Z_OFFSET }
+    hop.large = self:partnerSourceState() ~= 0
+    hop.ballId = self._transition:spawnBall({
+      fieldX = position.fieldX,
+      fieldZ = position.fieldZ,
+      worldY = world.y,
+      offset = ballOffset,
+      large = hop.large,
+      facing = actor.facing,
+    })
+    hop.state = 6
+    hop.shrinkOriginZ = hop.offset.z
+  end
+  if hop.state == 6 then
+    hop.timer = hop.timer + 1
+    assert(hop.timer >= 1 and hop.timer <= HOP_INTO_BALL_WAIT_FRAMES, "hop ball timer is invalid")
+    if hop.timer <= 4 then
+      self._actors:setBillboardPresentationScale(hop.actorId, 1 / hop.timer)
+      if hop.large then
+        hop.offset.z = assert(hop.shrinkOriginZ, "hop shrink origin is required") - hop.timer / 4
+        self._actors:setPresentationOffset(hop.actorId, hop.offset)
+      end
+      if hop.timer == 4 then
+        self:hideUntilNextStep()
+      end
+    end
+    if hop.timer >= HOP_INTO_BALL_WAIT_FRAMES then
+      assert(hop.ballId ~= nil, "hop wait requires its transient ball")
+      self._transition:clearBall(hop.ballId)
+      hop.ballId = nil
+      self:repositionRelativeToPlayer(9, 0)
+      self._actors:clearBillboardPresentationScale(hop.actorId)
+      self._rejoinHidden = true
+      self._hopReleasePending = true
+      hop.state = 7
+    end
+    return
+  end
+  assert(hop.state == 7, "follower hop state is invalid")
+  self._hopIntoBall = nil
 end
 
 -- Clear the actor before the old map leaves residency. The manager retires
@@ -1278,6 +1509,8 @@ function FollowingMonController:handleMapExit()
   self._movementType = "follow_player"
   self._lastFollowerCommand = nil
   self._recallTransitionPending = false
+  self:_clearHopIntoBall()
+  self._hopReleasePending = false
   self._actors:clearPartner()
   self._published = nil
   self._pendingHiddenLead = nil
@@ -1291,6 +1524,40 @@ end
 function FollowingMonController:setMovementPaused(paused)
   paused = paused == true
   self._paused = paused
+end
+
+-- The durable inhibit bit: while it is set, the partner never appears,
+-- whichever path would reveal it (party change, map entry, rejoin, or the
+-- ordinary reconciliation). Inhibition is not a movement pause: the lead
+-- identity and the trail keep tracking, so clearing the bit reveals the
+-- follower the same tick instead of one reconciliation later.
+---@return boolean
+---@param self FollowingMonController
+function FollowingMonController:isInhibited()
+  return self._inhibitState ~= nil and self._inhibitState:isInhibited() == true
+end
+
+-- Write the inhibit bit and settle the visible partner in the same tick it is
+-- written: setting suppresses the partner at once, clearing republishes it.
+---@param inhibited boolean
+---@param self FollowingMonController
+function FollowingMonController:setInhibited(inhibited)
+  assert(self._inhibitState ~= nil, "this follower composition has no inhibit owner")
+  assert(type(inhibited) == "boolean", "the follower inhibit bit is a boolean")
+  self._inhibitState:setInhibited(inhibited)
+  local mapId = self._actors.currentMapId
+  if inhibited then
+    self._mapEntry = false
+    self:_suppress()
+    return
+  end
+  if mapId == nil then
+    return
+  end
+  self._published = nil
+  if self._lead ~= nil and self:_permitted(mapId) then
+    self:_publish(mapId)
+  end
 end
 
 -- Settle means no in-flight trail and no source-required pending
@@ -1645,8 +1912,9 @@ end
 -- follower, place it on the player tile in the same tick. Unlike opcode
 -- 606 it carries no release-ball pending flag and no hide-until-step bit.
 ---@param self FollowingMonController
+---@param directionRaw integer? source-facing value used at the destination
 ---@return boolean acted
-function FollowingMonController:moveToPlayer()
+function FollowingMonController:moveToPlayer(directionRaw)
   if not self:isActive() then
     return false
   end
@@ -1654,8 +1922,19 @@ function FollowingMonController:moveToPlayer()
   if mapId == nil or not self:_permitted(mapId) then
     return false
   end
-  self:repositionRelativeToPlayer(9, 1)
+  self:repositionRelativeToPlayer(9, directionRaw or 1)
   return true
+end
+
+-- Set the installed follower's source-facing value without changing its tile.
+function FollowingMonController:faceDirection(directionRaw)
+  local partnerId = self._actors:partnerId()
+  if partnerId == nil then
+    return
+  end
+  local facing = FACING_BY_RAW[directionRaw]
+  assert(facing ~= nil, "unsupported partner facing " .. tostring(directionRaw))
+  self._actors:setFacing(partnerId, facing)
 end
 
 -- Retail ScrCmd_FollowMonIsNextToPlayer: a visible follower on a cardinally
@@ -1671,17 +1950,70 @@ function FollowingMonController:isNextToPlayer()
   return math.abs(partner.fieldX - anchor.fieldX) + math.abs(partner.fieldZ - anchor.fieldZ) == 1
 end
 
+-- The follower is put away while the player rides the bike (retail hides it
+-- for the whole ride and keeps it active). Unstowing reinstalls it on the
+-- player's tile hidden until the player's next step, like the retail
+-- dismount's move-to-player and hide-until-step.
+---@param stowed boolean
+---@param self FollowingMonController
+function FollowingMonController:setStowed(stowed)
+  assert(type(stowed) == "boolean", "the follower stow state must be a boolean")
+  if stowed == self._stowed then
+    return
+  end
+  self._stowed = stowed
+  if not stowed then
+    self._mapEntry = true
+    self._rejoinHidden = true
+  end
+end
+
 -- Retail ScrCmd_FollowMonRecall: an active follower returns to the player's
 -- tile facing north and stays hidden until the next step. The recall ball
 -- effect the retail task spawns for a hidden follower is a presentation cue.
 ---@return boolean true when an active permitted follower was recalled
 ---@param self FollowingMonController
 function FollowingMonController:recallToPlayer()
-  if not self:isVisible() then
+  if self:partnerActorId() == nil or not self:isVisible() then
     return false
   end
   self:repositionRelativeToPlayer(-1, 0)
   self:hideUntilNextStep()
+  return true
+end
+
+-- Traversal preludes can be canceled after the retail recall but before the
+-- first tile commits. Preserve that exact actor placement for this owner.
+function FollowingMonController:recallToPlayerForTraversal()
+  local actorId = self:partnerActorId()
+  if actorId == nil or not self:isVisible() then
+    return nil
+  end
+  local position = assert(self._actors:getPosition(actorId), "the traversal follower has a position")
+  local lease = {
+    actorId = actorId,
+    position = { fieldX = position.fieldX, fieldZ = position.fieldZ, worldY = position.worldY },
+    facing = self._actors:getFacing(actorId),
+    previousVisible = self:isPartnerVisible(),
+    previousLatch = self._rejoinHidden,
+  }
+  self:recallToPlayer()
+  return lease
+end
+
+function FollowingMonController:restoreTraversalRecall(lease)
+  assert(type(lease) == "table", "traversal recall lease is required")
+  if self:partnerActorId() ~= lease.actorId or self._actors:getById(lease.actorId) == nil then
+    return false
+  end
+  self._actors:setPosition(lease.actorId, lease.position)
+  self._actors:setFacing(lease.actorId, lease.facing)
+  self._rejoinHidden = lease.previousLatch
+  if lease.previousVisible then
+    self._actors:show(lease.actorId)
+  else
+    self._actors:hide(lease.actorId)
+  end
   return true
 end
 
@@ -1741,6 +2073,8 @@ end
 function FollowingMonController:dispose()
   self._action = nil
   self._queue = {}
+  self:_clearHopIntoBall()
+  self._hopReleasePending = false
   self._actors:clearPartner()
   self._lead = nil
   self._lastFollowerCommand = nil

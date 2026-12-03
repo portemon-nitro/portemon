@@ -21,6 +21,9 @@ local ChildScriptTask = require("libs.script.src.tasks.ChildScriptTask")
 ---@cast ChildScriptTask TaskImplementation
 local AuxiliaryUiTask = require("libs.hgss.src.script.tasks.AuxiliaryUiTask")
 ---@cast AuxiliaryUiTask TaskImplementation
+local FieldMoveEffectWaitTask = require("libs.hgss.src.script.tasks.FieldMoveEffectWaitTask")
+---@cast FieldMoveEffectWaitTask TaskImplementation
+local FieldMoveCue = require("game.hgss.src.field.FieldMoveCue")
 local AuxiliaryFieldUi = require("libs.hgss.src.ui.AuxiliaryFieldUi")
 local FakeServices = require("tests.support.script.FakeServices")
 local Diagnostics = require("libs.script.src.Diagnostics")
@@ -48,6 +51,7 @@ local function harness(opts)
   taskRegistry:register("wait_ticks", 1, WaitTicksTask)
   taskRegistry:register("child_script", 1, ChildScriptTask)
   taskRegistry:register("auxiliary_ui", 1, AuxiliaryUiTask)
+  taskRegistry:register("field_move_effect_wait", 1, FieldMoveEffectWaitTask)
   local recorder = Diagnostics.newTraceRecorder()
   local scheduler = Scheduler.new({
     semantics = require("libs.hgss.src.script.RuntimeValues"),
@@ -812,6 +816,85 @@ T["cancellation cleanup"] = function()
   Assert.notNil(ended)
   Assert.isFalse(ended.completed)
   Assert.equal(ended.reason, "map transition")
+end
+
+T["nonblocking field effect follows its owning script lifetime"] = function()
+  local h = harness()
+  h.services.fieldMoveCue = FieldMoveCue.new(nil)
+  local doneVariable = "VAR_FX_DONE"
+  local function effectScript(id)
+    return script(id, {
+      { op = "field_move_effect", effect = 2, done = { value = "var", id = doneVariable } },
+      { op = "yield_tick" },
+      { op = "stop" },
+    })
+  end
+
+  local firstInstanceId = startForeground(h, effectScript("test.effect_cancelled"), 100)
+  h.scheduler:step(100, nil)
+  local firstEffectId = h.services.fieldMoveCue:effectRequests()[1].id
+  Assert.equal(h.services.world:getVar(doneVariable), 0)
+  h.scheduler:cancelInstance(firstInstanceId, "script teardown")
+  Assert.isFalse(
+    h.services.fieldMoveCue:reportEffectCompletion(firstEffectId),
+    "a canceled effect rejects late completion"
+  )
+  Assert.equal(h.services.world:getVar(doneVariable), 0, "late completion cannot publish into the reused variable")
+
+  startForeground(h, effectScript("test.effect_reused"), 101)
+  h.scheduler:step(101, nil)
+  local secondEffectId = h.services.fieldMoveCue:effectRequests()[1].id
+  Assert.isTrue(h.services.fieldMoveCue:reportEffectCompletion(secondEffectId), "the new request remains live")
+  h.services.fieldMoveCue:updateFixed()
+  h.scheduler:step(102, nil)
+  Assert.equal(h.services.world:getVar(doneVariable), 1, "the live task owner publishes normal asynchronous completion")
+  Assert.equal(#h.scheduler:tasks(), 0, "completed effect ownership is retired")
+end
+
+T["common child effect ownership retires terminal children and blocks late fault writes"] = function()
+  local h = harness()
+  h.services.fieldMoveCue = FieldMoveCue.new(nil)
+  local doneVariable = "VAR_CHILD_EFFECT_DONE"
+  local common = script("common.effect_owner", {
+    { op = "field_move_effect", effect = 2, done = { value = "var", id = doneVariable } },
+    S.call({ target = "scripts.missing_after_effect" }),
+    S.stop(),
+  })
+  h.registry:installBase(common.id, common, "generated")
+  startForeground(h, script("test.effect_owner", { S.callCommon({ target = common.id }), S.stop() }), 100)
+  h.scheduler:step(100, nil)
+
+  Assert.equal(h.services.world:getVar(doneVariable), 0)
+  Assert.equal(#h.services.fieldMoveCue:effectRequests(), 0, "a faulted child cancels its owned effect task")
+  Assert.isFalse(h.services.fieldMoveCue:reportEffectCompletion(1), "a faulted child rejects its late effect result")
+  h.services.fieldMoveCue:updateFixed()
+  Assert.equal(h.services.world:getVar(doneVariable), 0, "a late cue completion cannot write into the faulted child")
+end
+
+T["a completed common child is archived after its last owner task retires"] = function()
+  local h = harness()
+  h.services.fieldMoveCue = FieldMoveCue.new(nil)
+  local common = script("common.effect_child", {
+    { op = "field_move_effect", effect = 2, done = { value = "var", id = "VAR_EFFECT_DONE" } },
+    { op = "signal_caller" },
+    S.stop(),
+  })
+  h.registry:installBase(common.id, common, "generated")
+  startForeground(h, script("test.effect_child", { S.callCommon({ target = common.id }), S.stop() }), 100)
+  h.scheduler:step(100, nil)
+  local childId
+  for _, instance in ipairs(h.scheduler:instances()) do
+    if instance.contextSlot == 1 then childId = instance.instanceId end
+  end
+  Assert.notNil(childId, "the completed child remains available while its effect owner is active")
+  Assert.equal(assert(h.scheduler:instance(childId)).status, "completed")
+
+  local effectId = assert(h.services.fieldMoveCue:effectRequests()[1]).id
+  Assert.isTrue(h.services.fieldMoveCue:reportEffectCompletion(effectId))
+  h.services.fieldMoveCue:updateFixed()
+  h.scheduler:step(101, nil)
+  Assert.isNil(h.scheduler:instance(childId), "retiring the last owner task archives the terminal child")
+  Assert.equal(h.services.world:getVar("VAR_EFFECT_DONE"), 1)
 end
 
 -- 20. Fault cleanup releases locks and ownership (definition of done: errors

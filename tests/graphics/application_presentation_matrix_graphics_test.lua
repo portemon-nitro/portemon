@@ -27,7 +27,7 @@ local PartyPresentationFixture = require("tests.support.PartyPresentationFixture
 local PartyScreenInterface = require("game.hgss.src.field.PartyScreenInterface")
 local PartyScreenRenderer = require("libs.hgss.src.ui.PartyScreenRenderer")
 local PixelScale = require("libs.ui.src.PixelScale")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
@@ -288,11 +288,11 @@ local function matrixPartyManifest()
       cursorSequence = 1,
       size = { width = 128, height = 48 },
       chrome = {
-        normal = { image = "test/panel.png", width = 128, height = 48 },
-        selected = { image = "test/panel-selected.png", width = 128, height = 48 },
-        fainted = { image = "test/panel-fainted.png", width = 128, height = 48 },
-        selectedFainted = { image = "test/panel-selected-fainted.png", width = 128, height = 48 },
-        switchSelection = { image = "test/panel-switch-selection.png", width = 128, height = 48 },
+        normal = { image = "test/panel.g4im", width = 128, height = 48 },
+        selected = { image = "test/panel-selected.g4im", width = 128, height = 48 },
+        fainted = { image = "test/panel-fainted.g4im", width = 128, height = 48 },
+        selectedFainted = { image = "test/panel-selected-fainted.g4im", width = 128, height = 48 },
+        switchSelection = { image = "test/panel-switch-selection.g4im", width = 128, height = 48 },
       },
       text = {
         name = { x = ox + 48, y = oy + 8, width = 72, height = 16 },
@@ -380,14 +380,14 @@ local function matrixPartyManifest()
       fillPalette = PartyPresentationFixture.manifest().contextMenu.fillPalette,
       frames = {
         standard = {
-          raised = { image = "test/menu-standard-raised.png", width = 128, height = 32 },
-          selected = { image = "test/menu-standard-selected.png", width = 128, height = 32 },
-          pressed = { image = "test/menu-standard-pressed.png", width = 128, height = 32 },
+          raised = { image = "test/menu-standard-raised.g4im", width = 128, height = 32 },
+          selected = { image = "test/menu-standard-selected.g4im", width = 128, height = 32 },
+          pressed = { image = "test/menu-standard-pressed.g4im", width = 128, height = 32 },
         },
         cancel = {
-          raised = { image = "test/menu-cancel-raised.png", width = 56, height = 40 },
-          selected = { image = "test/menu-cancel-selected.png", width = 56, height = 40 },
-          pressed = { image = "test/menu-cancel-pressed.png", width = 56, height = 40 },
+          raised = { image = "test/menu-cancel-raised.g4im", width = 56, height = 40 },
+          selected = { image = "test/menu-cancel-selected.g4im", width = 56, height = 40 },
+          pressed = { image = "test/menu-cancel-pressed.g4im", width = 56, height = 40 },
         },
       },
     },
@@ -529,7 +529,7 @@ local function iconCache()
   for _ = 1, 64 * 64 do
     pixels[#pixels + 1] = string.char(200, 40, 40, 255)
   end
-  cache:write(MonCache.iconPagePath(0), PngWriter.encode(64, 64, table.concat(pixels)))
+  cache:write(MonCache.iconPagePath(0), RasterEncoder.encode(64, 64, table.concat(pixels)))
   return cache
 end
 
@@ -545,37 +545,37 @@ local function partyAssetCache()
     for _ = 1, width * height do
       pixels[#pixels + 1] = string.char(r, g, b, a or 255)
     end
-    cache:write(path, PngWriter.encode(width, height, table.concat(pixels)))
+    cache:write(path, RasterEncoder.encode(width, height, table.concat(pixels)))
   end
-  stub("test/panel.png", 128, 48, 40, 40, 56)
-  stub("test/panel-selected.png", 128, 48, 56, 40, 40)
-  stub("test/panel-fainted.png", 128, 48, 32, 32, 48)
-  stub("test/panel-selected-fainted.png", 128, 48, 48, 32, 32)
-  stub("test/panel-switch-selection.png", 128, 48, 32, 48, 64)
-  stub("test/aux.png", 128, 48, 32, 48, 48)
-  stub("test/backdrop-main.png", 256, 256, 24, 64, 72)
-  stub("test/backdrop-sub.png", 256, 256, 64, 72, 24)
-  stub("test/detail-sub.png", 256, 256, 72, 24, 64)
-  stub("test/ball.png", 32, 32, 60, 60, 80)
-  stub("test/held.png", 8, 8, 200, 200, 80)
-  stub("test/cursor.png", 128, 48, 0, 0, 0, 0)
-  stub("test/button.png", 56, 32, 120, 120, 120)
-  stub("test/button-selected.png", 56, 32, 180, 180, 180)
-  stub("test/status.png", 24, 8, 240, 64, 64)
-  stub("test/hp-green.png", 48, 4, 32, 200, 48)
-  stub("test/hp-yellow.png", 48, 4, 220, 200, 40)
-  stub("test/hp-red.png", 48, 4, 220, 48, 40)
+  stub("test/panel.g4im", 128, 48, 40, 40, 56)
+  stub("test/panel-selected.g4im", 128, 48, 56, 40, 40)
+  stub("test/panel-fainted.g4im", 128, 48, 32, 32, 48)
+  stub("test/panel-selected-fainted.g4im", 128, 48, 48, 32, 32)
+  stub("test/panel-switch-selection.g4im", 128, 48, 32, 48, 64)
+  stub("test/aux.g4im", 128, 48, 32, 48, 48)
+  stub("test/backdrop-main.g4im", 256, 256, 24, 64, 72)
+  stub("test/backdrop-sub.g4im", 256, 256, 64, 72, 24)
+  stub("test/detail-sub.g4im", 256, 256, 72, 24, 64)
+  stub("test/ball.g4im", 32, 32, 60, 60, 80)
+  stub("test/held.g4im", 8, 8, 200, 200, 80)
+  stub("test/cursor.g4im", 128, 48, 0, 0, 0, 0)
+  stub("test/button.g4im", 56, 32, 120, 120, 120)
+  stub("test/button-selected.g4im", 56, 32, 180, 180, 180)
+  stub("test/status.g4im", 24, 8, 240, 64, 64)
+  stub("test/hp-green.g4im", 48, 4, 32, 200, 48)
+  stub("test/hp-yellow.g4im", 48, 4, 220, 200, 40)
+  stub("test/hp-red.g4im", 48, 4, 220, 48, 40)
   for digit = 0, 9 do
-    stub("test/digit-" .. digit .. ".png", 8, 8, 230, 230, 230)
+    stub("test/digit-" .. digit .. ".g4im", 8, 8, 230, 230, 230)
   end
-  stub("test/level.png", 16, 8, 230, 230, 230)
-  stub("test/slash.png", 8, 8, 230, 230, 230)
-  stub("test/menu-standard-raised.png", 128, 32, 120, 110, 100)
-  stub("test/menu-standard-selected.png", 128, 32, 90, 80, 70)
-  stub("test/menu-standard-pressed.png", 128, 32, 60, 60, 60)
-  stub("test/menu-cancel-raised.png", 56, 40, 120, 110, 100)
-  stub("test/menu-cancel-selected.png", 56, 40, 90, 80, 70)
-  stub("test/menu-cancel-pressed.png", 56, 40, 60, 60, 60)
+  stub("test/level.g4im", 16, 8, 230, 230, 230)
+  stub("test/slash.g4im", 8, 8, 230, 230, 230)
+  stub("test/menu-standard-raised.g4im", 128, 32, 120, 110, 100)
+  stub("test/menu-standard-selected.g4im", 128, 32, 90, 80, 70)
+  stub("test/menu-standard-pressed.g4im", 128, 32, 60, 60, 60)
+  stub("test/menu-cancel-raised.g4im", 56, 40, 120, 110, 100)
+  stub("test/menu-cancel-selected.g4im", 56, 40, 90, 80, 70)
+  stub("test/menu-cancel-pressed.g4im", 56, 40, 60, 60, 60)
   return cache
 end
 
@@ -588,7 +588,7 @@ local function matrixPartyVisuals()
   end
   local digits = {}
   for digit = 0, 9 do
-    digits[digit + 1] = imageRef("test/digit-" .. digit .. ".png", 8, 8)
+    digits[digit + 1] = imageRef("test/digit-" .. digit .. ".g4im", 8, 8)
   end
   local function sequence(path, width, height)
     return {
@@ -600,43 +600,43 @@ local function matrixPartyVisuals()
   local visuals = {
     balls = {
       sequences = {
-        sequence("test/ball.png"),
-        sequence("test/ball.png"),
+        sequence("test/ball.g4im"),
+        sequence("test/ball.g4im"),
       },
     },
     held = {
       sequences = {
-        sequence("test/held.png", 8, 8),
-        sequence("test/held.png", 8, 8),
-        sequence("test/held.png", 8, 8),
+        sequence("test/held.g4im", 8, 8),
+        sequence("test/held.g4im", 8, 8),
+        sequence("test/held.g4im", 8, 8),
       },
     },
-    cursor = { sequences = { sequence("test/cursor.png", 128, 48) } },
+    cursor = { sequences = { sequence("test/cursor.g4im", 128, 48) } },
     buttons = {
       sequences = {
-        sequence("test/button.png", 56, 32),
-        sequence("test/button-selected.png", 56, 32),
-        sequence("test/button.png", 56, 32),
-        sequence("test/button.png", 56, 32),
+        sequence("test/button.g4im", 56, 32),
+        sequence("test/button-selected.g4im", 56, 32),
+        sequence("test/button.g4im", 56, 32),
+        sequence("test/button.g4im", 56, 32),
       },
     },
     status = {
-      paralysis = imageRef("test/status.png", 24, 8),
-      freeze = imageRef("test/status.png", 24, 8),
-      sleep = imageRef("test/status.png", 24, 8),
-      poison = imageRef("test/status.png", 24, 8),
-      burn = imageRef("test/status.png", 24, 8),
-      faint = imageRef("test/status.png", 24, 8),
+      paralysis = imageRef("test/status.g4im", 24, 8),
+      freeze = imageRef("test/status.g4im", 24, 8),
+      sleep = imageRef("test/status.g4im", 24, 8),
+      poison = imageRef("test/status.g4im", 24, 8),
+      burn = imageRef("test/status.g4im", 24, 8),
+      faint = imageRef("test/status.g4im", 24, 8),
     },
     hpBars = {
-      green = imageRef("test/hp-green.png", 48, 4),
-      yellow = imageRef("test/hp-yellow.png", 48, 4),
-      red = imageRef("test/hp-red.png", 48, 4),
+      green = imageRef("test/hp-green.g4im", 48, 4),
+      yellow = imageRef("test/hp-yellow.g4im", 48, 4),
+      red = imageRef("test/hp-red.g4im", 48, 4),
     },
-    backdropMain = imageRef("test/backdrop-main.png", 256, 256),
-    backdropSub = imageRef("test/backdrop-sub.png", 256, 256),
-    detailSub = imageRef("test/detail-sub.png", 256, 256),
-    auxPanel = imageRef("test/aux.png", 128, 48),
+    backdropMain = imageRef("test/backdrop-main.g4im", 256, 256),
+    backdropSub = imageRef("test/backdrop-sub.g4im", 256, 256),
+    detailSub = imageRef("test/detail-sub.g4im", 256, 256),
+    auxPanel = imageRef("test/aux.g4im", 128, 48),
   }
   return visuals, digits
 end
@@ -656,8 +656,8 @@ function T.party_cards_stay_readable_across_densities(scope)
     advance = 8,
     height = 8,
     digits = digits,
-    level = { image = "test/level.png", width = 16, height = 8 },
-    slash = { image = "test/slash.png", width = 8, height = 8 },
+    level = { image = "test/level.g4im", width = 16, height = 8 },
+    slash = { image = "test/slash.g4im", width = 8, height = 8 },
     placement = PartyPresentationFixture.manifest().numberGlyphs.placement,
   }
   local renderer = PartyScreenRenderer.new({ graphics = lg, cacheFs = cacheFs, manifest = manifest, text = text })
@@ -1047,7 +1047,7 @@ local function stripWithTransparentSideTile()
     end
     rows[#rows + 1] = table.concat(cells)
   end
-  return PngWriter.encode(144, FieldUiFixture.FRAME_COUNT * 8, table.concat(rows))
+  return RasterEncoder.encode(144, FieldUiFixture.FRAME_COUNT * 8, table.concat(rows))
 end
 
 function T.application_body_never_bleeds_through_exterior_transparency(scope)
@@ -1155,6 +1155,7 @@ function T.framed_applications_render_only_their_selected_borders(scope)
     textRenderer = text,
     applicationFrameIndex = 0,
     startMenuRenderer = {},
+    itemIconProvider = {},
   }, FieldPresentationResources)
   local starterPresentation = setmetatable({ _frameIndex = 0 }, StarterChoicePresentation)
 

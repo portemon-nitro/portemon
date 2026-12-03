@@ -1,30 +1,24 @@
--- Test-only PNG encoding over the shared source-independent image writer.
--- Synthetic fixtures need the same three-argument encoding operation as the
--- ROM producers without depending on the producer implementation, so this
--- adapter supplies the LÖVE zlib compressor on each call. Production code
--- must never import this module.
-
-local PngWriter = require("libs.assets.src.PngWriter")
+-- Test-only PNG fixture encoding for imported icons, static artwork, and
+-- host-decoder checks. Generated rasters use RasterEncoder instead.
 
 local PngEncoder = {}
-
----@param raw string filter-zero PNG scanlines
----@return string zlib-wrapped compressed bytes
-local function compressZlib(raw)
-  local compressed = love.data.compress("string", "zlib", raw)
-  assert(type(compressed) == "string", "string-container compression returns its bytes as a string")
-  return compressed
-end
 
 ---@param width integer
 ---@param height integer
 ---@param rgba string row-major top-left RGBA bytes
 ---@return string png encoded image bytes
 function PngEncoder.encode(width, height, rgba)
-  return PngWriter.encode(width, height, rgba, compressZlib)
+  assert(type(width) == "number" and width % 1 == 0 and width > 0, "PNG width must be a positive integer")
+  assert(type(height) == "number" and height % 1 == 0 and height > 0, "PNG height must be a positive integer")
+  assert(type(rgba) == "string" and #rgba == width * height * 4, "PNG RGBA size does not match its dimensions")
+  local pixels = assert(love.image.newImageData(width, height, "rgba8", rgba))
+  local encoded, fileData = pcall(pixels.encode, pixels, "png")
+  pixels:release()
+  assert(encoded and type(fileData) == "userdata", "native PNG fixture encoding failed: " .. tostring(fileData))
+  local read, png = pcall(fileData.getString, fileData)
+  fileData:release()
+  assert(read and type(png) == "string", "native PNG fixture bytes could not be read: " .. tostring(png))
+  return png
 end
-
-PngEncoder.validateDimensions = PngWriter.validateDimensions
-PngEncoder.completeDimensions = PngWriter.completeDimensions
 
 return PngEncoder

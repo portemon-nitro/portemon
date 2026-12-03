@@ -1,6 +1,6 @@
 -- Turn-scoped move redirection for the HGSS native session. Magic Coat
 -- reflects an eligible move from its selected recipient; Snatch transfers
--- an eligible move to the first armed battler in queued turn order. Source
+-- an eligible move to the first armed battler in native turn order. Source
 -- references: BtlCmd_TrySetMagicCoat, BtlCmd_TrySnatch, and
 -- BattleControllerPlayer_CheckMagicCoat in the decomp.
 
@@ -9,39 +9,6 @@ local NativePassiveBridge = require("libs.battle.src.gen4.NativePassiveBridge")
 
 ---@class NativeMoveInterference
 local NativeMoveInterference = {}
-
----@param entries table<integer, table<string, integer>> living active battlers with sampled Speed
----@param trickRoom boolean current speed dimension
----@param stream table<string, unknown> battle random stream for speed ties
----@return integer[] battler identities in native speed order
-local function orderedSpeedIds(entries, trickRoom, stream)
-  local TurnOrder = require("libs.battle.src.gen4.TurnOrder")
-  local ordered = TurnOrder.orderEntryEffects(entries, { trickRoom = trickRoom }, stream)
-  local ids = {} ---@type integer[]
-  for _, entry in ipairs(ordered) do
-    ids[#ids + 1] = entry.id
-  end
-  return ids
-end
-
----@param state table<string, unknown> live battle state under interception
----@return boolean true when the field topology has more than one slot per side
-local function hasPartners(state)
-  local counts = {} ---@type table<integer, integer>
-  for _, positionId in
-    ipairs(state.positionOrder --[[@as integer[] ]])
-  do
-    local position = BattleState.position(state, positionId)
-    local side = position.side --[[@as integer]]
-    counts[side] = (counts[side] or 0) + 1
-  end
-  for _, count in pairs(counts) do
-    if count > 1 then
-      return true
-    end
-  end
-  return false
-end
 
 ---@param state table<string, unknown> live battle state under marker lookup
 ---@param combatantId integer combatant whose marker is read
@@ -223,9 +190,7 @@ end
 ---@param move string incoming move identity
 ---@param moveFacts table<string, unknown> immutable incoming move facts
 ---@param itemFacts table<string, table<string, unknown>> immutable item facts
----@param speedEntries table<integer, table<string, integer>> current living battlers' sampled Speed
----@param trickRoom boolean current speed dimension
----@param stream table<string, unknown> battle random stream for speed ties
+---@param orderedIds integer[] frozen controller battler order
 ---@return table<string, unknown> recipient and optional ability redirect
 function NativeMoveInterference.magicCoatRecipient(
   state,
@@ -234,9 +199,7 @@ function NativeMoveInterference.magicCoatRecipient(
   move,
   moveFacts,
   itemFacts,
-  speedEntries,
-  trickRoom,
-  stream
+  orderedIds
 )
   local bridge = NativePassiveBridge.wrap(state)
   local followMe = followMeForSide(state, sideOf(state, coatUser))
@@ -253,7 +216,7 @@ function NativeMoveInterference.magicCoatRecipient(
   if range == 0 or range == 2 then
     local coatAbility = bridge:abilityOf(coatUser)
     if coatAbility ~= "MOLD_BREAKER" and coatAbility ~= "NORMALIZE" and redirectAbility ~= nil then
-      for _, candidate in ipairs(orderedSpeedIds(speedEntries, trickRoom, stream)) do
+      for _, candidate in ipairs(orderedIds) do
         if candidate ~= coatUser then
           local combatant = BattleState.combatant(state, candidate)
           if
@@ -278,9 +241,7 @@ end
 ---@param itemFacts table<string, table<string, unknown>> immutable item facts
 ---@param chargeTurn boolean whether the move is resolving its stored charge turn
 ---@param targets integer[] current sampled recipients
----@param speedEntries table<integer, table<string, integer>> sampled living battler speeds
----@param trickRoom boolean whether Trick Room reverses speed order
----@param stream table<string, unknown> battle random stream for speed ties
+---@param orderedIds integer[] frozen controller battler order
 ---@return table<string, unknown>? redirected ability holder and move type
 function NativeMoveInterference.redirectRecipient(
   state,
@@ -290,9 +251,7 @@ function NativeMoveInterference.redirectRecipient(
   itemFacts,
   chargeTurn,
   targets,
-  speedEntries,
-  trickRoom,
-  stream
+  orderedIds
 )
   local range = moveFacts.range
   if (range ~= 0 and range ~= 2) or chargeTurn then
@@ -325,10 +284,8 @@ function NativeMoveInterference.redirectRecipient(
   if ability == nil then
     return nil
   end
-  local order = {} ---@type integer[]
-  if #speedEntries > 0 then
-    order = orderedSpeedIds(speedEntries, trickRoom, stream)
-  else
+  local order = orderedIds
+  if #order == 0 then
     for _, combatantId in
       ipairs(state.combatantOrder --[[@as integer[] ]])
     do
@@ -386,16 +343,15 @@ end
 ---@param actor integer original move user
 ---@param targets integer[] sampled target identities
 ---@param flags table<string, unknown> semantic move flags from compiled move facts
+---@param orderedIds integer[] frozen controller battler order
 ---@return table<string, unknown>? intercept record with actor, target, and kind
-function NativeMoveInterference.resolve(state, move, actor, targets, flags)
+function NativeMoveInterference.resolve(state, move, actor, targets, flags, orderedIds)
   assert(type(state) == "table", "move interception reads live battle state")
   assert(type(move) == "string" and move ~= "", "move interception names its move")
   assert(type(actor) == "number", "move interception reads its original actor")
   assert(type(targets) == "table", "move interception reads sampled recipients")
   assert(type(flags) == "table", "move interception reads compiled semantic flags")
-  if not hasPartners(state) then
-    return nil
-  end
+  assert(type(orderedIds) == "table", "move interception reads frozen controller order")
   if flags.reflectable == true then
     for _, target in ipairs(targets) do
       if hasMarker(state, target, "magiccoat") then
@@ -410,22 +366,15 @@ function NativeMoveInterference.resolve(state, move, actor, targets, flags)
     end
   end
   if flags.snatchable == true then
-    local queue = state.queue --[[@as table<integer, table<string, unknown>>?]]
-    if type(queue) == "table" then
-      for _, action in ipairs(queue) do
-        local queuedActor = action.actor --[[@as table<string, unknown>?]]
-        if type(queuedActor) == "table" and type(queuedActor.combatant) == "number" then
-          local candidate = queuedActor.combatant --[[@as integer]]
-          if hasMarker(state, candidate, "snatch") then
-            return {
-              actor = candidate,
-              target = actor,
-              kind = "snatch",
-              markerOwner = candidate,
-              markerKey = "snatch",
-            }
-          end
-        end
+    for _, candidate in ipairs(orderedIds) do
+      if hasMarker(state, candidate, "snatch") then
+        return {
+          actor = candidate,
+          target = actor,
+          kind = "snatch",
+          markerOwner = candidate,
+          markerKey = "snatch",
+        }
       end
     end
   end

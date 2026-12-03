@@ -43,12 +43,12 @@ local function assetFamily(catalog)
   return {
     catalog = catalog,
     skins = { 0, 1, 2, 3, 4, 5 },
-    shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.png") },
-    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.png") },
-    phone = { panel = visualRef("assets/generated/pokegear/phone-panel.png") },
+    shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
+    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
+    phone = { panel = visualRef("assets/generated/pokegear/phone-panel.g4im") },
     map = require("tests.support.PokegearMapFixture").manifest().map,
-    fly = { base = visualRef("assets/generated/pokegear/fly-base.png") },
-    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.png") },
+    fly = { base = visualRef("assets/generated/pokegear/fly-base.g4im") },
+    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.g4im") },
     text = {},
     sequences = {},
   }
@@ -72,6 +72,7 @@ local function contactCatalog()
         rematchTimeOfDay = 3,
         randomCallGroup = 0,
         sortWeight = 10,
+        messageBank = 664,
       },
       {
         key = NEIGHBOR_KEY,
@@ -87,6 +88,7 @@ local function contactCatalog()
         rematchTimeOfDay = 1,
         randomCallGroup = 1,
         sortWeight = 20,
+        messageBank = 675,
       },
       {
         key = TRAINER_KEY,
@@ -102,28 +104,31 @@ local function contactCatalog()
         rematchTimeOfDay = 1,
         randomCallGroup = 2,
         sortWeight = 30,
+        messageBank = 700,
       },
     },
     contactOrder = { MOM_KEY, NEIGHBOR_KEY, TRAINER_KEY },
     callTriggers = {},
+    -- The source rematch set of the plain trainer behind contact 30.
+    rematches = { [259] = { 259, 259, 260, 261, 262, 0 } },
     momPurchases = {
-      { kind = "berry", nativeItemId = 149 },
-      { kind = "berry", nativeItemId = 150 },
-      { kind = "berry", nativeItemId = 151 },
-      { kind = "berry", nativeItemId = 152 },
-      { kind = "berry", nativeItemId = 153 },
-      { kind = "berry", nativeItemId = 154 },
-      { kind = "berry", nativeItemId = 155 },
-      { kind = "berry", nativeItemId = 156 },
-      { kind = "berry", nativeItemId = 157 },
-      { kind = "berry", nativeItemId = 158 },
-      { kind = "berry", nativeItemId = 159 },
-      { kind = "berry", nativeItemId = 160 },
-      { kind = "berry", nativeItemId = 161 },
-      { kind = "berry", nativeItemId = 162 },
-      { kind = "berry", nativeItemId = 163 },
-      { kind = "berry", nativeItemId = 164 },
-      { kind = "berry", nativeItemId = 165 },
+      { kind = "berry", nativeItemId = 184 },
+      { kind = "berry", nativeItemId = 185 },
+      { kind = "berry", nativeItemId = 186 },
+      { kind = "berry", nativeItemId = 187 },
+      { kind = "berry", nativeItemId = 188 },
+      { kind = "berry", nativeItemId = 189 },
+      { kind = "berry", nativeItemId = 190 },
+      { kind = "berry", nativeItemId = 191 },
+      { kind = "berry", nativeItemId = 192 },
+      { kind = "berry", nativeItemId = 193 },
+      { kind = "berry", nativeItemId = 194 },
+      { kind = "berry", nativeItemId = 195 },
+      { kind = "berry", nativeItemId = 196 },
+      { kind = "berry", nativeItemId = 197 },
+      { kind = "berry", nativeItemId = 198 },
+      { kind = "berry", nativeItemId = 199 },
+      { kind = "berry", nativeItemId = 200 },
     },
     locations = PokegearSources.mapLocationRecords("heartgold"),
   }
@@ -152,7 +157,7 @@ local function composeGear(friends, latch)
         mapSymbol = "MAP_NEW_BARK",
         mapId = 60,
         mapSectionNativeId = 60,
-        fieldData = { transitionEnvironment = "outdoors" },
+        fieldData = { transitionEnvironment = "outdoors", worldMap = { mainMatrix = true, x = 0, y = 0 } },
       },
     },
     eventState = {
@@ -200,6 +205,8 @@ local function composeGear(friends, latch)
         local nativeId = tonumber(itemKey:match("custom.item%-(%d+)"))
         if itemKey == "POTION" then
           nativeId = 34
+        elseif itemKey == "CHERI_BERRY" then
+          nativeId = 149
         end
         return { nativeId = nativeId }
       end,
@@ -246,6 +253,8 @@ local function stubItemCatalog()
       local nativeId = tonumber(itemKey:match("custom.item%-(%d+)"))
       if itemKey == "POTION" then
         nativeId = 34
+      elseif itemKey == "CHERI_BERRY" then
+        nativeId = 149
       end
       return { nativeId = nativeId }
     end,
@@ -264,9 +273,9 @@ local function scriptServices(bundle, friends)
       "contact index builds over the synthetic catalog"
     ),
     pokegearState = friends.state,
-    phoneGifts = assert(
-      FieldScriptComposition.phoneGiftQueries(friends.state, friends.catalog, friends.random, stubItemCatalog()),
-      "gift queries build over the synthetic owners"
+    phoneContacts = assert(
+      FieldScriptComposition.phoneContactQueries(friends.state, friends.catalog, friends.random, stubItemCatalog()),
+      "contact queries build over the synthetic owners"
     ),
     radioMusic = bundle.radioEffects,
   }
@@ -363,7 +372,7 @@ function T.tests.composed_map_tab_samples_live_roamers_without_moving_them()
       mapSymbol = "MAP_NEW_BARK",
       mapId = 60,
       mapSectionNativeId = 60,
-      fieldData = { transitionEnvironment = "outdoors" },
+      fieldData = { transitionEnvironment = "outdoors", worldMap = { mainMatrix = true, x = 0, y = 0 } },
     },
   }
   runtime.player = { fieldX = 695, fieldZ = 397 }
@@ -653,22 +662,26 @@ function T.tests.phonebook_resolution_uses_the_source_none_sentinel()
   Assert.equal(vars3.entry, 255, "unknown trainers answer the none sentinel")
 end
 
-function T.tests.contact_messages_fail_honestly_without_phone_data()
+function T.tests.contact_messages_read_the_callers_bank_and_kind()
   local friends = companion()
   local bundle = composeGear(friends)
-  local run = handlerRun(scriptServices(bundle, friends))
-  local ok, err = pcall(Runtime.executeNode, {
-    op = "phone_contact_message",
-    contact = NEIGHBOR_KEY,
-    kind = 2,
-    bank = { value = "var", id = "bank" },
-    entry = { value = "var", id = "entry" },
-  }, run)
-  Assert.isFalse(ok, "unserved message pairs never fabricate")
-  Assert.equal(err.code, "FEATURE_UNAVAILABLE", "the failure names its absent data")
+  local run, vars = handlerRun(scriptServices(bundle, friends))
+  Assert.equal(
+    Runtime.executeNode({
+      op = "phone_contact_message",
+      contact = 10,
+      kind = 4,
+      bank = { value = "var", id = "bank" },
+      entry = { value = "var", id = "entry" },
+    }, run),
+    Runtime.OUTCOME_CONTINUE,
+    "contact message lookups resolve same-tick"
+  )
+  Assert.equal(vars.bank, 675, "the loaded caller answers its own message bank")
+  Assert.equal(vars.entry, 5, "the source message kind selects its bank entry")
 end
 
-function T.tests.gift_queries_answer_waiting_gifts_or_zero()
+function T.tests.contact_gifts_read_the_loaded_entry_destructively()
   local friends = companion()
   local bundle = composeGear(friends)
   friends.state:registerContact(NEIGHBOR_KEY)
@@ -685,10 +698,7 @@ function T.tests.gift_queries_answer_waiting_gifts_or_zero()
     Runtime.OUTCOME_CONTINUE,
     "berry queries resolve same-tick"
   )
-  Assert.isTrue(
-    type(vars.berry) == "number" and vars.berry >= 149 and vars.berry <= 165,
-    "fresh berries return a native item ID"
-  )
+  Assert.equal(vars.berry, 45, "a contact without the source sentinel answers its fixed gift")
   Assert.equal(
     Runtime.executeNode({
       op = "phone_contact_gift",
@@ -697,27 +707,95 @@ function T.tests.gift_queries_answer_waiting_gifts_or_zero()
       result = { value = "var", id = "gift" },
     }, run),
     Runtime.OUTCOME_CONTINUE,
-    "staged rewards report instead of stacking"
+    "pending gifts resolve same-tick"
   )
-  Assert.equal(vars.gift, 34, "the waiting gift reports its native item ID")
+  Assert.equal(vars.gift, 34, "the pending gift reports its native item identity")
+  Assert.isNil(
+    friends.state:readPhone().contacts[TRAINER_KEY].reward,
+    "the pending read clears the caller gift in the same operation"
+  )
   Assert.equal(
     Runtime.executeNode({
       op = "phone_contact_gift",
       contact = 30,
-      kind = "berry",
-      result = { value = "var", id = "berry2" },
+      kind = "item",
+      result = { value = "var", id = "again" },
     }, run),
     Runtime.OUTCOME_CONTINUE,
-    "staged rewards cover every kind"
+    "a cleared gift answers same-tick"
   )
-  Assert.equal(vars.berry2, 34, "pending rewards answer with their native item ID before any draw")
-  local run2, vars2 = handlerRun(scriptServices(bundle, friends))
+  Assert.equal(vars.again, 0, "a collected contact gift never answers twice")
   Assert.equal(
-    Runtime.executeNode({ op = "mom_gift_check", result = { value = "var", id = "mom" } }, run2),
+    Runtime.executeNode({
+      op = "phone_contact_gift",
+      contact = 1,
+      kind = "item",
+      result = { value = "var", id = "unregistered" },
+    }, run),
     Runtime.OUTCOME_CONTINUE,
-    "parent gifts resolve same-tick"
+    "unregistered callers answer same-tick"
   )
-  Assert.equal(vars2.mom, 0, "an empty queue answers numeric zero")
+  Assert.equal(vars.unregistered, 0, "an unregistered caller holds no pending gift")
+end
+
+function T.tests.mom_gift_check_answers_whether_a_parent_gift_waits()
+  local friends = companion()
+  local bundle = composeGear(friends)
+  local run, vars = handlerRun(scriptServices(bundle, friends))
+  Assert.equal(
+    Runtime.executeNode({ op = "mom_gift_check", result = { value = "var", id = "waiting" } }, run),
+    Runtime.OUTCOME_CONTINUE,
+    "mom gift checks resolve same-tick"
+  )
+  Assert.equal(vars.waiting, 0, "an empty gift queue answers zero")
+  friends.state:setMom({ balance = 950, purchases = {}, gifts = { { item = "POTION", quantity = 1 } } })
+  Assert.equal(
+    Runtime.executeNode({ op = "mom_gift_check", result = { value = "var", id = "ready" } }, run),
+    Runtime.OUTCOME_CONTINUE,
+    "mom gift rechecks resolve same-tick"
+  )
+  Assert.equal(vars.ready, 1, "a waiting parent gift answers one, never its item identity")
+end
+
+function T.tests.contact_berry_sentinel_draws_once()
+  local friends = companion()
+  friends.catalog.contacts[2].gift = 149
+  local bundle = composeGear(friends)
+  local run, vars = handlerRun(scriptServices(bundle, friends))
+  Assert.equal(
+    Runtime.executeNode({
+      op = "phone_contact_gift",
+      contact = 10,
+      kind = "berry",
+      result = { value = "var", id = "berry" },
+    }, run),
+    Runtime.OUTCOME_CONTINUE,
+    "sentinel berry queries resolve same-tick"
+  )
+  local expected = PokegearRandom.new(4177):lc("contact-gift-berry") % 10
+  Assert.equal(vars.berry, 149 + expected, "the source sentinel consumes exactly one linear draw")
+end
+
+function T.tests.fixed_contact_gifts_never_draw()
+  local friends = companion()
+  local bundle = composeGear(friends)
+  local run, vars = handlerRun(scriptServices(bundle, friends))
+  Assert.equal(
+    Runtime.executeNode({
+      op = "phone_contact_gift",
+      contact = 10,
+      kind = "berry",
+      result = { value = "var", id = "berry" },
+    }, run),
+    Runtime.OUTCOME_CONTINUE,
+    "fixed gift queries resolve same-tick"
+  )
+  Assert.equal(vars.berry, 45, "the fixed gift answers its own native item")
+  Assert.equal(
+    friends.random:lc("probe"),
+    PokegearRandom.new(4177):lc("probe"),
+    "a fixed gift leaves the companion stream untouched"
+  )
 end
 
 function T.tests.radio_queries_compare_the_audio_latch()
@@ -972,16 +1050,19 @@ function T.tests.composition_rejects_the_unresolved_greeting_sentinel()
   Assert.isFalse(ok, "the unresolved sentinel is never installed silently")
 end
 
+-- The live owners channel selection reads: the current map with its
+-- header region and the world event store answering the given flags.
 ---@param mapSymbol string
----@param setFlags integer[] field flag identities read as set
----@return table runtime double behind channel selection
-local function radioRuntime(mapSymbol, setFlags)
+---@param region string the map header's native region
+---@param setFlags integer[]
+---@return table
+local function radioRuntime(mapSymbol, region, setFlags)
   local set = {}
   for _, id in ipairs(setFlags) do
     set[id] = true
   end
   return {
-    session = { currentMap = { mapSymbol = mapSymbol } },
+    session = { currentMap = { mapSymbol = mapSymbol, fieldData = { region = region } } },
     scripts = {
       worldState = {
         isFlagSet = function(_, id)
@@ -992,13 +1073,9 @@ local function radioRuntime(mapSymbol, setFlags)
   }
 end
 
----@return table catalog double with region-carrying compiled locations and source-order reception sets
-local function regionCatalog()
+---@return table catalog double with source-order reception sets
+local function receptionCatalog()
   return {
-    locations = {
-      { key = "test.place.pallet", fieldMap = "MAP_PALLET", region = "kanto" },
-      { key = "test.place.violet", fieldMap = "MAP_VIOLET", region = "johto" },
-    },
     reception = {
       alph = { "MAP_RUINS_OF_ALPH_UNDERGROUND_HALL" },
       mahogany = { "MAP_MAHOGANY" },
@@ -1007,87 +1084,90 @@ local function regionCatalog()
   }
 end
 
-function T.tests.radio_facts_resolve_region_and_story_flags_from_compiled_data()
+-- Source Radio_GetAvailableChannels reads the region from the current map
+-- header (MapHeader_GetRegionNo), so every field map resolves its region,
+-- not only the maps the region-map catalog names.
+function T.tests.radio_facts_resolve_region_and_story_flags_from_the_map_header()
   local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
   local flagsByName = FieldScriptSymbols.flagsByName
-  local runtime = radioRuntime("MAP_PALLET", { flagsByName.FLAG_RESTORED_POWER, flagsByName.FLAG_GOT_EXPN_CARD })
-  local facts = PokegearComposition.radioFacts(runtime, regionCatalog())
+  local runtime =
+    radioRuntime("MAP_PALLET", "KANTO", { flagsByName.FLAG_RESTORED_POWER, flagsByName.FLAG_GOT_EXPN_CARD })
+  local facts = PokegearComposition.radioFacts(runtime, receptionCatalog())
   Assert.equal(facts.map.key, "MAP_PALLET", "channel selection names its live map")
-  Assert.equal(facts.map.region, "kanto", "the region resolves through the compiled location table")
+  Assert.equal(facts.map.region, "kanto", "the region resolves through the map header")
   Assert.isTrue(facts.flags.powerRestored, "restored power reads its field flag")
   Assert.isTrue(facts.flags.kantoExpansion, "the expansion card reads its field flag")
   Assert.isFalse(facts.flags.hideoutCleared, "an unset hideout flag reads clear")
   Assert.isFalse(facts.flags.rocketTakeover, "an unset takeover flag reads clear")
   local cleared = PokegearComposition.radioFacts(
-    radioRuntime("MAP_VIOLET", {
+    radioRuntime("MAP_VIOLET_POKECENTER_1F", "JOHTO", {
       flagsByName.FLAG_ROCKET_HIDEOUT_CLEARED,
       flagsByName.FLAG_ROCKET_TAKEOVER_ACTIVE,
     }),
-    regionCatalog()
+    receptionCatalog()
   )
-  Assert.equal(cleared.map.region, "johto", "the second map resolves its own region")
+  Assert.equal(cleared.map.region, "johto", "an interior resolves its own header region")
   Assert.isFalse(cleared.flags.powerRestored, "an unset power flag reads clear")
   Assert.isTrue(cleared.flags.hideoutCleared, "the cleared hideout reads its field flag")
   Assert.isTrue(cleared.flags.rocketTakeover, "the active takeover reads its field flag")
+  local route = PokegearComposition.radioFacts(radioRuntime("MAP_ROUTE_28", "KANTO", {}), receptionCatalog())
+  Assert.equal(route.map.region, "kanto", "a Kanto route outside the region-map catalog still reads Kanto")
 end
 
-function T.tests.map_init_covers_field_maps_without_compiled_locations()
+-- Source FieldSystem_InitPokegearArgs: main-matrix maps place the player by
+-- live coordinates over thirty-two, other maps by their header world-map
+-- cell, and maps whose header cell is zero by the special-spawn warp. No
+-- compiled location record is needed for any map.
+function T.tests.map_init_places_the_player_by_the_source_coordinate_roles()
   local PhoneWorldContext = require("game.hgss.src.pokegear.PhoneWorldContext")
   local friends = companion()
-  local world = PhoneWorldContext.new({ state = friends.state, runtime = {} })
-  local context = world:mapInit({
-    mapSymbol = "MAP_UNMAPPED",
-    playerX = 12 * 32 + 8,
-    playerZ = 8 * 32 + 8,
-    isOutdoor = true,
-    playerGender = "male",
-  }, friends.catalog)
-  Assert.equal(context.fieldMap, "MAP_UNMAPPED", "the fallback names the live field map")
-  Assert.equal(context.matrixX, 12 * 32 + 8, "the fallback keeps the live outdoor position")
-  Assert.equal(context.region, "johto", "the fallback region follows the player cell")
-  Assert.equal(context.unlockLevel, 0, "the fallback carries the saved progression tier")
-  Assert.equal(context.playerGender, "male", "the fallback carries the live gender")
-end
-
-function T.tests.map_init_holds_the_last_exterior_on_unmapped_indoor_maps()
-  local PhoneWorldContext = require("game.hgss.src.pokegear.PhoneWorldContext")
-  local friends = companion()
+  local spawn = nil
   local world = PhoneWorldContext.new({
     state = friends.state,
-    runtime = { worldSwapCoordinator = { pokegearLastExterior = { x = 12, y = 8 } } },
+    runtime = {
+      fieldTravel = {
+        specialSpawn = function()
+          return spawn
+        end,
+      },
+    },
   })
-  local context = world:mapInit({
-    mapSymbol = "MAP_UNMAPPED_INTERIOR",
-    playerX = 3,
-    playerZ = 4,
-    isOutdoor = false,
-    playerGender = "female",
-  }, friends.catalog)
-  Assert.equal(context.explicitX, 0, "the indoor fallback carries zero headers")
-  Assert.deepEqual(context.lastExterior, { x = 12, y = 8 }, "the indoor fallback holds the last exterior")
-  Assert.equal(context.region, "johto", "the indoor fallback region follows the exterior cell")
-  Assert.equal(context.playerGender, "female", "the indoor fallback carries the live gender")
-end
-
-function T.tests.radio_facts_refuse_maps_without_compiled_coverage()
-  local ok, err = pcall(PokegearComposition.radioFacts, radioRuntime("MAP_UNCOMPILED", {}), regionCatalog())
-  Assert.isFalse(ok, "a map without compiled coverage never defaults to Johto")
+  local function cell(worldMap)
+    local context = world:mapInit({
+      mapSymbol = "MAP_ANY",
+      playerX = 12 * 32 + 8,
+      playerZ = 8 * 32 + 31,
+      worldMap = worldMap,
+      playerGender = "female",
+    })
+    Assert.equal(context.fieldMap, "MAP_ANY", "the context names the live field map")
+    Assert.equal(context.unlockLevel, 0, "the context carries the saved progression tier")
+    Assert.equal(context.playerGender, "female", "the context carries the live gender")
+    return { context.cellX, context.cellY }
+  end
+  Assert.deepEqual(cell({ mainMatrix = true, x = 0, y = 0 }), { 12, 8 }, "main-matrix maps divide live coordinates")
+  Assert.deepEqual(cell({ mainMatrix = false, x = 21, y = 12 }), { 21, 12 }, "interiors use their header cell")
+  spawn = { map = "MAP_ROUTE_29", fieldX = 20 * 32 + 5, fieldZ = 12 * 32 + 1, warpId = -1, direction = "south" }
+  Assert.deepEqual(cell({ mainMatrix = false, x = 0, y = 0 }), { 20, 12 }, "zero headers use the special spawn")
+  spawn = nil
+  local ok, err = pcall(cell, { mainMatrix = false, x = 0, y = 0 })
+  Assert.isFalse(ok, "a zero header without a special spawn proves no cell")
   Assert.equal(err.code, "FEATURE_UNAVAILABLE", "the refusal carries its attribution")
-  Assert.notNil(tostring(err.message):find("MAP_UNCOMPILED", 1, true), "the refusal names its map")
 end
 
-function T.tests.radio_facts_resolve_reception_sets_without_a_location_record()
+function T.tests.radio_facts_resolve_reception_sets()
   local RadioReception = require("game.hgss.src.pokegear.RadioReception")
-  local forbidden = PokegearComposition.radioFacts(radioRuntime("MAP_UNION", {}), regionCatalog())
+  local forbidden = PokegearComposition.radioFacts(radioRuntime("MAP_UNION", "JOHTO", {}), receptionCatalog())
   Assert.equal(forbidden.map.key, "MAP_UNION", "the forbidden map names itself")
   Assert.isFalse(forbidden.map.allowsRadio, "the forbidden set closes the radio permission")
   Assert.equal(RadioReception.forContext(forbidden.map, forbidden.flags), "none", "a forbidden map tunes nothing")
-  local alph = PokegearComposition.radioFacts(radioRuntime("MAP_RUINS_OF_ALPH_UNDERGROUND_HALL", {}), regionCatalog())
-  Assert.isTrue(alph.map.allowsRadio, "a region-less special map keeps its permission")
+  local alph = PokegearComposition.radioFacts(radioRuntime("MAP_RUINS_OF_ALPH_UNDERGROUND_HALL", "JOHTO", {}),
+    receptionCatalog())
+  Assert.isTrue(alph.map.allowsRadio, "a special map keeps its permission")
   Assert.isTrue(alph.map.alph, "the Alph set marks its member")
   Assert.isFalse(alph.map.mahogany, "the Alph member is not a Mahogany member")
   Assert.equal(RadioReception.forContext(alph.map, alph.flags), "alph", "an Alph map tunes its own table")
-  local mahogany = PokegearComposition.radioFacts(radioRuntime("MAP_MAHOGANY", {}), regionCatalog())
+  local mahogany = PokegearComposition.radioFacts(radioRuntime("MAP_MAHOGANY", "JOHTO", {}), receptionCatalog())
   Assert.isTrue(mahogany.map.mahogany, "the Mahogany set marks its member")
   Assert.isFalse(mahogany.map.alph, "the Mahogany member is not an Alph member")
   Assert.equal(
@@ -1132,7 +1212,7 @@ local function openComposedFly(markerImpl)
       currentMap = {
         mapSymbol = "MAP_A",
         mapSectionNativeId = 10,
-        fieldData = { transitionEnvironment = "outdoors" },
+        fieldData = { transitionEnvironment = "outdoors", worldMap = { mainMatrix = true, x = 0, y = 0 } },
       },
     },
     eventState = {
@@ -1275,7 +1355,8 @@ function T.tests.radio_facts_reach_every_reception_table_in_production_resolutio
   local RadioReception = require("game.hgss.src.pokegear.RadioReception")
   local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
   local flagsByName = FieldScriptSymbols.flagsByName
-  local catalog = regionCatalog()
+  local catalog = receptionCatalog()
+  local regions = { MAP_PALLET = "KANTO" }
   local cases = {
     { map = "MAP_UNION", flags = {}, key = "none", why = "a forbidden map tunes nothing" },
     {
@@ -1313,7 +1394,7 @@ function T.tests.radio_facts_reach_every_reception_table_in_production_resolutio
   }
   local seen = {}
   for _, case in ipairs(cases) do
-    local facts = PokegearComposition.radioFacts(radioRuntime(case.map, case.flags), catalog)
+    local facts = PokegearComposition.radioFacts(radioRuntime(case.map, regions[case.map] or "JOHTO", case.flags), catalog)
     Assert.equal(RadioReception.forContext(facts.map, facts.flags), case.key, case.why .. " (" .. case.map .. ")")
     seen[case.key] = true
   end

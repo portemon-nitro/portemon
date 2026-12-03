@@ -3,7 +3,7 @@
 -- family, and party gifts over a live mon service. Suites keep their own
 -- assertions; this helper only assembles inputs every scenario needs.
 
-local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local CatalogFixture = require("libs.mons.tests.catalog_fixture")
 local GameVersion = require("romdump.src.source.GameVersion")
 local Lcrng = require("libs.mons.src.gen4.Lcrng")
@@ -19,8 +19,8 @@ function SummaryAcceptanceFixture.readySummaryVersions()
   local SummaryCache = require("libs.assets.src.SummaryCache")
   local versions = {}
   for _, versionId in ipairs(GameVersion.ORDER) do
-    if RomImporter.isReady(versionId) then
-      local cacheFs = CacheFs.forVersion(versionId)
+    if RomImporter.isReady(versionId) and GeneratedCacheFixture.isPrepared(versionId) then
+      local cacheFs = GeneratedCacheFixture.reader(versionId)
       local marker = cacheFs:read(SummaryCache.markerPath())
       if marker ~= nil and SummaryCache.isReady(cacheFs, marker) then
         versions[#versions + 1] = versionId
@@ -35,7 +35,7 @@ end
 ---@return table<string, unknown> validated Summary family
 function SummaryAcceptanceFixture.loadSummaryManifest(versionId)
   local SummaryCache = require("libs.assets.src.SummaryCache")
-  local cacheFs = CacheFs.forVersion(versionId)
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
   return cacheFs, SummaryCache.loadManifest(cacheFs)
 end
 
@@ -125,10 +125,11 @@ end
 local POOL_IMAGE_WIDTH = 128
 local POOL_IMAGE_HEIGHT = 128
 
+---@param preparation { queue: table, decoded: table }? borrowed CPU preparation the session owner reports
 ---@return table<string, unknown> pool double with stamped source geometry
 ---@return SharedImagePoolFake inner fake behind pool census assertions
-local function sizedImagePool()
-  local inner = SharedImagePoolFake.new()
+local function sizedImagePool(preparation)
+  local inner = SharedImagePoolFake.new(preparation and { preparation = preparation } or nil)
   local pool = {}
   function pool:request(path, sampler, priority)
     return inner:request(path, sampler, priority)
@@ -170,13 +171,17 @@ local function sizedImagePool()
   function pool:stats()
     return inner:stats()
   end
+  function pool:preparation()
+    return inner:preparation()
+  end
   return pool, inner
 end
 
+---@param preparation { queue: table, decoded: table }? borrowed CPU preparation the session owner reports
 ---@return table<string, unknown> pool double with stamped source geometry
 ---@return SharedImagePoolFake inner fake behind pool census assertions
-function SummaryAcceptanceFixture.sizedImagePool()
-  return sizedImagePool()
+function SummaryAcceptanceFixture.sizedImagePool(preparation)
+  return sizedImagePool(preparation)
 end
 
 ---@param failures table<string, boolean>? armed failure switches shared with the doubles

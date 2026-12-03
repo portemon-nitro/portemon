@@ -13,7 +13,7 @@ local Errors = require("libs.errors.src.Errors")
 ---@field _monWeightHg integer entry weight in hectograms
 ---@field _trainerWeightHg integer trainer weight in hectograms
 ---@field _class integer difference bucket 0 through 16
----@field _sign integer heavier side, +1 mon or -1 trainer
+---@field _sign integer beam direction, positive when the right (trainer) side is heavier
 ---@field _phase string drop, tilt, beam, thrown, landed, escaped, even, restart
 ---@field _setupTick integer completed setup updates before the first drop
 ---@field _dropTick integer completed drop movement updates
@@ -28,8 +28,7 @@ local Errors = require("libs.errors.src.Errors")
 local PokedexSize = {}
 PokedexSize.__index = PokedexSize
 
-PokedexSize.SETUP_TICKS = 48
-PokedexSize.DROP_UPDATES = 30
+PokedexSize.SETUP_TICKS = 4
 PokedexSize.DROP_STEP = 0x400
 PokedexSize.DROP_START_Y = -16
 PokedexSize.BEAM_Y = 88
@@ -128,17 +127,19 @@ function PokedexSize.new(args)
     fail("size needs the legal measurement row", { species = args.species })
   end
   local trainerWeight = PokedexSize.TRAINER_WEIGHTS[args.playerGender]
-  local difference = math.abs(row.weightHg - trainerWeight)
+  -- Retail's weight table stores hectograms, then InitWeightCheckAnim
+  -- divides the difference by ten before matching its kilogram buckets.
+  local differenceKg = math.floor(math.abs(row.weightHg - trainerWeight) / 10)
   local class = 0
   for index, bucket in ipairs(PokedexSize.CLASSES) do
-    if difference <= bucket.max then
+    if differenceKg <= bucket.max then
       class = index - 1
       break
     end
   end
-  local sign = 1
+  local sign = -1
   if row.weightHg < trainerWeight then
-    sign = -1
+    sign = 1
   end
   local self = setmetatable({
     _measurements = measurements,
@@ -186,18 +187,37 @@ end
 
 ---@param panAngle integer sixteen-bit pan angle
 ---@return integer pan column
-function PokedexSize:_panX(panAngle)
-  local sine = quantizedTrig(panAngle)
-  return PokedexSize.BEAM_PIVOT_X + shiftFloor(PokedexSize.PAN_RADIUS * sine)
+---@return integer pan row
+function PokedexSize:_panPoint(panAngle)
+  local sine, cosine = quantizedTrig(panAngle)
+  return PokedexSize.BEAM_PIVOT_X + shiftFloor(PokedexSize.PAN_RADIUS * sine),
+    PokedexSize.BEAM_PIVOT_Y + shiftFloor(PokedexSize.PAN_RADIUS * cosine)
 end
 
 ---@return table[] detached pan projections
 function PokedexSize:_pans()
   local out = {}
   for _, base in ipairs({ -0x4000, 0x4000 }) do
-    out[#out + 1] = { x = self:_panX(base - self._beamAngle), y = PokedexSize.BEAM_PIVOT_Y, visible = true }
+    local x, y = self:_panPoint(base - self._beamAngle)
+    out[#out + 1] = { x = x, y = y, visible = true }
   end
   return out
+end
+
+-- Keeps every standing figure on its own pan top while the beam tilts;
+-- a thrown or escaping figure keeps its independent vertical motion.
+function PokedexSize:_placeStandingFigures()
+  local pans = self:_pans()
+  for _, figure in ipairs(self._figures) do
+    if figure.visible ~= false and self._phase ~= "thrown" and self._phase ~= "escape" then
+      -- The running game's scale composition places the player right and
+      -- the mon left; figure order is independent of pan order.
+      local pan = pans[figure.side == "trainer" and 2 or 1]
+      if pan ~= nil then
+        figure.y = pan.y - 16
+      end
+    end
+  end
 end
 
 function PokedexSize:_finishDrop()
@@ -219,13 +239,17 @@ function PokedexSize:_updateDrop()
   self._dropFx = self._dropFx + PokedexSize.DROP_STEP
   self._dropTick = self._dropTick + 1
   local step = math.floor(self._dropFx / 4096)
+  local contact = false
   for _, figure in ipairs(self._figures) do
     figure.y = figure.y + step
-    if figure.y > PokedexSize.BEAM_Y then
+    if figure.y >= PokedexSize.BEAM_Y then
       figure.y = PokedexSize.BEAM_Y
+      contact = true
     end
   end
-  if self._dropTick >= PokedexSize.DROP_UPDATES then
+  -- The retail loop keeps applying the accumulated drop offset until
+  -- sprite 2 reaches the pan, then clamps both figures to contact.
+  if contact then
     self:_finishDrop()
   end
 end
@@ -275,29 +299,28 @@ end
 
 function PokedexSize:_updateThrown()
   local bucket = PokedexSize.CLASSES[self._class + 1]
-  local figure = self._figures[self._thrownIndex or self:_highSide()]
+  local index = self._thrownIndex or self:_highSide()
+  local figure = self._figures[index]
+  local panIndex = figure.side == "trainer" and 2 or 1
+  local pan = self:_pans()[panIndex]
+  local target = (pan ~= nil and pan.y or PokedexSize.BEAM_PIVOT_Y) - 16
   local velocity = self._throwVelocity or 0
   figure.y = figure.y + velocity
   velocity = velocity + bucket.ay
   self._throwVelocity = velocity
-  if figure.y == PokedexSize.BEAM_PIVOT_Y - 16 and velocity >= 0 then
+  if figure.y >= target then
+    figure.y = target
     self._phase = "landed"
   end
 end
 
 function PokedexSize:_updateEscape()
   local velocity = self._throwVelocity or 0
-  local gone = true
-  for _, figure in ipairs(self._figures) do
-    figure.y = figure.y + velocity
-    if figure.y > -256 then
-      gone = false
-    end
-  end
-  if gone == true then
-    for _, figure in ipairs(self._figures) do
-      figure.visible = false
-    end
+  local index = self._thrownIndex or self:_highSide()
+  local figure = self._figures[index]
+  figure.y = figure.y + velocity
+  if figure.y <= -256 then
+    figure.visible = false
     self._phase = "escaped"
   end
 end
@@ -322,6 +345,9 @@ function PokedexSize:_updateMotion()
     self:_updateThrown()
   elseif self._phase == "escape" then
     self:_updateEscape()
+  end
+  if self._phase ~= "setup" and self._phase ~= "drop" then
+    self:_placeStandingFigures()
   end
 end
 
@@ -374,8 +400,14 @@ end
 ---@return { height: { mon: { dm: number, yOffset: number }, trainer: { dm: number, yOffset: number }, scale?: { mon: number, trainer: number } }, weight: { phase: string, class: integer, beamAngle: integer, dropVelocity: integer, throwVelocity: integer? }, figures: table[], pans: table[], tick: integer } detached size projection
 function PokedexSize:view()
   local figures = {}
-  for _, figure in ipairs(self._figures) do
-    figures[#figures + 1] = { side = figure.side, pane = figure.pane, y = figure.y, visible = figure.visible }
+  for index, figure in ipairs(self._figures) do
+    figures[#figures + 1] = {
+      side = figure.side,
+      pane = figure.pane,
+      y = figure.y,
+      visible = figure.visible,
+      thrown = index == self._thrownIndex and (self._phase == "thrown" or self._phase == "escape"),
+    }
   end
   return {
     height = self:heightView(),

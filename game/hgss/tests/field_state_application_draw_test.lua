@@ -10,16 +10,19 @@
 
 local AssetNeedsRegistry = require("libs.hgss.src.field.AssetNeedsRegistry")
 local Assert = require("tests.support.Assert")
+local FieldReflections = require("libs.hgss.src.world.FieldReflections")
 local FieldScriptSliceFixture = require("tests.support.FieldScriptSliceFixture")
 local FieldState = require("game.hgss.src.field.FieldState")
 local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
 local FieldBlackoutRenderer = require("game.hgss.src.field.FieldBlackoutRenderer")
 local DialoguePresentationLayout = require("libs.hgss.src.ui.DialoguePresentationLayout")
 local FieldApplicationIds = require("libs.hgss.src.field.FieldApplicationIds")
+local FieldTransition = require("libs.hgss.src.transition.FieldTransition")
 local FieldViewport = require("libs.hgss.src.presentation.FieldViewport")
 local PixelScale = require("libs.ui.src.PixelScale")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local StubLease = require("tests.support.StubLease")
+local FieldShortcutSlide = require("game.hgss.src.field.FieldShortcutSlide")
 
 local T = {}
 
@@ -127,6 +130,7 @@ local function drawableState(options)
       sceneRuntime = { mapDraws = {}, staticBuildingDraws = {}, animatedBuildingDraws = {} },
     },
     player = { fieldX = 3, fieldZ = 7, worldY = 1.5, surfaceId = 0, facing = "east", motion = "idle" },
+    fieldReflections = FieldReflections.new(),
     playerVisual = {
       drawRecord = function()
         return { visible = false }
@@ -139,6 +143,9 @@ local function drawableState(options)
     },
     session = {
       tick = 32,
+      isRoamingFree = function()
+        return true
+      end,
       renderAlpha = function()
         return 0.5
       end,
@@ -159,7 +166,8 @@ local function drawableState(options)
       end,
     },
     camera = { zoom = 1 },
-    transition = { fadeAlpha = 0 },
+    transition = { fadeAlpha = 0, phase = FieldTransition.PHASES.idle },
+    fishingHost = { updateFixed = function() end, notice = function() end },
     fieldEntranceIndicator = {
       status = function()
         return { visible = false }
@@ -232,6 +240,11 @@ local function drawableState(options)
     } or nil,
     yesNoHost = idleChoiceHost(),
     resizePresentation = function() end,
+    shortcutSlide = FieldShortcutSlide.new(72),
+    fieldShortcuts = function()
+      return options.shortcuts or { registeredItems = {} }
+    end,
+    partySelection = options.partySelection,
   }
   local state = setmetatable({
     development = options.development == true,
@@ -297,6 +310,19 @@ local function drawableState(options)
         error("no presenter is registered for application " .. tostring(applicationId))
       end,
       drawMart = function() end,
+      drawScriptParty = function(_, host)
+        local status = host:status()
+        if status == nil or status.presentation == nil then
+          return
+        end
+        sink[#sink + 1] = { "script-party", status }
+      end,
+      closedHudPlan = function(_, bounds, _, _, slideOffset)
+        return { usable = bounds, slideOffset = slideOffset, placement = {}, menu = nil, slots = {}, shoes = nil }
+      end,
+      drawFieldShortcuts = function(_, shortcuts, plan)
+        sink[#sink + 1] = { "shortcuts", shortcuts, plan.slideOffset, plan.usable }
+      end,
       fieldEntranceIndicatorRenderer = {
         drawItems = function()
           return {}
@@ -387,6 +413,32 @@ function T.draw_orders_world_then_dialogue_then_hud_when_the_field_is_idle()
   )
   Assert.isNil(dialogueCall[4], "the dialogue renders from one resolved presentation")
   Assert.equal(#sink, 7, "no signpost, menu, card, or fade draws on an idle field")
+end
+
+-- The closed-menu shortcut cluster draws above the world while the field is
+-- available, at its slide offset against the actual world viewport, and
+-- stops drawing once the slide has carried it fully off screen.
+function T.shortcuts_draw_while_the_field_is_available_until_slid_out()
+  local shortcuts = { runningShoes = { locked = false }, registeredItems = { "icon_box" } }
+  local state, sink = drawableState({ hostStatus = { phase = "closed" }, shortcuts = shortcuts })
+  drawSpying(state, sink)
+  Assert.deepEqual(labels(sink), { "world", "shortcuts" })
+  Assert.equal(sink[2][2], shortcuts)
+  Assert.equal(sink[2][3], 0, "a closed menu leaves the cluster fully in")
+  Assert.deepEqual(sink[2][4], state.runtime.viewport.worldViewport)
+  local slide = state.runtime.shortcutSlide
+  slide:updateFixed(true)
+  local partial = #sink
+  drawSpying(state, sink)
+  Assert.equal(sink[partial + 2][3], 8, "an opening menu slides the cluster toward the edge")
+  while not slide:isHidden() do
+    slide:updateFixed(true)
+  end
+  local hidden = #sink
+  drawSpying(state, sink)
+  for index = hidden + 1, #sink do
+    Assert.isTrue(sink[index][1] ~= "shortcuts", "a fully slid-out cluster draws nothing")
+  end
 end
 
 -- The signpost is the world-attached surface when it owns the modal slot:
@@ -577,7 +629,7 @@ end
 -- caller and message plates, the phone card's own plan render never runs,
 -- and its plan images realize through the shared companion image owner.
 function T.a_script_host_call_draws_the_call_window_over_the_field()
-  local upper = "assets/generated/pokegear/phone-upper-skin-0.png"
+  local upper = "assets/generated/pokegear/phone-upper-skin-0.g4im"
   local drawn = nil
   local plan = {
     content = { upper = upper },
@@ -830,7 +882,10 @@ function T.money_box_draws_its_source_frame_beside_dialogue_until_it_closes()
   scheduler:createForeground(assert(platform.composition:effective("test.draw_money_box")), nil, 100)
   step() -- show at tile (3,5)
   local shown = drawAndClear()
-  Assert.isTrue(drawsSourceMoneyFrame(shown, 3, 5), "the money box draws its 10x4-tile frame at the source tile position")
+  Assert.isTrue(
+    drawsSourceMoneyFrame(shown, 3, 5),
+    "the money box draws its 10x4-tile frame at the source tile position"
+  )
   Assert.isTrue(
     sinkText(shown):find("MONEY", 1, true) ~= nil,
     "the first row is the source money label, drew: " .. sinkText(shown)
@@ -877,6 +932,162 @@ function T.money_box_draws_its_source_frame_beside_dialogue_until_it_closes()
   local swapped = drawAndClear()
   Assert.isFalse(drawsSourceMoneyFrame(swapped, 1, 2), "a swapped field paints no stale money window")
   Assert.isNil(sinkText(swapped):find("MONEY", 1, true), "a swapped field paints no stale money label")
+end
+
+-- The script-owned party selection draws over the faded field: the source
+-- opens it after fading the overworld to black, so an active host paints
+-- its presentation even while the world stays covered. An idle host draws
+-- nothing.
+function T.script_party_selection_draws_over_the_faded_field()
+  local activeStatus = { presentation = { panes = {}, content = {} } }
+  local activeHost = {
+    isActive = function()
+      return true
+    end,
+    status = function()
+      return activeStatus
+    end,
+  }
+  local state, sink = drawableState({
+    hostStatus = { phase = "closed" },
+    partySelection = activeHost,
+  })
+  drawSpying(state, sink)
+  local found = false
+  for _, call in ipairs(sink) do
+    if call[1] == "script-party" then
+      found = true
+      Assert.equal(call[2], activeStatus, "the party presenter receives the live host status")
+    end
+  end
+  Assert.isTrue(found, "an active script party selection draws through the field")
+  local idleState, idleSink = drawableState({
+    hostStatus = { phase = "closed" },
+    partySelection = {
+      isActive = function()
+        return false
+      end,
+      status = function()
+        error("an idle party selection publishes no status", 0)
+      end,
+    },
+  })
+  drawSpying(idleState, idleSink)
+  for _, call in ipairs(idleSink) do
+    Assert.isTrue(call[1] ~= "script-party", "an idle script party draws nothing")
+  end
+end
+
+-- A dialogue hold slides the closed HUD out instead of vanishing it: while
+-- the hold is active the plan is still resolved at the live slide offset
+-- and the MENU button still paints, but pointer input stays owned by the
+-- modal dialogue.
+function T.closed_hud_slides_out_under_dialogue_instead_of_vanishing()
+  local state, sink = drawableState({ hostStatus = { phase = "closed" }, dialogueModal = true })
+  local recorded = {}
+  state.presentationResources.closedHudPlan = function(_, usable, registeredCount, shoesVisible, slideOffset, _, menuVisible)
+    recorded.slideOffset = slideOffset
+    recorded.menuVisible = menuVisible
+    return {
+      usable = usable,
+      placement = {},
+      menu = menuVisible == true
+          and { hit = { x = 8, y = 144, width = 40, height = 40 }, visualLogical = { x = 0, y = 0, width = 40, height = 22 } }
+        or nil,
+      slots = {},
+    }
+  end
+  local painted = 0
+  state.presentationResources.drawClosedHudMenu = function()
+    painted = painted + 1
+    sink[#sink + 1] = { "menu" }
+  end
+  state.runtime.shortcutSlide:updateFixed(true)
+  local offset = state.runtime.shortcutSlide:offset()
+  Assert.isTrue(offset > 0, "one held tick starts the slide-out")
+  drawSpying(state, sink)
+  Assert.equal(recorded.slideOffset, offset, "a held field still resolves the HUD at its live offset")
+  Assert.equal(recorded.menuVisible, true, "an unlocked field keeps the MENU target while sliding")
+  Assert.equal(painted, 1, "the MENU button paints through the slide-out instead of vanishing")
+  Assert.isNil(state:_hitClosedHud(28, 164), "the sliding MENU captures no pointer while dialogue owns the field")
+end
+
+-- Before Mom grants the first Start Menu actions the MENU button stays
+-- hidden: the plan omits it and nothing paints. The first grant slides it
+-- in through the shared offset.
+function T.locked_menu_omits_the_menu_target_until_mom_grants_it()
+  local state, sink = drawableState({ hostStatus = { phase = "closed" } })
+  state.runtime.closedHudMenuUnlocked = function()
+    return false
+  end
+  local recorded = {}
+  state.presentationResources.closedHudPlan = function(_, usable, registeredCount, shoesVisible, slideOffset, _, menuVisible)
+    recorded.menuVisible = menuVisible
+    return { usable = usable, placement = {}, menu = nil, slots = {} }
+  end
+  local painted = 0
+  state.presentationResources.drawClosedHudMenu = function()
+    painted = painted + 1
+  end
+  Assert.isFalse(state:_closedHudMenuUnlocked(), "a fresh field reports the MENU button locked")
+  drawSpying(state, sink)
+  Assert.equal(recorded.menuVisible, false, "a locked field omits the MENU target from its plan")
+  Assert.equal(painted, 0, "a locked MENU button paints nothing")
+  Assert.isNil(state:_hitClosedHud(28, 164), "a locked MENU button answers no pointer")
+end
+
+-- The MENU unlock follows the source progression facts Mom grants (plus the
+-- later gates): no flags means locked, any one of them means unlocked, and
+-- a missing world owner stays admissible for headless compositions.
+function T.closed_hud_menu_unlock_follows_the_mom_progression_flags()
+  local FieldRuntime = require("game.hgss.src.field.FieldRuntime")
+  local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
+  local flags = FieldScriptSymbols.flagsByName
+  Assert.isTrue(
+    FieldRuntime.closedHudMenuUnlocked({ scripts = nil }),
+    "a missing world owner cannot lock the field"
+  )
+  local function worldWith(set)
+    local lookup = {}
+    for _, id in ipairs(set) do
+      lookup[id] = true
+    end
+    return {
+      isFlagSet = function(_, id)
+        return lookup[id] == true
+      end,
+    }
+  end
+  local locked = {
+    scripts = { worldState = worldWith({}) },
+    dexKnowledge = { hasPokedex = function()
+      return false
+    end },
+  }
+  Assert.isFalse(FieldRuntime.closedHudMenuUnlocked(locked), "no progression fact keeps the MENU button hidden")
+  for _, name in ipairs({
+    "FLAG_GOT_BAG",
+    "FLAG_GOT_TRAINER_CARD",
+    "FLAG_GOT_SAVE_BUTTON",
+    "FLAG_GOT_OPTIONS_BUTTON",
+    "FLAG_GOT_STARTER",
+    "FLAG_GOT_POKEGEAR",
+  }) do
+    local self = {
+      scripts = { worldState = worldWith({ flags[name] }) },
+      dexKnowledge = { hasPokedex = function()
+        return false
+      end },
+    }
+    Assert.isTrue(FieldRuntime.closedHudMenuUnlocked(self), name .. " unlocks the MENU button")
+  end
+  local dexOnly = {
+    scripts = { worldState = worldWith({}) },
+    dexKnowledge = { hasPokedex = function()
+      return true
+    end },
+  }
+  Assert.isTrue(FieldRuntime.closedHudMenuUnlocked(dexOnly), "the Pokedex gate unlocks the MENU button")
 end
 
 return { tests = T }

@@ -34,10 +34,13 @@ end
 function T.tests.fresh_field_world_starts_with_clean_event_state()
   withFreshGame(function(game)
     local eventState = assert(game.runtime.eventState, "fresh runtime must own an event state")
+    -- The source New Game entry runs the warp reset, which marks the entered
+    -- fly map's flypoint; nothing else is seeded.
+    local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
     Assert.deepEqual(
       eventState:serialize(),
-      { flags = {}, vars = {} },
-      "fresh boot must not seed event flags or variables"
+      { flags = { [FieldScriptSymbols.flagsByName.FLAG_SYS_FLYPOINT_NEW_BARK] = true }, vars = {} },
+      "fresh boot seeds only the entered town's flypoint"
     )
 
     -- Object actors are materialized by the map-entry lifecycle, not by the

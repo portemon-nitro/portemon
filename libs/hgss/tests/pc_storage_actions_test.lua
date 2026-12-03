@@ -124,14 +124,14 @@ function T.stale_joint_item_preview_does_not_change_bag_or_mon()
     source = { kind = "party", slot = 0 },
     item = "POTION",
   })
-  Assert.equal(preview.kind, "allowed")
+  Assert.equal(preview.kind, "confirm", "taking an item always asks first")
   local beforeMon, beforeBag = mons:partyMon(0), bag:quantity("POTION")
   local external = mons:partyMon(0)
   external.heldItem = "SITRUS_BERRY"
   local changed = assert(mons:preparePartyChanges(mons:partyRevision(), { { slot = 0, mon = external } }))
   changed.publish()
 
-  local result = actions:commit(preview)
+  local result = actions:commit(preview, true)
   Assert.equal(result.kind, "stale")
   Assert.equal(bag:quantity("POTION"), beforeBag, "stale item transfer retains bag quantity")
   Assert.equal(mons:partyMon(0).heldItem, "SITRUS_BERRY", "stale item transfer keeps external mon change")
@@ -157,6 +157,82 @@ function T.party_move_cannot_remove_the_last_usable_mon()
   Assert.equal(mons:boxRevision(), boxRevision)
   Assert.deepEqual(mons:partyMon(0), before, "refused move leaves party custody intact")
   Assert.isNil(mons:boxMon(0, 0), "refused move leaves destination empty")
+end
+
+function T.refusals_follow_the_source_check_order_for_deposit_and_party_release()
+  -- PCBox_State_TryDeposit and PCBox_State_TryRelease check the last usable
+  -- mon before Mail and the Ball Capsule; release checks the Egg last.
+  local mons, bag = services()
+  partyUpdate(mons, 0, function(mon)
+    mon.mail = authoredMail()
+    mon.heldItem = "ITEM_9"
+  end)
+  local actions = PcStorageActions.new({ mons = mons, bag = bag })
+  local source = { kind = "party", slot = 0 }
+  Assert.equal(
+    actions:preview({ kind = "deposit", source = source, destination = { kind = "box", box = 0, slot = 0 } }).reason,
+    "last_usable",
+    "depositing the last usable mon refuses before its Mail"
+  )
+  Assert.equal(
+    actions:preview({ kind = "release", source = source }).reason,
+    "last_usable",
+    "releasing the last usable mon refuses before its Mail"
+  )
+
+  local factory = CatalogFixture.makeFactory(0x66778899, mons:catalog())
+  Assert.isTrue(mons:addMon(factory:createNormal(CatalogFixture.normalRequest({ species = "TOTODILE" }))))
+  partyUpdate(mons, 1, function(mon)
+    mon.isEgg = true
+    mon.capsule = { id = 3, seals = {} }
+  end)
+  Assert.equal(
+    actions:preview({ kind = "release", source = { kind = "party", slot = 1 } }).reason,
+    "capsule_attached",
+    "a party Egg reports its Ball Capsule before the Egg itself"
+  )
+end
+
+function T.party_to_party_swap_preserves_both_records()
+  local mons, bag = services()
+  local factory = CatalogFixture.makeFactory(0x66778899, mons:catalog())
+  Assert.isTrue(mons:addMon(factory:createNormal(CatalogFixture.normalRequest({ species = "TOTODILE" }))))
+  partyUpdate(mons, 0, function(mon)
+    mon.nickname = "FIRST"
+    mon.heldItem = "POTION"
+  end)
+  partyUpdate(mons, 1, function(mon)
+    mon.nickname = "SECOND"
+    mon.moves[1].pp = 2
+  end)
+  local first, second = mons:partyMon(0), mons:partyMon(1)
+  local actions = PcStorageActions.new({ mons = mons, bag = bag })
+  local result = actions:commit(actions:preview({
+    kind = "swap",
+    source = { kind = "party", slot = 0 },
+    destination = { kind = "party", slot = 1 },
+  }))
+  Assert.equal(result.kind, "changed")
+  Assert.deepEqual(mons:partyMon(0), second)
+  Assert.deepEqual(mons:partyMon(1), first)
+  Assert.equal(mons:partyCount(), 2)
+end
+
+function T.party_move_to_trailing_slot_appends_after_removal()
+  local mons, bag = services()
+  local factory = CatalogFixture.makeFactory(0x66778899, mons:catalog())
+  Assert.isTrue(mons:addMon(factory:createNormal(CatalogFixture.normalRequest({ species = "TOTODILE" }))))
+  local first, second = mons:partyMon(0), mons:partyMon(1)
+  local actions = PcStorageActions.new({ mons = mons, bag = bag })
+  local result = actions:commit(actions:preview({
+    kind = "move",
+    source = { kind = "party", slot = 0 },
+    destination = { kind = "party", slot = 2 },
+  }))
+  Assert.equal(result.kind, "changed")
+  Assert.equal(mons:partyCount(), 2)
+  Assert.deepEqual(mons:partyMon(0), second)
+  Assert.deepEqual(mons:partyMon(1), first)
 end
 
 local function assertPartyMoveAttachmentRefused(attachment, expectedReason)

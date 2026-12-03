@@ -12,6 +12,7 @@ local FieldMoveTask = require("libs.hgss.src.script.tasks.FieldMoveTask")
 local FieldCamera = require("libs.hgss.src.field.FieldCamera")
 local FieldMoveWorld = require("game.hgss.src.field.FieldMoveWorld")
 local FieldScriptScreenFade = require("libs.hgss.src.transition.FieldScriptScreenFade")
+local FieldMoveCutInBannerAssetCache = require("libs.assets.src.field.FieldMoveCutInBannerAssetCache")
 
 local T = {}
 
@@ -51,6 +52,58 @@ local function newRig()
   }
 end
 
+local function cutinDouble()
+  local cutin = {
+    manifest = {
+      schema = FieldMoveCutInBannerAssetCache.SCHEMA,
+      reference = {
+        width = FieldMoveCutInBannerAssetCache.BANNER_WIDTH,
+        height = FieldMoveCutInBannerAssetCache.BANNER_HEIGHT,
+      },
+      banner = "banner",
+      paletteSlot = FieldMoveCutInBannerAssetCache.PALETTE_SLOT,
+      assets = {
+        banner = {
+          image = "assets/generated/field/cutin-banner/banner.png",
+          width = FieldMoveCutInBannerAssetCache.BANNER_WIDTH,
+          height = FieldMoveCutInBannerAssetCache.BANNER_HEIGHT,
+        },
+      },
+    },
+  }
+  function cutin:startCutIn() end
+  function cutin:cutInDone()
+    return true
+  end
+  function cutin:cancelCutIn() end
+  function cutin:startFollowerFlash() end
+  function cutin:followerFlashDone()
+    return true
+  end
+  function cutin:cancelFollowerFlash() end
+  function cutin:startFollowerJump() end
+  function cutin:followerJumpDone()
+    return true
+  end
+  function cutin:cancelFollowerJump() end
+  function cutin:startLanding() end
+  function cutin:landingClimbStarted()
+    return true
+  end
+  function cutin:landingDone()
+    return true
+  end
+  function cutin:cancelLanding() end
+  function cutin:startFieldEffect()
+    return 1
+  end
+  function cutin:cancelFieldEffect() end
+  function cutin:setFieldEffectAnchorMode() end
+  function cutin:setFieldEffectFollowing() end
+  function cutin:restoreFlyPlayer() end
+  return cutin
+end
+
 local function worldWith(warps, spawns, rig)
   rig = rig or newRig()
   return FieldMoveWorld.new({
@@ -88,6 +141,9 @@ local function worldWith(warps, spawns, rig)
     player = {
       position = stub(),
       facing = stub(),
+      avatarMode = function()
+        return "walking"
+      end,
       beginScriptedAction = function(_, action)
         rig.faces[#rig.faces + 1] = action.direction
       end,
@@ -114,6 +170,14 @@ local function worldWith(warps, spawns, rig)
       return rig.camera
     end,
     screen = rig.screen,
+    cutin = cutinDouble(),
+    followingMon = {
+      recallToPlayer = stub(),
+      recallToPlayerForTraversal = function()
+        return {}
+      end,
+      hideUntilNextStep = stub(),
+    },
     travel = {
       setSpecialSpawn = function(_, spawn)
         rig.specialSpawn = spawn
@@ -150,6 +214,12 @@ local function warpsDouble(rig)
     assert(ref == "MAP_ROUTE_46" or ref == "MAP_NEW_BARK", "unexpected map " .. tostring(ref))
     return { id = 48, originX = self.origin.x, originZ = self.origin.z }
   end
+  function service:beginFlyWarp()
+    self.flyWarps = (self.flyWarps or 0) + 1
+  end
+  function service:beginTeleportWarp()
+    self.teleportWarps = (self.teleportWarps or 0) + 1
+  end
   function service:startWarp(target)
     assert(rig == nil or rig.screen:isOpaque(), "the map swap waits for the move's opaque cover")
     self.starts = self.starts + 1
@@ -167,6 +237,7 @@ end
 local function contextWith()
   return {
     mapId = 176,
+    avatarMode = "walking",
     badges = {},
     fieldUse = { cave = true, escapeAllowed = true, teleportAllowed = true },
   }
@@ -230,6 +301,8 @@ function T.dig_completes_through_the_shared_task()
   Assert.equal(rig.faces[#rig.faces], "south", "the arrival spin ends facing south")
   Assert.equal(rig.camera:distanceTiles(), 10, "the camera is back at its normal distance")
   Assert.isTrue(rig.screen:fadeDone() and not rig.screen:isOpaque(), "the cover is gone when the move ends")
+  Assert.isTrue((warps.flyWarps or 0) == 0, "dig marks no source fly warp")
+  Assert.isTrue((warps.teleportWarps or 0) == 0, "dig marks no source teleport warp")
 end
 
 function T.failed_warp_reports_failure_and_uncovers_the_screen()
@@ -289,6 +362,8 @@ function T.teleport_plans_through_cited_destinations()
     { map = "MAP_NEW_BARK", fieldX = 695, fieldZ = 397, warpId = -1, direction = "south" },
     "teleport rewrites the special spawn with the spawn it leaves for"
   )
+  Assert.equal(warps.teleportWarps, 1, "teleport marks its source warp exactly once")
+  Assert.isTrue((warps.flyWarps or 0) == 0, "teleport marks no source fly warp")
 end
 
 return { tests = T }

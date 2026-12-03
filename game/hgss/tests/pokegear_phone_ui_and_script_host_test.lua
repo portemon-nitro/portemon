@@ -88,7 +88,7 @@ end
 -- call resolves its plates and window palette through the same family.
 local function phoneDimSection()
   local section = {
-    panel = visualRef("assets/generated/pokegear/phone-panel.png"),
+    panel = visualRef("assets/generated/pokegear/phone-panel.g4im"),
     foregroundDim = {},
     foregroundDimChoice = {},
     dimShellForeground = {},
@@ -116,7 +116,7 @@ local function phoneDimSection()
     dimSprites[sequence] = {
       frames = {
         {
-          image = "assets/generated/pokegear/phone-sprite-dim-phone-" .. sequence .. "-1.png",
+          image = "assets/generated/pokegear/phone-sprite-dim-phone-" .. sequence .. "-1.g4im",
           width = 16,
           height = 16,
           anchorX = -8,
@@ -138,21 +138,24 @@ end
 ---@return table
 local function fixtureManifest()
   return {
-    schema = "g4-pokegear-assets-v4",
+    schema = "g4-pokegear-assets-v6",
     skins = { 0, 1, 2, 3, 4, 5 },
-    shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.png") },
-    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.png") },
+    shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
+    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
     phone = phoneDimSection(),
-    map = { base = visualRef("assets/generated/pokegear/map-base.png") },
-    fly = { base = visualRef("assets/generated/pokegear/fly-base.png") },
-    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.png") },
+    map = { base = visualRef("assets/generated/pokegear/map-base.g4im") },
+    fly = { base = visualRef("assets/generated/pokegear/fly-base.g4im") },
+    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.g4im") },
     catalog = {
       contacts = {
-        { key = "custom.mom", family = "mother", sortWeight = 10 },
-        { key = "custom.trainer-plain", family = "kurt", sortWeight = 20 },
+        { key = "custom.mom", family = "mother", id = 0, trainerId = 0, messageBank = 664, sortWeight = 10 },
+        { key = "custom.trainer-plain", family = "kurt", id = 5, trainerId = 40, messageBank = 643, sortWeight = 20 },
         {
           key = "custom.leader-falkner",
           family = "kurt",
+          id = 18,
+          trainerId = 7,
+          messageBank = 648,
           sortWeight = 30,
           rematchWeekday = 6,
           rematchTimeOfDay = 0,
@@ -165,7 +168,9 @@ local function fixtureManifest()
       },
       callDefinitions = {},
       callTriggers = {},
-      rematches = {},
+      -- The gym caller's own source rematch set: base trainer first, then one
+      -- later tier behind its rematch-group flag.
+      rematches = { [7] = { 7, 7, 8, 0, 0, 0 } },
       gifts = {},
       momPurchases = {},
       locations = {
@@ -185,13 +190,19 @@ end
 -- A deterministic audio boundary that counts its tones: every effect
 -- wait completes on the next poll, so the conversation advances through
 -- completion state rather than wall-clock waits, and every dial and
--- hangup tone is counted to prove exactly-once release.
+-- hangup tone is counted to prove exactly-once release. Named sequence
+-- plays (the menu callback tones and the pre-hangup button tone) land in
+-- `plays` in order.
 ---@return table
 local function countingAudio()
   local completed = true
   return {
     dials = 0,
     hangups = 0,
+    plays = {},
+    play = function(self, sequence)
+      self.plays[#self.plays + 1] = sequence
+    end,
     playDialing = function(self)
       self.dials = self.dials + 1
       completed = false
@@ -228,6 +239,12 @@ local function worldFixture()
     end,
     rematchReady = rematchReady,
     rematches = rematches,
+    trainerDefeated = function(_, trainerNo)
+      return flags["trainer." .. tostring(trainerNo)] == true
+    end,
+    rematchGroupUnlocked = function(_, rematchNo)
+      return flags["rematch-group." .. tostring(rematchNo)] == true
+    end,
     queryRematch = function(_, contact)
       return rematches[contact]
     end,
@@ -243,10 +260,8 @@ local function worldFixture()
         eggCallPending = false,
       }
     end,
-    storyTier = 2,
     weekday = 6,
     timeOfDay = 0,
-    teamsByTier = { [2] = { tier = 2, members = { { species = "custom.pidgeotto", level = 13 } } } },
     player = { x = 5, y = 7 },
   }
 end
@@ -947,7 +962,7 @@ function T.tests.phone_script_operations_validate_route_and_fail_with_context()
       steps = {
         S.phoneSetCall({ contact = S.var("caller"), scriptedCall = 2, callScriptID = 9 }),
         S.phoneRunCall(),
-        S.pokegearQuery({ kind = "rematch_ready", contact = "custom.leader-falkner", result = S.var("ready") }),
+        S.pokegearQuery({ kind = "rematch_trainer", contact = "custom.leader-falkner", result = S.var("tier") }),
         S.pokegearUpdate({ kind = "register_contact", contact = "custom.mom" }),
         S.stop(),
       },
@@ -975,7 +990,8 @@ function T.tests.phone_script_operations_validate_route_and_fail_with_context()
   local record = PokegearAssetSchema.validate(fixtureManifest())
   Assert.notNil(record, "the synthetic contact catalog must validate through the asset schema")
   assert(record ~= nil, "synthetic catalog validated above")
-  local host, _ = openHost(record, worldFixture(), countingAudio())
+  local world = worldFixture()
+  local host = openHost(record, world, countingAudio())
   local variables = {}
   local worldService = {
     getVar = function(_, id)
@@ -1023,17 +1039,17 @@ function T.tests.phone_script_operations_validate_route_and_fail_with_context()
   Assert.equal(
     Runtime.executeNode({
       op = "pokegear_query",
-      kind = "rematch_ready",
+      kind = "rematch_trainer",
       contact = "custom.leader-falkner",
       result = {
         value = "var",
-        id = "ready",
+        id = "tier",
       },
     }, run),
     Runtime.OUTCOME_CONTINUE,
-    "readiness queries resolve synchronously"
+    "rematch queries resolve synchronously"
   )
-  Assert.equal(variables.ready, 0, "an unstaged invitation reads back unready")
+  Assert.equal(variables.tier, 0, "an unstaged invitation answers no trainer")
   Assert.equal(
     Runtime.executeNode({ op = "pokegear_update", kind = "register_contact", contact = "custom.mom" }, run),
     Runtime.OUTCOME_CONTINUE,
@@ -1053,6 +1069,32 @@ function T.tests.phone_script_operations_validate_route_and_fail_with_context()
     "the registered contact reads back registered"
   )
   Assert.equal(variables.mom_seen, 1, "the update committed through the durable owner")
+  -- A staged invitation answers the source trainer tier, and only the
+  -- explicit seeking clear ends it.
+  world.setRematch(world, "custom.leader-falkner", { stage = 1, wins = 2 })
+  Assert.equal(
+    Runtime.executeNode({
+      op = "pokegear_query",
+      kind = "rematch_trainer",
+      contact = "custom.leader-falkner",
+      result = {
+        value = "var",
+        id = "staged_tier",
+      },
+    }, run),
+    Runtime.OUTCOME_CONTINUE,
+    "staged rematch queries resolve synchronously"
+  )
+  Assert.equal(variables.staged_tier, 7, "the staged invitation answers its own unbeaten tier")
+  Assert.equal(
+    Runtime.executeNode({ op = "pokegear_update", kind = "clear_rematch_seeking", contact = "custom.leader-falkner" }, run),
+    Runtime.OUTCOME_CONTINUE,
+    "seeking clears commit synchronously"
+  )
+  local cleared = world.queryRematch(world, "custom.leader-falkner")
+  Assert.equal(cleared.stage, 0, "the clear ends the saved invitation")
+  Assert.equal(cleared.wins, 2, "the clear keeps the accumulated win count")
+
   local updateOk, updateErr =
     pcall(Runtime.executeNode, { op = "pokegear_update", kind = "register_contact", contact = "custom.stranger" }, run)
   Assert.isFalse(updateOk, "unknown contacts never register")
@@ -1591,12 +1633,101 @@ function T.tests.call_text_types_at_the_configured_text_speed()
   controller:dispose()
 end
 
--- Dynamic Mother end-to-end through the controller: outgoing, non-local,
--- rival named+introduced reaches the intro, owes the savings choice with
--- menu-2 geometry, answers via tap, writes the flag, and completes.
--- Frame, labels, and tap routing ride the shared choice projection;
--- static calls never owe a choice (pinned elsewhere).
-function T.tests.dynamic_mother_choice_answers_through_controller_taps()
+-- The phone list and its menus voice their named source tones through the
+-- shared one-shot effect boundary, and only on input that moves or decides:
+-- list steps play the cursor tone and stay silent at the ends, opening the
+-- action menu plays the decide tone, and every TouchscreenListMenu callback
+-- (motion, quit, cancel) voices the gear decide tone.
+function T.tests.phone_list_and_menu_input_voices_the_source_tones()
+  local PhoneController = require("game.hgss.src.pokegear.PhoneController")
+  local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
+  local record = PokegearAssetSchema.validate(fixtureManifest())
+  Assert.notNil(record, "the synthetic contact catalog must validate through the asset schema")
+  assert(record ~= nil, "synthetic catalog validated above")
+  local PokegearState = require("libs.hgss.src.save.PokegearState")
+  local PokegearRandom = require("game.hgss.src.pokegear.PokegearRandom")
+  local state = PokegearState.new({ seed = 101 }, { catalog = record.catalog })
+  for _, key in ipairs({ "custom.mom", "custom.trainer-plain", "custom.leader-falkner" }) do
+    state:registerContact(key)
+  end
+  local audio = countingAudio()
+  local controller = PhoneController.new({
+    state = state,
+    catalog = record.catalog,
+    messages = withUiMessages({ greeting = "custom.greeting" }),
+    world = worldFixture(),
+    audio = audio,
+    random = PokegearRandom.new(101),
+    tooltips = browseTooltips(),
+    menuLabels = browseMenuLabels(),
+  })
+  local function lastPlay()
+    return audio.plays[#audio.plays]
+  end
+  local function view()
+    return assert(controller:status().view, "the phone card publishes its view")
+  end
+
+  controller:updateFixed({ { type = "navigate", direction = "down" } })
+  Assert.deepEqual(audio.plays, { "SEQ_SE_GS_GEARCURSOR" }, "stepping down the list plays the cursor tone")
+  controller:updateFixed({ { type = "navigate", direction = "up" } })
+  Assert.deepEqual(
+    audio.plays,
+    { "SEQ_SE_GS_GEARCURSOR", "SEQ_SE_GS_GEARCURSOR" },
+    "stepping back up the list plays it again"
+  )
+  controller:updateFixed({ { type = "navigate", direction = "up" } })
+  Assert.equal(#audio.plays, 2, "bumping the list end plays nothing")
+  controller:updateFixed({ { type = "confirm" } })
+  Assert.notNil(view().contextMenu, "confirming a row opens its action menu")
+  Assert.equal(lastPlay(), "SEQ_SE_GS_GEARDECIDE", "opening the action menu plays the decide tone")
+  audio.plays = {}
+  controller:updateFixed({ { type = "navigate", direction = "down" } })
+  Assert.equal(lastPlay(), "SEQ_SE_GS_GEARDECIDE", "action-menu motion plays the source callback tone")
+  audio.plays = {}
+  controller:updateFixed({ { type = "navigate", direction = "up" } })
+  Assert.equal(lastPlay(), "SEQ_SE_GS_GEARDECIDE", "every action-menu motion plays the source callback tone")
+  audio.plays = {}
+  controller:updateFixed({ { type = "cancel" } })
+  Assert.equal(lastPlay(), "SEQ_SE_GS_GEARDECIDE", "action-menu cancellation plays the source callback tone")
+  Assert.isNil(view().contextMenu, "action-menu cancellation returns to the list")
+
+  controller:updateFixed({ { type = "confirm" } })
+  controller:updateFixed({ { type = "navigate", direction = "down" } })
+  controller:updateFixed({ { type = "navigate", direction = "down" } })
+  audio.plays = {}
+  controller:updateFixed({ { type = "confirm" } })
+  Assert.equal(lastPlay(), "SEQ_SE_GS_GEARDECIDE", "quitting the action menu plays the source callback tone")
+  Assert.isNil(view().contextMenu, "the action-menu Quit selection returns to the list")
+
+  controller:updateFixed({ { type = "confirm" } })
+  controller:updateFixed({ { type = "navigate", direction = "down" } })
+  controller:updateFixed({ { type = "confirm" } })
+  Assert.deepEqual(view().contextMenu.options, browseMenuLabelsSort(), "choosing Sort opens its submenu")
+  audio.plays = {}
+  controller:updateFixed({ { type = "navigate", direction = "down" } })
+  Assert.equal(lastPlay(), "SEQ_SE_GS_GEARDECIDE", "sort-menu motion plays the source callback tone")
+  for _ = 1, 3 do
+    controller:updateFixed({ { type = "navigate", direction = "down" } })
+  end
+  audio.plays = {}
+  controller:updateFixed({ { type = "confirm" } })
+  Assert.equal(lastPlay(), "SEQ_SE_GS_GEARDECIDE", "quitting the sort menu plays the source callback tone")
+
+  controller:updateFixed({ { type = "confirm" } })
+  Assert.deepEqual(view().contextMenu.options, browseMenuLabelsSort(), "the sort menu reopens on demand")
+  audio.plays = {}
+  controller:updateFixed({ { type = "cancel" } })
+  Assert.equal(lastPlay(), "SEQ_SE_GS_GEARDECIDE", "sort-menu cancellation plays the source callback tone")
+  controller:dispose()
+end
+
+-- Builds the dynamic-Mother outgoing call controller over the synthetic
+-- catalog: a fresh companion state, the native selector facts that reach
+-- the savings offer, the entry resolver, and the recording audio.
+---@param seed integer deterministic companion-stream seed
+---@return table controller, table audio, table written
+local function dynamicMotherCall(seed)
   local PhoneController = require("game.hgss.src.pokegear.PhoneController")
   local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
   local record = PokegearAssetSchema.validate(fixtureManifest())
@@ -1604,7 +1735,7 @@ function T.tests.dynamic_mother_choice_answers_through_controller_taps()
   assert(record ~= nil, "synthetic catalog validated above")
   local PokegearState = require("libs.hgss.src.save.PokegearState")
   local PokegearRandom = require("game.hgss.src.pokegear.PokegearRandom")
-  local state = PokegearState.new({ seed = 11 }, { catalog = record.catalog })
+  local state = PokegearState.new({ seed = seed }, { catalog = record.catalog })
   state:registerContact("custom.mom")
   state:setMom({ balance = 800, purchases = {}, gifts = {} })
   local written = {}
@@ -1629,37 +1760,62 @@ function T.tests.dynamic_mother_choice_answers_through_controller_taps()
   messages.resolveLine = function()
     error("dynamic mother never resolves a static script", 0)
   end
+  local audio = countingAudio()
   local controller = PhoneController.new({
     state = state,
     catalog = record.catalog,
     messages = messages,
     world = world,
-    audio = countingAudio(),
-    random = PokegearRandom.new(11),
-    request = { id = "dyn-mom-1", contact = "custom.mom", direction = "outgoing", kind = "ordinary" },
+    audio = audio,
+    random = PokegearRandom.new(seed),
+    request = { id = "dyn-mom-" .. seed, contact = "custom.mom", direction = "outgoing", kind = "ordinary" },
   })
-  -- Advance to the owed choice: connecting → greeting → message pages →
-  -- program (prompt + waiting) → choice.
+  return controller, audio, written
+end
+
+-- Advances a live conversation to its owed choice menu.
+---@param controller table
+---@return table view the published view, with callMenu when the choice is owed
+local function advanceToChoice(controller)
   for _ = 1, 10 do
     controller:updateFixed({})
     local view = controller:status().view
     if view.callMenu ~= nil then
-      break
+      return view
     end
     controller:updateFixed({ { type = "advance" } })
   end
-  local owed = controller:status().view
+  return controller:status().view
+end
+
+-- Advances the dynamic Mother conversation to its owed savings choice and
+-- returns the published menu frame. The in-call menu is the source
+-- TouchscreenListMenu with the static tooltip callback, so a cursor move
+-- voices the gear decide tone.
+---@param controller table live phone controller
+---@param audio table recording audio boundary
+---@return table frame the owed choice menu frame
+local function owedChoiceFrame(controller, audio)
+  -- Advance to the owed choice: connecting → greeting → message pages →
+  -- program (prompt + waiting) → choice.
+  local owed = advanceToChoice(controller)
   Assert.notNil(owed.callMenu, "dynamic mother owes its choice menu")
   Assert.equal(owed.callMenu.frame.x, 7, "the choice frame carries menu-2 x")
   Assert.equal(owed.callMenu.frame.y, 11, "the choice frame carries menu-2 y")
   Assert.equal(#owed.callMenu.options, 2, "the choice carries two source labels")
-  -- Tap the first (save) label: compute its band center from the frame.
-  local frame = owed.callMenu.frame
-  local x = frame.x * 8 + 4
-  local y = frame.y * 8 + 8 + 8
-  controller:updateFixed({ { type = "pointer_down", pointerId = "touch:9", x = x, y = y } })
-  controller:updateFixed({ { type = "pointer_up", pointerId = "touch:9", x = x, y = y } })
-  Assert.isTrue(written.choice == true, "tapping save writes the native savings flag")
+  audio.plays = {}
+  controller:updateFixed({ { type = "navigate", direction = "down" } })
+  Assert.equal(
+    audio.plays[#audio.plays],
+    "SEQ_SE_GS_GEARDECIDE",
+    "moving the in-call choice cursor voices the gear decide tone"
+  )
+  return owed.callMenu.frame
+end
+
+-- Steps an answered conversation to its terminal result.
+---@param controller table live phone controller
+local function settleAnsweredChoice(controller)
   for _ = 1, 80 do
     if controller:takeResult() ~= nil then
       break
@@ -1667,7 +1823,46 @@ function T.tests.dynamic_mother_choice_answers_through_controller_taps()
     controller:updateFixed({ { type = "advance" } })
   end
   Assert.notNil(controller:takeResult(), "the dynamic choice completes")
-  controller:dispose()
+end
+
+-- Dynamic Mother end-to-end through the controller: outgoing, non-local,
+-- rival named+introduced reaches the intro, owes the savings choice with
+-- menu-2 geometry, and answers from either input path with its own decide
+-- callback tone. Frame, labels, and input routing ride the shared choice
+-- projection; static calls never owe a choice (pinned elsewhere).
+function T.tests.dynamic_mother_choice_answers_through_controller_input()
+  -- The keyboard decides through the confirm key.
+  do
+    local controller, audio, written = dynamicMotherCall(12)
+    owedChoiceFrame(controller, audio)
+    controller:updateFixed({ { type = "confirm" } })
+    Assert.equal(
+      audio.plays[#audio.plays],
+      "SEQ_SE_GS_GEARDECIDE",
+      "confirming an in-call choice voices the gear decide tone"
+    )
+    Assert.isTrue(written.choice == false, "confirming keep writes the native savings flag")
+    settleAnsweredChoice(controller)
+    controller:dispose()
+  end
+  -- A touch answers the pressed label band, computed from the frame.
+  do
+    local controller, audio, written = dynamicMotherCall(11)
+    local frame = owedChoiceFrame(controller, audio)
+    local x = frame.x * 8 + 4
+    local y = frame.y * 8 + 8 + 8
+    audio.plays = {}
+    controller:updateFixed({ { type = "pointer_down", pointerId = "touch:9", x = x, y = y } })
+    controller:updateFixed({ { type = "pointer_up", pointerId = "touch:9", x = x, y = y } })
+    Assert.equal(
+      audio.plays[#audio.plays],
+      "SEQ_SE_GS_GEARDECIDE",
+      "tapping an in-call choice voices the gear decide tone"
+    )
+    Assert.isTrue(written.choice == true, "tapping save writes the native savings flag")
+    settleAnsweredChoice(controller)
+    controller:dispose()
+  end
 end
 
 -- The remaining source menu identities keep their own geometry without
@@ -1847,6 +2042,16 @@ function T.tests.direct_host_player_cancel_stages_the_hangup_and_releases_once()
     local view = (active.controller --[[@as table]]):status().view
     return assert(view.call, "the staged hangup keeps its conversation projection")
   end
+  local function countSelects()
+    local count = 0
+    for _, sequence in ipairs(played) do
+      if sequence == "SEQ_SE_DP_SELECT" then
+        count = count + 1
+      end
+    end
+    return count
+  end
+  local selectsBeforeLastPress = 0
   for _ = 1, 40 do
     local call = activeCall()
     if
@@ -1858,6 +2063,7 @@ function T.tests.direct_host_player_cancel_stages_the_hangup_and_releases_once()
       (call --[[@as table<string, unknown>]]).stage ~= "choice",
       "a static mother call never owes its savings choice"
     )
+    selectsBeforeLastPress = countSelects()
     host:step(handle, { { type = "advance" } })
   end
   Assert.equal(
@@ -1925,17 +2131,13 @@ function T.tests.direct_host_player_cancel_stages_the_hangup_and_releases_once()
     )
   end
   local debug = 0
-  local selects = 0
   for _, sequence in ipairs(played) do
     if sequence == "SEQ_SE_DP_BOX03" then
       debug = debug + 1
     end
-    if sequence == "SEQ_SE_DP_SELECT" then
-      selects = selects + 1
-    end
   end
   Assert.equal(debug, 0, "the staged hangup plays no debug click tone")
-  Assert.equal(selects, 1, "the pre-hangup wait plays the source button tone once")
+  Assert.equal(countSelects(), selectsBeforeLastPress + 1, "the pre-hangup wait plays the source button tone once")
   Assert.equal(hangups, 1, "the settled hangup played its tone exactly once")
   Assert.equal(writes, 0, "the settled hangup repeats no committed effect")
   Assert.deepEqual(host:result(handle), terminal, "the terminal result reads back identically until close")

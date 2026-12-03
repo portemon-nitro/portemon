@@ -136,7 +136,7 @@ end
 ---@return ModelAssetTest.Material
 local function texturedDynamicMaterial()
   local material = dynamicMaterial()
-  material.texture = "assets/generated/maps/textures/base.png"
+  material.texture = "assets/generated/maps/textures/base.g4im"
   material.textureFormat = 3
   material.alphaUsage = { hasZero = true, hasPartial = false, hasOpaque = true }
   return material
@@ -159,11 +159,11 @@ end
 function T.validate_accepts_untextured_variant()
   local material = texturedDynamicMaterial()
   material.variants = {
-    texturedVariant("mg08_r10.1", "assets/generated/maps/textures/v1.png"),
+    texturedVariant("mg08_r10.1", "assets/generated/maps/textures/v1.g4im"),
     { name = "mg08_r10.2" },
     {
       name = "mg08_r10.3",
-      texture = "assets/generated/maps/textures/v3.png",
+      texture = "assets/generated/maps/textures/v3.g4im",
       width = 32,
       height = 32,
       textureFormat = 7,
@@ -215,8 +215,23 @@ end
 
 function T.validate_accepts_a_complete_textured_variant()
   local material = texturedDynamicMaterial()
-  material.variants = { texturedVariant("mg08_r10.1", "assets/generated/maps/textures/v1.png") }
+  material.variants = { texturedVariant("mg08_r10.1", "assets/generated/maps/textures/v1.g4im") }
   local desc = dynamicDescriptor(material)
+  Assert.equal(ModelAsset.validate(desc), desc)
+end
+
+function T.validate_accepts_a_pattern_clip_without_target_tracks()
+  local desc = dynamicDescriptor(dynamicMaterial())
+  desc.animations[1] = {
+    id = "sweet-scent-pattern",
+    name = "pattern",
+    category = "material",
+    kind = "pattern",
+    frameCount = 30,
+    tracks = {},
+    semanticNames = {},
+    compiled = { textureNames = {}, paletteNames = {}, targets = {} },
+  }
   Assert.equal(ModelAsset.validate(desc), desc)
 end
 
@@ -265,7 +280,7 @@ function T.validate_rejects_an_incomplete_textured_variant()
   }
   for _, mutate in ipairs(cases) do
     local material = texturedDynamicMaterial()
-    local variant = texturedVariant("mg08_r10.1", "assets/generated/maps/textures/v1.png")
+    local variant = texturedVariant("mg08_r10.1", "assets/generated/maps/textures/v1.g4im")
     mutate(variant)
     material.variants = { variant }
     throwsCode(ModelAsset.ERROR_INVALID, function()
@@ -303,7 +318,7 @@ function T.validate_rejects_unsupported_bound_texture_formats()
     end)
 
     material = texturedDynamicMaterial()
-    material.variants = { texturedVariant("mg08_r10.1", "assets/generated/maps/textures/v1.png") }
+    material.variants = { texturedVariant("mg08_r10.1", "assets/generated/maps/textures/v1.g4im") }
     material.variants[1].textureFormat = format
     throwsCode(ModelAsset.ERROR_INVALID, function()
       ModelAsset.validate(dynamicDescriptor(material))
@@ -323,7 +338,7 @@ end
 function T.referenced_paths_cover_only_textured_variants()
   local material = texturedDynamicMaterial()
   material.variants = {
-    texturedVariant("mg08_r10.1", "assets/generated/maps/textures/v1.png"),
+    texturedVariant("mg08_r10.1", "assets/generated/maps/textures/v1.g4im"),
     { name = "mg08_r10.2" },
   }
   local desc = dynamicDescriptor(material)
@@ -332,7 +347,7 @@ function T.referenced_paths_cover_only_textured_variants()
   local found = 0
   for _, path in ipairs(paths) do
     Assert.equal("string", type(path))
-    if path == "assets/generated/maps/textures/v1.png" then
+    if path == "assets/generated/maps/textures/v1.g4im" then
       found = found + 1
     end
   end
@@ -341,7 +356,7 @@ end
 
 function T.referenced_paths_accept_materials_without_variants()
   local paths = ModelAsset.referencedPaths(dynamicDescriptor(texturedDynamicMaterial()))
-  Assert.equal(paths[1], "assets/generated/maps/textures/base.png")
+  Assert.equal(paths[1], "assets/generated/maps/textures/base.g4im")
   Assert.equal(#paths, 1)
 end
 
@@ -424,7 +439,7 @@ local function emittedStaticMaterial()
   return {
     id = 0,
     name = "wall",
-    texture = "assets/generated/maps/textures/base.png",
+    texture = "assets/generated/maps/textures/base.g4im",
     textureFormat = 3,
     wrap = { x = "clamp", y = "clamp" },
     flip = { x = false, y = false },

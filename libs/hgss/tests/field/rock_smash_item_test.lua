@@ -16,22 +16,23 @@ local function scripted(...)
   return function()
     drawn = drawn + 1
     return assert(values[drawn], "unexpected extra draw")
-  end,
-    function()
-      return drawn
-    end
+  end, function()
+    return drawn
+  end
 end
 
 local function roll(opts, ...)
   local draw, count = scripted(...)
-  local found = RockSmashItem.roll({
+  local args = {
     odds = opts.odds,
-    items = ITEMS,
     ability = opts.ability,
     followerUsing = opts.followerUsing == true,
     draw = draw,
-  })
-  return found, count()
+  }
+  if not RockSmashItem.hit(args) then
+    return nil, count()
+  end
+  return RockSmashItem.item({ items = ITEMS, ability = opts.ability, draw = draw }), count()
 end
 
 function T.zero_odds_draws_nothing()
@@ -41,7 +42,20 @@ function T.zero_odds_draws_nothing()
 end
 
 function T.hit_roll_below_the_odds_then_the_index_ladder_picks_the_item()
-  local expected = { [0] = "A", [24] = "A", [25] = "B", [44] = "B", [45] = "C", [54] = "C", [55] = "D", [74] = "E", [84] = "F", [94] = "G", [95] = "H", [99] = "H" }
+  local expected = {
+    [0] = "A",
+    [24] = "A",
+    [25] = "B",
+    [44] = "B",
+    [45] = "C",
+    [54] = "C",
+    [55] = "D",
+    [74] = "E",
+    [84] = "F",
+    [94] = "G",
+    [95] = "H",
+    [99] = "H",
+  }
   for index, item in pairs(expected) do
     local found, drawn = roll({ odds = 50 }, 49, index)
     Assert.equal(found, item, "index roll " .. index)
@@ -50,6 +64,14 @@ function T.hit_roll_below_the_odds_then_the_index_ladder_picks_the_item()
   local missed, drawn = roll({ odds = 50 }, 50)
   Assert.isNil(missed)
   Assert.equal(drawn, 1)
+end
+
+function T.item_index_draw_is_a_separate_stage_after_a_successful_hit()
+  local draw, count = scripted(49, 24)
+  Assert.isTrue(RockSmashItem.hit({ odds = 50, ability = nil, followerUsing = false, draw = draw }))
+  Assert.equal(count(), 1, "the hit stage consumes only its chance draw")
+  Assert.equal(RockSmashItem.item({ items = ITEMS, ability = nil, draw = draw }), "A")
+  Assert.equal(count(), 2, "the item index is drawn by the later stage")
 end
 
 function T.ability_and_follower_bonuses_add_five_each_and_cap_at_one_hundred()

@@ -107,8 +107,7 @@ function T.decodes_battle_use_function_for_try_use_item_gating()
   -- Escape-doll shape (battle_bag_menu.c TryUseItem): the battle
   -- use-function byte at offset 11 rides 3 while the field function at
   -- offset 10 stays 0.
-  local member = string.char(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0)
-    .. string.rep("\0", 20)
+  local member = string.char(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0) .. string.rep("\0", 20)
   Assert.equal(#member, 34)
   local decoded = assert(compiler().decodeItemData(member, {
     archive = "item_data",
@@ -447,6 +446,22 @@ function T.pins_the_machine_berry_and_mail_ranges()
   Assert.equal(ItemSources.messageBanks.description, 221)
   Assert.equal(ItemSources.messageBanks.pocket, 226)
   Assert.equal(ItemSources.messageBanks.berry, 251)
+end
+
+-- Rare Candy shape: the level-up flag with the source friendship bands.
+-- The deferred record carries the bands and no mood.
+function T.level_up_items_carry_their_friendship_bands()
+  local candy = catalogBytes(0, true, { 0, 0x04, 0, 0, 0, 0, 0x0E }, { 0, 0, 0, 0, 0, 0, 0, 0, 5, 3, 2 })
+  local catalog = assert(compiler().compileCatalog(stubCatalogRom({ [50] = candy }), { versionId = "heartgold" }))
+  local record = assert(catalog.items.RARE_CANDY, "RARE_CANDY must compile")
+  Assert.deepEqual(record.partyUse, {
+    kind = "deferred",
+    reason = "level_up",
+    friendship = { lo = 5, med = 3, hi = 2 },
+  })
+  local bare = catalogBytes(0, true, { 0, 0x04, 0, 0, 0, 0, 0 }, nil)
+  local plain = assert(compiler().compileCatalog(stubCatalogRom({ [50] = bare }), { versionId = "heartgold" }))
+  Assert.deepEqual(plain.items.RARE_CANDY.partyUse, { kind = "deferred", reason = "level_up" })
 end
 
 function T.battle_only_items_carry_their_decoded_battle_use()

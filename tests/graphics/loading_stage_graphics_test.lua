@@ -4,11 +4,13 @@
 -- stage with no selection. The scene paints every pixel of the drawable and
 -- keeps animating; no outlined card or generic headline is ever composed.
 
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local Assert = require("tests.support.Assert")
 local GraphicsSmoke = require("tests.support.GraphicsSmoke")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local Presentation = require("libs.hgss.src.ui.HgssLoadingPresentation")
 local SourceTick = require("libs.hgss.src.field.SourceTick")
+local WalkingPoolFixture = require("tests.support.WalkingPoolFixture")
 
 local WIDTH, HEIGHT = 480, 360
 
@@ -114,30 +116,30 @@ local function startupTransparentAtlas(frameWidth, frameHeight)
       end
     end
   end
-  return PngWriter.encode(width, frameHeight, table.concat(parts))
+  return RasterEncoder.encode(width, frameHeight, table.concat(parts))
 end
 
-local function startupPairCacheFs(_, versionId)
+local function startupPairCacheFs(versionId)
   local heroes = {
     ethan = {
-      atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.png",
+      atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.g4im",
       visual = startupPairVisual(16, 24),
     },
     lyra = {
-      atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.png",
+      atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.g4im",
       visual = startupPairVisual(16, 24),
     },
   }
   local followers = {}
   local files = {}
   for _, path in ipairs({
-    "assets/generated/startup/loader/subjects/heroes/ethan.png",
-    "assets/generated/startup/loader/subjects/heroes/lyra.png",
+    "assets/generated/startup/loader/subjects/heroes/ethan.g4im",
+    "assets/generated/startup/loader/subjects/heroes/lyra.g4im",
   }) do
     files[path] = startupTransparentAtlas(16, 24)
   end
-  for _, speciesId in ipairs({ 1, 4, 7, 152, 155, 158, 252, 255, 258, 387, 390, 393, 133, 25, 143, 183 }) do
-    local path = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".png"
+  for _, speciesId in ipairs(WalkingPoolFixture.followerSpeciesIds()) do
+    local path = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".g4im"
     followers[tostring(speciesId)] = { atlasPath = path, visual = startupPairVisual(12, 20) }
     files[path] = startupTransparentAtlas(12, 20)
   end
@@ -155,8 +157,15 @@ local function startupPairCacheFs(_, versionId)
     exists = function()
       return true
     end,
-    read = function(_, path)
-      return assert(files[path], "unexpected generated read " .. tostring(path))
+    resolveAsset = function(_, path)
+      return {
+        path = path,
+        size = #assert(files[path], "unexpected generated read " .. tostring(path)),
+        physicalPath = "__package/" .. path,
+      }
+    end,
+    readData = function(_, path)
+      return assert(love.data.newByteData(assert(files[path], "unexpected generated read " .. tostring(path))))
     end,
   }
 end
@@ -189,23 +198,17 @@ function T.startup_pair_paints_transparent_sprites_over_the_live_stage(scope)
   })
   local pre = renderStage(scope, presentation)
   Assert.isTrue(
-    presentation:adoptGeneratedAssets(startupPairCacheFs(5, "heartgold")),
+    presentation:adoptGeneratedAssets(startupPairCacheFs("heartgold")),
     "the chosen pair adopts its two transparent atlases"
   )
   local post = renderStage(scope, presentation)
   local total = WIDTH * HEIGHT * 4
   local changed = startupDiffBytes(pre:getString(), post:getString())
   Assert.isTrue(changed > 0, "the adopted pair is visible over the live stage")
-  Assert.isTrue(
-    changed < total * 0.05,
-    "transparent sprite margins leave the live stage visible around the pair"
-  )
+  Assert.isTrue(changed < total * 0.05, "transparent sprite margins leave the live stage visible around the pair")
   presentation:update(1 / 30)
   local advanced = renderStage(scope, presentation)
-  Assert.isTrue(
-    advanced:getString() ~= post:getString(),
-    "the adopted stage keeps animating through source walk ticks"
-  )
+  Assert.isTrue(advanced:getString() ~= post:getString(), "the adopted stage keeps animating through source walk ticks")
   Assert.isTrue(cornerAlpha(advanced) > 0, "the adopted stage still covers the full drawable")
 end
 
@@ -240,16 +243,13 @@ function T.startup_stage_opens_on_a_random_line_and_stays_animated(scope)
     "the opening flavor line follows the injected random stream"
   )
   Assert.isTrue(
-    first:adoptGeneratedAssets(startupPairCacheFs(5, "heartgold")),
+    first:adoptGeneratedAssets(startupPairCacheFs("heartgold")),
     "the chosen pair adopts its two transparent atlases"
   )
   local adopted = renderStage(scope, first)
   first:update(1 / 60)
   local moved = renderStage(scope, first)
-  Assert.isTrue(
-    moved:getString() ~= adopted:getString(),
-    "the scenery keeps moving behind the adopted pair"
-  )
+  Assert.isTrue(moved:getString() ~= adopted:getString(), "the scenery keeps moving behind the adopted pair")
 end
 
 function T.walking_pair_keeps_source_cadence_with_lift(scope)
@@ -268,7 +268,7 @@ function T.walking_pair_keeps_source_cadence_with_lift(scope)
     end,
   })
   Assert.isTrue(
-    presentation:adoptGeneratedAssets(startupPairCacheFs(5, "heartgold")),
+    presentation:adoptGeneratedAssets(startupPairCacheFs("heartgold")),
     "the chosen pair adopts its two transparent atlases"
   )
   local heroFrameWidth, followerFrameWidth = 16, 12
@@ -428,7 +428,7 @@ function T.tall_flavor_caption_sits_beside_pair_with_readable_type(scope)
       })
       presentations[#presentations + 1] = presentation
       Assert.isTrue(
-        presentation:adoptGeneratedAssets(startupPairCacheFs(5, "heartgold")),
+        presentation:adoptGeneratedAssets(startupPairCacheFs("heartgold")),
         "the chosen pair adopts its two transparent atlases"
       )
       checkCaption(
@@ -450,7 +450,7 @@ function T.tall_flavor_caption_sits_beside_pair_with_readable_type(scope)
   })
   presentations[#presentations + 1] = resized
   Assert.isTrue(
-    resized:adoptGeneratedAssets(startupPairCacheFs(5, "heartgold")),
+    resized:adoptGeneratedAssets(startupPairCacheFs("heartgold")),
     "the chosen pair adopts its two transparent atlases"
   )
   resized:resize(360, 640)
@@ -474,7 +474,7 @@ function T.decorative_stage_prints_only_flavor_without_progress_copy(scope)
     end,
   })
   Assert.isTrue(
-    presentation:adoptGeneratedAssets(startupPairCacheFs(5, "heartgold")),
+    presentation:adoptGeneratedAssets(startupPairCacheFs("heartgold")),
     "the chosen pair adopts its two transparent atlases"
   )
   local function renderedLinesAndPixels(status)
@@ -530,11 +530,40 @@ function T.decorative_stage_prints_only_flavor_without_progress_copy(scope)
   Assert.isTrue(stringPixels == plainPixels, "a passed string status never paints progress pixels")
 end
 
-function T.startup_handoff_enters_warm_at_once_and_keeps_the_cold_beat(scope)
+function T.startup_handoff_enters_ready_movie_without_import_dwell(scope)
   local StartupTitleState = require("app.src.launcher.StartupTitleState")
+  local LauncherLoadingPresentation = require("app.src.launcher.LauncherLoadingPresentation")
+  local LauncherRenderer = require("app.src.launcher.LauncherRenderer")
   local Movie = require("libs.hgss.src.presentation.HgssOpeningMovie")
+  local TitleScene = require("libs.hgss.src.presentation.HgssTitleScene")
   local staged = {}
   local savedNew, savedScenes = Movie.new, Movie.loadValidatedScenes
+  -- This scenario owns the loading/movie handoff, not title asset decoding: the
+  -- title build realizes on its first advance while the staged opening keeps
+  -- the loader beat under test independent of title preparation.
+  local savedTitleBegin = TitleScene.begin
+  TitleScene.begin = function()
+    local ready = false
+    return {
+      isReady = function()
+        return ready
+      end,
+      advance = function()
+        ready = true
+        return 1
+      end,
+      takeResult = function()
+        return {
+          bundle = { crySpeciesId = 25 },
+          resize = function() end,
+          updateFixed = function() end,
+          draw = function() end,
+          dispose = function() end,
+        }
+      end,
+      release = function() end,
+    }
+  end
   Movie.loadValidatedScenes = function()
     local scenes = {}
     for sceneNumber = 1, 5 do
@@ -580,30 +609,47 @@ function T.startup_handoff_enters_warm_at_once_and_keeps_the_cold_beat(scope)
       return false, nil
     end,
   }
-  local menu = {
-    draw = function() end,
-    dispose = function() end,
-  }
-  local function build(initialImport)
-    local presentation = Presentation.new({
+  local renderer = LauncherRenderer.new()
+  scope:own({
+    release = function()
+      renderer:dispose()
+    end,
+  })
+  local function build()
+    local presentation = LauncherLoadingPresentation.new({
+      renderer = renderer,
       versionId = "heartgold",
+      label = "HeartGold",
       width = WIDTH,
       height = HEIGHT,
-      pairIndex = 5,
-      random = function()
-        return 0.25
+      onCancel = function() end,
+    })
+    local AssetPreparationQueue = require("libs.hgss.src.presentation.AssetPreparationQueue")
+    local ResidentAssetCache = require("libs.hgss.src.field.ResidentAssetCache")
+    local view = GeneratedCacheFixture.resident("heartgold")
+    local cacheFs = view.reader
+    local decoded = ResidentAssetCache.new({
+      idleByteLimit = 64 * 1024 * 1024,
+      release = function(value)
+        value:release()
       end,
     })
-    Assert.isTrue(
-      presentation:adoptGeneratedAssets(startupPairCacheFs(5, "heartgold")),
-      "the chosen pair adopts its two transparent atlases"
-    )
-    local state = StartupTitleState.new({
+    local queue = AssetPreparationQueue.new(cacheFs, { decoded = decoded })
+    scope:own({
+      release = function()
+        queue:release()
+        decoded:clear()
+        GeneratedCacheFixture.close(view)
+      end,
+    })
+    return StartupTitleState.new({
       versionId = "heartgold",
       epoch = 7,
+      cacheFs = cacheFs,
+      assetRuntime = { cacheFs = cacheFs, decoded = decoded, preparationQueue = queue },
       derivedAssets = host,
       stageMenu = function()
-        return menu
+        return { draw = function() end, dispose = function() end }
       end,
       onFinished = function() end,
       isCurrent = function()
@@ -611,7 +657,6 @@ function T.startup_handoff_enters_warm_at_once_and_keeps_the_cold_beat(scope)
       end,
       width = WIDTH,
       height = HEIGHT,
-      initialImport = initialImport,
       loading = presentation,
       audio = {
         openingReady = function()
@@ -619,34 +664,16 @@ function T.startup_handoff_enters_warm_at_once_and_keeps_the_cold_beat(scope)
         end,
       },
     })
-    return state
   end
-  local function renderFrame(state, lines)
-    local originalPrint, originalPrintf = love.graphics.print, love.graphics.printf
-    local pixels
-    local ok, err = xpcall(function()
-      love.graphics.print = function(value, ...)
-        lines[#lines + 1] = tostring(value)
-        return originalPrint(value, ...)
-      end
-      love.graphics.printf = function(value, ...)
-        lines[#lines + 1] = tostring(value)
-        return originalPrintf(value, ...)
-      end
-      local canvas = scope:own(love.graphics.newCanvas(WIDTH, HEIGHT))
-      love.graphics.push("all")
-      love.graphics.setCanvas(canvas)
-      love.graphics.clear(0, 0, 0, 0)
-      state:draw()
-      love.graphics.setCanvas()
-      love.graphics.pop()
-      pixels = scope:own(canvas:newImageData()):getString()
-    end, debug.traceback)
-    love.graphics.print, love.graphics.printf = originalPrint, originalPrintf
-    if not ok then
-      error(err, 0)
-    end
-    return pixels
+  local function renderFrame(state)
+    local canvas = scope:own(love.graphics.newCanvas(WIDTH, HEIGHT))
+    love.graphics.push("all")
+    love.graphics.setCanvas(canvas)
+    love.graphics.clear(0, 0, 0, 0)
+    state:draw()
+    love.graphics.setCanvas()
+    love.graphics.pop()
+    return scope:own(canvas:newImageData()):getString()
   end
   local blankCanvas = scope:own(love.graphics.newCanvas(WIDTH, HEIGHT))
   love.graphics.push("all")
@@ -656,70 +683,26 @@ function T.startup_handoff_enters_warm_at_once_and_keeps_the_cold_beat(scope)
   love.graphics.pop()
   local blank = scope:own(blankCanvas:newImageData()):getString()
   local ok, err = xpcall(function()
-    -- Warm: the adopted pair hands off on the next eligible update with no
-    -- loader beat.
-    local warm = build(nil)
-    warm:update(SourceTick.DT)
-    Assert.equal(#staged, 1, "the warm entry stages the movie behind the loader")
-    warm:update(SourceTick.DT)
-    Assert.equal(warm.phase, "movie", "the warm entry starts the staged movie without a loader beat")
+    local state = build()
+    local loaderPixels = renderFrame(state)
+    Assert.isTrue(loaderPixels ~= blank, "the neutral loader paints before source work completes")
+    state:update(SourceTick.DT)
+    Assert.equal(#staged, 1, "the ready opening stages behind the transferred loader")
+    state:update(SourceTick.DT)
+    Assert.equal(state.phase, "movie", "readiness starts the movie without an import dwell")
     for _ = 1, 2 do
-      warm:update(SourceTick.DT)
+      state:update(SourceTick.DT)
     end
-    local warmLines = {}
-    local warmPixels = renderFrame(warm, warmLines)
+    local moviePixels = renderFrame(state)
     Assert.isTrue(staged[1].draws >= 1, "the entered movie paints its first frame")
-    Assert.isTrue(warmPixels ~= blank, "the transition frame is playable pixels, never an empty stage")
-    warm:dispose()
-    Assert.equal(staged[1].disposed, 1, "leaving releases the staged movie exactly once")
-    -- Cold: a genuinely new import keeps one bounded beat so its freshly
-    -- adopted art stays visible before the same handoff.
-    local state = build(true)
-    local hold = {}
-    for _ = 1, 16 do
-      state:update(SourceTick.DT)
-      local lines = {}
-      hold[#hold + 1] = { bytes = renderFrame(state, lines), lines = lines }
-    end
-    Assert.equal(state.phase, "loading", "the adopted pair stays visible for its beat before the first movie frame")
-    Assert.equal(#staged, 2, "the movie is staged behind the loader while it holds its beat")
-    Assert.equal(staged[2].ticks, 0, "the staged movie holds its source clock at zero during the beat")
-    Assert.equal(staged[2].draws, 0, "no movie frame draws before the handoff")
-    for index, frame in ipairs(hold) do
-      Assert.isTrue(frame.bytes ~= blank, "beat frame " .. index .. " paints the loader, never an empty stage")
-      if index > 1 then
-        Assert.isTrue(
-          frame.bytes ~= hold[index - 1].bytes,
-          "beat frame " .. index .. " keeps animating behind the adopted pair"
-        )
-      end
-      Assert.equal(#frame.lines, 1, "beat frame " .. index .. " prints only its flavor caption")
-      for _, leak in ipairs({ "Preparing", "Waiting", "Loading your game" }) do
-        Assert.isTrue(
-          frame.lines[1]:find(leak, 1, true) == nil,
-          "the holding loader never prints internal copy, found: " .. leak
-        )
-      end
-    end
-    local guard = 0
-    while state.phase ~= "movie" and guard < 50 do
-      state:update(SourceTick.DT)
-      guard = guard + 1
-    end
-    Assert.equal(state.phase, "movie", "the beat hands off to the opening movie")
-    for _ = 1, 2 do
-      state:update(SourceTick.DT)
-    end
-    local firstLines = {}
-    local first = renderFrame(state, firstLines)
-    Assert.isTrue(staged[2].draws >= 1, "the first playable source frame draws at the transition")
-    Assert.isTrue(first ~= blank, "the transition frame is playable pixels, never an empty stage")
-    Assert.isTrue(first ~= hold[#hold].bytes, "the transition swaps directly to movie pixels")
+    Assert.isTrue(moviePixels ~= blank, "the transition frame is playable pixels")
+    Assert.isTrue(moviePixels ~= loaderPixels, "the transition swaps directly from loader to movie")
     state:dispose()
-    Assert.equal(staged[2].disposed, 1, "leaving releases the staged movie exactly once")
+    Assert.equal(staged[1].disposed, 1, "leaving releases the staged movie exactly once")
   end, debug.traceback)
   Movie.new = savedNew
   Movie.loadValidatedScenes = savedScenes
+  TitleScene.begin = savedTitleBegin
   if not ok then
     error(err, 0)
   end
@@ -728,220 +711,18 @@ end
 -- The boot wait paints its animated themed stage from the very first frame,
 -- before the boot-source gate answers: two draws around one update already
 -- differ, and no plaintext preparing headline is ever the first frame.
-function T.boot_wait_paints_the_animated_stage_before_the_gate_answers(scope)
-  local CachePreparationState = require("app.src.launcher.CachePreparationState")
-  local script = { calls = 0 }
-  local service = {}
-  function service:bootSourceStatus(_)
-    script.calls = script.calls + 1
-    return "source-required", { code = "ROM_SOURCE_REQUIRED" }
-  end
-  -- Selected-pair demand seam: the blocked wait requests its pair early
-  -- while the matching-ROM remedy stays visible; the demand never
-  -- transfers, and adoption still waits for admission below.
-  function service:request(_, selector)
-    if type(selector) == "table" and selector.requestKind == "startup-walker" then
-      script.pairDemands = (script.pairDemands or 0) + 1
-      return "walker-request"
-    end
-    return nil
-  end
-  function service:observe()
-    return false, nil
-  end
-  local fired = 0
-  local state = CachePreparationState.new({
-    kind = "boot-source",
-    epoch = 7,
-    service = service,
-    versionId = "soulsilver",
-    pairIndex = 5,
-    isCurrent = function()
-      return true
-    end,
-    onReady = function()
-      fired = fired + 1
-    end,
-    onCancel = function() end,
-  })
-  local rendered = {}
-  local lg = love.graphics
-  local savedPrint, savedPrintf = lg.print, lg.printf
-  lg.print = function(value, ...)
-    rendered[#rendered + 1] = tostring(value)
-    return savedPrint(value, ...)
-  end
-  lg.printf = function(value, ...)
-    rendered[#rendered + 1] = tostring(value)
-    return savedPrintf(value, ...)
-  end
-  local first, second
-  local ok, err = xpcall(function()
-    local function render()
-      local canvas = scope:own(love.graphics.newCanvas(WIDTH, HEIGHT))
-      love.graphics.push("all")
-      love.graphics.setCanvas(canvas)
-      love.graphics.clear(0, 0, 0, 0)
-      state:draw()
-      love.graphics.setCanvas()
-      love.graphics.pop()
-      return scope:own(canvas:newImageData()):getString()
-    end
-    -- The first visible frame precedes every controller reply.
-    first = render()
-    Assert.equal(script.calls, 0, "the first draw never waits on the boot-source gate")
-    state:update(0.5)
-    second = render()
-  end, debug.traceback)
-  lg.print, lg.printf = savedPrint, savedPrintf
-  state:dispose()
-  if not ok then
-    error(err, 0)
-  end
-  Assert.equal(fired, 0, "a blocked gate never transfers")
-  Assert.isTrue(first ~= second, "the boot stage animates instead of sitting on static text")
-  local copy = table.concat(rendered, "\n")
-  Assert.isTrue(
-    copy:find("Preparing", 1, true) == nil,
-    "no plaintext preparing headline is the first frame, got: " .. copy
-  )
-end
-
-function T.warm_admitted_wait_draws_no_remedy_copy_while_the_pair_is_pending(scope)
-  local CachePreparationState = require("app.src.launcher.CachePreparationState")
-  local service = {}
-  function service:bootSourceStatus(_)
-    return "ready", nil
-  end
-  function service:request(_, _)
-    return "walker-request"
-  end
-  function service:observe(_, _)
-    return false, nil
-  end
-  local state = CachePreparationState.new({
-    kind = "boot-source",
-    epoch = 7,
-    service = service,
-    versionId = "heartgold",
-    pairIndex = 5,
-    isCurrent = function()
-      return true
-    end,
-    onReady = function() end,
-    onCancel = function() end,
-  })
-  local rendered = {}
-  local lg = love.graphics
-  local savedPrint, savedPrintf = lg.print, lg.printf
-  lg.print = function(value, ...)
-    rendered[#rendered + 1] = tostring(value)
-    return savedPrint(value, ...)
-  end
-  lg.printf = function(value, ...)
-    rendered[#rendered + 1] = tostring(value)
-    return savedPrintf(value, ...)
-  end
-  local first, second
-  local ok, err = xpcall(function()
-    local function render()
-      local canvas = scope:own(love.graphics.newCanvas(WIDTH, HEIGHT))
-      love.graphics.push("all")
-      love.graphics.setCanvas(canvas)
-      love.graphics.clear(0, 0, 0, 0)
-      state:draw()
-      love.graphics.setCanvas()
-      love.graphics.pop()
-      return scope:own(canvas:newImageData()):getString()
-    end
-    first = render()
-    state:update(0.5)
-    second = render()
-  end, debug.traceback)
-  lg.print, lg.printf = savedPrint, savedPrintf
-  state:dispose()
-  if not ok then
-    error(err, 0)
-  end
-  Assert.isTrue(first ~= second, "the admitted stage keeps animating while the pair is pending")
-  local copy = table.concat(rendered, "\n")
-  for _, leak in ipairs({ "Preparing", "Waiting", "Loading your game", "%" }) do
-    Assert.isTrue(
-      copy:find(leak, 1, true) == nil,
-      "ordinary transitional frames carry no internal copy, found: " .. leak .. " in: " .. copy
-    )
-  end
-end
-
-function T.blocked_wait_keeps_the_matching_rom_remedy_visible(scope)
-  local CachePreparationState = require("app.src.launcher.CachePreparationState")
-  local service = {}
-  function service:bootSourceStatus(_)
-    return "source-required", { code = "ROM_SOURCE_REQUIRED" }
-  end
-  local state = CachePreparationState.new({
-    kind = "boot-source",
-    epoch = 7,
-    service = service,
-    versionId = "soulsilver",
-    pairIndex = 5,
-    isCurrent = function()
-      return true
-    end,
-    onReady = function() end,
-    onCancel = function() end,
-  })
-  local rendered = {}
-  local lg = love.graphics
-  local savedPrint, savedPrintf = lg.print, lg.printf
-  lg.print = function(value, ...)
-    rendered[#rendered + 1] = tostring(value)
-    return savedPrint(value, ...)
-  end
-  lg.printf = function(value, ...)
-    rendered[#rendered + 1] = tostring(value)
-    return savedPrintf(value, ...)
-  end
-  local pixels
-  local ok, err = xpcall(function()
-    state:update(0.016)
-    local canvas = scope:own(love.graphics.newCanvas(WIDTH, HEIGHT))
-    love.graphics.push("all")
-    love.graphics.setCanvas(canvas)
-    love.graphics.clear(0, 0, 0, 0)
-    state:draw()
-    love.graphics.setCanvas()
-    love.graphics.pop()
-    pixels = scope:own(canvas:newImageData()):getString()
-  end, debug.traceback)
-  lg.print, lg.printf = savedPrint, savedPrintf
-  state:dispose()
-  if not ok then
-    error(err, 0)
-  end
-  local copy = table.concat(rendered, "\n"):lower()
-  Assert.isTrue(
-    copy:find("matching", 1, true) ~= nil,
-    "the blocked wait names its matching-ROM remedy, got: " .. table.concat(rendered, "\n")
-  )
-  Assert.isTrue(
-    copy:find("drop", 1, true) ~= nil,
-    "the blocked wait tells the player how to supply the file, got: " .. table.concat(rendered, "\n")
-  )
-  Assert.isTrue(pixels ~= nil, "the blocked wait still paints its animated stage")
-end
-
 function T.failed_pair_adoption_releases_staged_art_without_half_published_sprites(scope)
-  local good = startupPairCacheFs(5, "heartgold")
-  local followerPath = "assets/generated/startup/loader/subjects/followers/155.png"
+  local good = startupPairCacheFs("heartgold")
+  local followerPath = "assets/generated/startup/loader/subjects/followers/155.g4im"
   local bad = {
     loadLua = good.loadLua,
     exists = good.exists,
-    read = function(_, path)
+    resolveAsset = good.resolveAsset,
+    readData = function(_, path)
       if path == followerPath then
         return nil
       end
-      return good.read(_, path)
+      return good.readData(_, path)
     end,
   }
   local presentation = Presentation.new({
@@ -987,7 +768,7 @@ function T.failed_pair_adoption_releases_staged_art_without_half_published_sprit
   Assert.notNil(presentation.follower, "the retried adoption publishes the follower")
 end
 
-function T.walker_phase_survives_adoption_and_resize_across_all_choices(scope)
+function T.walker_phase_survives_adoption_and_resize_at_the_pool_edges(scope)
   local presentation = Presentation.new({
     versionId = "heartgold",
     width = WIDTH,
@@ -1004,7 +785,7 @@ function T.walker_phase_survives_adoption_and_resize_across_all_choices(scope)
   })
   presentation.elapsed = 0.05
   Assert.isTrue(
-    presentation:adoptGeneratedAssets(startupPairCacheFs(5, "heartgold")),
+    presentation:adoptGeneratedAssets(startupPairCacheFs("heartgold")),
     "the chosen pair adopts its two transparent atlases"
   )
   local heroBefore = presentation:_frameIndex("hero")
@@ -1025,7 +806,11 @@ function T.walker_phase_survives_adoption_and_resize_across_all_choices(scope)
   love.graphics.setCanvas()
   love.graphics.pop()
   local shared = scope:own(love.graphics.newCanvas(WIDTH, HEIGHT))
-  for pairIndex = 1, 32 do
+  -- The pool's hero boundary and both ends: drawing depends only on the
+  -- adopted atlas geometry, so the whole pool is not re-drawn here. Every
+  -- pair resolves through the compiled catalog in the ROM layer.
+  local pairCount = Presentation.walkerPairCount()
+  for _, pairIndex in ipairs({ 1, pairCount / 2, pairCount / 2 + 1, pairCount }) do
     local choice = Presentation.new({
       versionId = "heartgold",
       width = WIDTH,
@@ -1036,7 +821,7 @@ function T.walker_phase_survives_adoption_and_resize_across_all_choices(scope)
       end,
     })
     Assert.isTrue(
-      choice:adoptGeneratedAssets(startupPairCacheFs(pairIndex, "heartgold")),
+      choice:adoptGeneratedAssets(startupPairCacheFs("heartgold")),
       "walker choice " .. pairIndex .. " adopts its two transparent atlases"
     )
     love.graphics.push("all")
@@ -1052,24 +837,24 @@ end
 local function sizedPairCacheFs(followerWidth, versionId)
   local heroes = {
     ethan = {
-      atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.png",
+      atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.g4im",
       visual = startupPairVisual(16, 24),
     },
     lyra = {
-      atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.png",
+      atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.g4im",
       visual = startupPairVisual(16, 24),
     },
   }
   local followers = {}
   local files = {}
   for _, path in ipairs({
-    "assets/generated/startup/loader/subjects/heroes/ethan.png",
-    "assets/generated/startup/loader/subjects/heroes/lyra.png",
+    "assets/generated/startup/loader/subjects/heroes/ethan.g4im",
+    "assets/generated/startup/loader/subjects/heroes/lyra.g4im",
   }) do
     files[path] = startupTransparentAtlas(16, 24)
   end
-  for _, speciesId in ipairs({ 1, 4, 7, 152, 155, 158, 252, 255, 258, 387, 390, 393, 133, 25, 143, 183 }) do
-    local path = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".png"
+  for _, speciesId in ipairs(WalkingPoolFixture.followerSpeciesIds()) do
+    local path = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".g4im"
     followers[tostring(speciesId)] = { atlasPath = path, visual = startupPairVisual(followerWidth, 20) }
     files[path] = startupTransparentAtlas(followerWidth, 20)
   end
@@ -1087,8 +872,15 @@ local function sizedPairCacheFs(followerWidth, versionId)
     exists = function()
       return true
     end,
-    read = function(_, path)
-      return assert(files[path], "unexpected generated read " .. tostring(path))
+    resolveAsset = function(_, path)
+      return {
+        path = path,
+        size = #assert(files[path], "unexpected generated read " .. tostring(path)),
+        physicalPath = "__package/" .. path,
+      }
+    end,
+    readData = function(_, path)
+      return assert(love.data.newByteData(assert(files[path], "unexpected generated read " .. tostring(path))))
     end,
   }
 end

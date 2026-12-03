@@ -63,28 +63,24 @@ end
 local function finalizedCandidate()
   local eventState = FieldEventState.new()
   eventState:setFlag(flags.FLAG_UNK_960)
-  local playerData = assert(
-    PlayerData.validate(
-      {
-        profile = {
-          name = "GOLD",
-          gender = 0,
-          trainerId = 1234,
-          money = 3000,
-          badges = {},
-          nationalDex = false,
-          runningShoes = false,
-          runningShoesLock = false,
-          rivalName = "Silver",
-        },
-        options = PlayerData.defaultOptions(),
-      },
-      {
-        charmap = { G = 1, O = 2, L = 3, D = 4, S = 5, i = 6, l = 7, v = 8, e = 9, r = 10 },
-        frameIndexes = { [0] = true },
-      }
-    )
-  )
+  local playerData = assert(PlayerData.validate({
+    profile = {
+      name = "GOLD",
+      gender = 0,
+      trainerId = 1234,
+      money = 3000,
+      coins = 0,
+      badges = {},
+      nationalDex = false,
+      runningShoes = false,
+      runningShoesLock = false,
+      rivalName = "Silver",
+    },
+    options = PlayerData.defaultOptions(),
+  }, {
+    charmap = { G = 1, O = 2, L = 3, D = 4, S = 5, i = 6, l = 7, v = 8, e = 9, r = 10 },
+    frameIndexes = { [0] = true },
+  }))
   return {
     saveId = "save-00000001",
     versionId = "heartgold",
@@ -109,7 +105,7 @@ local function deepCopy(value)
   return copy
 end
 
-function T.applying_startup_flags_preserves_finalized_player_and_fast_options()
+function T.applying_startup_flags_preserves_finalized_player_and_new_game_text_speed()
   local NewGameInitialization = require("game.hgss.src.newgame.NewGameInitialization")
   local candidate = finalizedCandidate()
   local playerDataBefore = deepCopy(candidate.playerData)
@@ -127,7 +123,7 @@ function T.applying_startup_flags_preserves_finalized_player_and_fast_options()
 
   Assert.deepEqual(result.playerData, playerDataBefore)
   Assert.deepEqual(result.options, optionsBefore)
-  Assert.equal(result.playerData.options.textSpeed, "fastest")
+  Assert.equal(result.playerData.options.textSpeed, "fast")
   Assert.isTrue(result.worldState:isFlagSet(flags.FLAG_UNK_960), "the opening flag must survive startup initialization")
   Assert.isTrue(result.worldState:isFlagSet(flags.FLAG_HIDE_PLAYERS_ROOM_BRONZE_TROPHY))
   Assert.isTrue(result.worldState:isFlagSet(flags.FLAG_HIDE_PLAYERS_ROOM_SILVER_TROPHY))
@@ -307,23 +303,17 @@ function T.lottery_persists_through_world_capture_and_game_save()
   Assert.equal(restored:getVar(vars.VAR_LOTO_NUMBER_HI), 0)
 end
 
--- The generated initial-location accessor reads the published artifact
--- through the same trust boundary as apply. The cache stub below is
--- restored on every path, including assertion failure.
+-- The generated initial-location accessor reads the published artifact from
+-- the selected epoch's installed generated view, through the same trust
+-- boundary as apply.
 local function withInitialLocationArtifact(artifactOrNil, fn)
-  local CacheFs = require("libs.storage.src.CacheFs")
   local NewGameInitCache = require("libs.assets.src.newgame.NewGameInitCache")
-  local originalForVersion = CacheFs.forVersion
-  rawset(CacheFs, "forVersion", function(_)
-    local cacheFs = {}
-    function cacheFs.loadLua(_, path)
-      Assert.equal(path, NewGameInitCache.path())
-      return artifactOrNil
-    end
-    return cacheFs
-  end)
-  local ok, err = pcall(fn)
-  rawset(CacheFs, "forVersion", originalForVersion)
+  local cacheFs = {}
+  function cacheFs.loadLua(_, path)
+    Assert.equal(path, NewGameInitCache.path())
+    return artifactOrNil
+  end
+  local ok, err = pcall(fn, cacheFs)
   if not ok then
     error(err, 0)
   end
@@ -332,20 +322,20 @@ end
 function T.initial_location_returns_the_generated_record()
   local NewGameInitialization = require("game.hgss.src.newgame.NewGameInitialization")
   Assert.notNil(NewGameInitialization.initialLocation, "the game owns a generated initial-location accessor")
-  withInitialLocationArtifact(v3Artifact(), function()
-    Assert.deepEqual(NewGameInitialization.initialLocation("heartgold"), initialLocation())
+  withInitialLocationArtifact(v3Artifact(), function(cacheFs)
+    Assert.deepEqual(NewGameInitialization.initialLocation(cacheFs), initialLocation())
   end)
 end
 
 function T.initial_location_returns_a_defensive_copy()
   local NewGameInitialization = require("game.hgss.src.newgame.NewGameInitialization")
   Assert.notNil(NewGameInitialization.initialLocation, "the game owns a generated initial-location accessor")
-  withInitialLocationArtifact(v3Artifact(), function()
-    local first = NewGameInitialization.initialLocation("heartgold")
+  withInitialLocationArtifact(v3Artifact(), function(cacheFs)
+    local first = NewGameInitialization.initialLocation(cacheFs)
     first.fieldX = 999
     first.facing = "north"
     first.mapSymbol = "MAP_FAKE"
-    local second = NewGameInitialization.initialLocation("heartgold")
+    local second = NewGameInitialization.initialLocation(cacheFs)
     Assert.deepEqual(second, initialLocation())
     Assert.isFalse(first == second, "each read returns a caller-owned table")
   end)
@@ -359,9 +349,9 @@ function T.initial_location_rejects_stale_artifacts()
     versionId = "heartgold",
     operations = v3Artifact().operations,
     sourceDependency = v3Artifact().sourceDependency,
-  }, function()
+  }, function(cacheFs)
     Assert.throws(function()
-      NewGameInitialization.initialLocation("heartgold")
+      NewGameInitialization.initialLocation(cacheFs)
     end, "a stale artifact without the location must not read as current")
   end)
 end
@@ -408,8 +398,8 @@ function T.initial_location_trusts_the_published_artifact_without_semantic_runti
   end)
   local location = nil
   local ok, err = pcall(function()
-    withInitialLocationArtifact(v3Artifact(), function()
-      location = NewGameInitialization.initialLocation("heartgold")
+    withInitialLocationArtifact(v3Artifact(), function(cacheFs)
+      location = NewGameInitialization.initialLocation(cacheFs)
     end)
   end)
   rawset(NewGameInitCache, "validate", original)
@@ -423,9 +413,9 @@ end
 function T.initial_location_fails_loudly_when_cache_is_cold()
   local NewGameInitialization = require("game.hgss.src.newgame.NewGameInitialization")
   Assert.notNil(NewGameInitialization.initialLocation, "the game owns a generated initial-location accessor")
-  withInitialLocationArtifact(nil, function()
+  withInitialLocationArtifact(nil, function(cacheFs)
     Assert.throws(function()
-      NewGameInitialization.initialLocation("heartgold")
+      NewGameInitialization.initialLocation(cacheFs)
     end, "a missing artifact must not read as a default location")
   end)
 end

@@ -275,6 +275,7 @@ function T.field_player_traverses_new_bark_east_staircase(romFs)
       getVar = function()
         return 0
       end,
+      setFlag = function() end,
     },
   })
 

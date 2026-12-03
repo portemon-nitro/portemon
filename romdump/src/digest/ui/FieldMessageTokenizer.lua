@@ -194,4 +194,82 @@ function FieldMessageTokenizer.tokenize(units, charmap, _)
   error(result)
 end
 
+-- Unpacks one TRNAME substitution into the glyph tokens it prints
+-- (String_Cat_HandleTrainerName): 9-bit character codes packed into 15-bit
+-- units until the 0x1FF terminator. A message EOS the token stopped before
+-- still carries the terminator's high bits.
+---@param token FieldMessageText.Token TRNAME substitution from tokenize
+---@param charmap { glyphs: table<integer, string> } frozen charmap reference
+---@return FieldMessageText.Token[]? glyph tokens, nil with a structured error below
+---@return Errors.Error?
+function FieldMessageTokenizer.trainerNameGlyphs(token, charmap)
+  assert(token.kind == "substitution" and token.control == FieldMessageText.TRNAME, "trainer names unpack TRNAME")
+  local units = {}
+  for index = 2, #token.raw do
+    units[#units + 1] = token.raw[index]
+  end
+  units[#units + 1] = FieldMessageText.EOS
+  local ok, result = pcall(function()
+    local glyphs = {}
+    local bitPosition = 0
+    while true do
+      local code = packedTrainerNameChar(units, 1, bitPosition)
+      bitPosition = bitPosition + 9
+      if code == TRNAME_EOS then
+        return glyphs
+      end
+      local text = charmap.glyphs[code]
+      if text == nil then
+        Errors.raise(
+          "MESSAGE_GLYPH_UNMAPPED",
+          string.format("packed trainer-name code 0x%04X has no charmap display text", code),
+          { code = code }
+        )
+      end
+      glyphs[#glyphs + 1] = { kind = "glyph", code = code, text = text, raw = { code } }
+    end
+  end)
+  if ok then
+    return result
+  end
+  if Errors.is(result) then
+    return nil, result
+  end
+  error(result)
+end
+
+-- Normalizes one trainer-name token stream to its display glyphs: walks
+-- through EOS, unpacks packed TRNAME substitutions, and rejects any other
+-- token kind so catalog display names and transition names share one
+-- validity rule instead of each producer walking the format itself.
+-- Unpack failures pass through untouched; per-consumer error context stays
+-- at the call site.
+---@param tokens FieldMessageText.Token[] token stream from the trainer-name message
+---@param charmap { glyphs: table<integer, string> } frozen charmap reference
+---@return FieldMessageText.Token[]? validated glyph tokens, nil with a structured error below
+---@return Errors.Error?
+function FieldMessageTokenizer.trainerNameGlyphArray(tokens, charmap)
+  local glyphs = {}
+  for _, token in ipairs(tokens) do
+    if token.kind == "eos" then
+      break
+    end
+    local unpacked = { token }
+    if token.kind == "substitution" and token.control == FieldMessageText.TRNAME then
+      local expanded, expandErr = FieldMessageTokenizer.trainerNameGlyphs(token, charmap)
+      if expanded == nil then
+        return nil, expandErr
+      end
+      unpacked = expanded
+    end
+    for _, glyph in ipairs(unpacked) do
+      if glyph.kind ~= "glyph" then
+        return nil, Errors.new("TRAINER_NAME_INVALID", "trainer name carries a non-glyph token", { kind = glyph.kind })
+      end
+      glyphs[#glyphs + 1] = glyph
+    end
+  end
+  return glyphs
+end
+
 return FieldMessageTokenizer

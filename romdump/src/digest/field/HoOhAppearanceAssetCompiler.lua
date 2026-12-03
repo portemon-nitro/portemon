@@ -7,7 +7,7 @@ local HoOhCinematicParts = require("libs.assets.src.field.HoOhCinematicParts")
 local Hashing = require("romdump.src.digest.Hashing")
 local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
 local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
-local PngWriter = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local LegendAppearanceCompiler = require("romdump.src.digest.field.LegendAppearanceCompiler")
 
 local Compiler = {}
@@ -178,16 +178,15 @@ local function compileLeaves(archive, textures, hashes)
         member = memberId,
         role = layerName,
       })
-      local png = PngWriter.encode(image.width, image.height, image.pixels)
-      local sha1 = Hashing.sha1hex(png)
-      textures[sha1] = { data = png, width = image.width, height = image.height }
+      local raster = RasterEncoder.encode(image.width, image.height, image.pixels)
+      local sha1 = Hashing.sha1hex(raster)
+      textures[sha1] = { data = raster, width = image.width, height = image.height }
       hashes[#hashes + 1] = {
         archive = ARCHIVE,
         memberId = memberId,
         sha1 = Hashing.sha1hex(readMember(archive, memberId)),
       }
-      frames[frameIndex] =
-        { path = FieldEffectAssetCache.texturePath(sha1), width = image.width, height = image.height }
+      frames[frameIndex] = { path = FieldEffectAssetCache.imagePath(sha1), width = image.width, height = image.height }
     end
     layers[layerName] = { frames = frames }
   end

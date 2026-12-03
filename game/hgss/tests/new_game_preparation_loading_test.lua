@@ -4,11 +4,15 @@
 -- blocks the semantic intro gate, and the stage is released exactly once.
 
 local Assert = require("tests.support.Assert")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
+local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local NewGamePreparationState = require("game.hgss.src.newgame.NewGamePreparationState")
+local HgssLoadingPresentation = require("libs.hgss.src.ui.HgssLoadingPresentation")
 
 local T = {}
 
-local PAIR_INDEX = 32
+-- The pool's last pair: every owner that forwards the selection accepts it.
+local PAIR_INDEX = HgssLoadingPresentation.walkerPairCount()
 local VERSION_ID = "soulsilver"
 
 local function keyedHost(overrides)
@@ -30,7 +34,7 @@ local function keyedHost(overrides)
   local calls = { walker = {}, milestones = {} }
   local host = {}
   -- The C01 typed pair demand is a plain dot call carrying the caller's
-  -- 1..32 selection; anything else (including a colon-passed self) fails
+  -- walking pair selection; anything else (including a colon-passed self) fails
   -- the pair identity assertions below.
   function host.requestStartupWalker(urgency)
     calls.walker[#calls.walker + 1] = { urgency = urgency }
@@ -112,10 +116,7 @@ end
 
 local function assertNoLegacyGlobalMilestone(calls)
   for _, call in ipairs(calls.milestones) do
-    Assert.isTrue(
-      call.name ~= "startup-loader",
-      "the legacy global loader milestone is never demanded"
-    )
+    Assert.isTrue(call.name ~= "startup-loader", "the legacy global loader milestone is never demanded")
   end
 end
 
@@ -180,6 +181,19 @@ function T.failed_pair_art_stays_cosmetic_while_the_intro_gate_transfers()
   Assert.equal(watch.disposes, 1, "the transfer still releases the stage exactly once")
 end
 
+function T.initial_game_load_enrolls_the_walking_visual_demand_with_its_loading_screen()
+  local host, calls = keyedHost({ introReady = true, walkerReady = false })
+  local state = newEntry(host)
+  Assert.isTrue(
+    #calls.walker >= 1,
+    "the initial game load requests the walking sprites before its first loader frame"
+  )
+  for _, call in ipairs(calls.walker) do
+    Assert.equal(call.urgency, "near", "the initialization demand stays nonblocking")
+  end
+  state:dispose()
+end
+
 function T.escape_disposes_the_stage_once_and_never_transfers_late()
   local host, _, behavior = keyedHost({ introReady = false })
   local readyCalls, cancelCalls = 0, 0
@@ -211,21 +225,22 @@ function T.product_entry_forwards_the_selected_pair_into_new_game_preparation()
     seen[#seen + 1] = options
     return original(options)
   end)
+  -- The product entry borrows the selected epoch's CPU owners; the headless
+  -- entry preparation starts no worker.
+  local cacheFs = GeneratedCacheFixture.resident(VERSION_ID, {}).reader
   local ok, gameOrError = pcall(HgssGame.new, {
     versionId = VERSION_ID,
     entry = { kind = "new_game" },
     onExit = function() end,
     derivedAssets = {},
+    cacheFs = cacheFs,
+    assetRuntime = SelectedAssetRuntimeFixture.new(cacheFs),
     startupPairIndex = PAIR_INDEX,
   })
   rawset(NewGamePreparationState, "new", original)
   Assert.isTrue(ok, "the product entry composes: " .. tostring(gameOrError))
   Assert.equal(#seen, 1, "new-game entry builds exactly one pending preparation")
-  Assert.equal(
-    seen[1].startupPairIndex,
-    PAIR_INDEX,
-    "the product entry forwards its selected pair without reselection"
-  )
+  Assert.equal(seen[1].startupPairIndex, PAIR_INDEX, "the product entry forwards its selected pair without reselection")
 end
 
 return { tests = T }

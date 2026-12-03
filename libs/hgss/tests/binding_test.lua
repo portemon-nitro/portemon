@@ -50,6 +50,13 @@ local function backgroundIntent(mapId, eventIndex, playerFacing, rawScriptId)
   }
 end
 
+local function hiddenItemIntent()
+  local intent = backgroundIntent(60, 0, "north", "common.hiddenitem_t20_potion")
+  intent.background.type = 2
+  intent.background.hiddenItem = { itemId = 17, quantity = 1, flagId = 800 }
+  return intent
+end
+
 local function platform()
   local services = FakeServices.new()
   local registry = Registry.new()
@@ -115,6 +122,7 @@ T["partner interaction starts the following-mon script"] = function()
       return p.composition:effective(id)
     end,
     scheduler = p.scheduler,
+    worldState = p.services.world,
   })
   local intent = objectIntent(61, "field:partner", "north", 0)
   intent.object.objectEventId = 253
@@ -152,6 +160,7 @@ T["client starts script in trigger tick"] = function()
       return p.composition:effective(id)
     end,
     scheduler = p.scheduler,
+    worldState = p.services.world,
   })
   local result = client:consume(objectIntent(57, "obj_T20_gswoman1", "north"), 100)
   Assert.equal(result, ScriptInteractionClient.RESULTS.started)
@@ -165,6 +174,44 @@ T["client starts script in trigger tick"] = function()
   Assert.equal(instance.trigger.selfActor, "obj_T20_gswoman1")
 end
 
+T["hidden item launch seeds its source variables"] = function()
+  local p = platform()
+  local resource = script("common.hiddenitem_t20_potion", { S.waitTicks({ ticks = 1 }), S.stop() })
+  p.registry:installBase(resource.id, resource, "generated")
+  local client = ScriptInteractionClient.new({
+    bindings = Bindings.new(),
+    compose = function(id)
+      return p.composition:effective(id)
+    end,
+    scheduler = p.scheduler,
+    worldState = p.services.world,
+  })
+
+  Assert.equal(client:consume(hiddenItemIntent(), 100), ScriptInteractionClient.RESULTS.started)
+  Assert.deepEqual(p.services.world.calls, {
+    { op = "setVar", id = 0x8000, value = 17 },
+    { op = "setVar", id = 0x8001, value = 1 },
+    { op = "setVar", id = 0x8002, value = 800 },
+  })
+  Assert.equal(client:consume(hiddenItemIntent(), 101), ScriptInteractionClient.RESULTS.blocked)
+  Assert.equal(#p.services.world.calls, 3, "a blocked launch must not replace the active hidden-item inputs")
+end
+
+T["unmapped hidden item does not seed source variables"] = function()
+  local p = platform()
+  local client = ScriptInteractionClient.new({
+    bindings = Bindings.new(),
+    compose = function()
+      return nil
+    end,
+    scheduler = p.scheduler,
+    worldState = p.services.world,
+  })
+
+  Assert.equal(client:consume(hiddenItemIntent(), 100), ScriptInteractionClient.RESULTS.unmapped)
+  Assert.deepEqual(p.services.world.calls, {})
+end
+
 T["client starts the closed PC standard interaction without field bindings"] = function()
   local p = platform()
   local resource = script("common.pokecenter_pc", { S.waitTicks({ ticks = 1 }), S.stop() })
@@ -175,6 +222,7 @@ T["client starts the closed PC standard interaction without field bindings"] = f
       return p.composition:effective(id)
     end,
     scheduler = p.scheduler,
+    worldState = p.services.world,
   })
   Assert.equal(
     client:consume({ kind = "standard", scriptId = "common.pokecenter_pc", playerFacing = "north" }, 100),
@@ -199,6 +247,7 @@ T["interaction while locked"] = function()
       return p.composition:effective(id)
     end,
     scheduler = p.scheduler,
+    worldState = p.services.world,
   })
   Assert.equal(
     client:consume(objectIntent(57, "obj_T20_gswoman1", "north"), 100),
@@ -220,9 +269,45 @@ T["unmapped intent falls through"] = function()
       return p.composition:effective(id)
     end,
     scheduler = p.scheduler,
+    worldState = p.services.world,
   })
   Assert.equal(client:consume(objectIntent(57, "obj_unmapped", "north"), 100), ScriptInteractionClient.RESULTS.unmapped)
   Assert.isNil(p.scheduler:foregroundEnvironmentId())
+end
+
+-- 12b. A standard-script sentinel names a global script member, never a
+-- map-bank index: the bindings never derive a map-bank identity from it, and
+-- the client answers "unavailable" instead of the map-bank composition fault.
+T["a standard script sentinel is never a map-bank identity"] = function()
+  local p = platform()
+  local bindings = Bindings.new()
+  local sentinel = objectIntent(57, "obj_T27_itako", "north", 3044)
+  Assert.isTrue(bindings:isStandardScriptIntent(sentinel), "the trainer talk sentinel is a standard script")
+  Assert.isNil(
+    bindings:resolveIntent(sentinel, "north"),
+    "no map-bank script identity is derived from a standard script sentinel"
+  )
+  Assert.isFalse(
+    bindings:isStandardScriptIntent(objectIntent(57, "obj_map_bank", "north", 2)),
+    "a map-bank id is not a standard script"
+  )
+  Assert.isTrue(objectIntent(57, "obj_first_sentinel", "north", 2000).scriptId == Bindings.STANDARD_SCRIPT_MINIMUM)
+
+  local client = ScriptInteractionClient.new({
+    bindings = bindings,
+    compose = function(id)
+      return p.composition:effective(id)
+    end,
+    scheduler = p.scheduler,
+    worldState = p.services.world,
+  })
+  Assert.equal(client:consume(sentinel, 100), ScriptInteractionClient.RESULTS.unavailable)
+  Assert.isNil(p.scheduler:foregroundEnvironmentId(), "an unavailable interaction starts nothing")
+  Assert.equal(
+    client:consume(objectIntent(57, "obj_unmapped", "north"), 102),
+    ScriptInteractionClient.RESULTS.unmapped,
+    "a map-bank intent with no composed script keeps the composition fault"
+  )
 end
 
 -- 13. Actor world adapter: the player is always present; snapshots are
@@ -288,6 +373,10 @@ T["actor world adapter"] = function()
       removals[#removals + 1] = { id = id, recordRemoval = recordRemoval }
       actors[id] = nil
     end,
+    deleteSourceObject = function(_, id)
+      removals[#removals + 1] = { id = id }
+      actors[id] = nil
+    end,
   }
   local player = {
     position = function()
@@ -322,7 +411,7 @@ T["actor world adapter"] = function()
   Assert.equal(world:getPosition("player").fieldX, 10)
   Assert.equal(world:materialize(3), "elm_3", "materialize delegates to the manager")
   world:remove("elm")
-  Assert.deepEqual(removals, { { id = "elm", recordRemoval = false } }, "remove deletes the actor transiently")
+  Assert.deepEqual(removals, { { id = "elm" } }, "remove deletes the source object")
   Assert.isFalse(world:exists("elm"))
 end
 
@@ -401,6 +490,7 @@ T["actor visibility and presentation offsets delegate through the required contr
         lastOffset = { x = 0, y = 0, z = 0 }
       end,
       removePresence = function() end,
+      deleteSourceObject = function() end,
       materializeObject = function() end,
     }
   end
@@ -482,6 +572,7 @@ T["missing actor fault through binding path"] = function()
     setPresentationOffset = function() end,
     clearPresentationOffset = function() end,
     removePresence = function() end,
+    deleteSourceObject = function() end,
     materializeObject = function() end,
   }
   p.services.actors = ScriptActorWorld.new(manager --[[@as ScriptActorManager]], p.services.player) --[[@as FakeActors]]
@@ -576,6 +667,7 @@ T["session script phase"] = function()
       return p.composition:effective(id)
     end,
     scheduler = p.scheduler,
+    worldState = p.services.world,
   })
   local moved = 0
   local player = {
@@ -595,6 +687,14 @@ T["session script phase"] = function()
     takeCommittedTerrainSteps = function()
       return nil
     end,
+    takeInputMovementStart = function()
+      return nil
+    end,
+    playOutWallBump = function() end,
+    isForcedMoving = function()
+      return false
+    end,
+    stopAndFace = function() end,
     collisionCandidates = function(self)
       return { { fieldX = self.fieldX, fieldZ = self.fieldZ, surfaceId = self.surfaceId } }
     end,
@@ -630,8 +730,11 @@ T["session script phase"] = function()
   }
   local runtimeMap = {
     mapId = 57,
+    fieldData = { events = {} },
     -- Mirrors the simulation-only aggregate: no presentation runtimes, so the
-    -- map clock entry is a safe no-op.
+    -- map clock entry is a safe no-op. The facing-trigger path gates on
+    -- coordinate events, so the aggregate carries an (empty) event table.
+    fieldData = { events = { warps = {}, coordinates = {} } },
     updateAnimated = function() end,
   }
   ---@cast runtimeMap RuntimeFieldMap
@@ -818,6 +921,7 @@ T["application script starts with a foreground claim"] = function()
       return p.composition:effective(id)
     end,
     scheduler = p.scheduler,
+    worldState = p.services.world,
   })
   local started = client:startApplicationScript(entryId, 100)
   Assert.isTrue(type(started) == "string" and started ~= "", "admission returns an instance id")
@@ -835,6 +939,7 @@ T["application script starts with a foreground claim"] = function()
         return nil
       end,
       scheduler = fresh.scheduler,
+      worldState = fresh.services.world,
     })
     lonely:startApplicationScript(entryId, 100)
   end)
@@ -861,9 +966,13 @@ function T.application_scripts_may_carry_the_actor_the_menu_move_targets()
       return {}
     end,
     scheduler = scheduler,
+    worldState = FakeServices.new().world,
   })
   client:startApplicationScript("common.menu_rock_smash", 5, { selfActor = "map:54:object:3" })
-  Assert.deepEqual(started, { type = "application", scriptId = "common.menu_rock_smash", selfActor = "map:54:object:3" })
+  Assert.deepEqual(
+    started,
+    { type = "application", scriptId = "common.menu_rock_smash", selfActor = "map:54:object:3" }
+  )
   client:startApplicationScript("common.menu_strength", 6)
   Assert.deepEqual(started, { type = "application", scriptId = "common.menu_strength" })
 end

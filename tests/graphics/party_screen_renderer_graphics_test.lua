@@ -2,8 +2,9 @@
 -- geometry, and the detail slide through the real renderer and icon provider.
 -- Pixel checks pin relationships, not copyrighted screenshots.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
-local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
 local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
 local GameVersion = require("romdump.src.source.GameVersion")
@@ -29,8 +30,8 @@ local T = {}
 local function readyVersions()
   local versions = {}
   for _, versionId in ipairs(GameVersion.ORDER) do
-    if RomImporter.isReady(versionId) then
-      local cacheFs = CacheFs.forVersion(versionId)
+    if RomImporter.isReady(versionId) and GeneratedCacheFixture.isPrepared(versionId) then
+      local cacheFs = GeneratedCacheFixture.reader(versionId)
       local marker = cacheFs:read(PartyCache.markerPath())
       if marker ~= nil and PartyCache.isReady(cacheFs, marker) then
         versions[#versions + 1] = versionId
@@ -41,9 +42,9 @@ local function readyVersions()
 end
 
 local function manifestFor(versionId)
-  local cacheFs = CacheFs.forVersion(versionId)
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
   local manifest = PartyCache.loadManifest(cacheFs)
-  Assert.equal(manifest.schema, "g4-party-presentation-v7", versionId .. " renders the current party manifest")
+  Assert.equal(manifest.schema, "g4-party-presentation-v9", versionId .. " renders the current party manifest")
   return cacheFs, manifest
 end
 
@@ -86,8 +87,8 @@ end
 
 local function visualPixels(scope, cacheFs, visual)
   local bytes = assert(cacheFs:read(visual.image), "the generated Party visual is present")
-  local fileData = love.filesystem.newFileData(bytes, visual.image)
-  return scope:own(love.image.newImageData(fileData))
+  local imageData = ImageDerivative.imageDataFromBytes(bytes, visual.image)
+  return scope:own(imageData)
 end
 
 local function matchingOpaquePixels(rendered, source, sourceX, sourceY, x0, y0, width, height)

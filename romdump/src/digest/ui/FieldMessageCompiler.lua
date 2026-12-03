@@ -1,20 +1,23 @@
--- Compiles source-referenced HGSS message banks into tokenized, lossless bank
--- artifacts. Each bank member is validated and decrypted by FieldMessageBank
--- (Decrypt1/Decrypt2) and then tokenized by
--- FieldMessageTokenizer. Bank selection comes from frozen map and script
--- references; static font configuration remains in FieldMessages.
+-- Compiles source-referenced HGSS message banks into compact indexed binary
+-- bank payloads (FieldMessageAsset). Each bank member is validated and
+-- decrypted by FieldMessageBank (Decrypt1/Decrypt2) and then tokenized by
+-- FieldMessageTokenizer; the normalized token stream is encoded once into the
+-- final bytes and no expanded bank survives the call. Bank selection comes
+-- from frozen map and script references; static font configuration remains in
+-- FieldMessages.
 
 local Errors = require("libs.errors.src.Errors")
 local Hashing = require("romdump.src.digest.Hashing")
 local FieldMessageBank = require("romdump.src.digest.ui.FieldMessageBank")
 local FieldMessageTokenizer = require("romdump.src.digest.ui.FieldMessageTokenizer")
-local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
+local FieldMessageAsset = require("libs.assets.src.field.FieldMessageAsset")
 local FieldMessageCache = require("libs.assets.src.field.FieldMessageCache")
 local MenuProtocol = require("libs.assets.src.MenuProtocol")
 local charmap = require("romdump.src.catalog.hgss.charmap")
 local MapCatalog = require("romdump.src.digest.map.MapCatalog")
 local ScriptMembers = require("romdump.src.catalog.hgss.script_members")
 local manifest = require("romdump.src.config.FieldMessages")
+local BattleSources = require("romdump.src.config.BattleSources")
 
 -- Oak's scripted opening introduction reads its dialogue directly from this
 -- bank (game/hgss/src/newgame/OakIntroComposition.lua). The opening script bank is
@@ -37,28 +40,20 @@ local APRICORN_BOX_MESSAGE_BANK = 21
 -- bank 254, so it must be listed explicitly.
 local NAMING_SCREEN_MESSAGE_BANK = 254
 
----@class FieldMessageCompiler.BankMessage
----@field id integer
----@field text string
----@field raw integer[]
----@field tokens FieldMessageText.Token[]
-
 ---@class FieldMessageCompiler.Bank
----@field schema string
 ---@field bankId integer
 ---@field messageCount integer
----@field key integer
----@field messages table<integer, FieldMessageCompiler.BankMessage>
+---@field messages table<integer, { tokens: FieldMessageText.Token[] }>
 
 ---@class FieldMessageCompiler.Bundle
 ---@field marker string
 ---@field index FieldMessageCache.Index
----@field banks table<integer, FieldMessageCompiler.Bank>
+---@field banks table<integer, love.Data>
 ---@field dependencies FieldMessageCompiler.Dependencies
 
 ---@class FieldMessageCompiler.BankBundle
 ---@field bankId integer
----@field bank FieldMessageCompiler.Bank
+---@field data love.Data
 ---@field marker string
 ---@field dependencies FieldMessageCompiler.Dependencies
 
@@ -119,6 +114,9 @@ local function compileBank(source, bankId, sha1hex)
   }))
   local memberSha1 = sha1hex(memberBytes)
 
+  -- One transient normalized bank in the encoder's input shape: no display
+  -- text, no second copy of a message. The compact payload is the only
+  -- representation that leaves this call.
   local messages = {}
   for index = 0, bank.messageCount - 1 do
     local message = bank.messages[index + 1]
@@ -133,24 +131,16 @@ local function compileBank(source, bankId, sha1hex)
       tokenizeErr.context.messageId = index
       error(tokenizeErr)
     end
-    messages[index] = {
-      id = index,
-      -- Modder-facing display text (GMM-style markers for controls); the
-      -- token stream stays beside it as the lossless rendering source.
-      text = FieldMessageText.tokensToText(tokens),
-      raw = message.raw,
-      tokens = tokens,
-    }
+    messages[index] = { tokens = tokens }
   end
 
-  return {
-    schema = FieldMessageCache.SCHEMA,
-    bankId = bankId,
-    messageCount = bank.messageCount,
-    key = bank.key,
-    messages = messages,
-  },
-    memberSha1
+  local normalized = { bankId = bankId, messageCount = bank.messageCount, messages = messages }
+  local size = FieldMessageAsset.encodedSize(normalized)
+  local data = love.data.newByteData(size)
+  local pointer = assert(data:getFFIPointer(), "compact message bank Data has no FFI pointer")
+  local written = FieldMessageAsset.encodeInto(normalized, pointer, size)
+  assert(written == size, "compact message encoding wrote " .. written .. " of " .. size .. " bytes")
+  return data, memberSha1
 end
 
 ---@param bankId unknown
@@ -199,8 +189,11 @@ function FieldMessageCompiler.requiredBankIds()
   set[OPPOSITE_PROTAGONIST_NAME_BANK] = true
   -- The rival naming screen defaults an empty entry from this bank row.
   set[NAMING_SCREEN_MESSAGE_BANK] = true
-  -- Follower reaction text is addressed directly by the retail overlay.
+  -- Follower reaction text is addressed directly by the retail overlay; the
+  -- fishing rod prints its results from the same bank.
   set[40] = true
+  -- GetItemUseErrorMessage reads the Bag bank's bike and escort refusals.
+  set[10] = true
   set[265] = true
   set[BLACKOUT_MESSAGE_BANK] = true
   -- GetStdMsgNaix loads one of these msgdata banks by immediate std index
@@ -213,8 +206,16 @@ function FieldMessageCompiler.requiredBankIds()
   set[211] = true
   set[30] = true
   set[435] = true
+  -- Trainer field speech is addressed by trainer/message-kind pair rather than
+  -- any map header or script bank (src/trainer_data.c::GetTrainerMessageByIdPair
+  -- reads msgdata bank 728 through the trainer message table).
+  set[BattleSources.trainerFieldMessages.messageBank] = true
   -- Apricorn Box labels are addressed directly by the generated source manifest.
   set[APRICORN_BOX_MESSAGE_BANK] = true
+  -- The field's type-name buffer reads msgdata bank 735 by native type identity
+  -- (src/message_format.c::BufferTypeName, reached by ScrCmd_BufferTypeName),
+  -- so the bank carries no map header or script association.
+  set[735] = true
   -- The Kurt confirm header pluralizes through bank 224
   -- (BufferItemNamePlural, ItemSources.messageBanks.namePlural), addressed
   -- by native item identity rather than any map header or script bank.
@@ -344,19 +345,19 @@ function FieldMessageCompiler.newSession(romFs, sha1hex, hashLua)
       return nil
     end
     checkBankId(bankId)
-    local ok, bank, memberSha1 = pcall(compileBank, source, bankId, sha1hex)
+    local ok, data, memberSha1 = pcall(compileBank, source, bankId, sha1hex)
     if not ok then
-      if Errors.is(bank) then
-        return nil, bank --[[@as Errors.Error]]
+      if Errors.is(data) then
+        return nil, data --[[@as Errors.Error]]
       end
-      error(bank, 0)
+      error(data, 0)
     end
-    assert(bank ~= nil and memberSha1 ~= nil, "one-bank normalization must return its bank")
+    assert(data ~= nil and memberSha1 ~= nil, "one-bank normalization must return its payload")
     local dependencies = bankDependencies(source, romFs, bankId, memberSha1)
     local marker = FieldMessageCache.marker(romFs:metadata().sha1, hashLua(dependencies))
     return {
       bankId = bankId,
-      bank = bank,
+      data = data,
       marker = marker,
       dependencies = dependencies,
     }

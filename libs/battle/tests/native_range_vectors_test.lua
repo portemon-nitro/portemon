@@ -508,6 +508,9 @@ function T.follow_me_redirects_selected_foe_strikes()
     scenarioMoveFacts(seeds, { FOLLOW_ME = followMe }),
     scenarioSpeciesFacts(seeds)
   )
+  -- The source Trace checkpoint spends its donor draw before action ties;
+  -- this seed keeps the vector's strike non-critical while exercising redirect.
+  scenario.random.seed = 1
   local session, frame = openWaiting(scenario)
   local answers = projectedSlotZero(session, frame)
   local betaChoices = answers.beta
@@ -603,6 +606,7 @@ function T.spread_strikes_finish_every_recipient_after_a_faint()
   local a1 = withMoves(monSeed(1, "CHIKORITA", 5, 0xA121), { moveSlot("TACKLE", 35) })
   local a2 = withMoves(monSeed(3, "TOTODILE", 5, 0xA222), { moveSlot("SPLASH", 40) })
   local b1 = withMoves(monSeed(2, "CHIKORITA", 5, 0xB121), { moveSlot("SPLASH", 40) })
+  local b1FullHp = b1.mon.condition.currentHp
   b1.mon.condition.currentHp = 1
   local b2 = withMoves(monSeed(4, "TOTODILE", 5, 0xB222), { moveSlot("SPLASH", 40) })
   local seeds = { a1, a2, b1, b2 }
@@ -627,6 +631,19 @@ function T.spread_strikes_finish_every_recipient_after_a_faint()
   Assert.equal(after.combatants[1].mon.moves[1].pp, 34, "the spread action spends one power point")
   session:dispose()
 
+  b1.mon.condition.currentHp = b1FullHp
+  local occupied, occupiedFrame = openSpread()
+  playAnswers(occupied, projectedSlotZero(occupied, occupiedFrame))
+  local occupiedAfter = occupied:capture()
+  local oneLivingTargetDamage = foeFull - after.combatants[4].hp
+  local twoLivingTargetDamage = foeFull - occupiedAfter.combatants[4].hp
+  Assert.isTrue(
+    oneLivingTargetDamage > twoLivingTargetDamage,
+    "the remaining foe loses spread reduction after its partner faints"
+  )
+  occupied:dispose()
+
+  b1.mon.condition.currentHp = 1
   local replayed, replayFrame = openSpread()
   playAnswers(replayed, projectedSlotZero(replayed, replayFrame))
   Assert.deepEqual(replayed:capture(), after, "an identical seed replays the identical recipient state")

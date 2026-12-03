@@ -12,12 +12,19 @@ local function newPort()
   local port = {
     events = {},
     faces = {},
+    followerFaces = {},
     fadeIsDone = false,
     zoomIsDone = false,
     cryIsDone = false,
+    followerJumpIsDone = false,
+    followerFlashIsDone = false,
+    flyMovementIsDone = false,
     cutinIsDone = false,
     landingHasClimbed = false,
     landingIsDone = false,
+    followerMovementIsDone = true,
+    returnCryStarted = false,
+    flyCryStarted = false,
   }
   local function log(event)
     port.events[#port.events + 1] = event
@@ -27,6 +34,10 @@ local function newPort()
   end
   function port:faceAvatar(direction)
     self.faces[#self.faces + 1] = direction
+  end
+  function port:faceFollower(direction)
+    self.followerFaces[#self.followerFaces + 1] = direction
+    log("follower_face:" .. direction)
   end
   function port:zoomSet(mode, amount, duration)
     self.zoomIsDone = false
@@ -46,14 +57,68 @@ local function newPort()
   function port:fadeDone()
     return self.fadeIsDone
   end
+  function port:fadeOpaque()
+    return false
+  end
   function port:fadeClear()
     log("fade_clear")
   end
   function port:startCry()
     log("cry")
   end
+  function port:returnFollowerMovementDone()
+    return self.followerMovementIsDone
+  end
   function port:cryDone()
     return self.cryIsDone
+  end
+  function port:startFlyPerformer()
+    log("follower_jump_start")
+  end
+  function port:flyPerformerDone()
+    if self.followerJumpIsDone and not self.flyCryStarted then
+      log("cry")
+      self.flyCryStarted = true
+    end
+    return self.cryIsDone and self.followerJumpIsDone
+  end
+  function port:cancelFlyPerformer()
+    log("follower_jump_cancel")
+  end
+  function port:startReturnPerformer(move)
+    log("follower_jump_start:" .. move)
+  end
+  function port:returnPerformerDone()
+    if self.followerJumpIsDone and not self.returnCryStarted then
+      log("cry")
+      self.returnCryStarted = true
+    end
+    return self.cryIsDone and self.followerJumpIsDone
+  end
+  function port:startFollowerDepartureMovement() log("follower_departure_movement_start") end
+  function port:startDigDebris(withFollower) log("dig_debris_start:" .. tostring(withFollower)) end
+  function port:stepDigDebris() end
+  function port:stopDigDebris() log("dig_debris_stop") end
+  function port:cancelReturnPerformer()
+    log("follower_jump_cancel:return")
+  end
+  function port:startFollowerFlash()
+    log("follower_flash_start")
+  end
+  function port:followerFlashDone()
+    return self.followerFlashIsDone
+  end
+  function port:cancelFollowerFlash()
+    log("follower_flash_cancel")
+  end
+  function port:startFlyMovement()
+    log("fly_movement_start")
+  end
+  function port:flyMovementDone()
+    return self.flyMovementIsDone
+  end
+  function port:cancelFlyMovement()
+    log("fly_movement_cancel")
   end
   function port:startCutIn()
     log("cutin_start")
@@ -61,13 +126,16 @@ local function newPort()
   function port:cutInDone()
     return self.cutinIsDone
   end
+  function port:takeCutInFadeLease()
+    return nil
+  end
   function port:cancelCutIn()
     log("cutin_cancel")
   end
   function port:startLanding()
     log("landing_start")
   end
-  function port:landingClimbed()
+  function port:landingClimbStarted()
     return self.landingHasClimbed
   end
   function port:landingDone()
@@ -93,6 +161,7 @@ local indexOf
 
 local function departToWarp(sequence, port)
   local result
+  port.flyMovementIsDone = true
   for _ = 1, 300 do
     if indexOf(port, "fade:out:" .. FieldWarpSequence.departureColor(sequence)) then
       port.fadeIsDone = true
@@ -169,6 +238,54 @@ function T.dig_sinks_before_the_hole_and_fades_to_white()
   Assert.notNil(indexOf(port, "fade:out:white"), "dig leaves through white")
 end
 
+function T.dig_follower_tracks_the_sink_hole_and_spin_movements()
+  local sequence = FieldWarpSequence.new("dig", { withFollowMon = true })
+  local port = newPort()
+  FieldWarpSequence.stepDeparture(sequence, port)
+  FieldWarpSequence.stepDeparture(sequence, port)
+  port.followerJumpIsDone = true
+  port.cryIsDone = true
+  FieldWarpSequence.stepDeparture(sequence, port)
+
+  Assert.equal(sequence.movement.script, "dig_sink")
+  Assert.equal(port.faces[1], "south", "the player begins the sink movement facing south")
+  Assert.equal(port.followerFaces[1], "south", "the follower mirrors the sink movement")
+
+  for _ = 2, 33 do
+    FieldWarpSequence.stepDeparture(sequence, port)
+  end
+  Assert.equal(sequence.movement.script, "dig_hole")
+  Assert.equal(port.faces[33], "south", "the hole movement starts facing south")
+  Assert.equal(port.followerFaces[33], "south", "the follower mirrors the hole movement")
+
+  for _ = 1, 8 do
+    FieldWarpSequence.stepDeparture(sequence, port)
+  end
+  Assert.equal(sequence.movement.script, "spin")
+  Assert.equal(#port.followerFaces, #port.faces, "the follower mirrors the final spin")
+  Assert.equal(port.followerFaces[#port.faces], port.faces[#port.faces], "the final facing matches")
+end
+
+function T.dig_arrival_moves_only_the_player_after_follower_assisted_departure()
+  local sequence = FieldWarpSequence.new("dig", { withFollowMon = true })
+  local port = newPort()
+  port.followerJumpIsDone = true
+  departToWarp(sequence, port)
+  local followerFacesAtWarp = #port.followerFaces
+
+  FieldWarpSequence.stepArrival(sequence, port)
+  for _ = 1, 8 do
+    FieldWarpSequence.stepArrival(sequence, port)
+  end
+
+  Assert.isTrue(#port.faces > 0, "arrival continues the player's movement")
+  Assert.equal(
+    #port.followerFaces,
+    followerFacesAtWarp,
+    "the source follower is not driven by the fresh destination arrival movement"
+  )
+end
+
 function T.escape_rope_uses_the_dig_sound_with_the_teleport_spin()
   local sequence = FieldWarpSequence.new("escape_rope")
   local port = newPort()
@@ -226,17 +343,18 @@ function T.a_failed_warp_still_clears_the_departure_cover()
   Assert.equal(clears, 1, "the cover held through the warp clears once when the warp fails")
 end
 
-function T.fly_departure_presents_the_cutin_between_the_cry_and_the_white_fade()
+function T.fly_solo_departure_runs_the_ordinary_cutin_without_a_cry()
   local sequence = FieldWarpSequence.new("fly")
   local port = newPort()
   Assert.equal(FieldWarpSequence.stepDeparture(sequence, port), "running")
-  Assert.deepEqual(port.events, { "cry" })
+  Assert.deepEqual(port.events, {}, "the source checks follower movement before player movement")
   Assert.equal(FieldWarpSequence.stepDeparture(sequence, port), "running")
-  Assert.isNil(indexOf(port, "fade:out:white"), "the fade waits for the cry")
-  Assert.isNil(indexOf(port, "cutin_start"), "the cut-in waits for the cry")
-  port.cryIsDone = true
+  Assert.deepEqual(port.events, { "fly_movement_start" })
+  Assert.isNil(indexOf(port, "cutin_start"), "the cut-in waits for the player movement")
+  Assert.equal(indexOf(port, "cry"), nil, "solo Fly does not play the follower prelude cry")
+  port.flyMovementIsDone = true
   Assert.equal(FieldWarpSequence.stepDeparture(sequence, port), "running")
-  Assert.equal(port.events[#port.events], "cutin_start", "the cry hands off to the cut-in")
+  Assert.equal(port.events[#port.events], "cutin_start", "the movement hands off to the cut-in")
   Assert.equal(FieldWarpSequence.stepDeparture(sequence, port), "running")
   Assert.isNil(indexOf(port, "fade:out:white"), "the cover waits for the cut-in")
   port.cutinIsDone = true
@@ -246,10 +364,71 @@ function T.fly_departure_presents_the_cutin_between_the_cry_and_the_white_fade()
   Assert.equal(FieldWarpSequence.stepDeparture(sequence, port), "warp")
 end
 
+function T.fly_cutin_finishes_before_the_sequence_owned_white_cover()
+  local sequence = FieldWarpSequence.new("fly")
+  local port = newPort()
+  port.flyMovementIsDone = true
+  port.cutinIsDone = true
+  for _ = 1, 4 do
+    FieldWarpSequence.stepDeparture(sequence, port)
+  end
+  Assert.notNil(indexOf(port, "fade:out:white"), "the warp sequence starts its cover after the cut-in")
+  Assert.equal(FieldWarpSequence.stepDeparture(sequence, port), "running")
+  port.fadeIsDone = true
+  Assert.equal(FieldWarpSequence.stepDeparture(sequence, port), "warp")
+  Assert.isTrue(sequence.fadeStarted, "the warp sequence owns the cover through arrival")
+  FieldWarpSequence.cancel(sequence, port)
+  local clears = 0
+  for _, event in ipairs(port.events) do
+    if event == "fade_clear" then
+      clears = clears + 1
+    end
+  end
+  Assert.equal(clears, 1, "cancellation clears the sequence's cover exactly once")
+end
+
+function T.ordinary_fly_transfers_the_cutin_owned_cover_without_starting_a_second_fade()
+  local sequence = FieldWarpSequence.new("fly")
+  local port = newPort()
+  local fadeStarts = 0
+  port.takeCutInFadeLease = function() return 47 end
+  port.fadeStart = function() fadeStarts = fadeStarts + 1 end
+  port.flyMovementIsDone = true
+  port.cutinIsDone = true
+
+  for _ = 1, 3 do
+    Assert.equal(FieldWarpSequence.stepDeparture(sequence, port), "running")
+  end
+  Assert.equal(FieldWarpSequence.stepDeparture(sequence, port), "warp")
+  Assert.equal(fadeStarts, 0, "the warp adopts the cut-in fade lease without starting a duplicate fade")
+  Assert.isTrue(sequence.fadeStarted, "the transferred cover remains owned through the warp")
+end
+
+function T.fly_follower_departure_jumps_and_cries_before_its_fly_cutin_variant()
+  local sequence = FieldWarpSequence.new("fly", { withFollowMon = true })
+  local port = newPort()
+  Assert.equal(FieldWarpSequence.stepDeparture(sequence, port), "running")
+  Assert.deepEqual(port.events, {}, "Fly waits for existing follower movement")
+  FieldWarpSequence.stepDeparture(sequence, port)
+  Assert.deepEqual(port.events, { "follower_jump_start" })
+  port.followerJumpIsDone = true
+  port.cryIsDone = true
+  Assert.equal(FieldWarpSequence.stepDeparture(sequence, port), "running")
+  Assert.isTrue(indexOf(port, "cry") < indexOf(port, "fly_movement_start"), "Fly starts the cry before player movement")
+  port.followerJumpIsDone = true
+  port.cryIsDone = true
+  Assert.equal(FieldWarpSequence.stepDeparture(sequence, port), "running")
+  Assert.equal(port.events[#port.events], "fly_movement_start")
+  port.flyMovementIsDone = true
+  Assert.equal(FieldWarpSequence.stepDeparture(sequence, port), "running")
+  Assert.equal(port.events[#port.events], "cutin_start")
+end
+
 function T.fly_arrival_runs_the_landing_after_the_white_fade()
   local sequence = FieldWarpSequence.new("fly")
   local port = newPort()
   port.cryIsDone = true
+  port.flyMovementIsDone = true
   port.cutinIsDone = true
   for _ = 1, 10 do
     if FieldWarpSequence.stepDeparture(sequence, port) == "warp" then
@@ -264,6 +443,7 @@ function T.fly_arrival_runs_the_landing_after_the_white_fade()
   Assert.isNil(indexOf(port, "landing_start"), "the landing waits for the fade")
   port.fadeIsDone = true
   Assert.equal(FieldWarpSequence.stepArrival(sequence, port), "running")
+  Assert.equal(indexOf(port, "fade_clear"), 2, "arrival releases the transferred cover after fade-in")
   Assert.equal(port.events[#port.events], "landing_start", "the faded-in screen hands off to the landing")
   Assert.deepEqual(
     port.events[#port.events - 1],
@@ -284,6 +464,7 @@ function T.fly_arrival_holds_the_landing_until_the_climb_zoom_and_effect_settle(
   local sequence = FieldWarpSequence.new("fly")
   local port = newPort()
   port.cryIsDone = true
+  port.flyMovementIsDone = true
   port.cutinIsDone = true
   for _ = 1, 10 do
     if FieldWarpSequence.stepDeparture(sequence, port) == "warp" then
@@ -298,11 +479,7 @@ function T.fly_arrival_holds_the_landing_until_the_climb_zoom_and_effect_settle(
   FieldWarpSequence.stepArrival(sequence, port)
   port.zoomIsDone = false
   port.landingIsDone = true
-  Assert.equal(
-    FieldWarpSequence.stepArrival(sequence, port),
-    "running",
-    "an unfinished landing zoom holds the arrival"
-  )
+  Assert.equal(FieldWarpSequence.stepArrival(sequence, port), "running", "an unfinished landing zoom holds the arrival")
   port.zoomIsDone = true
   port.landingHasClimbed = true
   Assert.equal(FieldWarpSequence.stepArrival(sequence, port), "running")
@@ -315,7 +492,8 @@ function T.cancel_during_the_fly_cutin_releases_it_exactly_once()
   local sequence = FieldWarpSequence.new("fly")
   local port = newPort()
   FieldWarpSequence.stepDeparture(sequence, port)
-  port.cryIsDone = true
+  FieldWarpSequence.stepDeparture(sequence, port)
+  port.flyMovementIsDone = true
   FieldWarpSequence.stepDeparture(sequence, port)
   FieldWarpSequence.cancel(sequence, port)
   FieldWarpSequence.cancel(sequence, port)
@@ -331,10 +509,21 @@ function T.cancel_during_the_fly_cutin_releases_it_exactly_once()
   Assert.equal(clears, 0, "a fade that never started clears nothing")
 end
 
+function T.cancel_during_fly_player_movement_releases_it_once_before_any_cutin()
+  local sequence = FieldWarpSequence.new("fly")
+  local port = newPort()
+  FieldWarpSequence.stepDeparture(sequence, port)
+  FieldWarpSequence.stepDeparture(sequence, port)
+  FieldWarpSequence.cancel(sequence, port)
+  FieldWarpSequence.cancel(sequence, port)
+  Assert.deepEqual(port.events, { "fly_movement_start", "fly_movement_cancel" })
+end
+
 function T.cancel_during_the_fly_landing_releases_it_and_the_zoom_exactly_once()
   local sequence = FieldWarpSequence.new("fly")
   local port = newPort()
   port.cryIsDone = true
+  port.flyMovementIsDone = true
   port.cutinIsDone = true
   for _ = 1, 10 do
     if FieldWarpSequence.stepDeparture(sequence, port) == "warp" then
@@ -397,18 +586,89 @@ end
 -- the used slot), the departure cries instead: the follower path runs its
 -- own flash and spin with no cut-in (sDigWithFollowMonSteps and
 -- sTeleportWithFollowMonSteps carry no ShowCutIn).
-function T.teleport_plays_the_cry_before_the_spin_without_a_cutin_when_the_follower_performs()
+function T.teleport_jumps_and_cries_before_the_spin_without_a_cutin_when_the_follower_performs()
   local sequence = FieldWarpSequence.new("teleport", { withFollowMon = true })
   local port = newPort()
   Assert.equal(FieldWarpSequence.stepDeparture(sequence, port), "running")
-  Assert.deepEqual(port.events, { "cry" }, "the follower departure opens with the cry")
+  FieldWarpSequence.stepDeparture(sequence, port)
+  Assert.deepEqual(port.events, { "follower_jump_start:teleport" }, "the follower jump precedes its cry")
   Assert.equal(FieldWarpSequence.stepDeparture(sequence, port), "running")
   Assert.isNil(indexOf(port, "cutin_start"), "the follower departure shows no cut-in")
   Assert.isNil(indexOf(port, "zoom:by:-614400:15"), "the spin waits for the cry")
   port.cryIsDone = true
   Assert.equal(FieldWarpSequence.stepDeparture(sequence, port), "running")
-  Assert.equal(port.events[#port.events - 1], "zoom:by:-614400:15")
-  Assert.equal(port.events[#port.events], "se:SEQ_SE_DP_TELE")
+  Assert.isNil(indexOf(port, "zoom:by:-614400:15"), "Teleport waits for the jump as well as the cry")
+  port.followerJumpIsDone = true
+  Assert.equal(FieldWarpSequence.stepDeparture(sequence, port), "running")
+  Assert.isTrue(indexOf(port, "cry") < indexOf(port, "follower_flash_start"), "the follower cry starts after its jump")
+  port.cryIsDone = true
+  Assert.equal(FieldWarpSequence.stepDeparture(sequence, port), "running")
+  Assert.equal(port.events[#port.events], "follower_flash_start", "the follower flashes before its spin")
+  Assert.isNil(indexOf(port, "zoom:by:-614400:15"), "the spin waits for the source flash")
+  port.followerFlashIsDone = true
+  Assert.equal(FieldWarpSequence.stepDeparture(sequence, port), "running")
+  Assert.notNil(indexOf(port, "zoom:by:-614400:15"), "the camera zoom starts with the follower spin")
+  for _ = 1, 11 do
+    FieldWarpSequence.stepDeparture(sequence, port)
+  end
+  FieldWarpSequence.stepDeparture(sequence, port)
+  Assert.equal(#port.followerFaces, 12, "the source follower movement owns its full 12 facing ticks")
+  Assert.isTrue(indexOf(port, "zoom:by:-614400:15") < indexOf(port, "se:SEQ_SE_DP_TELE"))
+end
+
+function T.teleport_follower_jump_finishes_before_cry_and_its_spin_precedes_the_player_spin()
+  local sequence = FieldWarpSequence.new("teleport", { withFollowMon = true })
+  local port = newPort()
+  Assert.equal(FieldWarpSequence.stepDeparture(sequence, port), "running")
+  Assert.deepEqual(port.events, {}, "the follower settles before its move reaction starts")
+  FieldWarpSequence.stepDeparture(sequence, port)
+  Assert.deepEqual(port.events, { "follower_jump_start:teleport" })
+  Assert.isNil(indexOf(port, "cry"), "Teleport starts the cry after the follower reaction completes")
+  port.followerJumpIsDone = true
+  FieldWarpSequence.stepDeparture(sequence, port)
+  Assert.equal(port.events[#port.events], "cry")
+  port.cryIsDone = true
+  FieldWarpSequence.stepDeparture(sequence, port)
+  port.followerFlashIsDone = true
+  FieldWarpSequence.stepDeparture(sequence, port)
+  Assert.notNil(indexOf(port, "zoom:by:-614400:15"), "the camera zoom starts with the follower spin")
+  for _ = 1, 11 do
+    FieldWarpSequence.stepDeparture(sequence, port)
+  end
+  FieldWarpSequence.stepDeparture(sequence, port)
+  Assert.equal(#port.followerFaces, 12, "the expanded follower movement owns its complete duration")
+  Assert.isTrue(indexOf(port, "zoom:by:-614400:15") < indexOf(port, "se:SEQ_SE_DP_TELE"))
+end
+
+function T.dig_creates_its_debris_cloud_after_the_sink_and_retires_it_at_fade_completion()
+  local sequence = FieldWarpSequence.new("dig", { withFollowMon = true })
+  local port = newPort()
+  FieldWarpSequence.stepDeparture(sequence, port)
+  port.followerJumpIsDone = true
+  port.cryIsDone = true
+  FieldWarpSequence.stepDeparture(sequence, port)
+  FieldWarpSequence.stepDeparture(sequence, port)
+  port.cutinIsDone = true
+  for _ = 1, 140 do
+    if indexOf(port, "dig_debris_start:true") then
+      break
+    end
+    FieldWarpSequence.stepDeparture(sequence, port)
+  end
+  Assert.notNil(indexOf(port, "dig_debris_start:true"), "the hole stage creates player and follower debris")
+  local debrisStarted = assert(indexOf(port, "dig_debris_start:true"))
+  Assert.isNil(indexOf(port, "dig_debris_stop"), "the debris remains through the covered spin")
+  port.fadeIsDone = true
+  local result = "running"
+  for _ = 1, 100 do
+    if indexOf(port, "fade:out:white") then
+      port.fadeIsDone = true
+    end
+    result = FieldWarpSequence.stepDeparture(sequence, port)
+    if result == "warp" then break end
+  end
+  Assert.equal(result, "warp")
+  Assert.isTrue(indexOf(port, "dig_debris_stop") > debrisStarted, "the effect is retired before the map warp")
 end
 
 function T.cancel_during_the_grounded_cutin_or_cry_releases_exactly_once()
@@ -432,10 +692,12 @@ function T.cancel_during_the_grounded_cutin_or_cry_releases_exactly_once()
   local crying = FieldWarpSequence.new("teleport", { withFollowMon = true })
   local cryPort = newPort()
   FieldWarpSequence.stepDeparture(crying, cryPort)
+  FieldWarpSequence.stepDeparture(crying, cryPort)
   FieldWarpSequence.cancel(crying, cryPort)
   FieldWarpSequence.cancel(crying, cryPort)
   Assert.isNil(indexOf(cryPort, "cutin_cancel"), "cancelling the cry touches no cut-in")
   Assert.isNil(indexOf(cryPort, "fade_clear"), "cancelling the cry clears no fade")
+  Assert.notNil(indexOf(cryPort, "follower_jump_cancel:return"), "cancelling releases its active jump")
 end
 
 function T.grounded_warps_never_touch_the_fly_cutin_or_landing()
@@ -453,10 +715,7 @@ function T.grounded_warps_never_touch_the_fly_cutin_or_landing()
     port.fadeIsDone = false
     FieldWarpSequence.stepArrival(sequence, port)
     for _, event in ipairs(port.events) do
-      Assert.isTrue(
-        event ~= "landing_start",
-        kind .. " leaves the fly landing untouched: " .. event
-      )
+      Assert.isTrue(event ~= "landing_start", kind .. " leaves the fly landing untouched: " .. event)
     end
   end
   local rope = FieldWarpSequence.new("escape_rope")
@@ -469,10 +728,7 @@ function T.grounded_warps_never_touch_the_fly_cutin_or_landing()
     end
     ropePort.fadeIsDone = true
   end
-  Assert.isNil(
-    indexOf(ropePort, "cutin_start"),
-    "escape rope never shows a cut-in"
-  )
+  Assert.isNil(indexOf(ropePort, "cutin_start"), "escape rope never shows a cut-in")
   Assert.isNil(indexOf(ropePort, "cry"), "escape rope never cries")
 end
 

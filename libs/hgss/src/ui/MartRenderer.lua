@@ -1,5 +1,6 @@
 -- Source-layered mart painting; all simulation data is borrowed read-only.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local ImageSampling = require("libs.nds.src.love.ImageSampling")
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
@@ -155,7 +156,7 @@ function MartRenderer.new(opts)
     for path in pairs(visualMap(manifest)) do
       local bytes = cacheFs:read(path)
       assert(bytes, "mart visual is unavailable at " .. path)
-      local image = graphics.newImage(love.filesystem.newFileData(bytes, path))
+      local image = ImageDerivative.imageFromBytes(bytes, path, graphics)
       images[path] = image
       image:setFilter("nearest", "nearest")
       local width, height = image:getDimensions()

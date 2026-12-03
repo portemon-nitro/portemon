@@ -8,8 +8,12 @@
 local Assert = require("tests.support.Assert")
 local BattlePresentationCache = require("libs.assets.src.battle.BattlePresentationCache")
 local BattlePresentationSchema = require("libs.assets.src.battle.BattlePresentationSchema")
+local CacheFs = require("libs.storage.src.CacheFs")
+local FakeCache = require("tests.support.FakeCache")
 local ManifestFixture = require("tests.support.BattlePresentationManifestFixture")
 local FieldBattlePresentation = require("game.hgss.src.field.FieldBattlePresentation")
+local MonCache = require("libs.assets.src.MonCache")
+local MonIconAssetProvider = require("libs.hgss.src.presentation.MonIconAssetProvider")
 local MoveIconCache = require("libs.assets.src.MoveIconCache")
 
 local T = {}
@@ -46,19 +50,19 @@ local function stagedManifest()
   local manifest = ManifestFixture.manifest()
   for _, name in ipairs({ "command", "moves", "target", "twoOption" }) do
     local section = manifest.menus[name]
-    section.image = stageImage(manifest, ART .. name .. "-section.png")
-    section.screens[1].image = stageImage(manifest, ART .. name .. "-screen-1.png")
+    section.image = stageImage(manifest, ART .. name .. "-section.g4im")
+    section.screens[1].image = stageImage(manifest, ART .. name .. "-screen-1.g4im")
   end
   local command = manifest.menus.command.screens[1]
   command.backgrounds = {
-    general = ART .. "command-screen-1-general.png",
-    building_1 = ART .. "command-screen-1-building-1.png",
+    general = ART .. "command-screen-1-general.g4im",
+    building_1 = ART .. "command-screen-1-building-1.g4im",
   }
-  command.touchBackgrounds = { general = ART .. "command-screen-1-touch-general.png" }
+  command.touchBackgrounds = { general = ART .. "command-screen-1-touch-general.g4im" }
   command.feedback = {
     fight = {
       pressed = {
-        image = stageImage(manifest, ART .. "command-fight-pressed.png", 8, 8),
+        image = stageImage(manifest, ART .. "command-fight-pressed.g4im", 8, 8),
         x = 0,
         y = 0,
         width = 8,
@@ -75,11 +79,11 @@ local function stagedManifest()
       y = 0,
       width = 8,
       height = 8,
-      empty = stageImage(manifest, ART .. stem .. "-empty.png", 8, 8),
+      empty = stageImage(manifest, ART .. stem .. "-empty.g4im", 8, 8),
       types = {
         fire = {
-          normal = stageImage(manifest, ART .. stem .. "-fire-normal.png", 8, 8),
-          pressed = stageImage(manifest, ART .. stem .. "-fire-pressed.png", 8, 8),
+          normal = stageImage(manifest, ART .. stem .. "-fire-normal.g4im", 8, 8),
+          pressed = stageImage(manifest, ART .. stem .. "-fire-pressed.g4im", 8, 8),
         },
       },
       sourceIndices = {
@@ -144,10 +148,14 @@ end
 
 ---@param staged table<string, unknown>? staged manifest the cache answers, nil for the planning inventory
 ---@param battleMenus table<string, unknown>? borrowed field bag and party services behind icon keys
+---@param monIconProvider table<string, unknown>? shared field icon page provider behind battle icons
 ---@return FieldBattlePresentation
 ---@return table<string, unknown> recording pool
-local function envelopeFor(staged, headless, battleMenus)
+local function envelopeFor(staged, headless, battleMenus, monIconProvider)
   local cacheFs = { versionId = "staged-art-probe" }
+  function cacheFs:resolveAsset()
+    return nil
+  end
   function cacheFs:loadLua(path)
     if path == BattlePresentationCache.manifestPath() then
       return staged
@@ -182,6 +190,7 @@ local function envelopeFor(staged, headless, battleMenus)
     graphics = graphics,
     imagePool = pool,
     battleMenus = battleMenus,
+    monIconProvider = monIconProvider,
   })
   return envelope, pool
 end
@@ -306,10 +315,7 @@ function T.battle_item_icons_resolve_through_the_shared_provider()
   Assert.equal(width, 32, "bag icons keep their staged width")
   Assert.equal(height, 32, "bag icons keep their staged height")
   for _, key in ipairs({ "battle:item-icon:", "battle:item-icon", "battle:bogus:POTION" }) do
-    Assert.isNil(
-      envelope._services.drawable(key),
-      "a malformed icon key resolves to nothing: " .. key
-    )
+    Assert.isNil(envelope._services.drawable(key), "a malformed icon key resolves to nothing: " .. key)
   end
   envelope:dispose()
 end
@@ -319,6 +325,9 @@ function T.trainer_sequence_drawable_resolves_its_exact_staged_image()
   local record = ManifestFixture.trainerPictureRecord(selector)
   local staged = stagedManifest()
   local cacheFs = { versionId = "staged-art-leaf-probe" }
+  function cacheFs:resolveAsset()
+    return nil
+  end
   function cacheFs:loadLua(path)
     if path == BattlePresentationCache.manifestPath() then
       return staged
@@ -422,6 +431,9 @@ function T.evolution_particle_drawable_resolves_without_core_sections_and_throug
   -- the staged leaf texture through the pool-backed drawables.
   local record = ManifestFixture.evolutionRecord()
   local cacheFs = { versionId = "staged-art-evolution-probe" }
+  function cacheFs:resolveAsset()
+    return nil
+  end
   function cacheFs:loadLua(path)
     if path == BattlePresentationCache.manifestPath() then
       return manifest
@@ -490,17 +502,17 @@ local function demandSceneRecord()
         palette = { path = ART .. "scene.palette" },
       },
     },
-    introLayer = { image = ART .. "scene-intro.png", width = 256, height = 192 },
+    introLayer = { image = ART .. "scene-intro.g4im", width = 256, height = 192 },
     terrainSprites = {
       player = {
-        image = ART .. "terrain-player.png",
+        image = ART .. "terrain-player.g4im",
         width = 48,
         height = 24,
         origin = { x = 0, y = 0 },
         sourceIndices = terrainSource("player", 48, 24),
       },
       foe = {
-        image = ART .. "terrain-foe.png",
+        image = ART .. "terrain-foe.g4im",
         width = 40,
         height = 20,
         origin = { x = 0, y = 0 },
@@ -518,6 +530,9 @@ end
 ---@return table<string, unknown> counting cache double
 local function countingCacheFs(manifest, record, poison)
   local cacheFs = { versionId = "exact-demand-probe", reads = {} }
+  function cacheFs:resolveAsset()
+    return nil
+  end
   function cacheFs:loadLua(path)
     if path == BattlePresentationCache.manifestPath() then
       return manifest
@@ -647,11 +662,7 @@ function T.visible_source_maps_read_once_and_unused_variants_stay_closed()
   Assert.equal(cacheFs.reads[commandSource.path], 1, "selected source bytes load exactly once")
   local moves = manifest.menus.moves.screens[1]
   local unusedVariant = moves.moveButtons[2].sourceIndices.types.fire.pressed.path
-  Assert.equal(
-    cacheFs.reads[unusedVariant] or 0,
-    0,
-    "requesting command art opens no unused move-variant file"
-  )
+  Assert.equal(cacheFs.reads[unusedVariant] or 0, 0, "requesting command art opens no unused move-variant file")
   Assert.equal(
     cacheFs.reads[record.terrainSprites.player.sourceIndices.path] or 0,
     0,
@@ -686,7 +697,7 @@ end
 function T.tutorial_finger_resolves_its_staged_image()
   local manifest = stagedManifest()
   manifest.bag.finger = {
-    image = stageImage(manifest, ART .. "battle-finger.png", 16, 32),
+    image = stageImage(manifest, ART .. "battle-finger.g4im", 16, 32),
     width = 16,
     height = 32,
   }
@@ -702,17 +713,11 @@ function T.tutorial_finger_resolves_its_staged_image()
   -- consumes: the browser projects the key and the envelope resolves
   -- it instead of nil-matching.
   local BattleBagPockets = require("game.hgss.src.battle.BattleBagPockets")
-  local native = { open = true, tutorial = true, bagPage = "pocket_menu" }
-  local finger = assert(
-    BattleBagPockets.fingerDraw(native),
-    "the lesson auto-play projects its finger"
-  )
+  local native = { open = true, tutorial = true, bagPage = "pocket_menu", fingerTicks = 0 }
+  local finger = assert(BattleBagPockets.fingerDraw(native), "the lesson auto-play projects its finger")
   Assert.equal(finger.key, "battle:finger", "the auto-play finger names its drawable")
   Assert.deepEqual({ finger.x, finger.y }, { 192, 24 }, "the auto-play finger centers on its balls spot")
-  Assert.notNil(
-    envelope._services.drawable(finger.key),
-    "the auto-play finger demand resolves instead of nil-matching"
-  )
+  Assert.notNil(envelope._services.drawable(finger.key), "the auto-play finger demand resolves instead of nil-matching")
   envelope:dispose()
 end
 
@@ -724,14 +729,17 @@ end
 function T.battle_detail_icons_resolve_through_their_staged_manifests()
   local manifest = stagedManifest()
   local categoryVisual = {
-    image = ART .. "move-category-physical.png",
+    image = ART .. "move-category-physical.g4im",
     width = 32,
     height = 16,
     offset = { x = -16, y = -8 },
   }
-  local statusVisual = { image = ART .. "party-status-poison.png", width = 24, height = 8 }
+  local statusVisual = { image = ART .. "party-status-poison.g4im", width = 24, height = 8 }
   local partyManifest = { visuals = { status = { poison = statusVisual } } }
   local cacheFs = { versionId = "staged-art-detail-icons-probe" }
+  function cacheFs:resolveAsset()
+    return nil
+  end
   function cacheFs:loadLua(path)
     if path == BattlePresentationCache.manifestPath() then
       return manifest
@@ -777,17 +785,113 @@ function T.battle_detail_icons_resolve_through_their_staged_manifests()
     statusVisual.image,
     "the poison status icon resolves its staged party image"
   )
-  local handle = assert(
-    envelope._services.drawable("battle:status-icon:poison"),
-    "the status icon hands out its drawable"
-  )
+  local handle =
+    assert(envelope._services.drawable("battle:status-icon:poison"), "the status icon hands out its drawable")
   local width, height = handle:getDimensions()
   Assert.equal(width, 24, "status icons keep their staged width")
   Assert.equal(height, 8, "status icons keep their staged height")
-  Assert.isNil(
-    resolvedPath(envelope, pool, "battle:status-icon:bogus"),
-    "an unknown status resolves to nothing"
-  )
+  Assert.isNil(resolvedPath(envelope, pool, "battle:status-icon:bogus"), "an unknown status resolves to nothing")
+  envelope:dispose()
+end
+
+-- A shared field icon page provider whose demand the test drives directly:
+-- one manifest page behind CHIKORITA/f0 and one behind TOTODILE/f0, with
+-- the shared image owner answering ready only on its second poll so the
+-- still-preparing window stays observable.
+---@return table<string, unknown> real icon page provider over a synthetic cache
+local function iconPageProvider()
+  local function pageEntry(pageId, x, y)
+    return {
+      x = x,
+      y = y,
+      width = 32,
+      height = 32,
+      frames = { { x = x, y = y, width = 32, height = 32, duration = 1 } },
+      pageId = pageId,
+    }
+  end
+  local cache = CacheFs.forVersion("heartgold", FakeCache.new())
+  cache:writeLua(MonCache.iconManifestPath(), {
+    schema = MonCache.ICON_MANIFEST_SCHEMA,
+    version = { id = "heartgold", language = "english" },
+    pages = {
+      [0] = { pageId = 0, image = MonCache.iconPagePath(0), width = 256, height = 128 },
+      [1] = { pageId = 1, image = MonCache.iconPagePath(1), width = 256, height = 128 },
+    },
+    pageIds = { 0, 1 },
+    entries = {
+      ["CHIKORITA/f0"] = pageEntry(0, 0, 0),
+      ["TOTODILE/f0"] = pageEntry(1, 64, 0),
+    },
+    representative = { "CHIKORITA/f0", "TOTODILE/f0" },
+  })
+  cache:write(MonCache.iconPagePath(0), "page-zero-bytes")
+  cache:write(MonCache.iconPagePath(1), "page-one-bytes")
+  local polls = 0
+  local pool = {}
+  function pool:request(path, _, _)
+    return path
+  end
+  function pool:poll(_)
+    polls = polls + 1
+    return polls > 1 and "ready" or "pending"
+  end
+  function pool:acquire(_)
+    local image = {
+      getWidth = function()
+        return 256
+      end,
+      getHeight = function()
+        return 128
+      end,
+    }
+    return { image = image, width = 256, height = 128, kind = "rgba8" }
+  end
+  function pool:release(_) end
+  function pool:cancel(_) end
+  return MonIconAssetProvider.new(cache, {
+    graphics = {
+      newImage = function()
+        return {}
+      end,
+      newQuad = function(x, y, width, height)
+        return { x = x, y = y, width = width, height = height }
+      end,
+    },
+    imagePool = pool,
+    derivedAssets = {
+      requestIconPage = function()
+        return true
+      end,
+    },
+  })
+end
+
+-- Battle mon icons ride the shared field icon provider, whose pages stage
+-- asynchronously. A page still preparing answers unavailable so a live
+-- battle frame skips the icon instead of raising mid-draw, and the same
+-- key draws once its page adopts. Unknown selectors still fail loudly.
+function T.battle_icons_wait_for_their_prepared_page()
+  local icons = iconPageProvider()
+  local envelope = envelopeFor(stagedManifest(), false, nil, icons)
+  local key = "battle:icon:CHIKORITA/f0:frame:1"
+  local unprepared, unpreparedFailure = envelope._services.drawable(key)
+  Assert.isNil(unprepared, "an undemanded icon page answers unavailable")
+  Assert.isNil(unpreparedFailure, "an undemanded icon page is not a failure")
+  Assert.isFalse(icons:prepareKeys({ "CHIKORITA/f0" }), "the demanded page stays preparing")
+  Assert.isNil(envelope._services.drawable(key), "a preparing icon page answers unavailable")
+  Assert.isTrue(icons:prepareKeys({ "CHIKORITA/f0" }), "the demanded page adopts on the next round")
+  local handle, failure = envelope._services.drawable(key)
+  Assert.isNil(failure, "the adopted icon page resolves without failure")
+  Assert.notNil(handle, "the adopted icon page hands out its drawable")
+  local width, height = handle:getDimensions()
+  Assert.equal(width, 32, "battle icons keep their staged width")
+  Assert.equal(height, 32, "battle icons keep their staged height")
+  local unknownOk = pcall(function()
+    return envelope._services.drawable("battle:icon:MISSINGNO/f0:frame:1")
+  end)
+  Assert.isFalse(unknownOk, "an unknown icon selector still fails loudly")
+  icons:release()
   envelope:dispose()
 end
 

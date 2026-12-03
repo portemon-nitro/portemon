@@ -15,7 +15,7 @@ local MonCache = require("libs.assets.src.MonCache")
 local PartyPresentationFixture = require("tests.support.PartyPresentationFixture")
 local PartyScreenLayout = require("libs.hgss.src.ui.PartyScreenLayout")
 local PartyScreenRenderer = require("libs.hgss.src.ui.PartyScreenRenderer")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 
 local T = {}
 
@@ -44,7 +44,7 @@ local function iconCache()
   for _ = 1, 64 * 64 do
     pixels[#pixels + 1] = string.char(200, 40, 40, 255)
   end
-  cache:write(MonCache.iconPagePath(0), PngWriter.encode(64, 64, table.concat(pixels)))
+  cache:write(MonCache.iconPagePath(0), RasterEncoder.encode(64, 64, table.concat(pixels)))
   return cache
 end
 
@@ -63,11 +63,11 @@ local function foundationManifest()
       statusRect = { x = ox + 24, y = oy + 40, width = 24, height = 8 },
       cursorSequence = 1,
       chrome = {
-        normal = { image = "test/panel.png", width = 128, height = 48 },
-        selected = { image = "test/panel.png", width = 128, height = 48 },
-        fainted = { image = "test/panel.png", width = 128, height = 48 },
-        selectedFainted = { image = "test/panel.png", width = 128, height = 48 },
-        switchSelection = { image = "test/panel-switch-selection.png", width = 128, height = 48 },
+        normal = { image = "test/panel.g4im", width = 128, height = 48 },
+        selected = { image = "test/panel.g4im", width = 128, height = 48 },
+        fainted = { image = "test/panel.g4im", width = 128, height = 48 },
+        selectedFainted = { image = "test/panel.g4im", width = 128, height = 48 },
+        switchSelection = { image = "test/panel-switch-selection.g4im", width = 128, height = 48 },
       },
       text = {
         name = { x = ox + 48, y = oy + 8, width = 72, height = 16 },
@@ -97,7 +97,7 @@ local function foundationManifest()
   end
   local digits = {}
   for digit = 0, 9 do
-    digits[digit + 1] = { image = "test/digit-" .. digit .. ".png", width = 8, height = 8 }
+    digits[digit + 1] = { image = "test/digit-" .. digit .. ".g4im", width = 8, height = 8 }
   end
   return {
     panels = panels,
@@ -113,14 +113,14 @@ local function foundationManifest()
         sequences = {
           {
             frames = {
-              { image = "test/ball.png", width = 32, height = 32, offset = { x = 0, y = 0 }, durationTicks = 1 },
+              { image = "test/ball.g4im", width = 32, height = 32, offset = { x = 0, y = 0 }, durationTicks = 1 },
             },
             loopFrom = 1,
             playback = "static",
           },
           {
             frames = {
-              { image = "test/ball.png", width = 32, height = 32, offset = { x = 0, y = 0 }, durationTicks = 1 },
+              { image = "test/ball.g4im", width = 32, height = 32, offset = { x = 0, y = 0 }, durationTicks = 1 },
             },
             loopFrom = 1,
             playback = "static",
@@ -131,7 +131,7 @@ local function foundationManifest()
         sequences = {
           {
             frames = {
-              { image = "test/held.png", width = 8, height = 8, offset = { x = 0, y = 0 }, durationTicks = 1 },
+              { image = "test/held.g4im", width = 8, height = 8, offset = { x = 0, y = 0 }, durationTicks = 1 },
             },
             loopFrom = 1,
             playback = "static",
@@ -142,14 +142,14 @@ local function foundationManifest()
         sequences = {
           {
             frames = {
-              { image = "test/button.png", width = 56, height = 32, offset = { x = 0, y = 0 }, durationTicks = 1 },
+              { image = "test/button.g4im", width = 56, height = 32, offset = { x = 0, y = 0 }, durationTicks = 1 },
             },
             loopFrom = 1,
             playback = "static",
           },
           {
             frames = {
-              { image = "test/button.png", width = 56, height = 32, offset = { x = 0, y = 0 }, durationTicks = 1 },
+              { image = "test/button.g4im", width = 56, height = 32, offset = { x = 0, y = 0 }, durationTicks = 1 },
             },
             loopFrom = 1,
             playback = "static",
@@ -160,29 +160,29 @@ local function foundationManifest()
         sequences = {
           {
             frames = {
-              { image = "test/cursor.png", width = 128, height = 48, offset = { x = 0, y = 0 }, durationTicks = 1 },
+              { image = "test/cursor.g4im", width = 128, height = 48, offset = { x = 0, y = 0 }, durationTicks = 1 },
             },
             loopFrom = 1,
             playback = "static",
           },
         },
       },
-      backdropMain = { image = "test/backdrop-main.png", width = 256, height = 256 },
-      backdropSub = { image = "test/backdrop-sub.png", width = 256, height = 256 },
-      detailSub = { image = "test/detail-sub.png", width = 256, height = 256 },
-      auxPanel = { image = "test/aux-panel.png", width = 128, height = 48 },
+      backdropMain = { image = "test/backdrop-main.g4im", width = 256, height = 256 },
+      backdropSub = { image = "test/backdrop-sub.g4im", width = 256, height = 256 },
+      detailSub = { image = "test/detail-sub.g4im", width = 256, height = 256 },
+      auxPanel = { image = "test/aux-panel.g4im", width = 128, height = 48 },
       status = {
-        paralysis = { image = "test/status-paralysis.png", width = 24, height = 8 },
-        freeze = { image = "test/status-freeze.png", width = 24, height = 8 },
-        sleep = { image = "test/status-sleep.png", width = 24, height = 8 },
-        poison = { image = "test/status-poison.png", width = 24, height = 8 },
-        burn = { image = "test/status-burn.png", width = 24, height = 8 },
-        faint = { image = "test/status-faint.png", width = 24, height = 8 },
+        paralysis = { image = "test/status-paralysis.g4im", width = 24, height = 8 },
+        freeze = { image = "test/status-freeze.g4im", width = 24, height = 8 },
+        sleep = { image = "test/status-sleep.g4im", width = 24, height = 8 },
+        poison = { image = "test/status-poison.g4im", width = 24, height = 8 },
+        burn = { image = "test/status-burn.g4im", width = 24, height = 8 },
+        faint = { image = "test/status-faint.g4im", width = 24, height = 8 },
       },
       hpBars = {
-        green = { image = "test/hp-green.png", width = 48, height = 4 },
-        yellow = { image = "test/hp-yellow.png", width = 48, height = 4 },
-        red = { image = "test/hp-red.png", width = 48, height = 4 },
+        green = { image = "test/hp-green.g4im", width = 48, height = 4 },
+        yellow = { image = "test/hp-yellow.g4im", width = 48, height = 4 },
+        red = { image = "test/hp-red.g4im", width = 48, height = 4 },
       },
     },
     controls = {
@@ -201,14 +201,14 @@ local function foundationManifest()
       fillPalette = PartyPresentationFixture.manifest().contextMenu.fillPalette,
       frames = {
         standard = {
-          raised = { image = "test/menu-standard-raised.png", width = 128, height = 32 },
-          selected = { image = "test/menu-standard-selected.png", width = 128, height = 32 },
-          pressed = { image = "test/menu-standard-pressed.png", width = 128, height = 32 },
+          raised = { image = "test/menu-standard-raised.g4im", width = 128, height = 32 },
+          selected = { image = "test/menu-standard-selected.g4im", width = 128, height = 32 },
+          pressed = { image = "test/menu-standard-pressed.g4im", width = 128, height = 32 },
         },
         cancel = {
-          raised = { image = "test/menu-cancel-raised.png", width = 56, height = 40 },
-          selected = { image = "test/menu-cancel-selected.png", width = 56, height = 40 },
-          pressed = { image = "test/menu-cancel-pressed.png", width = 56, height = 40 },
+          raised = { image = "test/menu-cancel-raised.g4im", width = 56, height = 40 },
+          selected = { image = "test/menu-cancel-selected.g4im", width = 56, height = 40 },
+          pressed = { image = "test/menu-cancel-pressed.g4im", width = 56, height = 40 },
         },
       },
     },
@@ -243,8 +243,8 @@ local function foundationManifest()
       advance = 8,
       height = 8,
       digits = digits,
-      level = { image = "test/level.png", width = 16, height = 8 },
-      slash = { image = "test/slash.png", width = 8, height = 8 },
+      level = { image = "test/level.g4im", width = 16, height = 8 },
+      slash = { image = "test/slash.g4im", width = 8, height = 8 },
       placement = PartyPresentationFixture.manifest().numberGlyphs.placement,
     },
     text = PartyPresentationFixture.manifest().text,
@@ -259,18 +259,18 @@ local function foundationCache()
     for _ = 1, width * height do
       pixels[#pixels + 1] = string.char(r, g, b, a or 255)
     end
-    cache:write(path, PngWriter.encode(width, height, table.concat(pixels)))
+    cache:write(path, RasterEncoder.encode(width, height, table.concat(pixels)))
   end
-  stub("test/panel.png", 128, 48, 40, 40, 56)
-  stub("test/panel-switch-selection.png", 128, 48, 32, 48, 64)
-  stub("test/ball.png", 32, 32, 60, 60, 80)
-  stub("test/held.png", 8, 8, 200, 200, 80)
-  stub("test/cursor.png", 128, 48, 0, 0, 0, 0)
-  stub("test/button.png", 56, 32, 80, 80, 80)
+  stub("test/panel.g4im", 128, 48, 40, 40, 56)
+  stub("test/panel-switch-selection.g4im", 128, 48, 32, 48, 64)
+  stub("test/ball.g4im", 32, 32, 60, 60, 80)
+  stub("test/held.g4im", 8, 8, 200, 200, 80)
+  stub("test/cursor.g4im", 128, 48, 0, 0, 0, 0)
+  stub("test/button.g4im", 56, 32, 80, 80, 80)
   for _, path in ipairs({ "backdrop-main", "backdrop-sub", "detail-sub" }) do
-    stub("test/" .. path .. ".png", 256, 256, 20, 20, 20)
+    stub("test/" .. path .. ".g4im", 256, 256, 20, 20, 20)
   end
-  stub("test/aux-panel.png", 128, 48, 40, 40, 56)
+  stub("test/aux-panel.g4im", 128, 48, 40, 40, 56)
   for _, path in ipairs({
     "status-faint",
     "status-sleep",
@@ -279,22 +279,22 @@ local function foundationCache()
     "status-freeze",
     "status-paralysis",
   }) do
-    stub("test/" .. path .. ".png", 24, 8, 230, 230, 230)
+    stub("test/" .. path .. ".g4im", 24, 8, 230, 230, 230)
   end
-  stub("test/hp-green.png", 48, 4, 40, 220, 40)
-  stub("test/hp-yellow.png", 48, 4, 220, 220, 40)
-  stub("test/hp-red.png", 48, 4, 230, 30, 30)
+  stub("test/hp-green.g4im", 48, 4, 40, 220, 40)
+  stub("test/hp-yellow.g4im", 48, 4, 220, 220, 40)
+  stub("test/hp-red.g4im", 48, 4, 230, 30, 30)
   for digit = 0, 9 do
-    stub("test/digit-" .. digit .. ".png", 8, 8, 230, 230, 230)
+    stub("test/digit-" .. digit .. ".g4im", 8, 8, 230, 230, 230)
   end
-  stub("test/level.png", 16, 8, 230, 230, 230)
-  stub("test/slash.png", 8, 8, 230, 230, 230)
-  stub("test/menu-standard-raised.png", 128, 32, 120, 110, 100)
-  stub("test/menu-standard-selected.png", 128, 32, 90, 80, 70)
-  stub("test/menu-standard-pressed.png", 128, 32, 60, 60, 60)
-  stub("test/menu-cancel-raised.png", 56, 40, 120, 110, 100)
-  stub("test/menu-cancel-selected.png", 56, 40, 90, 80, 70)
-  stub("test/menu-cancel-pressed.png", 56, 40, 60, 60, 60)
+  stub("test/level.g4im", 16, 8, 230, 230, 230)
+  stub("test/slash.g4im", 8, 8, 230, 230, 230)
+  stub("test/menu-standard-raised.g4im", 128, 32, 120, 110, 100)
+  stub("test/menu-standard-selected.g4im", 128, 32, 90, 80, 70)
+  stub("test/menu-standard-pressed.g4im", 128, 32, 60, 60, 60)
+  stub("test/menu-cancel-raised.g4im", 56, 40, 120, 110, 100)
+  stub("test/menu-cancel-selected.g4im", 56, 40, 90, 80, 70)
+  stub("test/menu-cancel-pressed.g4im", 56, 40, 60, 60, 60)
   return cache
 end
 

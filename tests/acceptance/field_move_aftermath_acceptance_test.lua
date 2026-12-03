@@ -2,9 +2,8 @@
 -- encounter check), Headbutt (struck tree table), and Sweet Scent (weather
 -- gate, tint, encounter roll) through the real field scheduler, script
 -- services, and party-menu admission. The world generator is replaced by a
--- scripted one so every roll is exact; nothing renders. The harness stands in
--- for the field-move presentation by finishing blocking cues and effects each
--- tick. Player-facing note: Chatter eligibility matches FieldMove_CheckChatter,
+-- scripted one so every roll is exact; nothing renders. The production cue
+-- owner advances effects on source ticks. Player-facing note: Chatter eligibility matches FieldMove_CheckChatter,
 -- while field use stays unavailable (chatter_recording_deferred) until a
 -- voice-recording application owner exists.
 
@@ -12,9 +11,11 @@ local Assert = require("tests.support.Assert")
 local AcceptanceHarness = require("tests.acceptance.support.AcceptanceHarness")
 local FakeAudioOutput = require("tests.acceptance.support.FakeAudioOutput")
 local FieldCoordinates = require("libs.hgss.src.field.FieldCoordinates")
+local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 local FinalizedGameFixture = require("tests.support.FinalizedGameFixture")
 local MapCatalog = require("romdump.src.digest.map.MapCatalog")
 local PlayerProgression = require("libs.hgss.src.save.PlayerProgression")
+local ScriptIdentity = require("libs.assets.src.ScriptIdentity")
 
 local T = {
   metadata = {
@@ -35,12 +36,21 @@ local T = {
       "map:73",
       "map-data:176",
       "map:176",
+      "map-data:312",
+      "map:312",
+      "map-data:314",
+      "map:314",
+      "map-data:315",
+      "map:315",
       "audio-bank:728",
+      "audio-bank:734",
       "message-bank:23",
       "message-bank:40",
       "message-bank:150",
       "audio-bank:152",
+      "audio-bank:1",
       "message-bank:211",
+      "message-bank:75",
       "audio-bank:702",
       "audio-bank:703",
       "audio-bank:709",
@@ -52,6 +62,8 @@ local T = {
 
 local ROUTE_30 = "MAP_ROUTE_30"
 local ROCK_CAVE = "MAP_DARK_CAVE_ROUTE_31_SIDE"
+local ALPH_FLASH_ROOM = "MAP_RUINS_OF_ALPH_SOUTHEAST_ENTRANCE_FIRST_ROOM"
+local ALPH_UNDERGROUND_HALL = "MAP_RUINS_OF_ALPH_UNDERGROUND_HALL"
 local DIRECTIONS = {
   { facing = "north", dx = 0, dz = 1 },
   { facing = "south", dx = 0, dz = -1 },
@@ -79,7 +91,7 @@ local function withGame(mapSymbol, fn)
   local ok, err = xpcall(function()
     game:waitForFieldEntry()
     fn(game)
-    Assert.equal(game:renderAttempts(), 0, "field-move aftermath acceptance stops before GPU rendering")
+    Assert.equal(game:renderAttempts(), 0, "the harness application draw hook remains unused")
   end, debug.traceback)
   game:close()
   if not ok then
@@ -126,41 +138,63 @@ local function stand(game, fieldX, fieldZ, facing)
 end
 
 -- Confirms dialogue until the named script ends, failing on a script fault.
--- The harness stands in for the presentation by finishing the field-move cue
--- each tick, so blocking cut-ins/gestures/emotes and polled effects observe
--- the same one-tick completion production reports.
-local function pumpCue(game)
-  local scheduler = game.runtime.scripts.scheduler
-  local cue = scheduler ~= nil and scheduler._services.fieldMoveCue or nil
-  if cue ~= nil then
-    cue:finishBlockingCue()
-    cue:finishEffects()
-  end
-end
-
 local function runScriptToEnd(game, scriptId, firstEvent)
+  local observedEffect = nil
+  local observedCutIn = nil
+  local observedCue = nil
   for _ = 1, 900 do
+    local request = game.runtime.scripts.fieldMoveCue:blockingRequest()
+    if request ~= nil then
+      observedCue = observedCue or { kind = request.kind, partySlot = request.partySlot, actorId = request.actorId }
+    end
+    local cutIn = game.runtime.scripts.fieldMoveCue:cutInPresentation()
+    if cutIn ~= nil then
+      observedCutIn = observedCutIn
+        or {
+          partySlot = game.runtime.scripts.fieldMoveCue:blockingRequest().partySlot,
+          species = cutIn.mon.species,
+          open = cutIn.phase == "open_width" or cutIn.phase == "open_height",
+          presentedX = cutIn.monX,
+        }
+      observedCutIn.presentedX = cutIn.monX
+      observedCutIn.hasWindow = cutIn.bottom > cutIn.top
+    end
+    for _, effect in ipairs(game.runtime.scripts.fieldMoveCue:effectPresentations()) do
+      if observedEffect == nil then
+        observedEffect = {
+          modelKey = effect.modelKey,
+          move = effect.move,
+          maxSourceFrame = effect.sourceFrame,
+        }
+      else
+        observedEffect.maxSourceFrame = math.max(observedEffect.maxSourceFrame, effect.sourceFrame)
+      end
+    end
     for index = firstEvent + 1, #game:hostEvents().records do
       local event = game:hostEvents().records[index]
       Assert.isTrue(event.name ~= "script.error", scriptId .. " must not fault: " .. tostring(event.payload.message))
       if event.name == "script.ended" and event.payload.scriptId == scriptId then
-        return event.payload
+        return event.payload, observedEffect, observedCutIn, observedCue
       end
     end
     if game.runtime.battleCoordinator:hasBattleWork() then
-      return { battle = true }
+      return { battle = true }, observedEffect, observedCutIn, observedCue
     end
     if game:snapshot().dialogue.waiting or game:snapshot().dialogue.modal then
       game.runtime:pressAction()
       game:step()
-      pumpCue(game)
       game.runtime:releaseAction()
     else
       game:step()
-      pumpCue(game)
     end
   end
-  error(scriptId .. " did not end", 0)
+  local cue = game.runtime.scripts.fieldMoveCue
+  local blocking = cue:blockingRequest()
+  local effectCount = #cue:effectPresentations()
+  error(
+    scriptId .. " did not end; blocking=" .. tostring(blocking and blocking.kind) .. ", activeEffects=" .. effectCount,
+    0
+  )
 end
 
 local function smashRock(game)
@@ -222,7 +256,11 @@ function T.tests.rock_smash_field_and_menu_paths_share_the_item_aftermath()
     local events = #game:hostEvents().records
     game:pressAction()
     Assert.equal(game:interaction().scriptId, "common.field_rock_smash")
-    runScriptToEnd(game, "common.field_rock_smash", events)
+    local _, fieldEffectResult = runScriptToEnd(game, "common.field_rock_smash", events)
+    local fieldEffect = assert(fieldEffectResult, "field Rock Smash exposes its compiled effect while active")
+    Assert.equal(fieldEffect.modelKey, "field-effect:script-move:rock_smash")
+    Assert.isTrue(fieldEffect.maxSourceFrame > 0, "field Rock Smash advances its compiled source clips")
+    Assert.equal(#game.runtime.scripts.fieldMoveCue:effectRequests(), 0, "field effect completion is request-owned")
     Assert.equal(drawn(), 3, "one encounter draw, one hit draw, one item draw")
     Assert.equal(bagCount(game, "MAX_ETHER"), before + 1, "the found item reaches the bag through the script")
     local actor = game:actor(actorId)
@@ -235,7 +273,11 @@ function T.tests.rock_smash_field_and_menu_paths_share_the_item_aftermath()
     local menuBefore = bagCount(game, "MAX_ETHER")
     local menuEvents = #game:hostEvents().records
     game.runtime:_admitFieldAction("pokemon.field_move", { move = "rock_smash", slot = 0 })
-    runScriptToEnd(game, "common.menu_rock_smash", menuEvents)
+    local _, menuEffectResult = runScriptToEnd(game, "common.menu_rock_smash", menuEvents)
+    local menuEffect = assert(menuEffectResult, "menu Rock Smash exposes its compiled effect while active")
+    Assert.equal(menuEffect.modelKey, "field-effect:script-move:rock_smash")
+    Assert.isTrue(menuEffect.maxSourceFrame > 0, "menu Rock Smash advances its compiled source clips")
+    Assert.equal(#game.runtime.scripts.fieldMoveCue:effectRequests(), 0, "menu effect completion is request-owned")
     Assert.equal(
       bagCount(game, "MAX_ETHER"),
       menuBefore + 1,
@@ -331,8 +373,66 @@ function T.tests.headbutt_from_the_party_menu_runs_the_menu_script()
     headbuttSetup(game)
     local events = #game:hostEvents().records
     game.runtime:_admitFieldAction("pokemon.field_move", { move = "headbutt", slot = 0 })
-    runScriptToEnd(game, "common.menu_headbutt", events)
+    local _, effect, _, cue = runScriptToEnd(game, "common.menu_headbutt", events)
+    cue = assert(cue, "the menu script runs a source cut-in or follower performer cue")
+    Assert.isTrue(cue.kind == "cut_in" or cue.kind == "follower_gesture", "Headbutt reaches its source performer cue")
+    if cue.kind == "cut_in" then
+      Assert.equal(cue.partySlot, 0, "the ordinary cut-in carries the selected user")
+    else
+      Assert.isTrue(type(cue.actorId) == "string", "the performing cue names its follower actor")
+    end
+    Assert.equal(effect.move, "headbutt", "the production effect renderer receives the menu move")
+    Assert.isTrue(effect.maxSourceFrame > 0, "the selected headbutt clip advances before script completion")
     assertPreparedRareEncounter(game)
+  end)
+end
+
+function T.tests.flash_in_a_dark_cave_commits_its_persistent_weather_override()
+  withGame(ROCK_CAVE, function(game)
+    equip(game, "FLASH")
+    local runtime = game.runtime
+    Assert.equal(runtime.runtimeMap.effectiveWeatherId, 11, "the cave starts with retail dark weather")
+    local events = #game:hostEvents().records
+    runtime:_admitFieldAction("pokemon.field_move", { move = "flash", slot = 0 })
+    local ended = runScriptToEnd(game, "common.menu_flash", events)
+    Assert.isTrue(ended.completed, "ordinary Flash runs its menu script to completion")
+    Assert.isTrue(
+      runtime.eventState:isFlagSet(FieldScriptSymbols.flagsByName.FLAG_SYS_FLASH),
+      "the source menu script records the durable Flash flag"
+    )
+    Assert.equal(runtime.runtimeMap.effectiveWeatherId, 12, "the cave changes to its lit weather preset")
+    Assert.equal(runtime.runtimeMap.flashDarknessScale, 4, "the static darkness model finishes its 24-tick reveal")
+    Assert.isNil(runtime.runtimeMap.flashDarknessTicks, "the darkness reveal retires at its terminal scale")
+  end)
+end
+
+function T.tests.flash_in_the_alph_chamber_runs_its_story_script_instead_of_cave_illumination()
+  withGame(ALPH_FLASH_ROOM, function(game)
+    equip(game, "FLASH")
+    local runtime = game.runtime
+    local map = assert(runtime.runtimeMap, "the Alph room is active")
+    local fieldX, fieldZ = FieldCoordinates.localToField(map, 6, 3)
+    runtime.player:setScriptPosition({ fieldX = fieldX, fieldZ = fieldZ })
+    game:face("north")
+    Assert.equal(runtime.runtimeMap.mapSymbol, ALPH_FLASH_ROOM)
+    Assert.equal(runtime.player.facing, "north")
+
+    local scriptBankId = assert(map.fieldData.scriptBankId, "the Alph map owns its source story script bank")
+    local scriptId = ScriptIdentity.formatVanilla(scriptBankId, 3)
+    local events = #game:hostEvents().records
+    runtime:_admitFieldAction("pokemon.field_move", { move = "flash", slot = 0 })
+    local ended = runScriptToEnd(game, scriptId, events)
+    Assert.isTrue(ended.completed, "the source Alph Flash script completes its map transition")
+    Assert.equal(game:snapshot().mapSymbol, ALPH_UNDERGROUND_HALL, "the chamber sequence reaches the underground hall")
+    Assert.equal(
+      runtime.scripts.worldState:getVar(FieldScriptSymbols.variablesByName.VAR_UNK_40CE),
+      1,
+      "the source story script commits its Alph chamber progress variable"
+    )
+    Assert.isFalse(
+      runtime.eventState:isFlagSet(FieldScriptSymbols.flagsByName.FLAG_SYS_FLASH),
+      "the Alph story route does not set the ordinary cave illumination flag"
+    )
   end)
 end
 
@@ -364,15 +464,17 @@ function T.tests.sweet_scent_without_an_encounter_or_in_rain_fades_without_a_bat
     stand(game, fieldX, fieldZ, "south")
     local events = #game:hostEvents().records
     game.runtime:_admitFieldAction("pokemon.field_move", { move = "sweet_scent", slot = 0 })
-    local ended = runScriptToEnd(game, "runtime.sweet_scent", events)
+    local ended, _, cutIn = runScriptToEnd(game, "runtime.sweet_scent", events)
     Assert.isTrue(ended.completed, "the scent script ends with the nothing-happened message")
+    Assert.equal(cutIn.partySlot, 0, "the selected mon cut-in precedes the shared scent task")
     Assert.isNil(game.runtime.scentTint:presentationOverlay(), "the tint is released at the end")
     Assert.isNil(game.runtime.pendingEncounterId, "a tile without encounters prepares nothing")
     game.runtime:_setLiveWeather(game.runtime.runtimeMap, 1)
     local rainEvents = #game:hostEvents().records
     game.runtime:_admitFieldAction("pokemon.field_move", { move = "sweet_scent", slot = 0 })
-    local rainEnded = runScriptToEnd(game, "runtime.sweet_scent", rainEvents)
+    local rainEnded, _, rainCutIn = runScriptToEnd(game, "runtime.sweet_scent", rainEvents)
     Assert.isTrue(rainEnded.completed, "the scent script completes after the faded message")
+    Assert.equal(rainCutIn.partySlot, 0, "the move-user prelude also precedes the weather refusal")
     Assert.isNil(game.runtime.scentTint:presentationOverlay(), "unsuitable weather never tints the screen")
   end)
 end
@@ -387,8 +489,9 @@ function T.tests.sweet_scent_on_grass_prepares_an_encounter_and_launches_the_wil
     local drawn = scriptDraws(game, { 0, 0 })
     local events = #game:hostEvents().records
     game.runtime:_admitFieldAction("pokemon.field_move", { move = "sweet_scent", slot = 0 })
-    local ended = runScriptToEnd(game, "runtime.sweet_scent", events)
+    local ended, _, cutIn = runScriptToEnd(game, "runtime.sweet_scent", events)
     Assert.isTrue(ended.battle == true, "the scent launches the prepared wild battle")
+    Assert.equal(cutIn.partySlot, 0, "the move-user prelude precedes the encounter outcome")
     Assert.isTrue(drawn() >= 2, "the scent rolls its slot and level without an opportunity roll")
     Assert.notNil(game.runtime.pendingEncounter or game.runtime.battleCoordinator:hasBattleWork())
   end)

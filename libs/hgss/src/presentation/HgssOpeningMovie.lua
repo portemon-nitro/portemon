@@ -26,6 +26,8 @@ local StartupAssetCache = require("libs.assets.src.StartupAssetCache")
 ---@field versionId string
 ---@field cacheFs table<string, unknown>
 ---@field graphics table<string, unknown>
+---@field assetPreparation table<string, unknown> borrowed selected preparation queue
+---@field decoded table<string, unknown> borrowed selected decoded CPU owner
 ---@field displayContext DisplayContext
 ---@field width number
 ---@field height number
@@ -347,36 +349,53 @@ end
 ---@param path string staged path used as image identity
 ---@return love.Image image handle
 local function newSceneImage(graphics, bytes, path)
-  local filesystem = love and love.filesystem
-  if filesystem ~= nil and type(filesystem.newFileData) == "function" then
-    local ok, data = pcall(filesystem.newFileData, bytes, path)
-    if ok then
-      local image = graphics.newImage(data)
-      if image.setFilter ~= nil then
-        image:setFilter("nearest", "nearest")
-      end
-      return image
-    end
-  end
-  local image = graphics.newImage(bytes)
+  local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
+  local image = ImageDerivative.imageFromBytes(bytes, path, graphics)
   if image.setFilter ~= nil then
     image:setFilter("nearest", "nearest")
   end
   return image
 end
 
+-- One generated material texture reference as a scene image. A G4IM path uploads
+-- as bytes; a native texture pair envelope supplies its named, already decoded
+-- raster, exactly like the field worker does.
 ---@param slot OpeningMovieSlot scene slot collecting its GPU handles
 ---@param self HgssOpeningMovie
----@param path string staged asset path
+---@param reference string|ModelAsset.TextureReference material texture reference
 ---@return love.Image image handle
-local function acquireImage(slot, self, path)
-  local bytes = self.cacheFs:read(path)
-  if type(bytes) ~= "string" then
-    error(invalid("opening scene staged art is missing", { scene = slot.sceneNumber, path = path }), 0)
+local function acquireImage(slot, self, reference)
+  if type(reference) == "table" then
+    local NativeTextureBank = require("libs.assets.src.model.NativeTextureBank")
+    local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
+    local file = assert(reference.file)
+    local bankBytes = self.cacheFs:read(file)
+    if type(bankBytes) ~= "string" then
+      error(invalid("opening scene staged art is missing", { scene = slot.sceneNumber, path = file }), 0)
+    end
+    local bank = assert(NativeTextureBank.read(bankBytes))
+    if bank.textureName ~= reference.textureName or bank.paletteName ~= reference.paletteName then
+      error("opening texture pair selector does not match " .. tostring(file), 0)
+    end
+    local imageData = ImageDerivative.imageData(bank.raster)
+    local uploaded, image = pcall(self.graphics.newImage, imageData)
+    imageData:release()
+    if not uploaded then
+      error(image, 0)
+    end
+    image:setFilter("nearest", "nearest")
+    slot.images[#slot.images + 1] = image
+    slot.imageByPath[reference] = image
+    return image
   end
-  local image = newSceneImage(self.graphics, bytes, path)
+  ---@cast reference string
+  local bytes = self.cacheFs:read(reference)
+  if type(bytes) ~= "string" then
+    error(invalid("opening scene staged art is missing", { scene = slot.sceneNumber, path = reference }), 0)
+  end
+  local image = newSceneImage(self.graphics, bytes, reference)
   slot.images[#slot.images + 1] = image
-  slot.imageByPath[path] = image
+  slot.imageByPath[reference] = image
   return image
 end
 
@@ -549,7 +568,11 @@ end
 ---@param self HgssOpeningMovie
 ---@param slot OpeningMovieSlot scene slot gaining the town stage
 local function buildTownStage(self, slot)
-  local pool = GpuAssetPool.new(self.cacheFs, { graphics = self.graphics })
+  local pool = GpuAssetPool.new(self.cacheFs, {
+    graphics = self.graphics,
+    assetPreparation = self.assetPreparation,
+    decoded = self.decoded,
+  })
   slot.pool = pool
   -- Movie-local 3x raster scale: the shared GxRenderer final resolve
   -- (edge marking, fog, AA) runs on the higher-resolution world raster.
@@ -2184,13 +2207,14 @@ vec4 effect(vec4 color, Image texture, vec2 texture_coords, vec2 screen_coords) 
 }
 ]]
 
----@param options { versionId: string, scenes: table<string, unknown>[], cacheFs: table<string, unknown>, width: number, height: number, graphics?: table<string, unknown>, displayContext?: DisplayContext, splRandomState: table<string, integer>? }
+---@param options { versionId: string, scenes: table<string, unknown>[], cacheFs: table<string, unknown>, width: number, height: number, graphics?: table<string, unknown>, displayContext?: DisplayContext, splRandomState: table<string, integer>?, assetPreparation: table<string, unknown>, decoded: table<string, unknown> }
 ---@return HgssOpeningMovie
 function HgssOpeningMovie.new(options)
   assert(type(options) == "table", "opening movie requires composition options")
   assert(options.versionId == "heartgold" or options.versionId == "soulsilver", "opening movie edition is invalid")
   assert(type(options.scenes) == "table", "opening movie requires five validated scene bundles")
   assert(options.cacheFs and type(options.cacheFs.read) == "function", "opening movie requires generated cache access")
+  assert(options.assetPreparation ~= nil and options.decoded ~= nil, "opening movie requires the selected CPU runtime")
   assert(
     type(options.width) == "number" and options.width > 0 and type(options.height) == "number" and options.height > 0,
     "opening movie dimensions must be positive"
@@ -2223,6 +2247,8 @@ function HgssOpeningMovie.new(options)
     versionId = options.versionId,
     cacheFs = options.cacheFs,
     graphics = graphics,
+    assetPreparation = options.assetPreparation,
+    decoded = options.decoded,
     displayContext = displayContext,
     width = options.width,
     height = options.height,

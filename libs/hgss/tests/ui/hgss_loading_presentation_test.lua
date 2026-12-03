@@ -5,7 +5,10 @@ local Contract = require("libs.assets.src.DerivedAssetContract")
 local FakeGraphics = require("tests.support.FakeGraphics")
 local Presentation = require("libs.hgss.src.ui.HgssLoadingPresentation")
 local DisplayContext = require("libs.ui.src.DisplayContext")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
+local StartupAssetCache = require("libs.assets.src.StartupAssetCache")
+local WalkingPoolFixture = require("tests.support.WalkingPoolFixture")
 
 local T = {}
 
@@ -26,23 +29,24 @@ local function visual(frameWidth, frameHeight)
   }
 end
 
-local SPECIES_IDS = { 1, 4, 7, 152, 155, 158, 252, 255, 258, 387, 390, 393, 133, 25, 143, 183 }
+local SPECIES_IDS = WalkingPoolFixture.followerSpeciesIds()
 
-local function cache(versionId, _)
+local function cache(versionId)
+  local reads = { data = {} }
   local heroes = {
     ethan = {
-      atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.png",
+      atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.g4im",
       visual = visual(),
     },
     lyra = {
-      atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.png",
+      atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.g4im",
       visual = visual(),
     },
   }
   local followers = {}
   for _, speciesId in ipairs(SPECIES_IDS) do
     followers[tostring(speciesId)] = {
-      atlasPath = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".png",
+      atlasPath = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".g4im",
       visual = visual(),
     }
   end
@@ -53,17 +57,133 @@ local function cache(versionId, _)
     heroes = heroes,
     followers = followers,
   }
+  local encoded = RasterEncoder.encode(1, 1, string.char(0, 0, 0, 0))
   return {
+    reads = reads,
     loadLua = function()
       return record
     end,
     exists = function()
       return true
     end,
-    read = function(_, path)
-      return path
+    resolveAsset = function(_, path)
+      return { path = path, size = #encoded, physicalPath = "__package/" .. path }
+    end,
+    readData = function(_, path)
+      local data = assert(love.data.newByteData(encoded))
+      reads.data[#reads.data + 1] = data
+      return data, path
     end,
   }
+end
+
+local function releaseIfLive(data)
+  local live = pcall(data.getSize, data)
+  if live then
+    data:release()
+  end
+  return live
+end
+
+function T.loading_images_release_owned_data_and_keep_borrowed_store_bodies()
+  local host = FakeGraphics.new({ imageSizes = { { 32, 16 }, { 32, 16 }, { 32, 16 } } })
+  host.getDimensions = function()
+    return 256, 192
+  end
+  host.getDPIScale = function()
+    return 1
+  end
+  local presentation = Presentation.new({
+    versionId = "heartgold",
+    pairIndex = 1,
+    width = 256,
+    height = 192,
+    graphics = host,
+    random = function()
+      return 0
+    end,
+  })
+  local assets = cache(nil)
+  local body = assert(love.data.newByteData(RasterEncoder.encode(1, 1, string.char(0, 0, 0, 0))))
+  local ok, failure = xpcall(function()
+    Assert.isTrue(
+      presentation:adoptGeneratedAssets(assets),
+      "the selected walking pair adopts: " .. tostring(presentation.artFailure)
+    )
+    Assert.equal(#assets.reads.data, 2, "each atlas has one owned source allocation")
+    for index, data in ipairs(assets.reads.data) do
+      Assert.isFalse(
+        releaseIfLive(data),
+        "loading image " .. index .. " releases its source Data after ImageData creation"
+      )
+    end
+
+    local borrowed = cache(nil)
+    borrowed.resolveAsset = function(_, path)
+      return { path = path, size = body:getSize(), method = 0, body = body }
+    end
+    borrowed.readData = function()
+      return body
+    end
+    local borrowedImage = presentation:_loadImage(borrowed, "atlas.g4im")
+    Assert.isTrue(borrowedImage ~= nil)
+    Assert.equal(
+      body:getString(),
+      RasterEncoder.encode(1, 1, string.char(0, 0, 0, 0)),
+      "a borrowed STORE body stays live"
+    )
+    borrowedImage:release()
+  end, debug.traceback)
+  for _, data in ipairs(assets.reads.data) do
+    releaseIfLive(data)
+  end
+  releaseIfLive(body)
+  presentation:dispose()
+  if not ok then
+    error(failure, 0)
+  end
+end
+
+function T.loading_image_decode_failure_releases_owned_source_data()
+  local host = FakeGraphics.new()
+  host.getDimensions = function()
+    return 256, 192
+  end
+  host.getDPIScale = function()
+    return 1
+  end
+  local presentation = Presentation.new({
+    versionId = "heartgold",
+    pairIndex = 1,
+    width = 256,
+    height = 192,
+    graphics = host,
+    random = function()
+      return 0
+    end,
+  })
+  local assets = cache(nil)
+  local path = "assets/generated/startup/loader/subjects/heroes/ethan.g4im"
+  local realNewImageData = love.image.newImageData
+  love.image.newImageData = function()
+    error("injected image decode failure", 0)
+  end
+  local ok, failure = xpcall(function()
+    local decodeFailure = Assert.throws(function()
+      presentation:_loadImage(assets, path)
+    end)
+    Assert.isTrue(tostring(decodeFailure):find("injected image decode failure", 1, true) ~= nil)
+    Assert.equal(#assets.reads.data, 1)
+    Assert.isFalse(releaseIfLive(assets.reads.data[1]), "failed ImageData creation releases the owned source Data")
+  end, debug.traceback)
+  love.image.newImageData = realNewImageData
+  for _, data in ipairs(assets.reads.data) do
+    releaseIfLive(data)
+  end
+  presentation:dispose()
+  if not ok then
+    error(failure, 0)
+  end
 end
 
 local function fillColors(host, from)
@@ -133,7 +253,7 @@ function T.allocation_failure_leaves_static_view_and_releases_staged_images()
       return 0.5
     end,
   })
-  Assert.isFalse(presentation:adoptGeneratedAssets(cache(nil, 1)))
+  Assert.isFalse(presentation:adoptGeneratedAssets(cache(nil)))
   Assert.equal(#graphics.images, 1)
   for _, image in ipairs(graphics.images) do
     Assert.equal(image.releaseCount, 1)
@@ -155,7 +275,7 @@ function T.mismatched_version_manifest_never_acquires_images()
       return 0
     end,
   })
-  Assert.isFalse(presentation:adoptGeneratedAssets(cache("heartgold", 1)))
+  Assert.isFalse(presentation:adoptGeneratedAssets(cache("heartgold")))
   Assert.equal(#graphics.images, 0, "a stale edition cannot authorize loader images")
   graphics.printfCalls = {}
   local mark = #graphics.rectangles
@@ -210,13 +330,13 @@ function T.repeated_adoption_reuses_the_first_walking_pair()
       return 0
     end,
   })
-  Assert.isTrue(presentation:adoptGeneratedAssets(cache(nil, 1)))
+  Assert.isTrue(presentation:adoptGeneratedAssets(cache(nil)))
   Assert.equal(randomCalls, 1, "the opening caption draws the random stream once")
-  Assert.isTrue(presentation:adoptGeneratedAssets(cache(nil, 1)))
+  Assert.isTrue(presentation:adoptGeneratedAssets(cache(nil)))
   Assert.equal(randomCalls, 1, "a repeated adoption never reselects the walking pair")
   Assert.equal(#host.images, 2, "a repeated adoption acquires no additional images")
   Assert.equal(presentation.heroId, "ethan")
-  Assert.equal(presentation.follower.speciesId, 1)
+  Assert.equal(presentation.follower.speciesId, StartupAssetCache.walkerChoice(1).followerSpeciesId)
   Assert.equal(presentation.pairIndex, 1, "the adopted presenter never changes its pair")
   presentation:dispose()
   for _, image in ipairs(host.images) do
@@ -269,7 +389,7 @@ function T.failed_adoption_keeps_the_same_stage_and_recovers_on_retry()
     return fills
   end
   local expectedFills = freshFills()
-  Assert.isFalse(presentation:adoptGeneratedAssets(cache(nil, 1)))
+  Assert.isFalse(presentation:adoptGeneratedAssets(cache(nil)))
   Assert.equal(randomCalls, 1, "the failed adoption keeps its opening caption draw")
   Assert.equal(#host.images, 1, "the failed adoption staged one image before the failure")
   for _, image in ipairs(host.images) do
@@ -282,9 +402,9 @@ function T.failed_adoption_keeps_the_same_stage_and_recovers_on_retry()
   Assert.isFalse(hasLineRectangle(host, mark), "the failed adoption draws no outlined card")
   Assert.isTrue(#drawnCopy(host) > 0, "the failed adoption keeps the flavor caption")
   host.failOnImageCall = nil
-  Assert.isTrue(presentation:adoptGeneratedAssets(cache(nil, 1)), "retrying adoption recovers the walking pair")
+  Assert.isTrue(presentation:adoptGeneratedAssets(cache(nil)), "retrying adoption recovers the walking pair")
   Assert.equal(presentation.heroId, "ethan")
-  Assert.equal(presentation.follower.speciesId, 1)
+  Assert.equal(presentation.follower.speciesId, StartupAssetCache.walkerChoice(1).followerSpeciesId)
   Assert.equal(#host.images, 3, "the retry stages exactly its own duo")
   presentation:dispose()
   for _, image in ipairs(host.images) do
@@ -329,7 +449,7 @@ function T.responsive_layout_uses_safe_regions_and_routes_dual_copy_to_auxiliary
   Assert.equal(wide.configuration, "wide")
   Assert.equal(wide.primaryBounds.x, 12)
   Assert.equal(wide.primaryBounds.y, 8)
-  Assert.isTrue(wide:adoptGeneratedAssets(cache(nil, 1)))
+  Assert.isTrue(wide:adoptGeneratedAssets(cache(nil)))
   wide:draw()
   Assert.isTrue(#wide.graphics.draws > 0, "the wide layout walks the adopted pair")
   wide:dispose()
@@ -340,7 +460,7 @@ function T.responsive_layout_uses_safe_regions_and_routes_dual_copy_to_auxiliary
   tall:dispose()
 
   local small = make(192, 144)
-  Assert.isTrue(small:adoptGeneratedAssets(cache(nil, 1)))
+  Assert.isTrue(small:adoptGeneratedAssets(cache(nil)))
   small:draw()
   Assert.equal(
     small.graphics.draws[#small.graphics.draws].sx,
@@ -436,11 +556,15 @@ function T.edition_themed_stages_stay_card_free_before_sprite_art()
 end
 
 function T.adopted_walking_pair_keeps_the_same_full_bleed_stage()
+  -- Any pool pair would do; the second hero's half is named through the pool
+  -- map so the expectation follows the catalog instead of a fixed index.
+  local pairIndex = StartupAssetCache.walkerIndex("lyra", WalkingPoolFixture.followerSpeciesIds()[1])
+  local choice = StartupAssetCache.walkerChoice(pairIndex)
   local randomCalls = 0
   local host = graphics()
   local presentation = Presentation.new({
     versionId = "heartgold",
-    pairIndex = 19,
+    pairIndex = pairIndex,
     width = 480,
     height = 360,
     graphics = host,
@@ -453,9 +577,9 @@ function T.adopted_walking_pair_keeps_the_same_full_bleed_stage()
   presentation:draw()
   local preFills = fillColors(host, mark)
   Assert.isTrue(drawnCopy(host):find("Preparing", 1, true) == nil, "the pre-art stage shows no generic headline")
-  Assert.isTrue(presentation:adoptGeneratedAssets(cache(nil, 19)))
-  Assert.equal(presentation.heroId, "lyra", "the chosen pair fixes its hero")
-  Assert.equal(presentation.follower.speciesId, 7, "the chosen pair fixes its follower")
+  Assert.isTrue(presentation:adoptGeneratedAssets(cache(nil)))
+  Assert.equal(presentation.heroId, choice.heroId, "the chosen pair fixes its hero")
+  Assert.equal(presentation.follower.speciesId, choice.followerSpeciesId, "the chosen pair fixes its follower")
   Assert.equal(randomCalls, 1, "the opening caption draws the random stream once")
   mark = #host.rectangles
   local drawsMark = #host.draws
@@ -496,10 +620,10 @@ function T.adopted_walking_pair_keeps_the_same_full_bleed_stage()
   presentation:update(8)
   host.printfCalls = {}
   presentation:draw()
-  Assert.equal(presentation.heroId, "lyra", "captions never reselect the walking pair")
-  Assert.equal(presentation.follower.speciesId, 7, "captions never reselect the walking pair")
+  Assert.equal(presentation.heroId, choice.heroId, "captions never reselect the walking pair")
+  Assert.equal(presentation.follower.speciesId, choice.followerSpeciesId, "captions never reselect the walking pair")
   Assert.equal(randomCalls, 1, "caption ticks never consume the stream again")
-  Assert.equal(presentation.pairIndex, 19, "the adopted presenter never changes its pair")
+  Assert.equal(presentation.pairIndex, pairIndex, "the adopted presenter never changes its pair")
   presentation:dispose()
   Assert.equal(#host.images, 2, "the stage owns exactly its duo images")
   for _, image in ipairs(host.images) do
@@ -539,23 +663,23 @@ end
 
 local function startupPairCacheFs(pairIndex, versionId, heroWidth, heroHeight, followerWidth, followerHeight)
   local choice = require("libs.assets.src.StartupAssetCache").walkerChoice(pairIndex)
-  local heroPath = "assets/generated/startup/loader/subjects/heroes/" .. choice.heroId .. ".png"
-  local followerPath = "assets/generated/startup/loader/subjects/followers/" .. choice.followerSpeciesId .. ".png"
+  local heroPath = "assets/generated/startup/loader/subjects/heroes/" .. choice.heroId .. ".g4im"
+  local followerPath = "assets/generated/startup/loader/subjects/followers/" .. choice.followerSpeciesId .. ".g4im"
   local reads = {}
   local heroes = {
     ethan = {
-      atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.png",
+      atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.g4im",
       visual = startupPairVisual(heroWidth, heroHeight),
     },
     lyra = {
-      atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.png",
+      atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.g4im",
       visual = startupPairVisual(heroWidth, heroHeight),
     },
   }
   local followers = {}
   for _, speciesId in ipairs(SPECIES_IDS) do
     followers[tostring(speciesId)] = {
-      atlasPath = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".png",
+      atlasPath = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".g4im",
       visual = startupPairVisual(followerWidth, followerHeight),
     }
   end
@@ -576,9 +700,16 @@ local function startupPairCacheFs(pairIndex, versionId, heroWidth, heroHeight, f
     exists = function()
       return true
     end,
-    read = function(_, path)
+    resolveAsset = function(_, path)
+      return {
+        path = path,
+        size = #RasterEncoder.encode(1, 1, string.char(0, 0, 0, 0)),
+        physicalPath = "__package/" .. path,
+      }
+    end,
+    readData = function(_, path)
       reads[#reads + 1] = path
-      return path
+      return assert(love.data.newByteData(RasterEncoder.encode(1, 1, string.char(0, 0, 0, 0)))), path
     end,
   }
 end
@@ -736,11 +867,7 @@ function T.startup_captions_open_on_a_random_line_and_keep_the_stage_moving()
   presentationA:update(1 / 60)
   mark = #hostA.rectangles
   presentationA:draw()
-  Assert.equal(
-    hostA.draws[#hostA.draws].quad.x,
-    adoptedFrame,
-    "the walk frame is held across one host tick"
-  )
+  Assert.equal(hostA.draws[#hostA.draws].quad.x, adoptedFrame, "the walk frame is held across one host tick")
   Assert.isTrue(
     startupStageGeometry(hostA, mark) ~= preGeometry,
     "the scenery keeps moving behind the held sprite frame"
@@ -753,10 +880,7 @@ function T.startup_captions_open_on_a_random_line_and_keep_the_stage_moving()
   presentationA:update(4)
   hostA.printfCalls = {}
   presentationA:draw()
-  Assert.isTrue(
-    hostA.printfCalls[1].text ~= secondCaption,
-    "successive flavor lines never repeat adjacently"
-  )
+  Assert.isTrue(hostA.printfCalls[1].text ~= secondCaption, "successive flavor lines never repeat adjacently")
   presentationA:dispose()
   presentationB:dispose()
 end
@@ -765,18 +889,18 @@ local function generationCacheFs(pairIndex, versionId, generationId, heroWidth, 
   local choice = require("libs.assets.src.StartupAssetCache").walkerChoice(pairIndex)
   local heroes = {
     ethan = {
-      atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.png",
+      atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.g4im",
       visual = startupPairVisual(heroWidth, 24),
     },
     lyra = {
-      atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.png",
+      atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.g4im",
       visual = startupPairVisual(heroWidth, 24),
     },
   }
   local followers = {}
   for _, speciesId in ipairs(SPECIES_IDS) do
     followers[tostring(speciesId)] = {
-      atlasPath = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".png",
+      atlasPath = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".g4im",
       visual = startupPairVisual(followerWidth, 20),
     }
   end
@@ -794,8 +918,15 @@ local function generationCacheFs(pairIndex, versionId, generationId, heroWidth, 
     exists = function()
       return true
     end,
-    read = function(_, path)
-      return path
+    resolveAsset = function(_, path)
+      return {
+        path = path,
+        size = #RasterEncoder.encode(1, 1, string.char(0, 0, 0, 0)),
+        physicalPath = "__package/" .. path,
+      }
+    end,
+    readData = function(_, path)
+      return assert(love.data.newByteData(RasterEncoder.encode(1, 1, string.char(0, 0, 0, 0)))), path
     end,
   }
 end
@@ -844,11 +975,7 @@ function T.catalog_refresh_reuses_same_images_and_swaps_newer_catalog_atomically
   local adopted, failure = presentation:adoptGeneratedAssets(brokenCache)
   Assert.isFalse(adopted, "a failed refresh never reports success")
   Assert.notNil(failure, "a failed refresh carries its diagnosis")
-  Assert.equal(
-    presentation.hero.visual.render.frameWidth,
-    20,
-    "a failed refresh keeps the previous hero visible"
-  )
+  Assert.equal(presentation.hero.visual.render.frameWidth, 20, "a failed refresh keeps the previous hero visible")
   Assert.equal(#host.images, 5, "the failed refresh stages before releasing")
   Assert.equal(host.images[5].releaseCount, 1, "the failed staged image releases exactly once")
   presentation:dispose()

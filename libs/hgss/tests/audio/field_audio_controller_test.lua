@@ -118,7 +118,12 @@ local function providerFor(sequences, banks)
     [keyA] = AudioFixture.sampleMetadata(keyA, { frames = 4 }),
     [keyB] = AudioFixture.sampleMetadata(keyB, { frames = 2 }),
   }
-  return AudioAssetProvider.new(AudioFixture.readyCache(bundle) --[[@as CacheFs]])
+  local cache = AudioFixture.residentCache(bundle --[[@as CacheFs]])
+  -- The selected runtime's base source boundary: an acquisition roots the
+  -- store's own packed bytes and hands that reference back on release.
+  return AudioAssetProvider.new(cache, {
+    acquireSource = AudioFixture.acquireSource(),
+  })
 end
 
 ---@param provider AudioAssetProvider
@@ -212,9 +217,9 @@ local function prewarmProvider()
     calls.banks[#calls.banks + 1] = id
     return { id = id }
   end
-  function provider:loadSample()
+  function provider:acquireSample()
     calls.samples = calls.samples + 1
-    error("prewarm must not load PCM samples", 0)
+    error("prewarm must not acquire PCM samples", 0)
   end
   return provider, calls
 end
@@ -637,6 +642,36 @@ function T.prewarming_does_not_decode_samples_or_pin_stale_music_policy()
   Assert.deepEqual(calls.sequences, { 20 }, "active entry must re-resolve current day/night and flags")
   Assert.deepEqual(calls.banks, { 7 }, "activation must not turn metadata prewarm into sample work")
   Assert.equal(sound:currentMusic(), 22, "active entry must choose the current destination policy")
+end
+
+-- Prepared-map prediction is background demand only: the synchronous bank warm
+-- (which can block on a disk-backed package member) is never used on the frame
+-- that prepared the map.
+function T.prepared_map_prediction_never_warms_banks_synchronously()
+  local provider, calls = prewarmProvider()
+  calls.background = {}
+  calls.sync = {}
+  function provider:prewarmBank(bankId)
+    calls.sync[#calls.sync + 1] = bankId
+  end
+  function provider:prewarmBankBackground(bankId)
+    calls.background[#calls.background + 1] = bankId
+    return true
+  end
+  local controller = prewarmController(provider, prewarmSound(), function()
+    return "day"
+  end)
+  local fieldData = fieldDataWithSoundplates({}, {
+    day = 20,
+    night = 21,
+    flagOverrides = {},
+    traversalOverrides = {},
+  })
+
+  controller:prewarmMapMusic(runtimeMap(fieldData))
+
+  Assert.deepEqual(calls.sync, {}, "prepared-map prediction never blocks on a synchronous bank warm")
+  Assert.deepEqual(calls.background, { 7, 8 }, "the selected day and night banks enroll as background demand instead")
 end
 
 function T.production_position_is_read_through_a_narrow_fieldX_fieldZ_provider()
@@ -1205,8 +1240,10 @@ local function traversalScenario(soundplates)
     seq(11, "SEQ_GS_NAMINORI", 12, 1, { { op = "note", key = 62, velocity = 127, duration = 1 }, { op = "end" } })
   local ambient =
     seq(13, "SEQ_SE_TEST_AMBIENT", 12, 1, { { op = "note", key = 64, velocity = 127, duration = 1 }, { op = "end" } })
-  local provider =
-    providerFor({ [10] = header, [11] = surf, [13] = ambient }, { [12] = bankWithSamples(12, "BANK_A", keyA) })
+  local provider = providerFor(
+    { [10] = header, [11] = surf, [13] = ambient },
+    { [12] = bankWithSamples(12, "BANK_A", keyA) }
+  )
   local mixer = VoiceMixer.new({ sampleRate = SAMPLE_RATE })
   local player = newSequencePlayer({ sampleRate = SAMPLE_RATE, mixer = mixer, provider = provider })
   local sound = GameSound.new({ provider = provider, player = player })
@@ -1259,6 +1296,28 @@ function T.surfing_plays_the_traversal_music_and_dismounting_returns_to_the_head
   Assert.equal(controller:effectiveMusic(), 10, "walking selects the map-header music again")
   settle(6)
   Assert.equal(sound:currentMusic(), 10, "dismounting returns to the header music")
+end
+
+function T.surf_music_starts_before_the_mount_without_changing_avatar_traversal()
+  local controller, sound, state, _, settle = traversalScenario()
+  Assert.equal(state.mode, "walking", "the avatar remains walking while the Surf prelude runs")
+  controller:beginSurfMusic()
+  Assert.equal(state.mode, "walking", "the audio owner does not mutate avatar traversal")
+  state.mode = "surfing"
+  controller:syncTraversalMusic()
+  settle(3)
+  Assert.equal(sound:currentMusic(), 11, "the prelude's queued surf music survives mount reconciliation")
+end
+
+function T.aborted_surf_prelude_restores_the_persisted_music_override()
+  local controller, _, _, _, settle = traversalScenario()
+  controller:setMusicOverride("SEQ_GS_T_WAKABA")
+  controller:beginSurfMusic()
+  Assert.isNil(controller:musicOverride(), "Surf temporarily clears the override while its task is staged")
+  controller:cancelSurfMusic()
+  Assert.equal(controller:musicOverride(), 10)
+  settle(6)
+  Assert.equal(controller:effectiveMusic(), 10)
 end
 
 function T.soundplate_music_ramps_follow_the_traversal_music_that_plays()
@@ -1415,6 +1474,92 @@ function T.resume_without_restore_releases_the_hold_silently()
   Assert.equal(sound:currentMusic(), 11, "a non-restoring release keeps the recovery decision")
   controller:updateField()
   Assert.equal(#spy.plays, playsBefore, "step policy stays ordinary after release")
+end
+
+-- The battle bank bridge stages required selected sources without
+-- voicing: pending reports pending with no terminal cause, failure
+-- propagates its cause, holds release exactly once, and providers
+-- without the required-source contract keep the derived-bank-only
+-- readiness.
+function T.battle_bank_bridge_reports_pending_and_releases_holds()
+  local required = {}
+  local stub = {
+    requireBankSources = function(_, bankId)
+      required[#required + 1] = bankId
+      return false, nil
+    end,
+    releaseBankSources = function(_, bankId)
+      required[#required + 1] = "release:" .. tostring(bankId)
+      return 2
+    end,
+  }
+  local controller = prewarmController(stub, {}, function()
+    return "day"
+  end)
+  local ready, failure = controller:requireBattleBankSources(12)
+  Assert.equal(ready, false, "an unsettled required source reports pending, never ready")
+  Assert.isNil(failure, "pending carries no terminal cause")
+  Assert.equal(required[1], 12, "the bridge stages the exact required bank")
+  Assert.equal(controller:releaseBattleBankSources(12), 2, "release returns every retained hold once")
+
+  local plain = prewarmController({}, {}, function()
+    return "day"
+  end)
+  Assert.isTrue(plain:requireBattleBankSources(12), "a provider without the required-source contract stays ready")
+  Assert.equal(plain:releaseBattleBankSources(12), 0, "no hold exists to return without the contract")
+end
+
+-- Retail PlayerAvatar_PlayFootstepSound + Sound_ApplyFootstepVariation: a
+-- footstep plays at volume 42, field-bank footsteps on the bank of the
+-- current field music.
+function T.footsteps_play_at_the_footstep_volume_and_field_bank_ones_use_the_field_music_bank()
+  local keyA = AudioFixture.key(1)
+  local keyB = AudioFixture.key(2)
+  local note = { { op = "note", key = 60, velocity = 127, duration = 1 }, { op = "end" } }
+  local provider = providerFor({
+    [10] = seq(10, "SEQ_GS_T_WAKABA", 12, 1, note),
+    [30] = seq(30, "SEQ_SE_GS_ASHIOTO_B", 13, 3, note),
+    [31] = seq(31, "SEQ_SE_GS_ASHIOTO_A_WALK", 13, 3, note),
+  }, { [12] = bankWithSamples(12, "BANK_A", keyA), [13] = bankWithSamples(13, "BANK_B", keyB) })
+  local mixer = VoiceMixer.new({ sampleRate = SAMPLE_RATE })
+  local sound = GameSound.new({
+    provider = provider,
+    player = newSequencePlayer({ sampleRate = SAMPLE_RATE, mixer = mixer, provider = provider }),
+  })
+  local calls = {}
+  local play, playWithBank = sound.play, sound.playWithBankOverride
+  sound.play = function(self, ref, volume)
+    calls[#calls + 1] = { ref = ref, volume = volume }
+    return play(self, ref, volume)
+  end
+  sound.playWithBankOverride = function(self, ref, bank, volume)
+    calls[#calls + 1] = { ref = ref, bank = bank, volume = volume }
+    return playWithBank(self, ref, bank, volume)
+  end
+  local fd = fieldDataWithSoundplates({})
+  local controller = FieldAudioController.new({
+    sound = sound,
+    provider = provider,
+    eventState = eventState(),
+    fieldPosition = function()
+      return 0, 0
+    end,
+    dayNight = function()
+      return "day"
+    end,
+    fieldDataForMap = function()
+      return fd
+    end,
+  })
+  controller:enterMap({ fieldData = fd }, { play = true })
+
+  controller:playFootstep("SEQ_SE_GS_ASHIOTO_B", true)
+  controller:playFootstep("SEQ_SE_GS_ASHIOTO_A_WALK", false)
+  Assert.deepEqual(calls, {
+    { ref = "SEQ_SE_GS_ASHIOTO_B", bank = 12, volume = 42 },
+    { ref = "SEQ_SE_GS_ASHIOTO_A_WALK", volume = 42 },
+  })
+  Assert.isTrue(controller:isEffectPlaying("SEQ_SE_GS_ASHIOTO_A_WALK"))
 end
 
 return { tests = T }

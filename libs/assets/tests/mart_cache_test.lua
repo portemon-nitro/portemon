@@ -40,7 +40,7 @@ local MESSAGE_ROLES = {
 
 local function visual(name)
   return {
-    image = MartCache.assetDir() .. "/" .. name .. ".png",
+    image = MartCache.assetDir() .. "/" .. name .. ".g4im",
     width = 8,
     height = 8,
     offsetX = 0,

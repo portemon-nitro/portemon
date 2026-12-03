@@ -169,6 +169,8 @@ end
 ---@field wildSetupFallback boolean source setup selected the wild fallback path
 ---@field terrain string semantic environment terrain
 ---@field timeOfDay string normalized source transition time
+---@field rivalName string? saved rival name the rival intro prints
+---@field messageText table<string, string>? expanded route messages, added once the transition prepares
 
 ---@class BattleEncounterSelector.Selection
 ---@field routeKey string semantic encounter transition route

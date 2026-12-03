@@ -1,7 +1,8 @@
 -- Production-composed Oak profile selection through the real generated cache.
 
 local Assert = require("tests.support.Assert")
-local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
+local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local FieldEventState = require("libs.hgss.src.field.FieldEventState")
 local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 local FakeAudioOutput = require("tests.acceptance.support.FakeAudioOutput")
@@ -40,9 +41,12 @@ end
 
 local function compose(versionId, width, height)
   local audio = FakeAudioOutput.new()
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
   return OakIntroComposition.compose({
     candidate = candidate(versionId),
     versionId = versionId,
+    cacheFs = cacheFs,
+    assetRuntime = SelectedAssetRuntimeFixture.new(cacheFs),
     graphics = love.graphics,
     audioOutput = { audio = audio.audio, sound = audio.sound },
     clock = {
@@ -75,6 +79,23 @@ local function finishDialogue(state)
   error("Oak dialogue did not reach its semantic completion boundary: " .. messageKey)
 end
 
+local function finishDialogueByTouch(state)
+  local messageKey = assert(state:view().messageKey, "Oak touch flow requires an active dialogue")
+  for _ = 1, 20000 do
+    if state:view().messageKey ~= messageKey then
+      return
+    end
+    local status = state.dialogueController:status()
+    if status.state == "WAITING_BOUNDARY" or status.state == "WAITING_CLOSE" then
+      state:touchpressed(17, 320, 240)
+      state:touchreleased(17, 320, 240)
+    else
+      state:tick(1)
+    end
+  end
+  error("Oak touch dialogue did not complete: " .. messageKey)
+end
+
 local function advanceUntil(state, messageKey)
   for _ = 1, 20000 do
     if state:view().messageKey == messageKey then
@@ -89,6 +110,20 @@ local function advanceUntil(state, messageKey)
   error("Oak dialogue did not open: " .. messageKey)
 end
 
+local function advanceUntilTouch(state, messageKey)
+  for _ = 1, 20000 do
+    if state:view().messageKey == messageKey then
+      return
+    end
+    if state.dialogueController:isModal() then
+      finishDialogueByTouch(state)
+    else
+      state:tick(1)
+    end
+  end
+  error("Oak touch flow did not open: " .. messageKey)
+end
+
 local function advanceUntilPhase(state, phase)
   for _ = 1, 200 do
     if state:view().phase == phase then
@@ -101,6 +136,20 @@ local function advanceUntilPhase(state, phase)
     end
   end
   error("Oak did not reach phase " .. phase)
+end
+
+local function advanceUntilPhaseTouch(state, phase)
+  for _ = 1, 20000 do
+    if state:view().phase == phase then
+      return
+    end
+    if state.dialogueController:isModal() then
+      finishDialogueByTouch(state)
+    else
+      state:tick(1)
+    end
+  end
+  error("Oak touch flow did not reach phase " .. phase)
 end
 
 local function withComposed(versionId, width, height, fn)
@@ -179,6 +228,28 @@ T.tests.production_oak_selector_enters_immediately_without_a_slide_and_hides_oak
     for gender = 0, 1 do
       Assert.deepEqual(settled.layout.genderButtons[gender].rect, before[gender])
     end
+  end)
+end
+
+T.tests.controller_free_touch_advances_oak_dialogue_and_selects_a_profile = function()
+  withComposed(AcceptanceHarness.defaultVersion(), 640, 480, function(state)
+    advanceUntilTouch(state, "greeting.day")
+    finishDialogueByTouch(state)
+    advanceUntilTouch(state, "profile.gender_question")
+    finishDialogueByTouch(state)
+    advanceUntilPhaseTouch(state, "gender_select")
+    local view = state:view()
+    local entry = assert(view.layout.genderButtons[1])
+    local surface = assert(view.pixelSurface)
+    local x, y = LayoutGeometry.logicalToHost(
+      surface.placement,
+      entry.rect.x + entry.rect.width / 2,
+      entry.rect.y + entry.rect.height / 2
+    )
+    state:touchpressed(18, x, y)
+    state:touchreleased(18, x, y)
+    Assert.equal(state:view().phase, "gender_confirm", "touch selects a profile without a controller edge")
+    Assert.equal(state:view().messageKey, "profile.gender_confirm.female")
   end)
 end
 
@@ -294,7 +365,7 @@ end
 T.tests.production_intro_cache_publishes_no_selector_masks_and_retains_naming_subjects = function()
   local IntroAssetCache = require("libs.assets.src.newgame.IntroAssetCache")
   local versionId = AcceptanceHarness.defaultVersion()
-  local cache = CacheFs.forVersion(versionId)
+  local cache = GeneratedCacheFixture.reader(versionId)
   local manifest = assert(cache:loadLua(IntroAssetCache.manifestPath()))
   Assert.isTrue(IntroAssetCache.validateManifest(manifest))
   local selector = assert(manifest.genderSelector)

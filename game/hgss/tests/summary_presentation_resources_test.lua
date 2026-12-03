@@ -5,7 +5,7 @@
 -- icon, queue, and text collaborators stay alive.
 
 local Assert = require("tests.support.Assert")
-local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local MoveIconCache = require("libs.assets.src.MoveIconCache")
 local MoveIconFixture = require("tests.support.MoveIconFixture")
 local SummaryAcceptanceFixture = require("tests.support.SummaryAcceptanceFixture")
@@ -213,7 +213,7 @@ function T.preparation_leases_bound_portrait_demand_and_release_exactly_once()
     second:release()
     local poolInner = assert(setup.helper.poolInner, "the doubles carry the pool census")
     local fullChromeCount = #SummaryCache.referencedPaths(manifest)
-      + #MoveIconCache.referencedPaths(MoveIconCache.loadManifest(CacheFs.forVersion(versionId)))
+      + #MoveIconCache.referencedPaths(MoveIconCache.loadManifest(GeneratedCacheFixture.reader(versionId)))
     local chromeCount = fullChromeCount - deferredChromeCount(manifest) + #demand.chrome
     Assert.equal(
       poolInner:stats().outstandingLeases,
@@ -331,7 +331,7 @@ local function syntheticComposition(failures, versionId)
     helper = helper,
     newOptions = function()
       return {
-        cacheFs = SummaryAcceptanceFixture.withSyntheticVisuals(CacheFs.forVersion(versionId)),
+        cacheFs = SummaryAcceptanceFixture.withSyntheticVisuals(GeneratedCacheFixture.reader(versionId)),
         graphics = helper.graphics,
         text = helper.text,
         icons = helper.icons,
@@ -356,8 +356,8 @@ local function syntheticDemand(key, epoch)
     iconKeys = { "CHIKORITA/f0", "TOTODILE/f0" },
     cryBanks = { 152, 158 },
     chrome = {
-      "assets/generated/summary/syn-ball.png",
-      "assets/generated/summary/syn-ribbon-syn_ds1_00.png",
+      "assets/generated/summary/syn-ball.g4im",
+      "assets/generated/summary/syn-ribbon-syn_ds1_00.g4im",
     },
   }
 end
@@ -471,7 +471,7 @@ function T.constructor_and_demand_shapes_fail_loudly()
         portraitSelectors = {},
         iconKeys = {},
         cryBanks = {},
-        chrome = { "assets/generated/summary/absent.png" },
+        chrome = { "assets/generated/summary/absent.g4im" },
       }),
       versionId .. " fails unknown chrome instead of enrolling blindly"
     )
@@ -705,8 +705,8 @@ local function exactDemand(key, selectors)
     iconKeys = icons,
     cryBanks = {},
     chrome = {
-      "assets/generated/summary/syn-ball.png",
-      "assets/generated/summary/syn-ribbon-syn_ds1_00.png",
+      "assets/generated/summary/syn-ball.g4im",
+      "assets/generated/summary/syn-ribbon-syn_ds1_00.g4im",
     },
   }
 end
@@ -810,8 +810,8 @@ function T.cry_banks_compile_before_the_lease_turns_ready_and_failures_surface()
   end
 end
 
--- An uncompiled portrait page has no generated PNG yet: the shared owner
--- fails its decode while the provisioner still reports pending, so the
+-- An uncompiled portrait page has no generated raster yet: the shared owner
+-- fails its read while the provisioner still reports pending, so the
 -- lease must wait instead of surfacing the missing file. Once the page
 -- compiles, the same lease settles without re-enrolling a failed decode.
 function T.uncompiled_portrait_pages_wait_instead_of_failing_on_their_missing_file()
@@ -838,7 +838,7 @@ function T.uncompiled_portrait_pages_wait_instead_of_failing_on_their_missing_fi
   }
   local sharedPool = assert(helper.imagePool, "the doubles carry the shared image owner")
   local portraitPolls = 0
-  -- Simulate the missing generated PNG while the page is uncompiled: the
+  -- Simulate the missing generated raster while the page is uncompiled: the
   -- portrait decode polled before compilation reports the production
   -- unreadable-file failure instead of staging, while unrelated fixed
   -- chrome polls pass through so chrome keeps its own progress.
@@ -930,7 +930,7 @@ function T.shared_paths_resolve_one_canonical_image()
     "a missing semantic record asserts instead of returning nil"
   )
   Assert.isFalse(
-    pcall(assets.imageForPath, "assets/generated/summary/absent.png"),
+    pcall(assets.imageForPath, "assets/generated/summary/absent.g4im"),
     "an unprepared path asserts instead of returning nil"
   )
   Assert.equal(counts[shared], 1, "family visuals borrow the shared owner once on first demand")
@@ -1166,8 +1166,8 @@ function T.concurrent_picture_epochs_share_one_portrait_image_and_enroll_before_
       iconKeys = { "test-icon-a", "test-icon-b" },
       cryBanks = banks,
       chrome = chrome or {
-        "assets/generated/summary/syn-ball.png",
-        "assets/generated/summary/syn-ribbon-syn_ds1_00.png",
+        "assets/generated/summary/syn-ball.g4im",
+        "assets/generated/summary/syn-ribbon-syn_ds1_00.g4im",
       },
     }
   end
@@ -1213,11 +1213,7 @@ function T.concurrent_picture_epochs_share_one_portrait_image_and_enroll_before_
   )
   local waitingAgain = assert(first:prepare(demandA), "prepare reports its lease state")
   Assert.equal(waitingAgain.kind, "pending", "the second round still waits on the icon pages")
-  Assert.equal(
-    poolInner.uploads,
-    pinnedChrome + 2,
-    "the second round borrows nothing new beside pinned chrome"
-  )
+  Assert.equal(poolInner.uploads, pinnedChrome + 2, "the second round borrows nothing new beside pinned chrome")
   Assert.equal(
     poolInner:stats().outstandingLeases,
     pinnedChrome + 2,
@@ -1435,7 +1431,7 @@ function T.fixed_chrome_enrolls_while_portraits_compile_and_admits_one_pair_per_
     Assert.equal(chromeRequests[path], 1, "chrome enrolls once per canonical path: " .. path)
   end
   Assert.isNil(
-    chromeRequests["assets/generated/summary/syn-ribbon-syn_ds1_01.png"],
+    chromeRequests["assets/generated/summary/syn-ribbon-syn_ds1_01.g4im"],
     "un-demanded ribbon art never enrolls"
   )
   Assert.isTrue(poolInner.uploads >= chromeCount, "the first round admits the ready chrome set at once")
@@ -1460,7 +1456,7 @@ function T.fixed_chrome_enrolls_while_portraits_compile_and_admits_one_pair_per_
   local requestsBefore = totalRequests
   local uploadsBefore = poolInner.uploads
   assets.visualImage("detailBacking")
-  assets.imageForPath("assets/generated/summary/syn-detail-backing.png")
+  assets.imageForPath("assets/generated/summary/syn-detail-backing.g4im")
   assets.portraits:image(one)
   assets.portraits:quadFor(one, 1)
   Assert.equal(totalRequests, requestsBefore, "bundle reads enroll no new pool interest")
@@ -1539,7 +1535,7 @@ function T.chrome_failure_names_its_path_and_spares_the_live_lease()
   Assert.equal(failed.kind, "failed", "a failing chrome path surfaces instead of waiting")
   Assert.isTrue(type(failed.error) == "string", "the chrome failure names its cause")
   Assert.isTrue(
-    tostring(failed.error):find("%.png") ~= nil,
+    tostring(failed.error):find("%.g4im") ~= nil,
     "the chrome failure names its path: " .. tostring(failed.error)
   )
   Assert.isNil(failed.assets, "a failed preparation publishes no partial bundle")
@@ -1801,11 +1797,7 @@ function T.idle_rounds_stage_static_chrome_before_the_first_open()
   firstDemand.chrome = {}
   local ready = prepareToTerminal(lease, firstDemand)
   Assert.equal(ready.kind, "ready", "the first open still prepares through its ordinary demand path")
-  Assert.equal(
-    poolInner.uploads,
-    idleUploads,
-    "the first open builds no new physical images for already-staged chrome"
-  )
+  Assert.equal(poolInner.uploads, idleUploads, "the first open builds no new physical images for already-staged chrome")
   lease:release()
   owner:release()
 end
@@ -1820,10 +1812,7 @@ function T.revision_change_warms_new_portraits_without_evicting_watched_pages()
   local second = MonCache.portraitSelector("TOTODILE", 0, "male", false)
   local setup = exactComposition({ [first] = portraitEntry(3), [second] = portraitEntry(12) })
   local owner = setup.owner
-  Assert.isTrue(
-    type(owner.advanceWarmup) == "function",
-    "the summary owner predicts the live party across idle rounds"
-  )
+  Assert.isTrue(type(owner.advanceWarmup) == "function", "the summary owner predicts the live party across idle rounds")
   local poolInner = assert(setup.helper.poolInner, "the doubles carry the pool census")
   local function settleWarm(selectors)
     local settled = false
@@ -1854,10 +1843,7 @@ function T.revision_change_warms_new_portraits_without_evicting_watched_pages()
   )
   local rewatched = prepareToTerminal(leaseA, exactDemand("party-a-again", { first }))
   Assert.equal(rewatched.kind, "ready", "the watched lease stays usable after unrelated staging")
-  Assert.isTrue(
-    rewatched.assets.portraits:image(first) == pageA,
-    "unrelated staging never swaps the watched picture"
-  )
+  Assert.isTrue(rewatched.assets.portraits:image(first) == pageA, "unrelated staging never swaps the watched picture")
   leaseA:release()
   settleWarm({ second })
   poolInner:prune()
@@ -1869,11 +1855,7 @@ function T.revision_change_warms_new_portraits_without_evicting_watched_pages()
   owner:release()
   poolInner:prune()
   Assert.equal(pageB.releaseCount, 1, "the current page frees exactly once with its owner")
-  Assert.equal(
-    poolInner:stats().physicalImages,
-    0,
-    "every staged image reclaims with no leak and no double free"
-  )
+  Assert.equal(poolInner:stats().physicalImages, 0, "every staged image reclaims with no leak and no double free")
 end
 
 return {

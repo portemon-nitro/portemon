@@ -8,18 +8,15 @@
 -- Live roamer and contact inputs are sampled once at creation. Pure
 -- module: no love, no I/O.
 
-local Errors = require("libs.errors.src.Errors")
 local MapLocations = require("game.hgss.src.pokegear.map.MapLocations")
-local MapProjection = require("game.hgss.src.pokegear.MapProjection")
 local MapWorld = require("game.hgss.src.pokegear.map.MapWorld")
 local MarkingMode = require("game.hgss.src.pokegear.map.MarkingMode")
-local ScriptErrors = require("libs.script.src.errors")
 
 ---@class MapController
 ---@field _state table<string, unknown> the borrowed durable companion owner
 ---@field _assets table<string, unknown> the borrowed compiled asset family
 ---@field _catalog table<string, unknown> the borrowed compiled catalog
----@field _context table<string, unknown> the source-normalized map context
+---@field _context table<string, unknown> the region-map context
 ---@field _messages table<string, unknown> resolves region, landmark, flavor, and word text
 ---@field _facts table<string, unknown> flypoint flags and contact facts
 ---@field _locations MapLocations
@@ -83,7 +80,7 @@ end
 ---@class MapController.Options
 ---@field state table<string, unknown> the durable companion owner
 ---@field assets table<string, unknown> the borrowed compiled asset family
----@field mapContext table<string, unknown> the source-normalized map context
+---@field mapContext table<string, unknown> the region-map context (PhoneWorldContext.MapContext)
 ---@field messages table<string, unknown> text resolvers: region(name), landmark(mapId), flavor(entry), word(key)
 ---@field facts table<string, unknown> flypointVisited(index) and the contact facts
 ---@field phoneProjection fun(location: string): table<integer, table<string, unknown>> the shared contact availability query
@@ -107,11 +104,11 @@ function MapController.new(opts)
   local context = assert(opts.mapContext, "the region map requires its normalized map context")
   assert(
     type(context.fieldMap) == "string"
-      and type(context.matrixX) == "number"
-      and type(context.matrixY) == "number"
+      and type(context.cellX) == "number"
+      and type(context.cellY) == "number"
       and type(context.unlockLevel) == "number"
       and type(context.playerGender) == "string",
-    "the region map context carries field, matrix, tier, and gender facts"
+    "the region map context carries field, cell, tier, and gender facts"
   )
   assert(type(opts.messages) == "table", "the region map resolves its text through the message resolvers")
   assert(
@@ -144,13 +141,15 @@ function MapController.new(opts)
     _unlock = unlock,
     _rematch = {},
   }, MapController)
-  local cell = self:_playerCell()
   local preferences = opts.state:readPreferences()
   assert(type(preferences) == "table", "the region map reads its saved preferences")
   self._world = MapWorld.new({
     kind = "gear",
     unlock = unlock,
-    matrix = cell,
+    matrix = {
+      x = context.cellX --[[@as integer]],
+      y = context.cellY --[[@as integer]],
+    },
     zoomed = preferences.mapZoomed == true,
   })
   self._roamers = self:_sampleRoamers(opts.roamerProjection)
@@ -160,53 +159,6 @@ function MapController.new(opts)
     self._transition = { kind = "arrive", t = 0 }
   end
   return self
-end
-
----@return { x: integer, y: integer } the player matrix cell, without the source row offset
-function MapController:_playerCell()
-  local context = self._context
-  local record = nil
-  for _, entry in ipairs(self._catalog.locations) do
-    if type(entry) == "table" and (entry.fieldMap == context.fieldMap or entry.location == context.fieldMap) then
-      record = entry
-      break
-    end
-  end
-  -- Field maps without a compiled location resolve from the context alone:
-  -- the normalized context already carries the outdoor position or the
-  -- indoor explicit coordinates, so the card opens on the player cell
-  -- instead of refusing the map.
-  local explicitX, explicitY = context.explicitX, context.explicitY
-  if explicitX == nil and explicitY == nil and record ~= nil then
-    explicitX, explicitY = record.explicitX, record.explicitY
-  end
-  local special = context.specialMode
-  if special == nil and record ~= nil and type(record.special) == "string" then
-    special = record.special
-  end
-  if explicitX == 0 and explicitY == 0 and context.lastExterior == nil and context.specialSpawn == nil then
-    if record ~= nil then
-      -- A source-known zero-coordinate header with no exterior evidence
-      -- refuses its unprovable cell instead of guessing one.
-      Errors.raise(
-        ScriptErrors.FEATURE_UNAVAILABLE,
-        "the region map has no proven exterior position for " .. context.fieldMap,
-        { map = context.fieldMap }
-      )
-    end
-    -- Maps without compiled coverage carry no such promise: the card
-    -- opens on the context anchor cell instead of refusing the map.
-    explicitX, explicitY = nil, nil
-  end
-  return MapProjection.contextCell({
-    matrixX = context.matrixX,
-    matrixY = context.matrixY,
-    explicitX = explicitX,
-    explicitY = explicitY,
-    lastExterior = context.lastExterior,
-    specialSpawn = context.specialSpawn,
-    special = special,
-  })
 end
 
 -- Keeps the roamers that are roaming and sit on a visible location, with the

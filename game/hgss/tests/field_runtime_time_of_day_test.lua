@@ -29,6 +29,7 @@ local function runtimeWithEnvironment(clock, environment, sceneRuntime)
     runtimeMap = { renderEnvironment = environment, sceneRuntime = sceneRuntime },
     session = { accumulator = 0, setBattleActive = function() end, updateFixed = function() end },
     transition = {
+      beginHostUpdate = function() end,
       error = nil,
       consumeCompleted = function()
         return false
@@ -36,6 +37,7 @@ local function runtimeWithEnvironment(clock, environment, sceneRuntime)
       updateSourceFrame = function() end,
     },
     scentTint = { updateSourceFrame = function() end },
+    fishingHost = { updateFixed = function() end, notice = function() end },
     screenFade = { updateSourceFrame = function() end },
     applicationHost = {
       error = function()

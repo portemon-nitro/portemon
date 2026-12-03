@@ -136,13 +136,52 @@ local function service()
 end
 
 local function recordingTransition()
-  local transition = { starts = 0, clears = 0 }
+  local transition = { starts = 0, clears = 0, balls = {}, nextBallId = 0, instances = {} }
   function transition:start()
     transition.starts = transition.starts + 1
+    transition.instances[#transition.instances + 1] = { preludeAge = 0 }
     return true
   end
   function transition:clear()
     transition.clears = transition.clears + 1
+  end
+  function transition:spawnBall(placement)
+    transition.nextBallId = transition.nextBallId + 1
+    local ball = {
+      id = transition.nextBallId,
+      fieldX = placement.fieldX,
+      fieldZ = placement.fieldZ,
+      worldY = placement.worldY,
+      offset = { x = placement.offset.x, y = placement.offset.y, z = placement.offset.z },
+      originalOffset = { x = placement.offset.x, z = placement.offset.z },
+      large = placement.large,
+      facing = placement.facing,
+      timer = 0,
+      visible = false,
+    }
+    transition.balls[ball.id] = ball
+    return ball.id
+  end
+  function transition:clearBall(ballId)
+    transition.balls[ballId] = nil
+  end
+  function transition:updateFixed()
+    for _, instance in ipairs(transition.instances) do
+      instance.preludeAge = instance.preludeAge + 1
+      if instance.preludeAge >= 2 and transition.onReveal ~= nil then
+        transition.onReveal()
+      end
+    end
+    for _, ball in pairs(transition.balls) do
+      ball.timer = ball.timer + 1
+      if ball.large and ball.facing == "north" then
+        ball.offset.z = ball.originalOffset.z - ball.timer / 4
+      end
+      ball.visible = ball.timer >= 4
+      if ball.timer >= 20 then
+        transition.balls[ball.id] = nil
+      end
+    end
   end
   return transition
 end
@@ -174,6 +213,7 @@ local function world(options)
       return player
     end,
     transition = transition,
+    inhibitState = options.inhibitState,
   })
   return {
     mgr = mgr,
@@ -323,10 +363,7 @@ function T.lead_swap_mid_walk_reseats_the_replacement_and_keeps_interpolated_ste
     for _ = 1, 32 do
       local committed = ordinaryTick(w, "south")
       local worldZ = swapped:getWorldPosition().z
-      Assert.isTrue(
-        math.abs(worldZ - startZ) <= 1,
-        "the follower travels at most one tile per step, never a teleport"
-      )
+      Assert.isTrue(math.abs(worldZ - startZ) <= 1, "the follower travels at most one tile per step, never a teleport")
       if committed then
         break
       end
@@ -361,6 +398,169 @@ function T.stationary_follower_owns_no_presentation_action()
   Assert.isNil(w.controller._action, "idle ticks start no presentation action")
   Assert.isTrue(w.controller:isMovementSettled(), "the follower stays settled while idle")
   w.mgr:dispose()
+end
+
+function T.hop_into_ball_runs_the_source_side_jump_shrink_and_release_sequence()
+  local w = world({ fieldX = 4, fieldZ = 5, facing = "north" })
+  w.svc:setLead(0, mon())
+  tick(w, 2)
+  w.transition.onReveal = function()
+    w.mgr:show("field:partner")
+  end
+  local partnerId = assert(w.controller:partnerActorId(), "setup installs the partner")
+  local actor = assert(w.mgr:getById(partnerId), "the partner actor is required")
+  Assert.deepEqual(actor:getFieldPosition(), { fieldX = 4, fieldZ = 6 }, "the nurse hop starts south of the player")
+
+  local function hopTick()
+    w.controller:update()
+    w.transition:updateFixed()
+  end
+
+  Assert.isTrue(w.controller:hopIntoBall(), "an active visible lead starts the hop")
+  hopTick()
+  Assert.deepEqual(
+    actor:getFieldPosition(),
+    { fieldX = 4, fieldZ = 6 },
+    "the hop waits for settlement before classifying"
+  )
+  Assert.deepEqual(actor:getPresentationOffset(), { x = 0, y = 0, z = 0 }, "classification starts no jump vector")
+
+  hopTick()
+  for _ = 1, MovementCalibration.SPEED_TICKS.normal do
+    hopTick()
+  end
+  Assert.equal(actor:getFieldPosition().fieldX, 3, "the south branch steps west before jumping")
+  Assert.equal(actor:getFieldPosition().fieldZ, 6, "the west step keeps the south row")
+  for _ = 1, MovementCalibration.SPEED_TICKS.normal do
+    hopTick()
+  end
+  Assert.equal(actor:getFieldPosition().fieldX, 3, "the second aside step keeps the west column")
+  Assert.equal(actor:getFieldPosition().fieldZ, 5, "the south branch then steps north beside the player")
+  Assert.equal(actor.facing, "north", "the follower faces up before the jump")
+
+  local expectedOffsets = {
+    { x = 2 / 16, y = 1 / 16, z = -4 / 16 },
+    { x = 4 / 16, y = 3 / 16, z = -8 / 16 },
+    { x = 6 / 16, y = 5 / 16, z = -12 / 16 },
+    { x = 8 / 16, y = 8 / 16, z = -14 / 16 },
+    { x = 10 / 16, y = 11 / 16, z = -16 / 16 },
+    { x = 12 / 16, y = 13 / 16, z = -18 / 16 },
+    { x = 14 / 16, y = 15 / 16, z = -18 / 16 },
+    { x = 16 / 16, y = 15 / 16, z = -18 / 16 },
+  }
+  for index, expected in ipairs(expectedOffsets) do
+    hopTick()
+    Assert.deepEqual(actor:getPresentationOffset(), expected, "hop vector update " .. index)
+    Assert.equal(actor:getFieldPosition().fieldX, 3, "the jump never mutates the logical X tile")
+    Assert.equal(actor:getFieldPosition().fieldZ, 5, "the jump never mutates the logical Z tile")
+  end
+  Assert.isTrue(actor:isVisible(), "the follower remains visible through all eight jump updates")
+  Assert.equal(actor:getPresentationScale(), 1, "the jump itself does not shrink the follower")
+  Assert.equal(next(w.transition.balls), nil, "the ball spawns on the state after the final jump update")
+
+  hopTick()
+  local ballId = assert(next(w.transition.balls), "the next state spawns the follower ball")
+  local ball = assert(w.transition.balls[ballId])
+  Assert.equal(ball.timer, 1, "the ball effect advances on its spawn tick")
+  Assert.isFalse(ball.visible, "the ball is hidden during the first shrink update")
+  Assert.equal(ball.fieldX, 3, "the ball keeps the follower's logical X tile")
+  Assert.equal(ball.fieldZ, 5, "the ball keeps the follower's logical Z tile")
+  Assert.deepEqual(
+    ball.offset,
+    { x = 1, y = 15 / 16, z = -18 / 16 + 6 / 16 - 1 / 4 },
+    "the ball starts six model units south of the jumped follower and follows the large-mon pull"
+  )
+  Assert.equal(actor:getPresentationScale(), 1, "shrink update one keeps identity scale")
+
+  for timer = 2, 4 do
+    hopTick()
+    Assert.equal(ball.timer, timer, "ball shrink timer " .. timer)
+    Assert.equal(
+      actor:getPresentationScale(),
+      1 / timer,
+      "shrink update " .. timer .. " uses the source reciprocal scale"
+    )
+    Assert.equal(
+      actor:getPresentationOffset().z,
+      -18 / 16 - timer / 4,
+      "large follower pull accumulates through shrink update " .. timer
+    )
+  end
+  Assert.isTrue(ball.visible, "the ball becomes visible on the fourth shrink update")
+  Assert.isFalse(actor:isVisible(), "the follower hides on the fourth shrink update")
+
+  for timer = 5, 19 do
+    hopTick()
+    Assert.equal(ball.timer, timer, "the task holds the ball through timer " .. timer)
+    Assert.isTrue(ball.visible, "the ball stays visible through timer " .. timer)
+    Assert.isFalse(actor:isVisible(), "the follower stays hidden through timer " .. timer)
+    Assert.equal(actor:getPresentationScale(), 1 / 4, "the hidden hold keeps the final shrink scale")
+  end
+
+  hopTick()
+  Assert.equal(next(w.transition.balls), nil, "the twentieth ball update removes the transient ball")
+  Assert.deepEqual(
+    actor:getFieldPosition(),
+    { fieldX = 4, fieldZ = 5 },
+    "the task then snaps the follower onto the player tile"
+  )
+  Assert.equal(actor.facing, "north", "the snap faces north")
+  Assert.equal(actor:getPresentationScale(), 1, "the snap restores identity scale")
+  Assert.deepEqual(actor:getPresentationOffset(), { x = 0, y = 0, z = 0 }, "the snap clears the render vector")
+  Assert.isFalse(actor:isVisible(), "the snap leaves the follower hidden until its release")
+  hopTick()
+  Assert.equal(w.transition.starts, 0, "finishing the hop does not start the release effect early")
+
+  stepSouth(w)
+  Assert.isFalse(actor:isVisible(), "the follower stays hidden while waiting for the next player step")
+  hopTick()
+  Assert.equal(w.transition.starts, 1, "the next player step consumes the pending release-ball effect")
+  Assert.isFalse(actor:isVisible(), "the release ball keeps the follower hidden through its two-tick prelude")
+  hopTick()
+  Assert.isTrue(actor:isVisible(), "the second release update reveals the follower")
+  Assert.equal(w.transition.starts, 1, "later steps do not replay the release effect")
+  w.mgr:dispose()
+end
+
+function T.hop_into_ball_side_branches_mirror_the_jump_without_walking_aside()
+  for _, case in ipairs({
+    { facing = "west", expectedX = -2 / 16, label = "east" },
+    { facing = "east", expectedX = 2 / 16, label = "west" },
+  }) do
+    local w = world({ fieldX = 4, fieldZ = 5, facing = case.facing })
+    w.svc:setLead(0, mon())
+    tick(w, 2)
+    local partnerId = assert(w.controller:partnerActorId(), "setup installs the partner")
+    local actor = assert(w.mgr:getById(partnerId), "the partner actor is required")
+    local start = actor:getFieldPosition()
+    Assert.isTrue(w.controller:hopIntoBall(), "the " .. case.label .. " branch starts the hop")
+    w.controller:update()
+    w.controller:update()
+    Assert.equal(actor.facing, "north", "the " .. case.label .. " branch faces north without an aside walk")
+    Assert.deepEqual(actor:getFieldPosition(), start, "the " .. case.label .. " branch keeps its logical tile")
+    w.controller:update()
+    Assert.deepEqual(
+      actor:getPresentationOffset(),
+      { x = case.expectedX, y = 1 / 16, z = -4 / 16 },
+      "the " .. case.label .. " branch mirrors the first jump vector"
+    )
+    w.mgr:dispose()
+  end
+end
+
+function T.hop_into_ball_ignores_an_inactive_or_hidden_follower()
+  local hidden = world({ facing = "north" })
+  hidden.svc:setLead(0, mon())
+  tick(hidden, 2)
+  hidden.mgr:hide("field:partner")
+  Assert.isFalse(hidden.controller:hopIntoBall(), "an already-hidden follower starts no hop")
+  Assert.equal(hidden.transition.nextBallId, 0, "a hidden follower spawns no ball")
+  hidden.mgr:dispose()
+
+  local inactive = world()
+  Assert.isFalse(inactive.controller:hopIntoBall(), "an inactive follower starts no hop")
+  Assert.equal(inactive.transition.nextBallId, 0, "an inactive follower spawns no ball")
+  inactive.mgr:dispose()
 end
 
 function T.eligible_lead_installs_behind_the_player()
@@ -704,6 +904,37 @@ function T.map_change_clears_the_queue_and_reinstalls()
   w.mgr:dispose()
 end
 
+-- The durable inhibit bit suppresses the follower on every reveal path and is
+-- released at the source map-entry boundary, including a seamless connection:
+-- the authored event's own hide never outlives the map it belongs to.
+function T.the_source_map_entry_releases_the_durable_inhibit_bit()
+  local FollowingMonState = require("libs.hgss.src.save.FollowingMonState")
+  local inhibitState = FollowingMonState.new()
+  local w = world({ inhibitState = inhibitState })
+  w.svc:setLead(0, mon())
+  tick(w, 2)
+  Assert.equal(w.mgr:partnerId(), "field:partner", "the permitted map installs the follower")
+
+  w.controller:setInhibited(true)
+  tick(w, 2)
+  Assert.isNil(w.mgr:partnerId(), "the inhibited follower never appears")
+  Assert.isTrue(inhibitState:isInhibited(), "the durable bit keeps its written state")
+
+  -- A party change on the same map still honors the bit.
+  w.svc:setLead(0, mon("TOTODILE"))
+  tick(w, 2)
+  Assert.isNil(w.mgr:partnerId(), "a party change never reveals an inhibited follower")
+
+  -- The next map entry releases the bit and republishes the follower.
+  local nextMap = runtimeMap(62)
+  w.mgr:enterMap(nextMap, FieldEventState.new())
+  w.player.currentMap = nextMap
+  tick(w, 3)
+  Assert.isFalse(inhibitState:isInhibited(), "the source map entry clears the inhibit bit")
+  Assert.equal(w.mgr:partnerId(), "field:partner", "the new map installs the follower again")
+  w.mgr:dispose()
+end
+
 function T.party_swap_replaces_atomically_and_keeps_pause()
   local w = world()
   w.svc:setLead(0, mon("CHIKORITA"))
@@ -827,6 +1058,34 @@ function T.cutscene_hide_reuses_next_step_latch_and_restores_only_captured_visib
   local hiddenLease = w.controller:hideUntilNextStep()
   Assert.isTrue(w.controller:restoreCutsceneHide(hiddenLease), "a hidden follower lease restores")
   Assert.isFalse(w.mgr:isVisible(actorId), "abort preserves a follower that was already hidden")
+  w.mgr:dispose()
+end
+
+function T.recall_without_an_installed_follower_is_a_noop()
+  local w = world()
+  w.svc:setLead(0, mon())
+  tick(w, 2)
+  w.mgr.partnerId = function()
+    return nil
+  end
+  Assert.isTrue(w.controller:isVisible(), "the map permits a follower")
+  Assert.isNil(w.controller:partnerActorId(), "the lead has not installed a partner actor")
+  Assert.isFalse(w.controller:recallToPlayer(), "recall requires an installed partner")
+  w.mgr:dispose()
+end
+
+function T.traversal_recall_restores_the_captured_follower_placement()
+  local w = world()
+  w.svc:setLead(0, mon())
+  tick(w, 2)
+  local actorId = assert(w.controller:partnerActorId())
+  local before = assert(w.mgr:getPosition(actorId))
+  local facing = w.mgr:getFacing(actorId)
+  local lease = assert(w.controller:recallToPlayerForTraversal())
+  Assert.isTrue(w.controller:restoreTraversalRecall(lease))
+  Assert.deepEqual(w.mgr:getPosition(actorId), before, "abort restores the original tile")
+  Assert.equal(w.mgr:getFacing(actorId), facing, "abort restores the original facing")
+  Assert.isTrue(w.mgr:isVisible(actorId), "abort restores the original visibility")
   w.mgr:dispose()
 end
 
@@ -1164,6 +1423,34 @@ end
 -- walking the player), so the reveal cannot live only in free-follow steering:
 -- here the follower already stands on the vacated tile and never needs to walk
 -- to satisfy the obligation.
+-- While the player rides the bike the follower is stowed (retail hides it
+-- for the whole ride): no partner trails the bike, the lead stays active,
+-- and dismounting installs it on the player's tile hidden until the player's
+-- next step reveals it.
+function T.stowed_follower_hides_for_the_ride_and_reappears_after_a_step()
+  local w = world()
+  w.svc:setLead(0, mon())
+  tick(w, 3)
+  Assert.notNil(w.mgr:partnerId(), "setup installs the partner")
+  w.controller:setStowed(true)
+  tick(w)
+  Assert.isNil(w.mgr:partnerId(), "a stowed follower leaves no partner on the map")
+  Assert.isTrue(w.controller:isActive(), "the stowed lead stays active")
+  Assert.isFalse(w.controller:isVisible(), "a stowed follower is not visible")
+  driveOrdinaryStep(w, "south")
+  Assert.isNil(w.mgr:partnerId(), "the ride never reinstalls the follower")
+  w.controller:setStowed(false)
+  tick(w)
+  local partnerId = assert(w.mgr:partnerId(), "dismounting reinstalls the follower")
+  local position = assert(w.mgr:getPosition(partnerId))
+  Assert.deepEqual({ position.fieldX, position.fieldZ }, { w.player.fieldX, w.player.fieldZ })
+  Assert.isFalse(w.mgr:isVisible(partnerId), "the follower stays hidden on the player's tile")
+  driveOrdinaryStep(w, "south")
+  settleTrail(w)
+  Assert.isTrue(w.mgr:isVisible(partnerId), "the player's next step reveals the follower")
+  w.mgr:dispose()
+end
+
 function T.arrival_rejoin_reveals_on_a_transition_mode_trail_step()
   for _, movementType in ipairs({ "follow_transition_a", "follow_transition_b" }) do
     local w = world()
@@ -1174,10 +1461,7 @@ function T.arrival_rejoin_reveals_on_a_transition_mode_trail_step()
     Assert.isFalse(w.mgr:isVisible(partnerId), movementType .. " starts from the hidden arrival state")
     w.controller:setMovementType(movementType)
     driveScriptedWalk(w, "south", "normal")
-    Assert.isTrue(
-      w.mgr:isVisible(partnerId),
-      movementType .. " must reveal the hidden arrival on its trail step"
-    )
+    Assert.isTrue(w.mgr:isVisible(partnerId), movementType .. " must reveal the hidden arrival on its trail step")
     Assert.isTrue(w.controller:isMovementSettled(), movementType .. " settles after the scripted step")
     w.mgr:dispose()
   end
@@ -2613,8 +2897,30 @@ function T.recall_scale_stays_presentation_only_and_reaches_draw_records()
   Assert.equal(logical.fieldX, home.fieldX, "recall scale never moves the logical tile")
   Assert.equal(logical.fieldZ, home.fieldZ, "recall scale never moves the logical tile")
   Assert.equal(drawRecordFor(w.mgr, partnerId).presentationScale, 0.25, "the draw record carries the recall scale")
+  w.mgr:setPresentationPaletteFade(partnerId, 8)
+  Assert.equal(
+    drawRecordFor(w.mgr, partnerId).presentationPaletteFade,
+    8,
+    "the draw record carries the live follower flash"
+  )
+  w.mgr:clearPresentationPaletteFade(partnerId)
+  Assert.equal(drawRecordFor(w.mgr, partnerId).presentationPaletteFade, 0, "clearing restores the original palette")
   w.controller:clearRecallPresentationScale()
   Assert.equal(drawRecordFor(w.mgr, partnerId).presentationScale, 1, "clearing restores the identity scale")
+  w.mgr:dispose()
+end
+
+function T.jump_on_spot_matches_the_retail_species_gate()
+  local w = world({ fieldX = 4, fieldZ = 5, facing = "north" })
+  w.svc:setLead(0, mon("CHIKORITA"))
+  tick(w, 2)
+  local lead = assert(w.controller._lead, "the follower lead is installed")
+  lead.species = "DIGLETT"
+  Assert.isFalse(w.controller:canJumpOnSpot())
+  lead.species = "DUGTRIO"
+  Assert.isFalse(w.controller:canJumpOnSpot())
+  lead.species = "CHIKORITA"
+  Assert.isTrue(w.controller:canJumpOnSpot())
   w.mgr:dispose()
 end
 
@@ -2760,17 +3066,36 @@ function T.map_change_mid_step_reveals_the_hidden_arrival_on_its_first_step()
   tick(w, 12)
   Assert.isTrue(w.controller:isMovementSettled(), "the follower trail settles after the map change")
   hidden = assert(w.mgr:getById(partnerId), "the partner survives the map change")
-  Assert.equal(
-    hidden:getFieldPosition().fieldX,
-    vacated.fieldX,
-    "the revealed follower trails onto the vacated tile"
-  )
-  Assert.equal(
-    hidden:getFieldPosition().fieldZ,
-    vacated.fieldZ,
-    "the revealed follower trails onto the vacated tile"
-  )
+  Assert.equal(hidden:getFieldPosition().fieldX, vacated.fieldX, "the revealed follower trails onto the vacated tile")
+  Assert.equal(hidden:getFieldPosition().fieldZ, vacated.fieldZ, "the revealed follower trails onto the vacated tile")
   w.mgr:dispose()
+end
+
+-- The durable inhibit bit is not a movement pause: it keeps the partner out of
+-- the world whichever path would reveal it (party change, map entry, rejoin, or
+-- the ordinary reconciliation), and clearing it republishes the same follower
+-- in the same tick the clearing script ran.
+function T.the_inhibit_bit_suppresses_the_partner_until_it_is_cleared()
+  local FollowingMonState = require("libs.hgss.src.save.FollowingMonState")
+  local state = FollowingMonState.new()
+  local w = world({ inhibitState = state })
+  w.svc:setLead(0, mon())
+  tick(w, 2)
+  Assert.notNil(w.mgr:partnerId(), "the follower publishes while the bit is clear")
+  w.controller:setInhibited(true)
+  Assert.isTrue(state:isInhibited(), "the bit is the durable owner write")
+  Assert.isNil(w.mgr:partnerId(), "setting the bit clears the visible partner at once")
+  tick(w, 3)
+  Assert.isNil(w.mgr:partnerId(), "no reconciliation publishes the partner again")
+  Assert.isTrue(w.controller:isInhibited())
+  w.svc:setLead(0, mon("TOTODILE", 0x22222222))
+  tick(w, 2)
+  Assert.isNil(w.mgr:partnerId(), "a party change while inhibited reveals nothing")
+  w.controller:setInhibited(false)
+  Assert.isFalse(state:isInhibited())
+  Assert.notNil(w.mgr:partnerId(), "clearing the bit republishes the same follower")
+  tick(w, 1)
+  Assert.notNil(w.mgr:partnerId())
 end
 
 return { tests = T }

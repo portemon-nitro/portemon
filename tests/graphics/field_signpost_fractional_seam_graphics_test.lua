@@ -9,7 +9,7 @@ local FieldSignpostFixture = require("tests.support.FieldSignpostFixture")
 local FieldSignpostRenderer = require("libs.hgss.src.ui.FieldSignpostRenderer")
 local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
 local FieldViewport = require("libs.hgss.src.presentation.FieldViewport")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 
 local T = {}
 
@@ -19,7 +19,7 @@ end
 
 local function solidWayfindingBytes(width, height)
   local r, g, b = 220, 20, 60
-  return PngWriter.encode(width, height, string.rep(string.char(r, g, b, 255), width * height))
+  return RasterEncoder.encode(width, height, string.rep(string.char(r, g, b, 255), width * height))
 end
 
 local function cacheWithSolidWayfinding()

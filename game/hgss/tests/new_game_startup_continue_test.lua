@@ -4,6 +4,7 @@
 
 local SourceTick = require("libs.hgss.src.field.SourceTick")
 local Assert = require("tests.support.Assert")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local FieldPreparationState = require("game.hgss.src.field.FieldPreparationState")
 local HgssGame = require("game.hgss.src.HgssGame")
 local FieldState = require("game.hgss.src.field.FieldState")
@@ -17,6 +18,35 @@ local OakIntroController = require("game.hgss.src.newgame.OakIntroController")
 local OakIntroState = require("game.hgss.src.newgame.OakIntroState")
 
 local T = {}
+
+-- The selected epoch's shared CPU runtime every route borrows. The composition
+-- spies stub the field/title consumers, so one resident reader plus one
+-- kernel/queue pair answers every construction in this suite.
+local sharedCacheFs, sharedRuntime
+local function residentCacheFs()
+  if sharedCacheFs == nil then
+    sharedCacheFs = GeneratedCacheFixture.resident("heartgold", {}).reader
+  end
+  return sharedCacheFs
+end
+local function residentAssetRuntime()
+  if sharedRuntime == nil then
+    local AssetPreparationQueue = require("libs.hgss.src.presentation.AssetPreparationQueue")
+    local ResidentAssetCache = require("libs.hgss.src.field.ResidentAssetCache")
+    local decoded = ResidentAssetCache.new({
+      idleByteLimit = 64 * 1024 * 1024,
+      release = function(value)
+        value:release()
+      end,
+    })
+    sharedRuntime = {
+      cacheFs = residentCacheFs(),
+      decoded = decoded,
+      preparationQueue = AssetPreparationQueue.new(residentCacheFs(), { decoded = decoded }),
+    }
+  end
+  return sharedRuntime
+end
 
 local function controllerFor(candidate)
   local controller = { phase = "opening_wait", started = 0, disposed = 0 }
@@ -271,6 +301,8 @@ local function newGame(context, candidate)
     entry = { kind = "new_game" },
     onExit = function() end,
     derivedAssets = readyHost(),
+    cacheFs = residentCacheFs(),
+    assetRuntime = residentAssetRuntime(),
     fieldMapLoader = planningLoader(),
   })
   return game, controller
@@ -342,6 +374,8 @@ function T.continue_never_reapplies_fresh_startup_initialization()
       entry = { kind = "continue", saveId = clearedFlagGame.saveId },
       onExit = function() end,
       derivedAssets = derivedAssets,
+      cacheFs = residentCacheFs(),
+      assetRuntime = residentAssetRuntime(),
       fieldMapLoader = planningLoader(),
     })
     settle(game)
@@ -413,6 +447,8 @@ function T.continue_enters_the_field_without_the_covered_entry()
       entry = { kind = "continue", saveId = clearedFlagGame.saveId },
       onExit = function() end,
       derivedAssets = readyHost(),
+      cacheFs = residentCacheFs(),
+      assetRuntime = residentAssetRuntime(),
       fieldMapLoader = planningLoader(),
     })
     settle(game)
@@ -693,6 +729,8 @@ function T.presented_oak_black_draw_precedes_field_construction()
       entry = { kind = "new_game" },
       onExit = function() end,
       derivedAssets = readyHost(),
+      cacheFs = residentCacheFs(),
+      assetRuntime = residentAssetRuntime(),
       fieldMapLoader = planningLoader(),
     })
     settle(game)
@@ -767,6 +805,8 @@ function T.continue_constructs_the_field_without_the_oak_handoff()
       entry = { kind = "continue", saveId = clearedFlagGame.saveId },
       onExit = function() end,
       derivedAssets = readyHost(),
+      cacheFs = residentCacheFs(),
+      assetRuntime = residentAssetRuntime(),
       fieldMapLoader = planningLoader(),
     })
     settle(game)
@@ -789,6 +829,11 @@ function T.continue_enters_field_when_optional_loading_art_throws()
     saveId = "save-00000002",
     versionId = "heartgold",
     startupPairIndex = 1,
+    -- The decorative cover adopts the epoch's installed pair art; these
+    -- scenarios stub or complete that adoption, so an empty resident view is
+    -- the whole generated surface they read.
+    cacheFs = residentCacheFs(),
+    assetRuntime = residentAssetRuntime(),
     derivedAssets = {
       requestStartupWalker = function(urgency)
         artRequests = artRequests + 1
@@ -849,7 +894,7 @@ function T.continue_enters_field_when_optional_loading_art_throws()
   Assert.equal(transfers[1].mapId, 60, "the transfer carries the original saved record")
   Assert.equal(transfers[1].fieldX, 684)
   Assert.equal(transfers[1].fieldZ, 393)
-  Assert.equal(artRequests, 1, "a terminal cosmetic failure is never rerequested")
+  Assert.equal(artRequests, 2, "initialization plus the latching update enroll the demand; never rerequested after")
   Assert.isNil(state.loading, "the temporary cover is released on transfer")
   Assert.equal(releaseCount, 1, "the temporary cover is released exactly once")
   state:dispose()
@@ -867,6 +912,11 @@ function T.continue_pending_loader_art_never_blocks_transfer_and_is_never_adopte
     saveId = "save-00000002",
     versionId = "heartgold",
     startupPairIndex = 1,
+    -- The decorative cover adopts the epoch's installed pair art; these
+    -- scenarios stub or complete that adoption, so an empty resident view is
+    -- the whole generated surface they read.
+    cacheFs = residentCacheFs(),
+    assetRuntime = residentAssetRuntime(),
     derivedAssets = {
       requestStartupWalker = function(urgency)
         artRequests = artRequests + 1
@@ -911,7 +961,7 @@ function T.continue_pending_loader_art_never_blocks_transfer_and_is_never_adopte
   end
   state:update(1 / 60)
   state:update(1 / 60)
-  Assert.equal(artRequests, 2, "a pending decorative demand is rerequested while required work waits")
+  Assert.equal(artRequests, 3, "initialization plus one rerequest per update enroll the pending demand")
   Assert.isFalse(state.loaderArtObserved, "pending art never latches")
   Assert.isNil(state.loaderArtFailure, "pending art records no diagnostic")
   Assert.notNil(state.loading, "the fallback cover stays live while required work is pending")
@@ -967,6 +1017,11 @@ function T.continue_malformed_loader_art_latches_once_and_cancel_releases_cover_
     saveId = "save-00000002",
     versionId = "heartgold",
     startupPairIndex = 1,
+    -- The decorative cover adopts the epoch's installed pair art; these
+    -- scenarios stub or complete that adoption, so an empty resident view is
+    -- the whole generated surface they read.
+    cacheFs = residentCacheFs(),
+    assetRuntime = residentAssetRuntime(),
     derivedAssets = {
       requestStartupWalker = function(urgency)
         artRequests = artRequests + 1
@@ -1025,7 +1080,7 @@ function T.continue_malformed_loader_art_latches_once_and_cancel_releases_cover_
     state:update(1 / 60)
   end
   Assert.equal(#transfers, 0, "a cancelled preparation never transfers on late readiness")
-  Assert.equal(artRequests, 1, "a latched cosmetic failure is never rerequested")
+  Assert.equal(artRequests, 2, "initialization plus the latching update enroll the demand; never rerequested after")
   Assert.equal(adoptCalls, 1, "a latched cosmetic failure is never readopted")
   state:keypressed("escape")
   Assert.equal(cancelled, 1, "a second escape never cancels twice")

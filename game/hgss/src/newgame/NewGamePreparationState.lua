@@ -19,12 +19,12 @@
 -- intro gate, and one genuine loader draw is required before an otherwise
 -- ready transfer so interactive entry always paints its stage.
 
-local CacheFs = require("libs.storage.src.CacheFs")
 local HgssLoadingPresentation = require("libs.hgss.src.ui.HgssLoadingPresentation")
 
 ---@class NewGamePreparationOptions
 ---@field versionId string selected game version, carried for the decorative stage
----@field startupPairIndex integer selected 1..32 walking pair, decorative only
+---@field cacheFs table<string, unknown> selected epoch's installed generated view
+---@field startupPairIndex integer selected walking pair, decorative only
 ---@field derivedAssets table<string, function> semantic derived-asset host
 ---@field onReady fun() compose the New Game candidate and Oak intro
 ---@field onCancel fun()? return to the owning menu
@@ -32,6 +32,7 @@ local HgssLoadingPresentation = require("libs.hgss.src.ui.HgssLoadingPresentatio
 
 ---@class NewGamePreparationState
 ---@field versionId string
+---@field cacheFs table<string, unknown> selected epoch's installed generated view
 ---@field startupPairIndex integer
 ---@field derivedAssets table<string, function>
 ---@field onReady fun()?
@@ -56,16 +57,17 @@ function NewGamePreparationState.new(options)
     type(options.startupPairIndex) == "number"
       and options.startupPairIndex % 1 == 0
       and options.startupPairIndex >= 1
-      and options.startupPairIndex <= 32,
-    "New Game preparation requires the selected walking pair 1..32"
+      and options.startupPairIndex <= HgssLoadingPresentation.walkerPairCount(),
+    "New Game preparation requires the selected walking pair 1.." .. tostring(HgssLoadingPresentation.walkerPairCount())
   )
   assert(type(options.derivedAssets) == "table", "New Game preparation requires the derived-asset host")
   assert(type(options.onReady) == "function", "New Game preparation requires its ready transfer")
   if options.onCancel ~= nil then
     assert(type(options.onCancel) == "function", "New Game preparation cancellation must be a function")
   end
-  return setmetatable({
+  local self = setmetatable({
     versionId = options.versionId,
+    cacheFs = options.cacheFs,
     startupPairIndex = options.startupPairIndex,
     derivedAssets = options.derivedAssets,
     onReady = options.onReady,
@@ -85,6 +87,23 @@ function NewGamePreparationState.new(options)
     loaderArtFailure = nil,
     drawObserved = false,
   }, NewGamePreparationState)
+  -- The themed stage is painted from the first frame, so its walking
+  -- sprites are enrolled with it: the shared worker starts compiling the
+  -- walker catalog before the loader's first draw instead of after it.
+  -- Adoption still polls on update, so a pending demand stays retryable
+  -- and failures stay cosmetic.
+  self:_enrollLoaderArt()
+  return self
+end
+
+-- One fire-and-forget enrollment of the shared walking visuals behind the
+-- themed stage. The outcome is deliberately unobserved here: the first
+-- update polls, latches, and adopts exactly as before.
+function NewGamePreparationState:_enrollLoaderArt()
+  if self.loading == nil then
+    return
+  end
+  pcall(self.derivedAssets.requestStartupWalker, "near")
 end
 
 function NewGamePreparationState:_releaseLoading()
@@ -117,7 +136,7 @@ function NewGamePreparationState:_pollLoaderArt()
     return
   end
   local adopted, adoptedResult, adoptionError = pcall(function()
-    return self.loading:adoptGeneratedAssets(CacheFs.forVersion(self.versionId))
+    return self.loading:adoptGeneratedAssets(assert(self.cacheFs, "New Game preparation lost its generated view"))
   end)
   self.loaderArtObserved = true
   if not adopted then
@@ -125,6 +144,13 @@ function NewGamePreparationState:_pollLoaderArt()
   elseif not adoptedResult then
     self.loaderArtFailure = adoptionError
   end
+end
+
+-- New Game entry is a genuine asset-preparation presentation until it hands
+-- off: its loader owns the screen and nothing else competes for the host.
+---@return boolean
+function NewGamePreparationState:isPreparingAssets()
+  return not self.fired and not self.cancelled and self.phase ~= "done"
 end
 
 function NewGamePreparationState:update(dt)
@@ -235,6 +261,12 @@ function NewGamePreparationState:keypressed(key, _, _)
     if self.onCancel then
       self.onCancel()
     end
+  end
+end
+
+function NewGamePreparationState:gamepadpressed(_, button)
+  if button == "b" then
+    self:keypressed("escape")
   end
 end
 

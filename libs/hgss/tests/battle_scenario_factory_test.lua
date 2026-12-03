@@ -208,6 +208,45 @@ function T.simultaneous_trainers_keep_their_double_engagement()
   Assert.deepEqual(scenario.positions[4].eligibleParticipants, { 3 })
 end
 
+-- A partner battle fields the ally as its own participant on the player's
+-- side with its own roster and trainer controller: one active position each,
+-- while the enemies keep their own parties and prize shares.
+function T.partner_battles_field_the_ally_on_the_player_side()
+  local scenario = ScenarioFactory.fromTrainer({
+    trainer = 479,
+    trainer2 = 499,
+    trainers = {
+      { id = 479, party = { fullRecord() }, prizeMoney = { trainerClass = 114, classRate = 20 }, partyLevels = { 30 } },
+      { id = 499, party = { fullRecord() }, prizeMoney = { trainerClass = 55, classRate = 8 }, partyLevels = { 28 } },
+    },
+    partner = { id = 675, party = { fullRecord(), fullRecord() } },
+  }, {})
+  Assert.equal(scenario.kind, "trainer")
+  Assert.equal(scenario.format, "double", "a partner battle fights as a double battle")
+  Assert.equal(#scenario.sides[1].participants, 2, "the player's side holds the player and the ally")
+  Assert.equal(#scenario.positions, 4)
+  Assert.equal(scenario.positions[1].side, 1)
+  Assert.equal(scenario.positions[2].side, 1, "the ally opens the side's second position")
+  Assert.equal(scenario.positions[3].side, 2)
+  Assert.equal(scenario.positions[4].side, 2)
+  Assert.deepEqual(scenario.positions[1].eligibleParticipants, { 1 }, "the player opens exactly one position")
+  local allyId = scenario.positions[2].eligibleParticipants[1]
+  local ally = nil
+  for _, participant in ipairs(scenario.participants) do
+    if participant.id == allyId then
+      ally = participant
+    end
+  end
+  ally = assert(ally, "the ally participant is published")
+  Assert.equal(ally.side, 1)
+  Assert.equal(ally.controller, "trainer:675", "the ally answers through a trainer controller")
+  Assert.equal(#ally.roster, 2, "the ally keeps its own party")
+  Assert.equal(#scenario.trainer, 2, "only the opponents carry prize shares")
+  for _, entry in ipairs(scenario.trainer) do
+    Assert.isTrue(entry.id == 479 or entry.id == 499, "the ally never becomes a defeated trainer")
+  end
+end
+
 function T.production_scenarios_carry_the_full_eligible_roster_with_a_conscious_lead()
   local party = mixedParty()
   local bag = stockedBag()
@@ -239,11 +278,7 @@ function T.production_scenarios_carry_the_full_eligible_roster_with_a_conscious_
     -- (SortItemsIntoPockets appends in bag-slot order): the player
     -- stock carries that order beside its quantities so the battle bag
     -- lists medicine before balls exactly like the field bag.
-    Assert.deepEqual(
-      stock.slotOrder,
-      { "POTION", "POKE_BALL" },
-      "the player stock carries its bag slot order"
-    )
+    Assert.deepEqual(stock.slotOrder, { "POTION", "POKE_BALL" }, "the player stock carries its bag slot order")
   end
   Assert.equal(
     trainer.participants[2].roster[1].id,
@@ -765,22 +800,45 @@ function T.scenarios_carry_pc_box_room_for_the_throw_gate()
   Assert.isTrue(live.boxHasSpace == true, "live boxes with empty slots read as room")
 end
 
+-- Fixture-catalog record relabeled as one lesson mon: the shaper reads the
+-- record's species and met level, never the catalog.
+---@param species string lesson species under shaping
+---@param level integer lesson level under shaping
+---@return table<string, unknown> full mon record
+local function lessonRecord(species, level)
+  local factory = CatalogFixture.makeFactory(0x44444444, CatalogFixture.makeCatalog())
+  local record = factory:createNormal(CatalogFixture.normalRequest({ species = "CHIKORITA", level = level }))
+  record.species = species
+  return record
+end
+
 -- Retail catching-tutorial content (battle_setup.c BattleSetup_New_Tutorial):
 -- player Marill L5, enemy Rattata L2, 20× POKE_BALL granted, scripted
 -- kind with the tutorial marker and box room for the throw gate.
 function T.tutorial_lessons_carry_their_fixed_content()
-  local scenario = ScenarioFactory.fromTutorial({}, {})
+  local mons = { player = lessonRecord("MARILL", 5), foe = lessonRecord("RATTATA", 2) }
+  local scenario = ScenarioFactory.fromTutorial({ mons = mons }, {})
   Assert.equal(scenario.kind, "scripted", "the lesson keeps its scripted kind")
   Assert.isTrue(scenario.tutorial == true, "the lesson marks its tutorial")
   Assert.isTrue(scenario.boxHasSpace == true, "the lesson keeps room for its throw")
   Assert.equal(#scenario.participants, 2, "the lesson fields both sides")
   local player = scenario.participants[1]
-  Assert.equal(player.roster[1].mon.species, "MARILL", "the lesson fields Marill")
-  Assert.equal(player.roster[1].mon.level, 5, "Marill fields at level 5")
+  Assert.deepEqual(player.roster[1].mon, mons.player, "the lesson fields its materialized Marill")
+  Assert.isTrue(player.roster[1].mon ~= mons.player, "the lesson detaches its Marill")
   local foe = scenario.participants[2]
-  Assert.equal(foe.roster[1].mon.species, "RATTATA", "the lesson fields Rattata")
-  Assert.equal(foe.roster[1].mon.level, 2, "Rattata fields at level 2")
+  Assert.deepEqual(foe.roster[1].mon, mons.foe, "the lesson fields its materialized Rattata")
   Assert.equal(scenario.inventories[1].quantities.POKE_BALL, 20, "the lesson grants 20 balls")
+end
+
+function T.tutorial_lessons_refuse_content_outside_the_lesson()
+  local ok = pcall(ScenarioFactory.fromTutorial, {
+    mons = { player = { species = "MARILL", level = 5 }, foe = lessonRecord("RATTATA", 2) },
+  }, {})
+  Assert.isFalse(ok, "a bare descriptor never fields the lesson")
+  ok = pcall(ScenarioFactory.fromTutorial, {
+    mons = { player = lessonRecord("MARILL", 5), foe = lessonRecord("RATTATA", 3) },
+  }, {})
+  Assert.isFalse(ok, "a record off the lesson level never fields the lesson")
 end
 
 return { tests = T }

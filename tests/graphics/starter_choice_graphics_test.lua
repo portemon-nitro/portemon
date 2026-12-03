@@ -1,15 +1,17 @@
 -- Graphics smoke for the production starter chooser.
 
 local Assert = require("tests.support.Assert")
-local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local FieldUiAssetCache = require("libs.assets.src.field.FieldUiAssetCache")
 local FieldWindowRenderer = require("libs.hgss.src.ui.FieldWindowRenderer")
 local GameVersion = require("romdump.src.source.GameVersion")
 local GraphicsSmoke = require("tests.support.GraphicsSmoke")
 local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 local RomImporter = require("romdump.src.source.RomImporter")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
+local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 
 local T = {}
 
@@ -36,6 +38,15 @@ end
 local function preparationQueue(cacheFs)
   local SceneMesh =
     requireModule("libs.hgss.src.presentation.SceneMesh", "the mesh preparation packs upload buffers from cache bytes")
+  local ModelAsset = requireModule("libs.assets.src.model.ModelAsset", "generated references name their bank files")
+  local NativeTextureBank =
+    requireModule("libs.assets.src.model.NativeTextureBank", "a texture pair holds its resolved raster")
+  local function bankImage(selector)
+    local bank = assert(NativeTextureBank.read(assert(cacheFs:read(ModelAsset.textureFile(selector)))))
+    Assert.equal(bank.textureName, selector.textureName, "resolved pair keeps its texture selector")
+    Assert.equal(bank.paletteName, selector.paletteName, "resolved pair keeps its palette selector")
+    return ImageDerivative.imageData(bank.raster)
+  end
   local records = {}
   local nextToken = 0
   local queue = {}
@@ -48,11 +59,17 @@ local function preparationQueue(cacheFs)
   function queue:poll(token)
     local record = assert(records[token], "unknown preparation token")
     if record.payload == nil then
-      if record.kind == "mesh" then
+      if record.kind == "g4gx" then
+        local file = ModelAsset.geometryFile(record.path)
+        record.payload =
+          SceneMesh.prepareNativeBank(assert(cacheFs:read(file), "missing model bank " .. file), record.path)
+      elseif record.kind == "g4tx" then
+        record.payload = { imageData = bankImage(record.path) }
+      elseif record.kind == "mesh" then
         record.payload = SceneMesh.prepareUpload(assert(cacheFs:read(record.path), "missing mesh " .. record.path))
       else
         local bytes = assert(cacheFs:read(record.path), "missing texture " .. record.path)
-        record.payload = { imageData = love.image.newImageData(love.filesystem.newFileData(bytes, "tex.png")) }
+        record.payload = { imageData = ImageDerivative.imageDataFromBytes(bytes, record.path) }
       end
     end
     return "ready"
@@ -61,13 +78,33 @@ local function preparationQueue(cacheFs)
     local record = assert(records[token], "unknown preparation token")
     local payload = assert(record.payload, "preparation result is not ready")
     records[token] = nil
-    return payload
+    return { value = { kind = record.kind, payload = payload } }
   end
   function queue:cancel(token)
     records[token] = nil
   end
+  function queue:acquireSource(reference)
+    local data = require("libs.storage.src.ResidentCache").readBlob(reference)
+    return {
+      value = data,
+      release = function()
+        if reference.method == 8 then
+          data:release()
+        end
+      end,
+    }
+  end
   function queue:release() end
   return queue
+end
+
+local function preparationDecoded()
+  local decoded = {}
+  function decoded:returnLease()
+    return true
+  end
+  function decoded:trim() end
+  return decoded
 end
 
 -- Prepares the production chooser through the field-owned composition seam:
@@ -77,19 +114,34 @@ local function prepareHost(host, cacheFs, scope)
   local GxRenderer = requireModule("libs.nds.src.love.GxRenderer", "the field graphics backend owns the shader suite")
   local backend = GxRenderer.new()
   local queue = preparationQueue(cacheFs)
+  local decoded = preparationDecoded()
+  -- Texture classification still runs through the real selected worker; the
+  -- deterministic fake queue serves the chooser's plan/mesh path.
+  local imageRuntime = SelectedAssetRuntimeFixture.new(cacheFs, scope)
   -- Real staged pixels draw through the session image owner: the real pool
   -- classifies through its own worker while the deterministic fake queue
   -- above keeps serving the mesh/plan path, so no second worker starts
   -- beside the session one. Precedent: the starter-ball, map-renderer, and
   -- bag graphics suites own a real pool the same way.
-  local images = ImageAssetPool.new(cacheFs)
+  local images = ImageAssetPool.new(cacheFs, {
+    queue = imageRuntime.preparationQueue,
+    decoded = imageRuntime.decoded,
+  })
+  -- The chooser's GPU pool sees one borrowed CPU pair: the deterministic plan
+  -- queue it realizes meshes from, which the image owner now reports too.
+  images._preparation = { queue = queue, decoded = decoded }
   scope:own({
     release = function()
       images:dispose()
     end,
   })
   for _ = 1, 4096 do
-    host:advancePresentationPreparation({ assetPreparation = queue, gxRenderer = backend, imageAssets = images }, 1)
+    host:advancePresentationPreparation({
+      assetPreparation = queue,
+      decoded = decoded,
+      gxRenderer = backend,
+      imageAssets = images,
+    }, 1)
     if host:isPresentationReady() then
       return backend
     end
@@ -100,7 +152,7 @@ end
 local function readyVersions()
   local versions = {}
   for _, versionId in ipairs(GameVersion.ORDER) do
-    if RomImporter.isReady(versionId) then
+    if RomImporter.isReady(versionId) and GeneratedCacheFixture.isPrepared(versionId) then
       versions[#versions + 1] = versionId
     end
   end
@@ -335,7 +387,7 @@ local function machineSampleCandidates(host, manifest, cacheFs)
   Assert.equal(machine.width, 256, "machine artwork keeps native logical width")
   Assert.equal(machine.height, 192, "machine artwork keeps native logical height")
   local bytes = assert(cacheFs:read(machine.image), "machine artwork is present in the ready generated cache")
-  local source = love.image.newImageData(love.filesystem.newFileData(bytes, "machine-background.png"))
+  local source = ImageDerivative.imageDataFromBytes(bytes, machine.image)
   local candidates = {}
   for y = 0, machine.height - 1, 3 do
     for _, x in ipairs({ 2, 6, 250, 254 }) do
@@ -389,7 +441,7 @@ function T.source_rate_rotation_renders_intermediate_frames_without_advancing_se
   local cacheModule = requireModule(CACHE_MODULE, "the starter cache owns the normalized scene")
 
   for _, versionId in ipairs(versions) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     loadManifest(cacheModule, cacheFs)
     local host = openProductionChoice(versionId, cacheFs, nil, function()
       return nativeWideBox()
@@ -487,7 +539,7 @@ function T.native_info_artwork_remains_visible_through_zoom_and_back_out(scope, 
   local cacheModule = requireModule(CACHE_MODULE, "the starter cache owns the normalized scene")
 
   for _, versionId in ipairs(versions) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     loadManifest(cacheModule, cacheFs)
     local host = openProductionChoice(versionId, cacheFs, nil, function()
       return nativeWideBox()
@@ -544,7 +596,7 @@ function T.native_machine_art_tracks_source_prompt_layer_visibility(scope, conte
   local cacheModule = requireModule(CACHE_MODULE, "the starter cache owns the normalized scene")
 
   for _, versionId in ipairs(versions) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     local manifest = loadManifest(cacheModule, cacheFs)
     local host = openProductionChoice(versionId, cacheFs, nil, function()
       return nativeWideBox()
@@ -642,7 +694,7 @@ function T.retail_scene_realizes_generated_assets_and_changes_across_choice_flow
   local cacheModule = requireModule(CACHE_MODULE, "the starter cache owns the normalized scene")
 
   for _, versionId in ipairs(versions) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     local marker = cacheFs:read(cacheModule.markerPath())
     Assert.notNil(marker, versionId .. " publishes the starter application marker")
     Assert.isTrue(cacheModule.isReady(cacheFs, marker), versionId .. " starter cache is ready")
@@ -725,7 +777,7 @@ function T.non_trio_candidate_inspects_through_the_mon_portrait_contract(scope, 
   local Personality = requireModule("libs.mons.src.gen4.Personality", "personality owns gender and shininess")
 
   for _, versionId in ipairs(versions) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     loadManifest(cacheModule, cacheFs)
     local catalog = MonCatalog.new(MonCache.loadCatalog(cacheFs), ItemCatalog.new(ItemCache.loadCatalog(cacheFs)))
     local host = openProductionChoice(versionId, cacheFs, { "CHIKORITA", "PIKACHU", "TOTODILE" }, function()
@@ -919,7 +971,7 @@ function T.actual_topology_replaces_fabricated_screens_with_usable_machine_pane(
   local cacheModule = requireModule(CACHE_MODULE, "the starter cache owns the normalized scene")
 
   for _, versionId in ipairs(versions) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     Assert.isTrue(
       cacheModule.isReady(cacheFs, cacheFs:read(cacheModule.markerPath())),
       versionId .. " starter cache is ready"
@@ -1025,7 +1077,7 @@ function T.actual_topology_replaces_fabricated_screens_with_usable_machine_pane(
     local manifest = loadManifest(cacheModule, cacheFs)
     local machine = assert(manifest.backgrounds.machine, versionId .. " generated machine artwork is present")
     local machineBytes = assert(cacheFs:read(machine.image), versionId .. " machine image bytes are available")
-    local machineSource = love.image.newImageData(love.filesystem.newFileData(machineBytes, "machine-background.png"))
+    local machineSource = ImageDerivative.imageDataFromBytes(machineBytes, machine.image)
     local red, green, blue, alpha = machineSource:getPixel(16, 150)
     Assert.isTrue(alpha > 0.98, "the generated banner supplies an opaque sample above the prompt area")
     Assert.isTrue(math.max(red, green, blue) > 0.1, "the generated banner sample is visibly colored")
@@ -1064,7 +1116,7 @@ function T.native_like_inspect_shows_the_machine_derived_chooser(scope, context)
   end
   local cacheModule = requireModule(CACHE_MODULE, "the starter cache owns the normalized scene")
   for _, versionId in ipairs(versions) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     Assert.isTrue(
       cacheModule.isReady(cacheFs, cacheFs:read(cacheModule.markerPath())),
       versionId .. " starter cache is ready"
@@ -1084,7 +1136,7 @@ function T.native_like_inspect_shows_the_machine_derived_chooser(scope, context)
     local manifest = loadManifest(cacheModule, cacheFs)
     local machine = assert(manifest.backgrounds.machine, versionId .. " generated machine artwork is present")
     local machineBytes = assert(cacheFs:read(machine.image), versionId .. " machine image bytes are available")
-    local machineSource = love.image.newImageData(love.filesystem.newFileData(machineBytes, "machine-background.png"))
+    local machineSource = ImageDerivative.imageDataFromBytes(machineBytes, machine.image)
     local red, green, blue, alpha = machineSource:getPixel(16, 150)
     Assert.isTrue(alpha > 0.98, "the generated banner supplies an opaque sample above the prompt area")
     Assert.isTrue(math.max(red, green, blue) > 0.1, "the generated banner sample is visibly colored")
@@ -1122,7 +1174,7 @@ function T.translated_dpi2_machine_placement_agrees_with_source_projection(_, co
     context:skip("the starter projection needs a ready user-owned ROM with a derived cache")
   end
   for _, versionId in ipairs(versions) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     local worldRect = { x = 400, y = 100, width = 512, height = 384 }
     local auxRect = { x = 100, y = 300, width = 512, height = 384 }
     local box = graphicsBox(

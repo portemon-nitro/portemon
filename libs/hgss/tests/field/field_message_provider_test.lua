@@ -1,44 +1,61 @@
--- Message provider tests over a FakeCache: bank lifetime, immutable templates,
--- substitution formatting, and eviction.
+-- Message provider tests over a resident bank store and the selected runtime's
+-- source acquirer: active bank lifetime, immutable templates, substitution
+-- formatting, and the resident source interest behind each open bank.
 
 local Assert = require("tests.support.Assert")
 local Errors = require("libs.errors.src.Errors")
 local FieldMessageProvider = require("libs.hgss.src.interaction.FieldMessageProvider")
-local FieldMessageCache = require("libs.assets.src.field.FieldMessageCache")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
+local FieldMessageFixture = require("tests.support.FieldMessageFixture")
 local CacheFs = require("libs.storage.src.CacheFs")
-local FakeCache = require("tests.support.FakeCache")
+local AssetPreparationQueue = require("libs.hgss.src.presentation.AssetPreparationQueue")
+local ResidentAssetCache = require("libs.hgss.src.field.ResidentAssetCache")
+local FieldMessageCache = require("libs.assets.src.field.FieldMessageCache")
+local ResidentCache = require("libs.storage.src.ResidentCache")
 
 local T = {}
 
-local function bankArtifact(bankId, messageCount)
+-- One glyph per message whose display text is the message id, so a template's
+-- rendered text identifies the message it came from.
+local function bankMessages(messageCount)
   local messages = {}
   for id = 0, messageCount - 1 do
-    messages[id] = {
-      id = id,
-      raw = { 0xFFFF },
-      text = string.char(48 + id),
-      tokens = {
-        { kind = "glyph", code = 0x0121 + id, text = string.char(48 + id), raw = { 0x0121 + id } },
-        { kind = "eos", raw = { 0xFFFF } },
-      },
+    messages[#messages + 1] = {
+      FieldMessageFixture.glyph(0x0121 + id, string.char(48 + id)),
+      FieldMessageFixture.eos(),
     }
   end
-  return {
-    schema = FieldMessageCache.SCHEMA,
-    bankId = bankId,
-    messageCount = messageCount,
-    source = { narc = "NARC_msgdata_msg", memberId = bankId, memberSha1 = "synthetic" },
-    messages = messages,
-  }
+  return messages
 end
 
-local function cacheWith(banks)
-  local cache = CacheFs.forVersion("heartgold", FakeCache.new())
-  for bankId, artifact in pairs(banks) do
-    cache:writeLua(FieldMessageCache.bankPath(bankId), artifact)
+-- The resident bank store a selected session would have installed: the provider
+-- reads these bytes directly, so no test copies a bank payload.
+---@param counts table<integer, integer>
+local function cacheWith(counts)
+  local banks = {}
+  for bankId, messageCount in pairs(counts) do
+    banks[bankId] = bankMessages(messageCount)
   end
-  return cache
+  return FieldMessageFixture.resident("heartgold", banks).reader
+end
+
+-- A selected preparation queue over the resident reader; compact acquisition
+-- needs no worker, so the fake thread host stays unused.
+local function selectedQueue(cache)
+  return AssetPreparationQueue.new(cache, {
+    decoded = ResidentAssetCache.new({ idleByteLimit = 0, release = function() end }),
+  })
+end
+
+-- The provider with the selected queue's base source branch behind it.
+local function providerWith(cache, acquireSource)
+  local queue = selectedQueue(cache)
+  local provider = assert(FieldMessageProvider.new(cache, {
+    acquireSource = acquireSource or function(reference)
+      return queue:acquireSource(reference)
+    end,
+  }))
+  return provider
 end
 
 local function glyph(code, text)
@@ -69,22 +86,151 @@ local function template(messageId, tokens)
   return { bankId = 543, messageId = messageId, text = "", tokens = tokens }
 end
 
-function T.acquire_pins_bank_and_release_evicts()
-  local cache = cacheWith({ [542] = bankArtifact(542, 2), [543] = bankArtifact(543, 2) })
-  local provider = assert(FieldMessageProvider.new(cache, { maxCachedBanks = 2 }))
+-- Active acquisition is the only bank lifetime: references are counted
+-- while consumers hold the bank, the final release removes its record instead
+-- of leaving an idle copy behind, and a returned template never depends on the
+-- record that produced it.
+function T.release_ends_the_active_acquisition_without_invalidating_returned_templates()
+  local cache = cacheWith({ [542] = 2, [543] = 2 })
+  local openedReads = 0
+  local queue = selectedQueue(cache)
+  local provider = assert(FieldMessageProvider.new(cache, {
+    acquireSource = function(reference)
+      openedReads = openedReads + 1
+      return queue:acquireSource(reference)
+    end,
+  }))
+
   local bank = assert(provider:acquireBank(542))
   Assert.equal(bank.bankId, 542)
   Assert.equal(provider:stats().loads, 1)
-  local again = provider:acquireBank(542)
-  Assert.equal(again, bank) -- same artifact, no reload
+  Assert.equal(provider:acquireBank(542), bank, "two active acquisitions share one bank view")
   Assert.equal(provider:stats().hits, 1)
+  Assert.equal(provider:stats().references, 2)
+  assert(provider:acquireBank(543), "another bank is acquired independently")
+  Assert.equal(provider:stats().live, 2)
+
+  local template = assert(provider:get(542, 1))
+  local formatted = provider:format(template, {})
+  Assert.equal(formatted.text, "1")
+
   provider:releaseBank(542)
+  Assert.equal(provider:stats().references, 2, "a partial release keeps the active record")
+  Assert.equal(assert(provider:get(542, 1)).text, "1", "a still-acquired bank keeps serving its messages")
+
   provider:releaseBank(542)
+  Assert.equal(provider:stats().live, 1, "the final release removes only that bank's record")
+  Assert.equal(provider:stats().disposals, 1)
+
+  local formattedAfterRelease = provider:format(template, {})
+  Assert.deepEqual(formattedAfterRelease.tokens, formatted.tokens, "a returned template outlives its bank record")
+  Assert.equal(formattedAfterRelease.text, "1")
+
+  local readsBeforeGet = openedReads
+  local missing, err = provider:get(542, 1)
+  Assert.isNil(missing)
+  Assert.equal(assert(err).code, FieldMessageProvider.MESSAGE_BANK_NOT_ACQUIRED)
+  Assert.equal(openedReads, readsBeforeGet, "a get on an unacquired bank reads no bytes")
+
+  assert(provider:acquireBank(542), "a released bank is opened again on reacquisition")
+  Assert.equal(provider:stats().loads, 3, "the reacquisition is the third new bank view")
+  Assert.equal(openedReads, readsBeforeGet + 1, "reacquisition reads the compact payload again")
+  local reopenedTemplate = assert(provider:get(542, 1))
+  Assert.deepEqual(reopenedTemplate.tokens, template.tokens, "reacquisition decodes the same message")
+  Assert.equal(reopenedTemplate.text, template.text)
+  Assert.equal(template.text, "1", "the earlier template stays unchanged across release and reacquisition")
+  Assert.equal(provider:stats().live, 2)
+
+  provider:dispose()
+  Assert.equal(provider:stats().live, 0, "dispose releases every active record")
   Assert.equal(provider:stats().references, 0)
+  Assert.equal(provider:stats().loads, 0, "a disposed provider reports no stale loads")
+  Assert.equal(provider:stats().hits, 0, "a disposed provider reports no stale hits")
+  Assert.equal(provider:stats().disposals, 0, "a disposed provider reports no stale disposals")
+  local disposed, disposedErr = provider:get(543, 0)
+  Assert.isNil(disposed)
+  Assert.equal(assert(disposedErr).code, FieldMessageProvider.MESSAGE_BANK_NOT_ACQUIRED)
+  Assert.equal(provider:format(template, {}).text, "1", "disposal never invalidates a returned template")
+end
+
+-- A bank is borrowed from the selected resident source: acquisition takes one
+-- interest over the bytes the resident store already owns, the returned
+-- template is self-contained, and the final release (or a failed open) returns
+-- that interest exactly once instead of leaving an idle compact copy behind.
+function T.bank_acquisition_borrows_the_resident_source_and_returns_it_once()
+  local version = "heartgold"
+  local sourceId = "base:message-provider-source"
+  local banks = { [542] = FieldMessageFixture.encode(FieldMessageFixture.bank(542, bankMessages(2))) }
+  banks[543] = assert(love.data.newByteData("G4MS not a readable bank"))
+  local store = ResidentCache.new(version, sourceId)
+  local entries = {}
+  for bankId, data in pairs(banks) do
+    local path = FieldMessageCache.bankPath(bankId)
+    local packed = ResidentCache.pack(data, path)
+    entries[#entries + 1] = {
+      path = path,
+      body = packed.body,
+      size = packed.size,
+      method = packed.method,
+      unsignedCrc32 = packed.unsignedCrc32,
+      compressedSha256 = packed.compressedSha256,
+      sourceId = sourceId,
+      contentId = version .. "\0" .. path,
+    }
+  end
+  store:commit(store:prepare(entries))
+  local cache = CacheFs.fromStore(store)
+
+  local acquisitions, releases, borrowed = 0, 0, {}
+  local function acquireSource(reference)
+    Assert.notNil(reference, "a compact bank must resolve its resident reference before it is borrowed")
+    acquisitions = acquisitions + 1
+    borrowed[#borrowed + 1] = reference.body
+    local lease = { value = ResidentCache.readBlob(reference) }
+    function lease:release()
+      if self.value == nil then
+        return
+      end
+      if reference.method == 8 then
+        self.value:release()
+      end
+      self.value = nil
+      releases = releases + 1
+    end
+    return lease
+  end
+
+  local provider = assert(FieldMessageProvider.new(cache, { acquireSource = acquireSource }))
+  local bank = assert(provider:acquireBank(542), "an acquired resident bank yields its compact view")
+  Assert.equal(bank.messageCount, 2, "the borrowed bank keeps its message count")
+  Assert.equal(acquisitions, 1, "acquiring a bank takes exactly one resident source interest")
+  Assert.isTrue(borrowed[1] == store:resolveAsset(FieldMessageCache.bankPath(542)).body, "the bank is opened from the store's immutable member")
+
+  local template = assert(provider:get(542, 1))
+  Assert.equal(template.text, "1", "the selected message still formats from the borrowed bank")
+  provider:acquireBank(542)
+  Assert.equal(acquisitions, 1, "a repeated acquisition reuses the active bank interest")
+  provider:releaseBank(542)
+  Assert.equal(releases, 0, "one remaining reference keeps the resident interest alive")
+  provider:releaseBank(542)
+  Assert.equal(releases, 1, "the final bank release returns its source interest exactly once")
+  Assert.equal(provider:stats().live, 0, "no idle compact bank copy survives the final release")
+  Assert.equal(provider:format(template, {}).text, template.text, "a returned template outlives its bank source")
+
+  local malformed, malformedErr = provider:acquireBank(543)
+  Assert.isNil(malformed, "an unreadable bank yields no view")
+  Assert.equal(assert(malformedErr).code, "MESSAGE_BANK_MISSING")
+  Assert.equal(acquisitions, 2, "a malformed bank still acquires its staged source")
+  Assert.equal(releases, 2, "a failed open returns the staged source interest immediately")
+  Assert.equal(provider:stats().live, 0, "a failed open installs no bank record")
+
+  assert(provider:acquireBank(542))
+  provider:dispose()
+  Assert.equal(releases, 3, "disposal returns every still-active source interest exactly once")
 end
 
 function T.get_returns_immutable_templates_and_bounds_errors()
-  local provider = assert(FieldMessageProvider.new(cacheWith({ [543] = bankArtifact(543, 3) })))
+  local provider = providerWith(cacheWith({ [543] = 3 }))
   provider:acquireBank(543)
   local firstTemplate = assert(provider:get(543, 1))
   Assert.equal(firstTemplate.bankId, 543)
@@ -103,7 +249,7 @@ function T.get_returns_immutable_templates_and_bounds_errors()
 end
 
 function T.missing_bank_artifact_is_typed()
-  local provider = assert(FieldMessageProvider.new(cacheWith({})))
+  local provider = providerWith(cacheWith({}))
   local bank, err = provider:acquireBank(542)
   Assert.isNil(bank)
   Assert.isTrue(Errors.is(err))
@@ -111,7 +257,7 @@ function T.missing_bank_artifact_is_typed()
 end
 
 function T.format_substitutes_before_wrapping_and_never_mutates()
-  local provider = assert(FieldMessageProvider.new(cacheWith({ [542] = bankArtifact(542, 1) })))
+  local provider = providerWith(cacheWith({ [542] = 1 }))
   provider:acquireBank(542)
   local formattedTemplate = assert(provider:get(542, 0))
   local context = { playerName = "GOLD" }
@@ -154,7 +300,7 @@ function T.format_substitutes_before_wrapping_and_never_mutates()
 end
 
 function T.unresolved_substitution_stays_visible_and_traced()
-  local provider = assert(FieldMessageProvider.new(cacheWith({ [542] = bankArtifact(542, 1) })))
+  local provider = providerWith(cacheWith({ [542] = 1 }))
   local tokens = {
     { kind = "substitution", control = 0x0103, args = { 0, 0 }, raw = { 0xFFFE, 0x0103, 0x0002, 0, 0 } },
     { kind = "eos", raw = { 0xFFFF } },
@@ -180,105 +326,15 @@ function T.ascii_glyph_tokens_cover_the_demo_name()
   Assert.equal(accented[1].code, 0x0188)
 end
 
-function T.bounded_lru_evicts_only_unreferenced_banks()
-  local cache = cacheWith({
-    [542] = bankArtifact(542, 1),
-    [543] = bankArtifact(543, 1),
-    [544] = bankArtifact(544, 1),
-  })
-  local provider = assert(FieldMessageProvider.new(cache, { maxCachedBanks = 2 }))
-  provider:acquireBank(542)
-  provider:acquireBank(543)
-  provider:releaseBank(542)
-  provider:releaseBank(543)
-  provider:acquireBank(544) -- evicts 542 (LRU, zero references)
-  Assert.equal(provider:stats().live, 2)
-  Assert.equal(provider:stats().disposals, 1)
-  local missing, err = provider:get(542, 0)
-  Assert.isNil(missing)
-  Assert.equal(assert(err).code, "MESSAGE_BANK_NOT_ACQUIRED")
-
-  -- A referenced bank is never evicted: with 544 released, re-acquiring 542
-  -- evicts 543, and re-acquiring 543 evicts 544.
-  provider:releaseBank(544)
-  provider:acquireBank(542)
-  Assert.equal(provider:stats().live, 2)
-  provider:acquireBank(543)
-  Assert.equal(provider:stats().live, 2)
-  provider:releaseBank(543)
-  Assert.equal(provider:stats().references, 1) -- only 542 still referenced
-  Assert.equal(provider:stats().live, 2)
-end
-
-function T.pinned_tail_does_not_block_evicting_a_newer_unpinned_bank()
-  -- Over capacity with the least-recent bank pinned, eviction must skip past
-  -- it and evict the first unreferenced bank instead of stopping (the old
-  -- implementation checked only the oldest entry and gave up on a pin).
-  local cache = cacheWith({
-    [542] = bankArtifact(542, 1),
-    [543] = bankArtifact(543, 1),
-    [544] = bankArtifact(544, 1),
-  })
-  local provider = assert(FieldMessageProvider.new(cache, { maxCachedBanks = 2 }))
-  provider:acquireBank(542)
-  provider:acquireBank(543)
-  provider:releaseBank(543) -- 543 unreferenced, more recent than pinned 542
-  provider:acquireBank(544) -- over capacity: evicts 543, keeps pinned 542
-  Assert.equal(provider:stats().live, 2)
-  Assert.equal(provider:stats().disposals, 1)
-  local missing, err = provider:get(543, 0)
-  Assert.isNil(missing)
-  Assert.equal(assert(err).code, "MESSAGE_BANK_NOT_ACQUIRED")
-  Assert.equal(assert(provider:get(542, 0)).messageId, 0)
-  Assert.equal(assert(provider:get(544, 0)).messageId, 0)
-end
-
-function T.all_pinned_residents_make_capacity_soft()
-  local cache = cacheWith({
-    [542] = bankArtifact(542, 1),
-    [543] = bankArtifact(543, 1),
-    [544] = bankArtifact(544, 1),
-  })
-  local provider = assert(FieldMessageProvider.new(cache, { maxCachedBanks = 1 }))
-  provider:acquireBank(542)
-  provider:acquireBank(543)
-  provider:acquireBank(544)
-  Assert.equal(provider:stats().live, 3) -- every resident pinned: capacity is soft
-  Assert.equal(provider:stats().disposals, 0)
-  provider:releaseBank(542) -- now the one unreferenced bank is evictable
-  Assert.equal(provider:stats().live, 2)
-  Assert.equal(provider:stats().disposals, 1)
-  Assert.equal(assert(provider:get(543, 0)).messageId, 0)
-  Assert.equal(assert(provider:get(544, 0)).messageId, 0)
-end
-
 function T.dispose_releases_everything()
-  local provider = assert(FieldMessageProvider.new(cacheWith({ [542] = bankArtifact(542, 1) })))
+  local provider = providerWith(cacheWith({ [542] = 1 }))
   provider:acquireBank(542)
   provider:dispose()
   Assert.equal(provider:stats().live, 0)
 end
 
-function T.dispose_resets_the_instrument_counters()
-  local provider = assert(
-    FieldMessageProvider.new(
-      cacheWith({ [542] = bankArtifact(542, 1), [543] = bankArtifact(543, 1) }),
-      { maxCachedBanks = 1 }
-    )
-  )
-  provider:acquireBank(542)
-  provider:releaseBank(542)
-  provider:acquireBank(543) -- evicts the unreferenced 542
-  Assert.isTrue(provider:stats().loads > 0)
-  Assert.isTrue(provider:stats().disposals > 0)
-  provider:dispose()
-  Assert.equal(provider:stats().loads, 0, "a disposed provider reports no stale loads")
-  Assert.equal(provider:stats().hits, 0, "a disposed provider reports no stale hits")
-  Assert.equal(provider:stats().disposals, 0, "a disposed provider reports no stale disposals")
-end
-
 function T.prepared_glyphs_carry_the_default_color()
-  local provider = assert(FieldMessageProvider.new(cacheWith({})))
+  local provider = providerWith(cacheWith({}))
   local formatted = provider:format(template(4, { glyph(0x0121, "A"), eos() }), {})
   Assert.equal(#formatted.tokens, 2)
   Assert.equal(formatted.tokens[1].kind, "glyph")
@@ -286,7 +342,7 @@ function T.prepared_glyphs_carry_the_default_color()
 end
 
 function T.prepared_glyphs_follow_ordinary_color_spans()
-  local provider = assert(FieldMessageProvider.new(cacheWith({})))
+  local provider = providerWith(cacheWith({}))
   local formatted = provider:format(
     template(5, {
       glyph(0x0121, "A"),
@@ -316,7 +372,7 @@ function T.prepared_glyphs_follow_ordinary_color_spans()
 end
 
 function T.substitution_replacement_glyphs_inherit_the_active_color()
-  local provider = assert(FieldMessageProvider.new(cacheWith({})))
+  local provider = providerWith(cacheWith({}))
   local fontDef = { charmap = { ["X"] = 0x0121 } }
   local formatted = provider:format(
     template(6, {
@@ -342,7 +398,7 @@ function T.substitution_replacement_glyphs_inherit_the_active_color()
 end
 
 function T.color_save_and_swap_follow_source_state()
-  local provider = assert(FieldMessageProvider.new(cacheWith({})))
+  local provider = providerWith(cacheWith({}))
   local formatted = provider:format(
     template(7, {
       color({ 2 }),
@@ -373,7 +429,7 @@ function T.color_save_and_swap_follow_source_state()
 end
 
 function T.valid_indicator_fields_survive_as_zero_width_tokens()
-  local provider = assert(FieldMessageProvider.new(cacheWith({})))
+  local provider = providerWith(cacheWith({}))
   local formatted = provider:format(
     template(9, {
       yesno({ 0 }),
@@ -396,7 +452,7 @@ function T.valid_indicator_fields_survive_as_zero_width_tokens()
 end
 
 function T.invalid_indicator_arguments_are_typed()
-  local provider = assert(FieldMessageProvider.new(cacheWith({})))
+  local provider = providerWith(cacheWith({}))
   for _, spec in ipairs({
     { args = {}, label = "missing argument" },
     { args = { 0, 1 }, label = "extra arguments" },
@@ -416,7 +472,7 @@ function T.invalid_indicator_arguments_are_typed()
 end
 
 function T.invalid_color_arguments_are_typed()
-  local provider = assert(FieldMessageProvider.new(cacheWith({})))
+  local provider = providerWith(cacheWith({}))
   for _, spec in ipairs({
     { args = {}, label = "missing argument" },
     { args = { 1, 2 }, label = "extra arguments" },
@@ -438,7 +494,7 @@ function T.invalid_color_arguments_are_typed()
 end
 
 function T.unsupported_printer_controls_are_typed_rejections()
-  local provider = assert(FieldMessageProvider.new(cacheWith({})))
+  local provider = providerWith(cacheWith({}))
   local cases = {
     { kind = "wait", control = 0x0202, name = "WAIT", args = {}, raw = { 0xFFFE, 0x0202, 0 }, label = "PAUSE/WAIT" },
     {
@@ -449,14 +505,9 @@ function T.unsupported_printer_controls_are_typed_rejections()
       raw = { 0xFFFE, 0xFF02, 2, 1, 0 },
       label = "UNK_FF02",
     },
-    {
-      kind = "unsupported_control",
-      control = 0x0203,
-      name = "CURSOR_X",
-      args = { 4 },
-      raw = { 0xFFFE, 0x0203, 1, 4 },
-      label = "positional control",
-    },
+    -- The inline cursor offsets (CURSOR_X/CURSOR_Y) are the one consumed
+    -- family: this port's line printer has no mid-line offset, so it drops the
+    -- control instead of faulting (see the dedicated row-rendering case).
     {
       kind = "unsupported_control",
       control = 0x0707,
@@ -494,7 +545,7 @@ end
 
 -- SIZE 200 stretches the glyphs after it until SIZE 100 restores them.
 function T.size_controls_toggle_glyph_stretching()
-  local provider = assert(FieldMessageProvider.new(cacheWith({})))
+  local provider = providerWith(cacheWith({}))
   local formatted = provider:format(
     template(14, {
       glyph(0x0121, "A"),
@@ -516,7 +567,7 @@ function T.size_controls_toggle_glyph_stretching()
 end
 
 function T.size_controls_reject_unknown_arguments()
-  local provider = assert(FieldMessageProvider.new(cacheWith({})))
+  local provider = providerWith(cacheWith({}))
   for _, args in ipairs({ {}, { 150 }, { 100, 1 } }) do
     local err = Assert.throws(function()
       provider:format(template(15, { size(args), glyph(0x0121, "A"), eos() }), {})
@@ -526,7 +577,7 @@ function T.size_controls_reject_unknown_arguments()
 end
 
 function T.formatting_is_immutable_across_reuse()
-  local provider = assert(FieldMessageProvider.new(cacheWith({})))
+  local provider = providerWith(cacheWith({}))
   local source = template(13, {
     color({ 1 }),
     { kind = "substitution", control = 0x0103, args = { 0, 0 }, raw = { 0xFFFE, 0x0103, 0x0002, 0, 0 } },
@@ -553,6 +604,29 @@ function T.formatting_is_immutable_across_reuse()
       Assert.equal(token.colorIndex, 1)
     end
   end
+end
+
+-- The standard menu bank's parent rows place their level text with an inline
+-- cursor offset ({CURSOR_X 90}); this port's line printer draws one
+-- left-aligned line per message, so the control is consumed instead of
+-- faulting and every glyph keeps its source order.
+function T.inline_cursor_offsets_are_consumed_by_the_line_printer()
+  local tokens = {
+    { kind = "glyph", code = 0x012B, raw = { 0x012B }, text = "A" },
+    { kind = "unsupported_control", control = 0x0203, args = { 90 }, raw = { 0x0203, 90 } },
+    { kind = "glyph", code = 0x012C, raw = { 0x012C }, text = "B" },
+    { kind = "eos", raw = { 0xFFFF } },
+  }
+  local provider = providerWith(cacheWith({}))
+  local formatted = provider:format({ bankId = 191, messageId = 136, tokens = tokens }, {})
+  Assert.isFalse(formatted.hadUnresolvedSubstitutions)
+  local texts = {}
+  for _, token in ipairs(formatted.tokens) do
+    if token.kind == "glyph" then
+      texts[#texts + 1] = token.text
+    end
+  end
+  Assert.deepEqual(texts, { "A", "B" }, "the offset leaves no fault and keeps the glyph order")
 end
 
 return { tests = T }

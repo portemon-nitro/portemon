@@ -90,6 +90,9 @@ local function contactResponse(instance, context)
   if context.contact ~= true then
     return nil
   end
+  if context.dealtDamage ~= true then
+    return nil
+  end
   return { kind = "trigger", key = instance.key, combatant = holderOf(instance) }
 end
 
@@ -101,6 +104,9 @@ end
 ---@param context table<string, unknown> pre-action context under handling
 ---@return table<string, unknown>? pressure announcement, or nil when unpressured
 local function pressure(instance, context)
+  if context.timing == "entry" then
+    return { kind = "trigger", key = instance.key, combatant = holderOf(instance) }
+  end
   local moveUse = context.moveUse
   if type(moveUse) ~= "table" then
     return nil
@@ -290,6 +296,9 @@ end
 ---@param context table<string, unknown> pre-action context under handling
 ---@return table<string, unknown>? action announcement, or nil when inapplicable
 local function beforeAction(instance, context)
+  if instance.key == "SLOW_START" and context.timing == "entry" then
+    return { kind = "trigger", key = instance.key, combatant = holderOf(instance) }
+  end
   if context.moveUse == nil and context.actionCheck ~= true then
     return nil
   end
@@ -366,7 +375,7 @@ local function hitResponse(instance, context)
     return { kind = "trigger", key = instance.key, combatant = holderOf(instance), stat = "speed", stages = "boosted" }
   end
   if instance.key == "COLOR_CHANGE" then
-    if context.moveType == nil then
+    if context.moveType == nil or context.dealtDamage ~= true then
       return nil
     end
     return { kind = "trigger", key = instance.key, combatant = holderOf(instance), becomeType = context.moveType }
@@ -375,7 +384,8 @@ local function hitResponse(instance, context)
     if SYNCHRONIZE_STATUS[context.inflictedStatus] ~= true then
       return nil
     end
-    return { kind = "trigger", key = instance.key, combatant = holderOf(instance), reflected = context.inflictedStatus }
+    local reflected = context.inflictedStatus == "toxic" and "poison" or context.inflictedStatus
+    return { kind = "trigger", key = instance.key, combatant = holderOf(instance), reflected = reflected }
   end
   if instance.key == "LIQUID_OOZE" then
     if context.drain ~= true then

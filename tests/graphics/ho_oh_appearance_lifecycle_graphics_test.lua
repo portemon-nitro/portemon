@@ -4,7 +4,8 @@
 -- exactly once.
 
 local Assert = require("tests.support.Assert")
-local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
+local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local FieldEffectAssetCache = require("libs.assets.src.field.FieldEffectAssetCache")
 local GpuAssetPool = require("libs.hgss.src.presentation.GpuAssetPool")
 local GraphicsSmoke = require("tests.support.GraphicsSmoke")
@@ -79,8 +80,11 @@ local function snapshot(counts)
 end
 
 local function newRenderer(scope)
-  local cache = CacheFs.forVersion(VERSION)
-  local images = ImageAssetPool.new(cache)
+  local cache = GeneratedCacheFixture.reader(VERSION)
+  -- The session image owner borrows the selected CPU pair: one worker and one
+  -- decoded budget for the test lifetime, released after the pool.
+  local runtime = SelectedAssetRuntimeFixture.new(cache, scope)
+  local images = ImageAssetPool.new(cache, { queue = runtime.preparationQueue, decoded = runtime.decoded })
   scope:own({
     release = function()
       images:dispose()

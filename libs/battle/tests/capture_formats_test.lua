@@ -157,14 +157,17 @@ function T.safari_throws_spend_the_safari_counter_once()
   local target = targetFacts({ catchRate = 255, hp = 1 })
   local env = modeEnv("safari", { safariBalls = 1, safariCatchRateStage = 6 })
   local context = Context.forBall("SAFARI_BALL", target, env)
-  local attempt = { actor = 1, ball = "SAFARI_BALL", target = { combatant = 2 } }
+  local attempt =
+    { actor = 1, ball = "SAFARI_BALL", target = { combatant = 2 }, sessionTarget = targetFacts({ hp = 1 }) }
   local battle = {
     mode = "safari",
     safariBalls = 1,
     formatState = Formats.initialState("safari"),
     inventories = { party = { quantities = { SAFARI_BALL = 0 } } },
     ledger = {},
-    combatants = { [2] = { mon = { species = "PIKACHU", origin = { ball = "POKE_BALL" } }, hp = 1, maxHp = 100 } },
+    round = 1,
+    environment = {},
+    combatants = { [2] = { mon = { species = "PIKACHU", origin = { ball = "POKE_BALL" }, condition = { currentHp = 100, effects = {} } }, hp = 1, maxHp = 100 } },
   }
   local stream = scriptedStream({ 0, 0, 0 })
   local outcome = Capture.execute(attempt, battle, stream)
@@ -180,13 +183,15 @@ function T.exhausted_safari_counters_fail_before_any_draw()
   local Capture = captureOwner("exact catch and shake arithmetic owns thrown balls")
   local Context = contextOwner("typed capture environments own the facts each ball reads")
   local Formats = formatsOwner("capture-only and special mechanics own their mode policies")
-  local attempt = { actor = 1, ball = "SAFARI_BALL", target = { combatant = 2 } }
+  local attempt = { actor = 1, ball = "SAFARI_BALL", target = { combatant = 2 }, sessionTarget = targetFacts() }
   local battle = {
     mode = "safari",
     safariBalls = 0,
     formatState = Formats.initialState("safari"),
     inventories = { party = { quantities = {} } },
     ledger = {},
+    round = 1,
+    environment = {},
     combatants = { [2] = { mon = { species = "PIKACHU", origin = { ball = "POKE_BALL" } }, hp = 100, maxHp = 100 } },
   }
   local stream = scriptedStream({ 0, 0, 0 })
@@ -207,12 +212,14 @@ function T.safari_without_its_counter_is_rejected()
   local Capture = captureOwner("exact catch and shake arithmetic owns thrown balls")
   local Context = contextOwner("typed capture environments own the facts each ball reads")
   local Formats = formatsOwner("capture-only and special mechanics own their mode policies")
-  local attempt = { actor = 1, ball = "SAFARI_BALL", target = { combatant = 2 } }
+  local attempt = { actor = 1, ball = "SAFARI_BALL", target = { combatant = 2 }, sessionTarget = targetFacts() }
   local battle = {
     mode = "safari",
     formatState = Formats.initialState("safari"),
     inventories = { party = { quantities = {} } },
     ledger = {},
+    round = 1,
+    environment = {},
     combatants = { [2] = { mon = { species = "PIKACHU" }, hp = 100, maxHp = 100 } },
   }
   local stream = scriptedStream({ 0, 0, 0 })
@@ -232,13 +239,16 @@ function T.contest_throws_record_the_candidate_for_judging()
   local Context = contextOwner("typed capture environments own the facts each ball reads")
   local target = targetFacts({ catchRate = 255, hp = 1, species = "SCYTHER", level = 14 })
   local context = Context.forBall("SPORT_BALL", target, modeEnv("contest", { sportBalls = 1 }))
-  local attempt = { actor = 1, ball = "SPORT_BALL", target = { combatant = 2 } }
+  local attempt =
+    { actor = 1, ball = "SPORT_BALL", target = { combatant = 2 }, sessionTarget = targetFacts({ hp = 1 }) }
   local battle = {
     mode = "contest",
     sportBalls = 1,
     inventories = { party = { quantities = {} } },
     ledger = {},
-    combatants = { [2] = { mon = { species = "SCYTHER", origin = { ball = "POKE_BALL" } }, hp = 1, maxHp = 100 } },
+    round = 1,
+    environment = {},
+    combatants = { [2] = { mon = { species = "SCYTHER", origin = { ball = "POKE_BALL" }, condition = { currentHp = 100, effects = {} } }, hp = 1, maxHp = 100 } },
   }
   local stream = scriptedStream({ 0, 0, 0 })
   local outcome = Capture.execute(attempt, battle, stream)
@@ -250,6 +260,8 @@ function T.contest_throws_record_the_candidate_for_judging()
     sportBalls = 0,
     inventories = { party = { quantities = {} } },
     ledger = {},
+    round = 1,
+    environment = {},
     combatants = { [2] = { mon = { species = "SCYTHER", origin = { ball = "POKE_BALL" } }, hp = 1, maxHp = 100 } },
   }
   local quiet = scriptedStream({ 0, 0, 0 })
@@ -295,7 +307,9 @@ function T.pal_park_admits_only_park_balls_and_always_lands()
     parkBalls = 1,
     inventories = { party = { quantities = {} } },
     ledger = {},
-    combatants = { [2] = { mon = { species = "PIKACHU", origin = { ball = "POKE_BALL" } }, hp = 100, maxHp = 100 } },
+    round = 1,
+    environment = {},
+    combatants = { [2] = { mon = { species = "PIKACHU", origin = { ball = "POKE_BALL" }, condition = { currentHp = 100, effects = {} } }, hp = 100, maxHp = 100 } },
   }
   local stream = scriptedStream({ 65535 })
   local outcome = Capture.execute(attempt, battle, stream)
@@ -322,6 +336,8 @@ function T.tutorial_throws_belong_to_the_script()
     mode = "tutorial",
     inventories = { party = { quantities = { POKE_BALL = 5 } } },
     ledger = {},
+    round = 1,
+    environment = {},
     combatants = { [2] = { mon = { species = "PIKACHU" }, hp = 100, maxHp = 100 } },
   }
   local stream = scriptedStream({ 0, 0, 0 })

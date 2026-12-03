@@ -25,6 +25,7 @@ function PokegearRegionMapFixture.build()
         nameMapId = 1,
         nameSectionEntry = 3,
         warpMapId = 1,
+        key = "test.fly.fixture",
         flypoint = 0,
         x = 1,
         y = 2,

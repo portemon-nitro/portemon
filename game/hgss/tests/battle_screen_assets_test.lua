@@ -42,13 +42,26 @@ local function stubAssets(opts)
   function assets.release(key)
     assets.released[key] = (assets.released[key] or 0) + 1
   end
-  function assets.paletteImage(key, raster)
+  function assets.paletteImage(key, source, palette)
     if assets.images[key] == nil then
-      assets.images[key] = { handle = key, raster = raster }
+      assets.images[key] = { handle = key, source = source, palette = palette }
     end
     return assets.images[key]
   end
   return assets
+end
+
+---@param id string stable source identity under staging
+---@param byte string repeated index/coverage byte filling the probe source
+---@return table<string, unknown> immutable probe source indices
+local function probeSource(id, byte)
+  return { id = id, width = 2, height = 2, pixels = string.rep(byte, 2 * 2 * 4) }
+end
+
+---@param byte string repeated palette byte filling the 256-slot probe palette
+---@return string exact 256-slot probe palette bytes
+local function probePalette(byte)
+  return string.rep(byte, 256 * 4)
 end
 
 ---@param overrides table? per-instance definition input under test driving
@@ -77,8 +90,8 @@ function T.faded_intro_uploads_through_services_and_releases_exactly_once()
     return "faded-image"
   end
   local battle = holder(nil, assets)
-  local raster = { width = 8, height = 8, pixels = "pixels" }
-  Assert.equal(battle:fadedIntro(raster), "faded-image", "the faded intro uploads through services")
+  local source = { id = "probe-intro", width = 8, height = 8, pixels = string.rep("p", 8 * 8 * 4) }
+  Assert.equal(battle:fadedIntro(source, probePalette("i")), "faded-image", "the faded intro uploads through services")
   Assert.equal(uploads, 1, "the faded intro uploads once")
   battle:releaseFadedIntro()
   Assert.equal(assets.released["battle-faded-intro"], 1, "releasing returns the services upload once")
@@ -101,29 +114,24 @@ function T.palette_drawable_generations_publish_transactionally()
     end
     return count
   end
-  local function paletteImage(key, raster)
+  local function paletteImage(key, source, palette)
     if failKey ~= nil and key:find(failKey, 1, true) ~= nil then
       return nil, "probe upload failure"
     end
-    local image = { handle = key, raster = raster }
+    local image = { handle = key, source = source, palette = palette }
     uploads[key] = image
     return image
   end
   assets.paletteImage = paletteImage
   local battle = holder(nil, assets)
-  local first = {
-    width = 1,
-    height = 1,
-    pixels = "first",
-  }
-  local second = {
-    width = 1,
-    height = 1,
-    pixels = "second",
-  }
+  local source = probeSource("probe-terrain", "f")
+  local firstPalette = probePalette("a")
+  local secondPalette = probePalette("b")
   local firstKey = nil
   Assert.isTrue(
-    battle:updatePaletteDrawables({ terrain = { uploadKey = "battle-palette:scene:1", raster = first } }),
+    battle:updatePaletteDrawables({
+      terrain = { uploadKey = "battle-palette:scene:1", source = source, palette = firstPalette },
+    }),
     "the initial palette generation publishes"
   )
   for key in pairs(uploads) do
@@ -131,17 +139,18 @@ function T.palette_drawable_generations_publish_transactionally()
   end
   Assert.equal(battle:drawable("terrain"), uploads[firstKey], "the source key resolves its sampled image")
   local initialUploadCount = uploadCount()
-  local duplicate = { width = first.width, height = first.height, pixels = first.pixels }
   Assert.isTrue(
-    battle:updatePaletteDrawables({ terrain = { uploadKey = "battle-palette:scene:2", raster = duplicate } }),
-    "equal source pixels reuse their published upload"
+    battle:updatePaletteDrawables({
+      terrain = { uploadKey = "battle-palette:scene:2", source = source, palette = firstPalette },
+    }),
+    "an identical source and palette reuse their published upload"
   )
-  Assert.equal(battle:drawable("terrain"), uploads[firstKey], "equal pixels retain the existing image")
-  Assert.equal(uploadCount(), initialUploadCount, "equal pixels acquire no replacement")
+  Assert.equal(battle:drawable("terrain"), uploads[firstKey], "an identical batch retains the existing image")
+  Assert.equal(uploadCount(), initialUploadCount, "an identical batch acquires no replacement")
   failKey = "battle-palette:scene:2"
   local published, failure = battle:updatePaletteDrawables({
-    terrain = { uploadKey = "battle-palette:scene:2", raster = second },
-    hud = { uploadKey = "battle-palette:hud:2", raster = second },
+    terrain = { uploadKey = "battle-palette:scene:2", source = source, palette = secondPalette },
+    hud = { uploadKey = "battle-palette:hud:2", source = probeSource("probe-hud", "h"), palette = secondPalette },
   })
   Assert.isFalse(published, "one failed upload rejects the replacement generation")
   Assert.isTrue(
@@ -167,13 +176,51 @@ function T.palette_drawable_generations_publish_transactionally()
   assets.paletteImage = paletteImage
   local replacement = holder(nil, assets)
   Assert.isTrue(
-    replacement:updatePaletteDrawables({ terrain = { uploadKey = "battle-palette:scene:3", raster = second } }),
+    replacement:updatePaletteDrawables({
+      terrain = {
+        uploadKey = "battle-palette:scene:3",
+        source = probeSource("probe-terrain", "f"),
+        palette = secondPalette,
+      },
+    }),
     "a complete palette replacement publishes"
   )
   local replacementKey = "battle-palette:scene:3:generation:1"
   Assert.equal(replacement:drawable("terrain"), uploads[replacementKey], "the new source key resolves the replacement")
   replacement:dispose()
   Assert.equal(assets.released[replacementKey], 1, "disposal releases the replacement image")
+end
+
+-- A terminal upload failure ends staging: keys after the failing one never
+-- upload, the already staged replacements return exactly once, and the
+-- published set stays as it was.
+function T.palette_staging_stops_at_the_first_terminal_failure()
+  local assets = stubAssets({})
+  local uploaded = {}
+  function assets.paletteImage(key, source, palette)
+    uploaded[#uploaded + 1] = key
+    if key:find("scene:b", 1, true) ~= nil then
+      return nil, "probe upload failure"
+    end
+    return { handle = key, source = source, palette = palette }
+  end
+  local battle = holder(nil, assets)
+  local palette = probePalette("p")
+  local requests = {
+    a = { uploadKey = "battle-palette:scene:a", source = probeSource("probe-a", "a"), palette = palette },
+    b = { uploadKey = "battle-palette:scene:b", source = probeSource("probe-b", "b"), palette = palette },
+    c = { uploadKey = "battle-palette:scene:c", source = probeSource("probe-c", "c"), palette = palette },
+  }
+  local published, failure = battle:updatePaletteDrawables(requests)
+  Assert.isFalse(published, "a failing candidate rejects the batch")
+  Assert.isTrue(
+    type(failure) == "string" and failure:find("probe upload failure", 1, true) ~= nil,
+    "the first terminal failure keeps its cause"
+  )
+  Assert.equal(#uploaded, 2, "staging stops at the failing key without uploading later candidates")
+  Assert.equal(assets.released["battle-palette:scene:a:generation:1"], 1, "the staged replacement rolls back once")
+  Assert.isNil(battle:drawable("a"), "a rejected batch publishes nothing")
+  battle:dispose()
 end
 
 -- An identical palette batch republishes without touching the upload
@@ -183,14 +230,17 @@ function T.unchanged_palette_batch_reuses_the_published_generation()
   local assets = stubAssets({})
   local uploads = 0
   local baseUpload = assets.paletteImage
-  function assets.paletteImage(key, raster)
+  function assets.paletteImage(key, source, palette)
     uploads = uploads + 1
-    return baseUpload(key, raster)
+    return baseUpload(key, source, palette)
   end
+  local source = probeSource("probe-terrain", "a")
+  local palette = probePalette("p")
   local battle = holder(nil, assets)
-  local raster = { width = 2, height = 2, pixels = "abcd" }
   Assert.isTrue(
-    battle:updatePaletteDrawables({ terrain = { uploadKey = "battle-palette:scene:1", raster = raster } }),
+    battle:updatePaletteDrawables({
+      terrain = { uploadKey = "battle-palette:scene:1", source = source, palette = palette },
+    }),
     "the initial palette generation publishes"
   )
   Assert.equal(uploads, 1, "the initial batch uploads once")
@@ -199,7 +249,7 @@ function T.unchanged_palette_batch_reuses_the_published_generation()
   local generation = battle._paletteGeneration
   Assert.isTrue(
     battle:updatePaletteDrawables({
-      terrain = { uploadKey = "battle-palette:scene:1", raster = { width = 2, height = 2, pixels = "abcd" } },
+      terrain = { uploadKey = "battle-palette:scene:1", source = source, palette = probePalette("p") },
     }),
     "an identical batch republishes"
   )
@@ -213,8 +263,8 @@ end
 -- failure, so adapter-less hosts keep drawing the static intro lease.
 function T.faded_intro_without_a_services_adapter_draws_nothing_and_fails_nothing()
   local battle = holder()
-  local raster = { width = 8, height = 8, pixels = "pixels" }
-  Assert.isNil(battle:fadedIntro(raster), "no adapter stages no faded intro")
+  local source = { id = "probe-intro", width = 8, height = 8, pixels = string.rep("p", 8 * 8 * 4) }
+  Assert.isNil(battle:fadedIntro(source, probePalette("i")), "no adapter stages no faded intro")
   Assert.equal(battle:state(), "pending", "a missing adapter never latches a failure")
   battle:dispose()
 end
@@ -226,8 +276,8 @@ function T.faded_intro_upload_failure_latches_the_holder()
     return nil, "probe-failure"
   end
   local battle = holder(nil, assets)
-  local raster = { width = 8, height = 8, pixels = "pixels" }
-  local image, failure = battle:fadedIntro(raster)
+  local source = { id = "probe-intro", width = 8, height = 8, pixels = string.rep("p", 8 * 8 * 4) }
+  local image, failure = battle:fadedIntro(source, probePalette("i"))
   Assert.isNil(image, "a failed faded intro upload answers no image")
   Assert.isTrue(
     type(failure) == "string" and failure:find("probe-failure", 1, true) ~= nil,
@@ -692,8 +742,8 @@ function T.switch_and_foe_reveal_rebind_the_exact_image_key()
     return stored
   end
   function assets.release(_) end
-  function assets.paletteImage(key, raster)
-    return { handle = key, raster = raster }
+  function assets.paletteImage(key, source, palette)
+    return { handle = key, source = source, palette = palette }
   end
   local launchId = "launch-portrait-rebind"
   local screen = BattleScreenState.new({
@@ -1100,7 +1150,7 @@ end
 
 local ManifestFixture = require("tests.support.BattlePresentationManifestFixture")
 local PORTRAIT_SCENE_KEY = "general/grass/day"
-local PORTRAIT_MENU_IMAGE = "assets/generated/battle/menu-command-1.png"
+local PORTRAIT_MENU_IMAGE = "assets/generated/battle/menu-command-1.g4im"
 local PORTRAIT_FONT_PATH = "font-0"
 local PORTRAIT_SELECT_SYMBOL = "SEQ_SE_DP_SELECT"
 local PROBE_TICK = 1 / 60
@@ -1109,12 +1159,12 @@ local PROBE_TICK = 1 / 60
 ---@param height integer
 ---@return string real decodable pixels the host image loader accepts
 local function solidPortraitPng(width, height)
-  local PngWriter = require("tests.support.PngEncoder")
+  local RasterEncoder = require("tests.support.RasterEncoder")
   local pixels = {}
   for _ = 1, width * height do
     pixels[#pixels + 1] = string.char(255, 255, 255, 255)
   end
-  return PngWriter.encode(width, height, table.concat(pixels))
+  return RasterEncoder.encode(width, height, table.concat(pixels))
 end
 
 -- The staged battle manifest the demand envelope loads is the same valid
@@ -1191,7 +1241,8 @@ local function layoutOnlyCache(portraitEntries)
   local mapPath = BattlePresentationCache.sceneMapPath(PORTRAIT_SCENE_KEY)
   local palettePath = BattlePresentationCache.scenePalettePath(PORTRAIT_SCENE_KEY)
   local paletteSourcePath = BattlePresentationCache.scenePaletteSourcePath(PORTRAIT_SCENE_KEY)
-  local cache = { versionId = "portrait-demand-probe", files = {}, lua = {}, loadedPaths = {}, readPaths = {} }
+  local cache =
+    { versionId = "portrait-demand-probe", files = {}, lua = {}, loadedPaths = {}, readPaths = {}, bodies = {} }
   cache.files[PORTRAIT_MENU_IMAGE] = solidPortraitPng(8, 8)
   cache.files[PORTRAIT_FONT_PATH] = "staged-font"
   local stagedManifest = stagedPortraitBattleManifest()
@@ -1373,8 +1424,7 @@ local function layoutOnlyCache(portraitEntries)
     end
   end
   table.sort(pageIds)
-  cache.lua[MonCache.portraitManifestPath()] =
-    { entries = portraitEntries, pages = pages, pageIds = pageIds }
+  cache.lua[MonCache.portraitManifestPath()] = { entries = portraitEntries, pages = pages, pageIds = pageIds }
   function cache:loadLua(path)
     self.loadedPaths[#self.loadedPaths + 1] = path
     return self.lua[path]
@@ -1382,6 +1432,34 @@ local function layoutOnlyCache(portraitEntries)
   function cache:read(path)
     self.readPaths[#self.readPaths + 1] = path
     return self.files[path]
+  end
+  function cache:resolveAsset(path)
+    if self.files[path] == nil then
+      return nil
+    end
+    if self.bodies[path] == nil then
+      self.bodies[path] = assert(love.data.newByteData(self.files[path]))
+    end
+    return {
+      path = path,
+      sourceId = "fixture:portrait-demand",
+      contentId = "portrait-demand\0" .. path,
+      size = self.bodies[path]:getSize(),
+      method = 0,
+      body = self.bodies[path],
+      unsignedCrc32 = 0,
+      compressedSha256 = "",
+    }
+  end
+  function cache:readData(path)
+    local reference = self:resolveAsset(path)
+    return reference and reference.body or nil
+  end
+  function cache:getInfo(path)
+    if self.files[path] ~= nil then
+      return { type = "file", size = #self.files[path] }
+    end
+    return nil
   end
   function cache:exists(path, _)
     return self.files[path] ~= nil
@@ -1684,6 +1762,105 @@ local function demandHasShorthand(prepared)
   return false
 end
 
+-- Event-time form portraits enter the same exact asset demand as views.
+-- A portrait absent from the final view still stages, and each transition
+-- waits for its own asynchronous image before touching the displayed battler.
+function T.form_change_demands_intermediate_portraits_and_waits_for_readiness()
+  local MonCache = require("libs.assets.src.MonCache")
+  local normal = MonCache.portraitSelector("CASTFORM", 0, "male", false, "front")
+  local rainy = MonCache.portraitSelector("CASTFORM", 2, "male", false, "front")
+  local sunny = MonCache.portraitSelector("CASTFORM", 1, "male", false, "front")
+  local prepared = {}
+  local services = stubAssets({ heldKeys = { "mon:" .. rainy, "mon:" .. sunny } })
+  Assert.isTrue(services.hold["mon:" .. rainy], "the rainy portrait starts held")
+  function services.prepare(demand)
+    prepared[#prepared + 1] = demand
+    return true
+  end
+  local borrow = services.drawable
+  function services.drawable(key)
+    local image = borrow(key)
+    if type(key) == "string" and key:sub(1, 4) == "mon:" and image ~= nil then
+      return { lease = image, quad = { handle = "quad:" .. key } }
+    end
+    return image
+  end
+  local launchId = "form-portrait-demand"
+  local screen = demandScreen(launchId, services)
+  local function view(selector)
+    return {
+      playerTrainer = { classKey = "PKMN_TRAINER_ETHAN" },
+      own = { demandBattler(1, 1, true, "EEVEE", "LEAD", MonCache.portraitSelector("EEVEE", 0, "male", false, "back")) },
+      foes = { demandBattler(3, 2, true, "CASTFORM", "FOE", selector) },
+    }
+  end
+  local opening = view(normal)
+  opening.foes[1].form = 0
+  opening.own[1].activation = 1
+  opening.own[1].position = 0
+  opening.foes[1].activation = 3
+  opening.foes[1].position = 1
+  local port = screen:presentationPort()
+  port.enter({ launchId = launchId, kind = "wild", encounterPaletteRestoreType = "wild" })
+  port.present({ launchId = launchId, packetId = 1, events = {}, before = opening, after = opening })
+  pumpScreen(screen, 900)
+  local function formEvent(sequence, beforeForm, form, selector)
+    return {
+      sequence = sequence,
+      kind = "ability",
+      cause = { kind = "system", key = "weather-form" },
+      audience = "public",
+      payload = { key = "WEATHER_FORM", combatant = 3, beforeForm = beforeForm, form = form },
+      actors = { { combatant = 3, activation = 3 } },
+      targets = { { combatant = 3, activation = 3 } },
+      presentation = {
+        context = { battleFormat = "singles" },
+        operation = {
+          kind = "form-changed",
+          subject = { combatant = 3, activation = 3 },
+          source = { kind = "system", key = "weather-form" },
+          beforeForm = beforeForm,
+          form = form,
+          substitute = false,
+        },
+      },
+      formChangeAppearance = { combatant = 3, activation = 3, form = form, portraitSelector = selector },
+    }
+  end
+  local final = view(sunny)
+  final.foes[1].form = 1
+  final.own[1].activation = 1
+  final.own[1].position = 0
+  final.foes[1].activation = 3
+  final.foes[1].position = 1
+  port.present({
+    launchId = launchId,
+    packetId = 2,
+    events = { formEvent(1, 0, 2, rainy), formEvent(2, 2, 1, sunny) },
+    before = opening,
+    after = final,
+  })
+  pumpScreen(screen, 1)
+  Assert.equal(#screen._deferredPackets, 1, "the cold intermediate portrait defers translation")
+  Assert.isTrue(demandHasPage(prepared, rainy), "the rainy portrait absent from the final view is still demanded")
+  Assert.isTrue(demandHasPage(prepared, sunny), "the final sunny portrait is demanded")
+  pumpScreen(screen, 100)
+  local shown = screen._timeline:_shown(3)
+  Assert.equal(shown.form, 0, "the delayed rainy image holds the opening form (shown=" .. tostring(shown.form) .. ")")
+  Assert.isNil(shown.mosaicSize, "the delayed image starts no mosaic")
+  services.hold["mon:" .. rainy] = nil
+  pumpScreen(screen, 100)
+  Assert.equal(shown.form, 2, "the first event appears once its own image is ready")
+  Assert.equal(shown.portraitSelector, rainy, "the first event keeps its intermediate portrait")
+  pumpScreen(screen, 100)
+  Assert.equal(shown.form, 2, "the delayed sunny image never switches early to the final form")
+  services.hold["mon:" .. sunny] = nil
+  pumpScreen(screen, 300)
+  Assert.equal(shown.form, 1, "the second event appears once its own image is ready")
+  Assert.equal(shown.portraitSelector, sunny, "the second event settles on its matching portrait")
+  screen:dispose()
+end
+
 -- A cold layout-only cache opens the battle once exactly the visible
 -- portrait pages build: two distinct selectors on two pages hold pending
 -- while the host works, demand exactly those pages urgently, never read
@@ -1860,6 +2037,27 @@ function T.opening_demand_names_only_visible_battlers_then_grows_on_switch()
   local graphics = FakeGraphics.new()
   local envelope = demandEnvelope(cache, host, graphics)
   local services = envelope:_preparationServices()
+  local prepared = {}
+  local demandObjects = setmetatable({}, { __mode = "v" })
+  local demandCount = 0
+  local basePrepare = services.prepare
+  function services.prepare(demand)
+    demandCount = demandCount + 1
+    demandObjects[demandCount] = demand
+    local pages = {}
+    for _, page in ipairs(demand.pages or {}) do
+      pages[#pages + 1] = page
+    end
+    prepared[demandCount] = { pages = pages }
+    return basePrepare(demand)
+  end
+  local function assertNoRetainedDemands()
+    collectgarbage("collect")
+    collectgarbage("collect")
+    for index = 1, demandCount do
+      Assert.isNil(demandObjects[index], "completed preparation poll " .. index .. " leaves no demand record")
+    end
+  end
   local launchId = "launch-visible-demand"
   local screen = demandScreen(launchId, services)
   local port = screen:presentationPort()
@@ -1877,12 +2075,12 @@ function T.opening_demand_names_only_visible_battlers_then_grows_on_switch()
   port.present({ launchId = launchId, packetId = 1, events = {}, before = openingAfter(), after = openingAfter() })
   local opening = pumpScreen(screen, 400)
   Assert.isTrue(opening.mode ~= "failed", "the opening runs: " .. tostring(opening.error))
-  local prepared = envelope:preparedDemands()
   Assert.isTrue(demandHasPage(prepared, leadBack), "the opening demands the exact active lead back selector")
   Assert.isTrue(demandHasPage(prepared, foeFront), "the opening demands the exact revealed foe selector")
   Assert.isFalse(demandHasPage(prepared, reserveBack), "the benched reserve stays undemanded before its switch")
   Assert.isFalse(demandHasShorthand(prepared), "no demand falls back to a shorthand key")
   Assert.isFalse(askedPageSet(host)[11], "the opening never requests the benched reserve page")
+  assertNoRetainedDemands()
   local switchedAfter = {
     own = {
       demandBattler(1, 1, false, "EEVEE", "LEADA", leadBack),
@@ -1909,13 +2107,12 @@ function T.opening_demand_names_only_visible_battlers_then_grows_on_switch()
   stagePortraitPage(cache, 11)
   local switched = pumpScreen(screen, 400)
   Assert.isTrue(switched.mode ~= "failed", "the switch runs: " .. tostring(switched.error))
-  Assert.isTrue(
-    demandHasPage(envelope:preparedDemands(), reserveBack),
-    "the switch demands the exact incoming reserve selector"
-  )
+  Assert.isTrue(demandHasPage(prepared, reserveBack), "the switch demands the exact incoming reserve selector")
   Assert.isTrue(askedPageSet(host)[11], "the switch enqueues the added reserve page")
+  assertNoRetainedDemands()
   screen:dispose()
   envelope:dispose()
+  assertNoRetainedDemands()
 end
 
 -- A terminal page build fails the launch once with its exact cause and
@@ -2193,11 +2390,7 @@ function T.selected_effect_demand_reaches_ready_only_through_staged_closure()
   })
   Assert.equal(owned:demandEffect("TACKLE"), false, "the unstaged effect polls pending without failing")
   host.answers["TACKLE"] = "ready"
-  Assert.equal(
-    owned:demandEffect("TACKLE"),
-    true,
-    "a ready worker reads ready without preloading marker or payloads"
-  )
+  Assert.equal(owned:demandEffect("TACKLE"), true, "a ready worker reads ready without preloading marker or payloads")
   cache:write(BattlePresentationCache.effectMarkerPath("TACKLE"), "probe-marker")
   Assert.equal(owned:demandEffect("TACKLE"), true, "the marked effect stays ready")
   cache:writeLua(texturePath, { width = 4, height = 4, rgba8888 = textureBytes })
@@ -2288,7 +2481,7 @@ end
 -- launch, effect, and resource context: previously acquired handles
 -- release once, the failure replays identically instead of hanging as
 -- pending, and the failed upload is never retried.
-function T.effect_upload_failure_releases_acquired_handles_and_stays_failed()
+function T.effect_upload_failure_keeps_other_borrows_and_stays_failed()
   local EffectStagingFixture = require("tests.support.EffectStagingFixture")
   local Hashing = require("romdump.src.digest.Hashing")
   local staging = EffectStagingFixture.new({ launchId = "probe-upload-failure" })
@@ -2322,7 +2515,10 @@ function T.effect_upload_failure_releases_acquired_handles_and_stays_failed()
   Assert.equal(owned:demandEffect("TACKLE"), true, "both payloads staged, so the effect reads ready")
   local effect = owned:loadEffect("TACKLE")
   Assert.notNil(effect, "the ready effect loads before resolving")
-  Assert.notNil(owned:resolveEffectResource(effect, "probe-first"), "the first texture resolves")
+  local other = owned:resolveEffectResource(effect, "probe-first")
+  Assert.notNil(other, "another owner already borrows the first texture")
+  local first = owned:resolveEffectResource(effect, "probe-first")
+  Assert.notNil(first, "the failing attempt borrows the first texture")
   local lease, failure = owned:resolveEffectResource(effect, "probe-second")
   Assert.isNil(lease, "the failed upload hands out no image")
   Assert.isTrue(type(failure) == "string" and failure ~= "", "the failed upload is terminal with context")
@@ -2330,8 +2526,14 @@ function T.effect_upload_failure_releases_acquired_handles_and_stays_failed()
   Assert.isTrue(reason:find("probe-second", 1, true) ~= nil, "the failure names its resource: " .. reason)
   Assert.isTrue(reason:find("TACKLE", 1, true) ~= nil, "the failure names its effect: " .. reason)
   Assert.isTrue(reason:find("probe-upload-failure", 1, true) ~= nil, "the failure names its launch: " .. reason)
-  Assert.equal(staging.drops["probe-first"], 1, "handles acquired before the failure release once")
-  Assert.isNil(owned:drawable("probe-first"), "the rolled-back texture hands out nothing")
+  Assert.equal(staging.refcounts["probe-first"], 2, "the holder never returns borrows on the caller's behalf")
+  Assert.equal(owned:releaseEffectResource(first --[[@as table]]), true, "the attempt returns exactly its own borrow")
+  local repeated, repeatedErr = owned:releaseEffectResource(first --[[@as table]])
+  Assert.isNil(repeated, "a repeated return of the attempt's borrow is refused")
+  Assert.isTrue(type(repeatedErr) == "string" and repeatedErr:find("not held", 1, true) ~= nil, "the refusal says why")
+  Assert.equal(staging.refcounts["probe-first"], 1, "the other owner's borrow survives the failed attempt")
+  Assert.isNil(staging.drops["probe-first"], "the shared texture stays live for its other owner")
+  Assert.notNil(owned:drawable("probe-first"), "the other owner still draws the shared texture")
   local again, againErr = owned:demandEffect("TACKLE")
   Assert.isNil(again, "the failed effect never reads ready again")
   Assert.equal(againErr, reason, "the terminal failure replays identically instead of hanging pending")
@@ -2339,7 +2541,8 @@ function T.effect_upload_failure_releases_acquired_handles_and_stays_failed()
   Assert.isNil(third, "the failed effect stays failed across polls")
   Assert.equal(thirdErr, reason, "no held queue loops forever")
   owned:dispose()
-  Assert.equal(staging.drops["probe-first"], 1, "disposal never frees the rolled-back handle twice")
+  Assert.equal(staging.drops["probe-first"], 1, "disposal returns the other owner's borrow exactly once")
+  Assert.equal(staging.refcounts["probe-first"], 0, "no borrow lingers after disposal")
   Assert.isNil(staging.drops["probe-second"], "the never-uploaded texture never releases")
 end
 
@@ -2509,10 +2712,7 @@ function T.party_page_demand_names_the_retail_backgrounds()
   end
   local battle = holder(nil, assets)
   battle:update()
-  local pages = assert(
-    observed ~= nil and observed.partyPages,
-    "the launch demand stages party page backgrounds"
-  )
+  local pages = assert(observed ~= nil and observed.partyPages, "the launch demand stages party page backgrounds")
   for _, key in ipairs({ "party:page/summary", "party:page/check-moves", "party:page/move-detail" }) do
     local found = false
     for _, staged in ipairs(pages) do
@@ -2523,6 +2723,90 @@ function T.party_page_demand_names_the_retail_backgrounds()
     Assert.isTrue(found, "the launch demand stages " .. key)
   end
   battle:dispose()
+end
+
+-- Predicted effects stage their named sounds' banks through one launch
+-- union: roots sharing a bank keep it until the last interest returns, a
+-- retired prediction keeps its interests until the screen retires dropped
+-- predictions, a cancelled pending prediction returns what it enrolled, and
+-- a terminal bank failure stays scoped to the unused effect it names.
+function T.predicted_effect_sound_banks_share_one_launch_union()
+  local EffectStagingFixture = require("tests.support.EffectStagingFixture")
+  local staging = EffectStagingFixture.new({ launchId = "probe-effect-banks" })
+  local function stage(key, symbols)
+    local record = EffectStagingFixture.effectRecord(key, {})
+    local instructions = {}
+    for _, symbol in ipairs(symbols) do
+      instructions[#instructions + 1] = { op = "play-sound", sound = symbol }
+    end
+    record.program = { entry = "main", instructions = instructions, subprograms = {}, taskKinds = {} }
+    staging:stageEffect(key, record, {})
+  end
+  stage("EMBER", { "SEQ_SE_PROBE_FIRE", "SEQ_SE_PROBE_HIT" })
+  stage("FLAME", { "SEQ_SE_PROBE_FIRE" })
+  stage("SPLASH", { "SEQ_SE_PROBE_WATER" })
+  stage("GUST", { "SEQ_SE_PROBE_WIND" })
+  stage("GROWL", {})
+  staging.soundBanks = { SEQ_SE_PROBE_FIRE = 4, SEQ_SE_PROBE_HIT = 5, SEQ_SE_PROBE_WATER = 6, SEQ_SE_PROBE_WIND = 7 }
+  staging.bankStates[6] = "pending"
+  staging.bankStates[7] = "probe sample read failed"
+  local owned = BattlePresentationAssets.new({
+    assets = staging.services,
+    launchId = "probe-effect-banks",
+    sceneKey = "general/plain/day",
+    shadowRegions = SHADOW_REGIONS,
+  })
+  local function occurrences(list, value)
+    local count = 0
+    for _, entry in ipairs(list) do
+      if entry == value then
+        count = count + 1
+      end
+    end
+    return count
+  end
+  local function released(bankId)
+    return occurrences(staging.bankReleases, bankId)
+  end
+  owned:setPredictedEffects({ "EMBER", "FLAME", "SPLASH", "GUST", "GROWL" })
+  -- One poll enrolls every known closure but realizes only one accepted
+  -- root; the rest realize on later polls without being requested again,
+  -- and a bank that already staged for a hold is not polled again.
+  owned:pollPredictedEffects()
+  Assert.equal(#staging.requests, 5, "every predicted closure enrolls on the first poll")
+  Assert.deepEqual(staging.bankRequests, { 4, 5 }, "only the first accepted root realizes on one poll")
+  for _ = 1, 5 do
+    owned:pollPredictedEffects()
+  end
+  Assert.equal(#staging.requests, 5, "an accepted closure is never requested again")
+  Assert.equal(occurrences(staging.bankRequests, 4), 2, "each sharer polls its staged bank once")
+  Assert.isTrue(occurrences(staging.bankRequests, 6) > 1, "a still-reading bank keeps polling")
+  Assert.isFalse(owned:predictedEffectsReady(), "a pending selected source keeps its prediction pending")
+  Assert.equal(owned:state() ~= "failed", true, "an unused bank failure never fails the launch")
+  local _, gustFailure = owned:demandEffect("GUST")
+  Assert.isTrue(
+    tostring(gustFailure):find("probe sample read failed", 1, true) ~= nil,
+    "the failed bank latches on its own effect with the original cause: " .. tostring(gustFailure)
+  )
+  Assert.equal(released(7), 1, "the failed prediction returns its own bank interest")
+
+  -- Dropping the pending prediction and a sharer keeps their interests until
+  -- the accepted delivery settles; returning them then releases only banks
+  -- nobody else needs.
+  owned:setPredictedEffects({ "EMBER", "GROWL" })
+  Assert.isTrue(owned:predictedEffectsReady(), "the remaining predictions are usable")
+  Assert.equal(released(6), 0, "a dropped prediction keeps its bank until its delivery settles")
+  owned:retireDroppedPredictions()
+  Assert.equal(released(6), 1, "the cancelled pending prediction returns its bank once")
+  Assert.equal(released(4), 0, "a bank another prediction still needs stays required")
+  owned:setPredictedEffects({ "GROWL" })
+  owned:retireDroppedPredictions()
+  Assert.equal(released(4), 1, "the shared bank returns once its last interest retires")
+  Assert.equal(released(5), 1, "the retired root's own bank returns")
+  owned:retireDroppedPredictions()
+  Assert.equal(#staging.bankReleases, 4, "retirement returns nothing twice")
+  owned:dispose()
+  Assert.equal(#staging.bankReleases, 4, "disposal returns nothing a retired interest already returned")
 end
 
 return { tests = T }

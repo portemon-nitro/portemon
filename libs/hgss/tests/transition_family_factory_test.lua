@@ -41,9 +41,11 @@ local function gymFixture()
   for key, value in pairs(spriteResource("star")) do
     resources[key] = value
   end
-  resources["bg-palette"] = { colors = {} }
-  resources["bg-character"] = { tiles = "" }
-  resources["bg-map"] = { tiles = {} }
+  resources["bg-palette"] = { colors = { { r = 0, g = 0, b = 0 } } }
+  resources["bg-character"] = { depth = 3, tiles = string.rep("\0", 32) }
+  resources["name-palette"] =
+    { colors = { { r = 0, g = 0, b = 0 }, { r = 248, g = 248, b = 248 }, { r = 0, g = 0, b = 0 } } }
+  resources["bg-map"] = { width = 8, height = 8, entries = { { tile = 0, palette = 0, flipH = false, flipV = false } } }
   local route = {
     key = "trainer/falkner",
     role = "trainer-transition",
@@ -53,6 +55,7 @@ local function gymFixture()
       record = spriteGroup("leader"),
       fixedSprite = spriteGroup("star"),
       background = { palette = "bg-palette", character = "bg-character", map = "bg-map" },
+      nameWindow = { palette = "name-palette" },
     },
   }
   return route, resources
@@ -60,7 +63,13 @@ end
 
 function T.factory_routes_gym_trainer_callbacks_through_the_native_intro_task()
   local route, resources = gymFixture()
-  local effect = TransitionFamilyFactory.new(route, resources, love.graphics, {}, { playerGender = "male" })
+  local effect = TransitionFamilyFactory.new(
+    route,
+    resources,
+    love.graphics,
+    {},
+    { playerGender = "male", messageText = { ["transition/trainer-name"] = "FALKNER" } }
+  )
   effect:start()
   Assert.equal(effect:stepSourceTick(), false, "native state zero initializes the gym runner")
   Assert.equal(effect:frame().sourcePhase, 1, "factory-built gym runner enters its flash-start state")
@@ -87,6 +96,8 @@ function T.factory_routes_elite_callbacks_with_the_captured_trainer_gender()
     resources[prefix] = spriteGroup(group)
   end
   resources["particle-intro"], resources["particle-followup"] = TransitionParticlesFixture.pair()
+  resources["name-palette"] =
+    { colors = { { r = 0, g = 0, b = 0 }, { r = 248, g = 248, b = 248 }, { r = 0, g = 0, b = 0 } } }
   local route = {
     key = "trainer/lance",
     role = "trainer-intro",
@@ -98,9 +109,16 @@ function T.factory_routes_elite_callbacks_with_the_captured_trainer_gender()
       nameplate = resources.nameplate,
       fixedSprite = resources.star,
       particles = { intro = "particle-intro", followup = "particle-followup" },
+      nameWindow = { palette = "name-palette" },
     },
   }
-  local effect = TransitionFamilyFactory.new(route, resources, love.graphics, {}, { playerGender = "female" })
+  local effect = TransitionFamilyFactory.new(
+    route,
+    resources,
+    love.graphics,
+    {},
+    { playerGender = "female", messageText = { ["transition/trainer-name"] = "LANCE" } }
+  )
   effect:start()
   effect:stepSourceTick()
   effect:stepSourceTick()
@@ -152,35 +170,52 @@ function T.factory_routes_fallback_and_rocket_and_red_roles_through_their_source
   Assert.equal(wild:frame().sourceWhite, true, "day fallback routes flash white")
   wild:dispose()
 
-  local trainerWipe = TransitionFamilyFactory.new({
-    key = "fallback/plain/day/trainer",
-    role = "water-trainer-fallback",
-    assetGroups = {
-      sprite = {
-        palette = "wipe-palette",
-        character = "wipe-character",
-        cell = "wipe-cell",
-        animation = "wipe-animation",
-      },
-    },
-  }, {
-    ["wipe-palette"] = { colors = { { r = 0, g = 0, b = 0 }, { r = 240, g = 220, b = 40 } } },
-    ["wipe-character"] = { depth = 3, tiles = string.rep(string.char(0x11), 32) },
-    ["wipe-cell"] = {
-      cells = { { objs = { { tile = 0, width = 8, height = 8, x = -4, y = -4, palette = 0 } } } },
-    },
-    ["wipe-animation"] = {
-      anims = {
-        {
-          frames = { { cell = 0, duration = 1, translateX = 0, translateY = 0, scaleX = 1, scaleY = 1, rotation = 0 } },
+  local trainerWipe = TransitionFamilyFactory.new(
+    {
+      key = "fallback/water/day/trainer",
+      role = "water-trainer-fallback",
+      assetGroups = {
+        sprite = {
+          palette = "wipe-palette",
+          character = "wipe-character",
+          cell = "wipe-cell",
+          animation = "wipe-animation",
         },
       },
     },
-  }, love.graphics, {}, {})
+    {
+      ["wipe-palette"] = { colors = { { r = 0, g = 0, b = 0 }, { r = 240, g = 220, b = 40 } } },
+      ["wipe-character"] = { depth = 3, tiles = string.rep(string.char(0x11), 32) },
+      ["wipe-cell"] = {
+        cells = { { objs = { { tile = 0, width = 8, height = 8, x = -4, y = -4, palette = 0 } } } },
+      },
+      ["wipe-animation"] = {
+        anims = {
+          {
+            frames = {
+              { cell = 0, duration = 1, translateX = 0, translateY = 0, scaleX = 1, scaleY = 1, rotation = 0 },
+            },
+          },
+        },
+      },
+    },
+    love.graphics,
+    {
+      camera = {
+        captureTransitionState = function()
+          return { distanceTiles = 10, angleXRaw = 0, angleYRaw = 0 }
+        end,
+        setDistanceTiles = function() end,
+        restoreTransitionState = function() end,
+      },
+    },
+    { kind = "trainer", terrain = "water", timeOfDay = "day" }
+  )
   trainerWipe:start()
   trainerWipe:stepSourceTick()
-  Assert.equal(trainerWipe:frame().family, "trainer-fallback", "trainer fallback routes run the affine worker")
-  Assert.equal(#trainerWipe:frame().sprites, 2, "trainer fallback routes own two wipe sprites")
+  Assert.equal(trainerWipe:frame().family, "trainer-fallback", "trainer fallback routes run overlay 119")
+  Assert.equal(trainerWipe:frame().effect, "ball-drop", "a day water trainer battle drops three balls")
+  Assert.equal(#trainerWipe:frame().sprites, 3, "the ball drop owns three ball sprites")
   trainerWipe:dispose()
 end
 

@@ -4,7 +4,7 @@
 -- fails the boot loudly with no half-built host. ROM-backed cache.
 
 local Assert = require("tests.support.Assert")
-local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local FieldRuntime = require("game.hgss.src.field.FieldRuntime")
 local FieldEventState = require("libs.hgss.src.field.FieldEventState")
 local GameVersion = require("romdump.src.source.GameVersion")
@@ -21,8 +21,8 @@ local T = {
 local function readyVersions()
   local versions = {}
   for _, versionId in ipairs(GameVersion.ORDER) do
-    if RomImporter.isReady(versionId) then
-      local cacheFs = CacheFs.forVersion(versionId)
+    if RomImporter.isReady(versionId) and GeneratedCacheFixture.isPrepared(versionId) then
+      local cacheFs = GeneratedCacheFixture.reader(versionId)
       local marker = cacheFs:read(PartyCache.markerPath())
       if marker ~= nil and PartyCache.isReady(cacheFs, marker) then
         versions[#versions + 1] = versionId
@@ -30,6 +30,30 @@ local function readyVersions()
     end
   end
   return versions
+end
+
+-- The selected-epoch CPU runtime the field boot borrows; presentation is off,
+-- so no image owner or worker starts here.
+local function runtimeOptions(versionId)
+  local AssetPreparationQueue = require("libs.hgss.src.presentation.AssetPreparationQueue")
+  local ResidentAssetCache = require("libs.hgss.src.field.ResidentAssetCache")
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
+  local decoded = ResidentAssetCache.new({
+    idleByteLimit = 64 * 1024 * 1024,
+    release = function(value)
+      value:release()
+    end,
+  })
+  return {
+    derivedAssets = FieldStatePresentationFixture.iconHost().derivedAssets,
+    presentation = false,
+    cacheFs = cacheFs,
+    assetRuntime = {
+      cacheFs = cacheFs,
+      decoded = decoded,
+      preparationQueue = AssetPreparationQueue.new(cacheFs, { decoded = decoded }),
+    },
+  }
 end
 
 local function validEntry(versionId, withBuckets)
@@ -48,6 +72,7 @@ local function validEntry(versionId, withBuckets)
         gender = 0,
         trainerId = 1,
         money = 3000,
+        coins = 0,
         badges = {},
         nationalDex = false,
         runningShoes = false,
@@ -69,6 +94,7 @@ local function validEntry(versionId, withBuckets)
     entry.sysInfo = require("libs.hgss.src.save.SysInfoState").empty()
     entry.fieldPoison = require("libs.hgss.src.save.FieldPoisonSave").initial()
     entry.mart = require("libs.hgss.src.save.MartSave").empty()
+    entry.daycare = require("libs.hgss.src.save.DaycareState").initial()
   end
   return entry
 end
@@ -82,10 +108,7 @@ function T.tests.boot_builds_and_teardown_releases_the_host(context)
     error("party host boot needs a ready versioned cache", 0)
   end
   for _, versionId in ipairs(versions) do
-    local runtime = FieldRuntime.new(validEntry(versionId), {
-      derivedAssets = FieldStatePresentationFixture.iconHost().derivedAssets,
-      presentation = false,
-    })
+    local runtime = FieldRuntime.new(validEntry(versionId), runtimeOptions(versionId))
     local host = assert(runtime.partySelection, "boot constructs the script party host")
     Assert.equal(runtime.fashionCase:quantity(0), 0, "boot keeps the live Fashion Case state")
     Assert.isNil(host:status(), "a fresh boot owns no open selection")
@@ -111,10 +134,7 @@ function T.tests.manifest_failure_fails_boot_loudly(context)
       end,
     }
     local ok, err = pcall(function()
-      FieldRuntime.new(validEntry(versionId), {
-        derivedAssets = FieldStatePresentationFixture.iconHost().derivedAssets,
-        presentation = false,
-      })
+      FieldRuntime.new(validEntry(versionId), runtimeOptions(versionId))
     end)
     package.loaded["libs.assets.src.PartyCache"] = saved
     Assert.isFalse(ok, "a missing party manifest fails the boot loudly")

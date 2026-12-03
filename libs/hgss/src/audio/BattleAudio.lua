@@ -46,8 +46,16 @@ BattleAudio.SINK_SOUNDS = {
   impactWeak = "SEQ_SE_DP_KOUKA_L",
   shake = "SEQ_SE_DP_BOWA",
   recovery = "SEQ_SE_DP_KAIFUKU",
-  throw = "SEQ_SE_DP_THROW",
+  -- Numeric sequence 1802 voices the capture throw. Retail battle
+  -- source names it SEQ_SE_DP_THROW (battle_command.c and
+  -- battle_controller_opponent.c PlaySE call sites) while the ROM SDAT
+  -- SYMB indexes the same slot as SEQ_SE_DP_NAGERU; the provider
+  -- resolves by the indexed symbol, so the role carries the ROM name.
+  throw = "SEQ_SE_DP_NAGERU",
   captureOpen = "SEQ_SE_DP_BOWA4",
+  -- STATE_GET_POKEMON_BALL_CLICK voices the click after its 12-frame
+  -- hold (battle_command.c PlaySE_SetPan(SEQ_SE_DP_GETTING, 0x75)).
+  ballClick = "SEQ_SE_DP_GETTING",
   ballBounce1 = "SEQ_SE_DP_KON",
   ballBounce2 = "SEQ_SE_DP_KON2",
   ballBounce3 = "SEQ_SE_DP_KON3",
@@ -59,6 +67,8 @@ BattleAudio.SINK_SOUNDS = {
   partyGaugeShow = "SEQ_SE_DP_TB_START",
   encounterStart = "SEQ_SE_DP_PASA2",
   encounterSettle = "SEQ_SE_DP_PASA3",
+  formChangeStart = "SEQ_SE_DP_W100",
+  formChangeEnd = "SEQ_SE_DP_W107",
   caught = "SEQ_ME_POKEGET",
   levelUp = "SEQ_ME_LVUP",
   experience = "SEQ_SE_DP_EXP",

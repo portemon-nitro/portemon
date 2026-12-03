@@ -18,6 +18,7 @@
 -- The runtime-validated manifest is injected explicitly; this renderer never
 -- reloads it from the cache.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Errors = require("libs.errors.src.Errors")
 local FieldErrors = require("libs.hgss.src.field.FieldErrors")
 local FieldUiAssetCache = require("libs.assets.src.field.FieldUiAssetCache")
@@ -51,12 +52,12 @@ TrainerCardRenderer.TRAINER_ID_RIGHT_EDGE = 112
 TrainerCardRenderer.TRAINER_ID_DIGITS = 5
 
 -- opts.cacheFs: version-scoped private cache holding the generated field-UI
--- class (card front PNG); opts.manifest: the already-validated generated
+-- class (card front G4IM raster); opts.manifest: the already-validated generated
 -- field-UI manifest the runtime loaded once (FieldRuntime.uiManifest);
 -- opts.text: the shared FieldTextRenderer (FieldState owns exactly one);
 -- opts.graphics: injectable LÖVE graphics namespace so tests can record draw
 -- calls; LÖVE itself remains an allowed presentation-layer dependency (the
--- PNG bytes still enter through love.filesystem.newFileData).
+-- Generated raster bytes enter through the shared image adapter).
 
 -- The card front samples point-filtered and clamped, matching the direct
 -- construction below, so pooled borrows draw identically.
@@ -111,7 +112,7 @@ function TrainerCardRenderer.new(opts)
   assert(type(manifest) == "table", "TrainerCardRenderer requires the runtime-validated field-UI manifest")
 
   -- The generated field-UI class is a required renderer asset: the manifest
-  -- names the card front PNG and its rect. The runtime boot already validates
+  -- names the card front G4IM raster and its rect. The runtime boot already validates
   -- the full manifest; the renderer resolves what it draws.
   local trainerCard = assert(manifest.trainerCard, "the field-UI manifest must carry the trainer card section")
   local frontAsset = assert(
@@ -153,7 +154,7 @@ function TrainerCardRenderer.new(opts)
       self._cardImage = assert(lease.image, "shared borrows carry their resolved image")
       self._cardImage:setFilter("nearest", "nearest")
     else
-      self._cardImage = graphics.newImage(love.filesystem.newFileData(cardData, cardPath))
+      self._cardImage = ImageDerivative.imageFromBytes(cardData, cardPath, graphics)
       self._cardImage:setFilter("nearest", "nearest")
     end
     self:_buildQuads()

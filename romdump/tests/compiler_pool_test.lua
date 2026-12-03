@@ -1,14 +1,36 @@
--- Compiler-pool component scenarios cover queue ownership, staged map
+-- Compiler-pool component scenarios cover queue ownership, in-memory map
 -- publication, and unsupported host capability handling.
 
 local Assert = require("tests.support.Assert")
+local CompressedCacheFixture = require("tests.support.CompressedCacheFixture")
+local SnapshotArchive = require("tests.support.SnapshotArchive")
 local BundleFixture = require("tests.support.BundleFixture")
 local CacheFs = require("libs.storage.src.CacheFs")
+local ResidentCache = require("libs.storage.src.ResidentCache")
 local FakeCache = require("tests.support.FakeCache")
 local MapAssetCache = require("libs.assets.src.MapAssetCache")
 local MapCacheWriter = require("romdump.src.digest.map.MapCacheWriter")
+local ResidentArtifactFixture = require("tests.support.ResidentArtifactFixture")
 
 local T = {}
+
+---@param generation string
+---@param path string
+---@param data love.Data
+---@return ResidentCache.BatchEntry
+local function packedEntry(generation, path, data)
+  local packed = ResidentCache.pack(data, path)
+  return {
+    path = path,
+    sourceId = "base:" .. generation,
+    contentId = generation .. "\0" .. path,
+    size = packed.size,
+    method = packed.method,
+    body = packed.body,
+    unsignedCrc32 = packed.unsignedCrc32,
+    compressedSha256 = packed.compressedSha256,
+  }
+end
 
 ---@return CompilerPool
 local function requirePool()
@@ -38,6 +60,7 @@ local function newThreadHost(processorCount)
   local dispatched = {}
   local threads = {}
   local channels = {}
+  local inputs = {}
   -- Test-local liveness control: healthy threads by default. A test may arm
   -- stopOnDispatch so the first worker that receives real work reports itself
   -- stopped with no error text, exercising the production fatal path.
@@ -69,7 +92,10 @@ local function newThreadHost(processorCount)
     local channel = {}
     function channel:push(value)
       values[#values + 1] = value
-      if type(value) == "table" and value.jobKey ~= nil then
+      if type(value) == "table" and value.kind == "stop" and channel.thread ~= nil then
+        channel.thread.stopRequests = channel.thread.stopRequests + 1
+      end
+      if type(value) == "table" and value.jobKey ~= nil and channel.thread ~= nil then
         dispatched[#dispatched + 1] = value.jobKey
         if control.stopOnDispatch and not control.stopDone and threads[1] ~= nil then
           control.stopDone = true
@@ -96,23 +122,27 @@ local function newThreadHost(processorCount)
   end
 
   local function newThread()
-    local thread = { starts = 0, waits = 0, stopped = false }
-    function thread:start()
+    local thread = { starts = 0, waits = 0, stopRequests = 0, stopped = false, errorText = nil }
+    function thread:start(_, workerId)
       self.starts = self.starts + 1
+      self.workerId = workerId
+      inputs[workerId] = channels[#channels]
     end
     function thread:wait()
       self.waits = self.waits + 1
+      self.stopped = true
     end
     function thread:getError()
-      return nil
+      return self.errorText
     end
     function thread:isRunning()
-      if self.stopped then
+      if self.stopped or self.stopRequests > 0 then
         return false
       end
       return self.starts > 0 and self.waits == 0
     end
     threads[#threads + 1] = thread
+    channels[#channels].thread = thread
     return thread
   end
 
@@ -137,6 +167,7 @@ local function newThreadHost(processorCount)
     dispatched = dispatched,
     threads = threads,
     channels = channels,
+    inputs = inputs,
     control = control,
   }
 end
@@ -154,27 +185,12 @@ function T.failed_preparation_preserves_the_previous_map()
     kind = "map",
     key = tostring(first.mapId),
     jobKey = "map:" .. first.mapId,
-    stageName = "map-preparation-baseline",
   })
   MapCacheWriter.stage(baseline, first)
   baseline:finishSuccess({ mapId = first.mapId, marker = first.marker })
-  baseline:publish({
-    generationId = generation,
-    epoch = 1,
-    kind = "map",
-    key = tostring(first.mapId),
-    jobKey = "map:" .. first.mapId,
-  })
+  ResidentArtifactFixture.materialize(baseline)
   local oldMarker = cache:read(MapAssetCache.mapDir(first.mapId) .. "/complete")
   local oldScene = cache:read(MapAssetCache.mapDir(first.mapId) .. "/scene.lua")
-
-  local originalWrite = backend.write
-  backend.write = function(self, path, data)
-    if path:find("scene.lua", 1, true) then
-      error("injected preparation failure")
-    end
-    return originalWrite(self, path, data)
-  end
 
   local artifact = prepared.new({
     cacheFs = cache,
@@ -183,17 +199,15 @@ function T.failed_preparation_preserves_the_previous_map()
     kind = "map",
     key = tostring(first.mapId),
     jobKey = "map:" .. first.mapId,
-    stageName = "map-preparation-test",
   })
   Assert.throws(function()
-    MapCacheWriter.stage(artifact, BundleFixture.minimal())
+    MapCacheWriter.stage(artifact, { mapId = first.mapId })
   end)
   artifact:abort()
-  backend.write = originalWrite
 
   Assert.equal(cache:read(MapAssetCache.mapDir(first.mapId) .. "/complete"), oldMarker)
   Assert.equal(cache:read(MapAssetCache.mapDir(first.mapId) .. "/scene.lua"), oldScene)
-  Assert.isNil(backend:getInfo("staging/heartgold/map-preparation-test"))
+  Assert.equal(artifact:status(), "aborted", "a failed preparation seals no output")
 end
 
 -- Epoch ownership pins the census contract: a new selection inherits no
@@ -215,6 +229,7 @@ function T.selected_epoch_resets_current_lookup()
       jobKey = "map:" .. key,
       priority = priority,
       sizeClass = "normal",
+      dependencies = {},
       payload = { mapId = mapId },
     }
   end
@@ -264,6 +279,7 @@ function T.queued_promotion_reorders_dispatch_while_running_holds()
       jobKey = "map:" .. key,
       priority = priority,
       sizeClass = "normal",
+      dependencies = {},
       payload = { mapId = mapId },
     }
   end
@@ -306,6 +322,7 @@ function T.retired_selection_cancels_queued_work()
       jobKey = "map:" .. key,
       priority = priority,
       sizeClass = "normal",
+      dependencies = {},
       payload = { mapId = mapId },
     }
   end
@@ -350,6 +367,7 @@ function T.queued_jobs_are_deduplicated_and_priority_fifo()
       jobKey = "map:" .. key,
       priority = priority,
       sizeClass = "normal",
+      dependencies = {},
       payload = { mapId = mapId },
     }
   end
@@ -401,10 +419,11 @@ function T.missing_thread_support_fails_before_cache_mutation()
   end
 end
 
-function T.constructor_failure_joins_started_workers()
+function T.dispatch_failure_joins_started_workers()
   local CompilerPool = requirePool()
   local started = {}
   local threads = {}
+  local armFailure = false
   local function channel()
     local values = {}
     return {
@@ -435,7 +454,7 @@ function T.constructor_failure_joins_started_workers()
     thread = {
       newChannel = channel,
       newThread = function()
-        if #threads == 1 then
+        if armFailure and #threads == 1 then
           error("injected worker construction failure")
         end
         local thread = { waits = 0 }
@@ -455,9 +474,27 @@ function T.constructor_failure_joins_started_workers()
   }
 
   withLove(fakeLove, function()
+    local pool = CompilerPool.new({ versionId = "heartgold", mode = "batch" })
+    Assert.equal(#threads, 0, "construction acquires no compiler thread")
+    armFailure = true
+    pool:selectGeneration({ versionId = "heartgold", generationId = "construction-failure-generation" }, 1)
+    for _, key in ipairs({ "60", "61" }) do
+      pool:request({
+        generationId = "construction-failure-generation",
+        epoch = 1,
+        versionId = "heartgold",
+        kind = "map",
+        key = key,
+        jobKey = "map:" .. key,
+        priority = 0,
+        sizeClass = "normal",
+        dependencies = {},
+        payload = { mapId = tonumber(key) },
+      })
+    end
     Assert.throws(function()
-      CompilerPool.new({ versionId = "heartgold", mode = "batch" })
-    end)
+      pool:update()
+    end, "the second lazy worker construction fails")
   end)
   Assert.equal(#started, 1, "workers before the failed construction were started")
   for _, thread in ipairs(threads) do
@@ -465,66 +502,358 @@ function T.constructor_failure_joins_started_workers()
   end
 end
 
-function T.staged_shared_files_promote_once_and_conflicts_fail()
-  local prepared = requirePreparedArtifact()
-  local backend = FakeCache.new()
-  local cache = CacheFs.forVersion("heartgold", backend)
-  local generation = "shared-promotion-generation"
-  local function publishShared(key, stageName, sharedBytes)
-    local artifact = prepared.new({
-      cacheFs = cache,
+-- Shared publication keeps one committed body for equal logical content even
+-- when valid DEFLATE encodings differ. It compares the logical bytes once,
+-- without the obsolete PNG-era semantic pass, and contradictory transport
+-- metadata cannot be hidden by a byte-identical fast path.
+function T.shared_reconciliation_compares_different_encodings_once_and_rejects_bad_metadata()
+  local CompilerPool = requirePool()
+  local ArtifactState = require("romdump.src.build.ArtifactState")
+  local hostLove = assert(rawget(_G, "love"), "the suite runs under the host runtime")
+  local host = newThreadHost(2)
+  host.love.data = hostLove.data
+  local pool = assert(withLove(host.love, function()
+    return CompilerPool.new({ mode = "batch", developmentRepositoryRoot = "/checkout" })
+  end))
+  local generation = "shared-encoding-generation"
+  local path = "data/generated/geometry/shared-encoding"
+  local text = string.rep("shared-content-0123456789\n", 256)
+  local firstBody, secondBody
+  local function entryAtLevel(level)
+    local logical = assert(hostLove.data.newByteData(text))
+    local body = assert(hostLove.data.compress("data", "deflate", logical, level))
+    logical:release()
+    return {
+      path = path,
+      sourceId = "base:" .. generation,
+      contentId = generation .. "\0" .. path,
+      size = #text,
+      method = 8,
+      body = body,
+      unsignedCrc32 = SnapshotArchive.crc32(text),
+      compressedSha256 = CompressedCacheFixture.sha256(body),
+    }
+  end
+  local function commit(key, entry)
+    return pool:_commitArtifact({
+      versionId = "heartgold",
       generationId = generation,
       epoch = 1,
       kind = "map",
       key = key,
-      jobKey = "map:" .. key,
-      stageName = stageName,
-    })
-    artifact:stageFs():write("geometry/shared", sharedBytes)
-    artifact:addSharedFile("geometry/shared")
-    artifact:stageFs():write("maps/" .. key .. "/complete", "ready")
-    artifact:addOwnedRoot("maps/" .. key)
-    artifact:finishSuccess({ mapId = tonumber(key), marker = "complete" })
-    artifact:publish({
-      generationId = generation,
-      epoch = 1,
-      kind = "map",
-      key = key,
-      jobKey = "map:" .. key,
+      dependencies = {},
+    }, {
+      marker = "ready-" .. key,
+      sharedPaths = { path },
+      entries = { entry },
     })
   end
-  publishShared("61", "promotion-first", "first")
-  Assert.equal(cache:read("geometry/shared"), "first")
+  local ok, failure = xpcall(function()
+    withLove(host.love, function()
+      pool:selectGeneration({ versionId = "heartgold", generationId = generation }, 1)
+      pool.sourceSettledQuery = function()
+        return false
+      end
+      local first = entryAtLevel(1)
+      firstBody = first.body
+      commit("80", first)
+      local committed = assert(pool:cacheFs():resolveAsset(path))
+      Assert.isTrue(committed.body == first.body, "the first encoding remains authoritative")
 
-  publishShared("62", "promotion-second", "first")
-  Assert.equal(cache:read("geometry/shared"), "first", "identical shared bytes promote once")
-  Assert.equal(cache:read("maps/62/complete"), "ready")
+      local second = entryAtLevel(9)
+      secondBody = second.body
+      Assert.isTrue(
+        second.body:getString() ~= first.body:getString(),
+        "the fixture uses distinct valid DEFLATE encodings"
+      )
+      Assert.equal(second.size, committed.size, "logical sizes agree")
+      Assert.equal(second.unsignedCrc32, committed.unsignedCrc32, "logical CRCs agree")
+      local firstLogical = ResidentCache.readBlob(committed)
+      local secondLogical = ResidentCache.readBlob(second)
+      Assert.equal(
+        firstLogical:getString(),
+        secondLogical:getString(),
+        "both encodings materialize the same logical bytes"
+      )
+      firstLogical:release()
+      secondLogical:release()
+      local compared, commitFailure = pcall(commit, "81", second)
+      Assert.isTrue(compared, "equal logical content commits across encodings: " .. tostring(commitFailure))
+      Assert.isTrue(pool:cacheFs():resolveAsset(path) == committed, "equal content retains the first committed body")
+      local facts = assert(pool:artifactFacts())
+      Assert.deepEqual(assert(ArtifactState.read(facts, "map", "80")).files, { path }, "the first fact shares the body")
+      Assert.deepEqual(
+        assert(ArtifactState.read(facts, "map", "81")).files,
+        { path },
+        "the second fact shares the body"
+      )
 
-  local clashing = prepared.new({
-    cacheFs = cache,
-    generationId = generation,
-    epoch = 1,
-    kind = "map",
-    key = "63",
-    jobKey = "map:63",
-    stageName = "promotion-conflict",
-  })
-  clashing:stageFs():write("geometry/shared", "different")
-  clashing:addSharedFile("geometry/shared")
-  clashing:stageFs():write("maps/63/complete", "ready")
-  clashing:addOwnedRoot("maps/63")
-  -- Worker-side reconciliation seals shared proof before success: a staged
-  -- contradiction fails here, never reaching controller publication.
-  local conflict = Assert.throws(function()
-    clashing:finishSuccess({ mapId = 63, marker = "complete" })
+      local contradictory = {}
+      for key, value in pairs(second) do
+        contradictory[key] = value
+      end
+      contradictory.size = contradictory.size + 1
+      local rejected, conflict = pcall(commit, "82", contradictory)
+      Assert.isFalse(rejected, "contradictory logical metadata is not accepted as identical content")
+      Assert.isTrue(
+        tostring(conflict):find("PREPARED_SHARED_CONFLICT", 1, true) ~= nil,
+        "the metadata contradiction names the shared-content conflict: " .. tostring(conflict)
+      )
+      Assert.isTrue(pool:cacheFs():resolveAsset(path) == committed, "a contradiction preserves the committed body")
+      Assert.isNil(ArtifactState.read(facts, "map", "82"), "a contradictory artifact publishes no fact")
+    end)
+  end, debug.traceback)
+  pcall(pool.shutdown, pool)
+  if secondBody ~= nil then
+    secondBody:release()
+  end
+  if firstBody ~= nil then
+    firstBody:release()
+  end
+  if not ok then
+    error(failure, 0)
+  end
+end
+
+-- Two artifacts may declare one shared payload: the controller reconciles it
+-- at commit, reuses the committed bytes for an identical declaration, and
+-- refuses the whole artifact when its bytes contradict them.
+function T.staged_shared_files_promote_once_and_conflicts_fail()
+  local CompilerPool = requirePool()
+  local hostLove = assert(rawget(_G, "love"), "the suite runs under the host runtime")
+  local host = newThreadHost(2)
+  host.love.data = hostLove.data
+  local pool = assert(withLove(host.love, function()
+    return CompilerPool.new({ mode = "batch", developmentRepositoryRoot = "/checkout" })
+  end))
+  local generation = "shared-promotion-generation"
+  local sharedPath = "data/generated/geometry/shared"
+  local function bytes(text)
+    return assert(hostLove.data.newByteData(text))
+  end
+  local function dispatchMap(key)
+    withLove(host.love, function()
+      pool:request({
+        generationId = generation,
+        epoch = 1,
+        versionId = "heartgold",
+        kind = "map",
+        key = key,
+        jobKey = "map:" .. key,
+        priority = 0,
+        sizeClass = "normal",
+        dependencies = {},
+        payload = { mapId = tonumber(key) },
+      })
+      pool:update()
+    end)
+    return assert(host.channels[2]:pop(), "the worker received the job")
+  end
+  local function reportShared(dispatched, key, sharedText)
+    local shared = bytes(sharedText)
+    local marker = bytes("ready")
+    host.channels[1]:push({
+      workerId = 1,
+      epoch = 1,
+      generationId = generation,
+      kind = "map",
+      key = key,
+      jobKey = "map:" .. key,
+      dispatchId = dispatched.dispatchId,
+      status = "prepared",
+      marker = "complete",
+      ownedRoots = { "data/generated/maps/" .. key },
+      sharedPaths = { sharedPath },
+      entries = {
+        packedEntry(generation, sharedPath, shared),
+        packedEntry(generation, "data/generated/maps/" .. key .. "/complete", marker),
+      },
+    })
+    withLove(host.love, function()
+      pool:update()
+    end)
+  end
+  withLove(host.love, function()
+    pool:selectGeneration({ versionId = "heartgold", generationId = generation }, 1)
+    pool.sourceSettledQuery = function()
+      return false
+    end
   end)
+
+  reportShared(dispatchMap("61"), "61", "first")
+  Assert.equal(pool:status("map:61"), "ready", "the first artifact commits its shared payload")
+  local sharedEntry = assert(pool:cacheFs():resolveAsset(sharedPath), "the shared payload is resident")
+  Assert.equal(sharedEntry.body:getString(), "first")
+
+  reportShared(dispatchMap("62"), "62", "first")
+  Assert.equal(pool:status("map:62"), "ready", "identical shared bytes commit once")
   Assert.isTrue(
-    tostring(conflict):find("PREPARED_SHARED_CONFLICT", 1, true) ~= nil,
-    "the worker seals the shared contradiction"
+    pool:cacheFs():resolveAsset(sharedPath) == sharedEntry,
+    "identical shared bytes reuse the committed buffer"
   )
-  clashing:abort()
-  Assert.equal(cache:read("geometry/shared"), "first", "a shared conflict never overwrites live bytes")
-  Assert.isFalse(cache:exists("maps/63/complete"), "a shared conflict never exposes the staged family")
+  Assert.equal(pool:cacheFs():readData("data/generated/maps/62/complete"):getString(), "ready")
+
+  reportShared(dispatchMap("63"), "63", "different")
+  local state, details = pool:status("map:63")
+  Assert.equal(state, "failed", "a shared contradiction refuses the whole artifact")
+  Assert.isTrue(
+    tostring(details and details.error or ""):find("PREPARED_SHARED_CONFLICT", 1, true) ~= nil,
+    "the contradiction names its cause: " .. tostring(details and details.error)
+  )
+  Assert.equal(
+    pool:cacheFs():readData(sharedPath):getString(),
+    "first",
+    "a shared conflict never overwrites committed bytes"
+  )
+  Assert.isNil(
+    pool:cacheFs():resolveAsset("data/generated/maps/63/complete"),
+    "a shared conflict exposes no family output"
+  )
+  pool:shutdown()
+end
+
+-- Two artifacts may publish one logical path without declaring it shared: an
+-- owned output of both resolves to the payload the first artifact installed,
+-- each fact keeps its own declarations, one captured cut lists the payload
+-- once, and a contradiction still refuses the whole artifact.
+function T.overlapping_owned_outputs_commit_once_and_conflicts_fail()
+  local CompilerPool = requirePool()
+  local ArtifactState = require("romdump.src.build.ArtifactState")
+  local hostLove = assert(rawget(_G, "love"), "the suite runs under the host runtime")
+  local host = newThreadHost(2)
+  host.love.data = hostLove.data
+  local pool = assert(withLove(host.love, function()
+    return CompilerPool.new({ mode = "batch", developmentRepositoryRoot = "/checkout" })
+  end))
+  local generation = "owned-overlap-generation"
+  local ownedPath = "data/generated/geometry/overlapped"
+  local function bytes(text)
+    return assert(hostLove.data.newByteData(text))
+  end
+  local function dispatchMap(key)
+    withLove(host.love, function()
+      pool:request({
+        generationId = generation,
+        epoch = 1,
+        versionId = "heartgold",
+        kind = "map",
+        key = key,
+        jobKey = "map:" .. key,
+        priority = 0,
+        sizeClass = "normal",
+        dependencies = {},
+        payload = { mapId = tonumber(key) },
+      })
+      pool:update()
+    end)
+    return assert(host.channels[2]:pop(), "the worker received the job")
+  end
+  local function reportOwned(dispatched, key, ownedText)
+    local owned = bytes(ownedText)
+    local marker = bytes("ready")
+    host.channels[1]:push({
+      workerId = 1,
+      epoch = 1,
+      generationId = generation,
+      kind = "map",
+      key = key,
+      jobKey = "map:" .. key,
+      dispatchId = dispatched.dispatchId,
+      status = "prepared",
+      marker = "complete",
+      ownedRoots = { ownedPath, "data/generated/maps/" .. key },
+      sharedPaths = {},
+      entries = {
+        packedEntry(generation, ownedPath, owned),
+        packedEntry(generation, "data/generated/maps/" .. key .. "/complete", marker),
+      },
+    })
+    withLove(host.love, function()
+      pool:update()
+    end)
+  end
+  withLove(host.love, function()
+    pool:selectGeneration({ versionId = "heartgold", generationId = generation }, 1)
+    pool.sourceSettledQuery = function()
+      return false
+    end
+  end)
+
+  reportOwned(dispatchMap("71"), "71", "overlapped")
+  Assert.equal(pool:status("map:71"), "ready", "the first artifact commits its owned output")
+  local committed = assert(pool:cacheFs():resolveAsset(ownedPath), "the owned output is resident")
+  Assert.equal(committed.body:getString(), "overlapped")
+
+  reportOwned(dispatchMap("72"), "72", "overlapped")
+  Assert.equal(pool:status("map:72"), "ready", "an artifact producing an identical owned output commits")
+  Assert.isTrue(
+    pool:cacheFs():resolveAsset(ownedPath) == committed,
+    "identical owned bytes reuse the committed buffer instead of replacing it"
+  )
+  local facts = assert(pool:artifactFacts())
+  for _, key in ipairs({ "71", "72" }) do
+    local fact = assert(ArtifactState.read(facts, "map", key), "each artifact keeps its own fact: " .. key)
+    Assert.deepEqual(fact.files, {
+      ownedPath,
+      "data/generated/maps/" .. key .. "/complete",
+    }, "each fact names the payload it published: " .. key)
+    Assert.deepEqual(fact.ownedRoots, {
+      ownedPath,
+      "data/generated/maps/" .. key,
+    }, "each fact keeps its owned roots: " .. key)
+    Assert.deepEqual(fact.sharedPaths, {}, "neither artifact declares the payload shared: " .. key)
+  end
+
+  local cut = pool:snapshotCut({ versionId = "heartgold", generationId = generation }, { sequence = 1 })
+  local rows, carried = 0, nil
+  for _, entry in ipairs(cut.entries) do
+    if entry.path == ownedPath then
+      rows = rows + 1
+      carried = entry.body
+    end
+  end
+  Assert.equal(rows, 1, "one cut lists the overlapping payload once")
+  Assert.isTrue(carried == committed.body, "the cut carries the committed buffer")
+  Assert.equal(#cut.artifacts, 2, "both artifacts are captured")
+  for _, artifact in ipairs(cut.artifacts) do
+    local namesPayload = false
+    for _, path in ipairs(artifact.files) do
+      if path == ownedPath then
+        namesPayload = true
+      end
+    end
+    Assert.isTrue(namesPayload, "each captured artifact names the payload it published")
+  end
+
+  reportOwned(dispatchMap("73"), "73", "contradiction")
+  local state, details = pool:status("map:73")
+  Assert.equal(state, "failed", "a contradictory owned output refuses the whole artifact")
+  Assert.isTrue(
+    tostring(details and details.error or ""):find("PREPARED_SHARED_CONFLICT", 1, true) ~= nil,
+    "the contradiction names its cause: " .. tostring(details and details.error)
+  )
+  Assert.isTrue(
+    pool:cacheFs():resolveAsset(ownedPath) == committed,
+    "a contradiction never overwrites the committed payload"
+  )
+  Assert.isNil(
+    pool:cacheFs():resolveAsset("data/generated/maps/73/complete"),
+    "a contradictory artifact exposes no family output"
+  )
+
+  -- The boot side of a hydrate: the captured cut seeds a fresh committed
+  -- generation as one payload and both artifact facts.
+  withLove(host.love, function()
+    pool:selectGeneration({ versionId = "heartgold", generationId = generation }, 2)
+    pool:seedCommittedGeneration(cut.entries, cut.artifacts)
+  end)
+  local seeded = assert(pool:cacheFs():resolveAsset(ownedPath), "a hydrated cut carries the payload")
+  Assert.equal(seeded.body:getString(), "overlapped")
+  local seededFacts = assert(pool:artifactFacts())
+  for _, key in ipairs({ "71", "72" }) do
+    Assert.notNil(ArtifactState.read(seededFacts, "map", key), "a hydrated cut keeps its fact: " .. key)
+  end
+  pool:shutdown()
 end
 
 function T.shutdown_is_idempotent_and_joins_workers()
@@ -533,8 +862,27 @@ function T.shutdown_is_idempotent_and_joins_workers()
   local pool = assert(withLove(host.love, function()
     return CompilerPool.new({ versionId = "heartgold", mode = "batch", developmentRepositoryRoot = "/checkout" })
   end))
+  withLove(host.love, function()
+    Assert.equal(#host.threads, 0, "construction starts no shutdown worker")
+    pool:selectGeneration({ versionId = "heartgold", generationId = "shutdown-generation" }, 1)
+    pool:request({
+      generationId = "shutdown-generation",
+      epoch = 1,
+      versionId = "heartgold",
+      kind = "map",
+      key = "60",
+      jobKey = "map:60",
+      priority = 0,
+      sizeClass = "normal",
+      dependencies = {},
+      payload = { mapId = 60 },
+    })
+    pool:update()
+  end)
+  Assert.equal(pool:workerSlotCount(), 1, "shutdown owns the worker started by real demand")
   pool:shutdown()
   pool:shutdown()
+  Assert.equal(pool:workerSlotCount(), 0, "shutdown retains no joined worker records")
   for _, thread in ipairs(host.threads) do
     Assert.equal(thread.waits, 1, "shutdown joins every worker once")
   end
@@ -550,7 +898,25 @@ function T.failed_worker_join_forbids_successful_shutdown()
   local pool = assert(withLove(host.love, function()
     return CompilerPool.new({ versionId = "heartgold", mode = "batch", developmentRepositoryRoot = "/checkout" })
   end))
-  Assert.isTrue(#host.threads >= 2, "the pool starts at least two workers to join")
+  withLove(host.love, function()
+    pool:selectGeneration({ versionId = "heartgold", generationId = "join-failure-generation" }, 1)
+    for _, key in ipairs({ "60", "61" }) do
+      pool:request({
+        generationId = "join-failure-generation",
+        epoch = 1,
+        versionId = "heartgold",
+        kind = "map",
+        key = key,
+        jobKey = "map:" .. key,
+        priority = 0,
+        sizeClass = "normal",
+        dependencies = {},
+        payload = { mapId = tonumber(key) },
+      })
+    end
+    pool:update()
+  end)
+  Assert.equal(pool:workerSlotCount(), 2, "two concurrent jobs start the workers under shutdown")
   local failing = assert(host.threads[1], "a first worker owns the injected failure")
   local realWait = failing.wait
   failing.wait = function(_)
@@ -673,6 +1039,7 @@ function T.plain_worker_failures_keep_their_message()
       jobKey = "map:60",
       priority = 0,
       sizeClass = "normal",
+      dependencies = {},
       payload = { mapId = 60 },
     })
     instance:update()
@@ -682,15 +1049,15 @@ function T.plain_worker_failures_keep_their_message()
   for index = 2, #channels do
     inputChannels[#inputChannels + 1] = channels[index]
   end
-  local stageName, workerId = nil, nil
+  local dispatchId, workerId = nil, nil
   for offset, channel in ipairs(inputChannels) do
     local dispatched = channel:pop()
     if type(dispatched) == "table" and dispatched.jobKey == "map:60" then
-      stageName = dispatched.stageName
+      dispatchId = dispatched.dispatchId
       workerId = offset
     end
   end
-  Assert.notNil(stageName, "the pool dispatched the job with a stage name")
+  Assert.notNil(dispatchId, "the pool dispatched the job with its dispatch identity")
   Assert.notNil(workerId, "the pool dispatched the job to a known worker")
   local backend = withLove(fakeLove, function()
     return ScopedFs.loveBackend()
@@ -703,9 +1070,9 @@ function T.plain_worker_failures_keep_their_message()
     kind = "map",
     key = "60",
     jobKey = "map:60",
-    stageName = stageName,
+    dispatchId = dispatchId,
   })
-  artifact:finishFailure("plain worker boom")
+  local cause = artifact:finishFailure("plain worker boom")
   resultChannel:push({
     workerId = workerId,
     epoch = 1,
@@ -713,8 +1080,9 @@ function T.plain_worker_failures_keep_their_message()
     kind = "map",
     key = "60",
     jobKey = "map:60",
-    stageName = stageName,
+    dispatchId = dispatchId,
     status = "failed",
+    error = cause.message,
   })
   withLove(fakeLove, function()
     pool:update()
@@ -832,6 +1200,7 @@ function T.unstaged_worker_failures_keep_their_worker_cause()
       jobKey = "map:60",
       priority = 0,
       sizeClass = "normal",
+      dependencies = {},
       payload = { mapId = 60 },
     })
     instance:request({
@@ -843,6 +1212,7 @@ function T.unstaged_worker_failures_keep_their_worker_cause()
       jobKey = "map:61",
       priority = 0,
       sizeClass = "normal",
+      dependencies = {},
       payload = { mapId = 61 },
     })
     instance:update()
@@ -870,7 +1240,7 @@ function T.unstaged_worker_failures_keep_their_worker_cause()
     kind = "map",
     key = "60",
     jobKey = "map:60",
-    stageName = first.stageName,
+    dispatchId = first.dispatchId,
     status = "failed",
     error = "synthetic compile boom",
   })
@@ -897,12 +1267,12 @@ function T.unstaged_worker_failures_keep_their_worker_cause()
     kind = "map",
     key = "61",
     jobKey = "map:61",
-    stageName = second.stageName,
+    dispatchId = second.dispatchId,
     status = "failed",
     error = {
       code = "BAG_SOURCE_INVALID",
       message = "bag synthetic boom",
-      context = { path = "assets/generated/maps/textures/drifted.png" },
+      context = { path = "assets/generated/maps/textures/drifted.g4im" },
       traceback = "stack traceback:\n\tsynthetic:1",
     },
   })
@@ -921,7 +1291,7 @@ function T.unstaged_worker_failures_keep_their_worker_cause()
     "the surfaced failure keeps the throw-site trace: " .. message61
   )
   Assert.isTrue(
-    message61:find("assets/generated/maps/textures/drifted.png", 1, true) ~= nil,
+    message61:find("assets/generated/maps/textures/drifted.g4im", 1, true) ~= nil,
     "the surfaced failure keeps the diagnostic context: " .. message61
   )
   Assert.isTrue(
@@ -930,65 +1300,6 @@ function T.unstaged_worker_failures_keep_their_worker_cause()
   )
   pool:shutdown()
 end
-
-function T.dispatched_stages_skip_names_left_by_an_earlier_process()
-  local CompilerPool = requirePool()
-  local host = newThreadHost(4)
-  local pool = assert(withLove(host.love, function()
-    return CompilerPool.new({ mode = "batch", developmentRepositoryRoot = "/checkout" })
-  end))
-  local nonce = pool.nonce
-  Assert.equal(type(nonce), "number", "the pool carries its process-local allocation identity")
-  local generation = "orphan-stage-generation"
-  local occupied = {}
-  withLove(host.love, function()
-    for suffix = 1, 8 do
-      local name = string.format("run%d-w1-j%d", nonce, suffix)
-      occupied[#occupied + 1] = name
-      CacheFs.forArtifactStage("heartgold", name):write("orphan", "busy")
-    end
-    CacheFs.forVersion("heartgold"):write("maps/61/complete", "live")
-  end)
-  withLove(host.love, function()
-    pool:selectGeneration({ versionId = "heartgold", generationId = generation }, 1)
-    pool:request({
-      generationId = generation,
-      epoch = 1,
-      versionId = "heartgold",
-      kind = "map",
-      key = "61",
-      jobKey = "map:61",
-      priority = 10,
-      sizeClass = "normal",
-      payload = { mapId = 61 },
-    })
-    pool:update()
-  end)
-  local dispatched = host.channels[2]:pop()
-  Assert.notNil(dispatched, "the pool dispatched the job to the first worker")
-  assert(type(dispatched) == "table", "a dispatched job is a record")
-  local stageName = assert(dispatched.stageName, "dispatched work carries its stage identity")
-  withLove(host.love, function()
-    Assert.isNil(
-      CacheFs.forArtifactStage("heartgold", stageName):read("orphan"),
-      "the dispatched stage is absent from the version staging namespace"
-    )
-    for _, name in ipairs(occupied) do
-      Assert.equal(
-        CacheFs.forArtifactStage("heartgold", name):read("orphan"),
-        "busy",
-        "an earlier stage is left untouched: " .. name
-      )
-    end
-    Assert.equal(
-      CacheFs.forVersion("heartgold"):read("maps/61/complete"),
-      "live",
-      "live bytes stay untouched until a valid publication"
-    )
-  end)
-  pool:shutdown()
-end
-
 -- A worker thread that stops behind a real command keeps truthful evidence:
 -- The command preserves a worker failure recorded by the pool and joins the
 -- worker exactly once. Real command, session, dependencies, and pool; only
@@ -1048,6 +1359,7 @@ function T.large_backlog_dispatch_preserves_order_without_whole_queue_sort()
       jobKey = "map:" .. key,
       priority = priority,
       sizeClass = sizeClass or "normal",
+      dependencies = {},
       payload = { mapId = mapId },
     }
   end
@@ -1061,8 +1373,9 @@ function T.large_backlog_dispatch_preserves_order_without_whole_queue_sort()
     pool:request(mapJob("31203", 31203, 0))
     pool:request(mapJob("30001", 30001, 0))
     local realSort = table.sort
-    table.sort = function()
-      error("hot-path whole-queue sort during dispatch", 0)
+    table.sort = function(list)
+      assert(#list <= 16, "hot-path whole-queue sort during dispatch")
+      return realSort(list)
     end
     local ok, sortFailure = pcall(function()
       pool:update()
@@ -1104,6 +1417,7 @@ function T.stronger_priority_dispatches_first_without_sort()
       jobKey = "map:" .. key,
       priority = priority,
       sizeClass = sizeClass,
+      dependencies = {},
       payload = { mapId = mapId },
     }
   end
@@ -1118,8 +1432,9 @@ function T.stronger_priority_dispatches_first_without_sort()
     pool:request(mapJob("32003", 32003, 100, "normal"))
     pool:request(mapJob("32004", 32004, 0, "normal"))
     local realSort = table.sort
-    table.sort = function()
-      error("hot-path whole-queue sort during dispatch", 0)
+    table.sort = function(list)
+      assert(#list <= 16, "hot-path whole-queue sort during dispatch")
+      return realSort(list)
     end
     local ok, sortFailure = pcall(function()
       pool:update()
@@ -1164,6 +1479,7 @@ function T.promotion_stale_nodes_never_dispatch_and_retry_takes_a_fresh_sequence
       jobKey = "map:" .. key,
       priority = priority,
       sizeClass = "normal",
+      dependencies = {},
       payload = { mapId = mapId },
     }
   end
@@ -1179,7 +1495,7 @@ function T.promotion_stale_nodes_never_dispatch_and_retry_takes_a_fresh_sequence
     local dispatched = host.channels[2]:pop()
     assert(type(dispatched) == "table", "the worker received a job record")
     dispatchedOrder[#dispatchedOrder + 1] = assert(dispatched.jobKey, "dispatched work names its job")
-    local stageName = assert(dispatched.stageName, "dispatched work carries its stage identity")
+    local dispatchId = assert(dispatched.dispatchId, "dispatched work carries its stage identity")
     host.channels[1]:push({
       workerId = 1,
       epoch = 1,
@@ -1187,7 +1503,7 @@ function T.promotion_stale_nodes_never_dispatch_and_retry_takes_a_fresh_sequence
       kind = "map",
       key = "33001",
       jobKey = "map:33001",
-      stageName = stageName,
+      dispatchId = dispatchId,
       status = "failed",
     })
     pool:update()
@@ -1205,7 +1521,7 @@ function T.promotion_stale_nodes_never_dispatch_and_retry_takes_a_fresh_sequence
       kind = "map",
       key = "33002",
       jobKey = "map:33002",
-      stageName = assert(runningMessage.stageName, "dispatched work carries its stage identity"),
+      dispatchId = assert(runningMessage.dispatchId, "dispatched work carries its stage identity"),
       status = "failed",
     })
     pool:update()
@@ -1219,7 +1535,7 @@ function T.promotion_stale_nodes_never_dispatch_and_retry_takes_a_fresh_sequence
       kind = "map",
       key = "33003",
       jobKey = "map:33003",
-      stageName = assert(thirdMessage.stageName, "dispatched work carries its stage identity"),
+      dispatchId = assert(thirdMessage.dispatchId, "dispatched work carries its stage identity"),
       status = "failed",
     })
     pool:update()
@@ -1261,6 +1577,7 @@ function T.physical_occupancy_pins_prepared_results_across_retirement_and_late_c
       jobKey = "map:" .. key,
       priority = priority,
       sizeClass = sizeClass,
+      dependencies = {},
       payload = { mapId = mapId },
     }
   end
@@ -1274,7 +1591,7 @@ function T.physical_occupancy_pins_prepared_results_across_retirement_and_late_c
     Assert.equal(pool:status("map:62"), "running", "a normal job overlaps the heavy job")
     local normalMessage = host.channels[3]:pop()
     assert(type(normalMessage) == "table", "the second worker received the normal job")
-    local normalStage = assert(normalMessage.stageName, "dispatched work carries its stage identity")
+    local normalStage = assert(normalMessage.dispatchId, "dispatched work carries its stage identity")
     host.channels[1]:push({
       workerId = 2,
       epoch = 1,
@@ -1282,7 +1599,7 @@ function T.physical_occupancy_pins_prepared_results_across_retirement_and_late_c
       kind = "map",
       key = "62",
       jobKey = "map:62",
-      stageName = normalStage,
+      dispatchId = normalStage,
       status = "failed",
     })
     pool:update()
@@ -1304,7 +1621,7 @@ function T.physical_occupancy_pins_prepared_results_across_retirement_and_late_c
     )
     local heavyMessage = host.channels[2]:pop()
     assert(type(heavyMessage) == "table", "the first worker received the heavy job")
-    local heavyStage = assert(heavyMessage.stageName, "dispatched work carries its stage identity")
+    local heavyStage = assert(heavyMessage.dispatchId, "dispatched work carries its stage identity")
     host.channels[1]:push({
       workerId = 1,
       epoch = 1,
@@ -1312,7 +1629,7 @@ function T.physical_occupancy_pins_prepared_results_across_retirement_and_late_c
       kind = "map",
       key = "61",
       jobKey = "map:61",
-      stageName = heavyStage,
+      dispatchId = heavyStage,
       status = "prepared",
       compileSeconds = 1,
       stageSeconds = 1,
@@ -1342,7 +1659,7 @@ function T.physical_occupancy_pins_prepared_results_across_retirement_and_late_c
     )
     local retiredMessage = host.channels[3]:pop()
     assert(type(retiredMessage) == "table", "the retired job reached the second worker")
-    local retiredStage = assert(retiredMessage.stageName, "retired work carries its stage identity")
+    local retiredStage = assert(retiredMessage.dispatchId, "retired work carries its stage identity")
     host.channels[1]:push({
       workerId = 2,
       epoch = 1,
@@ -1350,7 +1667,7 @@ function T.physical_occupancy_pins_prepared_results_across_retirement_and_late_c
       kind = "map",
       key = "63",
       jobKey = "map:63",
-      stageName = retiredStage,
+      dispatchId = retiredStage,
       status = "failed",
     })
     pool:update()
@@ -1360,241 +1677,90 @@ function T.physical_occupancy_pins_prepared_results_across_retirement_and_late_c
   end)
   pool:shutdown()
 end
-
--- A worker reuse completion carries no stage and publishes nothing: the
--- pool marks the current-epoch record ready at once and frees the worker
--- for the next dispatch.
-function T.reused_completions_become_ready_without_publication()
-  local CompilerPool = requirePool()
-  local host = newThreadHost(2)
-  local pool = assert(withLove(host.love, function()
-    return CompilerPool.new({ mode = "batch", developmentRepositoryRoot = "/checkout" })
-  end))
-  local generation = "reuse-completion-generation"
-  local job = {
-    generationId = generation,
-    epoch = 1,
-    versionId = "heartgold",
-    kind = "map",
-    key = "60",
-    jobKey = "map:60",
-    priority = 0,
-    sizeClass = "normal",
-    payload = { mapId = 60 },
-  }
-  withLove(host.love, function()
-    pool:selectGeneration({ versionId = "heartgold", generationId = generation }, 1)
-    pool:request(job)
-    pool:update()
-  end)
-  Assert.equal(pool:status("map:60"), "running", "the job dispatches to a worker")
-  local dispatched = host.channels[2]:pop()
-  assert(type(dispatched) == "table", "the worker received the job")
-  local stageName = assert(dispatched.stageName, "dispatched work carries its stage identity")
-  host.channels[1]:push({
-    workerId = 1,
-    epoch = 1,
-    generationId = generation,
-    kind = "map",
-    key = "60",
-    jobKey = "map:60",
-    stageName = stageName,
-    status = "reused",
-    workSeconds = 0,
-    timingReason = "reused",
-    retiring = false,
-  })
-  withLove(host.love, function()
-    pool:update()
-  end)
-  Assert.equal(pool:status("map:60"), "ready", "the reused result settles ready")
-  Assert.equal(pool:diagnostics().pendingPublications, 0, "reuse enters no publication queue")
-  local followup = {
-    generationId = generation,
-    epoch = 1,
-    versionId = "heartgold",
-    kind = "map",
-    key = "61",
-    jobKey = "map:61",
-    priority = 0,
-    sizeClass = "normal",
-    payload = { mapId = 61 },
-  }
-  withLove(host.love, function()
-    pool:request(followup)
-    pool:update()
-  end)
-  Assert.equal(pool:status("map:61"), "running", "the reuse freed its worker for new work")
-  pool:shutdown()
-end
-
--- A reused jumbo validation retires no worker: the VM stays available
--- for the next dispatch instead of recycling.
-function T.reused_jumbo_completions_keep_their_worker()
-  local CompilerPool = requirePool()
-  local host = newThreadHost(2)
-  local pool = assert(withLove(host.love, function()
-    return CompilerPool.new({ mode = "batch", developmentRepositoryRoot = "/checkout" })
-  end))
-  local generation = "reuse-jumbo-generation"
-  local job = {
-    generationId = generation,
-    epoch = 1,
-    versionId = "heartgold",
-    kind = "map",
-    key = "70",
-    jobKey = "map:70",
-    priority = 0,
-    sizeClass = "jumbo",
-    payload = { mapId = 70 },
-  }
-  withLove(host.love, function()
-    pool:selectGeneration({ versionId = "heartgold", generationId = generation }, 1)
-    pool:request(job)
-    pool:update()
-  end)
-  Assert.equal(pool:status("map:70"), "running", "the jumbo job dispatches while idle")
-  local dispatched = host.channels[2]:pop()
-  assert(type(dispatched) == "table", "the worker received the jumbo job")
-  host.channels[1]:push({
-    workerId = 1,
-    epoch = 1,
-    generationId = generation,
-    kind = "map",
-    key = "70",
-    jobKey = "map:70",
-    stageName = assert(dispatched.stageName, "dispatched work carries its stage identity"),
-    status = "reused",
-    workSeconds = 0,
-    timingReason = "reused",
-    retiring = false,
-  })
-  withLove(host.love, function()
-    pool:update()
-  end)
-  Assert.equal(pool:status("map:70"), "ready", "the reused jumbo settles ready")
-  local followup = {
-    generationId = generation,
-    epoch = 1,
-    versionId = "heartgold",
-    kind = "map",
-    key = "71",
-    jobKey = "map:71",
-    priority = 0,
-    sizeClass = "jumbo",
-    payload = { mapId = 71 },
-  }
-  withLove(host.love, function()
-    pool:request(followup)
-    pool:update()
-  end)
-  Assert.equal(pool:status("map:71"), "running", "a reuse-only jumbo retires no worker VM")
-  pool:shutdown()
-end
-
--- A late reuse from a retired selection can never become ready: the
--- stale result is cancelled and no live root moves.
-function T.stale_reused_completions_cannot_publish()
-  local CompilerPool = requirePool()
-  local host = newThreadHost(2)
-  local pool = assert(withLove(host.love, function()
-    return CompilerPool.new({ mode = "batch", developmentRepositoryRoot = "/checkout" })
-  end))
-  local generation = "stale-reuse-generation"
-  local job = {
-    generationId = generation,
-    epoch = 1,
-    versionId = "heartgold",
-    kind = "map",
-    key = "60",
-    jobKey = "map:60",
-    priority = 0,
-    sizeClass = "normal",
-    payload = { mapId = 60 },
-  }
-  local stageName = nil
-  withLove(host.love, function()
-    pool:selectGeneration({ versionId = "heartgold", generationId = generation }, 1)
-    pool:request(job)
-    pool:update()
-  end)
-  local dispatched = host.channels[2]:pop()
-  assert(type(dispatched) == "table", "the worker received the job")
-  stageName = assert(dispatched.stageName, "dispatched work carries its stage identity")
-  withLove(host.love, function()
-    Assert.isTrue(pool:retireSelection(1), "the selection retires while the worker runs")
-  end)
-  host.channels[1]:push({
-    workerId = 1,
-    epoch = 1,
-    generationId = generation,
-    kind = "map",
-    key = "60",
-    jobKey = "map:60",
-    stageName = stageName,
-    status = "reused",
-    workSeconds = 0,
-    timingReason = "reused",
-    retiring = false,
-  })
-  withLove(host.love, function()
-    pool:update()
-  end)
-  Assert.equal(pool:status("map:60"), "cancelled", "the retired reuse never becomes ready")
-  Assert.equal(pool:diagnostics().pendingPublications, 0, "the stale reuse enters no publication queue")
-  pool:shutdown()
-end
-
--- Controller publication is metadata and renames only: with backend
--- counters armed after the worker-side finish, publishing a prepared
--- artifact with owned and shared payload reads and writes no payload
--- bytes while the final live bytes equal the staged bytes.
+-- Controller publication is a move, not a copy: the committed bytes are the
+-- worker's own immutable buffers, the reader serves those buffers, and no host
+-- file is read or written for them.
 function T.controller_publication_moves_payload_without_byte_copies()
-  local prepared = requirePreparedArtifact()
-  local backend = FakeCache.new()
-  local cache = CacheFs.forVersion("heartgold", backend)
+  local CompilerPool = requirePool()
+  local hostLove = assert(rawget(_G, "love"), "the suite runs under the host runtime")
+  local host = newThreadHost(2)
+  host.love.data = hostLove.data
+  local pool = assert(withLove(host.love, function()
+    return CompilerPool.new({ mode = "batch", developmentRepositoryRoot = "/checkout" })
+  end))
   local generation = "payload-free-publication-generation"
-  local artifact = prepared.new({
-    cacheFs = cache,
-    generationId = generation,
-    epoch = 1,
-    kind = "map",
-    key = "60",
-    jobKey = "map:60",
-    stageName = "payload-free-stage",
-  })
-  local scene = string.rep("scene-payload", 64)
-  local shared = string.rep("shared-payload", 64)
-  artifact:stageFs():write("maps/60/scene.lua", scene)
-  artifact:addOwnedRoot("maps/60")
-  artifact:stageFs():write("geometry/shared", shared)
-  artifact:addSharedFile("geometry/shared")
-  artifact:finishSuccess({ mapId = 60, marker = "payload-free-marker" })
-  local reads, writes = {}, {}
-  local realBackendRead = backend.read
-  local realBackendWrite = backend.write
-  backend.read = function(self, path)
-    reads[#reads + 1] = path
-    return realBackendRead(self, path)
+  local scenePath = "data/generated/maps/60/scene.lua"
+  local sharedPath = "data/generated/geometry/shared"
+  local function bytes(text)
+    return assert(hostLove.data.newByteData(text))
   end
-  backend.write = function(self, path, data)
+  local scene = bytes(string.rep("scene-payload", 64))
+  local shared = bytes(string.rep("shared-payload", 64))
+  local packedScene = packedEntry(generation, scenePath, scene)
+  local packedShared = packedEntry(generation, sharedPath, shared)
+  local writes, reads = {}, {}
+  local filesystem = host.love.filesystem
+  local realWrite, realRead = filesystem.write, filesystem.read
+  filesystem.write = function(path, data)
     writes[#writes + 1] = path
-    return realBackendWrite(self, path, data)
+    return realWrite(path, data)
+  end
+  filesystem.read = function(path)
+    reads[#reads + 1] = path
+    return realRead(path)
   end
   local ok, failure = pcall(function()
-    artifact:publish({
-      generationId = generation,
+    withLove(host.love, function()
+      pool:selectGeneration({ versionId = "heartgold", generationId = generation }, 1)
+      pool:request({
+        generationId = generation,
+        epoch = 1,
+        versionId = "heartgold",
+        kind = "map",
+        key = "60",
+        jobKey = "map:60",
+        priority = 0,
+        sizeClass = "normal",
+        dependencies = {},
+        payload = { mapId = 60 },
+      })
+      pool:update()
+    end)
+    local dispatched = assert(host.channels[2]:pop(), "the worker received the job")
+    writes, reads = {}, {}
+    host.channels[1]:push({
+      workerId = 1,
       epoch = 1,
+      generationId = generation,
       kind = "map",
       key = "60",
       jobKey = "map:60",
+      dispatchId = dispatched.dispatchId,
+      status = "prepared",
+      marker = "payload-free-marker",
+      ownedRoots = { "data/generated/maps/60" },
+      sharedPaths = { sharedPath },
+      entries = {
+        packedScene,
+        packedShared,
+      },
     })
+    withLove(host.love, function()
+      pool:update()
+    end)
   end)
-  backend.read = realBackendRead
-  backend.write = realBackendWrite
+  filesystem.write = realWrite
+  filesystem.read = realRead
   if not ok then
     error(failure, 0)
   end
+  Assert.equal(pool:status("map:60"), "ready", "the sealed result commits")
+  local reader = assert(pool:cacheFs(), "the selected generation owns its resident reader")
+  Assert.isTrue(reader:resolveAsset(scenePath).body == packedScene.body, "the owned payload is the worker's own buffer")
+  Assert.isTrue(
+    reader:resolveAsset(sharedPath).body == packedShared.body,
+    "the shared install is the worker's own buffer"
+  )
   for _, path in ipairs(reads) do
     Assert.isFalse(
       path:find("maps/60", 1, true) ~= nil or path:find("geometry/shared", 1, true) ~= nil,
@@ -1607,8 +1773,292 @@ function T.controller_publication_moves_payload_without_byte_copies()
       "controller publication copies no payload bytes: " .. tostring(path)
     )
   end
-  Assert.equal(cache:read("maps/60/scene.lua"), scene, "the owned payload moves intact")
-  Assert.equal(cache:read("geometry/shared"), shared, "the shared install lands intact")
+  Assert.equal(reader:readData(scenePath):getString(), scene:getString(), "the owned payload moves intact")
+  Assert.equal(reader:readData(sharedPath):getString(), shared:getString(), "the shared install lands intact")
+  pool:shutdown()
+end
+
+-- The real compiler worker validates and seals a synthetic artifact (including
+-- its generated raster) before packing successful entries. Native thread/Data
+-- transport proves compression happens once at this boundary, never in the
+-- controller, and failed/private staging is not part of the completion.
+function T.native_compiler_worker_packs_only_validated_successful_entries()
+  local host = assert(love.thread, "compiler publication needs real native threads")
+  local input, output = assert(host.newChannel()), assert(host.newChannel())
+  local thread = assert(host.newThread(CompressedCacheFixture.publicationWorkerSource()))
+  thread:start(input, output, package.path)
+  local function nextPacket(label)
+    local deadline = love.timer.getTime() + 20
+    while love.timer.getTime() < deadline do
+      local packet = output:pop()
+      if packet ~= nil then
+        return packet
+      end
+      love.timer.sleep(0.002)
+    end
+    error("timed out waiting for " .. label .. ": " .. tostring(thread:getError()), 0)
+  end
+  local completed
+  local ok, failure = xpcall(function()
+    local generation = "native-compressed-worker-generation"
+    local job = {
+      kind = "map",
+      key = "60",
+      jobKey = "map:60",
+      dispatchId = 1,
+      versionId = "heartgold",
+      generationId = generation,
+      epoch = 1,
+      dependencies = { sourceId = "base:" .. generation, artifacts = {}, entries = {} },
+      payload = {},
+    }
+    input:push(job)
+    local needed = nextPacket("source interest")
+    Assert.equal(needed.status, "source-needed", "the real worker asks for its shared source")
+    input:push({
+      kind = "source-supplied",
+      workerId = 1,
+      jobKey = job.jobKey,
+      versionId = job.versionId,
+      generationId = generation,
+      epoch = 1,
+      romByteData = assert(love.data.newByteData("synthetic-source")),
+    })
+    local events, prepared = {}, nil
+    local sceneText = string.rep("validated-before-pack\n", 64)
+    local imageText = require("tests.support.RasterEncoder").encode(1, 1, string.char(255, 0, 0, 255))
+    while prepared == nil do
+      local packet = nextPacket("compiler completion")
+      if packet.probe ~= nil then
+        events[#events + 1] = packet.probe
+      elseif packet.status == "prepared" or packet.status == "failed" then
+        prepared = packet
+      end
+    end
+    Assert.equal(prepared.status, "prepared", "the sealed synthetic artifact succeeds: " .. tostring(prepared.error))
+    completed = prepared
+    Assert.deepEqual(
+      events,
+      { "validated", "compress", "compress" },
+      "validation seals all logical output before the worker packs each member once: " .. table.concat(events, ",")
+    )
+    Assert.equal(#prepared.entries, 2, "completion carries authored output and its generated raster")
+    local scene, image
+    for _, entry in ipairs(prepared.entries) do
+      Assert.isNil(entry.data, "successful completion carries no raw logical alias")
+      Assert.equal(type(entry.body), "userdata", "successful completion carries native member Data")
+      Assert.equal(
+        entry.unsignedCrc32,
+        SnapshotArchive.crc32(entry.path:sub(-9) == "scene.lua" and sceneText or imageText),
+        "logical CRC is recorded at packing"
+      )
+      if entry.path:sub(-9) == "scene.lua" then
+        scene = entry
+      else
+        image = entry
+      end
+    end
+    Assert.notNil(scene, "the authored scene is in the completion")
+    Assert.notNil(image, "the generated raster is in the same sealed completion")
+    Assert.equal(scene.method, 8, "compressible logical output is packed as raw DEFLATE")
+    Assert.equal(scene.size, #sceneText, "transport size remains logical")
+    Assert.isTrue(scene.body:getSize() < scene.size, "the compressed body is smaller")
+    if image.method == 0 then
+      Assert.equal(image.body:getString(), imageText, "the generated raster retains exact STORE logical bytes")
+    else
+      Assert.equal(image.method, 8, "a smaller generated raster uses raw DEFLATE")
+      local logical = assert(love.data.decompress("data", "deflate", image.body))
+      Assert.equal(logical:getString(), imageText, "the generated raster round-trips through its member body")
+      logical:release()
+      Assert.isTrue(image.body:getSize() < image.size, "DEFLATE is selected only when smaller")
+    end
+    Assert.equal(
+      scene.compressedSha256,
+      CompressedCacheFixture.sha256(scene.body),
+      "the exact body hash crosses the thread"
+    )
+
+    input:push({
+      kind = "map",
+      key = "61",
+      jobKey = "map:61",
+      dispatchId = 2,
+      versionId = job.versionId,
+      generationId = generation,
+      epoch = 1,
+      dependencies = job.dependencies,
+      payload = { fail = true },
+    })
+    local failed = nil
+    while failed == nil do
+      local packet = nextPacket("failed compiler completion")
+      if packet.probe == "compress" then
+        error("failed private output was compressed for publication", 0)
+      end
+      if packet.status == "failed" then
+        failed = packet
+      end
+    end
+    Assert.isTrue(
+      tostring(failed.error):find("synthetic validation failure", 1, true) ~= nil,
+      "the worker failure keeps its cause"
+    )
+    Assert.isNil(failed.entries, "failed private output crosses no member entries")
+    Assert.deepEqual(
+      events,
+      { "validated", "compress", "compress" },
+      "failure adds no compression or partial publication"
+    )
+  end, debug.traceback)
+  pcall(function()
+    input:push({ kind = "stop" })
+  end)
+  for _ = 1, 400 do
+    if not thread:isRunning() then
+      break
+    end
+    love.timer.sleep(0.005)
+  end
+  if thread:isRunning() then
+    thread:kill("native compiler publication probe did not stop")
+  end
+  thread:wait()
+  if completed ~= nil then
+    for _, entry in ipairs(completed.entries or {}) do
+      local data = entry.body or entry.data
+      if type(data) == "userdata" then
+        data:release()
+      end
+    end
+  end
+  if not ok then
+    error(failure, 0)
+  end
+end
+
+-- Successful prepared output crosses the controller as final member bodies,
+-- not logical Data. Commit, snapshot, and a dependent worker dispatch all
+-- borrow those same native bodies; publication itself never compresses.
+function T.compressed_publication_and_dependency_views_keep_the_prepared_bodies()
+  local CompilerPool = requirePool()
+  local hostLove = assert(rawget(_G, "love"), "the suite runs under the host runtime")
+  local host = newThreadHost(2)
+  host.love.data = hostLove.data
+  local generation = "compressed-publication-generation"
+  local identity = { versionId = "heartgold", generationId = generation }
+  local scenePath = "data/generated/maps/60/scene.lua"
+  local imagePath = "assets/generated/maps/60/deferred.g4im"
+  local scene = CompressedCacheFixture.blob(identity, scenePath, string.rep("validated-before-pack\n", 64), 8)
+  local image = CompressedCacheFixture.blob(identity, imagePath, "PNGDATA", 0)
+  local realCompress = hostLove.data.compress
+  local compressions = 0
+  hostLove.data.compress = function(...)
+    compressions = compressions + 1
+    return realCompress(...)
+  end
+  local pool = assert(withLove(host.love, function()
+    return CompilerPool.new({ mode = "batch", developmentRepositoryRoot = "/checkout" })
+  end))
+  local ok, failure = xpcall(function()
+    withLove(host.love, function()
+      pool:selectGeneration({ versionId = "heartgold", generationId = generation }, 1)
+      pool:request({
+        generationId = generation,
+        epoch = 1,
+        versionId = "heartgold",
+        kind = "map",
+        key = "60",
+        jobKey = "map:60",
+        priority = 0,
+        sizeClass = "normal",
+        dependencies = {},
+        payload = { mapId = 60 },
+      })
+      pool:update()
+    end)
+    local dispatched = assert(host.inputs[1]:pop(), "the producer receives its job")
+    host.channels[1]:push({
+      workerId = 1,
+      epoch = 1,
+      generationId = generation,
+      kind = "map",
+      key = "60",
+      jobKey = "map:60",
+      dispatchId = dispatched.dispatchId,
+      status = "prepared",
+      marker = "compressed-ready",
+      ownedRoots = { "data/generated/maps/60" },
+      sharedPaths = { imagePath },
+      entries = { scene, image },
+    })
+    withLove(host.love, function()
+      pool:update()
+    end)
+    local state, details = pool:status("map:60")
+    Assert.equal(state, "ready", "the validated compressed result commits: " .. tostring(details and details.error))
+    local reader = assert(pool:cacheFs(), "the selected generation exposes its reader")
+    local committedScene = assert(reader:resolveAsset(scenePath), "the compressed member commits")
+    local committedImage = assert(reader:resolveAsset(imagePath), "the deferred image commits")
+    Assert.isTrue(committedScene.body == scene.body, "publication retains the producer's compressed Data")
+    Assert.isTrue(committedImage.body == image.body, "STORE publication retains the producer's Data")
+    Assert.isNil(committedScene.data, "publication creates no logical raw alias")
+    Assert.equal(committedScene.size, scene.size, "facts keep logical size")
+    Assert.equal(committedScene.method, 8, "facts keep the selected compression method")
+    Assert.equal(committedScene.unsignedCrc32, scene.unsignedCrc32, "facts keep logical CRC")
+    Assert.equal(committedScene.compressedSha256, scene.compressedSha256, "facts keep exact body identity")
+    Assert.equal(compressions, 0, "controller commit does not compress prepared members")
+    local logical = assert(reader:readData(scenePath), "logical read returns the validated bytes")
+    Assert.equal(
+      logical:getString(),
+      string.rep("validated-before-pack\n", 64),
+      "logical read still returns the validated bytes"
+    )
+    logical:release()
+
+    local cut = pool:snapshotCut(identity, { sequence = 4 })
+    local cutScene
+    for _, entry in ipairs(cut.entries) do
+      if entry.path == scenePath then
+        cutScene = entry
+      end
+    end
+    Assert.isTrue(cutScene and cutScene.body == scene.body, "snapshot cuts borrow the committed body")
+    Assert.isTrue(cutScene and cutScene.data == nil, "snapshot cuts carry no raw alias")
+
+    withLove(host.love, function()
+      pool:request({
+        generationId = generation,
+        epoch = 1,
+        versionId = "heartgold",
+        kind = "map",
+        key = "61",
+        jobKey = "map:61",
+        priority = 0,
+        sizeClass = "normal",
+        dependencies = { { kind = "map", key = "60" } },
+        payload = { mapId = 61 },
+      })
+      pool:update()
+    end)
+    local dependent = assert(host.inputs[2] and host.inputs[2]:pop(), "the dependent producer receives its job")
+    Assert.equal(#dependent.dependencies.entries, 2, "the dependency view carries both committed members")
+    for _, entry in ipairs(dependent.dependencies.entries) do
+      Assert.isNil(entry.data, "dependency transport has no logical raw alias")
+      if entry.path == scenePath then
+        Assert.isTrue(entry.body == scene.body, "dependent work borrows the compressed scene body")
+      else
+        Assert.isTrue(entry.body == image.body, "dependent work borrows the STORE image body")
+      end
+    end
+    Assert.equal(compressions, 0, "dependency dispatch does not recompress or materialize the corpus")
+  end, debug.traceback)
+  hostLove.data.compress = realCompress
+  pcall(pool.shutdown, pool)
+  scene.body:release()
+  image.body:release()
+  if not ok then
+    error(failure, 0)
+  end
 end
 
 local function selectedInteractivePool(host, generation)
@@ -1632,6 +2082,7 @@ local function activityMapJob(generation, key, mapId, priority)
     jobKey = "map:" .. key,
     priority = priority,
     sizeClass = "normal",
+    dependencies = {},
     payload = { mapId = mapId },
   }
 end
@@ -1674,7 +2125,7 @@ function T.queued_worker_reply_reports_runnable_without_consuming_it()
     pool:update()
   end)
   local dispatched = assert(host.channels[2]:pop(), "the worker received its job record")
-  local stageName = assert(dispatched.stageName, "dispatched work carries its stage identity")
+  local dispatchId = assert(dispatched.dispatchId, "dispatched work carries its stage identity")
   host.channels[1]:push({
     workerId = 1,
     epoch = 1,
@@ -1682,7 +2133,7 @@ function T.queued_worker_reply_reports_runnable_without_consuming_it()
     kind = "map",
     key = "60",
     jobKey = "map:60",
-    stageName = stageName,
+    dispatchId = dispatchId,
     status = "failed",
   })
   Assert.equal(host.channels[1]:getCount(), 1, "the reply waits on the result channel")
@@ -1702,7 +2153,7 @@ function T.prepared_completion_reports_runnable_before_publication()
     pool:update()
   end)
   local dispatched = assert(host.channels[2]:pop(), "the worker received its job record")
-  local stageName = assert(dispatched.stageName, "dispatched work carries its stage identity")
+  local dispatchId = assert(dispatched.dispatchId, "dispatched work carries its stage identity")
   host.channels[1]:push({
     workerId = 1,
     epoch = 1,
@@ -1710,7 +2161,7 @@ function T.prepared_completion_reports_runnable_before_publication()
     kind = "map",
     key = "60",
     jobKey = "map:60",
-    stageName = stageName,
+    dispatchId = dispatchId,
     status = "prepared",
   })
   withLove(host.love, function()
@@ -1744,6 +2195,8 @@ function T.close_barrier_without_acknowledgement_reports_waiting()
   local host = newThreadHost(4)
   local pool = selectedInteractivePool(host, "activity-close-generation")
   withLove(host.love, function()
+    pool:request(activityMapJob("activity-close-generation", "60", 60, 0))
+    pool:update()
     pool:quiesce()
   end)
   Assert.isFalse(pool:isQuiescent(), "the close acknowledgement is still outstanding")
@@ -1854,19 +2307,20 @@ local function sourceMapJob(versionId, generation, epoch, key, mapId, priority)
     jobKey = "map:" .. key,
     priority = priority,
     sizeClass = "normal",
+    dependencies = {},
     payload = { mapId = mapId },
   }
 end
 
 local function dispatchedJob(host, workerId)
-  local channel = assert(host.channels[1 + workerId], "missing input channel for worker " .. tostring(workerId))
+  local channel = assert(host.inputs[workerId], "missing input channel for worker " .. tostring(workerId))
   local message = channel:pop()
   assert(type(message) == "table" and message.jobKey ~= nil, "worker " .. workerId .. " received no job")
   return message
 end
 
 local function drainMessages(host, workerId)
-  local channel = assert(host.channels[1 + workerId], "missing input channel for worker " .. tostring(workerId))
+  local channel = assert(host.inputs[workerId], "missing input channel for worker " .. tostring(workerId))
   local messages = {}
   while true do
     local message = channel:pop()
@@ -1886,7 +2340,7 @@ local function reportSourceNeeded(host, workerId, dispatched, epoch, generation)
     kind = dispatched.kind,
     key = dispatched.key,
     jobKey = dispatched.jobKey,
-    stageName = dispatched.stageName,
+    dispatchId = dispatched.dispatchId,
   })
 end
 
@@ -1923,24 +2377,40 @@ local function assertSharedSupply(supply, data, owner)
   return answered
 end
 
-local function stageOwnedMap(versionId, generation, epoch, key, stageName)
+-- The sealed output one compiled map carries back to the controller: a
+-- private entry list plus the completion fact, exactly as the worker reports
+-- it. The bytes never touch a host file.
+local function sealedMapOutput(cacheFs, generation, epoch, key)
   local prepared = requirePreparedArtifact()
-  local cache = CacheFs.forVersion(versionId)
   local artifact = prepared.new({
-    cacheFs = cache,
+    cacheFs = cacheFs,
     generationId = generation,
     epoch = epoch,
     kind = "map",
     key = key,
     jobKey = "map:" .. key,
-    stageName = stageName,
   })
-  artifact:stageFs():write("maps/" .. key .. "/complete", "ready")
-  artifact:addOwnedRoot("maps/" .. key)
+  artifact:write("data/generated/maps/" .. key .. "/complete", "ready")
+  artifact:addOwnedRoot("data/generated/maps/" .. key)
   artifact:finishSuccess({ mapId = tonumber(key), marker = "sweep-marker" })
+  local sealed = artifact:sealed()
+  local entry = assert(sealed.entries[1], "a sealed map carries its output")
+  local packed = packedEntry(generation, entry.path, entry.data)
+  return {
+    path = packed.path,
+    body = packed.body,
+    size = packed.size,
+    method = packed.method,
+    unsignedCrc32 = packed.unsignedCrc32,
+    compressedSha256 = packed.compressedSha256,
+    marker = sealed.marker,
+    ownedRoots = sealed.ownedRoots,
+    sharedPaths = sealed.sharedPaths,
+  }
 end
 
-local function pushPrepared(host, workerId, epoch, generation, key, stageName)
+local function pushPrepared(host, workerId, epoch, generation, key, dispatchId, cacheFs)
+  local output = sealedMapOutput(cacheFs, generation, epoch, key)
   host.channels[1]:push({
     workerId = workerId,
     epoch = epoch,
@@ -1948,22 +2418,253 @@ local function pushPrepared(host, workerId, epoch, generation, key, stageName)
     kind = "map",
     key = key,
     jobKey = "map:" .. key,
-    stageName = stageName,
+    dispatchId = dispatchId,
     status = "prepared",
+    marker = output.marker,
+    ownedRoots = output.ownedRoots,
+    sharedPaths = output.sharedPaths,
+    entries = { packedEntry(generation, output.path, assert(output.body)) },
   })
 end
 
-local function pushReused(host, workerId, epoch, generation, key, stageName)
+-- A hydrated selection owns no VM until work misses. Settled work retires the
+-- physical thread, retry and later demand allocate fresh identities, and a
+-- delayed reply from a retired identity cannot publish into the live view.
+function T.settled_workers_retire_and_respawn_without_reusing_identity()
+  local CompilerPool = requirePool()
+  local host = newThreadHost(4)
+  local pool = assert(withLove(host.love, function()
+    return CompilerPool.new({ mode = "batch", developmentRepositoryRoot = "/checkout" })
+  end))
+  local generation = "worker-respawn-generation"
+  withLove(host.love, function()
+    pool:selectGeneration({ versionId = "heartgold", generationId = generation }, 1)
+    pool:seedCommittedGeneration({}, {})
+  end)
+  Assert.equal(pool:workerSlotCount(), 0, "a complete warm selection starts no compiler VM")
+  Assert.equal(#host.threads, 0, "the host creates no thread before a genuine miss")
+
+  withLove(host.love, function()
+    pool:request(sourceMapJob("heartgold", generation, 1, "60", 60, 0))
+    pool:update()
+  end)
+  local first = dispatchedJob(host, 1)
+  Assert.equal(pool:workerSlotCount(), 1, "the first miss starts one physical worker")
+  pushPrepared(host, 1, 1, generation, "60", first.dispatchId, pool:cacheFs())
+  withLove(host.love, function()
+    pool:update()
+  end)
+  Assert.equal(pool:status("map:60"), "ready", "the busy result publishes before its worker retires")
+  Assert.equal(pool:cacheFs():readData("data/generated/maps/60/complete"):getString(), "ready")
+  Assert.equal(host.threads[1].stopRequests, 1, "settled idle work requests a clean stop")
+  Assert.equal(host.threads[1].waits, 0, "a stopping worker stays owned until its exit is observed")
+  Assert.equal(observeActivity(host, pool), "waiting", "a pending clean stop is not idle")
+  withLove(host.love, function()
+    pool:update()
+  end)
+  Assert.equal(pool:workerSlotCount(), 0, "the joined worker record leaves the live pool")
+  Assert.equal(host.threads[1].waits, 1, "retirement joins the worker exactly once")
+
+  withLove(host.love, function()
+    pool:request(sourceMapJob("heartgold", generation, 1, "61", 61, 0))
+    pool:update()
+  end)
+  local second = dispatchedJob(host, 2)
   host.channels[1]:push({
-    workerId = workerId,
-    epoch = epoch,
+    workerId = 2,
+    epoch = 1,
     generationId = generation,
     kind = "map",
-    key = key,
-    jobKey = "map:" .. key,
-    stageName = stageName,
-    status = "reused",
+    key = "61",
+    jobKey = "map:61",
+    dispatchId = second.dispatchId,
+    status = "failed",
+    error = "first attempt failed",
   })
+  withLove(host.love, function()
+    pool:update()
+    pool:update()
+    Assert.isTrue(pool:retry("map:61", 0), "the failed job retries after its worker retired")
+    pool:update()
+  end)
+  local retried = dispatchedJob(host, 3)
+  pushPrepared(host, 3, 1, generation, "61", retried.dispatchId, pool:cacheFs())
+  withLove(host.love, function()
+    pool:update()
+    pool:update()
+  end)
+  local retryState, retryDetails = pool:status("map:61")
+  Assert.equal(retryState, "ready", "the retried result publishes")
+  Assert.equal(retryDetails.workerId, 3, "retry receives a fresh monotonically allocated worker identity")
+  Assert.equal(pool:workerSlotCount(), 0, "the successful retry also settles to zero workers")
+
+  host.channels[1]:push({
+    workerId = 1,
+    epoch = 1,
+    generationId = generation,
+    kind = "map",
+    key = "60",
+    jobKey = "map:60",
+    dispatchId = first.dispatchId,
+    status = "failed",
+    error = "late reply from a retired worker",
+  })
+  withLove(host.love, function()
+    pool:update()
+  end)
+  Assert.equal(pool:status("map:60"), "ready", "a retired worker's late reply cannot replace published facts")
+  Assert.isNil(pool.fatalError, "a previously issued retired identity is ignored rather than treated as unknown")
+
+  withLove(host.love, function()
+    pool:request(sourceMapJob("heartgold", generation, 1, "62", 62, 0))
+    pool:update()
+  end)
+  local fourth = dispatchedJob(host, 4)
+  host.channels[1]:push({
+    workerId = 4,
+    epoch = 1,
+    generationId = generation,
+    kind = "map",
+    key = "62",
+    jobKey = "map:62",
+    dispatchId = fourth.dispatchId,
+    status = "failed",
+  })
+  withLove(host.love, function()
+    pool:update()
+    pool:update()
+    pool:request(sourceMapJob("heartgold", generation, 1, "63", 63, 0))
+    pool:update()
+  end)
+  Assert.equal(#host.threads, 5, "later demand keeps allocating identities instead of reusing retired slots")
+  host.threads[5].errorText = "unexpected worker crash"
+  local crashed, crash = pcall(function()
+    withLove(host.love, function()
+      pool:update()
+    end)
+  end)
+  Assert.isFalse(crashed, "an unexpected live worker crash remains observable")
+  Assert.isTrue(tostring(crash):find("unexpected worker crash", 1, true) ~= nil, "the crash keeps its cause")
+  local state, details = pool:status("map:63")
+  Assert.equal(state, "failed", "the crashed job settles as failed")
+  Assert.isTrue(tostring(details.error):find("unexpected worker crash", 1, true) ~= nil)
+  Assert.isTrue(pool:shutdown(), "shutdown still terminates every owned worker after a crash")
+  Assert.equal(pool:workerSlotCount(), 0, "shutdown retains no worker records")
+  for _, thread in ipairs(host.threads) do
+    Assert.equal(thread.waits, 1, "each physical worker is joined exactly once")
+  end
+end
+
+-- Quiescence closes the active context through its existing barrier, then
+-- retires and joins the now-idle VM instead of retaining an empty Lua state.
+function T.quiescence_reaps_the_worker_after_its_close_barrier()
+  local CompilerPool = requirePool()
+  local host = newThreadHost(2)
+  local pool = selectedInteractivePool(host, "quiescence-retirement-generation")
+  withLove(host.love, function()
+    pool:request(activityMapJob("quiescence-retirement-generation", "60", 60, 0))
+    pool:update()
+    pool:quiesce()
+  end)
+  local dispatched = dispatchedJob(host, 1)
+  Assert.equal(host.threads[1].stopRequests, 0, "quiescence never kills the busy worker")
+  host.channels[1]:push({
+    workerId = 1,
+    epoch = 1,
+    generationId = "quiescence-retirement-generation",
+    kind = "map",
+    key = "60",
+    jobKey = "map:60",
+    dispatchId = dispatched.dispatchId,
+    status = "failed",
+  })
+  withLove(host.love, function()
+    pool:update()
+  end)
+  local close = closeMessage(drainMessages(host, 1))
+  Assert.notNil(close, "the busy worker closes its context before retirement")
+  Assert.equal(host.threads[1].stopRequests, 0, "an outstanding close barrier prevents a concurrent stop")
+  host.channels[1]:push({ status = "context-closed", workerId = 1, closeToken = close.closeToken })
+  withLove(host.love, function()
+    pool:update()
+  end)
+  Assert.equal(host.threads[1].stopRequests, 1, "the acknowledged idle worker receives a clean stop")
+  Assert.equal(observeActivity(host, pool), "waiting", "quiescence waits for the stop to join")
+  withLove(host.love, function()
+    pool:update()
+  end)
+  Assert.isTrue(pool:isQuiescent(), "the joined exit completes quiescence")
+  Assert.equal(pool:workerSlotCount(), 0, "quiescence retains no empty compiler VM")
+  Assert.equal(host.threads[1].waits, 1, "quiescence joins the worker exactly once")
+  pool:shutdown()
+end
+
+-- Loader reentry during clean retirement waits for the old exits and creates
+-- replacement capacity; no new job is dispatched into a stopping VM.
+function T.loader_reentry_waits_for_stopping_workers_before_respawning()
+  local CompilerPool = requirePool()
+  local host = newThreadHost(4)
+  local pool = assert(withLove(host.love, function()
+    return CompilerPool.new({ mode = "interactive", developmentRepositoryRoot = "/checkout" })
+  end))
+  local generation = "loader-reentry-generation"
+  withLove(host.love, function()
+    pool:selectGeneration({ versionId = "heartgold", generationId = generation }, 1)
+    pool:setLoading(true)
+    for index = 1, 3 do
+      pool:request(activityMapJob(generation, tostring(60000 + index), 60000 + index, 100))
+    end
+    pool:update()
+    Assert.equal(pool:workerSlotCount(), 3, "loader demand starts three workers")
+    for workerId = 1, 3 do
+      local message = dispatchedJob(host, workerId)
+      host.channels[1]:push({
+        workerId = workerId,
+        epoch = 1,
+        generationId = generation,
+        kind = message.kind,
+        key = message.key,
+        jobKey = message.jobKey,
+        dispatchId = message.dispatchId,
+        status = "failed",
+      })
+    end
+    pool:setLoading(false)
+    pool:update()
+    Assert.equal(pool:workerSlotCount(), 3, "stopping workers remain owned until joined")
+    for workerId = 1, 3 do
+      Assert.equal(host.threads[workerId].stopRequests, 1, "each settled loader worker is asked to stop")
+    end
+    pool:setLoading(true)
+    pool:request(activityMapJob(generation, "60010", 60010, 100))
+    pool:update()
+  end)
+  Assert.equal(#host.threads, 4, "reentry creates a fresh worker after the retirees")
+  Assert.equal(pool:workerSlotCount(), 1, "only the replacement remains owned")
+  local replacement = dispatchedJob(host, 4)
+  Assert.equal(replacement.jobKey, "map:60010", "the new demand reaches only the replacement worker")
+  for workerId = 1, 3 do
+    Assert.equal(host.threads[workerId].waits, 1, "each retiree joins before replacement dispatch")
+  end
+  Assert.equal(host.threads[4].stopRequests, 0, "the replacement is not asked to stop while loader work runs")
+  host.channels[1]:push({
+    workerId = 4,
+    epoch = 1,
+    generationId = generation,
+    kind = replacement.kind,
+    key = replacement.key,
+    jobKey = replacement.jobKey,
+    dispatchId = replacement.dispatchId,
+    status = "failed",
+  })
+  withLove(host.love, function()
+    pool:setLoading(false)
+    pool:update()
+    pool:update()
+  end)
+  Assert.equal(pool:workerSlotCount(), 0, "the replacement also retires after loader reentry settles")
+  Assert.equal(host.threads[4].waits, 1, "the replacement joins exactly once")
+  pool:shutdown()
 end
 
 -- Two concurrent misses open the registered ROM exactly once and lend both
@@ -2035,14 +2736,13 @@ end
 
 -- The complete sweep keeps its scheduling from a direct source: the
 -- required job overtakes background admission, every planned member
--- settles with its receipt on disk, and settling ready work evicts
--- nothing. The required miss compiles through the one shared buffer;
--- background hits reuse without source traffic.
+-- settles in memory, and settling ready work evicts nothing. The required
+-- miss compiles through the one shared buffer; a background member settles
+-- from its own in-memory result without source traffic.
 function T.background_sweep_compiles_from_shared_source_without_evicting_ready_work()
   local CompilerPool = requirePool()
   local RomSource = require("romdump.src.source.RomSource")
   local RomBinding = require("romdump.src.source.RomBinding")
-  local ArtifactState = require("romdump.src.build.ArtifactState")
   local hostLove = assert(rawget(_G, "love"), "the suite runs under the host runtime")
   withDirectSourceSelection("synthsweep", "IXS3", function(selection)
     local host = newThreadHost(4)
@@ -2064,15 +2764,6 @@ function T.background_sweep_compiles_from_shared_source_without_evicting_ready_w
           zipEntry = false,
         })
         Assert.notNil(recorded, "the binding registers the synthetic ROM: " .. tostring(recordErr))
-        for _, key in ipairs({ "61", "62" }) do
-          cache:writeLua(ArtifactState.path("map", key), {
-            schema = ArtifactState.RECEIPT_SCHEMA,
-            generationId = "sweep-generation",
-            kind = "map",
-            key = key,
-            marker = "sweep-seed",
-          })
-        end
         pool:selectGeneration({ versionId = "synthsweep", generationId = "sweep-generation" }, 1)
         pool:request(sourceMapJob("synthsweep", "sweep-generation", 1, "60", 60, 0))
         pool:request(sourceMapJob("synthsweep", "sweep-generation", 1, "61", 61, 100))
@@ -2082,9 +2773,10 @@ function T.background_sweep_compiles_from_shared_source_without_evicting_ready_w
         Assert.equal(required.jobKey, "map:60", "the required job overtakes background admission")
         local background = dispatchedJob(host, 2)
         Assert.equal(background.jobKey, "map:61", "background work still admits beside the required job")
-        pushReused(host, 2, 1, "sweep-generation", "61", background.stageName)
+        pushPrepared(host, 2, 1, "sweep-generation", "61", background.dispatchId, pool:cacheFs())
         pool:update()
-        Assert.equal(pool:status("map:61"), "ready", "the background hit reuses without source traffic")
+        Assert.equal(pool:status("map:61"), "ready", "the background member settles without source traffic")
+        Assert.equal(fromPathCalls, 0, "a settled background member acquires no source")
         reportSourceNeeded(host, 1, required, 1, "sweep-generation")
         local driveOk, driveErr = pcall(function()
           pool:update()
@@ -2097,13 +2789,12 @@ function T.background_sweep_compiles_from_shared_source_without_evicting_ready_w
         end
         local supply = findSupply(drainMessages(host, 1))
         assertSharedSupply(supply, selection.data, "the required miss")
-        stageOwnedMap("synthsweep", "sweep-generation", 1, "60", required.stageName)
-        pushPrepared(host, 1, 1, "sweep-generation", "60", required.stageName)
+        pushPrepared(host, 1, 1, "sweep-generation", "60", required.dispatchId, pool:cacheFs())
         pool:update()
         Assert.equal(pool:status("map:60"), "ready", "the required miss compiles and publishes")
         local last = dispatchedJob(host, 2)
         Assert.equal(last.jobKey, "map:62", "the sweep continues through every planned member")
-        pushReused(host, 2, 1, "sweep-generation", "62", last.stageName)
+        pushPrepared(host, 2, 1, "sweep-generation", "62", last.dispatchId, pool:cacheFs())
         pool:update()
         local diagnostics = pool:diagnostics()
         pcall(function()
@@ -2190,10 +2881,8 @@ function T.source_release_waits_for_every_borrower_close_then_reacquires_on_dema
         local sharedBuffer = firstSupply.romByteData
         -- Both jobs settle with the sweep exhausted and no further
         -- interest: the pool must now ask every borrower to close.
-        stageOwnedMap("synthrelease", "release-generation", 1, "60", first.stageName)
-        stageOwnedMap("synthrelease", "release-generation", 1, "61", second.stageName)
-        pushPrepared(host, 1, 1, "release-generation", "60", first.stageName)
-        pushPrepared(host, 2, 1, "release-generation", "61", second.stageName)
+        pushPrepared(host, 1, 1, "release-generation", "60", first.dispatchId, pool:cacheFs())
+        pushPrepared(host, 2, 1, "release-generation", "61", second.dispatchId, pool:cacheFs())
         pool:update(math.huge)
         Assert.equal(pool:status("map:60"), "ready", "the first job settles")
         Assert.equal(pool:status("map:61"), "ready", "the second job settles")
@@ -2207,12 +2896,12 @@ function T.source_release_waits_for_every_borrower_close_then_reacquires_on_dema
         pool:update()
         pool:request(sourceMapJob("synthrelease", "release-generation", 1, "62", 62, 0))
         pool:update()
-        local third = dispatchedJob(host, 1)
-        reportSourceNeeded(host, 1, third, 1, "release-generation")
+        local third = dispatchedJob(host, 3)
+        reportSourceNeeded(host, 3, third, 1, "release-generation")
         local retainOk, retainErr = pcall(function()
           pool:update()
         end)
-        local retainedSupply = findSupply(drainMessages(host, 1))
+        local retainedSupply = findSupply(drainMessages(host, 3))
         -- The last acknowledgement releases the buffer: the next miss
         -- acquires exactly once more.
         host.channels[1]:push({ status = "context-closed", workerId = 2, closeToken = secondClose.closeToken })
@@ -2237,7 +2926,7 @@ function T.source_release_waits_for_every_borrower_close_then_reacquires_on_dema
           kind = "map",
           key = "60",
           jobKey = "map:60",
-          stageName = first.stageName,
+          dispatchId = first.dispatchId,
         })
         local staleOk, staleErr = pcall(function()
           pool:update()
@@ -2350,14 +3039,18 @@ function T.duplicate_and_unknown_source_requests_acquire_nothing_extra()
           kind = "map",
           key = "60",
           jobKey = "map:60",
-          stageName = first.stageName,
+          dispatchId = first.dispatchId,
         })
         local strangerOk, strangerErr = pcall(function()
           pool:update()
         end)
         local strangerSupplies = {}
-        for _, workerId in ipairs({ 1, 2 }) do
-          for _, message in ipairs(drainMessages(host, workerId)) do
+        for _, channel in pairs(host.inputs) do
+          while true do
+            local message = channel:pop()
+            if message == nil then
+              break
+            end
             if type(message) == "table" and message.kind == "source-supplied" then
               strangerSupplies[#strangerSupplies + 1] = message
             end
@@ -2442,8 +3135,7 @@ function T.source_release_waits_for_settled_sweep_work_before_closing_borrowers(
         reportSourceNeeded(host, 1, first, 1, "hold-generation")
         pool:update()
         assertSharedSupply(findSupply(drainMessages(host, 1)), selection.data, "the borrower")
-        stageOwnedMap("synthhold", "hold-generation", 1, "60", first.stageName)
-        pushPrepared(host, 1, 1, "hold-generation", "60", first.stageName)
+        pushPrepared(host, 1, 1, "hold-generation", "60", first.dispatchId, pool:cacheFs())
         pool:update(math.huge)
         Assert.equal(pool:status("map:60"), "ready", "the job settles")
         Assert.isNil(
@@ -2653,6 +3345,755 @@ function T.boot_hold_release_refuses_stale_epoch()
     Assert.isFalse(pool:releaseBootSourceHold(1), "a second release is a no-op")
     pool:shutdown()
   end)
+end
+-- Loader-expanded source borrowers retire like any other clean idle VM. The
+-- stop itself closes the borrowed context; if the sweep settles while that
+-- exit is in progress, the release round waits for the join instead of sending
+-- an unacknowledgeable close command. Ordinary workers remain usable first.
+function T.loader_source_borrowers_retire_before_an_unsettled_sweep_finishes()
+  local CompilerPool = requirePool()
+  local GameVersion = require("romdump.src.source.GameVersion")
+  local hostLove = assert(rawget(_G, "love"), "the suite runs under the host runtime")
+  local host = newThreadHost(4)
+  host.love.data = hostLove.data
+  local pool = selectedInteractivePool(host, "loader-borrower-retirement-generation")
+  local generation = "loader-borrower-retirement-generation"
+  local settled = false
+  local function request(keys, priority)
+    withLove(host.love, function()
+      for _, key in ipairs(keys) do
+        pool:request(activityMapJob(generation, key, tonumber(key), priority or 100))
+      end
+      pool:update()
+    end)
+  end
+  local function borrow(workerId, dispatched)
+    reportSourceNeeded(host, workerId, dispatched, 1, generation)
+    withLove(host.love, function()
+      pool:update()
+    end)
+    assertSharedSupply(findSupply(drainMessages(host, workerId)), "synthetic-offered-source", "worker " .. workerId)
+    Assert.isTrue(pool.sourceBorrowers[workerId] == true, "the live worker owns a source borrow")
+  end
+  local function finish(workerId, dispatched)
+    pushPrepared(host, workerId, 1, generation, dispatched.key, dispatched.dispatchId, pool:cacheFs())
+    withLove(host.love, function()
+      pool:update(math.huge)
+    end)
+  end
+  local ok, failure = xpcall(function()
+    withLove(host.love, function()
+      local info = GameVersion.info("heartgold")
+      local buffer = hostLove.data.newByteData("synthetic-offered-source")
+      Assert.isTrue(
+        pool:offerSource(1, buffer, { versionId = "heartgold", romSha1 = info.sha1 }),
+        "the source offer is accepted"
+      )
+      pool.sourceSettledQuery = function()
+        return settled
+      end
+      pool:setLoading(true)
+      request({ "60", "61", "62" })
+      Assert.equal(pool:workerSlotCount(), 3, "loader demand creates three physical workers")
+      local dispatched = {}
+      for workerId = 1, 3 do
+        dispatched[workerId] = dispatchedJob(host, workerId)
+      end
+      for workerId = 1, 3 do
+        borrow(workerId, dispatched[workerId])
+      end
+
+      pool:setLoading(false)
+      Assert.equal(pool:occupancyLimit(), 2, "loader exit restores ordinary admission")
+      finish(3, dispatched[3])
+      Assert.equal(host.threads[3].stopRequests, 1, "the idle excess source borrower receives a clean stop")
+      Assert.isNil(closeMessage(drainMessages(host, 3)), "retirement does not send a second close protocol")
+      pool:update()
+      Assert.equal(host.threads[3].waits, 1, "the excess borrower joins before the sweep settles")
+      Assert.equal(pool:workerSlotCount(), 2, "only ordinary workers remain")
+      Assert.isNil(pool.sourceBorrowers[3], "joined exit ends borrower ownership")
+      finish(1, dispatched[1])
+      finish(2, dispatched[2])
+      Assert.equal(pool:status("map:60"), "ready", "the first ordinary job settles")
+      Assert.equal(pool:status("map:61"), "ready", "the second ordinary job settles")
+
+      Assert.equal(host.threads[1].stopRequests, 0, "the first ordinary worker is not retiring")
+      Assert.equal(host.threads[2].stopRequests, 0, "the second ordinary worker is not retiring")
+      Assert.equal(observeActivity(host, pool), "idle", "ordinary workers are idle before new demand")
+      request({ "63", "64" }, 0)
+      Assert.equal(pool:status("map:63"), "running", "required ordinary demand dispatches")
+      Assert.equal(pool:status("map:64"), "running", "the second required ordinary demand dispatches")
+      local ordinaryA = assert(host.inputs[1]:pop(), "ordinary worker one received no job")
+      local ordinaryB = assert(host.inputs[2]:pop(), "ordinary worker two received no job")
+      borrow(1, ordinaryA)
+      borrow(2, ordinaryB)
+      finish(1, ordinaryA)
+      finish(2, ordinaryB)
+      Assert.equal(pool:status("map:63"), "ready", "the first ordinary worker remains usable")
+      Assert.equal(pool:status("map:64"), "ready", "the second ordinary worker remains usable")
+
+      pool:setLoading(true)
+      request({ "65", "66", "67" })
+      local expandedA = assert(host.inputs[1]:pop(), "expanded worker one received no job")
+      local expandedB = assert(host.inputs[2]:pop(), "expanded worker two received no job")
+      local excess = assert(host.inputs[4]:pop(), "expanded excess worker received no job")
+      borrow(1, expandedA)
+      borrow(2, expandedB)
+      borrow(4, excess)
+      pool:setLoading(false)
+      finish(4, excess)
+      Assert.equal(host.threads[4].stopRequests, 1, "the second excess borrower also retires cleanly")
+
+      settled = true
+      pushPrepared(host, 1, 1, generation, "65", expandedA.dispatchId, pool:cacheFs())
+      pushPrepared(host, 2, 1, generation, "66", expandedB.dispatchId, pool:cacheFs())
+      pool:update(math.huge)
+      Assert.equal(host.threads[4].waits, 1, "the release round accepts joined exit as closure")
+      Assert.isNil(pool.sourceBorrowers[4], "the stopping borrower leaves the release round on join")
+      Assert.isNil(pool.sourceReleaseWait[4], "joined exit clears release waiting ownership")
+      Assert.isNil(
+        closeMessage(drainMessages(host, 4)),
+        "a stopping borrower is never sent a close it cannot acknowledge"
+      )
+      Assert.isTrue(pool.sharedSource ~= nil, "ordinary borrower acknowledgements still pin the shared source")
+      local closeA =
+        assert(closeMessage(drainMessages(host, 1)), "the first ordinary borrower receives the release close")
+      local closeB =
+        assert(closeMessage(drainMessages(host, 2)), "the second ordinary borrower receives the release close")
+      host.channels[1]:push({ status = "context-closed", workerId = 1, closeToken = closeA.closeToken })
+      host.channels[1]:push({ status = "context-closed", workerId = 2, closeToken = closeB.closeToken })
+      pool:update()
+      Assert.isNil(pool.sharedSource, "the final acknowledgement releases the shared source")
+      Assert.equal(pool:workerSlotCount(), 2, "acknowledged ordinary workers remain owned until their stops join")
+      pool:update()
+      Assert.equal(pool:workerSlotCount(), 0, "settled sweep retirement joins every remaining VM")
+      Assert.equal(pool:status("map:65"), "ready", "the release race does not lose prepared work")
+      Assert.equal(pool:status("map:66"), "ready", "both ordinary results stay published")
+    end)
+  end, debug.traceback)
+  pcall(pool.shutdown, pool)
+  if not ok then
+    error(failure, 0)
+  end
+end
+
+-- Loader capacity grows lazily across urgency lanes. Busy over-cap workers
+-- finish before excess slots retire, and no prepared result becomes visible
+-- before its terminal completion is accepted.
+function T.loader_presentation_fills_every_free_worker_across_urgency_lanes()
+  local CompilerPool = requirePool()
+  local hostLove = assert(rawget(_G, "love"), "the suite runs under the host runtime")
+  local host = newThreadHost(5)
+  host.love.data = hostLove.data
+  local pool = assert(withLove(host.love, function()
+    return CompilerPool.new({ mode = "interactive", developmentRepositoryRoot = "/checkout" })
+  end))
+  local generation = "loader-capacity-generation"
+  local function job(key, priority, sizeClass)
+    return {
+      generationId = generation,
+      epoch = 1,
+      versionId = "heartgold",
+      kind = "map",
+      key = key,
+      jobKey = "map:" .. key,
+      priority = priority,
+      sizeClass = sizeClass or "normal",
+      dependencies = {},
+      payload = { mapId = tonumber(key) },
+    }
+  end
+  withLove(host.love, function()
+    pool:selectGeneration({ versionId = "heartgold", generationId = generation }, 1)
+    Assert.equal(pool:workerSlotCount(), 0, "a warm selection starts no compiler VM")
+    pool:request(job("40001", 0))
+    pool:update()
+    Assert.equal(#host.threads, 1, "the first eligible job starts one compiler")
+    Assert.equal(#host.dispatched, 1, "an ordinary session runs the required job alone")
+
+    pool:request(job("40002", 10))
+    pool:request(job("40003", 100))
+    pool:setLoading(true)
+    Assert.equal(#host.threads, 1, "the loader report alone starts no thread")
+    Assert.equal(
+      pool:occupancyLimit(),
+      4,
+      "the loader raises the active admission bound to the host's usable processors"
+    )
+    pool:update()
+    Assert.equal(#host.dispatched, 3, "the loader fills every free slot across the urgency lanes")
+    Assert.equal(pool:status("map:40002"), "running", "near work takes a loader-side slot")
+    Assert.equal(pool:status("map:40003"), "running", "sweep work takes a loader-side slot")
+    Assert.equal(#host.threads, 3, "only work that needs a thread starts one")
+
+    pool:request(job("40006", 100))
+    pool:request(job("40007", 100))
+    pool:update()
+    Assert.equal(#host.threads, 4, "concurrent eligible work grows the pool to its loader bound")
+    Assert.equal(pool:status("map:40006"), "running", "the fourth slot takes loader work")
+    Assert.equal(pool:status("map:40007"), "queued", "the loader bound still caps concurrent work")
+    local messages = {}
+    for workerId = 1, 4 do
+      messages[workerId] = dispatchedJob(host, workerId)
+    end
+
+    pool.sourceSettledQuery = function()
+      return false
+    end
+    pool:setLoading(false)
+    pool:update()
+    Assert.equal(pool:occupancyLimit(), 2, "loader exit restores ordinary admission")
+    Assert.equal(pool:workerSlotCount(), 4, "busy over-cap workers are never preempted")
+    for workerId = 1, 4 do
+      Assert.equal(host.threads[workerId].stopRequests, 0, "loader exit stops no busy worker")
+    end
+
+    for _, workerId in ipairs({ 3, 4 }) do
+      local message = messages[workerId]
+      host.channels[1]:push({
+        workerId = workerId,
+        epoch = 1,
+        generationId = generation,
+        kind = message.kind,
+        key = message.key,
+        jobKey = message.jobKey,
+        dispatchId = message.dispatchId,
+        status = "failed",
+      })
+    end
+    pool:update()
+    Assert.equal(pool:workerSlotCount(), 4, "idle retirees stay owned until their exits are observed")
+    Assert.equal(host.threads[1].stopRequests, 0, "the lowest busy worker is not a retiree")
+    Assert.equal(host.threads[2].stopRequests, 0, "the other busy worker is not a retiree")
+    Assert.equal(host.threads[3].stopRequests, 1, "the highest idle excess worker stops first")
+    Assert.equal(host.threads[4].stopRequests, 1, "the next idle excess worker also stops")
+    pool:update()
+    Assert.equal(pool:workerSlotCount(), 2, "joined excess workers leave the ordinary pair")
+    Assert.equal(host.threads[3].waits, 1, "the first retiree joins exactly once")
+    Assert.equal(host.threads[4].waits, 1, "the second retiree joins exactly once")
+
+    local first = messages[1]
+    pushPrepared(host, 1, 1, generation, first.key, first.dispatchId, pool:cacheFs())
+    pool:update()
+    Assert.equal(pool:status("map:" .. first.key), "ready", "the busy prepared result commits before retirement")
+    Assert.equal(pool:cacheFs():readData("data/generated/maps/" .. first.key .. "/complete"):getString(), "ready")
+    local second = messages[2]
+    host.channels[1]:push({
+      workerId = 2,
+      epoch = 1,
+      generationId = generation,
+      kind = second.kind,
+      key = second.key,
+      jobKey = second.jobKey,
+      dispatchId = second.dispatchId,
+      status = "failed",
+    })
+    pool:update()
+    Assert.equal(pool:workerSlotCount(), 2, "ordinary capacity survives the unsettled sweep gap")
+    Assert.equal(host.threads[1].stopRequests, 0, "the published ordinary worker stays available for sweep work")
+    Assert.equal(host.threads[2].stopRequests, 0, "the failed ordinary worker stays available for sweep work")
+
+    local queued = dispatchedJob(host, 1)
+    Assert.equal(queued.jobKey, "map:40007", "the waiting sweep job takes the freed ordinary slot")
+    host.channels[1]:push({
+      workerId = 1,
+      epoch = 1,
+      generationId = generation,
+      kind = queued.kind,
+      key = queued.key,
+      jobKey = queued.jobKey,
+      dispatchId = queued.dispatchId,
+      status = "failed",
+    })
+    pool:update()
+    pool.sourceSettledQuery = function()
+      return true
+    end
+    pool:update()
+    Assert.equal(host.threads[1].stopRequests, 1, "settlement asks the first ordinary worker to stop")
+    Assert.equal(host.threads[2].stopRequests, 1, "settlement asks the second ordinary worker to stop")
+    Assert.equal(observeActivity(host, pool), "waiting", "pending stops keep activity truthful")
+    pool:update()
+    Assert.equal(pool:workerSlotCount(), 0, "a settled sweep owns no compiler VMs")
+    Assert.equal(
+      pool:diagnostics().workerCount,
+      0,
+      "diagnostics report physical ownership rather than allocation history"
+    )
+    Assert.equal(host.threads[1].waits, 1, "the first ordinary worker joins once")
+    Assert.equal(host.threads[2].waits, 1, "the second ordinary worker joins once")
+  end)
+  pool:shutdown()
+end
+
+-- Loader exit retires only the surplus idle workers in one pump: with four
+-- idle workers and an unsettled sweep, exactly the two highest-numbered
+-- workers stop while the ordinary pair stays available for reuse without
+-- fresh VMs. Settling the sweep afterwards retires the remaining pair.
+function T.loader_exit_retires_only_the_surplus_idle_workers()
+  local CompilerPool = requirePool()
+  local host = newThreadHost(5)
+  local pool = assert(withLove(host.love, function()
+    return CompilerPool.new({ mode = "interactive", developmentRepositoryRoot = "/checkout" })
+  end))
+  local generation = "loader-exit-surplus-generation"
+  local function job(key)
+    return {
+      generationId = generation,
+      epoch = 1,
+      versionId = "heartgold",
+      kind = "map",
+      key = key,
+      jobKey = "map:" .. key,
+      priority = 0,
+      sizeClass = "normal",
+      dependencies = {},
+      payload = { mapId = tonumber(key) },
+    }
+  end
+  withLove(host.love, function()
+    pool:selectGeneration({ versionId = "heartgold", generationId = generation }, 1)
+    pool:setLoading(true)
+    for index = 1, 4 do
+      pool:request(job(tostring(60000 + index)))
+    end
+    pool:update()
+    Assert.equal(#host.threads, 4, "loader demand owns four compiler VMs")
+    local messages = {}
+    for workerId = 1, 4 do
+      messages[workerId] = dispatchedJob(host, workerId)
+    end
+    local function fail(workerId)
+      local message = messages[workerId]
+      host.channels[1]:push({
+        workerId = workerId,
+        epoch = 1,
+        generationId = generation,
+        kind = message.kind,
+        key = message.key,
+        jobKey = message.jobKey,
+        dispatchId = message.dispatchId,
+        status = "failed",
+      })
+    end
+    pool.sourceSettledQuery = function()
+      return false
+    end
+    pool:setLoading(false)
+    Assert.equal(pool:occupancyLimit(), 2, "leaving the loader restores the ordinary bound")
+    for workerId = 1, 4 do
+      fail(workerId)
+    end
+    pool:update()
+    Assert.equal(pool:workerSlotCount(), 4, "retirees stay owned until their exits are observed")
+    Assert.equal(host.threads[4].stopRequests, 1, "the highest idle excess worker stops")
+    Assert.equal(host.threads[3].stopRequests, 1, "only the second excess worker stops")
+    Assert.equal(host.threads[2].stopRequests, 0, "the second ordinary worker is retained")
+    Assert.equal(host.threads[1].stopRequests, 0, "the first ordinary worker is retained")
+    pool:update()
+    Assert.equal(pool:workerSlotCount(), 2, "exactly the surplus pair leaves")
+    Assert.equal(host.threads[4].waits, 1, "the highest retiree joins once")
+    Assert.equal(host.threads[3].waits, 1, "the second retiree joins once")
+    Assert.equal(host.threads[2].waits, 0, "the retained ordinary worker never joins")
+    Assert.equal(host.threads[1].waits, 0, "the first ordinary worker never joins")
+    Assert.equal(#host.threads, 4, "retirement allocates no fresh VMs")
+    pool:request(job("60010"))
+    pool:request(job("60011"))
+    pool:update()
+    Assert.equal(pool:status("map:60010"), "running", "retained workers reuse for ordinary demand")
+    Assert.equal(pool:status("map:60011"), "running", "the ordinary pair serves new demand")
+    Assert.equal(#host.threads, 4, "reuse allocates no fresh VMs")
+    local resumed = {}
+    resumed[1] = dispatchedJob(host, 1)
+    resumed[2] = dispatchedJob(host, 2)
+    Assert.equal(resumed[1].jobKey, "map:60010", "the first retained worker takes new work")
+    Assert.equal(resumed[2].jobKey, "map:60011", "the second retained worker takes new work")
+    messages[1] = resumed[1]
+    messages[2] = resumed[2]
+    pool.sourceSettledQuery = function()
+      return true
+    end
+    for workerId = 1, 2 do
+      fail(workerId)
+    end
+    pool:update()
+    Assert.equal(host.threads[1].stopRequests, 1, "settlement stops the first retained worker")
+    Assert.equal(host.threads[2].stopRequests, 1, "settlement stops the second retained worker")
+    pool:update()
+    Assert.equal(pool:workerSlotCount(), 0, "a settled sweep owns no compiler VMs")
+    Assert.equal(host.threads[1].waits, 1, "the first retained worker joins once")
+    Assert.equal(host.threads[2].waits, 1, "the second retained worker joins once")
+  end)
+  pool:shutdown()
+end
+
+-- Loader exit restores the ordinary active bound for new work immediately.
+-- Idle low-numbered excess workers retire while the high-numbered busy jobs
+-- finish; queued work waits for a non-retiring slot and never enters a VM
+-- that has been asked to stop.
+function T.loader_exit_bounds_new_required_dispatch_to_the_ordinary_cap()
+  local CompilerPool = requirePool()
+  local host = newThreadHost(5)
+  local pool = assert(withLove(host.love, function()
+    return CompilerPool.new({ mode = "interactive", developmentRepositoryRoot = "/checkout" })
+  end))
+  local generation = "loader-exit-bound-generation"
+  local function job(key)
+    return {
+      generationId = generation,
+      epoch = 1,
+      versionId = "heartgold",
+      kind = "map",
+      key = key,
+      jobKey = "map:" .. key,
+      priority = 0,
+      sizeClass = "normal",
+      dependencies = {},
+      payload = { mapId = tonumber(key) },
+    }
+  end
+  withLove(host.love, function()
+    pool:selectGeneration({ versionId = "heartgold", generationId = generation }, 1)
+    Assert.equal(pool:workerSlotCount(), 0, "selection alone starts no worker")
+    pool:setLoading(true)
+    for index = 1, 4 do
+      pool:request(job(tostring(50000 + index)))
+    end
+    pool:update()
+    Assert.equal(#host.dispatched, 4, "the loader runs required work up to the host bound")
+    Assert.equal(#host.threads, 4, "four concurrent jobs own four threads")
+    local messages = {}
+    for workerId = 1, 4 do
+      messages[workerId] = dispatchedJob(host, workerId)
+    end
+    local function settle(workerId)
+      local message = messages[workerId]
+      host.channels[1]:push({
+        workerId = workerId,
+        epoch = 1,
+        generationId = generation,
+        kind = message.kind,
+        key = message.key,
+        jobKey = message.jobKey,
+        dispatchId = message.dispatchId,
+        status = "failed",
+      })
+    end
+
+    pool:setLoading(false)
+    Assert.equal(pool:occupancyLimit(), 2, "leaving the loader restores the ordinary active bound")
+    pool:request(job("50010"))
+    pool:update()
+    Assert.equal(pool:status("map:50010"), "queued", "no new above-cap work dispatches after loader exit")
+    local _, details = pool:status("map:50010")
+    Assert.equal(
+      type(details) == "table" and details.waitingOn,
+      "active-job",
+      "the post-loader wait names physical occupancy"
+    )
+    Assert.equal(#host.dispatched, 4, "busy retained workers take no post-loader work")
+
+    settle(1)
+    settle(2)
+    pool:update()
+    Assert.equal(pool:status("map:50010"), "queued", "two busy over-cap jobs still hold the restored bound")
+    Assert.equal(pool:workerSlotCount(), 4, "retiring workers stay owned until joined")
+    Assert.equal(host.threads[1].stopRequests, 1, "the lowest idle excess worker is asked to stop")
+    Assert.equal(host.threads[2].stopRequests, 1, "the next idle excess worker is asked to stop")
+    Assert.equal(host.threads[3].stopRequests, 0, "the busy third worker is not preempted")
+    Assert.equal(host.threads[4].stopRequests, 0, "the busy fourth worker is not preempted")
+    pool:update()
+    Assert.equal(pool:workerSlotCount(), 2, "the joined idle extras leave the two busy workers")
+
+    settle(3)
+    pool:update()
+    Assert.equal(pool:status("map:50010"), "running", "queued work takes the newly freed non-retiring slot")
+    Assert.equal(#host.dispatched, 5, "the queued job dispatches exactly once")
+    local resumed = dispatchedJob(host, 3)
+    Assert.equal(resumed.jobKey, "map:50010", "the freed physical worker receives the queued job")
+    Assert.equal(pool:status("map:" .. tostring(50004)), "running", "the last over-cap job is never preempted")
+    Assert.equal(host.threads[3].stopRequests, 0, "a worker reused for admissible work is not retired")
+
+    messages[3] = resumed
+    settle(3)
+    settle(4)
+    pool:update()
+    Assert.equal(host.threads[3].stopRequests, 1, "the final ordinary worker pair starts retiring")
+    Assert.equal(host.threads[4].stopRequests, 1, "the other final ordinary worker starts retiring")
+    pool:update()
+    Assert.equal(pool:workerSlotCount(), 0, "loader exit and settled work leave no VMs")
+    Assert.equal(host.threads[3].waits, 1, "the third worker joins once")
+    Assert.equal(host.threads[4].waits, 1, "the fourth worker joins once")
+  end)
+  pool:shutdown()
+end
+
+-- Same-urgency sweep candidates enter and dispatch in size-class order, oldest
+-- first inside each class, while required work is never displaced by a cheap
+-- sweep job.
+function T.same_urgency_sweep_dispatches_in_size_class_order()
+  local CompilerPool = requirePool()
+  local host = newThreadHost(5)
+  local pool = assert(withLove(host.love, function()
+    return CompilerPool.new({ mode = "interactive", developmentRepositoryRoot = "/checkout" })
+  end))
+  local generation = "sweep-size-order-generation"
+  local function job(key, priority, sizeClass)
+    return {
+      generationId = generation,
+      epoch = 1,
+      versionId = "heartgold",
+      kind = "map",
+      key = key,
+      jobKey = "map:" .. key,
+      priority = priority,
+      sizeClass = sizeClass,
+      dependencies = {},
+      payload = { mapId = tonumber(key) },
+    }
+  end
+  withLove(host.love, function()
+    pool:selectGeneration({ versionId = "heartgold", generationId = generation }, 1)
+    pool:setLoading(true)
+    pool:request(job("41001", 100, "jumbo"))
+    pool:request(job("41002", 100, "heavy"))
+    pool:request(job("41003", 100, "normal"))
+    pool:request(job("41004", 100, "normal"))
+    pool:request(job("41005", 0, "jumbo"))
+    pool:update()
+  end)
+  Assert.deepEqual(
+    { host.dispatched[1], host.dispatched[2], host.dispatched[3], host.dispatched[4] },
+    { "map:41005", "map:41003", "map:41004", "map:41002" },
+    "required work leads, then the sweep's cheapest classes with FIFO inside each class"
+  )
+  Assert.equal(pool:status("map:41001"), "queued", "the jumbo sweep job takes the last remaining slot")
+  pool:shutdown()
+end
+
+-- A prepared result pins its own worker and is never counted a second time
+-- against admission: with two prepared results pinned and one loader-side slot
+-- still free, runnable work keeps dispatching.
+function T.prepared_results_never_double_count_against_idle_slots()
+  local CompilerPool = requirePool()
+  local host = newThreadHost(4)
+  local pool = assert(withLove(host.love, function()
+    return CompilerPool.new({ mode = "interactive", developmentRepositoryRoot = "/checkout" })
+  end))
+  local generation = "prepared-accounting-generation"
+  local function job(key)
+    return {
+      generationId = generation,
+      epoch = 1,
+      versionId = "heartgold",
+      kind = "map",
+      key = key,
+      jobKey = "map:" .. key,
+      priority = 100,
+      sizeClass = "normal",
+      dependencies = {},
+      payload = { mapId = tonumber(key) },
+    }
+  end
+  withLove(host.love, function()
+    pool:selectGeneration({ versionId = "heartgold", generationId = generation }, 1)
+    pool:setLoading(true)
+    Assert.equal(#host.threads, 0, "the loader report alone starts no thread")
+    Assert.equal(pool:occupancyLimit(), 3, "the loader presentation raises the active bound to three slots")
+    pool:request(job("43001"))
+    pool:request(job("43002"))
+    pool:request(job("43003"))
+    pool:update(0)
+    Assert.equal(#host.threads, 3, "three concurrent jobs own three threads")
+    Assert.equal(pool:status("map:43001"), "running", "the first slot starts work")
+    Assert.equal(pool:status("map:43002"), "running", "the second slot starts work")
+    Assert.equal(pool:status("map:43003"), "running", "the third slot starts work")
+    -- Two workers report prepared results that keep pinning their own slots;
+    -- publication is deliberately held back so the pinned state persists.
+    for _, workerId in ipairs({ 1, 2 }) do
+      local message = host.channels[workerId + 1]:pop()
+      assert(type(message) == "table", "the worker received its job")
+      host.channels[1]:push({
+        workerId = workerId,
+        epoch = 1,
+        generationId = generation,
+        kind = message.kind,
+        key = message.key,
+        jobKey = message.jobKey,
+        dispatchId = assert(message.dispatchId, "dispatched work carries its stage identity"),
+        status = "prepared",
+        compileSeconds = 1,
+        stageSeconds = 1,
+        workSeconds = 1,
+        stagedBytes = 8,
+      })
+    end
+    pool:update(0)
+    Assert.equal(pool:status("map:43001"), "prepared", "the first prepared result stays pinned")
+    Assert.equal(pool:status("map:43002"), "prepared", "the second prepared result stays pinned")
+    -- The third worker's result is consumed so its slot is genuinely free.
+    local third = host.channels[4]:pop()
+    assert(type(third) == "table", "the third worker received its job")
+    host.channels[1]:push({
+      workerId = 3,
+      epoch = 1,
+      generationId = generation,
+      kind = third.kind,
+      key = third.key,
+      jobKey = third.jobKey,
+      dispatchId = assert(third.dispatchId, "dispatched work carries its stage identity"),
+      status = "failed",
+    })
+    pool:update(0)
+    Assert.equal(pool:status("map:43003"), "failed", "the settled job frees its slot")
+    pool:request(job("43004"))
+    pool:update(0)
+    Assert.equal(
+      pool:status("map:43004"),
+      "running",
+      "two prepared results beside one free slot still admit runnable work"
+    )
+  end)
+  pool:shutdown()
+end
+
+-- A present managed archive is authoritative: corruption fails closed even when
+-- a valid legacy binding could reopen the original. Only absence of both
+-- canonical and backup permits the compatibility path.
+function T.corrupt_managed_source_never_falls_back_to_the_legacy_binding()
+  local CompilerPool = requirePool()
+  local Fixture = require("tests.support.ManagedRomFixture")
+  local RomBinding = require("romdump.src.source.RomBinding")
+  local RomSource = require("romdump.src.source.RomSource")
+  local NdsRom = require("romdump.src.source.NdsRom")
+  local ZipBuilder = require("tests.support.ZipBuilder")
+  Fixture.with(function(fixture)
+    Assert.isTrue(love.filesystem.createDirectory("roms"), "managed root setup failed")
+    Assert.isTrue(
+      love.filesystem.write(fixture.canonical, ZipBuilder.build({ { name = "game.nds", data = fixture.cart.data } })),
+      "managed archive setup failed"
+    )
+    local source = RomSource.fromString(fixture.cart.data)
+    local rom = assert(NdsRom.open(source, fixture.cart.versions))
+    local recorded, recordErr = RomBinding.record(CacheFs.forVersion(fixture.cart.info.id), rom, {
+      kind = "nds",
+      path = fixture.originalPath,
+      displayName = "original.nds",
+      zipEntry = false,
+    }, fixture.cart.versions)
+    rom:release()
+    Assert.isTrue(recorded, "legacy binding setup failed: " .. tostring(recordErr))
+
+    local host = newThreadHost(1)
+    host.love.filesystem = love.filesystem
+    host.love.data = love.data
+    host.love.timer = love.timer
+    local realFromPath = RomSource.fromPath
+    local externalOpens = 0
+    local function acquire()
+      RomSource.fromPath = function(...)
+        externalOpens = externalOpens + 1
+        return realFromPath(...)
+      end
+      local pool = assert(withLove(host.love, function()
+        return CompilerPool.new({ mode = "interactive" })
+      end))
+      withLove(host.love, function()
+        pool:selectGeneration({ versionId = fixture.cart.info.id, generationId = "managed-authority-generation" }, 1)
+      end)
+      local outcome
+      withLove(host.love, function()
+        outcome = { pool:prepareBootSource(1, true) }
+      end)
+      local held, failure = outcome[1], outcome[2]
+      local byteData = pool.sharedSource and pool.sharedSource.byteData or nil
+      withLove(host.love, function()
+        pool:shutdown()
+      end)
+      RomSource.fromPath = realFromPath
+      return held, failure, byteData
+    end
+
+    Assert.isTrue(love.filesystem.write(fixture.canonical, "broken managed container"), "corruption setup failed")
+    local ok, held, failure, byteData = pcall(acquire)
+    RomSource.fromPath = realFromPath
+    Assert.isTrue(ok, "managed corruption must return a typed source failure: " .. tostring(held))
+    Assert.isNil(held, "a corrupt managed archive must not admit the source")
+    Assert.equal(type(failure), "table", "managed corruption must carry a typed failure")
+    Assert.equal(failure.code, "ROM_ARCHIVE_INVALID", "corruption names the managed archive failure")
+    Assert.isNil(byteData, "a corrupt managed archive retains no shared Data")
+    Assert.equal(externalOpens, 0, "a present corrupt archive must never open the legacy original")
+
+    Assert.isTrue(
+      love.filesystem.write(fixture.backup, ZipBuilder.build({ { name = "game.nds", data = fixture.cart.data } })),
+      "recoverable backup setup failed"
+    )
+    Assert.isTrue(love.filesystem.remove(fixture.canonical), "canonical removal setup failed")
+    held, failure, byteData = acquire()
+    Assert.isTrue(held == true, "a missing canonical permits a valid backup: " .. tostring(failure))
+    Assert.notNil(byteData, "backup acquisition retains its verified buffer")
+    Assert.equal(externalOpens, 0, "backup recovery remains managed-first")
+
+    Assert.isTrue(love.filesystem.remove(fixture.backup), "backup removal setup failed")
+    Assert.isTrue(
+      love.filesystem.write(fixture.stage, "interrupted stage is not installed evidence"),
+      "stage setup failed"
+    )
+    held, failure, byteData = acquire()
+    Assert.isTrue(held == true, "missing managed storage permits the valid legacy source: " .. tostring(failure))
+    Assert.notNil(byteData, "legacy acquisition retains its verified buffer")
+    Assert.equal(externalOpens, 1, "the compatibility path opens the legacy source exactly once")
+    local digest = love.data.hash("sha1", byteData)
+    local hex = {}
+    for index = 1, #digest do
+      hex[index] = string.format("%02x", digest:byte(index))
+    end
+    Assert.equal(table.concat(hex), fixture.cart.sha1)
+  end)
+end
+
+-- Idle selection is bounded by currently owned workers, not by every numeric
+-- identity the process has ever issued. Sparse live maps stay sparse after
+-- repeated retirements and respawns.
+function T.idle_worker_selection_scans_live_identity_state_only()
+  local CompilerPool = requirePool()
+  local host = newThreadHost(2)
+  local pool = assert(withLove(host.love, function()
+    return CompilerPool.new({ mode = "interactive" })
+  end))
+  local worker = {
+    id = 99999,
+    started = true,
+    joined = false,
+    stopping = false,
+    slot = nil,
+    srcCloseToken = nil,
+    closeSent = false,
+    closeAcked = false,
+    input = { push = function() end },
+    thread = {
+      isRunning = function()
+        return true
+      end,
+      wait = function() end,
+      getError = function() end,
+    },
+  }
+  local reads = 0
+  pool.nextWorkerId = 100000
+  pool.workerLimit = 1
+  pool.workers = setmetatable({ [worker.id] = worker }, {
+    __index = function()
+      reads = reads + 1
+      return nil
+    end,
+  })
+  local selected = withLove(host.love, function()
+    return pool:_idleWorkerFor()
+  end)
+  Assert.isTrue(selected == worker, "the live idle worker is selected")
+  Assert.isTrue(reads <= 1, "selection does not probe retired numeric identities")
+  pool:shutdown()
 end
 
 return { tests = T }

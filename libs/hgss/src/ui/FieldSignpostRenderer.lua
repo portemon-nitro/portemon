@@ -26,6 +26,7 @@
 -- touched. The runtime-validated manifest is injected explicitly; this
 -- renderer never reloads it from the cache.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Errors = require("libs.errors.src.Errors")
 local FieldErrors = require("libs.hgss.src.field.FieldErrors")
 local FieldSignpostTheme = require("libs.hgss.src.ui.FieldSignpostTheme")
@@ -79,8 +80,8 @@ FieldSignpostRenderer.__index = FieldSignpostRenderer
 -- the runtime loaded once (FieldRuntime.uiManifest); opts.text: the shared
 -- FieldTextRenderer (FieldState owns exactly one); opts.graphics: injectable
 -- LÖVE graphics namespace so tests can record draw calls (LÖVE itself
--- remains an allowed presentation-layer dependency: the PNG bytes still
--- enter through love.filesystem.newFileData); opts.windowStyles: the
+-- remains an allowed presentation-layer dependency: the G4IM bytes still
+-- enter through the shared raster adapter); opts.windowStyles: the
 -- per-runtime window style catalogue the controller's styleId resolves in.
 
 -- Signpost art samples point-filtered and clamped, matching the direct
@@ -219,9 +220,9 @@ function FieldSignpostRenderer.new(opts)
     return self
   end
   local ok, err = pcall(function()
-    self._tilesImage = graphics.newImage(love.filesystem.newFileData(assert(tilesData), tilesPath))
+    self._tilesImage = ImageDerivative.imageFromBytes(assert(tilesData), tilesPath, graphics)
     self._tilesImage:setFilter("nearest", "nearest")
-    self._wayfindingImage = graphics.newImage(love.filesystem.newFileData(assert(wayfindingData), wayfindingPath))
+    self._wayfindingImage = ImageDerivative.imageFromBytes(assert(wayfindingData), wayfindingPath, graphics)
     self._wayfindingImage:setFilter("nearest", "nearest")
   end)
   if not ok then

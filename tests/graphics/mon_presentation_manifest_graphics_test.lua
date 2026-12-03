@@ -2,8 +2,9 @@
 -- production ROM class address correct rendered pixels through the existing
 -- field-actor visual contract. No separate follower draw path is introduced.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
-local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local GameVersion = require("romdump.src.source.GameVersion")
 local GraphicsSmoke = require("tests.support.GraphicsSmoke")
 local RomImporter = require("romdump.src.source.RomImporter")
@@ -11,7 +12,7 @@ local RomImporter = require("romdump.src.source.RomImporter")
 local function pageData(cache, manifest, pageId, label)
   local page = assert(manifest.pages[pageId], label .. " page " .. pageId .. " must be declared")
   local imageBytes = assert(cache:read(page.image), label .. " page image must be present: " .. page.image)
-  return love.image.newImageData(love.filesystem.newFileData(imageBytes, page.image))
+  return ImageDerivative.imageDataFromBytes(imageBytes, page.image)
 end
 
 local function opaquePixelCount(data, x, y, width, height)
@@ -84,7 +85,7 @@ local function starter_portraits_follow_source_row_layout(_, context)
 
   for _, versionId in ipairs(GameVersion.ORDER) do
     if RomImporter.isReady(versionId) then
-      local cache = CacheFs.forVersion(versionId)
+      local cache = GeneratedCacheFixture.reader(versionId)
       local portraits =
         assert(cache:loadLua(MonCache.portraitManifestPath()), versionId .. " portrait manifest must load")
       local romFs, romSource = assert(RomSourcePath.openReader(versionId))
@@ -165,7 +166,7 @@ local function representative_selections_address_rendered_pixels(_, context)
   local FieldActorCache = require("libs.assets.src.field.FieldActorCache")
   for _, versionId in ipairs(GameVersion.ORDER) do
     if RomImporter.isReady(versionId) then
-      local cache = CacheFs.forVersion(versionId)
+      local cache = GeneratedCacheFixture.reader(versionId)
       local icons = assert(cache:loadLua(MonCache.iconManifestPath()), versionId .. " icon manifest must load")
       local portraits =
         assert(cache:loadLua(MonCache.portraitManifestPath()), versionId .. " portrait manifest must load")

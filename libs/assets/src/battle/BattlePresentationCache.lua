@@ -19,8 +19,21 @@ local Contract = require("libs.assets.src.DerivedAssetContract")
 local BattlePresentationSchema = require("libs.assets.src.battle.BattlePresentationSchema")
 local MonAssetSchema = require("libs.assets.src.MonAssetSchema")
 local MonCache = require("libs.assets.src.MonCache")
-local PngWriter = require("libs.assets.src.PngWriter")
+local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 local Validate = require("libs.assets.src.Validate")
+
+local function rasterDimensions(bytes)
+  if type(bytes) ~= "string" then
+    return nil, nil
+  end
+  local ok, raster = pcall(RasterImageFormat.read, bytes, function()
+    return ""
+  end)
+  if not ok or raster == nil then
+    return nil, nil
+  end
+  return raster.width, raster.height
+end
 
 BattlePresentationCache.MANIFEST_SCHEMA = Contract.battlePresentation.schema
 BattlePresentationCache.SCENE_SCHEMA = Contract.battlePresentation.sceneSchema
@@ -106,7 +119,7 @@ BattlePresentationCache.TIMES = { "day", "evening", "night" }
 ---@field id integer texture id the set's emitters, children, and texture animations name
 ---@field width integer
 ---@field height integer
----@field image string cache-relative staged RGBA PNG path
+---@field image string cache-relative staged G4IM path
 
 ---@class BattlePresentationCache.EncounterParticleSet
 ---@field startTick integer encounter animation tick the set starts on
@@ -122,7 +135,7 @@ BattlePresentationCache.TIMES = { "day", "evening", "night" }
 ---@field textures BattlePresentationCache.EncounterParticleTexture[] staged texture metadata
 
 ---@class BattlePresentationCache.EvolutionGraphicsImage
----@field image string cache-relative staged 256×192 PNG
+---@field image string cache-relative staged 256×192 G4IM raster
 ---@field width integer
 ---@field height integer
 
@@ -133,13 +146,14 @@ BattlePresentationCache.TIMES = { "day", "evening", "night" }
 ---@field menuTextPalette { colors: table[] } source palette bank for EvolutionScene menu text
 ---@field cursor { animations: { idle: { playMode: string, loopStartFrameIdx: integer, frames: { drawableKey: string, image: string, width: integer, height: integer, rasterOffset: { x: number, y: number }, durationTicks: integer, sourceFrame: integer, userAttr: integer }[] }, select: { playMode: string, loopStartFrameIdx: integer, frames: { drawableKey: string, image: string, width: integer, height: integer, rasterOffset: { x: number, y: number }, durationTicks: integer, sourceFrame: integer, userAttr: integer }[] } } } animated menu cursor sprite
 
--- The ball particles of one ball: its send-out sparkle and opening burst
--- (with the burst's capture-click emitter and its start tick after the ball
--- begins opening). Absent for balls whose source members use unsupported
--- draw kinds.
+-- The ball particles of one ball: its send-out sparkle, its opening burst,
+-- and the shared generic burst (with the burst's capture-click emitter and
+-- its start tick after the ball begins opening). Absent for balls whose
+-- source members use unsupported draw kinds.
 ---@class BattlePresentationCache.BallParticles
 ---@field seal BattlePresentationCache.BallParticleSet
 ---@field burst BattlePresentationCache.BallParticleSet
+---@field genericBurst BattlePresentationCache.BallParticleSet shared generic burst the recall mode-5 open plays
 ---@field clickEmitter integer burst emitter the capture click plays alone and the opening burst skips
 ---@field burstStartTick integer ticks after the ball starts opening until the burst emits
 
@@ -156,7 +170,7 @@ BattlePresentationCache.TIMES = { "day", "evening", "night" }
 
 ---@class BattlePresentationCache.TrainerPictureEntry
 ---@field drawableKey string
----@field image string cache-relative staged PNG path
+---@field image string cache-relative staged G4IM path
 ---@field width integer
 ---@field height integer
 ---@field rasterOffset { x: integer, y: integer }
@@ -228,7 +242,7 @@ end
 function BattlePresentationCache.globalImagePath(name)
   assert(type(name) == "string" and name ~= "", "global image name is required")
   assert(name:find("/", 1, true) == nil, "global image names stay flat: " .. name)
-  return ASSET_DIR .. "/" .. name .. ".png"
+  return ASSET_DIR .. "/" .. name .. ".g4im"
 end
 
 ---@param name string staged lower-screen image name without extension
@@ -295,13 +309,13 @@ end
 ---@param sceneKey string semantic scene key
 ---@return string cache-relative staged scene image path
 function BattlePresentationCache.sceneImagePath(sceneKey)
-  return ASSET_DIR .. "/scenes/" .. sceneStem(sceneKey) .. ".png"
+  return ASSET_DIR .. "/scenes/" .. sceneStem(sceneKey) .. ".g4im"
 end
 
 ---@param sceneKey string semantic scene key
 ---@return string cache-relative staged unbaked intro BG3 image path
 function BattlePresentationCache.sceneIntroImagePath(sceneKey)
-  return ASSET_DIR .. "/scenes/" .. sceneStem(sceneKey) .. "-intro.png"
+  return ASSET_DIR .. "/scenes/" .. sceneStem(sceneKey) .. "-intro.g4im"
 end
 
 ---@param sceneKey string semantic scene key
@@ -309,7 +323,7 @@ end
 ---@return string cache-relative staged terrain OBJ image path
 function BattlePresentationCache.sceneTerrainSpritePath(sceneKey, side)
   assert(side == "player" or side == "foe", "terrain sprite side is player or foe")
-  return ASSET_DIR .. "/scenes/" .. sceneStem(sceneKey) .. "-terrain-" .. side .. ".png"
+  return ASSET_DIR .. "/scenes/" .. sceneStem(sceneKey) .. "-terrain-" .. side .. ".g4im"
 end
 
 ---@param sceneKey string semantic scene key
@@ -327,17 +341,17 @@ function BattlePresentationCache.scenePaletteSourcePath(sceneKey)
 end
 
 ---@param itemKey string semantic ball key
----@param kind "seal"|"burst" ball particle set
+---@param kind "seal"|"burst"|"genericBurst" ball particle set
 ---@param textureId integer texture id within the set
 ---@return string cache-relative staged ball particle texture image path
 function BattlePresentationCache.ballParticleTexturePath(itemKey, kind, textureId)
   assert(type(itemKey) == "string" and itemKey:match("^[A-Z][A-Z0-9_]*$"), "ball particle textures name a ball key")
-  assert(kind == "seal" or kind == "burst", "ball particle sets are seal or burst")
+  assert(kind == "seal" or kind == "burst" or kind == "genericBurst", "ball particle sets are seal, burst, or generic")
   assert(
     type(textureId) == "number" and textureId % 1 == 0 and textureId >= 0,
     "particle texture ids are non-negative integers"
   )
-  return ASSET_DIR .. "/battle-ball-particles-" .. itemKey:lower() .. "-" .. kind .. "-" .. textureId .. ".png"
+  return ASSET_DIR .. "/battle-ball-particles-" .. itemKey:lower() .. "-" .. kind .. "-" .. textureId .. ".g4im"
 end
 
 ---@param sceneKey string semantic scene key
@@ -350,36 +364,36 @@ function BattlePresentationCache.sceneParticleTexturePath(sceneKey, setIndex, te
     type(textureId) == "number" and textureId % 1 == 0 and textureId >= 0,
     "particle texture ids are non-negative integers"
   )
-  return ASSET_DIR .. "/scenes/" .. sceneStem(sceneKey) .. "-particles-" .. setIndex .. "-" .. textureId .. ".png"
+  return ASSET_DIR .. "/scenes/" .. sceneStem(sceneKey) .. "-particles-" .. setIndex .. "-" .. textureId .. ".g4im"
 end
 
 ---@param textureId integer source texture id
----@return string cache-relative evolution particle texture PNG path
+---@return string cache-relative evolution particle texture G4IM path
 function BattlePresentationCache.evolutionParticleTexturePath(textureId)
   assert(
     type(textureId) == "number" and textureId % 1 == 0 and textureId >= 0,
     "evolution particle texture ids are non-negative integers"
   )
-  return ASSET_DIR .. "/evolution-particles-" .. textureId .. ".png"
+  return ASSET_DIR .. "/evolution-particles-" .. textureId .. ".g4im"
 end
 
 ---@param layer "main"|"sub"|"menu" visible evolution screen layer
----@return string cache-relative staged EvolutionScene background PNG path
+---@return string cache-relative staged EvolutionScene background G4IM path
 function BattlePresentationCache.evolutionGraphicsPath(layer)
   assert(layer == "main" or layer == "sub" or layer == "menu", "evolution graphics name a retail screen layer")
-  return ASSET_DIR .. "/evolution-" .. layer .. ".png"
+  return ASSET_DIR .. "/evolution-" .. layer .. ".g4im"
 end
 
 ---@param animationRole "idle"|"select" semantic cursor animation role
 ---@param sourceFrame integer zero-based source animation frame index
----@return string cache-relative staged EvolutionScene cursor frame PNG path
+---@return string cache-relative staged EvolutionScene cursor frame G4IM path
 function BattlePresentationCache.evolutionCursorFramePath(animationRole, sourceFrame)
   assert(animationRole == "idle" or animationRole == "select", "evolution cursor names a supported animation role")
   assert(
     type(sourceFrame) == "number" and sourceFrame % 1 == 0 and sourceFrame >= 0,
     "evolution cursor frames are zero-based non-negative integers"
   )
-  return ASSET_DIR .. "/evolution-cursor-" .. animationRole .. "-" .. sourceFrame .. ".png"
+  return ASSET_DIR .. "/evolution-cursor-" .. animationRole .. "-" .. sourceFrame .. ".g4im"
 end
 
 ---@param sceneKey string semantic scene key
@@ -671,7 +685,7 @@ function BattlePresentationCache.isEvolutionParticlesReady(cacheFs, expectedMark
     if type(bytes) ~= "string" then
       return false
     end
-    local width, height = PngWriter.completeDimensions(bytes)
+    local width, height = rasterDimensions(bytes)
     if width ~= texture.width or height ~= texture.height then
       return false
     end
@@ -701,7 +715,7 @@ function BattlePresentationCache.isEvolutionGraphicsReady(cacheFs, expectedMarke
     if type(bytes) ~= "string" then
       return false
     end
-    local width, height = PngWriter.completeDimensions(bytes)
+    local width, height = rasterDimensions(bytes)
     if width ~= image.width or height ~= image.height then
       return false
     end
@@ -852,19 +866,19 @@ end
 
 local function hasSceneImageClosure(cacheFs, record)
   local intro = record.introLayer
-  local width, height = PngWriter.completeDimensions(cacheFs:read(intro.image))
+  local width, height = rasterDimensions(cacheFs:read(intro.image))
   if width ~= intro.width or height ~= intro.height then
     return false
   end
   for _, sprite in pairs(record.terrainSprites) do
-    width, height = PngWriter.completeDimensions(cacheFs:read(sprite.image))
+    width, height = rasterDimensions(cacheFs:read(sprite.image))
     if width ~= sprite.width or height ~= sprite.height then
       return false
     end
   end
   for _, set in ipairs(record.encounterParticles) do
     for _, texture in ipairs(set.textures) do
-      width, height = PngWriter.completeDimensions(cacheFs:read(texture.image))
+      width, height = rasterDimensions(cacheFs:read(texture.image))
       if width ~= texture.width or height ~= texture.height then
         return false
       end
@@ -951,7 +965,7 @@ local function hasTrainerPictureImageClosure(cacheFs, record)
       end
       if seen[frame.image] == nil then
         seen[frame.image] = true
-        local width, height = PngWriter.completeDimensions(cacheFs:read(frame.image))
+        local width, height = rasterDimensions(cacheFs:read(frame.image))
         if width == nil or height == nil then
           return false
         end
@@ -980,7 +994,7 @@ local function hasBallImageClosure(cacheFs, record)
           return false
         end
       end
-      local width, height = PngWriter.completeDimensions(cacheFs:read(frame.image))
+      local width, height = rasterDimensions(cacheFs:read(frame.image))
       if width ~= frame.width or height ~= frame.height then
         return false
       end
@@ -995,11 +1009,19 @@ local function hasBallImageClosure(cacheFs, record)
   end
   local particles = entry.particles
   if particles ~= nil then
-    for _, set in ipairs({ particles.seal, particles.burst }) do
-      for _, texture in ipairs(set.textures) do
-        local width, height = PngWriter.completeDimensions(cacheFs:read(texture.image))
-        if width ~= texture.width or height ~= texture.height then
-          return false
+    -- The recall mode-5 open needs the shared generic burst beside
+    -- the per-ball seal/burst: an older manifest lacking it cannot play
+    -- the current set.
+    if type(particles.genericBurst) ~= "table" then
+      return false
+    end
+    for _, set in ipairs({ particles.seal, particles.burst, particles.genericBurst }) do
+      if type(set) == "table" then
+        for _, texture in ipairs(set.textures) do
+          local width, height = rasterDimensions(cacheFs:read(texture.image))
+          if width ~= texture.width or height ~= texture.height then
+            return false
+          end
         end
       end
     end
@@ -1014,21 +1036,21 @@ local function hasEvolutionImageClosure(cacheFs, record)
   local graphics = record.graphics
   for _, layer in ipairs({ "main", "sub", "menu" }) do
     local image = graphics[layer]
-    local width, height = PngWriter.completeDimensions(cacheFs:read(image.image))
+    local width, height = rasterDimensions(cacheFs:read(image.image))
     if width ~= image.width or height ~= image.height then
       return false
     end
   end
   for _, animationRole in ipairs({ "idle", "select" }) do
     for _, frame in ipairs(graphics.cursor.animations[animationRole].frames) do
-      local width, height = PngWriter.completeDimensions(cacheFs:read(frame.image))
+      local width, height = rasterDimensions(cacheFs:read(frame.image))
       if width ~= frame.width or height ~= frame.height then
         return false
       end
     end
   end
   for _, texture in ipairs(record.particles.textures) do
-    local width, height = PngWriter.completeDimensions(cacheFs:read(texture.image))
+    local width, height = rasterDimensions(cacheFs:read(texture.image))
     if width ~= texture.width or height ~= texture.height then
       return false
     end
@@ -1179,7 +1201,7 @@ function BattlePresentationCache.isReady(cacheFs, demand)
       return false
     end
     local bytes = cacheFs:read(BattlePresentationCache.sceneImagePath(sceneKey))
-    local imageWidth, imageHeight = PngWriter.completeDimensions(bytes)
+    local imageWidth, imageHeight = rasterDimensions(bytes)
     if
       imageWidth ~= record.canvasWidth
       or imageHeight ~= record.canvasHeight
@@ -1304,7 +1326,7 @@ function BattlePresentationCache.isSceneReady(cacheFs, sceneKey, expectedMarker)
     return false
   end
   local bytes = cacheFs:read(BattlePresentationCache.sceneImagePath(sceneKey))
-  local imageWidth, imageHeight = PngWriter.completeDimensions(bytes)
+  local imageWidth, imageHeight = rasterDimensions(bytes)
   return imageWidth == record.canvasWidth
     and imageHeight == record.canvasHeight
     and hasSceneLayerClosure(cacheFs, record)

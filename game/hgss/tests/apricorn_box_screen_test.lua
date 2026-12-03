@@ -35,7 +35,7 @@ local function cursorStates()
       totalTicks = 1,
       frames = {
         {
-          image = ApricornBoxAssetCache.assetDir() .. "/cursor-" .. sequenceId .. ".png",
+          image = ApricornBoxAssetCache.assetDir() .. "/cursor-" .. sequenceId .. ".g4im",
           width = 12,
           height = 12,
           offsetX = 0,
@@ -64,7 +64,7 @@ local function manifest()
         totalTicks = 2,
         frames = {
           {
-            image = ApricornBoxAssetCache.assetDir() .. "/icon-" .. index .. ".png",
+            image = ApricornBoxAssetCache.assetDir() .. "/icon-" .. index .. ".g4im",
             width = 16,
             height = 16,
             offsetX = 0,
@@ -85,21 +85,21 @@ local function manifest()
   return {
     schema = ApricornBoxAssetCache.SCHEMA,
     upper = {
-      image = ApricornBoxAssetCache.assetDir() .. "/upper-background.png",
+      image = ApricornBoxAssetCache.assetDir() .. "/upper-background.g4im",
       width = 256,
       height = 192,
       offsetX = 0,
       offsetY = 0,
     },
     lower = {
-      image = ApricornBoxAssetCache.assetDir() .. "/lower-background.png",
+      image = ApricornBoxAssetCache.assetDir() .. "/lower-background.g4im",
       width = 256,
       height = 192,
       offsetX = 0,
       offsetY = 0,
     },
     actionMenu = {
-      image = ApricornBoxAssetCache.assetDir() .. "/action-menu-tiles.png",
+      image = ApricornBoxAssetCache.assetDir() .. "/action-menu-tiles.g4im",
       width = 216,
       height = 8,
       offsetX = 0,
@@ -151,7 +151,7 @@ local function manifest()
       messageWindowIndex = 4,
     },
     selectionCursor = {
-      image = ApricornBoxAssetCache.assetDir() .. "/selection-cursor.png",
+      image = ApricornBoxAssetCache.assetDir() .. "/selection-cursor.g4im",
       width = 12,
       height = 12,
       offsetX = 0,
@@ -376,11 +376,7 @@ function T.tests.kurt_quantity_exposes_the_panel_message_slot()
     screen:updateFixed({})
   end
   Assert.equal(screen:status().phase, "confirm")
-  Assert.equal(
-    screen:status().confirmationText,
-    "Give 1 Wht Apricorn?",
-    "a single Apricorn keeps the singular label"
-  )
+  Assert.equal(screen:status().confirmationText, "Give 1 Wht Apricorn?", "a single Apricorn keeps the singular label")
   screen:dispose()
 end
 

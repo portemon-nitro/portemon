@@ -29,10 +29,14 @@ end
 
 ---@alias FieldRenderer.CaptureLayers { world: GxRenderer.Canvas, objects: GxRenderer.Canvas?, objectCoverage: GxRenderer.Canvas? }
 
+---@alias FieldRenderer.TextInk { r: number, g: number, b: number, a: number? }
+
+---@alias FieldRenderer.TextPalette { foreground: FieldRenderer.TextInk, shadow: FieldRenderer.TextInk, background: FieldRenderer.TextInk }
+
 ---@class FieldRenderer.TransitionFrame
 ---@field blendAlpha number?
----@field wipe { rows: integer[][][] }?
----@field sprites {visible: boolean, imageHandle: unknown?, position: {x: number, y: number}, affine: {translateX: number, translateY: number, scaleX: number, scaleY: number, rotation: number}, matrix: number[]?, image: {origin: {x: number, y: number}}, tint: {r: number, g: number, b: number}?, opacity: number?}[] | nil
+---@field wipe { rows: integer[][][], gatesBackgroundOnly: boolean?, gatesFieldOnly: boolean? }? native scanline window; by default everything outside is black, gatesFieldOnly leaves sprites above the cover
+---@field sprites {visible: boolean, imageHandle: unknown?, position: {x: number, y: number}, affine: {translateX: number, translateY: number, scaleX: number, scaleY: number, rotation: number}, matrix: number[]?, image: {origin: {x: number, y: number}}, tint: {r: number, g: number, b: number}?, opacity: number?, paletteBlend: integer?}[] | nil
 ---@field affineValue number?
 ---@field motionBlur FieldRenderer.MotionBlur?
 ---@field requiresCurrentFieldLayers boolean? true when the source task consumes fresh world/object planes per tick
@@ -41,6 +45,9 @@ end
 ---@field brightness number|table<string, unknown>? source engine master-brightness value or an opaque native task record
 ---@field scanlineOffsets integer[]? source HBlank BG0 horizontal offsets, one per native scanline
 ---@field particleSystem { draw: FieldRenderer.TransitionParticles? }? source particle mode state
+---@field background { visible: boolean, imageHandle: love.Image?, scrollX: integer }? wrapping source text BG drawn above the field
+---@field blend { brightness: integer? }? source BG0/backdrop brightness blend, -16..16
+---@field window { visible: boolean?, x: integer, y: integer, scrollX: integer?, text: string?, palette: FieldRenderer.TextPalette? }? source BG2 text window in tiles
 ---@class FieldRenderer.TransitionParticles the 3D particle layer of a source task
 ---@field simulation SplParticleSimulation live emitters and particles
 ---@field textures table<integer, love.Image> repeat-wrapped drawable by source texture id
@@ -116,6 +123,11 @@ function FieldRenderer.new(opts)
     _lightingProfile = nil,
     _lightingBucket = nil,
     _lightingRecord = nil,
+    -- Last successful normal world draw's pick facts: copied matrices and
+    -- viewport plus host-space actor rects, replaced (never mutated) per
+    -- frame. Capture/transition draws never replace these facts.
+    _presentedFrameId = 0,
+    _presentedFacts = nil,
   }, FieldRenderer)
 end
 
@@ -128,6 +140,7 @@ end
 ---@param presentationPixelScale integer?
 ---@param captureLayers boolean? return the world's resolved color and object surfaces
 ---@param captureOnly boolean? omit presentation output and return only the requested planes
+---@param captureSlot FieldRenderer.Capture? reusable launch-owned record; compatible ticks reuse its surfaces in place
 ---@return FieldRenderer.CaptureLayers?
 function FieldRenderer:draw(
   renderEnvironment,
@@ -138,12 +151,13 @@ function FieldRenderer:draw(
   alpha,
   presentationPixelScale,
   captureLayers,
-  captureOnly
+  captureOnly,
+  captureSlot
 )
   assert(captureOnly ~= true or captureLayers == true, "capture-only field draws request planes")
   local viewMatrix = camera:view(alpha)
   local worldProjection = camera:projection()
-  local billboardProjection = camera:billboardProjection()
+  local billboardProjection = camera:billboardProjection(renderEnvironment.billboardDepthOffsetTiles)
   local queue =
     RenderQueue.buildInto(worldParts or {}, viewMatrix, worldProjection, billboardProjection, self._queueScratch)
   -- The retained Gx frame record is overwritten every draw: no per-frame
@@ -167,11 +181,31 @@ function FieldRenderer:draw(
   if captureLayers then
     local graphics = assert(self._graphics, "field plane capture requires the LÖVE graphics boundary")
     local captureWidth, captureHeight = liveCaptureDimensions(viewport)
-    local presentationTarget = graphics.newCanvas(captureWidth, captureHeight, {
-      format = "rgba8",
-      readable = true,
-      dpiscale = 1,
-    })
+    if captureSlot ~= nil then
+      assert(
+        type(captureSlot) == "table" and type(captureSlot._canvases) == "table",
+        "reused transition captures stay launch-owned"
+      )
+      assert(not captureSlot._disposed, "reused transition captures outlive their disposal")
+    end
+    -- A compatible slot renders straight into its own world canvas and
+    -- copies each fresh scratch plane back over it, so the tick allocates
+    -- no new surface; any other tick goes through a transient target that
+    -- releases afterwards, keeping the slot's record untouched on failure.
+    local compatibleSlot = captureSlot ~= nil
+      and captureSlot.world ~= nil
+      and captureSlot.world:getWidth() == captureWidth
+      and captureSlot.world:getHeight() == captureHeight
+    local presentationTarget
+    if compatibleSlot then
+      presentationTarget = assert(captureSlot).world
+    else
+      presentationTarget = graphics.newCanvas(captureWidth, captureHeight, {
+        format = "rgba8",
+        readable = true,
+        dpiscale = 1,
+      })
+    end
     local previousCanvas = graphics.getCanvas()
     local previousViewport = frame.viewport
     local previousCaptureLayers = frame.captureLayers
@@ -189,7 +223,8 @@ function FieldRenderer:draw(
       return self:_captureLayers(
         assert(layers, "GxRenderer must publish requested field planes"),
         captureWidth,
-        captureHeight
+        captureHeight,
+        captureSlot
       )
     end)
     local restored, restoreError = pcall(function()
@@ -197,8 +232,13 @@ function FieldRenderer:draw(
       frame.viewport = previousViewport
       frame.captureLayers = previousCaptureLayers
     end)
-    presentationTarget:release()
+    if not compatibleSlot then
+      presentationTarget:release()
+    end
     if not ok then
+      -- A failed tick never publishes a partial frame: replacement
+      -- canvases already released inside the copy, while a reused slot
+      -- keeps its last accepted record.
       error(result, 0)
     end
     if not restored then
@@ -216,6 +256,9 @@ function FieldRenderer:draw(
       end
       error(drawError, 0)
     end
+    if captureLayers ~= true then
+      self:_publishPresentedFacts(viewMatrix, worldProjection, viewport)
+    end
   end
   return capture
 end
@@ -227,7 +270,8 @@ end
 ---@param viewport table<string, unknown> current field viewport
 ---@param alpha number current field interpolation alpha
 ---@param presentationPixelScale integer? presentation scale for sprite composition
----@return FieldRenderer.CaptureLayers fresh launch-owned presentation-sized planes
+---@param slot FieldRenderer.Capture? reusable launch-owned record; nil keeps the standalone one-shot path
+---@return FieldRenderer.Capture launch-owned presentation-sized planes
 function FieldRenderer:captureTransitionLayers(
   renderEnvironment,
   camera,
@@ -235,26 +279,101 @@ function FieldRenderer:captureTransitionLayers(
   spriteItems,
   viewport,
   alpha,
-  presentationPixelScale
+  presentationPixelScale,
+  slot
 )
   return assert(
-    self:draw(renderEnvironment, camera, worldParts, spriteItems, viewport, alpha, presentationPixelScale, true, true),
+    self:draw(
+      renderEnvironment,
+      camera,
+      worldParts,
+      spriteItems,
+      viewport,
+      alpha,
+      presentationPixelScale,
+      true,
+      true,
+      slot
+    ),
     "transition tick capture publishes its presentation planes"
   )
 end
 
--- Draws a source task's particle layer under the retail particle camera,
+-- Borrowed read of the last successfully presented normal world frame's
+-- pick facts, or nil when no normal frame has presented yet. The returned
+-- record is renderer-owned and replaced (never mutated) by the next normal
+-- draw: consumers needing stability across frames must hold the record
+-- itself, which no later draw mutates. View/projection are copied values in
+-- column-major order; the viewport is a host-logical copy; actors carry
+-- stable actor identity with host-space exact rects and depth.
+---@return table<string, unknown>?
+function FieldRenderer:presentedFrameFacts()
+  return self._presentedFacts
+end
+
+-- Copies the just-drawn normal frame's matrices, viewport, and actor rects
+-- out of every mutable owner buffer before the next calculation overwrites
+-- them. Runs only on the successful normal path; capture/transition draws
+-- and failed draws never reach it.
+---@param viewMatrix number[] camera-owned live view array
+---@param worldProjection number[] camera-owned persistent projection array
+---@param viewport table<string, unknown> live field viewport
+function FieldRenderer:_publishPresentedFacts(viewMatrix, worldProjection, viewport)
+  local rectangle = viewport.worldViewport or viewport
+  assert(
+    type(rectangle.x) == "number"
+      and type(rectangle.y) == "number"
+      and type(rectangle.width) == "number"
+      and type(rectangle.height) == "number",
+    "presented frame facts need a host-logical world viewport"
+  )
+  local view = {}
+  for index = 1, 16 do
+    view[index] = viewMatrix[index]
+  end
+  local projection = {}
+  for index = 1, 16 do
+    projection[index] = worldProjection[index]
+  end
+  local actors = {}
+  for _, fact in ipairs(self.gxRenderer:presentedSpriteFacts()) do
+    if fact.actorId ~= nil then
+      actors[#actors + 1] = {
+        actorId = fact.actorId,
+        x0 = fact.x0,
+        y0 = fact.y0,
+        x1 = fact.x1,
+        y1 = fact.y1,
+        ndcZ = fact.ndcZ,
+        viewDepth = fact.viewDepth,
+      }
+    end
+  end
+  self._presentedFrameId = self._presentedFrameId + 1
+  self._presentedFacts = {
+    frameId = self._presentedFrameId,
+    view = view,
+    projection = projection,
+    worldViewport = {
+      x = rectangle.x,
+      y = rectangle.y,
+      width = rectangle.width,
+      height = rectangle.height,
+    },
+    actors = actors,
+  }
+end
 -- scaled from the native 256x192 screen to the destination viewport.
 ---@param graphics table<string, function> host graphics namespace
 ---@param particles FieldRenderer.TransitionParticles
----@param destination { x: number, y: number, width: number, height: number }
-local function drawTransitionParticles(graphics, particles, destination)
+---@param native { x: number, y: number, scale: number } native screen placement
+local function drawTransitionParticles(graphics, particles, native)
   local function resolveTexture(_, particle, child)
     return assert(particles.textures[child ~= nil and child.texNo or particle.texNo], "particle texture is uploaded")
   end
   graphics.push()
-  graphics.translate(destination.x, destination.y)
-  graphics.scale(destination.width / NativeDisplay.WIDTH, destination.height / NativeDisplay.HEIGHT)
+  graphics.translate(native.x, native.y)
+  graphics.scale(native.scale, native.scale)
   SplParticleDraw.draw(graphics, particles.simulation, {
     centerX = NativeDisplay.WIDTH / 2,
     centerY = NativeDisplay.HEIGHT / 2,
@@ -266,7 +385,8 @@ end
 ---@param capture { world: GxRenderer.Canvas, objects: GxRenderer.Canvas? } launch-owned presentation-sized planes
 ---@param transitionFrame FieldRenderer.TransitionFrame source transition sprites and coefficients
 ---@param destination { x: number, y: number, width: number, height: number } live field viewport
-function FieldRenderer:drawTransition(capture, transitionFrame, destination)
+---@param text { drawTextWithPalette: fun(content: string, x: number, y: number, palette: FieldRenderer.TextPalette) }? field font services, required when the frame shows window text
+function FieldRenderer:drawTransition(capture, transitionFrame, destination, text)
   local graphics = assert(self._graphics, "transition field composition requires host graphics")
   assert(capture and capture.world, "transition composition requires its launch-owned world plane")
   local captureWidth = capture.world:getWidth()
@@ -288,11 +408,26 @@ function FieldRenderer:drawTransition(capture, transitionFrame, destination)
       and destination.height > 0,
     "transition destination is a positive live viewport"
   )
-  -- Native wipe rows, HBlank offsets, sprite anchors, and brightness stay
-  -- in 256x192 source units; physical field pixels blit through the
-  -- capture-to-destination transform.
-  local sourceScaleX = destination.width / NativeDisplay.WIDTH
-  local sourceScaleY = destination.height / NativeDisplay.HEIGHT
+  -- Native HBlank offsets, sprite anchors, name-window placement, and the
+  -- text band stay in 256x192 source units placed uniformly in the centre
+  -- of the live viewport; physical field pixels blit through the
+  -- capture-to-destination transform. Wipe spans touching a native edge
+  -- extend to the viewport edge so a wide viewport is covered the same
+  -- way. Full-field wipe scanlines instead cover the destination height
+  -- directly: the stencil is a coverage mask over the captured field, not
+  -- aspect-preserving sprite geometry, so a fully open wipe reveals every
+  -- destination row on viewports taller than the native aspect.
+  local nativeScale = math.min(destination.width / NativeDisplay.WIDTH, destination.height / NativeDisplay.HEIGHT)
+  local native = {
+    x = destination.x + (destination.width - NativeDisplay.WIDTH * nativeScale) / 2,
+    y = destination.y + (destination.height - NativeDisplay.HEIGHT * nativeScale) / 2,
+    scale = nativeScale,
+  }
+  local function nativeSpanX(left, right)
+    local x0 = left <= 0 and destination.x or native.x + left * nativeScale
+    local x1 = right >= NativeDisplay.WIDTH and destination.x + destination.width or native.x + right * nativeScale
+    return x0, x1 - x0
+  end
   local captureScaleX = destination.width / captureWidth
   local captureScaleY = destination.height / captureHeight
   local blend = transitionFrame.blendAlpha and transitionFrame.blendAlpha / 16 or 1
@@ -305,26 +440,24 @@ function FieldRenderer:drawTransition(capture, transitionFrame, destination)
     graphics.setBlendMode("alpha", "alphamultiply")
     if wipe ~= nil then
       assert(type(wipe.rows) == "table" and #wipe.rows == NativeDisplay.HEIGHT, "source wipe has native scanlines")
+      local rowH = destination.height / NativeDisplay.HEIGHT
       graphics.stencil(function()
         for y, spans in ipairs(wipe.rows) do
           for _, span in ipairs(spans) do
             local left, right = span[1], span[2]
             assert(left >= 0 and right <= NativeDisplay.WIDTH and right >= left, "source wipe span is native bounded")
             if right > left then
-              graphics.rectangle(
-                "fill",
-                destination.x + left * sourceScaleX,
-                destination.y + (y - 1) * sourceScaleY,
-                (right - left) * sourceScaleX,
-                sourceScaleY
-              )
+              local x, width = nativeSpanX(left, right)
+              graphics.rectangle("fill", x, destination.y + (y - 1) * rowH, width, rowH)
             end
           end
         end
       end, "replace", 1, true)
-      graphics.setColor(0, 0, 0, 1)
-      graphics.rectangle("fill", destination.x, destination.y, destination.width, destination.height)
-      graphics.setStencilTest("equal", 1)
+      if not wipe.gatesBackgroundOnly then
+        graphics.setColor(0, 0, 0, 1)
+        graphics.rectangle("fill", destination.x, destination.y, destination.width, destination.height)
+        graphics.setStencilTest("equal", 1)
+      end
     end
     if transitionFrame.motionBlur ~= nil then
       local motionBlur = assert(transitionFrame.motionBlur, "encounter motion blur draws while attached")
@@ -349,6 +482,14 @@ function FieldRenderer:drawTransition(capture, transitionFrame, destination)
           type(scanlineOffsets) == "table" and #scanlineOffsets == NativeDisplay.HEIGHT,
           "source HBlank transitions carry one horizontal offset per native scanline"
         )
+      end
+      -- BG0 holds the whole 3D field, map objects included, so its HBlank
+      -- scroll moves both captured planes.
+      local function drawFieldPlane(plane)
+        if scanlineOffsets == nil then
+          graphics.draw(plane, destination.x, destination.y, 0, captureScaleX, captureScaleY)
+          return
+        end
         local imageWidth = captureWidth
         local imageHeight = captureHeight
         local sampleScaleX = imageWidth / NativeDisplay.WIDTH
@@ -374,12 +515,12 @@ function FieldRenderer:drawTransition(capture, transitionFrame, destination)
           local sourceX = wrappedOffset * sampleScaleX
           local firstWidth = imageWidth - sourceX
           local firstQuad = graphics.newQuad(sourceX, sourceY, firstWidth, groupHeight, imageWidth, imageHeight)
-          local destinationY = destination.y + (y - 1) * sourceScaleY
-          graphics.draw(capture.world, firstQuad, destination.x, destinationY, 0, captureScaleX, captureScaleY)
+          local destinationY = destination.y + (y - 1) * (destination.height / NativeDisplay.HEIGHT)
+          graphics.draw(plane, firstQuad, destination.x, destinationY, 0, captureScaleX, captureScaleY)
           if sourceX > 0 then
             local secondQuad = graphics.newQuad(0, sourceY, sourceX, groupHeight, imageWidth, imageHeight)
             graphics.draw(
-              capture.world,
+              plane,
               secondQuad,
               destination.x + firstWidth * captureScaleX,
               destinationY,
@@ -390,17 +531,48 @@ function FieldRenderer:drawTransition(capture, transitionFrame, destination)
           end
           y = endY
         end
-      else
-        graphics.draw(capture.world, destination.x, destination.y, 0, captureScaleX, captureScaleY)
       end
+      drawFieldPlane(capture.world)
       if capture.objects ~= nil then
-        graphics.setColor(1, 1, 1, 1)
-        graphics.draw(capture.objects, destination.x, destination.y, 0, captureScaleX, captureScaleY)
+        drawFieldPlane(capture.objects)
       end
+    end
+    local blendBrightness = transitionFrame.blend and transitionFrame.blend.brightness
+    if blendBrightness ~= nil then
+      -- G2_SetBlendBrightness over the field BG0 and the backdrop.
+      assert(blendBrightness >= -16 and blendBrightness <= 16, "source blend brightness stays within -16..16")
+      local shade = blendBrightness < 0 and 0 or 1
+      graphics.setColor(shade, shade, shade, math.abs(blendBrightness) / 16)
+      graphics.rectangle("fill", destination.x, destination.y, destination.width, destination.height)
+    end
+    local background = transitionFrame.background
+    local bandImage = background ~= nil and background.visible and background.imageHandle or nil
+    if background ~= nil and bandImage ~= nil then
+      if wipe ~= nil then
+        graphics.setStencilTest("equal", 1)
+      end
+      -- Text BGs wrap on hardware: the band repeats at its native period
+      -- across the whole viewport.
+      local image = bandImage
+      local period = image:getWidth() * nativeScale
+      local originX = native.x - (background.scrollX % image:getWidth()) * nativeScale
+      local firstX = originX - math.ceil((originX - destination.x) / period) * period
+      graphics.setColor(1, 1, 1, blend)
+      local x = firstX
+      while x < destination.x + destination.width do
+        graphics.draw(image, x, native.y, 0, nativeScale, nativeScale)
+        x = x + period
+      end
+      if wipe ~= nil and wipe.gatesBackgroundOnly then
+        graphics.setStencilTest()
+      end
+    end
+    if wipe ~= nil and wipe.gatesFieldOnly then
+      graphics.setStencilTest()
     end
     local particles = transitionFrame.particleSystem and transitionFrame.particleSystem.draw
     if particles ~= nil and not particles.aboveSprites then
-      drawTransitionParticles(graphics, particles, destination)
+      drawTransitionParticles(graphics, particles, native)
     end
     for _, sprite in ipairs(transitionFrame.sprites or {}) do
       if sprite.visible then
@@ -420,27 +592,42 @@ function FieldRenderer:drawTransition(capture, transitionFrame, destination)
         end
         local tint = sprite.tint or { r = 1, g = 1, b = 1 }
         local opacity = sprite.opacity or 1
+        -- A palette blended toward black by n/16 scales every colour.
+        local shade = 1 - (sprite.paletteBlend or 0) / 16
         assert(tint.r >= 0 and tint.r <= 1, "transition sprite red tint stays within 0..1")
         assert(tint.g >= 0 and tint.g <= 1, "transition sprite green tint stays within 0..1")
         assert(tint.b >= 0 and tint.b <= 1, "transition sprite blue tint stays within 0..1")
         assert(opacity >= 0 and opacity <= 1, "transition sprite opacity stays within 0..1")
-        graphics.setColor(tint.r, tint.g, tint.b, blend * opacity)
+        graphics.setColor(tint.r * shade, tint.g * shade, tint.b * shade, blend * opacity)
         graphics.draw(
           sprite.imageHandle,
-          destination.x + x * sourceScaleX,
-          destination.y + y * sourceScaleY,
+          native.x + x * nativeScale,
+          native.y + y * nativeScale,
           rotation,
-          scaleSpriteX * sourceScaleX,
-          scaleSpriteY * sourceScaleY,
+          scaleSpriteX * nativeScale,
+          scaleSpriteY * nativeScale,
           -sprite.image.origin.x,
           -sprite.image.origin.y
         )
       end
     end
     if particles ~= nil and particles.aboveSprites then
-      drawTransitionParticles(graphics, particles, destination)
+      drawTransitionParticles(graphics, particles, native)
     end
-    if wipe ~= nil then
+    local window = transitionFrame.window
+    if window ~= nil and window.visible and window.text ~= nil then
+      assert(text ~= nil, "transition window text draws through the field font services")
+      -- A text BG wraps at 256 pixels; the window prints at its tile
+      -- origin shifted by the BG2 scroll.
+      graphics.push()
+      graphics.translate(native.x, native.y)
+      graphics.scale(nativeScale, nativeScale)
+      local x = (window.x * 8 - (window.scrollX or 0)) % NativeDisplay.WIDTH
+      text.drawTextWithPalette(window.text, x, window.y * 8, assert(window.palette, "window text names its colours"))
+      graphics.pop()
+      graphics.setShader()
+    end
+    if wipe ~= nil and not wipe.gatesBackgroundOnly then
       graphics.setStencilTest()
     end
     local screenBrightness = transitionFrame.screenBrightness
@@ -533,10 +720,10 @@ function FieldRenderer:stepEncounterMotionBlur(motionBlur, currentLayers)
     graphics.setColor(15 / 16, 15 / 16, 15 / 16, 1)
     graphics.draw(motionBlur.previous, 0, 0)
 
-    graphics.setCanvas(motionBlur.previous)
-    graphics.setBlendMode("replace", "premultiplied")
-    graphics.setColor(1, 1, 1, 1)
-    graphics.draw(motionBlur.current, 0, 0)
+    -- The feedback roles swap instead of copying the current frame back
+    -- into the previous one: the just-drawn frame becomes the last raw
+    -- input for the next tick, and the older frame is redrawn in place.
+    motionBlur.previous, motionBlur.current = motionBlur.current, motionBlur.previous
   end)
   graphics.pop()
   if not ok then
@@ -576,68 +763,128 @@ end
 ---@field _disposed boolean
 ---@field dispose fun(self: FieldRenderer.Capture): boolean
 
+---@alias FieldRenderer.CapturePlaneKey "world" | "objects" | "objectCoverage"
+
 ---@param layers FieldRenderer.CaptureLayers renderer-owned scratch surfaces
 ---@param captureWidth integer ceil-allocated live viewport width
 ---@param captureHeight integer ceil-allocated live viewport height
+---@param slot FieldRenderer.Capture? reusable launch-owned record or nil for a standalone capture
 ---@return FieldRenderer.Capture independent surfaces owned by the caller
-function FieldRenderer:_captureLayers(layers, captureWidth, captureHeight)
+function FieldRenderer:_captureLayers(layers, captureWidth, captureHeight, slot)
   local graphics = assert(self._graphics, "field plane capture requires the LÖVE graphics boundary")
   assert(
     type(captureWidth) == "number" and captureWidth > 0 and type(captureHeight) == "number" and captureHeight > 0,
     "transition capture copies its planes at positive physical dimensions"
   )
-  local capture = {
-    _canvases = {},
-    _disposed = false,
-    dispose = FieldRenderer._disposeCapture,
-  }
+  assert(layers.world ~= nil, "transition capture copies the published world plane")
+  local capture
+  if slot == nil then
+    capture = {
+      _canvases = {},
+      _disposed = false,
+      dispose = FieldRenderer._disposeCapture,
+    }
+  else
+    capture = slot
+  end
+  -- Replacements allocate before any incompatible surface retires: every
+  -- new canvas lands in `fresh` first, ownership commits only after all
+  -- planes copied successfully, and a failure releases only the news while
+  -- the slot keeps its last accepted record.
+  local fresh = {}
+  local staged = {}
   local ok, result = pcall(function()
-    capture.world = self:_copyCanvas(graphics, layers.world, capture, captureWidth, captureHeight)
-    if layers.objects ~= nil then
-      capture.objects = self:_copyCanvas(graphics, layers.objects, capture, captureWidth, captureHeight)
+    self:_stagePlane(graphics, capture, staged, fresh, "world", layers.world, captureWidth, captureHeight)
+    self:_stagePlane(graphics, capture, staged, fresh, "objects", layers.objects, captureWidth, captureHeight)
+    self:_stagePlane(
+      graphics,
+      capture,
+      staged,
+      fresh,
+      "objectCoverage",
+      layers.objectCoverage,
+      captureWidth,
+      captureHeight
+    )
+    for _, entry in ipairs(staged) do
+      capture[entry.key] = entry.canvas
     end
-    if layers.objectCoverage ~= nil then
-      capture.objectCoverage = self:_copyCanvas(graphics, layers.objectCoverage, capture, captureWidth, captureHeight)
+    local owned = {}
+    for _, key in ipairs({ "world", "objects", "objectCoverage" }) do
+      local plane = capture[key]
+      if plane ~= nil then
+        owned[#owned + 1] = plane
+      end
+    end
+    capture._canvases = owned
+    for _, entry in ipairs(staged) do
+      if entry.previous ~= nil and entry.previous ~= entry.canvas then
+        entry.previous:release()
+      end
     end
     return capture
   end)
   if not ok then
-    capture:dispose()
+    for _, canvas in ipairs(fresh) do
+      canvas:release()
+    end
     error(result, 0)
   end
   return result
 end
 
----@param graphics GxRenderer.Graphics
----@param source GxRenderer.Canvas
+---@param graphics table<string, function> host graphics boundary
 ---@param capture { _canvases: GxRenderer.Canvas[] } partial capture accumulating its canvases
+---@param staged { key: FieldRenderer.CapturePlaneKey, canvas: GxRenderer.Canvas?, previous: GxRenderer.Canvas? }[] replacements committed after every plane succeeds
+---@param fresh GxRenderer.Canvas[] newly allocated surfaces released by the caller on failure
+---@param key FieldRenderer.CapturePlaneKey plane key within the record
+---@param source GxRenderer.Canvas? renderer-owned scratch plane or nil when absent this tick
 ---@param targetWidth integer physical capture width
 ---@param targetHeight integer physical capture height
----@return GxRenderer.Canvas
-function FieldRenderer:_copyCanvas(graphics, source, capture, targetWidth, targetHeight)
-  -- Launch-owned transition planes keep the live presentation sampling: the
-  -- copy resamples each renderer-owned scratch plane into an independent
-  -- physical capture through one GPU blit, so a default-filtered
-  -- DPI-following canvas would blur and mis-size the frozen field behind
-  -- the effect.
-  assert(
-    type(targetWidth) == "number" and targetWidth > 0 and type(targetHeight) == "number" and targetHeight > 0,
-    "transition plane copies target positive physical dimensions"
-  )
+function FieldRenderer:_stagePlane(graphics, capture, staged, fresh, key, source, targetWidth, targetHeight)
+  local existing = capture[key]
+  if source == nil then
+    if existing ~= nil then
+      staged[#staged + 1] = { key = key, canvas = nil, previous = existing }
+    end
+    return
+  end
+  if existing ~= nil and existing:getWidth() == targetWidth and existing:getHeight() == targetHeight then
+    self:_blitCopy(graphics, source, existing, targetWidth, targetHeight)
+    return
+  end
   local canvas = graphics.newCanvas(targetWidth, targetHeight, {
     format = "rgba8",
     dpiscale = 1,
   })
+  fresh[#fresh + 1] = canvas
+  -- Launch-owned transition planes keep the live presentation sampling:
+  -- the copy resamples each renderer-owned scratch plane into an
+  -- independent physical capture through one GPU blit, so a
+  -- default-filtered DPI-following canvas would blur and mis-size the
+  -- frozen field behind the effect.
   canvas:setFilter("nearest", "nearest")
-  capture._canvases[#capture._canvases + 1] = canvas
+  self:_blitCopy(graphics, source, canvas, targetWidth, targetHeight)
+  staged[#staged + 1] = { key = key, canvas = canvas, previous = existing }
+end
 
+---@param graphics table<string, function> host graphics boundary
+---@param source GxRenderer.Canvas renderer-owned scratch plane
+---@param destination GxRenderer.Canvas launch-owned physical capture plane
+---@param targetWidth integer physical capture width
+---@param targetHeight integer physical capture height
+function FieldRenderer:_blitCopy(graphics, source, destination, targetWidth, targetHeight)
+  assert(
+    type(targetWidth) == "number" and targetWidth > 0 and type(targetHeight) == "number" and targetHeight > 0,
+    "transition plane copies target positive physical dimensions"
+  )
   local previousCanvas = graphics.getCanvas()
   local previousShader = graphics.getShader()
   local previousBlend, previousBlendAlpha = graphics.getBlendMode()
   local red, green, blue, alpha = graphics.getColor()
   local sx, sy, sw, sh = graphics.getScissor()
   local ok, err = pcall(function()
-    graphics.setCanvas(canvas)
+    graphics.setCanvas(destination)
     graphics.setScissor()
     graphics.setShader()
     graphics.setBlendMode("replace", "premultiplied")
@@ -661,7 +908,6 @@ function FieldRenderer:_copyCanvas(graphics, source, capture, targetWidth, targe
   if not restored then
     error(restoreErr, 0)
   end
-  return canvas
 end
 
 ---@param capture FieldRenderer.Capture
@@ -678,6 +924,7 @@ function FieldRenderer._disposeCapture(capture)
 end
 
 function FieldRenderer:release()
+  self._presentedFacts = nil
   if self._ownsRenderer then
     self.gxRenderer:release()
     self._ownsRenderer = false

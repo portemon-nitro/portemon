@@ -10,6 +10,8 @@ local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
 local FieldUiAssetCache = require("libs.assets.src.field.FieldUiAssetCache")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
+local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local GraphicsSmoke = require("tests.support.GraphicsSmoke")
 local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
@@ -19,31 +21,35 @@ local T = {
   tests = {},
 }
 
--- Private worker-readable namespace for this suite's synthetic option art.
--- Never a real game version: the pool worker resolves every image through
--- this version's love-backend root, and teardown removes only this root
--- after pool disposal, so suites never share staged bytes or touch ROM
--- derived files.
+-- Private fixture namespace for this suite's synthetic option art. Never a
+-- real game version: the art is staged into a fixture cache root and installed
+-- as one resident view, so suites never share staged bytes, never write under
+-- a game version's prepared root, and the pool worker resolves every image the
+-- way an installed epoch serves it.
 local ISOLATED_VERSION = "test-options-wiring"
 
-local function ownPool(scope, pool)
+local function ownPool(scope, pool, view)
   scope:own({
     release = function()
       pcall(function()
         pool:dispose()
       end)
-      CacheFs.forVersion(ISOLATED_VERSION):removeTree("")
+      GeneratedCacheFixture.close(view)
     end,
   })
 end
 
+-- Fixture art is staged into a private fixture cache root and then installed
+-- as one resident view: the pool worker resolves every image through the same
+-- immutable references an epoch installs, and nothing is written under a game
+-- version's prepared root.
 local function optionsCache()
-  local cache = CacheFs.forVersion(ISOLATED_VERSION, FakeCache.new())
+  local staging = CacheFs.forVersion(ISOLATED_VERSION, FakeCache.new())
   local manifest = FieldUiFixture.manifest()
   FieldUiFixture.addOptionsContract(manifest)
-  cache:writeLua(FieldUiAssetCache.manifestPath(), manifest)
-  FieldUiFixture.writeOptionsPngs(CacheFs.forVersion(ISOLATED_VERSION))
-  return cache, manifest
+  staging:writeLua(FieldUiAssetCache.manifestPath(), manifest)
+  FieldUiFixture.writeOptionsPngs(staging)
+  return GeneratedCacheFixture.fromCache(staging), manifest
 end
 
 local function measurement()
@@ -64,7 +70,19 @@ end
 local function sampleView()
   local Interface = require("game.hgss.src.options.OptionsInterface")
   local rows = {}
-  for _, id in ipairs({ "textSpeed", "battleScene", "battleStyle", "soundMode", "volume", "battleSpeed", "textFrame" }) do
+  for _, id in ipairs({
+    "textSpeed",
+    "battleScene",
+    "battleStyle",
+    "battleSpeed",
+    "soundMode",
+    "textFrame",
+    "touchMode",
+    "shortcuts",
+    "vibration",
+    "gamepadLayout",
+    "volume",
+  }) do
     local choiceLabels = nil
     if Interface.rowKind(id) == "choice" then
       choiceLabels = {}
@@ -110,9 +128,13 @@ end
 
 local function preparedWiring(scope)
   local Resources = require("game.hgss.src.field.FieldPresentationResources")
-  local cache, manifest = optionsCache()
-  local pool = ImageAssetPool.new(cache)
-  ownPool(scope, pool)
+  local view, manifest = optionsCache()
+  local cache = view.reader
+  -- The session image owner borrows the selected CPU pair: one worker and one
+  -- decoded budget for the test's lifetime, released after the pool.
+  local runtime = SelectedAssetRuntimeFixture.new(cache, scope)
+  local pool = ImageAssetPool.new(cache, { queue = runtime.preparationQueue, decoded = runtime.decoded })
+  ownPool(scope, pool, view)
   local palettes = {}
   local drawnLines = {}
   local tokenLines = {}
@@ -206,7 +228,6 @@ local function joinGlyphs(tokens)
   return table.concat(out)
 end
 
-
 -- Presented source labels carry a reversible diagnostic serialization beside
 -- their glyph stream. The presenter must paint only the glyphs: a footer
 -- record with a centering prefix and one with a cursor prefix exercise the
@@ -234,7 +255,6 @@ local function recordingSourceText()
   return stub
 end
 
-
 local function headlessSourceView(overrides)
   local ScreenState = require("game.hgss.src.options.OptionsScreenState")
   local playerOptions = {
@@ -251,23 +271,29 @@ local function headlessSourceView(overrides)
     end
   end
   local port = {
-    read = function()
-      return 80
+    current = function()
+      return {
+        schema = "portemon-device-preferences-v1",
+        volumePercent = 80,
+        touchMode = "tap",
+        shortcuts = "auto",
+        vibration = false,
+        gamepadLayout = "auto",
+      }
     end,
-    preview = function(_) end,
+    previewVolume = function(_) end,
     commit = function(_) end,
     restore = function() end,
   }
   local state = ScreenState.new({
     playerOptions = playerOptions,
-    volume = 80,
     preparePlayerOptions = function()
       return {
         apply = function() end,
         rollback = function() end,
       }
     end,
-    audioPreferences = port,
+    devicePreferences = port,
     applyChannelMode = function(_) end,
     effect = function(_) end,
     semantic = FieldUiFixture.optionsSourceSemantic(),
@@ -275,12 +301,15 @@ local function headlessSourceView(overrides)
   return state:status()
 end
 
-
 local function preparedSourceWiring(scope)
   local Resources = require("game.hgss.src.field.FieldPresentationResources")
-  local cache, manifest = optionsCache()
-  local pool = ImageAssetPool.new(cache)
-  ownPool(scope, pool)
+  local view, manifest = optionsCache()
+  local cache = view.reader
+  -- The session image owner borrows the selected CPU pair: one worker and one
+  -- decoded budget for the test's lifetime, released after the pool.
+  local runtime = SelectedAssetRuntimeFixture.new(cache, scope)
+  local pool = ImageAssetPool.new(cache, { queue = runtime.preparationQueue, decoded = runtime.decoded })
+  ownPool(scope, pool, view)
   local stub = recordingSourceText()
   local stubWindow = {}
   function stubWindow:drawWindow(_, _, _) end
@@ -327,7 +356,6 @@ local function preparedSourceWiring(scope)
   return resources, stub
 end
 
-
 local function drawSourceView(scope, renderer, view)
   local Interface = require("game.hgss.src.options.OptionsInterface")
   local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
@@ -349,7 +377,6 @@ local function drawSourceView(scope, renderer, view)
   return plan
 end
 
-
 local function findTokenDraw(draws, word)
   for _, draw in ipairs(draws) do
     if joinGlyphs(draw.tokens) == word then
@@ -359,7 +386,6 @@ local function findTokenDraw(draws, word)
   return nil
 end
 
-
 function T.tests.labels_paint_a_single_source_palette_pass(scope)
   local resources, palettes, _, drawnLines = preparedWiring(scope)
   local renderer = assert(resources._optionsRenderer, "open presentation retains its renderer")
@@ -368,30 +394,32 @@ function T.tests.labels_paint_a_single_source_palette_pass(scope)
   for _, line in ipairs(drawnLines) do
     counts[line] = (counts[line] or 0) + 1
   end
-  -- The top of the list reveals the six ordinary rows; the footer is
+  -- The top of the list reveals the player rows; the footer is
   -- always pinned. Each visible label paints exactly one palette pass.
+  -- The device group and volume stay clipped below the top.
   for _, label in ipairs({
     "TEXTSPEED",
     "BATTLESCENE",
     "BATTLESTYLE",
     "SOUNDMODE",
-    "VOLUME",
+    "TEXTFRAME",
     "BATTLESPEED",
     "CONFIRM",
     "QUIT",
   }) do
     Assert.equal(counts[label], 1, "label paints exactly one palette pass: " .. label)
   end
-  -- Scrolling to the bottom reveals the closing frame row; it paints once
-  -- there and never at the top.
+  Assert.isTrue(counts["VOLUME"] == nil, "the volume label paints nothing at the top")
+  -- Scrolling to the bottom reveals the device group and volume; each
+  -- paints once there and never at the top.
   local bottomed = sampleView()
-  bottomed.scrollOffset = 72
+  bottomed.scrollOffset = 168
   drawNative(scope, renderer, bottomed)
   local bottomCounts = {}
   for _, line in ipairs(drawnLines) do
     bottomCounts[line] = (bottomCounts[line] or 0) + 1
   end
-  for _, label in ipairs({ "TEXTFRAME" }) do
+  for _, label in ipairs({ "VOLUME" }) do
     Assert.equal(bottomCounts[label], 1, "scrolled label paints exactly one palette pass: " .. label)
     Assert.isTrue(counts[label] == nil, "scrolled label paints nothing at the top: " .. label)
   end
@@ -516,9 +544,13 @@ end
 -- sees preview glyphs.
 function T.tests.menu_preview_prints_through_the_dedicated_preview_font_path(scope)
   local Resources = require("game.hgss.src.field.FieldPresentationResources")
-  local cache, manifest = optionsCache()
-  local pool = ImageAssetPool.new(cache)
-  ownPool(scope, pool)
+  local view, manifest = optionsCache()
+  local cache = view.reader
+  -- The session image owner borrows the selected CPU pair: one worker and one
+  -- decoded budget for the test's lifetime, released after the pool.
+  local runtime = SelectedAssetRuntimeFixture.new(cache, scope)
+  local pool = ImageAssetPool.new(cache, { queue = runtime.preparationQueue, decoded = runtime.decoded })
+  ownPool(scope, pool, view)
   local menuText = recordingSourceText()
   local previewText = recordingSourceText()
   local stubWindow = {}
@@ -615,10 +647,17 @@ function T.tests.unsupported_substitutions_fail_explicitly_without_printing_mark
   corrupted.labels.confirm = { text = semantic.labels.confirm.text, tokens = confirmTokens }
   local ScreenState = require("game.hgss.src.options.OptionsScreenState")
   local port = {
-    read = function()
-      return 80
+    current = function()
+      return {
+        schema = "portemon-device-preferences-v1",
+        volumePercent = 80,
+        touchMode = "tap",
+        shortcuts = "auto",
+        vibration = false,
+        gamepadLayout = "auto",
+      }
     end,
-    preview = function(_) end,
+    previewVolume = function(_) end,
     commit = function(_) end,
     restore = function() end,
   }
@@ -631,11 +670,10 @@ function T.tests.unsupported_substitutions_fail_explicitly_without_printing_mark
       textFrame = 0,
       battleSpeed = 1,
     },
-    volume = 80,
     preparePlayerOptions = function()
       return { apply = function() end, rollback = function() end }
     end,
-    audioPreferences = port,
+    devicePreferences = port,
     applyChannelMode = function(_) end,
     effect = function(_) end,
     semantic = corrupted,
@@ -670,9 +708,13 @@ end
 -- route to the Font1 renderer with the preview triple.
 function T.tests.menu_and_preview_measures_use_their_own_font_advances(scope)
   local Resources = require("game.hgss.src.field.FieldPresentationResources")
-  local cache, manifest = optionsCache()
-  local pool = ImageAssetPool.new(cache)
-  ownPool(scope, pool)
+  local view, manifest = optionsCache()
+  local cache = view.reader
+  -- The session image owner borrows the selected CPU pair: one worker and one
+  -- decoded budget for the test's lifetime, released after the pool.
+  local runtime = SelectedAssetRuntimeFixture.new(cache, scope)
+  local pool = ImageAssetPool.new(cache, { queue = runtime.preparationQueue, decoded = runtime.decoded })
+  ownPool(scope, pool, view)
   local function fontWith(advance, selected, shadow, background)
     return {
       glyphs = { [65] = { advance = advance }, [0] = { advance = advance } },
@@ -795,15 +837,18 @@ end
 -- shell bands, preview, strip, and row plates) where the pool worker
 -- reads them, and never equals a real game version.
 function T.tests.stages_a_private_complete_image_set(scope)
-  local workerVisible = CacheFs.forVersion(ISOLATED_VERSION)
-  workerVisible:removeTree("")
+  local fresh = GeneratedCacheFixture.fromCache(CacheFs.forVersion(ISOLATED_VERSION, FakeCache.new()))
   Assert.isNil(
-    workerVisible:read(FieldUiFixture.OPTIONS_HEADER_BACKGROUND_PATH),
+    fresh.reader:read(FieldUiFixture.OPTIONS_HEADER_BACKGROUND_PATH),
     "the private namespace starts clean without another suite running first"
   )
-  local cache, manifest = optionsCache()
-  local pool = ImageAssetPool.new(cache)
-  ownPool(scope, pool)
+  local view, manifest = optionsCache()
+  local cache = view.reader
+  -- The session image owner borrows the selected CPU pair: one worker and one
+  -- decoded budget for the test's lifetime, released after the pool.
+  local runtime = SelectedAssetRuntimeFixture.new(cache, scope)
+  local pool = ImageAssetPool.new(cache, { queue = runtime.preparationQueue, decoded = runtime.decoded })
+  ownPool(scope, pool, view)
   Assert.equal(cache.versionId, ISOLATED_VERSION, "the staged cache carries the private namespace")
   Assert.isTrue(ISOLATED_VERSION ~= "heartgold", "the private namespace is not the HeartGold cache")
   Assert.isTrue(ISOLATED_VERSION ~= "soulsilver", "the private namespace is not the SoulSilver cache")
@@ -824,7 +869,7 @@ function T.tests.stages_a_private_complete_image_set(scope)
     FieldUiFixture.OPTIONS_ROW_FRAME_PATH,
     FieldUiFixture.OPTIONS_SLIDER_THUMB_PATH,
   }) do
-    Assert.notNil(workerVisible:read(path), "the worker-readable namespace stages " .. path)
+    Assert.notNil(cache:read(path), "the resident fixture view stages " .. path)
   end
   local overlay =
     assert(manifest.assets[FieldUiFixture.optionsSelectionOverlayKey()], "the selected-row strip asset is indexed")
@@ -839,9 +884,13 @@ end
 -- painting clipped text.
 function T.tests.slider_values_measure_in_font_advances_and_overflow_fails_loudly(scope)
   local Resources = require("game.hgss.src.field.FieldPresentationResources")
-  local cache, manifest = optionsCache()
-  local pool = ImageAssetPool.new(cache)
-  ownPool(scope, pool)
+  local view, manifest = optionsCache()
+  local cache = view.reader
+  -- The session image owner borrows the selected CPU pair: one worker and one
+  -- decoded budget for the test's lifetime, released after the pool.
+  local runtime = SelectedAssetRuntimeFixture.new(cache, scope)
+  local pool = ImageAssetPool.new(cache, { queue = runtime.preparationQueue, decoded = runtime.decoded })
+  ownPool(scope, pool, view)
   local advanceByChar = { ["0"] = 5, ["%"] = 9, ["1"] = 4, ["x"] = 7, ["2"] = 6, ["4"] = 6, ["8"] = 6 }
   local glyphs = { [0] = { advance = 8 } }
   local charmap = {}
@@ -927,6 +976,7 @@ function T.tests.slider_values_measure_in_font_advances_and_overflow_fails_loudl
   end
   local renderer = assert(resources._optionsRenderer, "open presentation retains its renderer")
   local view = headlessSourceView()
+  view.scrollOffset = 168
   for _, row in ipairs(view.rows) do
     if row.id == "volume" then
       row.valueLabel = "88888888%"
@@ -949,10 +999,7 @@ function T.tests.slider_values_measure_in_font_advances_and_overflow_fails_loudl
   love.graphics.setCanvas()
   Assert.isFalse(drawn, "an over-wide slider value must fail the draw")
   Assert.isTrue(tostring(drawErr):find("volume", 1, true) ~= nil, "the layout failure names its row")
-  Assert.isTrue(
-    tostring(drawErr):find("88888888%", 1, true) ~= nil,
-    "the layout failure names its value"
-  )
+  Assert.isTrue(tostring(drawErr):find("88888888%", 1, true) ~= nil, "the layout failure names its value")
 end
 
 return GraphicsSmoke.suite(T.tests)

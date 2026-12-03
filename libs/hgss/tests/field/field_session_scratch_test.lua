@@ -73,6 +73,14 @@ local function sessionOptions(overrides)
       takeCommittedTerrainSteps = function()
         return nil
       end,
+      takeInputMovementStart = function()
+        return nil
+      end,
+      playOutWallBump = function() end,
+      isForcedMoving = function()
+        return false
+      end,
+      stopAndFace = function() end,
       presentationState = function()
         return { locomotionActive = false, gesturePose = nil, gestureTick = nil, gestureOffsetY = 0 }
       end,
@@ -172,15 +180,14 @@ local function sessionOptions(overrides)
         return nil
       end,
     },
-    eventState = { getVar = function() end },
+    eventState = { getVar = function() end, setFlag = function() end },
   }
   for key, value in pairs(overrides or {}) do
     options[key] = value
   end
-  options.actors.takeCommittedSteps = options.actors.takeCommittedSteps
-    or function()
-      return nil
-    end
+  options.actors.takeCommittedSteps = options.actors.takeCommittedSteps or function()
+    return nil
+  end
   return options
 end
 

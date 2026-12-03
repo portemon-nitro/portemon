@@ -2,11 +2,13 @@
 -- versioned bundles with source-timed transitions, layered/model/particle
 -- assets, and per-scene failure isolation.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
 local PngReader = require("tests.support.PngReader")
 local RomSuite = require("tests.rom.support.RomSuite")
+local ResidentArtifactFixture = require("tests.support.ResidentArtifactFixture")
 
-local OPENING_SCHEMA = "g4-startup-opening-scene-v12"
+local OPENING_SCHEMA = "g4-startup-opening-scene-v13"
 local SOURCE_TICK_RATE = 30
 
 local CLOSED_OPS = {
@@ -189,7 +191,6 @@ end
 local function stageScene(cacheFs, generationId, bundle, sceneNumber)
   local writer = requireProducer("OpeningMovieCacheWriter")
   Assert.isTrue(type(writer.stageScene) == "function", "the opening scene writer stages one numbered scene")
-  local CacheFsModule = require("libs.storage.src.CacheFs")
   local PreparedArtifact = require("romdump.src.build.PreparedArtifact")
   local artifact = PreparedArtifact.new({
     cacheFs = cacheFs,
@@ -198,20 +199,11 @@ local function stageScene(cacheFs, generationId, bundle, sceneNumber)
     kind = "opening-scene",
     key = tostring(sceneNumber),
     jobKey = "opening-scene:" .. tostring(sceneNumber),
-    stageName = "opening-scene-" .. tostring(sceneNumber),
   })
-  local _ = CacheFsModule
   local marker, err = writer.stageScene(artifact, bundle, generationId, sceneNumber)
   Assert.notNil(marker, "scene " .. sceneNumber .. " stages its numbered package: " .. tostring(err))
   artifact:finishSuccess({ marker = marker })
-  local published = artifact:publish({
-    generationId = generationId,
-    epoch = 1,
-    kind = "opening-scene",
-    key = tostring(sceneNumber),
-    jobKey = "opening-scene:" .. tostring(sceneNumber),
-    stageName = "opening-scene-" .. tostring(sceneNumber),
-  })
+  local published = ResidentArtifactFixture.materialize(artifact)
   Assert.isTrue(published, "scene " .. sceneNumber .. " publishes its numbered package")
   return marker
 end
@@ -239,8 +231,12 @@ local function sourceOpeningScenesCompileToFiveIndependentVersionedBundles(romFs
   local cacheFs = CacheFs.forVersion(versionId, backend)
   local generationId = "opening-scene-independence"
   for sceneNumber = 1, 5 do
-    local receiptPath = ArtifactState.path("opening-scene", tostring(sceneNumber))
-    Assert.notNil(receiptPath, "scene " .. sceneNumber .. " addresses its own readiness receipt")
+    local identity = ArtifactState.key("opening-scene", tostring(sceneNumber))
+    Assert.equal(
+      identity,
+      "opening-scene:" .. tostring(sceneNumber),
+      "scene " .. sceneNumber .. " carries its own fact identity"
+    )
     local bundle = compileScene(romFs, versionId, sceneNumber)
     checkSceneBundle(bundle, versionId, sceneNumber)
     stageScene(cacheFs, generationId, bundle, sceneNumber)
@@ -253,9 +249,9 @@ local function sourceOpeningScenesCompileToFiveIndependentVersionedBundles(romFs
     for other = 1, 5 do
       if other ~= sceneNumber then
         Assert.isTrue(
-          ArtifactState.path("opening-scene", tostring(sceneNumber))
-            ~= ArtifactState.path("opening-scene", tostring(other)),
-          "scenes " .. sceneNumber .. " and " .. other .. " publish through distinct receipts"
+          ArtifactState.key("opening-scene", tostring(sceneNumber))
+            ~= ArtifactState.key("opening-scene", tostring(other)),
+          "scenes " .. sceneNumber .. " and " .. other .. " publish through distinct facts"
         )
       end
     end
@@ -437,21 +433,22 @@ local function sourceOpeningAssetsKeepLayeredModelsParticlesAndFailedStagesPrese
   local siblingBundle = compileScene(romFs, versionId, 2)
   stageScene(cacheFs, goodGeneration, siblingBundle, 2)
   local liveManifestPath = StartupAssetCache.openingScenePath(4)
-  local liveReceiptPath = ArtifactState.path("opening-scene", "4")
   local liveManifest = cacheFs:loadLua(liveManifestPath)
-  local liveReceipt = cacheFs:loadLua(liveReceiptPath)
   Assert.notNil(liveManifest, "the staged scene 4 manifest is live before the failed restage")
-  Assert.notNil(liveReceipt, "the staged scene 4 receipt is live before the failed restage")
+  local facts = ArtifactState.new(goodGeneration)
+  local liveFact = {
+    kind = "opening-scene",
+    key = "4",
+    marker = "scene-4-marker",
+    dependencies = {},
+    ownedRoots = {},
+    sharedPaths = {},
+    files = {},
+  }
+  ArtifactState.commitFact(facts, liveFact)
 
-  local originalWrite = backend.write
-  local stagedWrites = 0
-  backend.write = function(self, path, bytes)
-    stagedWrites = stagedWrites + 1
-    if stagedWrites == 2 then
-      error("injected opening scene staged write failure", 0)
-    end
-    return originalWrite(self, path, bytes)
-  end
+  -- The replacement bundle omits one declared asset, so its own readback
+  -- refuses it and nothing is committed.
   local writer = requireProducer("OpeningMovieCacheWriter")
   local PreparedArtifact = require("romdump.src.build.PreparedArtifact")
   local artifact = PreparedArtifact.new({
@@ -461,21 +458,17 @@ local function sourceOpeningAssetsKeepLayeredModelsParticlesAndFailedStagesPrese
     kind = "opening-scene",
     key = "4",
     jobKey = "opening-scene:4",
-    stageName = "opening-scene-4-failure",
   })
-  local ok, failure = pcall(writer.stageScene, artifact, goodBundle, "opening-scene-broken", 4)
-  backend.write = originalWrite
-  Assert.isFalse(ok, "the injected staged failure fails the scene 4 restage: " .. tostring(failure))
+  local brokenBundle = { manifest = goodBundle.manifest, files = {} }
+  local ok, failure = pcall(writer.stageScene, artifact, brokenBundle, "opening-scene-broken", 4)
+  Assert.isFalse(ok, "the refused scene 4 bundle fails the restage: " .. tostring(failure))
+  artifact:abort()
   Assert.deepEqual(
     cacheFs:loadLua(liveManifestPath),
     liveManifest,
     "a failed scene 4 stage preserves its previous good manifest"
   )
-  Assert.deepEqual(
-    cacheFs:loadLua(liveReceiptPath),
-    liveReceipt,
-    "a failed scene 4 stage preserves its previous good receipt"
-  )
+  Assert.equal(ArtifactState.read(facts, "opening-scene", "4"), liveFact, "a failed scene 4 stage commits no new fact")
   local sibling = loadScene(cacheFs, 2, versionId)
   Assert.equal(sibling.sceneNumber, 2, "a failed scene 4 stage leaves its sibling scene untouched")
 end
@@ -488,7 +481,7 @@ end
 -- below reads the exact compiled bundles and fails until the producer
 -- emits that contract and the central reader enforces it.
 
-local STRICT_SCHEMA = "g4-startup-opening-scene-v12"
+local STRICT_SCHEMA = "g4-startup-opening-scene-v13"
 
 local function strictManifest(bundle, versionId, sceneNumber)
   local manifest = assert(bundle.manifest, "scene " .. sceneNumber .. " publishes its manifest")
@@ -1121,7 +1114,7 @@ local function strictValidationAcceptsOnlyCompleteContracts(romFs, versionId)
     local entryManifest = assert(compiled[sceneNumber].manifest, "scene " .. sceneNumber .. " publishes its manifest")
     Assert.equal(
       entryManifest.schema,
-      "g4-startup-opening-scene-v12",
+      "g4-startup-opening-scene-v13",
       "scene " .. sceneNumber .. " carries the entry-mapping scene schema"
     )
     Assert.deepEqual(
@@ -1960,8 +1953,8 @@ end
 ---@return love.ImageData decoded art pixels
 local function decodedBundleImage(bundle, path, sceneNumber)
   local bytes = assert(bundle.files[path], "scene " .. sceneNumber .. " stages its art: " .. tostring(path))
-  local fileData = love.filesystem.newFileData(bytes, path)
-  return love.image.newImageData(fileData)
+  local imageData = ImageDerivative.imageDataFromBytes(bytes, path)
+  return imageData
 end
 
 -- Full base/variant extents reproduce the decoded NSCR renders, and every
@@ -2413,7 +2406,7 @@ local function movieTickRateRemainsRetail30Hz(romFs, versionId)
     local manifest = strictManifest(bundle, versionId, sceneNumber)
     Assert.equal(
       manifest.schema,
-      "g4-startup-opening-scene-v12",
+      "g4-startup-opening-scene-v13",
       "scene " .. sceneNumber .. " carries the current scene schema"
     )
     Assert.equal(manifest.sourceTickRate, 30, "scene " .. sceneNumber .. " runs at the retail 30 Hz tick rate")
@@ -2585,11 +2578,7 @@ local function sceneFiveRunsShutterScrollAndWhiteFadeInSourceOrder(romFs, versio
   Assert.equal(fade.direction, "out", "the closing fade runs out")
   Assert.equal(fade.ticks, 50, "the closing fade runs its 50 source steps")
   Assert.equal(fade.effect, "fade-white", "the white fade owns the closing wait identity")
-  Assert.equal(
-    fade.terminal,
-    "hold",
-    "the closing fade holds white like the sticky source brightness register"
-  )
+  Assert.equal(fade.terminal, "hold", "the closing fade holds white like the sticky source brightness register")
   Assert.deepEqual(waitFadeOut.events, {}, "the closing wait starts no effect on entry")
   Assert.equal(waitFadeOut["until"].kind, "effect", "scene completion waits on the fade task")
   Assert.equal(waitFadeOut["until"].effect, "fade-white", "scene completion waits on the white fade alone")
@@ -3499,11 +3488,11 @@ local function starterSparkleClipsMatchDecodedNanr(romFs, versionId)
   )
 end
 
--- Every town material binds its source texture to one staged image with
--- matching dimensions, and every texel run that names only palette entry
--- zero decodes to exactly that entry through the hardware color path,
--- without consulting the production decoder: uniform shadow texels stay
--- source-dark instead of hiding a wrong palette bind.
+-- Every town material binds its source texture to one staged native bank with
+-- matching dimensions, and every texel run that names only palette entry zero
+-- decodes to exactly that entry through the hardware color path rather than
+-- through any compiled classifier: uniform shadow texels stay source-dark
+-- instead of hiding a wrong palette bind.
 local function townShadowTexelsDecodeFromTheirSourcePaletteEntry(romFs, versionId)
   local SceneSources = requireProducer("OpeningMovieSceneSources")
   local decoderOk, Nsbmd = pcall(require, "libs.nds.src.nitro.g3d.Nsbmd")
@@ -3512,8 +3501,10 @@ local function townShadowTexelsDecodeFromTheirSourcePaletteEntry(romFs, versionI
   Assert.isTrue(packOk, "the texture pack reader is available for independent observation")
   local materialOk, MaterialCompiler = pcall(require, "romdump.src.digest.model.MaterialCompiler")
   Assert.isTrue(materialOk, "the shared material resolver is available for independent observation")
-  local pngOk, PngReader = pcall(require, "tests.support.PngReader")
-  Assert.isTrue(pngOk, "the staged pixel reader is available for independent observation")
+  local bankOk, TextureBank = pcall(require, "libs.assets.src.model.NativeTextureBank")
+  Assert.isTrue(bankOk, "the staged texture-bank reader is available for independent observation")
+  local compiledOk, CompiledAsset = pcall(require, "tests.rom.support.CompiledAsset")
+  Assert.isTrue(compiledOk, "the compiled asset reader is available for independent observation")
   local fixedOk, FixedPoint = pcall(require, "libs.math.src.FixedPoint")
   Assert.isTrue(fixedOk, "the hardware color conversion is available for independent observation")
   local archive, archiveErr = romFs:openNarc(SceneSources.ARCHIVE)
@@ -3535,21 +3526,18 @@ local function townShadowTexelsDecodeFromTheirSourcePaletteEntry(romFs, versionI
         local resolved = MaterialCompiler.resolveTexture(material, pack, textures, nil, {})
         local where = town.name .. " " .. tostring(material.name)
         Assert.notNil(resolved.texture, where .. " binds its source texture")
+        local selector = assert(resolved.texture)
         local tex = pack.textureByName[material.textureName]
         Assert.notNil(tex, where .. " names a packed texture")
-        local staged = bundle.files["assets/generated/startup/opening/3/textures/" .. resolved.texture .. ".png"]
-        Assert.notNil(staged, where .. " stages its decoded texture")
-        local bytes = staged
-        if type(bytes) ~= "string" then
-          local ok, str = pcall(function()
-            return bytes:getString()
-          end)
-          Assert.isTrue(ok and type(str) == "string", where .. " staged texture reads back as bytes")
-          bytes = (ok and str) or ""
-        end
-        local width, height, rgba = PngReader.rgba(bytes)
-        Assert.equal(width, tex.width, where .. " keeps its source width")
-        Assert.equal(height, tex.height, where .. " keeps its source height")
+        local key = assert(selector.file:match("([^/]+)%.g4tx$"), where .. " selects a native texture bank")
+        local stagedPath = sceneRoot(3) .. "textures/" .. key .. ".g4tx"
+        local staged = bundle.files[stagedPath]
+        Assert.notNil(staged, where .. " stages its native texture bank: " .. stagedPath)
+        local bank = assert(TextureBank.read(staged))
+        Assert.equal(bank.textureName, selector.textureName, where .. " keeps its selected texture")
+        Assert.equal(bank.paletteName, selector.paletteName, where .. " keeps its selected palette")
+        Assert.equal(bank.raster.width, tex.width, where .. " keeps its source width")
+        Assert.equal(bank.raster.height, tex.height, where .. " keeps its source height")
         if indexed[tex.formatRaw] == true then
           local palette = material.paletteName ~= nil and pack.paletteByName[material.paletteName] or nil
           local opts = Nsbtx.decoderOpts(pack, tex, palette)
@@ -3560,12 +3548,13 @@ local function townShadowTexelsDecodeFromTheirSourcePaletteEntry(romFs, versionI
               break
             end
           end
-          if allZero and opts.palette ~= nil and #opts.palette >= 2 then
+          if allZero and selector.paletteName ~= nil and opts.palette ~= nil and #opts.palette >= 2 then
             local word = string.byte(opts.palette, 1) + string.byte(opts.palette, 2) * 256
             local er, eg, eb = FixedPoint.rgb555(word)
             local ea = tex.color0Transparent and 0 or 255
-            local expected = string.rep(string.char(er, eg, eb, ea), width * height)
-            Assert.equal(rgba, expected, where .. " shadow texels match their source palette entry")
+            local expected = string.rep(string.char(er, eg, eb, ea), tex.width * tex.height)
+            local compiled = CompiledAsset.texturePixels({ [key] = staged }, selector, where)
+            Assert.equal(compiled.pixels, expected, where .. " shadow texels match their source palette entry")
             checked = checked + 1
           end
         end

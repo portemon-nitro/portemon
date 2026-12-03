@@ -41,6 +41,7 @@ local FIELD_BILLBOARD_DEPTH_OFFSET_TILES = 0.5
 ---@field up { x: number, y: number, z: number }
 ---@field history table<string, unknown>
 ---@field historyEnabled boolean
+---@field translation FieldCamera.Translation? the live source camera translation path
 ---@field canonicalAspect number
 ---@field projectionAspect number
 ---@field _rawPerspective integer -- live perspective half angle in Nintendo raw units (65536 per turn)
@@ -52,9 +53,12 @@ local FIELD_BILLBOARD_DEPTH_OFFSET_TILES = 0.5
 ---@field _projectionDirty boolean
 ---@field _projectionCache number[]
 ---@field _billboardProjectionCache number[]
+---@field _headbuttStrike { offset: { x: number, y: number, z: number }, timer: integer, pulses: integer, shifted: boolean }?
 ---@field _viewBuffer Matrix4.Buffer
 ---@field _projectionBuffer Matrix4.Buffer
 ---@field _billboardProjectionBuffer Matrix4.Buffer
+---@field _offsetBillboardProjectionBuffer Matrix4.Buffer
+---@field _offsetBillboardProjectionArray number[]
 ---@field _viewArray number[]
 ---@field _projectionArray number[]
 ---@field _billboardProjectionArray number[]
@@ -165,9 +169,11 @@ function FieldCamera.new(profile, options)
   local viewBuffer = Matrix4.newBuffer()
   local projectionBuffer = Matrix4.newBuffer()
   local billboardProjectionBuffer = Matrix4.newBuffer()
+  local offsetBillboardProjectionBuffer = Matrix4.newBuffer()
   local viewArray = freshUploadArray()
   local projectionArray = freshUploadArray()
   local billboardProjectionArray = freshUploadArray()
+  local offsetBillboardProjectionArray = freshUploadArray()
   return setmetatable({
     profile = profile,
     projectionType = profile.projectionType,
@@ -184,6 +190,7 @@ function FieldCamera.new(profile, options)
     up = { x = 0, y = 1, z = 0 },
     history = CameraHistory.new(7, 6),
     historyEnabled = options.historyEnabled ~= false,
+    translation = nil,
     canonicalAspect = canonicalAspect,
     projectionAspect = canonicalAspect,
     zoom = 1,
@@ -199,6 +206,8 @@ function FieldCamera.new(profile, options)
     _viewBuffer = viewBuffer,
     _projectionBuffer = projectionBuffer,
     _billboardProjectionBuffer = billboardProjectionBuffer,
+    _offsetBillboardProjectionBuffer = offsetBillboardProjectionBuffer,
+    _offsetBillboardProjectionArray = offsetBillboardProjectionArray,
     _viewArray = viewArray,
     _projectionArray = projectionArray,
     _billboardProjectionArray = billboardProjectionArray,
@@ -318,6 +327,72 @@ function FieldCamera:updateFixed(playerTarget)
       end
     end
   end
+  self:_advanceTranslation()
+end
+
+---@class FieldCamera.Translation
+---@field offset { x: number, y: number, z: number } the path's whole displacement
+---@field ticks integer the source path duration in fixed ticks
+---@field step integer the steps already applied
+---@field applied { x: number, y: number, z: number } the displacement the path already moved
+
+-- The source camera translation wrapper (src/camera_translation.c): a path
+-- that displaces the camera from where it stands to `offset` away from it
+-- over `ticks` frames, applying one whole-path step per frame
+-- (calcPositionComponentStep), and reports completion once the last step
+-- landed. The look-at target and the eye move together, so the shot keeps
+-- its angle and distance for the whole path.
+---@param offset { x: number, y: number, z: number }
+---@param ticks integer
+function FieldCamera:startTranslation(offset, ticks)
+  assertVectorComponents(offset, "camera translation offset")
+  assert(
+    type(ticks) == "number" and ticks % 1 == 0 and ticks >= 1,
+    "camera translation ticks must be a positive integer"
+  )
+  assert(self.translation == nil, "a camera translation path is already running")
+  self.translation = {
+    offset = { x = offset.x, y = offset.y, z = offset.z },
+    ticks = ticks,
+    step = 0,
+    applied = { x = 0, y = 0, z = 0 },
+  }
+end
+
+---@return boolean
+function FieldCamera:isTranslationFinished()
+  return self.translation == nil
+end
+
+-- Abandon the running path where it stands: the source deletes the wrapper,
+-- which leaves the camera at the last step it applied.
+function FieldCamera:abandonTranslation()
+  self.translation = nil
+end
+
+-- One whole-path step of the running translation: the source's
+-- calcPositionComponentStep keeps the total exact, because a component moves
+-- by component*step/ticks - component*(step-1)/ticks on every frame.
+function FieldCamera:_advanceTranslation()
+  local translation = self.translation
+  if translation == nil then
+    return
+  end
+  local step = translation.step + 1
+  local ticks = translation.ticks
+  local offset, applied = translation.offset, translation.applied
+  local previous = translation.step
+  local dx = offset.x * step / ticks - offset.x * previous / ticks
+  local dy = offset.y * step / ticks - offset.y * previous / ticks
+  local dz = offset.z * step / ticks - offset.z * previous / ticks
+  translation.step = step
+  applied.x, applied.y, applied.z = applied.x + dx, applied.y + dy, applied.z + dz
+  local target, eye = self.target, self.eye
+  target.x, target.y, target.z = target.x + dx, target.y + dy, target.z + dz
+  eye.x, eye.y, eye.z = eye.x + dx, eye.y + dy, eye.z + dz
+  if step >= ticks then
+    self.translation = nil
+  end
 end
 
 -- Starts a screen shake over `spec`: amplitudes are fx32 world units
@@ -355,6 +430,41 @@ function FieldCamera:startShake(spec)
     clock = 0,
     base = { x = self.target.x, y = self.target.y, z = self.target.z },
   }
+end
+
+-- The retail Headbutt effect offsets both camera position and target for two
+-- source pulses. Keeping the displacement in the view owner leaves tracking,
+-- transition, and unrelated camera motion untouched.
+---@param offset { x: number, y: number, z: number } half-tile displacement toward the performer facing
+function FieldCamera:startHeadbuttStrike(offset)
+  assert(self._headbuttStrike == nil, "Headbutt camera strikes cannot overlap")
+  assertVectorComponents(offset, "Headbutt camera offset")
+  self._headbuttStrike = {
+    offset = { x = offset.x, y = offset.y, z = offset.z },
+    timer = 0,
+    pulses = 0,
+    shifted = false,
+  }
+end
+
+function FieldCamera:advanceHeadbuttStrike()
+  local strike = self._headbuttStrike
+  if strike == nil or strike.pulses >= 2 then
+    return
+  end
+  if strike.timer > 0 then
+    strike.timer = strike.timer - 1
+    return
+  end
+  strike.timer = 1
+  strike.shifted = not strike.shifted
+  if not strike.shifted then
+    strike.pulses = strike.pulses + 1
+  end
+end
+
+function FieldCamera:endHeadbuttStrike()
+  self._headbuttStrike = nil
 end
 
 -- Applies a retail field cutscene camera pose while leaving the normal field
@@ -502,6 +612,11 @@ function FieldCamera:view(alpha)
     targetY = shake.base.y + math.sin(phase) * shake.amplitudeY
     targetZ = shake.base.z
   end
+  local strike = self._headbuttStrike
+  if strike ~= nil and strike.shifted then
+    eyeX, eyeY, eyeZ = eyeX + strike.offset.x, eyeY + strike.offset.y, eyeZ + strike.offset.z
+    targetX, targetY, targetZ = targetX + strike.offset.x, targetY + strike.offset.y, targetZ + strike.offset.z
+  end
   local up = self.up
   Matrix4.lookAtInto(self._viewBuffer, eyeX, eyeY, eyeZ, targetX, targetY, targetZ, up.x, up.y, up.z)
   Matrix4.toArrayBufferInto(self._viewArray, self._viewBuffer)
@@ -554,12 +669,24 @@ end
 -- The projection field billboards draw through: the normal projection with the
 -- DS's fixed depth pull added to the Z-row translation. Cos is even, so
 -- cos(-angleX) and cos(angleX) agree and the profile's raw pitch is enough.
+-- A map mechanism may supply the source's different projZOffset (Ecruteak uses
+-- one model unit instead of the field default eight).
 -- The returned matrix is persistent camera-owned state. Callers must treat it
--- as immutable and read-only until the next projection invalidation.
+-- as immutable and read-only until the next projection call.
+---@param offsetTiles number? source projZOffset in tiles; nil uses the field default
 ---@return number[] billboard projection matrix
-function FieldCamera:billboardProjection()
+function FieldCamera:billboardProjection(offsetTiles)
   self:_refreshProjectionCache()
-  return self._billboardProjectionCache
+  if offsetTiles == nil or offsetTiles == FIELD_BILLBOARD_DEPTH_OFFSET_TILES then
+    return self._billboardProjectionCache
+  end
+  assert(type(offsetTiles) == "number" and offsetTiles >= 0, "billboard projection offset must be non-negative")
+  Matrix4.copyInto(self._offsetBillboardProjectionBuffer, self._projectionBuffer)
+  local projection = self._offsetBillboardProjectionBuffer.m
+  local depthOffset = self._billboardDepthOffset * (offsetTiles / FIELD_BILLBOARD_DEPTH_OFFSET_TILES)
+  projection[14] = projection[14] + projection[10] * depthOffset
+  Matrix4.toArrayBufferInto(self._offsetBillboardProjectionArray, self._offsetBillboardProjectionBuffer)
+  return self._offsetBillboardProjectionArray
 end
 
 function FieldCamera:canonicalProjection()

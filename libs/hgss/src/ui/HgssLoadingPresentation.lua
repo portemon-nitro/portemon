@@ -1,5 +1,7 @@
 -- Shared ROM-independent loading art with optional verified walking sprites.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
+local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 local StartupAssetCache = require("libs.assets.src.StartupAssetCache")
 local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
 local DisplayContext = require("libs.ui.src.DisplayContext")
@@ -168,6 +170,14 @@ local function chooseCaption(random)
   return math.floor(value * #CAPTIONS) + 1
 end
 
+-- The walking pairs this stage can show. The generated catalog owns the
+-- follower list, so the selection shell reads the pool size through the stage
+-- that draws it instead of restating a pair count.
+---@return integer
+function HgssLoadingPresentation.walkerPairCount()
+  return StartupAssetCache.walkerPairCount()
+end
+
 ---@param options HgssLoadingPresentation.Options
 ---@return HgssLoadingPresentation
 function HgssLoadingPresentation.new(options)
@@ -180,8 +190,8 @@ function HgssLoadingPresentation.new(options)
       type(options.pairIndex) == "number"
         and options.pairIndex % 1 == 0
         and options.pairIndex >= 1
-        and options.pairIndex <= 32,
-      "walking pair index must be an integer 1..32"
+        and options.pairIndex <= StartupAssetCache.walkerPairCount(),
+      "walking pair index must be an integer 1.." .. tostring(StartupAssetCache.walkerPairCount())
     )
   end
   local random = options.random or love.math.random
@@ -228,9 +238,26 @@ function HgssLoadingPresentation:_frameIndex(subject)
 end
 
 function HgssLoadingPresentation:_loadImage(cacheFs, path)
-  local bytes = assert(cacheFs:read(path), "generated loading image is missing: " .. path)
-  local fileData = love.filesystem.newFileData(bytes, path)
-  return self.graphics.newImage(fileData)
+  local reference = cacheFs:resolveAsset(path)
+  local data = assert(cacheFs:readData(path), "generated loading image is missing: " .. path)
+  local borrowed = reference ~= nil and reference.method == 0 and reference.body == data
+  -- ImageData creation consumes the encoded source before GPU publication.
+  -- Package/DEFLATE reads are owned here; STORE resident bodies stay borrowed.
+  local decoded, imageData = pcall(function()
+    return ImageDerivative.imageData(assert(RasterImageFormat.view(data)))
+  end)
+  if not borrowed then
+    data:release()
+  end
+  if not decoded then
+    error(imageData, 0)
+  end
+  local ok, image = pcall(self.graphics.newImage, imageData)
+  imageData:release()
+  if not ok then
+    error(image, 0)
+  end
+  return image
 end
 
 function HgssLoadingPresentation:_ensureCaptionFont()

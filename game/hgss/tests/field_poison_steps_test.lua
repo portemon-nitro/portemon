@@ -3,6 +3,7 @@
 -- reports cure outcomes without disturbing the encounter boundary.
 
 local Assert = require("tests.support.Assert")
+local GameStats = require("libs.hgss.src.mons.GameStats")
 local FieldPoison = require("libs.hgss.src.field.FieldPoison")
 local FieldPoisonEffect = require("libs.hgss.src.field.FieldPoisonEffect")
 local FieldRuntime = require("game.hgss.src.field.FieldRuntime")
@@ -133,7 +134,15 @@ local function poisonRuntime(overrides)
         fieldData = { wildEncounterMemberId = 7 },
       },
     },
-    player = { fieldX = 5, fieldZ = 5, facing = "south" },
+    player = {
+      fieldX = 5,
+      fieldZ = 5,
+      facing = "south",
+      takeBikedSteps = function()
+        return 0
+      end,
+    },
+    gameStats = GameStats.new({ species = { CHIKORITA = true } }),
     playerData = { profile = {}, options = { textFrame = 3 } },
     battleCoordinator = {
       hasBattleWork = function()
@@ -147,12 +156,18 @@ local function poisonRuntime(overrides)
     monService = fakeMonService({ poisonedMon(20), healthyMon() }),
     fieldPoison = FieldPoison.new(),
     poisonEffect = FieldPoisonEffect.new(),
-    audio = { played = {}, play = function(self, symbol)
-      self.played[#self.played + 1] = symbol
-    end },
-    camera = { shakes = {}, startShake = function(self, spec)
-      self.shakes[#self.shakes + 1] = spec
-    end },
+    audio = {
+      played = {},
+      play = function(self, symbol)
+        self.played[#self.played + 1] = symbol
+      end,
+    },
+    camera = {
+      shakes = {},
+      startShake = function(self, spec)
+        self.shakes[#self.shakes + 1] = spec
+      end,
+    },
     scripts = {
       dialogueHost = {
         resolved = {},
@@ -161,17 +176,24 @@ local function poisonRuntime(overrides)
           return { tokens = {} }
         end,
       },
-      client = { started = {}, startApplicationScript = function(self, scriptId, tick)
-        self.started[#self.started + 1] = { scriptId = scriptId, tick = tick }
-        return "started-application-script"
-      end },
-      worldState = { rng = { nextRaw = function()
-        return 0
-      end } },
+      client = {
+        started = {},
+        startApplicationScript = function(self, scriptId, tick)
+          self.started[#self.started + 1] = { scriptId = scriptId, tick = tick }
+          return "started-application-script"
+        end,
+      },
+      worldState = { rng = {
+        nextRaw = function()
+          return 0
+        end,
+      } },
     },
-    localClock = { nowLocal = function()
-      return { year = 2026, month = 1, day = 1, hour = 12 }
-    end },
+    localClock = {
+      nowLocal = function()
+        return { year = 2026, month = 1, day = 1, hour = 12 }
+      end,
+    },
     dialogue = dialogue,
   }, FieldRuntime))
   for key, value in pairs(overrides or {}) do
@@ -198,9 +220,14 @@ function T.tests.damage_tick_runs_every_fourth_step_through_the_live_party()
   Assert.equal(runtime.monService:partyMon(0).condition.currentHp, 19, "poison drains one HP")
   Assert.equal(runtime.monService:partyMon(1).condition.currentHp, 20, "healthy mons are untouched")
   Assert.deepEqual(runtime.audio.played, { "SEQ_SE_DP_DOKU2" }, "the damage tick plays the poison jingle")
-  Assert.equal(#runtime.camera.shakes, 0, "the damage tick never shakes the camera: poison wobbles the 3D layer via HBlank")
+  Assert.equal(
+    #runtime.camera.shakes,
+    0,
+    "the damage tick never shakes the camera: poison wobbles the 3D layer via HBlank"
+  )
   Assert.isTrue(runtime.poisonEffect:isActive(), "the damage tick starts the HBlank wobble")
-  local offsets = assert(runtime.poisonEffect:frame(), "the started wobble publishes its scanline frame").scanlineOffsets
+  local offsets =
+    assert(runtime.poisonEffect:frame(), "the started wobble publishes its scanline frame").scanlineOffsets
   Assert.equal(#offsets, 192, "the wobble covers every native scanline")
   Assert.equal(#runtime.dialogue.opened, 0, "plain damage opens no message")
   Assert.equal(runtime.encounters.attempts, 4, "every step including the damage tick resolves its encounter")
@@ -240,6 +267,52 @@ function T.tests.survive_tick_cures_in_slot_order_and_skips_encounters()
   runtime.dialogue.modal = false
   runtime.dialogue.completions[2]()
   Assert.isNil(runtime.poisonCure, "the chain clears after its last message")
+end
+
+-- The Day Care step feed is the same committed-step seam: a committed step
+-- advances every stored parent after the poison tick and before the repel and
+-- encounter attempt, once per step. A poison-cure tick claims the whole step
+-- (FieldSystem_ProcessStep returns at the poison update), so neither the Day
+-- Care feed nor the encounter attempt runs on it.
+function T.tests.day_care_steps_feed_after_poison_and_before_the_encounter()
+  local order = {}
+  local daycare = {
+    noteCommittedStep = function()
+      order[#order + 1] = "daycare"
+    end,
+  }
+  local runtime = poisonRuntime({ stepCount = 4 })
+  runtime.daycare = daycare
+  local originalAttempt = runtime._encounters.attempt
+  runtime._encounters.attempt = function(...)
+    order[#order + 1] = "encounter"
+    return originalAttempt(...)
+  end
+  for _ = 1, 4 do
+    runtime:_consumeCommittedStep()
+  end
+  Assert.deepEqual(order, {
+    "daycare",
+    "encounter",
+    "daycare",
+    "encounter",
+    "daycare",
+    "encounter",
+    "daycare",
+    "encounter",
+  }, "the feed runs after the poison tick and before the encounter attempt on every committed step")
+
+  order = {}
+  local cureRuntime = poisonRuntime({ stepCount = 1 })
+  cureRuntime.daycare = daycare
+  cureRuntime.fieldPoison = FieldPoison.restore({ steps = 3 })
+  cureRuntime.monService = fakeMonService({ poisonedMon(2) })
+  cureRuntime._encounters.attempt = function()
+    order[#order + 1] = "encounter"
+    return { kind = "none", reason = "test-miss" }
+  end
+  cureRuntime:_consumeCommittedStep()
+  Assert.deepEqual(order, {}, "a claiming cure tick ends the step before the Day Care feed and the encounter")
 end
 
 return T

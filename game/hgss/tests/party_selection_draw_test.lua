@@ -5,9 +5,10 @@
 -- the host, screen, manifest, and service are real. ROM-backed manifest.
 
 local Assert = require("tests.support.Assert")
-local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local CatalogFixture = require("libs.mons.tests.catalog_fixture")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
+local FieldStatePresentationFixture = require("tests.support.FieldStatePresentationFixture")
 local GameVersion = require("romdump.src.source.GameVersion")
 local HgssMonService = require("libs.hgss.src.mons.HgssMonService")
 local Lcrng = require("libs.mons.src.gen4.Lcrng")
@@ -18,6 +19,7 @@ local PcPresentationFixture = require("tests.support.PcPresentationFixture")
 local RomImporter = require("romdump.src.source.RomImporter")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
+local FakePreparationQueue = require("tests.support.FakePreparationQueue")
 
 local HOST_MODULE = "game.hgss.src.field.PartySelectionHost"
 local TARGET_MODULE = "game.hgss.src.field.FieldPresentationResources"
@@ -194,7 +196,17 @@ local function buildDoubles(sink, calls)
     },
     ["libs.hgss.src.presentation.GpuAssetPool"] = {
       new = function(_)
-        return releasable(calls, "pool")
+        local pool = releasable(calls, "pool")
+        function pool:build(prepare)
+          return prepare()
+        end
+        function pool:meshFor()
+          return { mesh = {}, center = { x = 0, y = 0, z = 0 } }
+        end
+        function pool:sharedImage()
+          return {}
+        end
+        return pool
       end,
     },
     ["libs.hgss.src.presentation.FieldRenderer"] = {
@@ -278,7 +290,7 @@ end
 local function compositionRuntime()
   local runtime = {
     cacheFs = {},
-    uiManifest = {},
+    uiManifest = FieldUiFixture.manifest(),
     playerData = { options = { textFrame = 0 } },
     windowStyles = {},
     fieldEntranceIndicatorAsset = {
@@ -291,7 +303,7 @@ local function compositionRuntime()
       },
     },
     fieldEmoteModels = {},
-    fieldEffectAssets = {},
+    fieldEffectAssets = FieldStatePresentationFixture.runtimeEffectAssets(),
     fieldTerrainEffectController = {
       setModelFactory = function(_, _) end,
     },
@@ -299,6 +311,16 @@ local function compositionRuntime()
     -- icons, Summary, and PC visuals: the injected pool keeps the
     -- composition honest without staging anything behind the doubles.
     imageAssets = SharedImagePoolFake.new(),
+    assetPreparation = FakePreparationQueue.new(),
+    -- The bag hero borrows the selected decoded owner for the leases it takes
+    -- back from the preparation worker; the stub pair keeps that capability
+    -- present without a second CPU owner beside the injected worker double.
+    decoded = {
+      returnLease = function()
+        return true
+      end,
+      trim = function() end,
+    },
   }
   runtime.iconDemands = {}
   runtime.derivedAssets = {
@@ -329,6 +351,22 @@ local function compositionRuntime()
     local current = runtime.summaryPreparation
     if current ~= nil and current.id == binding then
       runtime.summaryPreparation = nil
+    end
+  end
+  -- The recording care seam mirrors the production runtime binding: the
+  -- presented field installs the per-open care lease factory and a headless
+  -- runtime installs none. This suite draws the party picker only, so the
+  -- callback is recorded and never invoked.
+  runtime.bindPokemonCarePresentation = function(_, acquire)
+    assert(type(acquire) == "function", "care presentation binding requires its acquire function")
+    assert(runtime.carePreparation == nil, "one care presentation binding owns the presented lifetime")
+    runtime.carePreparation = { id = 1, acquire = acquire }
+    return runtime.carePreparation.id
+  end
+  runtime.unbindPokemonCarePresentation = function(_, binding)
+    local current = runtime.carePreparation
+    if current ~= nil and current.id == binding then
+      runtime.carePreparation = nil
     end
   end
   -- The recording pokedex seam mirrors the production runtime binding:
@@ -387,8 +425,8 @@ end
 local function readyVersions()
   local versions = {}
   for _, versionId in ipairs(GameVersion.ORDER) do
-    if RomImporter.isReady(versionId) then
-      local cacheFs = CacheFs.forVersion(versionId)
+    if RomImporter.isReady(versionId) and GeneratedCacheFixture.isPrepared(versionId) then
+      local cacheFs = GeneratedCacheFixture.reader(versionId)
       local marker = cacheFs:read(PartyCache.markerPath())
       if marker ~= nil and PartyCache.isReady(cacheFs, marker) then
         versions[#versions + 1] = versionId
@@ -430,7 +468,7 @@ end
 
 local function openHost(versionId, service)
   local Host = assert(require(HOST_MODULE))
-  local cacheFs = CacheFs.forVersion(versionId)
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
   return Host.new({
     service = service,
     manifest = PartyCache.loadManifest(cacheFs),

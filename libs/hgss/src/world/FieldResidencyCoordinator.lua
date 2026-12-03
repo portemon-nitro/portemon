@@ -55,6 +55,7 @@ FieldResidencyCoordinator.__index = FieldResidencyCoordinator
 ---@class FieldResidencyPlayer
 ---@field fieldX integer
 ---@field fieldZ integer
+---@field facing string? the movement intent that breaks an equally-near crossing tie
 ---@field currentMap RuntimeFieldMap
 
 local function sortedIds(descriptors)
@@ -113,7 +114,12 @@ function FieldResidencyCoordinator.new(options)
     _livePrefetchAnchorZ = nil,
     _livePrefetchIds = {},
     _livePrefetchSatisfied = false,
+    _focusX = nil,
+    _focusZ = nil,
+    _focusFacing = nil,
     _publishedViews = {},
+    _publishedByMap = {},
+    _publishedCount = 0,
   }, FieldResidencyCoordinator)
 end
 
@@ -122,26 +128,38 @@ function FieldResidencyCoordinator:_protect(mapId, protected)
 end
 
 -- Publishes the served resident views to the actor owner when their
--- membership or identity changed since the last publication.
+-- membership or identity changed since the last publication. The ordinary
+-- per-tick case changes nothing, so it is decided without sorting or
+-- allocating the published list.
 function FieldResidencyCoordinator:_publishResidentViews()
+  local publishedByMap = self._publishedByMap
+  local liveCount = 0
+  local changed = false
+  for mapId, resident in pairs(self.residents) do
+    liveCount = liveCount + 1
+    if publishedByMap[mapId] ~= resident.runtimeMap then
+      changed = true
+    end
+  end
+  if not changed and liveCount == self._publishedCount then
+    return
+  end
   local mapIds = {}
   for mapId in pairs(self.residents) do
     mapIds[#mapIds + 1] = mapId
   end
   table.sort(mapIds)
   local views = {}
-  local changed = #mapIds ~= #self._publishedViews
+  local byMap = {}
   for index, mapId in ipairs(mapIds) do
     local view = self.residents[mapId].runtimeMap
     views[index] = view
-    if self._publishedViews[index] ~= view then
-      changed = true
-    end
+    byMap[mapId] = view
   end
-  if changed then
-    self._publishedViews = views
-    self.actors:retainMaps(views)
-  end
+  self._publishedViews = views
+  self._publishedByMap = byMap
+  self._publishedCount = #views
+  self.actors:retainMaps(views)
 end
 
 ---@param mapId integer
@@ -278,6 +296,32 @@ function FieldResidencyCoordinator:initialize()
   return self
 end
 
+-- The committed player position drives halo ordering for whichever coverage
+-- window is live. A window adopted after a crossing or a covered warp starts
+-- from the same frontier instead of the generated cell order. The facing is the
+-- movement intent of that position: it decides which cardinal edge an equally
+-- near corner crossing takes.
+---@param fieldX number
+---@param fieldZ number
+---@param facing string?
+function FieldResidencyCoordinator:setPrefetchFocus(fieldX, fieldZ, facing)
+  assert(not self.disposed, "field residency coordinator is disposed")
+  assert(type(fieldX) == "number" and type(fieldZ) == "number", "field prefetch focus requires a field position")
+  self._focusX, self._focusZ, self._focusFacing = fieldX, fieldZ, facing
+  if self.coverage ~= nil then
+    self.coverage:setPrefetchFocus(fieldX, fieldZ, facing)
+  end
+end
+
+-- Apply the retained focus to a coverage owner that just became live.
+---@param coverage table<string, unknown>?
+function FieldResidencyCoordinator:_applyPrefetchFocus(coverage)
+  local fieldX, fieldZ = self._focusX, self._focusZ
+  if coverage ~= nil and fieldX ~= nil and fieldZ ~= nil then
+    coverage:setPrefetchFocus(fieldX, fieldZ, self._focusFacing)
+  end
+end
+
 -- Nonblocking near demand for a prefetched logical map: the logical field
 -- closure is demanded as near and gates acquisition, while the full visual
 -- field is enrolled as near opportunistically without gating anything.
@@ -309,9 +353,12 @@ function FieldResidencyCoordinator:_demandPrefetchMap(mapId)
   return ready
 end
 
+--- Advance the background physical and logical frontier within the caller's
+--- frame budget. The budget is a count of indivisible preparation steps, so the
+--- field runtime decides how much of the frame staging may own.
+---@param budget integer? steps to spend on physical cell staging, default one
 ---@return integer
----@param _ integer? legacy caller budget, intentionally ignored
-function FieldResidencyCoordinator:updatePrefetch(_)
+function FieldResidencyCoordinator:updatePrefetch(budget)
   assert(not self.disposed and self.initialized, "field residency coordinator is not ready")
   self.actors:admitRetainedMap()
   local mapIds = self:_prefetchMapIds()
@@ -325,7 +372,7 @@ function FieldResidencyCoordinator:updatePrefetch(_)
   local completed = 0
   local hasPhysicalWork = false
   if coverage then
-    completed = coverage:updatePrefetch(1)
+    completed = coverage:updatePrefetch(budget or 1)
     hasPhysicalWork = coverage:hasPrefetchWork()
   end
   -- Every pending map is demanded in the same pass so none waits behind
@@ -570,8 +617,9 @@ function FieldResidencyCoordinator:discardTransition(transaction)
 end
 
 ---@param transaction FieldResidencyCoordinator.Transition
+---@param arrival { fieldX: number, fieldZ: number, facing: string? }? the committed arrival this swap lands on
 ---@return RuntimeFieldMap|LogicalFieldMap
-function FieldResidencyCoordinator:commitTransition(transaction)
+function FieldResidencyCoordinator:commitTransition(transaction, arrival)
   assert(transaction and transaction.coordinator == self, "foreign field residency transition")
   assert(transaction.state == "prepared", "field residency transition is not committable")
   assert(self.coverage == transaction.sourceCoverage, "field residency transition source coverage changed")
@@ -592,7 +640,18 @@ function FieldResidencyCoordinator:commitTransition(transaction)
       self:_releaseResident(mapId, transaction.sourceResidents)
     end
   end
+  if arrival ~= nil then
+    -- The arrival is the new frontier, not the departure position the retained
+    -- focus still describes: a warp must not order the destination window around
+    -- a cell the player already left.
+    assert(
+      type(arrival.fieldX) == "number" and type(arrival.fieldZ) == "number",
+      "a warp arrival needs its field position"
+    )
+    self._focusX, self._focusZ, self._focusFacing = arrival.fieldX, arrival.fieldZ, arrival.facing
+  end
   if self.coverage then
+    self:_applyPrefetchFocus(self.coverage)
     self.coverage:queuePrefetch()
   end
   self:_publishResidentViews()
@@ -612,6 +671,12 @@ function FieldResidencyCoordinator:afterCommittedMove(player, context)
   for _, mapId in ipairs(required) do
     self:_ensureResident(mapId, true)
   end
+  -- The committed player position is the frontier ordering source on every
+  -- move, not only on the crossing it is meant to anticipate: a position that
+  -- walked east inside its cell must not leave the halo ordered around the west
+  -- edge the player came from. The facing travels with it as the movement intent
+  -- an equally-near corner crossing resolves with.
+  self:setPrefetchFocus(player.fieldX, player.fieldZ, player.facing)
   local anchorChanged = self.coverage and (self.coverage.anchorX ~= targetX or self.coverage.anchorZ ~= targetZ)
   if anchorChanged then
     self.coverage:recenter(targetX, targetZ)

@@ -178,4 +178,75 @@ function T.toArrayBufferInto_overwrites_an_existing_array_in_place()
   end
 end
 
+-- Presented-frame picking unprojects host pointer positions through the
+-- inverse of the submitted view-projection matrix, so the math layer must
+-- expose a checked 4x4 inverse plus a full homogeneous transform. Both are
+-- value operations: no stored state, no silent identity fallback.
+
+function T.inverse_of_identity_is_identity()
+  Assert.notNil(Matrix4.inverse, "a checked 4x4 inverse is required for frame unprojection")
+  local inverted = assert(Matrix4.inverse(Matrix4.identity()), "identity must invert")
+  for index = 1, 16 do
+    Assert.near(inverted[index], Matrix4.identity()[index], 1e-9, "identity component " .. index)
+  end
+end
+
+function T.inverse_round_trips_a_composed_affine_transform()
+  Assert.notNil(Matrix4.inverse, "a checked 4x4 inverse is required for frame unprojection")
+  local composed =
+    Matrix4.multiply(Matrix4.translate(2, -3, 4), Matrix4.multiply(Matrix4.rotateZ(math.pi / 4), Matrix4.scale(2, 2, 2)))
+  local inverted = assert(Matrix4.inverse(composed), "a regular affine composition must invert")
+  local thereX, thereY, thereZ = Matrix4.transformPoint(composed, 1, 2, 3)
+  local backX, backY, backZ = Matrix4.transformPoint(inverted, thereX, thereY, thereZ)
+  Assert.isTrue(approx(backX, 1) and approx(backY, 2) and approx(backZ, 3), "affine round trip returns the source point")
+end
+
+function T.inverse_round_trips_a_perspective_projection_with_explicit_w_divide()
+  Assert.notNil(Matrix4.inverse, "a checked 4x4 inverse is required for frame unprojection")
+  Assert.notNil(
+    Matrix4.transformVector4,
+    "a full homogeneous transform is required to carry clip w through the inverse"
+  )
+  local projected = Matrix4.perspective(math.rad(60), 4 / 3, 1, 100)
+  local inverted = assert(Matrix4.inverse(projected), "a perspective projection must invert")
+  -- A view-space point strictly between the near and far planes.
+  local viewX, viewY, viewZ = 0.5, -0.25, -5
+  local clipZ, clipW = project(projected, viewX, viewY, viewZ)
+  local ndcX = (projected[1] * viewX + projected[5] * viewY + projected[9] * viewZ + projected[13]) / clipW
+  local ndcY = (projected[2] * viewX + projected[6] * viewY + projected[10] * viewZ + projected[14]) / clipW
+  local ndcZ = clipZ / clipW
+  local ux, uy, uz, uw = Matrix4.transformVector4(inverted, ndcX, ndcY, ndcZ, 1)
+  Assert.isTrue(math.abs(uw) > 1e-9, "unprojection must produce a divisible w")
+  Assert.isTrue(
+    approx(ux / uw, viewX) and approx(uy / uw, viewY) and approx(uz / uw, viewZ),
+    "perspective round trip returns the view-space point after w division"
+  )
+end
+
+function T.transformVector4_applies_the_full_w_row()
+  Assert.notNil(
+    Matrix4.transformVector4,
+    "a full homogeneous transform is required to carry clip w through the inverse"
+  )
+  local moved = Matrix4.translate(2, 3, 4)
+  local tx, ty, tz, tw = Matrix4.transformVector4(moved, 1, 2, 3, 1)
+  Assert.isTrue(approx(tx, 3) and approx(ty, 5) and approx(tz, 7) and approx(tw, 1), "affine w stays 1")
+  local projected = Matrix4.perspective(math.rad(60), 1.5, 1, 100)
+  local _, _, _, cw = Matrix4.transformVector4(projected, 0, 0, -1, 1)
+  local _, expectedW = project(projected, 0, 0, -1)
+  Assert.near(cw, expectedW, 1e-9, "perspective w matches the projection w row")
+end
+
+function T.inverse_rejects_a_singular_matrix()
+  Assert.notNil(Matrix4.inverse, "a checked 4x4 inverse is required for frame unprojection")
+  Assert.isNil(Matrix4.inverse(Matrix4.scale(0, 1, 1)), "a zero-scale matrix must not invert silently")
+end
+
+function T.inverse_rejects_nonfinite_entries()
+  Assert.notNil(Matrix4.inverse, "a checked 4x4 inverse is required for frame unprojection")
+  local poisoned = Matrix4.identity()
+  poisoned[1] = 0 / 0
+  Assert.isNil(Matrix4.inverse(poisoned), "a NaN entry must not invert silently")
+end
+
 return { tests = T }

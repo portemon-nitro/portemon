@@ -7,7 +7,7 @@
 local Assert = require("tests.support.Assert")
 local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local FieldFontCache = require("libs.assets.src.field.FieldFontCache")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local FieldDialogueController = require("libs.hgss.src.ui.FieldDialogueController")
@@ -16,7 +16,7 @@ local FieldDialogueFixture = {}
 
 local MASK_ATLAS_PATH = FieldFontCache.maskAtlasPath(0)
 
-FieldDialogueFixture.FOCUS_INDICATOR_PATH = "assets/generated/field/font/font-0-focus-indicators.png"
+FieldDialogueFixture.FOCUS_INDICATOR_PATH = "assets/generated/field/font/font-0-focus-indicators.g4im"
 FieldDialogueFixture.MASK_ATLAS_PATH = MASK_ATLAS_PATH
 
 local function px(r, g, b, a)
@@ -32,7 +32,7 @@ function FieldDialogueFixture.atlasBytes()
       rgba[#rgba + 1] = x <= 8 and px(200, 40, 40, 255) or px(40, 200, 40, 255)
     end
   end
-  return PngWriter.encode(16, 16, table.concat(rgba))
+  return RasterEncoder.encode(16, 16, table.concat(rgba))
 end
 
 -- 96x32 focus-indicator strip: four 24x32 frames side by side, each a
@@ -52,7 +52,7 @@ function FieldDialogueFixture.focusIndicatorBytes()
       rgba[#rgba + 1] = px(255, 255, 255, alpha)
     end
   end
-  return PngWriter.encode(96, 128, table.concat(rgba))
+  return RasterEncoder.encode(96, 128, table.concat(rgba))
 end
 
 -- 16x16 mask atlas: the same two 8x16 glyph cells as atlasBytes(), encoding
@@ -68,7 +68,7 @@ function FieldDialogueFixture.maskAtlasBytes()
       rgba[#rgba + 1] = x <= 8 and px(255, 0, 0, 255) or px(0, 255, 0, 255)
     end
   end
-  return PngWriter.encode(16, 16, table.concat(rgba))
+  return RasterEncoder.encode(16, 16, table.concat(rgba))
 end
 
 ---@return FieldFontDef
@@ -83,7 +83,7 @@ function FieldDialogueFixture.fontDef()
     letterSpacing = 0,
     glyphCount = 2,
     fallbackCode = 0,
-    atlasPath = "assets/generated/field/font/font-0.png",
+    atlasPath = "assets/generated/field/font/font-0.g4im",
     source = {},
     atlas = {
       width = 16,
@@ -98,7 +98,7 @@ function FieldDialogueFixture.fontDef()
       strideY = baseHeight,
     },
     focusIndicators = {
-      imagePath = "assets/generated/field/font/font-0-focus-indicators.png",
+      imagePath = "assets/generated/field/font/font-0-focus-indicators.g4im",
       count = FieldMessageText.FOCUS_INDICATOR_COUNT,
       width = 24,
       height = 32,

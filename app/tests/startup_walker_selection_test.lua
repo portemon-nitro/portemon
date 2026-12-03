@@ -3,6 +3,7 @@
 -- own pending request, and only demanded pairs ever leave the game thread.
 
 local Assert = require("tests.support.Assert")
+local SnapshotBootFixture = require("tests.support.SnapshotBootFixture")
 
 local T = {}
 
@@ -56,6 +57,7 @@ local function selectGame()
   local DerivedAssetProvisioner = require("app.src.DerivedAssetProvisioner")
   local service = assert(CacheService.new({ thread = newChannelHost() }))
   local provisioner = DerivedAssetProvisioner.new({ versionId = "heartgold", service = service })
+  SnapshotBootFixture.installBoot(service, assert(provisioner.epoch, "selection must yield an epoch"))
   return service, provisioner
 end
 
@@ -93,7 +95,13 @@ function T.startup_walker_global_demand_dedupes_to_one_worker_request()
     end
   end
   Assert.equal(sharedDemands, 1, "only the one shared demand leaves the game thread")
-  service:injectReply({ op = "request-result", epoch = epoch, requestId = first, state = "ready" })
+  service:injectReply({
+    op = "request-result",
+    epoch = epoch,
+    requestId = first,
+    state = "ready",
+    requiredSequence = 1,
+  })
   service:update()
   local ready, failure = gameHost.requestStartupWalker("required")
   Assert.isTrue(ready, "the pushed ready event lands in the shared observation")
@@ -130,15 +138,15 @@ function T.startup_walker_requests_reject_any_pair_selector()
 end
 
 -- With no published manifest at all the epoch keeps one random fallback
--- pair and demands exactly that pair: the scan never precaches all 32.
+-- pair and demands exactly that pair: the scan never precaches the pool.
 function T.no_published_manifest_falls_back_to_one_random_pair()
   local App = require("app.src.App")
   local StartupAssetCache = require("libs.assets.src.StartupAssetCache")
   local CacheFs = require("libs.storage.src.CacheFs")
-  local LoadingModule = require("libs.hgss.src.ui.HgssLoadingPresentation")
-  local FirstPlayCompletion = require("romdump.src.FirstPlayCompletion")
+  local LoadingModule = require("app.src.launcher.LauncherLoadingPresentation")
   local HgssGame = require("game.hgss.src.HgssGame")
   local StartupTitleState = require("app.src.launcher.StartupTitleState")
+  local RomArchive = require("romdump.src.source.RomArchive")
   local saved = {
     state = App.state,
     importer = App.importer,
@@ -155,9 +163,9 @@ function T.no_published_manifest_falls_back_to_one_random_pair()
     loadWalker = StartupAssetCache.loadWalker,
     forVersion = CacheFs.forVersion,
     loadingNew = LoadingModule.new,
-    isCurrent = FirstPlayCompletion.isCurrent,
     firstPlayFactory = HgssGame.newFirstPlayCachePreparation,
     random = love.math.random,
+    managedPath = RomArchive.recoverablePath,
   }
   local demands = {}
   local epochs = 0
@@ -177,15 +185,54 @@ function T.no_published_manifest_falls_back_to_one_random_pair()
     end
     return nil, nil
   end
-  function service:requestBootSource(_)
-  end
+  function service:requestBootSource(_) end
   function service:bootSourceStatus(_)
     return "ready", nil
   end
-  function service:update()
+  function service:update() end
+  function service:setExecutionPolicy() end
+  function service:retire(_) end
+  -- The selected epoch's installed generated view plus the selection's overlay
+  -- over it, exactly as the App composes one reader per selected epoch.
+  local generatedView = { versionId = "heartgold" }
+  function generatedView:resolveAsset(_)
+    return nil
   end
-  function service:retire(_)
+  function generatedView:loadLua(_)
+    return nil, "the startup harness carries no generated payloads"
   end
+  local selectedView = { versionId = "heartgold", base = generatedView }
+  function selectedView:resolveAsset(path)
+    return generatedView:resolveAsset(path)
+  end
+  function selectedView:loadLua(path)
+    return generatedView:loadLua(path)
+  end
+  function generatedView:withPackages(packageSet)
+    return setmetatable(
+      { versionId = "heartgold", base = selectedView, packages = packageSet },
+      { __index = selectedView }
+    )
+  end
+  function service:getCacheFs(_)
+    return generatedView
+  end
+  function service:cacheIdentity(_)
+    return {
+      schema = "derived-cache",
+      versionId = "heartgold",
+      romSha1 = string.rep("0", 40),
+      mode = "release",
+      producerId = "startup-harness",
+      assetRevision = 19,
+      scriptApi = 1,
+      generationId = "synthetic-test-generation",
+    }
+  end
+  function service:firstPlayReady(_)
+    return false
+  end
+  function service:recordFirstPlay(_) end
   function service:generationId(_)
     return "synthetic-test-generation"
   end
@@ -194,12 +241,9 @@ function T.no_published_manifest_falls_back_to_one_random_pair()
     adoptions = 0,
     disposals = 0,
   }
-  function loading:update()
-  end
-  function loading:resize()
-  end
-  function loading:draw()
-  end
+  function loading:update() end
+  function loading:resize() end
+  function loading:draw() end
   function loading:dispose()
     self.disposals = self.disposals + 1
   end
@@ -230,9 +274,9 @@ function T.no_published_manifest_falls_back_to_one_random_pair()
     StartupAssetCache.loadWalker = saved.loadWalker
     CacheFs.forVersion = saved.forVersion
     LoadingModule.new = saved.loadingNew
-    FirstPlayCompletion.isCurrent = saved.isCurrent
     HgssGame.newFirstPlayCachePreparation = saved.firstPlayFactory
     love.math.random = saved.random
+    RomArchive.recoverablePath = saved.managedPath
   end
   local ok, err = xpcall(function()
     StartupAssetCache.loadWalker = function()
@@ -244,16 +288,12 @@ function T.no_published_manifest_falls_back_to_one_random_pair()
     LoadingModule.new = function()
       return loading
     end
-    FirstPlayCompletion.isCurrent = function()
-      return false
-    end
     HgssGame.newFirstPlayCachePreparation = function(_)
       local preparation = {}
       function preparation:poll()
         return nil, nil
       end
-      function preparation:dispose()
-      end
+      function preparation:dispose() end
       return preparation
     end
     love.math.random = function()
@@ -271,21 +311,43 @@ function T.no_published_manifest_falls_back_to_one_random_pair()
     App._bootBlockedVersionId = nil
     App._startupWarmup = nil
     App.opts = { dev = false }
+    App.drawableWidth, App.drawableHeight, App.pixelRatio = 800, 600, 1
+    App._safeRect = { x = 0, y = 0, width = 800, height = 600 }
+    App._displayContext = App._launcherDisplayContext()
+    App._bootIntro = nil
+    App._importAttempt = nil
+    App._bootSwallowedInputs = {}
+    App._realTouches = {}
+    App._foreground = true
+    App._touchGamepadSuspended = false
+    App._forceDisplayPublication = false
+    App._iconRepairAttempted = {}
+    for _, versionId in ipairs({ "heartgold", "soulsilver" }) do
+      local info = require("romdump.src.source.GameVersion").info(versionId)
+      if info ~= nil then
+        App._iconRepairAttempted[info.sha1] = true
+      end
+    end
+    RomArchive.recoverablePath = function(sha1)
+      for _, versionId in ipairs({ "heartgold", "soulsilver" }) do
+        local info = require("romdump.src.source.GameVersion").info(versionId)
+        if info ~= nil and info.sha1 == sha1 then
+          return "managed/" .. sha1 .. ".zip"
+        end
+      end
+      return nil
+    end
     App._selectVersion("soulsilver")
     for _ = 1, 5 do
       App.update(0.016)
     end
     Assert.equal(App.pairIndex, 23, "the epoch keeps its one random fallback pair")
-    Assert.isTrue(#demands >= 1, "the shared visuals are demanded from the worker")
+    Assert.isTrue(#demands >= 1, "the title journey warms the shared walking visuals")
     for _, demand in ipairs(demands) do
-      Assert.isNil(demand.pairIndex, "the shared demand carries no pair identity")
-      Assert.equal(demand.urgency, "required", "the shared demand stays required")
+      Assert.isNil(demand.pairIndex, "the warmed demand carries no pair identity")
+      Assert.equal(demand.urgency, "near", "selection never gates the launcher on walking artwork")
     end
-    Assert.equal(
-      getmetatable(App.state).__index,
-      StartupTitleState,
-      "the prepared fallback pair completes the handoff"
-    )
+    Assert.equal(getmetatable(App.state).__index, StartupTitleState, "the prepared fallback pair completes the handoff")
   end, debug.traceback)
   restore()
   if not ok then
@@ -301,8 +363,7 @@ function T.new_epochs_draw_independent_pairs_without_cache_scan()
   local App = require("app.src.App")
   local StartupAssetCache = require("libs.assets.src.StartupAssetCache")
   local CacheFs = require("libs.storage.src.CacheFs")
-  local LoadingModule = require("libs.hgss.src.ui.HgssLoadingPresentation")
-  local FirstPlayCompletion = require("romdump.src.FirstPlayCompletion")
+  local LoadingModule = require("app.src.launcher.LauncherLoadingPresentation")
   local HgssGame = require("game.hgss.src.HgssGame")
   local saved = {
     state = App.state,
@@ -320,7 +381,6 @@ function T.new_epochs_draw_independent_pairs_without_cache_scan()
     loadWalker = StartupAssetCache.loadWalker,
     forVersion = CacheFs.forVersion,
     loadingNew = LoadingModule.new,
-    isCurrent = FirstPlayCompletion.isCurrent,
     firstPlayFactory = HgssGame.newFirstPlayCachePreparation,
     random = love.math.random,
   }
@@ -329,6 +389,8 @@ function T.new_epochs_draw_independent_pairs_without_cache_scan()
   local randomCalls = 0
   local randomValues = { 7, 25 }
   local scanCalls = 0
+  local RomArchiveForFixture = require("romdump.src.source.RomArchive")
+  saved.recoverablePath = RomArchiveForFixture.recoverablePath
   local service = {}
   function service:select(_)
     epochs = epochs + 1
@@ -345,27 +407,62 @@ function T.new_epochs_draw_independent_pairs_without_cache_scan()
     end
     return nil, nil
   end
-  function service:requestBootSource(_)
-  end
+  function service:requestBootSource(_) end
   function service:bootSourceStatus(_)
     return "ready", nil
   end
-  function service:update()
+  function service:update() end
+  function service:setExecutionPolicy() end
+  function service:retire(_) end
+  -- The selected epoch's installed generated view plus the selection's overlay
+  -- over it, exactly as the App composes one reader per selected epoch.
+  local generatedView = { versionId = "heartgold" }
+  function generatedView:resolveAsset(_)
+    return nil
   end
-  function service:retire(_)
+  function generatedView:loadLua(_)
+    return nil, "the startup harness carries no generated payloads"
   end
+  local selectedView = { versionId = "heartgold", base = generatedView }
+  function selectedView:resolveAsset(path)
+    return generatedView:resolveAsset(path)
+  end
+  function selectedView:loadLua(path)
+    return generatedView:loadLua(path)
+  end
+  function generatedView:withPackages(packageSet)
+    return setmetatable(
+      { versionId = "heartgold", base = selectedView, packages = packageSet },
+      { __index = selectedView }
+    )
+  end
+  function service:getCacheFs(_)
+    return generatedView
+  end
+  function service:cacheIdentity(_)
+    return {
+      schema = "derived-cache",
+      versionId = "heartgold",
+      romSha1 = string.rep("0", 40),
+      mode = "release",
+      producerId = "startup-harness",
+      assetRevision = 19,
+      scriptApi = 1,
+      generationId = "synthetic-test-generation",
+    }
+  end
+  function service:firstPlayReady(_)
+    return false
+  end
+  function service:recordFirstPlay(_) end
   function service:generationId(_)
     return "synthetic-test-generation"
   end
   local loading = {}
-  function loading:update()
-  end
-  function loading:resize()
-  end
-  function loading:draw()
-  end
-  function loading:dispose()
-  end
+  function loading:update() end
+  function loading:resize() end
+  function loading:draw() end
+  function loading:dispose() end
   function loading:adoptGeneratedAssets()
     return true
   end
@@ -391,9 +488,9 @@ function T.new_epochs_draw_independent_pairs_without_cache_scan()
     StartupAssetCache.loadWalker = saved.loadWalker
     CacheFs.forVersion = saved.forVersion
     LoadingModule.new = saved.loadingNew
-    FirstPlayCompletion.isCurrent = saved.isCurrent
     HgssGame.newFirstPlayCachePreparation = saved.firstPlayFactory
     love.math.random = saved.random
+    RomArchiveForFixture.recoverablePath = saved.recoverablePath
   end
   local ok, err = xpcall(function()
     StartupAssetCache.loadWalker = function(_, _)
@@ -406,16 +503,12 @@ function T.new_epochs_draw_independent_pairs_without_cache_scan()
     LoadingModule.new = function()
       return loading
     end
-    FirstPlayCompletion.isCurrent = function()
-      return false
-    end
     HgssGame.newFirstPlayCachePreparation = function(_)
       local preparation = {}
       function preparation:poll()
         return nil, nil
       end
-      function preparation:dispose()
-      end
+      function preparation:dispose() end
       return preparation
     end
     love.math.random = function(_, _)
@@ -434,6 +527,37 @@ function T.new_epochs_draw_independent_pairs_without_cache_scan()
     App._bootBlockedVersionId = nil
     App._startupWarmup = nil
     App.opts = { dev = false }
+    App.drawableWidth, App.drawableHeight, App.pixelRatio = 800, 600, 1
+    App._safeRect = { x = 0, y = 0, width = 800, height = 600 }
+    App._displayContext = App._launcherDisplayContext()
+    App._bootIntro = nil
+    App._importAttempt = nil
+    App._bootSwallowedInputs = {}
+    App._realTouches = {}
+    App._suspendedTouchIds = {}
+    App._foreground = true
+    App._touchGamepadSuspended = false
+    App._forceDisplayPublication = false
+    App._iconRepairAttempted = {}
+    for _, versionId in ipairs({ "heartgold", "soulsilver" }) do
+      local info = require("romdump.src.source.GameVersion").info(versionId)
+      if info ~= nil then
+        App._iconRepairAttempted[info.sha1] = true
+      end
+    end
+    -- Synthetic managed source at the archive boundary: no real ROM is
+    -- required to exercise epoch/pair selection. It stays installed for
+    -- the whole journey so the second selection follows the same
+    -- managed-source path; restore() releases it unconditionally.
+    local RomArchive = require("romdump.src.source.RomArchive")
+    local heartgoldInfo = require("romdump.src.source.GameVersion").info("heartgold")
+    local originalRecoverable = saved.recoverablePath
+    RomArchive.recoverablePath = function(sha1)
+      if heartgoldInfo ~= nil and sha1 == heartgoldInfo.sha1 then
+        return "managed/synthetic-heartgold.zip"
+      end
+      return originalRecoverable(sha1)
+    end
     App._selectVersion("heartgold")
     Assert.equal(App.pairIndex, 7, "the first epoch keeps its drawn pair")
     for _ = 1, 5 do
@@ -446,10 +570,10 @@ function T.new_epochs_draw_independent_pairs_without_cache_scan()
     end
     Assert.equal(randomCalls, 2, "each epoch draws exactly once")
     Assert.equal(scanCalls, 0, "selection never scans the published catalog")
-    Assert.isTrue(#demands >= 2, "both epochs demand the shared visuals")
+    Assert.isTrue(#demands >= 1, "the title journey warms the shared walking visuals")
     for _, demand in ipairs(demands) do
-      Assert.isNil(demand.pairIndex, "the shared demand carries no pair identity")
-      Assert.equal(demand.urgency, "required", "the shared demand stays required")
+      Assert.isNil(demand.pairIndex, "the worker demand carries no pair identity")
+      Assert.equal(demand.urgency, "near", "selection draws pairs for later surfaces without gating the launcher")
     end
   end, debug.traceback)
   restore()

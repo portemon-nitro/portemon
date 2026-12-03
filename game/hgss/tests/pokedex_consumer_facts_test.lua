@@ -10,13 +10,10 @@
 local Assert = require("tests.support.Assert")
 local BadgeSets = require("tests.support.BadgeSets")
 local BagCursor = require("libs.hgss.src.items.BagCursor")
-local CacheFs = require("libs.storage.src.CacheFs")
 local CatalogFixture = require("libs.mons.tests.catalog_fixture")
-local FakeCache = require("tests.support.FakeCache")
 local FieldEventState = require("libs.hgss.src.field.FieldEventState")
 local FieldMenuCompositionCoordinator = require("game.hgss.src.field.FieldMenuCompositionCoordinator")
-local FieldMessageCache = require("libs.assets.src.field.FieldMessageCache")
-local FieldMessageProvider = require("libs.hgss.src.interaction.FieldMessageProvider")
+local FieldMessageFixture = require("tests.support.FieldMessageFixture")
 local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
 local HgssBagService = require("libs.hgss.src.items.HgssBagService")
@@ -39,38 +36,41 @@ local T = {}
 
 local SOURCE_LABEL_BANK = MenuProtocol.START_MENU_MESSAGE_BANK
 
+-- The source label bank's used message ids; every other id in the bank's
+-- 15-message range is an empty placeholder.
+local LABELS = {
+  [0] = "DEX-LABEL",
+  [1] = "PARTY-LABEL",
+  [2] = "BAG-LABEL",
+  [4] = "SAVE-LABEL",
+  [5] = "OPTIONS-LABEL",
+  [14] = "GEAR-LABEL",
+}
+
 local function manifestWithIcons()
   local manifest = FieldUiFixture.manifest()
   FieldUiFixture.addStartMenuIconContract(manifest)
   return manifest
 end
 
-local function seedLabelBank(cache)
-  local messages = {
-    [0] = "DEX-LABEL",
-    [1] = "PARTY-LABEL",
-    [2] = "BAG-LABEL",
-    [4] = "SAVE-LABEL",
-    [5] = "OPTIONS-LABEL",
-    [14] = "GEAR-LABEL",
-  }
-  local bank = {}
-  for id, text in pairs(messages) do
-    bank[id] = { id = id, text = text, raw = {}, tokens = {} }
+-- The source label bank: one entry per static start-menu label, addressed by
+-- message id exactly as the compiled bank is.
+local function labelMessages()
+  local messages = {}
+  for messageId = 0, 14 do
+    messages[messageId + 1] = {}
   end
-  cache:writeLua(FieldMessageCache.bankPath(SOURCE_LABEL_BANK), {
-    schema = FieldMessageCache.SCHEMA,
-    bankId = SOURCE_LABEL_BANK,
-    messageCount = 15,
-    key = 0,
-    messages = bank,
-  })
+  for messageId, text in pairs(LABELS) do
+    messages[messageId + 1] = {
+      FieldMessageFixture.glyph(0x0400 + messageId, text),
+      FieldMessageFixture.eos(),
+    }
+  end
+  return messages
 end
 
 local function providerWithLabels()
-  local cache = CacheFs.forVersion("heartgold", FakeCache.new())
-  seedLabelBank(cache)
-  local provider = FieldMessageProvider.new(cache)
+  local provider = assert(FieldMessageFixture.provider({ [SOURCE_LABEL_BANK] = labelMessages() }))
   local bank, err = provider:acquireBank(SOURCE_LABEL_BANK)
   assert(bank ~= nil, err and err.message or "the source label bank must acquire")
   return provider
@@ -236,6 +236,60 @@ function T.phone_world_reads_attribute_absent_domain_owners()
   Assert.equal(domainOf("kurt.pending"), "kurt", "kurt reads name their domain without an apricorn service")
 end
 
+-- The Day-Care Man's conversation reads one detached projection of the
+-- custody owner: the stabled count with its nicknames and growth, the pending
+-- egg, and the breeding category of a full pair. An empty Day Care answers no
+-- mon and never asks the pair for a compatibility.
+function T.phone_world_reads_daycare_status_through_the_custody_owner()
+  local runtime = {
+    session = { currentMap = { mapId = 7 } },
+    playerData = { profile = { money = 3000 } },
+    daycare = {
+      storedNicknames = function()
+        return { [0] = "WAILMER", [1] = "WAILMER" }
+      end,
+      hasEgg = function()
+        return false
+      end,
+      compatibilityCategory = function()
+        return 1
+      end,
+      growth = function(_, slot0)
+        return { growth = slot0 + 2 }
+      end,
+    },
+  }
+  local context = PhoneWorldContext.new({ state = {}, runtime = runtime, flags = phoneFlags() })
+  local status = context:read("daycare.status")
+  Assert.equal(status.count, 2, "the status counts the stabled pair")
+  Assert.equal(status.egg, false, "the status reports the pending egg")
+  Assert.equal(status.compatibility, 1, "the status reports the source breeding category")
+  Assert.deepEqual(status.nicknames, { "WAILMER", "WAILMER" }, "the status names every stabled mon")
+  Assert.deepEqual(status.growths, { 2, 3 }, "the status reports each mon's level growth")
+
+  runtime.daycare = {
+    storedNicknames = function()
+      return {}
+    end,
+    hasEgg = function()
+      return true
+    end,
+    compatibilityCategory = function()
+      error("an empty Day Care has no pair to compare", 0)
+    end,
+    growth = function()
+      error("an empty Day Care grows nothing", 0)
+    end,
+  }
+  local empty = PhoneWorldContext.new({ state = {}, runtime = runtime, flags = phoneFlags() })
+  local emptyStatus = empty:read("daycare.status")
+  Assert.equal(emptyStatus.count, 0, "an empty Day Care stables no mon")
+  Assert.equal(emptyStatus.egg, true, "an empty Day Care still reports its waiting egg")
+  Assert.equal(emptyStatus.compatibility, 0, "an empty Day Care reports no pair category")
+  Assert.deepEqual(emptyStatus.nicknames, {}, "an empty Day Care names no mon")
+  Assert.deepEqual(emptyStatus.growths, {}, "an empty Day Care grows no mon")
+end
+
 function T.phone_world_reads_kurt_orders_through_the_apricorn_service()
   local runtime = {
     session = { currentMap = { mapId = 7 } },
@@ -378,6 +432,7 @@ local function fieldUse()
     teleportAllowed = true,
     escapeAllowed = true,
     unionOrColosseum = false,
+    bikeAllowed = true,
     cave = false,
     icePathB2F = false,
     alphFlashRoom = false,
@@ -439,6 +494,9 @@ local function worldPorts()
       facing = function()
         return "south"
       end,
+      avatarMode = function()
+        return "walking"
+      end,
       beginScriptedAction = function() end,
       advanceScriptedAction = function() end,
       commitScriptedAction = function() end,
@@ -463,6 +521,12 @@ local function boxDeps(overrides)
   local mons = openMons()
   local bag = HgssBagService.new({ catalog = ItemFixture.makeCatalog() })
   local deps = {
+    evolutionWorld = function()
+      return nil
+    end,
+    makeEvolutionScene = function()
+      error("this test opens no evolution scene", 0)
+    end,
     mons = mons,
     bag = bag,
     easyChatCatalog = {

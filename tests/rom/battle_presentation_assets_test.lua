@@ -503,6 +503,47 @@ function T.global_catalog_compiles_without_per_effect_closures(romFs, versionId)
       )
     end
   end
+  -- Leader intros print GymLeaderIntroParams/EliteFourIntroParams.trainerId's
+  -- name through the BG2 window in member 16's text colours; the rival
+  -- intro buffers the saved rival name instead.
+  local function stagedText(key)
+    local entry = assert(bundle.manifest.messages.entries[key], versionId .. ": " .. key .. " is staged")
+    local out = {}
+    for _, token in ipairs(entry.tokens) do
+      if token.kind == "glyph" then
+        out[#out + 1] = token.text
+      end
+    end
+    return table.concat(out)
+  end
+  for routeKey, name in pairs({ ["trainer/falkner"] = "Falkner", ["trainer/lance"] = "Lance" }) do
+    local route = assert(bundle.manifest.transitions.routes[routeKey], versionId .. ": " .. routeKey .. " is staged")
+    Assert.equal(stagedText(route.messages[1]), name, versionId .. ": " .. routeKey .. " prints its fixed trainer")
+    for _, input in ipairs(route.requiredContext) do
+      Assert.isTrue(input ~= "trainerName", versionId .. ": " .. routeKey .. " needs no runtime trainer name")
+    end
+    local palette = bundle.manifest.resources[route.assetGroups.nameWindow.palette]
+    Assert.equal(palette.kind, "palette", versionId .. ": " .. routeKey .. " loads its name window palette")
+  end
+  local rival = bundle.manifest.transitions.routes["trainer/rival-or-passerby"]
+  Assert.deepEqual(rival.messages, { "transition/rival-name" }, versionId .. ": the rival intro prints the rival name")
+  -- Task-less Rocket executive routes print through no name window, so the
+  -- compiler stages no launch message demand for them even though they
+  -- share the unsuffixed transition/trainer-name route.
+  for _, routeKey in ipairs({
+    "trainer/petrel",
+    "trainer/proton",
+    "trainer/archer",
+    "trainer/ariana",
+    "trainer/rocket-boss",
+  }) do
+    local rocket =
+      assert(bundle.manifest.transitions.routes[routeKey], versionId .. ": " .. routeKey .. " is staged")
+    Assert.isNil(
+      rocket.messages,
+      versionId .. ": " .. routeKey .. " stages no launch name text without a name-window task"
+    )
+  end
   local arrowMiddle = bundle.manifest.hud.arrow.cells[4].objs
   Assert.equal(arrowMiddle[1].tile, 8, versionId .. ": arrow mapping-1 cell normalizes the first doubled tile index")
   Assert.equal(arrowMiddle[2].tile, 12, versionId .. ": arrow mapping-1 cell normalizes the second doubled tile index")
@@ -525,12 +566,12 @@ end
 function T.ball_particles_stage_for_every_reproducible_ball(romFs, versionId)
   local compiler = requireBoundary("romdump.src.digest.battle.BattlePresentationCompiler", "compiler loads")
   local Sources = requireBoundary("romdump.src.config.BattlePresentationSources", "sources load")
-  local entries, pngs = {}, {}
+  local entries, rasters = {}, {}
   for itemKey in pairs(Sources.BALL_PARTICLES.entries) do
     local leaf = compiler.compileBallForSelector(romFs, { versionId = versionId }, "ball:" .. itemKey)
     entries[leaf.selector] = leaf.entry
-    for image, png in pairs(leaf.pngImages) do
-      pngs[image] = png
+    for image, raster in pairs(leaf.rasterImages) do
+      rasters[image] = raster
     end
   end
   for itemKey in pairs(Sources.BALL_PARTICLES.entries) do
@@ -544,7 +585,7 @@ function T.ball_particles_stage_for_every_reproducible_ball(romFs, versionId)
       Assert.isTrue(particles.clickEmitter < #particles.burst.emitters, versionId .. ": the click emitter exists")
       for _, set in ipairs({ particles.seal, particles.burst }) do
         for _, texture in ipairs(set.textures) do
-          Assert.notNil(pngs[texture.image], versionId .. ": " .. texture.image .. " stages")
+          Assert.notNil(rasters[texture.image], versionId .. ": " .. texture.image .. " stages")
         end
       end
     end
@@ -615,6 +656,77 @@ local function partyMessageEntries(romFs, versionId)
   return assert(bundle.manifest.messages.entries, versionId .. ": the catalog stages message entries")
 end
 
+-- Falkner (trainer 20) displays his source name and carries
+-- TRMSG_LAST_POKE and TRMSG_LAST_POKE_HALF in
+-- the source pair table: the compiled trainer record names both kinds,
+-- the runtime check selects the last-mon speech for his lone remaining
+-- battler, and both speeches stage under his speech selector and decode
+-- to printable text.
+function T.leader_mid_battle_speeches_stage_and_resolve(romFs, versionId)
+  local TrainerCatalogCompiler = require("romdump.src.digest.battle.TrainerCatalogCompiler")
+  local HgssTrainerCatalog = require("libs.hgss.src.battle.HgssTrainerCatalog")
+  local BattleTrainerMessages = require("game.hgss.src.battle.BattleTrainerMessages")
+  local BattleStagedText = require("game.hgss.src.battle.BattleStagedText")
+  local compiled = assert(TrainerCatalogCompiler.compileFromDump(romFs, { versionId = versionId }))
+  local catalog = HgssTrainerCatalog.new(compiled)
+  local falkner = assert(HgssTrainerCatalog.trainer(catalog, 20), versionId .. ": Falkner is a compiled trainer")
+  Assert.deepEqual(falkner.nameReference, { name = "Falkner" }, versionId .. ": BufferTrainerName resolves Falkner")
+  local kinds = {} ---@type integer[]
+  for kind in pairs(falkner.fieldMessages) do
+    kinds[#kinds + 1] = kind
+  end
+  Assert.notNil(falkner.fieldMessages[15], versionId .. ": Falkner carries TRMSG_LAST_POKE")
+  Assert.notNil(falkner.fieldMessages[16], versionId .. ": Falkner carries TRMSG_LAST_POKE_HALF")
+  local messages = BattleTrainerMessages.new(kinds)
+  local snapshot = {
+    participants = { [1] = { side = 1, roster = { 1 } }, [2] = { side = 2, roster = { 2, 3 } } },
+    combatants = {
+      [1] = { hp = 30, maxHp = 30, active = { activation = 1 } },
+      [2] = { hp = 0, maxHp = 30 },
+      [3] = { hp = 14, maxHp = 30, active = { activation = 2 } },
+    },
+  }
+  Assert.equal(messages:check(snapshot), 15, versionId .. ": the lone battler announces itself first")
+  Assert.equal(messages:check(snapshot), 16, versionId .. ": the last battler at half health speaks next")
+  local compiler, _ = presentationBoundary(romFs, versionId)
+  local ok, bundle, compileErr = pcall(compiler.compileGlobal, romFs, { versionId = versionId })
+  Assert.isTrue(ok, versionId .. ": the global catalog compiles (" .. tostring(compileErr) .. ")")
+  assert(bundle ~= nil, "the global catalog compiled")
+  local speechKey = "battle/trainer-speech/" .. falkner.speechSelector
+  for _, kind in ipairs({ 1, 15, 16 }) do
+    local key = speechKey .. "/" .. tostring(kind)
+    Assert.notNil(bundle.manifest.messages.entries[key], versionId .. ": Falkner's TRMSG " .. kind .. " speech stages")
+    local text = BattleStagedText.decode(bundle.manifest, key, {})
+    Assert.isTrue(text:match("%a") ~= nil, versionId .. ": Falkner's TRMSG " .. kind .. " speech decodes to text")
+  end
+  -- The catalog display name and the staged transition name share one
+  -- normalization: both resolve the same source trainer-name record.
+  for _, case in ipairs({ { id = 20, route = "trainer/falkner" }, { id = 0xF4, route = "trainer/lance" } }) do
+    local trainer = assert(
+      HgssTrainerCatalog.trainer(catalog, case.id),
+      versionId .. ": trainer " .. case.id .. " is a compiled trainer"
+    )
+    local transition = assert(
+      bundle.manifest.transitions.routes[case.route],
+      versionId .. ": " .. case.route .. " is staged"
+    )
+    local entryKey =
+      assert(transition.messages, versionId .. ": " .. case.route .. " names its fixed trainer")[1]
+    local entry = assert(bundle.manifest.messages.entries[entryKey], versionId .. ": " .. entryKey .. " is staged")
+    local printed = {}
+    for _, token in ipairs(entry.tokens) do
+      if token.kind == "glyph" then
+        printed[#printed + 1] = token.text
+      end
+    end
+    Assert.equal(
+      table.concat(printed),
+      assert(trainer.nameReference, versionId .. ": trainer " .. case.id .. " names its display name").name,
+      versionId .. ": " .. case.route .. " prints the catalog display name"
+    )
+  end
+end
+
 -- Retail battle-bag screen and its widgets stage together: three
 -- SetPageBgOffset pages with staged images and provenance, the overlay-8
 -- window/hitbox/entry-id tables, six list icon spots plus the fixed
@@ -644,22 +756,49 @@ function T.battle_bag_screen_and_widgets_stage_into_the_global_bundle(romFs, ver
     Assert.notNil(images[page.image], versionId .. ": bag page " .. index .. " stages its image")
   end
   for key, count in pairs({ message = 1, useItem = 4, pocketMenu = 5, itemList = 26 }) do
-    Assert.equal(#(assert(bag.windows, "the bag stages its windows")[key]), count, versionId .. ": staged bag window " .. key .. " keeps its count")
+    Assert.equal(
+      #assert(bag.windows, "the bag stages its windows")[key],
+      count,
+      versionId .. ": staged bag window " .. key .. " keeps its count"
+    )
   end
   for key, count in pairs({ pocketMenu = 6, itemList = 9, useItem = 2 }) do
-    Assert.equal(#(assert(bag.hitboxes, "the bag stages its hitboxes")[key]), count, versionId .. ": staged bag hitbox " .. key .. " keeps its order")
+    Assert.equal(
+      #assert(bag.hitboxes, "the bag stages its hitboxes")[key],
+      count,
+      versionId .. ": staged bag hitbox " .. key .. " keeps its order"
+    )
   end
-  Assert.deepEqual(assert(bag.entryIds, "the bag stages its entry ids").name, { 9 }, versionId .. ": the staged item-name template is msg 9")
+  Assert.deepEqual(
+    assert(bag.entryIds, "the bag stages its entry ids").name,
+    { 9 },
+    versionId .. ": the staged item-name template is msg 9"
+  )
   Assert.equal(#bag.entryIds.quantity, 12, versionId .. ": twelve staged quantity slots stage")
-  local list = assert(assert(bag.icons, versionId .. ": the bag stages its item icon spots").list, versionId .. ": the bag stages its list icon spots")
+  local list = assert(
+    assert(bag.icons, versionId .. ": the bag stages its item icon spots").list,
+    versionId .. ": the bag stages its list icon spots"
+  )
   Assert.equal(#list, 6, versionId .. ": the bag stages six list icon spots")
   Assert.deepEqual({ list[1].x, list[1].y }, { 44, 45 }, versionId .. ": the first list icon spot matches retail")
   Assert.deepEqual({ list[6].x, list[6].y }, { 172, 141 }, versionId .. ": the last list icon spot matches retail")
-  Assert.deepEqual({ bag.icons.lastUsed.x, bag.icons.lastUsed.y }, { 24, 178 }, versionId .. ": the last-used spot matches retail")
-  Assert.deepEqual({ bag.icons.useItem.x, bag.icons.useItem.y }, { 40, 44 }, versionId .. ": the use-item spot matches retail")
+  Assert.deepEqual(
+    { bag.icons.lastUsed.x, bag.icons.lastUsed.y },
+    { 24, 178 },
+    versionId .. ": the last-used spot matches retail"
+  )
+  Assert.deepEqual(
+    { bag.icons.useItem.x, bag.icons.useItem.y },
+    { 40, 44 },
+    versionId .. ": the use-item spot matches retail"
+  )
   local fingers = assert(bag.tutorialFinger, versionId .. ": the bag stages its tutorial finger spots")
   Assert.equal(#fingers, 3, versionId .. ": the bag stages one finger spot per browser page")
-  Assert.deepEqual({ fingers[1].x, fingers[1].y }, { 192, 24 }, versionId .. ": the pocket-menu finger spot matches retail")
+  Assert.deepEqual(
+    { fingers[1].x, fingers[1].y },
+    { 192, 24 },
+    versionId .. ": the pocket-menu finger spot matches retail"
+  )
   local finger = assert(bag.finger, versionId .. ": the global bundle stages the finger art")
   Assert.isTrue(type(finger.image) == "string", versionId .. ": the finger stages its image")
   Assert.notNil(images[finger.image], versionId .. ": the finger image is inventoried")
@@ -667,7 +806,10 @@ function T.battle_bag_screen_and_widgets_stage_into_the_global_bundle(romFs, ver
   for _, corner in ipairs({ "tl", "tr", "bl", "br" }) do
     local record = assert(cursor[corner], versionId .. ": the cursor stages its " .. corner .. " corner")
     Assert.notNil(images[record.image], versionId .. ": the " .. corner .. " corner image is inventoried")
-    Assert.isTrue(#assert(record.frames, "the corner stages frames") >= 1, versionId .. ": the " .. corner .. " corner stages at least one frame")
+    Assert.isTrue(
+      #assert(record.frames, "the corner stages frames") >= 1,
+      versionId .. ": the " .. corner .. " corner stages at least one frame"
+    )
   end
   local faces = assert(bag.buttons, versionId .. ": the bag stages its button faces")
   local expected = {}
@@ -686,7 +828,11 @@ function T.battle_bag_screen_and_widgets_stage_into_the_global_bundle(romFs, ver
     return n
   end)(), versionId .. ": every staged button face stages exactly once")
   local roles = assert(bundle.manifest.messages.roles, versionId .. ": the catalog stages its text roles")
-  Assert.equal(#assert(roles.bag.palette.colors), 192, versionId .. ": the bag palette stages twelve sixteen-color banks")
+  Assert.equal(
+    #assert(roles.bag.palette.colors),
+    192,
+    versionId .. ": the bag palette stages twelve sixteen-color banks"
+  )
   Assert.equal(
     #assert(roles.party.palette.colors),
     256,
@@ -723,21 +869,65 @@ function T.battle_bag_and_party_messages_stage_with_source_placeholders(romFs, v
   }) do
     Assert.notNil(entries[key], versionId .. ": " .. key .. " stages from its source bank")
   end
-  Assert.equal(stagedSubstitutions(entries, "battle/bag/message/no-aim-doubles"), 0, versionId .. ": doubles aim carries no placeholder")
-  Assert.equal(stagedSubstitutions(entries, "battle/bag/message/embargo"), 2, versionId .. ": embargo names its move and mon")
-  Assert.equal(stagedSubstitutions(entries, "battle/bag/message/no-stealing"), 1, versionId .. ": trainer escapes name the player")
-  Assert.equal(stagedSubstitutions(entries, "battle/narration/identified"), 2, versionId .. ": identification names its attacker and defender")
-  Assert.equal(stagedSubstitutions(entries, "battle/narration/aimed"), 2, versionId .. ": the aim line names its attacker and defender")
+  Assert.equal(
+    stagedSubstitutions(entries, "battle/bag/message/no-aim-doubles"),
+    0,
+    versionId .. ": doubles aim carries no placeholder"
+  )
+  Assert.equal(
+    stagedSubstitutions(entries, "battle/bag/message/embargo"),
+    2,
+    versionId .. ": embargo names its move and mon"
+  )
+  Assert.equal(
+    stagedSubstitutions(entries, "battle/bag/message/no-stealing"),
+    1,
+    versionId .. ": trainer escapes name the player"
+  )
+  Assert.equal(
+    stagedSubstitutions(entries, "battle/narration/identified"),
+    2,
+    versionId .. ": identification names its attacker and defender"
+  )
+  Assert.equal(
+    stagedSubstitutions(entries, "battle/narration/aimed"),
+    2,
+    versionId .. ": the aim line names its attacker and defender"
+  )
   for slot = 0, 5 do
-    Assert.equal(stagedSubstitutions(entries, "battle/party/mon-name/" .. slot), 1, versionId .. ": mon-name " .. slot .. " carries its nickname")
+    Assert.equal(
+      stagedSubstitutions(entries, "battle/party/mon-name/" .. slot),
+      1,
+      versionId .. ": mon-name " .. slot .. " carries its nickname"
+    )
   end
   for slot = 0, 4 do
-    Assert.equal(stagedSubstitutions(entries, "battle/party/move-name/" .. slot), 1, versionId .. ": move-name " .. slot .. " carries its name")
+    Assert.equal(
+      stagedSubstitutions(entries, "battle/party/move-name/" .. slot),
+      1,
+      versionId .. ": move-name " .. slot .. " carries its name"
+    )
   end
-  Assert.equal(stagedSubstitutions(entries, "battle/party/gender/male"), 0, versionId .. ": the male symbol carries no placeholder")
-  Assert.equal(stagedSubstitutions(entries, "battle/party/stat/level"), 0, versionId .. ": the level label carries no placeholder")
-  Assert.equal(stagedSubstitutions(entries, "battle/party/stat/hp-slash"), 0, versionId .. ": the HP slash carries no placeholder")
-  Assert.equal(stagedSubstitutions(entries, "battle/party/move/pp-slash"), 0, versionId .. ": the PP slash carries no placeholder")
+  Assert.equal(
+    stagedSubstitutions(entries, "battle/party/gender/male"),
+    0,
+    versionId .. ": the male symbol carries no placeholder"
+  )
+  Assert.equal(
+    stagedSubstitutions(entries, "battle/party/stat/level"),
+    0,
+    versionId .. ": the level label carries no placeholder"
+  )
+  Assert.equal(
+    stagedSubstitutions(entries, "battle/party/stat/hp-slash"),
+    0,
+    versionId .. ": the HP slash carries no placeholder"
+  )
+  Assert.equal(
+    stagedSubstitutions(entries, "battle/party/move/pp-slash"),
+    0,
+    versionId .. ": the PP slash carries no placeholder"
+  )
 end
 
 -- Retail battle-party screen (battle_party_menu.c
@@ -761,7 +951,11 @@ function T.battle_party_exp_tiles_stage_the_draw_exp_bar_cells(romFs, versionId)
   end)
   Assert.isTrue(ok, versionId .. ": the party screens compile (" .. tostring(section) .. ")")
   assert(type(section) == "table", "the party screens compiled")
-  Assert.equal(#assert(section.expTiles, versionId .. ": the party stages its exp tiles"), 9, versionId .. ": nine fill levels stage")
+  Assert.equal(
+    #assert(section.expTiles, versionId .. ": the party stages its exp tiles"),
+    9,
+    versionId .. ": nine fill levels stage"
+  )
   local function pixel(tile, x, y)
     local o = (y * tile.width + x) * 4 + 1
     return string.byte(tile.pixels, o, o + 3)
@@ -784,18 +978,23 @@ function T.battle_party_exp_tiles_stage_the_draw_exp_bar_cells(romFs, versionId)
   local full = staged["party-exp-8"]
   local grey = "4A4A4AFF"
   Assert.equal(rowBytes(empty, 0), string.rep(grey .. " ", 7) .. grey, versionId .. ": the empty top border stays grey")
-  Assert.equal(rowBytes(empty, 5), string.rep(grey .. " ", 7) .. grey, versionId .. ": the empty bottom border stays grey")
+  Assert.equal(
+    rowBytes(empty, 5),
+    string.rep(grey .. " ", 7) .. grey,
+    versionId .. ": the empty bottom border stays grey"
+  )
   Assert.equal(rowBytes(full, 0), string.rep(grey .. " ", 7) .. grey, versionId .. ": the full top border stays grey")
   local cream = "FFF7E6FF"
   Assert.equal(rowBytes(empty, 2), string.rep(cream .. " ", 7) .. cream, versionId .. ": the empty body stays cream")
   local darkBlue = "006BE6FF"
-  Assert.equal(rowBytes(full, 1), string.rep(darkBlue .. " ", 7) .. darkBlue, versionId .. ": the full row fills dark blue")
+  Assert.equal(
+    rowBytes(full, 1),
+    string.rep(darkBlue .. " ", 7) .. darkBlue,
+    versionId .. ": the full row fills dark blue"
+  )
   local blue = "529CFFFF"
   Assert.equal(rowBytes(full, 2), string.rep(blue .. " ", 7) .. blue, versionId .. ": the full body fills blue")
-  Assert.isTrue(
-    rowBytes(empty, 1) ~= rowBytes(full, 1),
-    versionId .. ": empty and full levels paint different fills"
-  )
+  Assert.isTrue(rowBytes(empty, 1) ~= rowBytes(full, 1), versionId .. ": empty and full levels paint different fills")
 end
 
 function T.battle_party_screen_decodes_from_source_members(romFs, versionId)
@@ -879,10 +1078,7 @@ function T.battle_party_screen_decodes_from_source_members(romFs, versionId)
     screen.cursorBoxes.forgetMove,
     versionId .. ": the contest forget page aliases the forget-move cursor boxes"
   )
-  local positions = assert(
-    screen.spritePositions,
-    versionId .. ": the party screen stages its sprite icon positions"
-  )
+  local positions = assert(screen.spritePositions, versionId .. ": the party screen stages its sprite icon positions")
   for key, count in pairs({
     listIcons = 6,
     listStatusIcons = 6,
@@ -928,11 +1124,7 @@ function T.battle_party_screen_decodes_from_source_members(romFs, versionId)
   local fixed = assert(positions.fixed, versionId .. ": the sprite positions stage their fixed anchors")
   Assert.deepEqual({ fixed.monIcon.x, fixed.monIcon.y }, { 24, 12 }, versionId .. ": the mon icon anchor")
   Assert.deepEqual({ fixed.statusIcon.x, fixed.statusIcon.y }, { 198, 20 }, versionId .. ": the status icon anchor")
-  Assert.deepEqual(
-    { fixed.monMenuIcon.x, fixed.monMenuIcon.y },
-    { 128, 72 },
-    versionId .. ": the mon-menu icon anchor"
-  )
+  Assert.deepEqual({ fixed.monMenuIcon.x, fixed.monMenuIcon.y }, { 128, 72 }, versionId .. ": the mon-menu icon anchor")
   Assert.deepEqual(
     { fixed.summaryHeldItem.x, fixed.summaryHeldItem.y },
     { 20, 132 },
@@ -948,16 +1140,8 @@ function T.battle_party_screen_decodes_from_source_members(romFs, versionId)
     { 24, 88 },
     versionId .. ": the category icon anchor"
   )
-  Assert.deepEqual(
-    { fixed.heldItemDelta.x, fixed.heldItemDelta.y },
-    { 8, 8 },
-    versionId .. ": the held-item delta"
-  )
-  Assert.deepEqual(
-    { fixed.capsuleDelta.x, fixed.capsuleDelta.y },
-    { 16, 8 },
-    versionId .. ": the capsule delta"
-  )
+  Assert.deepEqual({ fixed.heldItemDelta.x, fixed.heldItemDelta.y }, { 8, 8 }, versionId .. ": the held-item delta")
+  Assert.deepEqual({ fixed.capsuleDelta.x, fixed.capsuleDelta.y }, { 16, 8 }, versionId .. ": the capsule delta")
   local first = screen.hitboxes.partyList[1]
   Assert.deepEqual(
     { first.top, first.bottom, first.left, first.right },
@@ -996,7 +1180,10 @@ function T.battle_party_screen_and_widgets_stage_into_the_global_bundle(romFs, v
   local images = assert(bundle.manifest.menus.images, versionId .. ": the catalog stages its menu image inventory")
   local stagedKeys = {}
   for index, page in ipairs(pages) do
-    Assert.isTrue(type(page.key) == "string" and page.key ~= "", versionId .. ": party page " .. index .. " names its key")
+    Assert.isTrue(
+      type(page.key) == "string" and page.key ~= "",
+      versionId .. ": party page " .. index .. " names its key"
+    )
     stagedKeys[page.key] = true
     for _, layer in ipairs(assert(page.layers, versionId .. ": party page " .. page.key .. " stages its layers")) do
       Assert.notNil(images[layer.image], versionId .. ": party page " .. page.key .. " stages its layer image")
@@ -1012,16 +1199,32 @@ function T.battle_party_screen_and_widgets_stage_into_the_global_bundle(romFs, v
     Assert.isTrue(stagedKeys[key] == true, versionId .. ": " .. key .. " stages into the bundle")
   end
   for key, count in pairs({ base = 2, partyList = 6, monMenu = 4, summary = 35, checkMoves = 11, moveDetail = 17 }) do
-    Assert.equal(#(assert(party.windows, "the party stages its windows")[key]), count, versionId .. ": staged party window " .. key .. " keeps its count")
+    Assert.equal(
+      #assert(party.windows, "the party stages its windows")[key],
+      count,
+      versionId .. ": staged party window " .. key .. " keeps its count"
+    )
   end
   for key, count in pairs({ restorePP = 5, learnMove = 6, forgetMove = 12, contestForgetMove = 7 }) do
-    Assert.equal(#(assert(party.windows, "the party stages its windows")[key]), count, versionId .. ": staged party window " .. key .. " keeps its AddPageWindows count")
+    Assert.equal(
+      #assert(party.windows, "the party stages its windows")[key],
+      count,
+      versionId .. ": staged party window " .. key .. " keeps its AddPageWindows count"
+    )
   end
   for key, count in pairs({ partyList = 6, monMenu = 3, summary = 3, checkMoves = 7, moveDetail = 4 }) do
-    Assert.equal(#(assert(party.hitboxes, "the party stages its hitboxes")[key]), count, versionId .. ": staged party hitbox " .. key .. " keeps its order")
+    Assert.equal(
+      #assert(party.hitboxes, "the party stages its hitboxes")[key],
+      count,
+      versionId .. ": staged party hitbox " .. key .. " keeps its order"
+    )
   end
   for key, count in pairs({ restorePP = 4, learnMove = 6, forgetMove = 2 }) do
-    Assert.equal(#(assert(party.hitboxes, "the party stages its hitboxes")[key]), count, versionId .. ": staged party hitbox " .. key .. " keeps its Handle input order")
+    Assert.equal(
+      #assert(party.hitboxes, "the party stages its hitboxes")[key],
+      count,
+      versionId .. ": staged party hitbox " .. key .. " keeps its Handle input order"
+    )
   end
   Assert.isNil(
     party.hitboxes.learnMoveContest,
@@ -1032,7 +1235,11 @@ function T.battle_party_screen_and_widgets_stage_into_the_global_bundle(romFs, v
     versionId .. ": the staged contest forget page reuses the forget-move hitbox table"
   )
   for key, count in pairs({ restorePP = 5, learnMove = 7, forgetMove = 3, learnMoveContest = 7, forgetMoveContest = 3 }) do
-    Assert.equal(#(assert(party.cursorBoxes, "the party stages its cursor boxes")[key]), count, versionId .. ": staged party cursor " .. key .. " keeps its page boxes")
+    Assert.equal(
+      #assert(party.cursorBoxes, "the party stages its cursor boxes")[key],
+      count,
+      versionId .. ": staged party cursor " .. key .. " keeps its page boxes"
+    )
   end
   Assert.deepEqual(
     party.cursorBoxes.learnMoveContest,
@@ -1044,10 +1251,8 @@ function T.battle_party_screen_and_widgets_stage_into_the_global_bundle(romFs, v
     party.cursorBoxes.forgetMove,
     versionId .. ": the staged contest forget page aliases the forget-move cursor boxes"
   )
-  local stagedPositions = assert(
-    party.spritePositions,
-    versionId .. ": the staged party carries its sprite icon positions"
-  )
+  local stagedPositions =
+    assert(party.spritePositions, versionId .. ": the staged party carries its sprite icon positions")
   for key, count in pairs({
     listIcons = 6,
     listStatusIcons = 6,
@@ -1070,7 +1275,11 @@ function T.battle_party_screen_and_widgets_stage_into_the_global_bundle(romFs, v
     { 88, 176 },
     versionId .. ": the staged new-move icon spot matches retail"
   )
-  Assert.equal(#assert(party.buttonRects, "the party stages its button rects"), 34, versionId .. ": the staged party keeps its 34 button rects")
+  Assert.equal(
+    #assert(party.buttonRects, "the party stages its button rects"),
+    34,
+    versionId .. ": the staged party keeps its 34 button rects"
+  )
   local faces = assert(party.buttons, versionId .. ": the party stages its button faces")
   local expected = {}
   for _, staged in ipairs(Sources.PARTY_BUTTON_FACES.staged) do
@@ -1102,10 +1311,8 @@ function T.battle_party_screen_and_widgets_stage_into_the_global_bundle(romFs, v
   -- (gender-symbol colors 154-157 of member 23 landing on font slots
   -- 7/8 and 3/4); every staged bank matches the dump.
   local partySource = assert(Sources.PARTY_SCREEN, versionId .. ": the source catalog carries its party screen")
-  local partyPalette = assert(
-    bundle.manifest.messages.roles.party.palette,
-    versionId .. ": the catalog stages its party printer palette"
-  )
+  local partyPalette =
+    assert(bundle.manifest.messages.roles.party.palette, versionId .. ": the catalog stages its party printer palette")
   Assert.equal(#partyPalette.colors, 256, versionId .. ": the party palette stages sixteen sixteen-color banks")
   local screenArchive = assert(Sources.TEXT_PALETTES.party.base, versionId .. ": the party palette names its base")
   Assert.equal(screenArchive.narc, "NARC_a_0_7_1", versionId .. ": the party base names the screen archive")
@@ -1122,12 +1329,11 @@ function T.battle_party_screen_and_widgets_stage_into_the_global_bundle(romFs, v
   )
   local patch = assert(Sources.TEXT_PALETTES.party.patch, versionId .. ": the party palette names its patch")
   for slot, sourceIndex in pairs(patch.slots) do
-    local want = assert(screenPalette.colors[sourceIndex + 1], versionId .. ": the screen member carries color " .. sourceIndex)
+    local want =
+      assert(screenPalette.colors[sourceIndex + 1], versionId .. ": the screen member carries color " .. sourceIndex)
     -- The patch lands in the font bank (SUB_BG bank 13), not bank 0.
-    local got = assert(
-      partyPalette.colors[13 * 16 + slot + 1],
-      versionId .. ": the staged bank 13 carries slot " .. slot
-    )
+    local got =
+      assert(partyPalette.colors[13 * 16 + slot + 1], versionId .. ": the staged bank 13 carries slot " .. slot)
     Assert.deepEqual(
       { got.r, got.g, got.b },
       { want.r, want.g, want.b },
@@ -1144,10 +1350,8 @@ function T.battle_party_screen_and_widgets_stage_into_the_global_bundle(romFs, v
   for slot = 0, 15 do
     if patch.slots[slot] == nil then
       local want = assert(fontPalette.colors[slot + 1], versionId .. ": the font member carries color " .. slot)
-      local got = assert(
-        partyPalette.colors[13 * 16 + slot + 1],
-        versionId .. ": the staged bank 13 carries font slot " .. slot
-      )
+      local got =
+        assert(partyPalette.colors[13 * 16 + slot + 1], versionId .. ": the staged bank 13 carries font slot " .. slot)
       Assert.deepEqual(
         { got.r, got.g, got.b },
         { want.r, want.g, want.b },

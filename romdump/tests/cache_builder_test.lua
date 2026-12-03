@@ -1,11 +1,12 @@
 -- CacheBuilder contract: buildVersions prepares every listed version with
 -- the complete scope through one common generation session per version. A
--- matching attestation with a valid audit is a fast path that compiles
--- nothing; a strict success defers its new attestation until every requested
--- version satisfies the completion policy; accepted map exclusions and any
--- version failure publish no new attestation. The session, pool, cache, and
--- state modules are faked through package.loaded before CacheBuilder is
--- required, so delegation is exercised without a ROM or filesystem.
+-- matching complete snapshot is a fast path that compiles nothing and
+-- repersists nothing; every version that reaches a successful closure
+-- persists its own cut, while a failed version fails the batch without
+-- rewriting another version's snapshot. Accepted map exclusions persist an
+-- honest partial cut. The session, pool, archive, and state modules are faked
+-- through package.loaded before CacheBuilder is required, so delegation is
+-- exercised without a ROM or filesystem.
 
 local Assert = require("tests.support.Assert")
 
@@ -13,14 +14,13 @@ local Assert = require("tests.support.Assert")
 -- replaced with a fake. Pure vocabulary modules (ArtifactState, GameVersion,
 -- contracts) stay real so requirement parsing and identity shape are proved.
 local FAKE_PATHS = {
-  "libs.storage.src.CacheFs",
   "romdump.src.DerivedCacheState",
   "romdump.src.ProducerFingerprint",
   "romdump.src.DerivedCacheAudit",
   "romdump.src.build.ArtifactJobs",
   "romdump.src.build.InteractiveCacheBuild",
   "romdump.src.build.CompilerPool",
-  "romdump.src.build.CacheMaintenance",
+  "romdump.src.build.CacheArchive",
 }
 
 local T = {}
@@ -47,24 +47,46 @@ local function newEnv()
     },
     sessions = {},
     pools = {},
+    cuts = {},
+    snapshotComplete = false,
+    snapshotSequence = 7,
+    failingPersistVersions = {},
     shutdowns = 0,
     shutdownError = nil,
     retires = 0,
-    stateStored = nil,
-    stateMatches = false,
     auditAvailable = false,
     auditCalls = {},
     plansAvailable = true,
     planCalls = {},
-    invalidatedVersions = {},
-    publishes = {},
-    publishAttempts = 0,
-    publishFailCalls = {},
-    maintenanceCalls = {},
-    maintenanceError = nil,
     updateRaise = nil,
     logLines = {},
   }
+end
+
+-- The cuts this run actually persisted: the writer records one snapshot
+-- packet per accepted version, and nothing is persisted twice.
+---@return table<string, unknown>[]
+local function snapshots()
+  local persisted = {}
+  for _, packet in ipairs(env.cuts) do
+    if packet.op == "snapshot" then
+      persisted[#persisted + 1] = packet
+    end
+  end
+  return persisted
+end
+
+-- The cuts whose persistence the writer acknowledged: a refused cut leaves no
+-- persisted snapshot behind for its version.
+---@return table<string, unknown>[]
+local function persistedSnapshots()
+  local persisted = {}
+  for _, packet in ipairs(snapshots()) do
+    if not env.failingPersistVersions[packet.versionId] then
+      persisted[#persisted + 1] = packet
+    end
+  end
+  return persisted
 end
 
 local function splitJobKey(jobKey)
@@ -179,6 +201,18 @@ local function makeSession(pool, identity)
       end
     end
     return true, nil
+  end
+  -- The milestone facts this session proved: every fixture roster whose whole
+  -- membership answered ready, which is what a captured cut carries.
+  function session:milestoneFacts()
+    local names = {}
+    for name in pairs(env.milestones) do
+      if self:_snapshotScope(name).state == "ready" then
+        names[#names + 1] = name
+      end
+    end
+    table.sort(names)
+    return names
   end
   function session:update()
     assert(not self.retired, "generation session is retired")
@@ -362,38 +396,7 @@ end
 
 local function makeFakes()
   local fakes = {}
-  fakes.CacheFs = {
-    forVersion = function(versionId)
-      return {
-        versionId = versionId,
-        read = function(_, _)
-          return nil
-        end,
-        loadLua = function()
-          return env.stateStored
-        end,
-        remove = function()
-          return true
-        end,
-      }
-    end,
-  }
-  fakes.DerivedCacheState = {
-    path = "data/generated/build.lua",
-    matches = function(stored)
-      return env.stateMatches and stored == env.stateStored
-    end,
-    invalidate = function(cacheFs)
-      env.invalidatedVersions[#env.invalidatedVersions + 1] = cacheFs.versionId
-    end,
-    publish = function(_, identity)
-      env.publishAttempts = env.publishAttempts + 1
-      if env.publishFailCalls[env.publishAttempts] then
-        error("injected attestation publication failure", 0)
-      end
-      env.publishes[#env.publishes + 1] = identity
-    end,
-  }
+  fakes.DerivedCacheState = {}
   fakes.ProducerFingerprint = {
     checkoutBackend = function()
       return {}
@@ -427,6 +430,56 @@ local function makeFakes()
       return { stubInventoryFor = identity ~= nil and identity.generationId or nil }
     end,
   }
+  -- The base snapshot owner is exercised by its own suites; here the command
+  -- observes only that its consistent cut reaches the writer unchanged, so the
+  -- fake answers a persisted acknowledgement without touching a data home.
+  fakes.CacheArchive = {
+    restoreBackup = function()
+      return false
+    end,
+    recoverableFileName = function()
+      if env.snapshotComplete then
+        return "cache.zip"
+      end
+      return nil
+    end,
+    open = function(versionId, identity)
+      if env.snapshotComplete then
+        return {
+          versionId = versionId,
+          sequence = env.snapshotSequence,
+          identity = identity,
+          entries = {},
+          artifacts = {},
+          milestones = {},
+          firstPlay = false,
+          complete = true,
+        }
+      end
+      return nil, { code = "CACHE_ARCHIVE_UNREADABLE", message = "no snapshot archive is present" }
+    end,
+    run = function(control, reply)
+      while true do
+        local packet = control:pop()
+        if packet == nil then
+          break
+        end
+        env.cuts[#env.cuts + 1] = packet
+        if packet.op == "snapshot" then
+          if env.failingPersistVersions[packet.versionId] then
+            reply:push({
+              op = "snapshot-failed",
+              versionId = packet.versionId,
+              sequence = packet.sequence,
+              error = { code = "CACHE_ARCHIVE_WRITE_FAILED", message = "injected persistence failure" },
+            })
+          else
+            reply:push({ op = "snapshot-persisted", versionId = packet.versionId, sequence = packet.sequence })
+          end
+        end
+      end
+    end,
+  }
   fakes.CompilerPool = {
     new = function()
       local pool = { requested = {}, selected = nil }
@@ -439,6 +492,20 @@ local function makeFakes()
       function pool:jobOutcome(_)
         return nil
       end
+      -- The cut the command captures from a consistent pool: the committed
+      -- bytes and facts travel together, so this fixture publishes none.
+      function pool:snapshotCut(identity, completion)
+        return {
+          versionId = identity.versionId,
+          identity = identity,
+          sequence = completion.sequence,
+          entries = {},
+          artifacts = {},
+          milestones = completion.milestones or {},
+          firstPlay = completion.firstPlay == true,
+          complete = completion.complete == true,
+        }
+      end
       function pool:shutdown()
         env.shutdowns = env.shutdowns + 1
         if env.shutdownError ~= nil then
@@ -447,19 +514,6 @@ local function makeFakes()
       end
       env.pools[#env.pools + 1] = pool
       return pool
-    end,
-  }
-  fakes.CacheMaintenance = {
-    collectCurrentGeneration = function(cacheFs, identity, quiescent)
-      env.maintenanceCalls[#env.maintenanceCalls + 1] = {
-        versionId = cacheFs.versionId,
-        identity = identity,
-        quiescent = quiescent,
-      }
-      if env.maintenanceError ~= nil then
-        error(env.maintenanceError, 0)
-      end
-      return { status = "collected", removedCount = 0, reclaimedBytes = 0 }
     end,
   }
   fakes.InteractiveCacheBuild = {
@@ -493,8 +547,8 @@ end
 
 local module = {
   beforeAll = function()
-    -- Pure identity computation stays real; only the stateful attestation
-    -- behavior (match/invalidate/publish) is faked.
+    -- Pure identity computation stays real; the fake supplies the module the
+    -- pipeline requires at load.
     local realCurrent = require("romdump.src.DerivedCacheState").current
     for _, path in ipairs(FAKE_PATHS) do
       saved[path] = package.loaded[path]
@@ -530,8 +584,8 @@ function T.empty_version_list_returns_no_ready_version_to_compile()
 end
 
 -- The complete scope drives one common session per version with the sweep
--- enabled, requests field core plus the mon summary, and publishes the
--- schema-2 attestation only after every version succeeds.
+-- enabled, requests field core plus the mon summary, and persists a complete
+-- cut only after the closure succeeds.
 function T.batch_reports_success_and_preserves_partial_publication_failure()
   env = newEnv()
   env.auditAvailable = true
@@ -549,8 +603,9 @@ function T.batch_reports_success_and_preserves_partial_publication_failure()
   )
   local requested = requestedSet(env.sessions[1])
   Assert.isTrue(requested["mon-summary:global"], "the mon summary is requested")
-  Assert.equal(#env.publishes, 1, "a strict success publishes its attestation")
-  local identity = env.publishes[1]
+  local persisted = snapshots()
+  Assert.equal(#persisted, 1, "a strict success persists exactly one snapshot")
+  local identity = persisted[1].identity
   local GameVersion = require("romdump.src.source.GameVersion")
   Assert.equal(identity.versionId, "heartgold")
   Assert.equal(identity.mode, "development")
@@ -560,30 +615,41 @@ function T.batch_reports_success_and_preserves_partial_publication_failure()
     GameVersion.VERSIONS.heartgold.sha1,
     "batch identity carries the canonical catalog hash, never a dump read"
   )
-  Assert.deepEqual(env.auditCalls, {}, "a strict success publishes without a second audit")
+  Assert.equal(persisted[1].complete, true, "a strict complete build persists a complete cut")
+  Assert.deepEqual(env.auditCalls, {}, "a strict success persists without a second audit")
   Assert.equal(env.shutdowns, 1, "the command shuts its pool down")
   Assert.equal(env.retires, 1, "the command retires its session")
 
   env = newEnv()
   env.auditAvailable = true
-  env.publishFailCalls[2] = true
+  env.failingPersistVersions.soulsilver = true
   local failedReport, failedErr = CacheBuilder.buildVersions(
     { "heartgold", "soulsilver", "heartgold" },
     { dev = true, developmentRepositoryRoot = "/checkout", log = testLog() }
   )
-  Assert.isNil(failedReport, "a failed later attestation publication fails the command")
+  Assert.isNil(failedReport, "a failed later persistence fails the command")
   Assert.equal(failedErr, "cache preparation failed")
-  Assert.equal(env.publishAttempts, 2, "publication stops after the failure")
-  Assert.equal(#env.publishes, 1, "the earlier publication remains recorded")
-  Assert.equal(env.publishes[1].versionId, "heartgold", "the first publication remains truthful")
+  local cutVersions = {}
+  for _, cut in ipairs(snapshots()) do
+    cutVersions[#cutVersions + 1] = cut.identity.versionId
+  end
+  Assert.deepEqual(
+    cutVersions,
+    { "heartgold", "soulsilver", "heartgold" },
+    "every selected version reaches its own persistence attempt"
+  )
+  local persistedVersions = {}
+  for _, cut in ipairs(persistedSnapshots()) do
+    persistedVersions[#persistedVersions + 1] = cut.identity.versionId
+  end
+  Assert.deepEqual(persistedVersions, { "heartgold", "heartgold" }, "persisted versions keep their cuts")
 end
 
--- A matching attestation with a valid audit is a fast path: no session, no
--- pool, no invalidation, and the current-style report line.
-function T.matching_attestation_with_available_cache_compiles_nothing()
+-- A complete snapshot of the current generation is a fast path: no session,
+-- no pool, nothing repersisted, and the current-style report line.
+function T.a_complete_snapshot_of_the_current_generation_compiles_nothing()
   env = newEnv()
-  env.stateStored = { schema = 2, generationId = "test-generation" }
-  env.stateMatches = true
+  env.snapshotComplete = true
   env.auditAvailable = true
   local report, err = CacheBuilder.buildVersions(
     { "heartgold" },
@@ -594,19 +660,16 @@ function T.matching_attestation_with_available_cache_compiles_nothing()
   Assert.deepEqual(env.logLines, { "build-cache: heartgold current" })
   Assert.equal(#env.sessions, 0, "the fast path opens no session")
   Assert.equal(#env.pools, 0, "the fast path creates no pool")
-  Assert.deepEqual(env.invalidatedVersions, {}, "a current cache is never invalidated")
-  Assert.equal(#env.publishes, 0, "a current cache is never republished")
+  Assert.equal(#snapshots(), 0, "a current cache is never repersisted")
   Assert.deepEqual(env.auditCalls, {}, "the fast path never consults the exhaustive audit")
 end
 
--- A matching attestation is trusted even when the exhaustive audit would
--- refuse and even without planning metadata: ordinary reuse never
--- re-proves published payloads, so no session opens and nothing is
--- invalidated or republished.
-function T.matching_attestation_is_trusted_without_audit_or_inventory()
+-- A complete current snapshot is trusted even when the exhaustive audit would
+-- refuse and even without planning metadata: ordinary reuse never re-proves
+-- published payloads, so no session opens and nothing is repersisted.
+function T.a_complete_snapshot_is_trusted_without_audit_or_inventory()
   env = newEnv()
-  env.stateStored = { schema = 2, generationId = "test-generation" }
-  env.stateMatches = true
+  env.snapshotComplete = true
   env.auditAvailable = false
   env.plansAvailable = false
   local report, err = CacheBuilder.buildVersions(
@@ -615,15 +678,14 @@ function T.matching_attestation_is_trusted_without_audit_or_inventory()
   )
   Assert.isNil(err)
   Assert.deepEqual(report, { published = true, complete = true, exclusionCount = 0 })
-  Assert.deepEqual(env.invalidatedVersions, {}, "a trusted cache is never invalidated")
-  Assert.equal(#env.publishes, 0, "a trusted cache is never republished")
+  Assert.equal(#snapshots(), 0, "a trusted cache is never repersisted")
   Assert.equal(#env.sessions, 0, "the fast path opens no session")
   Assert.deepEqual(env.auditCalls, {}, "the fast path never consults the exhaustive audit")
   Assert.deepEqual(env.planCalls, {}, "the fast path never enumerates the published inventory")
 end
 
 -- Map compile failures fail the batch by default; with explicitly accepted
--- exclusions the batch succeeds partially but publishes no attestation.
+-- exclusions the batch succeeds with an honest partial cut.
 function T.compile_exclusions_fail_the_batch_unless_allowed()
   env = newEnv()
   env.failKeys["map:7"] = "MAP_SCHEMA_INVALID: injected compile rejection"
@@ -633,7 +695,7 @@ function T.compile_exclusions_fail_the_batch_unless_allowed()
   )
   Assert.isNil(report)
   Assert.equal(err, "cache preparation failed")
-  Assert.equal(#env.publishes, 0, "a failed batch publishes no attestation")
+  Assert.equal(#persistedSnapshots(), 0, "a failed batch persists no snapshot")
 
   env = newEnv()
   env.failKeys["map:7"] = "MAP_SCHEMA_INVALID: injected compile rejection"
@@ -644,7 +706,8 @@ function T.compile_exclusions_fail_the_batch_unless_allowed()
   )
   Assert.isNil(acceptedErr)
   Assert.deepEqual(accepted, { published = true, complete = false, exclusionCount = 1 })
-  Assert.equal(#env.publishes, 0, "an exclusion-accepting batch never attests completeness")
+  Assert.equal(#persistedSnapshots(), 1, "an exclusion-accepting batch persists its partial cut")
+  Assert.equal(persistedSnapshots()[1].complete, false, "the accepted partial cut never claims completeness")
 end
 
 -- A non-map failure is never hidden by the map-exclusion option.
@@ -658,13 +721,13 @@ function T.non_map_family_failure_is_never_hidden_by_map_exclusions()
   )
   Assert.isNil(report)
   Assert.equal(err, "cache preparation failed")
-  Assert.equal(#env.publishes, 0, "a hidden family failure must never pass as partial success")
+  Assert.equal(#persistedSnapshots(), 0, "a hidden family failure must never pass as partial success")
 end
 
 -- One version whose identity cannot resolve is reported while the remaining
--- versions still run; the batch fails and no new attestation is published
--- for any version, while previously valid attestations are untouched.
-function T.a_failed_version_continues_without_publishing_new_attestations()
+-- versions still run; the batch fails, the healthy version keeps its own
+-- persisted cut, and nothing is rewritten for the failed version.
+function T.a_failed_version_continues_while_the_healthy_cut_persists()
   env = newEnv()
   env.auditAvailable = true
   local report, err = CacheBuilder.buildVersions(
@@ -674,15 +737,14 @@ function T.a_failed_version_continues_without_publishing_new_attestations()
   Assert.isNil(report)
   Assert.equal(err, "cache preparation failed")
   Assert.equal(#env.sessions, 1, "the remaining version still prepares through its session")
-  Assert.equal(#env.publishes, 0, "a failed batch defers every new attestation")
+  Assert.equal(#persistedSnapshots(), 1, "the healthy version still persists its own cut")
 end
 
--- A previously valid attestation for an unaffected version is preserved when
--- another version fails: the fast path never invalidates.
-function T.valid_attestations_for_unaffected_versions_are_preserved()
+-- A complete snapshot of an unaffected version survives another version's
+-- failure: the fast path neither recompiles nor repersists it.
+function T.a_complete_snapshot_of_an_unaffected_version_survives_another_failure()
   env = newEnv()
-  env.stateStored = { schema = 2, generationId = "test-generation" }
-  env.stateMatches = true
+  env.snapshotComplete = true
   env.auditAvailable = true
   local report, err = CacheBuilder.buildVersions(
     { "heartgold", "bogus-version" },
@@ -690,7 +752,7 @@ function T.valid_attestations_for_unaffected_versions_are_preserved()
   )
   Assert.isNil(report)
   Assert.equal(err, "cache preparation failed")
-  Assert.deepEqual(env.invalidatedVersions, {}, "the unaffected version keeps its attestation")
+  Assert.equal(#snapshots(), 0, "the unaffected version keeps its persisted snapshot")
   Assert.equal(env.logLines[1], "build-cache: heartgold current")
 end
 
@@ -708,7 +770,7 @@ function T.a_programming_fault_rethrows_after_cleanup()
   Assert.equal(raised, "boom", "the original fault must propagate unchanged")
   Assert.equal(env.retires, 1, "the faulting session is retired")
   Assert.equal(env.shutdowns, 1, "the owned pool is shut down")
-  Assert.equal(#env.publishes, 0, "a faulting batch publishes no attestation")
+  Assert.equal(#persistedSnapshots(), 0, "a faulting batch persists no snapshot")
 end
 
 -- Progress stays quiet per job: one dot per ten ready jobs, never a
@@ -730,7 +792,7 @@ function T.progress_reports_one_dot_per_ten_ready_jobs()
     log = testLog(),
   })
   Assert.isNil(err)
-  Assert.isFalse(report.complete, "a targeted scope never attests completeness")
+  Assert.isFalse(report.complete, "a targeted scope never claims completeness")
   local dots = 0
   local dotLines = 0
   for _, line in ipairs(env.logLines) do
@@ -768,26 +830,9 @@ function T.log_defaults_to_print()
   Assert.deepEqual(lines, { "." }, "one dot per ten ready jobs through the default log")
 end
 
--- A strict complete batch runs one proven current-generation cleanup pass
--- after its jobs settle, reusing the single cleanup owner.
-function T.complete_batch_invokes_current_generation_cleanup_once()
-  env = newEnv()
-  env.auditAvailable = true
-  local report, err = CacheBuilder.buildVersions(
-    { "heartgold" },
-    { dev = true, developmentRepositoryRoot = "/checkout", log = testLog() }
-  )
-  Assert.isNil(err)
-  Assert.deepEqual(report, { published = true, complete = true, exclusionCount = 0 })
-  Assert.equal(#env.maintenanceCalls, 1, "a strict complete batch runs one proven cleanup pass")
-  Assert.equal(env.maintenanceCalls[1].versionId, "heartgold")
-  Assert.isTrue(env.maintenanceCalls[1].quiescent, "batch cleanup runs only drained")
-  Assert.equal(env.maintenanceCalls[1].identity.versionId, "heartgold")
-end
-
--- A targeted scope never attests completeness and runs no cleanup, while a
--- strict complete preparation attests and then runs the same proven pass.
-function T.targeted_prepare_skips_cleanup_while_complete_prepare_runs_it()
+-- A targeted scope never claims completeness, while a strict complete
+-- preparation persists exactly one complete cut and deletes nothing.
+function T.targeted_prepare_never_claims_completeness()
   env = newEnv()
   local identity = {
     versionId = "heartgold",
@@ -800,8 +845,9 @@ function T.targeted_prepare_skips_cleanup_while_complete_prepare_runs_it()
     log = testLog(),
   })
   Assert.isNil(targetedErr)
-  Assert.isFalse(targeted.complete, "a targeted scope never attests completeness")
-  Assert.equal(#env.maintenanceCalls, 0, "a targeted build runs no cleanup")
+  Assert.isFalse(targeted.complete, "a targeted scope never claims completeness")
+  Assert.equal(#snapshots(), 1, "a targeted scope persists its own partial cut")
+  Assert.equal(snapshots()[1].complete, false, "a targeted scope never persists a complete cut")
 
   local complete, completeErr = CacheBuilder.prepareVersion("heartgold", {
     identity = identity,
@@ -809,14 +855,14 @@ function T.targeted_prepare_skips_cleanup_while_complete_prepare_runs_it()
     log = testLog(),
   })
   Assert.isNil(completeErr)
-  Assert.isTrue(complete.complete, "a strict complete build attests completeness")
-  Assert.equal(#env.maintenanceCalls, 1, "a strict complete build runs one proven cleanup pass")
-  Assert.isTrue(env.maintenanceCalls[1].quiescent, "batch cleanup runs only drained")
+  Assert.isTrue(complete.complete, "a strict complete build persists a complete cut")
+  Assert.equal(#snapshots(), 2, "a strict complete build persists its complete cut")
+  Assert.equal(snapshots()[2].complete, true, "the complete cut carries its completeness fact")
 end
 
--- An unproved pool closure fails the build before attestation: no new
--- full marker is published and no cleanup runs from that run.
-function T.unproved_pool_closure_blocks_attestation_and_cleanup()
+-- An unproved pool closure fails the build before persistence: no cut is
+-- written.
+function T.unproved_pool_closure_blocks_persistence()
   env = newEnv()
   env.shutdownError = "injected worker join failure"
   local identity = {
@@ -831,13 +877,11 @@ function T.unproved_pool_closure_blocks_attestation_and_cleanup()
   })
   Assert.isNil(complete, "an unproved join never reports a successful build")
   Assert.notNil(completeErr, "an unproved join carries its failure")
-  Assert.equal(#env.publishes, 0, "an unproved join publishes no attestation")
-  Assert.equal(#env.maintenanceCalls, 0, "an unproved join runs no cleanup")
+  Assert.equal(#persistedSnapshots(), 0, "an unproved join persists no cut")
 end
 
--- An exclusion-accepting partial batch runs no cleanup, and a cleanup fault
--- is logged as deferred without falsifying a successful build report.
-function T.partial_batch_skips_cleanup_and_fault_preserves_report()
+-- An exclusion-accepting partial batch persists only a partial cut.
+function T.accepted_partial_batch_persists_a_partial_cut()
   env = newEnv()
   env.failKeys["map:7"] = "MAP_SCHEMA_INVALID: injected compile rejection"
   env.auditAvailable = true
@@ -847,25 +891,8 @@ function T.partial_batch_skips_cleanup_and_fault_preserves_report()
   )
   Assert.isNil(acceptedErr)
   Assert.deepEqual(accepted, { published = true, complete = false, exclusionCount = 1 })
-  Assert.equal(#env.maintenanceCalls, 0, "an exclusion-accepting partial batch runs no cleanup")
-
-  env = newEnv()
-  env.auditAvailable = true
-  env.maintenanceError = "injected maintenance fault"
-  local report, err = CacheBuilder.buildVersions(
-    { "heartgold" },
-    { dev = true, developmentRepositoryRoot = "/checkout", log = testLog() }
-  )
-  Assert.isNil(err)
-  Assert.deepEqual(report, { published = true, complete = true, exclusionCount = 0 })
-  Assert.equal(#env.maintenanceCalls, 1, "the complete batch still attempts its cleanup pass")
-  local deferred = false
-  for _, line in ipairs(env.logLines) do
-    if line:find("maintenance: heartgold deferred: ", 1, true) ~= nil then
-      deferred = true
-    end
-  end
-  Assert.isTrue(deferred, "a deferred cleanup is logged without falsifying the build")
+  Assert.equal(#persistedSnapshots(), 1, "an exclusion-accepting partial batch persists one cut")
+  Assert.equal(persistedSnapshots()[1].complete, false, "the partial cut never claims completeness")
 end
 
 return module

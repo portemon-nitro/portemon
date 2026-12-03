@@ -59,6 +59,16 @@ end
 ---@field mesh unknown?
 ---@field image unknown?
 
+-- ---- native model banks -------------------------------------------------
+--
+-- A G4GX bank persists ordered upload-ready draw packets. These fixtures pin
+-- the runtime's framing/copy work: every selected draw keeps its exact vertex
+-- and index bytes, and preparation never replays source commands or repairs
+-- terrain a second time.
+
+local NativeGxFormat = require("libs.assets.src.model.NativeGxFormat")
+local GxDisplayList = require("libs.nds.src.gx.GxDisplayList")
+
 return {
   tests = {
     ["round-trips a batch through encode/decode"] = function()
@@ -318,6 +328,201 @@ return {
       throwsCode("MESH_BAD_COLOR_SOURCE", function()
         SceneMesh.decode(bytes)
       end)
+    end,
+
+    ["prepared native banks preserve repaired terrain packets without runtime replay"] = function()
+      local Fixture = require("tests.support.RuntimeReadyGeometryFixture")
+      local expected = Fixture.terrain()
+      local draws = {}
+      for _, packet in ipairs(expected.draws) do
+        draws[#draws + 1] = {
+          vertexData = packet.vertexData,
+          indexData = packet.indexData,
+          vertexCount = packet.vertexCount,
+          indexCount = packet.indexCount,
+          indexWidth = 2,
+          minX = packet.minX,
+          maxX = packet.maxX,
+          minY = packet.minY,
+          maxY = packet.maxY,
+          minZ = packet.minZ,
+          maxZ = packet.maxZ,
+          centerX = packet.centerX,
+          centerY = packet.centerY,
+          centerZ = packet.centerZ,
+        }
+      end
+      local bytes = NativeGxFormat.encode({ draws = draws })
+      local decode = GxDisplayList.decode
+      GxDisplayList.decode = function()
+        error("runtime replayed prepared geometry", 0)
+      end
+      local ok, prepared = pcall(SceneMesh.prepareNativeBank, bytes, "prepared-terrain")
+      GxDisplayList.decode = decode
+      Assert.isTrue(ok, "prepared terrain needs no runtime GX replay")
+      Assert.equal(#prepared.draws, 4, "every repaired draw keeps its position")
+      Assert.equal(prepared.draws[1].vertexCount, 5, "the coarse draw keeps the persisted seam breakpoint")
+      Assert.equal(prepared.draws[1].indexCount, 9, "the repaired topology is already persisted")
+      Assert.equal(prepared.draws[4].indexCount, 6, "the ineligible draw stays unchanged")
+      for index, packet in ipairs(expected.draws) do
+        Assert.equal(
+          prepared.draws[index].vertexData:getString(),
+          type(packet.vertexData) == "string" and packet.vertexData or packet.vertexData:getString(),
+          "draw " .. index .. " vertex bytes"
+        )
+        Assert.equal(
+          prepared.draws[index].indexData:getString(),
+          type(packet.indexData) == "string" and packet.indexData or packet.indexData:getString(),
+          "draw " .. index .. " index bytes"
+        )
+      end
+      Fixture.release(prepared)
+      Fixture.release(expected)
+    end,
+
+    ["prepared pose segments keep distinct packets and a synchronous view"] = function()
+      local Fixture = require("tests.support.RuntimeReadyGeometryFixture")
+      local expected = Fixture.dynamic()
+      local draws = {}
+      for _, packet in ipairs(expected.draws) do
+        draws[#draws + 1] = {
+          vertexData = packet.vertexData,
+          indexData = packet.indexData,
+          vertexCount = packet.vertexCount,
+          indexCount = packet.indexCount,
+          indexWidth = 2,
+          minX = packet.minX,
+          maxX = packet.maxX,
+          minY = packet.minY,
+          maxY = packet.maxY,
+          minZ = packet.minZ,
+          maxZ = packet.maxZ,
+          centerX = packet.centerX,
+          centerY = packet.centerY,
+          centerZ = packet.centerZ,
+        }
+      end
+      local bytes = NativeGxFormat.encode({ draws = draws })
+      local prepared = SceneMesh.prepareNativeBank(bytes, "prepared-segments")
+      local decoded = SceneMesh.decodeNativeBank(bytes, "prepared-segments")
+      Assert.equal(#prepared.draws, 2, "both immutable pose segments stay distinct")
+      Assert.isTrue(
+        prepared.draws[1].vertexData:getString() ~= prepared.draws[2].vertexData:getString(),
+        "segment state never merges"
+      )
+      Assert.deepEqual(
+        decoded.draws[1].indices,
+        { 0, 1, 2, 0, 2, 3 },
+        "the synchronous view reads zero-based packed indices"
+      )
+      Fixture.release(prepared)
+      Fixture.release(expected)
+    end,
+
+    ["prepared native bank allocation failures release every acquired draw buffer"] = function()
+      local Fixture = require("tests.support.RuntimeReadyGeometryFixture")
+      local expected = Fixture.dynamic()
+      local draws = {}
+      for _, packet in ipairs(expected.draws) do
+        draws[#draws + 1] = {
+          vertexData = packet.vertexData,
+          indexData = packet.indexData,
+          vertexCount = packet.vertexCount,
+          indexCount = packet.indexCount,
+          indexWidth = 2,
+          minX = packet.minX,
+          maxX = packet.maxX,
+          minY = packet.minY,
+          maxY = packet.maxY,
+          minZ = packet.minZ,
+          maxZ = packet.maxZ,
+          centerX = packet.centerX,
+          centerY = packet.centerY,
+          centerZ = packet.centerZ,
+        }
+      end
+      local bytes = NativeGxFormat.encode({ draws = draws })
+      local scenarios = {}
+      -- Allocation 2 is the first draw's index; allocation 3 is the next
+      -- draw's vertex after one complete draw must roll back.
+      for _, failureAt in ipairs({ 2, 3 }) do
+        local realNewByteData = love.data.newByteData
+        local allocations = {}
+        love.data.newByteData = function(size)
+          if #allocations + 1 == failureAt then
+            error("injected native allocation failure", 0)
+          end
+          local data = assert(realNewByteData(size))
+          allocations[#allocations + 1] = data
+          return data
+        end
+        local prepared
+        local ok, failure = pcall(SceneMesh.prepareNativeBank, bytes, "native-allocation-failure")
+        love.data.newByteData = realNewByteData
+        local live = {}
+        for index, data in ipairs(allocations) do
+          live[index] = pcall(data.getSize, data)
+          if live[index] then
+            data:release()
+          end
+        end
+        if ok then
+          Fixture.release(prepared)
+        end
+        scenarios[#scenarios + 1] = { failureAt = failureAt, ok = ok, failure = failure, live = live }
+      end
+      Fixture.release(expected)
+      for _, scenario in ipairs(scenarios) do
+        Assert.isFalse(scenario.ok, "native allocation " .. scenario.failureAt .. " fails preparation")
+        Assert.equal(scenario.failure, "injected native allocation failure", "the allocation failure propagates")
+        Assert.equal(#scenario.live, scenario.failureAt - 1, "only allocations before the injected failure succeed")
+        for index, stillLive in ipairs(scenario.live) do
+          Assert.isFalse(stillLive, "failed preparation releases native Data allocation " .. index)
+        end
+      end
+    end,
+
+    ["packed geometry and native banks prepare from resident Data with string parity"] = function()
+      local Fixture = require("tests.support.RuntimeReadyGeometryFixture")
+      local expected = Fixture.terrain()
+      local draws = {}
+      for _, packet in ipairs(expected.draws) do
+        draws[#draws + 1] = {
+          vertexData = packet.vertexData,
+          indexData = packet.indexData,
+          vertexCount = packet.vertexCount,
+          indexCount = packet.indexCount,
+          indexWidth = 2,
+          minX = packet.minX,
+          maxX = packet.maxX,
+          minY = packet.minY,
+          maxY = packet.maxY,
+          minZ = packet.minZ,
+          maxZ = packet.maxZ,
+          centerX = packet.centerX,
+          centerY = packet.centerY,
+          centerZ = packet.centerZ,
+        }
+      end
+      local bank = NativeGxFormat.encode({ draws = draws })
+      local fromString = SceneMesh.prepareNativeBank(bank, "native-data")
+      local fromData = SceneMesh.prepareNativeBank(assert(love.data.newByteData(bank)), "native-data")
+      for index = 1, #fromString.draws do
+        Assert.equal(
+          fromData.draws[index].vertexData:getString(),
+          fromString.draws[index].vertexData:getString(),
+          "Data vertices match string vertices"
+        )
+        Assert.equal(
+          fromData.draws[index].indexData:getString(),
+          fromString.draws[index].indexData:getString(),
+          "Data indices match string indices"
+        )
+      end
+      Assert.isFalse(pcall(SceneMesh.prepareNativeBank, bank:sub(1, #bank - 4)), "a truncated prepared bank fails")
+      Fixture.release(fromString)
+      Fixture.release(fromData)
+      Fixture.release(expected)
     end,
   },
 }

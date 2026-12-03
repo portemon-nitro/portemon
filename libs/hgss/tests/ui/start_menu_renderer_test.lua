@@ -17,6 +17,7 @@
 -- real-context smokes live in start_menu_renderer_graphics_test.lua.
 
 local Assert = require("tests.support.Assert")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local CacheFs = require("libs.storage.src.CacheFs")
 local Errors = require("libs.errors.src.Errors")
 local FakeCache = require("tests.support.FakeCache")
@@ -121,7 +122,7 @@ end
 -- not build a half-surface renderer.
 function T.missing_sub_chrome_asset_is_a_typed_error()
   local cache = iconCache(ICON_MANIFEST)
-  cache:remove("assets/generated/field/ui/start-menu-chrome-sub.png")
+  cache:remove("assets/generated/field/ui/start-menu-chrome-sub.g4im")
   local err = Assert.throws(function()
     local lg = fakeGraphics({ imageSizes = { { 256, 256 } } })
     StartMenuRenderer.new({ cacheFs = cache, manifest = ICON_MANIFEST, text = recordingText(), graphics = lg })
@@ -136,7 +137,7 @@ end
 -- chrome before raising.
 function T.missing_icons_asset_is_a_typed_error_and_releases_the_chrome()
   local cache = iconCache(ICON_MANIFEST)
-  cache:remove("assets/generated/field/ui/start-menu-icons.png")
+  cache:remove("assets/generated/field/ui/start-menu-icons.g4im")
   local lg = fakeGraphics({ imageSizes = { { 256, 256 } } })
   local err = Assert.throws(function()
     StartMenuRenderer.new({ cacheFs = cache, manifest = ICON_MANIFEST, text = recordingText(), graphics = lg })
@@ -323,6 +324,79 @@ function T.running_shoes_toggle_draws_button_and_indicator_in_the_lock_state()
   renderer:release()
 end
 
+-- A recording stand-in for the borrowed item icon provider: one quad per
+-- icon key over a single atlas image, every icon 32x32.
+local function recordingItemIcons()
+  local image = { id = "item-icons" }
+  return {
+    image = function()
+      return image
+    end,
+    handle = function()
+      return nil
+    end,
+    quadFor = function(_, iconKey)
+      return { iconKey = iconKey }
+    end,
+    dimensions = function()
+      return { width = 32, height = 32 }
+    end,
+  }
+end
+
+-- Each registered item draws its slot's tab at the generated tab anchor and
+-- then its item icon at the generated icon anchor, above the tab; an absent
+-- second registration draws only the first slot.
+function T.registered_items_draw_their_tabs_then_item_icons()
+  local lg = fakeGraphics({ imageSizes = { { 256, 256 }, { 352, 80 } } })
+  local renderer = StartMenuRenderer.new({
+    cacheFs = iconCache(ICON_MANIFEST),
+    manifest = ICON_MANIFEST,
+    text = recordingText(),
+    graphics = lg,
+  })
+  local icons = recordingItemIcons()
+  renderer:draw(
+    { selectedPosition = 0, actions = {}, registeredItems = { "icon_box", "icon_case" } },
+    canonicalPlacement(),
+    icons
+  )
+  Assert.equal(#lg.draws, 5, "chrome plus a tab and an icon per registered item")
+  Assert.deepEqual({ lg.draws[2].quad.x, lg.draws[2].x, lg.draws[2].y }, { 208, 200, 8 }, "the first tab")
+  Assert.deepEqual({ lg.draws[3].quad.iconKey, lg.draws[3].x, lg.draws[3].y }, { "icon_box", 220, 11 })
+  Assert.deepEqual({ lg.draws[4].quad.x, lg.draws[4].x, lg.draws[4].y }, { 264, 200, 48 }, "the second tab")
+  Assert.deepEqual({ lg.draws[5].quad.iconKey, lg.draws[5].x, lg.draws[5].y }, { "icon_case", 220, 51 })
+  renderer:draw({ selectedPosition = 0, actions = {}, registeredItems = { "icon_box" } }, canonicalPlacement(), icons)
+  Assert.equal(#lg.draws, 8, "one registration draws one tab and one icon")
+  renderer:release()
+end
+
+-- The closed-menu shortcuts draw the Running Shoes toggle and the
+-- registered-item tabs without the menu chrome or any action, and report the
+-- canonical bounds of that cluster so the host can pin it to a screen edge.
+function T.shortcuts_draw_without_the_menu_surface()
+  local lg = fakeGraphics({ imageSizes = { { 256, 256 }, { 352, 80 } } })
+  local renderer = StartMenuRenderer.new({
+    cacheFs = iconCache(ICON_MANIFEST),
+    manifest = ICON_MANIFEST,
+    text = recordingText(),
+    graphics = lg,
+  })
+  Assert.deepEqual(
+    StartMenuRenderer.shortcutBounds(ICON_MANIFEST.startMenu),
+    { x = 184, y = 8, width = 72, height = 126 }
+  )
+  renderer:drawShortcuts(
+    { runningShoes = { locked = false }, registeredItems = { "icon_box" } },
+    canonicalPlacement(),
+    recordingItemIcons()
+  )
+  Assert.equal(#lg.draws, 4, "the shoes button and indicator plus one tab and its icon")
+  Assert.deepEqual({ lg.draws[1].x, lg.draws[1].y }, { 184, 86 }, "the shoes button")
+  Assert.deepEqual({ lg.draws[3].x, lg.draws[3].y }, { 200, 8 }, "the first tab")
+  renderer:release()
+end
+
 function T.running_shoes_focus_draws_the_apricorn_selection_cursor_above_the_button()
   local manifest = iconManifest()
   local cursorFrameBase = "assets/generated/apricorn-box/selection-cursor-sequence-3-frame-"
@@ -330,7 +404,7 @@ function T.running_shoes_focus_draws_the_apricorn_selection_cursor_above_the_but
   -- offsets; button placement uses image bounds only, so the fixture keeps
   -- the realistic offsets while expecting the centered-above position.
   local selectionCursor = {
-    image = "assets/generated/apricorn-box/selection-cursor.png",
+    image = "assets/generated/apricorn-box/selection-cursor.g4im",
     width = 12,
     height = 12,
     offsetX = -16,
@@ -341,7 +415,7 @@ function T.running_shoes_focus_draws_the_apricorn_selection_cursor_above_the_but
         totalTicks = 2,
         frames = {
           {
-            image = cursorFrameBase .. "1.png",
+            image = cursorFrameBase .. "1.g4im",
             width = 12,
             height = 12,
             offsetX = -16,
@@ -349,7 +423,7 @@ function T.running_shoes_focus_draws_the_apricorn_selection_cursor_above_the_but
             durationTicks = 1,
           },
           {
-            image = cursorFrameBase .. "2.png",
+            image = cursorFrameBase .. "2.g4im",
             width = 12,
             height = 12,
             offsetX = -16,
@@ -361,8 +435,8 @@ function T.running_shoes_focus_draws_the_apricorn_selection_cursor_above_the_but
     },
   }
   local cache = iconCache(manifest)
-  cache:write(cursorFrameBase .. "1.png", "cursor-frame-1")
-  cache:write(cursorFrameBase .. "2.png", "cursor-frame-2")
+  cache:write(cursorFrameBase .. "1.g4im", RasterEncoder.encode(1, 1, string.char(255, 0, 0, 255)))
+  cache:write(cursorFrameBase .. "2.g4im", RasterEncoder.encode(1, 1, string.char(0, 255, 0, 255)))
   local lg = fakeGraphics({ imageSizes = { { 256, 256 }, { 352, 80 }, { 12, 12 }, { 12, 12 } } })
   local renderer = StartMenuRenderer.new({
     cacheFs = cache,
@@ -373,7 +447,9 @@ function T.running_shoes_focus_draws_the_apricorn_selection_cursor_above_the_but
   })
   local button = assert(manifest.startMenu.runningShoes.button, "the fixture carries the shoes button")
   local frameWidth, frameHeight = 12, 12
-  local expectedX = button.anchor.x + (assert(button.off, "the button carries its off visual").rect.width - frameWidth) / 2 + 8
+  local expectedX = button.anchor.x
+    + (assert(button.off, "the button carries its off visual").rect.width - frameWidth) / 2
+    + 8
   local expectedY = button.anchor.y - frameHeight + 12
   local firstImages = {}
   for _, locked in ipairs({ false, true }) do
@@ -415,7 +491,7 @@ end
 function T.missing_selection_cursor_frame_is_a_typed_error_and_releases_acquired_images()
   local manifest = iconManifest()
   local cursor = {
-    image = "assets/generated/apricorn-box/selection-cursor.png",
+    image = "assets/generated/apricorn-box/selection-cursor.g4im",
     width = 12,
     height = 12,
     offsetX = 0,
@@ -426,7 +502,7 @@ function T.missing_selection_cursor_frame_is_a_typed_error_and_releases_acquired
         totalTicks = 1,
         frames = {
           {
-            image = "assets/generated/apricorn-box/missing-cursor-frame.png",
+            image = "assets/generated/apricorn-box/missing-cursor-frame.g4im",
             width = 12,
             height = 12,
             offsetX = 0,
@@ -461,7 +537,7 @@ function T.rejects_a_malformed_animation_tick()
   local manifest = iconManifest()
   local base = "assets/generated/apricorn-box/selection-cursor-sequence-0-frame-"
   local cursor = {
-    image = "assets/generated/apricorn-box/selection-cursor.png",
+    image = "assets/generated/apricorn-box/selection-cursor.g4im",
     width = 12,
     height = 12,
     offsetX = 0,
@@ -472,7 +548,7 @@ function T.rejects_a_malformed_animation_tick()
         totalTicks = 1,
         frames = {
           {
-            image = base .. "1.png",
+            image = base .. "1.g4im",
             width = 12,
             height = 12,
             offsetX = 0,
@@ -484,7 +560,7 @@ function T.rejects_a_malformed_animation_tick()
     },
   }
   local cache = iconCache(manifest)
-  cache:write(base .. "1.png", "cursor-frame")
+  cache:write(base .. "1.g4im", RasterEncoder.encode(1, 1, string.char(255, 0, 0, 255)))
   local lg = fakeGraphics({ imageSizes = { { 256, 256 }, { 352, 80 }, { 12, 12 } } })
   local renderer = StartMenuRenderer.new({
     cacheFs = cache,

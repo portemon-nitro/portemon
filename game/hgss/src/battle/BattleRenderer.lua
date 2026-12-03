@@ -22,6 +22,7 @@ local BattlePicturePass = require("libs.hgss.src.presentation.BattlePicturePass"
 local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
 local BattleMenuRegions = require("game.hgss.src.battle.BattleMenuRegions")
 local BattleViewRoster = require("game.hgss.src.battle.BattleViewRoster")
+local NamingScreenLayout = require("libs.hgss.src.ui.NamingScreenLayout")
 
 -- Interim battler anchors on the native canvas: retained for layout
 -- compatibility while native picture geometry lives in the visual
@@ -780,7 +781,7 @@ end
 ---@param row BattleRenderer.SlotGeometry the battler's published slot row
 ---@return table<string, unknown>? battler picture, nil while substituted or unstaged
 local function battlerPicture(assets, battler, row)
-  if battler.substitute == true then
+  if battler.substitute == true and battler.formChangePicture ~= true then
     return nil
   end
   local cell = battlerImage(assets, battler)
@@ -871,6 +872,7 @@ local function battlerPicture(assets, battler, row)
     alpha = numberOr(battler.polygonAlpha, 31) / 31 * tintA,
     paletteFade = battler.motionBlend or battler.paletteFade,
     flipH = flipH or nil,
+    mosaicSize = battler.mosaicSize,
   }
   for field, fact in pairs(PICTURE_OFFSETS) do
     picture[field] = numberOr(battler[fact], 0)
@@ -1087,6 +1089,7 @@ local function pictureToPrimitive(picture, ordinal)
   if type(staged.getDimensions) ~= "function" then
     return nil
   end
+  local imageWidth, imageHeight = staged:getDimensions()
   local function five(value)
     local channel = math.floor((value or 1) * 31 + 0.5)
     if channel < 0 then
@@ -1107,6 +1110,9 @@ local function pictureToPrimitive(picture, ordinal)
     palette = picture.palette,
     imageKind = picture.imageKind,
     paletteFade = picture.paletteFade,
+    mosaicSize = picture.mosaicSize,
+    mosaicOrigin = { picture.frameX or 0, picture.frameY or 0 },
+    imageSize = { imageWidth, imageHeight },
     sampler = { minFilter = "nearest", magFilter = "nearest", wrapX = "clamp", wrapY = "clamp" },
     -- Every staged picture texture carries transparent texels (portrait
     -- corners, shadow ellipses, effect cutouts): alpha-zero texels must
@@ -1305,7 +1311,24 @@ local function compositionAnimation(view, engine, priorityOverride)
       evy = clampCoefficient(systemBlend.blend.evy),
     }
   end
+  local captureBlendActive = false
   if engine == "main" then
+    -- Capture owns the blend register only while its translucent actor
+    -- is live: a generic scalar patch must never expand the capture
+    -- masks or suppress an explicit compositor write. Both branches
+    -- share the ball actor as the single source of truth.
+    local captureBallActive = false
+    local opening = view.openingPresentation
+    if type(opening) == "table" then
+      local fadeBall = opening.ballThrow
+      if type(fadeBall) == "table" and fadeBall.visible == true and fadeBall.oamMode == "translucent" then
+        local fadeA = fadeBall.fadeAlpha
+        local fadeB = fadeBall.fadeBeta
+        if type(fadeA) == "number" and fadeA >= 0 and fadeA <= 16 and type(fadeB) == "number" then
+          captureBallActive = true
+        end
+      end
+    end
     local spriteBlend = view.spriteBlend --[[@as table<string, unknown>?]]
     if type(spriteBlend) == "table" and type(spriteBlend.blendCoefficientA) == "number" then
       blend = {
@@ -1314,8 +1337,25 @@ local function compositionAnimation(view, engine, priorityOverride)
         evb = clampCoefficient(spriteBlend.blendCoefficientB),
         evy = 0,
       }
-      firstTarget[worldRole] = true
-      secondTarget.battlefield = true
+      if captureBallActive then
+        -- Native ball first-target NONE and second-target
+        -- BG0..BG3/OBJ/BD: replace any inherited ordinary masks with
+        -- the complete capture register instead of overlaying them, so
+        -- a stale ordinary first-target or conflicting OBJ target can
+        -- never leak into a capture frame. Mark every native second
+        -- plane eligible so the ball stays translucent over
+        -- world3d/window/transition as well as the battlefield.
+        firstTarget = {}
+        secondTarget = { world3d = true, window = true, transition = true, battlefield = true }
+        objTargets = { second = true }
+        captureBlendActive = true
+      else
+        -- Ordinary move-animation scalar patch: publish its coefficients
+        -- with the established generic masks. An explicit compositor
+        -- blend below still wins, preserving the generic arbitration.
+        firstTarget[worldRole] = true
+        secondTarget.battlefield = true
+      end
     end
   else
     -- Ordinary sub-engine menus blend BG1 over the planes below it
@@ -1330,7 +1370,9 @@ local function compositionAnimation(view, engine, priorityOverride)
       secondTarget.battlefield = true
     end
   end
-  if type(compositor.blend) == "table" then
+  -- A scripted compositor blend never replaces the live capture-ball
+  -- coefficients while the translucent actor owns the register.
+  if type(compositor.blend) == "table" and captureBlendActive ~= true then
     local source = compositor.blend --[[@as table<string, unknown>]]
     blend = {
       mode = source.mode or "none",
@@ -1359,26 +1401,41 @@ local function compositionAnimation(view, engine, priorityOverride)
   -- their target color by the interpolated amount (retail
   -- BattleAnimFunc_FadeBgPalette over the battle BG mask); battler
   -- pictures and HUD keep their own colors.
+  local function fadeChannel(value)
+    if type(value) ~= "number" or value ~= value then
+      return 0
+    end
+    local floored = math.floor(value)
+    if floored < 0 then
+      return 0
+    elseif floored > 31 then
+      return 31
+    end
+    return floored
+  end
   local battlefieldFade = nil
   if engine == "main" and type(compositor.battlefieldFade) == "table" then
     local source = compositor.battlefieldFade --[[@as table<string, unknown>]]
     local color = type(source.color) == "table" and source.color --[[@as table<string, unknown>]] or {}
-    local function channel(value)
-      if type(value) ~= "number" or value ~= value then
-        return 0
-      end
-      local floored = math.floor(value)
-      if floored < 0 then
-        return 0
-      elseif floored > 31 then
-        return 31
-      end
-      return floored
-    end
     battlefieldFade = {
-      colorR = channel(color.r),
-      colorG = channel(color.g),
-      colorB = channel(color.b),
+      colorR = fadeChannel(color.r),
+      colorG = fadeChannel(color.g),
+      colorB = fadeChannel(color.b),
+      amount = clampCoefficient(source.amount),
+    }
+  end
+  -- Capture-only MAIN_BG/MAIN_OBJ fade for the post-catch handoff:
+  -- darkens the message window and OBJ planes with the same source
+  -- coefficient as the BG3 fade above. Ordinary move effects never set
+  -- this channel, so their window/OBJ coverage stays unchanged.
+  local captureFade = nil
+  if engine == "main" and type(compositor.captureFade) == "table" then
+    local source = compositor.captureFade --[[@as table<string, unknown>]]
+    local color = type(source.color) == "table" and source.color --[[@as table<string, unknown>]] or {}
+    captureFade = {
+      colorR = fadeChannel(color.r),
+      colorG = fadeChannel(color.g),
+      colorB = fadeChannel(color.b),
       amount = clampCoefficient(source.amount),
     }
   end
@@ -1393,6 +1450,7 @@ local function compositionAnimation(view, engine, priorityOverride)
     brightness = brightness,
     grayscaleBattlefield = grayscaleBattlefield,
     battlefieldFade = battlefieldFade,
+    captureFade = captureFade,
     objTargets = objTargets,
   }
 end
@@ -1406,16 +1464,14 @@ local function frameMosaic(view)
   if type(mosaic) ~= "table" then
     return nil
   end
-  local horizontal = mosaic.horizontal or 0
-  local vertical = mosaic.vertical or 0
-  local size = math.max(horizontal, vertical)
+  local size = math.max(mosaic.horizontal or 0, mosaic.vertical or 0)
   if size <= 1 then
     return nil
   end
   if size > 16 then
     size = 16
   end
-  local enabled = mosaic.bgEnabled == true
+  local enabled = type(mosaic) == "table" and mosaic.bgEnabled == true
   return {
     size = math.floor(size),
     layers = { battlefield = enabled, window = enabled, transition = enabled },
@@ -1563,6 +1619,40 @@ local function copyFadeShader(graphics)
   return shader
 end
 
+-- Draws one OBJ image under the source palette blend toward a target
+-- color with the native integer coefficient. An indexed image resolves
+-- through its exact palette first; a nil palette samples straight texels.
+-- A coverage source keeps its own alpha over the opaque palette colors.
+---@param graphics table<string, unknown> injected host graphics
+---@param target number[] blend target as normalized RGB
+---@param coefficient integer source blend coefficient 0..16
+---@param palette table<string, unknown>|userdata|nil exact palette of an indexed image
+---@param paletteOffset integer palette override offset in colors
+---@param coverageSource boolean true when the image alpha is coverage over the palette
+---@param image table<string, unknown>|userdata staged pixels under drawing
+---@param ... unknown placement arguments forwarded to the draw call
+local function drawPaletteFaded(graphics, target, coefficient, palette, paletteOffset, coverageSource, image, ...)
+  local previous = graphics.getShader()
+  local shader = copyFadeShader(graphics)
+  graphics.setShader(shader)
+  shader:send("u_fadeTarget", target)
+  shader:send("u_fadeCoefficient", coefficient)
+  shader:send("u_coverageSource", coverageSource)
+  if palette ~= nil then
+    shader:send("u_usePalette", true)
+    shader:send("u_paletteCount", palette:getWidth())
+    shader:send("u_palette", palette)
+    shader:send("u_paletteOffset", paletteOffset)
+  else
+    shader:send("u_usePalette", false)
+  end
+  local ok, err = pcall(graphics.draw, image, ...)
+  graphics.setShader(previous)
+  if not ok then
+    error(err, 0)
+  end
+end
+
 -- Draws one copy under the source palette blend toward an RGB555 target
 -- with the native integer coefficients.
 ---@param graphics table<string, unknown> injected host graphics
@@ -1578,30 +1668,16 @@ local function drawFadedCopy(graphics, picture, quad, x, y, scaleX, scaleY)
   local intensity = fade.intensity
   assert(type(color) == "number" and color % 1 == 0, "palette fade carries RGB555 target color")
   assert(type(intensity) == "number" and intensity % 1 == 0, "palette fade carries integer intensity")
-  local previous = graphics.getShader()
-  local shader = copyFadeShader(graphics)
-  graphics.setShader(shader)
-  shader:send("u_fadeTarget", {
+  local palette = nil
+  if picture.imageKind == "r8" then
+    palette = assert(picture.palette, "indexed copy fades require their exact palette")
+  end
+  local paletteOffset = picture.paletteOffset --[[@as integer?]] or 0
+  drawPaletteFaded(graphics, {
     (color % 32) / 31,
     (math.floor(color / 32) % 32) / 31,
     (math.floor(color / 1024) % 32) / 31,
-  })
-  shader:send("u_fadeCoefficient", intensity)
-  if picture.imageKind == "r8" then
-    local palette = picture.palette
-    assert(palette ~= nil, "indexed copy fades require their exact palette")
-    shader:send("u_usePalette", true)
-    shader:send("u_paletteCount", palette:getWidth())
-    shader:send("u_palette", palette)
-    shader:send("u_paletteOffset", numberOr(picture.paletteOffset, 0))
-  else
-    shader:send("u_usePalette", false)
-  end
-  local ok, err = pcall(graphics.draw, picture.image, quad, x, y, 0, scaleX, scaleY)
-  graphics.setShader(previous)
-  if not ok then
-    error(err, 0)
-  end
+  }, intensity, palette, paletteOffset, false, picture.image, quad, x, y, 0, scaleX, scaleY)
 end
 
 -- One animation sprite copy as a native OBJ fragment. CreateBattlerSprite
@@ -1906,6 +1982,25 @@ local function drawSpriteObject(graphics, image, stripWidth, baseX, baseY, obj)
   end
 end
 
+-- Draws the staged lesson finger centered on its sprite position. A
+-- missing staged finger draws nothing under the existing pending path,
+-- never a substitute.
+---@param graphics table<string, unknown> injected host graphics
+---@param assets table<string, unknown> injected asset holder
+---@param x integer finger sprite center
+---@param y integer finger sprite center
+local function drawTutorialFinger(graphics, assets, x, y)
+  local fingerArt = assets:drawable("battle:finger")
+  if fingerArt == nil then
+    return
+  end
+  local width, height = drawableDims(fingerArt)
+  if type(width) ~= "number" or type(height) ~= "number" then
+    width, height = 32, 32
+  end
+  drawArtwork(graphics, fingerArt, nil, x - math.floor(width / 2), y - math.floor(height / 2))
+end
+
 ---@param graphics table<string, unknown> injected host graphics
 ---@param assets table<string, unknown> generated battle assets
 ---@param view table<string, unknown> battle snapshot under drawing
@@ -1915,11 +2010,14 @@ local function drawKeypadCursor(graphics, assets, view, layout, regions)
   if view.cursorVisible ~= true or type(view.selection) ~= "string" then
     return
   end
-  -- The Shift and use-next prompts track Yes/No while the source
+  -- The Shift, use-next, and capture-nickname prompts track Yes/No while the source
   -- two-option planes name their confirm/back cells: resolve the answer
   -- onto its cell.
   local wanted = view.selection
-  if (view.mode == "shift" or view.mode == "use-next") and type(wanted) == "string" then
+  if
+    (view.mode == "shift" or view.mode == "use-next" or (view.mode == "outcome" and view.completionQuestion == true))
+    and type(wanted) == "string"
+  then
     wanted = wanted == "yes" and "confirm" or wanted == "no" and "back" or wanted
   end
   local selected = nil
@@ -2417,6 +2515,9 @@ local function sceneLayer(resources, assets, view)
       end
     end
   end
+  -- The nickname specimen scene plays over the restored BG3: the staged
+  -- background raster stays visible through the hold and restored fade
+  -- (native ReinitMainBgLayers reloads the same battle background).
   if terrainVisible then
     scene = view.introScene --[[@as table<string, unknown>?]]
     assert(scene ~= nil, "visible terrain slides use the unbaked intro scene")
@@ -2642,7 +2743,8 @@ local function drawTrainerPictures(graphics, assets, view)
         slide.phase == "intro-delay"
           or slide.phase == "intro-slide"
           or slide.phase == "intro-settle"
-          or slide.phase == "exit-slide",
+          or slide.phase == "exit-slide"
+          or slide.phase == "interject-slide",
         "trainer slide cues name their source phase"
       )
       assert(type(slide.visible) == "boolean", "trainer slide cues state their visibility")
@@ -2656,7 +2758,13 @@ local function drawTrainerPictures(graphics, assets, view)
             or (type(slide.drawableKey) == "string" and slide.drawableKey),
           "trainer slides resolve their selected source frame"
         )
-        local image = assets:drawable(key)
+        local image, failure = assets:drawable(key)
+        -- A recreated mid-battle trainer sprite only moves once its frames
+        -- resolved, so a missing frame there is a broken contract.
+        assert(
+          image ~= nil or slide.drawRequired ~= true,
+          "slid trainer frame " .. key .. " is drawable: " .. tostring(failure)
+        )
         if image ~= nil then
           drawArtwork(graphics, image, nil, x, y)
         end
@@ -2712,31 +2820,17 @@ local function imageCellExtent(image)
   return width, height
 end
 
--- The source send-out ball flash: the ball cell blends toward white while
--- BallThrow_RunThrowArc's palette blend runs. One shader serves every
--- flashing ball on a graphics namespace.
-local BALL_FLASH_SHADER_PATH = "libs/hgss/src/presentation/shaders/ball_palette_flash.glsl"
-local ballFlashShaders = setmetatable({}, { __mode = "k" })
-
----@param graphics table<string, unknown> injected host graphics
----@return table<string, unknown> compiled ball flash shader
-local function ballFlashShader(graphics)
-  local shader = ballFlashShaders[graphics]
-  if shader == nil then
-    shader = graphics.newShader(ImageAssetPool.withSharedSnippets(readShaderSource(BALL_FLASH_SHADER_PATH)))
-    ballFlashShaders[graphics] = shader
-  end
-  return shader
-end
-
--- Draws the ball cell through the source palette flash when the cue carries
--- one. Pool leases draw their staged pixels under the flash shader (the ball
--- cells stay unindexed RGBA); plain uploaded images draw directly.
+-- Draws the ball cell through the source send-out flash when the cue
+-- carries one: BallThrow_RunThrowArc's palette blend toward white on the
+-- ball's MAIN_OBJ palette. Pool leases draw their staged pixels (indexed
+-- cells through their exact palette) under the shared OBJ palette blend;
+-- plain uploaded images draw directly.
 ---@param graphics table<string, unknown> injected host graphics
 ---@param image table<string, unknown>|userdata staged ball drawable
 ---@param flash integer|nil source blend coefficient 0..16
+---@param flashColor number[]|nil source RGB blend target as a normalized array, default white
 ---@param ... unknown placement arguments forwarded to the draw call
-local function drawBallCell(graphics, image, flash, ...)
+local function drawBallCell(graphics, image, flash, flashColor, ...)
   if flash == nil or flash == 0 then
     drawArtwork(graphics, image, nil, ...)
     return
@@ -2745,10 +2839,19 @@ local function drawBallCell(graphics, image, flash, ...)
     type(flash) == "number" and flash % 1 == 0 and flash >= 0 and flash <= 16,
     "ball flash is a source blend 0..16"
   )
+  local target = { 1, 1, 1 }
+  if type(flashColor) == "table" then
+    assert(
+      type(flashColor[1]) == "number" and type(flashColor[2]) == "number" and type(flashColor[3]) == "number",
+      "ball flash colors carry RGB array"
+    )
+    target = { flashColor[1], flashColor[2], flashColor[3] }
+  end
   local drawable = image
+  local palette = nil
+  local coverageSource = false
   local sampler = samplerOf(image)
   if sampler ~= nil then
-    assert(sampler.kind ~= "r8", "flashing ball cells are not indexed draws")
     -- Headless descriptors stay drawable-shaped for recording; they carry
     -- no staged pixels to unwrap. A live borrow keeps the shared exact
     -- nearest rule the sampler would have applied.
@@ -2757,17 +2860,15 @@ local function drawBallCell(graphics, image, flash, ...)
       pixels:setFilter("nearest", "nearest")
     end
     drawable = pixels or image
+    if sampler.kind == "r8" then
+      palette = assert(sampler.palette, "indexed ball cells carry their exact palette") --[[@as table<string, unknown>]]
+      if type(palette.setFilter) == "function" then
+        palette:setFilter("nearest", "nearest")
+      end
+      coverageSource = sampler.coverage == true
+    end
   end
-  local previous = graphics.getShader()
-  local shader = ballFlashShader(graphics)
-  graphics.setShader(shader)
-  shader:send("u_target", { 1, 1, 1 })
-  shader:send("u_coefficient", flash)
-  local ok, err = pcall(drawArtwork, graphics, drawable, nil, ...)
-  graphics.setShader(previous)
-  if not ok then
-    error(err, 0)
-  end
+  drawPaletteFaded(graphics, target, flash, palette, 0, coverageSource, drawable, ...)
 end
 
 -- Draws the thrown Poke Ball sprite over the battlefield. Ball cells are
@@ -2777,13 +2878,8 @@ end
 -- carrying the source palette flash draws through the shared blend.
 ---@param graphics table<string, unknown> borrowed host graphics
 ---@param assets table<string, unknown> borrowed battle asset holder
----@param view table<string, unknown> internal semantic snapshot
-local function drawThrownBall(graphics, assets, view)
-  local opening = view.openingPresentation --[[@as table<string, unknown>?]]
-  local ball = opening ~= nil and opening.ballThrow or nil
-  if ball == nil then
-    return
-  end
+---@param ball table<string, unknown> one ball actor record under drawing
+local function drawOneBall(graphics, assets, ball)
   assert(type(ball) == "table", "ball throw cues arrive as records")
   local selector = assert(ball.selector, "ball throw cues name their semantic ball") --[[@as string]]
   local ballKey = selector:match("^ball:([%w_]+)$")
@@ -2799,12 +2895,20 @@ local function drawThrownBall(graphics, assets, view)
     local image = assets:drawable(key)
     if image ~= nil then
       -- Ball cells anchor at their own center: the throw cells are 16x16
-      -- and the opening animation's burst cell is 32x32.
+      -- and the opening animation's burst cell is 32x32. The
+      -- successful-catch fade keeps opaque texels and lets the shared
+      -- compositor blend the translucent OBJ with the published EVA/EVB
+      -- pair; no host alpha approximation runs here.
       local width, height = imageCellExtent(image)
+      local fadeAlpha = ball.fadeAlpha --[[@as integer?]]
+      if type(fadeAlpha) == "number" then
+        assert(fadeAlpha % 1 == 0 and fadeAlpha >= 0 and fadeAlpha <= 16, "ball fade carries native 16..0")
+      end
       drawBallCell(
         graphics,
         image,
         ball.paletteFlash --[[@as integer?]],
+        ball.paletteFlashColor, --[[@as table<string, number>?]]
         x,
         y,
         rotation / 0x10000 * 2 * math.pi,
@@ -2813,6 +2917,40 @@ local function drawThrownBall(graphics, assets, view)
         math.floor(width / 2),
         math.floor(height / 2)
       )
+    end
+  end
+end
+
+---@param graphics table<string, unknown> borrowed host graphics
+---@param assets table<string, unknown> borrowed battle asset holder
+---@param view table<string, unknown> internal semantic snapshot
+local function drawThrownBall(graphics, assets, view)
+  local opening = view.openingPresentation --[[@as table<string, unknown>?]]
+  if opening == nil then
+    return
+  end
+  -- The breakout overlap runs two independent ball actors for two
+  -- frames: the resting cleanup and the fresh send-out. Both ride the
+  -- same OBJ pass in submission order; invisible actors submit nothing.
+  local oldBall = opening.ballThrowOld
+  if type(oldBall) == "table" then
+    drawOneBall(graphics, assets, oldBall)
+  end
+  local ball = opening.ballThrow
+  if type(ball) == "table" then
+    drawOneBall(graphics, assets, ball)
+  end
+  -- Concurrent mode-5 recalls each open their own ball actor, submitted
+  -- in battler order.
+  local recallBalls = opening.recallBalls --[[@as table<integer, table<string, unknown>>?]]
+  if recallBalls ~= nil then
+    local recalled = {} ---@type integer[]
+    for combatant in pairs(recallBalls) do
+      recalled[#recalled + 1] = combatant
+    end
+    table.sort(recalled)
+    for _, combatant in ipairs(recalled) do
+      drawOneBall(graphics, assets, recallBalls[combatant])
     end
   end
 end
@@ -2827,7 +2965,9 @@ local function drawSourceMainScene(resources, view)
   local graphics = assert(resources.graphics, "the battle render borrows its host graphics")
   local assets = assert(resources.assets, "the battle render borrows its asset holder")
   -- The background layer honors the viewport scroll on its own decoded
-  -- layer; portraits and health boxes stay layer-independent.
+  -- layer; portraits and health boxes stay layer-independent. The
+  -- nickname specimen scene draws the restored BG3 behind its single
+  -- centered portrait (terrain, trainers, and HUD retire separately).
   local scene = sceneLayer(resources, assets, view)
   if scene ~= nil then
     local scrollX, scrollY = 0, 0
@@ -2923,8 +3063,10 @@ local function drawDetail(resources, view)
     end
     planes.transition = { draw = drawStripeTransition }
   end
-  local function drawDetailObjects()
+  local function drawDetailBall()
     drawThrownBall(graphics, assets, view)
+  end
+  local function drawDetailObjects()
     local players, enemies = BattleViewRoster.liveSides(view)
     local singles = not doublesFormat(view, players, enemies)
     if singles then
@@ -2941,10 +3083,26 @@ local function drawDetail(resources, view)
       )
     end
   end
+  -- The thrown ball rides its own OBJ fragment so the capture fade can
+  -- run it as translucent with the published EVA/EVB pair while HUD
+  -- fragments stay normal.
+  local ballThrow = type(view.openingPresentation) == "table" and view.openingPresentation.ballThrow or nil
+  local ballMode = type(ballThrow) == "table" and type(ballThrow.oamMode) == "string" and ballThrow.oamMode or "normal"
+  if ballMode ~= "normal" and ballMode ~= "translucent" and ballMode ~= "semitransparent" then
+    ballMode = "normal"
+  end
+  -- While the level-up stat window is open, the source drops every HP
+  -- box to OAM priority 1 so the window plane covers them.
   local objects = {
     {
       objPriority = 0,
       submissionOrder = 1,
+      oamMode = ballMode,
+      draw = drawDetailBall,
+    },
+    {
+      objPriority = view.levelUpStats ~= nil and 1 or 0,
+      submissionOrder = 2,
       oamMode = "normal",
       draw = drawDetailObjects,
     },
@@ -3004,13 +3162,13 @@ local function drawControls(resources, view, layout, regions)
       end
     end
   end
-  local commandsById = {}
+  -- Surface facts follow native slot order even when their identities
+  -- replace the ordinary command in that slot.
+  local commandsBySlot = {}
   if type(view.commands) == "table" then
-    for _, command in ipairs(view.commands) do
+    for index, command in ipairs(view.commands) do
       if type(command) == "table" and type(command.id) == "string" then
-        commandsById[
-          command.id --[[@as string]]
-        ] = command
+        commandsBySlot[index] = command
       end
     end
   end
@@ -3026,24 +3184,26 @@ local function drawControls(resources, view, layout, regions)
     drawRoleText(text, role, content, x, anchor.y - 8 + offsetY, palette)
   end
   local drawRegions = layout == "target" and BattleMenuRegions.forLayout("target") or regions
-  for _, region in ipairs(drawRegions) do
+  for index, region in ipairs(drawRegions) do
     local box = region --[[@as table<string, unknown>]]
     local id = box.id --[[@as string]]
-    local pressed = armed ~= nil and armed.id == id and armed.scope == layout
+    local command = commandsBySlot[index]
+    local controlId = layout == "command" and command ~= nil and command.id or id
+    local pressed = armed ~= nil and armed.id == controlId and armed.scope == layout
     local offsetY = pressed and -2 or 0
-    if feedback ~= nil and feedback.id == id and feedback.scope == layout then
+    if feedback ~= nil and feedback.id == controlId and feedback.scope == layout then
       offsetY = feedback.offsetY --[[@as number]]
     end
     local art = assets:drawable("menu:" .. layout .. ":" .. id)
     local slot = id:match("^move:(%d+)$")
-    if slot ~= nil and movesBySlot[tonumber(slot)] == nil then
-      -- Missing move slots stay visibly empty: no art, no label.
+    if (layout == "command" and command == nil) or (slot ~= nil and movesBySlot[tonumber(slot)] == nil) then
+      -- Missing command and move slots stay visibly empty: no art, no label.
     else
       if art ~= nil then
         drawArtwork(graphics, art, nil, box.x --[[@as number]], box.y --[[@as number]])
       end
       if layout == "command" and COMMAND_ANCHORS[id] ~= nil then
-        local entry = assert(commandsById[id], "command controls carry their source facts")
+        local entry = assert(command, "offered command controls carry their source facts")
         local slots = COMMAND_SLOTS[id]
         if id == "fight" and type(view.commandIcon) == "table" then
           local iconFacts = view.commandIcon --[[@as table<string, unknown>]]
@@ -3118,7 +3278,7 @@ local function drawControls(resources, view, layout, regions)
         label("menu", menuText.cancel, CANCEL_ANCHOR, true, offsetY, sourcePalette(view, "menu", 2, 10, 11, 12))
       elseif
         layout == "two-option"
-        and (view.mode == "shift" or view.mode == "use-next")
+        and (view.mode == "shift" or view.mode == "use-next" or (view.mode == "outcome" and view.completionQuestion == true))
         and (id == "confirm" or id == "back")
         and type(view.twoOption) == "table"
       then
@@ -3140,7 +3300,7 @@ local function drawControls(resources, view, layout, regions)
           )
         end
       elseif id:match("^target:") ~= nil then
-        local index = tonumber(id:match("^target:(%d+)$")) --[[@as integer]]
+        local targetIndex = tonumber(id:match("^target:(%d+)$")) --[[@as integer]]
         local candidate = targetCandidate(view, id)
         if candidate ~= nil then
           local gender = candidate.gender
@@ -3151,7 +3311,7 @@ local function drawControls(resources, view, layout, regions)
           label(
             "menu",
             name .. marker,
-            TARGET_ANCHORS[index + 1],
+            TARGET_ANCHORS[targetIndex + 1],
             true,
             offsetY,
             sourcePalette(view, "menu", 6, opponent and 1 or 4, opponent and 2 or 5, opponent and 3 or 6)
@@ -3394,10 +3554,12 @@ end
 -- visible browser page composites first, disabled button faces repaint
 -- over empty controls (DrawPageButtons frame 3) and the staged press
 -- dip repaints the pressed button (UpdateButtonAnim frames 1-2) ahead
--- of the row text. Item icons ride their center-anchored spots, the
--- lesson finger and the d-pad cursor corners ride their spots while
--- active, then each projected row paints its label through its retail
--- font and window colors. List names ride font 4 MAKE_TEXT_COLOR(3,2,1) centered on their button with quantities in
+-- of the row text. Item icons ride their center-anchored spots, then
+-- each projected row paints its label through its retail font and
+-- window colors, and the lesson finger and the d-pad cursor corners
+-- ride above them all while active like the retail OBJ sprites above
+-- the BG text (battle_bag_menu.c UpdateTutorialFinger).
+-- List names ride font 4 MAKE_TEXT_COLOR(3,2,1) centered on their button with quantities in
 -- font 0 MAKE_TEXT_COLOR(1,2,0) at the template slot right of the icon
 -- (PrintItemListEntry y=7/y=4); pocket-menu and USE rows center font 4
 -- (3,2,1) in their buttons (PrintPocketMenuPage y=7/23, PrintCenteredText
@@ -3529,37 +3691,11 @@ local function drawBagChild(resources, view, child)
       drawArtwork(graphics, iconArt, nil, icon.x - math.floor(width / 2), icon.y + dy - math.floor(height / 2))
     end
   end
-  -- The lesson finger centers on its per-page spot while the tutorial
-  -- auto-plays (battle_bag_menu.c UpdateTutorialFinger, staged like the
-  -- item spots). A missing staged finger draws nothing under the
-  -- existing pending path, never a substitute.
-  local finger = BattleBagPockets.fingerDraw(native)
-  if finger ~= nil then
-    local fingerArt = assets:drawable(finger.key)
-    if fingerArt ~= nil then
-      local width, height = drawableDims(fingerArt)
-      if type(width) ~= "number" or type(height) ~= "number" then
-        width, height = 32, 32
-      end
-      drawArtwork(graphics, fingerArt, nil, finger.x - math.floor(width / 2), finger.y - math.floor(height / 2))
-    end
-  end
-  -- D-pad cursor corners frame the focused box while the cursor is
-  -- active (BattleDpadCursor_SetRect over the page cursor boxes; set by
-  -- keys, cleared by touch). Sprites center on the corners like the
-  -- item spots. A missing staged corner draws nothing under the
-  -- existing pending path, never a substitute or a text marker.
-  local bagTick = view.bagCursorTick --[[@as integer?]] or 0
-  for _, corner in ipairs(BattleBagPockets.cursorDraws(native, bagPage, child.focusId, bagTick, view.bagCursorFrames)) do
-    local cornerArt = assets:drawable(corner.key)
-    if cornerArt ~= nil then
-      local width, height = drawableDims(cornerArt)
-      if type(width) ~= "number" or type(height) ~= "number" then
-        width, height = 32, 32
-      end
-      drawArtwork(graphics, cornerArt, nil, corner.x - math.floor(width / 2), corner.y - math.floor(height / 2))
-    end
-  end
+  -- The lesson finger and the d-pad cursor corners paint after the row
+  -- text at the end of this function: both are OBJ sprites above the BG
+  -- text planes (battle_bag_menu.c UpdateTutorialFinger, staged like the
+  -- item spots), so painting them here would leave the row labels
+  -- covering the indicator they are supposed to highlight.
   -- Window template palettes behind each page (battle_menu_data.s):
   -- pocket-menu windows all ride palette 0; item-list name windows
   -- ride palette 0 while quantity windows 1/3/5/7/9/11 plus the
@@ -3799,6 +3935,31 @@ local function drawBagChild(resources, view, child)
         drawRoleText(text, "hud", currentText, slashX - currentWidth, 160 + 4, bagListQtyPalette())
         drawRoleText(text, "hud", lastText, slashX + slashWidth, 160 + 4, bagListQtyPalette())
       end
+    end
+  end
+  -- The lesson finger centers on its per-page spot while the tutorial
+  -- auto-plays (battle_bag_menu.c UpdateTutorialFinger, staged like the
+  -- item spots). Both the finger and the d-pad cursor corners are OBJ
+  -- sprites above the BG text planes, so they paint after every row
+  -- label and the bottom bar instead of under them.
+  local finger = BattleBagPockets.fingerDraw(native)
+  if finger ~= nil then
+    drawTutorialFinger(graphics, assets, finger.x, finger.y)
+  end
+  -- D-pad cursor corners frame the focused box while the cursor is
+  -- active (BattleDpadCursor_SetRect over the page cursor boxes; set by
+  -- keys, cleared by touch). Sprites center on the corners like the
+  -- item spots. A missing staged corner draws nothing under the
+  -- existing pending path, never a substitute or a text marker.
+  local bagTick = view.bagCursorTick --[[@as integer?]] or 0
+  for _, corner in ipairs(BattleBagPockets.cursorDraws(native, bagPage, child.focusId, bagTick, view.bagCursorFrames)) do
+    local cornerArt = assets:drawable(corner.key)
+    if cornerArt ~= nil then
+      local width, height = drawableDims(cornerArt)
+      if type(width) ~= "number" or type(height) ~= "number" then
+        width, height = 32, 32
+      end
+      drawArtwork(graphics, cornerArt, nil, corner.x - math.floor(width / 2), corner.y - math.floor(height / 2))
     end
   end
 end
@@ -4479,6 +4640,60 @@ local function drawChild(resources, view, child)
   drawChildFooter(text, view, child)
 end
 
+-- Draws the capture-nickname naming lane as a text keyboard over the
+-- interaction pane: the staged name, the page/back/OK controls, every
+-- glyph cell from the native snapshot, and a cursor marker. The battle
+-- cache stages no naming chrome, so the lane paints through the shared
+-- text services at the canonical layout cells the input mapper owns;
+-- pointer taps and paint agree on one geometry without new assets.
+---@param resources table<string, unknown> borrowed application collaborators
+---@param child table<string, unknown> detached naming child view under drawing
+function BattleRenderer.drawNamingLane(resources, child)
+  local text = assert(resources.text, "the battle naming lane borrows its text services")
+  local windows = assert(resources.windows, "the battle naming lane borrows its window services")
+  windows.drawWindow({ x = 0, y = 0, width = 256, height = 192 }, resources.frameKey, { 0, 0, 0 })
+  local native = type(child.native) == "table" and child.native or {}
+  local staged = type(child.text) == "string" and child.text or ""
+  local layout = NamingScreenLayout.compute({ x = 0, y = 0, width = 256, height = 192 })
+  text.drawText("Give a nickname?", 8, 8)
+  text.drawText(staged .. "_", layout.nameSlots.x, layout.nameSlots.y)
+  local labels = { upper = "Upper", lower = "Lower", symbols = "Symbl", back = "Back", ok = "OK" }
+  for _, id in ipairs({ "upper", "lower", "symbols", "back", "ok" }) do
+    local region = layout.controls[id]
+    if region ~= nil then
+      text.drawText(labels[id], region.x, region.y)
+    end
+  end
+  local grid = type(native.grid) == "table" and native.grid or {}
+  for row = 2, 6 do
+    local gridRow = grid[row]
+    if type(gridRow) == "table" then
+      for column = 1, 13 do
+        local cell = gridRow[column]
+        if
+          type(cell) == "table"
+          and cell.kind == "glyph"
+          and type(cell.glyph) == "string"
+          and cell.glyph ~= ""
+          and cell.glyph ~= " "
+        then
+          local pos = layout.cells[row][column]
+          text.drawText(cell.glyph, pos.x, pos.y)
+        end
+      end
+    end
+  end
+  local cursor = type(native.cursor) == "table" and native.cursor or nil
+  if type(cursor) == "table" and type(cursor.row) == "number" and type(cursor.column) == "number" then
+    local crow, ccol = cursor.row, cursor.column
+    if layout.cells[crow] ~= nil and layout.cells[crow][ccol] ~= nil then
+      local pos = layout.cells[crow][ccol]
+      text.drawText("*", pos.x, math.max(0, pos.y - 10))
+    end
+  end
+  text.drawText("A: pick  B: back  START: OK", 8, 178)
+end
+
 -- Battle borrows the field session's native application renderer for
 -- party children. Their controller status and generated geometry travel
 -- together from the same child composition. The battle bag never paints
@@ -4586,6 +4801,15 @@ end
 ---@param content table<string, unknown> canonical plan content carrying the layout
 ---@param placement LayoutGeometry.Placement resolved placement of the interaction pane
 local function drawInteraction(resources, view, content, placement)
+  if
+    view.mode == "outcome"
+    and type(view.childView) == "table"
+    and view.childView.kind == "naming"
+    and view.completionQuestion ~= true
+  then
+    BattleRenderer.drawNamingLane(resources, view.childView --[[@as table<string, unknown>]])
+    return
+  end
   if view.mode == "child" and type(view.childView) == "table" then
     local child = view.childView --[[@as table<string, unknown>]]
     if BattleRenderer.drawNativeChild(resources, child, placement) then
@@ -4628,12 +4852,14 @@ local function drawInteraction(resources, view, content, placement)
   -- palettes carry the flash), but the controls belong to command input:
   -- intro, narration, resolution, and outcome panes show gauges alone,
   -- so the reveal never replays over already-visible controls. The held
-  -- offers own their two-option controls the same way.
+  -- offers and the capture-nickname question own their two-option
+  -- controls the same way.
   local inputMode = view.mode == "command"
     or view.mode == "moves"
     or view.mode == "target"
     or view.mode == "shift"
     or view.mode == "use-next"
+    or (view.mode == "outcome" and view.completionQuestion == true)
   -- Retail hides every plane but SUB_2 while no menu is open
   -- (BattleInput_ShowOnlySubBgLayer2): the plain backdrop without
   -- the button tilemaps.
@@ -4665,6 +4891,12 @@ local function drawInteraction(resources, view, content, placement)
       end
       drawControls(resources, menuView, layout, regions)
       drawKeypadCursor(graphics, assets, menuView, layout, regions)
+      -- The lesson finger bobs over the control it will touch
+      -- (battle_input.c BattleInput_CatchingTutorialCB_*).
+      local finger = view.tutorialFinger
+      if type(finger) == "table" then
+        drawTutorialFinger(graphics, assets, finger.x, finger.y + finger.dy)
+      end
     end
     local top = type(menuWindows) == "table" and menuWindows.outsideTop or nil
     local bottom = type(menuWindows) == "table" and menuWindows.outsideBottom or nil
@@ -4748,16 +4980,65 @@ local function drawCompactScene(resources, view, content, compactUI)
     local windowDraw = ui.window --[[@as fun()]]
     planes.window = { draw = windowDraw }
   end
+  -- The thrown ball rides the shared present like the detail objects:
+  -- captures, send-outs, and break-outs own the field in compact mode
+  -- too, and dropping the fragment hides the ball behind its own
+  -- sounds and messages. The world fit applies to source geometry, so
+  -- the native sprite coordinates land on the fitted battlers.
+  local objects = {}
+  local opening = type(view.openingPresentation) == "table" and view.openingPresentation or nil
+  if type(opening) == "table" and (type(opening.ballThrow) == "table" or opening.recallBalls ~= nil) then
+    local graphics = assert(resources.graphics, "the compact scene borrows its host graphics")
+    local assets = assert(resources.assets, "the compact scene borrows its asset holder")
+    local function drawCompactBall()
+      drawThrownBall(graphics, assets, view)
+    end
+    local ballThrow = opening.ballThrow --[[@as table<string, unknown>?]]
+    local ballMode = type(ballThrow) == "table" and type(ballThrow.oamMode) == "string" and ballThrow.oamMode
+      or "normal"
+    if ballMode ~= "normal" and ballMode ~= "translucent" and ballMode ~= "semitransparent" then
+      ballMode = "normal"
+    end
+    objects[#objects + 1] = {
+      objPriority = view.levelUpStats ~= nil and 1 or 0,
+      submissionOrder = 1,
+      oamMode = ballMode,
+      draw = drawCompactBall,
+    }
+  end
   -- Compact HUD rides at its planned target coordinates after the
   -- shared present: the world fit applies only to source geometry,
   -- never to HUD placement. During live effects the HUD still enters
   -- through the compositor via the typed frame; static command views
   -- carry no active blend or window state, so direct target drawing
   -- preserves placement without clipping into the world padding.
-  presentMainFrame(resources, view, layout, planes, {})
+  presentMainFrame(resources, view, layout, planes, objects)
   if type(ui.hud) == "function" then
     local hudDraw = ui.hud --[[@as fun()]]
-    hudDraw()
+    -- Capture-only MAIN_OBJ fade also darkens the compact HUD, which
+    -- paints after the compositor instead of through the OBJ plane.
+    -- Ordinary move effects never set this channel.
+    local captureAmount = 0
+    local animation = view.sceneAnimation --[[@as table<string, unknown>?]]
+    local main = type(animation) == "table" and animation.main or nil
+    local compositor = type(main) == "table" and main.compositor or nil
+    local capture = type(compositor) == "table" and compositor.captureFade or nil
+    if type(capture) == "table" and type(capture.amount) == "number" then
+      captureAmount = capture.amount
+    end
+    if captureAmount > 0 then
+      local graphics = assert(resources.graphics, "the compact HUD borrows its host graphics")
+      local dim = 1 - math.min(math.max(captureAmount, 0), 16) / 16
+      local r, g, b, a = saveColor(graphics)
+      graphics.setColor(dim, dim, dim, 1)
+      local ok, err = pcall(hudDraw)
+      restoreColor(graphics, r, g, b, a)
+      if not ok then
+        error(err, 0)
+      end
+    else
+      hudDraw()
+    end
   end
 end
 
@@ -4851,6 +5132,26 @@ local function evolutionPortrait(assets, selector, frame)
   return portrait
 end
 
+-- Draws one evolution Pokepic frame centered on the source picture
+-- center: a page-atlas frame centers on its own frame rectangle, never on
+-- the whole page.
+---@param graphics table<string, unknown> host graphics
+---@param image table<string, unknown> portrait frame from evolutionPortrait
+---@param picture { image: table<string, unknown> } staged pixels behind the frame
+---@param x number center x
+---@param y number center y
+---@param scale number uniform scale
+local function drawEvolutionPortrait(graphics, image, picture, x, y, scale)
+  local width, height
+  if image.quad ~= nil then
+    width = assert(image.frameW, "portrait page frames carry their width") --[[@as number]]
+    height = assert(image.frameH, "portrait page frames carry their height") --[[@as number]]
+  else
+    width, height = picture.image:getDimensions()
+  end
+  drawArtwork(graphics, image, image.quad, x, y, 0, scale, scale, width / 2, height / 2)
+end
+
 ---@param resources table<string, unknown> battle renderer resources
 ---@param state table<string, unknown> evolution child state
 ---@param pane "main"|"sub" Summary pane to render
@@ -4893,8 +5194,8 @@ end
 
 ---@param resources table<string, unknown> borrowed application collaborators
 ---@param evolution table<string, unknown> child-owned evolution snapshot
----@param battleView table<string, unknown> complete battle view carrying text palettes
-local function drawEvolutionMain(resources, evolution, battleView)
+---@param textPalette table<string, unknown>? staged narration text palette record carrying its colors
+local function drawEvolutionMain(resources, evolution, textPalette)
   local graphics = assert(resources.graphics, "the evolution render borrows its host graphics")
   local assets = assert(resources.assets, "the evolution render borrows its battle asset holder")
   local state = assert(evolution.presentation, "evolution views carry their child state") --[[@as table<string, unknown>]]
@@ -4914,6 +5215,7 @@ local function drawEvolutionMain(resources, evolution, battleView)
   graphics.setBlendMode("alpha", "alphamultiply")
   graphics.setColor(0, 0, 0, 1)
   graphics.rectangle("fill", 0, 0, 256, 192)
+  graphics.setColor(1, 1, 1, 1)
   local background = assets:drawable("battle:evolution:main")
   if background ~= nil then
     drawArtwork(graphics, background, nil, 0, 0)
@@ -4932,8 +5234,7 @@ local function drawEvolutionMain(resources, evolution, battleView)
         if picture == nil then
           return
         end
-        local width, height = picture.image:getDimensions()
-        drawArtwork(graphics, image, image.quad, center.x + xOffset, center.y, 0, scale, scale, width / 2, height / 2)
+        drawEvolutionPortrait(graphics, image, picture, center.x + xOffset, center.y, scale)
       end
       if selectors ~= nil then
         drawPicture(selectors.old, oldScale, presentation.oldPictureFrame or 0, presentation.oldPictureXOffset or 0)
@@ -4948,7 +5249,8 @@ local function drawEvolutionMain(resources, evolution, battleView)
   local message = presentation.message
   if type(message) == "string" and message ~= "" then
     local graphicsText = assert(resources.text, "evolution messages use the battle text services")
-    local palette = sourcePalette(battleView, "narration", 0, 1, 2, 15)
+    local colors = assert(textPalette, "evolution messages use the staged narration text palette").colors --[[@as table[] ]]
+    local palette = paletteFromColors(colors, 0, 1, 2, 15)
     LogicalSurface.clip(graphics, messageBox, function()
       local row = 0
       for line in
@@ -5068,23 +5370,8 @@ local function drawEvolutionPictureFade(resources, state)
         if image ~= nil then
           local picture = pictureImage(image)
           if picture ~= nil then
-            local width, height = picture.image:getDimensions()
-            drawArtwork(
-              graphics,
-              image,
-              image.quad,
-              center.x
-                + (
-                  presentation[role .. "PictureXOffset"] --[[@as number?]]
-                  or 0
-                ),
-              center.y,
-              0,
-              scale,
-              scale,
-              width / 2,
-              height / 2
-            )
+            local xOffset = presentation[role .. "PictureXOffset"] --[[@as number?]]
+            drawEvolutionPortrait(graphics, image, picture, center.x + (xOffset or 0), center.y, scale)
           end
         end
       end
@@ -5118,6 +5405,28 @@ local function drawEvolutionFade(resources, child, pane)
   graphics.pop()
 end
 
+-- Draws the evolution scene on one source screen from an
+-- EvolutionScenePresenter view: "main" is the top screen, "sub" the
+-- bottom. Waits with a black screen until the view's assets are ready.
+---@param resources table<string, unknown> borrowed application collaborators
+---@param evolutionView table<string, unknown> presenter view carrying its child presentation
+---@param screen "main"|"sub" destination source screen
+---@param textPalette table<string, unknown>? staged narration text palette record behind the scene message
+function BattleRenderer.drawEvolutionScreen(resources, evolutionView, screen, textPalette)
+  assert(screen == "main" or screen == "sub", "evolution scenes draw on the main or sub screen")
+  local presentation = assert(evolutionView.presentation, "evolution views carry their child presentation") --[[@as table<string, unknown>]]
+  if presentation.assetsReady ~= true then
+    drawEvolutionWaiting(assert(resources.graphics, "the evolution render borrows its host graphics"))
+    return
+  end
+  if screen == "main" then
+    drawEvolutionMain(resources, evolutionView, textPalette)
+  else
+    drawEvolutionSub(resources, presentation)
+  end
+  drawEvolutionFade(resources, evolutionView, screen)
+end
+
 -- Draws one pane in its logical space: "detail" for the battlefield,
 -- "interaction" for the lower menu, or "compact" for the single-pane
 -- scene viewport. Unknown pane identities draw nothing.
@@ -5131,17 +5440,37 @@ function BattleRenderer.drawPane(resources, view, paneId, content, placement, co
   assert(type(resources) == "table", "pane drawing borrows its resources")
   assert(type(view) == "table", "pane drawing reads its snapshot")
   local child = view.mode == "child" and view.childView or nil
-  if type(child) == "table" and child.kind == "evolution" and type(child.presentation) == "table" then
-    if child.presentation.assetsReady == true then
-      if paneId == "detail" then
-        drawEvolutionMain(resources, child, view)
-        drawEvolutionFade(resources, child, "main")
-      elseif paneId == "interaction" then
-        drawEvolutionSub(resources, child.presentation --[[@as table<string, unknown>]])
-        drawEvolutionFade(resources, child, "sub")
+  -- The capture nickname lane draws the real naming screen in the
+  -- interaction pane (the lower-screen keyboard with its entry and mon
+  -- subject) while the detail pane keeps the centered specimen over the
+  -- restored background. Headless and pre-chrome paths keep their legacy
+  -- minimal view when the renderer or snapshot is absent.
+  local naming = view.namingScreen --[[@as table<string, unknown>?]]
+  local namingRenderer = resources.namingRenderer --[[@as table<string, unknown>?]]
+  if
+    type(naming) == "table"
+    and type(naming.snapshot) == "table"
+    and type(naming.layout) == "table"
+    and type(namingRenderer) == "table"
+    and type(namingRenderer.draw) == "function"
+  then
+    if paneId == "interaction" then
+      local ok, err = pcall(namingRenderer.draw, namingRenderer, naming.snapshot, naming.layout)
+      if not ok then
+        error("capture naming draw failed: " .. tostring(err), 0)
       end
-    elseif paneId == "detail" or paneId == "interaction" then
-      drawEvolutionWaiting(assert(resources.graphics, "the battle render borrows its host graphics"))
+      return
+    end
+  end
+  if type(child) == "table" and child.kind == "evolution" and type(child.presentation) == "table" then
+    if paneId == "detail" or paneId == "interaction" then
+      local palettes = view.textPalettes --[[@as table<string, table<string, unknown>>?]]
+      BattleRenderer.drawEvolutionScreen(
+        resources,
+        child,
+        paneId == "detail" and "main" or "sub",
+        palettes ~= nil and palettes.narration or nil
+      )
     end
   elseif paneId == "compact" then
     drawCompactScene(resources, view, content or {}, compactUI)

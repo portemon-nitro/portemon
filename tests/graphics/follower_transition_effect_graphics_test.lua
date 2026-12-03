@@ -5,7 +5,8 @@
 -- suite proves the exact resources are renderable.
 
 local Assert = require("tests.support.Assert")
-local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
+local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local FieldCamera = require("libs.hgss.src.field.FieldCamera")
 local FieldEffectAssetCache = require("libs.assets.src.field.FieldEffectAssetCache")
 local FieldRenderer = require("libs.hgss.src.presentation.FieldRenderer")
@@ -42,14 +43,21 @@ local function runtimeMap()
 end
 
 local function runVersion(scope, versionId)
-  local cache = CacheFs.forVersion(versionId)
+  local cache = GeneratedCacheFixture.reader(versionId)
   local index = assert(cache:loadLua(FieldEffectAssetCache.indexPath()))
   local entry = assert(index.effects.follower_transition, "the generated index must carry the transition effect")
   local compiled = assert(cache:loadLua(entry.path), "the generated transition definition must load")
   Assert.isTrue(type(compiled.models) == "table", "the transition definition carries its source models")
   Assert.isTrue(type(compiled.placementOffset) == "table", "the transition definition carries its placement")
 
-  local imagePool = ImageAssetPool.new(cache)
+  -- The session image owner borrows the selected CPU pair: one worker and one
+
+  -- decoded budget for the test lifetime, released after the pool.
+
+  local imagePoolRuntime = SelectedAssetRuntimeFixture.new(cache, scope)
+
+  local imagePool =
+    ImageAssetPool.new(cache, { queue = imagePoolRuntime.preparationQueue, decoded = imagePoolRuntime.decoded })
   scope:own({
     release = function()
       imagePool:dispose()
@@ -74,19 +82,29 @@ local function runVersion(scope, versionId)
   local target = scope:own(love.graphics.newCanvas(256, 192))
   local map = runtimeMap()
 
-  for _, phase in ipairs({ "prelude", "animated" }) do
+  for _, phase in ipairs({ "prelude", "animated", "recall_ball" }) do
     local part = phase == "animated" and "animated" or "initial"
-    local instances = {
-      {
+    local instances = {}
+    local balls = {}
+    if phase == "recall_ball" then
+      balls[1] = {
+        visible = true,
+        fieldX = 2,
+        fieldZ = 5,
+        worldY = 3,
+        offset = { x = 1, y = 15 / 16, z = -12 / 16 },
+      }
+    else
+      instances[1] = {
         phase = phase,
         fieldX = 2,
         fieldZ = 5,
         worldY = 3,
         initialInstance = renderer:newInstance("initial"),
         animatedInstance = renderer:newInstance("animated"),
-      },
-    }
-    local items = renderer:drawItems({ instances = instances }, map)
+      }
+    end
+    local items = renderer:drawItems({ instances = instances, balls = balls }, map)
     Assert.isTrue(#items > 0, phase .. " must produce a real draw item from generated resources")
     Assert.equal(items[1].transitionPart, part, phase .. " must draw its own source part")
     love.graphics.setCanvas(target)

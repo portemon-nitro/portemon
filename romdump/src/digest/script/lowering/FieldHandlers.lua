@@ -718,11 +718,14 @@ local function bufferTrainerClassName(ins)
   }
 end
 
+-- ScrCmd_BufferSpeciesName reads its species through ScriptGetVar: the
+-- operand is a variable reference whose live value names the species, so it
+-- lowers as a value reference and never as the variable's own symbol.
 local function bufferSpeciesName(ins)
   return {
     op = "buffer_text",
     slot = Operands.operandValue(ins.operands[1]),
-    value = { text = "species_name", value = Operands.operandValue(ins.operands[2]) },
+    value = { text = "species_name", value = Operands.varRef(ins.operands[2]) },
   }
 end
 
@@ -1222,6 +1225,8 @@ end
 
 local function movePersonFacing(ins)
   -- ScrCmd_MovePersonFacing reads objectId, x, y, z, direction.
+  -- The live compound positioning operation: both steps require the active
+  -- object, never the event template.
   local actor = actorRef(ins.operands[1])
   return {
     steps = {
@@ -1251,7 +1256,7 @@ end
 
 local function setObjectFacing(ins)
   return {
-    op = "set_object_facing",
+    op = "set_object_default_facing",
     actor = actorRef(ins.operands[1]),
     direction = directionRef(ins.operands[2]),
   }
@@ -1506,7 +1511,7 @@ local function actorOscillate(ins)
 end
 
 -- Bounded pocket-gear inventory lowerings: opcodes 142, 145, 146, 147, 148,
--- 149, 157, 430, 431, 460, 461, 613, 614, 779, 813, and 821. Source
+-- 149, 157, 430, 431, 460, 461, 462, 613, 614, 779, 813, and 821. Source
 -- operand widths live in the pinned command table; ScriptGetVar semantics
 -- keep var-range operands as references and immediates as values.
 -- Contact operands are source phonebook numbers; the runtime translates
@@ -1551,12 +1556,23 @@ function GearLowering.gearTrigger(ins, position)
   return string.format("gear.trigger.%d", slot)
 end
 
+-- GetPhoneBookRematch writes the native trainer identity the contact's saved
+-- invitation resolves to, or numeric zero when nothing is on offer.
 function GearLowering.getPhoneBookRematch(ins)
   return {
     op = "pokegear_query",
-    kind = "rematch_ready",
+    kind = "rematch_trainer",
     contact = Operands.varRef(ins.operands[1]),
     result = Operands.varRef(ins.operands[2]),
+  }
+end
+
+-- ClearPhoneRematchSeeking ends the contact's saved invitation.
+function GearLowering.clearPhoneRematchSeeking(ins)
+  return {
+    op = "pokegear_update",
+    kind = "clear_rematch_seeking",
+    contact = Operands.varRef(ins.operands[1]),
   }
 end
 
@@ -1705,6 +1721,114 @@ function GearLowering.getBuenasPassword(ins)
   }
 end
 
+-- The native roamer creation and the field Pokémon picture window lower
+-- through one helper table: this file sits near LuaJIT's local budget, so the
+-- new handlers cost a table instead of three top-level locals.
+local FieldWindowLowering = {}
+
+-- ScrCmd_CreateRoamer (src/scrcmd_encounter.c): one raw source slot index the
+-- field roamer owner materializes and activates in the same source tick.
+function FieldWindowLowering.createRoamer(ins)
+  return { op = "create_roamer", slot = Operands.operandValue(ins.operands[1]) }
+end
+
+-- ScrCmd_ShowPokemonPicWindow (src/scrcmd_c.c): both operands are source
+-- literals (species number and gender), the command draws the species picture
+-- on the field's own window layer and records the shown species as seen,
+-- returning without a wait.
+function FieldWindowLowering.showMonPicture(ins)
+  return {
+    op = "mon_picture_show",
+    species = Operands.operandValue(ins.operands[1]),
+    gender = Operands.operandValue(ins.operands[2]),
+  }
+end
+
+-- ScrCmd_ClosePokemonPicWindow (src/scrcmd_c.c): no operands; releases the
+-- open picture window and returns TRUE, so the script resumes on the next
+-- source tick.
+function FieldWindowLowering.closeMonPicture()
+  return { op = "mon_picture_close" }
+end
+
+-- The save's own two event keys, in source order: ScrCmd_CheckEventKey
+-- (src/scrcmd_c.c) reads the raw key selector and compares that key's stored
+-- script variable against its magic word. The table is a field, not a module
+-- local: this file sits exactly at LuaJIT's 200-local budget.
+FieldWindowLowering.EVENT_KEYS = {
+  { variable = "VAR_UNK_4043", magic = 0x06F2 },
+  { variable = "VAR_UNK_4044", magic = 0xAD7C },
+}
+
+-- ScrCmd_CheckEventKey: one raw key byte selects the stored event key, and the
+-- answer lands in the caller's output variable in the same tick.
+function FieldWindowLowering.checkEventKey(ins)
+  local key = Operands.operandValue(ins.operands[1])
+  local source = assert(FieldWindowLowering.EVENT_KEYS[key + 1], "event key selector names a source event key")
+  return {
+    op = "check_event_key",
+    variable = source.variable,
+    magic = source.magic,
+    result = Operands.varRef(ins.operands[2]),
+  }
+end
+
+-- ScrCmd_ShowLegendaryWing (src/field/script_field_effects.c): reads its kind
+-- through ScriptGetVar and blocks on the effect's own begin/loop/end clips and
+-- on the map child script the loop starts.
+function FieldWindowLowering.showLegendaryWing(ins)
+  return { op = "legend_wing", kind = Operands.varRef(ins.operands[1]) }
+end
+
+-- ScrCmd_LanceFlyAway (src/field/scrcmd_pokemon_misc.c): two object ids read
+-- through ScriptGetVar, then the source fly-with-object take-off blocks the
+-- script until the cut-in finished.
+function FieldWindowLowering.lanceFlyAway(ins)
+  return {
+    op = "lance_departure",
+    first = Operands.varRef(ins.operands[1]),
+    second = Operands.varRef(ins.operands[2]),
+  }
+end
+
+-- ScrCmd_UnownCircle / ScrCmd_SinjohGetEggCutscene (src/scrcmd_c.c): the first
+-- takes no operand, the second reads its source variant byte. Both block until
+-- the scene returned.
+function FieldWindowLowering.unownCircle()
+  return { op = "sinjoh_unown_circle" }
+end
+
+function FieldWindowLowering.sinjohEggCutscene(ins)
+  return { op = "sinjoh_egg_cutscene", choice = Operands.operandValue(ins.operands[1]) }
+end
+
+-- ScrCmd_MystriStageGymmickInit installs the Sinjoh union, ScrCmd_
+-- SinjohFreezeAllModels clears the stage objects' active flags and ScrCmd_
+-- SinjohSetChosenLegend reads one raw choice byte and blocks on the stage's
+-- common animation boundary.
+function FieldWindowLowering.sinjohInit()
+  return { op = "gym_init", kind = "sinjoh" }
+end
+
+function FieldWindowLowering.sinjohFreeze()
+  return { op = "gym_sinjoh_freeze" }
+end
+
+function FieldWindowLowering.sinjohChoose(ins)
+  return { op = "gym_sinjoh_choose", choice = Operands.operandValue(ins.operands[1]) }
+end
+
+-- ScrCmd_CheckGameClearFlag: reads the save's game-clear flag into the output
+-- variable and returns FALSE.
+function FieldWindowLowering.checkGameClearFlag(ins)
+  return { op = "check_game_clear", flag = "FLAG_GAME_CLEAR", result = Operands.varRef(ins.operands[1]) }
+end
+
+-- ScrCmd_SetGameClearFlag: sets that same flag and returns FALSE.
+function FieldWindowLowering.setGameClearFlag()
+  return { op = "set_game_clear", flag = "FLAG_GAME_CLEAR" }
+end
+
 local FieldHandlers = {
   [44] = nonNpcMessage,
   [45] = npcMessage,
@@ -1733,6 +1857,19 @@ local FieldHandlers = {
   [99] = releaseActor,
   [100] = showObject,
   [101] = hideObject,
+  [452] = FieldWindowLowering.showMonPicture,
+  [453] = FieldWindowLowering.closeMonPicture,
+  [464] = FieldWindowLowering.createRoamer,
+  [305] = FieldWindowLowering.checkGameClearFlag,
+  [306] = FieldWindowLowering.setGameClearFlag,
+  [546] = FieldWindowLowering.checkEventKey,
+  [774] = FieldWindowLowering.showLegendaryWing,
+  [775] = FieldWindowLowering.lanceFlyAway,
+  [816] = FieldWindowLowering.unownCircle,
+  [817] = FieldWindowLowering.sinjohEggCutscene,
+  [818] = FieldWindowLowering.sinjohInit,
+  [819] = FieldWindowLowering.sinjohFreeze,
+  [820] = FieldWindowLowering.sinjohChoose,
   [104] = facePlayer,
   [105] = getPlayerCoords,
   [106] = getObjectCoords,
@@ -1835,6 +1972,19 @@ local FieldHandlers = {
   [339] = movePersonFacing,
   [340] = setObjectMovementType,
   [341] = setObjectFacing,
+  [168] = FieldServiceHandlers.trainerApproachStart,
+  [169] = FieldServiceHandlers.trainerApproachStep,
+  [170] = FieldServiceHandlers.trainerEncounterType,
+  [171] = FieldServiceHandlers.trainerEngagementNumber,
+  [212] = FieldServiceHandlers.trainerActiveNumber,
+  [214] = FieldServiceHandlers.trainerMessage,
+  [215] = FieldServiceHandlers.trainerMessageParams,
+  [216] = FieldServiceHandlers.trainerRematchMessageParams,
+  [217] = FieldServiceHandlers.trainerIsDouble,
+  [218] = FieldServiceHandlers.trainerEncounterMusic,
+  [222] = FieldServiceHandlers.partyCanDoubleBattle,
+  [454] = FieldServiceHandlers.trainerLastTalkedMovement,
+  [574] = FieldServiceHandlers.objectMovementType,
   [345] = showWaitingIcon,
   [346] = hideWaitingIcon,
   [150] = restoreOverworld,
@@ -1911,7 +2061,13 @@ local FieldHandlers = {
   [292] = checkRunningShoes,
   [293] = awardRunningShoes,
   [213] = BattleHandlers.trainerBattle,
+  [562] = BattleHandlers.multiBattle,
   [220] = BattleHandlers.checkBattleWon,
+  [221] = BattleHandlers.staticWildWonOrCaughtCheck,
+  [588] = BattleHandlers.latiCaughtCheck,
+  [683] = BattleHandlers.getStaticEncounterOutcome,
+  [686] = BattleHandlers.fatefulWildBattle,
+  [249] = BattleHandlers.rocketTrapBattle,
   [589] = BattleHandlers.wildBattle,
   [251] = BattleHandlers.catchingTutorial,
   [219] = FieldServiceHandlers.whiteout,
@@ -1949,6 +2105,8 @@ local FieldHandlers = {
   [102] = FieldServiceHandlers.createCameraTarget,
   [103] = FieldServiceHandlers.removeCameraTarget,
   [184] = FieldServiceHandlers.playerOnBikeCheck,
+  [185] = FieldServiceHandlers.playerOnBikeSet,
+  [186] = FieldServiceHandlers.bikeStateLock,
   [187] = FieldServiceHandlers.playerState,
   [275] = FieldServiceHandlers.martBuy,
   [276] = FieldServiceHandlers.martSpecial,
@@ -1970,6 +2128,7 @@ local FieldHandlers = {
   [430] = GearLowering.setPhoneCall,
   [431] = GearLowering.runPhoneCall,
   [460] = GearLowering.loadPhoneDat,
+  [462] = GearLowering.clearPhoneRematchSeeking,
   [461] = GearLowering.getPhoneContactMsgIds,
   [613] = GearLowering.phoneContactGiftBerry,
   [614] = GearLowering.phoneContactGiftItem,
@@ -2003,6 +2162,61 @@ local FieldHandlers = {
   [113] = FieldServiceHandlers.showMoneyBox,
   [114] = FieldServiceHandlers.hideMoneyBox,
   [115] = FieldServiceHandlers.updateMoneyBox,
+  -- The transient points window and the Battle Point wallet ride the same
+  -- source-service leaf: the window takes a raw type byte plus two value
+  -- operands, and the wallet commands take their amounts and answers through
+  -- script variables.
+  [116] = FieldServiceHandlers.showPointsBox,
+  [117] = FieldServiceHandlers.hidePointsBox,
+  [118] = FieldServiceHandlers.updatePointsBox,
+  [119] = FieldServiceHandlers.getCoinAmount,
+  [120] = FieldServiceHandlers.giveCoins,
+  [121] = FieldServiceHandlers.takeCoins,
+  [569] = FieldServiceHandlers.takeCoinsVar,
+  [532] = FieldServiceHandlers.checkCoinsImmediate,
+  [533] = FieldServiceHandlers.checkGiveCoins,
+  [570] = FieldServiceHandlers.checkCoinsVar,
+  [122] = FieldServiceHandlers.giveAthletePoints,
+  [123] = FieldServiceHandlers.takeAthletePoints,
+  [124] = FieldServiceHandlers.checkAthletePoints,
+  -- The specialty-NPC family rides the same source-service leaf for the same
+  -- budget reason: the size record, the ribbon reads and names, the effort-value
+  -- total, the Kenya Mail checks, the stat judge and the Hidden Power type.
+  [390] = FieldServiceHandlers.sizeRecordCompare,
+  [391] = FieldServiceHandlers.sizeRecordUpdate,
+  [392] = FieldServiceHandlers.bufferMonSize,
+  [393] = FieldServiceHandlers.bufferRecordSize,
+  [480] = FieldServiceHandlers.monHasRibbon,
+  [482] = FieldServiceHandlers.bufferRibbonName,
+  [483] = FieldServiceHandlers.evTotal,
+  [426] = FieldServiceHandlers.kenyaCheck,
+  [781] = FieldServiceHandlers.kenyaCheckPartyOrMailbox,
+  [657] = FieldServiceHandlers.statJudge,
+  [658] = FieldServiceHandlers.bufferStatName,
+  [668] = FieldServiceHandlers.bufferTypeName,
+  [670] = FieldServiceHandlers.hiddenPowerType,
+  [389] = FieldServiceHandlers.playerHasSpecies,
+  [429] = FieldServiceHandlers.countFossils,
+  [432] = FieldServiceHandlers.getFossilPokemon,
+  [433] = FieldServiceHandlers.getFossilMinimumAmount,
+  -- The lottery family rides the same source-service leaf for the same budget
+  -- reason: the saved identity get, the two-draw roll, the party-then-box
+  -- search and the shared daily variable read.
+  [503] = FieldServiceHandlers.lotoIdGet,
+  [504] = FieldServiceHandlers.lotoIdSearch,
+  [505] = FieldServiceHandlers.lotoIdSet,
+  [534] = FieldServiceHandlers.getVar4041,
+  [506] = FieldServiceHandlers.bufferBoxMonNick,
+  [793] = FieldServiceHandlers.bankTransaction,
+  [794] = FieldServiceHandlers.checkBankBalance,
+  [795] = FieldServiceHandlers.showSavingsBox,
+  [796] = FieldServiceHandlers.hideSavingsBox,
+  [797] = FieldServiceHandlers.updateSavingsBox,
+  [838] = FieldServiceHandlers.bankOrWalletIsFull,
+  [554] = FieldServiceHandlers.getBattlePoints,
+  [555] = FieldServiceHandlers.giveBattlePoints,
+  [556] = FieldServiceHandlers.takeBattlePoints,
+  [557] = FieldServiceHandlers.checkBattlePoints,
 }
 
 -- NameRival (143), SetTrainerFlag/ClearTrainerFlag (36/37) and
@@ -2030,6 +2244,100 @@ FieldHandlers[342] = FieldServiceHandlers.moveWarp
 FieldHandlers[242] = FieldServiceHandlers.elevatorCurFloorBox
 FieldHandlers[488] = FieldServiceHandlers.elevatorAnim
 FieldHandlers[522] = FieldServiceHandlers.getCurrentHour
+-- The Day Care family rides its own cohesive care leaf for the same budget
+-- reason: the buffer and selector operands are ScriptGetVar reads, the result
+-- and cost operands are output pointers, and the party-selection pair reuses
+-- the shared party-screen nodes with the care context. ScrCmd_
+-- CountAliveMonsAndPC (358) is the same conscious party count including every
+-- stored PC box mon, which the same deposit screen reads.
+FieldHandlers[358] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").countAliveMonsAndPc
+FieldHandlers[312] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").monNicknames
+FieldHandlers[313] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").state
+FieldHandlers[361] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").retrieveMon
+FieldHandlers[367] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").withdrawCost
+FieldHandlers[371] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").growth
+FieldHandlers[372] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").tailMon
+FieldHandlers[373] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").deposit
+FieldHandlers[385] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").monStats
+FieldHandlers[551] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").choosePartyMon
+FieldHandlers[552] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").partySelection
+FieldHandlers[365] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").resetEgg
+FieldHandlers[366] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").giveEgg
+FieldHandlers[387] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").compatibility
+FieldHandlers[388] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").checkEgg
+FieldHandlers[369] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").hatchAnim
+FieldHandlers[776] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").giveTogepiEgg
+FieldHandlers[777] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").monIsFromTogepiEgg
+FieldHandlers[690] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").sanitizeMon
+FieldHandlers[715] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").updateObjects
+-- The Summary and move-reminder family: the scripted Summary and its result
+-- read, the deletion picker and its result, the relearn eligibility query, and
+-- the reminder/tutor application launches with their single result read.
+FieldHandlers[352] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").pokemonSummaryScreen
+FieldHandlers[353] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").getMoveSelection
+FieldHandlers[394] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").openLearnForgetMove
+FieldHandlers[395] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").getLearnForgetMoveResult
+FieldHandlers[466] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").monHasRelearnableMoves
+FieldHandlers[467] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").moveRelearnerInit
+FieldHandlers[468] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").moveTutorInit
+FieldHandlers[469] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").moveRelearnerGetResult
+-- The NPC exchange and loan family: the trade context, its three queries, the
+-- blocking exchange, the release, the in-game-trade party picker, and the two
+-- loan commands.
+FieldHandlers[470] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").loadNpcTrade
+FieldHandlers[471] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").offeredSpecies
+FieldHandlers[472] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").requestedSpecies
+FieldHandlers[612] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").unusedFlag
+FieldHandlers[473] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").npcTradeExec
+FieldHandlers[474] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").npcTradeEnd
+FieldHandlers[566] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").choosePartyMonForTrade
+FieldHandlers[362] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").giveLoanMon
+FieldHandlers[363] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").checkReturnLoanMon
+-- The Frontier move tutor family rides the cohesive care leaf for the same
+-- budget reason: the slot, tutor, page and move operands are ScriptGetVar
+-- reads, the four result operands are output pointers, and the list menu
+-- blocks the script on the generated page.
+FieldHandlers[652] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").tutorMoveListPageCount
+FieldHandlers[653] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").moveTutorChooseMove
+FieldHandlers[654] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").tutorMoveTeachInSlot
+FieldHandlers[655] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").tutorMoveGetPrice
+FieldHandlers[656] = require("romdump.src.digest.script.lowering.PokemonCareHandlers").monCanLearnHeadbuttFromTutor
+
+-- The gym mechanism family rides the cohesive StoryHandlers leaf for the same
+-- local-budget reason: the init commands install their own closed kind, the
+-- lift and candle binding carry no operands, the selector-driven commands read
+-- literal source bytes, and the winch writes the output variable it names.
+FieldHandlers[324] = require("romdump.src.digest.script.lowering.StoryHandlers").violetGymInit
+FieldHandlers[325] = require("romdump.src.digest.script.lowering.StoryHandlers").violetGymElevator
+FieldHandlers[326] = require("romdump.src.digest.script.lowering.StoryHandlers").azaleaGymInit
+FieldHandlers[327] = require("romdump.src.digest.script.lowering.StoryHandlers").azaleaGymSpinarak
+FieldHandlers[328] = require("romdump.src.digest.script.lowering.StoryHandlers").azaleaGymSwitch
+FieldHandlers[314] = require("romdump.src.digest.script.lowering.StoryHandlers").ecruteakGymInit
+FieldHandlers[315] = require("romdump.src.digest.script.lowering.StoryHandlers").ecruteakGymBindCandle
+FieldHandlers[316] = require("romdump.src.digest.script.lowering.StoryHandlers").ecruteakGymUnbindCandle
+FieldHandlers[317] = require("romdump.src.digest.script.lowering.StoryHandlers").ecruteakGymExtinguishCandle
+FieldHandlers[318] = require("romdump.src.digest.script.lowering.StoryHandlers").cianwoodGymInit
+FieldHandlers[319] = require("romdump.src.digest.script.lowering.StoryHandlers").cianwoodGymTurnWinch
+FieldHandlers[329] = require("romdump.src.digest.script.lowering.StoryHandlers").blackthornGymInit
+-- The Rocket hideout's own commands ride the same cohesive leaf: the trap
+-- selector and the map event key are ScriptGetVar operands, the alarm and the
+-- powered-prop projection carry none, and the costume and inhibit selectors are
+-- raw source bytes.
+FieldHandlers[708] = require("romdump.src.digest.script.lowering.StoryHandlers").playTrapEffect
+FieldHandlers[709] = require("romdump.src.digest.script.lowering.StoryHandlers").playHideoutAlarm
+FieldHandlers[710] = require("romdump.src.digest.script.lowering.StoryHandlers").updateMapPropAnimsFromFlag96B
+FieldHandlers[530] = require("romdump.src.digest.script.lowering.StoryHandlers").mapEventKeyAction
+FieldHandlers[619] = require("romdump.src.digest.script.lowering.StoryHandlers").rocketCostumeFlagCheck
+FieldHandlers[620] = require("romdump.src.digest.script.lowering.StoryHandlers").rocketCostumeFlagAction
+FieldHandlers[783] = require("romdump.src.digest.script.lowering.StoryHandlers").setFollowMonInhibitState
+-- The Hall of Fame entry-count query and the League ending ride the same leaf
+-- for the local-budget reason: the count writes the output variable it names,
+-- the machine animation reads its party count through ScriptGetVar, and the
+-- credits read one raw halfword.
+FieldHandlers[550] = require("romdump.src.digest.script.lowering.StoryHandlers").hallOfFameEntryCount
+FieldHandlers[481] = require("romdump.src.digest.script.lowering.StoryHandlers").giveRibbon
+FieldHandlers[514] = require("romdump.src.digest.script.lowering.StoryHandlers").hallOfFameAnim
+FieldHandlers[163] = require("romdump.src.digest.script.lowering.StoryHandlers").hofCredits
 FieldHandlers[784] = FieldServiceHandlers.scriptOverlayCmd
 
 -- The seventeen dex entries ride the cohesive PokedexHandlers leaf. This

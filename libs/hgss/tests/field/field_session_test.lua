@@ -2,6 +2,7 @@
 -- and that the camera consumes the player's continuous 3D target.
 
 local Assert = require("tests.support.Assert")
+local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 local FieldApplicationHost = require("libs.hgss.src.field.FieldApplicationHost")
 local FieldApplicationRegistry = require("libs.hgss.src.field.FieldApplicationRegistry")
 local FieldActorManager = require("libs.hgss.src.actors.FieldActorManager")
@@ -11,6 +12,7 @@ local FieldPlayerModule = require("libs.hgss.src.actors.FieldPlayer")
 local FieldPlayerVisual = require("libs.hgss.src.actors.FieldPlayerVisual")
 local FieldCoordinates = require("libs.hgss.src.field.FieldCoordinates")
 local FieldSessionModule = require("libs.hgss.src.field.FieldSession")
+local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 local FieldOverworldLifecycle = require("libs.hgss.src.field.FieldOverworldLifecycle")
 local ScriptInteractionClient = require("libs.hgss.src.script.ScriptInteractionClient")
 local TerrainSurface = require("libs.hgss.src.world.TerrainSurface")
@@ -28,6 +30,52 @@ local ScriptActorWorld = require("libs.hgss.src.script.ScriptActorWorld")
 local FakeServices = require("tests.support.script.FakeServices")
 
 local T = {}
+
+function T.navigation_directional_query_distinguishes_a_standing_warp_from_a_step()
+  local warp = { x = 4, z = 13, destinationMapId = 60, destinationWarpId = 0, y = 0 }
+  local player = {
+    fieldX = 4,
+    fieldZ = 13,
+    surfaceId = 2,
+    worldY = 0,
+    facing = "north",
+    resolveStep = function(_, direction)
+      if direction == "east" then
+        return { fieldX = 5, fieldZ = 13, surfaceId = 2 }
+      end
+      return nil
+    end,
+  }
+  local session = setmetatable({
+    player = player,
+    playerAvatar = nil,
+    currentMap = {
+      mapId = 61,
+      coordinateOrigin = { x = 0, z = 0 },
+      collision = TilePermissions.new({ ["4:13"] = { behavior = MetatileBehavior.BEHAVIOR.WARP_EAST } }),
+      fieldData = { events = { warps = { warp }, coordinates = {} } },
+    },
+    transition = { suppression = nil },
+    navigationBoundary = nil,
+    eventResolver = {
+      resolveCoordinate = function()
+        return nil
+      end,
+    },
+    _tickScratch = { coordinateProbe = {} },
+    _navigation = { goal = { kind = "tile", fieldX = 8, fieldZ = 13 } },
+  }, FieldSessionModule)
+  local query = session:_navigationQuery()
+  Assert.isNil(query.resolveDirection("east"), "an unrelated standing warp owns the input before movement")
+
+  session._navigation.goal = { kind = "entry", targetX = 4, targetZ = 13 }
+  query = session:_navigationQuery()
+  local standing = query.resolveDirection("east")
+  Assert.equal(standing.kind, "trigger", "the live input path remains distinct from an ordinary step")
+  Assert.equal(standing.fieldX, 4, "a standing warp outcome keeps its owning coordinate")
+  Assert.equal(standing.fieldZ, 13, "a standing warp outcome does not assume a one-tile landing")
+  Assert.isTrue(query.isLiveIntendedEntry("east", 4, 13), "the same gated input admits its intended standing entry")
+end
 
 ---@class FieldSessionTest.Module : FieldSession
 ---@field FIXED_DT number
@@ -155,6 +203,10 @@ local function defaultPlayer()
       assert(mode == "walking" or mode == "surfing", "traversal mode must be walking or surfing")
       self.traversalMode = mode
     end,
+    cycling = false,
+    setCycling = function(self, cycling)
+      self.cycling = cycling
+    end,
     stepDecision = function(_)
       return { kind = "step" }
     end,
@@ -174,6 +226,7 @@ local function defaultPlayer()
       return out
     end,
     clearGesturePresentation = function() end,
+    collapseRenderInterpolation = function() end,
   }
   function stub:presentationState()
     local locomotionActive = self.motion == "walking" or self.motion == "turning" or self.motion == "jumping"
@@ -276,7 +329,7 @@ local function baseOptions(overrides)
         return nil
       end,
     },
-    eventState = { getVar = function() end },
+    eventState = { getVar = function() end, setFlag = function() end },
   }
   for key, value in pairs(overrides) do
     rawset(options, key, value)
@@ -332,6 +385,14 @@ local function baseOptions(overrides)
   player.takeCommittedTerrainSteps = player.takeCommittedTerrainSteps or function()
     return nil
   end
+  player.takeInputMovementStart = player.takeInputMovementStart or function()
+    return nil
+  end
+  player.playOutWallBump = player.playOutWallBump or function() end
+  player.isForcedMoving = player.isForcedMoving or function()
+    return false
+  end
+  player.stopAndFace = player.stopAndFace or function() end
   return options
 end
 
@@ -909,34 +970,15 @@ function T.session_requires_player_presentation_state()
         return nil
       end,
     },
-    eventState = { getVar = function() end },
+    eventState = { getVar = function() end, setFlag = function() end },
   }
   local ok, err = pcall(FieldSession.new, options)
   Assert.isFalse(ok, "session must require player presentationState: " .. tostring(err))
 end
 
-function T.fixed_ticks_are_render_cadence_independent()
-  local a = fixedSession()
-  a:update(FieldSession.FIXED_DT)
-  local b = fixedSession()
-  b:update(FieldSession.FIXED_DT / 2)
-  b:update(FieldSession.FIXED_DT / 2)
-  Assert.equal(a.tick, 1)
-  Assert.equal(b.tick, 1)
-end
-
-function T.excess_backlog_is_discarded_after_max_catch_up()
-  local s = fixedSession()
-  s:update(10 * FieldSession.FIXED_DT)
-  Assert.equal(s.tick, 5)
-  -- The 5 excess ticks were dropped, not deferred to the next frame.
-  s:update(FieldSession.FIXED_DT)
-  Assert.equal(s.tick, 6)
-end
-
 function T.camera_follows_the_player_xyz_each_fixed_tick()
   local s, targets = fixedSession()
-  s:update(FieldSession.FIXED_DT)
+  s:updateFixed()
   Assert.deepEqual(targets[1], { x = 1.25, y = 2.5, z = 3.75 })
 end
 
@@ -1410,6 +1452,23 @@ end
 
 -- The Start Menu lock holds B for the player (retail ORs B into the held
 -- keys), but only with the shoes on a walking avatar.
+-- The idle player rides the bike exactly while the avatar's durable state
+-- is cycling.
+function T.an_idle_player_rides_while_the_avatar_cycles()
+  for _, case in ipairs({ { avatar = "cycling", cycling = true }, { avatar = "walking", cycling = false } }) do
+    local player = defaultPlayer()
+    local options = baseOptions({ player = player })
+    options.playerAvatar = {
+      updateFixed = function() end,
+      durableState = function()
+        return case.avatar
+      end,
+    }
+    FieldSession.new(options):updateFixed({})
+    Assert.equal(player.cycling, case.cycling, case.avatar)
+  end
+end
+
 function T.running_shoes_lock_runs_without_holding_cancel()
   Assert.equal(runSession({ shoes = true, lock = true, held = false, avatar = "walking" }), true)
   Assert.equal(runSession({ shoes = false, lock = true, held = false, avatar = "walking" }), false)
@@ -1444,6 +1503,7 @@ function T.script_completion_consumes_its_final_action_edge()
     worldZ = 0,
     surfaceId = 0,
     motion = "idle",
+    collapseRenderInterpolation = function() end,
     updateFixed = function() end,
   }
   local map = { mapId = 61, updateAnimated = function() end } --[[@as any]]
@@ -1487,7 +1547,7 @@ function T.action_snapshot_carries_the_surfing_state_and_surf_permission()
         end,
       },
       partyKnowsMove = function(move)
-        Assert.equal(move, "surf")
+        Assert.equal(move, "SURF", "party move knowledge uses the mon catalog's move key")
         return knowsSurf
       end,
     })
@@ -1757,6 +1817,7 @@ local function warpSession(options)
     surfaceId = 0,
     facing = "south",
     motion = "idle",
+    collapseRenderInterpolation = function() end,
   }
   function player:updateFixed()
     if options.commit then
@@ -2023,6 +2084,7 @@ local function dialogueSession(opts)
     surfaceId = 0,
     facing = "south",
     motion = "idle",
+    collapseRenderInterpolation = function() end,
     updateFixed = function()
       worldSteps.player = worldSteps.player + 1
       return false
@@ -2248,6 +2310,21 @@ function T.unmapped_interaction_is_a_composition_fault()
   Assert.equal(steps(), 0, "a faulting interaction must not start movement")
 end
 
+-- An intent whose raw script id addresses a global standard script this
+-- composition does not carry has nothing to run: the press claims nothing and
+-- the tick runs on instead of faulting.
+function T.unavailable_interaction_leaves_the_tick_unclaimed()
+  local session, player, interactions, steps = interactionSession({
+    intent = { kind = "object", object = { actorId = "map:61:object:0" } },
+    result = ScriptInteractionClient.RESULTS.unavailable,
+  })
+  session:updateFixed({ actionPressed = true, heldDirection = "north" })
+  assert(interactions.consumedIntent, "the resolved intent is still dispatched")
+  Assert.equal(steps(), 1, "an unavailable interaction leaves the tick to movement")
+  Assert.equal(player.facing, "north")
+  Assert.equal(session.tick, 1, "the ordinary tick still advanced once")
+end
+
 -- A foreground script already owning the field blocks the new interaction;
 -- the tick is still consumed.
 function T.blocked_interaction_still_consumes_the_tick()
@@ -2333,6 +2410,7 @@ function T.catch_up_ticks_do_not_replay_one_action_edge()
     surfaceId = 0,
     facing = "north",
     motion = "idle",
+    collapseRenderInterpolation = function() end,
     updateFixed = function()
       return false
     end,
@@ -2363,40 +2441,34 @@ function T.catch_up_ticks_do_not_replay_one_action_edge()
     interactions = interactions,
     scriptClient = client,
   }))
-  -- A render delta spanning several fixed ticks: the one Action edge must be
-  -- consumed by the first tick's snapshot and never replayed by catch-up.
-  -- update() takes no snapshot of its own -- each fixed step samples the input,
-  -- so even a stale snapshot passed along must be ignored.
-  session:update(5 * FieldSession.FIXED_DT, { actionPressed = true })
-  Assert.equal(session.tick, 5, "the full catch-up ran")
+  -- A host update spanning several fixed ticks drives each without a
+  -- snapshot: the one Action edge must be consumed by the first tick's
+  -- sample and never replayed by the catch-up ticks.
+  for _ = 1, FieldSession.MAX_CATCH_UP_TICKS do
+    session:updateFixed()
+  end
+  Assert.equal(session.tick, FieldSession.MAX_CATCH_UP_TICKS, "the full catch-up ran")
   Assert.equal(resolved, 1, "one Action edge must not be replayed over catch-up ticks")
   Assert.isFalse(input.actionPressed, "the first tick consumed the edge")
   Assert.equal(input.actionDown, true, "held state survives the edge")
 end
 
 -- renderAlpha is an interpolation factor the renderer forwards to the
--- camera; extreme render deltas must not push it out of [0, 1]. A huge delta
--- saturates the catch-up cap and drops the remainder, and a near-boundary
--- delta leaves a negative float residual in the drop branch, so the clamp is
--- a real invariant, not a formality.
-function T.render_alpha_stays_in_unit_range_after_extreme_deltas()
+-- camera. The host's catch-up and drop arithmetic can leave a float residual
+-- just outside [0, FIXED_DT), which must not push the factor out of [0, 1].
+function T.render_alpha_stays_in_unit_range_for_host_residuals()
   local session, _, _, _ = warpSession({
     fieldX = 4,
     fieldZ = 14,
     warpX = 4,
     warpZ = 14,
   })
-  local function assertInRange(label)
-    local alpha = session:renderAlpha()
-    Assert.isTrue(alpha >= 0 and alpha <= 1, label .. " renderAlpha out of [0, 1]: " .. tostring(alpha))
-  end
-  -- A near-boundary delta leaves a negative float residual in the drop
-  -- branch, so the clamp is a real invariant, not a formality.
-  session:update(1.8)
-  assertInRange("drop")
-  -- A huge delta saturates the catch-up cap and drops the remainder.
-  session:update(600)
-  assertInRange("catch-up")
+  session.accumulator = -1e-15
+  Assert.equal(session:renderAlpha(), 0, "a negative drop residual clamps to 0")
+  session.accumulator = FieldSession.FIXED_DT * (1 + 1e-12)
+  Assert.equal(session:renderAlpha(), 1, "a residual past one tick clamps to 1")
+  session.accumulator = FieldSession.FIXED_DT / 2
+  Assert.near(session:renderAlpha(), 0.5, 1e-12, "an in-range residual interpolates")
 end
 
 -- The session captures the player's walking state before the movement update
@@ -2879,6 +2951,7 @@ function T.script_locked_ticks_still_advance_the_scene_clock()
     surfaceId = 0,
     facing = "south",
     motion = "idle",
+    collapseRenderInterpolation = function() end,
     updateFixed = function()
       return false
     end,
@@ -3177,6 +3250,62 @@ function T.an_eligible_menu_edge_opens_the_menu_and_consumes_the_tick()
   Assert.equal(stepped.player, 0, "a successful open consumes the tick")
   Assert.equal(stepped.actors, 0, "a successful open consumes the tick before actor stepping")
   Assert.equal(session.tick, 1)
+end
+
+function T.menu_acknowledgement_waits_for_a_buffered_mid_step_request()
+  local player = defaultPlayer()
+  player.motion = "walking"
+  local host = applicationHostFake()
+  local session = FieldSession.new(baseOptions({ player = player, applicationHost = host }))
+  session:updateFixed({ menuPressed = true, menuPressedFeedbackSource = "touch" })
+  Assert.isNil(session:takeMenuAcknowledgementOutcome(), "a buffered request has no outcome yet")
+  player.motion = "idle"
+  session:updateFixed({})
+  local outcome = session:takeMenuAcknowledgementOutcome()
+  Assert.isTrue(outcome ~= nil and outcome.accepted, "the later menu admission acknowledges the tap")
+  Assert.equal(outcome.source, "touch")
+end
+
+function T.fresh_menu_edge_owns_feedback_when_it_supersedes_a_buffered_request()
+  local player = defaultPlayer()
+  player.motion = "walking"
+  local host = applicationHostFake()
+  local session = FieldSession.new(baseOptions({ player = player, applicationHost = host }))
+  session:updateFixed({ menuPressed = true, menuPressedFeedbackSource = "touch" })
+  player.motion = "idle"
+  session:updateFixed({ menuPressed = true })
+  local outcome = session:takeMenuAcknowledgementOutcome()
+  Assert.equal(#host.openedTicks, 1, "the fresh eligible edge opens the menu")
+  Assert.isNil(outcome, "the fresh keyboard edge has no touch acknowledgement")
+end
+
+function T.lost_menu_edge_does_not_acknowledge_a_later_menu_open()
+  local claims = 0
+  local host = applicationHostFake()
+  local session = FieldSession.new(baseOptions({
+    applicationHost = host,
+    trainerSightClaim = function()
+      claims = claims + 1
+      return claims == 1
+    end,
+  }))
+  session:updateFixed({ menuPressed = true, menuPressedFeedbackSource = "touch" })
+  Assert.equal(#host.openedTicks, 0, "trainer sight consumes the tap edge before menu arbitration")
+
+  session:updateFixed({ menuPressed = true })
+  Assert.equal(#host.openedTicks, 1, "a later independent menu edge opens the menu")
+  Assert.isNil(session:takeMenuAcknowledgementOutcome(), "the lost touch edge cannot acknowledge the later open")
+end
+
+function T.cancelled_buffered_menu_request_does_not_acknowledge()
+  local player = defaultPlayer()
+  player.motion = "walking"
+  local host = applicationHostFake()
+  local session = FieldSession.new(baseOptions({ player = player, applicationHost = host }))
+  session:updateFixed({ menuPressed = true, menuPressedFeedbackSource = "touch" })
+  session:updateFixed({ pressedDirection = "east" })
+  local outcome = session:takeMenuAcknowledgementOutcome()
+  Assert.isNil(outcome, "manual movement discards the buffered feedback with its request")
 end
 
 function T.menu_wins_over_a_simultaneous_action_edge_at_an_eligible_boundary()
@@ -3924,6 +4053,52 @@ function T.warp_map_entry_clears_the_strength_enablement()
   Assert.equal(clears, 1, "a full map entry clears the enablement")
 end
 
+-- Source FlypointFlagAction runs from both resets: entering a fly map by
+-- connection or by warp marks its flypoint visited; a load does not.
+local FIRST_FLYPOINT_FLAG = assert(FieldScriptSymbols.flagsByName.FLAG_SYS_FLYPOINT_PALLET)
+
+---@return table eventState, integer[] set flags
+local function recordingEventState()
+  local set = {}
+  return {
+    getVar = function() end,
+    setFlag = function(_, flag)
+      set[#set + 1] = flag
+    end,
+  }, set
+end
+
+function T.map_connection_crossing_into_a_fly_map_marks_its_flypoint()
+  local scenario = connectionSeamScenario("coordinate")
+  local eventState, set = recordingEventState()
+  scenario.session.eventState = eventState
+  scenario.destinationMap.fieldData.entryFlypoint = 12
+  scenario.session:updateFixed({})
+  Assert.deepEqual(set, { FIRST_FLYPOINT_FLAG + 12 }, "the crossing marks the destination flypoint once")
+end
+
+function T.warp_entry_marks_the_fly_map_flypoint_but_a_load_does_not()
+  for _, case in ipairs({ { mode = "full", expected = { FIRST_FLYPOINT_FLAG + 11 } }, { mode = "load", expected = {} } }) do
+    local eventState, set = recordingEventState()
+    local session = FieldSession.new(baseOptions({
+      currentMap = {
+        mapId = 60,
+        fieldData = { events = { warps = {} }, entryFlypoint = 11 },
+        updateAnimated = function() end,
+      },
+      eventState = eventState,
+      initController = {
+        hasLifecycle = function()
+          return false
+        end,
+        startLifecycle = function() end,
+      },
+    }))
+    session:beginMapEntry(case.mode)
+    Assert.deepEqual(set, case.expected, case.mode .. " entry flypoint marking")
+  end
+end
+
 function T.seamless_zone_change_defers_the_arrival_coordinate_until_destination_activation_completes()
   local scenario = connectionSeamScenario("coordinate")
   local session = scenario.session
@@ -4035,7 +4210,11 @@ local function movementMap(tiles)
   local getLocal = permissions.getLocal
   permissions.getLocal = function(self, localX, localZ)
     local record = getLocal(self, localX, localZ)
-    return { behavior = record.behavior, blocked = record.hardBlocked == true }
+    return {
+      behavior = record.behavior,
+      terrainResponseId = record.terrainResponseId,
+      blocked = record.hardBlocked == true,
+    }
   end
   return {
     mapId = 61,
@@ -4080,9 +4259,215 @@ local function movementSession(options)
     scriptScheduler = options.scriptScheduler,
     scriptClient = options.scriptClient,
     eventResolver = options.eventResolver,
+    eventState = options.eventState,
     interactions = options.interactions,
   }))
   return session, player, map
+end
+
+function T.navigation_waits_for_forced_movement_then_resumes_control()
+  local map = movementMap({ ["5:4"] = { behavior = MetatileBehavior.BEHAVIOR.ICE } })
+  local session, player = movementSession({ map = map, fieldX = 4, fieldZ = 4, facing = "east" })
+  player:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  while player.motion ~= "idle" do
+    player:updateFixed({})
+  end
+  Assert.equal(player.fieldX, 5)
+  Assert.isTrue(player:isForcedMoving())
+  Assert.isTrue(session:requestNavigation({ kind = "tile", fieldX = 6, fieldZ = 4 }))
+
+  local duringSlide = session:_admitNavigationIntent({}, false, false)
+  Assert.isNil(duringSlide.pressedDirection, "forced movement owns the idle interval between slide steps")
+  Assert.isTrue(session._navigation:isActive(), "the tap request waits for forced movement to settle")
+
+  player:stopForcedMovement()
+  local afterSlide = session:_admitNavigationIntent({}, false, false)
+  Assert.equal(afterSlide.pressedDirection, "east", "ordinary tap navigation resumes after the forced slide stops")
+end
+
+function T.navigation_waits_for_a_wall_bump_to_settle()
+  local session, player = movementSession()
+  player.motion = "bumping"
+  Assert.isTrue(session:requestNavigation({ kind = "tile", fieldX = 0, fieldZ = 5 }))
+
+  local duringBump = session:_admitNavigationIntent({}, false, false)
+  Assert.isNil(duringBump.pressedDirection, "navigation waits for the bump animation to settle")
+  player.motion = "idle"
+  local resumedDirection = nil
+  for _ = 1, 80 do
+    local intent = session:_admitNavigationIntent({}, false, false)
+    if intent.pressedDirection ~= nil then
+      resumedDirection = intent.pressedDirection
+      break
+    end
+  end
+  Assert.equal(resumedDirection, "south", "ordinary input resumes at the settled boundary")
+end
+
+function T.navigation_walks_to_a_standing_warp_before_triggering_it()
+  local map = movementMap({
+    ["4:14"] = { behavior = ENTRANCE_SOUTH },
+    ["4:15"] = { blocked = true },
+  })
+  local warp = { index = 0, x = 4, z = 14, destinationMapId = 60, destinationWarpId = 0, y = 0 }
+  map.fieldData.events.warps = { warp }
+  local starts = {}
+  local transition = {
+    phase = "idle",
+    locked = false,
+    updateFixed = function() end,
+    start = function(_, _, trigger, facing)
+      starts[#starts + 1] = { warp = trigger.warp, facing = facing }
+    end,
+  }
+  local session, player =
+    movementSession({ map = map, fieldX = 4, fieldZ = 13, facing = "south", transition = transition })
+  Assert.isTrue(session:requestNavigation({ kind = "tile", fieldX = 4, fieldZ = 14 }))
+
+  for _ = 1, 80 do
+    session:updateFixed({})
+    if #starts > 0 then
+      break
+    end
+  end
+
+  Assert.equal(#starts, 1, "navigation first commits onto the entry tile, then triggers its standing warp")
+  Assert.equal(starts[1].warp, warp)
+  Assert.equal(starts[1].facing, "south")
+  Assert.equal(player.fieldZ, 14, "the player never attempts to walk through the blocked tile beyond the warp")
+end
+
+function T.navigation_walks_to_a_standing_staircase_before_triggering_it()
+  local map = movementMap({ ["4:14"] = { behavior = MetatileBehavior.BEHAVIOR.WARP_STAIRS_EAST } })
+  local warp = { index = 0, x = 4, z = 14, destinationMapId = 60, destinationWarpId = 0, y = 0 }
+  map.fieldData.events.warps = { warp }
+  local starts = {}
+  local transition = {
+    phase = "idle",
+    locked = false,
+    updateFixed = function() end,
+    start = function(_, _, trigger, facing)
+      starts[#starts + 1] = { warp = trigger.warp, facing = facing }
+    end,
+  }
+  local session, player =
+    movementSession({ map = map, fieldX = 4, fieldZ = 13, facing = "south", transition = transition })
+  Assert.isTrue(session:requestNavigation({ kind = "tile", fieldX = 4, fieldZ = 14 }))
+
+  for _ = 1, 80 do
+    session:updateFixed({})
+    if #starts > 0 then
+      break
+    end
+  end
+
+  Assert.equal(#starts, 1, "navigation enters the stair tile before its direction-gated trigger")
+  Assert.equal(starts[1].warp, warp)
+  Assert.equal(starts[1].facing, "east")
+  Assert.equal(player.fieldZ, 14)
+end
+
+function T.navigation_can_deliberately_arrive_on_a_step_trigger_warp()
+  local map = movementMap({ ["5:4"] = { behavior = MetatileBehavior.BEHAVIOR.WARP_PANEL } })
+  local warp = { index = 0, x = 5, z = 4, destinationMapId = 60, destinationWarpId = 0, y = 0 }
+  map.fieldData.events.warps = { warp }
+  local starts = {}
+  local transition = {
+    phase = "idle",
+    locked = false,
+    updateFixed = function() end,
+    start = function(_, _, trigger, facing)
+      starts[#starts + 1] = { warp = trigger.warp, facing = facing }
+    end,
+  }
+  local session, player = movementSession({
+    map = map,
+    fieldX = 4,
+    fieldZ = 4,
+    facing = "east",
+    transition = transition,
+  })
+  Assert.isTrue(session:requestNavigation({ kind = "tile", fieldX = 5, fieldZ = 4 }))
+
+  for _ = 1, 80 do
+    session:updateFixed({})
+    if #starts > 0 then
+      break
+    end
+  end
+
+  Assert.equal(#starts, 1, "the selected step-trigger tile is reached through ordinary movement")
+  Assert.equal(starts[1].warp, warp, "the committed-step owner starts the selected warp")
+  Assert.equal(player.fieldX, 5)
+
+  local unrelatedStarts = {}
+  local unrelatedTransition = {
+    phase = "idle",
+    locked = false,
+    updateFixed = function() end,
+    start = function(_, _, trigger)
+      unrelatedStarts[#unrelatedStarts + 1] = trigger.warp
+    end,
+  }
+  local unrelatedSession = movementSession({
+    map = map,
+    fieldX = 4,
+    fieldZ = 4,
+    facing = "east",
+    transition = unrelatedTransition,
+  })
+  Assert.isTrue(unrelatedSession:requestNavigation({ kind = "tile", fieldX = 6, fieldZ = 4 }))
+  for _ = 1, 80 do
+    unrelatedSession:updateFixed({})
+  end
+  Assert.equal(#unrelatedStarts, 0, "a route beyond the terminal tile never activates its unrelated warp")
+end
+
+function T.navigation_can_deliberately_arrive_on_an_active_coordinate_tile()
+  local map = movementMap()
+  local coordinate = { x = 5, z = 4, width = 1, height = 1, variableId = 9, requiredValue = 1 }
+  map.fieldData.events.coordinates = { coordinate }
+  local intent = { mapId = map.mapId, scriptId = "route.coordinate" }
+  local consumed = 0
+  local session, player = movementSession({
+    map = map,
+    fieldX = 4,
+    fieldZ = 4,
+    facing = "east",
+    eventState = {
+      getVar = function(_, variableId)
+        Assert.equal(variableId, 9)
+        return 1
+      end,
+      setFlag = function() end,
+    },
+    eventResolver = {
+      resolveCoordinate = function()
+        return intent
+      end,
+      resolvePassiveSign = function()
+        return nil
+      end,
+    },
+    scriptClient = {
+      consume = function(_, received)
+        Assert.equal(received, intent)
+        consumed = consumed + 1
+        return "started"
+      end,
+    },
+  })
+  Assert.isTrue(session:requestNavigation({ kind = "tile", fieldX = 5, fieldZ = 4 }))
+
+  for _ = 1, 80 do
+    session:updateFixed({})
+    if consumed > 0 then
+      break
+    end
+  end
+
+  Assert.equal(consumed, 1, "the selected coordinate tile is reached and claimed by its event owner")
+  Assert.equal(player.fieldX, 5)
 end
 
 function T.session_passes_committed_step_speed_to_the_player_visual()
@@ -4258,7 +4643,11 @@ local function scriptedPlayerSession(map, player, steps, visual, terrainEffects)
     setPresentationOffset = function() end,
     clearPresentationOffset = function() end,
     removePresence = function() end,
+    deleteSourceObject = function() end,
     materializeObject = function() end,
+    allPausable = function()
+      return true
+    end,
   }
   local facade = {
     position = function()
@@ -4392,6 +4781,39 @@ function T.unlocked_scripted_player_walk_keeps_its_owner_and_cadence()
   Assert.equal(emitted[1].fieldZ, 4)
   Assert.equal(emitted[2].fieldX, 2, "the responses anchor the entered tiles")
   Assert.equal(emitted[1].ownerKey, "player", "the player owns the scripted step's response")
+end
+
+-- A locked scripted walk renders every tick of its step: the arrival tick
+-- interpolates its last fraction like any other tick instead of snapping onto
+-- the destination ahead of the camera, and the following still tick settles.
+function T.locked_scripted_player_walk_interpolates_its_arrival_tick()
+  local map = movementMap()
+  local player = FieldPlayer.new({ currentMap = map, fieldX = 0, fieldZ = 4, surfaceId = 0, facing = "east" })
+  local session = scriptedPlayerSession(map, player, {
+    S.lockAll(),
+    S.applyMovement({ actor = "player", movement = { S.m.walk({ direction = "east", speed = "normal", tiles = 1 }) } }),
+    S.waitMovement(),
+    S.waitTicks({ ticks = 4 }),
+    S.releaseAll(),
+    S.stop(),
+  })
+
+  local startX = player.worldX
+  local stepTicks = 0
+  repeat
+    local before = player.worldX
+    session:updateFixed({})
+    stepTicks = stepTicks + 1
+    Assert.isTrue(stepTicks <= 20, "the scripted step never committed")
+    local from, to = player:renderPosition(0).x, player:renderPosition(1).x
+    Assert.equal(from, before, "tick " .. stepTicks .. " renders from where the previous tick left the player")
+    Assert.equal(to, player.worldX, "tick " .. stepTicks .. " renders to its own position")
+  until player.fieldX == 1
+  Assert.isTrue(player.worldX > startX, "the step moved the player")
+  Assert.isTrue(player:renderPosition(0).x < player.worldX, "the arrival tick still interpolates its last fraction")
+
+  session:updateFixed({})
+  Assert.equal(player:renderPosition(0).x, player.worldX, "a still tick after arrival settles the render pair")
 end
 
 -- The terrain-effect clock advances with every live owner: the player plus
@@ -4529,6 +4951,7 @@ local function ledgeSession(options)
       play = function(_, idOrSymbol)
         played[#played + 1] = idOrSymbol
       end,
+      playFootstep = function() end,
     },
   }))
   return session, player, played
@@ -4581,8 +5004,91 @@ function T.rejected_ledge_attempts_and_ordinary_steps_stay_silent()
     local session, player, played = ledgeSession(case)
     session:updateFixed({ heldDirection = case.direction, pressedDirection = case.direction })
     Assert.isFalse(player.motion == "jumping", case.name .. " must not start a jump")
-    Assert.deepEqual(played, {}, case.name .. " must not emit a ledge effect")
+    for _, sequence in ipairs(played) do
+      Assert.isFalse(sequence == "SEQ_SE_DP_DANSA", case.name .. " must not emit a ledge effect")
+    end
   end
+end
+
+local function soundSession(tiles)
+  local played = {}
+  local session, player = movementSession({
+    tiles = tiles,
+    audio = {
+      updateField = function() end,
+      play = function(_, sequence)
+        played[#played + 1] = sequence
+      end,
+      playFootstep = function(_, sequence, fieldBank)
+        played[#played + 1] = (fieldBank and "field-footstep:" or "footstep:") .. sequence
+      end,
+    },
+  })
+  return session, player, played
+end
+
+-- Retail PlayerAvatar_FootStep / PlayTerrainSounds: holding into a wall
+-- thuds and steps in place once per sixteen-update bump; walking sounds the
+-- entered tile's footstep on every other continuous step.
+function T.held_walls_thud_once_per_bump_and_steps_play_alternating_footsteps()
+  local session, player, played = soundSession({ ["1:4"] = { blocked = true } })
+  for _ = 1, 2 * FieldPlayerModule.WALL_BUMP_TICKS do
+    session:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  end
+  Assert.equal(player.fieldX, 0, "the wall holds the player")
+  Assert.deepEqual(played, {
+    "SEQ_SE_DP_WALL_HIT",
+    "footstep:SEQ_SE_GS_ASHIOTO_A_WALK",
+    "SEQ_SE_DP_WALL_HIT",
+    "footstep:SEQ_SE_GS_ASHIOTO_A_WALK",
+  })
+
+  local walker, walking, steps = soundSession({ ["0:5"] = { terrainResponseId = 5 } })
+  walking.facing = "south"
+  for _ = 1, 3 * FieldPlayerModule.WALK_STEP_TICKS do
+    walker:updateFixed({ heldDirection = "south" })
+  end
+  Assert.equal(walking.fieldZ, 7, "three continuous steps")
+  Assert.deepEqual(steps, {
+    "field-footstep:SEQ_SE_GS_ASHIOTO_B",
+    "footstep:SEQ_SE_GS_ASHIOTO_A_WALK",
+  }, "the first and third steps sound")
+end
+
+-- The avatar's bump keeps running while another owner holds player input,
+-- so it plays out to its end rather than vanishing; talking to an object
+-- stops it at once (PlayerAvatar_StopAndFace), after which a new direction
+-- turns before it walks.
+function T.held_ticks_play_a_wall_bump_out_and_object_talk_stops_it()
+  local wall = { ["1:4"] = { blocked = true } }
+  local session, player = movementSession({ tiles = wall })
+  session:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  session:setBattleActive(true)
+  for _ = 2, FieldPlayerModule.WALL_BUMP_TICKS do
+    session:updateFixed({})
+    Assert.isTrue(player:presentationState().locomotionActive, "a held tick keeps walking in place")
+  end
+  session:updateFixed({})
+  Assert.isFalse(player:presentationState().locomotionActive, "the held bump still ends after sixteen updates")
+
+  local talking, talker = movementSession({
+    tiles = wall,
+    interactions = {
+      resolve = function()
+        return { kind = "object", object = { actorId = "map:61:object:0" } }
+      end,
+    },
+    scriptClient = {
+      consume = function()
+        return ScriptInteractionClient.RESULTS.started
+      end,
+    },
+  })
+  talking:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  talking:updateFixed({ actionPressed = true })
+  Assert.isFalse(talker:presentationState().locomotionActive, "talking to an object stops the bump")
+  talking:updateFixed({ heldDirection = "north", pressedDirection = "north" })
+  Assert.equal(talker.motion, "turning", "the stopped avatar turns before it walks")
 end
 
 local function completeWalkWithBoundaryInput(session, direction)
@@ -4790,6 +5296,7 @@ function T.warp_gestures_remain_idle_while_vertical_offset_progresses_through_co
       setPresentationOffset = function() end,
       clearPresentationOffset = function() end,
       removePresence = function() end,
+      deleteSourceObject = function() end,
       materializeObject = function() end,
     }
     local facade = {
@@ -6513,6 +7020,172 @@ function T.standing_grass_emits_its_overlay_once_map_entry_completes()
   session:updateFixed({})
   session:updateFixed({})
   Assert.equal(#emitted, 1, "idle ticks never re-emit the standing overlay")
+end
+
+-- The gym mechanism is the one owner asked about a completed step before the
+-- coordinate event, warp and ordinary-step owners run: a claimed step finishes
+-- the tick without ever being published as an ordinary step.
+function T.a_gym_mechanism_claims_the_completed_step_before_ordinary_publication()
+  local player = steppingPlayer()
+  local claimed = {}
+  local mechanism = {
+    tryClaimCompletedStep = function(_, step)
+      claimed[#claimed + 1] = step
+      return #claimed == 1
+    end,
+  }
+  local session = FieldSession.new(baseOptions({ player = player, gymMechanism = mechanism }))
+  session:updateFixed({})
+  Assert.equal(#claimed, 1, "the mechanism is asked once for the completed step")
+  Assert.equal(claimed[1].fieldX, 5, "the claim carries the committed tile")
+  Assert.equal(claimed[1].mapId, 61, "and the map it completed on")
+  Assert.isNil(session:takeCommittedStep(), "a claimed step is never published as an ordinary step")
+  session:updateFixed({})
+  Assert.equal(#claimed, 2, "the next completed step is asked again")
+  Assert.notNil(session:takeCommittedStep(), "an unclaimed step still publishes")
+end
+
+-- Trainer sight hangs off the session's one ordinary-input admission seam:
+-- the registered Apricorn Box, Start Menu, foreground hold, absent world,
+-- and a mid-transition tick all refuse sight exactly like they refuse the
+-- player's own step.
+function T.trainer_sight_admission_mirrors_ordinary_input_gates()
+  local function idleSession()
+    return FieldSession.new(baseOptions({}))
+  end
+  Assert.isTrue(idleSession():admitsTrainerSight(), "an idle field admits trainer sight")
+  do
+    local session = idleSession()
+    session.kurtBoxHost = {
+      isBrowseActive = function()
+        return true
+      end,
+    }
+    Assert.isFalse(session:admitsTrainerSight(), "the registered Apricorn Box refuses sight")
+  end
+  do
+    local session = idleSession()
+    local host = session.applicationHost
+    host.isActive = function()
+      return true
+    end
+    Assert.isFalse(session:admitsTrainerSight(), "the Start Menu refuses sight")
+  end
+  do
+    local session = idleSession()
+    session:setForegroundHold(true)
+    Assert.isFalse(session:admitsTrainerSight(), "a foreground hold refuses sight")
+  end
+  do
+    local session = idleSession()
+    session.overworld = {
+      isPresent = function()
+        return false
+      end,
+      updateFixed = function() end,
+    }
+    Assert.isFalse(session:admitsTrainerSight(), "an absent world refuses sight")
+  end
+  do
+    local session = idleSession()
+    session.transition.phase = "out"
+    Assert.isFalse(session:admitsTrainerSight(), "a mid-transition tick refuses sight")
+  end
+end
+
+-- Retail input priority: an eligible on-frame map script keeps the tick even
+-- when trainer sight is also eligible. Sight admission rides the session's
+-- single ordinary-input arbiter immediately after a refused on-frame script,
+-- never before it. A test that only covers an already-active foreground
+-- script cannot catch this ordering bug.
+function T.trainer_sight_yields_to_eligible_on_frame_script()
+  local function idleSessionWithFrame(evaluateFrame)
+    local session = FieldSession.new(baseOptions({
+      initController = {
+        startLifecycle = function()
+          return false
+        end,
+        evaluateFrame = evaluateFrame,
+      },
+    }))
+    return session
+  end
+  local onFrameCalls = 0
+  local sightCalls = 0
+  local session = idleSessionWithFrame(function()
+    onFrameCalls = onFrameCalls + 1
+    return true
+  end)
+  session:setTrainerSightClaim(function()
+    sightCalls = sightCalls + 1
+    return true
+  end)
+  local tickBefore = session.tick
+  session:updateFixed({})
+  Assert.equal(session.tick, tickBefore + 1, "the eligible on-frame script consumes the tick")
+  Assert.equal(onFrameCalls, 1, "the on-frame table runs first")
+  Assert.equal(sightCalls, 0, "sight never runs when the frame script takes the tick")
+  -- Once the frame script refuses and sight stays eligible, sight claims
+  -- the next eligible tick.
+  local session2 = idleSessionWithFrame(function()
+    return false
+  end)
+  local sightCalls2 = 0
+  session2:setTrainerSightClaim(function()
+    sightCalls2 = sightCalls2 + 1
+    return true
+  end)
+  local tickBefore2 = session2.tick
+  session2:updateFixed({})
+  Assert.equal(session2.tick, tickBefore2 + 1, "sight consumes its eligible tick")
+  Assert.equal(sightCalls2, 1, "sight claims the tick the frame script refused")
+end
+
+-- Retail ordinary-input priority: trainer sight beats fresh lower-priority
+-- edges (Start menu, registered item, incoming call) on the same tick.
+-- Sight runs after active-owner gates and the settled boundary but before
+-- fresh arbitration, so a trainer in a sight ray cannot be postponed by
+-- opening the menu. Thrown sight claims propagate instead of masquerading
+-- as a refused sighting.
+function T.trainer_sight_beats_fresh_menu_edge()
+  local opened = {}
+  local host = applicationHostFake()
+  function host:requestOpen(tick)
+    opened[#opened + 1] = tick
+    return true
+  end
+  local input = {
+    snapshot = function()
+      return { menuPressed = true }
+    end,
+    uiSnapshot = function()
+      return {}
+    end,
+    clearEdges = function() end,
+  }
+  local session = FieldSession.new(baseOptions({ applicationHost = host, input = input }))
+  local sightCalls = 0
+  session:setTrainerSightClaim(function()
+    sightCalls = sightCalls + 1
+    return true
+  end)
+  local tickBefore = session.tick
+  session:updateFixed({})
+  Assert.equal(session.tick, tickBefore + 1, "the winning claim consumes the tick")
+  Assert.equal(sightCalls, 1, "sight runs")
+  Assert.equal(#opened, 0, "the fresh menu edge never opens when sight is eligible")
+end
+
+function T.trainer_sight_throw_propagates_without_partial_claim()
+  local session = FieldSession.new(baseOptions({}))
+  session:setTrainerSightClaim(function()
+    error("sight boom", 0)
+  end)
+  local ok, err = pcall(function()
+    session:updateFixed({})
+  end)
+  Assert.isFalse(ok, "a thrown sight claim is visible")
+  Assert.isTrue(tostring(err):find("sight boom", 1, true) ~= nil, "the invariant failure propagates")
 end
 
 return { tests = T }

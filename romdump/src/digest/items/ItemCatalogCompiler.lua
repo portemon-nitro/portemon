@@ -23,7 +23,6 @@ local FieldMessageTokenizer = require("romdump.src.digest.ui.FieldMessageTokeniz
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local charmap = require("romdump.src.catalog.hgss.charmap")
 local Hashing = require("romdump.src.digest.Hashing")
-local PngWriter = require("romdump.src.digest.PngEncoder")
 local ItemPresentationCompiler = require("romdump.src.digest.items.ItemPresentationCompiler")
 
 ---@class ItemCatalogCompiler
@@ -368,8 +367,17 @@ local function normalizePartyUse(nativeId, key, pocketKey, isMachine, decoded)
   if not decoded.partyUse then
     return { kind = "none" }
   end
+  local friendship = nil
+  if party.friendshipLo == true or party.friendshipMed == true or party.friendshipHi == true then
+    friendship = {
+      lo = party.friendshipLoParam,
+      med = party.friendshipMedParam,
+      hi = party.friendshipHiParam,
+    }
+  end
   if party.levelUp == true then
-    return { kind = "deferred", reason = "level_up" }
+    -- The level-up path applies the item's friendship bands after the level.
+    return { kind = "deferred", reason = "level_up", friendship = friendship }
   end
   if party.evolve == true then
     return { kind = "deferred", reason = "evolution" }
@@ -383,14 +391,6 @@ local function normalizePartyUse(nativeId, key, pocketKey, isMachine, decoded)
     return { kind = "revive_all" }
   end
   local mood = ItemSources.PARTY_MOOD_BY_KEY[key] or 0
-  local friendship = nil
-  if party.friendshipLo == true or party.friendshipMed == true or party.friendshipHi == true then
-    friendship = {
-      lo = party.friendshipLoParam,
-      med = party.friendshipMedParam,
-      hi = party.friendshipHiParam,
-    }
-  end
   -- Party-applicable families resolve first; confusion/infatuation cure
   -- bits riding on full-heal items and any other battle-only riders stay
   -- out of the mapped record. Battle-only deferral applies only when no
@@ -556,6 +556,8 @@ local function resolveHeldBehavior(nativeId, key, pocketKey, isHm, decoded)
     return { key = "friendship_up", params = { nativeId = nativeId, holdEffect = holdEffect } }
   elseif holdEffect == ItemSources.HOLD_EFFECT_MONEY_UP then
     return { key = "money_up", params = { nativeId = nativeId, holdEffect = holdEffect } }
+  elseif holdEffect == ItemSources.HOLD_EFFECT_NO_EVOLVE then
+    return { key = "prevents_evolution", params = { nativeId = nativeId, holdEffect = holdEffect } }
   end
   return { key = "unmapped_hold_effect", params = { nativeId = nativeId, holdEffect = holdEffect } }
 end
@@ -807,8 +809,9 @@ function ItemCatalogCompiler.compileAll(romFs, opts)
     must(ItemAssetSchema.assertIconManifest(icons.manifest))
     must(ItemAssetSchema.assertCatalogIcons(catalog, icons.manifest))
     local catalogHash = Hashing.hashLua(catalog)
-    local iconPng = PngWriter.encode(icons.image.width, icons.image.height, icons.image.pixels)
-    local iconHash = Hashing.sha1hex(iconPng)
+    -- The icon identity hashes the atlas pixels; the owning compiler worker's
+    -- writer encodes those pixels as a canonical G4IM raster.
+    local iconHash = Hashing.sha1hex(icons.image.pixels)
     local index = {
       schema = ItemCache.INDEX_SCHEMA,
       version = catalog.version,
@@ -834,7 +837,6 @@ function ItemCatalogCompiler.compileAll(romFs, opts)
       catalog = catalog,
       icons = icons.image,
       iconManifest = icons.manifest,
-      iconPng = iconPng,
       provenance = {
         schema = "g4-item-provenance-v1",
         source = ItemSources.provenance,

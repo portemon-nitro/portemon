@@ -622,17 +622,11 @@ function T.picture_animation_restarts_from_its_first_step_on_demand()
   }
   -- The lazy start is covered next door; here it only stages the task
   -- the restart must replay after the stop sentinel retires it.
-  Assert.isTrue(
-    scene:picturePose(battler, animation).active,
-    "the task runs before its stop sentinel retires it"
-  )
+  Assert.isTrue(scene:picturePose(battler, animation).active, "the task runs before its stop sentinel retires it")
   for _ = 1, 3 do
     scene:stepSourceTick()
   end
-  Assert.isFalse(
-    scene:picturePose(battler, animation).active,
-    "the short animation retires to its stop sentinel"
-  )
+  Assert.isFalse(scene:picturePose(battler, animation).active, "the short animation retires to its stop sentinel")
   local restarted = scene:startPictureAnimation(battler, animation)
   Assert.deepEqual(restarted, {
     frame = 1,
@@ -683,11 +677,7 @@ function T.picture_motion_replays_baked_samples_from_its_delay_and_holds_termina
   Assert.equal(held.dy, -4, "the program lifts vertically")
   Assert.equal(held.scaleX, 1.125, "the program stretches horizontally")
   Assert.equal(held.rotationTurns, 0.25, "the program carries its quarter turn")
-  Assert.deepEqual(
-    assert(held.paletteBlend).target,
-    { r = 31, g = 31, b = 31 },
-    "the program carries its fade target"
-  )
+  Assert.deepEqual(assert(held.paletteBlend).target, { r = 31, g = 31, b = 31 }, "the program carries its fade target")
   scene:stepSourceTick()
   scene:stepSourceTick()
   held = assert(scene:motionPose(battler), "the terminal sample holds past its end")
@@ -808,11 +798,7 @@ function T.native_hud_icon_selectors_map_status_gender_and_caught()
   for _, alias in ipairs({ "toxic", "bad-poison" }) do
     local patches = BattleScene.hudIconPatchTiles(variantSpans, 0, alias, nil, nil)
     for index, patch in ipairs(patches) do
-      Assert.equal(
-        patch.sourceTile,
-        50 + (index - 1),
-        alias .. " shares the poisoned source component"
-      )
+      Assert.equal(patch.sourceTile, 50 + (index - 1), alias .. " shares the poisoned source component")
     end
   end
   local genders = {
@@ -1428,13 +1414,58 @@ function T.wrapper_display_policy_freezes_health_tasks_while_its_root_runs()
   )
   scene:setWrapperDisplayPolicy({ suspendHealthbarUpdates = false, updateBattlerG3 = false })
   scene:stepHostTick()
-  Assert.isTrue(
-    scene:gaugeTaskValue("health") ~= healthBefore,
-    "restoring the default resumes healthbar updates"
-  )
+  Assert.isTrue(scene:gaugeTaskValue("health") ~= healthBefore, "restoring the default resumes healthbar updates")
   local bad = { suspendHealthbarUpdates = true }
   local ok = pcall(scene.setWrapperDisplayPolicy, scene, bad)
   Assert.isFalse(ok, "a half-named wrapper policy never installs")
+  scene:release()
+end
+
+-- The intro index raster exposes the unbaked plane's immutable source
+-- indices without composing colors: red carries the effective slot with
+-- bank and flip applied, green and blue stay zero, and coverage follows
+-- the intro transparency policy. Steady reads reuse the cached raster,
+-- and faded palette overrides never disturb it.
+function T.intro_index_raster_exposes_stable_source_indices_without_colors()
+  local colors = {}
+  for index = 1, 32 do
+    colors[index] = { r = index % 256, g = (index + 10) % 256, b = (index + 20) % 256 }
+  end
+  local scene = BattleScene.new()
+  scene:installBackground({
+    characters = string.rep("\0", 32),
+    baseCharacters = string.char(0x12, 0x34, 0x56, 0x78) .. string.rep("\0", 28),
+    colorMode = "4bpp",
+    map = {
+      width = 16,
+      height = 8,
+      entries = {
+        { tile = 0, flipH = false, flipV = false, palette = 0 },
+        { tile = 0, flipH = true, flipV = true, palette = 1 },
+      },
+    },
+    palette = { colors = colors },
+  })
+  local index = scene:introIndexRaster()
+  Assert.equal(index.width, 16, "the intro index raster keeps its width")
+  Assert.equal(index.height, 8, "the intro index raster keeps its height")
+  Assert.equal(#index.pixels, 16 * 8 * 4, "the intro index raster packs one RGBA8 texel per pixel")
+  Assert.equal(index.pixels:byte(0 * 4 + 1), 2, "an unflipped bank-zero texel keeps its effective index")
+  Assert.equal(index.pixels:byte(120 * 4 + 1), 23, "a flipped banked texel keeps its effective index")
+  Assert.equal(index.pixels:byte(127 * 4 + 1), 18, "a flipped banked corner texel keeps its effective index")
+  for pixel = 0, 16 * 8 - 1 do
+    local base = pixel * 4 + 1
+    local _, green, blue, alpha = index.pixels:byte(base, base + 3)
+    Assert.equal(green, 0, "intro index texels carry no composed green")
+    Assert.equal(blue, 0, "intro index texels carry no composed blue")
+    Assert.equal(alpha, 255, "intro coverage stays opaque under the intro transparency policy")
+  end
+  local faded = {}
+  for slot = 1, 256 do
+    faded[slot] = { r = slot % 256, g = 0, b = 0 }
+  end
+  scene:introRaster(faded)
+  Assert.equal(scene:introIndexRaster(), index, "faded palette overrides reuse the cached index raster")
   scene:release()
 end
 

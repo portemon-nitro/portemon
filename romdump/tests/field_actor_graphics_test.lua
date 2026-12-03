@@ -39,21 +39,45 @@ function T.record_offsets_are_relative_to_the_table_start()
   Assert.equal(decoded.spanBytes, 24)
 end
 
-function T.packed_word_splits_into_movement_family_and_visual()
+function T.packed_word_splits_into_effect_flags_family_and_visual()
   Assert.deepEqual(
     FieldActorGraphics.splitPacked(0x0000),
-    { movementProfile = 0, actorFamily = 0, visualDescriptor = 0 }
+    { effectFlagsIndex = 0, actorFamily = 0, visualDescriptor = 0 }
   )
   Assert.deepEqual(
     FieldActorGraphics.splitPacked(0x1C60),
-    { movementProfile = 0, actorFamily = 3, visualDescriptor = 7 }
+    { effectFlagsIndex = 0, actorFamily = 3, visualDescriptor = 7 }
   )
   Assert.deepEqual(
     FieldActorGraphics.splitPacked(0x4E27),
-    { movementProfile = 7, actorFamily = 17, visualDescriptor = 19 }
+    { effectFlagsIndex = 7, actorFamily = 17, visualDescriptor = 19 }
   )
   -- The three fields together account for every bit of the word.
   Assert.equal(0x4E27 % 32 + math.floor(0x4E27 / 32) % 32 * 32 + math.floor(0x4E27 / 1024) * 1024, 0x4E27)
+end
+
+-- Packed bits 0-4 select a MapObjectEffectFlags word; its bits 11-12 are the
+-- reflection field (gSpriteEffectFlags in the retail ROM's overlay 1).
+function T.effect_flags_resolve_each_sprites_reflection()
+  local decoded = assert(decode({
+    records = {
+      { spriteId = 0, mapModelId = 69, packed = 0x0000 },
+      { spriteId = 29, mapModelId = 25, packed = 0x0001 },
+      { spriteId = 30, mapModelId = 26, packed = 0x0002 },
+    },
+    effectFlags = { 0x0891, 0x0012, 0x1000 },
+  }))
+  Assert.isTrue(decoded.bySpriteId[0].reflects, "flags 0x0891 carry reflection 1")
+  Assert.isFalse(decoded.bySpriteId[29].reflects, "flags 0x0012 carry no reflection")
+  Assert.isTrue(decoded.bySpriteId[30].reflects, "reflection 2 still reflects")
+  Assert.equal(decoded.effectFlags.spanBytes, 6)
+end
+
+function T.rejects_an_effect_flags_index_past_the_table()
+  failsWith("FIELD_ACTOR_EFFECT_FLAGS_INDEX_UNKNOWN", {
+    records = { { spriteId = 0, mapModelId = 69, packed = 0x0002 } },
+    effectFlags = { 0x0891, 0x0012 },
+  })
 end
 
 function T.expected_count_and_terminator_offset_are_enforced()

@@ -30,6 +30,7 @@ local CONTINUATION = {
   [431] = "native_wait",
   [460] = "continue_same_tick",
   [461] = "continue_same_tick",
+  [462] = "continue_same_tick",
   [613] = "continue_same_tick",
   [614] = "continue_same_tick",
   [779] = "continue_same_tick",
@@ -51,6 +52,7 @@ local WIDTHS = {
   [431] = 0,
   [460] = 2,
   [461] = 3,
+  [462] = 1,
   [613] = 1,
   [614] = 1,
   [779] = 2,
@@ -89,7 +91,7 @@ end
 function T.tests.rematches_register_and_queries_lower_to_typed_nodes()
   local rematch = lowerSingle(142, { 34, "VAR_TEMP_x4001" })
   Assert.equal(rematch.op, "pokegear_query")
-  Assert.equal(rematch.kind, "rematch_ready")
+  Assert.equal(rematch.kind, "rematch_trainer")
   Assert.equal(rematch.contact, 34, "immediate contacts ride their phonebook number")
   Assert.deepEqual(rematch.result, { value = "var", id = "VAR_TEMP_x4001" })
   local rematchVar = lowerSingle(142, { "VAR_TEMP_x4010", "VAR_SPECIAL_RESULT" })
@@ -139,8 +141,16 @@ function T.tests.town_map_and_calls_lower_to_their_tasks()
   local setup = lowerSingle(430, { "VAR_SPECIAL_x8004", "VAR_SPECIAL_x8005", "VAR_SPECIAL_x8006" })
   Assert.equal(setup.op, "phone_set_call")
   Assert.deepEqual(setup.contact, { value = "var", id = "VAR_SPECIAL_x8004" }, "setup operands stay references")
-  Assert.deepEqual(setup.scriptedCall, { value = "var", id = "VAR_SPECIAL_x8005" }, "the scripted marker stays a reference")
-  Assert.deepEqual(setup.callScriptID, { value = "var", id = "VAR_SPECIAL_x8006" }, "the script identity stays a reference")
+  Assert.deepEqual(
+    setup.scriptedCall,
+    { value = "var", id = "VAR_SPECIAL_x8005" },
+    "the scripted marker stays a reference"
+  )
+  Assert.deepEqual(
+    setup.callScriptID,
+    { value = "var", id = "VAR_SPECIAL_x8006" },
+    "the script identity stays a reference"
+  )
   Assert.equal(lowerSingle(431, {}).op, "phone_run_call", "run stays a separate blocking operation")
 end
 
@@ -149,6 +159,14 @@ function T.tests.phonebook_and_gift_rows_lower_to_typed_nodes()
   Assert.equal(resolve.op, "phone_resolve_contact")
   Assert.deepEqual(resolve.trainer, { value = "var", id = "VAR_SPECIAL_x8004" })
   Assert.deepEqual(resolve.result, { value = "var", id = "VAR_TEMP_x4010" })
+  local clearSeeking = lowerSingle(462, { "VAR_TEMP_x4010" })
+  Assert.equal(clearSeeking.op, "pokegear_update")
+  Assert.equal(clearSeeking.kind, "clear_rematch_seeking")
+  Assert.deepEqual(
+    clearSeeking.contact,
+    { value = "var", id = "VAR_TEMP_x4010" },
+    "the seeking clear names the loaded contact temp"
+  )
   local message = lowerSingle(461, { 2, "VAR_SPECIAL_x8004", "VAR_SPECIAL_x8005" })
   Assert.equal(message.op, "phone_contact_message")
   Assert.equal(message.kind, 2)

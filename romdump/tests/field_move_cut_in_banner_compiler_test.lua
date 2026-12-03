@@ -3,8 +3,8 @@
 -- SoulSilver triple (members 3/4/5) render as 256x256 BG3 surfaces through
 -- the sixteen colors the retail loader places at hardware palette slot 12,
 -- the generated manifest carries only semantic keys, and the publication
--- matrix (stage write failure, stage validation failure) reuses
--- ArtifactPublisher through a FakeCache so the previous ready class stays
+-- matrix (stage write failure, stage validation failure) stages through a
+-- prepared artifact over a FakeCache so the previous ready class stays
 -- readable and the marker never claims an incomplete class.
 --
 -- Source basis: the retail ROM's field/move cut-in banner load steps
@@ -24,6 +24,7 @@ local PngReader = require("tests.support.PngReader")
 local Lz10 = require("romdump.src.digest.Lz10")
 local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
 local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
+local ResidentArtifactFixture = require("tests.support.ResidentArtifactFixture")
 
 local T = {}
 
@@ -87,6 +88,33 @@ local function screenDataWH(width, height, entries)
     "RCSN",
     { block("SCRN", u16(width) .. u16(height) .. u32(0) .. u32(#entries * 2) .. table.concat(body)) }
   )
+end
+
+local function spriteCellData()
+  local metatile = u16(1) .. u16(0) .. u32(0)
+  local cell = u16(1) .. u16(0) .. u32(0x18) .. u32(0) .. string.rep("\0", 12) .. metatile .. u16(0) .. u16(0) .. u16(0)
+  return container("RECN", { block("CEBK", cell) })
+end
+
+local function spriteAnimationData()
+  local anims = u16(2)
+    .. u16(2)
+    .. u32(0x18)
+    .. u32(0x38)
+    .. u32(0x48)
+    .. string.rep("\0", 8)
+    .. u16(1)
+    .. u16(0)
+    .. u32(0x00010000)
+    .. u32(1)
+    .. u32(0)
+    .. u16(1)
+    .. u16(0)
+    .. u32(0x00010000)
+    .. u32(1)
+    .. u32(8)
+  local frames = u32(0) .. u16(3) .. u16(0) .. u32(2) .. u16(3) .. u16(0)
+  return container("RNAN", { block("ABNK", anims .. frames .. u16(0) .. u16(0)) })
 end
 
 local function narc(members)
@@ -163,6 +191,17 @@ local function fixture(opts)
     lz10Wrap(bannerCharData(7)),
     lz10Wrap(bannerScreen()),
     bannerPalette(64),
+    bannerPalette(128),
+    "unused-7-placeholder",
+    "unused-8-placeholder",
+    "unused-9-placeholder",
+    "unused-10-placeholder",
+    "unused-11-placeholder",
+    "unused-12-placeholder",
+    "unused-13-placeholder",
+    lz10Wrap(charDataWithTiles({ string.rep(string.char(0x11), 32) })),
+    lz10Wrap(spriteCellData()),
+    lz10Wrap(spriteAnimationData()),
   }
   if opts.tamper then
     opts.tamper(members)
@@ -271,9 +310,30 @@ function T.compiles_the_banner_manifest_and_asset()
   Assert.equal(bundle.marker, FieldMoveCutInBannerAssetCache.marker("rom-sha", "dependency-sha"))
   local entry = assert(bundle.manifest.assets.banner, "the manifest indexes the banner")
   Assert.isTrue(entry.image:find("^assets/generated/field/cutin%-banner/") ~= nil)
+  Assert.isTrue(entry.image:match("%.g4im$") ~= nil, "the banner uses the canonical G4IM extension")
+  Assert.equal(bundle.assets[entry.image]:sub(1, 4), "G4IM", "the banner publishes canonical raster bytes")
   Assert.equal(entry.width, 256)
   Assert.equal(entry.height, 256)
   Assert.isTrue(#assert(bundle.assets[entry.image]) > 0)
+end
+
+function T.compiles_retail_scroll_sprite_rows_into_the_banner_asset_class()
+  local romFs, sha1, hashLua = fixture()
+  local bundle = assert(compile(romFs, sha1, hashLua))
+  local sprites = assert(bundle.manifest.scrollSprites, "the cut-in class carries its source scroll rows")
+  Assert.equal(#sprites, 13)
+  Assert.deepEqual({
+    x = sprites[1].x,
+    y = sprites[1].y,
+    speed = sprites[1].speed,
+    drawPriority = sprites[1].drawPriority,
+    animation = sprites[1].animation,
+  }, { x = 15, y = 63, speed = 16, drawPriority = 133, animation = 0 })
+  Assert.equal(#sprites[1].frames, 1, "the fixture's source sequence has one frame")
+  local frame = sprites[1].frames[1]
+  Assert.isTrue(frame.image:match("%.g4im$") ~= nil, "canonical raster bytes use the G4IM extension")
+  Assert.equal(bundle.assets[frame.image]:sub(1, 4), "G4IM", "the scroll animation publishes canonical raster bytes")
+  Assert.equal(frame.duration, 3)
 end
 
 function T.heartgold_and_soulsilver_select_their_own_triples()
@@ -303,8 +363,8 @@ function T.heartgold_and_soulsilver_select_their_own_triples()
     table.sort(ids)
     return ids
   end
-  Assert.deepEqual(memberIds(hg), { 0, 1, 2 }, "the HeartGold dependency record pins members 0/1/2")
-  Assert.deepEqual(memberIds(ss), { 3, 4, 5 }, "the SoulSilver dependency record pins members 3/4/5")
+  Assert.deepEqual(memberIds(hg), { 0, 1, 2, 6, 14, 15, 16 }, "HeartGold banner and scroll sources are dependencies")
+  Assert.deepEqual(memberIds(ss), { 3, 4, 5, 6, 14, 15, 16 }, "SoulSilver banner and scroll sources are dependencies")
 end
 
 function T.banner_renders_with_transparent_source_zero()
@@ -408,7 +468,9 @@ function T.writer_commits_marker_last_and_reads_back()
   local romFs, sha1, hashLua = fixture()
   local bundle = assert(compile(romFs, sha1, hashLua))
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
-  FieldMoveCutInBannerCacheWriter.write(cache, bundle)
+  ResidentArtifactFixture.publish(cache, "field-move-cut-in-banner", "global", function(artifact)
+    return FieldMoveCutInBannerCacheWriter.stage(artifact, bundle)
+  end)
   Assert.isTrue(FieldMoveCutInBannerAssetCache.isReady(cache, bundle.marker))
   Assert.isFalse(FieldMoveCutInBannerAssetCache.isReady(cache, bundle.marker .. "-stale"))
   local manifest = assert(cache:loadLua(FieldMoveCutInBannerAssetCache.manifestPath()))
@@ -420,7 +482,9 @@ function T.failed_rebuild_preserves_the_previous_class()
   local first = assert(compile(romFs, sha1, hashLua))
   local backend = FakeCache.new()
   local cache = CacheFs.forVersion("heartgold", backend)
-  FieldMoveCutInBannerCacheWriter.write(cache, first)
+  ResidentArtifactFixture.publish(cache, "field-move-cut-in-banner", "global", function(artifact)
+    return FieldMoveCutInBannerCacheWriter.stage(artifact, first)
+  end)
   local originalWrite = backend.write
   backend.write = function(self, path, data)
     if path:find(FieldMoveCutInBannerAssetCache.assetDir(), 1, true) then
@@ -431,13 +495,17 @@ function T.failed_rebuild_preserves_the_previous_class()
   local second = assert(compile(romFs, sha1, hashLua))
   second.marker = FieldMoveCutInBannerAssetCache.marker("rom-sha", "new-dep-hash")
   Assert.throws(function()
-    FieldMoveCutInBannerCacheWriter.write(cache, second)
+    ResidentArtifactFixture.publish(cache, "field-move-cut-in-banner", "global", function(artifact)
+      return FieldMoveCutInBannerCacheWriter.stage(artifact, second)
+    end)
   end)
   Assert.isTrue(FieldMoveCutInBannerAssetCache.isReady(cache, first.marker), "the previous class remains ready")
   Assert.equal(cache:read(FieldMoveCutInBannerAssetCache.markerPath()), first.marker, "no new marker leaked")
   Assert.isNil(backend:getInfo("staging/heartgold/field-move-cut-in-banner"), "the stage is cleaned on failure")
   backend.write = originalWrite
-  FieldMoveCutInBannerCacheWriter.write(cache, second)
+  ResidentArtifactFixture.publish(cache, "field-move-cut-in-banner", "global", function(artifact)
+    return FieldMoveCutInBannerCacheWriter.stage(artifact, second)
+  end)
   Assert.isTrue(FieldMoveCutInBannerAssetCache.isReady(cache, second.marker), "a retry publishes the new class")
 end
 
@@ -445,12 +513,16 @@ function T.stage_validation_failure_is_typed_and_preserves_the_previous_class()
   local romFs, sha1, hashLua = fixture()
   local first = assert(compile(romFs, sha1, hashLua))
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
-  FieldMoveCutInBannerCacheWriter.write(cache, first)
+  ResidentArtifactFixture.publish(cache, "field-move-cut-in-banner", "global", function(artifact)
+    return FieldMoveCutInBannerCacheWriter.stage(artifact, first)
+  end)
   local second = assert(compile(romFs, sha1, hashLua))
   second.manifest.paletteSlot = 0
   second.marker = FieldMoveCutInBannerAssetCache.marker("rom-sha", "new-dep-hash")
   Assert.throws(function()
-    FieldMoveCutInBannerCacheWriter.write(cache, second)
+    ResidentArtifactFixture.publish(cache, "field-move-cut-in-banner", "global", function(artifact)
+      return FieldMoveCutInBannerCacheWriter.stage(artifact, second)
+    end)
   end)
   Assert.isTrue(FieldMoveCutInBannerAssetCache.isReady(cache, first.marker), "the previous class remains ready")
   Assert.equal(cache:read(FieldMoveCutInBannerAssetCache.markerPath()), first.marker)
@@ -471,18 +543,11 @@ function T.stages_through_a_prepared_artifact_without_touching_live_before_publi
     kind = "field-move-cut-in-banner",
     key = "global",
     jobKey = "field-move-cut-in-banner:global",
-    stageName = "cut-in-banner-stage-test",
   })
   Assert.equal(FieldMoveCutInBannerCacheWriter.stage(artifact, bundle), bundle.marker)
   Assert.isFalse(FieldMoveCutInBannerAssetCache.isReady(cache, bundle.marker), "staging alone never reads ready")
   artifact:finishSuccess({ marker = bundle.marker })
-  artifact:publish({
-    generationId = "test-generation",
-    epoch = 1,
-    kind = "field-move-cut-in-banner",
-    key = "global",
-    jobKey = "field-move-cut-in-banner:global",
-  })
+  ResidentArtifactFixture.materialize(artifact)
   Assert.isTrue(FieldMoveCutInBannerAssetCache.isReady(cache, bundle.marker), "the published class reads ready")
 end
 

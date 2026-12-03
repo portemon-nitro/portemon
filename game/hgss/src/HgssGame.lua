@@ -8,12 +8,12 @@ local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 local NewGame = require("game.hgss.src.newgame.NewGame")
 local NewGameInitialization = require("game.hgss.src.newgame.NewGameInitialization")
 local FirstPlayCachePreparation = require("game.hgss.src.newgame.FirstPlayCachePreparation")
+local SaveLocationPreparation = require("game.hgss.src.field.SaveLocationPreparation")
 local NewGamePreparationState = require("game.hgss.src.newgame.NewGamePreparationState")
 local PreparedFieldEntry = require("game.hgss.src.field.PreparedFieldEntry")
 local FieldState = require("game.hgss.src.field.FieldState")
 local FieldPreparationState = require("game.hgss.src.field.FieldPreparationState")
 local OakIntroComposition = require("game.hgss.src.newgame.OakIntroComposition")
-local CacheFs = require("libs.storage.src.CacheFs")
 local DisplayContext = require("libs.ui.src.DisplayContext")
 local FieldMapLoader = require("libs.hgss.src.world.FieldMapLoader")
 local MapAssetCache = require("libs.assets.src.MapAssetCache")
@@ -21,15 +21,20 @@ local MonCache = require("libs.assets.src.MonCache")
 local MonCatalog = require("libs.mons.src.MonCatalog")
 local ItemCache = require("libs.assets.src.ItemCache")
 local ItemCatalog = require("libs.items.src.ItemCatalog")
+local StartupAssetCache = require("libs.assets.src.StartupAssetCache")
 
 ---@class HgssGameOptions
 ---@field versionId string
----@field startupPairIndex integer selected 1..32 walking pair, forwarded to entry loading stages
+---@field cacheFs table<string, unknown> selected epoch's installed generated view
+---@field assetRuntime { cacheFs: table<string, unknown>, decoded: table<string, unknown>, preparationQueue: table<string, unknown> } borrowed selected CPU runtime
+---@field startupPairIndex integer selected walking pair, forwarded to entry loading stages
 ---@field entry HgssGameEntry
 ---@field onExit fun(result: table<string, unknown>|nil)
 ---@field development boolean?
 ---@field derivedAssets table<string, function> semantic derived-asset host for gated field entry
----@field audioPreferences table<string, function>? borrowed app-wide volume port, forwarded to field composition
+---@field devicePreferences table<string, function>? borrowed installation-wide device port, forwarded to field composition
+---@field inputProfile table<string, function>? borrowed host input record, forwarded to field composition
+---@field hapticFeedback fun(kind: string, source: string?)? optional host haptic effect, forwarded to field composition
 ---@field fieldMapLoader table<string, unknown>? borrowed metadata-only loader for entry planning
 ---@field topologyProvider (fun(width: number, height: number): ScreenTopology)? actual host surfaces for every entry route
 ---@field presentationOverrides table<string, table<string, unknown>>? per-case function overrides by application
@@ -49,10 +54,14 @@ local HgssGame = {}
 local function fieldStateOptions(options, saveStore, extra, shared)
   local fieldOptions = {
     development = options.development == true,
+    cacheFs = options.cacheFs,
+    assetRuntime = options.assetRuntime,
     saveStore = saveStore,
     derivedAssets = options.derivedAssets,
     martStockResolver = options.martStockResolver,
-    audioPreferences = options.audioPreferences,
+    devicePreferences = options.devicePreferences,
+    inputProfile = options.inputProfile,
+    hapticFeedback = options.hapticFeedback,
     splRandomState = options.splRandomState,
   }
   if extra then
@@ -68,13 +77,12 @@ local function fieldStateOptions(options, saveStore, extra, shared)
   return fieldOptions
 end
 
-local function newGameCandidate(saveStore, versionId)
+local function newGameCandidate(saveStore, versionId, cacheFs)
   -- The domain catalog behind the unpublished mons bucket resolves lazily
   -- inside candidate construction, so application routing never touches
   -- cache IO: the catalog gates bucket creation while the bucket itself
   -- carries no catalog identity.
   local function loadMonCatalog()
-    local cacheFs = CacheFs.forVersion(versionId)
     return MonCatalog.new(MonCache.loadCatalog(cacheFs), ItemCatalog.new(ItemCache.loadCatalog(cacheFs)))
   end
   return NewGame.createCandidate({
@@ -82,7 +90,7 @@ local function newGameCandidate(saveStore, versionId)
     versionId = versionId,
     eventState = FieldEventState.new(),
     scriptSymbols = FieldScriptSymbols,
-    mapIdentity = NewGameInitialization.initialLocation(versionId),
+    mapIdentity = NewGameInitialization.initialLocation(cacheFs),
     catalogLoader = loadMonCatalog,
     nowSeconds = os.time(),
   })
@@ -124,6 +132,9 @@ local function installRoutes(options, game, saveStore, versionId)
   local displayContext = DisplayContext.new({ topologyProvider = options.topologyProvider })
   local presentationOverrides = copyPresentationOverrides(options.presentationOverrides)
   local derivedAssets = assert(options.derivedAssets, "HgssGame requires the derived-asset host")
+  local cacheFs = assert(options.cacheFs, "HgssGame requires the selected epoch's installed generated view")
+  local assetRuntime = assert(options.assetRuntime, "HgssGame requires the selected CPU runtime")
+  assert(assetRuntime.cacheFs == cacheFs, "HgssGame requires the selected runtime over the installed generated view")
   local oakPrepared -- forward: the Oak lifetime owns the staged bedroom entry
   local function returnToMainMenu()
     game:exit({ kind = "main_menu" })
@@ -134,6 +145,9 @@ local function installRoutes(options, game, saveStore, versionId)
       fieldStateOptions(options, saveStore, extraOptions, {
         displayContext = displayContext,
         presentationOverrides = presentationOverrides,
+        -- The League ending hands the host its own main-menu route back: the
+        -- field never exits the process or resumes the disposed source script.
+        returnToMainMenu = returnToMainMenu,
       })
     ))
   end
@@ -144,7 +158,6 @@ local function installRoutes(options, game, saveStore, versionId)
     if options.fieldMapLoader ~= nil then
       return assert(options.fieldMapLoader)
     end
-    local cacheFs = CacheFs.forVersion(versionId)
     -- This factory runs once entry planning is ready, so a missing
     -- manifest is a required-artifact integrity failure that raises
     -- directly instead of entering the field.
@@ -152,15 +165,23 @@ local function installRoutes(options, game, saveStore, versionId)
       cacheFs:loadLua(MapAssetCache.worldPath()),
       "field world metadata is unavailable although entry planning is ready"
     )
-    return FieldMapLoader.new(cacheFs, world, { derivedAssets = derivedAssets })
+    local function acquireResidentSource(reference)
+      return assetRuntime.preparationQueue:acquireSource(reference)
+    end
+    return FieldMapLoader.new(cacheFs, world, {
+      derivedAssets = derivedAssets,
+      assetPreparation = assetRuntime.preparationQueue,
+      decoded = assetRuntime.decoded,
+      acquireSource = acquireResidentSource,
+    })
   end
   local startupPairIndex = options.startupPairIndex
   assert(
     type(startupPairIndex) == "number"
       and startupPairIndex % 1 == 0
       and startupPairIndex >= 1
-      and startupPairIndex <= 32,
-    "HgssGame requires the selected walking pair 1..32"
+      and startupPairIndex <= StartupAssetCache.walkerPairCount(),
+    "HgssGame requires the selected walking pair 1.." .. tostring(StartupAssetCache.walkerPairCount())
   )
   local function enterPreparation(preparationOptions)
     game:setState(FieldPreparationState.new({
@@ -168,12 +189,14 @@ local function installRoutes(options, game, saveStore, versionId)
       saveId = preparationOptions.saveId,
       candidate = preparationOptions.candidate,
       versionId = versionId,
+      cacheFs = cacheFs,
       startupPairIndex = startupPairIndex,
       derivedAssets = derivedAssets,
       saveStore = saveStore,
       createLoader = entryLoader,
       enterField = enterField,
       onCancel = returnToMainMenu,
+      displayContext = displayContext,
     }))
   end
 
@@ -190,7 +213,7 @@ local function installRoutes(options, game, saveStore, versionId)
     -- Initialization applies exactly once to the finalized candidate before
     -- the staged bedroom transfers into the field; waiting updates never
     -- apply it again.
-    local finalized = NewGameInitialization.apply(result)
+    local finalized = NewGameInitialization.apply(result, { cacheFs = cacheFs })
     -- The bedroom was staged for the candidate opening: a diverging
     -- finalized location is a route/data invariant failure, never a silent
     -- rebuild behind a second preparation screen.
@@ -212,7 +235,7 @@ local function installRoutes(options, game, saveStore, versionId)
   end
 
   local function bootOakIntro()
-    local candidate = newGameCandidate(saveStore, versionId)
+    local candidate = newGameCandidate(saveStore, versionId, cacheFs)
     -- The actual opening bedroom stages while the intro plays: the Oak
     -- state polls the entry every update and the final black handoff waits
     -- for its readiness, so the handoff transfers resident resources
@@ -221,14 +244,18 @@ local function installRoutes(options, game, saveStore, versionId)
     -- half-built staging escapes.
     local prepared = PreparedFieldEntry.new({
       versionId = versionId,
+      cacheFs = cacheFs,
       derivedAssets = derivedAssets,
       location = candidate.location,
+      assetRuntime = assetRuntime,
     })
     oakPrepared = prepared
     prepared:poll()
     local ok, stateOrError = pcall(OakIntroComposition.compose, {
       candidate = candidate,
       versionId = versionId,
+      cacheFs = cacheFs,
+      assetRuntime = assetRuntime,
       onComplete = onOakComplete,
       displayContext = displayContext,
       namingOverrides = presentationOverrides ~= nil and presentationOverrides.naming or nil,
@@ -250,10 +277,12 @@ local function installRoutes(options, game, saveStore, versionId)
     -- partial cache shows preparation instead of missing-asset failure.
     game:setState(NewGamePreparationState.new({
       versionId = versionId,
+      cacheFs = cacheFs,
       startupPairIndex = startupPairIndex,
       derivedAssets = derivedAssets,
       onReady = bootOakIntro,
       onCancel = returnToMainMenu,
+      displayContext = displayContext,
     }))
   end
 
@@ -278,6 +307,12 @@ end
 ---@return FirstPlayCachePreparation
 function HgssGame.newFirstPlayCachePreparation(options)
   return FirstPlayCachePreparation.new(options)
+end
+
+---@param options { versionId: string, entryLocation: { mapId: integer, fieldX: integer, fieldZ: integer }, derivedAssets: table<string, function> }
+---@return SaveLocationPreparation
+function HgssGame.newSaveLocationPreparation(options)
+  return SaveLocationPreparation.new(options)
 end
 
 ---@param options HgssGameOptions

@@ -16,7 +16,8 @@ local T = {}
 
 function T.field_stock_sorts_into_battle_pockets_with_hidden_excluded()
   local catalog = ItemFixture.makeCatalog()
-  local groups = BattleBagPockets.group({ POTION = 5, POKE_BALL = 3, SMOKE_BALL = 1, CHERI_BERRY = 2, SOOTHE_BELL = 1 }, catalog)
+  local groups =
+    BattleBagPockets.group({ POTION = 5, POKE_BALL = 3, SMOKE_BALL = 1, CHERI_BERRY = 2, SOOTHE_BELL = 1 }, catalog)
   local function keys(list)
     local out = {}
     for _, entry in ipairs(list) do
@@ -53,19 +54,9 @@ function T.hit_testing_matches_the_retail_hitbox_order()
   -- Retail hit testing is an unsigned range check (touchscreen.c
   -- FindRectAtPoint): taps above or left of a box never hit it, even
   -- when they fall inside its width/height span.
-  Assert.isNil(
-    BattleBagPockets.hitIndex(pockets.pocketMenu, 200, 0),
-    "taps above the balls button hit nothing"
-  )
-  Assert.isNil(
-    BattleBagPockets.hitIndex(pockets.itemList, 127, 31),
-    "taps left of the second cell hit nothing"
-  )
-  Assert.equal(
-    BattleBagPockets.hitIndex(pockets.pocketMenu, 200, 43),
-    2,
-    "taps inside the balls button still hit"
-  )
+  Assert.isNil(BattleBagPockets.hitIndex(pockets.pocketMenu, 200, 0), "taps above the balls button hit nothing")
+  Assert.isNil(BattleBagPockets.hitIndex(pockets.itemList, 127, 31), "taps left of the second cell hit nothing")
+  Assert.equal(BattleBagPockets.hitIndex(pockets.pocketMenu, 200, 43), 2, "taps inside the balls button still hit")
   local regions = BattleBagPockets.hitRegions("pocket_menu")
   Assert.equal(#regions, 6, "the pocket menu exposes six regions")
   Assert.equal(regions[3].id, "bagpocket:2", "regions name pockets in hitbox order")
@@ -140,15 +131,15 @@ end
 
 function T.finger_draws_follow_the_tutorial_browser_page()
   Assert.deepEqual(
-    BattleBagPockets.fingerDraw({ open = true, tutorial = true, bagPage = "pocket_menu" }),
+    BattleBagPockets.fingerDraw({ open = true, tutorial = true, bagPage = "pocket_menu", fingerTicks = 0 }),
     { key = "battle:finger", x = 192, y = 24 }
   )
   Assert.deepEqual(
-    BattleBagPockets.fingerDraw({ open = true, tutorial = true, bagPage = "item_list" }),
+    BattleBagPockets.fingerDraw({ open = true, tutorial = true, bagPage = "item_list", fingerTicks = 0 }),
     { key = "battle:finger", x = 64, y = 16 }
   )
   Assert.deepEqual(
-    BattleBagPockets.fingerDraw({ open = true, tutorial = true, bagPage = "use_item" }),
+    BattleBagPockets.fingerDraw({ open = true, tutorial = true, bagPage = "use_item", fingerTicks = 0 }),
     { key = "battle:finger", x = 104, y = 152 }
   )
   Assert.isNil(
@@ -159,6 +150,24 @@ function T.finger_draws_follow_the_tutorial_browser_page()
     BattleBagPockets.fingerDraw({ open = false, tutorial = true, bagPage = "item_list" }),
     "closed browsers draw no finger"
   )
+end
+
+-- The finger bobs on its 18-update sine wave, presses 8 pixels down on
+-- the touch, rests 2 pixels down, then hides (battle_finger.c
+-- BattleFinger_Update).
+function T.finger_draws_bob_press_and_release()
+  local function y(ticks)
+    local draw =
+      BattleBagPockets.fingerDraw({ open = true, tutorial = true, bagPage = "item_list", fingerTicks = ticks })
+    return draw and draw.y or nil
+  end
+  Assert.equal(y(3), 16 - 7, "the finger rises with the wave")
+  Assert.equal(y(9), 16 - 14, "the wave peaks at fourteen pixels")
+  Assert.equal(y(18), 16, "the wave wraps every eighteen updates")
+  Assert.equal(y(73), 16 - 2, "the press waits on the last wave pose")
+  Assert.equal(y(76), 16 + 8, "the touch presses down")
+  Assert.equal(y(79), 16 + 2, "the release rests above the press")
+  Assert.isNil(y(82), "the finger hides after its release")
 end
 
 return { tests = T }

@@ -379,6 +379,29 @@ function T.directional_adjacency_prefers_the_same_logical_row_or_column()
   Assert.equal(MenuLayout.adjacentItem(crossAxisLayout, 0, "right"), 2)
 end
 
+-- Single-line list rows cannot render retail line breaks: the field font has
+-- no newline glyph, so an unfolded break would fall back to the missing-glyph
+-- placeholder. Fold breaks to spaces so measurement and display agree.
+function T.list_labels_fold_line_breaks_to_spaces()
+  local layout = resolve({
+    topology = topology(256, 192),
+    menu = {
+      items = {
+        { text = "DEPOSIT\nPOKEMON" },
+        { text = { text = "MOVE\r\nPOKEMON" } },
+        { label = "WITHDRAW\fPOKEMON" },
+      },
+    },
+    measureText = function(text)
+      Assert.isNil(text:find("[\r\n\f]"), "measurement never sees a raw break: " .. string.format("%q", text))
+      return #text * 8
+    end,
+  })
+  Assert.equal(layout.itemTexts[0], "DEPOSIT POKEMON")
+  Assert.equal(layout.itemTexts[1], "MOVE POKEMON")
+  Assert.equal(layout.itemTexts[2], "WITHDRAW POKEMON")
+end
+
 function T.rejects_malformed_menu_input()
   Assert.throws(function()
     resolve({ topology = topology(256, 192), menu = menu(0) })

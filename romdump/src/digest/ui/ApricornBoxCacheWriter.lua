@@ -1,9 +1,9 @@
 -- Publishes a complete source-backed Apricorn Box pane bundle.
 
 local Errors = require("libs.errors.src.Errors")
-local ArtifactPublisher = require("libs.storage.src.ArtifactPublisher")
 local ApricornBoxAssetCache = require("libs.assets.src.ApricornBoxAssetCache")
 local Validate = require("libs.assets.src.Validate")
+local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 local ApricornBoxSources = require("romdump.src.config.ApricornBoxSources")
 
 local ApricornBoxCacheWriter = {}
@@ -17,6 +17,15 @@ ApricornBoxCacheWriter.ERROR = {
   BUNDLE_INVALID = "APRICORN_BOX_CACHE_BUNDLE_INVALID",
   READBACK_FAILED = "APRICORN_BOX_CACHE_READBACK_FAILED",
 }
+
+local function isRaster(bytes)
+  if type(bytes) ~= "string" then
+    return false
+  end
+  return pcall(RasterImageFormat.read, bytes, function()
+    return ""
+  end)
+end
 
 local function validateBundle(bundle)
   if
@@ -67,12 +76,7 @@ local function validateBundle(bundle)
     referenceCount = referenceCount + 1
   end
   for path, bytes in pairs(bundle.assets) do
-    if
-      type(path) ~= "string"
-      or not references[path]
-      or type(bytes) ~= "string"
-      or bytes:sub(1, 8) ~= "\137PNG\r\n\26\n"
-    then
+    if type(path) ~= "string" or not references[path] or type(bytes) ~= "string" or not isRaster(bytes) then
       Errors.raise(
         ApricornBoxCacheWriter.ERROR.BUNDLE_INVALID,
         "bundle carries an invalid or unused asset",
@@ -113,29 +117,11 @@ end
 ---@param bundle table<string, unknown>
 ---@return string
 function ApricornBoxCacheWriter.stage(artifact, bundle)
-  assert(artifact and artifact.stageFs, "Apricorn Box staging requires a PreparedArtifact")
+  assert(artifact and artifact.write, "Apricorn Box staging requires a PreparedArtifact")
   validateBundle(bundle)
   artifact:addOwnedRoot(ApricornBoxAssetCache.assetDir())
   artifact:addOwnedRoot(ApricornBoxAssetCache.dir())
-  stageBundle(artifact:stageFs(), bundle)
-  return bundle.marker
-end
-
----@param cacheFs CacheFs
----@param bundle table<string, unknown>
----@return string
-function ApricornBoxCacheWriter.write(cacheFs, bundle)
-  validateBundle(bundle)
-  local tx = ArtifactPublisher.begin(cacheFs, "apricorn-box", {
-    ApricornBoxAssetCache.assetDir(),
-    ApricornBoxAssetCache.dir(),
-  })
-  local ok, err = pcall(stageBundle, tx.stage, bundle)
-  if not ok then
-    tx:abort()
-    error(err, 0)
-  end
-  tx:publish()
+  stageBundle(artifact, bundle)
   return bundle.marker
 end
 

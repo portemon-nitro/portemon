@@ -2,8 +2,8 @@
 -- paths. The assertions inspect stable material identity and a real draw.
 
 local Assert = require("tests.support.Assert")
-local CacheFs = require("libs.storage.src.CacheFs")
-local Contract = require("libs.assets.src.DerivedAssetContract")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
+local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local FieldCamera = require("libs.hgss.src.field.FieldCamera")
 local FieldEffectAssetCache = require("libs.assets.src.field.FieldEffectAssetCache")
 local FieldTerrainEffectController = require("libs.hgss.src.world.FieldTerrainEffectController")
@@ -38,15 +38,18 @@ local function sceneRuntime()
 end
 
 local function runVersion(scope, versionId)
-  local cache = CacheFs.forVersion(versionId)
+  local cache = GeneratedCacheFixture.reader(versionId)
   local index = assert(cache:loadLua(FieldEffectAssetCache.indexPath()))
   local assets = { effects = {} }
   for _, kind in ipairs({ "tall_grass", "very_tall_grass", "trainer_reveal" }) do
     assets.effects[kind] = assert(cache:loadLua(index.effects[kind].path))
   end
 
-  Assert.equal(Contract.fieldEffects.cacheFormat, "field-effect-cache-v16")
-  local imagePool = ImageAssetPool.new(cache)
+  -- The session image owner borrows the selected CPU pair: one worker and one
+  -- decoded budget for the test lifetime, released after the pool.
+  local imagePoolRuntime = SelectedAssetRuntimeFixture.new(cache, scope)
+  local imagePool =
+    ImageAssetPool.new(cache, { queue = imagePoolRuntime.preparationQueue, decoded = imagePoolRuntime.decoded })
   scope:own({
     release = function()
       imagePool:dispose()
@@ -132,9 +135,13 @@ local function loadEffectAssets(cache)
 end
 
 local function composedEffects(scope, versionId)
-  local cache = CacheFs.forVersion(versionId)
+  local cache = GeneratedCacheFixture.reader(versionId)
   local assets = loadEffectAssets(cache)
-  local imagePool = ImageAssetPool.new(cache)
+  -- The session image owner borrows the selected CPU pair: one worker and one
+  -- decoded budget for the test lifetime, released after the pool.
+  local imagePoolRuntime = SelectedAssetRuntimeFixture.new(cache, scope)
+  local imagePool =
+    ImageAssetPool.new(cache, { queue = imagePoolRuntime.preparationQueue, decoded = imagePoolRuntime.decoded })
   scope:own({
     release = function()
       imagePool:dispose()
@@ -159,7 +166,7 @@ end
 local function readyVersions()
   local versions = {}
   for _, versionId in ipairs(GameVersion.ORDER) do
-    if RomImporter.isReady(versionId) then
+    if RomImporter.isReady(versionId) and GeneratedCacheFixture.isPrepared(versionId) then
       versions[#versions + 1] = versionId
     end
   end
@@ -170,7 +177,7 @@ local T = GraphicsSmoke.suite({
   ["generated grass changes material and remains drawable at its held frame"] = function(scope)
     local versions = 0
     for _, versionId in ipairs(GameVersion.ORDER) do
-      if RomImporter.isReady(versionId) then
+      if RomImporter.isReady(versionId) and GeneratedCacheFixture.isPrepared(versionId) then
         versions = versions + 1
         runVersion(scope, versionId)
       end

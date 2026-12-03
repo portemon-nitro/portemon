@@ -14,6 +14,8 @@
 -- semantic controls.
 
 local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
+local NamingScreenLayout = require("libs.hgss.src.ui.NamingScreenLayout")
+local NativeDisplay = require("libs.ui.src.NativeDisplay")
 local BattleBagPockets = require("game.hgss.src.battle.BattleBagPockets")
 local BattleChildText = require("game.hgss.src.battle.BattleChildText")
 local BattlePartyPages = require("game.hgss.src.battle.BattlePartyPages")
@@ -52,7 +54,6 @@ local TWO_OPTION_OUTER = { x = 0, y = 100, width = 256, height = 92 }
 local TWO_OPTION_QUESTION_LINES = 2
 local TWO_OPTION_ROW_HEIGHT = 20
 local COMMAND_IDS = { "fight", "bag", "pokemon", "run" }
-local COMMAND_LABELS = { fight = "FIGHT", bag = "BAG", pokemon = "POKEMON", run = "RUN" }
 local COMMAND_CELL_WIDTH = 64
 local COMMAND_CELL_HEIGHT = 20
 local MOVE_GRID_X = 8
@@ -118,17 +119,47 @@ local function contentOf(outer)
   }
 end
 
+---@param enabledCount integer admitted enabled target rows behind the dock
+---@return table<string, unknown> plan-resolved target dock outer allocation
+local function targetDockOuter(enabledCount)
+  -- The two-row body is fixed: each extra enabled row extends the dock
+  -- upward one 16px line, so Back stays on its established line and every
+  -- legal target keeps its own hit row inside the 192-line surface.
+  local extraRows = math.max(0, enabledCount - 2)
+  return {
+    x = TARGET_OUTER.x,
+    y = TARGET_OUTER.y - extraRows * TARGET_ROW_HEIGHT,
+    width = TARGET_OUTER.width,
+    height = TARGET_OUTER.height + extraRows * TARGET_ROW_HEIGHT,
+  }
+end
+
+---@param enabledCount integer admitted enabled target rows behind the dock
+---@return integer plan-resolved first target row origin
+local function targetFirstY(enabledCount)
+  return TARGET_FIRST_Y - math.max(0, enabledCount - 2) * TARGET_ROW_HEIGHT
+end
+
 ---@param rows table<integer, table<string, unknown>> target rows under layout
 ---@return table<integer, table<string, unknown>> positioned target rows with a Back row beneath
 local function dockRows(rows)
+  local firstY = targetFirstY(#rows)
   local out = {}
   for index, row in ipairs(rows) do
     out[#out + 1] = {
       id = row.id,
       name = row.name,
       level = row.level,
+      gender = row.gender,
+      iconKey = row.iconKey,
+      iconFrameIndex = row.iconFrameIndex,
+      position = row.position,
+      combatant = row.combatant,
+      side = row.side,
+      sideType = row.sideType,
+      tag = row.tag,
       x = TARGET_ROW_X,
-      y = TARGET_FIRST_Y + (index - 1) * TARGET_ROW_HEIGHT,
+      y = firstY + (index - 1) * TARGET_ROW_HEIGHT,
       width = TARGET_ROW_WIDTH,
       height = TARGET_ROW_HEIGHT,
     }
@@ -136,23 +167,57 @@ local function dockRows(rows)
   out[#out + 1] = {
     id = "cancel",
     x = TARGET_ROW_X,
-    y = TARGET_FIRST_Y + #rows * TARGET_ROW_HEIGHT,
+    y = firstY + #rows * TARGET_ROW_HEIGHT,
     width = TARGET_ROW_WIDTH,
     height = TARGET_ROW_HEIGHT,
   }
   return out
 end
 
+-- Concise side/slot identity for same-label battlers: the side letter
+-- with the ordinal of the candidate's native position within its side.
+-- Ordinals count every admitted candidate on the side, never the
+-- filtered row index, so a disabled neighbor never renumbers a survivor.
+---@param candidates table<integer, table<string, unknown>> admitted candidates in snapshot order
+---@param candidate table<string, unknown> enabled candidate under tagging
+---@return string? stable side/slot tag, nil without side and position identity
+local function slotTag(candidates, candidate)
+  if type(candidate.side) ~= "number" or type(candidate.position) ~= "number" then
+    return nil
+  end
+  local ordinal = 1
+  for _, other in ipairs(candidates) do
+    if
+      type(other) == "table"
+      and other ~= candidate
+      and other.side == candidate.side
+      and type(other.position) == "number"
+      and other.position < candidate.position
+    then
+      ordinal = ordinal + 1
+    end
+  end
+  return (candidate.side == 1 and "A" or "F") .. tostring(ordinal)
+end
+
 ---@param view table<string, unknown> internal semantic snapshot under resolution
 ---@return table<integer, table<string, unknown>> admitted target rows with a Back row beneath
 local function targetRows(view)
+  -- The internal snapshot carries the admitted records as
+  -- targetCandidates; the detached public view carries those same
+  -- records as targets. The compact plan resolves from either published
+  -- shape so a detached translation names the same controls the screen
+  -- consumes, with the internal snapshot winning when both exist.
   local candidates = view.targetCandidates --[[@as table<integer, table<string, unknown>>?]]
+  if type(candidates) ~= "table" then
+    candidates = view.targets --[[@as table<integer, table<string, unknown>>?]]
+  end
   if type(candidates) == "table" then
-    -- Projected candidate order owns the rows: the kernel's admitted foe
-    -- positions map to hit regions in exactly this order.
+    -- Projected candidate order owns the rows: every enabled candidate
+    -- resolves in exactly this order, never truncated to a fixed count.
     local rows = {}
     for _, candidate in ipairs(candidates) do
-      if type(candidate) == "table" and candidate.enabled == true and type(candidate.id) == "string" and #rows < 2 then
+      if type(candidate) == "table" and candidate.enabled == true and type(candidate.id) == "string" then
         rows[#rows + 1] = {
           id = candidate.id,
           name = candidate.name,
@@ -160,6 +225,11 @@ local function targetRows(view)
           gender = candidate.gender,
           iconKey = candidate.iconKey,
           iconFrameIndex = candidate.iconFrameIndex,
+          position = candidate.position,
+          combatant = candidate.combatant,
+          side = candidate.side,
+          sideType = candidate.sideType,
+          tag = slotTag(candidates, candidate),
         }
       end
     end
@@ -189,6 +259,8 @@ local function scopeFor(mode, view)
     -- The held Shift offer and the wild replacement offer answer through
     -- the source two-option identities instead of the command menu, with
     -- the compact dock adapting those cells to one surface.
+    return "two-option"
+  elseif mode == "outcome" and type(view) == "table" and view.completionQuestion == true then
     return "two-option"
   end
   return "command"
@@ -641,9 +713,17 @@ end
 ---@return table<string, unknown> canonical compact plan content
 function BattleCompactInterface.contentFor(view)
   local mode = view.mode
+  -- The target plan resolves once: draw, hit mapping, and the dock
+  -- frame all consume these same rows, never a recalculated subset.
+  local targetPlanRows = nil
+  if mode == "target" then
+    targetPlanRows = targetRows(view)
+  end
   local dock = NARRATION_OUTER
-  if mode == "moves" or mode == "target" then
+  if mode == "moves" then
     dock = MOVE_DOCK
+  elseif mode == "target" then
+    dock = targetDockOuter(#targetPlanRows - 1)
   elseif mode == "command" then
     dock = { x = 0, y = 136, width = 256, height = 56 }
   end
@@ -676,7 +756,11 @@ function BattleCompactInterface.contentFor(view)
     childPlan = childContent(view.childView --[[@as table<string, unknown>]])
   end
   local twoOptionDock = nil
-  if mode == "shift" or mode == "use-next" then
+  if
+    mode == "shift"
+    or mode == "use-next"
+    or (mode == "outcome" and type(view) == "table" and view.completionQuestion == true)
+  then
     local content = contentOf(TWO_OPTION_OUTER)
     local questionHeight = TWO_OPTION_QUESTION_LINES * 16
     local rows = {}
@@ -728,8 +812,8 @@ function BattleCompactInterface.contentFor(view)
     moveSlots = moveSlots,
     moveLabels = moveLabels,
     child = childPlan,
-    targetBox = contentOf(TARGET_OUTER),
-    targetRows = targetRows(view),
+    targetBox = contentOf(mode == "target" and dock or TARGET_OUTER),
+    targetRows = targetPlanRows or targetRows(view),
     narration = {
       content = contentOf(NARRATION_OUTER),
       origin = { x = NARRATION_ORIGIN.x, y = NARRATION_ORIGIN.y },
@@ -836,10 +920,34 @@ end
 
 ---@param content table<string, unknown> canonical compact plan content
 ---@param mode string controller mode under mapping
+---@param view table<string, unknown> internal semantic snapshot carrying the mode scope
 ---@return table<integer, table<string, unknown>>? active hit regions with their scopes
-local function regionsFor(content, mode)
+local function regionsFor(content, mode, view)
   if mode == "child" then
     return childRegions(content.child --[[@as table<string, unknown>?]])
+  end
+  if mode == "outcome" and type(view) == "table" and view.completionQuestion == true then
+    -- The capture-nickname Yes/No question answers its adapted dock rows
+    -- directly through the two-option scope while the outcome narration
+    -- holds the question text.
+    local dock = content.twoOption --[[@as table<string, unknown>?]]
+    if type(dock) ~= "table" then
+      return nil
+    end
+    local regions = {}
+    for _, row in
+      ipairs(dock.rows --[[@as table<integer, table<string, unknown>> ]])
+    do
+      regions[#regions + 1] = {
+        id = row.id,
+        x = row.x,
+        y = row.y,
+        width = row.width,
+        height = row.height,
+        scope = "two-option",
+      }
+    end
+    return regions
   end
   if mode == "narration" or mode == "outcome" then
     return { { id = "dialogue", x = 0, y = 0, width = 256, height = 192, scope = mode } }
@@ -947,13 +1055,73 @@ function BattleCompactInterface.mapInput(event, view, plan)
     if nativeChild then
       regions = { { id = "native", x = 0, y = 0, width = 256, height = 192, scope = "child" } }
     else
-      regions = regionsFor(content, view.mode --[[@as string]])
+      regions = regionsFor(content, view.mode --[[@as string]], view)
     end
   else
-    regions = regionsFor(content, view.mode --[[@as string]])
+    regions = regionsFor(content, view.mode --[[@as string]], view)
   end
   if eventType == "pointer_cancel" then
     return { type = kinds.pointer_cancel, pointerId = event.pointerId }
+  end
+  -- The open naming lane owns its semantic edges ahead of the battle
+  -- handlers: text, keyboard cells/controls, and the shared keys travel
+  -- to the native controller instead of the dialogue tap. Pointer taps
+  -- resolve through the published canonical naming layout, falling back
+  -- to the freshly computed canonical layout on headless/pre-chrome
+  -- paths where the snapshot carries no layout.
+  local childView = view.childView --[[@as table<string, unknown>?]]
+  if
+    view.mode == "outcome"
+    and type(childView) == "table"
+    and childView.kind == "naming"
+    and view.completionQuestion ~= true
+  then
+    if eventType == "pointer_down" and event.outside ~= true then
+      local naming = view.namingScreen --[[@as table<string, unknown>?]]
+      local layout = type(naming) == "table" and naming.layout or nil
+      if type(layout) ~= "table" then
+        layout =
+          NamingScreenLayout.compute({ x = 0, y = 0, width = NativeDisplay.WIDTH, height = NativeDisplay.HEIGHT })
+      end
+      if type(layout) == "table" then
+        local x, y = event.x, event.y
+        if type(x) == "number" and type(y) == "number" then
+          for _, id in ipairs({ "upper", "lower", "symbols", "back", "ok" }) do
+            local control = layout.controls ~= nil and layout.controls[id] or nil
+            if control ~= nil and NamingScreenLayout.contains(control, x, y) then
+              return { type = "name_control", id = id }
+            end
+          end
+          for row = 1, 6 do
+            for column = 1, 13 do
+              local cell = layout.cells ~= nil and layout.cells[row] ~= nil and layout.cells[row][column] or nil
+              if cell ~= nil and NamingScreenLayout.contains(cell, x, y) then
+                return { type = "name_cell", row = row, column = column }
+              end
+            end
+          end
+        end
+        return nil
+      end
+    end
+    if
+      eventType == "confirm"
+      or eventType == "cancel"
+      or eventType == "navigate"
+      or eventType == "text"
+      or eventType == "name_cell"
+      or eventType == "name_control"
+    then
+      return {
+        type = eventType,
+        text = event.text,
+        row = event.row,
+        column = event.column,
+        id = event.id,
+        direction = event.direction,
+        pointerId = event.pointerId,
+      }
+    end
   end
   if regions == nil then
     return nil
@@ -968,7 +1136,7 @@ function BattleCompactInterface.mapInput(event, view, plan)
     return { type = gesture, control = control, pointerId = event.pointerId, x = event.x, y = event.y }
   end
   if eventType == "confirm" or eventType == "cancel" then
-    return { type = eventType }
+    return { type = eventType, source = event.source }
   end
   if eventType == "navigate" then
     return { type = "navigate", direction = event.direction, pointerId = event.pointerId }
@@ -1064,14 +1232,6 @@ end
 ---@return string[] wrapped lines fitting the prompt panel
 local function wrapPrompt(text, message, maxWidth, maxLines)
   local lines = {}
-  local words = {}
-  for word in tostring(message):gmatch("%S+") do
-    words[#words + 1] = word
-  end
-  if #words == 0 then
-    return lines
-  end
-  local current = ""
   local function widthOf(candidate)
     if type(text.measure) ~= "function" then
       return #candidate * 8
@@ -1082,41 +1242,37 @@ local function wrapPrompt(text, message, maxWidth, maxLines)
     end
     return #candidate * 8
   end
-  for _, word in ipairs(words) do
-    local candidate = current == "" and word or (current .. " " .. word)
-    if widthOf(candidate) <= maxWidth or current == "" then
-      current = candidate
-    else
-      lines[#lines + 1] = current
+  -- Staged wording keeps its explicit line breaks: each paragraph
+  -- wraps on its own so a source page break never glues two pages
+  -- onto one overflowing line. The panel cap still applies overall.
+  for paragraph in (tostring(message) .. "\n"):gmatch("([^\n]*)\n") do
+    local words = {}
+    for word in paragraph:gmatch("%S+") do
+      words[#words + 1] = word
+    end
+    if #words > 0 then
+      local current = ""
+      for _, word in ipairs(words) do
+        local candidate = current == "" and word or (current .. " " .. word)
+        if widthOf(candidate) <= maxWidth or current == "" then
+          current = candidate
+        else
+          lines[#lines + 1] = current
+          if #lines >= maxLines then
+            return lines
+          end
+          current = word
+        end
+      end
+      if current ~= "" and #lines < maxLines then
+        lines[#lines + 1] = current
+      end
       if #lines >= maxLines then
         return lines
       end
-      current = word
     end
-  end
-  if current ~= "" and #lines < maxLines then
-    lines[#lines + 1] = current
   end
   return lines
-end
-
----@param view table<string, unknown> internal semantic snapshot under drawing
----@param id string command identity under drawing
----@return string label wording for one command
-local function commandLabel(view, id)
-  if type(view.commands) == "table" then
-    for _, command in ipairs(view.commands) do
-      if type(command) == "table" and command.id == id then
-        if type(command.label) == "string" and command.label ~= "" then
-          return command.label
-        end
-        if type(command.name) == "string" and command.name ~= "" then
-          return command.name
-        end
-      end
-    end
-  end
-  return COMMAND_LABELS[id] or id
 end
 
 ---@param graphics table<string, unknown> injected host graphics
@@ -1125,6 +1281,37 @@ end
 local function fillBox(graphics, background, box)
   graphics.setColor(background[1], background[2], background[3], background[4] or 1)
   graphics.rectangle("fill", box.x, box.y, box.width, box.height)
+end
+
+-- Draws the lesson finger over a compact control label: the adapted docks
+-- keep the retail bob and press pose around the label instead of the
+-- native sprite spot (battle_input.c BattleInput_CatchingTutorialCB_*).
+---@param resources table<string, unknown> borrowed application collaborators
+---@param view table<string, unknown> internal semantic snapshot under drawing
+---@param id string control identity whose label is drawn
+---@param x number label origin
+---@param y number label origin
+local function drawLabelFinger(resources, view, id, x, y)
+  local finger = view.tutorialFinger
+  if type(finger) ~= "table" or finger.id ~= id then
+    return
+  end
+  local assets = assert(resources.assets, "the compact render borrows its finger art")
+  local fingerArt = assets:drawable("battle:finger")
+  if fingerArt == nil then
+    return
+  end
+  local width, height = 32, 32
+  if type(fingerArt.getDimensions) == "function" then
+    width, height = fingerArt:getDimensions()
+  end
+  local fingerX = x + 8 - math.floor(width / 2)
+  local fingerY = y + 8 + finger.dy - math.floor(height / 2)
+  if type(fingerArt.draw) == "function" then
+    fingerArt:draw(resources.graphics, fingerX, fingerY)
+  else
+    resources.graphics.draw(fingerArt, fingerX, fingerY)
+  end
 end
 
 ---@param resources table<string, unknown> borrowed application collaborators
@@ -1149,33 +1336,40 @@ local function drawCommandDock(resources, view, content)
   for index, line in ipairs(promptLines) do
     drawLabel(text, line, PROMPT_ORIGIN.x, promptY + (index - 1) * 16)
   end
+  -- Surface facts follow native slot order even when their identities
+  -- replace the ordinary command in that slot.
+  local commands = type(view.commands) == "table" and view.commands or nil
   for index, id in ipairs(COMMAND_IDS) do
-    local column = (index - 1) % 2
-    local row = math.floor((index - 1) / 2)
-    local label = commandLabel(view, id)
-    if view.selection == id then
-      label = CURSOR .. " " .. label
-    end
-    local x = COMMAND_OUTER.x + 16 + column * COMMAND_CELL_WIDTH
-    local y = COMMAND_OUTER.y + 10 + row * COMMAND_CELL_HEIGHT
-    if id == "fight" and type(view.commandIcon) == "table" then
-      local iconFacts = view.commandIcon --[[@as table<string, unknown>]]
-      local assets = assert(resources.assets, "the compact render borrows its icon assets")
-      local icon =
-        assets:drawable("battle:icon:" .. tostring(iconFacts.key) .. ":frame:" .. tostring(iconFacts.frameIndex or 1))
-      if icon ~= nil then
-        local draw = assert(icon.draw, "the party icon uses the shared palette-exact draw handle")
-        LogicalSurface.clip(
-          resources.graphics,
-          { x = x, y = y, width = COMMAND_CELL_WIDTH, height = COMMAND_CELL_HEIGHT },
-          function()
-            draw(icon, resources.graphics, x + 2, y + 2, 0, 0.5, 0.5)
-          end
-        )
-        x = x + 20
+    local command = commands ~= nil and commands[index] or nil
+    if type(command) == "table" then
+      local column = (index - 1) % 2
+      local row = math.floor((index - 1) / 2)
+      local label = assert(command.label, "offered command controls carry their source label")
+      if view.selection == command.id then
+        label = CURSOR .. " " .. label
       end
+      local x = COMMAND_OUTER.x + 16 + column * COMMAND_CELL_WIDTH
+      local y = COMMAND_OUTER.y + 10 + row * COMMAND_CELL_HEIGHT
+      if id == "fight" and type(view.commandIcon) == "table" then
+        local iconFacts = view.commandIcon --[[@as table<string, unknown>]]
+        local assets = assert(resources.assets, "the compact render borrows its icon assets")
+        local icon =
+          assets:drawable("battle:icon:" .. tostring(iconFacts.key) .. ":frame:" .. tostring(iconFacts.frameIndex or 1))
+        if icon ~= nil then
+          local draw = assert(icon.draw, "the party icon uses the shared palette-exact draw handle")
+          LogicalSurface.clip(
+            resources.graphics,
+            { x = x, y = y, width = COMMAND_CELL_WIDTH, height = COMMAND_CELL_HEIGHT },
+            function()
+              draw(icon, resources.graphics, x + 2, y + 2, 0, 0.5, 0.5)
+            end
+          )
+          x = x + 20
+        end
+      end
+      drawLabel(text, label, x, y)
+      drawLabelFinger(resources, view, id, x, y)
     end
-    drawLabel(text, label, x, y)
   end
   windows.drawApplicationFrame(content.prompt.content, frame)
   windows.drawApplicationFrame(content.commands.content, frame)
@@ -1275,12 +1469,10 @@ local function drawMoveDock(resources, view, content)
       if view.selection == "move:" .. tostring(slot) then
         label = fitText(text, CURSOR .. " " .. entry.name, MOVE_LABEL_WIDTH)
       end
-      drawLabel(
-        text,
-        label,
-        MOVE_GRID_X + 8 + column * MOVE_COLUMN_WIDTH,
-        MOVE_GRID_TOP + MOVE_NAME_DY + row * MOVE_ROW_HEIGHT
-      )
+      local labelX = MOVE_GRID_X + 8 + column * MOVE_COLUMN_WIDTH
+      local labelY = MOVE_GRID_TOP + MOVE_NAME_DY + row * MOVE_ROW_HEIGHT
+      drawLabel(text, label, labelX, labelY)
+      drawLabelFinger(resources, view, "move:" .. tostring(slot), labelX, labelY)
       local geometry = content.moveSlots[slot + 1]
       drawMoveTypeIcon(resources, entry, geometry.icon)
       drawLabel(
@@ -1309,12 +1501,16 @@ local function drawTargetDock(resources, view, content)
   local text = assert(resources.text, "the compact render borrows its text services")
   local windows = assert(resources.windows, "the compact render borrows its window services")
   local background = backgroundOf(resources)
-  fillBox(resources.graphics, background, TARGET_OUTER)
+  -- The dock frame, its fill, and every row come from the resolved
+  -- plan: the drawing never recalculates the fixed two-row constants.
+  local dockBox = assert(content.dock, "the compact target plan carries its dock")
+  local rows = assert(content.targetRows, "the compact target plan carries its rows")
+  fillBox(resources.graphics, background, dockBox)
   local acting = BattleViewRoster.actingName(view)
-  if acting ~= nil then
-    drawLabel(text, fitText(text, acting, TARGET_ROW_WIDTH), TARGET_ROW_X + 8, TARGET_FIRST_Y - 18)
+  if acting ~= nil and #rows > 0 then
+    drawLabel(text, fitText(text, acting, TARGET_ROW_WIDTH), TARGET_ROW_X + 8, rows[1].y - 18)
   end
-  for _, row in ipairs(content.targetRows) do
+  for _, row in ipairs(rows) do
     local label = "BACK"
     local labelX = row.x + 8
     if row.id ~= "cancel" then
@@ -1323,6 +1519,9 @@ local function drawTargetDock(resources, view, content)
       label = label .. marker
       if type(row.level) == "number" then
         label = label .. " Lv" .. tostring(row.level)
+      end
+      if type(row.tag) == "string" and row.tag ~= "" then
+        label = label .. " [" .. row.tag .. "]"
       end
       if type(row.iconKey) == "string" then
         local icon = assets:drawable("battle:icon:" .. row.iconKey .. ":frame:" .. tostring(row.iconFrameIndex or 1))
@@ -2400,9 +2599,39 @@ local function drawChildModal(resources, view, content, placement)
         end
       end
     end
+    -- The lesson finger and the d-pad cursor corners paint after the
+    -- rows at the end of this function: both are OBJ sprites above the
+    -- BG text, so painting them here would leave the row labels covering
+    -- the indicator they highlight.
+  end
+  drawLabel(text, fitText(text, tostring(childPlan.title or ""), 200), 12, 10)
+  if type(childView) == "table" then
+    if childView.kind == "bag" and type(childView.stock) == "number" then
+      drawLabel(text, "Stock: " .. tostring(childView.stock), 176, 10)
+    end
+  end
+  local rows = childPlan.rows --[[@as table<integer, table<string, unknown>>?]]
+  local focusId = type(childView) == "table" and childView.focusId or nil
+  if type(rows) == "table" then
+    local columns = childPlan.kind == "bag" and CHILD_BAG_ROW_COLUMNS or CHILD_ROW_COLUMNS
+    for index, row in ipairs(rows) do
+      if childPlan.kind == "learn" then
+        drawLearnRow(text, row, index, focusId == row.id)
+      else
+        drawTabularRow(text, row, index, focusId == row.id, columns)
+      end
+    end
+  end
+  drawChildFooter(text, childPlan, childView)
+  windows.drawApplicationFrame({ x = 8, y = 8, width = 240, height = 176 }, resources.frameKey)
+  if type(childView) == "table" and childView.kind == "bag" and childView.empty ~= true then
     -- The lesson finger centers on its per-page spot while the tutorial
-    -- auto-plays (battle_bag_menu.c UpdateTutorialFinger). Missing
-    -- staged art keeps the page under the existing pending path.
+    -- auto-plays (battle_bag_menu.c UpdateTutorialFinger). It paints
+    -- after every row label and the application frame like the retail
+    -- OBJ sprite above the BG text, never under them. Missing staged
+    -- art keeps the page under the existing pending path.
+    local assets = assert(resources.assets, "the compact bag borrows its asset holder")
+    local bagPage = type(childView.bagPage) == "string" and childView.bagPage or "item_list"
     local finger = BattleBagPockets.fingerDraw(childView.native)
     if finger ~= nil then
       local fingerArt = assets:drawable(finger.key)
@@ -2446,26 +2675,6 @@ local function drawChildModal(resources, view, content, placement)
       end
     end
   end
-  drawLabel(text, fitText(text, tostring(childPlan.title or ""), 200), 12, 10)
-  if type(childView) == "table" then
-    if childView.kind == "bag" and type(childView.stock) == "number" then
-      drawLabel(text, "Stock: " .. tostring(childView.stock), 176, 10)
-    end
-  end
-  local rows = childPlan.rows --[[@as table<integer, table<string, unknown>>?]]
-  local focusId = type(childView) == "table" and childView.focusId or nil
-  if type(rows) == "table" then
-    local columns = childPlan.kind == "bag" and CHILD_BAG_ROW_COLUMNS or CHILD_ROW_COLUMNS
-    for index, row in ipairs(rows) do
-      if childPlan.kind == "learn" then
-        drawLearnRow(text, row, index, focusId == row.id)
-      else
-        drawTabularRow(text, row, index, focusId == row.id, columns)
-      end
-    end
-  end
-  drawChildFooter(text, childPlan, childView)
-  windows.drawApplicationFrame({ x = 8, y = 8, width = 240, height = 176 }, resources.frameKey)
 end
 
 -- Draws the resolved compact plan inside its placement: the source scene
@@ -2483,6 +2692,40 @@ function BattleCompactInterface.render(resources, view, plan)
   local placement = assert(pane.placement, "the compact pane carries its placement")
   local BattleRenderer = require("game.hgss.src.battle.BattleRenderer")
   LogicalSurface.draw(graphics, placement, function()
+    -- The capture nickname lane takes the compact pane fullscreen with
+    -- the real naming screen when the snapshot and renderer travel;
+    -- headless and pre-chrome paths keep the legacy naming dock instead
+    -- of falling through to narration.
+    local naming = view.namingScreen --[[@as table<string, unknown>?]]
+    local namingRenderer = resources.namingRenderer --[[@as table<string, unknown>?]]
+    if
+      view.mode == "outcome"
+      and type(view.childView) == "table"
+      and view.childView.kind == "naming"
+      and view.completionQuestion ~= true
+    then
+      if
+        type(naming) == "table"
+        and type(naming.snapshot) == "table"
+        and type(naming.layout) == "table"
+        and type(namingRenderer) == "table"
+        and type(namingRenderer.draw) == "function"
+      then
+        local ok, err = pcall(namingRenderer.draw, namingRenderer, naming.snapshot, naming.layout)
+        if not ok then
+          error("capture naming draw failed: " .. tostring(err), 0)
+        end
+      else
+        local function drawNamingDock()
+          BattleRenderer.drawNamingLane(resources, view.childView --[[@as table<string, unknown>]])
+        end
+        BattleRenderer.drawCompactDock(resources, view, {
+          draw = drawNamingDock,
+          rect = { x = 0, y = 0, width = 256, height = 192 },
+        })
+      end
+      return
+    end
     if view.mode == "child" and type(content.child) == "table" and type(view.childView) == "table" then
       -- Child modals compose through the sub engine fullscreen: the
       -- modal content owns every role it paints, never a post-composed
@@ -2530,9 +2773,13 @@ function BattleCompactInterface.render(resources, view, plan)
       end
       subDock = {
         draw = drawTargetSubDock,
-        rect = { x = 0, y = 120, width = 256, height = 72 },
+        rect = copyRect(content.dock),
       }
-    elseif mode == "shift" or mode == "use-next" then
+    elseif
+      mode == "shift"
+      or mode == "use-next"
+      or (mode == "outcome" and type(view) == "table" and view.completionQuestion == true)
+    then
       local function drawTwoOptionSubDock()
         drawTwoOptionDock(resources, view, content)
       end

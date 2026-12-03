@@ -170,6 +170,7 @@ local function context(overrides)
   local base = {
     badges = BadgeSets.all(),
     unionOrColosseum = false,
+    bikeAllowed = true,
     mapSymbol = "test-map",
     mapId = 61,
     avatarMode = "walking",
@@ -186,6 +187,9 @@ local function context(overrides)
     facingWhirlpool = false,
     climbTile = false,
     headbuttTree = false,
+    fishingWater = false,
+    bikeHostileGround = false,
+    bikeLocked = false,
     alphFlashSpot = false,
     alphEscapeRopeSpot = false,
     fieldUse = {
@@ -197,6 +201,7 @@ local function context(overrides)
       icePathB2F = false,
       cave = true,
       unionOrColosseum = false,
+      bikeAllowed = true,
     },
   }
   for key, value in pairs(overrides or {}) do
@@ -238,6 +243,15 @@ local function ports(manager, eventState, map, overrides)
       end,
       facing = function(self)
         return self.facingValue
+      end,
+      avatarMode = function()
+        return "walking"
+      end,
+      renderPositionInto = function(self, out)
+        out.x = self.positionValue.fieldX
+        out.y = self.positionValue.worldY
+        out.z = self.positionValue.fieldZ
+        return out
       end,
       beginScriptedAction = function(self, action)
         self.began = self.began or {}

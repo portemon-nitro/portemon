@@ -14,10 +14,12 @@ local ArtifactBattleJobs = require("romdump.src.build.ArtifactBattleJobs")
 ---@class ArtifactJobs.Job
 ---@field kind string
 ---@field key string
+---@field versionId string|nil explicit version identity when the caller carries it
 ---@field generationId string
 ---@field epoch integer
 ---@field stageName string
 ---@field producerFingerprint string|nil
+---@field artifactFacts ArtifactState|nil committed dependency facts for this job
 ---@field payload table<string, unknown>|nil scalar selectors for the worker
 
 ---@class ArtifactJobs.Plans
@@ -36,8 +38,6 @@ local ArtifactBattleJobs = require("romdump.src.build.ArtifactBattleJobs")
 ---@field world table<string, unknown>|nil WorldManifest.compileCatalog bundle
 
 local ArtifactJobs = {}
-
-ArtifactJobs.MILESTONE_SCHEMA = "g4-cache-milestone-v1"
 
 local PRIORITY = {
   required = 0,
@@ -64,6 +64,7 @@ local PARTY_AUDIO_SEQUENCES = {
 ---@class ArtifactJobs.ReadinessCheck
 ---@field cacheFs table<string, unknown>
 ---@field generationId string
+---@field facts ArtifactState
 ---@field key string
 ---@field plans ArtifactJobs.Plans
 ---@field marker string retained receipt marker
@@ -103,7 +104,7 @@ end
 ---@param key string
 ---@return string
 function ArtifactJobs.jobKey(kind, key)
-  ArtifactState.path(kind, key)
+  ArtifactState.validateKey(kind, key)
   return kind .. ":" .. key
 end
 
@@ -231,10 +232,11 @@ function ArtifactJobs.startupTitleJobs()
 end
 
 -- The optional startup audio closure: the title theme, the menu select
--- effect and the edition legendary cry bank behind the adopted sound
--- index. Before adoption the roster names only its owners and reports
--- incomplete; after adoption it resolves the exact bank closures from
--- the adopted symbols, deduplicated. Bank ids are never spelled here.
+-- effect, the edition legendary cry bank, and the cry note-template
+-- sequence's own bank behind the adopted sound index. Before adoption the
+-- roster names only its owners and reports incomplete; after adoption it
+-- resolves the exact bank closures from the adopted symbols, deduplicated.
+-- Bank ids are never spelled here.
 ---@param audioPlan table<string, unknown>|nil adopted normalized audio membership
 ---@return { kind: string, key: string }[] roster
 ---@return boolean complete true once source audio membership resolved the bank closures
@@ -277,6 +279,16 @@ function ArtifactJobs.startupAudioJobs(audioPlan)
   local crySpeciesId = versionId == "heartgold" and 250 or versionId == "soulsilver" and 249 or nil
   assert(crySpeciesId ~= nil, "startup audio index has an unsupported edition")
   addBank(crySpeciesId, "legendary cry")
+  -- The title skip replays the standard cry sequence (the numeric CryPlayer
+  -- reference, resolved here through the adopted index like every other
+  -- startup reference), which lives in its own bank closure apart from the
+  -- species bank above; without that bank the first skip fails on a fresh
+  -- cache even though the milestone already went ready.
+  local crySequence = index.sequences[2]
+  if type(crySequence) ~= "table" then
+    error("startup audio has no adopted cry sequence", 0)
+  end
+  addBank(crySequence.bankId, "legendary cry sequence")
   table.sort(bankIds)
   for _, bankId in ipairs(bankIds) do
     jobs[#jobs + 1] = { kind = "audio-bank", key = tostring(bankId) }
@@ -313,9 +325,11 @@ local FIELD_RUNTIME_JOBS = {
   "field-emotes:global",
   "field-ui:global",
   "field-entry:global",
+  "field-move-cut-in-banner:global",
   "field-font:global",
   "actors:global",
   "mon-catalog:global",
+  "pokemon-care:global",
   "mon-layout:global",
   "items:global",
   "follower-interactions:global",
@@ -331,6 +345,7 @@ local FIELD_RUNTIME_JOBS = {
   "pokedex-data:global",
   "easy-chat-data:global",
   "mart:global",
+  "bank:global",
   "summary:global",
   "spawns:global",
   "starter-choice:global",
@@ -368,7 +383,7 @@ end
 ---@return { kind: string, key: string }[] currently known prerequisites
 ---@return boolean complete true once planning prerequisites are adopted and the list is final
 function ArtifactJobs.dependencies(kind, key, plans)
-  ArtifactState.path(kind, key)
+  ArtifactState.validateKey(kind, key)
   assert(type(plans) == "table", "dependency edges require the session plans")
   -- False until the planning prerequisites behind the resolved list are
   -- satisfied and adopted. Callers may record and wake from incomplete
@@ -456,7 +471,7 @@ local function scriptSessionFor(context, generationKey, producerFingerprint)
   return plan, session
 end
 
----@param compile fun(): table<string, unknown>?, unknown
+---@param compile fun(): (table<string, unknown>?, unknown?)
 ---@param label string
 ---@return table<string, unknown>
 local function compileOrRaise(compile, label)
@@ -493,7 +508,7 @@ local function executeCellIndex(artifact, context, producer)
   end, "cell index")
   artifact:addOwnedRoot(FieldCellCache.indexPath())
   artifact:addOwnedRoot(FieldCellCache.indexMarkerPath())
-  local stage = artifact:stageFs()
+  local stage = artifact
   FieldCellCacheWriter.stageIndex(stage, bundle.index)
   stage:write(FieldCellCache.indexMarkerPath(), assert(bundle.indexMarker, "cell index carries no marker"))
   return bundle.indexMarker
@@ -547,6 +562,16 @@ local function executeFieldWeather(artifact, context)
     return Compiler.compile(romFs)
   end, "field weather")
   return Writer.stage(artifact, bundle)
+end
+
+local function executeEnding(artifact, context)
+  local EndingAssetCompiler = require("romdump.src.digest.ending.EndingAssetCompiler")
+  local EndingCacheWriter = require("romdump.src.digest.ending.EndingCacheWriter")
+  local romFs = assert(context.romFs, "ending jobs require a source reader")
+  local bundle = compileOrRaise(function()
+    return EndingAssetCompiler.compile(romFs)
+  end, "League ending")
+  return EndingCacheWriter.stage(artifact, bundle)
 end
 
 local function executeFieldEffects(artifact, context)
@@ -962,6 +987,53 @@ local function executeSummary(artifact, context)
   return SummaryCacheWriter.stage(artifact, bundle)
 end
 
+-- The care family stages the source breeding tables as one semantic catalog
+-- (the PMS egg-species table and the personal egg-move list with the source
+-- incense pairs) beside the hatch application's own generated presentation
+-- (its art, particle resources, and message lines). Both payloads resolve
+-- through the shared producer catalogs, so the job carries no compiled-mon
+-- prerequisite.
+---@param artifact table<string, unknown>
+---@param context table<string, unknown>
+---@return string compiler marker for the receipt
+local function executePokemonCare(artifact, context)
+  local Hashing = require("romdump.src.digest.Hashing")
+  local PokemonCareAssetCompiler = require("romdump.src.digest.ui.PokemonCareAssetCompiler")
+  local PokemonCareCache = require("libs.assets.src.PokemonCareCache")
+  local PokemonCareCacheWriter = require("romdump.src.digest.ui.PokemonCareCacheWriter")
+  local PokemonCareCatalogCompiler = require("romdump.src.digest.mons.PokemonCareCatalogCompiler")
+  local romFs = assert(context.romFs, "care jobs require a source reader")
+  local catalog = compileOrRaise(function()
+    return PokemonCareCatalogCompiler.compile(romFs)
+  end, "care catalog")
+  local hatch = compileOrRaise(function()
+    return PokemonCareAssetCompiler.compileHatch(romFs)
+  end, "care hatch presentation")
+  local trade = compileOrRaise(function()
+    return PokemonCareAssetCompiler.compileTrade(romFs)
+  end, "care trade presentation")
+  local reminder = compileOrRaise(function()
+    return PokemonCareAssetCompiler.compileReminder(romFs)
+  end, "care reminder presentation")
+  local marker = PokemonCareCache.marker(
+    romFs:metadata().sha1,
+    Hashing.hashLua({
+      catalog = catalog,
+      hatch = hatch.manifest,
+      trade = trade.manifest,
+      reminder = reminder.manifest,
+    })
+  )
+  return PokemonCareCacheWriter.stage(artifact, catalog, hatch, trade, reminder, marker)
+end
+
+---@param check ArtifactJobs.ReadinessCheck
+---@return boolean
+local function validatePokemonCare(check)
+  local PokemonCareCache = require("libs.assets.src.PokemonCareCache")
+  return PokemonCareCache.isReady(check.cacheFs, check.marker)
+end
+
 local function executeSpawnDestinations(artifact, context)
   local FieldMapDataCompiler = require("romdump.src.digest.field.FieldMapDataCompiler")
   local FieldMapDataCacheWriter = require("romdump.src.digest.field.FieldMapDataCacheWriter")
@@ -987,19 +1059,21 @@ local function executeMessageSummary(artifact, context)
   local FieldMessageCompiler = require("romdump.src.digest.ui.FieldMessageCompiler")
   local FieldMessageCacheWriter = require("romdump.src.digest.ui.FieldMessageCacheWriter")
   local romFs = assert(context.romFs, "message summary jobs require a source reader")
-  local cacheFs = assert(context.cacheFs, "message summary jobs require a cache filesystem")
   local index = {
     schema = FieldMessageCache.INDEX_SCHEMA,
     version = romFs:version(),
     bankIds = FieldMessageCompiler.requiredBankIds(),
   }
+  -- Every bank's own committed fact carries the marker binding its source
+  -- identity; the summary joins those facts instead of a second payload-side
+  -- marker.
   local bankMarkers = {}
   for _, bankId in ipairs(index.bankIds) do
-    local marker = cacheFs:read(FieldMessageCache.bankMarkerPath(bankId))
-    if type(marker) ~= "string" or marker == "" then
-      error("message summary misses the staged bank " .. tostring(bankId), 0)
+    local bankFact = artifact:dependencyFact("message-bank", tostring(bankId))
+    if bankFact == nil then
+      error("message summary misses the committed bank " .. tostring(bankId), 0)
     end
-    bankMarkers[bankId] = marker
+    bankMarkers[bankId] = bankFact.marker
   end
   return FieldMessageCacheWriter.stageSummary(artifact, index, bankMarkers)
 end
@@ -1097,7 +1171,23 @@ local function executeAudioSummary(artifact, context, job)
   local AudioCacheWriter = require("romdump.src.digest.audio.AudioCacheWriter")
   local source = generationAudioSource(context, job, "audio summary jobs")
   local audioPlan = assert(source.audioPlan, "audio summary jobs require the published audio membership")
-  return AudioCacheWriter.stageSummary(artifact, audioPlan)
+  ---@cast audioPlan table<string, unknown>
+  -- The committed fact of each independent job is its sole completion
+  -- proof, so the summary publishes only once the catalog and every planned
+  -- closure are committed. The catalog fact marker already binds the adopted
+  -- source identity and runtime index, so the summary hashes it instead of
+  -- serializing the index again. No payload is read back here.
+  local catalogFact = artifact:dependencyFact("audio-catalog", "global")
+  if catalogFact == nil then
+    error("audio summary is missing the committed catalog fact", 0)
+  end
+  for _, bankPlan in ipairs(assert(audioPlan.bankPlans, "audio summary jobs require the published bank closures")) do
+    ---@cast bankPlan table<string, unknown>
+    if artifact:dependencyFact("audio-bank", tostring(bankPlan.bankId)) == nil then
+      error("audio summary is missing the committed fact for bank " .. tostring(bankPlan.bankId), 0)
+    end
+  end
+  return AudioCacheWriter.stageSummary(artifact, audioPlan, catalogFact.marker)
 end
 
 local function executeScriptMember(artifact, context, memberId, generationKey, producer)
@@ -1198,27 +1288,33 @@ local function dispatchExecute(artifact, job, context)
   return descriptorFor(job.kind).execute(artifact, context, job)
 end
 
+-- Generated rasters are encoded on their owning compiler worker, so a
+-- completed artifact can seal immediately.
+local function settleArtifact(artifact, marker)
+  return { status = "prepared", sealed = artifact:finishSuccess({ marker = marker }) }
+end
+
 ---@param job ArtifactJobs.Job
 ---@param context table<string, unknown>
----@return { stageName: string, result: table<string, unknown> }
+---@return table<string, unknown> worker result carrying the sealed output
 function ArtifactJobs.execute(job, context)
   assert(type(job) == "table", "worker job must be a table")
   assert(type(job.kind) == "string" and job.kind ~= "", "worker job kind is required")
   assert(type(job.key) == "string" and job.key ~= "", "worker job key is required")
-  ArtifactState.path(job.kind, job.key)
+  ArtifactState.validateKey(job.kind, job.key)
   assert(context and context.romFs and context.cacheFs, "worker context is incomplete")
-  assert(type(job.stageName) == "string", "worker job stage name is required")
   assert(type(job.generationId) == "string" and job.generationId ~= "", "worker job generation is required")
   assert(type(job.epoch) == "number" and job.epoch % 1 == 0, "worker job epoch must be an integer")
+  assert(type(job.artifactFacts) == "table", "worker job requires its committed dependency facts")
   local PreparedArtifact = require("romdump.src.build.PreparedArtifact")
   local artifact = PreparedArtifact.new({
     cacheFs = context.cacheFs,
+    facts = job.artifactFacts,
     generationId = job.generationId,
     epoch = job.epoch,
     kind = job.kind,
     key = job.key,
     jobKey = job.kind .. ":" .. job.key,
-    stageName = job.stageName,
   })
   -- Workers arrive through two shapes: the pool forwards scalar selectors
   -- inside payload, while direct execution flattens them beside the job
@@ -1253,35 +1349,32 @@ function ArtifactJobs.execute(job, context)
     error(info.failure, 0)
   end
   assert(type(marker) == "string" and marker ~= "", "family execution carries no marker")
-  artifact:finishSuccess({ marker = marker })
-  return { stageName = job.stageName, result = { marker = marker } }
+  return settleArtifact(artifact, marker)
 end
 
----@param cacheFs table<string, unknown>
----@param generationId string
+---@param facts ArtifactState
 ---@param receiptKind string
 ---@param receiptKey string
 ---@return string|nil marker
-local function receiptMarker(cacheFs, generationId, receiptKind, receiptKey)
-  local receipt = ArtifactState.read(cacheFs, generationId, receiptKind, receiptKey)
-  if receipt == nil then
+local function receiptMarker(facts, receiptKind, receiptKey)
+  local fact = ArtifactState.read(facts, receiptKind, receiptKey)
+  if fact == nil then
     return nil
   end
-  local marker = receipt.marker
+  local marker = fact.marker
   if type(marker) ~= "string" or marker == "" then
     return nil
   end
   return marker
 end
 
----@param cacheFs table<string, unknown>
----@param generationId string
+---@param facts ArtifactState
 ---@param childKind string
 ---@param childKey string
 ---@param ready fun(marker: string): boolean
 ---@return boolean
-local function childReady(cacheFs, generationId, childKind, childKey, ready)
-  local marker = receiptMarker(cacheFs, generationId, childKind, childKey)
+local function childReady(facts, childKind, childKey, ready)
+  local marker = receiptMarker(facts, childKind, childKey)
   if marker == nil then
     return false
   end
@@ -1334,6 +1427,17 @@ end
 
 ---@param check ArtifactJobs.ReadinessCheck
 ---@return boolean
+local function validateEnding(check)
+  local EndingAssetCache = require("libs.assets.src.ending.EndingAssetCache")
+  return EndingAssetCache.isReady(check.cacheFs, check.marker)
+end
+
+local function dependenciesEnding(key)
+  assert(key == "global", "ending family only has the global job")
+  local EndingAssetCompiler = require("romdump.src.digest.ending.EndingAssetCompiler")
+  return EndingAssetCompiler.dependencies(), true
+end
+
 local function validateFieldEffects(check)
   local FieldEffectAssetCache = require("libs.assets.src.field.FieldEffectAssetCache")
   return FieldEffectAssetCache.isReady(check.cacheFs, check.marker)
@@ -1437,6 +1541,21 @@ local function validateApricornBox(check)
   return ApricornBoxAssetCache.isReady(check.cacheFs, check.marker)
 end
 
+local function executeBank(artifact, context)
+  local BankAssetCompiler = require("romdump.src.digest.ui.BankAssetCompiler")
+  local BankCacheWriter = require("romdump.src.digest.ui.BankCacheWriter")
+  local romFs = assert(context.romFs, "bank jobs require a source reader")
+  local bundle = compileOrRaise(function()
+    return BankAssetCompiler.compile(romFs)
+  end, "bank")
+  return BankCacheWriter.stage(artifact, bundle)
+end
+
+local function validateBank(check)
+  local BankCache = require("libs.assets.src.BankCache")
+  return BankCache.isReady(check.cacheFs, check.marker)
+end
+
 local function validateMart(check)
   local MartCache = require("libs.assets.src.MartCache")
   return MartCache.isReady(check.cacheFs, check.marker)
@@ -1515,7 +1634,7 @@ end
 ---@return boolean
 local function validateMessageBank(check)
   local FieldMessageCache = require("libs.assets.src.field.FieldMessageCache")
-  return FieldMessageCache.isBankReady(check.cacheFs, canonicalKeyId(check.key, "bank key"), check.marker)
+  return FieldMessageCache.isBankReady(check.cacheFs, canonicalKeyId(check.key, "bank key"))
 end
 
 ---@param plans ArtifactJobs.Plans
@@ -1532,14 +1651,14 @@ end
 ---@return boolean
 local function validateMessageSummary(check)
   local FieldMessageCache = require("libs.assets.src.field.FieldMessageCache")
-  local cacheFs, generationId, plans, marker = check.cacheFs, check.generationId, check.plans, check.marker
-  if not FieldMessageCache.isReady(cacheFs, marker) then
+  local cacheFs, facts, plans = check.cacheFs, check.facts, check.plans
+  if not FieldMessageCache.isReady(cacheFs) then
     return false
   end
   for _, bankId in ipairs(assert(plans.messageBankIds, "message summary needs the required banks")) do
     if
-      not childReady(cacheFs, generationId, "message-bank", tostring(bankId), function(childMarker)
-        return FieldMessageCache.isBankReady(cacheFs, bankId, childMarker)
+      not childReady(facts, "message-bank", tostring(bankId), function()
+        return FieldMessageCache.isBankReady(cacheFs, bankId)
       end)
     then
       return false
@@ -1561,18 +1680,24 @@ local function executeAudioBankJob(artifact, context, job)
   return executeAudioBank(artifact, context, job, assert(tonumber(job.key), "bank key is not canonical"))
 end
 
----@param check ArtifactJobs.ReadinessCheck
----@return boolean
-local function validateAudioBank(check)
-  local AudioCache = require("libs.assets.src.audio.AudioCache")
-  return AudioCache.isBankReady(check.cacheFs, canonicalKeyId(check.key, "bank key"), check.marker)
+-- A current receipt is the whole warm proof for one audio closure: its
+-- payload was validated once when the job staged it, so bank readiness never
+-- walks a sample or metadata file. The explicit audit's one family-level
+-- payload walk belongs to the catalog validator below.
+local function validateAudioBank(_)
+  return true
 end
 
+-- The explicit audit's single family-level audio walk: the catalog receipt
+-- proves the roster job published, then AudioCacheValidator proves every
+-- referenced sequence, bank, sample payload, and metadata record. Ordinary
+-- warm reuse never reaches a family validator: a current receipt reuses the
+-- job as published.
 ---@param check ArtifactJobs.ReadinessCheck
 ---@return boolean
 local function validateAudioCatalog(check)
-  local AudioCache = require("libs.assets.src.audio.AudioCache")
-  return AudioCache.isCatalogReady(check.cacheFs, check.marker)
+  local AudioCacheValidator = require("libs.assets.src.audio.AudioCacheValidator")
+  return AudioCacheValidator.validate(check.cacheFs) == nil
 end
 
 ---@param plans ArtifactJobs.Plans
@@ -1591,20 +1716,18 @@ local function dependenciesAudioSummary(_, plans)
   return deps, true
 end
 
+-- The family summary is current only while its own receipt, the catalog
+-- receipt, and every planned bank receipt belong to this generation. Nothing
+-- here reads a payload: the receipts already attest the published closures.
 ---@param check ArtifactJobs.ReadinessCheck
 ---@return boolean
 local function validateAudioSummary(check)
-  local AudioCache = require("libs.assets.src.audio.AudioCache")
-  local cacheFs, generationId, plans, marker = check.cacheFs, check.generationId, check.plans, check.marker
-  if not AudioCache.isReady(cacheFs, marker) then
+  local facts, plans = check.facts, check.plans
+  if receiptMarker(facts, "audio-catalog", "global") == nil then
     return false
   end
   for _, bankId in ipairs(assert(plans.audioBankIds, "audio summary needs the bank closures")) do
-    if
-      not childReady(cacheFs, generationId, "audio-bank", tostring(bankId), function(childMarker)
-        return AudioCache.isBankReady(cacheFs, bankId, childMarker)
-      end)
-    then
+    if receiptMarker(facts, "audio-bank", tostring(bankId)) == nil then
       return false
     end
   end
@@ -1661,14 +1784,14 @@ end
 ---@return boolean
 local function validateScriptSummary(check)
   local ScriptCache = require("libs.assets.src.ScriptCache")
-  local cacheFs, generationId, plans, marker = check.cacheFs, check.generationId, check.plans, check.marker
+  local cacheFs, facts, plans, marker = check.cacheFs, check.facts, check.plans, check.marker
   if not ScriptCache.isReady(cacheFs, marker) then
     return false
   end
   local ScriptCacheWriter = require("romdump.src.digest.script.ScriptCacheWriter")
   local scriptPlan = assert(plans.scriptPlan, "script summary needs the generation plan")
   for _, memberId in ipairs(assert(plans.scriptMemberIds, "script summary needs the nonempty members")) do
-    if receiptMarker(cacheFs, generationId, "script-member", tostring(memberId)) == nil then
+    if receiptMarker(facts, "script-member", tostring(memberId)) == nil then
       return false
     end
     local ready, _ = ScriptCacheWriter.isMemberReady(cacheFs, scriptPlan, memberId)
@@ -1922,9 +2045,9 @@ DESCRIPTORS = {
     execute = executeFieldEntry,
     validate = validateFieldEntry,
   },
-  -- The cut-in banner stages alone: it is not enrolled in the
-  -- field-runtime or complete scopes, so the banner producer runs and
-  -- rebuilds without the map and field families.
+  -- The cut-in banner is a required field-runtime visual. Keeping it as a
+  -- separate job lets its source archive rebuild independently while the
+  -- runtime milestone still waits for the compiled image.
   ["field-move-cut-in-banner"] = {
     size = "normal",
     execute = executeFieldMoveCutInBanner,
@@ -2065,11 +2188,26 @@ DESCRIPTORS = {
     execute = executeApricornBox,
     validate = validateApricornBox,
   },
+  -- The League ending's bundle: one selector-free artifact whose sections read
+  -- the registration, showcase and credit-roll message banks.
+  ending = {
+    size = "normal",
+    dependencies = dependenciesEnding,
+    execute = executeEnding,
+    validate = validateEnding,
+  },
   mart = {
     size = "normal",
     dependencies = dependenciesMart,
     execute = executeMart,
     validate = validateMart,
+  },
+  -- The Mom bank keypad reads only its own a/2/3/6 archive and bank-196
+  -- labels, so the job carries no cross-family dependency edge.
+  bank = {
+    size = "normal",
+    execute = executeBank,
+    validate = validateBank,
   },
   party = {
     size = "normal",
@@ -2125,6 +2263,13 @@ DESCRIPTORS = {
     dependencies = dependenciesSummary,
     execute = executeSummary,
     validate = validateSummary,
+  },
+  -- The care family: one global semantic catalog of the source breeding
+  -- tables, staged from the personal and breeding archives alone.
+  ["pokemon-care"] = {
+    size = "normal",
+    execute = executePokemonCare,
+    validate = validatePokemonCare,
   },
   -- Teleport landing index: one family-level record, no prerequisite.
   spawns = {
@@ -2232,14 +2377,14 @@ for kind in pairs(DESCRIPTORS) do
   assert(ArtifactState.KINDS[kind] == true, "descriptor names an unknown artifact kind: " .. tostring(kind))
 end
 ---@param cacheFs table<string, unknown>
----@param generationId string
+---@param facts ArtifactState
 ---@param kind string
 ---@param key string
 ---@param plans ArtifactJobs.Plans
 ---@param identity { versionId: string, generationId: string, producerId: string }|nil expected source identity, mandatory for source-plan
 ---@return boolean
 ---@return table<string, unknown>|nil validated source plan on source-plan success for immediate adoption
-function ArtifactJobs.validate(cacheFs, generationId, kind, key, plans, identity)
+function ArtifactJobs.validate(cacheFs, facts, kind, key, plans, identity)
   if kind == "source-plan" then
     assert(type(identity) == "table", "source-plan validation requires its expected identity")
     assert(
@@ -2255,19 +2400,20 @@ function ArtifactJobs.validate(cacheFs, generationId, kind, key, plans, identity
       "source-plan validation requires the expected producer"
     )
   end
-  ArtifactState.path(kind, key)
+  ArtifactState.validateKey(kind, key)
   assert(type(plans) == "table", "readiness validation requires the session plans")
   local descriptor = descriptorFor(kind)
-  local marker = receiptMarker(cacheFs, generationId, kind, key)
+  local marker = receiptMarker(facts, kind, key)
   if marker == nil then
     return false
   end
   local function isChildReady(childKind, childKey, isReady)
-    return childReady(cacheFs, generationId, childKind, childKey, isReady)
+    return childReady(facts, childKind, childKey, isReady)
   end
   local ready, validatedPlan = descriptor.validate({
     cacheFs = cacheFs,
-    generationId = generationId,
+    generationId = facts.generationId,
+    facts = facts,
     key = key,
     plans = plans,
     marker = marker,
@@ -2361,6 +2507,7 @@ local COMPLETE_STATIC_GLOBALS = {
   "bag",
   "move-icons",
   "apricorn-box",
+  "ending",
   "party",
   "pc",
   "pokegear",
@@ -2373,6 +2520,7 @@ local COMPLETE_STATIC_GLOBALS = {
   "spawns",
   "mon-catalog",
   "mon-layout",
+  "pokemon-care",
   "audio-catalog",
   "startup-loader:global",
   "startup-title",
@@ -2607,6 +2755,78 @@ function ArtifactJobs.completeIterator(plans)
     end
   end
   return nextComplete
+end
+
+-- Size classes ordered cheapest-first for speculative admission. The compiler
+-- pool owns the same ordering for its physical lanes; this is the producer-side
+-- projection of the descriptor catalog.
+local SIZE_RANK = { normal = 1, heavy = 2, jumbo = 3 }
+
+---@param kind string
+---@return integer
+function ArtifactJobs.sizeRank(kind)
+  local rank = SIZE_RANK[ArtifactJobs.sizeClass(kind)]
+  assert(rank ~= nil, "unknown artifact size class for " .. tostring(kind))
+  return rank
+end
+
+-- Aggregate summaries close the canonical enumeration because registering one
+-- before its leaves would expand a whole family: speculative reordering never
+-- pulls one ahead of a remaining leaf candidate.
+local TRAIL_SUMMARY = {}
+for _, kind in ipairs(COMPLETE_TRAIL_SUMMARIES) do
+  TRAIL_SUMMARY[kind] = true
+end
+
+-- Speculative completion order: the canonical inventory with a bounded
+-- lookahead window reordered cheapest-first. Membership, canonical identities
+-- and each family's own order still come from completeIterator, and the window
+-- never holds more than `lookahead` logical candidates, so this prefers a later
+-- small job over an earlier heavy one without materializing or sorting the
+-- corpus. Aggregate summaries stay last because they close the canonical
+-- enumeration.
+---@param plans ArtifactJobs.Plans
+---@param lookahead integer candidate window size
+---@return fun(): { kind: string, key: string, jobKey: string }|nil
+function ArtifactJobs.priorityIterator(plans, lookahead)
+  assert(
+    type(lookahead) == "number" and lookahead % 1 == 0 and lookahead >= 1,
+    "a speculative window holds a positive candidate count"
+  )
+  local canonical = ArtifactJobs.completeIterator(plans)
+  local window = {}
+  local exhausted = false
+  local function fill()
+    while not exhausted and #window < lookahead do
+      local job = canonical()
+      if job == nil then
+        exhausted = true
+        break
+      end
+      window[#window + 1] = job
+    end
+  end
+  local function speculativeRank(job)
+    if TRAIL_SUMMARY[job.kind] then
+      return math.huge
+    end
+    return ArtifactJobs.sizeRank(job.kind)
+  end
+  local function nextPrioritised()
+    fill()
+    if #window == 0 then
+      return nil
+    end
+    local bestIndex, bestRank = 1, speculativeRank(window[1])
+    for index = 2, #window do
+      local candidateRank = speculativeRank(window[index])
+      if candidateRank < bestRank then
+        bestIndex, bestRank = index, candidateRank
+      end
+    end
+    return table.remove(window, bestIndex)
+  end
+  return nextPrioritised
 end
 
 ---@param plans ArtifactJobs.Plans

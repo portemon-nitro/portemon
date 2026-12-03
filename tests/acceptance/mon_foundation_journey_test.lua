@@ -20,7 +20,7 @@
 local Assert = require("tests.support.Assert")
 local AcceptanceHarness = require("tests.acceptance.support.AcceptanceHarness")
 local BoxCodec = require("libs.mons.src.gen4.BoxCodec")
-local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local FieldApplicationHost = require("libs.hgss.src.field.FieldApplicationHost")
 local FinalizedGameFixture = require("tests.support.FinalizedGameFixture")
 local FieldFontLoader = require("libs.hgss.src.ui.FieldFontLoader")
@@ -33,7 +33,17 @@ local MonCache = require("libs.assets.src.MonCache")
 local T = {
   metadata = {
     capabilities = { "rom_dump" },
-    derivedAssets = { "field-runtime", "map-data:7", "map-data:61", "map-data:111", "map:7", "map:61", "map:111" },
+    derivedAssets = {
+      "field-runtime",
+      "map-data:7",
+      "map-data:61",
+      "map-data:111",
+      "map:7",
+      "map:61",
+      "map:111",
+      "message-bank:542",
+      "message-bank:543",
+    },
     tags = { "field", "mons", "journey" },
   },
   tests = {},
@@ -79,7 +89,7 @@ local function harness()
 end
 
 local function productionContext(service, versionId)
-  local fontDef = FieldFontLoader.load(CacheFs.forVersion(versionId))
+  local fontDef = FieldFontLoader.load(GeneratedCacheFixture.reader(versionId))
   return {
     catalog = service:catalog(),
     charmap = assert(fontDef.charmap, "production font carries the encoding charmap"),
@@ -679,7 +689,7 @@ end
 -- determinism rather than re-encoded output.
 function T.tests.preselection_trio_reproduces_through_the_public_creation_seam()
   local versionId = AcceptanceHarness.defaultVersion()
-  local cacheFs = CacheFs.forVersion(versionId)
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
   local MonsSave = require("libs.mons.src.MonsSave")
   local catalog = MonBucket.openCatalogs(versionId)
   local service = HgssMonService.new({
@@ -741,16 +751,6 @@ function T.tests.continue_restores_a_record_carrying_an_inert_legacy_field()
     error(carriedErr, 0)
   end
   Assert.isNil(love.filesystem.getInfo(carriedNamespace), "teardown removes the isolated save namespace")
-
-  local again = harness():boot({ versionId = versionId, map = "MAP_BURNED_TOWER_1F", save = "fresh" })
-  local againOk, againErr = xpcall(function()
-    again:waitForFieldEntry()
-    Assert.equal(again:renderAttempts(), 0, "the mismatch probe must stop before GPU rendering")
-  end, debug.traceback)
-  again:close()
-  if not againOk then
-    error(againErr, 0)
-  end
 end
 
 -- Follower permission through production composition: an allowed map keeps

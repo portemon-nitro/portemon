@@ -27,6 +27,9 @@ local function loadApplicationModules()
   Assert.isTrue(okPrepared, "the HGSS application must own the prepared field entry: " .. tostring(preparedOrError))
   local okPreparation, preparationOrError = pcall(require, "game.hgss.src.field.FieldPreparationState")
   Assert.isTrue(okPreparation, "the HGSS application must own field preparation: " .. tostring(preparationOrError))
+  local okNewGamePreparation, newGamePreparationOrError =
+    pcall(require, "game.hgss.src.newgame.NewGamePreparationState")
+  Assert.isTrue(okNewGamePreparation, "new-game preparation module must load: " .. tostring(newGamePreparationOrError))
   return {
     hgssGame = hgssGameOrError,
     game = gameOrError,
@@ -38,6 +41,7 @@ local function loadApplicationModules()
     oak = oakOrError,
     prepared = preparedOrError,
     preparation = preparationOrError,
+    newGamePreparation = newGamePreparationOrError,
   }
 end
 
@@ -133,6 +137,34 @@ local function saveRecord(saveId)
   }
 end
 
+-- The selected epoch's installed generated view: the composition spies stub
+-- every generated consumer, so one shared reader object stands in for the
+-- epoch's resident bytes.
+local sharedView
+local function generatedView()
+  if sharedView == nil then
+    local view = { versionId = READY_VERSION }
+    function view:resolveAsset(_)
+      return nil
+    end
+    function view:loadLua(_)
+      return nil, "the composition harness carries no generated payloads"
+    end
+    sharedView = view
+  end
+  return sharedView
+end
+
+-- The selected CPU runtime every route borrows: the harness stubs every
+-- consumer that would read through it, so identity is the contract here.
+local sharedRuntime
+local function selectedRuntime()
+  if sharedRuntime == nil then
+    sharedRuntime = { cacheFs = generatedView(), decoded = {}, preparationQueue = {} }
+  end
+  return sharedRuntime
+end
+
 local function disposableState(kind)
   local state = { kind = kind, disposed = 0 }
   function state:dispose()
@@ -148,6 +180,7 @@ local function withCompositionSpies(fn)
   local original = {
     preparedNew = modules.prepared.new,
     preparationNew = modules.preparation.new,
+    newGamePreparationNew = modules.newGamePreparation.new,
     fieldNew = modules.fieldState.new,
     apply = modules.initialization.apply,
     initialLocation = modules.initialization.initialLocation,
@@ -193,6 +226,7 @@ local function withCompositionSpies(fn)
     oakCalls = {},
     preparedEntry = nil,
     preparationCalls = {},
+    newGamePreparationCalls = {},
     stores = {},
     storeFactory = function(_, index)
       return assert(context.stores[index], "test store not configured")
@@ -211,6 +245,10 @@ local function withCompositionSpies(fn)
   modules.preparation.new = function(options)
     context.preparationCalls[#context.preparationCalls + 1] = options
     return original.preparationNew(options)
+  end
+  modules.newGamePreparation.new = function(options)
+    context.newGamePreparationCalls[#context.newGamePreparationCalls + 1] = options
+    return original.newGamePreparationNew(options)
   end
   modules.fieldState.new = function(game, options)
     context.fieldCalls[#context.fieldCalls + 1] = { game = game, options = options }
@@ -253,6 +291,7 @@ local function withCompositionSpies(fn)
 
   modules.prepared.new = original.preparedNew
   modules.preparation.new = original.preparationNew
+  modules.newGamePreparation.new = original.newGamePreparationNew
   modules.fieldState.new = original.fieldNew
   rawset(modules.initialization, "apply", original.apply)
   rawset(modules.initialization, "initialLocation", original.initialLocation)
@@ -277,6 +316,8 @@ function T.explicit_entries_start_retail_preparation_and_reject_invalid_intents(
         onExit = function() end,
         development = false,
         derivedAssets = readyHost(),
+        cacheFs = generatedView(),
+        assetRuntime = selectedRuntime(),
         fieldMapLoader = planningLoader(),
       }
       if entry ~= false then
@@ -306,6 +347,55 @@ function T.explicit_entries_start_retail_preparation_and_reject_invalid_intents(
     local continueGame = construct({ kind = "continue", saveId = continueRecord.saveId })
     Assert.equal(getmetatable(continueGame.state).__index, FieldPreparationState)
     Assert.deepEqual(context.stores[2].loads, {}, "Continue loading remains deferred during preparation")
+    continueGame:dispose()
+  end)
+end
+
+-- Every current entry route borrows the one display measurement owner.
+function T.one_display_context_reaches_both_preparation_routes_oak_and_field()
+  withCompositionSpies(function(modules, context)
+    local continueRecord = saveRecord("save-00000002")
+    context.stores[1] = fakeStore({})
+    context.stores[2] = fakeStore({ continueRecord })
+    context.candidate = {
+      saveId = "save-00000003",
+      versionId = READY_VERSION,
+      location = { mapSymbol = "MAP_NEW_BARK_PLAYER_HOUSE_2F", fieldX = 6, fieldZ = 6 },
+    }
+    context.oakState = disposableState("oak")
+    local function construct(entry)
+      return modules.hgssGame.new({
+        versionId = READY_VERSION,
+        startupPairIndex = 1,
+        entry = entry,
+        onExit = function() end,
+        derivedAssets = readyHost(),
+        cacheFs = generatedView(),
+        assetRuntime = selectedRuntime(),
+        fieldMapLoader = planningLoader(),
+      })
+    end
+
+    local newGame = construct({ kind = "new_game" })
+    settle(newGame)
+    Assert.equal(#context.newGamePreparationCalls, 1)
+    Assert.equal(#context.preparationCalls, 0, "cold New Game has not entered field preparation yet")
+    Assert.equal(#context.oakCalls, 1)
+    local newGameShared =
+      assert(context.newGamePreparationCalls[1].displayContext, "New Game preparation receives the shared context")
+    Assert.isTrue(context.oakCalls[1].displayContext == newGameShared, "Oak receives that exact context")
+    newGame:dispose()
+
+    local continueGame = construct({ kind = "continue", saveId = continueRecord.saveId })
+    settle(continueGame)
+    Assert.equal(#context.preparationCalls, 1)
+    local continueShared =
+      assert(context.preparationCalls[1].displayContext, "Continue preparation receives a display context")
+    Assert.isTrue(
+      context.fieldCalls[1].options.displayContext == continueShared,
+      "the later field state keeps Continue's exact context"
+    )
+    Assert.isFalse(continueShared == newGameShared, "separate running games do not share a mutable display owner")
     continueGame:dispose()
   end)
 end
@@ -342,6 +432,8 @@ function T.cold_new_game_waits_for_its_intro_milestone_before_oak()
       entry = { kind = "new_game" },
       onExit = function() end,
       derivedAssets = host,
+      cacheFs = generatedView(),
+      assetRuntime = selectedRuntime(),
       fieldMapLoader = planningLoader(),
     })
     Assert.equal(getmetatable(game.state).__index, NewGamePreparationState, "cold New Game enters preparation")
@@ -386,15 +478,16 @@ local function cannedWorld()
 end
 
 local function withProductionLoaderObservation(worldOrNil, fn)
-  local CacheFs = require("libs.storage.src.CacheFs")
   local FieldCellCache = require("libs.assets.src.field.FieldCellCache")
   local FieldMapLoader = require("libs.hgss.src.world.FieldMapLoader")
   local MapAssetCache = require("libs.assets.src.MapAssetCache")
-  local originalForVersion = CacheFs.forVersion
   local originalLoaderNew = FieldMapLoader.new
   local observation = { worldReads = 0, loaderBuilds = 0, world = worldOrNil }
-  rawset(CacheFs, "forVersion", function(_)
-    local cacheFs = {}
+  -- The selected epoch's installed generated view: the entry loader reads the
+  -- world manifest from this reader, exactly as the product composition does.
+  observation.cacheFs = { versionId = READY_VERSION }
+  do
+    local cacheFs = observation.cacheFs
     -- Only the world-manifest path counts as a world read: entry geometry
     -- demand reads sibling records (warp-exit field data) through the same
     -- filesystem after readiness, and those must not masquerade as
@@ -410,14 +503,12 @@ local function withProductionLoaderObservation(worldOrNil, fn)
       end
       return nil
     end
-    return cacheFs
-  end)
+  end
   rawset(FieldMapLoader, "new", function(cacheFs, world, options)
     observation.loaderBuilds = observation.loaderBuilds + 1
     return originalLoaderNew(cacheFs, world, options)
   end)
   local ok, err = pcall(fn, observation)
-  rawset(CacheFs, "forVersion", originalForVersion)
   rawset(FieldMapLoader, "new", originalLoaderNew)
   if not ok then
     error(err, 0)
@@ -454,6 +545,8 @@ function T.cold_continue_defers_world_read_until_field_planning_is_ready()
           startupPairIndex = 1,
           onExit = function() end,
           derivedAssets = host,
+          cacheFs = observation.cacheFs,
+          assetRuntime = { cacheFs = observation.cacheFs, decoded = {}, preparationQueue = {} },
         })
         Assert.equal(observation.worldReads, 0, "selecting Continue reads no world metadata")
         Assert.equal(observation.loaderBuilds, 0, "selecting Continue builds no planning loader")
@@ -496,6 +589,8 @@ function T.oak_completion_with_a_diverging_location_fails_without_field()
       entry = { kind = "new_game" },
       onExit = function() end,
       derivedAssets = readyHost(),
+      cacheFs = generatedView(),
+      assetRuntime = selectedRuntime(),
       fieldMapLoader = planningLoader(),
     })
     settle(game)
@@ -552,6 +647,8 @@ function T.failed_field_construction_releases_the_unclaimed_transfer()
       entry = { kind = "new_game" },
       onExit = function() end,
       derivedAssets = readyHost(),
+      cacheFs = generatedView(),
+      assetRuntime = selectedRuntime(),
       fieldMapLoader = planningLoader(),
     })
     settle(game)
@@ -589,6 +686,8 @@ function T.missing_world_after_readiness_throws_the_original_cause()
         startupPairIndex = 1,
         onExit = function() end,
         derivedAssets = readyHost(),
+        cacheFs = observation.cacheFs,
+        assetRuntime = { cacheFs = observation.cacheFs, decoded = {}, preparationQueue = {} },
       })
       Assert.equal(observation.worldReads, 0, "selecting Continue reads no world metadata")
       local ok, err = pcall(settle, game)
@@ -633,6 +732,8 @@ function T.field_receives_the_shared_display_context_and_copied_overrides()
       entry = { kind = "continue", saveId = continueRecord.saveId },
       onExit = function() end,
       derivedAssets = readyHost(),
+      cacheFs = generatedView(),
+      assetRuntime = selectedRuntime(),
       fieldMapLoader = planningLoader(),
       presentationOverrides = overrides,
       martStockResolver = stockResolver,
@@ -660,6 +761,8 @@ function T.field_receives_the_shared_display_context_and_copied_overrides()
       entry = { kind = "continue", saveId = "save-00000004" },
       onExit = function() end,
       derivedAssets = readyHost(),
+      cacheFs = generatedView(),
+      assetRuntime = selectedRuntime(),
       fieldMapLoader = planningLoader(),
     })
     settle(plain)
@@ -685,6 +788,8 @@ function T.invalid_presentation_overrides_fail_game_construction()
       entry = { kind = "new_game" },
       onExit = function() end,
       derivedAssets = readyHost(),
+      cacheFs = generatedView(),
+      assetRuntime = selectedRuntime(),
       fieldMapLoader = planningLoader(),
       presentationOverrides = {
         start_menu = {
@@ -699,6 +804,8 @@ function T.invalid_presentation_overrides_fail_game_construction()
       entry = { kind = "new_game" },
       onExit = function() end,
       derivedAssets = readyHost(),
+      cacheFs = generatedView(),
+      assetRuntime = selectedRuntime(),
       fieldMapLoader = planningLoader(),
       presentationOverrides = {
         start_menu = { wide = "not-a-function" },
@@ -726,6 +833,8 @@ function T.cancelling_field_preparation_exits_to_the_product_menu_without_publis
         exits[#exits + 1] = result
       end,
       derivedAssets = host,
+      cacheFs = generatedView(),
+      assetRuntime = selectedRuntime(),
       fieldMapLoader = planningLoader(),
     })
     settle(game)
@@ -770,6 +879,8 @@ function T.oak_boot_stages_the_bedroom_entry_without_waiting_for_it()
       entry = { kind = "new_game" },
       onExit = function() end,
       derivedAssets = readyHost(),
+      cacheFs = generatedView(),
+      assetRuntime = selectedRuntime(),
       fieldMapLoader = planningLoader(),
     })
     settle(game)
@@ -810,6 +921,8 @@ function T.oak_boot_survives_preparation_demand_failure()
       entry = { kind = "new_game" },
       onExit = function() end,
       derivedAssets = host,
+      cacheFs = generatedView(),
+      assetRuntime = selectedRuntime(),
       fieldMapLoader = planningLoader(),
     })
     settle(game)
@@ -871,6 +984,8 @@ function T.oak_completion_enters_the_prepared_field_directly()
       entry = { kind = "new_game" },
       onExit = function() end,
       derivedAssets = readyHost(),
+      cacheFs = generatedView(),
+      assetRuntime = selectedRuntime(),
       fieldMapLoader = planningLoader(),
     })
     settle(game)

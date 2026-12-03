@@ -286,6 +286,30 @@ function T.settle_stops_the_pose_clock_and_retains_the_players_facing()
   Assert.equal(subject.facing, "east")
 end
 
+-- A held pose (the fishing rod) replaces the locomotion clock and shifts
+-- the drawn position until its owner releases it.
+function T.a_held_pose_overrides_the_clock_until_released()
+  local subject = player()
+  local presentation = visual(subject)
+  local before = presentation:drawRecord(1)
+  local baseX, baseZ = before.world.x, before.world.z
+  presentation:holdPose("walk", 9, -0.25, 0.375)
+  subject.motion = "walking"
+  presentation:updateFixed()
+  Assert.equal(presentation.pose, "walk")
+  Assert.equal(presentation.poseTick, 9, "the held tick wins over the stepping clock")
+  local held = presentation:drawRecord(1)
+  Assert.equal(held.poseTick, 9)
+  Assert.isTrue(math.abs(held.world.x - (baseX - 0.25)) < 1e-9, "the held pose shifts the drawn x")
+  Assert.isTrue(math.abs(held.world.z - (baseZ + 0.375)) < 1e-9, "the held pose shifts the drawn z")
+  presentation:releasePose()
+  subject.motion = "idle"
+  presentation:updateFixed()
+  Assert.equal(presentation.pose, "idle")
+  local released = presentation:drawRecord(1)
+  Assert.isTrue(math.abs(released.world.x - baseX) < 1e-9, "releasing drops the offset")
+end
+
 function T.rejects_an_avatar_without_a_compiled_sprite_id()
   local subject = player()
   local err = Assert.throws(function()
@@ -375,6 +399,18 @@ function T.running_selects_the_run_clip_at_the_source_cadence()
     Assert.isTrue(frameIndex >= 5, "tick " .. tick .. " samples the run clip, got frame " .. frameIndex)
   end
   Assert.isTrue(sampledFrames[1] ~= sampledFrames[#sampledFrames], "the run clip advances across the step")
+end
+
+-- A bike step pedals the walk clip at the cadence of its own speed: the
+-- slowest bike step advances 1, 1, 2 pose ticks over its first three ticks.
+function T.cycling_pedals_the_walk_clip_at_the_bike_step_cadence()
+  local subject = movingPlayer()
+  subject:setCycling(true)
+  local presentation = visual(subject)
+  for _ = 1, 3 do
+    gaitTick(subject, presentation, "east")
+  end
+  Assert.deepEqual(presentation:status(), { pose = "walk", poseTick = 4 })
 end
 
 function T.step_speed_changes_only_at_tile_boundaries_and_keeps_pose_phase()
@@ -521,21 +557,47 @@ function T.sixteen_continuous_ticks_traverse_the_entire_rom_range()
   Assert.equal(framesAtTick[16], 1, "the cycle wraps to its first frame")
 end
 
-function T.the_first_genuinely_idle_tick_resets_the_phase()
+-- Retail BillboardMotion_Stand aligns the sequence frame down to a multiple
+-- of eight instead of restarting it, so a step taken after a stop resumes the
+-- gait with the other stride rather than replaying the first half-cycle.
+function T.stopping_holds_the_aligned_phase_so_the_next_step_alternates_strides()
   local subject = movingPlayer()
   local presentation = visual(subject)
+  local def = FieldActorFixture.visual(0, { frameCount = 8 })
+  for _, direction in pairs(def.directions) do
+    direction.walk = {
+      frames = {
+        { frameIndex = 1, ticks = 4 },
+        { frameIndex = 2, ticks = 4 },
+        { frameIndex = 3, ticks = 4 },
+        { frameIndex = 4, ticks = 4 },
+      },
+      loop = true,
+      durationTicks = 16,
+      sourceRange = { startFrame = 0, endFrame = 15, endMode = 0 },
+    }
+  end
   for _ = 1, 8 do
     walkTick(subject, presentation, "east")
   end
   Assert.equal(presentation.poseTick, 8)
-  Assert.equal(presentation.pose, "walk")
 
-  local walkingAtTickStart = subject.motion == "walking"
-  Assert.isFalse(walkingAtTickStart, "the player settled on the commit tick")
-  subject:updateFixed({})
-  presentation:updateFixed(walkingAtTickStart)
+  for _ = 1, 3 do
+    local walkingAtTickStart = subject.motion == "walking"
+    subject:updateFixed({})
+    presentation:updateFixed(walkingAtTickStart)
+  end
   Assert.equal(presentation.pose, "idle")
-  Assert.equal(presentation.poseTick, 0, "only a genuinely idle tick resets the clock")
+  Assert.equal(presentation.poseTick, 8, "standing holds the half-cycle boundary the step reached")
+
+  local frames = {}
+  for tick = 1, 8 do
+    walkTick(subject, presentation, "east")
+    frames[tick] = FieldActorPose.frameIndex(def, "east", "walk", presentation.poseTick)
+  end
+  Assert.equal(subject.fieldX, 2, "the second step committed")
+  Assert.equal(frames[4], 4, "the step after a stop shows the other stride")
+  Assert.equal(presentation.poseTick, 16)
 end
 
 function T.changing_facing_during_continuous_movement_resets_the_phase()
@@ -581,6 +643,15 @@ function T.gesture_does_not_force_walk_pose_and_draw_record_carries_gesture_offs
   Assert.equal(presentation.pose, "idle", "held warp does not force walk")
   local held = presentation:drawRecord(1)
   Assert.near(held.world.y, subject.worldY + 20, 1e-9, "held warp offset persists in draw")
+end
+
+function T.transient_fly_visibility_belongs_to_the_player_visual()
+  local presentation = visual(player())
+  Assert.isTrue(presentation:drawRecord(1).visible, "a new player visual is visible")
+  presentation:setVisible(false)
+  Assert.isFalse(presentation:drawRecord(1).visible, "Fly can hide the player through its visual owner")
+  presentation:setVisible(true)
+  Assert.isTrue(presentation:drawRecord(1).visible, "Fly cleanup restores the player visual")
 end
 
 function T.give_uses_clip_and_fixed_offset_while_walk_remains_distinct()

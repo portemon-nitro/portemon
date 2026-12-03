@@ -205,6 +205,22 @@ local function screenArgs(overrides)
   return args
 end
 
+-- Opens the cursor entry through its fade and cancels back to the grid: the
+-- list keeps drawing until the entry fade completes, so the cancel only
+-- lands once the fade has settled.
+---@param screen table<string, unknown> live presented screen under test
+local function openAndCancelEntry(screen)
+  screen:updateFixed({ { type = "confirm" } })
+  for _ = 1, 20 do
+    screen:updateFixed({})
+  end
+  screen:updateFixed({ { type = "confirm" } })
+  for _ = 1, 12 do
+    screen:updateFixed({})
+  end
+  screen:updateFixed({ { type = "cancel" } })
+end
+
 function T.first_demand_needs_no_prepared_animation_metadata()
   local ScreenState = requirePresent("initial demand without readiness")
   local args = screenArgs()
@@ -227,9 +243,10 @@ function T.matching_readiness_admits_motion_while_stale_keys_retain_the_view()
   local owner = Fixture.ownerWithHistory(monCatalog, catalog)
   local live = Fixture.openController(owner, monCatalog, catalog)
   local controller, batches = spyController(live)
+  local lease = gateableLease(gate, bundle)
   local screen = ScreenState.new({
     controller = controller,
-    lease = gateableLease(gate, bundle),
+    lease = lease,
     measureDisplay = function()
       return compactMeasurement()
     end,
@@ -239,11 +256,18 @@ function T.matching_readiness_admits_motion_while_stale_keys_retain_the_view()
       return true
     end,
   })
-  screen:updateFixed({ { type = "confirm" } })
-  screen:updateFixed({ { type = "cancel" } })
+  openAndCancelEntry(screen)
   local committed = screen:status()
   Assert.equal(committed.view.page, "grid", "cover confirm opens the entry and cancel returns to the grid")
   Assert.notNil(committed.assets, "the grid demand commits its whole bundle")
+  local nearPictures = assert(lease.prepared[#lease.prepared].nearPictures, "grid demand stages nearby portraits")
+  local enabledPortraits = 0
+  for _, picture in ipairs(nearPictures) do
+    Assert.equal(picture.facing, "front", "nearby grid portraits use their front sprite")
+    Assert.isTrue(type(picture.specimen.species) == "string", "nearby portraits name enabled species")
+    enabledPortraits = enabledPortraits + 1
+  end
+  Assert.isTrue(enabledPortraits > 0, "the enabled grid page warms its front sprites")
   local gridKey = committed.view.key
   local gridPlan = assert(committed.presentation, "the committed grid publishes its resolved plan")
   local gridInputKey = assert(gridPlan.inputKey, "the grid plan carries its input geometry identity")
@@ -254,7 +278,17 @@ function T.matching_readiness_admits_motion_while_stale_keys_retain_the_view()
   -- displayed grid triplet together.
   gate.open = false
   screen:updateFixed({ { type = "y" } })
+  -- The Y flash defers the criteria open to its 4-tick edge: pump the
+  -- live browser until its generation advances instead of assuming the
+  -- press lands immediately.
   local candidateKey = live:view().key
+  for _ = 1, 8 do
+    if candidateKey ~= gridKey then
+      break
+    end
+    screen:updateFixed({})
+    candidateKey = live:view().key
+  end
   Assert.isTrue(candidateKey ~= gridKey, "the search request advances the live browser generation")
   for _ = 1, 4 do
     screen:updateFixed({})
@@ -298,13 +332,61 @@ function T.matching_readiness_admits_motion_while_stale_keys_retain_the_view()
   Assert.isTrue(searchPlan.inputKey ~= gridInputKey, "readiness publishes the search geometry")
   Assert.deepEqual(
     footerIds(searchPlan),
-    { "search-run", "search-reset", "back" },
+    { "search-reset", "search-run", "back" },
     "readiness publishes the search footer"
   )
   Assert.isTrue(
     #assert(searchPlan.content.pokedexCompact, "the search plan carries its compact record").rows > gridRows,
     "readiness publishes the search rows"
   )
+  screen:dispose()
+end
+
+function T.cover_confirm_retains_the_committed_cover_until_the_grid_commits()
+  local ScreenState = requirePresent("committed pair retention across the cover splice")
+  local gate = { open = true }
+  local bundle = { animations = {}, chrome = {}, pictures = {}, surfaces = {}, fonts = {}, messages = {} }
+  local monCatalog, catalog = Fixture.catalogs()
+  local owner = Fixture.ownerWithHistory(monCatalog, catalog)
+  local controller = Fixture.openController(owner, monCatalog, catalog)
+  local screen = ScreenState.new({
+    controller = controller,
+    lease = gateableLease(gate, bundle),
+    measureDisplay = function()
+      return compactMeasurement()
+    end,
+    effect = function() end,
+    playCry = function() end,
+    commitResume = function()
+      return true
+    end,
+  })
+  local committed = screen:status()
+  Assert.equal(committed.view.page, "cover", "the open commits the cover pair while the gate stays open")
+  Assert.notNil(committed.assets, "the cover demand commits its whole bundle")
+  -- The grid splice advances the generation while its bundle is still
+  -- pending: the session must keep the committed cover pair instead of
+  -- drawing the grid view against the cover assets.
+  gate.open = false
+  screen:updateFixed({ { type = "confirm" } })
+  local flashing = controller:view()
+  Assert.isTrue(flashing.visual.flash.active, "cover confirm flashes the open button")
+  Assert.equal(flashing.page, "cover", "the source cover holds through the open flash")
+  for _ = 1, 6 do
+    screen:updateFixed({})
+  end
+  Assert.equal(controller:view().page, "grid", "cover confirm advances the live browser to the grid")
+  local retained = screen:status()
+  Assert.equal(retained.view.page, "cover", "the pending grid keeps displaying the committed cover")
+  Assert.equal(retained.assets, committed.assets, "the pending grid keeps the committed cover bundle")
+  -- Releasing readiness publishes the view, the bundle, and the plan
+  -- together on the same tick.
+  gate.open = true
+  screen:updateFixed({})
+  local published = screen:status()
+  Assert.equal(published.view.page, "grid", "readiness publishes the grid view")
+  Assert.notNil(published.assets, "readiness publishes the grid bundle")
+  Assert.isTrue(published.assets ~= committed.assets, "readiness replaces the cover bundle")
   screen:dispose()
 end
 
@@ -590,12 +672,19 @@ function T.captured_slider_release_outside_bands_settles_under_pending_assets()
       return true
     end,
   })
-  screen:updateFixed({ { type = "confirm" } })
-  screen:updateFixed({ { type = "cancel" } })
+  openAndCancelEntry(screen)
   Assert.equal(screen:status().view.page, "grid", "cover confirm opens the entry and cancel returns to the grid")
   screen:updateFixed({ { type = "y" } })
+  -- The Y edge owns a 4-tick flash before the deferred search page commits.
+  for _ = 1, 4 do
+    screen:updateFixed({})
+  end
   Assert.equal(live:view().page, "search", "grid Y reaches the search root")
   screen:updateFixed({ { type = "activate", action = "criterion", value = "height" } })
+  screen:updateFixed({})
+  screen:updateFixed({})
+  screen:updateFixed({})
+  screen:updateFixed({})
   Assert.notNil(live:view().search.editor, "the height editor opens")
   local origin = controlsOrigin(screen:status())
   -- The press captures the minimum endpoint; the following generation
@@ -671,10 +760,16 @@ function T.display_reflow_cancels_the_active_drag_exactly_once()
       return true
     end,
   })
-  screen:updateFixed({ { type = "confirm" } })
-  screen:updateFixed({ { type = "cancel" } })
+  openAndCancelEntry(screen)
   screen:updateFixed({ { type = "y" } })
+  for _ = 1, 4 do
+    screen:updateFixed({})
+  end
   screen:updateFixed({ { type = "activate", action = "criterion", value = "height" } })
+  screen:updateFixed({})
+  screen:updateFixed({})
+  screen:updateFixed({})
+  screen:updateFixed({})
   Assert.notNil(live:view().search.editor, "the height editor opens")
   local origin = controlsOrigin(screen:status())
   gate.open = false
@@ -794,9 +889,12 @@ function T.compact_inspector_shields_every_background_input()
   local screen = ScreenState.new(args)
   gate.open = true
   screen:updateFixed({})
-  screen:updateFixed({ { type = "confirm" } })
-  screen:updateFixed({ { type = "cancel" } })
-  Assert.equal(screen:status().view.page, "grid", "cover confirm opens the entry and cancel returns to the committed grid")
+  openAndCancelEntry(screen)
+  Assert.equal(
+    screen:status().view.page,
+    "grid",
+    "cover confirm opens the entry and cancel returns to the committed grid"
+  )
   screen:updateFixed({ { type = "inspect" } })
   Assert.isTrue(screen:status().compact.inspect, "the inspect action opens the panel")
   local key = screen:status().view.key
@@ -854,14 +952,16 @@ function T.held_input_cancels_once_across_a_display_reflow()
       return true
     end,
   })
-  screen:updateFixed({ { type = "confirm" } })
-  screen:updateFixed({ { type = "cancel" } })
+  openAndCancelEntry(screen)
   Assert.equal(screen:status().view.page, "grid", "cover confirm opens the entry and cancel returns to the grid")
   local gridBundle = assert(screen:status().assets, "the grid demand commits its whole bundle")
   -- Hold the search candidate pending, then capture a press on the
   -- displayed grid before the display reflows underneath it.
   gate.open = false
   screen:updateFixed({ { type = "y" } })
+  for _ = 1, 4 do
+    screen:updateFixed({})
+  end
   Assert.equal(live:view().page, "search", "the search request advances the live browser")
   screen:updateFixed({ { type = "pointer_down", x = 40, y = 30, pointerId = 3 } })
   display.mode = "dual"
@@ -913,18 +1013,27 @@ function T.failed_candidate_plans_keep_the_last_ready_triplet()
     },
   })
   local screen = ScreenState.new(args)
-  screen:updateFixed({ { type = "confirm" } })
-  screen:updateFixed({ { type = "cancel" } })
+  openAndCancelEntry(screen)
   Assert.equal(screen:status().view.page, "grid", "cover confirm opens the entry and cancel returns to the grid")
   local gridBundle = assert(screen:status().assets, "the grid demand commits its whole bundle")
   local gridKey = screen:status().view.key
   -- The search bundle turns ready on the same tick its plan fails to
   -- resolve: the failed candidate must not replace the published grid.
   screen:updateFixed({ { type = "y" } })
+  for _ = 1, 4 do
+    screen:updateFixed({})
+  end
   local failed = screen:status()
   Assert.equal(failed.view.page, "grid", "a failed candidate keeps the displayed grid")
   Assert.equal(failed.view.key, gridKey, "a failed candidate never advances the committed key")
-  Assert.isTrue(failed.assets == gridBundle, "a failed candidate keeps the committed bundle")
+  -- The lease mints a fresh table per ready demand: the same generation
+  -- refreshes its presentation values, so identity would fail even without
+  -- a candidate switch. The failed candidate must keep the committed
+  -- generation, not a new object.
+  Assert.isTrue(
+    type(failed.assets) == "table" and failed.assets.generation == gridBundle.generation,
+    "a failed candidate keeps the committed bundle"
+  )
   Assert.equal(failed.phase, "failed", "a failed candidate reports through the failure phase")
   Assert.notNil(failed.preparationError, "a failed candidate attributes its cause")
   screen:dispose()
@@ -934,10 +1043,23 @@ end
 ---@param species string expected selected species key
 local function driveSelectionTo(screen, species)
   for _ = 1, 40 do
-    if screen:status().view.selection.species == species then
+    local view = screen:status().view
+    if view.selection.species == species then
       return
     end
-    screen:updateFixed({ { type = "navigate", direction = "right" } })
+    local entries = view.grid.buffers[1].entries
+    local cursor = view.grid.cursor
+    local target = nil
+    for index, entry in ipairs(entries) do
+      if entry.species == species then
+        target = index - 1
+      end
+    end
+    if target == nil then
+      error("the grid page never stages " .. species, 0)
+    end
+    local direction = target > cursor and "right" or "left"
+    screen:updateFixed({ { type = "navigate", direction = direction } })
   end
   error("the grid never selects " .. species, 0)
 end
@@ -989,8 +1111,7 @@ function T.inspector_binds_only_eligible_details_and_closes_without_side_effects
       return true
     end,
   })
-  screen:updateFixed({ { type = "confirm" } })
-  screen:updateFixed({ { type = "cancel" } })
+  openAndCancelEntry(screen)
   Assert.equal(screen:status().view.page, "grid", "cover confirm opens the entry and cancel returns to the grid")
   driveSelectionTo(screen, "TOTODILE")
   screen:updateFixed({ { type = "inspect" } })
@@ -1044,8 +1165,7 @@ function T.inspector_close_maps_at_its_drawn_rectangle_without_click_through()
       return true
     end,
   })
-  screen:updateFixed({ { type = "confirm" } })
-  screen:updateFixed({ { type = "cancel" } })
+  openAndCancelEntry(screen)
   driveSelectionTo(screen, "TOTODILE")
   screen:updateFixed({ { type = "inspect" } })
   Assert.isTrue(screen:status().compact.inspect, "the inspect action opens the panel")
@@ -1139,8 +1259,7 @@ function T.forms_and_compare_demands_stage_their_variant_icon_keys()
   function controller:takeResult()
     return nil
   end
-  function controller:dispose()
-  end
+  function controller:dispose() end
   local lease = { prepared = {}, released = 0 }
   function lease:prepare(demand)
     assert(type(demand) == "table" and demand.key ~= nil, "the screen prepares keyed demands")
@@ -1171,26 +1290,132 @@ function T.forms_and_compare_demands_stage_their_variant_icon_keys()
     return false
   end
   local first = lease.prepared[1]
-  for form = 0, 4 do
-    Assert.isTrue(hasKey(first, "UNOWN/f" .. form), "the top window demands its visible variant icon f" .. form)
+  for form = 0, 3 do
+    Assert.isTrue(hasKey(first, "UNOWN/f" .. form), "the centered window demands its visible variant icon f" .. form)
   end
-  Assert.isFalse(hasKey(first, "UNOWN/f5"), "icons below the top window stay undemanded")
+  Assert.isFalse(hasKey(first, "UNOWN/f4"), "icons below the centered window stay undemanded")
   local second = lease.prepared[2]
-  -- The selection fallback keeps UNOWN/f0 wanted on every page; f1 is
-  -- the first key only the scrolled-out window owned, so its absence
-  -- proves the window retired.
-  Assert.isFalse(hasKey(second, "UNOWN/f1"), "icons scrolled out of the window retire")
-  for form = 2, 7 do
-    Assert.isTrue(
-      hasKey(second, "UNOWN/f" .. form),
-      "the scrolled window demands its visible variant icon f" .. form
-    )
+  Assert.isFalse(hasKey(second, "UNOWN/f7"), "icons below the scrolled window retire")
+  for form = 1, 6 do
+    Assert.isTrue(hasKey(second, "UNOWN/f" .. form), "the scrolled window demands its visible variant icon f" .. form)
   end
   local third = lease.prepared[3]
   Assert.isTrue(hasKey(third, "UNOWN/f2"), "the compare demand stages the left compared icon")
   Assert.isTrue(hasKey(third, "UNOWN/f5"), "the compare demand stages the right compared icon")
   for _, demand in ipairs(lease.prepared) do
     Assert.isTrue(#demand.iconKeys <= 30, "variant icons share the bounded icon demand")
+  end
+  screen:dispose()
+end
+
+-- The turn demand stages the full finite icon closure from the entries
+-- themselves: every distinct canonical key across the current and
+-- entering buffers plus the selected fallback rides one generation with
+-- no silent cap and no base-form substitution, so the first visible
+-- movement already owns the art it is about to show.
+function T.turn_demand_stages_every_entering_icon_key_without_truncation()
+  local ScreenState = requirePresent("turn icon closure without truncation")
+  local function entries(prefix, first, count, formOf)
+    local list = {}
+    for index = 0, count - 1 do
+      local species = prefix .. (first + index)
+      list[#list + 1] = {
+        index = first + index,
+        dexNumber = first + index + 1,
+        species = species,
+        seen = true,
+        caught = true,
+        returnToSearch = false,
+        iconKey = species .. "/f" .. formOf(first + index),
+      }
+    end
+    return list
+  end
+  local current = entries("K", 1, 30, function(_)
+    return 0
+  end)
+  -- The entering page overlaps nothing and carries the two alternate
+  -- identities the grid must not flatten to base art.
+  local entering = entries("K", 31, 15, function(_)
+    return 0
+  end)
+  entering[1].species = "PICHU"
+  entering[1].iconKey = "PICHU/f1"
+  entering[2].species = "WORMADAM"
+  entering[2].iconKey = "WORMADAM/f2"
+  local view = {
+    key = 7,
+    mode = "national",
+    page = "grid",
+    selection = { species = "SEL", language = "english", seen = true, caught = true },
+    grid = {
+      page = 0,
+      lastPage = 1,
+      cursor = 0,
+      buffers = {
+        { firstIndex = 0, yOffset = 0, entries = current },
+        { firstIndex = 30, yOffset = 0, entries = entering },
+      },
+      scrollbar = { length = 30, position = 30, top = 0, bottom = 0 },
+      turn = { offset = 8, direction = 1 },
+    },
+    pictures = {},
+    text = {},
+  }
+  local controller = { views = { view } }
+  function controller:view()
+    return self.views[1]
+  end
+  function controller:updateFixed(_, _) end
+  function controller:takeResult()
+    return nil
+  end
+  function controller:dispose() end
+  local lease = { prepared = {}, released = 0 }
+  function lease:prepare(demand)
+    assert(type(demand) == "table" and demand.key ~= nil, "the screen prepares keyed demands")
+    self.prepared[#self.prepared + 1] = demand
+    return { kind = "ready", key = demand.key, assets = {} }
+  end
+  function lease:release()
+    self.released = self.released + 1
+  end
+  local args = screenArgs({
+    controller = controller,
+    lease = lease,
+    measureDisplay = function()
+      return compactMeasurement()
+    end,
+  })
+  local screen = ScreenState.new(args)
+  Assert.equal(#lease.prepared, 1, "opening on the turn projection prepares exactly one demand")
+  local demand = assert(lease.prepared[1], "the turn demand is recorded")
+  local keys = assert(demand.iconKeys, "the demand carries its icon keys")
+  local wanted = {}
+  for _, entry in ipairs(current) do
+    wanted[entry.iconKey] = true
+  end
+  for _, entry in ipairs(entering) do
+    wanted[entry.iconKey] = true
+  end
+  wanted["SEL/f0"] = true
+  local found = {}
+  for _, key in ipairs(keys) do
+    found[key] = true
+  end
+  for _, key in ipairs({ "PICHU/f1", "WORMADAM/f2", "SEL/f0" }) do
+    Assert.isTrue(found[key] == true, "the turn closure stages " .. key)
+  end
+  for key in pairs(wanted) do
+    Assert.isTrue(found[key] == true, "the turn closure stages " .. key)
+  end
+  local count = 0
+  for _ in pairs(wanted) do
+    count = count + 1
+  end
+  Assert.equal(count, 46, "the turn union spans both buffers plus the selected fallback")
+  for _, key in ipairs(keys) do
+    Assert.isTrue(wanted[key] == true, "the demand stages no undeclared key: " .. key)
   end
   screen:dispose()
 end
@@ -1213,10 +1438,8 @@ function T.forced_dispose_restores_an_applied_duck_exactly_once()
     measureDisplay = function()
       return compactMeasurement()
     end,
-    effect = function()
-    end,
-    playCry = function()
-    end,
+    effect = function() end,
+    playCry = function() end,
     commitResume = function()
       return true
     end,
@@ -1250,10 +1473,8 @@ function T.normal_close_and_dispose_share_a_single_restore()
     measureDisplay = function()
       return compactMeasurement()
     end,
-    effect = function()
-    end,
-    playCry = function()
-    end,
+    effect = function() end,
+    playCry = function() end,
     commitResume = function()
       return true
     end,
@@ -1322,10 +1543,8 @@ function T.failing_restore_still_releases_owned_resources()
     measureDisplay = function()
       return { width = 512, height = 384, layout = "dual" }
     end,
-    effect = function()
-    end,
-    playCry = function()
-    end,
+    effect = function() end,
+    playCry = function() end,
     commitResume = function()
       return true
     end,

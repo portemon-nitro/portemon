@@ -8,6 +8,7 @@
 -- Every load is fatal on a missing or malformed artifact: a target map must
 -- never silently fall back to a placeholder visual.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Errors = require("libs.errors.src.Errors")
 local FieldErrors = require("libs.hgss.src.field.FieldErrors")
 local FieldActorCache = require("libs.assets.src.field.FieldActorCache")
@@ -222,6 +223,10 @@ local function billboardScales(visual)
   if render.kind ~= "staticModel" and render.geometry.baseTransform then
     local _, scale = BillboardTransform.components(render.geometry.baseTransform)
     scales[render.geometry] = scale
+    if render.reflection ~= nil then
+      local _, reflectionScale = BillboardTransform.components(render.reflection.geometry.baseTransform)
+      scales[render.reflection.geometry] = reflectionScale
+    end
   end
   return scales
 end
@@ -326,7 +331,7 @@ local function load(self, spriteId)
     return entry
   end
   local ok, err = pcall(function()
-    entry.image = self._graphics.newImage(love.filesystem.newFileData(data, visual.render.image))
+    entry.image = ImageDerivative.imageFromBytes(data, visual.render.image, self._graphics)
     -- DS textures are point-sampled; anything else fringes the cutout edges.
     entry.image:setFilter("nearest", "nearest")
     entry.quads = buildQuads(self, visual, entry.image:getWidth(), entry.image:getHeight())

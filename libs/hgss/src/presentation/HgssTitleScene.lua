@@ -4,6 +4,7 @@
 -- and the host composition (the safe-area stage, accent placement and draw
 -- offsets). Presentation offsets never alter the sourced camera track.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local StartupAssetCache = require("libs.assets.src.StartupAssetCache")
 local DisplayContext = require("libs.ui.src.DisplayContext")
 local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
@@ -11,15 +12,18 @@ local LogicalSurface = require("libs.ui.src.LogicalSurface")
 local FieldRenderer = require("libs.hgss.src.presentation.FieldRenderer")
 local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
 local GpuAssetPool = require("libs.hgss.src.presentation.GpuAssetPool")
+local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
 local ModelDefinition = require("libs.hgss.src.presentation.ModelDefinition")
 local ModelInstance = require("libs.hgss.src.presentation.ModelInstance")
 local SceneDescriptor = require("libs.hgss.src.presentation.SceneDescriptor")
+local SynchronousWait = require("libs.hgss.src.presentation.SynchronousWait")
 local Matrix4 = require("libs.math.src.Matrix4")
 
 ---@class HgssTitleScene
 ---@field versionId string
 ---@field cacheFs table<string, function>
 ---@field graphics table<string, function>
+---@field decoded table<string, unknown> borrowed selected decoded CPU owner
 ---@field displayContext DisplayContext
 ---@field width number
 ---@field height number
@@ -33,6 +37,7 @@ local Matrix4 = require("libs.math.src.Matrix4")
 ---@field images love.Image[]
 ---@field canvas love.Canvas?
 ---@field pool GpuAssetPool?
+---@field imageAssets ImageAssetPool? title-owned shared image owner the pool borrows from
 ---@field renderer FieldRenderer?
 ---@field legend ModelInstance?
 ---@field sparkle ModelInstance?
@@ -205,10 +210,23 @@ local function copyWithAnimations(descriptor, clips)
   return copy
 end
 
+-- Private staged-work sentinel: the build coroutine yields it while the
+-- preparation worker or the shared image owner is still busy. It consumes no
+-- work budget; only a realized stage yields 1.
+local TITLE_BUILD_WAIT = {}
+
+-- One generated title surface as a GPU image. Material textures do not go
+-- through here: they borrow from the title's shared image owner, which
+-- classifies them on the preparation worker.
+---@param self HgssTitleScene
+---@param path string generated image path
+---@param width integer? expected source width
+---@param height integer? expected source height
+---@param filter "linear"|"nearest"? sampling filter, nearest by default
+---@return love.Image image
 local function ownedImage(self, path, width, height, filter)
   local bytes = assert(self.cacheFs:read(path), "generated title image is missing: " .. path)
-  local data = love.filesystem.newFileData(bytes, path)
-  local image = self.graphics.newImage(data)
+  local image = ImageDerivative.imageFromBytes(bytes, path, self.graphics)
   if filter == "linear" then
     image:setFilter("linear", "linear")
   else
@@ -221,29 +239,69 @@ local function ownedImage(self, path, width, height, filter)
   return image
 end
 
-local function buildModel(self, descriptor, clips, key)
+-- Resolve one material texture through the title's shared image owner. The
+-- owner classifies on the preparation worker, so the staged build yields its
+-- frame budget while a texture is still cold; the first title frame then binds
+-- an already-borrowed handle. After the build completed every drawable texture
+-- is already pooled, so a wait that still has to yield there is a programming
+-- error and fails loudly instead of decoding a bank on the render thread.
+---@param self HgssTitleScene
+---@param path string|ModelAsset.TextureReference? material texture reference
+---@param materialId integer material whose sampler wrap applies
+---@param wraps table<number, { x: string, y: string }>
+---@return GpuAssetPool.SamplingHandle? stable sampling handle, nil for an untextured material
+local function resolveMaterialImage(self, path, materialId, wraps)
+  if path == nil then
+    return nil
+  end
+  local wrap = assert(wraps[materialId], "title material has no sampler wrap")
+  return self.pool:sharedImage(path, wrap.x, wrap.y, function()
+    coroutine["yield"](TITLE_BUILD_WAIT)
+  end)
+end
+
+-- One title stage: its geometry and its material textures come from the
+-- presentation worker, so this only realizes upload packets into LÖVE meshes
+-- and borrows prepared textures, charging one work unit per realized stage so
+-- the staged build spreads across frames instead of stalling one.
+---@param self HgssTitleScene
+---@param descriptor table<string, unknown> staged model descriptor
+---@param clips table<string, unknown> staged animation channels
+---@param key string model key
+---@param await fun(kind: string, path: string): table<string, unknown>
+---@return ModelInstance
+local function buildModel(self, descriptor, clips, key, await)
   local definition = ModelDefinition.fromNitroDescriptor(copyWithAnimations(descriptor, clips), { key = key })
   local meshes = {}
   for _, mesh in ipairs(definition.meshes) do
-    local resource = self.pool:meshFor(mesh.geometry)
+    local lease
+    local realizedOk, resource = pcall(self.pool.preparedMesh, self.pool, mesh.geometry, function(kind, path)
+      lease = await(kind, path)
+      return lease
+    end)
+    self:_returnLease(lease)
+    if not realizedOk then
+      error(resource, 0)
+    end
     mesh.center = resource.center
     meshes[mesh.id] = resource.mesh
+    coroutine["yield"](1)
   end
   local wraps = SceneDescriptor.wrapByMaterial(descriptor.materials)
-  local imageByKey = {}
   local function resolveImage(path, materialId)
-    if path == nil then
-      return nil
+    return resolveMaterialImage(self, path, materialId, wraps)
+  end
+  -- Resolve every texture this stage can draw before the title reports ready.
+  -- A pattern animation selects any of a material's compiled variants, so the
+  -- base texture and every variant are borrowed here.
+  for materialIndex = 0, #definition.materials - 1 do
+    local material = definition.materials[materialIndex + 1]
+    resolveImage(material.texture, materialIndex)
+    coroutine["yield"](1)
+    for _, variant in ipairs(material.variants or {}) do
+      resolveImage(variant.texture, materialIndex)
+      coroutine["yield"](1)
     end
-    local wrap = assert(wraps[materialId], "title material has no sampler wrap")
-    local imageKey = table.concat({ path, wrap.x, wrap.y }, "|")
-    local image = imageByKey[imageKey]
-    if image == nil then
-      image = ownedImage(self, path)
-      image:setWrap(wrap.x, wrap.y)
-      imageByKey[imageKey] = image
-    end
-    return image
   end
   local instance = ModelInstance.new(definition, { transform = TITLE_OBJECT_PLACEMENT, resolveImage = resolveImage })
   instance.renderMeshesById = meshes
@@ -391,18 +449,213 @@ local function overlayTone(self)
   return pulseShade(self), revealAlpha(self)
 end
 
----@param options { versionId: string, cacheFs: table<string, unknown>, width: number, height: number, graphics?: table<string, unknown>, displayContext?: DisplayContext }
+-- The construction body, resumed by an owning build task: it loads the
+-- validated title bundle, allocates the pools and renderers, and realizes the
+-- two model stages one mesh at a time. Geometry CPU work, texture
+-- classification, and upload packing already ran on the preparation worker, so
+-- an advance here only uploads prepared packets on this thread.
+---@param self HgssTitleScene
+---@param await fun(kind: string, path: string): table<string, unknown>
+---@param queue table<string, unknown> session preparation worker the title borrows
+---@param decoded table<string, unknown> session decoded owner the borrowed leases return through
+local function buildScene(self, await, queue, decoded)
+  local bundle = StartupAssetCache.loadTitle(self.cacheFs, self.versionId)
+  assert(bundle, "validated title assets are unavailable")
+  self.bundle = bundle
+  -- The title owns its texture cache, borrowing the session preparation worker
+  -- so no second worker thread runs beside it. Material textures are borrowed
+  -- through this owner, which is why their decode never lands on a draw.
+  self.imageAssets = ImageAssetPool.new(self.cacheFs, {
+    graphics = self.graphics,
+    queue = queue,
+    decoded = decoded,
+  })
+  self.pool = GpuAssetPool.new(self.cacheFs, {
+    graphics = self.graphics,
+    imageAssets = self.imageAssets,
+    assetPreparation = queue,
+    decoded = decoded,
+  })
+  self.renderer = FieldRenderer.new({ clearColor = { 0, 0, 0, 0 }, graphics = self.graphics })
+  -- The start prompt prints with the ROM field font (font 0, the printer the
+  -- decomp selects). The title milestone always carries the font beside the
+  -- bundle, so a missing font fails loudly here instead of falling back to a
+  -- wrong system look.
+  self.textRenderer = FieldTextRenderer.new({ cacheFs = self.cacheFs, graphics = self.graphics })
+  self.legend = buildModel(self, bundle.model, bundle.clips, "startup-title:" .. self.versionId, await)
+  self.sparkle =
+    buildModel(self, bundle.sparkle.model, bundle.sparkle.clips, "startup-title-sparkle:" .. self.versionId, await)
+  self.surfaces = {}
+  for role, surface in pairs(bundle.surfaces) do
+    -- Enlarged 2D title surfaces use linear filtering for the smooth
+    -- cinematic blend; 3D model textures keep nearest filtering via their own
+    -- resolveImage path.
+    self.surfaces[role] = ownedImage(self, surface.image, WIDTH, HEIGHT, "linear")
+  end
+  self.sourceEnvironment = {
+    lighting = bundle.lighting,
+    edgeColors = TITLE_ENVIRONMENT.edgeColors,
+    fog = TITLE_ENVIRONMENT.fog,
+  }
+  initCameraState(self)
+  self:resize(self.width, self.height)
+  assert(self.canvas ~= nil, "title canvas allocation failed")
+end
+
+-- Return one preparation lease the build took out of the selected queue after
+-- its upload consumed the shared payload: the kernel borrow and its idle trim
+-- belong to the caller, never to the shared queue or a scene cache.
+---@param lease table<string, unknown>?
+function HgssTitleScene:_returnLease(lease)
+  if lease == nil then
+    return
+  end
+  local decoded = assert(self.decoded, "a title preparation lease needs the selected decoded owner")
+  decoded:returnLease(lease)
+  decoded:trim()
+end
+
+-- A title build in progress. The build owns the growing scene until a
+-- completed scene is transferred or the task is cancelled/failed; `advance`
+-- executes bounded main-thread work (one realized stage per unit) and yields
+-- without charging a unit while the preparation worker is still busy, while
+-- `finish` is the explicitly blocking path for synchronous callers.
+---@class HgssTitleScene.Build
+---@field _scene HgssTitleScene
+---@field _thread thread
+---@field _state string "active", "ready", "transferred", "released", or "failed"
+---@field _queue table<string, unknown> borrowed preparation queue
+---@field _token integer? preparation token the resumed coroutine is waiting on
+---@field _finishing boolean the explicit synchronous caller blocks instead of yielding
+---@field _result HgssTitleScene?
+---@field _failed unknown?
+local TitleBuild = {}
+TitleBuild.__index = TitleBuild
+
+---@param build HgssTitleScene.Build
+---@param err unknown
+local function failBuild(build, err)
+  if build._state == "active" then
+    build._state = "failed"
+    local token = build._token
+    build._token = nil
+    if token ~= nil then
+      -- Cancellation must not mask the original failure (the queue may
+      -- already be gone when unwinding through layered releases).
+      pcall(build._queue.cancel, build._queue, token)
+    end
+    build._scene:dispose()
+  end
+  build._failed = err
+  error(err, 0)
+end
+
+---@param maxWorkUnits integer main-thread work budget for this advance
+---@return integer consumed work units within the caller budget
+function TitleBuild:advance(maxWorkUnits)
+  if self._failed ~= nil then
+    error(self._failed, 0)
+  end
+  assert(self._state == "active" or self._state == "ready", "title build is no longer active")
+  assert(
+    type(maxWorkUnits) == "number" and maxWorkUnits >= 0 and maxWorkUnits % 1 == 0,
+    "title build advance requires non-negative integer work units"
+  )
+  if self._state == "ready" or maxWorkUnits == 0 then
+    return 0
+  end
+  local consumed = 0
+  while consumed < maxWorkUnits and self._state == "active" do
+    local ok, yielded = coroutine.resume(self._thread)
+    if not ok then
+      failBuild(self, yielded)
+    end
+    if coroutine.status(self._thread) == "dead" then
+      self._result = assert(yielded, "title build returned no scene")
+      self._state = "ready"
+    elseif yielded == TITLE_BUILD_WAIT then
+      break
+    else
+      assert(yielded == 1, "title build yielded an invalid work unit")
+      consumed = consumed + 1
+    end
+  end
+  return consumed
+end
+
+---@return boolean
+function TitleBuild:isReady()
+  return self._state == "ready"
+end
+
 ---@return HgssTitleScene
-function HgssTitleScene.new(options)
+function TitleBuild:takeResult()
+  if self._failed ~= nil then
+    error(self._failed, 0)
+  end
+  assert(self._state == "ready", "title build result is not ready")
+  local scene = assert(self._result)
+  self._result = nil
+  self._state = "transferred"
+  return scene
+end
+
+-- Finish the build synchronously: the outstanding preparation request blocks
+-- instead of yielding a frame. Only explicit synchronous owners call this;
+-- the launcher advances the build across frames. A texture the shared image
+-- owner still owes yields without charging a work unit, so an empty advance
+-- sleeps for the worker instead of hot-polling it.
+---@return HgssTitleScene
+function TitleBuild:finish()
+  if self._failed ~= nil then
+    error(self._failed, 0)
+  end
+  self._finishing = true
+  while self._state == "active" do
+    if self:advance(1) == 0 then
+      SynchronousWait.block()
+    end
+  end
+  return self:takeResult()
+end
+
+-- Release a build that will never be transferred: drop pending interest in the
+-- outstanding preparation and dispose everything the construction already
+-- created. After transfer the scene owns its own disposal, so this is a no-op.
+function TitleBuild:release()
+  if self._state == "transferred" or self._state == "released" or self._state == "failed" then
+    return
+  end
+  self._state = "released"
+  self._result = nil
+  local token = self._token
+  self._token = nil
+  if token ~= nil then
+    pcall(self._queue.cancel, self._queue, token)
+  end
+  self._scene:dispose()
+end
+
+-- Begin one resumable title build. The worker prepares the title model banks
+-- and classifies its material textures, and this build realizes those prepared
+-- packets and borrows the textures across as many frames as the caller grants.
+-- The caller keeps ownership of `options.assetPreparation` for its whole
+-- lifetime.
+---@param options { versionId: string, cacheFs: table<string, unknown>, width: number, height: number, graphics?: table<string, unknown>, displayContext?: DisplayContext, assetPreparation: table<string, unknown>, decoded: table<string, unknown> }
+---@return HgssTitleScene.Build
+function HgssTitleScene.begin(options)
   assert(type(options) == "table", "title scene requires composition options")
   assert(options.versionId == "heartgold" or options.versionId == "soulsilver", "title scene edition is invalid")
   assert(options.cacheFs and type(options.cacheFs.loadLua) == "function", "title scene requires generated cache access")
+  local queue = assert(options.assetPreparation, "title scene requires the presentation preparation queue")
+  local decoded = assert(options.decoded, "title scene requires the selected decoded CPU owner")
   local graphics = options.graphics or love.graphics
   local displayContext = options.displayContext or DisplayContext.new({ graphics = graphics })
   local self = setmetatable({
     versionId = options.versionId,
     cacheFs = options.cacheFs,
     graphics = graphics,
+    decoded = decoded,
     displayContext = displayContext,
     width = options.width,
     height = options.height,
@@ -417,6 +670,7 @@ function HgssTitleScene.new(options)
     images = {},
     canvas = nil,
     pool = nil,
+    imageAssets = nil,
     renderer = nil,
     legend = nil,
     sparkle = nil,
@@ -428,41 +682,60 @@ function HgssTitleScene.new(options)
     blendShader = nil,
     textRenderer = nil,
   }, HgssTitleScene)
-  local ok, failure = pcall(function()
-    local bundle = StartupAssetCache.loadTitle(self.cacheFs, self.versionId)
-    assert(bundle, "validated title assets are unavailable")
-    self.bundle = bundle
-    self.pool = GpuAssetPool.new(self.cacheFs, { graphics = graphics })
-    self.renderer = FieldRenderer.new({ clearColor = { 0, 0, 0, 0 }, graphics = graphics })
-    -- The start prompt prints with the ROM field font (font 0, the
-    -- printer the decomp selects). The title milestone always carries
-    -- the font beside the bundle, so a missing font fails loudly here
-    -- instead of falling back to a wrong system look.
-    self.textRenderer = FieldTextRenderer.new({ cacheFs = self.cacheFs, graphics = graphics })
-    self.legend = buildModel(self, bundle.model, bundle.clips, "startup-title:" .. self.versionId)
-    self.sparkle =
-      buildModel(self, bundle.sparkle.model, bundle.sparkle.clips, "startup-title-sparkle:" .. self.versionId)
-    self.surfaces = {}
-    for role, surface in pairs(bundle.surfaces) do
-      -- Enlarged 2D title surfaces use linear filtering for the smooth
-      -- cinematic blend; 3D model textures keep nearest filtering via
-      -- their own resolveImage path.
-      self.surfaces[role] = ownedImage(self, surface.image, WIDTH, HEIGHT, "linear")
+  ---@cast self HgssTitleScene
+  local build ---@type HgssTitleScene.Build
+  -- One prepared bank per title model file, realized mesh by mesh; a pending
+  -- worker request yields the frame budget instead of blocking it, and the
+  -- explicit synchronous entry blocks in `finish`. The build owns the token
+  -- from the request until the queue consumed it -- a take or a wait that
+  -- returned a payload -- so its failure unwind can cancel it exactly once.
+  local function awaitPrepared(kind, path)
+    local token = queue:request(kind, path, "prefetch")
+    -- The staged title build blocks on this bank: the ready-payload ceiling must
+    -- never keep the frontier queued behind speculative siblings.
+    queue:promote(token, "demand")
+    build._token = token
+    while true do
+      local status, failure = queue:poll(token)
+      if status == "ready" then
+        local payload = queue:take(token)
+        build._token = nil
+        return payload
+      end
+      if status == "failed" then
+        error("title asset " .. tostring(path) .. " (" .. kind .. ") failed: " .. tostring(failure), 0)
+      end
+      if build._finishing then
+        local waitOk, payload = pcall(queue.wait, queue, token)
+        if not waitOk then
+          error(payload, 0)
+        end
+        build._token = nil
+        return payload
+      end
+      coroutine["yield"](TITLE_BUILD_WAIT)
     end
-    self.sourceEnvironment = {
-      lighting = bundle.lighting,
-      edgeColors = TITLE_ENVIRONMENT.edgeColors,
-      fog = TITLE_ENVIRONMENT.fog,
-    }
-    initCameraState(self)
-    self:resize(options.width, options.height)
-    assert(self.canvas ~= nil, "title canvas allocation failed")
-  end)
-  if not ok then
-    self:dispose()
-    error(failure, 0)
   end
-  return self
+  build = setmetatable({
+    _scene = self,
+    _thread = coroutine.create(function()
+      buildScene(self, awaitPrepared, queue, decoded)
+      return self
+    end),
+    _state = "active",
+    _queue = queue,
+    _token = nil,
+    _finishing = false,
+    _result = nil,
+    _failed = nil,
+  }, TitleBuild)
+  return build
+end
+
+---@param options { versionId: string, cacheFs: table<string, unknown>, width: number, height: number, graphics?: table<string, unknown>, displayContext?: DisplayContext, assetPreparation: table<string, unknown>, decoded: table<string, unknown> }
+---@return HgssTitleScene
+function HgssTitleScene.new(options)
+  return HgssTitleScene.begin(options):finish()
 end
 
 -- Records the single accepted title input. The latched flag only holds the
@@ -563,6 +836,47 @@ local function drawStageCanvas(self, stage)
   if drawnWidth - stage.width < 1 and drawnHeight - stage.height < 1 then
     x, y, sx, sy = stage.x, stage.y, scaleX, scaleY
     drawnWidth, drawnHeight = stage.width, stage.height
+  end
+  LogicalSurface.clip(graphics, stage, function()
+    graphics.setColor(1, 1, 1, 1)
+    graphics.draw(self.canvas, x, y, 0, sx, sy)
+  end)
+  return { x = x, y = y, width = drawnWidth, height = drawnHeight }
+end
+
+-- Cinematic 3D placement: cover the fade-anchored stage while centering
+-- the legendary in the unobstructed region right of the background.
+-- Centering in the fade-anchored stage alone leaves the legendary too
+-- close to (or under) the left 2D artwork; the visible center sits
+-- between fadeEnd and the right edge. The draw stays clamped so it still
+-- covers the whole stage, with overflow cropped against the stage clip.
+local function drawCinematicCanvas(self, composition, stage)
+  local graphics = self.graphics
+  local canvasWidth = assert(self.canvasWidth, "title canvas dimensions are missing")
+  local canvasHeight = assert(self.canvasHeight, "title canvas dimensions are missing")
+  local bounds = assert(composition.bounds, "cinematic composition has drawable bounds")
+  local fadeEnd = assert(composition.fadeEnd, "cinematic composition has its fade end")
+  local scaleX, scaleY = stage.width / canvasWidth, stage.height / canvasHeight
+  local scale = math.max(scaleX, scaleY)
+  local drawnWidth, drawnHeight = canvasWidth * scale, canvasHeight * scale
+  local y, sx, sy = stage.y, scale, scale
+  local x
+  if drawnWidth - stage.width < 1 and drawnHeight - stage.height < 1 then
+    x, y, sx, sy = stage.x, stage.y, scaleX, scaleY
+    drawnWidth, drawnHeight = stage.width, stage.height
+  else
+    local visibleCenter = bounds.x + bounds.width * (fadeEnd + 1) / 2
+    x = visibleCenter - drawnWidth / 2
+    -- Keep the stage fully covered: clamp the shifted draw inside the
+    -- cover interval so no backdrop seam opens on either edge.
+    if drawnWidth >= stage.width then
+      x = math.min(stage.x, math.max(stage.x + stage.width - drawnWidth, x))
+    else
+      x = stage.x + (stage.width - drawnWidth) / 2
+    end
+    if drawnHeight >= stage.height then
+      y = math.min(stage.y, math.max(stage.y + stage.height - drawnHeight, y))
+    end
   end
   LogicalSurface.clip(graphics, stage, function()
     graphics.setColor(1, 1, 1, 1)
@@ -722,8 +1036,8 @@ local function cinematicComposition(safe, configuration)
   -- The 3D scene begins at the fade instead of running fullscreen
   -- behind the logo: its left edge hides under the opaque 2D art at
   -- fadeStart and the blend reveals it through the transition. Cover
-  -- into the right sub-region centers the legendary in the visible
-  -- 3D area, pushing it right of the logo.
+  -- into the right sub-region centers the legendary in the unobstructed
+  -- area right of fadeEnd, clear of the left logo.
   local stage3D = {
     x = safe.x + safe.width * fadeStart,
     y = safe.y,
@@ -763,7 +1077,7 @@ function HgssTitleScene:_drawCinematicSingle(composition)
     graphics.setColor(backdrop[1], backdrop[2], backdrop[3], 1)
     graphics.rectangle("fill", bounds.x, bounds.y, bounds.width, bounds.height)
   end)
-  drawStageCanvas(self, assert(composition.stage3D, "cinematic composition has a 3D stage"))
+  drawCinematicCanvas(self, composition, assert(composition.stage3D, "cinematic composition has a 3D stage"))
   local shader = ensureBlendShader(self)
   local pixelRatio = self.pixelRatio or 1
   -- Unlike overlayTone, the cinematic blend skips the sourced reveal
@@ -1045,9 +1359,10 @@ function HgssTitleScene:dispose()
     return
   end
   self.disposed = true
-  local images, pool, renderer, canvas, shader, textRenderer =
-    self.images, self.pool, self.renderer, self.canvas, self.blendShader, self.textRenderer
-  self.images, self.pool, self.renderer, self.canvas, self.blendShader, self.textRenderer = {}, nil, nil, nil, nil, nil
+  local images, pool, imageAssets, renderer, canvas, shader, textRenderer =
+    self.images, self.pool, self.imageAssets, self.renderer, self.canvas, self.blendShader, self.textRenderer
+  self.images, self.pool, self.imageAssets, self.renderer, self.canvas, self.blendShader, self.textRenderer =
+    {}, nil, nil, nil, nil, nil, nil
   self.legend, self.sparkle, self.surfaces, self.bundle, self.sourceEnvironment = nil, nil, nil, nil, nil
   for _, image in ipairs(images) do
     image:release()
@@ -1057,6 +1372,11 @@ function HgssTitleScene:dispose()
   end
   if pool ~= nil then
     pool:release()
+  end
+  if imageAssets ~= nil then
+    -- Every lease is back at the owner, so disposal reclaims the classified
+    -- textures the title borrowed.
+    imageAssets:dispose()
   end
   if renderer ~= nil then
     renderer:release()

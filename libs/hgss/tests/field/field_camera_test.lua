@@ -89,6 +89,40 @@ function T.perspective_projection_preserves_vertical_fov_when_aspect_changes()
   Assert.isTrue(wide[1] < canonical[1], "wider horizontal extent")
 end
 
+function T.headbutt_strike_applies_two_source_tick_pulses_without_mutating_camera_tracking()
+  local camera = FieldCamera.new(profile({ targetOffsetTiles = { x = 0, y = 0, z = 0 } }), {
+    initialTarget = { x = 0, y = 0, z = 0 },
+  })
+  local baseline = {}
+  for index, value in ipairs(camera:view()) do
+    baseline[index] = value
+  end
+  camera:startHeadbuttStrike({ x = 0.5, y = 0, z = 0 })
+  local first = false
+  for tick = 1, 7 do
+    camera:advanceHeadbuttStrike()
+    local view = camera:view()
+    local changed = false
+    for index = 1, #view do
+      changed = changed or not approx(view[index], baseline[index])
+    end
+    if tick == 1 or tick == 5 then
+      Assert.isTrue(changed, "Headbutt applies each source offset pulse")
+      first = first or changed
+    elseif tick == 2 or tick == 6 then
+      Assert.isTrue(changed, "each source pulse holds for its intervening tick")
+    else
+      Assert.isFalse(changed, "the camera returns between its two source pulses")
+    end
+  end
+  Assert.isTrue(first)
+  camera:endHeadbuttStrike()
+  local restored = camera:view()
+  for index = 1, #restored do
+    Assert.isTrue(approx(restored[index], baseline[index]), "ending Headbutt restores the live camera view")
+  end
+end
+
 function T.zoom_changes_projection_scale_without_moving_the_rom_camera()
   local camera = FieldCamera.new(profile(), { initialTarget = { x = 0, y = 0, z = 0 } })
   local eye = { x = camera.eye.x, y = camera.eye.y, z = camera.eye.z }
@@ -146,6 +180,33 @@ function T.projection_caches_refresh_in_place_after_aspect_and_zoom_invalidation
     camera:billboardProjection(),
     billboardArray,
     "repeating the current zoom keeps the same billboard array contents"
+  )
+end
+
+-- Ecruteak's source projZOffset is one model unit (0.0625 tiles), versus
+-- the ordinary field billboard pull of eight (0.5 tiles). Only the Z-row
+-- translation changes; screen position and scale remain the world projection's.
+function T.map_projection_offset_changes_only_the_billboard_depth_translation()
+  local p = profile()
+  local camera = FieldCamera.new(p, { initialTarget = { x = 0, y = 0, z = 0 } })
+  local world = camera:projection()
+  local ordinary = camera:billboardProjection()
+  local gym = camera:billboardProjection(0.0625)
+  local cosine = math.cos(angleIndexToRadians(p.angleXRaw))
+  Assert.near(ordinary[15], world[15] + world[11] * 0.5 * cosine, 1e-9)
+  Assert.near(gym[15], world[15] + world[11] * 0.0625 * cosine, 1e-9, "the gym uses one model unit")
+  for index = 1, 14 do
+    Assert.equal(gym[index], world[index], "only the projection Z translation changes")
+  end
+  Assert.equal(gym[16], world[16], "the projection W row is unchanged")
+  Assert.isFalse(gym == ordinary, "the map-specific projection has its own camera-owned array")
+  camera:setZoom(0.75)
+  local zoomed = camera:billboardProjection(0.0625)
+  Assert.near(
+    zoomed[15],
+    world[15] + world[11] * 0.0625 * cosine,
+    1e-9,
+    "custom offsets still follow zoom invalidation"
   )
 end
 
@@ -677,6 +738,59 @@ function T.collapse_leaves_history_and_view_untouched()
   Assert.equal(camera.history.writes, writes, "repeating the collapse stays quiet")
   Assert.deepEqual(snapshot(camera:view(0.25)), settled, "the settled view survives a repeat")
   Assert.deepEqual(snapshot(camera:view(0.75)), settled, "every alpha keeps the settled view")
+end
+
+-- The source camera translation wrapper (src/camera_translation.c) moves the
+-- look-at target and the eye together along a whole-path displacement and
+-- reports completion only after the last frame landed.
+function T.a_translation_path_moves_the_whole_camera_and_lands_exactly()
+  local camera = FieldCamera.new(profile({ targetOffsetTiles = { x = 0, y = 0, z = 0 } }), {
+    initialTarget = { x = 0, y = 0, z = 0 },
+  })
+  camera:updateFixed({ x = 0, y = 0, z = 10 })
+  local startTargetX, startEyeX = camera.target.x, camera.eye.x
+  local startDistance = {
+    x = camera.eye.x - camera.target.x,
+    y = camera.eye.y - camera.target.y,
+    z = camera.eye.z - camera.target.z,
+  }
+  camera:startTranslation({ x = 50, y = 0, z = 58 }, 24)
+  Assert.isFalse(camera:isTranslationFinished(), "the path owns the camera until it lands")
+  local steps = 0
+  while not camera:isTranslationFinished() do
+    camera:updateFixed({ x = 0, y = 0, z = 10 })
+    steps = steps + 1
+    assert(steps < 100, "the translation path never finished")
+  end
+  Assert.equal(steps, 24, "the path takes its own source frame count")
+  Assert.near(camera.target.x - startTargetX, 50, 1e-9, "the look-at target lands on the whole displacement")
+  Assert.near(camera.target.z, 68, 1e-9)
+  Assert.near(camera.eye.x - startEyeX, 50, 1e-9, "the eye travels with the target")
+  Assert.near(camera.eye.x - camera.target.x, startDistance.x, 1e-9, "the shot keeps its angle")
+  Assert.near(camera.eye.y - camera.target.y, startDistance.y, 1e-9)
+  Assert.near(camera.eye.z - camera.target.z, startDistance.z, 1e-9)
+  camera:updateFixed({ x = 0, y = 0, z = 10 })
+  Assert.near(camera.target.x - startTargetX, 50, 1e-9, "a finished path leaves the camera where it landed")
+end
+
+-- A second path is refused while one runs, and the source's own abandon leaves
+-- the camera at the step it reached.
+function T.a_translation_path_is_abandoned_where_it_stands()
+  local camera = FieldCamera.new(profile({ targetOffsetTiles = { x = 0, y = 0, z = 0 } }), {
+    initialTarget = { x = 0, y = 0, z = 0 },
+  })
+  camera:updateFixed({ x = 0, y = 0, z = 10 })
+  camera:startTranslation({ x = 4, y = 0, z = 0 }, 4)
+  camera:updateFixed({ x = 0, y = 0, z = 10 })
+  Assert.throws(function()
+    camera:startTranslation({ x = 1, y = 0, z = 0 }, 4)
+  end, "one camera translation path at a time")
+  local reached = camera.target.x
+  camera:abandonTranslation()
+  Assert.isTrue(camera:isTranslationFinished(), "an abandoned path owns nothing")
+  camera:updateFixed({ x = 0, y = 0, z = 10 })
+  Assert.near(camera.target.x, reached, 1e-9, "the abandoned path moved nothing further")
+  Assert.isTrue(reached > 0, "the abandoned path kept the step it applied")
 end
 
 return { tests = T }

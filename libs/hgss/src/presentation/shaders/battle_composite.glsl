@@ -69,6 +69,8 @@ uniform vec2 u_brightness;
 uniform float u_grayscaleBattlefield;
 uniform vec3 u_battlefieldFadeColor;
 uniform float u_battlefieldFadeAmount;
+uniform vec3 u_captureFadeColor;
+uniform float u_captureFadeAmount;
 vec4 effect(vec4 color, Image image, vec2 texture_coords, vec2 screen_coords)
 {
   vec2 uv = texture_coords;
@@ -90,7 +92,18 @@ vec4 effect(vec4 color, Image image, vec2 texture_coords, vec2 screen_coords)
   if (fadeAmount > 0.5) {
     battlefield.rgb = mix(battlefield.rgb, u_battlefieldFadeColor, fadeAmount / 16.0);
   }
+  // Capture-only MAIN_BG/MAIN_OBJ fade for the post-catch handoff:
+  // the message window and OBJ planes ride the same source coefficient
+  // as BG3. Ordinary move effects leave this channel at zero, so their
+  // window/OBJ coverage stays unchanged.
+  float captureAmount = clamp(u_captureFadeAmount, 0.0, 16.0);
+  if (captureAmount > 0.5) {
+    window.rgb = mix(window.rgb, u_captureFadeColor, captureAmount / 16.0);
+  }
   vec4 obj = Texel(u_objColor, uv);
+  if (captureAmount > 0.5) {
+    obj.rgb = mix(obj.rgb, u_captureFadeColor, captureAmount / 16.0);
+  }
   vec4 meta = Texel(u_objMeta, uv);
   float objWindow = Texel(u_objWindowCoverage, uv).a;
   float inWin0 = (u_win0Rect.z > 0.0 && u_win0Rect.w > 0.0

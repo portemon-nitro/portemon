@@ -8,12 +8,13 @@
 -- driver, and release frees the owned images. The construction/draw failure
 -- paths are injected fakes and stay in start_menu_renderer_test.lua.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
-local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local FieldUiAssetCache = require("libs.assets.src.field.FieldUiAssetCache")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
 local GraphicsSmoke = require("tests.support.GraphicsSmoke")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local GameVersion = require("romdump.src.source.GameVersion")
 local RomImporter = require("romdump.src.source.RomImporter")
 local PixelScale = require("libs.ui.src.PixelScale")
@@ -72,14 +73,14 @@ local function selectorCacheAndManifest()
     end
     bands[#bands + 1] = string.rep(string.char(r, g, b, 255), 352)
   end
-  cache:write("assets/generated/field/ui/start-menu-icons.png", PngWriter.encode(352, 80, table.concat(bands)))
+  cache:write("assets/generated/field/ui/start-menu-icons.g4im", RasterEncoder.encode(352, 80, table.concat(bands)))
   cache:write(
-    "assets/generated/field/ui/start-menu-icon-palette.png",
-    PngWriter.encode(16, 2, string.rep(string.char(10, 10, 10, 255), 16 * 2))
+    "assets/generated/field/ui/start-menu-icon-palette.g4im",
+    RasterEncoder.encode(16, 2, string.rep(string.char(10, 10, 10, 255), 16 * 2))
   )
   cache:write(
-    "assets/generated/field/ui/start-menu-chrome-sub.png",
-    PngWriter.encode(256, 256, string.rep(string.char(SUB_R, SUB_G, SUB_B, 255), 256 * 256))
+    "assets/generated/field/ui/start-menu-chrome-sub.g4im",
+    RasterEncoder.encode(256, 256, string.rep(string.char(SUB_R, SUB_G, SUB_B, 255), 256 * 256))
   )
   cache:writeLua(FieldUiAssetCache.manifestPath(), manifest)
   return cache, manifest
@@ -364,8 +365,8 @@ end
 -- above the panel band, and the focus shake record without any cursor asset.
 function T.real_generated_start_menu_icons_match_the_retail_source_contract(scope)
   for _, versionId in ipairs(GameVersion.ORDER) do
-    local cache = CacheFs.forVersion(versionId)
-    if RomImporter.isReady(versionId, cache) then
+    local cache = GeneratedCacheFixture.isPrepared(versionId) and GeneratedCacheFixture.reader(versionId) or nil
+    if cache ~= nil and RomImporter.isReady(versionId, cache) then
       local manifest = assert(cache:loadLua(FieldUiAssetCache.manifestPath()), "the manifest must load")
       local startMenu = assert(manifest.startMenu, "the generated class carries the start menu section")
       local iconTable = assert(
@@ -382,9 +383,8 @@ function T.real_generated_start_menu_icons_match_the_retail_source_contract(scop
 
       local iconsAsset =
         assert(manifest.assets["hgss.start_menu.icons"], versionId .. " generated class indexes the shared icon atlas")
-      local iconPixels = scope:own(
-        love.image.newImageData(love.filesystem.newFileData(assert(cache:read(iconsAsset.image)), iconsAsset.image))
-      )
+      local iconPixels =
+        scope:own(ImageDerivative.imageDataFromBytes(assert(cache:read(iconsAsset.image)), iconsAsset.image))
       local opaque = 0
       for y = 0, iconPixels:getHeight() - 1 do
         for x = 0, iconPixels:getWidth() - 1 do
@@ -402,9 +402,8 @@ function T.real_generated_start_menu_icons_match_the_retail_source_contract(scop
       )
       local chromeAsset =
         assert(manifest.assets[chrome.asset], versionId .. " generated class indexes the main chrome image")
-      local chromePixels = scope:own(
-        love.image.newImageData(love.filesystem.newFileData(assert(cache:read(chromeAsset.image)), chromeAsset.image))
-      )
+      local chromePixels =
+        scope:own(ImageDerivative.imageDataFromBytes(assert(cache:read(chromeAsset.image)), chromeAsset.image))
       local _, _, _, topAlpha = chromePixels:getPixel(0, 0)
       Assert.equal(topAlpha, 0, versionId .. " main chrome is transparent above the panel band")
       local panelOpaque = 0

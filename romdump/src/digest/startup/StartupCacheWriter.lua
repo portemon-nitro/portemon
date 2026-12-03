@@ -1,7 +1,7 @@
 -- Publishes startup visuals and title resources through the worker's staged artifact.
 
 local Errors = require("libs.errors.src.Errors")
-local PngWriter = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local StartupAssetCache = require("libs.assets.src.StartupAssetCache")
 local Hashing = require("romdump.src.digest.Hashing")
 
@@ -28,13 +28,13 @@ local function writeFiles(stage, files, root)
 end
 
 local function stageFamily(artifact, family, bundle, generationId)
-  assert(artifact and type(artifact.stageFs) == "function", "startup staging requires a PreparedArtifact")
+  assert(artifact and type(artifact.write) == "function", "startup staging requires a PreparedArtifact")
   assert(type(bundle) == "table" and type(bundle.manifest) == "table", "startup compiler bundle is invalid")
   assert(type(generationId) == "string" and generationId ~= "", "startup generation identity is required")
   local manifest = copyManifest(bundle.manifest, generationId)
   local assetRoot = "assets/generated/startup/" .. family
   local manifestPath = StartupAssetCache.titlePath()
-  local stage = artifact:stageFs()
+  local stage = artifact
 
   artifact:addOwnedRoot(manifestPath)
   artifact:addOwnedRoot(assetRoot)
@@ -68,7 +68,7 @@ end
 ---@param generationId string
 ---@return string
 function StartupCacheWriter.stageLoader(artifact, bundle, generationId)
-  assert(artifact and type(artifact.stageFs) == "function", "startup staging requires a PreparedArtifact")
+  assert(artifact and type(artifact.write) == "function", "startup staging requires a PreparedArtifact")
   assert(type(bundle) == "table" and type(bundle.manifest) == "table", "loader bundle requires its manifest")
   assert(type(bundle.atlases) == "table", "loader bundle requires compiled atlases")
   assert(type(generationId) == "string" and generationId ~= "", "startup generation identity is required")
@@ -77,6 +77,13 @@ function StartupCacheWriter.stageLoader(artifact, bundle, generationId)
   local assetRoot = "assets/generated/startup/loader"
   local manifestPath = StartupAssetCache.walkerCatalogPath()
   local manifest = copyManifest(bundle.manifest, generationId)
+  -- One atlas per walking subject: the two heroes plus every catalog
+  -- follower the manifest names. The strict readback below rejects a
+  -- manifest whose follower set does not cover the whole catalog.
+  local subjectCount = 2
+  for _ in pairs(assert(manifest.followers, "loader bundle requires its follower subjects")) do
+    subjectCount = subjectCount + 1
+  end
   local count = 0
   local files = {}
   for path, atlas in pairs(bundle.atlases) do
@@ -90,11 +97,11 @@ function StartupCacheWriter.stageLoader(artifact, bundle, generationId)
         path = path,
       })
     end
-    files[path] = PngWriter.encode(atlas.width, atlas.height, atlas.pixels)
+    files[path] = RasterEncoder.encode(atlas.width, atlas.height, atlas.pixels)
     count = count + 1
   end
-  assert(count == 18, "one shared catalog stages exactly eighteen atlases")
-  local stage = artifact:stageFs()
+  assert(count == subjectCount, "one shared catalog stages one atlas per walking subject")
+  local stage = artifact
   artifact:addOwnedRoot(manifestPath)
   artifact:addOwnedRoot(assetRoot)
   writeFiles(stage, files, assetRoot)

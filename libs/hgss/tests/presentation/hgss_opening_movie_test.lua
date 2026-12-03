@@ -12,6 +12,7 @@ local FakeGraphics = require("tests.support.FakeGraphics")
 local MeshWriter = require("libs.assets.src.model.MeshWriter")
 local NitroModelFixture = require("tests.support.NitroModelFixture")
 local StartupAssetCache = require("libs.assets.src.StartupAssetCache")
+local RasterEncoder = require("tests.support.RasterEncoder")
 
 local MOVIE_MODULE = "libs.hgss.src.presentation.HgssOpeningMovie"
 local VERSION_ID = "soulsilver"
@@ -104,7 +105,7 @@ local function sceneEvents(sceneNumber)
         atStepTick = 0,
         engine = "main",
         bgSlot = 0,
-        image = root .. "upper-bg.png",
+        image = root .. "upper-bg.g4im",
         visible = true,
         priority = 0,
       },
@@ -115,7 +116,7 @@ local function sceneEvents(sceneNumber)
         atStepTick = 0,
         engine = "sub",
         bgSlot = 0,
-        image = root .. "lower-bg.png",
+        image = root .. "lower-bg.g4im",
         visible = true,
         priority = 0,
       },
@@ -162,7 +163,7 @@ local function sceneEvents(sceneNumber)
         y = 96,
         drawOrder = 1,
         objPriority = 1,
-        clipId = root .. "sprites/ethan.g4sprite",
+        clipId = root .. "sprites/ethan.g4im",
         animate = true,
       },
       { op = "waitTicks", stepId = "intro", atStepTick = 0, ticks = 10 },
@@ -284,7 +285,7 @@ local function testEmitter(id, group)
     polygonRotationAxis = "y",
     polygonPlane = "xy",
     texture = id,
-    textureImage = root .. "particles/texture" .. id .. ".png",
+    textureImage = root .. "particles/texture" .. id .. ".g4im",
     animations = {},
     child = nil,
     fields = {},
@@ -297,13 +298,13 @@ end
 ---@return table strict synthetic opening-scene manifest
 local function manifestFor(sceneNumber, buildEmitters)
   local root = sceneRoot(sceneNumber)
-  local upperImage = root .. "upper-bg.png"
-  local lowerImage = root .. "lower-bg.png"
+  local upperImage = root .. "upper-bg.g4im"
+  local lowerImage = root .. "lower-bg.g4im"
   local clips = {}
   if sceneNumber == 1 then
-    clips = { spriteClip(root .. "sprites/clip0.g4sprite", { stillFrame() }) }
+    clips = { spriteClip(root .. "sprites/clip0.g4im", { stillFrame() }) }
   elseif sceneNumber == 4 then
-    clips = { spriteClip(root .. "sprites/ethan.g4sprite", { stillFrame() }) }
+    clips = { spriteClip(root .. "sprites/ethan.g4im", { stillFrame() }) }
   end
   local manifest = {
     schema = Contract.startupOpeningScene.schema,
@@ -346,10 +347,10 @@ local function manifestFor(sceneNumber, buildEmitters)
         format = 1,
         width = 16,
         height = 16,
-        image = root .. "particles/texture" .. id .. ".png",
+        image = root .. "particles/texture" .. id .. ".g4im",
         sourceHash = string.rep("d", 40),
       }
-      manifest.assets[root .. "particles/texture" .. id .. ".png"] = true
+      manifest.assets[root .. "particles/texture" .. id .. ".g4im"] = true
     end
     manifest.particles = {
       emitters = emitters,
@@ -374,7 +375,7 @@ local function stubCache(manifests)
       return true
     end,
     read = function(_, path)
-      return "bytes:" .. tostring(path)
+      return RasterEncoder.encode(1, 1, string.char(255, 255, 255, 255))
     end,
   }
 end
@@ -418,6 +419,8 @@ local function movieGraphics(fakeOpts)
       end
     end
     local mesh = { released = false, releaseCount = 0 }
+    mesh.setVertices = function() end
+    mesh.setVertexMap = function() end
     mesh.release = function()
       mesh.released = true
       mesh.releaseCount = mesh.releaseCount + 1
@@ -432,6 +435,31 @@ end
 ---@param cacheFs table
 ---@param graphics table
 ---@return table player
+-- The selected CPU pair an opening movie composes over: these cases drive the
+-- movie's own staging with fixture bytes, so the queue realizes the same
+-- upload shape the worker publishes and the decoded owner returns each lease.
+local function withPreparation(options)
+  local SceneMesh = require("libs.hgss.src.presentation.SceneMesh")
+  local cacheFs = options.cacheFs
+  local queue = {}
+  function queue:request(kind, path, priority)
+    return { kind = kind, path = path, priority = priority }
+  end
+  function queue:wait(request)
+    local bytes = assert(cacheFs:read(request.path), "missing fixture geometry " .. tostring(request.path))
+    local payload = request.kind == "g4gx" and SceneMesh.prepareNativeBank(bytes) or SceneMesh.prepareUpload(bytes)
+    return { value = { kind = request.kind, payload = payload } }
+  end
+  local decoded = {}
+  function decoded:returnLease()
+    return true
+  end
+  function decoded:trim() end
+  options.assetPreparation = options.assetPreparation or queue
+  options.decoded = options.decoded or decoded
+  return requireMovie().new(options)
+end
+
 local function openMovie(scenes, cacheFs, graphics)
   local context = DisplayContext.new({
     graphics = graphics,
@@ -444,7 +472,7 @@ local function openMovie(scenes, cacheFs, graphics)
     end,
   })
   local Movie = requireMovie()
-  return Movie.new({
+  return withPreparation({
     versionId = VERSION_ID,
     splRandomState = { state = 0 },
     scenes = scenes,
@@ -798,7 +826,7 @@ function T.construction_fails_cleanly_when_the_first_acquisition_fails()
     end,
   })
   Assert.throws(function()
-    Movie.new({
+    withPreparation({
       versionId = VERSION_ID,
       scenes = scenes,
       cacheFs = cacheFs,
@@ -1030,8 +1058,8 @@ local function neutralSceneFive()
   local root = sceneRoot(5)
   return compositeManifest(
     5,
-    { layer(0, root .. "layers/quiet-upper.png", 256, 192) },
-    { layer(0, root .. "layers/quiet-lower.png", 256, 192) },
+    { layer(0, root .. "layers/quiet-upper.g4im", 256, 192) },
+    { layer(0, root .. "layers/quiet-lower.g4im", 256, 192) },
     {},
     { { id = "fill", events = { 1, 2 }, ["until"] = { kind = "duration", ticks = 10 } } },
     {
@@ -1066,10 +1094,10 @@ end
 
 function T.simultaneous_layers_keep_their_own_scroll_in_source_order()
   local root = sceneRoot(1)
-  local bottomImage = root .. "layers/sky-bottom.png"
-  local middleImage = root .. "layers/sky-middle.png"
-  local topImage = root .. "layers/sky-top.png"
-  local groundImage = root .. "layers/ground.png"
+  local bottomImage = root .. "layers/sky-bottom.g4im"
+  local middleImage = root .. "layers/sky-middle.g4im"
+  local topImage = root .. "layers/sky-top.g4im"
+  local groundImage = root .. "layers/ground.g4im"
   local scenes, cacheFs = packWithSceneAt(
     compositeManifest(
       1,
@@ -1079,7 +1107,7 @@ function T.simultaneous_layers_keep_their_own_scroll_in_source_order()
         layer(2, topImage, 256, 192, 2),
       },
       { layer(0, groundImage, 256, 192, 0) },
-      { spriteClip(root .. "sprites/clip0.g4sprite", { stillFrame() }) },
+      { spriteClip(root .. "sprites/clip0.g4im", { stillFrame() }) },
       { { id = "pan", events = { 1, 2, 3, 4, 5 }, ["until"] = { kind = "duration", ticks = 40 } } },
       {
         {
@@ -1172,10 +1200,10 @@ function T.timed_pans_land_on_exact_signed_endpoints_with_truncating_steps()
     compositeManifest(
       2,
       {
-        layer(0, root .. "layers/wide-a.png", 512, 512),
-        layer(1, root .. "layers/wide-b.png", 512, 512),
+        layer(0, root .. "layers/wide-a.g4im", 512, 512),
+        layer(1, root .. "layers/wide-b.g4im", 512, 512),
       },
-      { layer(0, root .. "layers/wide-c.png", 512, 512) },
+      { layer(0, root .. "layers/wide-c.g4im", 512, 512) },
       {},
       { { id = "pan", events = { 1, 2, 3, 4 }, ["until"] = { kind = "duration", ticks = 100 } } },
       {
@@ -1275,10 +1303,10 @@ function T.immediate_offsets_land_first_and_continuous_pans_advance_per_tick()
     compositeManifest(
       2,
       {
-        layer(0, root .. "layers/snap-a.png", 512, 512),
-        layer(1, root .. "layers/drift-a.png", 512, 512),
+        layer(0, root .. "layers/snap-a.g4im", 512, 512),
+        layer(1, root .. "layers/drift-a.g4im", 512, 512),
       },
-      { layer(0, root .. "layers/drift-b.png", 512, 512) },
+      { layer(0, root .. "layers/drift-b.g4im", 512, 512) },
       {},
       { { id = "drift", events = { 1, 2, 3, 4 }, ["until"] = { kind = "duration", ticks = 100 } } },
       {
@@ -1369,9 +1397,9 @@ end
 -- never grows past the current and next scenes.
 function T.full_native_extents_swap_atomically_and_tick_without_draws()
   local root = sceneRoot(2)
-  local baseImage = root .. "layers/native-base.png"
-  local altImage = root .. "layers/native-alt.png"
-  local groundImage = root .. "layers/native-ground.png"
+  local baseImage = root .. "layers/native-base.g4im"
+  local altImage = root .. "layers/native-alt.g4im"
+  local groundImage = root .. "layers/native-ground.g4im"
   local scenes, cacheFs = packWithSceneAt(
     compositeManifest(
       2,
@@ -1494,9 +1522,9 @@ end
 ---@return table strict synthetic opening scene with one visible hero sprite
 local function heroScene(offsetX, offsetY)
   local root = sceneRoot(1)
-  local clipId = root .. "sprites/hero.g4sprite"
-  return compositeManifest(1, { layer(0, root .. "layers/stage.png", 256, 192) }, {
-    layer(0, root .. "layers/lower.png", 256, 192),
+  local clipId = root .. "sprites/hero.g4im"
+  return compositeManifest(1, { layer(0, root .. "layers/stage.g4im", 256, 192) }, {
+    layer(0, root .. "layers/lower.g4im", 256, 192),
   }, {
     spriteClip(clipId, {
       clipFrame(0, 0, 16, 16, 0, 0, 6),
@@ -1558,9 +1586,9 @@ function T.authored_sprite_frames_offset_the_draw_origin_and_draw_once()
   local secondGraphics = movieGraphics()
   local second = openMovie(secondScenes, secondCache, secondGraphics)
   local firstClip =
-    assert(first.current.imageByPath[sceneRoot(1) .. "sprites/hero.g4sprite"], "the hero clip image is staged")
+    assert(first.current.imageByPath[sceneRoot(1) .. "sprites/hero.g4im"], "the hero clip image is staged")
   local secondClip =
-    assert(second.current.imageByPath[sceneRoot(1) .. "sprites/hero.g4sprite"], "the hero clip image is staged")
+    assert(second.current.imageByPath[sceneRoot(1) .. "sprites/hero.g4im"], "the hero clip image is staged")
   for _ = 1, 4 do
     first:updateFixed()
     second:updateFixed()
@@ -1590,9 +1618,9 @@ local function fadeScene()
   local root = sceneRoot(1)
   return compositeManifest(
     1,
-    { layer(0, root .. "layers/sunrise.png", 256, 192) },
-    { layer(0, root .. "layers/lower.png", 256, 192) },
-    { spriteClip(root .. "sprites/clip0.g4sprite", { stillFrame() }) },
+    { layer(0, root .. "layers/sunrise.g4im", 256, 192) },
+    { layer(0, root .. "layers/lower.g4im", 256, 192) },
+    { spriteClip(root .. "sprites/clip0.g4im", { stillFrame() }) },
     {
       { id = "setup", events = { 1, 2 }, ["until"] = { kind = "duration", ticks = 30 } },
       { id = "run", events = { 3, 4, 5 }, ["until"] = { kind = "duration", ticks = 120 } },
@@ -1677,8 +1705,8 @@ function T.unstarted_effect_waits_fail_instead_of_completing()
   -- the player directly: the strict player must raise the same way instead
   -- of counting the missing effect complete.
   local root = sceneRoot(2)
-  local hold = compositeManifest(2, { layer(0, root .. "layers/hold-upper.png", 256, 192) }, {
-    layer(0, root .. "layers/hold-lower.png", 256, 192),
+  local hold = compositeManifest(2, { layer(0, root .. "layers/hold-upper.g4im", 256, 192) }, {
+    layer(0, root .. "layers/hold-lower.g4im", 256, 192),
   }, {}, { { id = "hold", events = { 1 }, ["until"] = { kind = "effect", effect = "bloom-sparkle" } } }, {
     { op = "waitTicks", stepId = "hold", atStepTick = 0, ticks = 10 },
   })
@@ -1706,12 +1734,12 @@ end
 
 function T.clip_completion_binds_the_compiled_clip_duration()
   local root = sceneRoot(1)
-  local sparkleClip = root .. "sprites/sparkle.g4sprite"
+  local sparkleClip = root .. "sprites/sparkle.g4im"
   local function sparkleScene(effect)
     return compositeManifest(
       1,
-      { layer(0, root .. "layers/stage.png", 256, 192) },
-      { layer(0, root .. "layers/lower.png", 256, 192) },
+      { layer(0, root .. "layers/stage.g4im", 256, 192) },
+      { layer(0, root .. "layers/lower.g4im", 256, 192) },
       {
         spriteClip(sparkleClip, {
           clipFrame(0, 0, 16, 16, 0, 0, 6),
@@ -1835,8 +1863,8 @@ function T.palette_fade_waits_complete_after_the_fade_cleanup_call()
   local FADE_TICKS = 5
   local fading = compositeManifest(
     1,
-    { layer(0, root .. "layers/sunrise.png", 256, 192) },
-    { layer(0, root .. "layers/lower.png", 256, 192) },
+    { layer(0, root .. "layers/sunrise.g4im", 256, 192) },
+    { layer(0, root .. "layers/lower.g4im", 256, 192) },
     {},
     {
       {
@@ -1879,9 +1907,9 @@ end
 
 function T.step_events_apply_in_listed_order()
   local root = sceneRoot(1)
-  local baseImage = root .. "layers/base.png"
-  local firstImage = root .. "layers/first.png"
-  local secondImage = root .. "layers/second.png"
+  local baseImage = root .. "layers/base.g4im"
+  local firstImage = root .. "layers/first.g4im"
+  local secondImage = root .. "layers/second.g4im"
   local scenes, cacheFs = packWithSceneAt(
     compositeManifest(
       1,
@@ -1900,8 +1928,8 @@ function T.step_events_apply_in_listed_order()
           initialVisible = true,
         },
       },
-      { layer(0, root .. "layers/lower.png", 256, 192) },
-      { spriteClip(root .. "sprites/clip0.g4sprite", { stillFrame() }) },
+      { layer(0, root .. "layers/lower.g4im", 256, 192) },
+      { spriteClip(root .. "sprites/clip0.g4im", { stillFrame() }) },
       { { id = "show", events = { 1, 2, 3, 4 }, ["until"] = { kind = "duration", ticks = 40 } } },
       {
         {
@@ -1960,8 +1988,8 @@ function T.repeated_effect_starts_rebind_the_wait_to_the_latest_start()
   local scenes, cacheFs = packWithSceneAt(
     compositeManifest(
       2,
-      { layer(0, root .. "layers/hold-upper.png", 256, 192) },
-      { layer(0, root .. "layers/hold-lower.png", 256, 192) },
+      { layer(0, root .. "layers/hold-upper.g4im", 256, 192) },
+      { layer(0, root .. "layers/hold-lower.g4im", 256, 192) },
       {},
       {
         { id = "hold", events = { 1, 2 }, ["until"] = { kind = "effect", effect = "pulse" } },
@@ -2026,8 +2054,8 @@ end
 ---@return table strict synthetic scene-three manifest with caller-supplied towns
 local function townScene(models)
   local root = sceneRoot(3)
-  local upperImage = root .. "upper-bg.png"
-  local lowerImage = root .. "lower-bg.png"
+  local upperImage = root .. "upper-bg.g4im"
+  local lowerImage = root .. "lower-bg.g4im"
   return {
     schema = Contract.startupOpeningScene.schema,
     versionId = VERSION_ID,
@@ -2318,7 +2346,7 @@ function T.a_failed_scene_image_acquisition_keeps_the_current_scene_and_releases
 end
 
 function T.a_town_texture_failure_during_the_town_stage_aborts_and_releases_exactly_once()
-  local texture = sceneRoot(3) .. "textures/town-0.png"
+  local texture = sceneRoot(3) .. "textures/town-0.g4im"
   local clips = sameIdentityClips("synthetic:town-0:spin")
   local models = { buildableTown("town-0", 0, clips, texture, clips) }
   for _, trailing in ipairs(unreachedTowns()) do
@@ -2359,7 +2387,7 @@ function T.a_town_texture_failure_during_the_town_stage_aborts_and_releases_exac
 end
 
 function T.a_town_without_a_bindable_clip_aborts_the_scene_and_releases_its_staged_slot()
-  local texture = sceneRoot(3) .. "textures/town-0.png"
+  local texture = sceneRoot(3) .. "textures/town-0.g4im"
   local models = { buildableTown("town-0", 0, { { frameCount = 2 }, { frameCount = 3 } }, texture) }
   for _, trailing in ipairs(unreachedTowns()) do
     models[#models + 1] = trailing
@@ -2407,7 +2435,7 @@ local function openMovieSized(scenes, cacheFs, graphics, width, height)
       }
     end,
   })
-  return Movie.new({
+  return withPreparation({
     versionId = VERSION_ID,
     splRandomState = { state = 0 },
     scenes = scenes,
@@ -2424,7 +2452,7 @@ function T.construction_preflights_all_five_scenes_before_the_first_frame()
   for sceneNumber = 1, 5 do
     raw[sceneNumber] = manifestFor(sceneNumber)
   end
-  local poisoned = sceneRoot(5) .. "lower-bg.png"
+  local poisoned = sceneRoot(5) .. "lower-bg.g4im"
   local state = { poisonedReads = 0 }
   local baseFs = stubCache(raw)
   local cacheFs = {
@@ -2558,8 +2586,8 @@ function T.steps_hold_until_a_later_start_fires_and_completes()
   local scenes, cacheFs = packWithSceneAt(
     compositeManifest(
       2,
-      { layer(0, root .. "layers/hold-upper.png", 256, 192) },
-      { layer(0, root .. "layers/hold-lower.png", 256, 192) },
+      { layer(0, root .. "layers/hold-upper.g4im", 256, 192) },
+      { layer(0, root .. "layers/hold-lower.g4im", 256, 192) },
       {},
       {
         { id = "hold", events = { 1 }, ["until"] = { kind = "effect", effect = "late-fade" } },
@@ -2786,9 +2814,9 @@ end
 ---@return table strict synthetic scene-four manifest with all nine starter emitters
 local function particleScene(steps, events)
   local root = sceneRoot(4)
-  local upperImage = root .. "upper-bg.png"
-  local lowerImage = root .. "lower-bg.png"
-  local ethanClip = root .. "sprites/ethan.g4sprite"
+  local upperImage = root .. "upper-bg.g4im"
+  local lowerImage = root .. "lower-bg.g4im"
+  local ethanClip = root .. "sprites/ethan.g4im"
   local emitters, textures = {}, {}
   local assets = { [upperImage] = true, [lowerImage] = true, [ethanClip] = true }
   for id = 0, 8 do
@@ -2799,10 +2827,10 @@ local function particleScene(steps, events)
       format = 1,
       width = 16,
       height = 16,
-      image = root .. "particles/texture" .. id .. ".png",
+      image = root .. "particles/texture" .. id .. ".g4im",
       sourceHash = string.rep("d", 40),
     }
-    assets[root .. "particles/texture" .. id .. ".png"] = true
+    assets[root .. "particles/texture" .. id .. ".g4im"] = true
   end
   return {
     schema = Contract.startupOpeningScene.schema,
@@ -2830,8 +2858,8 @@ end
 ---@return table strict synthetic scene-three manifest with caller-supplied towns and program
 local function townSceneCustom(models, steps, events, mainVisible)
   local root = sceneRoot(3)
-  local upperImage = root .. "upper-bg.png"
-  local lowerImage = root .. "lower-bg.png"
+  local upperImage = root .. "upper-bg.g4im"
+  local lowerImage = root .. "lower-bg.g4im"
   return {
     schema = Contract.startupOpeningScene.schema,
     versionId = VERSION_ID,
@@ -2853,10 +2881,10 @@ end
 
 function T.bg_priority_zero_paints_last_and_hidden_planes_stay_dark()
   local root = sceneRoot(1)
-  local backImage = root .. "layers/back.png"
-  local frontImage = root .. "layers/front.png"
-  local middleImage = root .. "layers/middle.png"
-  local hiddenImage = root .. "layers/hidden.png"
+  local backImage = root .. "layers/back.g4im"
+  local frontImage = root .. "layers/front.g4im"
+  local middleImage = root .. "layers/middle.g4im"
+  local hiddenImage = root .. "layers/hidden.g4im"
   local scenes, cacheFs = packWithSceneAt(
     compositeManifest(
       1,
@@ -2866,8 +2894,8 @@ function T.bg_priority_zero_paints_last_and_hidden_planes_stay_dark()
         layer(1, middleImage, 256, 192, 1),
         layer(3, hiddenImage, 256, 192, 3, false),
       },
-      { layer(0, root .. "layers/lower.png", 256, 192) },
-      { spriteClip(root .. "sprites/clip0.g4sprite", { stillFrame() }) },
+      { layer(0, root .. "layers/lower.g4im", 256, 192) },
+      { spriteClip(root .. "sprites/clip0.g4im", { stillFrame() }) },
       { { id = "show", events = { 1, 2, 3, 4 }, ["until"] = { kind = "duration", ticks = 40 } } },
       {
         {
@@ -2939,7 +2967,7 @@ function T.town_hi_target_is_bounded_reused_and_released()
   local root = sceneRoot(3)
   local models = {}
   for town = 0, 2 do
-    local texture = root .. "textures/town-" .. town .. ".png"
+    local texture = root .. "textures/town-" .. town .. ".g4im"
     local clips = sameIdentityClips("synthetic:town-" .. town .. ":spin")
     models[#models + 1] = buildableTown("town-" .. town, town, clips, texture, clips)
   end
@@ -2972,7 +3000,7 @@ function T.town_hi_target_is_bounded_reused_and_released()
       if path:find("/geometry/", 1, true) ~= nil then
         return meshBytes
       end
-      return "bytes:" .. tostring(path)
+      return RasterEncoder.encode(1, 1, string.char(255, 255, 255, 255))
     end,
   }
   local scenes = {}
@@ -3009,7 +3037,7 @@ function T.town_world_raster_uses_three_x_scale_without_field_config()
   local root = sceneRoot(3)
   local models = {}
   for town = 0, 2 do
-    local texture = root .. "textures/town-" .. town .. ".png"
+    local texture = root .. "textures/town-" .. town .. ".g4im"
     local clips = sameIdentityClips("synthetic:town-" .. town .. ":spin")
     models[#models + 1] = buildableTown("town-" .. town, town, clips, texture, clips)
   end
@@ -3040,7 +3068,7 @@ function T.town_world_raster_uses_three_x_scale_without_field_config()
       if path:find("/geometry/", 1, true) ~= nil then
         return meshBytes
       end
-      return "bytes:" .. tostring(path)
+      return RasterEncoder.encode(1, 1, string.char(255, 255, 255, 255))
     end,
   }
   local scenes = {}
@@ -3072,7 +3100,7 @@ function T.visible_town_frame_renders_world_once()
   local root = sceneRoot(3)
   local models = {}
   for town = 0, 2 do
-    local texture = root .. "textures/town-" .. town .. ".png"
+    local texture = root .. "textures/town-" .. town .. ".g4im"
     local clips = sameIdentityClips("synthetic:town-" .. town .. ":spin")
     models[#models + 1] = buildableTown("town-" .. town, town, clips, texture, clips)
   end
@@ -3104,7 +3132,7 @@ function T.visible_town_frame_renders_world_once()
       if path:find("/geometry/", 1, true) ~= nil then
         return meshBytes
       end
-      return "bytes:" .. tostring(path)
+      return RasterEncoder.encode(1, 1, string.char(255, 255, 255, 255))
     end,
   }
   local scenes = {}
@@ -3145,7 +3173,7 @@ function T.town_stage_draws_on_main_and_stops_without_releasing()
   local root = sceneRoot(3)
   local models = {}
   for town = 0, 2 do
-    local texture = root .. "textures/town-" .. town .. ".png"
+    local texture = root .. "textures/town-" .. town .. ".g4im"
     local clips = sameIdentityClips("synthetic:town-" .. town .. ":spin")
     models[#models + 1] = buildableTown("town-" .. town, town, clips, texture, clips)
   end
@@ -3188,7 +3216,7 @@ function T.town_stage_draws_on_main_and_stops_without_releasing()
       if path:find("/geometry/", 1, true) ~= nil then
         return meshBytes
       end
-      return "bytes:" .. tostring(path)
+      return RasterEncoder.encode(1, 1, string.char(255, 255, 255, 255))
     end,
   }
   local scenes = {}
@@ -3382,12 +3410,12 @@ end
 
 function T.independent_engine_windows_mask_planes_through_flips()
   local root = sceneRoot(1)
-  local mainBg1 = root .. "layers/main-bg1.png"
-  local mainBg2 = root .. "layers/main-bg2.png"
-  local subBg1 = root .. "layers/sub-bg1.png"
-  local subBg2 = root .. "layers/sub-bg2.png"
-  local heroMain = root .. "sprites/hero-main.g4sprite"
-  local heroSub = root .. "sprites/hero-sub.g4sprite"
+  local mainBg1 = root .. "layers/main-bg1.g4im"
+  local mainBg2 = root .. "layers/main-bg2.g4im"
+  local subBg1 = root .. "layers/sub-bg1.g4im"
+  local subBg2 = root .. "layers/sub-bg2.g4im"
+  local heroMain = root .. "sprites/hero-main.g4im"
+  local heroSub = root .. "sprites/hero-sub.g4im"
   local function opposingScene(mapping)
     return compositeManifest(
       1,
@@ -3605,7 +3633,7 @@ function T.starter_particles_draw_only_on_main_through_flips()
   -- order or tag size.
   local particleImages = {}
   for id = 0, 8 do
-    local handle = movie.current.imageByPath[sceneRoot(4) .. "particles/texture" .. id .. ".png"]
+    local handle = movie.current.imageByPath[sceneRoot(4) .. "particles/texture" .. id .. ".g4im"]
     Assert.notNil(handle, "starter texture " .. id .. " stays staged while its scene plays")
     particleImages[handle] = true
   end
@@ -3651,9 +3679,9 @@ function T.window_sampling_truncates_toward_zero_and_applies_zero_ticks_immediat
   local scenes, cacheFs = packWithSceneAt(
     compositeManifest(
       1,
-      { layer(1, root .. "layers/plane.png", 256, 192, 1) },
-      { layer(0, root .. "layers/lower.png", 256, 192) },
-      { spriteClip(root .. "sprites/clip0.g4sprite", { stillFrame() }) },
+      { layer(1, root .. "layers/plane.g4im", 256, 192, 1) },
+      { layer(0, root .. "layers/lower.g4im", 256, 192) },
+      { spriteClip(root .. "sprites/clip0.g4im", { stillFrame() }) },
       { { id = "sweep", events = { 1, 2, 3, 4, 5 }, ["until"] = { kind = "effect", effect = "win-sweep" } } },
       {
         windowEvent(
@@ -3702,9 +3730,9 @@ function T.screen_flip_preserves_engine_window_state()
   local function flipScene(mapping, atTick)
     return compositeManifest(
       1,
-      { layer(1, root .. "layers/plane.png", 256, 192, 1) },
-      { layer(0, root .. "layers/lower.png", 256, 192) },
-      { spriteClip(root .. "sprites/clip0.g4sprite", { stillFrame() }) },
+      { layer(1, root .. "layers/plane.g4im", 256, 192, 1) },
+      { layer(0, root .. "layers/lower.g4im", 256, 192) },
+      { spriteClip(root .. "sprites/clip0.g4im", { stillFrame() }) },
       { { id = "pan", events = { 1, 2, 3, 4 }, ["until"] = { kind = "duration", ticks = 20 } } },
       {
         windowEvent("pan", 0, "main", windowRect(255, 0, 255, 192), windowRect(0, 0, 255, 192), 10, 31, 0),
@@ -3746,14 +3774,14 @@ end
 -- even half-screen split.
 function T.full_width_window_registers_isolate_a_single_column_second_window()
   local root = sceneRoot(1)
-  local frontImage = root .. "layers/full-front.png"
-  local backImage = root .. "layers/full-back.png"
+  local frontImage = root .. "layers/full-front.g4im"
+  local backImage = root .. "layers/full-back.g4im"
   local scenes, cacheFs = packWithSceneAt(
     compositeManifest(
       1,
       { layer(0, frontImage, 256, 192, 0), layer(1, backImage, 256, 192, 1) },
-      { layer(0, root .. "layers/full-lower.png", 256, 192) },
-      { spriteClip(root .. "sprites/clip0.g4sprite", { stillFrame() }) },
+      { layer(0, root .. "layers/full-lower.g4im", 256, 192) },
+      { spriteClip(root .. "sprites/clip0.g4im", { stillFrame() }) },
       { { id = "reveal", events = { 1, 2, 3, 4, 5 }, ["until"] = { kind = "duration", ticks = 20 } } },
       {
         windowEvent("reveal", 0, "main", windowRect(0, 0, 255, 192), windowRect(0, 0, 255, 192), 0, 1, 2),
@@ -3795,13 +3823,13 @@ end
 -- right screen edge instead of vanishing: both disjoint spans clip.
 function T.wrapped_window_rectangles_split_across_the_screen_edge()
   local root = sceneRoot(1)
-  local planeImage = root .. "layers/wrap-plane.png"
+  local planeImage = root .. "layers/wrap-plane.g4im"
   local scenes, cacheFs = packWithSceneAt(
     compositeManifest(
       1,
       { layer(1, planeImage, 256, 192, 1) },
-      { layer(0, root .. "layers/wrap-lower.png", 256, 192) },
-      { spriteClip(root .. "sprites/clip0.g4sprite", { stillFrame() }) },
+      { layer(0, root .. "layers/wrap-lower.g4im", 256, 192) },
+      { spriteClip(root .. "sprites/clip0.g4im", { stillFrame() }) },
       { { id = "hold", events = { 1, 2, 3, 4 }, ["until"] = { kind = "duration", ticks = 20 } } },
       {
         windowEvent("hold", 0, "main", windowRect(200, 0, 50, 192), windowRect(200, 0, 50, 192), 0, 3, 0),
@@ -3830,14 +3858,14 @@ end
 -- matching the retail second-window disable after the scene-3 narrow pan.
 function T.first_window_only_visibility_ignores_the_stale_second_register()
   local root = sceneRoot(1)
-  local frontImage = root .. "layers/mask-front.png"
-  local backImage = root .. "layers/mask-back.png"
+  local frontImage = root .. "layers/mask-front.g4im"
+  local backImage = root .. "layers/mask-back.g4im"
   local scenes, cacheFs = packWithSceneAt(
     compositeManifest(
       1,
       { layer(0, frontImage, 256, 192, 0), layer(1, backImage, 256, 192, 1) },
-      { layer(0, root .. "layers/mask-lower.png", 256, 192) },
-      { spriteClip(root .. "sprites/clip0.g4sprite", { stillFrame() }) },
+      { layer(0, root .. "layers/mask-lower.g4im", 256, 192) },
+      { spriteClip(root .. "sprites/clip0.g4im", { stillFrame() }) },
       { { id = "reveal", events = { 1, 2, 3, 4, 5, 6 }, ["until"] = { kind = "duration", ticks = 20 } } },
       {
         windowEvent("reveal", 0, "main", windowRect(70, 0, 185, 192), windowRect(70, 0, 185, 192), 0, 3, 0),
@@ -3881,13 +3909,13 @@ end
 -- back to one unrestricted full-target draw.
 function T.empty_window_rectangles_paint_nothing_under_clipping()
   local root = sceneRoot(1)
-  local planeImage = root .. "layers/empty-plane.png"
+  local planeImage = root .. "layers/empty-plane.g4im"
   local scenes, cacheFs = packWithSceneAt(
     compositeManifest(
       1,
       { layer(1, planeImage, 256, 192, 1) },
-      { layer(0, root .. "layers/empty-lower.png", 256, 192) },
-      { spriteClip(root .. "sprites/clip0.g4sprite", { stillFrame() }) },
+      { layer(0, root .. "layers/empty-lower.g4im", 256, 192) },
+      { spriteClip(root .. "sprites/clip0.g4im", { stillFrame() }) },
       { { id = "hold", events = { 1, 2, 3, 4 }, ["until"] = { kind = "duration", ticks = 20 } } },
       {
         windowEvent("hold", 0, "main", windowRect(10, 0, 10, 192), windowRect(10, 0, 10, 192), 0, 31, 0),
@@ -3914,14 +3942,14 @@ end
 -- programmed second rectangle where the source left it.
 function T.later_window_pans_rewrite_masks_without_resetting_the_second_rectangle()
   local root = sceneRoot(1)
-  local frontImage = root .. "layers/rewrite-front.png"
-  local backImage = root .. "layers/rewrite-back.png"
+  local frontImage = root .. "layers/rewrite-front.g4im"
+  local backImage = root .. "layers/rewrite-back.g4im"
   local scenes, cacheFs = packWithSceneAt(
     compositeManifest(
       1,
       { layer(0, frontImage, 256, 192, 0), layer(1, backImage, 256, 192, 1) },
-      { layer(0, root .. "layers/rewrite-lower.png", 256, 192) },
-      { spriteClip(root .. "sprites/clip0.g4sprite", { stillFrame() }) },
+      { layer(0, root .. "layers/rewrite-lower.g4im", 256, 192) },
+      { spriteClip(root .. "sprites/clip0.g4im", { stillFrame() }) },
       { { id = "reveal", events = { 1, 2, 3, 4, 5, 6 }, ["until"] = { kind = "duration", ticks = 20 } } },
       {
         windowEvent("reveal", 0, "main", windowRect(10, 0, 60, 100), windowRect(10, 0, 60, 100), 0, 1, 2),
@@ -3965,9 +3993,9 @@ function T.failed_plane_draw_restores_scissor_state()
   local scenes, cacheFs = packWithSceneAt(
     compositeManifest(
       1,
-      { layer(1, root .. "layers/plane.png", 256, 192, 1), layer(2, root .. "layers/other.png", 256, 192, 2) },
-      { layer(0, root .. "layers/lower.png", 256, 192) },
-      { spriteClip(root .. "sprites/clip0.g4sprite", { stillFrame() }) },
+      { layer(1, root .. "layers/plane.g4im", 256, 192, 1), layer(2, root .. "layers/other.g4im", 256, 192, 2) },
+      { layer(0, root .. "layers/lower.g4im", 256, 192) },
+      { spriteClip(root .. "sprites/clip0.g4im", { stillFrame() }) },
       { { id = "reveal", events = { 1, 2, 3, 4 }, ["until"] = { kind = "duration", ticks = 20 } } },
       {
         windowEvent("reveal", 0, "main", windowRect(255, 0, 255, 192), windowRect(0, 0, 255, 192), 10, 30, 28),
@@ -4002,9 +4030,9 @@ function T.failed_plane_draw_restores_scissor_state()
 end
 
 function T.hidden_planes_stay_hidden_without_leaking_across_scenes()
-  local mainUpper = sceneRoot(3) .. "upper-bg.png"
+  local mainUpper = sceneRoot(3) .. "upper-bg.g4im"
   local hiddenScene = compositeManifest(3, { layer(0, mainUpper, 256, 192, 0, false) }, {
-    layer(0, sceneRoot(3) .. "lower-bg.png", 256, 192),
+    layer(0, sceneRoot(3) .. "lower-bg.g4im", 256, 192),
   }, {}, {
     { id = "arrive", events = { 1 }, ["until"] = { kind = "duration", ticks = 20 } },
     { id = "hold", events = { 2, 3 }, ["until"] = { kind = "duration", ticks = 30 } },
@@ -4059,7 +4087,7 @@ function T.hidden_planes_stay_hidden_without_leaking_across_scenes()
     ticks = ticks + 1
   end
   Assert.equal(movie:sceneNumber(), 4, "playback reaches scene 4")
-  local shownImage = movie.current.imageByPath[sceneRoot(4) .. "upper-bg.png"]
+  local shownImage = movie.current.imageByPath[sceneRoot(4) .. "upper-bg.g4im"]
   Assert.notNil(shownImage, "the scene-4 panel stays staged while its scene plays")
   local nextBaseline = #graphics.draws
   movie:draw()
@@ -4081,12 +4109,12 @@ function T.opposing_engine_blends_keep_separate_weights_across_a_flip()
   Assert.equal(rawCoefficient(20, 20), 31, "the final tick holds the full raw step")
   Assert.near(cappedWeight(1), 0.0625, 0.0001, "the opening weight follows the capped channel")
   Assert.near(cappedWeight(30), 1, 0.0001, "weights above the hardware cap saturate")
-  local mainBack = root .. "layers/blend-main-back.png"
-  local mainMid = root .. "layers/blend-main-mid.png"
-  local mainFront = root .. "layers/blend-main-front.png"
-  local subBack = root .. "layers/blend-sub-back.png"
-  local subMid = root .. "layers/blend-sub-mid.png"
-  local subFront = root .. "layers/blend-sub-front.png"
+  local mainBack = root .. "layers/blend-main-back.g4im"
+  local mainMid = root .. "layers/blend-main-mid.g4im"
+  local mainFront = root .. "layers/blend-main-front.g4im"
+  local subBack = root .. "layers/blend-sub-back.g4im"
+  local subMid = root .. "layers/blend-sub-mid.g4im"
+  local subFront = root .. "layers/blend-sub-front.g4im"
   local scenes, cacheFs = packWithSceneAt(
     compositeManifest(
       1,
@@ -4100,7 +4128,7 @@ function T.opposing_engine_blends_keep_separate_weights_across_a_flip()
         layer(1, subMid, 256, 192, 1),
         layer(0, subFront, 256, 192, 0),
       },
-      { spriteClip(root .. "sprites/clip0.g4sprite", { stillFrame() }) },
+      { spriteClip(root .. "sprites/clip0.g4im", { stillFrame() }) },
       { { id = "hold", events = { 1, 2, 3, 4, 5, 6 }, ["until"] = { kind = "duration", ticks = 40 } } },
       {
         {
@@ -4237,9 +4265,9 @@ function T.selected_planes_blend_with_capped_coefficients_under_window_masks()
   Assert.equal(rawCoefficient(31, 31), 31, "the final tick holds the full raw step")
   Assert.near(cappedWeight(15), 0.9375, 0.0001, "the middle weight follows the capped channel")
   Assert.equal(cappedWeight(16), cappedWeight(31), "weights above the hardware cap plateau")
-  local backImage = root .. "layers/mask-back.png"
-  local midImage = root .. "layers/mask-mid.png"
-  local frontImage = root .. "layers/mask-front.png"
+  local backImage = root .. "layers/mask-back.g4im"
+  local midImage = root .. "layers/mask-mid.g4im"
+  local frontImage = root .. "layers/mask-front.g4im"
   local scenes, cacheFs = packWithSceneAt(
     compositeManifest(
       1,
@@ -4248,8 +4276,8 @@ function T.selected_planes_blend_with_capped_coefficients_under_window_masks()
         layer(1, midImage, 256, 192, 1),
         layer(2, frontImage, 256, 192, 0),
       },
-      { layer(0, root .. "layers/mask-lower.png", 256, 192) },
-      { spriteClip(root .. "sprites/clip0.g4sprite", { stillFrame() }) },
+      { layer(0, root .. "layers/mask-lower.g4im", 256, 192) },
+      { spriteClip(root .. "sprites/clip0.g4im", { stillFrame() }) },
       { { id = "hold", events = { 1, 2, 3, 4, 5 }, ["until"] = { kind = "duration", ticks = 40 } } },
       {
         {
@@ -4359,8 +4387,8 @@ function T.row_wipe_boundaries_follow_the_scanline_cosine_law()
   Assert.equal(wipeBoundary(20, 20, 191), 0, "the final edge ends fully open on every row")
   Assert.equal(wipeBoundary(10, 20, 96), 127, "the halfway edge centers on every row")
   Assert.isFalse(wipeBoundary(5, 20, 48) == wipeBoundary(5, 20, 96), "quarter-transition edges slope with the scanline")
-  local upperImage = root .. "layers/wipe-upper.png"
-  local lowerImage = root .. "layers/wipe-lower.png"
+  local upperImage = root .. "layers/wipe-upper.g4im"
+  local lowerImage = root .. "layers/wipe-lower.g4im"
   local scenes, cacheFs = packWithSceneAt(
     compositeManifest(
       2,
@@ -4453,9 +4481,9 @@ end
 -- the back plane on BG0 so the assertions observe the selected plane.
 function T.blend_coefficients_follow_exact_sixteenth_steps()
   local root = sceneRoot(1)
-  local backImage = root .. "layers/coeff-back.png"
-  local midImage = root .. "layers/coeff-mid.png"
-  local frontImage = root .. "layers/coeff-front.png"
+  local backImage = root .. "layers/coeff-back.g4im"
+  local midImage = root .. "layers/coeff-mid.g4im"
+  local frontImage = root .. "layers/coeff-front.g4im"
   local scenes, cacheFs = packWithSceneAt(
     compositeManifest(
       1,
@@ -4464,8 +4492,8 @@ function T.blend_coefficients_follow_exact_sixteenth_steps()
         layer(1, midImage, 256, 192, 1),
         layer(2, frontImage, 256, 192, 0),
       },
-      { layer(0, root .. "layers/coeff-lower.png", 256, 192) },
-      { spriteClip(root .. "sprites/clip0.g4sprite", { stillFrame() }) },
+      { layer(0, root .. "layers/coeff-lower.g4im", 256, 192) },
+      { spriteClip(root .. "sprites/clip0.g4im", { stillFrame() }) },
       { { id = "hold", events = { 1, 2, 3, 4 }, ["until"] = { kind = "duration", ticks = 40 } } },
       {
         {
@@ -4558,38 +4586,45 @@ end
 -- effect wait, exactly like the source register write behind it.
 function T.instant_blend_reset_restores_constant_source_weights()
   local root = sceneRoot(1)
-  local logoImage = root .. "layers/logo-main.png"
+  local logoImage = root .. "layers/logo-main.g4im"
   local scenes, cacheFs = packWithSceneAt(
-    compositeManifest(1, { layer(0, logoImage, 256, 192) }, { layer(0, root .. "layers/logo-sub.png", 256, 192) }, {}, {
-      { id = "fades", events = { 1 }, ["until"] = { kind = "effect", effect = "logo-fade" } },
-      { id = "logo", events = { 2, 3, 4 }, ["until"] = { kind = "duration", ticks = 4 } },
-    }, {
+    compositeManifest(
+      1,
+      { layer(0, logoImage, 256, 192) },
+      { layer(0, root .. "layers/logo-sub.g4im", 256, 192) },
+      {},
       {
-        op = "setBlend",
-        stepId = "fades",
-        atStepTick = 0,
-        engine = "main",
-        firstMask = 1,
-        secondMask = 32,
-        direction = 1,
-        effect = "logo-fade",
-        ticks = 4,
+        { id = "fades", events = { 1 }, ["until"] = { kind = "effect", effect = "logo-fade" } },
+        { id = "logo", events = { 2, 3, 4 }, ["until"] = { kind = "duration", ticks = 4 } },
       },
       {
-        op = "setBlend",
-        stepId = "logo",
-        atStepTick = 2,
-        engine = "main",
-        firstMask = 1,
-        secondMask = 32,
-        ticks = 0,
-        eva = 31,
-        evb = 0,
-      },
+        {
+          op = "setBlend",
+          stepId = "fades",
+          atStepTick = 0,
+          engine = "main",
+          firstMask = 1,
+          secondMask = 32,
+          direction = 1,
+          effect = "logo-fade",
+          ticks = 4,
+        },
+        {
+          op = "setBlend",
+          stepId = "logo",
+          atStepTick = 2,
+          engine = "main",
+          firstMask = 1,
+          secondMask = 32,
+          ticks = 0,
+          eva = 31,
+          evb = 0,
+        },
 
-      { op = "waitTicks", stepId = "logo", atStepTick = 0, ticks = 4 },
-      { op = "enableSkip", stepId = "logo", atStepTick = 1 },
-    }),
+        { op = "waitTicks", stepId = "logo", atStepTick = 0, ticks = 4 },
+        { op = "enableSkip", stepId = "logo", atStepTick = 1 },
+      }
+    ),
     1
   )
   local graphics = movieGraphics()
@@ -4627,9 +4662,9 @@ function T.blend_effect_waits_complete_on_their_own_engine_clock()
   local scenes, cacheFs = packWithSceneAt(
     compositeManifest(
       1,
-      { layer(0, root .. "layers/wait-main.png", 256, 192) },
-      { layer(0, root .. "layers/wait-sub.png", 256, 192) },
-      { spriteClip(root .. "sprites/clip0.g4sprite", { stillFrame() }) },
+      { layer(0, root .. "layers/wait-main.g4im", 256, 192) },
+      { layer(0, root .. "layers/wait-sub.g4im", 256, 192) },
+      { spriteClip(root .. "sprites/clip0.g4im", { stillFrame() }) },
       {
         { id = "hold", events = { 1, 2, 3 }, ["until"] = { kind = "effect", effect = "sub-twenty" } },
         { id = "tail", events = { 4, 5 }, ["until"] = { kind = "duration", ticks = 5 } },
@@ -4696,9 +4731,9 @@ function T.wipe_endpoints_retire_cleanly_without_arithmetic_faults()
   local scenes, cacheFs = packWithSceneAt(
     compositeManifest(
       1,
-      { layer(0, root .. "layers/edge-upper.png", 256, 192) },
-      { layer(0, root .. "layers/edge-lower.png", 256, 192) },
-      { spriteClip(root .. "sprites/clip0.g4sprite", { stillFrame() }) },
+      { layer(0, root .. "layers/edge-upper.g4im", 256, 192) },
+      { layer(0, root .. "layers/edge-lower.g4im", 256, 192) },
+      { spriteClip(root .. "sprites/clip0.g4im", { stillFrame() }) },
       { { id = "open", events = { 1, 2, 3 }, ["until"] = { kind = "duration", ticks = 10 } } },
       {
         {
@@ -4764,9 +4799,9 @@ end
 -- sub engine paints every plane opaque.
 function T.engine_effects_stay_local_across_a_physical_flip()
   local root = sceneRoot(1)
-  local mainBack = root .. "layers/flip-main-back.png"
-  local mainFront = root .. "layers/flip-main-front.png"
-  local subBack = root .. "layers/flip-sub-back.png"
+  local mainBack = root .. "layers/flip-main-back.g4im"
+  local mainFront = root .. "layers/flip-main-front.g4im"
+  local subBack = root .. "layers/flip-sub-back.g4im"
   local scenes, cacheFs = packWithSceneAt(
     compositeManifest(
       1,
@@ -4775,7 +4810,7 @@ function T.engine_effects_stay_local_across_a_physical_flip()
         layer(2, mainFront, 256, 192, 0),
       },
       { layer(0, subBack, 256, 192) },
-      { spriteClip(root .. "sprites/clip0.g4sprite", { stillFrame() }) },
+      { spriteClip(root .. "sprites/clip0.g4im", { stillFrame() }) },
       { { id = "hold", events = { 1, 2, 3, 4, 5 }, ["until"] = { kind = "duration", ticks = 40 } } },
       {
         {
@@ -4903,8 +4938,8 @@ function T.circle_wipe_kinds_cover_the_source_inside_outside_spans_with_the_sour
     local scenes, cacheFs = packWithOverrides({
       [1] = compositeManifest(
         1,
-        { layer(0, root .. "layers/mask-upper.png", 256, 192) },
-        { layer(0, root .. "layers/mask-lower.png", 256, 192) },
+        { layer(0, root .. "layers/mask-upper.g4im", 256, 192) },
+        { layer(0, root .. "layers/mask-lower.g4im", 256, 192) },
         {},
         { { id = "hold", events = { 1, 2, 3 }, ["until"] = { kind = "duration", ticks = 40 } } },
         {
@@ -5019,8 +5054,8 @@ function T.seven_source_wipes_play_in_order_with_their_own_engines_and_gates()
   local scenes, cacheFs = packWithOverrides({
     [3] = compositeManifest(
       3,
-      { layer(0, root .. "layers/beat-upper.png", 256, 192) },
-      { layer(0, root .. "layers/beat-lower.png", 256, 192) },
+      { layer(0, root .. "layers/beat-upper.g4im", 256, 192) },
+      { layer(0, root .. "layers/beat-lower.g4im", 256, 192) },
       {},
       steps,
       events
@@ -5131,9 +5166,9 @@ function T.independent_weights_mix_raw_pairs_without_a_global_alpha()
   Assert.equal(first, 15, "the opening direction counts the first side up from zero")
   Assert.equal(second, 16, "the second side saturates independently of the first")
   local root = sceneRoot(1)
-  local backImage = root .. "layers/dual-back.png"
-  local midImage = root .. "layers/dual-mid.png"
-  local frontImage = root .. "layers/dual-front.png"
+  local backImage = root .. "layers/dual-back.g4im"
+  local midImage = root .. "layers/dual-mid.g4im"
+  local frontImage = root .. "layers/dual-front.g4im"
   local scenes, cacheFs = packWithSceneAt(
     compositeManifest(
       1,
@@ -5142,8 +5177,8 @@ function T.independent_weights_mix_raw_pairs_without_a_global_alpha()
         layer(1, midImage, 256, 192, 1),
         layer(0, frontImage, 256, 192, 0),
       },
-      { layer(0, root .. "layers/dual-lower.png", 256, 192) },
-      { spriteClip(root .. "sprites/clip0.g4sprite", { stillFrame() }) },
+      { layer(0, root .. "layers/dual-lower.g4im", 256, 192) },
+      { spriteClip(root .. "sprites/clip0.g4im", { stillFrame() }) },
       { { id = "hold", events = { 1, 2, 3, 4 }, ["until"] = { kind = "duration", ticks = 40 } } },
       {
         {
@@ -5216,10 +5251,10 @@ end
 
 function T.masked_pairs_keep_raw_under_planes_with_sprites_and_windows()
   local root = sceneRoot(1)
-  local backImage = root .. "layers/masked-back.png"
-  local midImage = root .. "layers/masked-mid.png"
-  local frontImage = root .. "layers/masked-front.png"
-  local probeClip = root .. "sprites/probe.g4sprite"
+  local backImage = root .. "layers/masked-back.g4im"
+  local midImage = root .. "layers/masked-mid.g4im"
+  local frontImage = root .. "layers/masked-front.g4im"
+  local probeClip = root .. "sprites/probe.g4im"
   local scenes, cacheFs = packWithSceneAt(
     compositeManifest(
       1,
@@ -5228,7 +5263,7 @@ function T.masked_pairs_keep_raw_under_planes_with_sprites_and_windows()
         layer(1, midImage, 256, 192, 1),
         layer(0, frontImage, 256, 192, 0),
       },
-      { layer(0, root .. "layers/masked-lower.png", 256, 192) },
+      { layer(0, root .. "layers/masked-lower.g4im", 256, 192) },
       { spriteClip(probeClip, { stillFrame() }) },
       { { id = "hold", events = { 1, 2, 3, 4, 5, 6, 7 }, ["until"] = { kind = "duration", ticks = 40 } } },
       {
@@ -5346,11 +5381,11 @@ end
 -- keeps its authored length.
 function T.background_wrap_draws_issue_no_new_quads_across_repeats_and_pans()
   local root = sceneRoot(2)
-  local baseImage = root .. "layers/quad-base.png"
-  local altImage = root .. "layers/quad-alt.png"
-  local tallImage = root .. "layers/quad-tall.png"
-  local groundImage = root .. "layers/quad-ground.png"
-  local heroClip = root .. "sprites/quad-hero.g4sprite"
+  local baseImage = root .. "layers/quad-base.g4im"
+  local altImage = root .. "layers/quad-alt.g4im"
+  local tallImage = root .. "layers/quad-tall.g4im"
+  local groundImage = root .. "layers/quad-ground.g4im"
+  local heroClip = root .. "sprites/quad-hero.g4im"
   local scenes, cacheFs = packWithSceneAt(
     compositeManifest(
       2,
@@ -5563,7 +5598,7 @@ local function splEmitter(id, group, overrides)
     polygonRotationAxis = "y",
     polygonPlane = "xy",
     texture = id,
-    textureImage = root .. "particles/texture" .. id .. ".png",
+    textureImage = root .. "particles/texture" .. id .. ".g4im",
     animations = {},
     child = nil,
     fields = {},
@@ -5764,7 +5799,7 @@ function T.starter_run_waits_for_child_particles_to_retire()
     genStart = 0,
     genInterval = 1,
     texNo = 6,
-    textureImage = sceneRoot(4) .. "particles/texture6.png",
+    textureImage = sceneRoot(4) .. "particles/texture6.g4im",
     texRepeat = { s = 0, t = 0 },
     reverseTex = { s = false, t = false },
     polygonRotationAxis = "y",
@@ -5951,7 +5986,7 @@ function T.starter_child_spread_keeps_raw_precision_with_three_stream_draws()
     genStart = 0,
     genInterval = 1,
     texNo = 3,
-    textureImage = sceneRoot(4) .. "particles/texture3.png",
+    textureImage = sceneRoot(4) .. "particles/texture3.g4im",
     texRepeat = { s = 0, t = 0 },
     reverseTex = { s = false, t = false },
     polygonRotationAxis = "y",
@@ -6017,7 +6052,7 @@ function T.starter_child_scale_interpolates_raw_unity_curve_and_paints_once_norm
       genStart = 0,
       genInterval = 1,
       texNo = texNo,
-      textureImage = sceneRoot(4) .. "particles/texture" .. texNo .. ".png",
+      textureImage = sceneRoot(4) .. "particles/texture" .. texNo .. ".g4im",
       texRepeat = { s = 0, t = 0 },
       reverseTex = { s = false, t = false },
       polygonRotationAxis = "y",
@@ -6074,7 +6109,7 @@ function T.starter_child_scale_interpolates_raw_unity_curve_and_paints_once_norm
     local rate = lifeRate(age, 7)
     return endRaw + cdivOracle((endRaw - 4096) * (rate - 255), 255)
   end
-  local childImage = slot.imageByPath[sceneRoot(4) .. "particles/texture3.png"]
+  local childImage = slot.imageByPath[sceneRoot(4) .. "particles/texture3.g4im"]
   Assert.notNil(childImage, "the animated child texture is staged")
   -- Painted centers behind the shared fixed-point producer: the
   -- retired 24px/unit parallel mapping never ran here. Positions are
@@ -6140,11 +6175,7 @@ function T.starter_child_scale_interpolates_raw_unity_curve_and_paints_once_norm
     drawnSx[age] = assert(found, "the animated child paints at age " .. age).sx
   end
   for age = 0, 3 do
-    Assert.equal(
-      drawnSx[age],
-      expectWidths[age],
-      "the painted child width follows the raw scale at age " .. age
-    )
+    Assert.equal(drawnSx[age], expectWidths[age], "the painted child width follows the raw scale at age " .. age)
   end
   movie:dispose()
 end
@@ -6438,7 +6469,7 @@ end
 function T.staged_sprites_stay_visible_while_the_physical_bottom_holds_black_until_its_wipe()
   local third = manifestWithEntry(3)
   local root = sceneRoot(3)
-  local clipId = root .. "sprites/silver.g4sprite"
+  local clipId = root .. "sprites/silver.g4im"
   third.spriteClips = { spriteClip(clipId, { stillFrame() }) }
   third.assets[clipId] = true
   third.timeline = {
@@ -6677,31 +6708,31 @@ end
 local function nitroModeScene()
   local root = sceneRoot(2)
   local clips = {
-    spriteClip(root .. "sprites/nitro-fwd.g4sprite", {
+    spriteClip(root .. "sprites/nitro-fwd.g4im", {
       clipFrame(0, 0, 16, 16, 0, 0, 2),
       clipFrame(16, 0, 16, 16, 40, 0, 2),
       clipFrame(32, 0, 16, 16, 80, 0, 2),
     }, "forward", 0),
-    spriteClip(root .. "sprites/nitro-loop.g4sprite", {
+    spriteClip(root .. "sprites/nitro-loop.g4im", {
       clipFrame(0, 0, 16, 16, 0, 0, 2),
       clipFrame(16, 0, 16, 16, 40, 0, 0),
       clipFrame(32, 0, 16, 16, 80, 0, 2),
       clipFrame(48, 0, 16, 16, 120, 0, 2),
     }, "forward_loop", 0),
-    spriteClip(root .. "sprites/nitro-rev.g4sprite", {
+    spriteClip(root .. "sprites/nitro-rev.g4im", {
       clipFrame(0, 0, 16, 16, 0, 0, 2),
       clipFrame(16, 0, 16, 16, 40, 0, 2),
       clipFrame(32, 0, 16, 16, 80, 0, 2),
     }, "reverse", 0),
-    spriteClip(root .. "sprites/nitro-revloop.g4sprite", {
+    spriteClip(root .. "sprites/nitro-revloop.g4im", {
       clipFrame(0, 0, 16, 16, 0, 0, 2),
       clipFrame(16, 0, 16, 16, 40, 0, 2),
       clipFrame(32, 0, 16, 16, 80, 0, 2),
     }, "reverse_loop", 0),
-    spriteClip(root .. "sprites/nitro-still.g4sprite", {
+    spriteClip(root .. "sprites/nitro-still.g4im", {
       clipFrame(0, 0, 16, 16, 200, 0, 6),
     }, "forward", 0),
-    spriteClip(root .. "sprites/nitro-revloop-nz.g4sprite", {
+    spriteClip(root .. "sprites/nitro-revloop-nz.g4im", {
       clipFrame(0, 0, 16, 16, 0, 0, 2),
       clipFrame(16, 0, 16, 16, 40, 0, 2),
       clipFrame(32, 0, 16, 16, 80, 0, 2),
@@ -6750,8 +6781,8 @@ local function nitroModeScene()
   end
   return compositeManifest(
     2,
-    { layer(0, root .. "layers/nitro-upper.png", 256, 192) },
-    { layer(0, root .. "layers/nitro-lower.png", 256, 192) },
+    { layer(0, root .. "layers/nitro-upper.g4im", 256, 192) },
+    { layer(0, root .. "layers/nitro-lower.g4im", 256, 192) },
     clips,
     { { id = "nitro", events = owned, ["until"] = { kind = "duration", ticks = 16 } } },
     events
@@ -6877,17 +6908,17 @@ end
 
 function T.bg_priority_zero_occludes_lower_priority_sprites_in_draw_order()
   local root = sceneRoot(2)
-  local backImage = root .. "layers/occlude-back.png"
-  local frontImage = root .. "layers/occlude-front.png"
-  local midClip = spriteClip(root .. "sprites/occlude-mid.g4sprite", { stillFrame() }, "forward", 0)
-  local tieClip = spriteClip(root .. "sprites/occlude-tie.g4sprite", { stillFrame() }, "forward", 0)
+  local backImage = root .. "layers/occlude-back.g4im"
+  local frontImage = root .. "layers/occlude-front.g4im"
+  local midClip = spriteClip(root .. "sprites/occlude-mid.g4im", { stillFrame() }, "forward", 0)
+  local tieClip = spriteClip(root .. "sprites/occlude-tie.g4im", { stillFrame() }, "forward", 0)
   local scene = compositeManifest(
     2,
     {
       layer(1, backImage, 256, 192, 2),
       layer(0, frontImage, 256, 192, 0),
     },
-    { layer(0, root .. "layers/occlude-lower.png", 256, 192) },
+    { layer(0, root .. "layers/occlude-lower.g4im", 256, 192) },
     { midClip, tieClip },
     { { id = "hold", events = { 1, 2, 3, 4, 5, 6 }, ["until"] = { kind = "duration", ticks = 10 } } },
     {
@@ -6982,7 +7013,7 @@ end
 
 function T.two_instances_sharing_one_clip_keep_independent_phases()
   local root = sceneRoot(2)
-  local shared = spriteClip(root .. "sprites/shared-phase.g4sprite", {
+  local shared = spriteClip(root .. "sprites/shared-phase.g4im", {
     clipFrame(0, 0, 16, 16, 0, 0, 6),
     clipFrame(16, 0, 16, 16, 40, 0, 6),
     clipFrame(32, 0, 16, 16, 80, 0, 6),
@@ -6991,8 +7022,8 @@ function T.two_instances_sharing_one_clip_keep_independent_phases()
   -- so each drawn frame stays attributable to its own playback phase.
   local scene = compositeManifest(
     2,
-    { layer(0, root .. "layers/phase-upper.png", 256, 192) },
-    { layer(0, root .. "layers/phase-lower.png", 256, 192) },
+    { layer(0, root .. "layers/phase-upper.g4im", 256, 192) },
+    { layer(0, root .. "layers/phase-lower.g4im", 256, 192) },
     { shared },
     { { id = "phase", events = { 1, 2, 3, 4, 5 }, ["until"] = { kind = "duration", ticks = 20 } } },
     {

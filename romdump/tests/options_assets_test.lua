@@ -15,6 +15,7 @@ local FieldUiCacheWriter = require("romdump.src.digest.ui.FieldUiCacheWriter")
 local FakeCache = require("tests.support.FakeCache")
 local CacheFs = require("libs.storage.src.CacheFs")
 local RomSuite = require("tests.rom.support.RomSuite")
+local ResidentArtifactFixture = require("tests.support.ResidentArtifactFixture")
 
 local T = {}
 
@@ -354,7 +355,7 @@ function T.compiled_pixels_match_the_decoded_source_art(romFs, versionId)
 end
 
 -- The selected-row indicator is the native MAIN selection layer, not an
--- opaque base: the staged 256x30 transparent PNG reproduces the decoded
+-- opaque base: the staged 256x30 transparent G4IM raster reproduces the decoded
 -- full border box at selection screen rows 13..42 exactly (the 24px row
 -- centers the 30px box with a 3px overhang on each side), keeps
 -- palette-zero transparent, hashes the selection member, and never equals
@@ -371,8 +372,8 @@ function T.selection_strip_matches_the_native_selected_row_layer(romFs, versionI
     "the runtime asset index names the selected-row strip"
   )
   local Sources = optionsSources()
-  local overlayImage = FieldUiAssetCache.assetDir() .. "/options-selection-overlay.png"
-  local overlayBytes = assert(bundle.files[overlayImage], "the selected-row strip is staged as its indexed PNG")
+  local overlayImage = FieldUiAssetCache.assetDir() .. "/options-selection-overlay.g4im"
+  local overlayBytes = assert(bundle.files[overlayImage], "the selected-row strip is staged as its canonical raster")
   local width, height, rgba = PngReader.rgba(overlayBytes)
   Assert.equal(width, 256, "the selected-row strip width")
   Assert.equal(height, 30, "the selected-row strip height")
@@ -415,7 +416,7 @@ function T.selection_strip_matches_the_native_selected_row_layer(romFs, versionI
     "the producer hashes the selection screen member"
   )
   local headerBytes = assert(
-    bundle.files[FieldUiAssetCache.assetDir() .. "/options-header-background.png"],
+    bundle.files[FieldUiAssetCache.assetDir() .. "/options-header-background.g4im"],
     "the header shell band is staged"
   )
   local _, _, headerRgba = PngReader.rgba(headerBytes)
@@ -442,11 +443,11 @@ function T.backdrops_derive_from_the_audited_base_screens(romFs, versionId)
     "the preview backdrop carries its semantic role"
   )
   Assert.isNil(section.backdrops.controls, "the full-screen controls backdrop role is gone")
-  local headerImage = FieldUiAssetCache.assetDir() .. "/options-header-background.png"
-  local footerImage = FieldUiAssetCache.assetDir() .. "/options-footer-background.png"
-  local previewImage = FieldUiAssetCache.assetDir() .. "/options-preview-background.png"
+  local headerImage = FieldUiAssetCache.assetDir() .. "/options-header-background.g4im"
+  local footerImage = FieldUiAssetCache.assetDir() .. "/options-footer-background.g4im"
+  local previewImage = FieldUiAssetCache.assetDir() .. "/options-preview-background.g4im"
   Assert.isNil(
-    bundle.files[FieldUiAssetCache.assetDir() .. "/options-controls-background.png"],
+    bundle.files[FieldUiAssetCache.assetDir() .. "/options-controls-background.g4im"],
     "the full-screen controls backdrop file is gone"
   )
   local headerBytes = assert(bundle.files[headerImage], "the header shell band is staged")
@@ -526,10 +527,7 @@ function T.backdrops_derive_from_the_audited_base_screens(romFs, versionId)
   Assert.equal(headerRgba, expectedBand(7, 2, 17, 0, 3), "the header shell band matches MAIN rows 0..23")
   Assert.equal(footerRgba, expectedBand(7, 2, 17, 21, 3), "the footer shell band matches MAIN rows 168..191")
   Assert.equal(previewRgba, expectedRgba(8, 3, 19, true), "the preview backdrop matches the SUB base")
-  Assert.isTrue(
-    headerRgba ~= expectedBand(7, 2, 17, 21, 3),
-    "the header band is not the footer band"
-  )
+  Assert.isTrue(headerRgba ~= expectedBand(7, 2, 17, 21, 3), "the header band is not the footer band")
   Assert.isTrue(headerRgba ~= previewRgba, "the shell bands carry rasters distinct from the preview")
   local function assertOpaque(rgba, what)
     for index = 4, #rgba, 4 do
@@ -561,7 +559,9 @@ function T.field_ui_compilation_publishes_ready_options(romFs, versionId)
   Assert.isTrue(bundle.manifest.assets[FieldUiAssetCache.ASSET.OPTIONS_CHROME] ~= nil, "the chrome atlas is indexed")
   Assert.isTrue(FieldUiAssetCache.validateManifest(bundle.manifest), "the extended class still validates")
   local cache = CacheFs.forVersion(versionId, FakeCache.new())
-  FieldUiCacheWriter.write(cache, bundle)
+  ResidentArtifactFixture.publish(cache, "field-ui", "global", function(artifact)
+    return FieldUiCacheWriter.stage(artifact, bundle)
+  end)
   Assert.isTrue(FieldUiAssetCache.isReady(cache, bundle.marker), "every indexed file is ready after publication")
   local broken = assert(FieldUiCompiler.compile(romFs))
   broken.manifest.options = nil
@@ -668,9 +668,9 @@ function T.compiled_row_plates_publish_indexed_opaque_backings(romFs, versionId)
     "hgss.options.row_frame",
     "the runtime asset index names the frame plate"
   )
-  local oddImage = FieldUiAssetCache.assetDir() .. "/options-row-odd.png"
-  local evenImage = FieldUiAssetCache.assetDir() .. "/options-row-even.png"
-  local frameImage = FieldUiAssetCache.assetDir() .. "/options-row-frame.png"
+  local oddImage = FieldUiAssetCache.assetDir() .. "/options-row-odd.g4im"
+  local evenImage = FieldUiAssetCache.assetDir() .. "/options-row-even.g4im"
+  local frameImage = FieldUiAssetCache.assetDir() .. "/options-row-frame.g4im"
   local oddBytes = assert(bundle.files[oddImage], "the odd row plate is staged")
   local evenBytes = assert(bundle.files[evenImage], "the even row plate is staged")
   local frameBytes = assert(bundle.files[frameImage], "the frame plate is staged")
@@ -814,9 +814,9 @@ function T.row_plates_keep_the_source_frame(romFs, versionId)
     Assert.equal(width, 256, name .. " width")
     return height, rgba
   end
-  local oddHeight, oddRgba = plateRgba("/options-row-odd.png")
-  local evenHeight, evenRgba = plateRgba("/options-row-even.png")
-  local frameHeight, frameRgba = plateRgba("/options-row-frame.png")
+  local oddHeight, oddRgba = plateRgba("/options-row-odd.g4im")
+  local evenHeight, evenRgba = plateRgba("/options-row-even.g4im")
+  local frameHeight, frameRgba = plateRgba("/options-row-frame.g4im")
   Assert.equal(oddHeight, 24, "the odd plate height")
   Assert.equal(evenHeight, 24, "the even plate height")
   Assert.equal(frameHeight, 72, "the frame plate height")
@@ -914,9 +914,10 @@ function T.row_plates_flatten_interior_to_band_backing(romFs, versionId)
     Assert.equal(height, wantHeight, name .. " height")
     return rgba
   end
-  local oddRgba = plateRgba("/options-row-odd.png", 24)
-  local evenRgba = plateRgba("/options-row-even.png", 24)
-  local frameBytes = assert(bundle.files[FieldUiAssetCache.assetDir() .. "/options-row-frame.png"], "row-frame is staged")
+  local oddRgba = plateRgba("/options-row-odd.g4im", 24)
+  local evenRgba = plateRgba("/options-row-even.g4im", 24)
+  local frameBytes =
+    assert(bundle.files[FieldUiAssetCache.assetDir() .. "/options-row-frame.g4im"], "row-frame is staged")
   local frameWidth, frameHeight, frameRgba = PngReader.rgba(frameBytes)
   Assert.equal(frameWidth, 256, "row-frame width")
   Assert.equal(frameHeight, 72, "row-frame height")
@@ -943,11 +944,7 @@ function T.row_plates_flatten_interior_to_band_backing(romFs, versionId)
       end
     end
   end
-  Assert.equal(
-    pixel(frameRgba, 256, 8, 36),
-    flats.odd,
-    "the frame interior shares the odd band backing"
-  )
+  Assert.equal(pixel(frameRgba, 256, 8, 36), flats.odd, "the frame interior shares the odd band backing")
   for y = 1, 70 do
     for x = 4, 251 do
       Assert.equal(
@@ -958,7 +955,6 @@ function T.row_plates_flatten_interior_to_band_backing(romFs, versionId)
     end
   end
 end
-
 
 local suite = RomSuite.fromFacts(T)
 suite.metadata.capabilities = { "rom_dump" }

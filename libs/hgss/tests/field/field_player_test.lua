@@ -224,6 +224,198 @@ function T.run_step_commits_on_exactly_tick_four_at_run_speed()
   Assert.equal(p.motion, "idle")
 end
 
+-- Rides until the player is idle again and returns the step's speed.
+local function rideStep(p, held)
+  p:updateFixed({ heldDirection = held, pressedDirection = held })
+  local speed = p:movementTransaction().speed
+  local ticks = 1
+  while p.motion ~= "idle" do
+    p:updateFixed({ heldDirection = held })
+    ticks = ticks + 1
+  end
+  return speed, ticks
+end
+
+-- The bike accelerates one level per ridden step (retail
+-- PlayerAvatar_GetBikeMovement): a 6-tick, a 4-tick, a 3-tick, then 2-tick
+-- steps for as long as the rider keeps pedalling.
+function T.cycling_accelerates_through_the_retail_bike_steps()
+  local p = player(runtimeMap(), 4, 4, 2, "east")
+  p:setCycling(true)
+  local speeds = {}
+  for _ = 1, 5 do
+    local speed, ticks = rideStep(p, "east")
+    speeds[#speeds + 1] = speed .. ":" .. ticks
+  end
+  Assert.deepEqual(speeds, { "slightly_fast:6", "run:4", "slightly_faster:3", "faster:2", "faster:2" })
+  Assert.equal(p.fieldX, 9)
+end
+
+-- Releasing the pad at speed two or more coasts on in the facing direction,
+-- one level slower per step, then stops; a slow bike stops at once.
+function T.cycling_coasts_after_release_then_stops()
+  local p = player(runtimeMap(), 4, 4, 2, "east")
+  p:setCycling(true)
+  for _ = 1, 4 do
+    rideStep(p, "east")
+  end
+  Assert.equal(p.fieldX, 8)
+  Assert.equal(rideStep(p, nil), "slightly_faster", "the top speed coasts at the level below")
+  Assert.equal(rideStep(p, nil), "run")
+  p:updateFixed({})
+  Assert.equal(p.motion, "idle", "a bike below speed two stops")
+  Assert.equal(p.fieldX, 10)
+end
+
+-- A stopped bike turns in place; a moving bike rides straight into the new
+-- direction; a blocked ride stops the bike and drops its speed.
+function T.cycling_turns_when_stopped_and_stops_on_a_wall()
+  local p = player(runtimeMap({ ["6:3"] = true }), 4, 4, 2, "south")
+  p:setCycling(true)
+  p:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  Assert.equal(p.motion, "turning", "a stopped bike turns before riding")
+  while p.motion ~= "idle" do
+    p:updateFixed({ heldDirection = "east" })
+  end
+  Assert.equal(rideStep(p, "east"), "slightly_fast")
+  Assert.equal(rideStep(p, "north"), "run", "a moving bike rides straight into a new direction")
+  p:updateFixed({ heldDirection = "east" })
+  Assert.equal(p.motion, "idle")
+  Assert.equal(p.fieldX, 5)
+  for _ = 2, FieldPlayer.WALL_BUMP_TICKS + 1 do
+    p:updateFixed({})
+  end
+  p:updateFixed({ heldDirection = "north", pressedDirection = "north" })
+  Assert.equal(p.motion, "turning", "the stopped bike turns again in place")
+  while p.motion ~= "idle" do
+    p:updateFixed({ heldDirection = "north" })
+  end
+  Assert.equal(rideStep(p, "north"), "slightly_fast", "the bump dropped the bike to its slowest step")
+end
+
+-- Retail PlayerAvatar_BikeRide: a bike bump leaves the avatar moving, so a
+-- clear direction rides out of it at once and a blocked one bumps again,
+-- neither turning first; a bump that settles with nothing held stops the
+-- bike, which then turns.
+function T.a_bike_bump_rides_or_bumps_into_a_new_direction_without_turning()
+  local map = runtimeMap({ ["5:4"] = true, ["4:5"] = true })
+  local p = player(map, 4, 4, 2, "east")
+  p:setCycling(true)
+  p:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  Assert.equal(p:takeInputMovementStart().kind, "bump")
+  p:updateFixed({ heldDirection = "north", pressedDirection = "north" })
+  Assert.equal(p.motion, "walking", "a clear direction rides out of the bump")
+  Assert.equal(p.facing, "north")
+
+  local blocked = player(map, 4, 4, 2, "east")
+  blocked:setCycling(true)
+  blocked:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  blocked:takeInputMovementStart()
+  for _ = 2, FieldPlayer.WALL_BUMP_TICKS do
+    blocked:updateFixed({ heldDirection = "south" })
+  end
+  blocked:updateFixed({ heldDirection = "south" })
+  Assert.equal(blocked.motion, "idle")
+  Assert.equal(blocked.facing, "south")
+  Assert.equal(blocked:takeInputMovementStart().kind, "bump", "a blocked direction bumps without turning")
+
+  local settled = player(map, 4, 4, 2, "east")
+  settled:setCycling(true)
+  settled:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  for _ = 2, FieldPlayer.WALL_BUMP_TICKS + 1 do
+    settled:updateFixed({})
+  end
+  settled:updateFixed({ heldDirection = "north", pressedDirection = "north" })
+  Assert.equal(settled.motion, "turning", "a settled bump stops the bike")
+end
+
+-- While another owner holds player input the bump still plays to its end
+-- and keeps the avatar moving; PlayerAvatar_StopAndFace ends it at once and
+-- stops the avatar, so the next new direction turns first.
+function T.a_held_bump_plays_out_and_stop_and_face_ends_it()
+  local map = runtimeMap({ ["1:4"] = true })
+  local p = player(map, 0, 4, 0, "east")
+  p:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  for _ = 2, FieldPlayer.WALL_BUMP_TICKS do
+    p:playOutWallBump()
+    Assert.isTrue(p:presentationState().locomotionActive, "a held bump keeps walking in place")
+    Assert.isTrue(p:presentationState().ordinaryPoseDelta ~= nil, "a held bump keeps its cadence")
+  end
+  p:playOutWallBump()
+  Assert.isFalse(p:presentationState().locomotionActive, "a held bump ends after sixteen updates")
+  p:updateFixed({ heldDirection = "north", pressedDirection = "north" })
+  Assert.equal(p.motion, "walking", "a bump finished under a hold still walks without turning")
+
+  local stopped = player(map, 0, 4, 0, "east")
+  stopped:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  stopped:stopAndFace()
+  Assert.isFalse(stopped:presentationState().locomotionActive, "stopping ends the bump at once")
+  stopped:updateFixed({ heldDirection = "north", pressedDirection = "north" })
+  Assert.equal(stopped.motion, "turning", "a stopped avatar turns before it walks")
+
+  local bike = player(runtimeMap({ ["5:4"] = true }), 4, 4, 2, "east")
+  bike:setCycling(true)
+  bike:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  bike:stopAndFace()
+  bike:updateFixed({ heldDirection = "north", pressedDirection = "north" })
+  Assert.equal(bike.motion, "turning", "a stopped bike turns before it rides")
+end
+
+-- ForcedMovement_CyclingRoadSlope: only a locked rider idle on the bridge
+-- deck rolls south at the top speed; held input rides normally, and a wall
+-- ahead faces the rider south and stops the bike.
+function T.a_locked_idle_rider_rolls_down_the_bridge_deck()
+  local map = runtimeMap({ ["4:9"] = true })
+  map.collision.getLocal = function(_, _, z)
+    return { blocked = false, behavior = z <= 8 and 113 or 0 }
+  end
+  local p = player(map, 4, 4, 2, "east")
+  p:setCycling(true)
+  p:updateFixed({})
+  Assert.equal(p.motion, "idle", "an unlocked rider never rolls")
+  p:setBikeLocked(true)
+  Assert.isTrue(p:isBikeLocked())
+  Assert.deepEqual({ rideStep(p, nil) }, { "faster", 2 }, "the deck rolls the rider south at the top step")
+  Assert.equal(p.facing, "south")
+  Assert.equal(p.fieldZ, 5)
+  Assert.equal(rideStep(p, "east"), "faster", "held input rides on at the rolled speed")
+  Assert.equal(p.fieldX, 5)
+  p:setScriptPosition({ fieldX = 4, fieldZ = 8 })
+  p:updateFixed({})
+  Assert.equal(p.motion, "idle", "the wall ahead stops the roll")
+  Assert.equal(p.facing, "south")
+  p:setScriptPosition({ fieldX = 4, fieldZ = 12 })
+  p:updateFixed({})
+  Assert.equal(p.motion, "idle", "off the deck the lock never rolls")
+end
+
+-- Every step started on the Bicycle is tallied once for the steps-biked
+-- stat (PlayerAvatar_CountStep), and walking steps never are.
+function T.biked_steps_are_tallied_once_per_ridden_step()
+  local p = player(runtimeMap(), 4, 4, 2, "east")
+  p:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  while p.motion ~= "idle" do
+    p:updateFixed({})
+  end
+  Assert.equal(p:takeBikedSteps(), 0, "a walked step is not biked")
+  p:setCycling(true)
+  rideStep(p, "east")
+  rideStep(p, "east")
+  Assert.equal(p:takeBikedSteps(), 2, "each ridden step is tallied")
+  Assert.equal(p:takeBikedSteps(), 0, "the tally drains once")
+end
+
+-- Ridden steps pedal the walk pose at the retail cadence of their speed
+-- instead of publishing an ordinary walk or run speed.
+function T.cycling_steps_publish_their_pose_cadence()
+  local p = player(runtimeMap(), 4, 4, 2, "east")
+  p:setCycling(true)
+  p:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  local state = p:presentationState()
+  Assert.isNil(state.ordinaryStepSpeed)
+  Assert.equal(state.ordinaryPoseDelta, 1)
+end
+
 function T.run_is_ignored_while_turning_and_never_changes_a_blocked_step()
   local p = player(runtimeMap(), 0, 4, 0, "south")
   p:updateFixed({ heldDirection = "east", pressedDirection = "east" }, true)
@@ -590,13 +782,21 @@ function T.ambiguous_terrain_failure_is_not_a_blocked_step()
 end
 
 function T.current_disconnected_terrain_failure_is_not_a_blocked_step()
-  -- The player's claimed surface does not cover the player's own position:
-  -- an inconsistent current terrain state must propagate.
+  -- The player's own height lies off its claimed surface's plane and that
+  -- surface does not cover the player's position: a coincident seam is not
+  -- possible, so the inconsistent current terrain state must propagate.
   local map = runtimeMap(nil, {
     flatPlate(0, 2, 32, 0),
     flatPlate(1, 0, 32, 0),
   })
-  local p = player(map, 0, 4, 0)
+  local p = FieldPlayer.new({
+    currentMap = map,
+    fieldX = 0,
+    fieldZ = 4,
+    surfaceId = 0,
+    facing = "south",
+    initialWorldY = 1,
+  })
   local err = throwsCode("TERRAIN_SURFACE_DISCONNECTED", function()
     p:tryStep("east")
   end)
@@ -1258,13 +1458,21 @@ function T.ambiguous_terrain_failure_is_not_a_blocked_step()
 end
 
 function T.current_disconnected_terrain_failure_is_not_a_blocked_step()
-  -- The player's claimed surface does not cover the player's own position:
-  -- an inconsistent current terrain state must propagate.
+  -- The player's own height lies off its claimed surface's plane and that
+  -- surface does not cover the player's position: a coincident seam is not
+  -- possible, so the inconsistent current terrain state must propagate.
   local map = runtimeMap(nil, {
     flatPlate2(0, 2, 32, 0),
     flatPlate2(1, 0, 32, 0),
   })
-  local p = player(map, 0, 4, 0)
+  local p = FieldPlayer.new({
+    currentMap = map,
+    fieldX = 0,
+    fieldZ = 4,
+    surfaceId = 0,
+    facing = "south",
+    initialWorldY = 1,
+  })
   local err = throwsCode("TERRAIN_SURFACE_DISCONNECTED", function()
     p:tryStep("east")
   end)
@@ -1677,6 +1885,44 @@ function T.traverse_action_runs_planned_motion_at_walk_cadence()
   near(p.worldY, -0.5)
 end
 
+-- The source keeps a jump's height in the map object's facing vector, apart
+-- from its ground position: a ledge jump, a scripted jump, and a planned hop
+-- (getting on or off the water) all report the height their arc adds above
+-- the ground track, and nothing else lifts.
+function T.jump_lift_reports_every_arc_above_the_ground_track()
+  local function lifted(p, fromY, toY)
+    local progress = p.progressTicks / p.durationTicks
+    near(p:jumpLift(), p.worldY - (fromY + (toY - fromY) * progress))
+    Assert.isTrue(p:jumpLift() > 0, "mid-arc the player is lifted")
+  end
+
+  local ledge = player(behaviorMap(NAVIGATION_BEHAVIORS.jumpEast), 0, 4, 0, "east")
+  local fromY = ledge.worldY
+  tick(ledge, "east", "east")
+  Assert.equal(ledge.motion, "jumping")
+  tick(ledge, "east")
+  lifted(ledge, fromY, ledge.to.worldY)
+
+  local scripted = player(runtimeMap(), 4, 4, 2, "east")
+  fromY = scripted.worldY
+  scripted:beginScriptedAction({ action = "jump", direction = "east", distance = "near", speed = "fast" })
+  scripted:advanceScriptedAction(3, 8)
+  lifted(scripted, fromY, scripted.to.worldY)
+
+  local hop = player(shoreWaterMap(), 2, 3, 0, "south")
+  hop:setTraversalMode("surfing")
+  fromY = hop.worldY
+  hop:beginScriptedAction({ action = "traverse", direction = "south", mode = "surfing", hop = true }, "tick")
+  hop:updateFixed({})
+  hop:updateFixed({})
+  lifted(hop, fromY, hop.to.worldY)
+
+  local walker = player(runtimeMap(), 4, 4, 2, "east")
+  Assert.equal(walker:jumpLift(), 0, "standing lifts nothing")
+  tick(walker, "east", "east")
+  Assert.equal(walker:jumpLift(), 0, "walking lifts nothing")
+end
+
 function T.traverse_action_honors_an_explicit_planned_surface()
   local map = shoreWaterMap()
   map.terrain = TerrainSurface.new({
@@ -1724,6 +1970,262 @@ function T.traverse_cancellation_restores_the_committed_tile()
   Assert.equal(p.fieldX, 2)
   Assert.equal(p.fieldZ, 3)
   Assert.equal(p.surfaceId, 0)
+end
+
+-- Retail PlayerAvatar_FootStep: a blocked step plays a sixteen-update slow
+-- walk in place (movement 0x1C). The player never leaves its tile and stays
+-- logically idle (field input remains stationary), the held direction bumps
+-- again once the bump ends, and each bump publishes one input movement start.
+function T.blocked_input_bumps_in_place_for_sixteen_updates_and_repeats_while_held()
+  local map = runtimeMap({ ["1:4"] = true })
+  local p = player(map, 0, 4, 0, "east")
+  p:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  Assert.equal(p.motion, "idle", "a bump keeps the player logically idle")
+  Assert.equal(p.fieldX, 0)
+  Assert.isTrue(p:presentationState().locomotionActive, "the bump walks in place")
+  local first = p:takeInputMovementStart()
+  Assert.equal(first and first.kind, "bump")
+  Assert.equal(first.direction, "east")
+  Assert.equal(first.fieldX, 0)
+  Assert.isNil(p:takeInputMovementStart(), "a start is drained once")
+
+  local poseTicks = 0
+  for _ = 2, FieldPlayer.WALL_BUMP_TICKS do
+    p:updateFixed({ heldDirection = "east" })
+    Assert.isNil(p:takeInputMovementStart(), "the bump does not restart before it ends")
+    poseTicks = poseTicks + p:presentationState().ordinaryPoseDelta
+  end
+  Assert.equal(
+    poseTicks,
+    MovementCalibration.poseProgressTicks({ action = "walk_in_place", speed = "slow" }, FieldPlayer.WALL_BUMP_TICKS)
+      - MovementCalibration.poseProgressTicks({ action = "walk_in_place", speed = "slow" }, 1),
+    "the bump animates at the slow walk-in-place cadence"
+  )
+
+  p:updateFixed({ heldDirection = "east" })
+  Assert.equal(p:takeInputMovementStart().kind, "bump", "after sixteen updates a held blocked direction bumps again")
+  Assert.equal(p.fieldX, 0)
+
+  for _ = 2, FieldPlayer.WALL_BUMP_TICKS do
+    p:updateFixed({})
+  end
+  p:updateFixed({})
+  Assert.isFalse(p:presentationState().locomotionActive, "a released bump ends after sixteen updates")
+  Assert.isNil(p:takeInputMovementStart())
+end
+
+function T.a_clear_direction_interrupts_a_bump_without_turning_and_release_lets_it_finish()
+  local map = runtimeMap({ ["1:4"] = true, ["0:3"] = true })
+  local p = player(map, 0, 4, 0, "east")
+  p:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  p:takeInputMovementStart()
+  p:updateFixed({ heldDirection = "north", pressedDirection = "north" })
+  Assert.equal(p.facing, "east", "a blocked direction waits for the bump to end")
+  Assert.isNil(p:takeInputMovementStart())
+  p:updateFixed({ heldDirection = "south", pressedDirection = "south" })
+  Assert.equal(p.motion, "walking", "a clear direction steps at once")
+  Assert.equal(p.facing, "south")
+  local step = p:takeInputMovementStart()
+  Assert.equal(step.kind, "step")
+  Assert.isFalse(step.continuing, "a step out of a bump starts the footstep alternation over")
+
+  local released = player(map, 0, 4, 0, "east")
+  released:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  for _ = 2, FieldPlayer.WALL_BUMP_TICKS do
+    released:updateFixed({})
+    Assert.isTrue(released:presentationState().locomotionActive, "a released bump plays out")
+  end
+  released:updateFixed({ heldDirection = "west", pressedDirection = "west" })
+  Assert.equal(
+    released:takeInputMovementStart().kind,
+    "bump",
+    "a direction held as the bump ends bumps without turning"
+  )
+  Assert.equal(released.facing, "west")
+
+  local idle = player(map, 0, 4, 0, "east")
+  idle:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  for _ = 2, FieldPlayer.WALL_BUMP_TICKS + 1 do
+    idle:updateFixed({})
+  end
+  Assert.isFalse(idle:presentationState().locomotionActive)
+  idle:updateFixed({ heldDirection = "north", pressedDirection = "north" })
+  Assert.equal(idle.motion, "turning", "a new direction after a settled bump turns first")
+end
+
+function T.consecutive_input_steps_report_continuity_and_turns_report_themselves()
+  local map = runtimeMap(nil, {
+    {
+      id = 0,
+      minX = 0,
+      minZ = 0,
+      maxX = 32,
+      maxZ = 32,
+      normal = { x = 0, y = 1, z = 0 },
+      distance = 0,
+      slopeClass = "flat",
+    },
+  })
+  local p = player(map, 4, 4, 0, "east")
+  p:updateFixed({ heldDirection = "south", pressedDirection = "south" })
+  Assert.equal(p:takeInputMovementStart().kind, "turn")
+  local first
+  for _ = 1, 20 do
+    p:updateFixed({ heldDirection = "south" })
+    first = first or p:takeInputMovementStart()
+    if first then
+      break
+    end
+  end
+  Assert.equal(first.kind, "step")
+  Assert.isTrue(first.continuing, "a step straight out of a turn continues the alternation")
+  Assert.equal(first.traversal, "walking")
+  Assert.isFalse(first.running)
+  local second
+  for _ = 1, FieldPlayer.WALK_STEP_TICKS do
+    p:updateFixed({ heldDirection = "south" }, true)
+    second = second or p:takeInputMovementStart()
+  end
+  Assert.equal(second and second.kind, "step")
+  Assert.isTrue(second.continuing)
+  Assert.isTrue(second.running)
+  Assert.equal(second.fieldZ, 5, "the start names the tile it leaves")
+end
+
+-- Retail TILE_BEHAVIOR_ICE.
+local ICE = 32
+
+-- An ice row along z = 4 from x = 5 through x = 9 on the flat east plate,
+-- with a rock at x = 10.
+local function iceMap(iceTiles, blocked)
+  local map = runtimeMap(blocked or { ["10:4"] = true })
+  map.collision.getLocal = function(_, x, z)
+    local key = x .. ":" .. z
+    local ice = iceTiles and iceTiles[key]
+    if iceTiles == nil then
+      ice = z == 4 and x >= 5 and x <= 9
+    end
+    return { blocked = map.collision:isBlockedLocal(x, z), behavior = ice and ICE or 0 }
+  end
+  return map
+end
+
+-- Runs updates without input until the player commits another tile,
+-- returning that tile, the step's speed, and the updates it took.
+local function slideTile(p, input)
+  local startX, startZ = p.fieldX, p.fieldZ
+  for ticks = 1, 32 do
+    p:updateFixed(input or {})
+    if p.fieldX ~= startX or p.fieldZ ~= startZ then
+      return p.fieldX, p:movementTransaction().speed, ticks
+    end
+  end
+  error("the slide stalled")
+end
+
+local function walkOnto(p, direction)
+  p:updateFixed({ heldDirection = direction, pressedDirection = direction })
+  while p.motion ~= "idle" do
+    p:updateFixed({})
+  end
+end
+
+-- ForcedMovement_Ice: a step onto ice slides on in the facing direction,
+-- one fast four-update step per tile, ignoring input, with the animation
+-- frozen and no input movement published, until the next tile is blocked:
+-- the player stops on the ice and ordinary input moves it again.
+function T.ice_slides_until_blocked_then_stops_on_the_ice()
+  local p = player(iceMap(), 4, 4, 2, "east")
+  walkOnto(p, "east")
+  Assert.equal(p.fieldX, 5)
+  p:takeInputMovementStart()
+  Assert.isTrue(p:isForcedMoving(), "an arrival on ice is forced movement")
+  for expectedX = 6, 9 do
+    local x, speed, ticks = slideTile(p, { heldDirection = "north", pressedDirection = "north" })
+    Assert.deepEqual({ x, speed, ticks }, { expectedX, "fast", 4 })
+    Assert.equal(p.fieldZ, 4, "the slide ignores input")
+    Assert.equal(p.facing, "east")
+    Assert.isNil(p:takeInputMovementStart(), "a slide is not an input movement")
+  end
+  Assert.isTrue(p:presentationState().animationFrozen, "the slide froze the animation")
+  p:updateFixed({ heldDirection = "north", pressedDirection = "north" })
+  Assert.isFalse(p:isForcedMoving(), "the rock stopped the slide on the ice")
+  Assert.isFalse(p:presentationState().animationFrozen)
+  Assert.equal(p.motion, "turning", "the stopped player turns before it walks")
+
+  local stopped = player(iceMap(), 9, 4, 2, "east")
+  stopped:updateFixed({})
+  stopped:updateFixed({})
+  Assert.equal(stopped.fieldX, 9)
+  stopped:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  Assert.equal(stopped:takeInputMovementStart().kind, "bump", "the stopped player bumps the rock")
+end
+
+-- A stopped player (and a new one standing on ice) walks off ordinarily; a
+-- walked step clears the stop, so the next ice tile slides again, and a
+-- slide onto a floor tile ends there with the animation running again.
+function T.ice_slides_off_onto_the_floor_and_a_walked_step_restarts_it()
+  local p = player(iceMap(), 6, 4, 2, "west")
+  p:updateFixed({})
+  Assert.equal(p.motion, "idle", "a player placed on ice stands until it walks")
+  Assert.isFalse(p:isForcedMoving())
+  walkOnto(p, "west")
+  Assert.equal(p.fieldX, 5)
+  local x, speed, ticks = slideTile(p)
+  Assert.deepEqual({ x, speed, ticks }, { 4, "fast", 4 }, "the slide carries onto the floor")
+  Assert.isFalse(p:isForcedMoving())
+  p:updateFixed({})
+  Assert.equal(p.motion, "idle", "the floor ends the slide")
+  Assert.isFalse(p:presentationState().animationFrozen)
+end
+
+-- Retail PlayerAvatar_GetFootStepKind: the slide leaves the avatar moving,
+-- so a direction held as it ends on the floor walks without turning first.
+function T.a_direction_held_as_a_slide_ends_walks_without_turning()
+  local p = player(iceMap(), 6, 4, 2, "west")
+  walkOnto(p, "west")
+  slideTile(p)
+  p:updateFixed({ heldDirection = "north" })
+  Assert.equal(p.motion, "walking")
+  Assert.equal(p.facing, "north")
+end
+
+-- Riding onto ice keeps the bike's speed level for the slide steps (speed
+-- two and up: two updates), and the end of the slide clears it.
+function T.a_bike_slides_at_its_speed_level_and_the_slide_end_clears_it()
+  local p = player(iceMap({ ["7:4"] = true, ["8:4"] = true }, {}), 4, 4, 2, "east")
+  p:setCycling(true)
+  rideStep(p, "east")
+  rideStep(p, "east")
+  rideStep(p, "east")
+  Assert.equal(p.fieldX, 7)
+  local x, speed, ticks = slideTile(p)
+  Assert.deepEqual({ x, speed, ticks }, { 8, "faster", 2 })
+  x = slideTile(p)
+  Assert.equal(x, 9)
+  Assert.equal(rideStep(p, "east"), "slightly_fast", "the slide's end dropped the bike to its slowest step")
+end
+
+-- PlayerAvatar_AdjustSpeedForSlope: sliding down a slope speeds the slide
+-- up one level per step; sliding up one at speed zero bounces the player
+-- back down with a slow step, still facing up the slope.
+function T.ice_slopes_speed_the_slide_up_or_bounce_it_back()
+  local ramp = iceMap({ ["1:4"] = true, ["2:4"] = true })
+  local down = player(ramp, 3, 4, 2, "west")
+  walkOnto(down, "west")
+  Assert.equal(down.fieldX, 2)
+  local x, speed = slideTile(down)
+  Assert.deepEqual({ x, speed }, { 1, "slightly_faster" })
+  x, speed = slideTile(down)
+  Assert.deepEqual({ x, speed }, { 0, "faster" })
+
+  local up = player(ramp, 0, 4, 0, "east")
+  walkOnto(up, "east")
+  Assert.equal(up.fieldX, 1)
+  local back, backSpeed, backTicks = slideTile(up)
+  Assert.deepEqual({ back, backSpeed, backTicks }, { 0, "slow", 16 }, "the slope bounces the slide back")
+  Assert.equal(up.facing, "east", "the bounce keeps facing up the slope")
+  Assert.isFalse(up:isForcedMoving())
 end
 
 return { tests = T }

@@ -85,7 +85,7 @@ end
 ---@return table<string, unknown>
 local function bagMoveSummary()
   return {
-    background = bagImageRef("assets/generated/bag/hero-move-summary.png"),
+    background = bagImageRef("assets/generated/bag/hero-move-summary.g4im"),
     labels = {
       type = "TYPE",
       pp = "PP",
@@ -146,7 +146,7 @@ function BagPresentationFixture.manifest()
   end
   local tabStrips = {}
   for _, pocket in ipairs(BagAssetSchema.POCKETS) do
-    tabStrips[pocket] = { image = "assets/generated/bag/tabs-" .. pocket .. ".png", width = 256, height = 32 }
+    tabStrips[pocket] = { image = "assets/generated/bag/tabs-" .. pocket .. ".g4im", width = 256, height = 32 }
   end
   local slotShapes = {
     { rect = { 0, 32, 128, 42 }, text = { 32, 40, 88, 32 }, center = { 48, 56 } },
@@ -171,21 +171,22 @@ function BagPresentationFixture.manifest()
     local overlayName = state == "actionOverlay" and "action" or "quantity"
     local pockets = {}
     for _, pocket in ipairs(BagAssetSchema.POCKETS) do
-      pockets[pocket] = bagImageRef("assets/generated/bag/background-" .. overlayName .. "-overlay-" .. pocket .. ".png")
+      pockets[pocket] =
+        bagImageRef("assets/generated/bag/background-" .. overlayName .. "-overlay-" .. pocket .. ".g4im")
     end
     backgrounds[state] = pockets
   end
   do
     local pockets = {}
     for _, pocket in ipairs(BagAssetSchema.POCKETS) do
-      pockets[pocket] = bagImageRef("assets/generated/bag/background-sale-quantity-" .. pocket .. ".png")
+      pockets[pocket] = bagImageRef("assets/generated/bag/background-sale-quantity-" .. pocket .. ".g4im")
     end
     backgrounds.saleOverlay = pockets
   end
   do
     local pockets = {}
     for _, pocket in ipairs(BagAssetSchema.POCKETS) do
-      pockets[pocket] = bagImageRef("assets/generated/bag/background-sale-quantity-" .. pocket .. ".png")
+      pockets[pocket] = bagImageRef("assets/generated/bag/background-sale-quantity-" .. pocket .. ".g4im")
     end
     backgrounds.saleOverlay = pockets
   end
@@ -194,8 +195,7 @@ function BagPresentationFixture.manifest()
     for _, pocket in ipairs(BagAssetSchema.POCKETS) do
       local counts = {}
       for count = 0, 4 do
-        counts[count] =
-          bagImageRef("assets/generated/bag/background-move-" .. pocket .. "-count-" .. count .. ".png")
+        counts[count] = bagImageRef("assets/generated/bag/background-move-" .. pocket .. "-count-" .. count .. ".g4im")
       end
       counts[5] = counts[0]
       counts[6] = counts[0]
@@ -207,8 +207,8 @@ function BagPresentationFixture.manifest()
     local images = {}
     for _, pocket in ipairs(BagAssetSchema.POCKETS) do
       images[pocket] = {
-        low = { image = "assets/generated/bag/move-marker-" .. pocket .. "-low.png", width = 128, height = 48 },
-        high = { image = "assets/generated/bag/move-marker-" .. pocket .. "-high.png", width = 128, height = 48 },
+        low = { image = "assets/generated/bag/move-marker-" .. pocket .. "-low.g4im", width = 128, height = 48 },
+        high = { image = "assets/generated/bag/move-marker-" .. pocket .. "-high.g4im", width = 128, height = 48 },
       }
     end
     backgrounds.moveMarker = {
@@ -228,11 +228,14 @@ function BagPresentationFixture.manifest()
     for _, pocket in ipairs(BagAssetSchema.POCKETS) do
       local rows = {}
       for row = 0, 2 do
-        rows[#rows + 1] =
-          { image = "assets/generated/bag/background-browse-row-" .. pocket .. "-" .. row .. ".png", width = 124, height = 38 }
+        rows[#rows + 1] = {
+          image = "assets/generated/bag/background-browse-row-" .. pocket .. "-" .. row .. ".g4im",
+          width = 124,
+          height = 38,
+        }
       end
       browse[pocket] = {
-        base = bagImageRef("assets/generated/bag/background-browse-base-" .. pocket .. ".png"),
+        base = bagImageRef("assets/generated/bag/background-browse-base-" .. pocket .. ".g4im"),
         rows = rows,
       }
     end
@@ -262,12 +265,12 @@ function BagPresentationFixture.manifest()
     logicalSize = { width = 256, height = 192 },
     hero = {
       background = {
-        male = bagImageRef("assets/generated/bag/hero-male.png"),
-        female = bagImageRef("assets/generated/bag/hero-female.png"),
+        male = bagImageRef("assets/generated/bag/hero-male.g4im"),
+        female = bagImageRef("assets/generated/bag/hero-female.g4im"),
       },
       description = {
         frame = {
-          image = "assets/generated/bag/description-frame.png",
+          image = "assets/generated/bag/description-frame.g4im",
           rect = bagRect(0, 144, 256, 48),
         },
         textRect = bagRect(20, 144, 228, 40),
@@ -339,13 +342,13 @@ function BagPresentationFixture.manifest()
           { delta = -1, role = "decrement", center = { x = 168, y = 152 }, hitRect = bagRect(152, 136, 32, 24) },
         },
         confirm = {
-          visual = bagImageRef("assets/generated/bag/quantity-confirm.png"),
+          visual = bagImageRef("assets/generated/bag/quantity-confirm.g4im"),
           center = { x = 136, y = 176 },
           hitRect = bagRect(96, 168, 78, 24),
           labelAt = { x = 117, y = 168 },
         },
         cancel = {
-          visual = bagImageRef("assets/generated/bag/quantity-cancel.png"),
+          visual = bagImageRef("assets/generated/bag/quantity-cancel.g4im"),
           center = { x = 224, y = 176 },
           hitRect = bagRect(178, 168, 78, 24),
           labelAt = { x = 197, y = 168 },
@@ -402,7 +405,7 @@ function BagPresentationFixture.manifest()
       },
       focus = {
         tabs = {
-          visual = { image = "assets/generated/bag/focus-tabs.png", width = 32, height = 32 },
+          visual = { image = "assets/generated/bag/focus-tabs.g4im", width = 32, height = 32 },
           targets = {
             { x = 16, y = 16 },
             { x = 48, y = 16 },
@@ -415,7 +418,7 @@ function BagPresentationFixture.manifest()
           },
         },
         items = {
-          visual = { image = "assets/generated/bag/focus-items.png", width = 96, height = 40 },
+          visual = { image = "assets/generated/bag/focus-items.g4im", width = 96, height = 40 },
           targets = {
             { x = 16, y = 48 },
             { x = 144, y = 48 },
@@ -426,11 +429,11 @@ function BagPresentationFixture.manifest()
           },
         },
         cancel = {
-          visual = { image = "assets/generated/bag/focus-cancel.png", width = 64, height = 24 },
+          visual = { image = "assets/generated/bag/focus-cancel.g4im", width = 64, height = 24 },
           target = { x = 224, y = 176 },
         },
         actions = {
-          visual = { image = "assets/generated/bag/focus-actions.png", width = 96, height = 24 },
+          visual = { image = "assets/generated/bag/focus-actions.g4im", width = 96, height = 24 },
           targets = {
             { x = 48, y = 144 },
             { x = 144, y = 144 },
@@ -442,8 +445,8 @@ function BagPresentationFixture.manifest()
       itemSlots = {
         slots = slots,
         registration = {
-          slot1 = { image = "assets/generated/bag/registration-slot-1.png", width = 40, height = 16 },
-          slot2 = { image = "assets/generated/bag/registration-slot-2.png", width = 40, height = 16 },
+          slot1 = { image = "assets/generated/bag/registration-slot-1.g4im", width = 40, height = 16 },
+          slot2 = { image = "assets/generated/bag/registration-slot-2.g4im", width = 40, height = 16 },
           offset = { x = 0, y = 16 },
         },
       },
@@ -496,13 +499,13 @@ function BagPresentationFixture.manifest()
       selectionEntry = {
         frames = {
           {
-            image = "assets/generated/bag/selection-entry-0.png",
+            image = "assets/generated/bag/selection-entry-0.g4im",
             width = 32,
             height = 32,
             durationTicks = 1,
           },
           {
-            image = "assets/generated/bag/selection-entry-1.png",
+            image = "assets/generated/bag/selection-entry-1.g4im",
             width = 32,
             height = 32,
             durationTicks = 2,
@@ -513,7 +516,7 @@ function BagPresentationFixture.manifest()
       },
       overlays = {
         actionMenu = {
-          face = bagImageRef("assets/generated/bag/action-face.png"),
+          face = bagImageRef("assets/generated/bag/action-face.g4im"),
           slots = {
             { center = { x = 48, y = 144 }, textRect = bagRect(8, 136, 80, 16), hitRect = bagRect(0, 128, 94, 32) },
             { center = { x = 144, y = 144 }, textRect = bagRect(104, 136, 80, 16), hitRect = bagRect(96, 128, 96, 32) },
@@ -533,23 +536,23 @@ function BagPresentationFixture.manifest()
           },
           visuals = {
             increment = {
-              normal = bagImageRef("assets/generated/bag/quantity-increment-normal.png"),
-              pressed = bagImageRef("assets/generated/bag/quantity-increment-pressed.png"),
+              normal = bagImageRef("assets/generated/bag/quantity-increment-normal.g4im"),
+              pressed = bagImageRef("assets/generated/bag/quantity-increment-pressed.g4im"),
             },
             decrement = {
-              normal = bagImageRef("assets/generated/bag/quantity-decrement-normal.png"),
-              pressed = bagImageRef("assets/generated/bag/quantity-decrement-pressed.png"),
+              normal = bagImageRef("assets/generated/bag/quantity-decrement-normal.g4im"),
+              pressed = bagImageRef("assets/generated/bag/quantity-decrement-pressed.g4im"),
             },
           },
           pressTicks = 2,
           confirm = {
-            visual = bagImageRef("assets/generated/bag/quantity-confirm.png"),
+            visual = bagImageRef("assets/generated/bag/quantity-confirm.g4im"),
             center = { x = 136, y = 176 },
             hitRect = bagRect(96, 168, 78, 24),
             labelAt = { x = 117, y = 168 },
           },
           cancel = {
-            visual = bagImageRef("assets/generated/bag/quantity-cancel.png"),
+            visual = bagImageRef("assets/generated/bag/quantity-cancel.g4im"),
             center = { x = 224, y = 176 },
             labelAt = { x = 197, y = 168 },
           },
@@ -572,27 +575,27 @@ function BagPresentationFixture.manifest()
       feedback = {
         totalTicks = 4,
         actionFace = {
-          normal = bagImageRef("assets/generated/bag/action-face.png"),
-          selected = bagImageRef("assets/generated/bag/action-face-selected.png"),
+          normal = bagImageRef("assets/generated/bag/action-face.g4im"),
+          selected = bagImageRef("assets/generated/bag/action-face-selected.g4im"),
         },
         cancelFace = {
-          normal = bagImageRef("assets/generated/bag/cancel-face.png"),
-          selected = bagImageRef("assets/generated/bag/cancel-face-selected.png"),
+          normal = bagImageRef("assets/generated/bag/cancel-face.g4im"),
+          selected = bagImageRef("assets/generated/bag/cancel-face-selected.g4im"),
         },
         quantityConfirm = {
-          normal = bagImageRef("assets/generated/bag/quantity-confirm.png"),
-          selected = bagImageRef("assets/generated/bag/quantity-confirm-selected.png"),
+          normal = bagImageRef("assets/generated/bag/quantity-confirm.g4im"),
+          selected = bagImageRef("assets/generated/bag/quantity-confirm-selected.g4im"),
         },
         quantityCancel = {
-          normal = bagImageRef("assets/generated/bag/quantity-cancel.png"),
-          selected = bagImageRef("assets/generated/bag/quantity-cancel-selected.png"),
+          normal = bagImageRef("assets/generated/bag/quantity-cancel.g4im"),
+          selected = bagImageRef("assets/generated/bag/quantity-cancel-selected.g4im"),
         },
       },
       moveTransition = {
         unchanged = {
           frames = {
             {
-              image = "assets/generated/bag/move-unchanged-0.png",
+              image = "assets/generated/bag/move-unchanged-0.g4im",
               width = 32,
               height = 32,
               durationTicks = 2,
@@ -604,7 +607,7 @@ function BagPresentationFixture.manifest()
         changed = {
           frames = {
             {
-              image = "assets/generated/bag/move-changed-0.png",
+              image = "assets/generated/bag/move-changed-0.g4im",
               width = 32,
               height = 32,
               durationTicks = 3,
@@ -615,8 +618,8 @@ function BagPresentationFixture.manifest()
         },
       },
       moveCursor = {
-        original = bagImageRef("assets/generated/bag/move-cursor-original.png"),
-        candidate = bagImageRef("assets/generated/bag/move-cursor-candidate.png"),
+        original = bagImageRef("assets/generated/bag/move-cursor-original.g4im"),
+        candidate = bagImageRef("assets/generated/bag/move-cursor-candidate.g4im"),
       },
     },
   }

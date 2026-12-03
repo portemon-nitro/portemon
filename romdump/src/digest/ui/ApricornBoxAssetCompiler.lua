@@ -3,7 +3,7 @@
 
 local Errors = require("libs.errors.src.Errors")
 local Hashing = require("romdump.src.digest.Hashing")
-local PngWriter = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local DerivedAssetContract = require("libs.assets.src.DerivedAssetContract")
 local ApricornBoxAssetCache = require("libs.assets.src.ApricornBoxAssetCache")
 local ApricornBoxSources = require("romdump.src.config.ApricornBoxSources")
@@ -201,8 +201,8 @@ end
 ---@param assets table<string, string>
 ---@return table<string, unknown>
 local function imageAsset(image, role, assets)
-  local path = ApricornBoxAssetCache.assetDir() .. "/" .. role .. ".png"
-  assets[path] = PngWriter.encode(image.width, image.height, image.pixels)
+  local path = ApricornBoxAssetCache.assetDir() .. "/" .. role .. ".g4im"
+  assets[path] = RasterEncoder.encode(image.width, image.height, image.pixels)
   return { image = path, width = image.width, height = image.height, offsetX = 0, offsetY = 0 }
 end
 
@@ -235,8 +235,8 @@ local function compileIconRow(char, palette, cell, animation, rowIndex, assets, 
       { asset = "Apricorn Box", animation = source.animation, frame = frameIndex - 1 },
       nil
     )
-    local path = ApricornBoxAssetCache.assetDir() .. "/apricorn-" .. rowIndex .. "-frame-" .. frameIndex .. ".png"
-    assets[path] = PngWriter.encode(rendered.width, rendered.height, rendered.pixels)
+    local path = ApricornBoxAssetCache.assetDir() .. "/apricorn-" .. rowIndex .. "-frame-" .. frameIndex .. ".g4im"
+    assets[path] = RasterEncoder.encode(rendered.width, rendered.height, rendered.pixels)
     frames[#frames + 1] = {
       image = path,
       width = rendered.width,
@@ -313,8 +313,8 @@ local function compileSelectionCursor(char, palette, cell, animation, assets, de
         .. sequenceId
         .. "-frame-"
         .. frameIndex
-        .. ".png"
-      assets[path] = PngWriter.encode(rendered.width, rendered.height, rendered.pixels)
+        .. ".g4im"
+      assets[path] = RasterEncoder.encode(rendered.width, rendered.height, rendered.pixels)
       frames[#frames + 1] = {
         image = path,
         width = rendered.width,
@@ -336,7 +336,7 @@ local function compileSelectionCursor(char, palette, cell, animation, assets, de
     }
   end
   local initial = states[0].frames[1]
-  local initialPath = ApricornBoxAssetCache.assetDir() .. "/selection-cursor.png"
+  local initialPath = ApricornBoxAssetCache.assetDir() .. "/selection-cursor.g4im"
   assets[initialPath] = assets[initial.image]
   return {
     image = initialPath,
@@ -562,8 +562,8 @@ function ApricornBoxAssetCompiler.compile(romFs)
   local selectionCursor =
     compileSelectionCursor(selectionChar, selectionPalette, selectionCell, selectionAnimation, assets, dependencies)
 
-  local menuPath = ApricornBoxAssetCache.assetDir() .. "/action-menu-tiles.png"
-  assets[menuPath] = PngWriter.encode(menuTileImage.width, menuTileImage.height, menuTileImage.pixels)
+  local menuPath = ApricornBoxAssetCache.assetDir() .. "/action-menu-tiles.g4im"
+  assets[menuPath] = RasterEncoder.encode(menuTileImage.width, menuTileImage.height, menuTileImage.pixels)
 
   local closeInk = paletteInk(lower.palette, ApricornBoxSources.geometry.closeInk, "close-label")
 

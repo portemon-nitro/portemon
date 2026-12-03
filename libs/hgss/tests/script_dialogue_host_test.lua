@@ -9,30 +9,20 @@ local Assert = require("tests.support.Assert")
 local Errors = require("libs.errors.src.Errors")
 local ScriptDialogueHost = require("libs.hgss.src.script.ScriptDialogueHost")
 local FieldDialogueController = require("libs.hgss.src.ui.FieldDialogueController")
-local FieldMessageProvider = require("libs.hgss.src.interaction.FieldMessageProvider")
-local FieldMessageCache = require("libs.assets.src.field.FieldMessageCache")
+local TextSpeedPolicy = require("libs.hgss.src.ui.TextSpeedPolicy")
+local FieldMessageFixture = require("tests.support.FieldMessageFixture")
 local FieldYesNoController = require("libs.hgss.src.ui.FieldYesNoController")
-local CacheFs = require("libs.storage.src.CacheFs")
-local FakeCache = require("tests.support.FakeCache")
 
 local T = {}
 
-local function bankArtifact(bankId)
+local FIELD = FieldMessageFixture
+
+-- One message whose only content is a player-name substitution.
+local function substitutionBankMessages()
   return {
-    schema = FieldMessageCache.SCHEMA,
-    bankId = bankId,
-    messageCount = 1,
-    source = { narc = "NARC_msgdata_msg", memberId = bankId, memberSha1 = "synthetic" },
-    messages = {
-      [0] = {
-        id = 0,
-        raw = { 0xFFFE, 0x0100, 0x0002, 0, 0, 0xFFFF },
-        text = "{STRVAR_1 0, 0, 0}",
-        tokens = {
-          { kind = "substitution", control = 0x0100, args = { 0, 0 }, raw = { 0xFFFE, 0x0100, 0x0002, 0, 0 } },
-          { kind = "eos", raw = { 0xFFFF } },
-        },
-      },
+    {
+      FIELD.control(0x0100, { 0, 0 }),
+      FIELD.eos(),
     },
   }
 end
@@ -43,61 +33,33 @@ local function glyphTokensFor(word)
   local tokens = {}
   for i = 1, #word do
     local ch = word:sub(i, i)
-    tokens[#tokens + 1] = { kind = "glyph", code = 0x0400 + i, text = ch, raw = { 0x0400 + i } }
+    tokens[#tokens + 1] = FIELD.glyph(0x0400 + string.byte(ch), ch)
   end
-  tokens[#tokens + 1] = { kind = "eos", raw = { 0xFFFF } }
+  tokens[#tokens + 1] = FIELD.eos()
   return tokens
 end
 
-local function nameBankArtifact(bankId, zeroName, oneName)
-  return {
-    schema = FieldMessageCache.SCHEMA,
-    bankId = bankId,
-    messageCount = 2,
-    source = { narc = "NARC_msgdata_msg", memberId = bankId, memberSha1 = "synthetic" },
-    messages = {
-      [0] = { id = 0, raw = {}, text = zeroName, tokens = glyphTokensFor(zeroName) },
-      [1] = { id = 1, raw = {}, text = oneName, tokens = glyphTokensFor(oneName) },
-    },
-  }
+local function nameBankMessages(zeroName, oneName)
+  return { glyphTokensFor(zeroName), glyphTokensFor(oneName) }
 end
 
 -- A message fixture carrying the same substitution control at two distinct
 -- slots: each occurrence must resolve from its own slot.
-local function twoSlotBankArtifact(bankId)
+local function twoSlotBankMessages()
   return {
-    schema = FieldMessageCache.SCHEMA,
-    bankId = bankId,
-    messageCount = 1,
-    source = { narc = "NARC_msgdata_msg", memberId = bankId, memberSha1 = "synthetic" },
-    messages = {
-      [0] = {
-        id = 0,
-        raw = {},
-        text = "a {STRVAR_1 0, 0, 0} b {STRVAR_1 1, 0, 0}",
-        tokens = {
-          { kind = "substitution", control = 0x0100, args = { 0, 0 }, raw = {} },
-          { kind = "substitution", control = 0x0100, args = { 1, 0 }, raw = {} },
-          { kind = "eos", raw = {} },
-        },
-      },
+    {
+      FIELD.control(0x0100, { 0, 0 }),
+      FIELD.control(0x0100, { 1, 0 }),
+      FIELD.eos(),
     },
   }
-end
-
-local function cacheWith(banks)
-  local cache = CacheFs.forVersion("heartgold", FakeCache.new())
-  for bankId, artifact in pairs(banks) do
-    cache:writeLua(FieldMessageCache.bankPath(bankId), artifact)
-  end
-  return cache
 end
 
 local function host(opts)
   opts = opts or {}
   local provider = opts.provider
     or assert(
-      FieldMessageProvider.new(cacheWith({ [542] = bankArtifact(542), [445] = nameBankArtifact(445, "Ethan", "Lyra") }))
+      FieldMessageFixture.provider({ [542] = substitutionBankMessages(), [445] = nameBankMessages("Ethan", "Lyra") })
     )
   local controller = {
     open = function(self, request)
@@ -289,7 +251,7 @@ function T.same_control_at_two_slots_resolves_each_from_its_own_slot()
       return id == "VAR_A" and 1 or 2
     end,
   }
-  local provider = assert(FieldMessageProvider.new(cacheWith({ [543] = twoSlotBankArtifact(543) })))
+  local provider = assert(FieldMessageFixture.provider({ [543] = twoSlotBankMessages() }))
   local h = host({ world = world, provider = provider })
   local formatted = h:resolveMessage("msg.hgss.0543.00000", {
     [0] = { text = "integer", value = { value = "var", id = "VAR_A" } },
@@ -363,10 +325,10 @@ end
 -- original fault reaches the caller: here the counterpart name carries a
 -- character with no field glyph, so substitution parsing fails.
 function T.failed_friend_name_read_releases_the_name_bank()
-  local provider = assert(FieldMessageProvider.new(cacheWith({
-    [542] = bankArtifact(542),
-    [445] = nameBankArtifact(445, "Ethan", "Lyr~"),
-  })))
+  local provider = assert(FieldMessageFixture.provider({
+    [542] = substitutionBankMessages(),
+    [445] = nameBankMessages("Ethan", "Lyr~"),
+  }))
   local h = host({ provider = provider, gender = 0 })
   local before = provider:stats().references
   local err = Assert.throws(function()
@@ -393,32 +355,29 @@ end
 -- The generated floor-label bank the department store floor text reads
 -- (src/message_format.c::BufferDeptStoreFloorNo): msg_0191_00116..00121 are
 -- 1F..6F, 00122 is the basement label, and 00125 the roof label.
-local function floorLabelBankArtifact()
+local function floorLabelBankMessages()
   local labels = { [122] = "B1F", [125] = "ROOF" }
   for floor = 1, 6 do
     labels[115 + floor] = floor .. "F"
   end
   local messages = {}
-  for messageId, text in pairs(labels) do
-    messages[messageId] = { id = messageId, raw = {}, text = text, tokens = glyphTokensFor(text) }
+  for index = 1, 126 do
+    messages[index] = { FIELD.eos() }
   end
-  return {
-    schema = FieldMessageCache.SCHEMA,
-    bankId = 191,
-    messageCount = 126,
-    source = { narc = "NARC_msgdata_msg", memberId = 191, memberSha1 = "synthetic" },
-    messages = messages,
-  }
+  for messageId, text in pairs(labels) do
+    messages[messageId + 1] = glyphTokensFor(text)
+  end
+  return messages
 end
 
 -- A department store floor buffer reads the storey's own label: floor 0 is the
 -- basement message, floors 1..6 are the 1F..6F messages, and a floor outside
 -- that source table is an attributed fault instead of an unrelated read.
 function T.department_store_floor_label_resolves_the_source_storey_messages()
-  local provider = assert(FieldMessageProvider.new(cacheWith({
-    [542] = bankArtifact(542),
-    [191] = floorLabelBankArtifact(),
-  })))
+  local provider = assert(FieldMessageFixture.provider({
+    [542] = substitutionBankMessages(),
+    [191] = floorLabelBankMessages(),
+  }))
   local h = host({ provider = provider })
   local function floorText(floor)
     h:openMessage({})
@@ -496,7 +455,7 @@ local function monsHost()
   local withMons = ScriptDialogueHost.new({
     controller = controller,
     yesNoController = FieldYesNoController.new(),
-    provider = assert(FieldMessageProvider.new(cacheWith({ [542] = bankArtifact(542) }))),
+    provider = assert(FieldMessageFixture.provider({ [542] = substitutionBankMessages() })),
     layout = function(formatted)
       return formatted
     end,
@@ -516,7 +475,35 @@ local function monsHost()
     },
     mons = service,
   })
-  return withMons
+  return withMons, service
+end
+
+-- ScrCmd_BufferBoxMonNick names one stored mon by its source slot order:
+-- PCStorage_GetMonByIndexPair splits the slot into box * 30 + slot.
+function T.boxed_mon_text_resolves_the_stored_nickname()
+  local withMons, service = monsHost()
+  local preparation = assert(service:preparePcChanges({
+    partyRevision = service:partyRevision(),
+    boxRevision = service:boxRevision(),
+  }, {
+    boxUpdates = {
+      { box = 0, slot = 0, mon = service:partyMon(0) },
+      { box = 1, slot = 2, mon = service:partyMon(1) },
+    },
+  }))
+  preparation:publish()
+  local function textAt(descriptor)
+    withMons:openMessage({})
+    withMons:startPrint("msg.hgss.0542.00000", { [0] = descriptor })
+    local hostObject = withMons --[[@as { _controller: { request: { message: { text: string } }|nil } }]]
+    return assert(hostObject._controller.request).message.text
+  end
+  Assert.equal(textAt({ text = "box_mon_nickname", boxSlot = 0 }), "CHIKORITA", "an unnamed stored mon shows its species")
+  Assert.equal(textAt({ text = "box_mon_nickname", boxSlot = 32 }), "GNARLY", "the stored nickname resolves by box slot")
+  local err = Assert.throws(function()
+    textAt({ text = "box_mon_nickname", boxSlot = 33 })
+  end)
+  Assert.isTrue(Errors.is(err), "an unoccupied box slot is an attributed fault")
 end
 
 function T.party_text_resolves_species_nickname_move_and_nature()
@@ -624,7 +611,7 @@ local function itemTextHost(opts)
   }
   hostOptions.controller = controller
   hostOptions.yesNoController = FieldYesNoController.new()
-  hostOptions.provider = assert(FieldMessageProvider.new(cacheWith({ [542] = bankArtifact(542) })))
+  hostOptions.provider = assert(FieldMessageFixture.provider({ [542] = substitutionBankMessages() }))
   local withItems = ScriptDialogueHost.new(hostOptions)
   return withItems, catalog
 end
@@ -731,7 +718,7 @@ end
 -- Capitalize wrapper applying the source first-character rule before
 -- glyph parsing.
 local function trainerTextHost(banks, world)
-  local provider = assert(FieldMessageProvider.new(cacheWith(banks)))
+  local provider = assert(FieldMessageFixture.provider(banks))
   local controller = {
     open = function(self, request)
       self.request = request
@@ -769,9 +756,9 @@ end
 
 function T.trainer_class_text_resolves_plain_indefinite_and_variable_forms()
   local h = trainerTextHost({
-    [542] = bankArtifact(542),
-    [730] = nameBankArtifact(730, "Youngster", "Lass"),
-    [731] = nameBankArtifact(731, "a Youngster", "a Lass"),
+    [542] = substitutionBankMessages(),
+    [730] = nameBankMessages("Youngster", "Lass"),
+    [731] = nameBankMessages("a Youngster", "a Lass"),
   })
   Assert.equal(textAt(h, { text = "trainer_class_name", value = 0 }), "Youngster")
   Assert.equal(textAt(h, { text = "trainer_class_name", value = 1 }), "Lass")
@@ -787,9 +774,9 @@ function T.trainer_class_text_resolves_plain_indefinite_and_variable_forms()
     "capitalization keeps an already capital plain name"
   )
   local withWorld = trainerTextHost({
-    [542] = bankArtifact(542),
-    [730] = nameBankArtifact(730, "Youngster", "Lass"),
-    [731] = nameBankArtifact(731, "a Youngster", "a Lass"),
+    [542] = substitutionBankMessages(),
+    [730] = nameBankMessages("Youngster", "Lass"),
+    [731] = nameBankMessages("a Youngster", "a Lass"),
   }, {
     getVar = function(_, id)
       assert(id == "VAR_CLASS")
@@ -805,9 +792,9 @@ end
 
 function T.trainer_class_text_releases_its_bank_on_success_and_failure()
   local banks = {
-    [542] = bankArtifact(542),
-    [730] = nameBankArtifact(730, "Youngster", "Lass"),
-    [731] = nameBankArtifact(731, "a Youngster", "a Lass"),
+    [542] = substitutionBankMessages(),
+    [730] = nameBankMessages("Youngster", "Lass"),
+    [731] = nameBankMessages("a Youngster", "a Lass"),
   }
   local h, provider = trainerTextHost(banks)
   local before = provider:stats().references
@@ -860,14 +847,15 @@ end
 -- precomputed one-page layout. The message provider carries a plain
 -- two-glyph message the host resolves; the controller layout decides the
 -- boundary shape under test.
-local function productionHostWithPages(pages)
-  local provider = assert(FieldMessageProvider.new(cacheWith({ [901] = nameBankArtifact(901, "AB", "AB") })))
+local function productionHostWithPages(pages, opts)
+  opts = opts or {}
+  local provider = assert(FieldMessageFixture.provider({ [901] = nameBankMessages("AB", "AB") }))
   local controller = FieldDialogueController.new({
     audio = { play = function() end },
     layout = function()
       return { pages = pages, warnings = {}, lineHeight = 16, lineSpacing = 0 }
     end,
-    policy = { interGlyphDelay = 0, glyphBudget = 1, abAcceleration = true },
+    policy = opts.policy or { interGlyphDelay = 0, glyphBudget = 1, abAcceleration = true },
     continueCursor = CURSOR,
   })
   local hostObject = ScriptDialogueHost.new({
@@ -1027,6 +1015,43 @@ function T.hold_preserves_the_prompt_clear_handoff_until_script_closure()
   Assert.isTrue(hostObject:isOpen(), "the handoff stays modal for the child UI")
   hostObject:close(true)
   Assert.isFalse(hostObject:isOpen(), "script closure releases the held prompt")
+end
+
+-- TURBO hold-to-advance across a script-owned message: a held source turns
+-- the printer's own page boundaries, while the final close edge surfaces as
+-- the deferred duty of the script task that owns it.
+function T.turbo_hold_advance_turns_pages_and_defers_the_script_owned_close()
+  local hostObject, controller = productionHostWithPages({
+    hostPage({ hostLine({ hostGlyph("A", 1) }) }, "prompt"),
+    hostPage({ hostLine({ hostGlyph("B", 2) }) }, "eos"),
+  }, { policy = TextSpeedPolicy.forSpeed("fastest") })
+  local cadence = TextSpeedPolicy.forSpeed("fastest").holdAdvanceTicks
+  openTestMessage(hostObject)
+  Assert.equal(revealToWait(hostObject, controller).state, "WAITING_BOUNDARY")
+  for _ = 1, cadence - 1 do
+    hostObject:advance({ actionDown = true })
+    Assert.equal(controller:status().state, "WAITING_BOUNDARY", "nothing turns before the cadence")
+    Assert.isFalse(hostObject:holdAdvanceDue())
+  end
+  hostObject:advance({ actionDown = true })
+  Assert.equal(controller:status().state, "REVEALING", "the held source turns the page")
+  Assert.equal(controller:status().pageIndex, 2)
+  Assert.equal(revealToWait(hostObject, controller).state, "WAITING_CLOSE")
+  for _ = 1, cadence - 1 do
+    hostObject:advance({ actionDown = true })
+    Assert.equal(controller:status().state, "WAITING_CLOSE")
+    Assert.isFalse(hostObject:holdAdvanceDue())
+  end
+  hostObject:advance({ actionDown = true })
+  Assert.equal(
+    controller:status().state,
+    "WAITING_CLOSE",
+    "the script owner keeps the close edge instead of the controller closing the window"
+  )
+  Assert.isTrue(hostObject:holdAdvanceDue(), "the cadence reports the deferred close edge")
+  Assert.isTrue(hostObject:printProgress().done, "the deferred close is printer completion")
+  hostObject:close(true)
+  Assert.isFalse(hostObject:isOpen(), "script closure releases the box the held source finished")
 end
 
 return { tests = T }

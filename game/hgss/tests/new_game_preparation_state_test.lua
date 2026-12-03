@@ -4,10 +4,12 @@
 
 local Assert = require("tests.support.Assert")
 local NewGamePreparationState = require("game.hgss.src.newgame.NewGamePreparationState")
+local HgssLoadingPresentation = require("libs.hgss.src.ui.HgssLoadingPresentation")
 
 local T = {}
 
-local PAIR_INDEX = 32
+-- The pool's last pair: every owner that forwards the selection accepts it.
+local PAIR_INDEX = HgssLoadingPresentation.walkerPairCount()
 local VERSION_ID = "soulsilver"
 
 local function pendingHost()
@@ -201,6 +203,44 @@ function T.escape_cancels_back_to_menu_without_a_later_transfer()
   Assert.equal(cancelCalls, 1, "a second escape never cancels twice")
 end
 
+function T.gamepad_b_cancels_pending_new_game_once_without_a_later_transfer()
+  local host = pendingHost()
+  local readyCalls, cancelCalls = 0, 0
+  local state = NewGamePreparationState.new(entryOptions(host, {
+    onReady = function()
+      readyCalls = readyCalls + 1
+    end,
+    onCancel = function()
+      cancelCalls = cancelCalls + 1
+    end,
+  }))
+  local Game = require("game.src.Game")
+  local game = Game.new({ onExit = function() end })
+  game:setState(state)
+  state:update(0)
+  local joystick = {
+    getID = function()
+      return -1
+    end,
+  }
+  game:gamepadpressed(joystick, "start")
+  Assert.equal(cancelCalls, 0, "unrelated gamepad buttons do not cancel preparation")
+  game:gamepadpressed(joystick, "b")
+  Assert.equal(cancelCalls, 1, "B invokes the existing Escape cancellation path")
+  Assert.isNil(state.loading, "B releases the pending entry stage")
+  game:gamepadpressed(joystick, "b")
+  state:keypressed("escape")
+  Assert.equal(cancelCalls, 1, "duplicate B and Escape remain no-ops")
+  host.requestMilestone = function()
+    return true
+  end
+  state:update(0)
+  state:draw()
+  state:update(0)
+  Assert.equal(readyCalls, 0, "a B-cancelled preparation never publishes a late candidate")
+  game:dispose()
+end
+
 function T.disposed_preparation_never_transfers()
   local host = pendingHost()
   local readyCalls = 0
@@ -237,8 +277,10 @@ function T.constructor_validates_its_composition()
     NewGamePreparationState.new(options)
   end, "a missing walking pair is rejected, never generated")
   Assert.throws(function()
-    NewGamePreparationState.new(entryOptions(pendingHost(), { startupPairIndex = 33 }))
-  end, "a pair outside 1..32 is rejected")
+    NewGamePreparationState.new(
+      entryOptions(pendingHost(), { startupPairIndex = HgssLoadingPresentation.walkerPairCount() + 1 })
+    )
+  end, "a pair outside the walking pair space is rejected")
 end
 
 -- Records the status payload the owned themed stage is drawn with, without

@@ -13,15 +13,15 @@
 -- failure policy.
 -- Cancellation remains available while pending and publishes nothing.
 
-local CacheFs = require("libs.storage.src.CacheFs")
 local HgssLoadingPresentation = require("libs.hgss.src.ui.HgssLoadingPresentation")
 
 ---@class FieldPreparationOptions
 ---@field kind "continue"|"newgame"
+---@field cacheFs table<string, unknown> selected epoch's installed generated view
 ---@field saveId string? Continue only: the catalog-visible save to load on the first update
 ---@field candidate table<string, unknown>? New Game only: the finalized Oak candidate
 ---@field versionId string selected game version, carried for diagnostics
----@field startupPairIndex integer selected 1..32 walking pair, decorative only
+---@field startupPairIndex integer selected walking pair, decorative only
 ---@field derivedAssets table<string, function> semantic derived-asset host
 ---@field saveStore table<string, unknown>? Continue only: the normalizing save store
 ---@field createLoader fun(): table<string, unknown> loader factory owned by the HGSS composition
@@ -30,7 +30,7 @@ local HgssLoadingPresentation = require("libs.hgss.src.ui.HgssLoadingPresentatio
 ---@field displayContext DisplayContext? host topology and safe-area provider
 
 ---@class FieldPreparationLoading
----@field adoptGeneratedAssets fun(self: FieldPreparationLoading, cacheFs: CacheFs): boolean, unknown?
+---@field adoptGeneratedAssets fun(self: FieldPreparationLoading, cacheFs: table<string, unknown>): boolean, unknown?
 ---@field update fun(self: FieldPreparationLoading, dt: number)
 ---@field draw fun(self: FieldPreparationLoading, status: table<string, unknown>)
 ---@field resize fun(self: FieldPreparationLoading, width: number, height: number)
@@ -41,6 +41,7 @@ local HgssLoadingPresentation = require("libs.hgss.src.ui.HgssLoadingPresentatio
 ---@field saveId string?
 ---@field candidate table<string, unknown>?
 ---@field versionId string
+---@field cacheFs table<string, unknown>
 ---@field startupPairIndex integer
 ---@field derivedAssets table<string, function>
 ---@field saveStore table<string, unknown>?
@@ -73,8 +74,8 @@ function FieldPreparationState.new(options)
     type(options.startupPairIndex) == "number"
       and options.startupPairIndex % 1 == 0
       and options.startupPairIndex >= 1
-      and options.startupPairIndex <= 32,
-    "field preparation requires the selected walking pair 1..32"
+      and options.startupPairIndex <= HgssLoadingPresentation.walkerPairCount(),
+    "field preparation requires the selected walking pair 1.." .. tostring(HgssLoadingPresentation.walkerPairCount())
   )
   assert(type(options.derivedAssets) == "table", "field preparation requires the derived-asset host")
   assert(type(options.createLoader) == "function", "field preparation requires its metadata-only loader factory")
@@ -85,11 +86,12 @@ function FieldPreparationState.new(options)
   else
     assert(type(options.candidate) == "table", "New Game preparation requires the finalized candidate")
   end
-  return setmetatable({
+  local self = setmetatable({
     kind = options.kind,
     saveId = options.saveId,
     candidate = options.candidate,
     versionId = options.versionId,
+    cacheFs = options.cacheFs,
     derivedAssets = options.derivedAssets,
     saveStore = options.saveStore,
     createLoader = options.createLoader,
@@ -116,6 +118,23 @@ function FieldPreparationState.new(options)
     loaderArtFailure = nil,
     drawObserved = false,
   }, FieldPreparationState)
+  -- The themed stage is painted from the first frame, so its walking
+  -- sprites are enrolled with it: the shared worker starts compiling the
+  -- walker catalog before the loader's first draw instead of after it.
+  -- Adoption still polls on update, so a pending demand stays retryable
+  -- and failures stay cosmetic.
+  self:_enrollLoaderArt()
+  return self
+end
+
+-- One fire-and-forget enrollment of the shared walking visuals behind the
+-- themed stage. The outcome is deliberately unobserved here: the first
+-- update polls, latches, and adopts exactly as before.
+function FieldPreparationState:_enrollLoaderArt()
+  if self.loading == nil then
+    return
+  end
+  pcall(self.derivedAssets.requestStartupWalker, "near")
 end
 
 function FieldPreparationState:_pollLoaderArt()
@@ -141,7 +160,7 @@ function FieldPreparationState:_pollLoaderArt()
     return
   end
   local adopted, adoptedResult, adoptionError = pcall(function()
-    return self.loading:adoptGeneratedAssets(CacheFs.forVersion(self.versionId))
+    return self.loading:adoptGeneratedAssets(assert(self.cacheFs, "field preparation lost its generated view"))
   end)
   self.loaderArtObserved = true
   if not adopted then
@@ -258,6 +277,13 @@ function FieldPreparationState:_pollGeometry()
   end
 end
 
+-- Game entry preparation (new game or continue) is genuinely blocking until it
+-- hands off; ordinary field travel never claims this policy.
+---@return boolean
+function FieldPreparationState:isPreparingAssets()
+  return not self.transferred and not self.cancelled and self.phase ~= "done"
+end
+
 function FieldPreparationState:update(dt)
   if self.loading ~= nil then
     self.loading:update(dt or 0)
@@ -323,6 +349,12 @@ function FieldPreparationState:keypressed(key, _, _)
     if self.onCancel then
       self.onCancel()
     end
+  end
+end
+
+function FieldPreparationState:gamepadpressed(_, button)
+  if button == "b" then
+    self:keypressed("escape")
   end
 end
 

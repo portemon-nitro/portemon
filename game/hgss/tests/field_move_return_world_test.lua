@@ -7,9 +7,9 @@
 
 local Errors = require("libs.errors.src.Errors")
 local Assert = require("tests.support.Assert")
-local FieldMoveCutInBannerAssetCache = require("libs.assets.src.field.FieldMoveCutInBannerAssetCache")
 local FieldMoveWorld = require("game.hgss.src.field.FieldMoveWorld")
 local FieldWarpSequence = require("libs.hgss.src.field.FieldWarpSequence")
+local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 
 local T = {}
 
@@ -38,6 +38,12 @@ local function warpsDouble()
       end
       return { id = 48, originX = self.origin.x, originZ = self.origin.z }
     end,
+    beginFlyWarp = function(self)
+      calls.fly = (calls.fly or 0) + 1
+    end,
+    beginTeleportWarp = function(self)
+      calls.teleport = (calls.teleport or 0) + 1
+    end,
     startWarp = function(self, target)
       calls.start = calls.start + 1
       self.started = target
@@ -52,7 +58,7 @@ local function warpsDouble()
   return service, calls
 end
 
-local function worldWith(warps, spawns, travel)
+local function worldWith(warps, spawns, travel, events)
   local function stub()
     return function() end
   end
@@ -64,6 +70,7 @@ local function worldWith(warps, spawns, travel)
       partnerId = function()
         return nil
       end,
+      setFacing = stub(),
       getCollisionAt = stub(),
       beginScriptedAction = stub(),
       advanceScriptedAction = stub(),
@@ -73,10 +80,10 @@ local function worldWith(warps, spawns, travel)
       removePresence = stub(),
       syncEventStateChanges = stub(),
     },
-    events = { setFlag = stub(), isFlagSet = stub() },
+    events = events or { setFlag = stub(), isFlagSet = stub(), clearFlag = stub() },
     maps = {
       current = function()
-        return {}
+        return { id = 176 }
       end,
       runtimeMap = function()
         return {}
@@ -84,12 +91,21 @@ local function worldWith(warps, spawns, travel)
     },
     player = {
       position = stub(),
+      renderPositionInto = function(_, out)
+        out.x, out.y, out.z = 0, 0, 0
+        return out
+      end,
       facing = stub(),
+      avatarMode = function()
+        return "walking"
+      end,
       beginScriptedAction = stub(),
       advanceScriptedAction = stub(),
       commitScriptedAction = stub(),
       cancelScriptedMovement = stub(),
       isScriptedMoving = stub(),
+      pauseTransitionAnimation = stub(),
+      resumeTransitionAnimation = stub(),
       queueAvatarTransition = stub(),
       applyAvatarTransitions = stub(),
     },
@@ -149,7 +165,7 @@ function T.plan_return_teleport_resolves_the_recorded_heal_spawn()
   Assert.equal(destination.facing, "south", "teleport stamps the standard arrival facing")
 end
 
-function T.beginning_a_teleport_rewrites_the_special_spawn_after_the_warp_starts()
+function T.teleport_publishes_its_special_spawn_only_after_the_warp_commits()
   local warps = warpsDouble()
   local written = {}
   local spawns = {
@@ -169,10 +185,164 @@ function T.beginning_a_teleport_rewrites_the_special_spawn_after_the_warp_starts
   }
   local world = worldWith(warps, spawns, travel)
   local destination = world:planReturn("teleport", contextWith(), travelWith(nil))
-  world:beginReturnWarp({ kind = "teleport", destination = destination })
+  local plan = { kind = "teleport", destination = destination }
+  world:beginReturnWarp(plan)
+  Assert.equal(#written, 0, "a pending warp cannot publish the destination")
+  world:settleWarp(plan)
   Assert.equal(#written, 1, "the special spawn is rewritten exactly once")
   Assert.equal(written[1].map, "MAP_NEW_BARK", "the rewritten record is the cited special spawn")
   Assert.equal(written[1].direction, "south", "special spawn records always face south")
+end
+
+function T.return_warp_keeps_the_follower_recall_lease_until_publication()
+  local warps = warpsDouble()
+  local restored = {}
+  local world = worldWith(warps)
+  world._followingMon = {
+    restoreTraversalRecall = function(_, lease) restored[#restored + 1] = lease end,
+  }
+  local plan = {
+    kind = "dig",
+    destination = { map = "MAP_ROUTE_46", fieldX = 628, fieldZ = 329, facing = "south" },
+    followerRecallLease = { id = "recall" },
+  }
+
+  world:beginReturnWarp(plan)
+  Assert.notNil(plan.followerRecallLease, "submission leaves rollback ownership with the plan")
+  warps.done = true
+  Assert.isNil(world:returnWarpError(plan))
+  world:settleWarp(plan)
+  Assert.isNil(plan.followerRecallLease, "successful publication retires the rollback lease")
+  world:cancelMotion(plan)
+  Assert.equal(#restored, 0, "post-publication cleanup cannot restore the source follower")
+
+  local failedWarps = warpsDouble()
+  local failedRestores = {}
+  local failedWorld = worldWith(failedWarps)
+  failedWorld._followingMon = {
+    restoreTraversalRecall = function(_, lease) failedRestores[#failedRestores + 1] = lease end,
+  }
+  local failedPlan = {
+    kind = "dig",
+    destination = { map = "MAP_ROUTE_46", fieldX = 628, fieldZ = 329, facing = "south" },
+    followerRecallLease = { id = "failed-recall" },
+  }
+  failedWorld:beginReturnWarp(failedPlan)
+  failedWarps.done = true
+  failedWarps.errorValue = { kind = "destination_failed" }
+  Assert.deepEqual(failedWorld:returnWarpError(failedPlan), failedWarps.errorValue)
+  failedWorld:cancelMotion(failedPlan)
+  Assert.equal(failedRestores[1].id, "failed-recall", "an unpublished swap restores its captured follower")
+end
+
+function T.failed_teleport_keeps_the_committed_spawn_and_avatar_mode()
+  local warps = warpsDouble()
+  local written, avatarTransitions = {}, {}
+  local spawns = {
+    destinationFor = function()
+      return { map = "MAP_ROUTE_46", fieldX = 628, fieldZ = 329 }
+    end,
+    specialFor = function()
+      return { map = "MAP_NEW_BARK", fieldX = 695, fieldZ = 397, warpId = -1, direction = "south" }
+    end,
+  }
+  local travel = {
+    setSpecialSpawn = function(_, spawn)
+      written[#written + 1] = spawn
+    end,
+  }
+  local world = worldWith(warps, spawns, travel)
+  world._player.avatarMode = function()
+    return "surfing"
+  end
+  world._player.queueAvatarTransition = function(_, mode)
+    avatarTransitions[#avatarTransitions + 1] = mode
+  end
+  local destination = world:planReturn("teleport", contextWith(), travelWith(nil))
+  local plan = { kind = "teleport", destination = destination }
+  world:beginReturnWarp(plan)
+  warps.done = true
+  warps.errorValue = { kind = "destination_failed" }
+  Assert.deepEqual(world:returnWarpError(plan), warps.errorValue)
+  world:cancelMotion(plan)
+  Assert.equal(#written, 0, "an aborted warp leaves the committed special spawn untouched")
+  Assert.deepEqual(avatarTransitions, { "walking", "surfing" }, "an aborted return restores its source avatar mode")
+end
+
+function T.synchronously_rejected_teleport_never_publishes_a_pending_warp_form()
+  local warps, calls = warpsDouble()
+  warps.startWarp = function()
+    error("start rejected")
+  end
+  local spawns = {
+    destinationFor = function()
+      return { map = "MAP_ROUTE_46", fieldX = 628, fieldZ = 329 }
+    end,
+    specialFor = function()
+      return { map = "MAP_NEW_BARK", fieldX = 695, fieldZ = 397, warpId = -1, direction = "south" }
+    end,
+  }
+  local travel = {
+    setSpecialSpawn = function()
+      error("failed warp published its spawn")
+    end,
+  }
+  local world = worldWith(warps, spawns, travel)
+  local destination = world:planReturn("teleport", contextWith(), travelWith(nil))
+  local plan = { kind = "teleport", destination = destination }
+  Assert.throws(function()
+    world:beginReturnWarp(plan)
+  end)
+  Assert.isNil(calls.teleport, "a rejected start cannot leave a Teleport transition marker")
+  Assert.isNil(plan.warpStarted, "a rejected start leaves the plan retryable")
+  Assert.isNil(plan.specialSpawnPublished, "a rejected start leaves the durable destination untouched")
+end
+
+function T.teleport_marks_its_own_roamer_form_while_dig_stays_ordinary()
+  local teleWarps, teleCalls = warpsDouble()
+  local teleWorld = worldWith(teleWarps, {
+    destinationFor = function()
+      return {
+        map = "MAP_ROUTE_46",
+        fieldX = 628,
+        fieldZ = 329,
+        specialSpawnKey = "SPAWN_SAFARI",
+      }
+    end,
+    specialFor = function()
+      return { map = "MAP_NEW_BARK", fieldX = 695, fieldZ = 397, warpId = -1, direction = "south" }
+    end,
+  }, { setSpecialSpawn = function() end })
+  local teleDestination = teleWorld:planReturn("teleport", contextWith(), travelWith(nil))
+  teleWorld:beginReturnWarp({ kind = "teleport", destination = teleDestination })
+  Assert.equal(teleCalls.teleport, 1, "teleport marks its own transition form")
+  Assert.isNil(teleCalls.fly, "teleport never marks the fly form")
+
+  local flyWarps, flyCalls = warpsDouble()
+  local flyWorld = worldWith(flyWarps, teleWorld._spawns, { setSpecialSpawn = function() end })
+  local flyDestination = flyWorld:planFly("hg.flypoint.safari", {})
+  flyWorld:beginReturnWarp({ kind = "fly", destination = flyDestination })
+  Assert.equal(flyCalls.fly, 1, "Fly marks the source-specific transition form")
+  Assert.isNil(flyCalls.teleport, "Fly never marks the Teleport form")
+end
+
+function T.successful_warp_settlement_clears_the_source_safari_session_flag()
+  local cleared = {}
+  local events = {
+    setFlag = function() end,
+    isFlagSet = function()
+      return false
+    end,
+    clearFlag = function(_, flagId)
+      cleared[#cleared + 1] = flagId
+    end,
+  }
+  worldWith(nil, nil, nil, events):settleWarp({})
+  Assert.deepEqual(
+    cleared,
+    { FieldScriptSymbols.flagsByName.FLAG_SYS_SAFARI },
+    "settling a successful warp clears only the source Safari session flag"
+  )
 end
 
 function T.plan_return_teleport_with_an_uncited_spawn_fails_loudly()
@@ -263,7 +433,7 @@ end
 
 -- Fly presentation doubles: the live camera for the landing zoom, the
 -- script screen-fade owner for the warp covers, the lead cry, and the
--- cut-in/landing presenter fed by the staged banner class.
+-- cut-in/landing presenter for its admitted visual resources.
 local function cameraDouble()
   local camera = { distance = 10, sets = {} }
   function camera:distanceTiles()
@@ -306,33 +476,15 @@ local function cryDouble()
   }
 end
 
-local function bannerManifest()
-  return {
-    schema = FieldMoveCutInBannerAssetCache.SCHEMA,
-    reference = {
-      width = FieldMoveCutInBannerAssetCache.BANNER_WIDTH,
-      height = FieldMoveCutInBannerAssetCache.BANNER_HEIGHT,
-    },
-    assets = {
-      banner = {
-        image = "assets/generated/field/cutin-banner/banner.png",
-        width = FieldMoveCutInBannerAssetCache.BANNER_WIDTH,
-        height = FieldMoveCutInBannerAssetCache.BANNER_HEIGHT,
-      },
-    },
-    banner = "banner",
-    paletteSlot = FieldMoveCutInBannerAssetCache.PALETTE_SLOT,
-  }
-end
-
-local function cutinDouble(manifest)
+local function cutinDouble()
   local cutin = {
-    manifest = manifest,
     starts = {},
     landings = 0,
     bannerDoneValue = false,
     climbedValue = false,
     landingDoneValue = false,
+    followerFlashDoneValue = true,
+    followerJumpDoneValue = true,
     cancels = {},
   }
   function cutin:startCutIn(args)
@@ -341,13 +493,35 @@ local function cutinDouble(manifest)
   function cutin:cutInDone()
     return self.bannerDoneValue
   end
+  function cutin:takeFlyFadeLease()
+    return nil
+  end
   function cutin:cancelCutIn()
     self.cancels[#self.cancels + 1] = "cutin"
+  end
+  function cutin:startFollowerFlash()
+    self.followerFlashDoneValue = false
+  end
+  function cutin:followerFlashDone()
+    return self.followerFlashDoneValue
+  end
+  function cutin:cancelFollowerFlash()
+    self.cancels[#self.cancels + 1] = "follower_flash"
+  end
+  function cutin:startFollowerJump(repeats)
+    self.followerJumpRepeats = repeats
+    self.followerJumpDoneValue = false
+  end
+  function cutin:followerJumpDone()
+    return self.followerJumpDoneValue
+  end
+  function cutin:cancelFollowerJump()
+    self.cancels[#self.cancels + 1] = "follower_jump"
   end
   function cutin:startLanding()
     self.landings = self.landings + 1
   end
-  function cutin:landingClimbed()
+  function cutin:landingClimbStarted()
     return self.climbedValue
   end
   function cutin:landingDone()
@@ -356,6 +530,13 @@ local function cutinDouble(manifest)
   function cutin:cancelLanding()
     self.cancels[#self.cancels + 1] = "landing"
   end
+  function cutin:startFieldEffect()
+    return 1
+  end
+  function cutin:cancelFieldEffect() end
+  function cutin:setFieldEffectAnchorMode() end
+  function cutin:setFieldEffectFollowing() end
+  function cutin:restoreFlyPlayer() end
   return cutin
 end
 
@@ -395,12 +576,21 @@ local function flyWorldWith(overrides)
     },
     player = {
       position = stub(),
+      renderPositionInto = function(_, out)
+        out.x, out.y, out.z = 0, 0, 0
+        return out
+      end,
       facing = stub(),
+      avatarMode = function()
+        return "walking"
+      end,
       beginScriptedAction = stub(),
       advanceScriptedAction = stub(),
       commitScriptedAction = stub(),
       cancelScriptedMovement = stub(),
       isScriptedMoving = stub(),
+      pauseTransitionAnimation = stub(),
+      resumeTransitionAnimation = stub(),
       queueAvatarTransition = stub(),
       applyAvatarTransitions = stub(),
     },
@@ -413,8 +603,32 @@ local function flyWorldWith(overrides)
     screen = screen,
     cry = cry,
     audio = overrides.audio,
-    party = overrides.party,
+    party = overrides.party or {
+      knowsMove = stub(),
+      leadSlot = function()
+        return 0
+      end,
+      slotWithMove = function()
+        return 0
+      end,
+      cheerFollower = stub(),
+      leadHasType = function()
+        return false
+      end,
+    },
     cutin = overrides.cutin,
+    followingMon = overrides.followingMon or {
+      isMovementSettled = function()
+        return true
+      end,
+      isVisible = function()
+        return true
+      end,
+      partnerActorId = function()
+        return "partner"
+      end,
+      recallToPlayer = stub(),
+    },
   }),
     camera,
     screen,
@@ -422,7 +636,12 @@ local function flyWorldWith(overrides)
 end
 
 local function flyPlan(slot)
-  return { kind = "fly", sequence = FieldWarpSequence.new("fly"), slot = slot or 0 }
+  return {
+    kind = "fly",
+    withFollowMon = true,
+    sequence = FieldWarpSequence.new("fly", { withFollowMon = true }),
+    slot = slot or 0,
+  }
 end
 
 local function driveDeparture(world, plan, screen, limit)
@@ -436,6 +655,9 @@ local function driveDeparture(world, plan, screen, limit)
     if result ~= "running" then
       return result
     end
+    if plan.withFollowMon and world._cutin ~= nil and world._cutin.followerJumpRepeats ~= nil then
+      world._cutin.followerJumpDoneValue = true
+    end
     -- The screen cover completes only after its fade starts: starting the
     -- cover resets the completion flag, so a flag set before the start
     -- never settles. Mark completion after each running tick so the cover
@@ -447,22 +669,44 @@ local function driveDeparture(world, plan, screen, limit)
   error("fly departure never settled", 0)
 end
 
-function T.fly_departure_presents_the_staged_banner_before_the_white_cover()
-  local cutin = cutinDouble(bannerManifest())
-  local world, _, screen, cry = flyWorldWith({ cutin = cutin })
+function T.fly_departure_hands_the_semantic_request_to_its_presenter_before_the_white_cover()
+  local cutin = cutinDouble()
+  local party = {
+    knowsMove = function()
+      return true
+    end,
+    leadSlot = function()
+      return 0
+    end,
+    slotWithMove = function()
+      return 0
+    end,
+    leadHasType = function(_, typeKey)
+      return typeKey == "flying"
+    end,
+    cheerFollower = function(_, typeKey)
+      Assert.equal(typeKey, "flying", "Fly cheers only a Flying-type lead")
+    end,
+  }
+  local world, _, screen, cry = flyWorldWith({ cutin = cutin, party = party })
   local plan = flyPlan(2)
   Assert.equal(world:stepWarpDeparture(plan), "running")
-  Assert.equal(cry.started, 1, "the departure cries the departing slot")
-  Assert.equal(cry.slot, 2, "the cry names the plan slot")
+  Assert.equal(cry.started, 0, "the follower jump precedes the departure cry")
   Assert.equal(world:stepWarpDeparture(plan), "running")
+  Assert.equal(cutin.followerJumpRepeats, 2, "a Flying-type lead performs the double jump")
+  cutin.followerJumpDoneValue = true
+  Assert.equal(world:stepWarpDeparture(plan), "running")
+  Assert.equal(cry.started, 1, "the departure cries after the follower jump")
+  Assert.equal(cry.slot, 2, "the cry names the plan slot")
+  for _ = 1, 40 do
+    if #cutin.starts > 0 then
+      break
+    end
+    Assert.equal(world:stepWarpDeparture(plan), "running")
+  end
   Assert.equal(#cutin.starts, 1, "the cry hands off to the cut-in presenter")
   Assert.equal(cutin.starts[1].slot, 2, "the cut-in names the departing slot")
-  local banner = assert(cutin.starts[1].banner, "the cut-in carries the staged banner")
-  Assert.equal(banner.key, "banner", "the cut-in selects the semantic staged banner")
-  Assert.equal(banner.image, "assets/generated/field/cutin-banner/banner.png")
-  Assert.equal(banner.width, 256, "the cut-in carries the staged banner width")
-  Assert.equal(banner.height, 256, "the cut-in carries the staged banner height")
-  Assert.equal(banner.paletteSlot, 12, "the cut-in carries the staged hardware palette slot")
+  Assert.equal(cutin.starts[1].variant, "fly_with_follower", "the cut-in selects the follower Fly variant")
   Assert.equal(world:stepWarpDeparture(plan), "running", "an unfinished cut-in holds the departure")
   cutin.bannerDoneValue = true
   Assert.equal(world:stepWarpDeparture(plan), "running", "the finished cut-in starts the cover")
@@ -470,14 +714,114 @@ function T.fly_departure_presents_the_staged_banner_before_the_white_cover()
   Assert.equal(driveDeparture(world, plan), "warp", "the covered screen releases the warp")
 end
 
-function T.fly_departure_without_a_presenter_keeps_the_legacy_cover()
-  local world, _, screen = flyWorldWith()
+function T.fly_solo_departure_uses_the_ordinary_presenter_variant_without_a_cry()
+  local cutin = cutinDouble()
+  local world, _, _, cry = flyWorldWith({ cutin = cutin })
+  local plan = { kind = "fly", sequence = FieldWarpSequence.new("fly"), slot = 2 }
+  Assert.equal(world:stepWarpDeparture(plan), "running")
+  Assert.equal(cry.started, 0, "the solo branch has no follower prelude cry")
+  Assert.equal(#cutin.starts, 0, "the solo branch performs the player movement first")
+  for _ = 1, 40 do
+    if #cutin.starts > 0 then
+      break
+    end
+    Assert.equal(world:stepWarpDeparture(plan), "running")
+  end
+  Assert.equal(#cutin.starts, 1, "the solo branch starts its cut-in immediately")
+  Assert.equal(cutin.starts[1].variant, "fly", "the ordinary Fly cut-in has its own variant")
+end
+
+function T.fly_runs_the_source_south_walk_in_place_before_the_cut_in()
+  local cutin = cutinDouble()
+  local world = flyWorldWith({ cutin = cutin })
   local plan = flyPlan()
-  Assert.equal(driveDeparture(world, plan, screen), "warp", "a host without a presenter still warps")
+  local events = {}
+  local progress = 0
+  local duration = 0
+  local moving = false
+  world._player.pauseTransitionAnimation = function()
+    events[#events + 1] = "pause"
+  end
+  world._player.resumeTransitionAnimation = function()
+    events[#events + 1] = "resume"
+  end
+  world._player.beginScriptedAction = function(_, action)
+    events[#events + 1] = "begin"
+    Assert.deepEqual(action, { action = "walk_in_place", direction = "south", speed = "normal" })
+    moving = true
+  end
+  world._player.advanceScriptedAction = function(_, nextProgress, actionDuration)
+    progress, duration = nextProgress, actionDuration
+    if progress >= duration then
+      moving = false
+    end
+  end
+  world._player.isScriptedMoving = function()
+    return moving
+  end
+  world._player.commitScriptedAction = function()
+    events[#events + 1] = "commit"
+  end
+  world:stepWarpDeparture(plan)
+  world:stepWarpDeparture(plan)
+  cutin.followerJumpDoneValue = true
+  world:stepWarpDeparture(plan)
+  for _ = 1, 40 do
+    world:stepWarpDeparture(plan)
+    if plan.sequence.step == "cutin" then
+      break
+    end
+  end
+  Assert.deepEqual(events, { "pause", "begin", "commit", "resume" })
+  Assert.isTrue(progress >= duration, "Fly waits for the normal south-facing movement to settle")
+end
+
+function T.warp_field_move_fails_when_its_required_cut_in_presenter_is_missing()
+  local world = flyWorldWith()
+  local plan = {
+    kind = "dig",
+    withFollowMon = false,
+    sequence = FieldWarpSequence.new("dig"),
+  }
+  local ok, failure = pcall(function()
+    world:stepWarpDeparture(plan)
+  end)
+  Assert.isFalse(ok, "a field warp cannot silently skip its required cut-in")
+  Assert.isTrue(tostring(failure):find("live presenter", 1, true) ~= nil, "the missing presenter is diagnosable")
+end
+
+function T.dig_recalls_the_follower_after_its_move_user_cut_in()
+  local cutin = cutinDouble()
+  local recalls = 0
+  local restores = 0
+  local lease = {}
+  local world = flyWorldWith({
+    cutin = cutin,
+    followingMon = {
+      recallToPlayerForTraversal = function()
+        recalls = recalls + 1
+        return lease
+      end,
+      restoreTraversalRecall = function(_, recalled)
+        Assert.equal(recalled, lease)
+        restores = restores + 1
+      end,
+    },
+  })
+  local plan = { kind = "dig", withFollowMon = false, sequence = FieldWarpSequence.new("dig"), slot = 0 }
+  Assert.equal(world:stepWarpDeparture(plan), "running")
+  Assert.equal(cutin.starts[1].slot, 0, "the solo Dig cut-in retains its selected user")
+  Assert.equal(recalls, 0, "the follower stays until the cut-in completes")
+  cutin.bannerDoneValue = true
+  Assert.equal(world:stepWarpDeparture(plan), "running")
+  Assert.equal(recalls, 1, "the cut-in completion starts the retail follower recall")
+  Assert.equal(plan.followerRecallLease, lease, "the source placement remains rollback-owned before the warp")
+  world:cancelMotion(plan)
+  Assert.equal(restores, 1, "an aborted departure restores the recalled follower in the source map")
 end
 
 function T.fly_arrival_runs_the_landing_zoom_around_the_presenter()
-  local cutin = cutinDouble(bannerManifest())
+  local cutin = cutinDouble()
   local world, camera, screen = flyWorldWith({ cutin = cutin })
   local plan = flyPlan()
   cutin.bannerDoneValue = true
@@ -504,31 +848,27 @@ function T.fly_arrival_runs_the_landing_zoom_around_the_presenter()
   Assert.equal(cutin.landings, 1, "the landing starts exactly once")
 end
 
-function T.malformed_staged_banner_fails_at_construction()
-  local manifest = bannerManifest()
-  manifest.paletteSlot = 7
-  local ok, err = pcall(function()
-    flyWorldWith({ cutin = cutinDouble(manifest) })
-  end)
-  Assert.isFalse(ok, "a malformed staged banner must never present")
-  Assert.isTrue(Errors.is(err), "the refusal stays a structured error")
-  ---@cast err Errors.Error
-  Assert.equal(err.code, FieldMoveCutInBannerAssetCache.MANIFEST_INVALID, "the refusal names the banner contract")
-end
-
 function T.cancel_during_the_fly_cutin_releases_the_presenter_once()
-  local cutin = cutinDouble(bannerManifest())
+  local cutin = cutinDouble()
   local world = flyWorldWith({ cutin = cutin })
   local plan = flyPlan()
-  world:stepWarpDeparture(plan)
-  world:stepWarpDeparture(plan)
+  for _ = 1, 40 do
+    world:stepWarpDeparture(plan)
+    if cutin.followerJumpRepeats ~= nil then
+      cutin.followerJumpDoneValue = true
+    end
+    if #cutin.starts > 0 then
+      break
+    end
+  end
+  Assert.equal(#cutin.starts, 1, "the actual Fly movement reaches its presentation owner")
   world:cancelMotion(plan)
   world:cancelMotion(plan)
   Assert.deepEqual(cutin.cancels, { "cutin" }, "cancellation releases the in-flight cut-in once")
 end
 
 function T.cancel_during_the_fly_landing_releases_the_presenter_and_zoom_once()
-  local cutin = cutinDouble(bannerManifest())
+  local cutin = cutinDouble()
   local world, camera, screen = flyWorldWith({ cutin = cutin })
   local plan = flyPlan()
   cutin.bannerDoneValue = true
@@ -590,12 +930,21 @@ local function performingWorldWith(overrides)
       position = function()
         return playerPosition
       end,
+      renderPositionInto = function(_, out)
+        out.x, out.y, out.z = playerPosition.fieldX, playerPosition.worldY, playerPosition.fieldZ
+        return out
+      end,
       facing = stub(),
+      avatarMode = function()
+        return "walking"
+      end,
       beginScriptedAction = stub(),
       advanceScriptedAction = stub(),
       commitScriptedAction = stub(),
       cancelScriptedMovement = stub(),
       isScriptedMoving = stub(),
+      pauseTransitionAnimation = stub(),
+      resumeTransitionAnimation = stub(),
       queueAvatarTransition = stub(),
       applyAvatarTransitions = stub(),
     },
@@ -606,6 +955,26 @@ local function performingWorldWith(overrides)
       knowsMove = stub(),
       leadSlot = function()
         return leadSlot
+      end,
+      slotWithMove = function()
+        return leadSlot
+      end,
+      cheerFollower = function(_, typeKey)
+        local cheered = assert(overrides.cheered, "this world never cheers")
+        cheered[#cheered + 1] = typeKey
+      end,
+      leadHasType = function()
+        return false
+      end,
+    },
+    followingMon = {
+      isNextToPlayer = function()
+        return overrides.followerVisible ~= false
+          and not overrides.partnerAbsent
+          and partnerPosition ~= nil
+          and math.abs(partnerPosition.fieldX - playerPosition.fieldX)
+            + math.abs(partnerPosition.fieldZ - playerPosition.fieldZ)
+            == 1
       end,
     },
   })
@@ -647,6 +1016,149 @@ function T.follower_sits_out_when_distant_absent_or_portless()
   Assert.isFalse(slotless:isFollowerPerforming(nil), "a missing slot never performs")
 end
 
+function T.hidden_adjacent_follower_does_not_perform()
+  local world = performingWorldWith({
+    partnerPosition = { fieldX = 11, fieldZ = 10 },
+    leadSlot = 0,
+    followerVisible = false,
+  })
+  Assert.isFalse(world:isFollowerPerforming(0), "a hidden follower cannot perform from an adjacent tile")
+end
+
+function T.uncommitted_traversal_restores_follower_leases_but_committed_traversal_keeps_them()
+  local restored = {}
+  local world = performingWorldWith({ partnerPosition = { fieldX = 11, fieldZ = 10 }, leadSlot = 0 })
+  world._followingMon = {
+    restoreCutsceneHide = function(_, lease)
+      restored[#restored + 1] = lease
+    end,
+    restoreTraversalRecall = function(_, lease)
+      restored[#restored + 1] = lease
+    end,
+  }
+  local hideLease, recallLease = {}, {}
+  world:cancelTraversalPrelude({
+    kind = "rock_climb",
+    segmentIndex = 0,
+    presentationPhase = "done",
+    followerHideLease = hideLease,
+    followerRecallLease = recallLease,
+  })
+  Assert.deepEqual(restored, { hideLease, recallLease }, "precommit cancellation restores both follower transitions")
+
+  world:cancelTraversalPrelude({
+    kind = "rock_climb",
+    segmentIndex = 1,
+    presentationPhase = "done",
+    followerHideLease = hideLease,
+    followerRecallLease = recallLease,
+  })
+  Assert.deepEqual(restored, { hideLease, recallLease }, "a committed segment owns its follower aftermath")
+end
+
+-- A follower performing a native field move is cheered by the move's type:
+-- the performance follows the plan (Dig, Teleport) or the slot (Surf,
+-- Rock Climb, a prompted Surf by its first user); the player performing,
+-- or a move without a cheering type, changes nothing.
+function T.a_performing_follower_is_cheered_by_the_move_type()
+  local cheered = {}
+  local world = performingWorldWith({
+    partnerPosition = { fieldX = 11, fieldZ = 10 },
+    leadSlot = 0,
+    cheered = cheered,
+  })
+  world:cheerPerformingFollower({ kind = "fly", move = "fly", slot = 0 })
+  world:cheerPerformingFollower({ kind = "surf_enter", move = "surf" })
+  world:cheerPerformingFollower({ kind = "rock_climb", move = "rock_climb", slot = 0 })
+  world:cheerPerformingFollower({ kind = "dig", move = "dig", slot = 0, withFollowMon = true })
+  world:cheerPerformingFollower({ kind = "teleport", move = "teleport", slot = 0, withFollowMon = false })
+  world:cheerPerformingFollower({ kind = "fly", move = "fly", slot = 3 })
+  world:cheerPerformingFollower({ kind = "escape_rope", move = "escape_rope" })
+  world:cheerPerformingFollower({ kind = "waterfall", move = "waterfall", slot = 0 })
+  Assert.deepEqual(cheered, { "water", "normal", "ground" })
+end
+
+function T.fly_performer_owns_its_single_flying_mood_increment()
+  local cheered = {}
+  local party = {
+    knowsMove = function()
+      return true
+    end,
+    leadSlot = function()
+      return 0
+    end,
+    slotWithMove = function()
+      return 0
+    end,
+    cheerFollower = function(_, typeKey)
+      cheered[#cheered + 1] = typeKey
+    end,
+    leadHasType = function(_, typeKey)
+      return typeKey == "flying"
+    end,
+  }
+  local cutin = cutinDouble()
+  local world = flyWorldWith({ cutin = cutin, party = party })
+  local plan = flyPlan(0)
+  world:stepWarpDeparture(plan)
+  world:stepWarpDeparture(plan)
+  world:cheerPerformingFollower(plan)
+  Assert.deepEqual(cheered, { "flying" }, "Fly's follower task owns exactly one type reaction")
+end
+
+function T.departure_spin_mirrors_to_the_follower_without_extending_into_other_tasks()
+  local faced = {}
+  local warps = warpsDouble()
+  local world = worldWith(warps)
+  world._actors.setFacing = function(_, actorId, direction)
+    faced[#faced + 1] = { actorId = actorId, direction = direction }
+  end
+  world._followingMon = {
+    isVisible = function()
+      return true
+    end,
+    partnerActorId = function()
+      return "partner"
+    end,
+  }
+  world._zoom = { set = function() end, step = function() end }
+  world._screen = {
+    startFade = function()
+      return "fade"
+    end,
+  }
+  local escape = {
+    kind = "escape_rope",
+    withFollowMon = true,
+    sequence = FieldWarpSequence.new("escape_rope", { withFollowMon = true }),
+  }
+  world:stepWarpDeparture(escape)
+  Assert.deepEqual(
+    faced,
+    { { actorId = "partner", direction = "south" } },
+    "Escape Rope starts both source spin scripts"
+  )
+
+  faced = {}
+  local dig = {
+    kind = "dig",
+    withFollowMon = true,
+    sequence = FieldWarpSequence.new("dig", { withFollowMon = true }),
+  }
+  world:stepWarpDeparture(dig)
+  Assert.deepEqual(faced, {}, "Dig's sink setup does not mirror the later synchronized spin")
+
+  faced = {}
+  local arrival = {
+    kind = "teleport",
+    withFollowMon = true,
+    sequence = FieldWarpSequence.new("teleport", { withFollowMon = true }),
+  }
+  arrival.sequence.phase = "warp"
+  world:stepWarpArrival(arrival)
+  Assert.deepEqual(faced, {}, "destination arrival animates its own player only")
+end
+
 function T.party_knows_waterfall_reads_the_party_port()
   local knower = flyWorldWith({
     party = {
@@ -656,6 +1168,11 @@ function T.party_knows_waterfall_reads_the_party_port()
       end,
       leadSlot = function()
         return 0
+      end,
+      slotWithMove = function() end,
+      cheerFollower = function() end,
+      leadHasType = function()
+        return false
       end,
     },
   })
@@ -667,6 +1184,11 @@ function T.party_knows_waterfall_reads_the_party_port()
       end,
       leadSlot = function()
         return 0
+      end,
+      slotWithMove = function() end,
+      cheerFollower = function() end,
+      leadHasType = function()
+        return false
       end,
     },
   })

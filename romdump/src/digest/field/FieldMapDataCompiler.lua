@@ -25,7 +25,9 @@ local HgssObjectMovement = require("romdump.src.digest.field.HgssObjectMovement"
 local FieldMoveSources = require("romdump.src.config.FieldMoveSources")
 local FieldMoveEncounterData = require("romdump.src.digest.field.FieldMoveEncounterData")
 local ApricornSources = require("romdump.src.config.ApricornSources")
+local ScriptIdentity = require("libs.assets.src.ScriptIdentity")
 local BattlePresentationCache = require("libs.assets.src.battle.BattlePresentationCache")
+local HiddenItemParams = require("romdump.src.digest.field.HiddenItemParams")
 
 local FieldMapDataCompiler = {}
 
@@ -43,6 +45,68 @@ local STANDARD_SCRIPTS = SourceCatalog.catalog()
 -- and never needs the std-script catalog to resolve one.
 local NO_SCRIPT_ID = 0xFFFF
 
+-- include/constants/std_script.h: an object whose raw script id falls inside a
+-- trainer group addresses that group's shared trainer scripts rather than this
+-- map's own bank. Every trainer entry of a group aliases the one talk body, the
+-- entry at LAST_TRAINER_INDEX is the approach scene, and a trainer's native
+-- identity is its own offset plus FIRST_TRAINER_INDEX. The two groups differ
+-- only in which engagement slot of a native double pair the object fills.
+local FIRST_TRAINER_INDEX = 1
+local LAST_TRAINER_INDEX = 740
+local TRAINER_RANGES = {
+  { rangeStart = 3000, partner = "first" },
+  { rangeStart = 5000, partner = "second" },
+}
+local TRAINER_SCRIPT_MEMBER = 953
+local TRAINER_TALK_SCRIPT_INDEX = 738
+local TRAINER_APPROACH_SCRIPT_INDEX = 739
+
+-- src/map_object_behavior.c::MapObject_GetTrainerSightType: object types 4..8
+-- see along their facing like type 1, while types 0 and 3 never sight. The
+-- sight reach is the object's own param0.
+local TRAINER_SIGHT_TYPES = {
+  [0] = 0,
+  [1] = 1,
+  [2] = 2,
+  [3] = 3,
+  [4] = 1,
+  [5] = 1,
+  [6] = 1,
+  [7] = 1,
+  [8] = 1,
+}
+
+-- The public identity of one shared trainer script. Runtime composition reads
+-- these ids; no consumer re-derives them from a source number.
+---@param scriptIndex integer
+---@return string
+local function trainerScriptId(scriptIndex)
+  return ScriptIdentity.formatVanilla(TRAINER_SCRIPT_MEMBER, scriptIndex)
+end
+
+-- Resolves a raw object script id inside a trainer group.
+---@param rawScriptId unknown
+---@return { trainerId: integer, partner: string, approachScript: string }|{ approachScript: string }|nil
+local function trainerSubject(rawScriptId)
+  if type(rawScriptId) ~= "number" then
+    return nil
+  end
+  for _, range in ipairs(TRAINER_RANGES) do
+    local scriptIndex = rawScriptId - range.rangeStart
+    if scriptIndex == LAST_TRAINER_INDEX - FIRST_TRAINER_INDEX then
+      return { approachScript = trainerScriptId(TRAINER_APPROACH_SCRIPT_INDEX) }
+    end
+    if scriptIndex >= 0 and scriptIndex < LAST_TRAINER_INDEX - FIRST_TRAINER_INDEX then
+      return {
+        trainerId = scriptIndex + FIRST_TRAINER_INDEX,
+        partner = range.partner,
+        approachScript = trainerScriptId(TRAINER_APPROACH_SCRIPT_INDEX),
+      }
+    end
+  end
+  return nil
+end
+
 ---@param decoded table<string, unknown> decoded zone-event member
 local function normalizeUnboundScripts(decoded)
   for _, events in ipairs({ decoded.backgroundEvents, decoded.objectEvents, decoded.coordinateEvents }) do
@@ -52,6 +116,45 @@ local function normalizeUnboundScripts(decoded)
       elseif STANDARD_SCRIPTS.namesById[event.scriptId] ~= nil then
         event.scriptId = SourceCatalog.commonPublicId(STANDARD_SCRIPTS, event.scriptId)
       end
+    end
+  end
+end
+
+local function hiddenItemParamsSupplier(romFs)
+  local byIndex
+  local function getHiddenItemParams()
+    if byIndex == nil then
+      local result, err = HiddenItemParams.load(romFs)
+      if result == nil then
+        error(err, 0)
+      end
+      byIndex = result
+    end
+    return byIndex
+  end
+  return getHiddenItemParams
+end
+
+local function normalizeHiddenItems(decoded, map, getHiddenItemParams)
+  for _, event in ipairs(decoded.backgroundEvents) do
+    if event.type == 2 then
+      local index = event.hiddenItemIndex
+      assert(type(index) == "number" and index % 1 == 0 and index >= 0 and index <= 230)
+      local sourceItem = getHiddenItemParams()[index]
+      if sourceItem == nil then
+        Errors.raise("FIELD_MAP_HIDDEN_ITEM_SOURCE_MISSING", "source table has no hidden-item index", {
+          mapId = map.id,
+          mapSymbol = map.symbol,
+          sourceIndex = index,
+        })
+      end
+      local resolvedItem = assert(sourceItem)
+      event.hiddenItem = {
+        itemId = resolvedItem.itemId,
+        quantity = resolvedItem.quantity,
+        flagId = 800 + index,
+      }
+      event.hiddenItemIndex = nil
     end
   end
 end
@@ -78,6 +181,24 @@ local function semanticObjectEvent(event, map, index)
     end
   end
   object.movementType = movementType
+  local subject = trainerSubject(event.scriptId)
+  if subject ~= nil then
+    if subject.trainerId == nil then
+      -- The approach sentinel is the engine's own approach scene, never a
+      -- trainer's interaction body.
+      object.scriptId = subject.approachScript
+    else
+      local sightType = TRAINER_SIGHT_TYPES[event.type] or event.type
+      object.scriptId = trainerScriptId(TRAINER_TALK_SCRIPT_INDEX)
+      object.trainer = {
+        trainerId = subject.trainerId,
+        partner = subject.partner,
+        sightType = sightType,
+        sightRange = event.param0,
+        approachScript = subject.approachScript,
+      }
+    end
+  end
   if event.scriptId == "common.apricorn_tree" then
     local treeIndex = event.param0
     local apricornKey = type(treeIndex) == "number" and ApricornSources.treeByIndex[treeIndex] or nil
@@ -179,6 +300,7 @@ local function fieldUsePolicy(map, environment)
     icePathB2F = map.symbol == FieldMoveSources.ICE_PATH_B2F_SYMBOL,
     cave = environment == "cave",
     unionOrColosseum = FieldMoveSources.UNION_COLOSSEUM_SYMBOLS[map.symbol] == true,
+    bikeAllowed = map.bikeAllowed == true,
   }
 end
 
@@ -490,13 +612,14 @@ local function encounterMemberFor(map)
   return source
 end
 
-local function compileMap(romFs, map, source, headerSource, sha1hex, hashLua)
+local function compileMap(romFs, map, source, headerSource, sha1hex, hashLua, getHiddenItemParams)
   local memberBytes = must(source.archive:readMember(map.eventMemberId))
   local decoded = must(ZoneEvents.decode(memberBytes, {
     mapId = map.id,
     eventMemberId = map.eventMemberId,
     source = "fielddata_eventdata_zone_event",
   }))
+  normalizeHiddenItems(decoded, map, getHiddenItemParams)
   normalizeUnboundScripts(decoded)
 
   local memberSha1 = sha1hex(memberBytes)
@@ -563,6 +686,19 @@ local function compileMap(romFs, map, source, headerSource, sha1hex, hashLua)
     -- traversal allowances, and source exceptions) projected from the
     -- frozen header facts above; see fieldUsePolicy.
     fieldUse = fieldUsePolicy(map, environment),
+    -- The native region a map belongs to: the source's encounter-music table
+    -- answers a Johto and a Kanto variant per trainer class.
+    region = map.region,
+    -- The header's region-map cell and whether the map lies on the main
+    -- world matrix (matrix member zero): the region map places the player
+    -- from live coordinates on main-matrix maps and from this cell elsewhere.
+    worldMap = {
+      mainMatrix = map.matrixMemberId == 0,
+      x = map.worldMapX,
+      y = map.worldMapY,
+    },
+    -- The flypoint flag index entering this fly map sets, nil elsewhere.
+    entryFlypoint = FieldMoveSources.ENTRY_FLYPOINTS[map.symbol],
     -- Map-header message/script associations (via the
     -- frozen catalog). Runtime code must never branch on map IDs to choose a
     -- bank; it reads these fields.
@@ -616,13 +752,16 @@ local function _compile(romFs, idOrSymbol, sha1hex, hashLua)
   assert(romFs and romFs.read and romFs.openNarc and romFs.resolvedNarc, "compile requires a RomFs-shaped object")
   sha1hex = sha1hex or Hashing.sha1hex
   hashLua = hashLua or Hashing.hashLua
+  ---@type fun(): table<integer, { itemId: integer, quantity: integer }>
+  local getHiddenItemParams = hiddenItemParamsSupplier(romFs)
   return compileMap(
     romFs,
     MapCatalog.require(idOrSymbol),
     loadSource(romFs, sha1hex),
     loadHeaderSource(romFs, sha1hex),
     sha1hex,
-    hashLua
+    hashLua,
+    getHiddenItemParams
   )
 end
 
@@ -655,6 +794,8 @@ function FieldMapDataCompiler.newSession(romFs, sha1hex, hashLua)
   hashLua = hashLua or Hashing.hashLua
   local source = loadSource(romFs, sha1hex)
   local headerSource = loadHeaderSource(romFs, sha1hex)
+  ---@type (fun(): table<integer, { itemId: integer, quantity: integer }>)?
+  local getHiddenItemParams = hiddenItemParamsSupplier(romFs)
   local closed = false
   local session = {}
   ---@param idOrSymbol string|integer
@@ -664,8 +805,17 @@ function FieldMapDataCompiler.newSession(romFs, sha1hex, hashLua)
     if closed then
       return nil
     end
+    local getHiddenItemParamsForCompile = assert(getHiddenItemParams)
     local ok, result = pcall(function()
-      return compileMap(romFs, MapCatalog.require(idOrSymbol), source, headerSource, sha1hex, hashLua)
+      return compileMap(
+        romFs,
+        MapCatalog.require(idOrSymbol),
+        source,
+        headerSource,
+        sha1hex,
+        hashLua,
+        getHiddenItemParamsForCompile
+      )
     end)
     if ok then
       return result
@@ -677,6 +827,7 @@ function FieldMapDataCompiler.newSession(romFs, sha1hex, hashLua)
   end
   function session:close()
     closed = true
+    getHiddenItemParams = nil
   end
   return session
 end
@@ -770,9 +921,28 @@ function FieldMapDataCompiler.compileSpawnDestinations(romFs, hashLua)
       deathWarpByMap[entry.map] = key
     end
   end
+  -- The fly destinations' landings: each region-map flypoint resolves to the
+  -- cited spawn record of the same place, so a confirmed flypoint lands where
+  -- the source's own Fly warp does. The entries repeat the cited destination
+  -- fields and are never a second source of coordinates.
+  local flypoints = {}
+  for flypointKey, spawnKey in pairs(FieldMoveSources.FLYPOINT_SPAWNS) do
+    assert(type(flypointKey) == "string" and flypointKey ~= "", "fly landings key on flypoint identities")
+    local destination = spawns[spawnKey]
+    assert(type(destination) == "table", "fly landing names a cited spawn destination: " .. tostring(spawnKey))
+    flypoints[flypointKey] = {
+      map = destination.map,
+      fieldX = destination.fieldX,
+      fieldZ = destination.fieldZ,
+      -- The spawn row the source also reads as the special-warp record, so a
+      -- later Dig or Teleport returns to the place the fly landed.
+      spawnKey = spawnKey,
+    }
+  end
   local index = {
     schema = FieldMapDataCache.SPAWN_INDEX_SCHEMA,
     spawns = spawns,
+    flypoints = flypoints,
     blackoutSpawns = blackoutSpawns,
     specialSpawns = specialSpawns,
     deathWarpByMap = deathWarpByMap,
@@ -796,6 +966,7 @@ function FieldMapDataCompiler.compileSpawnDestinations(romFs, hashLua)
     metadata.sha1,
     hashLua({
       spawns = spawns,
+      flypoints = flypoints,
       blackoutSpawns = blackoutSpawns,
       specialSpawns = specialSpawns,
       deathWarpByMap = deathWarpByMap,

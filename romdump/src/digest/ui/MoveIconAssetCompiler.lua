@@ -12,7 +12,7 @@ local MonSources = require("romdump.src.config.MonSources")
 local MoveIconAssetSchema = require("libs.assets.src.MoveIconAssetSchema")
 local MoveIconCache = require("libs.assets.src.MoveIconCache")
 local MoveIconSources = require("romdump.src.config.MoveIconSources")
-local PngWriter = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 
 local MoveIconAssetCompiler = {}
 
@@ -82,8 +82,8 @@ local function compileSet(prefix, keys, chars, banks, shared, archive, dependenc
       end
       error(rendered, 0)
     end
-    local path = MoveIconCache.assetDir() .. "/" .. role .. ".png"
-    assets[path] = PngWriter.encode(rendered.width, rendered.height, rendered.pixels)
+    local path = MoveIconCache.assetDir() .. "/" .. role .. ".g4im"
+    assets[path] = RasterEncoder.encode(rendered.width, rendered.height, rendered.pixels)
     local visual = { image = path, width = rendered.width, height = rendered.height }
     if rendered.offset.x ~= 0 or rendered.offset.y ~= 0 then
       visual.offset = { x = rendered.offset.x, y = rendered.offset.y }

@@ -17,6 +17,7 @@ local Assert = require("tests.support.Assert")
 local FieldActorManager = require("libs.hgss.src.actors.FieldActorManager")
 local FieldEventState = require("libs.hgss.src.field.FieldEventState")
 local FieldPlayer = require("libs.hgss.src.actors.FieldPlayer")
+local FieldRuntimeFixture = require("tests.support.FieldRuntimeFixture")
 local FieldTransitionProfile = require("libs.hgss.src.transition.FieldTransitionProfile")
 local FieldWorldSwapCoordinator = require("game.hgss.src.field.FieldWorldSwapCoordinator")
 local FollowingMonController = require("libs.hgss.src.field.FollowingMonController")
@@ -215,6 +216,9 @@ local function world(mode)
       currentSpriteId = function()
         return 101
       end,
+      durableState = function()
+        return "walking"
+      end,
     },
     residency = {
       prepareTransition = function()
@@ -225,6 +229,9 @@ local function world(mode)
       end,
     },
     fieldTerrainEffectController = {
+      clear = function() end,
+    },
+    fieldReflections = {
       clear = function() end,
     },
     scripts = {
@@ -246,7 +253,7 @@ local function world(mode)
     },
     player = player,
   }
-  function runtime:_applyEffectiveWeather() end
+  FieldRuntimeFixture.withSwapPresentationNoops(runtime)
   function runtime:_playerOccupantAt()
     return nil
   end

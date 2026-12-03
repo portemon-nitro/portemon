@@ -1,14 +1,16 @@
 -- Battle-owned first-catch registration presentation: one complete
 -- announcement and card sequence for a single frozen capture. The state
 -- borrows its presentation owner, battle timeline, and audio adapter; it
--- owns exactly one resource lease and one application session. It never
--- inspects live knowledge, mutates mechanics, or publishes captures: the
--- existing committer stays the only publisher. Draw, status, and input
--- mapping stay read-only with respect to clocks and audio; only fixed
--- updates advance the private thirty-hertz source clock.
+-- owns exactly one resource lease and one application session. It voices
+-- one cry and one accepted touch-dismissal select through the borrowed
+-- audio adapter. It never inspects live knowledge, mutates mechanics, or
+-- publishes captures: the existing committer stays the only publisher.
+-- Draw, status, and input mapping stay read-only with respect to clocks;
+-- only fixed updates advance the private thirty-hertz source clock.
 
 local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
 local PokedexInterface = require("game.hgss.src.pokedex.PokedexInterface")
+local SourceTick = require("libs.hgss.src.field.SourceTick")
 
 ---@class PokedexRegistrationState
 ---@field _registration table<string, unknown> detached frozen first-catch facts
@@ -37,10 +39,10 @@ local PokedexInterface = require("game.hgss.src.pokedex.PokedexInterface")
 local PokedexRegistrationState = {}
 PokedexRegistrationState.__index = PokedexRegistrationState
 
--- The source post-text wait is thirty main-task updates at thirty hertz;
--- the borrowed battle timeline counts sixty internal ticks per second.
-local SOURCE_STEP = 1 / 30
-local ANNOUNCE_HOLD_TICKS = 60
+-- The source post-text wait is thirty main-task updates at the accepted
+-- HGSS source cadence; the borrowed battle timeline counts sixty internal
+-- ticks per second.
+local ANNOUNCE_HOLD_TICKS = 30
 local FADE_MAX = 16
 local FADE_STEP = 2
 local BANNER_HOLD = 7
@@ -117,16 +119,21 @@ local function cardObjects(self, shown)
       subject = "type-1",
       choice = types[1],
       pane = "information",
+      priority = 0,
       x = 168,
       y = 72,
       age = self._spriteTick,
       visible = shown,
     }
-    if type(types[2]) == "string" and types[2] ~= "" and types[2] ~= types[1] then
+    -- A duplicated or Normal second type projects no second icon: the
+    -- popup task suppresses the second slot when it repeats the first or
+    -- names the default Normal type.
+    if type(types[2]) == "string" and types[2] ~= "" and types[2] ~= types[1] and types[2] ~= "normal" then
       objects[#objects + 1] = {
         subject = "type-2",
         choice = types[2],
         pane = "information",
+        priority = 0,
         x = 217,
         y = 72,
         age = self._spriteTick,
@@ -134,19 +141,21 @@ local function cardObjects(self, shown)
       }
     end
   end
+  -- The popup always stages the caught species footprint, even for the
+  -- origin forme: the popup task loads the species art unconditionally
+  -- (blank when the source art is blank) instead of applying the browser
+  -- sprite exclusion.
   if type(specimen.species) == "string" and specimen.species ~= "" then
-    local originHidden = specimen.species == "GIRATINA" and specimen.form == 1
-    if not originHidden then
-      objects[#objects + 1] = {
-        subject = "footprint",
-        choice = specimen.species,
-        pane = "information",
-        x = 120,
-        y = 80,
-        age = self._spriteTick,
-        visible = shown,
-      }
-    end
+    objects[#objects + 1] = {
+      subject = "footprint",
+      choice = specimen.species,
+      pane = "information",
+      priority = 0,
+      x = 120,
+      y = 80,
+      age = self._spriteTick,
+      visible = shown,
+    }
   end
   return objects
 end
@@ -189,7 +198,9 @@ local function buildDemand(self)
         { role = "registration.species-name", kind = "species_name", species = species, language = "native" },
         { role = "registration.category", kind = "category", species = species, language = "native" },
         { role = "registration.flavor", kind = "flavor", species = species, language = "native" },
+        { role = "registration.mark-height", kind = "ui", messageId = 10, language = "native" },
         { role = "registration.height", kind = "height", species = species },
+        { role = "registration.mark-weight", kind = "ui", messageId = 11, language = "native" },
         { role = "registration.weight", kind = "weight", species = species },
       },
     },
@@ -391,13 +402,16 @@ local function completeCard(self)
     self._palette = fadeInit(FADE_MAX, FADE_MAX, true)
     self._picture = fadeInit(FADE_MAX, FADE_MAX, false)
   else
-    -- The frozen final exit keeps the centered captured picture under the
-    -- terminal cover: the departure slides away, the completed card stays.
+    -- The frozen final exit keeps the departure end state under the
+    -- terminal cover: the picture stays centered, the popup sprites stay
+    -- hidden, and the completed card holds black until its owner releases
+    -- it. Never snap back home: the departure already retired the card
+    -- pose, and a reset would blink the whole overlay and its mon sprite
+    -- for the single frozen frame.
     self._palette = fadeInit(FADE_MAX, FADE_MAX, true)
     self._picture = fadeInit(0, 0, false)
-    self._pictureX = CARD_PICTURE_X
-    self._spritesHidden = false
-    self._banner = 0
+    self._pictureX = DEPART_PICTURE_END
+    self._spritesHidden = true
   end
   self._dismissible = false
   self._dismissRequested = false
@@ -405,29 +419,42 @@ local function completeCard(self)
   self._phase = "complete"
 end
 
+-- The banner strip free-runs for the whole popup lifetime: palette 7 from
+-- the 16th source update and back to palette 0 on the 32nd, looping.
+---@param self PokedexRegistrationState
+local function stepBanner(self)
+  self._bannerTimer = self._bannerTimer + 1
+  if self._bannerTimer == BANNER_TIMER_FIRST then
+    self._banner = BANNER_HOLD
+  elseif self._bannerTimer == BANNER_TIMER_DEPART then
+    self._banner = 0
+    self._bannerTimer = 0
+  end
+end
+
+-- Observes the borrowed announcement without advancing any popup clock:
+-- preparation, the announcement print and hold, and the parent battle fade
+-- run before the popup exists, so the banner and sprite ages stay frozen
+-- until creation.
+---@param self PokedexRegistrationState
+local function stepAnnouncement(self)
+  local okSettled, settled = pcall(self._timeline.settled, self._timeline)
+  if okSettled and settled == true then
+    -- The native transition fades the battle main before publishing
+    -- the card: the card is hidden through the announcement, then
+    -- fades in once from black. Never fade an already-visible card
+    -- out and back in.
+    self._pictureX = CARD_PICTURE_X
+    self._spritesHidden = false
+    self._palette = fadeInit(FADE_MAX, 0, true)
+    self._picture = fadeInit(FADE_MAX, 0, false)
+    self._phase = "waitCardFade"
+  end
+end
+
 ---@param self PokedexRegistrationState
 local function stepSource(self)
-  if self._phase == "announcement" then
-    local okSettled, settled = pcall(self._timeline.settled, self._timeline)
-    if okSettled and settled == true then
-      self._palette = fadeInit(0, FADE_MAX, true)
-      self._picture = fadeInit(0, FADE_MAX, false)
-      self._phase = "entryFade"
-    end
-    return
-  end
-  if self._phase == "entryFade" then
-    fadeStepPalette(self._palette)
-    fadeStepPicture(self._picture)
-    if self._palette.active ~= true and self._picture.active ~= true then
-      self._pictureX = CARD_PICTURE_X
-      self._spritesHidden = false
-      self._palette = fadeInit(FADE_MAX, 0, true)
-      self._picture = fadeInit(FADE_MAX, 0, false)
-      self._phase = "waitCardFade"
-    end
-    return
-  end
+  stepBanner(self)
   if self._phase == "waitCardFade" then
     fadeStepPalette(self._palette)
     fadeStepPicture(self._picture)
@@ -449,14 +476,10 @@ local function stepSource(self)
       self._error = "the registration cry failed: " .. tostring(playErr)
       return
     end
-    self._bannerTimer = 0
-    self._banner = 0
     self._phase = "readyCard"
     return
   end
   if self._phase == "readyCard" then
-    -- The banner belongs to the ready card after the cry releases it:
-    -- no palette animation advances while the cry is unfinished.
     local audio = self._audio --[[@as table<string, unknown>]]
     local finished = audio.isCryFinished --[[@as fun(): boolean]]
     local okCry, cryDone = pcall(finished)
@@ -466,18 +489,6 @@ local function stepSource(self)
     end
     if cryDone == true then
       self._dismissible = true
-    end
-    if self._dismissible then
-      self._bannerTimer = self._bannerTimer + 1
-      if self._bannerTimer == BANNER_TIMER_FIRST then
-        self._banner = BANNER_HOLD
-      end
-      -- The banner timer is purely palette animation: palette7 from
-      -- timer16 resets to palette0 at timer32 while the card still waits
-      -- for a latched fresh dismissal.
-      if self._bannerTimer == BANNER_TIMER_DEPART then
-        self._banner = 0
-      end
     end
     if self._dismissRequested and self._dismissible then
       startDeparture(self)
@@ -519,7 +530,7 @@ function PokedexRegistrationState:updateFixed(dt)
     return
   end
   assert(type(dt) == "number" and dt == dt and dt >= 0, "registration updates take accepted seconds")
-  if self._complete or self._error ~= nil then
+  if self._error ~= nil then
     return
   end
   if self._phase == "preparing" then
@@ -559,14 +570,21 @@ function PokedexRegistrationState:updateFixed(dt)
     return
   end
   self._accumulator = self._accumulator + dt
-  while self._accumulator >= SOURCE_STEP - 1e-12 do
-    self._accumulator = self._accumulator - SOURCE_STEP
+  while self._accumulator >= SourceTick.DT - 1e-12 do
+    self._accumulator = self._accumulator - SourceTick.DT
     if self._accumulator < 0 then
       self._accumulator = 0
     end
-    self._spriteTick = self._spriteTick + 1
-    stepSource(self)
-    if self._complete or self._error ~= nil then
+    if self._complete then
+      -- The frozen terminal never advances: the deleted popup owns no
+      -- task, so sprite ages and the banner stay exactly as retired.
+    elseif self._phase == "announcement" then
+      stepAnnouncement(self)
+    else
+      self._spriteTick = self._spriteTick + 1
+      stepSource(self)
+    end
+    if self._error ~= nil then
       self._accumulator = 0
       break
     end
@@ -576,9 +594,8 @@ end
 
 -- Maps one raw batch through the current plan, then consumes card edges:
 -- fresh confirmation or touch dismisses the ready card, cancellation never
--- does, and every other edge falls away. During the announcement,
--- confirmation accelerates the borrowed reveal without skipping its timed
--- hold; an early edge never crosses into dismissal.
+-- does, and every other edge falls away. An early edge never crosses into
+-- dismissal.
 ---@param events table<integer, table<string, unknown>> raw fixed-tick batch
 function PokedexRegistrationState:input(events)
   if self._disposed or self._complete or self._error ~= nil then
@@ -597,10 +614,20 @@ function PokedexRegistrationState:input(events)
     if type(event) == "table" then
       local kind = event.type
       if kind == "confirm" or kind == "touch_new" then
-        if self._phase == "readyCard" and self._dismissible then
+        if self._phase == "readyCard" and self._dismissible and not self._dismissRequested then
+          if kind == "touch_new" then
+            -- Only the fresh touch edge voices select, exactly once: the
+            -- button edge stays silent, and a repeated edge before
+            -- departure never replays it.
+            local audio = self._audio --[[@as table<string, unknown>]]
+            local select = audio.select --[[@as fun()]]
+            local okSelect, selectErr = pcall(select)
+            if not okSelect then
+              self._error = "the registration select failed: " .. tostring(selectErr)
+              return
+            end
+          end
           self._dismissRequested = true
-        elseif self._phase == "announcement" and self._announced then
-          pcall(self._timeline.ack, self._timeline)
         end
       end
     end
@@ -632,6 +659,12 @@ end
 ---@param resources table<string, unknown> draw resources carrying the host graphics
 function PokedexRegistrationState:draw(resources)
   if self._disposed or self._bundle == nil then
+    return
+  end
+  -- The card publishes only after the battle announcement retires:
+  -- drawing during announcement would cover the battle message too
+  -- early and flash the card before its fade-in.
+  if self._phase == "announcement" or self._phase == "preparing" then
     return
   end
   assert(type(resources) == "table" and resources.graphics ~= nil, "registration drawing needs its host graphics")

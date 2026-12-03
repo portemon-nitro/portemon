@@ -414,9 +414,17 @@ function T.ui_snapshot_normalizes_navigation_buttons_and_key_repeat()
   })
   Assert.deepEqual(input:uiSnapshot(1), {})
   Assert.deepEqual(input:uiSnapshot(2), {})
-  Assert.deepEqual(input:uiSnapshot(3), { { type = "navigate", direction = "down" } })
+  Assert.deepEqual(
+    input:uiSnapshot(3),
+    { { type = "navigate", direction = "down", ["repeat"] = true } },
+    "held repeats carry the repeat edge"
+  )
   Assert.deepEqual(input:uiSnapshot(4), {})
-  Assert.deepEqual(input:uiSnapshot(5), { { type = "navigate", direction = "down" } })
+  Assert.deepEqual(
+    input:uiSnapshot(5),
+    { { type = "navigate", direction = "down", ["repeat"] = true } },
+    "held repeats carry the repeat edge"
+  )
 end
 
 function T.ui_ticks_must_be_non_negative_integers()
@@ -453,7 +461,11 @@ function T.ui_stick_uses_hysteresis_and_modal_open_flushes_held_input()
   input:beginUi(10)
   Assert.deepEqual(input:uiSnapshot(10), {})
   Assert.deepEqual(input:uiSnapshot(12), {})
-  Assert.deepEqual(input:uiSnapshot(13), { { type = "navigate", direction = "right" } })
+  Assert.deepEqual(
+    input:uiSnapshot(13),
+    { { type = "navigate", direction = "right", ["repeat"] = true } },
+    "held repeats carry the repeat edge"
+  )
 end
 
 function T.releasing_an_inactive_direction_does_not_reset_active_direction_repeat()
@@ -465,7 +477,11 @@ function T.releasing_an_inactive_direction_does_not_reset_active_direction_repea
   input:uiSnapshot(1)
   input:releaseDirection("key:up")
 
-  Assert.deepEqual(input:uiSnapshot(4), { { type = "navigate", direction = "right" } })
+  Assert.deepEqual(
+    input:uiSnapshot(4),
+    { { type = "navigate", direction = "right", ["repeat"] = true } },
+    "held repeats carry the repeat edge"
+  )
 end
 
 function T.ui_pointer_events_preserve_touch_drag_discrimination()
@@ -517,7 +533,11 @@ function T.suspended_ui_snapshot_stays_empty_across_the_repeat_window()
   input:beginUi(10)
   Assert.deepEqual(input:uiSnapshot(10), {})
   Assert.deepEqual(input:uiSnapshot(12), {})
-  Assert.deepEqual(input:uiSnapshot(13), { { type = "navigate", direction = "up" } })
+  Assert.deepEqual(
+    input:uiSnapshot(13),
+    { { type = "navigate", direction = "up", ["repeat"] = true } },
+    "held repeats carry the repeat edge"
+  )
 end
 
 function T.suspended_ui_snapshot_discards_queued_edges_without_replay()
@@ -558,10 +578,13 @@ end
 function T.menu_button_edge_fires_once_while_held_state_persists()
   local input = FieldInput.new()
   input:pressMenu("key:m")
-  Assert.deepEqual(
-    input:snapshot(),
-    { heldDirection = nil, actionDown = false, cancelDown = false, menuDown = true, menuPressed = true }
-  )
+  Assert.deepEqual(input:snapshot(), {
+    heldDirection = nil,
+    actionDown = false,
+    cancelDown = false,
+    menuDown = true,
+    menuPressed = true,
+  })
   Assert.deepEqual(input:snapshot(), { heldDirection = nil, actionDown = false, cancelDown = false, menuDown = true })
   input:releaseMenu("key:m")
   Assert.deepEqual(input:snapshot(), { heldDirection = nil, actionDown = false, cancelDown = false, menuDown = false })
@@ -569,22 +592,28 @@ end
 
 function T.menu_button_stays_down_until_last_source_released()
   local input = FieldInput.new()
-  input:pressMenu("key:m")
-  input:pressMenu("gamepad:0:x")
-  Assert.deepEqual(
-    input:snapshot(),
-    { heldDirection = nil, actionDown = false, cancelDown = false, menuDown = true, menuPressed = true }
-  )
-  input:releaseMenu("key:m")
+  input:pressMenu("touch:1", "touch")
+  input:pressMenu("gamepad:0:x", "pointer")
+  Assert.deepEqual(input:snapshot(), {
+    heldDirection = nil,
+    actionDown = false,
+    cancelDown = false,
+    menuDown = true,
+    menuPressed = true,
+    menuPressedFeedbackSource = "touch",
+  })
+  input:releaseMenu("touch:1")
   Assert.deepEqual(input:snapshot(), { heldDirection = nil, actionDown = false, cancelDown = false, menuDown = true })
   input:releaseMenu("gamepad:0:x")
   Assert.deepEqual(input:snapshot(), { heldDirection = nil, actionDown = false, cancelDown = false, menuDown = false })
   input:pressMenu("key:m")
-  Assert.deepEqual(
-    input:snapshot(),
-    { heldDirection = nil, actionDown = false, cancelDown = false, menuDown = true, menuPressed = true },
-    "the edge fires again on the next rise"
-  )
+  Assert.deepEqual(input:snapshot(), {
+    heldDirection = nil,
+    actionDown = false,
+    cancelDown = false,
+    menuDown = true,
+    menuPressed = true,
+  }, "the edge fires again on the next rise")
 end
 
 function T.repeat_press_from_held_menu_source_creates_no_new_edge()
@@ -662,7 +691,8 @@ function T.menu_begin_ui_flushes_the_pending_edge_but_keeps_held_state()
   )
   input:releaseMenu("key:m")
   input:pressMenu("key:m")
-  Assert.equal(input:snapshot().menuPressed, true, "a fresh press inside the modal lifetime produces a new edge")
+  local snapshot = input:snapshot()
+  Assert.equal(snapshot.menuPressed, true, "a fresh press inside the modal lifetime produces a new edge")
 end
 
 function T.transient_reset_keeps_the_active_modal_lifetime_for_fresh_input()
@@ -791,8 +821,16 @@ function T.last_navigation_reads_never_consume_or_retime_the_stream()
   for tick = 1, 17 do
     Assert.deepEqual(plain[tick + 1], {}, "the shared stream holds its delay at tick " .. tick)
   end
-  Assert.deepEqual(plain[19], { { type = "navigate", direction = "up" } }, "the shared stream repeats after eighteen")
-  Assert.deepEqual(plain[23], { { type = "navigate", direction = "up" } }, "the shared stream repeats every four")
+  Assert.deepEqual(
+    plain[19],
+    { { type = "navigate", direction = "up", ["repeat"] = true } },
+    "the shared stream repeats after eighteen"
+  )
+  Assert.deepEqual(
+    plain[23],
+    { { type = "navigate", direction = "up", ["repeat"] = true } },
+    "the shared stream repeats every four"
+  )
 end
 
 function T.held_only_snapshots_carry_no_fresh_edge()

@@ -3,10 +3,10 @@
 ---@return table menu descriptor with one staged screen
 local function menuSection()
   return {
-    image = "assets/generated/battle/menu-command-1.png",
+    image = "assets/generated/battle/menu-command-1.g4im",
     screens = {
       {
-        image = "assets/generated/battle/menu-command-1.png",
+        image = "assets/generated/battle/menu-command-1.g4im",
         sourceIndices = {
           path = "assets/generated/battle/menu-command-1.source-index.rgba8",
           format = "source-index-rgba8",
@@ -279,7 +279,7 @@ end
 
 ---@return table shared per-type terrain bake metadata without staged pixels
 local function terrainSection()
-  local sprite = spriteSection("assets/generated/battle/terrain-type0.png")
+  local sprite = spriteSection("assets/generated/battle/terrain-type0.g4im")
   return { cells = sprite.cells, animation = sprite.animation }
 end
 
@@ -326,7 +326,7 @@ local function fullManifest()
       end
     end
   end
-  local evolutionTexture = "assets/generated/battle/evolution-particles-0.png"
+  local evolutionTexture = "assets/generated/battle/evolution-particles-0.g4im"
   local evolutionSourceEmitter =
     require("tests.support.BattleEncounterParticlesFixture").sets("general/grass/day")[1].emitters[1]
   local evolutionEmitters = {}
@@ -340,45 +340,45 @@ local function fullManifest()
     evolutionEmitters[#evolutionEmitters + 1] = emitter
   end
   local old = {
-    schema = "g4-battle-presentation-v17",
+    schema = "g4-battle-presentation-v19",
     version = { id = "soulsilver", language = "en" },
     scenes = {
       { key = "general/grass/day", background = "general", terrain = "grass", time = "day" },
     },
     images = {
-      ["assets/generated/battle/menu-command-1.png"] = { width = 256, height = 256 },
-      ["assets/generated/battle/menu-frontier-layout.png"] = { width = 256, height = 256 },
-      ["assets/generated/battle/menu-vs-recorder-layout.png"] = { width = 256, height = 256 },
-      ["assets/generated/battle/evolution-cursor-idle-0.png"] = { width = 256, height = 48 },
-      ["assets/generated/battle/evolution-cursor-select-0.png"] = { width = 1, height = 1 },
-      ["assets/generated/battle/evolution-cursor-select-1.png"] = { width = 256, height = 48 },
-      ["assets/generated/battle/evolution-cursor-select-2.png"] = { width = 1, height = 1 },
-      ["assets/generated/battle/evolution-cursor-select-3.png"] = { width = 256, height = 48 },
-      ["assets/generated/battle/lower-chars.png"] = { width = 3072, height = 8 },
-      ["assets/generated/battle/hud-player-chars.png"] = { width = 1648, height = 8 },
-      ["assets/generated/battle/hud-enemy-chars.png"] = { width = 1648, height = 8 },
-      ["assets/generated/battle/hud-doubles-player-left-chars.png"] = { width = 1648, height = 8 },
-      ["assets/generated/battle/hud-doubles-player-right-chars.png"] = { width = 1648, height = 8 },
-      ["assets/generated/battle/hud-doubles-enemy-left-chars.png"] = { width = 1648, height = 8 },
-      ["assets/generated/battle/hud-doubles-enemy-right-chars.png"] = { width = 1648, height = 8 },
-      ["assets/generated/battle/arrow-chars.png"] = { width = 208, height = 8 },
-      ["assets/generated/battle/cursor-chars.png"] = { width = 128, height = 8 },
-      ["assets/generated/battle/menu-pulse-mask.png"] = { width = 256, height = 256 },
-      ["assets/generated/battle/gauges-0-chars.png"] = { width = 128, height = 8 },
-      ["assets/generated/battle/gauges-1-chars.png"] = { width = 512, height = 8 },
-      ["assets/generated/battle/pokepic-shadow.png"] = { width = 64, height = 64 },
-      ["assets/generated/battle/battle-ball-POKE_BALL-0.png"] = { width = 16, height = 16 },
-      ["assets/generated/battle/evolution-main.png"] = { width = 256, height = 192 },
-      ["assets/generated/battle/evolution-sub.png"] = { width = 256, height = 192 },
-      ["assets/generated/battle/evolution-menu.png"] = { width = 256, height = 192 },
+      ["assets/generated/battle/menu-command-1.g4im"] = { width = 256, height = 256 },
+      ["assets/generated/battle/menu-frontier-layout.g4im"] = { width = 256, height = 256 },
+      ["assets/generated/battle/menu-vs-recorder-layout.g4im"] = { width = 256, height = 256 },
+      ["assets/generated/battle/evolution-cursor-idle-0.g4im"] = { width = 256, height = 48 },
+      ["assets/generated/battle/evolution-cursor-select-0.g4im"] = { width = 1, height = 1 },
+      ["assets/generated/battle/evolution-cursor-select-1.g4im"] = { width = 256, height = 48 },
+      ["assets/generated/battle/evolution-cursor-select-2.g4im"] = { width = 1, height = 1 },
+      ["assets/generated/battle/evolution-cursor-select-3.g4im"] = { width = 256, height = 48 },
+      ["assets/generated/battle/lower-chars.g4im"] = { width = 3072, height = 8 },
+      ["assets/generated/battle/hud-player-chars.g4im"] = { width = 1648, height = 8 },
+      ["assets/generated/battle/hud-enemy-chars.g4im"] = { width = 1648, height = 8 },
+      ["assets/generated/battle/hud-doubles-player-left-chars.g4im"] = { width = 1648, height = 8 },
+      ["assets/generated/battle/hud-doubles-player-right-chars.g4im"] = { width = 1648, height = 8 },
+      ["assets/generated/battle/hud-doubles-enemy-left-chars.g4im"] = { width = 1648, height = 8 },
+      ["assets/generated/battle/hud-doubles-enemy-right-chars.g4im"] = { width = 1648, height = 8 },
+      ["assets/generated/battle/arrow-chars.g4im"] = { width = 208, height = 8 },
+      ["assets/generated/battle/cursor-chars.g4im"] = { width = 128, height = 8 },
+      ["assets/generated/battle/menu-pulse-mask.g4im"] = { width = 256, height = 256 },
+      ["assets/generated/battle/gauges-0-chars.g4im"] = { width = 128, height = 8 },
+      ["assets/generated/battle/gauges-1-chars.g4im"] = { width = 512, height = 8 },
+      ["assets/generated/battle/pokepic-shadow.g4im"] = { width = 64, height = 64 },
+      ["assets/generated/battle/battle-ball-POKE_BALL-0.g4im"] = { width = 16, height = 16 },
+      ["assets/generated/battle/evolution-main.g4im"] = { width = 256, height = 192 },
+      ["assets/generated/battle/evolution-sub.g4im"] = { width = 256, height = 192 },
+      ["assets/generated/battle/evolution-menu.g4im"] = { width = 256, height = 192 },
     },
     command = menuSection(),
     moves = menuSection(),
     target = menuSection(),
     twoOption = menuSection(),
     lower = {
-      image = "assets/generated/battle/lower-chars.png",
-      pulseMask = "assets/generated/battle/menu-pulse-mask.png",
+      image = "assets/generated/battle/lower-chars.g4im",
+      pulseMask = "assets/generated/battle/menu-pulse-mask.g4im",
       palette = { colors = { { r = 1, g = 2, b = 3 } } },
       variants = {
         general = {
@@ -387,19 +387,19 @@ local function fullManifest()
         },
       },
     },
-    playerHud = hudSection("assets/generated/battle/hud-player-chars.png", -32),
-    enemyHud = hudSection("assets/generated/battle/hud-enemy-chars.png", -28),
+    playerHud = hudSection("assets/generated/battle/hud-player-chars.g4im", -32),
+    enemyHud = hudSection("assets/generated/battle/hud-enemy-chars.g4im", -28),
     doublesHud = {
-      playerLeft = hudSection("assets/generated/battle/hud-doubles-player-left-chars.png", -32),
-      playerRight = hudSection("assets/generated/battle/hud-doubles-player-right-chars.png", -32),
-      enemyLeft = hudSection("assets/generated/battle/hud-doubles-enemy-left-chars.png", -28),
-      enemyRight = hudSection("assets/generated/battle/hud-doubles-enemy-right-chars.png", -28),
+      playerLeft = hudSection("assets/generated/battle/hud-doubles-player-left-chars.g4im", -32),
+      playerRight = hudSection("assets/generated/battle/hud-doubles-player-right-chars.g4im", -32),
+      enemyLeft = hudSection("assets/generated/battle/hud-doubles-enemy-left-chars.g4im", -28),
+      enemyRight = hudSection("assets/generated/battle/hud-doubles-enemy-right-chars.g4im", -28),
     },
-    arrow = arrowSection("assets/generated/battle/arrow-chars.png"),
-    cursor = spriteSection("assets/generated/battle/cursor-chars.png"),
+    arrow = arrowSection("assets/generated/battle/arrow-chars.g4im"),
+    cursor = spriteSection("assets/generated/battle/cursor-chars.g4im"),
     partyGauges = {
-      gaugeSection("assets/generated/battle/gauges-0-chars.png", 16),
-      gaugeSection("assets/generated/battle/gauges-1-chars.png", 32),
+      gaugeSection("assets/generated/battle/gauges-0-chars.g4im", 16),
+      gaugeSection("assets/generated/battle/gauges-1-chars.g4im", 32),
     },
     terrain = {
       type0 = terrainSection(),
@@ -607,12 +607,14 @@ local function fullManifest()
       },
     },
   }
-  old.images["assets/generated/battle/trainer-front-YOUNGSTER.png"] = { width = 80, height = 80 }
-  old.images["assets/generated/battle/trainer-front-LEADER_FALKNER.png"] = { width = 80, height = 80 }
-  old.images["assets/generated/battle/trainer-back-PKMN_TRAINER_ETHAN.png"] = { width = 80, height = 80 }
-  old.images["assets/generated/battle/bag-page-1.png"] = { width = 256, height = 192 }
-  old.images["assets/generated/battle/bag-page-2.png"] = { width = 256, height = 192 }
-  old.images["assets/generated/battle/bag-page-3.png"] = { width = 256, height = 192 }
+  old.images["assets/generated/battle/trainer-front-YOUNGSTER.g4im"] = { width = 80, height = 80 }
+  old.images["assets/generated/battle/trainer-front-LEADER_FALKNER.g4im"] = { width = 80, height = 80 }
+  old.images["assets/generated/battle/trainer-back-PKMN_TRAINER_ETHAN.g4im"] = { width = 80, height = 80 }
+  old.images["assets/generated/battle/trainer-back-PKMN_TRAINER_LYRA.g4im"] = { width = 80, height = 80 }
+  old.images["assets/generated/battle/bag-page-1.g4im"] = { width = 256, height = 192 }
+  old.images["assets/generated/battle/bag-page-2.g4im"] = { width = 256, height = 192 }
+  old.images["assets/generated/battle/bag-page-3.g4im"] = { width = 256, height = 192 }
+  old.images["assets/generated/battle/bag-button-4-3-5.g4im"] = { width = 208, height = 40 }
   for _, slug in ipairs({
     "party-list",
     "mon-menu",
@@ -625,20 +627,20 @@ local function fullManifest()
     "learn-move-contest",
     "forget-move-contest",
   }) do
-    old.images["assets/generated/battle/party-page-" .. slug .. "-1.png"] = { width = 256, height = 192 }
-    old.images["assets/generated/battle/party-page-" .. slug .. "-2.png"] = { width = 256, height = 192 }
+    old.images["assets/generated/battle/party-page-" .. slug .. "-1.g4im"] = { width = 256, height = 192 }
+    old.images["assets/generated/battle/party-page-" .. slug .. "-2.g4im"] = { width = 256, height = 192 }
   end
   for level = 0, 8 do
-    old.images["assets/generated/battle/party-exp-" .. tostring(level) .. ".png"] = { width = 8, height = 8 }
+    old.images["assets/generated/battle/party-exp-" .. tostring(level) .. ".g4im"] = { width = 8, height = 8 }
   end
-  old.images["assets/generated/battle/battle-finger.png"] = { width = 16, height = 16 }
+  old.images["assets/generated/battle/battle-finger.g4im"] = { width = 16, height = 16 }
   for _, corner in ipairs({ "tl", "tr", "bl", "br" }) do
-    old.images["assets/generated/battle/battle-cursor-" .. corner .. ".png"] = { width = 16, height = 16 }
+    old.images["assets/generated/battle/battle-cursor-" .. corner .. ".g4im"] = { width = 16, height = 16 }
   end
   local function addSubObjSourceIndices(section)
     local image = assert(old.images[section.image], "source-indexed HUD images are inventoried")
     section.sourceIndices = {
-      path = section.image:gsub("%.png$", "-source-index.rgba8"),
+      path = section.image:gsub("%.g4im$", "-source-index.rgba8"),
       format = "source-index-rgba8",
       plane = "subObj",
       width = image.width,
@@ -657,7 +659,7 @@ local function fullManifest()
   local function addMainObjSourceIndices(section)
     local image = assert(old.images[section.image], "source-indexed HUD images are inventoried")
     section.sourceIndices = {
-      path = section.image:gsub("%.png$", "-main-obj-source-index.rgba8"),
+      path = section.image:gsub("%.g4im$", "-main-obj-source-index.rgba8"),
       format = "source-index-rgba8",
       plane = "mainObj",
       width = image.width,
@@ -687,7 +689,7 @@ local function fullManifest()
         local slotKey = "slot:" .. tostring(firstSlot)
         variants[slotKey] = {
           path = frame.image:gsub(
-            "%.png$",
+            "%.g4im$",
             "-" .. selector:gsub("[^%w]+", "-") .. "-" .. slotKey:gsub(":", "-") .. ".rgba8"
           ),
           firstSlot = firstSlot,
@@ -872,7 +874,7 @@ local function fullManifest()
         },
       },
       shadow = {
-        image = "assets/generated/battle/pokepic-shadow.png",
+        image = "assets/generated/battle/pokepic-shadow.g4im",
         width = 64,
         height = 64,
         regions = {
@@ -887,24 +889,24 @@ local function fullManifest()
       entries = {
         ["front:YOUNGSTER"] = {
           drawableKey = "trainer:front:YOUNGSTER",
-          image = "assets/generated/battle/trainer-front-YOUNGSTER.png",
+          image = "assets/generated/battle/trainer-front-YOUNGSTER.g4im",
           width = 80,
           height = 80,
           rasterOffset = { x = -40, y = -40 },
-          animation = trainerAnimation("front:YOUNGSTER", "assets/generated/battle/trainer-front-YOUNGSTER.png", {
+          animation = trainerAnimation("front:YOUNGSTER", "assets/generated/battle/trainer-front-YOUNGSTER.g4im", {
             x = -40,
             y = -40,
           }),
         },
         ["front:LEADER_FALKNER"] = {
           drawableKey = "trainer:front:LEADER_FALKNER",
-          image = "assets/generated/battle/trainer-front-LEADER_FALKNER.png",
+          image = "assets/generated/battle/trainer-front-LEADER_FALKNER.g4im",
           width = 80,
           height = 80,
           rasterOffset = { x = -40, y = -40 },
           animation = trainerAnimation(
             "front:LEADER_FALKNER",
-            "assets/generated/battle/trainer-front-LEADER_FALKNER.png",
+            "assets/generated/battle/trainer-front-LEADER_FALKNER.g4im",
             {
               x = -40,
               y = -40,
@@ -913,13 +915,33 @@ local function fullManifest()
         },
         ["back:PKMN_TRAINER_ETHAN"] = {
           drawableKey = "trainer:back:PKMN_TRAINER_ETHAN",
-          image = "assets/generated/battle/trainer-back-PKMN_TRAINER_ETHAN.png",
+          image = "assets/generated/battle/trainer-back-PKMN_TRAINER_ETHAN.g4im",
           width = 80,
           height = 80,
           rasterOffset = { x = -40, y = -40 },
           animation = trainerAnimation(
             "back:PKMN_TRAINER_ETHAN",
-            "assets/generated/battle/trainer-back-PKMN_TRAINER_ETHAN.png",
+            "assets/generated/battle/trainer-back-PKMN_TRAINER_ETHAN.g4im",
+            { x = -40, y = -40 }
+          ),
+          throwOffsets = {
+            { x = 0, y = 128 },
+            { x = -34, y = 4 },
+            { x = -28, y = -11 },
+            { x = 50, y = -12 },
+            { x = 32767, y = 32767 },
+            { x = 32767, y = 32767 },
+          },
+        },
+        ["back:PKMN_TRAINER_LYRA"] = {
+          drawableKey = "trainer:back:PKMN_TRAINER_LYRA",
+          image = "assets/generated/battle/trainer-back-PKMN_TRAINER_LYRA.g4im",
+          width = 80,
+          height = 80,
+          rasterOffset = { x = -40, y = -40 },
+          animation = trainerAnimation(
+            "back:PKMN_TRAINER_LYRA",
+            "assets/generated/battle/trainer-back-PKMN_TRAINER_LYRA.g4im",
             { x = -40, y = -40 }
           ),
           throwOffsets = {
@@ -940,7 +962,7 @@ local function fullManifest()
           frames = {
             {
               drawableKey = "battle-ball:POKE_BALL:0",
-              image = "assets/generated/battle/battle-ball-POKE_BALL-0.png",
+              image = "assets/generated/battle/battle-ball-POKE_BALL-0.g4im",
               width = 16,
               height = 16,
               durationTicks = 2,
@@ -954,21 +976,64 @@ local function fullManifest()
             frames = {
               {
                 drawableKey = "battle-ball-open:POKE_BALL:0",
-                image = "assets/generated/battle/balls/POKE_BALL-open-0.png",
+                image = "assets/generated/battle/balls/POKE_BALL-open-0.g4im",
                 width = 16,
                 height = 16,
                 durationTicks = 10,
               },
               {
                 drawableKey = "battle-ball-open:POKE_BALL:1",
-                image = "assets/generated/battle/balls/POKE_BALL-open-1.png",
+                image = "assets/generated/battle/balls/POKE_BALL-open-1.g4im",
                 width = 16,
                 height = 16,
                 durationTicks = 10,
               },
               {
                 drawableKey = "battle-ball-open:POKE_BALL:2",
-                image = "assets/generated/battle/balls/POKE_BALL-open-2.png",
+                image = "assets/generated/battle/balls/POKE_BALL-open-2.g4im",
+                width = 32,
+                height = 32,
+                durationTicks = 50,
+              },
+            },
+          },
+        },
+        -- Capture balls thrown from the bag stage as explicit leaf
+        -- entries; fixture leaves stage no particle sets, so the
+        -- particle owner keeps the contract's valid no-effect semantics
+        -- for these rigs while production stages the full sets.
+        ["ball:MASTER_BALL"] = {
+          fadeColor = 0x7ADF,
+          frames = {
+            {
+              drawableKey = "battle-ball:MASTER_BALL:0",
+              image = "assets/generated/battle/battle-ball-MASTER_BALL-0.g4im",
+              width = 16,
+              height = 16,
+              durationTicks = 2,
+            },
+          },
+          opening = {
+            playMode = "forward",
+            loopStartFrameIdx = 0,
+            frames = {
+              {
+                drawableKey = "battle-ball-open:MASTER_BALL:0",
+                image = "assets/generated/battle/balls/MASTER_BALL-open-0.g4im",
+                width = 16,
+                height = 16,
+                durationTicks = 10,
+              },
+              {
+                drawableKey = "battle-ball-open:MASTER_BALL:1",
+                image = "assets/generated/battle/balls/MASTER_BALL-open-1.g4im",
+                width = 16,
+                height = 16,
+                durationTicks = 10,
+              },
+              {
+                drawableKey = "battle-ball-open:MASTER_BALL:2",
+                image = "assets/generated/battle/balls/MASTER_BALL-open-2.g4im",
                 width = 32,
                 height = 32,
                 durationTicks = 50,
@@ -992,9 +1057,9 @@ local function fullManifest()
       },
     },
     evolutionGraphics = {
-      main = { image = "assets/generated/battle/evolution-main.png", width = 256, height = 192 },
-      sub = { image = "assets/generated/battle/evolution-sub.png", width = 256, height = 192 },
-      menu = { image = "assets/generated/battle/evolution-menu.png", width = 256, height = 192 },
+      main = { image = "assets/generated/battle/evolution-main.g4im", width = 256, height = 192 },
+      sub = { image = "assets/generated/battle/evolution-sub.g4im", width = 256, height = 192 },
+      menu = { image = "assets/generated/battle/evolution-menu.g4im", width = 256, height = 192 },
       menuTextPalette = printerPalette(1),
       cursor = {
         animations = {
@@ -1004,7 +1069,7 @@ local function fullManifest()
             frames = {
               {
                 drawableKey = "battle:evolution-cursor:idle:0",
-                image = "assets/generated/battle/evolution-cursor-idle-0.png",
+                image = "assets/generated/battle/evolution-cursor-idle-0.g4im",
                 width = 256,
                 height = 48,
                 rasterOffset = { x = -128, y = -24 },
@@ -1020,7 +1085,7 @@ local function fullManifest()
             frames = {
               {
                 drawableKey = "battle:evolution-cursor:select:0",
-                image = "assets/generated/battle/evolution-cursor-select-0.png",
+                image = "assets/generated/battle/evolution-cursor-select-0.g4im",
                 width = 1,
                 height = 1,
                 rasterOffset = { x = 0, y = 0 },
@@ -1030,7 +1095,7 @@ local function fullManifest()
               },
               {
                 drawableKey = "battle:evolution-cursor:select:1",
-                image = "assets/generated/battle/evolution-cursor-select-1.png",
+                image = "assets/generated/battle/evolution-cursor-select-1.g4im",
                 width = 256,
                 height = 48,
                 rasterOffset = { x = -128, y = -24 },
@@ -1040,7 +1105,7 @@ local function fullManifest()
               },
               {
                 drawableKey = "battle:evolution-cursor:select:2",
-                image = "assets/generated/battle/evolution-cursor-select-2.png",
+                image = "assets/generated/battle/evolution-cursor-select-2.g4im",
                 width = 1,
                 height = 1,
                 rasterOffset = { x = 0, y = 0 },
@@ -1050,7 +1115,7 @@ local function fullManifest()
               },
               {
                 drawableKey = "battle:evolution-cursor:select:3",
-                image = "assets/generated/battle/evolution-cursor-select-3.png",
+                image = "assets/generated/battle/evolution-cursor-select-3.g4im",
                 width = 256,
                 height = 48,
                 rasterOffset = { x = -128, y = -24 },
@@ -1067,14 +1132,14 @@ local function fullManifest()
       images = old.images,
       layouts = {
         frontier = {
-          image = "assets/generated/battle/menu-frontier-layout.png",
+          image = "assets/generated/battle/menu-frontier-layout.g4im",
           character = "menu/layout/frontier/character",
           palette = "menu/layout/frontier/palette",
           tilemap = "menu/layout/frontier/tilemap",
           touchPalette = "menu/layout/frontier/touch-palette",
         },
         vsRecorder = {
-          image = "assets/generated/battle/menu-vs-recorder-layout.png",
+          image = "assets/generated/battle/menu-vs-recorder-layout.g4im",
           tilemap = "menu/layout/vs-recorder/tilemap",
         },
         bugContest = {
@@ -1240,21 +1305,21 @@ local function fullManifest()
     bag = {
       pages = {
         {
-          image = "assets/generated/battle/bag-page-1.png",
+          image = "assets/generated/battle/bag-page-1.g4im",
           x = 0,
           y = 0,
           width = 256,
           height = 192,
         },
         {
-          image = "assets/generated/battle/bag-page-2.png",
+          image = "assets/generated/battle/bag-page-2.g4im",
           x = 256,
           y = 0,
           width = 256,
           height = 192,
         },
         {
-          image = "assets/generated/battle/bag-page-3.png",
+          image = "assets/generated/battle/bag-page-3.g4im",
           x = 0,
           y = 256,
           width = 256,
@@ -1331,13 +1396,13 @@ local function fullManifest()
         { x = 104, y = 152 },
       },
       finger = {
-        image = "assets/generated/battle/battle-finger.png",
+        image = "assets/generated/battle/battle-finger.g4im",
         width = 16,
         height = 16,
       },
       cursor = {
         tl = {
-          image = "assets/generated/battle/battle-cursor-tl.png",
+          image = "assets/generated/battle/battle-cursor-tl.g4im",
           width = 16,
           height = 16,
           frames = {
@@ -1346,7 +1411,7 @@ local function fullManifest()
           },
         },
         tr = {
-          image = "assets/generated/battle/battle-cursor-tr.png",
+          image = "assets/generated/battle/battle-cursor-tr.g4im",
           width = 16,
           height = 16,
           frames = {
@@ -1355,7 +1420,7 @@ local function fullManifest()
           },
         },
         bl = {
-          image = "assets/generated/battle/battle-cursor-bl.png",
+          image = "assets/generated/battle/battle-cursor-bl.g4im",
           width = 16,
           height = 16,
           frames = {
@@ -1364,7 +1429,7 @@ local function fullManifest()
           },
         },
         br = {
-          image = "assets/generated/battle/battle-cursor-br.png",
+          image = "assets/generated/battle/battle-cursor-br.g4im",
           width = 16,
           height = 16,
           frames = {
@@ -1373,7 +1438,11 @@ local function fullManifest()
           },
         },
       },
-      buttons = {},
+      -- The disabled last-used face the pocket menu shows without a
+      -- last-used item (GetButtonPalette: frame 3 always bank 5).
+      buttons = {
+        { button = 4, frame = 3, bank = 5, image = "assets/generated/battle/bag-button-4-3-5.g4im" },
+      },
     },
     party = (function()
       local pages = {}
@@ -1393,14 +1462,14 @@ local function fullManifest()
           key = "party:page/" .. slug,
           layers = {
             {
-              image = "assets/generated/battle/party-page-" .. slug .. "-1.png",
+              image = "assets/generated/battle/party-page-" .. slug .. "-1.g4im",
               x = 0,
               y = 0,
               width = 256,
               height = 192,
             },
             {
-              image = "assets/generated/battle/party-page-" .. slug .. "-2.png",
+              image = "assets/generated/battle/party-page-" .. slug .. "-2.g4im",
               x = 0,
               y = 0,
               width = 256,
@@ -1459,7 +1528,7 @@ local function fullManifest()
       for level = 0, 8 do
         expTiles[#expTiles + 1] = {
           level = level,
-          image = "assets/generated/battle/party-exp-" .. tostring(level) .. ".png",
+          image = "assets/generated/battle/party-exp-" .. tostring(level) .. ".g4im",
         }
       end
       return {
@@ -1625,16 +1694,100 @@ local function fullManifest()
       templateInputs = { nickname = { input = "battlerAndPartySlot", dependency = "partyBoxMon" } },
       templateExpansion = { input = "tagSelectedBuffers" },
       entries = {
+        ["battle/ability/trace"] = messageRecord({ false, " traced ", false, "’s ", false, "!" }),
+        ["battle/ability/anticipation"] = messageRecord({ false, "’s ", false, " made it shudder!" }),
+        ["battle/ability/forewarn"] = messageRecord({ false, "’s ", false, " alerted it to ", false, "!" }),
+        ["battle/ability/frisk"] = messageRecord({ false, " frisked its foe and found one ", false, "!" }),
+        ["battle/ability/drizzle"] = messageRecord({ false, "’s ", false, " made it rain!" }),
+        ["battle/ability/sand-stream"] = messageRecord({ false, "’s ", false, " whipped up a sandstorm!" }),
+        ["battle/ability/drought"] = messageRecord({ false, "’s ", false, " intensified the sun’s rays!" }),
+        ["battle/ability/snow-warning"] = messageRecord({ false, "’s ", false, " whipped up a hailstorm!" }),
+        ["battle/ability/slow-start"] = messageRecord({ false, " can’t get it going because of its ", false, "!" }),
+        ["battle/ability/slow-start-ended"] = messageRecord({ false, " finally got its act together!" }),
+        ["battle/ability/mold-breaker"] = messageRecord({ false, " has ", false, "!" }),
+        ["battle/ability/pressure"] = messageRecord({ false, " is exerting its ", false, "!" }),
+        ["battle/ability/intimidate"] = messageRecord({
+          false,
+          "’s ",
+          false,
+          " lowered ",
+          false,
+          "’s ",
+          false,
+          "!",
+        }),
+        ["battle/ability/download"] = messageRecord({ false, "’s ", false, " raised its ", false, "!" }),
+        ["battle/ability/blocked-by-ability"] = messageRecord({
+          false,
+          "’s ",
+          false,
+          " suppressed ",
+          false,
+          "’s ",
+          false,
+          "!",
+        }),
+        ["battle/ability/blocked-by-mist"] = messageRecord({ false, " is protected by Mist!" }),
         ["battle/narration/wild-appeared"] = messageRecord({ "A wild ", false, " appeared!" }),
         ["battle/narration/wild-appeared-doubles"] = messageRecord({ "A wild ", false, " and\n", false, " appeared!" }),
         ["battle/narration/trainer-challenged"] = messageRecord({ false, " ", false, " wants to battle!" }),
         ["battle/narration/trainer-victory"] = messageRecord({ "Player defeated ", false, " ", false, "!" }),
+        ["battle/narration/trainer-pair-victory"] = messageRecord({
+          "Player beat ",
+          false,
+          " ",
+          false,
+          " and ",
+          false,
+          " ",
+          false,
+          "!",
+        }),
         ["battle/narration/won-money"] = messageRecord({ false, " got $", false, " for winning!" }),
-        ["battle/trainer-speech/trainer-speech:684c5ef81ff6b4b3f804415f786cf50f7d6ccca1"] = messageRecord({}),
-        ["battle/trainer-speech/trainer-speech:596c78eb41b3a00c1ffb497f476cfa0a92d5ef7e"] = messageRecord({
+        ["battle/narration/won-money-sent-to-mom"] = messageRecord({
+          false,
+          " got $",
+          false,
+          " for winning! Sent some to Mom!",
+        }),
+        ["battle/trainer-speech/trainer-speech:684c5ef81ff6b4b3f804415f786cf50f7d6ccca1/1"] = messageRecord({
+          "Partner reacts to defeat.",
+        }),
+        ["battle/trainer-speech/trainer-speech:684c5ef81ff6b4b3f804415f786cf50f7d6ccca1/20"] = messageRecord({
+          "Trainer gloats.",
+        }),
+        ["battle/trainer-speech/trainer-speech:596c78eb41b3a00c1ffb497f476cfa0a92d5ef7e/1"] = messageRecord({
           "Trainer reacts to defeat.",
         }),
+        ["battle/trainer-speech/trainer-speech:596c78eb41b3a00c1ffb497f476cfa0a92d5ef7e/15"] = messageRecord({
+          "Trainer is down to one.",
+        }),
         ["battle/narration/trainer-sent-out"] = messageRecord({ false, " ", false, " sent out ", false, "!" }),
+        ["battle/narration/trainer-pair-challenged"] = messageRecord({
+          "You are challenged by\n",
+          false,
+          " ",
+          false,
+          " and\f",
+          false,
+          " ",
+          false,
+          "!",
+        }),
+        ["battle/narration/trainer-pair-sent-out"] = messageRecord({
+          false,
+          " ",
+          false,
+          " sent\nout ",
+          false,
+          "!",
+          false,
+          " ",
+          false,
+          " sent\nout ",
+          false,
+          "!",
+        }),
         ["battle/narration/trainer-sent-out-doubles"] = messageRecord({
           false,
           " ",
@@ -1709,6 +1862,12 @@ local function fullManifest()
           ". Will you switch your Pokémon?",
         }),
         ["battle/prompt/use-next"] = messageRecord({ "Use next Pokémon?" }),
+        ["battle/prompt/tutorial-throw/male-author"] = messageRecord({
+          "All right! I got its HP down!\nTime to throw a Poké Ball!",
+        }),
+        ["battle/prompt/tutorial-throw/female-author"] = messageRecord({
+          "OK! Its HP is down!\nIt’s ready for a Poké Ball!",
+        }),
         ["battle/narration/experience"] = messageRecord({ false, " gained ", false, " Exp. Points!" }),
         ["battle/narration/experience/boosted"] = messageRecord({ false, " gained a boosted ", false, " Exp. Points!" }),
         ["battle/narration/level-up"] = messageRecord({ false, " grew to Lv. ", false, "!" }),
@@ -1736,6 +1895,16 @@ local function fullManifest()
         ["battle/narration/no-stealing"] = messageRecord({ "Don't be a thief!" }),
         ["battle/narration/item-no-effect"] = messageRecord({ "It won’t do any good to use that!" }),
         ["battle/narration/item-could-not-be-used"] = messageRecord({ "Items can’t be used here." }),
+        ["battle/narration/no-running-from-trainer"] = messageRecord({ "No! There’s no running\nfrom a Trainer battle!" }),
+        ["battle/narration/cant-escape"] = messageRecord({ "Can’t escape!" }),
+        ["battle/narration/ability-prevents-escape"] = messageRecord({ false, " prevents\nescape with ", false, "!" }),
+        ["battle/narration/wild-ability-prevents-escape"] = messageRecord({
+          "The wild ",
+          false,
+          " prevents\nescape with ",
+          false,
+          "!",
+        }),
         ["battle/narration/pp-restored"] = messageRecord({ "PP was restored." }),
         -- Retail battle bag screen labels and failure messages (msg 0005).
         ["battle/bag/pocket/hp-pp"] = messageRecord({ "HP/PP" }),
@@ -1858,6 +2027,7 @@ local function fullManifest()
         ["battle/narration/bag-guard-spec"] = messageRecord({ "Your team became shrouded in a white mist!" }),
         ["battle/narration/bag-getting-pumped"] = messageRecord({ false, " is getting pumped!" }),
         ["battle/narration/transformed"] = messageRecord({ false, " transformed into ", false, "!" }),
+        ["battle/narration/form-change"] = messageRecord({ false, " transformed!" }),
         ["battle/narration/identified"] = messageRecord({ false, " identified ", false, "!" }),
         ["battle/narration/aimed"] = messageRecord({ false, " took aim at ", false, "!" }),
         ["battle/narration/foretold/own"] = messageRecord({ false, " foresaw an attack!" }),
@@ -1881,12 +2051,17 @@ local function fullManifest()
         ["battle/narration/player-withdrew/enough"] = messageRecord({ false, ", enough! Get back!" }),
         ["battle/narration/player-withdrew/good"] = messageRecord({ false, ", good! Come back!" }),
         ["battle/trainer-class/YOUNGSTER"] = messageRecord({ "Youngster" }),
+        ["battle/trainer-class/BUG_CATCHER"] = messageRecord({ "Bug Catcher" }),
+        ["battle/trainer-class/LASS"] = messageRecord({ "Lass" }),
         ["battle/trainer-class/LEADER_FALKNER"] = messageRecord({ "Leader" }),
         ["battle/trainer-class/PKMN_TRAINER_ETHAN"] = messageRecord({ "Trainer" }),
         ["battle/trainer-class/PKMN_TRAINER_LYRA"] = messageRecord({ "Trainer" }),
         ["battle/move-use/TACKLE/own"] = messageRecord({ false, " used Tackle!" }),
         ["battle/move-use/TACKLE/wild"] = messageRecord({ "The wild ", false, " used Tackle!" }),
         ["battle/move-use/TACKLE/foe"] = messageRecord({ "The foe’s ", false, " used Tackle!" }),
+        ["battle/move-use/VITAL_THROW/own"] = messageRecord({ false, " used Vital Throw!" }),
+        ["battle/move-use/VITAL_THROW/wild"] = messageRecord({ "The wild ", false, " used Vital Throw!" }),
+        ["battle/move-use/VITAL_THROW/foe"] = messageRecord({ "The foe’s ", false, " used Vital Throw!" }),
         ["battle/move-use/MAGNITUDE/own"] = messageRecord({ false, " used Magnitude!" }),
         ["battle/move-use/SLOW/own"] = messageRecord({ false, " used Slow!" }),
         ["battle/move-use/RAZOR_WIND/own"] = messageRecord({ false, " used Razor Wind!" }),
@@ -1999,8 +2174,8 @@ local function fullManifest()
         ["status/recorder-5"] = { tokens = {} },
         ["label/bug-contest-gender-male"] = { tokens = {} },
         ["label/bug-contest-gender-female"] = { tokens = {} },
-        ["tutorial/author/male-player"] = { tokens = {} },
-        ["tutorial/author/female-player"] = { tokens = {} },
+        ["tutorial/author/male-player"] = messageRecord({ "LYRA" }),
+        ["tutorial/author/female-player"] = messageRecord({ "ETHAN" }),
         ["transition/trainer-name"] = { tokens = {} },
       },
       routes = {
@@ -2122,7 +2297,7 @@ local function fullManifest()
       for _, firstSlot in ipairs({ 48, 64, 80, 96 }) do
         local slotKey = "slot:" .. tostring(firstSlot)
         variants[slotKey] = {
-          path = frame.image:gsub("%.png$", "-" .. slotKey:gsub(":", "-") .. ".rgba8"),
+          path = frame.image:gsub("%.g4im$", "-" .. slotKey:gsub(":", "-") .. ".rgba8"),
           firstSlot = firstSlot,
         }
       end
@@ -2223,7 +2398,7 @@ local function trainerPictureRecord(selector)
       for _ in pairs(seen) do
         count = count + 1
       end
-      seen[path] = prefix .. "-" .. count .. ".png"
+      seen[path] = prefix .. "-" .. count .. ".g4im"
     end
     return seen[path]
   end
@@ -2304,7 +2479,7 @@ local function ballRecord(selector)
   local function restage(frame, suffix)
     return {
       drawableKey = frame.drawableKey,
-      image = prefix .. suffix .. ".png",
+      image = prefix .. suffix .. ".g4im",
       width = frame.width,
       height = frame.height,
       durationTicks = frame.durationTicks,
@@ -2326,7 +2501,7 @@ local function ballRecord(selector)
     openingFrames[index] = restage(frame, "-open-" .. (index - 1))
   end
   return {
-    schema = "g4-battle-ball-v4",
+    schema = "g4-battle-ball-v5",
     selector = selector,
     catalogIdentity = "synthetic-catalog",
     entry = {

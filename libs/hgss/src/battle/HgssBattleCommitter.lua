@@ -47,6 +47,24 @@ local function isBoxOwner(owner)
     and type(owner.preparePcChanges) == "function"
 end
 
+-- Effective display name for a PC box: untouched saves carry a nil custom
+-- name, which presents as the ROM default ("BOX <n+1>" in English). The
+-- committer has no localized storage manifest, so it falls back to the
+-- English default template the fixtures and the English ROM bank share;
+-- presentation already resolves nil through its own manifest elsewhere.
+---@param owner table<string, unknown> spillover-capable party owner under scanning
+---@param box integer zero-based box index under naming
+---@return string effective display name for receipts and narration
+local function effectiveBoxName(owner, box)
+  local metadata = owner:boxMetadata(box)
+  assert(type(metadata) == "table", "the PC box carries its metadata")
+  local name = (metadata --[[@as { name: unknown }]]).name
+  if type(name) == "string" and name ~= "" then
+    return name
+  end
+  return "BOX " .. tostring(box + 1)
+end
+
 -- Collects the first free box slots scanning forward from the active box
 -- cyclically through the configured boxes, slots ascending. Refuses with
 -- capacity context before any publication when storage cannot retain
@@ -276,8 +294,7 @@ function HgssBattleCommitter.prepare(args)
       end
       local freeSlots = collectFreeBoxSlots(owner, capacity, #captures - capacity, #captures)
       local activeBox = owner:activeBox()
-      local activeMetadata = owner:boxMetadata(activeBox)
-      assert(type(activeMetadata.name) == "string", "the active PC box carries its displayed name")
+      local activeName = effectiveBoxName(owner, activeBox)
       local roster = {}
       for slot = 0, owner:partyCount() - 1 do
         roster[#roster + 1] = owner:partyMon(slot)
@@ -298,8 +315,6 @@ function HgssBattleCommitter.prepare(args)
       local boxUpdates = {}
       for position = capacity + 1, #captures do
         local free = freeSlots[position - capacity]
-        local boxMetadata = owner:boxMetadata(free.box)
-        assert(type(boxMetadata.name) == "string", "the destination PC box carries its displayed name")
         boxUpdates[#boxUpdates + 1] = { box = free.box, slot = free.slot, mon = captures[position].mon }
         destinations[#destinations + 1] = {
           captureId = captures[position].captureId,
@@ -307,8 +322,8 @@ function HgssBattleCommitter.prepare(args)
           box = free.box,
           slot = free.slot,
           pcHasSpace = free.box == activeBox,
-          previousBoxName = activeMetadata.name,
-          boxName = boxMetadata.name,
+          previousBoxName = activeName,
+          boxName = effectiveBoxName(owner, free.box),
           mon = captures[position].mon,
         }
       end

@@ -1,13 +1,43 @@
 -- Minimal self-consistent compiled-map bundle for exercising MapCacheWriter and
--- MapAssetCache without the real ROM pipeline: one mesh batch, one 1x1 texture,
--- one model descriptor (the explicit static schema/kind), and a scene that
--- references all three by their cache paths, plus a normalized collision grid
--- and a marker.
+-- MapAssetCache without the real ROM pipeline: one native model bank with one
+-- draw, one native texture bank with one texture, one model descriptor (the
+-- explicit static schema/kind), and a scene that selects from both banks, plus
+-- a normalized collision grid and a marker.
 
 local MapAssetCache = require("libs.assets.src.MapAssetCache")
-local PngWriter = require("tests.support.PngEncoder")
+local ModelAsset = require("libs.assets.src.model.ModelAsset")
+local NativeGxFormat = require("libs.assets.src.model.NativeGxFormat")
+local NativeTextureBank = require("libs.assets.src.model.NativeTextureBank")
+local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
+local GeometryFixture = require("tests.support.RuntimeReadyGeometryFixture")
 
 local BundleFixture = {}
+
+local function preparedGeometry()
+  local expected = GeometryFixture.compiledModel()
+  local draws = {}
+  for _, packet in ipairs(expected.draws) do
+    draws[#draws + 1] = {
+      vertexData = packet.vertexData,
+      indexData = packet.indexData,
+      vertexCount = packet.vertexCount,
+      indexCount = packet.indexCount,
+      indexWidth = 2,
+      minX = packet.minX,
+      maxX = packet.maxX,
+      minY = packet.minY,
+      maxY = packet.maxY,
+      minZ = packet.minZ,
+      maxZ = packet.maxZ,
+      centerX = packet.centerX,
+      centerY = packet.centerY,
+      centerZ = packet.centerZ,
+    }
+  end
+  local bytes = NativeGxFormat.encode({ draws = draws })
+  GeometryFixture.release(expected)
+  return bytes
+end
 
 local function collisionGrid(width, height)
   local cells = {}
@@ -23,35 +53,19 @@ function BundleFixture.minimal(mapId)
   local texSha = "tex00000000000000000000000000000000000bb"
   local modelKey = "indoor:1:abc123abc123"
 
-  local function v(x, z)
-    return {
-      x = x,
-      y = 0,
-      z = z,
-      u = 0,
-      v = 0,
-      nx = 0,
-      ny = 1,
-      nz = 0,
-      r = 255,
-      g = 255,
-      b = 255,
-      a = 255,
-      colorSource = 0,
-    }
-  end
-
   local scene = {
     schema = MapAssetCache.SCENE_SCHEMA,
     mapId = mapId,
-    mapBatches = { { geometry = MapAssetCache.geometryPath(meshSha), material = 0, node = 0 } },
+    mapBatches = {
+      { geometry = { file = MapAssetCache.modelBankPath(meshSha), drawIndex = 0 }, material = 0, node = 0 },
+    },
     materials = {
       {
         id = 0,
         name = "m0",
-        texture = MapAssetCache.texturePath(texSha),
-        texWidth = 1,
-        texHeight = 1,
+        texture = { file = MapAssetCache.textureBankPath(texSha), textureName = "t0" },
+        texWidth = 8,
+        texHeight = 8,
         texMtxMode = 0,
       },
     },
@@ -76,13 +90,16 @@ function BundleFixture.minimal(mapId)
       strips = {},
       accessEntries = {},
     },
-    meshes = { [meshSha] = { vertices = { v(0, 0), v(1, 0), v(0, 1) }, indices = { 0, 1, 2 } } },
+    meshes = { [meshSha] = preparedGeometry() },
     textures = {
-      [texSha] = { data = PngWriter.encode(1, 1, string.char(10, 20, 30, 255)), width = 1, height = 1 },
+      [texSha] = NativeTextureBank.encode({
+        textureName = "t0",
+        raster = RasterImageFormat.encode(8, 8, string.rep(string.char(255, 0, 0, 255), 64)),
+      }),
     },
     models = {
       [modelKey] = {
-        schema = "g4-model-v6",
+        schema = ModelAsset.SCHEMA,
         key = modelKey,
         memberId = 1,
         kind = "static",

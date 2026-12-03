@@ -29,12 +29,7 @@ local function fixtureManifest()
   manifest.catalog.locations[1].flypoint = "test.fly.violet"
   manifest.catalog.locations[2] = {
     key = "test.place.nb",
-    fieldMap = "MAP_NB",
     mapRef = 75,
-    matrix = { x = 5 * 32 + 8, y = 8 * 32 + 8 },
-    location = "test.location.nb",
-    section = "test.section.nb",
-    region = "johto",
     flypoint = "test.fly.new-bark",
   }
   manifest.catalog.flypoints = { { key = "test.fly.violet" }, { key = "test.fly.new-bark" } }

@@ -7,7 +7,11 @@
 -- narrow recording doubles; no graphics context is required.
 
 local Assert = require("tests.support.Assert")
+local ControllableImageOwner = require("tests.support.ControllableImageOwner")
+local ModelAsset = require("libs.assets.src.model.ModelAsset")
 local FakeGraphics = require("tests.support.FakeGraphics").new
+local FakePreparationQueue = require("tests.support.FakePreparationQueue")
+local SynchronousWaitProbe = require("tests.support.SynchronousWaitProbe")
 
 local HERO_MODULE = "libs.hgss.src.presentation.BagHeroRenderer"
 local POOL_MODULE = "libs.hgss.src.presentation.GpuAssetPool"
@@ -91,7 +95,7 @@ local function heroDescriptor(gender)
   end
   clips[#clips + 1] = trsClip(gender .. ".material", "bag.material")
   return {
-    schema = "g4-model-v6",
+    schema = ModelAsset.SCHEMA,
     kind = "nitro-dynamic",
     dynamic = { nodes = {}, transformProgram = {}, batches = {} },
     materials = { dynamicMaterial() },
@@ -109,16 +113,16 @@ local function validManifest()
     }
   end
   return {
-    schema = "g4-bag-assets-v20",
+    schema = "g4-bag-assets-v21",
     logicalSize = { width = 256, height = 192 },
     hero = {
       background = {
-        male = imageRef("assets/generated/bag/hero-backdrop-male.png"),
-        female = imageRef("assets/generated/bag/hero-backdrop-female.png"),
+        male = imageRef("assets/generated/bag/hero-backdrop-male.g4im"),
+        female = imageRef("assets/generated/bag/hero-backdrop-female.g4im"),
       },
       description = {
         frame = {
-          image = "assets/generated/bag/description-frame.png",
+          image = "assets/generated/bag/description-frame.g4im",
           rect = rect(0, 144, 256, 48),
         },
         textRect = rect(20, 144, 228, 40),
@@ -204,6 +208,27 @@ local function heroPlacement()
   }
 end
 
+-- The hero realizes through the presentation preparation worker: this stand-in
+-- answers ready requests for already-prepared geometry.
+local function fakePreparationQueue()
+  return FakePreparationQueue.new()
+end
+
+-- The selected decoded owner the renderer returns its taken leases through.
+local function decodedOwner()
+  return {
+    returnLease = function()
+      return true
+    end,
+    trim = function() end,
+  }
+end
+
+local function newHero(options)
+  options.decoded = options.decoded or decodedOwner()
+  return assert(require(HERO_MODULE)).new(options)
+end
+
 local function stubCache()
   return {
     read = function(_)
@@ -237,6 +262,11 @@ local function makeDoubles()
     end
     return { mesh = "mesh:" .. tostring(path), center = { 0, 0, 0 } }
   end
+  function PoolClass:preparedMesh(path, await)
+    assert(type(await) == "function", "prepared mesh realization needs the preparation await")
+    await("g4gx", tostring(path))
+    return self:meshFor(path)
+  end
   function PoolClass:imageFor(path)
     return { path = path }
   end
@@ -262,6 +292,7 @@ local function makeDoubles()
     local definition = {
       key = opts and opts.key,
       animations = desc.animations,
+      materials = desc.materials or {},
       meshes = { { id = "hero-mesh-0", geometry = geometry } },
     }
     function definition:animation(nameOrSemantic)
@@ -283,8 +314,9 @@ local function makeDoubles()
     return definition
   end
   local instanceModule = {}
-  function instanceModule.new(definition)
+  function instanceModule.new(definition, opts)
     local instance = {
+      resolveImage = opts and opts.resolveImage or nil,
       definition = definition,
       transform = nil,
       attachments = {},
@@ -338,6 +370,14 @@ local function makeDoubles()
       return removed
     end
     function instance:evaluatePose() end
+    function instance:evaluateMaterials() end
+    function instance:effectiveMaterial(materialIndex)
+      local material = self.definition.materials[materialIndex + 1]
+      if material ~= nil and material.texture ~= nil and self.resolveImage ~= nil then
+        return { image = self.resolveImage(material.texture, materialIndex) }
+      end
+      return {}
+    end
     function instance:updateFixed()
       for _, attachment in ipairs(self.attachments) do
         attachment.player:updateFixed()
@@ -436,33 +476,58 @@ function T.construction_accepts_the_generated_manifest_and_rejects_gaps()
   withDoubles(function()
     local Hero = requireHero()
     local graphics = FakeGraphics({})
-    local renderer = Hero.new({ cacheFs = stubCache(), manifest = validManifest(), graphics = graphics })
+    local renderer = newHero({
+      assetPreparation = fakePreparationQueue(),
+      cacheFs = stubCache(),
+      manifest = validManifest(),
+      graphics = graphics,
+    })
     renderer:release()
     Assert.throws(function()
-      Hero.new({ manifest = validManifest(), graphics = graphics })
+      newHero({ manifest = validManifest(), graphics = graphics })
     end, "construction without asset access fails")
     Assert.throws(function()
-      Hero.new({ cacheFs = stubCache(), graphics = graphics })
+      newHero({ assetPreparation = fakePreparationQueue(), cacheFs = stubCache(), graphics = graphics })
     end, "construction without the manifest fails")
     local missingModel = validManifest()
     missingModel.hero.model = nil
     Assert.throws(function()
-      Hero.new({ cacheFs = stubCache(), manifest = missingModel, graphics = graphics })
+      newHero({
+        assetPreparation = fakePreparationQueue(),
+        cacheFs = stubCache(),
+        manifest = missingModel,
+        graphics = graphics,
+      })
     end, "construction without hero models fails")
     local missingAnimations = validManifest()
     missingAnimations.hero.animations = nil
     Assert.throws(function()
-      Hero.new({ cacheFs = stubCache(), manifest = missingAnimations, graphics = graphics })
+      newHero({
+        assetPreparation = fakePreparationQueue(),
+        cacheFs = stubCache(),
+        manifest = missingAnimations,
+        graphics = graphics,
+      })
     end, "construction without hero animation states fails")
     local missingPresentation = validManifest()
     missingPresentation.hero.presentation = nil
     Assert.throws(function()
-      Hero.new({ cacheFs = stubCache(), manifest = missingPresentation, graphics = graphics })
+      newHero({
+        assetPreparation = fakePreparationQueue(),
+        cacheFs = stubCache(),
+        manifest = missingPresentation,
+        graphics = graphics,
+      })
     end, "construction without hero presentation fails")
     local missingVectors = validManifest()
     missingVectors.hero.presentation.lights.vectors = nil
     Assert.throws(function()
-      Hero.new({ cacheFs = stubCache(), manifest = missingVectors, graphics = graphics })
+      newHero({
+        assetPreparation = fakePreparationQueue(),
+        cacheFs = stubCache(),
+        manifest = missingVectors,
+        graphics = graphics,
+      })
     end, "construction without hero light vectors fails")
   end)
 end
@@ -474,7 +539,7 @@ function T.rejects_non_four_light_counts()
       local invalid = validManifest()
       invalid.hero.presentation.lights.count = count
       Assert.throws(function()
-        Hero.new({ cacheFs = stubCache(), manifest = invalid })
+        newHero({ assetPreparation = fakePreparationQueue(), cacheFs = stubCache(), manifest = invalid })
       end, "the hero rejects light count " .. count)
     end
   end)
@@ -493,7 +558,12 @@ function T.scene_registers_come_from_the_manifest_materials()
       specular = { r = 7, g = 8, b = 9 },
       emission = { r = 10, g = 11, b = 12 },
     }
-    local renderer = Hero.new({ cacheFs = stubCache(), manifest = manifest, graphics = FakeGraphics({}) })
+    local renderer = newHero({
+      assetPreparation = fakePreparationQueue(),
+      cacheFs = stubCache(),
+      manifest = manifest,
+      graphics = FakeGraphics({}),
+    })
     local record = assert(renderer._sceneRuntime.lighting.records[1], "the scene carries its lighting record")
     Assert.equal(record.diffuseRgb555, 1 + 32 * 2 + 1024 * 3, "diffuse follows the manifest")
     Assert.equal(record.ambientRgb555, 4 + 32 * 5 + 1024 * 6, "ambient follows the manifest")
@@ -503,7 +573,12 @@ function T.scene_registers_come_from_the_manifest_materials()
     local missingMaterials = validManifest()
     missingMaterials.hero.presentation.materials = nil
     Assert.throws(function()
-      Hero.new({ cacheFs = stubCache(), manifest = missingMaterials, graphics = FakeGraphics({}) })
+      newHero({
+        assetPreparation = fakePreparationQueue(),
+        cacheFs = stubCache(),
+        manifest = missingMaterials,
+        graphics = FakeGraphics({}),
+      })
     end, "construction without hero material registers fails")
   end)
 end
@@ -512,7 +587,12 @@ function T.first_draw_realizes_only_the_requested_gender()
   withDoubles(function(rec)
     local Hero = requireHero()
     local manifest = validManifest()
-    local renderer = Hero.new({ cacheFs = stubCache(), manifest = manifest, graphics = FakeGraphics({}) })
+    local renderer = newHero({
+      assetPreparation = fakePreparationQueue(),
+      cacheFs = stubCache(),
+      manifest = manifest,
+      graphics = FakeGraphics({}),
+    })
     renderer:draw("male", heroStatus("items", 0), heroPlacement())
     Assert.equal(#rec.descriptors, 1, "the first draw realizes one gender model")
     Assert.isTrue(rec.descriptors[1] == manifest.hero.model.male, "the male draw realizes the male descriptor")
@@ -529,7 +609,12 @@ function T.semantic_clips_resolve_to_descriptor_clips_and_reject_unknown_state()
   withDoubles(function(rec)
     local Hero = requireHero()
     local manifest = validManifest()
-    local renderer = Hero.new({ cacheFs = stubCache(), manifest = manifest, graphics = FakeGraphics({}) })
+    local renderer = newHero({
+      assetPreparation = fakePreparationQueue(),
+      cacheFs = stubCache(),
+      manifest = manifest,
+      graphics = FakeGraphics({}),
+    })
     renderer:draw("male", heroStatus("balls", 0), heroPlacement())
     local instance = activeInstance(rec)
     local playedIds = {}
@@ -558,7 +643,12 @@ end
 function T.frame_zero_starts_without_extra_advancement()
   withDoubles(function(rec)
     local Hero = requireHero()
-    local renderer = Hero.new({ cacheFs = stubCache(), manifest = validManifest(), graphics = FakeGraphics({}) })
+    local renderer = newHero({
+      assetPreparation = fakePreparationQueue(),
+      cacheFs = stubCache(),
+      manifest = validManifest(),
+      graphics = FakeGraphics({}),
+    })
     renderer:draw("female", heroStatus("medicine", 0), heroPlacement())
     Assert.deepEqual(playerCounts(activeInstance(rec)), { 0, 0, 0 }, "frame zero plays without fast-forward")
     renderer:release()
@@ -568,7 +658,12 @@ end
 function T.frame_advance_catches_up_by_the_exact_delta_and_repeated_draws_hold()
   withDoubles(function(rec)
     local Hero = requireHero()
-    local renderer = Hero.new({ cacheFs = stubCache(), manifest = validManifest(), graphics = FakeGraphics({}) })
+    local renderer = newHero({
+      assetPreparation = fakePreparationQueue(),
+      cacheFs = stubCache(),
+      manifest = validManifest(),
+      graphics = FakeGraphics({}),
+    })
     renderer:draw("male", heroStatus("items", 0), heroPlacement())
     Assert.deepEqual(playerCounts(activeInstance(rec)), { 0, 0, 0 }, "the opening frame holds")
     renderer:draw("male", heroStatus("items", 3), heroPlacement())
@@ -592,7 +687,12 @@ end
 function T.pocket_change_restarts_clips_without_retaining_old_state()
   withDoubles(function(rec)
     local Hero = requireHero()
-    local renderer = Hero.new({ cacheFs = stubCache(), manifest = validManifest(), graphics = FakeGraphics({}) })
+    local renderer = newHero({
+      assetPreparation = fakePreparationQueue(),
+      cacheFs = stubCache(),
+      manifest = validManifest(),
+      graphics = FakeGraphics({}),
+    })
     renderer:draw("male", heroStatus("items", 4), heroPlacement())
     local first = activeInstance(rec)
     Assert.deepEqual(playerCounts(first), { 4, 4, 4 }, "the opening pocket catches up")
@@ -614,7 +714,12 @@ end
 function T.backward_frame_restarts_and_catches_up_instead_of_running_backward()
   withDoubles(function(rec)
     local Hero = requireHero()
-    local renderer = Hero.new({ cacheFs = stubCache(), manifest = validManifest(), graphics = FakeGraphics({}) })
+    local renderer = newHero({
+      assetPreparation = fakePreparationQueue(),
+      cacheFs = stubCache(),
+      manifest = validManifest(),
+      graphics = FakeGraphics({}),
+    })
     renderer:draw("male", heroStatus("items", 5), heroPlacement())
     Assert.deepEqual(playerCounts(activeInstance(rec)), { 5, 5, 5 }, "the opening frame catches up")
     renderer:draw("male", heroStatus("items", 2), heroPlacement())
@@ -628,7 +733,12 @@ end
 function T.draw_leaves_the_presenter_owned_status_record_untouched()
   withDoubles(function(rec)
     local Hero = requireHero()
-    local renderer = Hero.new({ cacheFs = stubCache(), manifest = validManifest(), graphics = FakeGraphics({}) })
+    local renderer = newHero({
+      assetPreparation = fakePreparationQueue(),
+      cacheFs = stubCache(),
+      manifest = validManifest(),
+      graphics = FakeGraphics({}),
+    })
     local status = heroStatus("tmhm", 2)
     renderer:draw("male", status, heroPlacement())
     renderer:draw("male", status, heroPlacement())
@@ -642,7 +752,12 @@ end
 function T.realization_failure_unwinds_acquired_resources_exactly_once()
   withDoubles(function(rec)
     local Hero = requireHero()
-    local renderer = Hero.new({ cacheFs = stubCache(), manifest = validManifest(), graphics = FakeGraphics({}) })
+    local renderer = newHero({
+      assetPreparation = fakePreparationQueue(),
+      cacheFs = stubCache(),
+      manifest = validManifest(),
+      graphics = FakeGraphics({}),
+    })
     rec.failMesh = true
     Assert.throws(function()
       renderer:draw("male", heroStatus("items", 0), heroPlacement())
@@ -672,7 +787,8 @@ end
 function T.target_creation_failure_leaves_realization_teardown_safe()
   withDoubles(function(rec)
     local Hero = requireHero()
-    local renderer = Hero.new({
+    local renderer = newHero({
+      assetPreparation = fakePreparationQueue(),
       cacheFs = stubCache(),
       manifest = validManifest(),
       graphics = FakeGraphics({ failOnCanvasCall = 1 }),
@@ -695,7 +811,12 @@ end
 function T.repeated_release_stays_a_safe_no_op()
   withDoubles(function(rec)
     local Hero = requireHero()
-    local renderer = Hero.new({ cacheFs = stubCache(), manifest = validManifest(), graphics = FakeGraphics({}) })
+    local renderer = newHero({
+      assetPreparation = fakePreparationQueue(),
+      cacheFs = stubCache(),
+      manifest = validManifest(),
+      graphics = FakeGraphics({}),
+    })
     renderer:draw("male", heroStatus("items", 0), heroPlacement())
     renderer:release()
     local releases = 0
@@ -736,7 +857,12 @@ function T.renders_through_a_reused_private_canonical_target()
       color = { 0.2, 0.3, 0.4, 0.5 },
       scissor = { 3, 4, 50, 60 },
     })
-    local renderer = Hero.new({ cacheFs = stubCache(), manifest = validManifest(), graphics = graphics })
+    local renderer = newHero({
+      assetPreparation = fakePreparationQueue(),
+      cacheFs = stubCache(),
+      manifest = validManifest(),
+      graphics = graphics,
+    })
     local placement = {
       frame = { x = 12, y = 20, width = 512, height = 384 },
       scale = 2,
@@ -789,7 +915,12 @@ end
 function T.framing_only_change_moves_the_view_and_base_height()
   withDoubles(function()
     local Hero = requireHero()
-    local renderer = Hero.new({ cacheFs = stubCache(), manifest = validManifest(), graphics = FakeGraphics({}) })
+    local renderer = newHero({
+      assetPreparation = fakePreparationQueue(),
+      cacheFs = stubCache(),
+      manifest = validManifest(),
+      graphics = FakeGraphics({}),
+    })
     local placement = heroPlacement()
     local firstFraming = { angleXDegrees = 328.4, angleYDegrees = 28.3, distance = 339.9, modelY = -45 }
     local secondFraming = { angleXDegrees = 10, angleYDegrees = 350, distance = 200, modelY = 5 }
@@ -835,7 +966,7 @@ function T.scene_edge_colors_come_from_the_generated_records()
   withDoubles(function()
     local Hero = requireHero()
     local manifest = validManifest()
-    manifest.schema = "g4-bag-assets-v20"
+    manifest.schema = "g4-bag-assets-v21"
     manifest.hero.presentation.edgeColors = {
       { r = 10, g = 10, b = 10 },
       { r = 15, g = 9, b = 4 },
@@ -846,7 +977,12 @@ function T.scene_edge_colors_come_from_the_generated_records()
       { r = 0, g = 0, b = 0 },
       { r = 0, g = 0, b = 0 },
     }
-    local renderer = Hero.new({ cacheFs = stubCache(), manifest = manifest, graphics = FakeGraphics({}) })
+    local renderer = newHero({
+      assetPreparation = fakePreparationQueue(),
+      cacheFs = stubCache(),
+      manifest = manifest,
+      graphics = FakeGraphics({}),
+    })
     local edgeColors = assert(renderer._sceneRuntime.edgeColors, "the scene carries its edge table")
     local records = assert(manifest.hero.presentation.edgeColors, "the manifest carries its edge records")
     for index = 0, 7 do
@@ -860,11 +996,240 @@ function T.scene_edge_colors_come_from_the_generated_records()
     Assert.isNil(edgeColors[8], "the edge table carries no ninth entry")
     renderer:release()
     local missing = validManifest()
-    missing.schema = "g4-bag-assets-v20"
+    missing.schema = "g4-bag-assets-v21"
     missing.hero.presentation.edgeColors = nil
     Assert.throws(function()
-      Hero.new({ cacheFs = stubCache(), manifest = missing, graphics = FakeGraphics({}) })
+      newHero({
+        assetPreparation = fakePreparationQueue(),
+        cacheFs = stubCache(),
+        manifest = missing,
+        graphics = FakeGraphics({}),
+      })
     end, "construction without generated edge colors fails instead of rendering unlit edges")
+  end)
+end
+
+-- The bag's update phase stages the hero through the presentation worker: the
+-- first prepared frame reports not-ready while the worker is busy, no model
+-- bank decodes and no mesh uploads happen yet, and the model is resident (and
+-- drawable) once the worker answers.
+function T.staged_preparation_realizes_the_hero_before_the_first_draw()
+  withDoubles(function(rec)
+    local Hero = requireHero()
+    local queue = FakePreparationQueue.new({ pending = true })
+    local renderer = newHero({
+      assetPreparation = queue,
+      cacheFs = stubCache(),
+      manifest = validManifest(),
+      graphics = FakeGraphics({}),
+    })
+    Assert.isFalse(renderer:prepare("male", 1), "a pending worker keeps the hero unprepared")
+    Assert.isFalse(renderer:isReady("male"), "nothing is drawable while the worker is pending")
+    Assert.equal(#rec.meshRequests, 0, "the pending stage requests no upload work")
+    Assert.equal(#rec.instances, 0, "the pending stage publishes no model instance")
+
+    queue.pending = false
+    local ready = false
+    for _ = 1, 20 do
+      if renderer:prepare("male", 1) then
+        ready = true
+        break
+      end
+    end
+    Assert.isTrue(ready, "the staged realization completes once the worker answers")
+    Assert.isTrue(renderer:isReady("male"), "the realized gender reports drawable")
+    Assert.equal(#queue.requests, 1, "one prepared bank request serves the hero model")
+    Assert.equal(queue.requests[1].kind, "g4gx", "the hero geometry arrives as a model bank")
+    Assert.isTrue(#rec.meshRequests >= 1, "the realized stage uploads the hero mesh")
+
+    renderer:draw("male", heroStatus("items", 0), heroPlacement())
+    Assert.equal(#rec.draws, 1, "the staged realization draws its canonical model once")
+    renderer:release()
+  end)
+end
+
+-- Advance a staged hero realization until it suspends on the supplied ticket
+-- source, whose request log is empty until the build reaches that stage.
+local function advanceToTicket(renderer, requests)
+  for _ = 1, 8 do
+    if #requests > 0 then
+      return
+    end
+    renderer:prepare("male", 1)
+  end
+  Assert.isTrue(#requests > 0, "the staged hero reaches its pending ticket")
+end
+
+-- One hero material sampling a real texture reference, so a staged
+-- realization borrows through the session image owner.
+local function texturedManifest()
+  local manifest = validManifest()
+  manifest.hero.model.male = heroDescriptor("male")
+  manifest.hero.model.male.materials = {
+    { id = 0, name = "hero", texture = "assets/generated/bag/hero.g4im", wrap = { x = "clamp", y = "clamp" } },
+  }
+  return manifest
+end
+
+-- One staged hero suspended on a published ticket of `source`, then left
+-- through `exitPath`. Both exits own the same obligation: the abandoned build
+-- drops the interest it was suspended on exactly once at that ticket's owner,
+-- so its packet stops being charged to the session, a late worker reply
+-- publishes nothing, and the realized mesh is disposed once.
+---@param source string "geometry" (preparation queue) or "image" (shared owner)
+---@param exitPath string "release" or "failure"
+local function assertPendingTicketDroppedOnExit(source, exitPath)
+  withDoubles(function(rec)
+    local Hero = requireHero()
+    local owner = nil
+    local queue
+    if source == "image" then
+      queue = fakePreparationQueue()
+      owner = ControllableImageOwner.new()
+    else
+      queue = FakePreparationQueue.new({ deferred = true, payloadBytes = 2048 })
+    end
+    local renderer = newHero({
+      assetPreparation = queue,
+      cacheFs = stubCache(),
+      manifest = owner ~= nil and texturedManifest() or validManifest(),
+      graphics = FakeGraphics({}),
+      imageAssets = owner,
+    })
+    local tickets = owner ~= nil and owner.requests or queue.requests
+    advanceToTicket(renderer, tickets)
+    Assert.equal(#tickets, 1, "the staged hero suspends on one " .. source .. " ticket")
+    local ticket = tickets[1].token
+    local ticketOwner = owner ~= nil and owner or queue
+    Assert.isTrue(ticketOwner:publish(ticket), "the worker publishes the pending " .. source)
+    Assert.equal(ticketOwner.readyBytes, 2048, "the published payload is charged to the ready budget")
+
+    if exitPath == "release" then
+      renderer:release()
+      renderer:release()
+    else
+      if owner ~= nil then
+        owner:failNow("injected shared image failure")
+      else
+        queue:failPoll("preparation queue reply is malformed")
+      end
+      local ok, err = pcall(renderer.prepare, renderer, "male", 1)
+      Assert.isFalse(ok, "a " .. source .. " fault fails the staged realization")
+      local cause = owner ~= nil and "injected shared image failure" or "preparation queue reply"
+      Assert.isTrue(
+        tostring(err):find(cause, 1, true) ~= nil,
+        "the " .. source .. " cause propagates instead of a cancellation error"
+      )
+      renderer:release()
+    end
+
+    local label = exitPath .. " on a pending " .. source .. " ticket"
+    Assert.equal(#ticketOwner.cancelCalls, 1, label .. " cancels that ticket exactly once")
+    Assert.equal(ticketOwner.cancelCalls[1], ticket, label .. " cancels the ticket it was suspended on")
+    Assert.equal(ticketOwner.readyBytes, 0, label .. " leaves no payload charged")
+    Assert.isFalse(ticketOwner:publish(ticket), label .. " discards a late worker reply")
+    if owner ~= nil then
+      Assert.equal(owner:outstandingLeases(), 0, label .. " takes no lease for the dropped ticket")
+    end
+    Assert.isFalse(renderer:isReady("male"), label .. " publishes no resident model")
+    Assert.equal(rec.pools[1].releaseCount, 1, label .. " disposes its pool exactly once")
+  end)
+end
+
+-- The explicit blocking draw entry waits for a cold hero texture by sleeping
+-- for the session image owner instead of polling it: the hero realizes once the
+-- worker replies, within a bounded number of polls.
+function T.blocking_draw_waits_for_a_cold_texture_without_hot_polling()
+  withDoubles(function(rec)
+    local Hero = requireHero()
+    local owner = ControllableImageOwner.new()
+    local renderer = newHero({
+      assetPreparation = fakePreparationQueue(),
+      cacheFs = stubCache(),
+      manifest = texturedManifest(),
+      graphics = FakeGraphics({}),
+      imageAssets = owner,
+    })
+    local probe = SynchronousWaitProbe.new(owner, { publishAfterSleeps = 2 })
+    probe:install()
+    local ok, failure = pcall(renderer.draw, renderer, "male", heroStatus("items", 0), heroPlacement())
+    probe:restore()
+    Assert.isTrue(ok, "the blocking hero draw completes: " .. tostring(failure))
+    Assert.isTrue(probe.sleeps >= 1, "the blocking wait handed the CPU to the worker instead of polling it")
+    Assert.isTrue(renderer:isReady("male"), "the completed draw leaves the hero realized")
+    Assert.equal(#rec.draws, 1, "the realized hero draws its canonical model once")
+    renderer:release()
+    Assert.equal(owner:outstandingLeases(), 0, "releasing the renderer returns every borrowed lease")
+  end)
+end
+
+-- A staged hero abandoned while its preparation ticket is still owed drops that
+-- interest on release, whichever owner the ticket belongs to.
+function T.release_drops_the_pending_preparation_and_shared_image_tickets_once()
+  assertPendingTicketDroppedOnExit("geometry", "release")
+  assertPendingTicketDroppedOnExit("image", "release")
+end
+
+-- A staged hero that fails while its preparation ticket is still owed drops
+-- that interest without masking the cause, whichever owner the ticket belongs
+-- to.
+function T.failure_drops_the_pending_preparation_and_shared_image_tickets_once()
+  assertPendingTicketDroppedOnExit("geometry", "failure")
+  assertPendingTicketDroppedOnExit("image", "failure")
+end
+
+-- A native texture bank selection keys a hero material borrow exactly like a
+-- PNG path does: the shared owner receives the reference itself, materials
+-- sharing one identity and wrap share one borrow, and the blocking draw entry
+-- realizes through the same key. Concatenating the reference as if it were a
+-- path is the failure this covers.
+function T.native_texture_references_borrow_through_the_shared_owner()
+  withDoubles(function(rec)
+    local Hero = requireHero()
+    local sharedTexture = {
+      file = "assets/generated/bag/hero-bank.g4tx",
+      textureName = "hero",
+      paletteName = "hero-pack",
+    }
+    local manifest = validManifest()
+    manifest.hero.model.male = heroDescriptor("male")
+    manifest.hero.model.male.materials = {
+      { id = 0, name = "hero", texture = sharedTexture, wrap = { x = "clamp", y = "clamp" } },
+      { id = 1, name = "hero-again", texture = sharedTexture, wrap = { x = "clamp", y = "clamp" } },
+    }
+    local requests, acquired, released = {}, {}, {}
+    local owner = {
+      request = function(_, path, sampler, priority)
+        requests[#requests + 1] = { path = path, wrapX = sampler.wrapX, priority = priority }
+        return #requests
+      end,
+      poll = function(_, _)
+        return "ready"
+      end,
+      acquire = function(_, token)
+        local lease = { image = { token = token }, palette = nil, kind = "rgba8" }
+        acquired[#acquired + 1] = lease
+        return lease
+      end,
+      release = function(_, lease)
+        released[#released + 1] = lease
+      end,
+      cancel = function(_, _) end,
+    }
+    local renderer = newHero({
+      assetPreparation = fakePreparationQueue(),
+      cacheFs = stubCache(),
+      manifest = manifest,
+      graphics = FakeGraphics({}),
+      imageAssets = owner,
+    })
+    renderer:draw("male", heroStatus("items", 0), heroPlacement())
+    Assert.equal(#requests, 1, "two materials sharing one native texture borrow it once")
+    Assert.equal(requests[1].path, sharedTexture, "the shared owner receives the reference itself")
+    Assert.equal(requests[1].wrapX, "clamp", "the borrow carries the resolved sampler wrap")
+    Assert.equal(#acquired, 1, "one lease backs the shared handle")
+    renderer:release()
+    Assert.equal(#released, 1, "release returns the one borrowed lease")
   end)
 end
 

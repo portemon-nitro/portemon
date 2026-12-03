@@ -8,6 +8,7 @@
 local Assert = require("tests.support.Assert")
 local Errors = require("libs.errors.src.Errors")
 local GameStats = require("libs.hgss.src.mons.GameStats")
+local GameStatsSave = require("libs.hgss.src.save.GameStatsSave")
 
 local T = {}
 
@@ -200,24 +201,36 @@ function T.score_accumulates_per_registration_and_caps_at_the_retail_ceiling()
   local points = GameStats.SCORE_POINTS[GameStats.SCORE_EVENT_REGISTER_SPECIES_CAUGHT]
   Assert.equal(owner:score(), points * 2, "each fresh registration awards its register points")
   local nearCap = GameStats.restore({
-    schema = "hgss-stats-v2",
-    stateVersion = 2,
+    schema = GameStatsSave.SCHEMA,
+    stateVersion = GameStatsSave.STATE_VERSION,
     uniqueCaught = { "EEVEE" },
     uniqueTotal = 1,
     score = GameStats.SCORE_CAP - 10,
     mailWritten = 0,
+    stepsBiked = 0,
+    leagueWins = 0,
+    daycareDeposits = 0,
+    eggsHatched = 0,
+    battlePointsReceived = 0,
+    battlePointsSpent = 0,
   }, refs())
   local clamped = nearCap:prepareChanges({ observations = registerObservations("CHIKORITA") })
   Assert.isTrue(clamped.changed, "a registration below the ceiling still reports a change")
   clamped.publish()
   Assert.equal(nearCap:score(), GameStats.SCORE_CAP, "the total never exceeds the retail ceiling")
   local capped = GameStats.restore({
-    schema = "hgss-stats-v2",
-    stateVersion = 2,
+    schema = GameStatsSave.SCHEMA,
+    stateVersion = GameStatsSave.STATE_VERSION,
     uniqueCaught = {},
     uniqueTotal = 0,
     score = GameStats.SCORE_CAP,
     mailWritten = 0,
+    stepsBiked = 0,
+    leagueWins = 0,
+    daycareDeposits = 0,
+    eggsHatched = 0,
+    battlePointsReceived = 0,
+    battlePointsSpent = 0,
   }, refs())
   local revision = capped:revision()
   local held = capped:prepareChanges({ observations = { scoreObservation("CHIKORITA") } })
@@ -230,12 +243,18 @@ end
 
 function T.restore_rebuilds_from_a_bucket_and_missing_starts_empty()
   local restored = GameStats.restore({
-    schema = "hgss-stats-v2",
-    stateVersion = 2,
+    schema = GameStatsSave.SCHEMA,
+    stateVersion = GameStatsSave.STATE_VERSION,
     uniqueCaught = { "TOTODILE", "CHIKORITA" },
     uniqueTotal = 5,
     score = 40,
     mailWritten = 9,
+    stepsBiked = 0,
+    leagueWins = 0,
+    daycareDeposits = 0,
+    eggsHatched = 0,
+    battlePointsReceived = 0,
+    battlePointsSpent = 0,
   }, refs())
   Assert.isTrue(restored:isCounted("CHIKORITA"), "every saved registration survives restore")
   Assert.isTrue(restored:isCounted("TOTODILE"), "every saved registration survives restore")
@@ -249,14 +268,46 @@ function T.restore_rebuilds_from_a_bucket_and_missing_starts_empty()
   Assert.equal(missing:score(), 0, "a missing bucket scores nothing")
   Assert.equal(missing:mailWrittenCount(), 0, "a missing bucket counts no written Mail")
   local bucket = restored:bucket()
-  Assert.equal(bucket.schema, "hgss-stats-v2", "the bucket publishes the current schema")
-  Assert.equal(bucket.stateVersion, 2, "the bucket publishes the current state version")
+  Assert.equal(bucket.schema, GameStatsSave.SCHEMA, "the bucket publishes the current schema")
+  Assert.equal(bucket.stateVersion, GameStatsSave.STATE_VERSION, "the bucket publishes the current state version")
   Assert.deepEqual(bucket.uniqueCaught, { "CHIKORITA", "TOTODILE" }, "the bucket sorts its registrations")
   Assert.equal(bucket.uniqueTotal, 5, "the bucket carries the blind total")
   Assert.equal(bucket.score, 40, "the bucket carries the live score")
   Assert.equal(bucket.mailWritten, 9, "the bucket carries the written-Mail total")
+  Assert.equal(bucket.stepsBiked, 0, "the bucket carries the steps-biked total")
   bucket.uniqueCaught[1] = "EEVEE"
   Assert.isFalse(restored:isCounted("EEVEE"), "the canonical bucket never aliases live state")
+end
+
+-- Every step taken on the Bicycle counts once (PlayerAvatar_CountStep),
+-- saturating at the source's extra-wide stat ceiling.
+function T.biked_steps_count_once_each_up_to_the_retail_ceiling()
+  local owner = newOwner()
+  local revision = owner:revision()
+  owner:countBikedStep()
+  owner:countBikedStep()
+  Assert.equal(owner:stepsBikedCount(), 2, "each biked step counts once")
+  Assert.equal(owner:revision(), revision + 2, "each counted step publishes")
+  Assert.equal(owner:bucket().stepsBiked, 2, "the bucket carries the count")
+  Assert.equal(owner:score(), 0, "biking scores nothing")
+  local capped = GameStats.restore({
+    schema = GameStatsSave.SCHEMA,
+    stateVersion = GameStatsSave.STATE_VERSION,
+    uniqueCaught = {},
+    uniqueTotal = 0,
+    score = 0,
+    mailWritten = 0,
+    leagueWins = 0,
+    daycareDeposits = 0,
+    eggsHatched = 0,
+    stepsBiked = GameStats.STEPS_BIKED_CAP,
+    battlePointsReceived = 0,
+    battlePointsSpent = 0,
+  }, refs())
+  local cappedRevision = capped:revision()
+  capped:countBikedStep()
+  Assert.equal(capped:stepsBikedCount(), GameStats.STEPS_BIKED_CAP, "the count never exceeds its ceiling")
+  Assert.equal(capped:revision(), cappedRevision, "a capped step publishes nothing")
 end
 
 function T.written_mail_counts_once_with_its_score_and_no_species_freshness()
@@ -272,23 +323,35 @@ end
 
 function T.written_mail_caps_at_its_retail_ceiling_without_resetting_score()
   local owner = GameStats.restore({
-    schema = "hgss-stats-v2",
-    stateVersion = 2,
+    schema = GameStatsSave.SCHEMA,
+    stateVersion = GameStatsSave.STATE_VERSION,
     uniqueCaught = {},
     uniqueTotal = 0,
     score = GameStats.SCORE_CAP - 3,
     mailWritten = 999998,
+    stepsBiked = 0,
+    leagueWins = 0,
+    daycareDeposits = 0,
+    eggsHatched = 0,
+    battlePointsReceived = 0,
+    battlePointsSpent = 0,
   }, refs())
   owner:prepareChanges({ observations = { { kind = "mail_written" } } }):publish()
   Assert.equal(owner:mailWrittenCount(), 999999, "writes stop at the retail count ceiling")
   Assert.equal(owner:score(), GameStats.SCORE_CAP - 2, "the capped write still scores once")
   local capped = GameStats.restore({
-    schema = "hgss-stats-v2",
-    stateVersion = 2,
+    schema = GameStatsSave.SCHEMA,
+    stateVersion = GameStatsSave.STATE_VERSION,
     uniqueCaught = {},
     uniqueTotal = 0,
     score = GameStats.SCORE_CAP,
     mailWritten = 999999,
+    stepsBiked = 0,
+    leagueWins = 0,
+    daycareDeposits = 0,
+    eggsHatched = 0,
+    battlePointsReceived = 0,
+    battlePointsSpent = 0,
   }, refs())
   local revision = capped:revision()
   local held = capped:prepareChanges({ observations = registerObservations("CHIKORITA") })
@@ -387,24 +450,36 @@ end
 
 function T.script_score_event_saturates_at_the_retail_ceiling()
   local nearCap = GameStats.restore({
-    schema = "hgss-stats-v2",
-    stateVersion = 2,
+    schema = GameStatsSave.SCHEMA,
+    stateVersion = GameStatsSave.STATE_VERSION,
     uniqueCaught = {},
     uniqueTotal = 0,
     score = GameStats.SCORE_CAP - 5,
     mailWritten = 0,
+    stepsBiked = 0,
+    leagueWins = 0,
+    daycareDeposits = 0,
+    eggsHatched = 0,
+    battlePointsReceived = 0,
+    battlePointsSpent = 0,
   }, refs())
   local revision = nearCap:revision()
   nearCap:awardScriptScoreEvent(21)
   Assert.equal(nearCap:score(), GameStats.SCORE_CAP, "the total never exceeds the retail ceiling")
   Assert.equal(nearCap:revision(), revision + 1, "a bounded award still publishes its change")
   local capped = GameStats.restore({
-    schema = "hgss-stats-v2",
-    stateVersion = 2,
+    schema = GameStatsSave.SCHEMA,
+    stateVersion = GameStatsSave.STATE_VERSION,
     uniqueCaught = {},
     uniqueTotal = 0,
     score = GameStats.SCORE_CAP,
     mailWritten = 0,
+    stepsBiked = 0,
+    leagueWins = 0,
+    daycareDeposits = 0,
+    eggsHatched = 0,
+    battlePointsReceived = 0,
+    battlePointsSpent = 0,
   }, refs())
   revision = capped:revision()
   capped:awardScriptScoreEvent(21)
@@ -425,6 +500,168 @@ function T.script_score_event_never_revives_a_stale_candidate()
   end, "a candidate staged before the award is stale")
   Assert.equal(owner:score(), 21, "the stale candidate never rewinds the awarded score")
   Assert.equal(owner:revision(), revision + 1, "the stale publication moves no revision")
+end
+
+function T.league_win_counts_once_per_clear_and_caps_at_the_source_ceiling()
+  local owner = newOwner()
+  Assert.equal(owner:leagueWins(), 0, "a fresh owner records no League win")
+  owner:awardLeagueWin()
+  Assert.equal(owner:leagueWins(), 1, "one award records one League win")
+  Assert.equal(owner:score(), 0, "the League-win statistic earns no score")
+  Assert.isFalse(owner:isCounted("CHIKORITA"), "the League-win statistic marks no species")
+  local revision = owner:revision()
+  owner:awardLeagueWin()
+  Assert.equal(owner:leagueWins(), 2, "every completed clear records one win")
+  Assert.equal(owner:revision(), revision + 1, "each award publishes one change")
+  local capped = GameStats.restore({
+    schema = GameStatsSave.SCHEMA,
+    stateVersion = GameStatsSave.STATE_VERSION,
+    uniqueCaught = {},
+    uniqueTotal = 0,
+    score = 0,
+    mailWritten = 0,
+    stepsBiked = 0,
+    leagueWins = GameStats.LEAGUE_WINS_CAP,
+    daycareDeposits = 0,
+    eggsHatched = 0,
+    battlePointsReceived = 0,
+    battlePointsSpent = 0,
+  }, refs())
+  Assert.equal(capped:leagueWins(), GameStats.LEAGUE_WINS_CAP, "the saved total restores")
+  local cappedRevision = capped:revision()
+  capped:awardLeagueWin()
+  Assert.equal(capped:leagueWins(), GameStats.LEAGUE_WINS_CAP, "the total never exceeds the source ceiling")
+  Assert.equal(capped:revision(), cappedRevision, "an award at the ceiling publishes nothing")
+  Assert.equal(capped:bucket().leagueWins, GameStats.LEAGUE_WINS_CAP, "the bucket carries the capped total")
+end
+
+-- The Day Care deposit statistic joins the revisioned preparation: one
+-- completed deposit adds one under the shared u16 ceiling, marks no species,
+-- awards no score, and survives the bucket round trip. The hatch counter has no
+-- producer yet, so it stays at zero and round-trips unchanged.
+function T.daycare_deposits_count_once_without_scoring()
+  local owner = newOwner()
+  local revision = owner:revision()
+  local prepared = owner:prepareChanges({ observations = { { kind = "daycare_deposit" } } })
+  Assert.isTrue(prepared.changed)
+  Assert.isTrue(prepared.isCurrent())
+  Assert.equal(owner:daycareDeposits(), 0, "staging never mutates live counters")
+  prepared.publish()
+  Assert.equal(owner:daycareDeposits(), 1)
+  Assert.equal(owner:score(), 0, "a deposit awards no score")
+  Assert.equal(owner:uniqueCount(), 0, "a deposit registers no species")
+  Assert.equal(owner:revision(), revision + 1)
+  Assert.isFalse(prepared.isCurrent())
+  Assert.throws(function()
+    prepared.publish()
+  end, "a repeated publication is a programming error")
+  Assert.equal(owner:daycareDeposits(), 1, "a duplicate publish never counts twice")
+
+  local bucket = owner:bucket()
+  Assert.equal(bucket.daycareDeposits, 1)
+  Assert.equal(bucket.eggsHatched, 0, "the hatch counter has no producer in this slice")
+  local restored = GameStats.restore(bucket, refs())
+  Assert.equal(restored:daycareDeposits(), 1, "the deposit total round-trips")
+  Assert.deepEqual(restored:bucket(), bucket, "the rest of the bucket round-trips unchanged")
+end
+
+function T.daycare_deposits_saturate_at_the_statistic_ceiling()
+  local owner = newOwner()
+  local observations = {}
+  for index = 1, 40 do
+    observations[index] = { kind = "daycare_deposit" }
+  end
+  for _ = 1, 300 do
+    owner:prepareChanges({ observations = observations }):publish()
+  end
+  Assert.equal(owner:daycareDeposits(), GameStats.DAYCARE_DEPOSITS_CAP, "the u16 ceiling holds")
+end
+
+function T.daycare_deposit_observations_carry_no_payload()
+  local owner = newOwner()
+  Assert.throws(function()
+    owner:prepareChanges({
+      observations = { { kind = "daycare_deposit", species = "CHIKORITA" } },
+    })
+  end, "a deposit observation carries no payload")
+end
+
+-- The Battle Point statistics record the amount the source command asked
+-- for, not the balance the wallet could apply: ScrCmd_GiveBattlePoints and
+-- ScrCmd_TakeBattlePoints add their own operand to GAME_STAT_BATTLE_POINTS_
+-- RECEIVED/SPENT before FrontierData_BattlePointAction saturates or floors the
+-- wallet (src/scrcmd_9.c). Both counters are extra-wide source statistics, so
+-- they cap at 999999999 rather than the u16 GAME_STAT_MAX, and they earn no
+-- score and mark no species.
+function T.battle_point_statistics_record_the_requested_amounts()
+  local owner = newOwner()
+  local revision = owner:revision()
+  local prepared = owner:prepareChanges({
+    observations = { { kind = "battle_points_received", amount = 48 } },
+  })
+  Assert.isTrue(prepared.changed, "a received amount changes the counter")
+  Assert.equal(owner:battlePointsReceived(), 0, "staging never mutates live counters")
+  prepared.publish()
+  Assert.equal(owner:battlePointsReceived(), 48, "the requested amount is recorded")
+  Assert.equal(owner:battlePointsSpent(), 0, "the other counter stays untouched")
+  Assert.equal(owner:score(), 0, "a point transaction awards no score")
+  Assert.equal(owner:uniqueCount(), 0, "a point transaction registers no species")
+  Assert.equal(owner:revision(), revision + 1)
+
+  owner:prepareChanges({ observations = { { kind = "battle_points_spent", amount = 32 } } }):publish()
+  Assert.equal(owner:battlePointsSpent(), 32, "the spent amount is recorded separately")
+  Assert.equal(owner:battlePointsReceived(), 48, "the received total is unaffected")
+
+  -- A zero amount is a valid source operand that changes nothing, so it stages
+  -- no change at all.
+  local unchanged = owner:prepareChanges({
+    observations = { { kind = "battle_points_spent", amount = 0 } },
+  })
+  Assert.isFalse(unchanged.changed, "a zero amount reports no change")
+
+  local bucket = owner:bucket()
+  Assert.equal(bucket.battlePointsReceived, 48, "the bucket carries the received total")
+  Assert.equal(bucket.battlePointsSpent, 32, "the bucket carries the spent total")
+  local restored = GameStats.restore(bucket, refs())
+  Assert.equal(restored:battlePointsReceived(), 48, "the received total round-trips")
+  Assert.equal(restored:battlePointsSpent(), 32, "the spent total round-trips")
+  Assert.deepEqual(restored:bucket(), bucket, "the rest of the bucket round-trips unchanged")
+end
+
+function T.battle_point_statistics_saturate_at_the_extra_wide_ceiling()
+  local owner = GameStats.restore({
+    schema = "hgss-stats-v6",
+    stateVersion = 6,
+    uniqueCaught = {},
+    uniqueTotal = 0,
+    score = 0,
+    mailWritten = 0,
+    stepsBiked = 0,
+    leagueWins = 0,
+    daycareDeposits = 0,
+    eggsHatched = 0,
+    battlePointsReceived = GameStats.BATTLE_POINTS_CAP - 10,
+    battlePointsSpent = GameStats.BATTLE_POINTS_CAP - 1,
+  }, refs())
+  owner:prepareChanges({ observations = { { kind = "battle_points_received", amount = 48 } } }):publish()
+  Assert.equal(owner:battlePointsReceived(), GameStats.BATTLE_POINTS_CAP, "the extra-wide ceiling holds")
+  owner:prepareChanges({ observations = { { kind = "battle_points_spent", amount = 64 } } }):publish()
+  Assert.equal(owner:battlePointsSpent(), GameStats.BATTLE_POINTS_CAP, "the spent counter caps too")
+end
+
+function T.battle_point_observations_validate_their_requested_amount()
+  local owner = newOwner()
+  for _, amount in ipairs({ -1, 1.5, "32", 65536, nil }) do
+    assertInvalid(function()
+      owner:prepareChanges({ observations = { { kind = "battle_points_received", amount = amount } } })
+    end, "a requested amount must be a source u16 operand: " .. tostring(amount))
+  end
+  assertInvalid(function()
+    owner:prepareChanges({
+      observations = { { kind = "battle_points_spent", amount = 32, species = "CHIKORITA" } },
+    })
+  end, "a point observation carries no species")
+  Assert.equal(owner:battlePointsSpent(), 0, "a refused observation leaves the counter untouched")
 end
 
 return { tests = T }

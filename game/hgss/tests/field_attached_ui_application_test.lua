@@ -112,6 +112,14 @@ local function idlePlayer()
     takeCommittedTerrainSteps = function()
       return nil
     end,
+    takeInputMovementStart = function()
+      return nil
+    end,
+    playOutWallBump = function() end,
+    isForcedMoving = function()
+      return false
+    end,
+    stopAndFace = function() end,
     collisionCandidatesInto = function(self, out)
       out[1] = { fieldX = self.fieldX, fieldZ = self.fieldZ, surfaceId = self.surfaceId }
       out[2] = nil
@@ -260,7 +268,8 @@ local function modalSession(overrides)
         return nil
       end,
     },
-    eventState = { getVar = function() end },
+    eventState = { getVar = function() end, setFlag = function() end },
+    fishingHost = { updateFixed = function() end, notice = function() end },
     fieldEntranceIndicator = { updateFixed = function() end },
   }
   for key, value in pairs(overrides or {}) do

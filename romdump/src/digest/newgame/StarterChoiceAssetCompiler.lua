@@ -22,10 +22,9 @@ local MapAssetCache = require("libs.assets.src.MapAssetCache")
 local MapUnits = require("romdump.src.digest.map.MapUnits")
 local DynamicModelCompiler = require("romdump.src.digest.model.DynamicModelCompiler")
 local MapPropAnimCompiler = require("romdump.src.digest.model.MapPropAnimCompiler")
-local MeshWriter = require("libs.assets.src.model.MeshWriter")
 local ModelAsset = require("libs.assets.src.model.ModelAsset")
 local ModelAssetCompiler = require("romdump.src.digest.model.ModelAssetCompiler")
-local PngWriter = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local Lz10 = require("romdump.src.digest.Lz10")
 local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
 local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
@@ -592,7 +591,6 @@ local function _compile(romFs)
     modelArchive = MAIN_ARCHIVE,
     modelMemberId = MODEL_MEMBERS.tabletop,
     modelName = tabletopModel.models[1].name,
-    finalizeMeshes = true,
   })
   for _, entry in ipairs(tabletopCompiled.unresolved) do
     sourceError("starter-choice tabletop texture binding has no source texture: " .. tostring(entry.name), {
@@ -617,7 +615,6 @@ local function _compile(romFs)
       modelArchive = MAIN_ARCHIVE,
       modelMemberId = memberId,
       modelName = model.name,
-      finalizeMeshes = true,
     }, memberId, textures, meshes)
     for _, entry in ipairs(unresolved) do
       unresolvedMaterials[#unresolvedMaterials + 1] = entry
@@ -637,11 +634,11 @@ local function _compile(romFs)
     readMember(main, MAIN_ARCHIVE, CHOOSER_WINDOW_PALETTE_MEMBER, "chooser-text-palette", dependencies)
   local textColors = compileChooserTextColors(paletteBytes)
   local infoBase = compileBackground(main, INFO_BG_BASE, "background:info-base", dependencies)
-  local infoBasePath = StarterChoiceAssetCache.assetDir() .. "/info-base.png"
+  local infoBasePath = StarterChoiceAssetCache.assetDir() .. "/info-base.g4im"
   local infoOverlay = compileBackground(main, INFO_BG_OVERLAY, "background:info-overlay", dependencies)
-  local infoOverlayPath = StarterChoiceAssetCache.assetDir() .. "/info-overlay.png"
+  local infoOverlayPath = StarterChoiceAssetCache.assetDir() .. "/info-overlay.g4im"
   local machineBackground = compileBackground(main, MACHINE_BG, "background:machine", dependencies)
-  local machineBackgroundPath = StarterChoiceAssetCache.assetDir() .. "/machine-background.png"
+  local machineBackgroundPath = StarterChoiceAssetCache.assetDir() .. "/machine-background.g4im"
   local manifest = {
     schema = StarterChoiceAssetCache.SCHEMA,
     reference = { width = 256, height = 192 },
@@ -761,20 +758,16 @@ local function _compile(romFs)
   }
 
   local assets = {}
-  for sha1, batch in pairs(meshes) do
-    if type(batch) ~= "table" or type(batch.getSize) == "function" then
-      assets[MapAssetCache.geometryPath(sha1)] = batch
-    else
-      assets[MapAssetCache.geometryPath(sha1)] = MeshWriter.encode(batch)
-    end
+  for key, meshBytes in pairs(meshes) do
+    assets[MapAssetCache.modelBankPath(key)] = meshBytes
   end
-  for sha1, tex in pairs(textures) do
-    assets[MapAssetCache.texturePath(sha1)] = assert(tex.data, "compiled texture is missing finalized PNG Data")
+  for key, bytes in pairs(textures) do
+    assets[MapAssetCache.textureBankPath(key)] = assert(bytes, "compiled texture bank is missing its bytes")
   end
-  assets[infoBasePath] = PngWriter.encode(infoBase.width, infoBase.height, infoBase.rgba)
-  assets[infoOverlayPath] = PngWriter.encode(infoOverlay.width, infoOverlay.height, infoOverlay.rgba)
+  assets[infoBasePath] = RasterEncoder.encode(infoBase.width, infoBase.height, infoBase.rgba)
+  assets[infoOverlayPath] = RasterEncoder.encode(infoOverlay.width, infoOverlay.height, infoOverlay.rgba)
   assets[machineBackgroundPath] =
-    PngWriter.encode(machineBackground.width, machineBackground.height, machineBackground.rgba)
+    RasterEncoder.encode(machineBackground.width, machineBackground.height, machineBackground.rgba)
 
   local dependencyRecord = {
     cacheFormat = StarterChoiceAssetCache.FORMAT,

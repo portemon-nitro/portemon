@@ -1373,40 +1373,40 @@ BattlePresentationSources.PARTY_HITBOXES = {
 -- 27 new-move, 28-29 forget, 30-33 move-tab). DrawButton repaints the
 -- named rect through BuildButtonTilemap.
 BattlePresentationSources.PARTY_BUTTON_RECTS = {
-    { x = 0, y = 0, w = 16, h = 6 },
-    { x = 16, y = 1, w = 16, h = 6 },
-    { x = 0, y = 6, w = 16, h = 6 },
-    { x = 16, y = 7, w = 16, h = 6 },
-    { x = 0, y = 12, w = 16, h = 6 },
-    { x = 16, y = 13, w = 16, h = 6 },
-    { x = 27, y = 19, w = 5, h = 5 },
-    { x = 1, y = 1, w = 30, h = 17 },
-    { x = 0, y = 19, w = 13, h = 5 },
-    { x = 12, y = 19, w = 13, h = 5 },
-    { x = 13, y = 19, w = 13, h = 5 },
-    { x = 12, y = 19, w = 13, h = 5 },
-    { x = 0, y = 19, w = 5, h = 5 },
-    { x = 5, y = 19, w = 5, h = 5 },
-    { x = 0, y = 6, w = 16, h = 6 },
-    { x = 16, y = 6, w = 16, h = 6 },
-    { x = 0, y = 12, w = 16, h = 6 },
-    { x = 16, y = 12, w = 16, h = 6 },
-    { x = 23, y = 0, w = 9, h = 4 },
-    { x = 0, y = 6, w = 16, h = 6 },
-    { x = 16, y = 6, w = 16, h = 6 },
-    { x = 0, y = 12, w = 16, h = 6 },
-    { x = 16, y = 12, w = 16, h = 6 },
-    { x = 0, y = 6, w = 16, h = 6 },
-    { x = 16, y = 6, w = 16, h = 6 },
-    { x = 0, y = 12, w = 16, h = 6 },
-    { x = 16, y = 12, w = 16, h = 6 },
-    { x = 8, y = 18, w = 16, h = 6 },
-    { x = 0, y = 19, w = 26, h = 5 },
-    { x = 0, y = 19, w = 26, h = 5 },
-    { x = 11, y = 19, w = 5, h = 2 },
-    { x = 16, y = 19, w = 5, h = 2 },
-    { x = 11, y = 21, w = 5, h = 2 },
-    { x = 16, y = 21, w = 5, h = 2 },
+  { x = 0, y = 0, w = 16, h = 6 },
+  { x = 16, y = 1, w = 16, h = 6 },
+  { x = 0, y = 6, w = 16, h = 6 },
+  { x = 16, y = 7, w = 16, h = 6 },
+  { x = 0, y = 12, w = 16, h = 6 },
+  { x = 16, y = 13, w = 16, h = 6 },
+  { x = 27, y = 19, w = 5, h = 5 },
+  { x = 1, y = 1, w = 30, h = 17 },
+  { x = 0, y = 19, w = 13, h = 5 },
+  { x = 12, y = 19, w = 13, h = 5 },
+  { x = 13, y = 19, w = 13, h = 5 },
+  { x = 12, y = 19, w = 13, h = 5 },
+  { x = 0, y = 19, w = 5, h = 5 },
+  { x = 5, y = 19, w = 5, h = 5 },
+  { x = 0, y = 6, w = 16, h = 6 },
+  { x = 16, y = 6, w = 16, h = 6 },
+  { x = 0, y = 12, w = 16, h = 6 },
+  { x = 16, y = 12, w = 16, h = 6 },
+  { x = 23, y = 0, w = 9, h = 4 },
+  { x = 0, y = 6, w = 16, h = 6 },
+  { x = 16, y = 6, w = 16, h = 6 },
+  { x = 0, y = 12, w = 16, h = 6 },
+  { x = 16, y = 12, w = 16, h = 6 },
+  { x = 0, y = 6, w = 16, h = 6 },
+  { x = 16, y = 6, w = 16, h = 6 },
+  { x = 0, y = 12, w = 16, h = 6 },
+  { x = 16, y = 12, w = 16, h = 6 },
+  { x = 8, y = 18, w = 16, h = 6 },
+  { x = 0, y = 19, w = 26, h = 5 },
+  { x = 0, y = 19, w = 26, h = 5 },
+  { x = 11, y = 19, w = 5, h = 2 },
+  { x = 16, y = 19, w = 5, h = 2 },
+  { x = 11, y = 21, w = 5, h = 2 },
+  { x = 16, y = 21, w = 5, h = 2 },
 }
 
 -- Retail battle-party d-pad cursor boxes transcribed from
@@ -1485,8 +1485,7 @@ BattlePresentationSources.PARTY_CURSOR_BOXES = {
 -- cursor tables through gBattlePartyPageCursorBoxes. The aliases share
 -- the staged tables above; no box is transcribed twice.
 BattlePresentationSources.PARTY_CURSOR_BOXES.learnMoveContest = BattlePresentationSources.PARTY_CURSOR_BOXES.learnMove
-BattlePresentationSources.PARTY_CURSOR_BOXES.forgetMoveContest =
-  BattlePresentationSources.PARTY_CURSOR_BOXES.forgetMove
+BattlePresentationSources.PARTY_CURSOR_BOXES.forgetMoveContest = BattlePresentationSources.PARTY_CURSOR_BOXES.forgetMove
 
 -- Retail battle-party sprite icon positions transcribed from
 -- asm/battle_menu_data.s BattlePartyMenuPos pairs (x, y i32 LE) and the
@@ -1735,9 +1734,15 @@ for ballId, itemKey in ipairs(ballPictureKeys) do
   }
 end
 
+-- The breakout's mode-1 open plays the generic burst: virtual ball 1027
+-- indexes gBallAnimBurstParticles at 1027 - 1000 = 27, whose entry is
+-- {resource 52, skipped 255, emitterCount 2} (asm/battle_anim_data.s).
+-- One shared member serves every ball; it stages beside the per-ball
+-- sets, never as another ball's catch-opening burst or seal.
 BattlePresentationSources.BALL_PARTICLES = {
   archive = "NARC_a_0_9_5",
   entries = ballParticles,
+  generic = { member = 52, emitterCount = 2 },
   -- Balls whose members draw polygon quads, a draw kind the runtime does
   -- not reproduce; they keep their sprite without particles.
   unrepresented = { CHERISH_BALL = "polygon particle draw kind" },
@@ -2330,11 +2335,29 @@ BattlePresentationSources.MESSAGE_RECORDS = {
   ["battle/narration/wild-appeared"] = { bank = "scriptController", messageId = 965 },
   ["battle/narration/wild-appeared-doubles"] = { bank = "scriptController", messageId = 967 },
   ["battle/narration/trainer-challenged"] = { bank = "scriptController", messageId = 969 },
+  ["battle/ability/trace"] = { bank = "scriptController", messageId = 679 },
+  ["battle/ability/anticipation"] = { bank = "scriptController", messageId = 1106 },
+  ["battle/ability/forewarn"] = { bank = "scriptController", messageId = 1109 },
+  ["battle/ability/frisk"] = { bank = "scriptController", messageId = 1118 },
+  ["battle/ability/drizzle"] = { bank = "scriptController", messageId = 619 },
+  ["battle/ability/sand-stream"] = { bank = "scriptController", messageId = 695 },
+  ["battle/ability/drought"] = { bank = "scriptController", messageId = 698 },
+  ["battle/ability/snow-warning"] = { bank = "scriptController", messageId = 701 },
+  ["battle/ability/slow-start"] = { bank = "scriptController", messageId = 1112 },
+  ["battle/ability/slow-start-ended"] = { bank = "scriptController", messageId = 1115 },
+  ["battle/ability/mold-breaker"] = { bank = "scriptController", messageId = 1087 },
+  ["battle/ability/pressure"] = { bank = "scriptController", messageId = 1238 },
+  ["battle/ability/intimidate"] = { bank = "scriptController", messageId = 662 },
+  ["battle/ability/download"] = { bank = "scriptController", messageId = 622 },
+  ["battle/ability/blocked-by-ability"] = { bank = "scriptController", messageId = 727 },
+  ["battle/ability/blocked-by-mist"] = { bank = "scriptController", messageId = 273 },
   ["battle/narration/player-sent-out"] = { bank = "scriptController", messageId = 979 },
   ["battle/narration/player-sent-out-doubles"] = { bank = "scriptController", messageId = 978 },
   ["battle/narration/trainer-withdrew"] = { bank = "scriptController", messageId = 989 },
   ["battle/narration/trainer-sent-out"] = { bank = "scriptController", messageId = 972 },
   ["battle/narration/trainer-sent-out-doubles"] = { bank = "scriptController", messageId = 973 },
+  ["battle/narration/trainer-pair-challenged"] = { bank = "scriptController", messageId = 992 },
+  ["battle/narration/trainer-pair-sent-out"] = { bank = "scriptController", messageId = 991 },
   ["battle/narration/player-withdrew/switch-out"] = { bank = "scriptController", messageId = 984 },
   ["battle/narration/player-withdrew/come-back"] = { bank = "scriptController", messageId = 985 },
   ["battle/narration/player-withdrew/ok"] = { bank = "scriptController", messageId = 986 },
@@ -2359,8 +2382,20 @@ BattlePresentationSources.MESSAGE_RECORDS = {
   -- attempting escape before any reserve enters. Runtime reaches it only
   -- through the semantic useNextPrompt route on wild replacements.
   ["battle/prompt/use-next"] = { bank = "scriptController", messageId = 11 },
+  -- Source catching-tutorial select prompt on the throwing turn
+  -- (battle_controller_opponent.c PRINT_PROMPT: msg_0197_01226 plus the
+  -- lesson author's trainer gender), printed at text speed before the
+  -- command menu opens.
+  ["battle/prompt/tutorial-throw/male-author"] = { bank = "scriptController", messageId = 1226 },
+  ["battle/prompt/tutorial-throw/female-author"] = { bank = "scriptController", messageId = 1227 },
   ["battle/narration/trainer-victory"] = { bank = "scriptController", messageId = 839 },
+  -- subscript_0004_BattleWin _MULTI_BATTLE_WIN: "Player beat {0} {1} and
+  -- {2} {3}!" against two opposing trainers.
+  ["battle/narration/trainer-pair-victory"] = { bank = "scriptController", messageId = 953 },
   ["battle/narration/won-money"] = { bank = "scriptController", messageId = 33 },
+  -- subscript_0004_BattleWin _PRIZE_MONEY_MOM: msg 33 plus "Sent some to
+  -- Mom!" while the battle's savings choice is active.
+  ["battle/narration/won-money-sent-to-mom"] = { bank = "scriptController", messageId = 1275 },
   ["battle/narration/defeated-last-mon"] = { bank = "scriptController", messageId = 36 },
   ["battle/narration/wild-lost-money"] = { bank = "scriptController", messageId = 34 },
   ["battle/narration/trainer-lost-money"] = { bank = "scriptController", messageId = 35 },
@@ -2421,6 +2456,10 @@ BattlePresentationSources.MESSAGE_RECORDS = {
   ["battle/narration/bag-guard-spec"] = { bank = "scriptController", messageId = 1204 },
   ["battle/narration/bag-getting-pumped"] = { bank = "scriptController", messageId = 1205 },
   ["battle/narration/item-could-not-be-used"] = { bank = "scriptController", messageId = 593 },
+  ["battle/narration/no-running-from-trainer"] = { bank = "scriptController", messageId = 793 },
+  ["battle/narration/cant-escape"] = { bank = "scriptController", messageId = 794 },
+  ["battle/narration/ability-prevents-escape"] = { bank = "scriptController", messageId = 39 },
+  ["battle/narration/wild-ability-prevents-escape"] = { bank = "scriptController", messageId = 40 },
   ["battle/narration/item-no-effect"] = { bank = "itemFeedback", messageId = 34 },
   ["battle/narration/pp-restored"] = { bank = "partyResult", messageId = 87 },
   -- Retail battle bag screen labels (battle_bag_menu.c PrintPocketMenuPage
@@ -2536,6 +2575,7 @@ BattlePresentationSources.MESSAGE_RECORDS = {
   ["battle/party/move-name/3"] = { bank = "partyResult", messageId = 70 },
   ["battle/party/move-name/4"] = { bank = "partyResult", messageId = 73 },
   ["battle/narration/transformed"] = { bank = "scriptController", messageId = 345 },
+  ["battle/narration/form-change"] = { bank = "scriptController", messageId = 721 },
   -- Marking moves voice their subscript lines: lock-on takes aim (msg 378)
   -- while foresight, odor sleuth, and miracle eye identify (msg 432).
   ["battle/narration/identified"] = { bank = "scriptController", messageId = 432 },
@@ -3495,13 +3535,10 @@ for selector = 0, 11 do
     if selector <= 5 then
       route.wildCellOrders = "wild-cell-orders"
     end
-  elseif selector == 6 or selector == 8 or selector >= 10 then
-    route.sprite = { palette = 1, character = 4, cell = 6, animation = 5 }
-  elseif selector == 7 then
-    route.sprite = { palette = 1, character = 7, cell = 9, animation = 8 }
-  end
-  if selector == 9 then
-    route.sprite = { palette = 1, character = 7, cell = 9, animation = 8 }
+  elseif selector == 7 or selector == 9 then
+    route.sprite = { palette = 0, character = 7, cell = 9, animation = 8 }
+  else
+    route.sprite = { palette = 0, character = 4, cell = 6, animation = 5 }
   end
   addTransitionRoute(selector, route)
 end
@@ -3543,6 +3580,8 @@ local gymLeaderBackgrounds = {
   { 42, 41, 43 },
   { 45, 44, 46 },
 }
+-- GymLeaderIntroParams.trainerId: the trainer whose name the band prints.
+local gymLeaderTrainerIds = { 20, 21, 30, 31, 33, 34, 32, 35, 253, 254, 255, 256, 257, 258, 259, 261 }
 for selector = 12, 27 do
   local member = standardTrainerRecordIds[selector - 11]
   local trainerKeys = {
@@ -3575,7 +3614,8 @@ for selector = 12, 27 do
       map = gymLeaderBackgrounds[selector - 11][3],
     },
     task = { kind = "overlay115-gym-rival-intro", parameters = { endXFx32 = 876544 } },
-    sharedPalette = 0x10,
+    trainerId = gymLeaderTrainerIds[selector - 11],
+    nameWindow = { palette = 0x10 },
   })
 end
 addTransitionRoute(28, {
@@ -3585,7 +3625,7 @@ addTransitionRoute(28, {
   fixedSprite = { palette = 0x3b, character = 0x3c, cell = 0x3d, animation = 0x3e },
   background = { palette = 0x2d, character = 0x2c, map = 0x2e },
   task = { kind = "overlay115-gym-rival-intro", parameters = { endXFx32 = 876544 } },
-  sharedPalette = 0x10,
+  nameWindow = { palette = 0x10 },
   messageRoute = "transition/rival-name",
   message = { archive = "NARC_msgdata_msg", member = 189, stringId = 0, name = "rival" },
 })
@@ -3625,6 +3665,8 @@ for selector = 29, 33 do
     particles = { intro = 0x97, followup = 0x98 },
     particleMembers = { 0x97, 0x98 },
     task = { kind = "overlay115-elite-intro", parameters = { shakeTicks = source.shakeTicks } },
+    trainerId = source.trainerId,
+    nameWindow = { palette = 0x10 },
     message = { archive = "NARC_msgdata_msg", member = 189, name = "trainer" },
   })
 end
@@ -3684,17 +3726,17 @@ end
 addTransitionRoute(37, {
   key = "trainer/generic",
   role = "generic-trainer-transition",
-  sprite = { palette = 1, character = 7, cell = 9, animation = 8 },
+  sprite = { palette = 0, character = 7, cell = 9, animation = 8 },
 })
 addTransitionRoute(38, {
   key = "wild/generic",
   role = "generic-wild-transition",
-  sprite = { palette = 1, character = 4, cell = 6, animation = 5 },
+  sprite = { palette = 0, character = 4, cell = 6, animation = 5 },
 })
 addTransitionRoute(39, {
   key = "trainer/team-rocket",
   role = "trainer-transition",
-  sprite = { palette = 1, character = 0x9c, cell = 0x9e, animation = 0x9d },
+  sprite = { palette = 3, character = 0x9c, cell = 0x9e, animation = 0x9d },
 })
 local rocketTrainerRecordIds = { 0xde, 0xe2, 0xe6, 0xea, 0xee }
 for selector = 40, 44 do
@@ -3725,7 +3767,7 @@ BattlePresentationSources.TRANSITION_RESOURCE_SETS = {
   {
     key = "transition/sprite-set/a",
     resources = {
-      { key = "palette", kind = "palette", member = 1 },
+      { key = "palette", kind = "palette", member = 0 },
       { key = "characters", kind = "texture", member = 7 },
       { key = "cells", kind = "cell", member = 9 },
       { key = "animation", kind = "animation", member = 8 },
@@ -3734,7 +3776,7 @@ BattlePresentationSources.TRANSITION_RESOURCE_SETS = {
   {
     key = "transition/sprite-set/b",
     resources = {
-      { key = "palette", kind = "palette", member = 1 },
+      { key = "palette", kind = "palette", member = 0 },
       { key = "characters", kind = "texture", member = 4 },
       { key = "cells", kind = "cell", member = 6 },
       { key = "animation", kind = "animation", member = 5 },
@@ -3743,7 +3785,7 @@ BattlePresentationSources.TRANSITION_RESOURCE_SETS = {
   {
     key = "transition/sprite-set/c",
     resources = {
-      { key = "palette", kind = "palette", member = 1 },
+      { key = "palette", kind = "palette", member = 3 },
       { key = "characters", kind = "texture", member = 156 },
       { key = "cells", kind = "cell", member = 158 },
       { key = "animation", kind = "animation", member = 157 },
@@ -3776,10 +3818,12 @@ local function addTransitionQuartet(palette, character, cell, animation, selecto
   addTransitionResource(animation, "animation", selectors)
 end
 
-addTransitionQuartet(1, 7, 9, 8, { 9, 37 })
-addTransitionQuartet(1, 4, 6, 5, { 38, 6, 8, 10, 11 })
-addTransitionQuartet(1, 156, 158, 157, { 39 })
-addTransitionResource(1, "palette", { 6, 7, 8, 10, 11 })
+-- EncounterEffect_LoadSpriteResources(narc, ..., plttMember, plttCount, char,
+-- cell, anim, ...): the count of one palette is not a member identity.
+addTransitionQuartet(0, 7, 9, 8, { 9, 37 })
+addTransitionQuartet(0, 4, 6, 5, { 38, 6, 8, 10, 11 })
+addTransitionQuartet(3, 156, 158, 157, { 39 })
+addTransitionResource(0, "palette", { 6, 7, 8, 10, 11 })
 addTransitionResource(7, "texture", { 7 })
 addTransitionResource(9, "cell", { 7 })
 addTransitionResource(8, "animation", { 7 })
@@ -3787,7 +3831,11 @@ addTransitionResource(4, "texture", { 6, 8, 10, 11 })
 addTransitionResource(6, "cell", { 6, 8, 10, 11 })
 addTransitionResource(5, "animation", { 6, 8, 10, 11 })
 
-addTransitionResource(0x10, "palette", { 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28 })
+addTransitionResource(
+  0x10,
+  "palette",
+  { 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33 }
+)
 addTransitionQuartet(
   0x3b,
   0x3c,
@@ -3864,25 +3912,9 @@ addTransitionQuartet(1, 10, 12, 11, { 46 })
 -- here as the staged 4bpp run's leading 384 tiles.
 BattlePresentationSources.LOWER_USED_TILES = 384
 
--- Height-member formulas are the species switch in
--- GetMonPicHeightBySpeciesGenderForm (src/pokemon.c). Values are source
--- member identities and stay in this producer catalog.
-local SPECIAL_HEIGHT_BASES = {
-  DEOXYS = 0x00,
-  UNOWN = 0x08,
-  CASTFORM = 0x40,
-  BURMY = 0x48,
-  WORMADAM = 0x4E,
-  SHELLOS = 0x54,
-  GASTRODON = 0x58,
-  CHERRIM = 0x5C,
-  ARCEUS = 0x60,
-  SHAYMIN = 0x88,
-  ROTOM = 0x8C,
-  GIRATINA = 0x98,
-  PICHU = 0x9C,
-}
-
+-- Height-member formulas follow the species switch in
+-- GetMonPicHeightBySpeciesGenderForm (src/pokemon.c); the mon source catalog
+-- owns the single implementation.
 ---@param speciesId integer source species identity
 ---@param speciesKey string semantic species key
 ---@param form integer normalized runtime form
@@ -3891,32 +3923,12 @@ local SPECIAL_HEIGHT_BASES = {
 ---@return string archiveSymbol
 ---@return integer memberId
 function BattlePresentationSources.pictureHeightSource(speciesId, speciesKey, form, facing, gender)
-  assert(facing == 0 or facing == 2, "picture facing must be 0 (back) or 2 (front)")
-  assert(gender == "male" or gender == "female", "picture gender must be male or female")
-  local halfFacing = facing / 2
-  if speciesKey == "EGG" then
-    return BattlePresentationSources.PICTURE_HEIGHT_OTHER_NARC, 0x84 + form
-  elseif speciesKey == "BAD_EGG" then
-    return BattlePresentationSources.PICTURE_HEIGHT_OTHER_NARC, 0x84
-  elseif speciesKey == "CASTFORM" then
-    return BattlePresentationSources.PICTURE_HEIGHT_OTHER_NARC, 0x40 + 2 * facing + form
-  elseif speciesKey == "SHELLOS" or speciesKey == "GASTRODON" or speciesKey == "CHERRIM" then
-    return BattlePresentationSources.PICTURE_HEIGHT_OTHER_NARC, assert(SPECIAL_HEIGHT_BASES[speciesKey]) + facing + form
-  elseif
-    speciesKey == "DEOXYS"
-    or speciesKey == "UNOWN"
-    or speciesKey == "BURMY"
-    or speciesKey == "WORMADAM"
-    or speciesKey == "ARCEUS"
-    or speciesKey == "SHAYMIN"
-    or speciesKey == "ROTOM"
-    or speciesKey == "GIRATINA"
-    or speciesKey == "PICHU"
-  then
-    return BattlePresentationSources.PICTURE_HEIGHT_OTHER_NARC,
-      assert(SPECIAL_HEIGHT_BASES[speciesKey]) + halfFacing + form * 2
+  assert(MonSources.speciesKeys[speciesId] == speciesKey, "picture height names the same species key")
+  local symbol, memberId = MonSources.pictureHeightIds(speciesId, gender, facing, form)
+  if symbol == MonSources.PICTURE_HEIGHT_OTHER_NARC then
+    return BattlePresentationSources.PICTURE_HEIGHT_OTHER_NARC, memberId
   end
-  return BattlePresentationSources.PICTURE_HEIGHT_NARC, speciesId * 4 + facing + (gender == "female" and 0 or 1)
+  return BattlePresentationSources.PICTURE_HEIGHT_NARC, memberId
 end
 
 local backgroundIndex = {}

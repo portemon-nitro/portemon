@@ -5,11 +5,12 @@
 -- crown, and bare masks differ in the leaf row, long metadata paginates
 -- with a continuation marker, and repeated draws are identical.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
 local ImageSampling = require("libs.nds.src.love.ImageSampling")
 local MoveIconCache = require("libs.assets.src.MoveIconCache")
 local RosterIconStandIn = require("tests.support.RosterIconStandIn")
-local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local CatalogFixture = require("libs.mons.tests.catalog_fixture")
 local FieldFontCache = require("libs.assets.src.field.FieldFontCache")
 local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
@@ -31,8 +32,8 @@ local T = {}
 local function readyVersions()
   local versions = {}
   for _, versionId in ipairs(GameVersion.ORDER) do
-    if RomImporter.isReady(versionId) then
-      local cacheFs = CacheFs.forVersion(versionId)
+    if RomImporter.isReady(versionId) and GeneratedCacheFixture.isPrepared(versionId) then
+      local cacheFs = GeneratedCacheFixture.reader(versionId)
       local marker = cacheFs:read(PartyCache.markerPath())
       if
         marker ~= nil
@@ -110,12 +111,12 @@ end
 
 local function realizedImage(scope, cacheFs, path)
   local bytes = assert(cacheFs:read(path), "cache carries " .. path)
-  local file = assert(love.filesystem.newFileData(bytes, path), "file data wraps " .. path)
+  local file = assert(ImageDerivative.imageDataFromBytes(bytes, path), "file data wraps " .. path)
   return scope:own(love.graphics.newImage(file))
 end
 
 local function composition(scope, versionId)
-  local cacheFs = CacheFs.forVersion(versionId)
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
   local manifest = PartyCache.loadManifest(cacheFs)
   local text = FieldTextRenderer.new({ cacheFs = cacheFs })
   local renderer = SummaryRenderer.new({ text = text })

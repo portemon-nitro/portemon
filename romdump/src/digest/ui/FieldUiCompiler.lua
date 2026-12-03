@@ -3,10 +3,13 @@
 -- record, icon table, contexts, chrome, and the seven interactive position
 -- records) and cursor, the twenty user dialogue frames, the corpus
 -- signpost frame and wayfinding graphics, the Trainer Card front, the
--- compact two-row choice prompt buttons, and the
+-- compact two-row choice prompt buttons, the independent input-glyph atlas
+-- (native A/B badges, fallback X/Y and PlayStation symbols, bound
+-- keyboard keys), and the
 -- normal naming screen chrome (one opaque base, the three transparent page
 -- overlays, static controls/slots, full generated subject/cursor animations
--- with entry-29 pulse masks) — all as decoded PNG atlases and the strict manifest. Wayfinding members are precomposed
+-- with entry-29 pulse masks) — as canonical G4IM atlases and the strict
+-- manifest. Wayfinding members are precomposed
 -- into final 48x32 surfaces (6 by 4 tiles) at build time so runtime draws
 -- a single rect. Source member selection lives in
 -- romdump/src/config/FieldUiAssets.lua; this module owns the HGSS decode
@@ -16,12 +19,13 @@
 local Errors = require("libs.errors.src.Errors")
 local ffi = require("ffi")
 local Hashing = require("romdump.src.digest.Hashing")
-local PngWriter = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local Lz10 = require("romdump.src.digest.Lz10")
 local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
 local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
 local FieldUiAssetCache = require("libs.assets.src.field.FieldUiAssetCache")
 local OptionsAssetCompiler = require("romdump.src.digest.ui.OptionsAssetCompiler")
+local InputGlyphCompiler = require("romdump.src.digest.ui.InputGlyphCompiler")
 local manifestConfig = require("romdump.src.config.FieldUiAssets")
 
 local FieldUiCompiler = {}
@@ -294,12 +298,12 @@ local function composeCursorPhase(
   blitCursorPayload(rgba, pixelBytes, atlasWidth, destX, destY, cursorChar, phase, 0, framePalette, source)
 end
 
--- Render a screen (BG tilemap with flips) into a PNG. Generic decoded-tile
+-- Render a screen (BG tilemap with flips) into RGBA rows. Generic decoded-tile
 -- raster mechanics live in G2dRasterizer; this wrapper only feeds its pixels
--- into the existing PNG/publication path unchanged.
+-- into the existing G4IM raster/publication path unchanged.
 local function renderScreen(charData, palette, screen, source, options)
   local image = G2dRasterizer.renderScreen(charData, { colors = palette }, screen, source, options)
-  return PngWriter.encode(image.width, image.height, image.pixels)
+  return RasterEncoder.encode(image.width, image.height, image.pixels)
 end
 
 -- Paint the retail keyboard fill into one rasterized naming page: the
@@ -318,7 +322,7 @@ end
 ---@param role { base: integer, alternate: integer }
 ---@param colors { r: integer, g: integer, b: integer }[]
 ---@param pageKey string
----@return string PNG bytes for the composed page
+---@return string canonical G4IM bytes for the composed page
 local function composeNamingPageWindow(image, window, role, colors, pageKey)
   if
     window.x < 0
@@ -381,7 +385,7 @@ local function composeNamingPageWindow(image, window, role, colors, pageKey)
       end
     end
   end
-  return PngWriter.encode(image.width, image.height, ffi.string(bytes, pixelBytes))
+  return RasterEncoder.encode(image.width, image.height, ffi.string(bytes, pixelBytes))
 end
 
 ---@param romFs RomFs
@@ -407,7 +411,7 @@ local function compileStartMenuMain(sha1hex, deps, assets, manifestAssets, archi
   local charData = g2d("decodeChar", cfg.backgroundCharMember, "start menu background char") --[[@as FieldUiCompiler.CharData]]
   local screen = g2d("decodeScreen", cfg.backgroundScreenMember, "start menu background screen") --[[@as FieldUiCompiler.ScreenData]]
   local pal = g2d("decodePalette", cfg.backgroundPaletteMember, "start menu background palette") --[[@as FieldUiCompiler.PaletteData]]
-  local backgroundPath = FieldUiAssetCache.assetDir() .. "/start-menu.png"
+  local backgroundPath = FieldUiAssetCache.assetDir() .. "/start-menu.g4im"
   assets[backgroundPath] = renderScreen(charData, pal.colors, screen, {
     asset = "start menu background",
     member = cfg.backgroundScreenMember,
@@ -437,7 +441,7 @@ local function compileStartMenuSub(sha1hex, deps, assets, manifestAssets, archiv
   local charData = g2d("decodeChar", cfg.subBackgroundCharMember, "start menu sub background char") --[[@as FieldUiCompiler.CharData]]
   local screen = g2d("decodeScreen", cfg.subBackgroundScreenMember, "start menu sub background screen") --[[@as FieldUiCompiler.ScreenData]]
   local pal = g2d("decodePalette", cfg.subBackgroundPaletteMember, "start menu sub background palette") --[[@as FieldUiCompiler.PaletteData]]
-  local subPath = FieldUiAssetCache.assetDir() .. "/start-menu-chrome-sub.png"
+  local subPath = FieldUiAssetCache.assetDir() .. "/start-menu-chrome-sub.g4im"
   assets[subPath] = renderScreen(charData, pal.colors, screen, {
     asset = "start menu sub background",
     member = cfg.subBackgroundScreenMember,
@@ -551,8 +555,8 @@ local function compileCallerBubble(cfg, charData, palette, assets, manifestAsset
   place(right, 24, 0)
   place(top, 32, 0)
   place(bottom, 32, 8)
-  local bubblePath = FieldUiAssetCache.assetDir() .. "/start-menu-caller-bubble.png"
-  assets[bubblePath] = PngWriter.encode(atlasWidth, atlasHeight, ffi.string(atlas, pixelBytes))
+  local bubblePath = FieldUiAssetCache.assetDir() .. "/start-menu-caller-bubble.g4im"
+  assets[bubblePath] = RasterEncoder.encode(atlasWidth, atlasHeight, ffi.string(atlas, pixelBytes))
   manifestAssets[FieldUiAssetCache.ASSET.START_MENU_CALLER_BUBBLE] =
     { image = bubblePath, width = atlasWidth, height = atlasHeight }
 
@@ -770,6 +774,11 @@ local function compileStartMenuIcons(sha1hex, deps, assets, manifestAssets, arch
     button = { off = shoesFrame(shoesCfg.button.offAnim), on = shoesFrame(shoesCfg.button.onAnim) },
     indicator = { off = shoesFrame(shoesCfg.indicator.offAnim), on = shoesFrame(shoesCfg.indicator.onAnim) },
   }
+  -- The registered-item tabs share the Running Shoes button resources.
+  local tabVisuals = {}
+  for slot, tab in ipairs(cfg.registeredItems) do
+    tabVisuals[slot] = shoesFrame(tab.button.anim)
+  end
 
   -- Deterministic packing in icon-row order: each sprite row's normal then
   -- selected frame, followed by the female variant pair when the row carries
@@ -797,6 +806,9 @@ local function compileStartMenuIcons(sha1hex, deps, assets, manifestAssets, arch
   for _, part in ipairs({ shoesVisuals.button, shoesVisuals.indicator }) do
     ordered[#ordered + 1] = part.off
     ordered[#ordered + 1] = part.on
+  end
+  for _, visual in ipairs(tabVisuals) do
+    ordered[#ordered + 1] = visual
   end
   local atlasWidth, atlasHeight = 0, 0
   for _, entry in ipairs(ordered) do
@@ -827,8 +839,8 @@ local function compileStartMenuIcons(sha1hex, deps, assets, manifestAssets, arch
     entry.frame = nil
   end
 
-  local iconsPath = FieldUiAssetCache.assetDir() .. "/start-menu-icons.png"
-  assets[iconsPath] = PngWriter.encode(atlasWidth, atlasHeight, table.concat(rows))
+  local iconsPath = FieldUiAssetCache.assetDir() .. "/start-menu-icons.g4im"
+  assets[iconsPath] = RasterEncoder.encode(atlasWidth, atlasHeight, table.concat(rows))
   manifestAssets[FieldUiAssetCache.ASSET.START_MENU_ICONS] =
     { image = iconsPath, width = atlasWidth, height = atlasHeight }
   for _, entry in ipairs(ordered) do
@@ -855,8 +867,8 @@ local function compileStartMenuIcons(sha1hex, deps, assets, manifestAssets, arch
       paletteRgba[#paletteRgba + 1] = string.char(color.r, color.g, color.b, 255)
     end
   end
-  local palettePath = FieldUiAssetCache.assetDir() .. "/start-menu-icon-palette.png"
-  assets[palettePath] = PngWriter.encode(16, 2, table.concat(paletteRgba))
+  local palettePath = FieldUiAssetCache.assetDir() .. "/start-menu-icon-palette.g4im"
+  assets[palettePath] = RasterEncoder.encode(16, 2, table.concat(paletteRgba))
   manifestAssets[FieldUiAssetCache.ASSET.START_MENU_ICON_PALETTE] = { image = palettePath, width = 16, height = 2 }
 
   for _, memberId in ipairs(cfg.iconCharMembers) do
@@ -878,6 +890,7 @@ local function compileStartMenuIcons(sha1hex, deps, assets, manifestAssets, arch
   local focusShake, confirmHop = compileStartMenuFocusShake(iconCell, iconAnim)
   return visuals,
     shoesVisuals,
+    tabVisuals,
     focusShake,
     confirmHop,
     compileStartMenuRinging(cfg, iconAnim, iconCell, iconPal, g2d, assets, manifestAssets)
@@ -952,8 +965,8 @@ function compileStartMenuRinging(cfg, iconAnim, iconCell, iconPal, g2d, assets, 
       end
     end
   end
-  local ringingPath = FieldUiAssetCache.assetDir() .. "/start-menu-ringing.png"
-  assets[ringingPath] = PngWriter.encode(ringingWidth, ringingHeight, table.concat(ringingRows))
+  local ringingPath = FieldUiAssetCache.assetDir() .. "/start-menu-ringing.g4im"
+  assets[ringingPath] = RasterEncoder.encode(ringingWidth, ringingHeight, table.concat(ringingRows))
   manifestAssets[FieldUiAssetCache.ASSET.START_MENU_RINGING] =
     { image = ringingPath, width = ringingWidth, height = ringingHeight }
   local ringing = {
@@ -982,7 +995,7 @@ local function compileStartMenu(romFs, sha1hex, deps, assets, manifestAssets)
   local memberBytes = {}
   local background = compileStartMenuMain(sha1hex, deps, assets, manifestAssets, archive, memberBytes)
   local subPalette, subChar = compileStartMenuSub(sha1hex, deps, assets, manifestAssets, archive, memberBytes)
-  local iconVisuals, shoesVisuals, focusShake, confirmHop, ringingVisual =
+  local iconVisuals, shoesVisuals, tabVisuals, focusShake, confirmHop, ringingVisual =
     compileStartMenuIcons(sha1hex, deps, assets, manifestAssets, archive, memberBytes)
   local callerBubble = compileCallerBubble(cfg, subChar, subPalette, assets, manifestAssets)
 
@@ -1067,6 +1080,17 @@ local function compileStartMenu(romFs, sha1hex, deps, assets, manifestAssets)
     }
   end
 
+  local registeredItems = {}
+  for slot, tab in ipairs(cfg.registeredItems) do
+    registeredItems[slot] = {
+      button = {
+        anchor = { x = tab.button.anchor.x, y = tab.button.anchor.y },
+        visual = assert(tabVisuals[slot], "every registered-item tab compiles its visual"),
+      },
+      iconAnchor = { x = tab.iconAnchor.x, y = tab.iconAnchor.y },
+    }
+  end
+
   local actionIcons = {}
   for actionId, icon in pairs(cfg.actionIcons) do
     actionIcons[actionId] = icon
@@ -1104,6 +1128,7 @@ local function compileStartMenu(romFs, sha1hex, deps, assets, manifestAssets)
         on = shoesVisuals.indicator.on,
       },
     },
+    registeredItems = registeredItems,
     contexts = contexts,
     actionIcons = actionIcons,
     iconPalette = {
@@ -1134,7 +1159,7 @@ end
 local function compileDialogueFrames(romFs, sha1hex, deps, assets, manifestAssets)
   local archive, archiveBytes = loadArchive(romFs, manifestConfig.dialogueFrames.alias)
   local cfg = manifestConfig.dialogueFrames
-  local tilesPath = FieldUiAssetCache.assetDir() .. "/dialogue-frame-tiles.png"
+  local tilesPath = FieldUiAssetCache.assetDir() .. "/dialogue-frame-tiles.g4im"
   -- Pack all frames: each frame's tiles in a row, frames stacked, each frame
   -- rendered with its own palette. The strip width is the fixed generated
   -- contract (18 tiles per frame in the real dump); a frame carrying any
@@ -1275,11 +1300,11 @@ local function compileDialogueFrames(romFs, sha1hex, deps, assets, manifestAsset
     name = manifestConfig.dialogueFrames.alias .. ":palette:" .. cfg.standardPaletteMember,
     sha1 = sha1hex(standardPaletteBytes),
   }
-  assets[tilesPath] = PngWriter.encode(atlasWidth, atlasHeight, ffi.string(rgba, pixelBytes))
+  assets[tilesPath] = RasterEncoder.encode(atlasWidth, atlasHeight, ffi.string(rgba, pixelBytes))
   manifestAssets[FieldUiAssetCache.ASSET.DIALOGUE_FRAME_TILES] =
     { image = tilesPath, width = atlasWidth, height = atlasHeight }
-  local cursorPath = FieldUiAssetCache.assetDir() .. "/dialogue-continue-cursor.png"
-  assets[cursorPath] = PngWriter.encode(cursorWidth, cursorHeight, ffi.string(cursorRgba, cursorPixelBytes))
+  local cursorPath = FieldUiAssetCache.assetDir() .. "/dialogue-continue-cursor.g4im"
+  assets[cursorPath] = RasterEncoder.encode(cursorWidth, cursorHeight, ffi.string(cursorRgba, cursorPixelBytes))
   manifestAssets[FieldUiAssetCache.ASSET.DIALOGUE_CONTINUE_CURSOR] =
     { image = cursorPath, width = cursorWidth, height = cursorHeight }
   deps[#deps + 1] = { name = manifestConfig.dialogueFrames.alias .. ":narc", sha1 = sha1hex(archiveBytes) }
@@ -1405,8 +1430,8 @@ local function compileSignposts(romFs, sha1hex, deps, assets, manifestAssets)
     frameRowYs[sourceType] = (rowIndex - 1) * 8
   end
 
-  local framePath = FieldUiAssetCache.assetDir() .. "/signpost-tiles.png"
-  assets[framePath] = PngWriter.encode(frameAtlasWidth, frameAtlasHeight, ffi.string(frameRgba, framePixelBytes))
+  local framePath = FieldUiAssetCache.assetDir() .. "/signpost-tiles.g4im"
+  assets[framePath] = RasterEncoder.encode(frameAtlasWidth, frameAtlasHeight, ffi.string(frameRgba, framePixelBytes))
   manifestAssets[FieldUiAssetCache.ASSET.SIGNPOST_TILES] =
     { image = framePath, width = frameAtlasWidth, height = frameAtlasHeight }
 
@@ -1419,7 +1444,7 @@ local function compileSignposts(romFs, sha1hex, deps, assets, manifestAssets)
   -- final 48x32 surface (6 columns x 4 rows, 8px per tile). Every member
   -- is pinned to the fixed 24-tile contract, so the final geometry is
   -- fixed and the atlas stacks one 48x32 entry per pair.
-  local wayfindingPath = FieldUiAssetCache.assetDir() .. "/wayfinding-tiles.png"
+  local wayfindingPath = FieldUiAssetCache.assetDir() .. "/wayfinding-tiles.g4im"
   local wayfinding = {}
   local rows = {}
   local wayfindingTypes = {}
@@ -1488,7 +1513,7 @@ local function compileSignposts(romFs, sha1hex, deps, assets, manifestAssets)
       sha1 = sha1hex(row.bytes),
     }
   end
-  assets[wayfindingPath] = PngWriter.encode(finalWidth, atlasHeight, ffi.string(rgba, wayfindingPixelBytes))
+  assets[wayfindingPath] = RasterEncoder.encode(finalWidth, atlasHeight, ffi.string(rgba, wayfindingPixelBytes))
   manifestAssets[FieldUiAssetCache.ASSET.SIGNPOST_WAYFINDING] =
     { image = wayfindingPath, width = finalWidth, height = atlasHeight }
 
@@ -1535,7 +1560,7 @@ local function compileTrainerCard(romFs, sha1hex, deps, assets, manifestAssets)
   local palBytes = decodeMember(archive, cfg.frontPaletteMember, "card palette")
   local pal, palErr = G2dDecoder.decodePalette(palBytes, { label = "card palette" })
   pal = must(pal, palErr)
-  local path = FieldUiAssetCache.assetDir() .. "/trainer-card.png"
+  local path = FieldUiAssetCache.assetDir() .. "/trainer-card.g4im"
   assets[path] = renderScreen(charData, pal.colors, screen, {
     asset = "trainer card front",
     member = cfg.frontScreenMember,
@@ -1579,28 +1604,28 @@ local function compileYesNoPrompt(romFs, sha1hex, deps, assets, manifestAssets)
       member = cfg.yesNormalScreen,
       bank = 0,
       asset = FieldUiAssetCache.ASSET.YES_NO_PROMPT_YES_NORMAL,
-      file = "yes-no-prompt-yes-normal.png",
+      file = "yes-no-prompt-yes-normal.g4im",
     },
     {
       key = "yes.selected",
       member = cfg.yesSelectedScreen,
       bank = 0,
       asset = FieldUiAssetCache.ASSET.YES_NO_PROMPT_YES_SELECTED,
-      file = "yes-no-prompt-yes-selected.png",
+      file = "yes-no-prompt-yes-selected.g4im",
     },
     {
       key = "no.normal",
       member = cfg.noNormalScreen,
       bank = 1,
       asset = FieldUiAssetCache.ASSET.YES_NO_PROMPT_NO_NORMAL,
-      file = "yes-no-prompt-no-normal.png",
+      file = "yes-no-prompt-no-normal.g4im",
     },
     {
       key = "no.selected",
       member = cfg.noSelectedScreen,
       bank = 1,
       asset = FieldUiAssetCache.ASSET.YES_NO_PROMPT_NO_SELECTED,
-      file = "yes-no-prompt-no-selected.png",
+      file = "yes-no-prompt-no-selected.g4im",
     },
   }
   local compact = {
@@ -1692,7 +1717,7 @@ local function compileNamingScreen(romFs, sha1hex, deps, assets, manifestAssets)
   end
   -- The base is the opaque backdrop: palette-zero pixels render as source
   -- art, never as transparency.
-  local basePath = FieldUiAssetCache.assetDir() .. "/naming-screen-base.png"
+  local basePath = FieldUiAssetCache.assetDir() .. "/naming-screen-base.g4im"
   assets[basePath] = renderScreen(charData, palette.colors, baseScreen, {
     asset = "naming screen base",
     member = cfg.baseScreenMember,
@@ -1719,7 +1744,7 @@ local function compileNamingScreen(romFs, sha1hex, deps, assets, manifestAssets)
         { member = screenMember, width = screen.width, height = screen.height }
       )
     end
-    local path = FieldUiAssetCache.assetDir() .. "/naming-screen-page-" .. key .. ".png"
+    local path = FieldUiAssetCache.assetDir() .. "/naming-screen-page-" .. key .. ".g4im"
     local pageImage = G2dRasterizer.renderScreen(charData, { colors = palette.colors }, screen, {
       asset = "naming screen " .. key .. " page",
       member = screenMember,
@@ -1784,8 +1809,8 @@ local function compileNamingScreen(romFs, sha1hex, deps, assets, manifestAssets)
       asset = "naming screen " .. role,
       member = cfg.objAnimMember,
     })
-    local path = FieldUiAssetCache.assetDir() .. "/naming-screen-" .. role .. ".png"
-    assets[path] = PngWriter.encode(frame.width, frame.height, frame.pixels)
+    local path = FieldUiAssetCache.assetDir() .. "/naming-screen-" .. role .. ".g4im"
+    assets[path] = RasterEncoder.encode(frame.width, frame.height, frame.pixels)
     return path, frame
   end
 
@@ -1831,7 +1856,7 @@ local function compileNamingScreen(romFs, sha1hex, deps, assets, manifestAssets)
       end
       x = x + frame.width
     end
-    return PngWriter.encode(atlasWidth, atlasHeight, ffi.string(atlas, pixelBytes)), atlasWidth, atlasHeight
+    return RasterEncoder.encode(atlasWidth, atlasHeight, ffi.string(atlas, pixelBytes)), atlasWidth, atlasHeight
   end
 
   -- The synthetic pulse palette: absolute source palette entry 29 renders
@@ -1925,7 +1950,7 @@ local function compileNamingScreen(romFs, sha1hex, deps, assets, manifestAssets)
         }
       end
     end
-    local normalPath = FieldUiAssetCache.assetDir() .. "/naming-screen-" .. role .. ".png"
+    local normalPath = FieldUiAssetCache.assetDir() .. "/naming-screen-" .. role .. ".g4im"
     local normalBytes, atlasWidth, atlasHeight = packAtlasRow(normalFrames)
     assets[normalPath] = normalBytes
     manifestAssets[assetId] = { image = normalPath, width = atlasWidth, height = atlasHeight }
@@ -1936,7 +1961,7 @@ local function compileNamingScreen(romFs, sha1hex, deps, assets, manifestAssets)
     }
     local maskPath = nil
     if maskAssetId ~= nil then
-      maskPath = FieldUiAssetCache.assetDir() .. "/naming-screen-" .. role .. "-mask.png"
+      maskPath = FieldUiAssetCache.assetDir() .. "/naming-screen-" .. role .. "-mask.g4im"
       local maskBytes, maskWidth, maskHeight = packAtlasRow(maskFrames)
       assets[maskPath] = maskBytes
       manifestAssets[maskAssetId] = { image = maskPath, width = maskWidth, height = maskHeight }
@@ -2239,12 +2264,38 @@ local function compileOptions(romFs, deps, assets, manifestAssets)
   return bundle.section
 end
 
+local function compileInputGlyphs(romFs, deps, assets, manifestAssets)
+  local bundle, err = InputGlyphCompiler.compile(romFs)
+  if bundle == nil then
+    assert(err ~= nil, "a failed badge compile carries its failure")
+    error(err, 0)
+  end
+  for path, bytes in pairs(assert(bundle.files, "a badge compile publishes its files")) do
+    if assets[path] ~= nil then
+      Errors.raise(
+        FieldUiCompiler.ERROR.SOURCE_INVALID,
+        "the badge compiler publishes a duplicate output path",
+        { path = path }
+      )
+    end
+    assets[path] = bytes
+  end
+  for _, dep in ipairs(assert(bundle.dependencies, "a badge compile publishes its dependencies")) do
+    deps[#deps + 1] = dep
+  end
+  local staged = assert(bundle.asset, "a badge compile publishes its staged asset")
+  manifestAssets[FieldUiAssetCache.ASSET.INPUT_GLYPHS] =
+    { image = staged.image, width = staged.width, height = staged.height }
+  return assert(bundle.section, "a badge compile publishes its semantic section")
+end
+
 local function compileAll(romFs, sha1hex, hashLua)
   local assets = {}
   local manifestAssets = {}
   local deps = {
     { name = "assetContract", sha1 = FieldUiAssetCache.FORMAT .. ":" .. FieldUiAssetCache.SCHEMA },
   }
+  local inputGlyphs = compileInputGlyphs(romFs, deps, assets, manifestAssets)
   local startMenu = compileStartMenu(romFs, sha1hex, deps, assets, manifestAssets)
   local dialogueFrames = compileDialogueFrames(romFs, sha1hex, deps, assets, manifestAssets)
   local signposts = compileSignposts(romFs, sha1hex, deps, assets, manifestAssets)
@@ -2257,6 +2308,7 @@ local function compileAll(romFs, sha1hex, hashLua)
     schema = FieldUiAssetCache.SCHEMA,
     reference = { width = 256, height = 192 },
     assets = manifestAssets,
+    inputGlyphs = inputGlyphs,
     dialogueFrames = dialogueFrames,
     signposts = signposts,
     startMenu = startMenu,

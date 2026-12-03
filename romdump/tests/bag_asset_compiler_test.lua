@@ -1,7 +1,7 @@
 -- Synthetic field-bag compilation and cache publication: the 2D decode
 -- paths run against hand-built members, malformed source fails with the
 -- attributed protocol error, and the publication matrix (missing asset,
--- invalid bundle) reuses ArtifactPublisher through a FakeCache so the
+-- invalid bundle) stages through a prepared artifact over a FakeCache so the
 -- previous ready class stays readable. Hero 3D compilation is covered by
 -- the ROM conformance suite; no commercial bytes appear here.
 
@@ -16,6 +16,7 @@ local ModelAsset = require("libs.assets.src.model.ModelAsset")
 local FieldMessageBank = require("romdump.src.digest.ui.FieldMessageBank")
 local charmap = require("romdump.src.catalog.hgss.charmap")
 local BagPresentationFixture = require("tests.support.BagPresentationFixture")
+local ResidentArtifactFixture = require("tests.support.ResidentArtifactFixture")
 
 local T = {}
 
@@ -380,6 +381,11 @@ local function fixture(opts)
     opts.messageMemberTamper(orderedMembers)
   end
   local messageBytes = narc(orderedMembers)
+  local fontMembers = {}
+  for memberId = 0, 8 do
+    fontMembers[memberId + 1] = paletteData({ 0, 0x7FFF, 0x001F, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 })
+  end
+  local fontBytes = narc(fontMembers)
   local bytes = narc(members)
   local info = { fileId = 15, narcId = 15, path = "a/0/1/5", symbol = "NARC_a_0_1_5", alias = "bag_ui" }
   return {
@@ -392,10 +398,16 @@ local function fixture(opts)
       return bytes
     end,
     openNarc = function(_, alias)
-      assert(alias == "bag_ui" or alias == "messages", "unexpected archive " .. tostring(alias))
+      assert(
+        alias == "bag_ui" or alias == "messages" or alias == "NARC_graphic_font",
+        "unexpected archive " .. tostring(alias)
+      )
       local Narc = require("libs.nds.src.nitro.Narc")
       if alias == "messages" then
         return assert(Narc.open(messageBytes, alias))
+      end
+      if alias == "NARC_graphic_font" then
+        return assert(Narc.open(fontBytes, alias))
       end
       return assert(Narc.open(bytes, alias))
     end,
@@ -733,14 +745,14 @@ local function layeredPocketBackgrounds()
       local rows = {}
       for row = 0, 2 do
         rows[#rows + 1] = {
-          image = "assets/generated/bag/background-browse-row-" .. pocket .. "-" .. row .. ".png",
+          image = "assets/generated/bag/background-browse-row-" .. pocket .. "-" .. row .. ".g4im",
           width = 124,
           height = 38,
         }
       end
       browse[pocket] = {
         base = {
-          image = "assets/generated/bag/background-browse-base-" .. pocket .. ".png",
+          image = "assets/generated/bag/background-browse-base-" .. pocket .. ".g4im",
           width = 256,
           height = 192,
         },
@@ -761,7 +773,7 @@ local function layeredPocketBackgrounds()
     local overlays = {}
     for _, pocket in ipairs(POCKETS) do
       overlays[pocket] = {
-        image = "assets/generated/bag/background-" .. state .. "-overlay-" .. pocket .. ".png",
+        image = "assets/generated/bag/background-" .. state .. "-overlay-" .. pocket .. ".g4im",
         width = 256,
         height = 192,
       }
@@ -772,7 +784,7 @@ local function layeredPocketBackgrounds()
     local overlays = {}
     for _, pocket in ipairs(POCKETS) do
       overlays[pocket] = {
-        image = "assets/generated/bag/background-sale-quantity-" .. pocket .. ".png",
+        image = "assets/generated/bag/background-sale-quantity-" .. pocket .. ".g4im",
         width = 256,
         height = 192,
       }
@@ -785,7 +797,7 @@ local function layeredPocketBackgrounds()
       local counts = {}
       for count = 0, 4 do
         counts[count] = {
-          image = "assets/generated/bag/background-move-" .. pocket .. "-count-" .. count .. ".png",
+          image = "assets/generated/bag/background-move-" .. pocket .. "-count-" .. count .. ".g4im",
           width = 256,
           height = 192,
         }
@@ -800,8 +812,8 @@ local function layeredPocketBackgrounds()
     local images = {}
     for _, pocket in ipairs(POCKETS) do
       images[pocket] = {
-        low = { image = "assets/generated/bag/move-marker-" .. pocket .. "-low.png", width = 128, height = 48 },
-        high = { image = "assets/generated/bag/move-marker-" .. pocket .. "-high.png", width = 128, height = 48 },
+        low = { image = "assets/generated/bag/move-marker-" .. pocket .. "-low.g4im", width = 128, height = 48 },
+        high = { image = "assets/generated/bag/move-marker-" .. pocket .. "-high.g4im", width = 128, height = 48 },
       }
     end
     backgrounds.moveMarker = {
@@ -849,22 +861,22 @@ local function syntheticBundle(marker)
     tabs[#tabs + 1] = { x = i * 32, y = 0, width = 32, height = 32 }
   end
   local manifest = {
-    schema = "g4-bag-assets-v20",
+    schema = "g4-bag-assets-v21",
     logicalSize = { width = 256, height = 192 },
     hero = {
       background = {
-        male = { image = "assets/generated/bag/upper-backdrop-male.png", width = 256, height = 256 },
-        female = { image = "assets/generated/bag/upper-backdrop-female.png", width = 256, height = 256 },
+        male = { image = "assets/generated/bag/upper-backdrop-male.g4im", width = 256, height = 256 },
+        female = { image = "assets/generated/bag/upper-backdrop-female.g4im", width = 256, height = 256 },
       },
       description = {
         frame = {
-          image = "assets/generated/bag/upper-base.png",
+          image = "assets/generated/bag/upper-base.g4im",
           rect = { x = 0, y = 144, width = 256, height = 48 },
         },
         textRect = { x = 20, y = 144, width = 236, height = 48 },
       },
       moveSummary = {
-        background = visualRef("assets/generated/bag/upper-alternate.png"),
+        background = visualRef("assets/generated/bag/upper-alternate.g4im"),
         labels = {
           type = "TYPE",
           pp = "PP",
@@ -945,27 +957,27 @@ local function syntheticBundle(marker)
       feedback = {
         totalTicks = 4,
         actionFace = {
-          normal = visualRef("assets/generated/bag/action-face-frame-1.png"),
-          selected = visualRef("assets/generated/bag/action-face-selected.png"),
+          normal = visualRef("assets/generated/bag/action-face-frame-1.g4im"),
+          selected = visualRef("assets/generated/bag/action-face-selected.g4im"),
         },
         cancelFace = {
-          normal = visualRef("assets/generated/bag/cancel-face-selected-base.png"),
-          selected = visualRef("assets/generated/bag/cancel-face-selected.png"),
+          normal = visualRef("assets/generated/bag/cancel-face-selected-base.g4im"),
+          selected = visualRef("assets/generated/bag/cancel-face-selected.g4im"),
         },
         quantityConfirm = {
-          normal = visualRef("assets/generated/bag/quantity-confirm-frame-1.png"),
-          selected = visualRef("assets/generated/bag/quantity-confirm-selected.png"),
+          normal = visualRef("assets/generated/bag/quantity-confirm-frame-1.g4im"),
+          selected = visualRef("assets/generated/bag/quantity-confirm-selected.g4im"),
         },
         quantityCancel = {
-          normal = visualRef("assets/generated/bag/quantity-cancel-frame-1.png"),
-          selected = visualRef("assets/generated/bag/quantity-cancel-selected.png"),
+          normal = visualRef("assets/generated/bag/quantity-cancel-frame-1.g4im"),
+          selected = visualRef("assets/generated/bag/quantity-cancel-selected.g4im"),
         },
       },
       moveTransition = {
         unchanged = {
           frames = {
             {
-              image = "assets/generated/bag/move-unchanged-0.png",
+              image = "assets/generated/bag/move-unchanged-0.g4im",
               width = 32,
               height = 32,
               durationTicks = 2,
@@ -977,7 +989,7 @@ local function syntheticBundle(marker)
         changed = {
           frames = {
             {
-              image = "assets/generated/bag/move-changed-0.png",
+              image = "assets/generated/bag/move-changed-0.g4im",
               width = 32,
               height = 32,
               durationTicks = 3,
@@ -988,20 +1000,20 @@ local function syntheticBundle(marker)
         },
       },
       moveCursor = {
-        original = visualRef("assets/generated/bag/move-cursor-original.png"),
-        candidate = visualRef("assets/generated/bag/move-cursor-candidate.png"),
+        original = visualRef("assets/generated/bag/move-cursor-original.g4im"),
+        candidate = visualRef("assets/generated/bag/move-cursor-candidate.g4im"),
       },
       pocketTabs = {
         rects = tabs,
         strips = {
-          items = { image = "assets/generated/bag/tabs-items.png", width = 256, height = 32 },
-          medicine = { image = "assets/generated/bag/tabs-medicine.png", width = 256, height = 32 },
-          balls = { image = "assets/generated/bag/tabs-balls.png", width = 256, height = 32 },
-          tmhm = { image = "assets/generated/bag/tabs-tmhm.png", width = 256, height = 32 },
-          berries = { image = "assets/generated/bag/tabs-berries.png", width = 256, height = 32 },
-          mail = { image = "assets/generated/bag/tabs-mail.png", width = 256, height = 32 },
-          battle_items = { image = "assets/generated/bag/tabs-battle_items.png", width = 256, height = 32 },
-          key_items = { image = "assets/generated/bag/tabs-key_items.png", width = 256, height = 32 },
+          items = { image = "assets/generated/bag/tabs-items.g4im", width = 256, height = 32 },
+          medicine = { image = "assets/generated/bag/tabs-medicine.g4im", width = 256, height = 32 },
+          balls = { image = "assets/generated/bag/tabs-balls.g4im", width = 256, height = 32 },
+          tmhm = { image = "assets/generated/bag/tabs-tmhm.g4im", width = 256, height = 32 },
+          berries = { image = "assets/generated/bag/tabs-berries.g4im", width = 256, height = 32 },
+          mail = { image = "assets/generated/bag/tabs-mail.g4im", width = 256, height = 32 },
+          battle_items = { image = "assets/generated/bag/tabs-battle_items.g4im", width = 256, height = 32 },
+          key_items = { image = "assets/generated/bag/tabs-key_items.g4im", width = 256, height = 32 },
         },
       },
       itemSlots = {
@@ -1050,15 +1062,15 @@ local function syntheticBundle(marker)
           },
         },
         registration = {
-          slot1 = { image = "assets/generated/bag/registration-slot-1.png", width = 40, height = 16 },
-          slot2 = { image = "assets/generated/bag/registration-slot-2.png", width = 40, height = 16 },
+          slot1 = { image = "assets/generated/bag/registration-slot-1.g4im", width = 40, height = 16 },
+          slot2 = { image = "assets/generated/bag/registration-slot-2.g4im", width = 40, height = 16 },
           offset = { x = 0, y = 16 },
         },
       },
       pageIndicator = { rect = { x = 80, y = 168, width = 56, height = 16 }, textAt = { x = 0, y = 0 } },
       focus = {
         tabs = {
-          visual = { image = "assets/generated/bag/focus-tabs-frame-1.png", width = 16, height = 16 },
+          visual = { image = "assets/generated/bag/focus-tabs-frame-1.g4im", width = 16, height = 16 },
           targets = {
             { x = 16, y = 16 },
             { x = 48, y = 16 },
@@ -1071,7 +1083,7 @@ local function syntheticBundle(marker)
           },
         },
         items = {
-          visual = { image = "assets/generated/bag/focus-items-frame-1.png", width = 16, height = 16 },
+          visual = { image = "assets/generated/bag/focus-items-frame-1.g4im", width = 16, height = 16 },
           targets = {
             { x = 48, y = 56 },
             { x = 176, y = 56 },
@@ -1082,11 +1094,11 @@ local function syntheticBundle(marker)
           },
         },
         cancel = {
-          visual = { image = "assets/generated/bag/focus-cancel-frame-1.png", width = 16, height = 16 },
+          visual = { image = "assets/generated/bag/focus-cancel-frame-1.g4im", width = 16, height = 16 },
           target = { x = 224, y = 176 },
         },
         actions = {
-          visual = { image = "assets/generated/bag/focus-actions-frame-1.png", width = 16, height = 16 },
+          visual = { image = "assets/generated/bag/focus-actions-frame-1.g4im", width = 16, height = 16 },
           targets = {
             { x = 48, y = 144 },
             { x = 144, y = 144 },
@@ -1142,8 +1154,8 @@ local function syntheticBundle(marker)
       },
       selectionEntry = {
         frames = {
-          { image = "assets/generated/bag/selection-entry-0.png", width = 16, height = 16, durationTicks = 1 },
-          { image = "assets/generated/bag/selection-entry-1.png", width = 16, height = 16, durationTicks = 2 },
+          { image = "assets/generated/bag/selection-entry-0.g4im", width = 16, height = 16, durationTicks = 1 },
+          { image = "assets/generated/bag/selection-entry-1.g4im", width = 16, height = 16, durationTicks = 2 },
         },
         playback = "once",
         totalTicks = 3,
@@ -1161,7 +1173,7 @@ local function syntheticBundle(marker)
           wide = { contentRect = { x = 88, y = 8, width = 144, height = 32 } },
         },
         actionMenu = {
-          face = visualRef("assets/generated/bag/action-face-frame-1.png"),
+          face = visualRef("assets/generated/bag/action-face-frame-1.g4im"),
           slots = {
             {
               center = { x = 48, y = 144 },
@@ -1231,23 +1243,23 @@ local function syntheticBundle(marker)
           },
           visuals = {
             increment = {
-              normal = visualRef("assets/generated/bag/quantity-increment-normal.png"),
-              pressed = visualRef("assets/generated/bag/quantity-increment-pressed.png"),
+              normal = visualRef("assets/generated/bag/quantity-increment-normal.g4im"),
+              pressed = visualRef("assets/generated/bag/quantity-increment-pressed.g4im"),
             },
             decrement = {
-              normal = visualRef("assets/generated/bag/quantity-decrement-normal.png"),
-              pressed = visualRef("assets/generated/bag/quantity-decrement-pressed.png"),
+              normal = visualRef("assets/generated/bag/quantity-decrement-normal.g4im"),
+              pressed = visualRef("assets/generated/bag/quantity-decrement-pressed.g4im"),
             },
           },
           pressTicks = 2,
           confirm = {
-            visual = visualRef("assets/generated/bag/quantity-confirm-frame-1.png"),
+            visual = visualRef("assets/generated/bag/quantity-confirm-frame-1.g4im"),
             center = { x = 136, y = 176 },
             hitRect = { x = 96, y = 168, width = 78, height = 24 },
             labelAt = { x = 117, y = 168 },
           },
           cancel = {
-            visual = visualRef("assets/generated/bag/quantity-cancel-frame-1.png"),
+            visual = visualRef("assets/generated/bag/quantity-cancel-frame-1.g4im"),
             center = { x = 224, y = 176 },
             labelAt = { x = 197, y = 168 },
           },
@@ -1277,10 +1289,12 @@ end
 function T.writer_publishes_the_class_and_reports_ready()
   local cacheFs = CacheFs.forVersion("heartgold", FakeCache.new())
   local bundle = syntheticBundle(BagCache.marker("rom", "deps"))
-  Assert.isTrue(BagCacheWriter.write(cacheFs, bundle))
+  Assert.isTrue(ResidentArtifactFixture.publish(cacheFs, "bag", "global", function(artifact)
+    return BagCacheWriter.stage(artifact, bundle)
+  end))
   Assert.isTrue(BagCacheWriter.isReady(cacheFs, bundle.marker))
   local loaded = BagCache.loadManifest(cacheFs)
-  Assert.equal(loaded.schema, "g4-bag-assets-v20")
+  Assert.equal(loaded.schema, "g4-bag-assets-v21")
   Assert.equal(loaded.hero.presentation.lights.count, 4)
   Assert.deepEqual(loaded.hero.presentation.lights.color, { r = 31, g = 31, b = 31 })
   Assert.equal(#loaded.hero.presentation.lights.vectors, 4)
@@ -1311,21 +1325,21 @@ function T.writer_closure_lists_layered_backgrounds_once_per_shared_layer()
     counts[path] = (counts[path] or 0) + 1
   end
   for _, pocket in ipairs(POCKETS) do
-    local base = "assets/generated/bag/background-browse-base-" .. pocket .. ".png"
+    local base = "assets/generated/bag/background-browse-base-" .. pocket .. ".g4im"
     Assert.equal(counts[base], 1, base .. " is referenced exactly once")
     for row = 0, 2 do
-      local patch = "assets/generated/bag/background-browse-row-" .. pocket .. "-" .. row .. ".png"
+      local patch = "assets/generated/bag/background-browse-row-" .. pocket .. "-" .. row .. ".g4im"
       Assert.equal(counts[patch], 1, patch .. " is referenced exactly once")
     end
     for _, state in ipairs({ "action", "quantity" }) do
-      local overlay = "assets/generated/bag/background-" .. state .. "-overlay-" .. pocket .. ".png"
+      local overlay = "assets/generated/bag/background-" .. state .. "-overlay-" .. pocket .. ".g4im"
       Assert.equal(counts[overlay], 1, overlay .. " is referenced exactly once")
     end
     for count = 1, 4 do
-      local moveBase = "assets/generated/bag/background-move-" .. pocket .. "-count-" .. count .. ".png"
+      local moveBase = "assets/generated/bag/background-move-" .. pocket .. "-count-" .. count .. ".g4im"
       Assert.equal(counts[moveBase], 1, moveBase .. " is referenced exactly once")
     end
-    local shared = "assets/generated/bag/background-move-" .. pocket .. "-count-0.png"
+    local shared = "assets/generated/bag/background-move-" .. pocket .. "-count-0.g4im"
     Assert.equal(counts[shared], 3, shared .. " backs the identical move counts 0, 5, and 6")
   end
 end
@@ -1333,7 +1347,9 @@ end
 function T.cache_readiness_requires_published_provenance()
   local cacheFs = CacheFs.forVersion("heartgold", FakeCache.new())
   local bundle = syntheticBundle(BagCache.marker("rom", "deps"))
-  Assert.isTrue(BagCacheWriter.write(cacheFs, bundle))
+  Assert.isTrue(ResidentArtifactFixture.publish(cacheFs, "bag", "global", function(artifact)
+    return BagCacheWriter.stage(artifact, bundle)
+  end))
   Assert.isTrue(BagCache.isReady(cacheFs, bundle.marker), "the complete published class is ready")
   cacheFs:remove(BagCache.provenancePath())
   Assert.isFalse(BagCache.isReady(cacheFs, bundle.marker), "a class without provenance is not ready")
@@ -1344,7 +1360,9 @@ function T.writer_rejects_a_bundle_without_dependencies()
   local bundle = syntheticBundle(BagCache.marker("rom", "deps"))
   bundle.dependencies = nil
   local err = Assert.throws(function()
-    BagCacheWriter.write(cacheFs, bundle)
+    ResidentArtifactFixture.publish(cacheFs, "bag", "global", function(artifact)
+      return BagCacheWriter.stage(artifact, bundle)
+    end)
   end, "a bundle without dependencies must not publish")
   Assert.isTrue(Errors.is(err), "the failure must be structured")
   Assert.equal(err.code, BagCacheWriter.ERROR.BUNDLE_INVALID)
@@ -1354,10 +1372,14 @@ end
 function T.writer_rejects_a_bundle_missing_a_referenced_asset()
   local cacheFs = CacheFs.forVersion("heartgold", FakeCache.new())
   local first = syntheticBundle(BagCache.marker("rom", "deps"))
-  Assert.isTrue(BagCacheWriter.write(cacheFs, first))
+  Assert.isTrue(ResidentArtifactFixture.publish(cacheFs, "bag", "global", function(artifact)
+    return BagCacheWriter.stage(artifact, first)
+  end))
   local second = syntheticBundle(BagCache.marker("rom", "deps2"))
-  second.assets["assets/generated/bag/tabs-items.png"] = nil
-  local ok, err = pcall(BagCacheWriter.write, cacheFs, second)
+  second.assets["assets/generated/bag/tabs-items.g4im"] = nil
+  local ok, err = pcall(ResidentArtifactFixture.publish, cacheFs, "bag", "global", function(artifact)
+    return BagCacheWriter.stage(artifact, second)
+  end)
   Assert.isFalse(ok, "a bundle missing a referenced asset must not publish")
   Assert.isTrue(Errors.is(err), "the failure must be structured")
   Assert.equal(cacheFs:read(BagCache.markerPath()), first.marker, "the previous marker must survive")
@@ -1368,72 +1390,12 @@ function T.writer_rejects_an_invalid_manifest_before_staging()
   local cacheFs = CacheFs.forVersion("heartgold", FakeCache.new())
   local bundle = syntheticBundle(BagCache.marker("rom", "deps"))
   bundle.manifest.interactive.pocketTabs.rects[8] = nil
-  local ok, err = pcall(BagCacheWriter.write, cacheFs, bundle)
+  local ok, err = pcall(ResidentArtifactFixture.publish, cacheFs, "bag", "global", function(artifact)
+    return BagCacheWriter.stage(artifact, bundle)
+  end)
   Assert.isFalse(ok, "an invalid manifest must not publish")
   Assert.isTrue(Errors.is(err), "the failure must be structured")
   Assert.isNil(cacheFs:read(BagCache.markerPath()), "no marker may leak from a rejected bundle")
-end
-
-function T.publication_rollback_failure_preserves_the_shared_error_and_recovery_material()
-  local backend = FakeCache.new()
-  local cacheFs = CacheFs.forVersion("heartgold", backend)
-  local first = syntheticBundle(BagCache.marker("rom", "deps"))
-  Assert.isTrue(BagCacheWriter.write(cacheFs, first))
-  local originalReplace = backend.replace
-  backend.replace = function(self, sourcePath, destinationPath)
-    local versionPrefix = "heartgold/"
-    if
-      sourcePath:sub(1, #versionPrefix) == versionPrefix
-      and (
-        sourcePath:find(".__g4next.", #versionPrefix + 1, true)
-        or sourcePath:find(".__g4old.", #versionPrefix + 1, true)
-      )
-    then
-      return false, "injected publish failure"
-    end
-    return originalReplace(self, sourcePath, destinationPath)
-  end
-  local second = syntheticBundle(BagCache.marker("rom", "deps2"))
-  local err = Assert.throws(function()
-    BagCacheWriter.write(cacheFs, second)
-  end, "a failed publish with a failed rollback must surface the shared error")
-  Assert.isTrue(Errors.is(err), "the failure must be structured")
-  Assert.equal(err.code, "CACHE_PUBLISH_ROLLBACK_INCOMPLETE")
-  Assert.notNil(backend:getInfo("staging/heartgold/bag"), "the stage is not removed once publish has begun")
-  local oldPrefix = "heartgold/" .. BagCache.dir() .. ".__g4old."
-  local oldMarker
-  for path, data in pairs(backend.files) do
-    if path:sub(1, #oldPrefix) == oldPrefix and path:sub(-#"/complete") == "/complete" then
-      oldMarker = data
-    end
-  end
-  Assert.equal(oldMarker, first.marker, "the last-known-good bag class stays in the stage as recovery material")
-end
-
-function T.cleanup_failure_after_success_reports_the_live_artifact()
-  local backend = FakeCache.new()
-  local cacheFs = CacheFs.forVersion("heartgold", backend)
-  local first = syntheticBundle(BagCache.marker("rom", "deps"))
-  Assert.isTrue(BagCacheWriter.write(cacheFs, first))
-  local originalRemove = backend.remove
-  backend.remove = function(self, path)
-    local stageRoot = "staging/heartgold/bag"
-    local inStage = path == stageRoot or path:sub(1, #stageRoot + 1) == stageRoot .. "/"
-    if inStage and backend:getInfo(stageRoot) ~= nil then
-      return false, "injected cleanup failure"
-    end
-    return originalRemove(self, path)
-  end
-  local second = syntheticBundle(BagCache.marker("rom", "deps2"))
-  local err = Assert.throws(function()
-    BagCacheWriter.write(cacheFs, second)
-  end, "a cleanup failure after success must surface the shared error")
-  Assert.isTrue(Errors.is(err), "the failure must be structured")
-  Assert.equal(err.code, "CACHE_PUBLISH_CLEANUP_FAILED")
-  Assert.equal(err.context.phase, "private-stage")
-  Assert.equal(cacheFs:read(BagCache.markerPath()), second.marker, "the new marker is live despite the cleanup failure")
-  Assert.isTrue(BagCacheWriter.isReady(cacheFs, second.marker), "the new class is ready despite the cleanup failure")
-  Assert.notNil(backend:getInfo("staging/heartgold/bag"), "stage cleanup remains incomplete")
 end
 
 function T.producer_declares_the_browse_and_framing_source_facts()

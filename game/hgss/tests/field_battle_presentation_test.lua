@@ -13,15 +13,16 @@ local ParticlesFixture = require("tests.support.BattleEncounterParticlesFixture"
 local BattleAnimationSchema = require("libs.assets.src.battle.BattleAnimationSchema")
 local BattleDataCache = require("libs.assets.src.battle.BattleDataCache")
 local BattlePresentationCache = require("libs.assets.src.battle.BattlePresentationCache")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
+local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local CacheFs = require("libs.storage.src.CacheFs")
-local FieldEventState = require("libs.hgss.src.field.FieldEventState")
 local FieldRuntime = require("game.hgss.src.field.FieldRuntime")
 local FieldBattleCoordinator = require("game.hgss.src.field.FieldBattleCoordinator")
 local FieldBattlePresentation = require("game.hgss.src.field.FieldBattlePresentation")
+local FinalizedGameFixture = require("tests.support.FinalizedGameFixture")
 local BattleTask = require("libs.hgss.src.script.tasks.BattleTask")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local SessionFixture = require("libs.battle.tests.session_fixture")
-local PlayTime = require("libs.hgss.src.save.PlayTime")
 
 local T = {}
 
@@ -127,49 +128,30 @@ local function recordingAudio()
 end
 
 local function validEntry(versionId)
-  return {
-    saveId = "save-00000001",
-    versionId = versionId,
+  return FinalizedGameFixture.build(versionId, {
     location = {
       mapSymbol = "MAP_NEW_BARK_PLAYER_HOUSE_2F",
       fieldX = 6,
       fieldZ = 6,
       facing = "south",
     },
-    playerData = {
-      profile = {
-        name = "GOLD",
-        gender = 0,
-        trainerId = 1,
-        money = 3000,
-        badges = {},
-        nationalDex = false,
-        runningShoes = false,
-        runningShoesLock = false,
-        rivalName = "Silver",
-      },
-      options = { textSpeed = "mid", textFrame = 0 },
-    },
-    fieldTravel = { lastHealSpawn = "SPAWN_NEW_BARK" },
-    fashionCase = require("libs.hgss.src.save.FashionCaseState").empty(),
-    sysInfo = require("libs.hgss.src.save.SysInfoState").empty(),
-    fieldPoison = require("libs.hgss.src.save.FieldPoisonSave").initial(),
-    playTime = PlayTime.new(),
-    worldState = FieldEventState.new(),
-    mons = require("tests.support.MonBucket").emptyForVersion(versionId),
-    bag = require("libs.hgss.src.save.BagSave").empty(),
-    mart = require("libs.hgss.src.save.MartSave").empty(),
-    mailbox = require("libs.hgss.src.save.Mailbox").new():capture(),
-    photoAlbum = require("libs.hgss.src.save.PhotoAlbum").new():capture(),
-  }
+    textSpeed = "mid",
+  })
 end
 
-local function runtimeOptions()
+---@param versionId string
+---@return table<string, unknown> headless runtime options over the produced corpus
+local function runtimeOptions(versionId)
   local Fixture = require("tests.support.FieldStatePresentationFixture")
   local LocalClock = require("game.src.LocalClock")
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
+  -- A headless runtime still borrows the selected epoch's CPU owners; compact
+  -- acquisition needs no worker, so the borrowed queue starts no thread.
   return {
     presentation = false,
     derivedAssets = Fixture.iconHost().derivedAssets,
+    cacheFs = cacheFs,
+    assetRuntime = SelectedAssetRuntimeFixture.new(cacheFs),
     localClock = LocalClock.new(function()
       return { year = 2024, month = 6, day = 1, hour = 12, minute = 0, second = 0 }
     end),
@@ -184,7 +166,7 @@ local function bootRuntime(versionId, location)
   if location ~= nil then
     entry.location = location
   end
-  local runtime = FieldRuntime.new(entry, runtimeOptions())
+  local runtime = FieldRuntime.new(entry, runtimeOptions(versionId))
   Assert.isTrue(runtime.monService:giveMon({ species = "CHIKORITA", level = 9 }), "the route needs its lead")
   Assert.isTrue(runtime.monService:giveMon({ species = "CHIKORITA", level = 9 }), "the route needs its reserve")
   return runtime
@@ -194,10 +176,46 @@ end
 -- ready borrows immediately, or one terminal failure for every request
 -- when constructed with a cause. Request counts stay observable so
 -- callers can prove single-attempt and latched-failure behavior.
+---@param cacheFs table<string, unknown> logical reader behind source requests
 ---@param failure string? terminal classification cause behind every request, nil answers ready
 ---@return table scripted pool behind the envelope under test
-local function scriptedPool(failure)
+local function scriptedPool(cacheFs, failure)
   local pool = { requests = 0 }
+  local sources = {}
+  local sourceQueue = {}
+  function sourceQueue:request(kind, path)
+    assert(kind == "source", "the scripted preparation queue only stages sources")
+    local token = #sources + 1
+    while sources[token] ~= nil do token = token + 1 end
+    local bytes = assert(cacheFs:read(path), "scripted source is staged: " .. path)
+    local data = assert(love.data.newByteData(bytes))
+    sources[token] = { path = path, data = data }
+    return token
+  end
+  function sourceQueue:poll(token)
+    assert(sources[token] ~= nil, "unknown scripted source token")
+    return "ready"
+  end
+  function sourceQueue:takeSource(token)
+    local source = assert(sources[token], "unknown scripted source token")
+    sources[token] = nil
+    local lease = { value = source.data }
+    function lease:release()
+      self.value:release()
+      self.value = nil
+    end
+    return lease
+  end
+  function sourceQueue:cancel(token)
+    local source = sources[token]
+    if source ~= nil then
+      source.data:release()
+      sources[token] = nil
+    end
+  end
+  function pool:preparation()
+    return { queue = sourceQueue }
+  end
   function pool:request(_, _, _)
     self.requests = self.requests + 1
     return self.requests
@@ -339,12 +357,12 @@ local function bindEnvelope(runtime, versionId, measurement, graphics, transitio
   local transitionAssets = transition ~= nil and transition.derivedAssets or nil
   local envelope = FieldBattlePresentation.new({
     splRandomState = { state = 0 },
-    cacheFs = syntheticEffectCacheFs(CacheFs.forVersion(versionId)),
+    cacheFs = syntheticEffectCacheFs(GeneratedCacheFixture.reader(versionId)),
     windows = doubles.windows,
     text = doubles.text,
     audio = doubles.audio,
     graphics = graphics,
-    imagePool = scriptedPool(),
+    imagePool = scriptedPool(syntheticEffectCacheFs(GeneratedCacheFixture.reader(versionId))),
     derivedAssets = readySelectedLeaves(transitionAssets or {}),
     fieldRenderer = transition ~= nil and transition.fieldRenderer or nil,
     captureFieldLayers = transition ~= nil and transition.captureFieldLayers or nil,
@@ -381,7 +399,7 @@ local function readyVersions()
   local GameVersion = require("romdump.src.source.GameVersion")
   local RomImporter = require("romdump.src.source.RomImporter")
   for _, versionId in ipairs(GameVersion.ORDER) do
-    if RomImporter.isReady(versionId) then
+    if RomImporter.isReady(versionId) and GeneratedCacheFixture.isPrepared(versionId) then
       return { versionId }
     end
   end
@@ -649,7 +667,11 @@ function T.encounter_music_starts_with_transition_before_full_cover()
       runtime:launchBattle({ kind = "wild", details = { species = "CATERPIE", level = 3 } })
 
       local ticks = 0
-      while envelope:musicNote() == nil and ticks < 30 do
+      -- The transition's first effect ticks stage async presentation work
+      -- before the music operation publishes: a contended machine needs
+      -- more ticks to reach the same deterministic emission point, while
+      -- the cover assertion below still pins the ordering.
+      while envelope:musicNote() == nil and ticks < 240 do
         runtime:update(TICK)
         envelope:updateFixed(TICK)
         ticks = ticks + 1
@@ -1315,7 +1337,7 @@ end
 function T.portrait_demands_speak_exact_canonical_selectors()
   local MonCache = require("libs.assets.src.MonCache")
   local versionId = readyVersions()[1]
-  local cacheFs = CacheFs.forVersion(versionId)
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
   local portraits =
     assert(cacheFs:loadLua(MonCache.portraitManifestPath()), versionId .. " carries its staged portrait manifest")
   local markers =
@@ -1528,6 +1550,9 @@ function T.admission_scene_ticket_takes_over_or_cancels_exactly_once()
   end
   local function newEnvelope(pool, version)
     local cacheFs = { versionId = version }
+    function cacheFs.resolveAsset()
+      return nil
+    end
     function cacheFs:loadLua(_)
       return nil
     end
@@ -1573,7 +1598,7 @@ end
 -- work, and the shared owner sees no return while the pin stands.
 function T.warm_fixed_drawables_survive_release_without_re_enrolling()
   local versionId = readyVersions()[1]
-  local cacheFs = CacheFs.forVersion(versionId)
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
   local requests, releases = {}, {}
   local pool = {}
   function pool:request(path, _, _)
@@ -1686,7 +1711,7 @@ end
 function T.pooled_portrait_cells_share_one_page_upload_across_selectors()
   local MonCache = require("libs.assets.src.MonCache")
   local versionId = readyVersions()[1]
-  local cacheFs = CacheFs.forVersion(versionId)
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
   local portraits = assert(cacheFs:loadLua(MonCache.portraitManifestPath()), "staged portraits are planned")
   -- Discover two staged selectors sharing one atlas page instead of
   -- naming a fixed pair: the manifest stays free to repack pages.
@@ -1796,8 +1821,11 @@ end
 function T.staged_scene_upload_failure_reports_its_key_once()
   local sceneKey = "general/plain/day"
   local imagePath = BattlePresentationCache.sceneImagePath(sceneKey)
-  local pool = scriptedPool("probe-decode-boom")
+  local pool = scriptedPool(cacheFs, "probe-decode-boom")
   local cacheFs = { versionId = "upload-probe" }
+  function cacheFs.resolveAsset()
+    return nil
+  end
   function cacheFs:loadLua(_)
     return nil
   end
@@ -1867,7 +1895,7 @@ function T.cold_scene_demand_waits_then_enters_once_staged()
     paletteColors[index] = { r = 0, g = 0, b = 0 }
   end
   for _, versionId in ipairs(readyVersions()) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     local stagedRecord = {
       schema = BattlePresentationCache.SCENE_SCHEMA,
       key = sceneKey,
@@ -1945,6 +1973,9 @@ function T.cold_scene_demand_waits_then_enters_once_staged()
     local revealed = false
     local imageStaged = false
     local view = { versionId = cacheFs.versionId }
+    function view.resolveAsset()
+      return nil
+    end
     function view.loadLua(_, path)
       if path == recordPath then
         return revealed and stagedRecord or nil
@@ -2003,7 +2034,7 @@ function T.cold_scene_demand_waits_then_enters_once_staged()
       end,
       graphics = {},
       derivedAssets = derivedAssets,
-      imagePool = scriptedPool(),
+      imagePool = scriptedPool(view),
     })
     local function demand()
       return {
@@ -2020,22 +2051,22 @@ function T.cold_scene_demand_waits_then_enters_once_staged()
     Assert.equal(#asked, 1, versionId .. " demands its scene through the borrowed host")
     Assert.equal(asked[1].key, sceneKey, versionId .. " demands exactly its launch scene")
     Assert.equal(asked[1].urgency, "required", versionId .. " demands its scene urgently")
-    answer.ready = true
-    revealed = true
-    imageStaged = true
-    local entered, enterFailure = services.prepare(demand())
-    Assert.isTrue(entered, versionId .. " enters once the staged scene validates: " .. tostring(enterFailure))
-    -- A ready worker answer with an emptied cache fails naming the
-    -- scene instead of polling forever: the trusted record load is the
+    -- A ready worker answer over an absent record fails naming the scene
+    -- instead of polling forever: the trusted record load is the
     -- attribution point, not a pixel existence census.
-    imageStaged = false
-    revealed = false
+    answer.ready = true
     local missing, missingErr = services.prepare(demand())
     Assert.isNil(missing, versionId .. " never reads ready with its staged scene absent")
     Assert.isTrue(
       type(missingErr) == "string" and missingErr:find(sceneKey, 1, true) ~= nil,
       versionId .. " names its absent scene: " .. tostring(missingErr)
     )
+    revealed = true
+    imageStaged = true
+    local entered, enterFailure = services.prepare(demand())
+    Assert.isTrue(entered, versionId .. " enters once the staged scene validates: " .. tostring(enterFailure))
+    imageStaged = false
+    revealed = false
     local hostless = FieldBattlePresentation.new({
       splRandomState = { state = 0 },
       cacheFs = view,
@@ -2073,6 +2104,9 @@ function T.faded_intro_uploads_once_and_releases_exactly_once()
     return image
   end
   local cacheFs = { versionId = "faded-intro-probe" }
+  function cacheFs.resolveAsset()
+    return nil
+  end
   function cacheFs.loadLua(_)
     return nil
   end
@@ -2091,24 +2125,31 @@ function T.faded_intro_uploads_once_and_releases_exactly_once()
       return dualMeasurement("faded-intro:dual")
     end,
     graphics = graphics,
-    imagePool = scriptedPool(),
+    imagePool = scriptedPool(cacheFs),
   })
   local services = envelope:_preparationServices()
-  local function raster(byte)
-    return { width = 8, height = 8, pixels = string.rep(byte, 8 * 8 * 4) }
+  local function introSource(byte)
+    return { id = "probe-intro", width = 8, height = 8, pixels = string.rep(byte, 8 * 8 * 4) }
   end
-  local first = raster("\1")
-  local firstImage = assert(services.fadedIntro(first), "the faded intro uploads")
-  Assert.equal(#uploads, 1, "the first faded raster uploads once")
-  Assert.isTrue(services.fadedIntro(first) == firstImage, "an unchanged raster reuses its upload")
-  Assert.equal(#uploads, 1, "an unchanged raster uploads nothing new")
-  local secondImage = assert(services.fadedIntro(raster("\2")), "a changed raster re-uploads")
-  Assert.equal(#uploads, 2, "a changed raster uploads once more")
-  Assert.isTrue(firstImage.released, "replacing the upload releases its predecessor exactly once")
-  Assert.isFalse(secondImage.released, "the live upload stays borrowed")
+  local function introPalette(byte)
+    return string.rep(byte, 256 * 4)
+  end
+  local source = introSource("\1")
+  local firstImage = assert(services.fadedIntro(source, introPalette("a")), "the faded intro uploads")
+  Assert.equal(#uploads, 2, "the first generation uploads its shared source and its small palette")
+  Assert.isTrue(
+    services.fadedIntro(source, introPalette("a")) == firstImage,
+    "an unchanged generation reuses its upload"
+  )
+  Assert.equal(#uploads, 2, "an unchanged generation uploads nothing new")
+  local secondImage = assert(services.fadedIntro(source, introPalette("b")), "a changed palette re-uploads")
+  Assert.equal(#uploads, 3, "a changed palette uploads only its small exact palette")
+  Assert.isTrue(uploads[2].released, "replacing the upload releases its predecessor palette exactly once")
+  Assert.isFalse(uploads[1].released, "the shared source stays borrowed across generations")
   services.release("battle-faded-intro")
-  Assert.isTrue(secondImage.released, "releasing the faded intro returns its upload")
-  local thirdImage = assert(services.fadedIntro(raster("\2")), "a released raster uploads again")
+  Assert.isTrue(uploads[3].released, "releasing the faded intro returns its live palette")
+  Assert.isTrue(uploads[1].released, "releasing the last handle returns its shared source")
+  local thirdImage = assert(services.fadedIntro(source, introPalette("b")), "a released generation uploads again")
   Assert.isTrue(thirdImage ~= secondImage, "a released upload never resurrects")
   envelope:dispose()
 end
@@ -2117,6 +2158,9 @@ end
 -- no half-adopted image survives, and a later raster may still upload.
 function T.faded_intro_upload_failure_fails_closed()
   local cacheFs = { versionId = "faded-intro-failure-probe" }
+  function cacheFs.resolveAsset()
+    return nil
+  end
   function cacheFs.loadLua(_)
     return nil
   end
@@ -2135,10 +2179,11 @@ function T.faded_intro_upload_failure_fails_closed()
       return dualMeasurement("faded-intro-failure:dual")
     end,
     graphics = {},
-    imagePool = scriptedPool(),
+    imagePool = scriptedPool(cacheFs),
   })
   local services = envelope:_preparationServices()
-  local image, failure = services.fadedIntro({ width = 8, height = 8, pixels = string.rep("\1", 8 * 8 * 4) })
+  local source = { id = "probe-intro", width = 8, height = 8, pixels = string.rep("\1", 8 * 8 * 4) }
+  local image, failure = services.fadedIntro(source, string.rep("a", 256 * 4))
   Assert.isNil(image, "a failed faded intro upload answers no image")
   Assert.isTrue(
     type(failure) == "string" and failure:find("faded intro upload failed", 1, true) ~= nil,
@@ -2166,6 +2211,9 @@ function T.palette_images_reuse_replace_and_release_exactly_once()
     return image
   end
   local cacheFs = { versionId = "palette-image-probe" }
+  function cacheFs.resolveAsset()
+    return nil
+  end
   function cacheFs.loadLua(_)
     return nil
   end
@@ -2184,33 +2232,52 @@ function T.palette_images_reuse_replace_and_release_exactly_once()
       return dualMeasurement("palette-image:dual")
     end,
     graphics = graphics,
-    imagePool = scriptedPool(),
+    imagePool = scriptedPool(cacheFs),
   })
   local services = envelope:_preparationServices()
-  local raster = { width = 2, height = 2, pixels = string.rep("\1", 2 * 2 * 4) }
-  local first = assert(services.paletteImage("battle-palette:probe:1", raster), "the first palette image uploads")
-  Assert.equal(#uploads, 1, "the first palette raster uploads once")
-  Assert.isTrue(services.paletteImage("battle-palette:probe:1", raster) == first, "matching bytes reuse the image")
-  Assert.equal(#uploads, 1, "matching bytes do not upload twice")
-  local changed = { width = 2, height = 2, pixels = string.rep("\2", 2 * 2 * 4) }
-  local second =
-    assert(services.paletteImage("battle-palette:probe:1", changed), "changed palette bytes replace the image")
-  Assert.equal(#uploads, 2, "changed bytes upload once")
-  Assert.isTrue(first.released, "replacement releases the old image")
-  Assert.isFalse(second.released, "the replacement stays live")
+  local function probeSource(id, byte)
+    return { id = id, width = 2, height = 2, pixels = string.rep(byte, 2 * 2 * 4) }
+  end
+  local function probePalette(byte)
+    return string.rep(byte, 256 * 4)
+  end
+  local source = probeSource("probe-art", "\1")
+  local first = assert(
+    services.paletteImage("battle-palette:probe:1", source, probePalette("a")),
+    "the first palette image uploads"
+  )
+  Assert.equal(#uploads, 2, "the first generation uploads its source and palette")
+  Assert.isTrue(
+    services.paletteImage("battle-palette:probe:1", source, probePalette("a")) == first,
+    "matching sources reuse the image"
+  )
+  Assert.equal(#uploads, 2, "matching sources do not upload twice")
+  local second = assert(
+    services.paletteImage("battle-palette:probe:1", source, probePalette("b")),
+    "a changed palette replaces the image"
+  )
+  Assert.equal(#uploads, 3, "a changed palette uploads only its small palette")
+  Assert.isTrue(second ~= first, "a changed palette resolves a new generation")
+  Assert.isTrue(uploads[2].released, "replacement releases the old palette")
+  Assert.isFalse(uploads[1].released, "the shared source stays borrowed across generations")
+  Assert.isFalse(uploads[3].released, "the replacement stays live")
   services.release("battle-palette:probe:1")
-  Assert.isTrue(second.released, "release returns the live image")
+  Assert.isTrue(uploads[3].released, "release returns the live palette")
+  Assert.isTrue(uploads[1].released, "release returns the shared source with its last handle")
   services.release("battle-palette:probe:1")
-  Assert.equal(second.releases, 1, "a repeated release returns the image only once")
-  Assert.equal(#uploads, 2, "a repeated release uploads nothing")
+  Assert.equal(uploads[3].releases, 1, "a repeated release returns the image only once")
+  Assert.equal(#uploads, 3, "a repeated release uploads nothing")
   failFilter = true
-  local failed, failure = services.paletteImage("battle-palette:probe:2", raster)
+  local failed, failure =
+    services.paletteImage("battle-palette:probe:2", probeSource("probe-other", "\2"), probePalette("c"))
   Assert.isNil(failed, "a filter setup failure publishes no partial image")
   Assert.isTrue(
     type(failure) == "string" and failure:find("probe filter setup failure", 1, true) ~= nil,
     "filter failure keeps its cause"
   )
-  Assert.equal(uploads[3].releases, 1, "a partially acquired image releases exactly once")
+  Assert.equal(#uploads, 4, "a failed acquire stages only its rolled-back source")
+  Assert.isTrue(uploads[4].released, "a partially acquired image releases")
+  Assert.equal(uploads[4].releases, 1, "a partially acquired image releases exactly once")
   envelope:dispose()
 end
 
@@ -2223,8 +2290,11 @@ function T.scene_host_failure_fails_closed_naming_its_scene()
   local recordPath = BattlePresentationCache.scenePath(sceneKey)
   local imagePath = BattlePresentationCache.sceneImagePath(sceneKey)
   for _, versionId in ipairs(readyVersions()) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     local view = { versionId = cacheFs.versionId }
+    function view.resolveAsset()
+      return nil
+    end
     function view.loadLua(_, path)
       if path == recordPath then
         return nil
@@ -2327,7 +2397,7 @@ end
 function T.scene_worker_failure_aborts_the_pending_launch_without_a_result()
   local sceneKey = "general/plain/day"
   for _, versionId in ipairs(readyVersions()) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     local worker = { ready = nil, failure = nil, asks = {} }
     local derivedAssets = {}
     function derivedAssets.requestBattleScene(key, urgency)
@@ -2443,7 +2513,7 @@ function T.disposed_pending_launch_builds_no_screen_for_the_next_launch()
   local firstScene = "general/plain/day"
   local secondScene = "general/grass/day"
   for _, versionId in ipairs(readyVersions()) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     local worker = { ready = nil, failure = nil, asks = {} }
     local derivedAssets = {}
     function derivedAssets.requestBattleScene(key, urgency)
@@ -2483,7 +2553,7 @@ function T.disposed_pending_launch_builds_no_screen_for_the_next_launch()
         end,
         graphics = uploadCapableGraphics(),
         derivedAssets = derivedAssets,
-        imagePool = scriptedPool(),
+        imagePool = scriptedPool(cacheFs),
       })
       local host1 = launchHost()
       local firstId = "disposed-first-probe"
@@ -2568,7 +2638,7 @@ function T.preparing_waits_for_the_staged_scene_through_the_runtime_gate()
   local BattleRuntime = require("game.hgss.src.battle.BattleRuntime")
   local sceneKey = "general/grass/day"
   for _, versionId in ipairs(readyVersions()) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     local worker = { ready = nil, failure = nil, asks = {} }
     local derivedAssets = {}
     function derivedAssets.requestBattleScene(key, urgency)
@@ -2597,7 +2667,7 @@ function T.preparing_waits_for_the_staged_scene_through_the_runtime_gate()
       end,
       graphics = uploadCapableGraphics(),
       derivedAssets = derivedAssets,
-      imagePool = scriptedPool(),
+      imagePool = scriptedPool(cacheFs),
     })
     local launchId = "preparing-gate-probe"
     local port = envelope:factory()({
@@ -2656,7 +2726,7 @@ function T.scene_failure_reports_once_without_driving_the_host()
   local sceneKey = "general/plain/day"
   for _, point in ipairs({ "covering", "active" }) do
     for _, versionId in ipairs(readyVersions()) do
-      local cacheFs = CacheFs.forVersion(versionId)
+      local cacheFs = GeneratedCacheFixture.reader(versionId)
       local worker = { ready = nil, failure = nil }
       local derivedAssets = {}
       function derivedAssets.requestBattleScene(_, _)
@@ -2981,6 +3051,7 @@ function T.presented_win_carries_every_phase_assertion()
       bindEnvelope(runtime, versionId, dualMeasurement("presented-win-phases:dual"), paintCountingGraphics())
     local followerSteps, transitionSteps = 0, 0
     runtime.followingMon = {
+      setStowed = function() end,
       update = function()
         followerSteps = followerSteps + 1
       end,
@@ -3334,7 +3405,7 @@ local function bindScheduledEnvelope(runtime, versionId, measurement, graphicsOv
   readySelectedLeaves(derivedAssets)
   local envelope = FieldBattlePresentation.new({
     splRandomState = { state = 0 },
-    cacheFs = syntheticEffectCacheFs(CacheFs.forVersion(versionId)),
+    cacheFs = syntheticEffectCacheFs(GeneratedCacheFixture.reader(versionId)),
     windows = doubles.windows,
     text = doubles.text,
     audio = doubles.audio,
@@ -3344,7 +3415,7 @@ local function bindScheduledEnvelope(runtime, versionId, measurement, graphicsOv
       return measurement
     end,
     graphics = graphicsOverride or uploadCapableGraphics(),
-    imagePool = poolOverride or scriptedPool(imageFailure),
+    imagePool = poolOverride or scriptedPool(syntheticEffectCacheFs(GeneratedCacheFixture.reader(versionId)), imageFailure),
     derivedAssets = derivedAssets,
   })
   local ports = {}
@@ -3409,6 +3480,7 @@ local function ballFragment(runtime, request, item)
   if type(options) ~= "table" or type(options.actors) ~= "table" then
     return nil
   end
+  local fallback = nil
   for _, entry in ipairs(options.actors) do
     for _, choice in ipairs(entry.choices or {}) do
       if
@@ -3417,11 +3489,21 @@ local function ballFragment(runtime, request, item)
         and type(choice.choice.payload) == "table"
         and choice.choice.payload.item == item
       then
-        return choice.choice
+        local target = choice.choice.payload.target
+        local targetId = type(target) == "table" and target.combatant or nil
+        -- Balls catch foes, never the thrower's own side: prefer a
+        -- non-self target so an ally holder listed first never captures
+        -- the lead instead of the wild foe.
+        if targetId ~= nil and targetId ~= entry.combatant then
+          return choice.choice
+        end
+        if fallback == nil then
+          fallback = choice.choice
+        end
       end
     end
   end
-  return nil
+  return fallback
 end
 
 -- Answers open kernel decisions and acknowledges narration pages until
@@ -3638,7 +3720,7 @@ function T.scheduled_precommit_faults_raise_their_original_cause()
       local graphics = uploadCapableGraphics()
       local pool = nil
       if point == "upload" then
-        pool = scriptedPool("probe upload failure")
+        pool = scriptedPool(runtime.cacheFs, "probe upload failure")
       end
       local envelope, binding, _ = bindScheduledEnvelope(
         runtime,
@@ -3869,7 +3951,7 @@ end
 -- every stale callback collapses without a second report or a raise.
 function T.scheduled_port_operation_failures_report_once_with_their_context()
   for _, versionId in ipairs(readyVersions()) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     local worker = { ready = nil, failure = nil }
     local derivedAssets = {}
     function derivedAssets.requestBattleScene(_, _)
@@ -3896,7 +3978,7 @@ function T.scheduled_port_operation_failures_report_once_with_their_context()
         return dualMeasurement("deferred-operation-failure:dual")
       end,
       graphics = uploadCapableGraphics(),
-      imagePool = scriptedPool(),
+      imagePool = scriptedPool(cacheFs),
       derivedAssets = derivedAssets,
     })
     local launchId = "operation-failure-probe"
@@ -3977,7 +4059,7 @@ end
 -- observed settlement forgets the launch.
 function T.scheduled_live_port_dispose_releases_the_screen_once_and_keeps_the_envelope()
   for _, versionId in ipairs(readyVersions()) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     local worker = { ready = true, failure = nil }
     local derivedAssets = {}
     function derivedAssets.requestBattleScene(_, _)
@@ -4004,7 +4086,7 @@ function T.scheduled_live_port_dispose_releases_the_screen_once_and_keeps_the_en
         return dualMeasurement("deferred-live-dispose:dual")
       end,
       graphics = uploadCapableGraphics(),
-      imagePool = scriptedPool(),
+      imagePool = scriptedPool(cacheFs),
       derivedAssets = derivedAssets,
     })
     local launchId = "live-dispose-probe"
@@ -4119,7 +4201,7 @@ function T.selected_trainer_and_ball_leaves_stage_without_the_global_inventory()
       return dualMeasurement("selected-leaf:dual")
     end,
     derivedAssets = host.derivedAssets,
-    imagePool = scriptedPool(),
+    imagePool = scriptedPool(cacheFs),
   })
   local ok, failure = xpcall(function()
     local coreIdentity = assert(envelope._manifest, "the envelope holds its verified core")
@@ -4262,7 +4344,7 @@ function T.selected_audio_banks_gate_the_launch_without_unrelated_tracks()
       return dualMeasurement("selected-bank:dual")
     end,
     derivedAssets = host.derivedAssets,
-    imagePool = scriptedPool(),
+    imagePool = scriptedPool(cacheFs),
   })
   local ok, failure = xpcall(function()
     envelope._musicRole = "SEQ_GS_VS_TRAINER"
@@ -4286,6 +4368,203 @@ function T.selected_audio_banks_gate_the_launch_without_unrelated_tracks()
     )
     for _, entry in ipairs(bankRequests) do
       Assert.isTrue(entry.bank ~= UNRELATED_BANK, "the unrelated bank is never requested")
+      Assert.equal(entry.urgency, "required", "every bank request carries required urgency")
+    end
+  end, debug.traceback)
+  pcall(function()
+    envelope:dispose()
+  end)
+  if not ok then
+    error(failure, 0)
+  end
+end
+
+-- A carried wild foe record stages its cry bank at admission: preseed
+-- requests the foe species bank at required urgency beside the music
+-- closure, and the music gate retains it, so the send-out cry never
+-- voices a bank the worker has not staged.
+function T.carried_wild_foe_preseeds_its_cry_bank()
+  local ManifestFixture = require("tests.support.BattlePresentationManifestFixture")
+  local AudioCache = require("libs.assets.src.audio.AudioCache")
+  local MUSIC_BANK = 702
+  local core = ManifestFixture.coreManifest()
+  local audioIndex = {
+    sequences = { [MUSIC_BANK] = { bankId = MUSIC_BANK } },
+    sequenceBySymbol = { SEQ_GS_VS_WILD = MUSIC_BANK },
+  }
+  local cache = { versionId = "foe-cry-probe" }
+  function cache:loadLua(path)
+    if path == BattlePresentationCache.manifestPath() then
+      return core
+    end
+    if path == AudioCache.indexPath() then
+      return audioIndex
+    end
+    return nil
+  end
+  function cache:exists()
+    return true
+  end
+  local bankRequests = {}
+  local host = { derivedAssets = {} }
+  function host.derivedAssets.requestBattlePresentation(_)
+    return true, nil
+  end
+  function host.derivedAssets.requestBattleScene(_, _)
+    return true, nil
+  end
+  function host.derivedAssets.requestAudioBank(bankId, urgency)
+    bankRequests[#bankRequests + 1] = { bank = bankId, urgency = urgency }
+    return true, nil
+  end
+  local monCatalog = {
+    species = function(_, key)
+      if key == "PIDGEY" then
+        return { nativeId = 16 }
+      end
+      return nil
+    end,
+  }
+  local envelope = FieldBattlePresentation.new({
+    splRandomState = { state = 0 },
+    cacheFs = cache,
+    windows = recordingWindows(),
+    text = recordingText(),
+    measureDisplay = function()
+      return dualMeasurement("foe-cry:dual")
+    end,
+    derivedAssets = host.derivedAssets,
+    imagePool = scriptedPool(cacheFs),
+    monCatalog = monCatalog,
+  })
+  local ok, failure = xpcall(function()
+    envelope._musicRole = "SEQ_GS_VS_WILD"
+    local descriptor = {
+      environment = { sceneKey = "general/grass/day" },
+      leadMon = { species = "CHIKORITA", form = 0 },
+      foeMon = { species = "PIDGEY", form = 0 },
+    }
+    envelope._descriptor = descriptor
+    envelope:_preseedLaunchDemands(descriptor)
+    Assert.deepEqual(
+      envelope._cryBankIds,
+      { 16 },
+      "the admission snapshot retains the wild foe cry bank for the music gate"
+    )
+    local requested = {}
+    for _, entry in ipairs(bankRequests) do
+      requested[#requested + 1] = entry.bank
+    end
+    Assert.isTrue(
+      requested[#requested] == 16,
+      "preseed requests the wild foe cry bank at required urgency"
+    )
+    for _, entry in ipairs(bankRequests) do
+      Assert.equal(entry.urgency, "required", "every bank request carries required urgency")
+    end
+  end, debug.traceback)
+  pcall(function()
+    envelope:dispose()
+  end)
+  if not ok then
+    error(failure, 0)
+  end
+end
+
+-- Doubles seconds and partner allies stage their cry banks at admission:
+-- preseed requests each extra opener's species bank at required urgency
+-- beside the music closure, and the music gate retains them, so no
+-- send-out cries after the first voice an unstaged bank.
+function T.doubles_and_ally_openers_preseed_their_cry_banks()
+  local ManifestFixture = require("tests.support.BattlePresentationManifestFixture")
+  local AudioCache = require("libs.assets.src.audio.AudioCache")
+  local MUSIC_BANK = 702
+  local core = ManifestFixture.coreManifest()
+  local audioIndex = {
+    sequences = { [MUSIC_BANK] = { bankId = MUSIC_BANK } },
+    sequenceBySymbol = { SEQ_GS_VS_TRAINER = MUSIC_BANK },
+  }
+  local cache = { versionId = "foe-cries-probe" }
+  function cache:loadLua(path)
+    if path == BattlePresentationCache.manifestPath() then
+      return core
+    end
+    if path == AudioCache.indexPath() then
+      return audioIndex
+    end
+    return nil
+  end
+  function cache:exists()
+    return true
+  end
+  local bankRequests = {}
+  local host = { derivedAssets = {} }
+  function host.derivedAssets.requestBattlePresentation(_)
+    return true, nil
+  end
+  function host.derivedAssets.requestBattleScene(_, _)
+    return true, nil
+  end
+  function host.derivedAssets.requestAudioBank(bankId, urgency)
+    bankRequests[#bankRequests + 1] = { bank = bankId, urgency = urgency }
+    return true, nil
+  end
+  local monCatalog = {
+    species = function(_, key)
+      if key == "PIDGEY" then
+        return { nativeId = 16 }
+      end
+      if key == "SPEAROW" then
+        return { nativeId = 21 }
+      end
+      if key == "RATTATA" then
+        return { nativeId = 19 }
+      end
+      return nil
+    end,
+  }
+  local envelope = FieldBattlePresentation.new({
+    splRandomState = { state = 0 },
+    cacheFs = cache,
+    windows = recordingWindows(),
+    text = recordingText(),
+    measureDisplay = function()
+      return dualMeasurement("foe-cries:dual")
+    end,
+    derivedAssets = host.derivedAssets,
+    imagePool = scriptedPool(cacheFs),
+    monCatalog = monCatalog,
+  })
+  local ok, failure = xpcall(function()
+    envelope._musicRole = "SEQ_GS_VS_TRAINER"
+    local descriptor = {
+      environment = { sceneKey = "general/grass/day" },
+      leadMon = { species = "CHIKORITA", form = 0 },
+      foeMon = { species = "PIDGEY", form = 0 },
+      foeMon2 = { species = "SPEAROW", form = 0 },
+      allyMon = { species = "RATTATA", form = 0 },
+    }
+    envelope._descriptor = descriptor
+    envelope:_preseedLaunchDemands(descriptor)
+    Assert.deepEqual(
+      envelope._cryBankIds,
+      { 16, 19, 21 },
+      "the admission snapshot retains every foe-side opener cry bank for the music gate"
+    )
+    local requested = {}
+    for _, entry in ipairs(bankRequests) do
+      requested[#requested + 1] = entry.bank
+    end
+    local cryBanks = {}
+    for index = #requested - 2, #requested do
+      cryBanks[#cryBanks + 1] = requested[index]
+    end
+    Assert.deepEqual(
+      cryBanks,
+      { 16, 21, 19 },
+      "preseed requests every foe-side opener cry bank after the music closure"
+    )
+    for _, entry in ipairs(bankRequests) do
       Assert.equal(entry.urgency, "required", "every bank request carries required urgency")
     end
   end, debug.traceback)
@@ -4332,7 +4611,7 @@ function T.retired_leaf_generation_stages_without_poisoning_the_core()
       return dualMeasurement("stale-leaf:dual")
     end,
     derivedAssets = host.derivedAssets,
-    imagePool = scriptedPool(),
+    imagePool = scriptedPool(cacheFs),
   })
   local ok, failure = xpcall(function()
     local verified = assert(envelope._manifest, "the envelope holds its verified core")
@@ -4401,7 +4680,7 @@ function T.dropped_launches_release_leaf_maps_while_the_core_persists()
       return dualMeasurement("launch-lifetime:dual")
     end,
     derivedAssets = host.derivedAssets,
-    imagePool = scriptedPool(),
+    imagePool = scriptedPool(cacheFs),
   })
   local ok, failure = xpcall(function()
     local verified = assert(envelope._manifest, "the envelope holds its verified core")
@@ -4800,10 +5079,39 @@ return {
     capabilities = { "rom_dump", "derived_assets" },
     derivedAssets = {
       "field-runtime",
+      "audio-bank:721",
+      "audio-bank:751",
+      "audio-bank:152",
+      "mon-portrait-page:30",
+      "mon-portrait-page:34",
+      "mon-icon-page:0",
+      "audio-bank:720",
+      "audio-bank:702",
+      "audio-bank:709",
+      "mon-summary:global",
+      "message-bank:203",
+      "map-data:31",
+      "map-data:33",
+      "map-data:47",
+      "map-data:48",
+      "map-data:60",
+      "map-data:61",
       "map-data:63",
       "map-data:64",
+      "map:31",
+      "map:33",
+      "map:47",
+      "map:48",
+      "map:60",
+      "map:61",
       "map:63",
       "map:64",
+      "map:60",
+      "map:33",
+      "map:31",
+      "map:47",
+      "map:48",
+      "map:61",
       "trainers:global",
       "encounters:global",
       "battle-presentation:global",

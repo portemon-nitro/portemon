@@ -1,0 +1,345 @@
+name: Build release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version (e.g. 0.1.0-alpha.1)
+        required: true
+        type: string
+      apple_only:
+        description: Build Apple packages for testing without creating a draft release
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: portemon-release
+  cancel-in-progress: false
+
+jobs:
+  tests:
+    uses: ./.github/workflows/ci.yml
+
+  payload:
+    needs: tests
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install LÖVE runtime
+        run: |
+          scripts/lib/repo-setup.sh --yes
+          echo "$GITHUB_WORKSPACE/scripts/bin" >> "$GITHUB_PATH"
+      - name: Install offscreen graphics dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libglx-mesa0
+      - name: Install locked packaging image tooling
+        run: |
+          python3 -m pip install --only-binary=:all: -r scripts/packaging/icon-requirements.txt
+      - name: Run packaging and touch source gates
+        run: |
+          python3 scripts/test_packaging.py NativeAppIconContractTest PackagingContractTest ReleaseVersionContractTest -v
+      - name: Build the portable payload
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          mkdir -p artifacts
+          python3 scripts/pack_love.py --version "$VERSION" \
+            --output "artifacts/portemon-nitro-$VERSION.love" \
+            --listing artifacts/payload-listing.txt
+      - name: Smoke the archive outside the checkout
+        env:
+          VERSION: ${{ inputs.version }}
+        run: python3 scripts/test_packaging.py --love "artifacts/portemon-nitro-$VERSION.love" --listing artifacts/payload-listing.txt
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-payload
+          path: artifacts/portemon-nitro-${{ inputs.version }}.love
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    needs: payload
+    if: ${{ !inputs.apple_only }}
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v6
+        with:
+          name: release-payload
+      - name: Install locked packaging image tooling
+        shell: pwsh
+        run: |
+          python3 -m pip install --only-binary=:all: -r scripts/packaging/icon-requirements.txt
+      - name: Build the Windows package with the pinned Visual C++ x64 toolchain
+        shell: pwsh
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $installation = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $installation) { throw "Visual Studio with the VC x64 tools was not found" }
+          $vcvars = Join-Path $installation "VC\Auxiliary\Build\vcvars64.bat"
+          & cmd /c "`"$vcvars`" >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($matches[1], $matches[2]) }
+          }
+          if (-not (Get-Command dumpbin -ErrorAction SilentlyContinue)) { throw "dumpbin is not on PATH after vcvars64" }
+          ./scripts/build_windows.ps1 -Love "portemon-nitro-$env:VERSION.love" -Version $env:VERSION -Output "portemon-nitro-$env:VERSION-windows-x86_64.zip"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-windows
+          path: portemon-nitro-${{ inputs.version }}-windows-x86_64.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    needs: payload
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v6
+        with:
+          name: release-payload
+      - name: Install locked packaging image tooling
+        run: |
+          python3 -m pip install --only-binary=:all: -r scripts/packaging/icon-requirements.txt
+      - name: Log the Apple toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          uname -m
+      - name: Validate both Apple source stages
+        run: |
+          set -euo pipefail
+          stage_root="$(mktemp -d)"
+          trap 'rm -rf "$stage_root"' EXIT
+          bash scripts/packaging/stage_apple.sh --platform macos --output "$stage_root/mac"
+          bash scripts/packaging/stage_apple.sh --platform ios --output "$stage_root/ios"
+          test -f "$stage_root/mac/platform/xcode/love.xcodeproj/project.pbxproj"
+          test -f "$stage_root/mac/platform/xcode/liblove.xcodeproj/project.pbxproj"
+          test -d "$stage_root/mac/platform/xcode/macosx/Frameworks/Lua.framework"
+          test -d "$stage_root/mac/platform/xcode/macosx/Frameworks/SDL2.framework"
+          test -d "$stage_root/ios/platform/xcode/ios/libraries/Lua.xcframework/ios-arm64"
+          test -d "$stage_root/ios/platform/xcode/ios/libraries/Lua.xcframework/ios-arm64_x86_64-simulator"
+          cmp -s "$stage_root/mac/src/modules/love/jitsetup.lua" "$stage_root/ios/src/modules/love/jitsetup.lua"
+          mkdir -p "$stage_root/taken"
+          if bash scripts/packaging/stage_apple.sh --platform macos --output "$stage_root/taken"; then
+            echo "stage_apple accepted a preexisting destination" >&2
+            exit 1
+          fi
+          rm -rf "$stage_root"
+          trap - EXIT
+      - name: Build the universal macOS package
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          scripts/build_macos.sh --love "portemon-nitro-$VERSION.love" --version "$VERSION" \
+            --output "portemon-nitro-$VERSION-macos-universal.zip"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-macos
+          path: portemon-nitro-${{ inputs.version }}-macos-universal.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  ios:
+    needs: payload
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v6
+        with:
+          name: release-payload
+      - name: Install locked packaging image tooling
+        run: |
+          python3 -m pip install --only-binary=:all: -r scripts/packaging/icon-requirements.txt
+      - name: Log the Apple toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun simctl list -j runtimes | head -c 2000
+          uname -m
+      - name: Build the resignable device IPA
+        env:
+          VERSION: ${{ inputs.version }}
+          VERSION_CODE: ${{ github.run_number }}
+        run: |
+          scripts/build_ios.sh --love "portemon-nitro-$VERSION.love" --version "$VERSION" \
+            --version-code "$VERSION_CODE" --output "portemon-nitro-$VERSION-ios-arm64.ipa"
+          sha256sum "portemon-nitro-$VERSION-ios-arm64.ipa" | tee "$RUNNER_TEMP/ios-device.sha256"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ios-candidate
+          path: portemon-nitro-${{ inputs.version }}-ios-arm64.ipa
+          if-no-files-found: error
+          retention-days: 7
+      - name: Build the matching simulator shell
+        env:
+          VERSION: ${{ inputs.version }}
+          VERSION_CODE: ${{ github.run_number }}
+        run: |
+          scripts/build_ios.sh --simulator --love "portemon-nitro-$VERSION.love" --version "$VERSION" \
+            --version-code "$VERSION_CODE" --output "$RUNNER_TEMP/Portemon Nitro.app"
+      - name: Run the simulator boot and worker smoke
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          bash scripts/packaging/ios/smoke.sh --app "$RUNNER_TEMP/Portemon Nitro.app" \
+            --love "portemon-nitro-$VERSION.love" --version "$VERSION"
+      - name: Verify the device IPA is unchanged after simulator proof
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          sha256sum -c "$RUNNER_TEMP/ios-device.sha256"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-ios
+          path: portemon-nitro-${{ inputs.version }}-ios-arm64.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    needs: payload
+    if: ${{ !inputs.apple_only }}
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v6
+        with:
+          name: release-payload
+      - name: Install locked packaging image tooling
+        run: |
+          python3 -m pip install --only-binary=:all: -r scripts/packaging/icon-requirements.txt
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config \
+            libdbus-1-dev liblzma-dev liblzo2-dev libzstd-dev zlib1g-dev desktop-file-utils
+      - name: Build the Linux AppImage
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          scripts/build_linux.sh --love "portemon-nitro-$VERSION.love" --version "$VERSION" \
+            --output "portemon-nitro-$VERSION-linux-x86_64.AppImage"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-linux
+          path: portemon-nitro-${{ inputs.version }}-linux-x86_64.AppImage
+          if-no-files-found: error
+          retention-days: 7
+
+  android:
+    needs: payload
+    if: ${{ !inputs.apple_only }}
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install locked Android tools
+        run: |
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager "ndk;28.2.13676358" "build-tools;36.0.0" "platforms;android-36"
+      - name: Install 32-bit LuaJIT host prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends make gcc-multilib libc6-dev-i386 luajit
+      - name: Install locked packaging image tooling
+        run: |
+          python3 -m pip install --only-binary=:all: -r scripts/packaging/icon-requirements.txt
+      - uses: actions/download-artifact@v6
+        with:
+          name: release-payload
+      - name: Check release signing preflight
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          python3 scripts/test_packaging.py \
+            AndroidReleaseContractTest.test_release_requires_every_signing_input_before_host_tools \
+            AndroidReleaseContractTest.test_release_rejects_an_unreadable_keystore_without_replacing_output -v
+          test "$VERSION" != dev
+      - name: Materialize the private signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.PORTEMON_ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          test -n "$KEYSTORE_BASE64"
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/portemon-release.keystore"
+          test -s "$RUNNER_TEMP/portemon-release.keystore"
+      - name: Build and verify the signed release APK
+        env:
+          VERSION: ${{ inputs.version }}
+          VERSION_CODE: ${{ github.run_number }}
+          PORTEMON_ANDROID_KEYSTORE: ${{ runner.temp }}/portemon-release.keystore
+          PORTEMON_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.PORTEMON_ANDROID_KEYSTORE_PASSWORD }}
+          PORTEMON_ANDROID_KEY_ALIAS: ${{ secrets.PORTEMON_ANDROID_KEY_ALIAS }}
+          PORTEMON_ANDROID_KEY_PASSWORD: ${{ secrets.PORTEMON_ANDROID_KEY_PASSWORD }}
+        run: |
+          scripts/build_android.sh --release --love "portemon-nitro-$VERSION.love" --version "$VERSION" \
+            --version-code "$VERSION_CODE" --output "portemon-nitro-$VERSION-android.apk"
+          "$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner" verify --print-certs \
+            "portemon-nitro-$VERSION-android.apk" | grep -q 'SHA-256 digest'
+      - name: Remove the private signing key
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/portemon-release.keystore"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-android
+          path: portemon-nitro-${{ inputs.version }}-android.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  draft:
+    needs: [payload, windows, macos, linux, android, ios]
+    if: ${{ !cancelled() && !inputs.apple_only && needs.payload.result == 'success' && needs.windows.result == 'success' && needs.macos.result == 'success' && needs.linux.result == 'success' && needs.android.result == 'success' }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: Record the optional iOS outcome
+        env:
+          IOS_RESULT: ${{ needs.ios.result }}
+        run: |
+          if [ "$IOS_RESULT" = "success" ]; then
+            echo "Verified iOS asset included alongside the required platforms."
+          else
+            echo "Experimental iOS asset omitted (iOS result: $IOS_RESULT); required platforms remain mandatory."
+          fi
+      - name: Create draft prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          tag="v$VERSION"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Portémon Nitro $VERSION" \
+            --prerelease --draft dist/*

@@ -6,15 +6,21 @@ local Errors = require("libs.errors.src.Errors")
 local FieldMessageBank = require("romdump.src.digest.ui.FieldMessageBank")
 local FieldMessageCompiler = require("romdump.src.digest.ui.FieldMessageCompiler")
 local FieldMessageCacheWriter = require("romdump.src.digest.ui.FieldMessageCacheWriter")
+local FieldMessageAsset = require("libs.assets.src.field.FieldMessageAsset")
+local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local FieldMessageCache = require("libs.assets.src.field.FieldMessageCache")
 local FieldMessageProvider = require("libs.hgss.src.interaction.FieldMessageProvider")
 local CacheFs = require("libs.storage.src.CacheFs")
+local ResidentCache = require("libs.storage.src.ResidentCache")
 local FakeCache = require("tests.support.FakeCache")
 local LuaWriter = require("libs.codec.src.LuaWriter")
 local MapCatalog = require("romdump.src.digest.map.MapCatalog")
 local ScriptMembers = require("romdump.src.catalog.hgss.script_members")
 local PokegearSources = require("romdump.src.config.PokegearSources")
+local BattleSources = require("romdump.src.config.BattleSources")
+local BattlePresentationSources = require("romdump.src.config.BattlePresentationSources")
 local MenuProtocol = require("libs.assets.src.MenuProtocol")
+local CompressedCacheFixture = require("tests.support.CompressedCacheFixture")
 
 local T = {}
 
@@ -41,6 +47,8 @@ local function sourceReferenceBankIds()
   -- FieldMessageCompiler's naming-screen bank.
   ids[254] = true
   ids[40] = true
+  -- GetItemUseErrorMessage reads the Bag bank's bike and escort refusals.
+  ids[10] = true
   ids[265] = true
   -- GetStdMsgNaix addresses these msgdata banks by immediate std index;
   -- bank 211 already rides a member association.
@@ -81,6 +89,13 @@ local function sourceReferenceBankIds()
   ids[730] = true
   ids[731] = true
   ids[738] = true
+  -- The field's type-name buffer reads this bank by native type identity;
+  -- see FieldMessageCompiler's required bank set.
+  ids[735] = true
+  -- Native trainer field speech resolves through the trainer message pair
+  -- table, which names its message in this bank; see FieldMessageCompiler's
+  -- required bank set.
+  ids[BattleSources.trainerFieldMessages.messageBank] = true
   local out = {}
   for bankId in pairs(ids) do
     out[#out + 1] = bankId
@@ -170,29 +185,69 @@ local function fixture()
   end
 end
 
+-- Publish one compiled corpus the way the per-bank jobs and the family
+-- summary job do: each bank's payload through its own transaction, then the
+-- family index.
+local ResidentArtifactFixture = require("tests.support.ResidentArtifactFixture")
+
+-- Publish one bank through its real stage function.
+local function publishBank(cache, bundle)
+  return ResidentArtifactFixture.publish(cache, "message-bank", tostring(bundle.bankId), function(artifact)
+    return FieldMessageCacheWriter.stageBank(artifact, bundle)
+  end)
+end
+
+local function publishBundle(cache, bundle)
+  local bankMarkers = {}
+  for _, bankId in ipairs(bundle.index.bankIds) do
+    local marker = FieldMessageCache.marker("rom-sha", "dependency-sha-" .. tostring(bankId))
+    bankMarkers[bankId] = marker
+    publishBank(cache, {
+      bankId = bankId,
+      data = assert(bundle.banks[bankId], "the compiled corpus is missing bank " .. tostring(bankId)),
+      marker = marker,
+    })
+  end
+  return ResidentArtifactFixture.publish(cache, "message-summary", "global", function(artifact)
+    return FieldMessageCacheWriter.stageSummary(artifact, bundle.index, bankMarkers)
+  end)
+end
+
+-- A payload that does not open as its bank: the stage refuses it before any
+-- ownership changes.
+local function refusedBank(bankId, marker)
+  return {
+    bankId = bankId,
+    data = love.data.newByteData("not a message bank payload"),
+    marker = marker,
+  }
+end
+
 function T.compiles_tokenized_lossless_banks()
   local romFs, sha1, hashLua = fixture()
   local bundle = assert(FieldMessageCompiler.compile(romFs, sha1, hashLua))
   Assert.deepEqual(bundle.index.bankIds, sourceReferenceBankIds())
   Assert.equal(bundle.index.schema, FieldMessageCache.INDEX_SCHEMA)
 
-  local bank = bundle.banks[542]
-  Assert.equal(bank.schema, FieldMessageCache.SCHEMA)
-  Assert.equal(bank.bankId, 542)
-  Assert.equal(bank.messageCount, 2)
-  -- A bank record carries no source identity; read it as an open map to
-  -- prove the field is absent.
-  ---@type table<string, unknown>
-  local bankShape = bank
-  Assert.isNil(bankShape.source, "bank source identity lives in the dependency record")
-  Assert.deepEqual(bank.messages[0].raw, { 0x0141, 0x0153, 0x015B, 0x01AD, 0x01DE, 0xFFFF })
-  -- The asset carries the modder-facing display text beside the tokens.
-  Assert.equal(bank.messages[0].text, "Wow, ")
-  Assert.equal(bank.messages[1].text, "Professor {STRVAR_1 3, 0, 0}")
-  Assert.equal(bank.messages[1].tokens[11].kind, "substitution")
-  Assert.equal(bank.messages[1].tokens[11].control, 0x0103)
-  Assert.deepEqual(bank.messages[1].tokens[11].args, { 0x0000, 0x0000 })
-  Assert.equal(bank.messages[1].tokens[#bank.messages[1].tokens].kind, "eos")
+  local bank = assert(bundle.banks[542], "the compiled corpus carries bank 542")
+  local view = assert(FieldMessageAsset.open(bank, 542))
+  Assert.equal(view.schema, FieldMessageCache.SCHEMA)
+  Assert.equal(view.bankId, 542)
+  Assert.equal(view.messageCount, 2)
+  -- The payload carries no source identity and no second raw copy: the
+  -- dependency record owns provenance and the indexed stream owns the tokens.
+  Assert.isTrue(FieldMessageAsset.validate(bank, 542), "the payload is a complete compact bank")
+  local first = assert(FieldMessageAsset.message(view, 0))
+  Assert.deepEqual(first.tokens[1].raw, { 0x0141 })
+  Assert.equal(first.tokens[#first.tokens].kind, "eos")
+  -- Display text is derived from the selected message's tokens.
+  Assert.equal(first.text, "Wow, ")
+  local second = assert(FieldMessageAsset.message(view, 1))
+  Assert.equal(second.text, "Professor {STRVAR_1 3, 0, 0}")
+  Assert.equal(second.tokens[11].kind, "substitution")
+  Assert.equal(second.tokens[11].control, 0x0103)
+  Assert.deepEqual(second.tokens[11].args, { 0x0000, 0x0000 })
+  Assert.equal(second.tokens[#second.tokens].kind, "eos")
 
   Assert.equal(bundle.dependencies.messageNarc.narcId, 27)
   ---@type table<string, unknown>
@@ -202,7 +257,7 @@ function T.compiles_tokenized_lossless_banks()
   for _, bankId in ipairs(bundle.index.bankIds) do
     Assert.equal(bundle.dependencies["bank" .. bankId .. "MemberSha1"], "member-" .. bankId .. "-sha")
   end
-  Assert.equal(bundle.marker, "field-message-cache-v3:rom-sha:dependency-sha")
+  Assert.equal(bundle.marker, "field-message-cache-v5:rom-sha:dependency-sha")
 end
 
 function T.source_references_form_one_sorted_bank_set()
@@ -229,6 +284,40 @@ function T.source_references_form_one_sorted_bank_set()
   Assert.deepEqual(repeated, required)
 end
 
+-- The provider consumes the installed resident view and borrows each bank's
+-- bytes through the selected acquirer: install the published banks the test just
+-- wrote and serve them from that view.
+---@param cache CacheFs
+---@param bankIds integer[]
+---@return FieldMessageProvider
+local function residentProvider(cache, bankIds)
+  local identity = { generationId = "message-provider-test" }
+  local sourceId = "base:" .. identity.generationId
+  local store = ResidentCache.new("heartgold", sourceId)
+  local entries = {}
+  for _, bankId in ipairs(bankIds) do
+    local path = FieldMessageCache.bankPath(bankId)
+    local bytes = assert(cache:read(path), "published bank " .. tostring(bankId))
+    entries[#entries + 1] = CompressedCacheFixture.blob(identity, path, bytes)
+  end
+  store:commit(store:prepare(entries))
+  local reader = CacheFs.fromStore(store)
+  return assert(FieldMessageProvider.new(reader, {
+    acquireSource = function(reference)
+      local blob = assert(reference)
+      local value = ResidentCache.readBlob(blob)
+      local lease = { value = value }
+      function lease:release()
+        self.value = nil
+        if blob.method == 8 then
+          value:release()
+        end
+      end
+      return lease
+    end,
+  }))
+end
+
 function T.route_29_bank_is_published_and_served_by_the_provider()
   local route29 = MapCatalog.require("MAP_ROUTE_29")
   Assert.equal(route29.messageMemberId, 373)
@@ -244,8 +333,8 @@ function T.route_29_bank_is_published_and_served_by_the_provider()
   Assert.equal(occurrences, 1, "Route 29's message bank must be indexed exactly once")
 
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
-  FieldMessageCacheWriter.write(cache, bundle)
-  local provider = assert(FieldMessageProvider.new(cache))
+  publishBundle(cache, bundle)
+  local provider = residentProvider(cache, bundle.index.bankIds)
   local bank, err = provider:acquireBank(route29.messageMemberId)
   Assert.notNil(bank, err and err.message or "Route 29 message bank must be generated")
   Assert.equal(assert(bank).schema, FieldMessageCache.SCHEMA)
@@ -259,64 +348,140 @@ function T.compilation_is_deterministic()
   local a = assert(FieldMessageCompiler.compile(romFs, sha1, hashLua))
   local b = assert(FieldMessageCompiler.compile(romFs, sha1, hashLua))
   Assert.equal(LuaWriter.encode(a.index), LuaWriter.encode(b.index))
-  Assert.equal(LuaWriter.encode(a.banks[542]), LuaWriter.encode(b.banks[542]))
+  Assert.equal(a.banks[542]:getString(), b.banks[542]:getString())
   Assert.equal(a.marker, b.marker)
 end
 
-function T.writer_commits_marker_last_and_reads_back()
+function T.writer_publishes_each_bank_payload_and_the_family_index()
   local romFs, sha1, hashLua = fixture()
   local bundle = assert(FieldMessageCompiler.compile(romFs, sha1, hashLua))
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
-  FieldMessageCacheWriter.write(cache, bundle)
-  Assert.isTrue(FieldMessageCache.isReady(cache, bundle.marker))
-  Assert.isFalse(FieldMessageCache.isReady(cache, bundle.marker .. "-stale"))
-  local loaded = assert(cache:loadLua(FieldMessageCache.bankPath(542)))
-  Assert.equal(loaded.bankId, 542)
-  Assert.equal(loaded.schema, FieldMessageCache.SCHEMA)
+  Assert.equal(
+    publishBundle(cache, bundle),
+    FieldMessageCacheWriter.summaryMarker(
+      bundle.index,
+      (function()
+        local markers = {}
+        for _, bankId in ipairs(bundle.index.bankIds) do
+          markers[bankId] = FieldMessageCache.marker("rom-sha", "dependency-sha-" .. tostring(bankId))
+        end
+        return markers
+      end)()
+    )
+  )
+  Assert.isTrue(FieldMessageCache.isReady(cache))
+  for _, bankId in ipairs(bundle.index.bankIds) do
+    local bytes = assert(cache:read(FieldMessageCache.bankPath(bankId)))
+    local view = assert(FieldMessageAsset.open(bytes, bankId))
+    Assert.equal(view.bankId, bankId)
+    Assert.equal(view.schema, FieldMessageCache.SCHEMA)
+  end
 end
 
-function T.writer_failure_invalidates_the_class()
-  local romFs, sha1, hashLua = fixture()
-  local bundle = assert(FieldMessageCompiler.compile(romFs, sha1, hashLua))
-  local backend = FakeCache.new()
-  local originalWrite = backend.write
-  backend.write = function(self, path, data)
-    if path:find("banks/0543.lua", 1, true) then
-      error("injected")
-    end
-    return originalWrite(self, path, data)
-  end
-  local cache = CacheFs.forVersion("heartgold", backend)
+function T.writer_failure_publishes_no_bank_payload()
+  local cache = CacheFs.forVersion("heartgold", FakeCache.new())
   Assert.throws(function()
-    FieldMessageCacheWriter.write(cache, bundle)
+    publishBank(cache, refusedBank(542, FieldMessageCache.marker("rom-sha", "refused")))
   end)
-  Assert.isFalse(cache:exists(FieldMessageCache.dir()))
+  Assert.isNil(cache:read(FieldMessageCache.bankPath(542)), "a failed bank publishes no payload")
+  Assert.isFalse(FieldMessageCache.isReady(cache), "a failed bank leaves no complete family index")
 end
 
 function T.failed_rebuild_preserves_the_previous_messages()
   local romFs, sha1, hashLua = fixture()
   local first = assert(FieldMessageCompiler.compile(romFs, sha1, hashLua))
+  local cache = CacheFs.forVersion("heartgold", FakeCache.new())
+  publishBundle(cache, first)
+  local previous = assert(cache:read(FieldMessageCache.bankPath(542)))
+  local second = assert(FieldMessageCompiler.compile(romFs, sha1, hashLua))
+  Assert.throws(function()
+    publishBank(cache, refusedBank(542, FieldMessageCache.marker("rom-sha", "new-dep-hash")))
+  end)
+  Assert.isTrue(FieldMessageCache.isReady(cache), "the previous messages remain ready")
+  Assert.equal(cache:read(FieldMessageCache.bankPath(542)), previous, "the previous bank payload survives")
+  publishBundle(cache, second)
+  Assert.isTrue(FieldMessageCache.isReady(cache), "a retry publishes the new messages")
+end
+
+-- The compiled corpus publishes compact payload bytes that the production
+-- provider serves, and a failed replacement never damages the bank that is
+-- already live.
+function T.compact_publication_serves_dialogue_and_preserves_the_previous_bank()
+  local romFs, sha1, hashLua = fixture()
+  local bundle = assert(FieldMessageCompiler.compile(romFs, sha1, hashLua))
   local backend = FakeCache.new()
   local cache = CacheFs.forVersion("heartgold", backend)
-  FieldMessageCacheWriter.write(cache, first)
-  local originalWrite = backend.write
-  backend.write = function(self, path, data)
-    if path:find("banks/0543.lua", 1, true) then
-      error("injected")
+  local bankPath = FieldMessageCache.bankPath(542)
+
+  local payload = assert(bundle.banks[542])
+  Assert.equal(type(payload.getString), "function", "a compiled bank is compact payload bytes")
+  local view = assert(FieldMessageAsset.open(payload, 542))
+  Assert.equal(view.bankId, 542)
+  Assert.equal(view.messageCount, 2)
+
+  publishBank(cache, {
+    bankId = 542,
+    data = payload,
+    marker = FieldMessageCache.marker("rom-sha", "dependency-sha-542"),
+    dependencies = bundle.dependencies,
+  })
+  Assert.equal(assert(cache:read(bankPath)), payload:getString(), "publication writes the encoded bytes unchanged")
+  Assert.isTrue(FieldMessageCache.isBankReady(cache, 542), "the published bank reads ready")
+
+  local provider = residentProvider(cache, { 542 })
+  assert(provider:acquireBank(542))
+  local glyphMessage = assert(provider:get(542, 0))
+  local firstText = glyphMessage.text
+  Assert.equal(firstText, FieldMessageText.tokensToText(glyphMessage.tokens))
+  local substitutionMessage = assert(provider:get(542, 1))
+  local substitution
+  for _, token in ipairs(substitutionMessage.tokens) do
+    if token.kind == "substitution" then
+      substitution = token
     end
-    return originalWrite(self, path, data)
   end
-  local second = assert(FieldMessageCompiler.compile(romFs, sha1, hashLua))
-  second.marker = FieldMessageCache.marker(sha1, "new-dep-hash")
+  Assert.notNil(substitution, "the compiled message keeps its substitution token")
+  Assert.equal(assert(substitution).control, 0x0103)
+  Assert.deepEqual(assert(substitution).args, { 0, 0 })
+  local fontDef = { charmap = { G = 0x0131, O = 0x013B, L = 0x0138, D = 0x012E } }
+  local formatted = provider:format(substitutionMessage, {}, {
+    [0x0103] = function()
+      return FieldMessageProvider.asciiGlyphTokens("GOLD", fontDef)
+    end,
+  })
+  Assert.isFalse(formatted.hadUnresolvedSubstitutions)
+  Assert.isTrue(formatted.text:find("GOLD", 1, true) ~= nil, "the substitution resolves inside the served message")
+  provider:releaseBank(542)
+
+  -- Publication owns its bytes: it never reopens the payload it just wrote.
+  local reads = {}
+  local storedRead = backend.read
+  backend.read = function(self, path)
+    reads[#reads + 1] = path
+    return storedRead(self, path)
+  end
+  publishBank(cache, {
+    bankId = 543,
+    data = assert(bundle.banks[543]),
+    marker = FieldMessageCache.marker("rom-sha", "dependency-sha-543"),
+    dependencies = bundle.dependencies,
+  })
+  backend.read = storedRead
+  for _, path in ipairs(reads) do
+    Assert.isFalse(path:find("banks/0543", 1, true) ~= nil, "publishing bank 543 must not read it back: " .. path)
+  end
+
+  -- A refused replacement must leave the previous bank live and readable.
+  local previous = assert(cache:read(bankPath))
   Assert.throws(function()
-    FieldMessageCacheWriter.write(cache, second)
+    publishBank(cache, refusedBank(542, FieldMessageCache.marker("rom-sha", "replacement")))
   end)
-  Assert.isTrue(FieldMessageCache.isReady(cache, first.marker), "the previous messages remain ready")
-  Assert.equal(cache:read(FieldMessageCache.markerPath()), first.marker, "no new marker leaked")
-  Assert.isNil(backend:getInfo("staging/heartgold/field-messages"), "the stage is cleaned on failure")
-  backend.write = originalWrite
-  FieldMessageCacheWriter.write(cache, second)
-  Assert.isTrue(FieldMessageCache.isReady(cache, second.marker), "a retry publishes the new messages")
+  Assert.equal(cache:read(bankPath), previous, "a failed replacement leaves the previous bank payload intact")
+  Assert.isTrue(FieldMessageCache.isBankReady(cache, 542), "the previous bank stays ready")
+  assert(provider:acquireBank(542))
+  Assert.equal(assert(provider:get(542, 0)).text, firstText, "the previous bank still serves its messages")
+  provider:releaseBank(542)
+  provider:dispose()
 end
 
 function T.unmapped_glyph_fails_compilation_with_context()
@@ -391,9 +556,9 @@ function T.session_compiles_a_selected_bank_without_its_siblings()
   Assert.isNil(reads[543], "compiling one bank must not decode its siblings")
   local whole = assert(FieldMessageCompiler.compile(romFs, sha1, hashLua))
   Assert.equal(
-    LuaWriter.encode(one.bank),
-    LuaWriter.encode(whole.banks[542]),
-    "the one-bank record matches the aggregate normalization"
+    one.data:getString(),
+    whole.banks[542]:getString(),
+    "the one-bank payload matches the aggregate normalization"
   )
   session:close()
   session:close()
@@ -446,7 +611,7 @@ function T.malformed_bank_fails_alone_without_poisoning_the_session()
   Assert.equal(err.context.bankId, 701)
   Assert.equal(err.context.messageId, 0)
   local second = assert(session:compileBank(700), "the session keeps serving valid banks after a failure")
-  Assert.equal(LuaWriter.encode(second.bank), LuaWriter.encode(first.bank))
+  Assert.equal(second.data:getString(), first.data:getString())
   session:close()
 end
 

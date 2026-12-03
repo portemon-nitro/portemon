@@ -17,9 +17,9 @@
 -- every owned mesh/image. A build task owns a fresh pool transactionally, so
 -- any failure -- a missing descriptor, an unsupported transform mode --
 -- releases every GPU object the construction acquired before the error
--- propagates. After load, a single lazy acquire failure (resolveImage during
--- live draw evaluation) releases only the object that acquisition itself
--- created, never the resources the live scene is drawing.
+-- propagates. After load, live draw evaluation only rebinds sampling handles
+-- the build already borrowed: a texture the construction missed fails loudly
+-- instead of acquiring worker work on a field tick.
 -- The runtime also exposes the scene's MapProps facade so field coordinates
 -- resolve to placed doors and their semantic animations. The only ROM
 -- knowledge that reaches this layer is the normalized scene descriptor; raw
@@ -56,6 +56,7 @@ local CollisionGridAsset = require("libs.assets.src.field.CollisionGridAsset")
 local CollisionGrid = require("libs.hgss.src.world.CollisionGrid")
 local DoorTiles = require("libs.hgss.src.transition.DoorTiles")
 local SceneDescriptor = require("libs.hgss.src.presentation.SceneDescriptor")
+local SynchronousWait = require("libs.hgss.src.presentation.SynchronousWait")
 local TerrainMaterialAnimator = require("libs.hgss.src.presentation.TerrainMaterialAnimator")
 local BillboardTransform = require("libs.hgss.src.presentation.BillboardTransform")
 
@@ -94,6 +95,14 @@ local WAIT = {}
 ---@field wrapByMaterial table<number, { x: string, y: string }>
 ---@field bounds table<string, unknown>
 
+-- The per-build options one scene task passes through to its pool: the pool's
+-- own options plus the seeded time-of-day band and the selected runtime's
+-- resident source acquirer the scene's collision borrows through.
+---@class MapSceneLoader.BuildOptions: GpuAssetPoolOptions
+---@field timeBand string?
+---@field acquireSource (fun(reference: unknown): table<string, unknown>)?
+---@field meshGroup table<string, unknown>? live physical-coverage mesh group forwarded to the pool; nil keeps isolated scene-owned meshes
+
 ---@class MapSceneLoader.BuildTask
 ---@field state "active"|"ready"|"transferred"|"released"|"failed"
 ---@field pool GpuAssetPool
@@ -102,13 +111,16 @@ local WAIT = {}
 ---@field result MapSceneLoader.Runtime?
 ---@field _queue table<string, unknown>?
 ---@field _outstanding integer?
----@field _stashed table<integer, table<string, unknown>>?
+---@field _transfer ResidentAssetCacheLease? lease taken but not yet returned after its upload
+---@field _decoded ResidentAssetCache? borrowed decoded CPU owner the taken leases return through
+---@field _stashed table<integer, ResidentAssetCacheLease>?
 ---@field _finishing boolean
 ---@field advance fun(self: MapSceneLoader.BuildTask, maxWorkUnits: integer): integer
 ---@field isReady fun(self: MapSceneLoader.BuildTask): boolean
 ---@field takeResult fun(self: MapSceneLoader.BuildTask): MapSceneLoader.Runtime
 ---@field finish fun(self: MapSceneLoader.BuildTask): MapSceneLoader.Runtime
 ---@field release fun(self: MapSceneLoader.BuildTask)
+---@field returnPreparedLeases fun(self: MapSceneLoader.BuildTask)
 
 ---@class MapSceneLoader.Runtime
 ---@field scene table<string, unknown>
@@ -160,11 +172,14 @@ for _, band in ipairs(TimeOfDayProps.BANDS) do
 end
 
 -- Material assembly: acquire each normalized material record's sampling
--- handle under its resolved sampler wrap. The wrap pair is part of the
--- handle identity, so materials with the same pixels but different wraps
--- resolve to independent handles, and the handle's image/palette/indexed
--- fields ride the material table so the renderer's shared sampler binds
--- indexed sources through their exact palette.
+-- handle under its resolved sampler wrap, and every pattern variant it can
+-- draw. The wrap pair is part of the handle identity, so materials with the
+-- same pixels but different wraps resolve to independent handles, and the
+-- handle's image/palette/indexed fields ride the material table so the
+-- renderer's shared sampler binds indexed sources through their exact
+-- palette. Variants are borrowed here, during the staged build, because a
+-- pattern animation can select any of them on a live tick: the tick rebinds
+-- only handles the build already holds.
 local function materialsById(list, acquireImage, checkpoint)
   local byId = {}
   for id, record in pairs(SceneDescriptor.materials(list)) do
@@ -180,18 +195,22 @@ local function materialsById(list, acquireImage, checkpoint)
       wrap = wrap,
     }
     checkpoint()
+    for _, variant in ipairs(record.variants or {}) do
+      acquireImage(variant.texture, wrap.x, wrap.y)
+      checkpoint()
+    end
   end
   return byId
 end
 
 -- Build the runtime scene against an already-created pool. Raises on any
--- failure; the owning build task releases the pool in that case. `opts.timeBand` seeds the time-of-day band
--- (default: the band of the default field time, noon = day); `opts.meshBuilder`
--- passes through to the pool (the GPU seam, injectable in headless tests). `opts.assetPreparation` routes mesh/image acquisition
--- through a preparation queue: CPU work runs on the worker while this build
--- blocks at the first unprepared resource, and GPU realization still happens
--- here on the main thread. `task` carries the outstanding prepared token
--- across staged resumes when a queue is present.
+-- failure; the owning build task releases the pool in that case. `opts.timeBand`
+-- seeds the time-of-day band (default: the band of the default field time, noon
+-- = day). `opts.assetPreparation` routes mesh/image acquisition through a
+-- preparation queue: CPU work runs on the worker while this build blocks at the
+-- first unprepared resource, and GPU realization still happens here on the main
+-- thread. `task` carries the outstanding prepared token across staged resumes
+-- when a queue is present.
 ---@param pool GpuAssetPool
 ---@param cacheFs CacheFs
 ---@param scene table<string, unknown>
@@ -207,14 +226,26 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
   -- path, so staged work budgets are unchanged.
   local meshEntries = {}
   -- A scene borrowing the session image owner enrolls every distinct
-  -- texture path and immutable wrap state before the first readiness
-  -- check so classification starts while the staged build still walks
-  -- descriptors. Unknown wrap modes raise here, matching the
-  -- acquisition contract.
+  -- texture path and immutable wrap state -- base textures and pattern
+  -- variants alike -- before the first readiness check so classification
+  -- starts while the staged build still walks descriptors. Unknown wrap
+  -- modes raise here, matching the acquisition contract.
   if opts.imageAssets ~= nil then
     for _, record in pairs(SceneDescriptor.materials(scene.materials)) do
       local wrap = SceneDescriptor.wrap(record)
       pool:prefetchShared(record.texture, wrap.x, wrap.y)
+      for _, variant in ipairs(record.variants or {}) do
+        pool:prefetchShared(variant.texture, wrap.x, wrap.y)
+      end
+    end
+  end
+  -- Terrain geometry enrolls the same way the textures above do: every distinct
+  -- batch source is requested before the first readiness check, so the executor
+  -- fills its slots while this staged build still walks descriptors. Model
+  -- geometry enrolls per descriptor below, for the same reason.
+  if queue ~= nil then
+    for _, batch in ipairs(scene.mapBatches) do
+      pool:prefetchGeometry(batch.geometry)
     end
   end
   -- Yield the staged-build checkpoint while a shared texture is still
@@ -224,27 +255,39 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
   end
   -- Block at the first unprepared resource: request it, then poll until it
   -- is ready, yielding WAIT (zero work) while pending. The task owns the
-  -- outstanding token so finish() can block-wait it and release() can
-  -- cancel it.
-  local function awaitPrepared(kind, path)
+  -- outstanding token from the request until the queue consumes it -- a take,
+  -- or the wait that already transferred the lease -- so finish() can
+  -- block-wait it and every failure unwind can cancel it exactly once. What a
+  -- take or wait transfers is the shared decoded lease; the task returns it as
+  -- soon as the GPU realization has consumed the payload.
+  local function awaitPrepared(kind, path, enrolledToken)
     local priority = task._finishing and "demand" or "prefetch"
-    local token = queue:request(kind, path, priority)
+    -- A pre-enrolled source coalesces onto its own token: the scene enrolled all
+    -- its distinct geometry up front, so preparing it never runs twice.
+    local token = enrolledToken or queue:request(kind, path, priority)
+    -- The scene is about to block on this one resource. Promoting only that
+    -- token keeps the ready-payload ceiling for speculative pre-enrollment while
+    -- guaranteeing the frontier can always progress.
+    queue:promote(token, "demand")
     task._outstanding = token
     while true do
       if task._stashed ~= nil and task._stashed[token] ~= nil then
+        -- The finishing wait already transferred the lease.
         local stashed = task._stashed[token]
         task._stashed[token] = nil
         task._outstanding = nil
+        task._transfer = stashed
         return stashed
       end
       local status, failure = queue:poll(token)
       if status == "ready" then
+        local lease = queue:take(token)
         task._outstanding = nil
-        return queue:take(token)
+        task._transfer = lease
+        return lease
       end
       if status == "failed" then
-        task._outstanding = nil
-        error("prepared asset " .. path .. " (" .. kind .. ") failed: " .. tostring(failure), 0)
+        error("prepared asset " .. tostring(path) .. " (" .. kind .. ") failed: " .. tostring(failure), 0)
       end
       coroutine["yield"](WAIT)
     end
@@ -252,8 +295,19 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
   local function acquireMesh(path)
     local entry = meshEntries[path]
     if entry == nil then
+      -- With a preparation queue the worker owns the CPU work: it frames
+      -- and copies the persisted native bank once for every draw the scene
+      -- selects, and this staged build only realizes the resulting upload
+      -- packets into LÖVE meshes.
       if queue then
-        entry = pool:meshFromPrepared(path, awaitPrepared("mesh", path))
+        -- The pool borrows the awaited lease's shared value for the upload; the
+        -- task returns that lease immediately afterwards, on success or failure.
+        local realizedOk, realized = pcall(pool.preparedMesh, pool, path, awaitPrepared)
+        task:returnPreparedLeases()
+        if not realizedOk then
+          error(realized, 0)
+        end
+        entry = realized --[[@as table]]
       else
         entry = pool:meshFor(path)
       end
@@ -460,10 +514,10 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
       ---@cast desc MapSceneLoader.ModelDescriptor
       checkpoint()
       local mats = materialsById(desc.materials, acquireImage, checkpoint)
-      -- Pattern-variant textures are resolved lazily at evaluation time; the
-      -- sampler state is keyed by material (never by texture path -- two
-      -- materials can share one texture under different wraps), so the
-      -- variant always samples with its own material's wrap.
+      -- Pattern-variant textures were borrowed with their material above;
+      -- the sampler state is keyed by material (never by texture path -- two
+      -- materials can share one texture under different wraps), so a variant
+      -- always samples with its own material's wrap.
       local wrapByMaterial = SceneDescriptor.wrapByMaterial(desc.materials)
       local batches
       if desc.kind == "static" then
@@ -476,6 +530,14 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
           "model descriptor " .. modelKey .. " has unknown kind " .. tostring(desc.kind),
           { modelKey = modelKey, kind = desc.kind }
         )
+      end
+      -- Enroll this model's distinct geometry sources before awaiting any of
+      -- them, so a multi-slot executor decodes them in parallel instead of one
+      -- source per awaited step.
+      if queue ~= nil then
+        for _, batch in ipairs(assert(batches)) do
+          pool:prefetchGeometry(batch.geometry)
+        end
       end
       -- The model-space AABB is a pure fold over the per-mesh entry bounds
       -- (cached on the pool entry per geometry path), one table per model
@@ -562,9 +624,13 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
         animatedResourceCache[inst.modelKey] = modelResource
         animatedModelCount = animatedModelCount + 1
       end
+      -- A live tick resolves only handles the build already borrowed (the
+      -- material's base texture and every pattern variant): the pool answers
+      -- a held handle or fails loudly, so a field frame never waits for the
+      -- preparation worker or uploads a texture mid-frame.
       local function resolveImage(key, materialId)
-        local wrap = assert(desc.wrapByMaterial[materialId], "missing wrap for animated texture " .. key)
-        return acquireImage(key, wrap.x, wrap.y)
+        local wrap = assert(desc.wrapByMaterial[materialId], "missing wrap for animated texture " .. tostring(key))
+        return pool:heldImage(key, wrap.x, wrap.y)
       end
       local function resolveImageDuringConstruction(key, materialId)
         local image = resolveImage(key, materialId)
@@ -684,18 +750,29 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
     end
   end
 
-  -- Collision from the G4CL asset (CollisionGridAsset bytes), around the
-  -- cell origin. Decoded through the same pure project-owned asset path the
-  -- simulation-only loaders use, so the visual scene carries the grid the
-  -- door-ownership pass resolves against.
-  local collisionBytes = assert(cacheFs:read(scene.collision.file), "missing collision asset")
-  local grid, decodeErr =
-    CollisionGridAsset.decode(collisionBytes, { mapId = scene.mapId, path = scene.collision.file })
-  assert(grid, decodeErr and decodeErr.message or "malformed collision asset")
+  -- Collision from the resident G4CL bytes, around the cell origin. The scene
+  -- borrows the compact source through the selected runtime and reads single
+  -- cells, so the visual scene carries the grid the door-ownership pass resolves
+  -- against without an expanded cell array. A failed open returns the staged
+  -- source interest before the malformed-data error propagates.
+  local collisionPath = scene.collision.file
+  local collisionReference = assert(cacheFs:resolveAsset(collisionPath), "missing collision asset")
+  local acquireSource =
+    assert(opts.acquireSource, "presented scene collision requires the selected runtime's source acquirer")
+  local collisionLease = acquireSource(collisionReference)
+  local collisionView, collisionErr = CollisionGridAsset.open(collisionLease.value, {
+    mapId = scene.mapId,
+    path = collisionPath,
+  })
+  if collisionView == nil then
+    collisionLease:release()
+    assert(nil, collisionErr and collisionErr.message or "malformed collision asset")
+  end
   checkpoint()
-  local collision = CollisionGrid.new(grid, {
+  local collision = CollisionGrid.new(collisionView --[[@as CollisionGridAsset.View]], {
     worldOriginX = scene.matrix.worldOriginX,
     worldOriginZ = scene.matrix.worldOriginZ,
+    sourceLease = collisionLease,
   })
 
   -- The door tiles of this scene: every DOOR-kind (behavior 105) tile of
@@ -822,8 +899,14 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
     runtimePropDraws = #runtime.runtimePropDraws,
   }
 
+  local released = false
   function runtime:release()
+    if released then
+      return
+    end
+    released = true
     pool:release()
+    collision:dispose()
   end
 
   for _, resolver in ipairs(liveImageResolvers) do
@@ -841,6 +924,7 @@ BuildTask.__index = BuildTask
 local function failTask(task, err)
   if task.state == "active" then
     task.state = "failed"
+    task:returnPreparedLeases()
     local token = task._outstanding
     task._outstanding = nil
     if token ~= nil and task._queue ~= nil then
@@ -903,8 +987,31 @@ function BuildTask:takeResult()
   return result
 end
 
----@return MapSceneLoader.Runtime
+-- Return every decoded lease this task transferred out of the queue but whose
+-- upload has not consumed it yet: the in-flight transfer and any lease the
+-- finishing wait stashed for a build that never resumed.
 ---@param self MapSceneLoader.BuildTask
+function BuildTask:returnPreparedLeases()
+  local transfer = self._transfer
+  self._transfer = nil
+  local decoded = self._decoded
+  if decoded == nil then
+    return
+  end
+  if transfer ~= nil then
+    decoded:returnLease(transfer)
+    decoded:trim()
+  end
+  local stashed = self._stashed
+  if stashed ~= nil then
+    self._stashed = nil
+    for _, lease in pairs(stashed) do
+      decoded:returnLease(lease)
+      decoded:trim()
+    end
+  end
+end
+
 function BuildTask:finish()
   -- Finishing is synchronous from here on: the outstanding prefetch token,
   -- if any, becomes demand before the block-wait, and every later resource
@@ -917,21 +1024,27 @@ function BuildTask:finish()
     -- payload is stashed for the resumed build to consume.
     local outstanding = self._outstanding
     if outstanding ~= nil and self._queue ~= nil then
+      -- The token stays owned until a wait consumed it: a failed promote or
+      -- wait leaves the ticket with the queue, and the task's failure unwind
+      -- cancels it.
       local promoteOk, promoteErr = pcall(self._queue.promote, self._queue, outstanding, "demand")
       if not promoteOk then
-        self._outstanding = nil
         failTask(self, promoteErr)
       end
       local ok, payload = pcall(self._queue.wait, self._queue, outstanding)
       if not ok then
-        self._outstanding = nil
         failTask(self, payload)
       end
       self._stashed = self._stashed or {}
       self._stashed[outstanding] = payload
       self._outstanding = nil
     end
-    self:advance(1)
+    -- A coroutine suspended on a shared image yields without charging a work
+    -- unit, so an empty advance means the worker still owes the payload: sleep
+    -- instead of hot-polling it.
+    if self:advance(1) == 0 then
+      SynchronousWait.block()
+    end
   end
   return self:takeResult()
 end
@@ -943,6 +1056,7 @@ function BuildTask:release()
   end
   self.state = "released"
   self.result = nil
+  self:returnPreparedLeases()
   local token = self._outstanding
   self._outstanding = nil
   if token ~= nil and self._queue ~= nil then
@@ -972,7 +1086,7 @@ end
 -- without it the build keeps the direct synchronous path.
 ---@param cacheFs CacheFs
 ---@param scene table<string, unknown>
----@param opts { graphics?: GpuAssetPool.Graphics, timeBand?: string, meshBuilder?: GpuAssetPool.MeshBuilder, assetPreparation?: table<string, unknown>, imageAssets?: table<string, unknown> }?
+---@param opts MapSceneLoader.BuildOptions?
 ---@return MapSceneLoader.BuildTask
 function MapSceneLoader.begin(cacheFs, scene, opts)
   opts = opts or {}
@@ -987,7 +1101,9 @@ function MapSceneLoader.begin(cacheFs, scene, opts)
     pool = pool,
     poolReleased = false,
     _queue = opts.assetPreparation,
+    _decoded = opts.decoded,
     _outstanding = nil,
+    _transfer = nil,
     _stashed = nil,
     _finishing = false,
     advance = BuildTask.advance,
@@ -995,6 +1111,7 @@ function MapSceneLoader.begin(cacheFs, scene, opts)
     takeResult = BuildTask.takeResult,
     finish = BuildTask.finish,
     release = BuildTask.release,
+    returnPreparedLeases = BuildTask.returnPreparedLeases,
   }
   setmetatable(task, BuildTask)
   task.thread = coroutine.create(function()
@@ -1007,7 +1124,7 @@ end
 -- background physical presentation prefetch.
 ---@param cacheFs CacheFs
 ---@param scene table<string, unknown>
----@param opts { graphics?: GpuAssetPool.Graphics, timeBand?: string, meshBuilder?: GpuAssetPool.MeshBuilder, imageAssets?: table<string, unknown> }?
+---@param opts MapSceneLoader.BuildOptions?
 ---@return table<string, unknown>
 function MapSceneLoader.load(cacheFs, scene, opts)
   return MapSceneLoader.begin(cacheFs, scene, opts):finish()
@@ -1033,6 +1150,10 @@ end
 -- Build a presentation runtime for one generated physical cell. The cell uses
 -- the same normalized scene and model descriptors as a full map scene, while
 -- the physical-world owner supplies its translated render origin.
+---@param cacheFs CacheFs
+---@param cell table<string, unknown>
+---@param opts MapSceneLoader.BuildOptions?
+---@return table<string, unknown>
 function MapSceneLoader.loadCell(cacheFs, cell, opts)
   return MapSceneLoader.beginCell(cacheFs, cell, opts):finish()
 end
@@ -1041,7 +1162,7 @@ end
 -- the same staged scene task as a full logical scene.
 ---@param cacheFs CacheFs
 ---@param cell table<string, unknown>
----@param opts table<string, unknown>?
+---@param opts MapSceneLoader.BuildOptions?
 ---@return MapSceneLoader.BuildTask
 function MapSceneLoader.beginCell(cacheFs, cell, opts)
   assert(type(cell) == "table", "field cell descriptor required")

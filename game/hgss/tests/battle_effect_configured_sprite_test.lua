@@ -20,10 +20,11 @@ local T = {}
 local TASK_KIND = "sprite-offset-animate"
 local TASK_CONTEXT = "battle-sprite"
 
--- The solo-enemy battler picture center the configured slots stage through.
+-- The solo-enemy battler screen anchor the configured slots stage through
+-- (BattleSlotCenters, y=48 per gBattleAnimBattlerScreenPositions).
 -- Every expected center below adds the authored object offset and the
 -- centering rule (x + floor(w/2), y + band * 8 + 4) to it.
-local DEFENDER_ANCHOR = { x = 192, y = 50 }
+local DEFENDER_ANCHOR = { x = 192, y = 48 }
 
 local CHARACTER_KEY = "probe-sprite-character"
 local PALETTE_KEY = "probe-sprite-palette"

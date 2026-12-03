@@ -120,7 +120,10 @@ function DialogueTask._advance(state, ctx)
   end
   if phase == "input_armed" then
     local input = ctx.input or {}
-    local edge = (input.pressedAction or input.pressedCancel) and true or false
+    -- A held Action/Cancel on a text-speed policy that carries the hold
+    -- cadence reaches this wait through the host: the controller defers the
+    -- close edge to the script task that owns it.
+    local edge = (input.pressedAction or input.pressedCancel or host:holdAdvanceDue()) and true or false
     if edge then
       state.phase = "close_delay"
       state.phaseReadyInTicks = 1
@@ -161,7 +164,9 @@ function DialogueTask.cancel(state, reason, ctx)
   -- The host owns the engine window; leave no box open when the task is
   -- cancelled before its close delay ran.
   if ctx ~= nil and ctx.services ~= nil and ctx.services.dialogue ~= nil and ctx.services.dialogue:isOpen() then
-    ctx.services.dialogue:close(false)
+    -- The host cannot preserve a closed box: a cancelled scene erases its
+    -- window instead of leaving a modal dialogue no script owns.
+    ctx.services.dialogue:close(true)
   end
 end
 

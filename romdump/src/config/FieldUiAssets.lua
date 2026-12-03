@@ -202,6 +202,16 @@ return {
       indicator = { offAnim = 11, onAnim = 7, anchor = { x = 210, y = 94 } },
       touchRegion = { x = 184, y = 86, width = 68, height = 48 },
     },
+    -- The two registered-item tabs (gTouchscreenMenuButtonPositions sprites
+    -- 9/10 over the same button resources as the Running Shoes: animation 0
+    -- for slot 1, carrying the Y-button glyph, and 8 for slot 2) at (200,8)
+    -- and (200,48). Each frames its registered item's icon, drawn from the
+    -- item icon archive through cell 0 of member 54 (one 32x32 object at
+    -- the sprite origin) at gTouchscreenMenuIconPositions entries 7/8.
+    registeredItems = {
+      { button = { anim = 0, anchor = { x = 200, y = 8 } }, iconAnchor = { x = 220, y = 11 } },
+      { button = { anim = 8, anchor = { x = 200, y = 48 } }, iconAnchor = { x = 220, y = 51 } },
+    },
     -- The 7 normal action anchors from the ov27_0225D038 table, keyed by
     -- display position 0..6 (display position p occupied touch slot p+2;
     -- slot 1 is the cancel region). Retail pixel coordinates.
@@ -401,5 +411,30 @@ return {
     yesSelectedScreen = 3,
     noNormalScreen = 4,
     noSelectedScreen = 5,
+  },
+  -- The independent badge atlas: the native A/B face badges reuse the Bag
+  -- tab sprite resources (char 51, palette 47) and select the A/B badge
+  -- tiles (262..265, 298..301) through the same palette bank the tab
+  -- source resolves them with (bank 8). X/Y and the PlayStation symbols
+  -- reuse that bezel with mask ink; the keyboard keys reuse their exact
+  -- outlined CC0 crops below. Only this producer reads these member
+  -- numbers; the generated manifest carries semantic glyph keys alone.
+  inputGlyphs = {
+    archiveAlias = "bag_ui",
+    charMember = 51,
+    paletteMember = 47,
+    paletteBank = 8,
+    tileA = 262,
+    tileB = 298,
+    cc0Source = "assets/ui/input/tilemap_white_packed.png",
+    xCell = { x = 6, y = 0 },
+    yCell = { x = 7, y = 0 },
+    keyCrops = {
+      keyEscape = { x = 17, y = 0, columns = 1, rows = 1 },
+      keyTab = { x = 19, y = 5, columns = 2, rows = 1 },
+      keyReturn = { x = 32, y = 2, columns = 2, rows = 2 },
+      keyY = { x = 22, y = 2, columns = 1, rows = 1 },
+      keyU = { x = 23, y = 2, columns = 1, rows = 1 },
+    },
   },
 }

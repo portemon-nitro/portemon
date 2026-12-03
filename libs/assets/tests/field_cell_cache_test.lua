@@ -87,7 +87,7 @@ end
 
 local function presentationCell()
   local geometry = "assets/generated/maps/geometry/cell-mesh.g4mesh"
-  local texture = "assets/generated/maps/textures/cell-texture.png"
+  local texture = "assets/generated/maps/textures/cell-texture.g4im"
   local modelKey = "outdoor:21:complete"
   return {
     schema = FieldCellCache.CELL_SCHEMA,

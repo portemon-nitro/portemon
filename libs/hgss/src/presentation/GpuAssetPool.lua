@@ -13,24 +13,34 @@
 -- placement. Failure has two scopes: a construction wrapped in build()
 -- releases everything the construction created (the loaders wrap their whole
 -- scene build in one, on a pool created immediately before), while a single
--- lazy acquire outside a build releases only the object that failed
--- acquisition itself created -- a failed variant load during live draw
--- evaluation never frees the resources the scene is drawing. The pool knows
+-- acquire outside a build releases only the object that failed acquisition
+-- itself created, never the resources a live scene is drawing. The pool knows
 -- nothing about maps, neighbors, materials, or transforms; those stay in
--- the loaders.
+-- the loaders. CPU-side, the pool borrows the selected session's preparation
+-- queue and decoded owner: a geometry acquisition that needs worker decode
+-- takes its own kernel lease, realizes the GPU object, and hands the lease back
+-- at once, so no scene retains a decoded bank.
 
-local SceneMesh = require("libs.hgss.src.presentation.SceneMesh")
+local ModelAsset = require("libs.assets.src.model.ModelAsset")
 local SceneDescriptor = require("libs.hgss.src.presentation.SceneDescriptor")
+local SynchronousWait = require("libs.hgss.src.presentation.SynchronousWait")
 local VertexFormat = require("libs.assets.src.model.VertexFormat")
 local ErrorCodes = require("libs.assets.src.ErrorCodes")
 local Errors = require("libs.errors.src.Errors")
 local FieldErrors = require("libs.hgss.src.field.FieldErrors")
 
 ---@class GpuAssetPool.Mesh: love.Mesh
+---@class GpuAssetPool.MeshEntry
+---@field mesh GpuAssetPool.Mesh
+---@field triangles integer
+---@field center number[]
+---@field bounds { minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number }
+---@class GpuAssetPool.MeshGroupRecord
+---@field entry GpuAssetPool.MeshEntry
+---@field owners integer
 ---@class GpuAssetPool.Image: love.Image
 ---@class GpuAssetPool.Graphics
 ---@field newImage fun(data: unknown): GpuAssetPool.Image
----@alias GpuAssetPool.MeshBuilder fun(decoded: table<string, unknown>): GpuAssetPool.Mesh
 -- The sampling handle one texture borrow resolves to: exactly the material
 -- shape ImageSampling.sendMaterialSampling consumes (bound image, exact
 -- palette for indexed sources, and the indexed flag that selects the
@@ -44,13 +54,15 @@ local FieldErrors = require("libs.hgss.src.field.FieldErrors")
 ---@class GpuAssetPool
 ---@field cacheFs table<string, unknown>
 ---@field graphics GpuAssetPool.Graphics|love.graphics
----@field meshBuilder GpuAssetPool.MeshBuilder
 ---@field meshes GpuAssetPool.Mesh[]
 ---@field triangles integer
 ---@field _imageAssets table<string, unknown>? session-scoped shared image owner every texture is borrowed from
 ---@field _imageLeases table<string, unknown>[] leases this scene borrowed from the shared owner, in acquisition order
 ---@field _pooledByKey table<string, GpuAssetPool.SamplingHandle> borrowed sampling handle by scene-local path/wrap identity
----@field _prefetchTokens table<string, integer> outstanding shared prefetch request by scene-local path/wrap identity
+---@field _imageTokens table<string, integer> outstanding shared image request by scene-local path/wrap identity, from the request until its lease replaces it
+---@field _queue table<string, unknown>? borrowed selected preparation queue
+---@field _decoded table<string, unknown>? borrowed selected decoded CPU owner
+---@field _meshGroup table<string, unknown>? live physical-coverage mesh group this pool shares immutable geometry through
 local GpuAssetPool = {}
 GpuAssetPool.__index = GpuAssetPool
 
@@ -59,6 +71,12 @@ GpuAssetPool.__index = GpuAssetPool
 -- mirrored-repeat mode (a repeated axis whose NSBTX material sets the flip
 -- bit).
 local WRAP_MODES = { clamp = true, ["repeat"] = true, [SceneDescriptor.MIRRORED_REPEAT] = true }
+
+-- The pool keys its retained resources by the shared generated-asset identity
+-- (one draw of a native model bank, one named texture/palette pair, or a plain
+-- path), so repeated demand of the same selected asset reuses exactly one
+-- resident object.
+local assetKey = ModelAsset.assetIdentity
 
 -- The one sampler validation for shared-owner texture acquisition: unknown
 -- wrap modes on a sampled material are malformed data and raise instead of
@@ -98,10 +116,129 @@ local function guarded(pool, fn)
   end
 end
 
+-- One live physical coverage shares immutable vertex/index payloads across
+-- its cell pools through a group owned by the coverage closure: the group
+-- holds one live entry per effective geometry key plus an owner count, while
+-- each pool records one owning ref per admitted key in its own mesh cache. Only
+-- the final owner's release frees the Mesh; a borrowed entry counts toward
+-- the borrowing pool's local mesh/triangle stats exactly like a scene-owned
+-- one. The group is reachable only through live coverage options/pools; it
+-- retains no idle entry once its last owner releases it.
+local function groupEntries(pool)
+  local group = pool._meshGroup
+  if group == nil then
+    return nil
+  end
+  local entries = group.entries
+  if type(entries) ~= "table" then
+    return nil
+  end
+  return entries
+end
+
+-- Borrow the live group entry for one effective key when another cell pool
+-- already published it. Records the local ref once (cache entry, mesh list,
+-- triangle count, ownership flag) and cancels this pool's redundant
+-- prefetch token through its existing owner. A pool that already caches the
+-- key borrows nothing twice.
+---@param pool GpuAssetPool
+---@param key string
+---@return GpuAssetPool.MeshEntry? borrowed entry or nil when the group holds no live entry
+local function borrowGroupEntry(pool, key)
+  local entries = groupEntries(pool)
+  if entries == nil then
+    return nil
+  end
+  local record = entries[key]
+  if record == nil then
+    return nil
+  end
+  ---@cast record GpuAssetPool.MeshGroupRecord
+  local cached = pool._meshCache[key]
+  if cached ~= nil then
+    return cached
+  end
+  record.owners = record.owners + 1
+  pool._meshCache[key] = record.entry
+  pool.meshes[#pool.meshes + 1] = record.entry.mesh
+  pool.triangles = pool.triangles + record.entry.triangles
+  local token = pool._geometryPrefetch[key]
+  if token ~= nil then
+    pool._geometryPrefetch[key] = nil
+    local queue = pool._queue
+    if queue ~= nil then
+      pcall(queue.cancel, queue, token)
+    end
+  end
+  return record.entry
+end
+
+-- Publish one freshly created entry to the live group. The entry is already
+-- recorded locally by the guarded creation; publication only adds the group
+-- record with the first owner. A group entry is published only after mesh
+-- creation, vertex upload, and index-map upload all succeed.
+---@param pool GpuAssetPool
+---@param key string
+---@param entry GpuAssetPool.MeshEntry
+local function publishGroupEntry(pool, key, entry)
+  local entries = groupEntries(pool)
+  if entries == nil then
+    return
+  end
+  assert(entries[key] == nil, "a live group entry is borrowed, never republished")
+  entries[key] = { entry = entry, owners = 1 }
+end
+
 ---@class GpuAssetPoolOptions
 ---@field graphics? unknown -- injectable graphics namespace (nil keeps love.graphics)
----@field meshBuilder? GpuAssetPool.MeshBuilder -- replaces SceneMesh.build (headless tests)
 ---@field imageAssets? table<string, unknown> -- session-scoped shared GPU image owner; required for every texture acquisition, which borrows a lease instead of owning an Image
+---@field assetPreparation? table<string, unknown> -- selected preparation queue, paired with decoded
+---@field decoded? table<string, unknown> -- selected decoded CPU owner, paired with assetPreparation
+---@field meshGroup? table<string, unknown> -- live physical-coverage mesh group ({ entries = {} }) shared by one coverage's cell pools; nil keeps isolated scene-owned meshes
+
+-- The CPU owners a scene's geometry preparation borrows. An explicit pair wins
+-- and must agree with the image owner's own capability; otherwise the session
+-- image owner's required preparation accessor supplies it, so a cutscene or
+-- actor constructor that already holds the image owner needs no new argument. A
+-- pool that supplies only one of the pair is a programming error, and a pool
+-- with neither source is a programming error too: there is no private owner
+-- fallback.
+---@param opts GpuAssetPoolOptions
+---@return table<string, unknown> queue
+---@return table<string, unknown> decoded
+local function resolvePreparation(opts)
+  local queue = opts.assetPreparation
+  local decoded = opts.decoded
+  assert((queue == nil) == (decoded == nil), "GpuAssetPool needs the preparation queue and the decoded owner together")
+  local images = opts.imageAssets
+  local fromImageOwner = nil
+  if images ~= nil then
+    assert(
+      type(images.preparation) == "function",
+      "GpuAssetPool requires the session image owner's CPU preparation accessor"
+    )
+    fromImageOwner = images:preparation()
+    assert(
+      type(fromImageOwner) == "table" and fromImageOwner.queue ~= nil and fromImageOwner.decoded ~= nil,
+      "the session image owner exposes no CPU preparation"
+    )
+  end
+  if queue ~= nil then
+    if fromImageOwner ~= nil then
+      assert(
+        fromImageOwner.queue == queue and fromImageOwner.decoded == decoded,
+        "explicit CPU owners must be the session image owner's own preparation"
+      )
+    end
+    ---@cast decoded -nil
+    return queue, decoded
+  end
+  assert(
+    fromImageOwner ~= nil,
+    "GpuAssetPool requires the selected CPU preparation or a session image owner that exposes one"
+  )
+  return fromImageOwner.queue, fromImageOwner.decoded
+end
 
 -- cacheFs: a CacheFs-shaped reader (read(path) returns raw bytes or nil); see
 -- GpuAssetPoolOptions for the injectable mesh seam. Textures are never owned
@@ -120,10 +257,20 @@ function GpuAssetPool.new(cacheFs, opts)
   end
   assert(graphics and graphics.newImage, "GpuAssetPool requires love.graphics")
   ---@cast graphics GpuAssetPool.Graphics|love.graphics
+  local queue, decoded = resolvePreparation(opts)
+  local meshGroup = opts.meshGroup
+  if meshGroup ~= nil then
+    assert(type(meshGroup) == "table", "GpuAssetPool meshGroup must be { entries = {} }")
+    -- The frozen cell composition path passes a bare group table; the
+    -- coverage closure owns the canonical { entries = {} } shape, so a
+    -- missing entries table is initialized here rather than rejected.
+    if type(meshGroup.entries) ~= "table" then
+      meshGroup.entries = {}
+    end
+  end
   return setmetatable({
     cacheFs = cacheFs,
     graphics = graphics,
-    meshBuilder = opts.meshBuilder or SceneMesh.build,
     meshes = {},
     triangles = 0,
     _meshCache = {},
@@ -133,8 +280,62 @@ function GpuAssetPool.new(cacheFs, opts)
     _imageAssets = opts.imageAssets,
     _imageLeases = {},
     _pooledByKey = {},
-    _prefetchTokens = {},
+    _imageTokens = {},
+    _geometryPrefetch = {},
+    _queue = queue,
+    _decoded = decoded,
+    _meshGroup = meshGroup,
   }, GpuAssetPool)
+end
+
+-- One selected draw out of a decoded native bank payload. The payload is
+-- shared by every consumer of the same identity, so a draw is picked, never
+-- consumed: the rest of the bank stays intact for its own readers.
+---@param payload table<string, unknown>
+---@param reference ModelAsset.GeometryReference
+---@return SceneMesh.PreparedMesh
+local function nativeDraw(payload, reference)
+  local draws = payload.draws
+  local drawIndex = assert(reference.drawIndex)
+  local prepared = type(draws) == "table" and draws[drawIndex + 1] or nil
+  if prepared == nil then
+    Errors.raise("SCENE_MESH_NATIVE_DRAW_MISSING", "native model bank has no draw " .. tostring(drawIndex), {
+      file = ModelAsset.geometryFile(reference),
+      drawIndex = drawIndex,
+    })
+  end
+  ---@cast prepared SceneMesh.PreparedMesh
+  return prepared
+end
+
+-- The decoded payload one awaited preparation value carries, optionally
+-- narrowed to a native bank draw.
+---@param lease table<string, unknown>
+---@param reference string|ModelAsset.GeometryReference
+---@return SceneMesh.PreparedMesh
+local function preparedPayload(lease, reference)
+  local value = lease.value
+  local payload = value and value.payload
+  assert(type(payload) == "table", "the awaited preparation lease carries no decoded payload")
+  if type(reference) == "table" then
+    return nativeDraw(payload, reference)
+  end
+  ---@cast payload SceneMesh.PreparedMesh
+  return payload
+end
+
+-- The preparation request one geometry source makes: a procedural batch names
+-- its packed upload, a native model-bank selector names the whole bank. One
+-- owner for that mapping keeps pre-enrollment, staged acquisition and blocking
+-- acquisition asking the queue for exactly the same job.
+---@param reference string|ModelAsset.GeometryReference
+---@return string kind
+---@return string source
+local function geometryRequest(reference)
+  if type(reference) == "table" then
+    return "g4gx", ModelAsset.geometryFile(reference)
+  end
+  return "mesh", reference --[[@as string]]
 end
 
 -- Acquire (or fetch) the shared Mesh for a content-addressed geometry path.
@@ -145,27 +346,140 @@ end
 -- rescan happens per draw/placement. The triangle count feeds loader stats
 -- exactly once per mesh. All four fields are stable references across
 -- repeated acquires of the same path.
----@param path string
+---@param reference string|ModelAsset.GeometryReference procedural mesh path or a native model-bank selector
 ---@return { mesh: GpuAssetPool.Mesh, triangles: integer, center: number[], bounds: { minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number } }
-function GpuAssetPool:meshFor(path)
-  local entry = self._meshCache[path]
-  if not entry then
-    guarded(self, function()
-      local decoded = SceneMesh.decode(assert(self.cacheFs:read(path), "missing mesh " .. path), path)
-      local mesh = self.meshBuilder(decoded)
-      -- Record ownership before the failure-capable geometry step: a later
-      -- failure (e.g. an empty mesh) pops and releases exactly this mesh
-      -- instead of orphaning it.
-      self.meshes[#self.meshes + 1] = mesh
-      local geometry = SceneDescriptor.meshGeometry(decoded.vertices)
-      local triangleCount = decoded.indexCount / 3
-      ---@cast triangleCount integer
-      entry = { mesh = mesh, triangles = triangleCount, center = geometry.center, bounds = geometry.bounds }
-      self._meshCache[path] = entry
-      self.triangles = self.triangles + entry.triangles
-    end)
+function GpuAssetPool:meshFor(reference)
+  local key = assetKey(reference)
+  local entry = self._meshCache[key]
+  if entry ~= nil then
+    return entry
   end
-  return entry
+  local borrowed = borrowGroupEntry(self, key)
+  if borrowed ~= nil then
+    return borrowed
+  end
+  -- Every geometry source is a worker transaction on the selected queue: a
+  -- procedural batch requests its packed upload, a native bank requests the
+  -- whole bank, and the pool realizes the one payload it needs, then returns
+  -- the decoded lease at once so no scene retains decoded bytes after upload.
+  local queue = assert(self._queue, "geometry acquisition requires the selected preparation queue")
+  local lease = queue:wait(self:_geometryToken(reference, "demand"))
+  -- Another cell pool may have published while this acquisition waited: reuse
+  -- the live group entry and return the unused prepared lease instead of
+  -- uploading a duplicate.
+  local cached = self._meshCache[key]
+  if cached ~= nil then
+    self:_returnPrepared(lease)
+    return cached
+  end
+  local shared = borrowGroupEntry(self, key)
+  if shared ~= nil then
+    self:_returnPrepared(lease)
+    return shared
+  end
+  local ok, realized = pcall(function()
+    return self:meshFromPrepared(reference, preparedPayload(lease, reference))
+  end)
+  self:_returnPrepared(lease)
+  if not ok then
+    error(realized, 0)
+  end
+  return realized --[[@as table]]
+end
+
+-- Return one borrowed decoded lease after its GPU objects exist. A pool that
+-- owns no decoded owner never borrowed one.
+---@param lease table<string, unknown>?
+function GpuAssetPool:_returnPrepared(lease)
+  if lease == nil then
+    return
+  end
+  local decoded = assert(self._decoded, "a prepared lease needs the selected decoded owner")
+  decoded:returnLease(lease)
+  decoded:trim()
+end
+
+-- Acquire one geometry reference through the preparation queue: CPU decoding
+-- and upload packing already happened on the worker, so only the LÖVE Mesh is
+-- realized here. `await(kind, path)` ("mesh" for a procedural batch, "g4gx"
+-- for a whole native bank) is the staged caller's cooperative wait and yields
+-- the kernel lease it took; the pool reads that lease's shared value and leaves
+-- the lease with the caller, who returns it once the build realizes the draw. A
+-- shared bank payload is never consumed: realizing one draw keeps every other
+-- draw intact for its own consumer.
+---@param reference string|ModelAsset.GeometryReference
+---@param await fun(kind: string, path: string): table<string, unknown>
+---@return { mesh: GpuAssetPool.Mesh, triangles: integer, center: number[], bounds: { minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number } }
+function GpuAssetPool:preparedMesh(reference, await)
+  assert(type(await) == "function", "prepared mesh acquisition requires a preparation await")
+  local key = assetKey(reference)
+  local entry = self._meshCache[key]
+  if entry ~= nil then
+    return entry
+  end
+  -- Reuse a live group entry before requesting worker preparation, so a cell
+  -- whose geometry a sibling already published never enrolls a duplicate.
+  local borrowed = borrowGroupEntry(self, key)
+  if borrowed ~= nil then
+    return borrowed
+  end
+  local kind, source = geometryRequest(reference)
+  local lease = await(kind, source, self:_takeGeometryPrefetch(key))
+  -- meshFromPrepared rechecks the group after the yield: the first successful
+  -- realization publishes, and this caller borrows it, leaving the unused
+  -- lease to the staged task's existing lease return.
+  return self:meshFromPrepared(reference, preparedPayload(lease, reference))
+end
+
+-- The queue request identity of one geometry source, whatever its kind.
+---@param reference string|ModelAsset.GeometryReference
+---@param priority "demand"|"prefetch"
+---@return integer
+function GpuAssetPool:_geometryToken(reference, priority)
+  local queue = assert(self._queue, "geometry acquisition requires the selected preparation queue")
+  local enrolled = self:_takeGeometryPrefetch(assetKey(reference))
+  if enrolled ~= nil then
+    return enrolled
+  end
+  local kind, source = geometryRequest(reference)
+  return queue:request(kind, source, priority)
+end
+
+-- Enroll one geometry source for worker-side preparation without realizing it.
+-- The staged build's later acquisition coalesces onto this exact token, so
+-- pre-enrollment never duplicates a decode: a scene can hand the executor all
+-- of its distinct sources at once and realize them as it walks its draws.
+---@param reference string|ModelAsset.GeometryReference
+function GpuAssetPool:prefetchGeometry(reference)
+  local queue = self._queue
+  if queue == nil then
+    return
+  end
+  local key = assetKey(reference)
+  if self._meshCache[key] ~= nil or self._geometryPrefetch[key] ~= nil then
+    return
+  end
+  -- A live group entry already covers this source: pre-enrolling another
+  -- decode would be discarded by the later borrow.
+  local entries = groupEntries(self)
+  if entries ~= nil and entries[key] ~= nil then
+    return
+  end
+  local kind, source = geometryRequest(reference)
+  self._geometryPrefetch[key] = queue:request(kind, source, "prefetch")
+end
+
+-- Take the enrolled token for one geometry source, if any, so its own
+-- acquisition consumes it instead of enrolling a second decode.
+---@param key string
+---@return integer?
+function GpuAssetPool:_takeGeometryPrefetch(key)
+  local token = self._geometryPrefetch[key]
+  if token == nil then
+    return nil
+  end
+  self._geometryPrefetch[key] = nil
+  return token
 end
 
 -- The immutable sampler state a shared-owner texture request carries. The
@@ -182,12 +496,12 @@ end
 -- physical images by pixel content plus sampler, while the scene only
 -- needs per path/wrap dedup so repeated acquisitions within one scene
 -- share a single lease.
----@param path string
+---@param path string|ModelAsset.GeometryReference|ModelAsset.TextureReference
 ---@param wrapX string
 ---@param wrapY string
 ---@return string
 local function pooledKey(path, wrapX, wrapY)
-  return wrapX .. "|" .. wrapY .. "|" .. path
+  return wrapX .. "|" .. wrapY .. "|" .. assetKey(path)
 end
 
 -- Enroll one texture in the shared owner ahead of its first acquisition so
@@ -196,7 +510,7 @@ end
 -- image owner is a programming error and fails loudly, matching the
 -- acquisition contract. Unknown wrap modes raise here instead of degrading
 -- to clamp, matching the acquisition contract.
----@param path string?
+---@param path string|ModelAsset.TextureReference?
 ---@param wrapX string
 ---@param wrapY string
 function GpuAssetPool:prefetchShared(path, wrapX, wrapY)
@@ -204,24 +518,29 @@ function GpuAssetPool:prefetchShared(path, wrapX, wrapY)
     return
   end
   local images = assert(self._imageAssets, "GpuAssetPool requires a session image owner for textures")
-  checkWrap(path, wrapX, wrapY)
+  checkWrap(assetKey(path), wrapX, wrapY)
   local key = pooledKey(path, wrapX, wrapY)
-  if self._pooledByKey[key] == nil and self._prefetchTokens[key] == nil then
-    self._prefetchTokens[key] = images:request(path, sharedSampler(wrapX, wrapY), "prefetch")
+  if self._pooledByKey[key] == nil and self._imageTokens[key] == nil then
+    self._imageTokens[key] = images:request(path, sharedSampler(wrapX, wrapY), "prefetch")
   end
 end
 
 -- Borrow one texture from the shared owner, blocking cooperatively while
 -- its classification is still in flight. `wait` is invoked once per
 -- pending poll so staged scene builds yield their checkpoint (nil waits by
--- spinning, for synchronous callers with no checkpoint to yield). Returns
+-- sleeping, for synchronous callers with no checkpoint to yield). Returns
 -- the stable sampling handle for the scene-local path/wrap identity: the
 -- bound image plus the exact palette and indexed flag the renderer's
--- shared sampler consumes. Borrowing without a session image owner is a
--- programming error and fails loudly. Unknown wrap modes raise; a missing
--- texture fails without publishing. A failure here borrows nothing -- the
--- shared owner keeps every live pair it already published.
----@param path string?
+-- shared sampler consumes.
+--
+-- Every outstanding ticket -- prefetched or demand-created -- is tracked
+-- until the lease replaces it, so releasing the scene always drops the
+-- requests it started, including one still pending at the worker.
+-- Borrowing without a session image owner is a programming error and fails
+-- loudly. Unknown wrap modes raise; a missing texture fails without
+-- publishing. A failure here borrows nothing -- the shared owner keeps
+-- every live pair it already published.
+---@param path string|ModelAsset.TextureReference?
 ---@param wrapX string
 ---@param wrapY string
 ---@param wait (fun())? invoked while the shared request is still pending
@@ -231,28 +550,46 @@ function GpuAssetPool:sharedImage(path, wrapX, wrapY, wait)
     return nil
   end
   local images = assert(self._imageAssets, "GpuAssetPool requires a session image owner for textures")
-  checkWrap(path, wrapX, wrapY)
+  checkWrap(assetKey(path), wrapX, wrapY)
   local key = pooledKey(path, wrapX, wrapY)
   local held = self._pooledByKey[key]
   if held ~= nil then
     return held
   end
-  local token = self._prefetchTokens[key]
-  self._prefetchTokens[key] = nil
+  local token = self._imageTokens[key]
   if token == nil then
     token = images:request(path, sharedSampler(wrapX, wrapY), "demand")
+    self._imageTokens[key] = token
+  else
+    -- A pre-enrolled texture is a current need now: promote its ticket so the
+    -- ready-payload ceiling cannot hold it behind speculative siblings.
+    images:promote(token)
   end
-  local status, failure = images:poll(token)
-  while status == "pending" do
-    if wait ~= nil then
-      wait()
+  -- The ticket stays owned here until a lease exists: a failed poll or a
+  -- failed acquisition drops it through the shared owner, so a rolled-back
+  -- scene never leaves an unreachable request charged to the session.
+  local function acquireLease()
+    local status, failure = images:poll(token)
+    while status == "pending" do
+      if wait ~= nil then
+        wait()
+      else
+        SynchronousWait.block()
+      end
+      status, failure = images:poll(token)
     end
-    status, failure = images:poll(token)
+    if status ~= "ready" then
+      error("shared image " .. assetKey(path) .. " is not ready: " .. tostring(failure), 0)
+    end
+    return images:acquire(token)
   end
-  if status ~= "ready" then
-    error("shared image " .. path .. " is not ready: " .. tostring(failure), 0)
+  local acquired, leaseOrFailure = pcall(acquireLease)
+  self._imageTokens[key] = nil
+  if not acquired then
+    pcall(images.cancel, images, token)
+    error(leaseOrFailure, 0)
   end
-  local lease = images:acquire(token)
+  local lease = leaseOrFailure
   -- The sampling handle mirrors the borrowed lease: the scene holds leases
   -- (returned on release) while materials carry the handle's sampling
   -- fields. The handle is stable per path/wrap identity, so repeated
@@ -261,6 +598,37 @@ function GpuAssetPool:sharedImage(path, wrapX, wrapY, wait)
   local handle = { image = lease.image, palette = lease.palette, kind = lease.kind, indexed = lease.kind == "r8" }
   self._pooledByKey[key] = handle
   self._imageLeases[#self._imageLeases + 1] = lease
+  return handle
+end
+
+-- The already-borrowed sampling handle for one texture identity, or a loud
+-- failure when the scene never borrowed it. Live render callbacks resolve
+-- their materials through this instead of sharedImage: a scene tick binds only
+-- textures its construction already holds, so no field frame can wait on
+-- worker classification or publish a freshly decoded image.
+---@param path string|ModelAsset.TextureReference?
+---@param wrapX string
+---@param wrapY string
+---@return GpuAssetPool.SamplingHandle?
+function GpuAssetPool:heldImage(path, wrapX, wrapY)
+  if path == nil then
+    return nil
+  end
+  checkWrap(assetKey(path), wrapX, wrapY)
+  local handle = self._pooledByKey[pooledKey(path, wrapX, wrapY)]
+  if handle == nil then
+    Errors.raise(
+      FieldErrors.GPU_ASSET_TEXTURE_NOT_HELD,
+      "texture "
+        .. assetKey(path)
+        .. " was never borrowed by this scene ("
+        .. tostring(wrapX)
+        .. "/"
+        .. tostring(wrapY)
+        .. "); live lookups never start worker work",
+      { path = assetKey(path), wrapX = wrapX, wrapY = wrapY }
+    )
+  end
   return handle
 end
 
@@ -274,7 +642,7 @@ end
 -- data and raise instead of degrading to clamp; a nil path (untextured
 -- material, no sampler state) yields no image. Acquisition without a
 -- session image owner is a programming error and fails loudly.
----@param path string?
+---@param path string|ModelAsset.TextureReference?
 ---@param wrapX string
 ---@param wrapY string
 ---@return GpuAssetPool.Image?
@@ -292,51 +660,64 @@ end
 -- path returns its entry without uploading a duplicate, and a failure
 -- between Mesh creation and publication releases the partial object and
 -- leaves the cache tables/counters unchanged.
----@param path string
+---@param path string|ModelAsset.GeometryReference procedural mesh path or a native model-bank selector
 ---@param prepared SceneMesh.PreparedMesh
 ---@return { mesh: GpuAssetPool.Mesh, triangles: integer, center: number[], bounds: { minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number } }
 function GpuAssetPool:meshFromPrepared(path, prepared)
-  local entry = self._meshCache[path]
-  if not entry then
-    guarded(self, function()
-      assert(
-        type(prepared) == "table" and prepared.vertexData and prepared.indexData,
-        "prepared mesh payload is required"
-      )
-      assert(
-        prepared.indexType == "uint16" or prepared.indexType == "uint32",
-        "prepared mesh index type must be uint16 or uint32"
-      )
-      local mesh = self.graphics.newMesh(VertexFormat.LAYOUT, prepared.vertexCount, "triangles", "static")
-      ---@cast mesh GpuAssetPool.Mesh
-      -- Record ownership before the failure-capable upload steps, exactly
-      -- like the synchronous path, so a later failure pops and releases
-      -- exactly this mesh instead of orphaning it.
-      self.meshes[#self.meshes + 1] = mesh
-      if prepared.vertexCount == 0 then
-        Errors.raise(ErrorCodes.SCENE_DESC_EMPTY_MESH, "a mesh must have at least one vertex", { path = path })
-      end
-      mesh:setVertices(prepared.vertexData)
-      mesh:setVertexMap(prepared.indexData, prepared.indexType)
-      local triangleCount = prepared.indexCount / 3
-      ---@cast triangleCount integer
-      entry = {
-        mesh = mesh,
-        triangles = triangleCount,
-        center = { prepared.centerX, prepared.centerY, prepared.centerZ },
-        bounds = {
-          minX = prepared.minX,
-          maxX = prepared.maxX,
-          minY = prepared.minY,
-          maxY = prepared.maxY,
-          minZ = prepared.minZ,
-          maxZ = prepared.maxZ,
-        },
-      }
-      self._meshCache[path] = entry
-      self.triangles = self.triangles + entry.triangles
-    end)
+  local key = assetKey(path)
+  local entry = self._meshCache[key]
+  if entry ~= nil then
+    return entry
   end
+  -- A sibling cell may have published while this build yielded on worker
+  -- preparation: borrow the live entry instead of uploading a duplicate.
+  local borrowed = borrowGroupEntry(self, key)
+  if borrowed ~= nil then
+    return borrowed
+  end
+  guarded(self, function()
+    assert(
+      type(prepared) == "table" and prepared.vertexData and prepared.indexData,
+      "prepared mesh payload is required"
+    )
+    assert(
+      prepared.indexType == "uint16" or prepared.indexType == "uint32",
+      "prepared mesh index type must be uint16 or uint32"
+    )
+    local mesh = self.graphics.newMesh(VertexFormat.LAYOUT, prepared.vertexCount, "triangles", "static")
+    ---@cast mesh GpuAssetPool.Mesh
+    -- Record ownership before the failure-capable upload steps, exactly
+    -- like the synchronous path, so a later failure pops and releases
+    -- exactly this mesh instead of orphaning it.
+    self.meshes[#self.meshes + 1] = mesh
+    if prepared.vertexCount == 0 then
+      Errors.raise(ErrorCodes.SCENE_DESC_EMPTY_MESH, "a mesh must have at least one vertex", { path = key })
+    end
+    mesh:setVertices(prepared.vertexData)
+    mesh:setVertexMap(prepared.indexData, prepared.indexType)
+    local triangleCount = prepared.indexCount / 3
+    ---@cast triangleCount integer
+    entry = {
+      mesh = mesh,
+      triangles = triangleCount,
+      center = { prepared.centerX, prepared.centerY, prepared.centerZ },
+      bounds = {
+        minX = prepared.minX,
+        maxX = prepared.maxX,
+        minY = prepared.minY,
+        maxY = prepared.maxY,
+        minZ = prepared.minZ,
+        maxZ = prepared.maxZ,
+      },
+    }
+    self._meshCache[key] = entry
+    self.triangles = self.triangles + entry.triangles
+  end)
+  -- Publication happens only after mesh creation, vertex upload, and
+  -- index-map upload all succeed: an upload failure publishes nothing and
+  -- the guarded rollback already released the partial mesh.
+  ---@cast entry GpuAssetPool.MeshEntry
+  publishGroupEntry(self, key, entry)
   return entry
 end
 
@@ -345,10 +726,10 @@ end
 -- owner classifies the same effective texture through its own worker, so this
 -- delegates to the same borrow as imageFor and never builds a second Image.
 -- A nil path (untextured material) yields no handle.
----@param path string?
+---@param path string|ModelAsset.TextureReference?
 ---@param wrapX string
 ---@param wrapY string
----@param prepared { imageData: unknown } superseded staged payload; the shared owner classifies through its own worker
+---@param prepared table<string, unknown> superseded staged payload; the shared owner classifies through its own worker
 ---@return GpuAssetPool.Image?
 function GpuAssetPool:imageFromPrepared(path, wrapX, wrapY, prepared)
   if not path then
@@ -369,16 +750,35 @@ function GpuAssetPool:textureCount()
 end
 
 -- Release every owned GPU object exactly once and return every borrowed
--- lease to the shared owner. Outstanding prefetch tokens cancel through
--- the shared owner so their worker payloads are discarded instead of
--- retained unclaimed. Idempotent: the owned mesh list, the lease list,
+-- lease to the shared owner. Outstanding image tickets cancel through the
+-- shared owner so their worker payloads are discarded instead of retained
+-- unclaimed. Idempotent: the owned mesh list, the lease list,
 -- and the triangle count are cleared, so a repeat release (or a cleanup
 -- after a failed acquire) never touches the same object twice. Pools
 -- behind other scenes keep their own leases and meshes; a release here
 -- never evicts a committed scene's resources.
 function GpuAssetPool:release()
+  -- With a group, every cached mesh is one owning ref on its group record:
+  -- only the final owner releases the GPU object, while a survivor keeps it
+  -- alive. Local cache, mesh list, and triangle count clear exactly as
+  -- before, so a repeat release never touches the same object twice.
+  local shared = groupEntries(self)
+  local retained = {}
+  if shared ~= nil then
+    for key in pairs(self._meshCache) do
+      local record = assert(shared[key], "a cached mesh of a grouped pool is registered under its effective key")
+      record.owners = record.owners - 1
+      if record.owners > 0 then
+        retained[record.entry.mesh] = true
+      else
+        shared[key] = nil
+      end
+    end
+  end
   for _, mesh in ipairs(self.meshes) do
-    mesh:release()
+    if not retained[mesh] then
+      mesh:release()
+    end
   end
   -- Texture work borrows the session image owner; mesh-only pools without
   -- one skip both loops exactly as before, keeping headless construction
@@ -388,13 +788,22 @@ function GpuAssetPool:release()
     for _, lease in ipairs(self._imageLeases) do
       images:release(lease)
     end
-    for _, token in pairs(self._prefetchTokens) do
+    for _, token in pairs(self._imageTokens) do
       images:cancel(token)
     end
   else
     assert(#self._imageLeases == 0, "GpuAssetPool requires a session image owner for textures")
   end
-  self._imageLeases, self._pooledByKey, self._prefetchTokens = {}, {}, {}
+  self._imageLeases, self._pooledByKey, self._imageTokens = {}, {}, {}
+  -- Enrolled geometry the scene never realized cancels here: the queue keeps
+  -- no interest in a source this pool will never upload.
+  local queue = self._queue
+  if queue ~= nil then
+    for _, token in pairs(self._geometryPrefetch) do
+      queue:cancel(token)
+    end
+  end
+  self._geometryPrefetch = {}
   self.meshes = {}
   self._meshCache = {}
   self.triangles = 0

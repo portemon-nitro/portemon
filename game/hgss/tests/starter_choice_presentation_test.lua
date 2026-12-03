@@ -192,18 +192,18 @@ local function semanticManifest()
     },
     backgrounds = {
       machine = {
-        image = "assets/generated/starter_choice/machine-background.png",
+        image = "assets/generated/starter_choice/machine-background.g4im",
         width = 256,
         height = 192,
       },
       info = {
         base = {
-          image = "assets/generated/starter_choice/info-base.png",
+          image = "assets/generated/starter_choice/info-base.g4im",
           width = 256,
           height = 192,
         },
         overlay = {
-          image = "assets/generated/starter_choice/info-overlay.png",
+          image = "assets/generated/starter_choice/info-overlay.g4im",
           width = 256,
           height = 192,
         },
@@ -303,10 +303,8 @@ function T.preparation_failure_disposes_acquired_resources_and_pending_tokens_on
       return "pending"
     end,
     take = function(_, token)
-      if kinds[token] == "image" then
-        return { imageData = {} }
-      end
-      return { vertexData = {}, indexData = {} }
+      local payload = kinds[token] == "image" and { imageData = {} } or { vertexData = {}, indexData = {} }
+      return { value = { kind = kinds[token], payload = payload } }
     end,
     cancel = function(_, token)
       cancellations[token] = (cancellations[token] or 0) + 1
@@ -317,6 +315,7 @@ function T.preparation_failure_disposes_acquired_resources_and_pending_tokens_on
   local ok, failure = pcall(function()
     local first = presentation:advancePreparation({
       assetPreparation = queue,
+      decoded = { returnLease = function() end, trim = function() end },
       gxRenderer = {
         release = function()
           backendReleases = backendReleases + 1
@@ -328,6 +327,7 @@ function T.preparation_failure_disposes_acquired_resources_and_pending_tokens_on
     Assert.isTrue(requests >= 3, "the bounded worker window advances after one payload is consumed")
     local advanced, reason = pcall(presentation.advancePreparation, presentation, {
       assetPreparation = queue,
+      decoded = { returnLease = function() end, trim = function() end },
       gxRenderer = { release = function() end },
     }, 1)
     Assert.isFalse(advanced, "the next resource failure aborts preparation")
@@ -612,6 +612,9 @@ function T.draw_borrows_the_configured_backend_without_changing_its_raster_polic
     draw = function(_, frame)
       captured = frame
     end,
+    presentedSpriteFacts = function()
+      return {}
+    end,
     release = function()
       releaseCalls = releaseCalls + 1
     end,
@@ -862,25 +865,25 @@ function T.turntable_slot_step_completes_on_the_eleventh_fixed_update()
   Assert.isFalse(observation.rotationComplete, "the slot step is still travelling after ten fixed updates")
   Assert.near(
     presentation:yawForSnapshot(forward),
-    math.rad(112.5),
+    -math.rad(112.5),
     1e-9,
-    "right turns counterclockwise through positive yaw"
+    "right turns clockwise through negative yaw"
   )
   observation = presentation:update(forward)
   Assert.isTrue(observation.rotationComplete, "the slot step completes on the eleventh fixed update")
   Assert.near(
     presentation:yawForSnapshot(forward),
-    math.rad(120),
+    -math.rad(120),
     1e-9,
-    "right turn completion clamps to positive 120 degrees"
+    "right turn completion clamps to negative 120 degrees"
   )
   observation = presentation:update(forward)
   Assert.isTrue(observation.rotationComplete, "a settled rotation never overshoots its slot")
   Assert.near(
     presentation:yawForSnapshot(forward),
-    math.rad(120),
+    -math.rad(120),
     1e-9,
-    "repeated right ticks hold the positive clamped slot"
+    "repeated right ticks hold the negative clamped slot"
   )
 
   presentation:reset()
@@ -891,19 +894,19 @@ function T.turntable_slot_step_completes_on_the_eleventh_fixed_update()
   Assert.isFalse(observation.rotationComplete, "the reverse slot step is still travelling after ten fixed updates")
   Assert.near(
     presentation:yawForSnapshot(backward),
-    -math.rad(112.5),
+    math.rad(112.5),
     1e-9,
-    "left turns clockwise through negative yaw"
+    "left turns counterclockwise through positive yaw"
   )
   observation = presentation:update(backward)
   Assert.isTrue(observation.rotationComplete, "the reverse slot step completes on the eleventh fixed update")
   Assert.near(
     presentation:yawForSnapshot(backward),
-    -math.rad(120),
+    math.rad(120),
     1e-9,
-    "left turn completion clamps to negative 120 degrees"
+    "left turn completion clamps to positive 120 degrees"
   )
-  Assert.isTrue(presentation:yawForSnapshot(backward) < 0, "left turns clockwise through negative yaw")
+  Assert.isTrue(presentation:yawForSnapshot(backward) > 0, "left turns counterclockwise through positive yaw")
 end
 
 -- Starter surfaces draw prepared lines through the generated chooser
@@ -1131,6 +1134,9 @@ function T.starter_frames_draw_through_the_borrowed_field_window_primitive()
       stats = {},
       worldRasterScale = 7,
       draw = function() end,
+      presentedSpriteFacts = function()
+        return {}
+      end,
       release = function() end,
       play = function()
         return { player = { completed = false, updateFixed = function() end } }

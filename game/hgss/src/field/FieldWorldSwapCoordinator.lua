@@ -11,7 +11,6 @@ local WarpSystem = require("libs.hgss.src.transition.WarpSystem")
 
 ---@class FieldWorldSwapCoordinator
 ---@field runtime FieldRuntime
----@field pokegearLastExterior { x: integer, y: integer }? the last committed source-confirmed exterior cell
 local FieldWorldSwapCoordinator = {}
 FieldWorldSwapCoordinator.__index = FieldWorldSwapCoordinator
 
@@ -44,6 +43,56 @@ function FieldWorldSwapCoordinator:stagePhysicalCoverage(logicalMap, position, m
   return { coverage = replacement, replacement = true, previous = current, state = "prepared" }
 end
 
+-- Begin the destination window as the same staged task the entry path uses, so a
+-- covered transition can advance its cell loads, collision decodes and GPU
+-- realizations while the cover is up instead of building all of it in one frame.
+-- The source world is untouched: the stage only holds its own task.
+---@param self FieldWorldSwapCoordinator
+---@param logicalMap RuntimeFieldMap
+---@param position { fieldX: integer, fieldZ: integer }
+---@param matrixMemberId integer
+---@return FieldRuntimePhysicalSwap
+function FieldWorldSwapCoordinator:beginPhysicalCoverage(logicalMap, position, matrixMemberId)
+  local runtime = self.runtime
+  local current = runtime.physicalCoverage
+  return {
+    task = runtime.mapLoader:beginPhysicalCoverage(logicalMap, position),
+    matrixMemberId = matrixMemberId,
+    anchorX = math.floor(position.fieldX / FieldGrid.CELL_TILES),
+    anchorZ = math.floor(position.fieldZ / FieldGrid.CELL_TILES),
+    coverage = nil,
+    replacement = true,
+    previous = current,
+    state = "staging",
+  }
+end
+
+-- Take the finished staged window into the swap record, which then reads exactly
+-- like a synchronously prepared one.
+---@param self FieldWorldSwapCoordinator
+---@param swap FieldRuntimePhysicalSwap
+---@return FieldRuntimePhysicalSwap
+function FieldWorldSwapCoordinator:finishPhysicalCoverage(swap)
+  assert(swap.state == "staging", "physical swap is not staging")
+  local task = assert(swap.task, "staged physical swap carries no task")
+  swap.coverage = task:takeResult()
+  swap.task = nil
+  swap.state = "prepared"
+  return swap
+end
+
+-- Drop a staged destination that will never be committed.
+---@param self FieldWorldSwapCoordinator
+---@param swap FieldRuntimePhysicalSwap
+function FieldWorldSwapCoordinator:releasePhysicalCoverage(swap)
+  local task = swap.task
+  swap.task = nil
+  if task ~= nil then
+    task:release()
+  end
+  swap.state = "released"
+end
+
 ---@param self FieldWorldSwapCoordinator
 ---@param resolution table<string, unknown>
 ---@param facing FieldDirection
@@ -57,7 +106,6 @@ function FieldWorldSwapCoordinator:prepare(resolution, facing)
     "field map swap must be hidden by fade"
   )
   local runtimeMap = resolution.destinationMap
-  runtime:_applyEffectiveWeather(runtimeMap)
   local fieldX, fieldZ = resolution.fieldX, resolution.fieldZ
   local surfaceId, worldY = resolution.surfaceId, resolution.worldY
   if runtime.transition.sourceKind == "door" then
@@ -116,6 +164,7 @@ end
 ---@param prepared table<string, unknown>?
 function FieldWorldSwapCoordinator:abort(resolution, prepared)
   local runtime = self.runtime
+  runtime.pendingWarpForm = nil
   local residency = prepared and prepared.residency
   if residency then
     assert(runtime.residency):discardTransition(residency)
@@ -259,7 +308,12 @@ end
 ---@param prepared table<string, unknown>
 function FieldWorldSwapCoordinator:commit(resolution, _, prepared)
   local runtime = self.runtime
-  local sourceMap, sourcePlayer = runtime.runtimeMap, runtime.player
+  local sourceMap = runtime.runtimeMap
+  -- The source form of this warp: a Fly warp marked its own form before
+  -- starting, every other warp is an ordinary one. The mark is consumed
+  -- here whether or not the roamer owner exists.
+  local warpForm = runtime.pendingWarpForm or "ordinary"
+  runtime.pendingWarpForm = nil
   self:publishSpecialSpawn(runtime, resolution)
   self:publishBlackoutSpawn(runtime, resolution)
   self:publishDynamicWarpEntrance(runtime, resolution)
@@ -275,7 +329,11 @@ function FieldWorldSwapCoordinator:commit(resolution, _, prepared)
   if runtime.followingMonTransition then
     runtime.followingMonTransition:clear()
   end
-  assert(runtime.residency):commitTransition(residency)
+  assert(runtime.residency):commitTransition(residency, {
+    fieldX = prepared.player.fieldX,
+    fieldZ = prepared.player.fieldZ,
+    facing = prepared.player.facing,
+  })
   local previousCoverage
   if physical then
     assert(physical.state == "prepared", "physical swap is not committable")
@@ -291,6 +349,12 @@ function FieldWorldSwapCoordinator:commit(resolution, _, prepared)
     physical.state = "committed"
   end
   runtime.fieldTerrainEffectController:clear()
+  -- The destination's objects, the player among them, are created afresh.
+  runtime.fieldReflections:clear()
+  local sourceMapId = sourceMap ~= nil and sourceMap.mapId or nil
+  if sourceMap ~= nil and sourceMap ~= runtimeMap then
+    runtime:_retireFlashDarkness(sourceMap)
+  end
   runtime.runtimeMap = runtimeMap
   runtime.player = prepared.player
   runtime.transition.player = prepared.player
@@ -301,66 +365,45 @@ function FieldWorldSwapCoordinator:commit(resolution, _, prepared)
   runtime.zoneController.currentMap = runtimeMap
   runtime.session.player = prepared.player
   runtime.session.camera = prepared.camera
+  runtime:_applyEffectiveWeather(runtimeMap)
+  runtime:_captureFlashDarknessCameraOffset(runtimeMap, prepared.player, prepared.camera)
   if runtime.audio then
     runtime.audio:enterMap(runtimeMap, { clearMusicOverride = true, play = true })
   end
+  -- FieldSystem_ResetStateOnWarp: a rider warping into a map that forbids
+  -- bikes arrives on foot.
+  local avatar = assert(runtime.playerAvatar, "field runtime has no avatar transition owner")
+  if avatar:durableState() == "cycling" and not runtimeMap.fieldData.fieldUse.bikeAllowed then
+    avatar:queueTransition("walking")
+    runtime:applyAvatarTransitions()
+  end
   runtime.scripts:onMapSwap(prepared.player, runtimeMap)
+  -- Every world swap is a non-connection entry, and the source clears the gym
+  -- mechanism union there before the destination map's own init script
+  -- installs the kind it needs: the destination starts with no mechanism and
+  -- no plate of its own. A seamless connection never reaches this commit,
+  -- which is why a connection retains the union.
+  if runtime.gymMechanism ~= nil then
+    runtime.gymMechanism:enterMap(runtimeMap)
+  end
   runtime.session:beginMapEntry()
   runtime:resetEncounterStepCounters()
+  -- The roamer transition publishes with the committed destination: an
+  -- ordinary warp records the route the player left and moves nothing, and
+  -- the explicit Fly warp randomizes every active roamer. A failed or
+  -- abandoned preparation never reaches this point.
+  if type(sourceMapId) == "number" then
+    runtime:publishRoamerTransition(warpForm, sourceMapId, runtimeMap.mapId)
+  end
   -- The durable destination is published: one ordinary arrival may announce
   -- the new area, regardless of the source section. Ineligible destinations
   -- are the controller's own compiled-eligibility decision.
   if runtime.mapNameBanner then
     runtime.mapNameBanner:request(runtimeMap.mapId, runtimeMap.mapSectionNativeId)
   end
-  if runtimeMap.fieldData.transitionEnvironment ~= "outdoors" then
-    local exterior = self:_sourceExteriorCell(sourceMap, sourcePlayer)
-    if exterior ~= nil then
-      self.pokegearLastExterior = exterior
-    end
-  end
   if previousCoverage then
     previousCoverage:release()
   end
-end
-
----@param sourceMap RuntimeFieldMap?
----@param player table<string, unknown>?
----@return { x: integer, y: integer }? the source-confirmed exterior cell
-function FieldWorldSwapCoordinator:_sourceExteriorCell(sourceMap, player)
-  if
-    type(sourceMap) ~= "table"
-    or sourceMap.fieldData.transitionEnvironment ~= "outdoors"
-    or type(sourceMap.mapSymbol) ~= "string"
-    or type(player) ~= "table"
-  then
-    return nil
-  end
-  local catalog = self.runtime.pokegearCatalog
-  local locations = type(catalog) == "table" and catalog.locations or nil
-  if type(locations) ~= "table" then
-    return nil
-  end
-  local sourceLocation
-  for _, entry in ipairs(locations) do
-    if type(entry) == "table" and entry.fieldMap == sourceMap.mapSymbol then
-      sourceLocation = entry
-      break
-    end
-  end
-  if
-    type(sourceLocation) ~= "table"
-    or type(sourceLocation.matrix) ~= "table"
-    or type(sourceLocation.matrix.x) ~= "number"
-    or type(sourceLocation.matrix.y) ~= "number"
-    or sourceLocation.explicitX ~= nil
-    or sourceLocation.explicitY ~= nil
-    or type(player.fieldX) ~= "number"
-    or type(player.fieldZ) ~= "number"
-  then
-    return nil
-  end
-  return { x = math.floor(player.fieldX / 32), y = math.floor(player.fieldZ / 32) }
 end
 
 ---@param runtime FieldRuntime
@@ -410,6 +453,14 @@ function FieldWorldSwapCoordinator:createTransition(runtime, doorAt, escalatorAt
   end
   local function disposePrepared(resolution, prepared)
     return self:abort(resolution, prepared)
+  end
+  -- The covered destination stage: started once the warp artifacts are ready and
+  -- advanced by the transition while the cover is up.
+  local function produceDestination(sourceMap, warp, dynamicWarp)
+    if type(runtime.beginDestinationStage) ~= "function" then
+      return nil
+    end
+    return runtime:beginDestinationStage(sourceMap, warp, dynamicWarp)
   end
   local function commit(resolution, facing, prepared)
     return self:commit(resolution, facing, prepared)
@@ -486,9 +537,11 @@ function FieldWorldSwapCoordinator:createTransition(runtime, doorAt, escalatorAt
     loader = runtime.mapLoader,
     prepare = prepare,
     disposePrepared = disposePrepared,
+    produceDestination = produceDestination,
     commit = commit,
     doorAt = doorAt,
     escalatorAt = escalatorAt,
+    waitsForDoorVisual = runtime.presentation == true,
     resolveDestination = resolveDestination,
     dynamicWarp = savedDynamicWarp,
     onStart = onStart,

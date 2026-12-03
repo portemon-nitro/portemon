@@ -10,8 +10,29 @@ local ModelAsset = require("libs.assets.src.model.ModelAsset")
 
 local T = { tests = {} }
 
-local KINDS =
-  { "warp_entrance", "tall_grass", "very_tall_grass", "trainer_reveal", "surf_attachment", "pokemon_center_heal" }
+local KINDS = {
+  "warp_entrance",
+  "tall_grass",
+  "very_tall_grass",
+  "trainer_reveal",
+  "surf_attachment",
+  "flash_darkness",
+  "script_move_effects",
+  "pokemon_center_heal",
+  "violet_gym_car",
+  "azalea_gym_spinarak",
+  "blackthorn_gym_platform_wide",
+  "blackthorn_gym_platform_narrow",
+  "hall_of_fame_machine",
+  "lance_departure",
+}
+-- The legendary-story effects the runtime loads, keyed by their index entry kind
+-- (the model scenes and the Arceus montage application).
+local LEGEND_SCENES = {}
+for _, kind in ipairs(FieldEffectAssetCache.LEGEND_SCENE_KINDS) do
+  LEGEND_SCENES[kind] = FieldEffectAssetCache.legendSceneEntryKind(kind)
+  KINDS[#KINDS + 1] = kind
+end
 for selector = 1, 14 do
   KINDS[#KINDS + 1] = "follower_reaction_" .. selector
 end
@@ -53,11 +74,33 @@ local function cacheWithIndexSchema(schema)
   for _, kind in ipairs(KINDS) do
     index.effects[kind] = { definition = kind, path = FieldEffectAssetCache.definitionPath(kind) }
   end
+  index.effects.script_move_effects = {
+    kind = "script_move_effects",
+    definition = "script_move_effects",
+    path = FieldEffectAssetCache.definitionPath("script_move_effects"),
+  }
   index.effects.pokemon_center_heal = {
     kind = "healing",
     definition = "pokemon_center_heal",
     path = FieldEffectAssetCache.definitionPath("pokemon_center_heal"),
   }
+  index.effects.hall_of_fame_machine = {
+    kind = "hall_of_fame",
+    definition = "hall_of_fame_machine",
+    path = FieldEffectAssetCache.definitionPath("hall_of_fame_machine"),
+  }
+  index.effects.lance_departure = {
+    kind = "lance_departure",
+    definition = "lance_departure",
+    path = FieldEffectAssetCache.definitionPath("lance_departure"),
+  }
+  for kind, entryKind in pairs(LEGEND_SCENES) do
+    index.effects[kind] = {
+      kind = entryKind,
+      definition = kind,
+      path = FieldEffectAssetCache.definitionPath(kind),
+    }
+  end
   return {
     loadLua = function(_, path)
       if path == FieldEffectAssetCache.indexPath() then
@@ -76,6 +119,12 @@ local function cacheWithIndexSchema(schema)
           },
         }
       end
+      if kind == "script_move_effects" then
+        return { models = {} }
+      end
+      if kind == "flash_darkness" then
+        return { model = staticModel("field-effect:flash-darkness") }
+      end
       if kind == "warp_entrance" then
         return { model = staticModel("field-effect:warp-entrance"), lifetime = 1 }
       end
@@ -84,6 +133,32 @@ local function cacheWithIndexSchema(schema)
       end
       if kind == "pokemon_center_heal" then
         return { models = { staticModel("field-effect:pokemon-center-heal-ball") } }
+      end
+      if kind == "hall_of_fame_machine" then
+        return { models = { staticModel("field-effect:hall-of-fame-ball") } }
+      end
+      if kind == "lance_departure" then
+        return {
+          model = staticModel("field-effect:lance-departure"),
+          clipIds = { "lance.departure.joint" },
+          trainerSequences = {
+            [1] = { frames = { {} } },
+            [3] = { frames = { {} } },
+          },
+          flyer = {},
+        }
+      end
+      local sceneKind = LEGEND_SCENES[kind]
+      if sceneKind == "scene" then
+        return { parts = { { model = staticModel("field-effect:" .. kind .. "-part"), clips = {} } } }
+      end
+      if sceneKind == "montage" then
+        return {
+          bgm = "SEQ_GS_E_ARCEUS",
+          timeline = { { 0 } },
+          layers = { [1] = { path = "layer", width = 8, height = 8 } },
+          sprite = { path = "sprite", width = 8, height = 8 },
+        }
       end
       return { model = staticModel("field-effect:" .. kind) }
     end,

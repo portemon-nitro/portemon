@@ -1,7 +1,7 @@
 -- Synthetic audio bundle and cache fixtures for the asset/cache contract
 -- tests and the NDS/HGSS audio runtime tests. The bundle follows the
--- compiler-bundle shape (marker/index/sequences/banks/samples/
--- sampleMetadata/dependencies) with assets matching the frozen audio shapes:
+-- writer-input shape (marker/index/sequences/banks/samples/sampleMetadata)
+-- with assets matching the frozen audio shapes:
 -- zero-based sequence/bank ids, content-addressed samples, semantic
 -- instruction IR with index branch targets, direct/key_split/drum_set
 -- instruments, and sample/square/noise voices. readyCache writes a bundle
@@ -12,6 +12,7 @@
 local AudioCache = require("libs.assets.src.audio.AudioCache")
 local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
+local ResidentCache = require("libs.storage.src.ResidentCache")
 local Pcm16 = require("libs.nds.src.nitro.sound.Pcm16")
 
 local AudioFixture = {}
@@ -96,7 +97,6 @@ local AudioFixture = {}
 ---@field banks table<integer, AudioFixture.Bank>
 ---@field samples table<string, string>
 ---@field sampleMetadata table<string, AudioFixture.SampleMetadata>
----@field dependencies table
 
 -- A deterministic sha1-shaped content key (40 lowercase hex chars). Content
 -- addressing keys are also file-path components, so only the sha1 shape is
@@ -312,13 +312,51 @@ function AudioFixture.bundle()
       [keyA] = AudioFixture.sampleMetadata(keyA, { frames = 4 }),
       [keyB] = AudioFixture.sampleMetadata(keyB, { frames = 2 }),
     },
-    dependencies = {
-      cacheFormat = AudioCache.FORMAT,
-      versionRomSha1 = "rom-sha",
-      soundArchive = { path = "data/sound/gs_sound_data.sdat", fileId = 13, sha1 = "archive-sha" },
-    },
   } ---@cast bundle AudioFixture.Bundle
   return bundle
+end
+
+-- The base resident source acquisition capability a selected runtime injects
+-- into the audio composition: a lease roots the store's own bytes and its
+-- release clears that reference, exactly like the selected queue's base source
+-- lease. Nothing is charged and no eviction entry is created.
+---@return fun(reference: table): { value: love.Data?, release: fun(self: table) }
+function AudioFixture.acquireSource()
+  return function(reference)
+    local lease = { value = ResidentCache.readBlob(reference) }
+    function lease:release()
+      if self.value ~= nil and reference.method == 8 then
+        self.value:release()
+      end
+      self.value = nil
+    end
+    return lease
+  end
+end
+
+-- One mixer-shaped sample acquisition over an already packed PCM backing: the
+-- voice that sounds it owns the lease until physical removal, so tests that
+-- only render never return it by hand. The released lease clears its value like
+-- every production acquisition does.
+---@param pcm Pcm16
+---@param metadata table<string, unknown>?
+---@return { value: table<string, unknown>?, release: fun(self: table<string, unknown>): boolean }
+function AudioFixture.sampleLease(pcm, metadata)
+  local lease = {
+    value = {
+      metadata = metadata
+        or { baseTimer = 8006, loop = { startFrame = 0, endFrame = pcm.frames }, loopEnabled = false },
+      pcm = pcm,
+    },
+  }
+  function lease:release()
+    if self.value == nil then
+      return false
+    end
+    self.value = nil
+    return true
+  end
+  return lease
 end
 
 -- Writes a bundle into a fresh FakeCache-backed CacheFs at AudioCache's
@@ -329,10 +367,6 @@ end
 function AudioFixture.readyCache(bundle, backend)
   bundle = bundle or AudioFixture.bundle()
   local cache = CacheFs.forVersion("heartgold", backend or FakeCache.new())
-  cache:writeLua(AudioCache.provenancePath(), {
-    schema = AudioCache.PROVENANCE_SCHEMA,
-    dependencies = bundle.dependencies,
-  })
   cache:writeLua(AudioCache.indexPath(), bundle.index)
   for id, sequence in pairs(bundle.sequences) do
     cache:writeLua(AudioCache.sequencePath(id), sequence)
@@ -344,8 +378,52 @@ function AudioFixture.readyCache(bundle, backend)
     cache:write(AudioCache.samplePath(key), bytes)
     cache:writeLua(AudioCache.sampleMetadataPath(key), bundle.sampleMetadata[key])
   end
-  cache:write(AudioCache.markerPath(), bundle.marker)
   return cache
+end
+
+-- The same bundle as one resident store: the reader shape a selected epoch
+-- installs, so a provider borrows the exact compact PCM bytes the store owns
+-- instead of reading a physical fixture file. Compiled Lua assets and packed
+-- payloads become one entry each.
+---@param bundle AudioFixture.Bundle?
+---@return CacheFs reader
+---@return ResidentCache store
+function AudioFixture.residentCache(bundle)
+  local physical = AudioFixture.readyCache(bundle)
+  local versionId = physical.versionId
+  local sourceId = "base:audio-fixture"
+  local function collect(relative, entries)
+    for _, name in ipairs(physical:getDirectoryItems(relative)) do
+      local child = relative == "" and name or relative .. "/" .. name
+      local info = physical:getInfo(child)
+      if info ~= nil and info.type == "directory" then
+        collect(child, entries)
+      elseif info ~= nil then
+        local bytes = assert(physical:read(child), "an audio fixture payload must be readable: " .. child)
+        -- A resident store holds real payload bytes only, so an empty fixture
+        -- payload is simply absent from the installed view.
+        if #bytes > 0 then
+          local logical = assert(love.data.newByteData(bytes))
+          local packed = ResidentCache.pack(logical, child)
+          entries[#entries + 1] = {
+            path = child,
+            body = packed.body,
+            size = packed.size,
+            method = packed.method,
+            unsignedCrc32 = packed.unsignedCrc32,
+            compressedSha256 = packed.compressedSha256,
+            sourceId = sourceId,
+            contentId = versionId .. "\0" .. child,
+          }
+        end
+      end
+    end
+  end
+  local entries = {}
+  collect("", entries)
+  local store = ResidentCache.new(versionId, sourceId)
+  store:commit(store:prepare(entries))
+  return CacheFs.fromStore(store), store
 end
 
 return AudioFixture

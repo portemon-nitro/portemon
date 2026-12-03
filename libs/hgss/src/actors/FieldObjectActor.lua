@@ -58,6 +58,7 @@ local MovementCalibration = require("libs.hgss.src.script.tasks.MovementCalibrat
 ---@field presentationStateInto fun(self: FieldObjectActor, out: FieldObjectActor.PresentationState): FieldObjectActor.PresentationState
 ---@field setGesturePresentation fun(self: FieldObjectActor, pose: string, tick: integer)
 ---@field clearGesturePresentation fun(self: FieldObjectActor)
+---@field replaceVisual fun(self: FieldObjectActor, spriteId: integer, visual: table<string, unknown>, idlePresentation: { mode: "static"|"animated", cadence: integer, freeRunning: boolean? })
 ---@field scriptedMotionState fun(self: FieldObjectActor): table<string, unknown>?
 ---@field setFacing fun(self: FieldObjectActor, direction: FieldDirection)
 ---@field setVisible fun(self: FieldObjectActor, visible: boolean)
@@ -76,6 +77,8 @@ local MovementCalibration = require("libs.hgss.src.script.tasks.MovementCalibrat
 ---@field getPresentationOffset fun(self: FieldObjectActor): { x: number, y: number, z: number }
 ---@field getPresentationScale fun(self: FieldObjectActor): number
 ---@field setPresentationScale fun(self: FieldObjectActor, scale: number)
+---@field getPresentationPaletteFade fun(self: FieldObjectActor): integer
+---@field setPresentationPaletteFade fun(self: FieldObjectActor, amount: integer)
 ---@field setAnimationPaused fun(self: FieldObjectActor, paused: boolean)
 ---@field setPresentationOffset fun(self: FieldObjectActor, x: number, y: number, z: number)
 ---@field renderPositionInto fun(self: FieldObjectActor, out: { x: number?, y: number?, z: number? }, alpha: number?): { x: number?, y: number?, z: number? }
@@ -257,6 +260,7 @@ function FieldObjectActor.new(opts)
     activeEmoteKind = nil,
     movementType = assert(event.movementType, "field actor movement type is required"),
     _presentationScale = 1,
+    _presentationPaletteFade = 0,
     interactionFacingOverride = nil,
     _numericStore = opts.numericStore,
     _numericSlot = opts.numericSlot,
@@ -410,6 +414,20 @@ function FieldObjectActor:setPresentationScale(scale)
     "actor presentation scale must be a positive finite scalar"
   )
   self._presentationScale = scale
+end
+
+---@return integer source palette fade coefficient
+function FieldObjectActor:getPresentationPaletteFade()
+  return self._presentationPaletteFade
+end
+
+---@param amount integer source palette fade coefficient, 0..16
+function FieldObjectActor:setPresentationPaletteFade(amount)
+  assert(
+    type(amount) == "number" and amount % 1 == 0 and amount >= 0 and amount <= 16,
+    "actor palette fade stays in 0..16"
+  )
+  self._presentationPaletteFade = amount
 end
 
 -- Every facing assignment goes through here: a mon actor's draw callback
@@ -872,6 +890,24 @@ function FieldObjectActor:settlePresentation()
   self.activeEmoteKind = nil
   applyIdlePresentation(self, false)
   self:_numeric().scriptedPresentationAdvanced = 0
+end
+
+-- Replace the actor's own billboard, exactly what the source does when it
+-- changes a map object's sprite (MapObject_ChangeBillboardSprite): identity,
+-- position, facing, occupancy and visibility stay untouched while the new
+-- sprite's own idle presentation takes over from its first frame.
+---@param spriteId integer
+---@param visual table<string, unknown>
+---@param idlePresentation { mode: "static"|"animated", cadence: integer, freeRunning: boolean? }
+function FieldObjectActor:replaceVisual(spriteId, visual, idlePresentation)
+  requireIdlePresentation(visual, idlePresentation)
+  self.spriteId = spriteId
+  self._visual = visual
+  self._idlePresentation = idlePresentation
+  local state = self:_numeric()
+  state.poseTick = 0
+  state.scriptedPresentationAdvanced = 0
+  self.pose = "idle"
 end
 
 -- The active semantic action kind (`walk`, `walk_in_place`, `jump`, `face`,

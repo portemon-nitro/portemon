@@ -22,6 +22,7 @@ local MapAssetCache = require("libs.assets.src.MapAssetCache")
 local MartCache = require("libs.assets.src.MartCache")
 local MonAssetSchema = require("libs.assets.src.MonAssetSchema")
 local MonCache = require("libs.assets.src.MonCache")
+local PokemonCareCache = require("libs.assets.src.PokemonCareCache")
 local CatalogFixture = require("libs.mons.tests.catalog_fixture")
 local ItemFixture = require("libs.items.tests.item_fixture")
 
@@ -58,7 +59,7 @@ local function fieldEntryManifest()
   for style = 0, FieldEntryAssetCache.BANNER_STYLE_COUNT - 1 do
     local key = "banner." .. style
     assets[key] = {
-      image = FieldEntryAssetCache.assetDir() .. "/banner-" .. style .. ".png",
+      image = FieldEntryAssetCache.assetDir() .. "/banner-" .. style .. ".g4im",
       width = FieldEntryAssetCache.BANNER_WIDTH,
       height = FieldEntryAssetCache.BANNER_HEIGHT,
     }
@@ -73,7 +74,7 @@ local function fieldEntryManifest()
   for slot = 0, FieldEntryAssetCache.PREVIEW_SLOTS - 1 do
     local key = "preview." .. slot
     assets[key] = {
-      image = FieldEntryAssetCache.assetDir() .. "/preview-" .. slot .. ".png",
+      image = FieldEntryAssetCache.assetDir() .. "/preview-" .. slot .. ".g4im",
       width = FieldEntryAssetCache.PREVIEW_WIDTH,
       height = FieldEntryAssetCache.PREVIEW_HEIGHT,
     }
@@ -134,19 +135,16 @@ function T.runtime_assets_phase_trusts_published_catalogs_without_revalidating()
   local weatherCalls, followerCalls = 0, 0
   local monValidatorCalls, itemValidatorCalls = 0, 0
   local originals = {
-    forVersion = CacheFs.forVersion,
     fontLoad = FieldFontLoader.load,
     weatherValidate = FieldWeatherCache.validateCatalog,
     followerValidate = FollowerInteractionCache.validateCatalog,
     monValidate = MonAssetSchema.assertCatalog,
     itemValidate = ItemAssetSchema.assertCatalog,
     martLoad = MartCache.loadCatalog,
+    careLoad = PokemonCareCache.loadCatalog,
     entranceLoad = FieldEntranceIndicatorRuntime.load,
     emoteLoad = FieldActorEmoteRuntime.load,
   }
-  rawset(CacheFs, "forVersion", function()
-    return cache
-  end)
   rawset(FieldFontLoader, "load", function()
     return { charmap = {} }
   end)
@@ -172,6 +170,9 @@ function T.runtime_assets_phase_trusts_published_catalogs_without_revalidating()
   rawset(MartCache, "loadCatalog", function()
     return {}
   end)
+  rawset(PokemonCareCache, "loadCatalog", function()
+    return { schema = PokemonCareCache.CATALOG_SCHEMA }
+  end)
   rawset(FieldEntranceIndicatorRuntime, "load", function()
     return { effects = trustedEffects() }, {}
   end)
@@ -184,14 +185,25 @@ function T.runtime_assets_phase_trusts_published_catalogs_without_revalidating()
     presentation = false,
     derivedAssets = {},
   }, FieldRuntime)
-  local ok, phaseErr = pcall(FieldRuntime._loadRuntimeAssets, runtime, {})
-  rawset(CacheFs, "forVersion", originals.forVersion)
+  local ok, phaseErr = pcall(FieldRuntime._loadRuntimeAssets, runtime, {}, {
+    cacheFs = cache,
+    assetRuntime = {
+      cacheFs = cache,
+      decoded = {},
+      preparationQueue = {
+        acquireSource = function()
+          error("the trusted-catalog phase acquires no compact source")
+        end,
+      },
+    },
+  })
   rawset(FieldFontLoader, "load", originals.fontLoad)
   rawset(FieldWeatherCache, "validateCatalog", originals.weatherValidate)
   rawset(FollowerInteractionCache, "validateCatalog", originals.followerValidate)
   rawset(MonAssetSchema, "assertCatalog", originals.monValidate)
   rawset(ItemAssetSchema, "assertCatalog", originals.itemValidate)
   rawset(MartCache, "loadCatalog", originals.martLoad)
+  rawset(PokemonCareCache, "loadCatalog", originals.careLoad)
   rawset(FieldEntranceIndicatorRuntime, "load", originals.entranceLoad)
   rawset(FieldActorEmoteRuntime, "load", originals.emoteLoad)
 

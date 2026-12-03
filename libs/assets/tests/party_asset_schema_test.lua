@@ -36,10 +36,10 @@ local function panel(originX, originY)
     statusRect = rect(originX + 24, originY + 40, 24, 8),
     cursorSequence = 1,
     chrome = {
-      normal = imageRef("assets/generated/party/panel-normal.png", 128, 48),
-      selected = imageRef("assets/generated/party/panel-selected.png", 128, 48),
-      fainted = imageRef("assets/generated/party/panel-fainted.png", 128, 48),
-      selectedFainted = imageRef("assets/generated/party/panel-selected-fainted.png", 128, 48),
+      normal = imageRef("assets/generated/party/panel-normal.g4im", 128, 48),
+      selected = imageRef("assets/generated/party/panel-selected.g4im", 128, 48),
+      fainted = imageRef("assets/generated/party/panel-fainted.g4im", 128, 48),
+      selectedFainted = imageRef("assets/generated/party/panel-selected-fainted.g4im", 128, 48),
     },
     text = {
       name = rect(originX + 48, originY + 8, 72, 16),
@@ -59,7 +59,7 @@ local function manifest()
   end
   local digits = {}
   for digit = 0, 9 do
-    digits[digit + 1] = imageRef("assets/generated/party/digit-" .. digit .. ".png", 8, 8)
+    digits[digit + 1] = imageRef("assets/generated/party/digit-" .. digit .. ".g4im", 8, 8)
   end
   local dpadRow = {}
   for entry = 1, 8 do
@@ -80,54 +80,54 @@ local function manifest()
     visuals = {
       cursor = {
         sequences = {
-          { frames = { frameRef("assets/generated/party/cursor-0.png") }, loopFrom = 1, playback = "static" },
+          { frames = { frameRef("assets/generated/party/cursor-0.g4im") }, loopFrom = 1, playback = "static" },
         },
       },
       balls = {
         sequences = {
-          { frames = { frameRef("assets/generated/party/ball-0.png") }, loopFrom = 1, playback = "static" },
-          { frames = { frameRef("assets/generated/party/ball-1.png") }, loopFrom = 1, playback = "static" },
+          { frames = { frameRef("assets/generated/party/ball-0.g4im") }, loopFrom = 1, playback = "static" },
+          { frames = { frameRef("assets/generated/party/ball-1.g4im") }, loopFrom = 1, playback = "static" },
         },
       },
       buttons = {
         sequences = {
-          { frames = { frameRef("assets/generated/party/button-0.png") }, loopFrom = 1, playback = "static" },
-          { frames = { frameRef("assets/generated/party/button-1.png") }, loopFrom = 1, playback = "static" },
+          { frames = { frameRef("assets/generated/party/button-0.g4im") }, loopFrom = 1, playback = "static" },
+          { frames = { frameRef("assets/generated/party/button-1.g4im") }, loopFrom = 1, playback = "static" },
         },
       },
       held = {
         sequences = {
-          { frames = { frameRef("assets/generated/party/held-0.png", 8, 8) }, loopFrom = 1, playback = "static" },
-          { frames = { frameRef("assets/generated/party/held-1.png", 8, 8) }, loopFrom = 1, playback = "static" },
-          { frames = { frameRef("assets/generated/party/held-2.png", 8, 8) }, loopFrom = 1, playback = "static" },
+          { frames = { frameRef("assets/generated/party/held-0.g4im", 8, 8) }, loopFrom = 1, playback = "static" },
+          { frames = { frameRef("assets/generated/party/held-1.g4im", 8, 8) }, loopFrom = 1, playback = "static" },
+          { frames = { frameRef("assets/generated/party/held-2.g4im", 8, 8) }, loopFrom = 1, playback = "static" },
         },
       },
       status = {
-        paralysis = imageRef("assets/generated/party/status-paralysis.png", 24, 8),
-        freeze = imageRef("assets/generated/party/status-freeze.png", 24, 8),
-        sleep = imageRef("assets/generated/party/status-sleep.png", 24, 8),
-        poison = imageRef("assets/generated/party/status-poison.png", 24, 8),
-        burn = imageRef("assets/generated/party/status-burn.png", 24, 8),
-        faint = imageRef("assets/generated/party/status-faint.png", 24, 8),
+        paralysis = imageRef("assets/generated/party/status-paralysis.g4im", 24, 8),
+        freeze = imageRef("assets/generated/party/status-freeze.g4im", 24, 8),
+        sleep = imageRef("assets/generated/party/status-sleep.g4im", 24, 8),
+        poison = imageRef("assets/generated/party/status-poison.g4im", 24, 8),
+        burn = imageRef("assets/generated/party/status-burn.g4im", 24, 8),
+        faint = imageRef("assets/generated/party/status-faint.g4im", 24, 8),
       },
       feedback = {
         frames = {
-          frameRef("assets/generated/party/feedback-0.png", 16, 16, 3),
-          frameRef("assets/generated/party/feedback-1.png", 16, 16, 2),
+          frameRef("assets/generated/party/feedback-0.g4im", 16, 16, 3),
+          frameRef("assets/generated/party/feedback-1.g4im", 16, 16, 2),
         },
         loopFrom = 1,
         playback = "once",
         hideAtFrame = 3,
       },
-      backdropMain = imageRef("assets/generated/party/backdrop-main.png", 256, 256),
-      backdropSub = imageRef("assets/generated/party/backdrop-sub.png", 256, 256),
-      detailSub = imageRef("assets/generated/party/detail-sub.png", 256, 256),
-      decoration = imageRef("assets/generated/party/decoration.png", 128, 16),
-      auxPanel = imageRef("assets/generated/party/panel-aux.png", 128, 48),
+      backdropMain = imageRef("assets/generated/party/backdrop-main.g4im", 256, 256),
+      backdropSub = imageRef("assets/generated/party/backdrop-sub.g4im", 256, 256),
+      detailSub = imageRef("assets/generated/party/detail-sub.g4im", 256, 256),
+      decoration = imageRef("assets/generated/party/decoration.g4im", 128, 16),
+      auxPanel = imageRef("assets/generated/party/panel-aux.g4im", 128, 48),
       hpBars = {
-        green = imageRef("assets/generated/party/hp-green.png", 48, 4),
-        yellow = imageRef("assets/generated/party/hp-yellow.png", 48, 4),
-        red = imageRef("assets/generated/party/hp-red.png", 48, 4),
+        green = imageRef("assets/generated/party/hp-green.g4im", 48, 4),
+        yellow = imageRef("assets/generated/party/hp-yellow.g4im", 48, 4),
+        red = imageRef("assets/generated/party/hp-red.g4im", 48, 4),
       },
     },
     controls = { cancel = { anchor = { x = 232, y = 176 } } },
@@ -161,8 +161,8 @@ local function manifest()
       advance = 8,
       height = 8,
       digits = digits,
-      slash = imageRef("assets/generated/party/slash.png", 8, 8),
-      level = imageRef("assets/generated/party/level.png", 16, 8),
+      slash = imageRef("assets/generated/party/slash.g4im", 8, 8),
+      level = imageRef("assets/generated/party/level.g4im", 16, 8),
     },
     shinyLeaves = {
       anchors = {
@@ -177,12 +177,12 @@ local function manifest()
       crownSequence = 7,
       paletteBank = 1,
       leaves = {
-        frames = { frameRef("assets/generated/party/leaf-0.png", 16, 16, 4) },
+        frames = { frameRef("assets/generated/party/leaf-0.g4im", 16, 16, 4) },
         loopFrom = 1,
         playback = "loop",
       },
       crown = {
-        frames = { frameRef("assets/generated/party/crown-0.png", 16, 16, 4) },
+        frames = { frameRef("assets/generated/party/crown-0.g4im", 16, 16, 4) },
         loopFrom = 1,
         playback = "loop",
       },
@@ -261,6 +261,17 @@ local function v3manifest()
   data.text.labels.male = "M"
   data.text.labels.female = "F"
   data.text.labels.item = "ITEM"
+  for name, value in pairs({
+    statMaxHp = "MAX HP",
+    statAttack = "ATTACK",
+    statDefense = "DEFENSE",
+    statSpecialAttack = "SP. ATK",
+    statSpecialDefense = "SP. DEF",
+    statSpeed = "SPEED",
+    statPlus = "+",
+  }) do
+    data.text.labels[name] = value
+  end
   data.numberGlyphs.placement = {
     level = { x = 5, y = 2 },
     current = { x = 0, y = 2 },
@@ -271,6 +282,7 @@ local function v3manifest()
     browse = rect(16, 168, 160, 16),
     context = rect(8, 64, 128, 24),
     action = rect(8, 120, 160, 16),
+    levelUpStats = rect(8, 8, 112, 96),
     prompt = { x = 200, y = 80 },
   }
   local topLevel = {}
@@ -288,14 +300,14 @@ local function v3manifest()
     fillPalette = { raised = colorRef(0, 0, 248), depressed = colorRef(0, 248, 0) },
     frames = {
       standard = {
-        raised = imageRef("assets/generated/party/context-standard-raised.png", 128, 32),
-        selected = imageRef("assets/generated/party/context-standard-selected.png", 128, 32),
-        pressed = imageRef("assets/generated/party/context-standard-pressed.png", 128, 32),
+        raised = imageRef("assets/generated/party/context-standard-raised.g4im", 128, 32),
+        selected = imageRef("assets/generated/party/context-standard-selected.g4im", 128, 32),
+        pressed = imageRef("assets/generated/party/context-standard-pressed.g4im", 128, 32),
       },
       cancel = {
-        raised = imageRef("assets/generated/party/context-cancel-raised.png", 56, 40),
-        selected = imageRef("assets/generated/party/context-cancel-selected.png", 56, 40),
-        pressed = imageRef("assets/generated/party/context-cancel-pressed.png", 56, 40),
+        raised = imageRef("assets/generated/party/context-cancel-raised.g4im", 56, 40),
+        selected = imageRef("assets/generated/party/context-cancel-selected.g4im", 56, 40),
+        pressed = imageRef("assets/generated/party/context-cancel-pressed.g4im", 56, 40),
       },
     },
   }
@@ -315,7 +327,7 @@ end
 
 local function v7manifest()
   local data = v3manifest()
-  data.schema = "g4-party-presentation-v7"
+  data.schema = "g4-party-presentation-v9"
   local commandRaised = textRoleTriple(colorRef(248, 248, 248), colorRef(88, 88, 88), colorRef(0, 0, 0))
   local commandDepressed = textRoleTriple(colorRef(248, 248, 248), colorRef(88, 88, 88), colorRef(40, 40, 40))
   local fieldRaised = textRoleTriple(colorRef(132, 197, 247), colorRef(0, 82, 165), colorRef(0, 0, 0))
@@ -328,7 +340,7 @@ local function v7manifest()
     cancel = { raised = commandRaised, depressed = commandDepressed },
   }
   for _, panel in ipairs(data.panels) do
-    panel.chrome.switchSelection = imageRef("assets/generated/party/panel-switch-selection.png", 128, 48)
+    panel.chrome.switchSelection = imageRef("assets/generated/party/panel-switch-selection.g4im", 128, 48)
   end
   data.text.templates.takeNoItem = { segments = { { kind = "text", value = "Nothing held." } } }
   data.text.templates.bagFull = { segments = { { kind = "text", value = "The Bag is full." } } }
@@ -352,6 +364,14 @@ local function v7manifest()
     { "fieldMoveHaveFollower", "You can't use that when you have someone with you." },
     { "fieldMoveAlreadySurfing", "You're already surfing." },
     { "fieldMoveNotNow", "This isn't the place for that!" },
+    { "levelUp", "Grew." },
+    { "levelUpLearned", "Learned." },
+    { "forgotMove", "Forgot." },
+    { "learned", "Learned." },
+    { "learnMove", "Learn?" },
+    { "forgetMove", "Forget which?" },
+    { "stopTeach", "Stop?" },
+    { "didNotLearn", "Did not learn." },
   }
   for _, entry in ipairs(runtimeMessages) do
     data.text.templates[entry[1]] = { segments = { { kind = "text", value = entry[2] } } }
@@ -416,18 +436,18 @@ end
 function T.producer_tail_sequences_remain_validated()
   local currentProducer = v7manifest()
   currentProducer.visuals.buttons.sequences[3] = {
-    frames = { frameRef("assets/generated/party/button-2.png") },
+    frames = { frameRef("assets/generated/party/button-2.g4im") },
     loopFrom = 1,
     playback = "static",
   }
   currentProducer.visuals.buttons.sequences[4] = {
-    frames = { frameRef("assets/generated/party/button-3.png") },
+    frames = { frameRef("assets/generated/party/button-3.g4im") },
     loopFrom = 1,
     playback = "static",
   }
   Assert.isTrue(PartyAssetSchema.isValidManifest(currentProducer), "the producer's four-button output is valid")
 
-  currentProducer.visuals.buttons.sequences[4].frames[1].image = "assets/generated/bag/other.png"
+  currentProducer.visuals.buttons.sequences[4].frames[1].image = "assets/generated/bag/other.g4im"
   Assert.isFalse(
     PartyAssetSchema.isValidManifest(currentProducer),
     "producer-tail sequences still receive structural validation"
@@ -436,7 +456,7 @@ end
 
 function T.schema_rejects_malformed_references()
   local bad = manifest()
-  bad.visuals.cursor.sequences[1].frames[1].image = "assets/generated/bag/other.png"
+  bad.visuals.cursor.sequences[1].frames[1].image = "assets/generated/bag/other.g4im"
   local err = Assert.throws(function()
     PartyAssetSchema.assertManifest(bad)
   end)
@@ -491,11 +511,11 @@ function T.schema_requires_exact_semantic_status_visuals()
   Assert.isFalse(PartyAssetSchema.isValidManifest(missing), "every semantic status visual is required")
 
   local extra = v7manifest()
-  extra.visuals.status.ok = imageRef("assets/generated/party/status-ok.png", 24, 8)
+  extra.visuals.status.ok = imageRef("assets/generated/party/status-ok.g4im", 24, 8)
   Assert.isFalse(PartyAssetSchema.isValidManifest(extra), "healthy status is not a runtime visual")
 
   local wrongDimensions = v7manifest()
-  wrongDimensions.visuals.status.faint = imageRef("assets/generated/party/status-faint.png", 24, 9)
+  wrongDimensions.visuals.status.faint = imageRef("assets/generated/party/status-faint.g4im", 24, 9)
   Assert.isFalse(PartyAssetSchema.isValidManifest(wrongDimensions), "status visuals keep their 24x8 size")
 end
 
@@ -529,7 +549,7 @@ end
 
 function T.modded_animated_visuals_pass_without_a_fixed_frame_count()
   local modded = v7manifest()
-  modded.visuals.balls.sequences[1].frames[2] = frameRef("assets/generated/party/ball-1.png", 40, 40, 12)
+  modded.visuals.balls.sequences[1].frames[2] = frameRef("assets/generated/party/ball-1.g4im", 40, 40, 12)
   Assert.isTrue(PartyAssetSchema.isValidManifest(modded), "animated visual frame counts and sizes remain flexible")
 end
 
@@ -542,7 +562,7 @@ function T.schema_rejects_source_identities_in_the_runtime_manifest()
 end
 
 function T.schema_identity_is_the_current_contract()
-  Assert.equal(PartyAssetSchema.SCHEMA, "g4-party-presentation-v7")
+  Assert.equal(PartyAssetSchema.SCHEMA, "g4-party-presentation-v9")
   Assert.equal(PartyAssetSchema.SCHEMA, DerivedAssetContract.party.schema)
   Assert.equal(PartyCache.FORMAT, DerivedAssetContract.party.cacheFormat)
 end
@@ -676,6 +696,14 @@ function T.runtime_messages_are_required_at_the_schema_boundary()
     "fieldMoveHaveFollower",
     "fieldMoveAlreadySurfing",
     "fieldMoveNotNow",
+    "levelUp",
+    "levelUpLearned",
+    "forgotMove",
+    "learned",
+    "learnMove",
+    "forgetMove",
+    "stopTeach",
+    "didNotLearn",
   }
   Assert.isTrue(PartyAssetSchema.isValidManifest(v7manifest()), "the complete family is valid")
   local accepted = {}
@@ -695,6 +723,32 @@ function T.runtime_messages_are_required_at_the_schema_boundary()
   local hollow = v7manifest()
   hollow.text.templates.takeNoItem = { segments = {} }
   Assert.isFalse(PartyAssetSchema.isValidManifest(hollow), "a required template without segments stays invalid")
+end
+
+function T.level_up_stats_window_and_labels_are_required()
+  local noWindow = v7manifest()
+  noWindow.windows.levelUpStats = nil
+  Assert.isFalse(PartyAssetSchema.isValidManifest(noWindow), "the stats window rectangle is required")
+  local noLabel = v7manifest()
+  noLabel.text.labels.statSpeed = nil
+  Assert.isFalse(PartyAssetSchema.isValidManifest(noLabel), "the stat row labels are required")
+end
+
+function T.template_substitutions_address_ordered_name_slots()
+  local slotted = v7manifest()
+  slotted.text.templates.switchPrompt = {
+    segments = { { kind = "move", slot = 1 }, { kind = "text", value = "?" }, { kind = "move", slot = 1 } },
+  }
+  Assert.isTrue(PartyAssetSchema.isValidManifest(slotted), "a repeated slot reads one ordered name")
+  local unslotted = v7manifest()
+  unslotted.text.templates.switchPrompt = { segments = { { kind = "item" } } }
+  Assert.isFalse(PartyAssetSchema.isValidManifest(unslotted), "substitutions name their ordered slot")
+  local zero = v7manifest()
+  zero.text.templates.switchPrompt = { segments = { { kind = "quantity", slot = 0 } } }
+  Assert.isFalse(PartyAssetSchema.isValidManifest(zero), "slots count from one")
+  local stray = v7manifest()
+  stray.text.templates.switchPrompt = { segments = { { kind = "name", slot = 1 } } }
+  Assert.isFalse(PartyAssetSchema.isValidManifest(stray), "only ordered substitutions carry slots")
 end
 
 function T.unlisted_message_templates_remain_valid()

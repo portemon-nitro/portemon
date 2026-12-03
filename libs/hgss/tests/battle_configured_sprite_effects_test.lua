@@ -113,7 +113,7 @@ function T.sprite_orbit_walks_the_pinned_step_table_then_swings()
   local first = picturesFor(scene, 1)[1]
   Assert.notNil(first, "the orbit sprite publishes on its first tick")
   Assert.equal(first.centerX, 192 + 5 + 4, "the first authored step moves five pixels right")
-  Assert.equal(first.centerY, 50 + 12 + 4, "the orbit starts twelve pixels below the defender")
+  Assert.equal(first.centerY, 48 + 12 + 4, "the orbit starts twelve pixels below the defender")
   step(task, 41)
   local settled = picturesFor(scene, 1)[1]
   Assert.equal(settled.centerX, 192 + 4, "the full step table returns the sprite to the defender column")
@@ -366,7 +366,7 @@ function T.sprite_spread_copies_splits_the_sprite_into_three_drifting_copies()
   Assert.notNil(third, "the third copy publishes")
   Assert.equal(first.centerX, 192 + 1 + 4, "the original drifts one pixel right")
   Assert.equal(second.centerX, 192 - 1 + 4, "the second drifts one pixel left")
-  Assert.equal(third.centerY, 50 + 1 + 4, "the third drifts one pixel down")
+  Assert.equal(third.centerY, 48 + 1 + 4, "the third drifts one pixel down")
   task:dispose()
 end
 
@@ -376,7 +376,7 @@ function T.sprite_pops_grows_and_shrinks_beside_the_defender_picture()
   local first = picturesFor(scene, 1)[1]
   Assert.notNil(first, "the first pop publishes")
   Assert.equal(first.centerX, 192 + 24 + 4, "the first pop sits the authored side offset away")
-  Assert.equal(first.centerY, 50 - 16 + 4, "the first pop sits the authored height above")
+  Assert.equal(first.centerY, 48 - 16 + 4, "the first pop sits the authored height above")
   step(task, 4)
   local grown = picturesFor(scene, 1)[1]
   Assert.isTrue(grown.scaleX > 1.2, "four ticks grow the pop toward fourteen tenths")
@@ -413,7 +413,7 @@ function T.sprite_offset_animate_uses_the_compiled_offsets_and_keeps_cell_part_o
   local parts = picturesFor(scene, 1)
   Assert.equal(#parts, 2, "both authored cell parts reach the scene")
   Assert.equal(parts[1].centerX, 192 + 12 + 4, "the compiled X offset moves the sprite")
-  Assert.equal(parts[1].centerY, 50 - 8 + 4, "the compiled Y offset moves the sprite")
+  Assert.equal(parts[1].centerY, 48 - 8 + 4, "the compiled Y offset moves the sprite")
   Assert.equal(parts[2].centerX - parts[1].centerX, 8, "retained parts keep their distinct authored offsets")
   task:dispose()
 end

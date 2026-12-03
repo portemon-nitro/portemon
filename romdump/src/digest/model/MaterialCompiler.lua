@@ -1,111 +1,139 @@
--- Compiles a model's materials into normalized render records and decodes each
--- referenced texture once into a content-addressed RGBA asset. Texture/palette
--- names are matched exactly against the supplied pack (an area texture pack or a
--- model's embedded TEX0). A name the pack does not define yields an untextured
--- material, listed in `unresolved` for the caller to report: no HGSS material
--- stores a texture format or address of its own -- every one is zero until a
--- successful bind writes it -- so Nitro's name-based bind failing leaves the DS
--- drawing that material with no texture at all. Textures sharing identical
--- source bytes deduplicate to one asset keyed by SHA-1 over the texture
--- definition and raw texel/palette bytes; implementation changes to the
--- decoder invalidate through the producer fingerprint, which forces a full
--- derived rebuild. Pure domain module.
+-- Compiles model materials and resolves each actually referenced native
+-- texture/palette pair once into a G4TX v2 envelope containing canonical G4IM
+-- pixels. Nintendo texel decoding and material alpha classification happen on
+-- the producer from the same exact RGBA buffer; runtime receives prepared
+-- pixels and never repeats source interpretation.
 
-local ffi = require("ffi")
+local Errors = require("libs.errors.src.Errors")
 local Hashing = require("romdump.src.digest.Hashing")
+local MapAssetCache = require("libs.assets.src.MapAssetCache")
+local NativeTextureBank = require("libs.assets.src.model.NativeTextureBank")
 local Nsbtx = require("libs.nds.src.nitro.g3d.Nsbtx")
+local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 local TextureDecoder = require("libs.nds.src.gx.TextureDecoder")
-local PngWriter = require("romdump.src.digest.PngEncoder")
 
 local MaterialCompiler = {}
+local DECODER_VERSION = "texdec-v4"
+local NO_PALETTE = "no-palette"
 
--- Bumped whenever the decode or the staged PNG presentation changes in a
--- cache-breaking way; part of the content-addressed texture key so the
--- model cache invalidates. Shared texture paths must always carry the
--- same bytes, so an encoding change rotates the key instead of
--- contradicting live files staged under the old bytes.
-local DECODER_VERSION = "texdec-v2"
+---@class MaterialCompiler.AlphaUsage
+---@field hasZero boolean
+---@field hasPartial boolean
+---@field hasOpaque boolean
 
-local function hashPart(value, label)
-  if type(value) == "string" then
-    return ffi.cast("const uint8_t *", value), #value
-  end
-  assert(type(value) == "table", label .. " must be a string or BinaryView")
-  assert(type(value.pointer) == "function" and type(value.length) == "function", label .. " must be a BinaryView")
-  return value:pointer(), value:length()
-end
+---@class MaterialCompiler.DecoderOptions
+---@field format integer
+---@field width integer
+---@field height integer
+---@field color0Transparent boolean
+---@field texel string
+---@field palette string
+---@field indexData string?
 
-local function textureInputHash(definition, decoderOpts)
-  local parts = {
-    DECODER_VERSION,
-    definition,
-    decoderOpts.texel,
-    decoderOpts.palette,
-    decoderOpts.indexData or "",
-  }
-  local pointers, lengths, totalLength = {}, {}, 0
-  for index, part in ipairs(parts) do
-    pointers[index], lengths[index] = hashPart(part, "texture hash input")
-    totalLength = totalLength + lengths[index]
-  end
+---@class MaterialCompiler.DecoderPack
+---@field bytes string
+---@field offsets { plttDataEnd: integer? }
 
-  local input = love.data.newByteData(totalLength)
-  local inputPointer = ffi.cast("uint8_t *", assert(input:getFFIPointer(), "texture hash input has no FFI pointer"))
-  local offset = 0
-  for index = 1, #parts do
-    ffi.copy(inputPointer + offset, pointers[index], lengths[index])
-    offset = offset + lengths[index]
-  end
-  return Hashing.sha1hex(input)
-end
+---@class MaterialCompiler.TexturePack : MaterialCompiler.DecoderPack
+---@field textureByName table<string, MaterialCompiler.Texture>
+---@field paletteByName table<string, MaterialCompiler.Palette>
 
--- Decode a texture from ready decoder opts into the shared content-addressed
--- `textures` accumulator and return its sha1 key. The definition string and
--- hash formula are the single authority for texture identity: the base
--- material resolve and the terrain texture-swap decode both call here, so
--- equal texel/palette bytes (base palette included) produce the same key.
--- `texture` is the decoded NSBTX texture record the opts describe.
-function MaterialCompiler.decodeTexture(texture, decoderOpts, textures, name, scratch)
-  local definition = string.format(
-    "%d:%dx%d:%s",
-    texture.formatRaw,
-    texture.width,
-    texture.height,
-    texture.color0Transparent and "1" or "0"
-  )
-  local key = textureInputHash(definition, decoderOpts)
+---@class MaterialCompiler.Texture
+---@field name string
+---@field formatRaw integer
+---@field width integer
+---@field height integer
+---@field color0Transparent boolean
+---@field dataAbsolute integer
+---@field dataSize integer
+---@field compressedInfoOffset integer?
 
-  if not textures[key] then
-    scratch = scratch or TextureDecoder.newScratch()
-    PngWriter.validateDimensions(texture.width, texture.height)
-    local rgba = love.data.newByteData(texture.width * texture.height * 4)
-    local rgbaPointer = assert(rgba:getFFIPointer(), "texture RGBA Data has no FFI pointer")
-    local rgbaSize = rgba:getSize()
-    ---@cast rgbaSize integer
-    local alphaUsage = TextureDecoder.decodeInto(decoderOpts, rgbaPointer, rgbaSize, scratch, { name = name })
-    local png =
-      love.data.newByteData(PngWriter.encode(texture.width, texture.height, ffi.string(rgbaPointer, rgbaSize)))
-    textures[key] = {
-      data = png,
-      width = texture.width,
-      height = texture.height,
-      alphaUsage = alphaUsage,
-    }
-  end
-  return key
-end
+---@class MaterialCompiler.Palette
+---@field name string
+---@field dataAbsolute integer
 
--- Paletted formats require a palette; direct color (7) and none (0) do not.
+---@class MaterialCompiler.SourceContext
+---@field textureArchive string?
+---@field textureMemberId integer?
+
+---@class MaterialCompiler.MaterialBinding
+---@field name string
+---@field textureName string?
+---@field paletteName string?
+
+---@class MaterialCompiler.Material : MaterialCompiler.MaterialBinding
+---@field index integer
+---@field repeatX boolean?
+---@field repeatY boolean?
+---@field flipX boolean?
+---@field flipY boolean?
+---@field origWidth integer?
+---@field origHeight integer?
+
+---@class MaterialCompiler.CachedPair
+---@field selector ModelAsset.TextureReference
+---@field bankKey string
+---@field bytes string
+---@field alphaUsage MaterialCompiler.AlphaUsage?
+---@field formatRaw integer?
+---@field width integer?
+---@field height integer?
+
+---@class MaterialCompiler.PairMemo
+---@field base? table<MaterialCompiler.TexturePack, table<MaterialCompiler.Texture, table<MaterialCompiler.Palette|string, MaterialCompiler.CachedPair>>>
+---@field derived? table<string, MaterialCompiler.CachedPair>
+
+---@class MaterialCompiler.ResolveOptions
+---@field context MaterialCompiler.SourceContext?
+---@field pairs MaterialCompiler.PairMemo?
+---@field scratch TextureDecoder.Scratch?
+
+---@class MaterialCompiler.DerivedTextureBankOptions
+---@field pairs MaterialCompiler.PairMemo?
+---@field scratch TextureDecoder.Scratch?
+
+---@class MaterialCompiler.CompileOptions : MaterialCompiler.ResolveOptions
+---@field textures table<string, string>?
+
+---@class MaterialCompiler.ResolvedMaterial
+---@field texture ModelAsset.TextureReference?
+---@field textureFormat integer?
+---@field texWidth integer?
+---@field texHeight integer?
+---@field alphaUsage MaterialCompiler.AlphaUsage?
+
+---@class MaterialCompiler.CompiledMaterial : MaterialCompiler.ResolvedMaterial
+---@field id integer
+---@field name string
+---@field wrap { x: "clamp"|"repeat", y: "clamp"|"repeat" }
+---@field flip { x: boolean, y: boolean }
+---@field diffuse { r: integer, g: integer, b: integer, a: integer }
+
+---@class MaterialCompiler.UnresolvedBinding
+---@field material string
+---@field kind "texture"|"palette"
+---@field name string?
+---@field source string
+
+---@class MaterialCompiler.CompileResult
+---@field materials MaterialCompiler.CompiledMaterial[]
+---@field textures table<string, string>
+---@field unresolved MaterialCompiler.UnresolvedBinding[]
+
+---@param formatRaw integer
+---@return boolean
 local function needsPalette(formatRaw)
   return formatRaw >= 1 and formatRaw <= 6
 end
 
+---@param repeats boolean?
+---@return "clamp"|"repeat"
 local function wrapMode(repeats)
   return repeats and "repeat" or "clamp"
 end
 
--- "building_textures member 7" -- names the resource that was actually searched,
--- so a miss is attributable without re-running the audit.
+---@param context MaterialCompiler.SourceContext?
+---@return string
 local function describeSource(context)
   if not (context and context.textureArchive) then
     return "the supplied pack"
@@ -116,19 +144,97 @@ local function describeSource(context)
   return context.textureArchive .. " member " .. context.textureMemberId
 end
 
--- Resolve one (textureName, paletteName) bind against `pack` and decode the
--- texture into the shared content-addressed `textures` table. Returns the
--- record fields { texture = key, textureFormat, texWidth, texHeight } with
--- texture nil when the bind fails (the pack does not define the name, or a
--- paletted texture's palette is missing); such failures also append to
--- `unresolved` when that table is supplied. Shared by the model material
--- compile and the NSBTP variant resolution (which binds against the model's
--- embedded TEX0).
+---@param opts MaterialCompiler.DecoderOptions
+---@param texture MaterialCompiler.Texture
+---@param scratch TextureDecoder.Scratch?
+---@return love.Data
+---@return MaterialCompiler.AlphaUsage
+local function decodePair(opts, texture, scratch)
+  if
+    type(texture.width) ~= "number"
+    or texture.width % 1 ~= 0
+    or texture.width < 1
+    or type(texture.height) ~= "number"
+    or texture.height % 1 ~= 0
+    or texture.height < 1
+  then
+    Errors.raise("NATIVE_TEX_BAD_FIELD", "texture dimensions must be positive integers", {
+      width = texture.width,
+      height = texture.height,
+    })
+  end
+  local decodeScratch = scratch or TextureDecoder.newScratch()
+  local rgba = love.data.newByteData(texture.width * texture.height * 4)
+  local size = rgba:getSize()
+  ---@cast size integer
+  local ok, usage =
+    pcall(TextureDecoder.decodeInto, opts, rgba:getFFIPointer(), size, decodeScratch, { name = texture.name })
+  if not ok then
+    rgba:release()
+    error(usage, 0)
+  end
+  return rgba, usage --[[@as MaterialCompiler.AlphaUsage]]
+end
+
+---@param textureName string
+---@param paletteName string?
+---@param texture MaterialCompiler.Texture
+---@param decoderOpts MaterialCompiler.DecoderOptions
+---@param textures table<string, string>
+---@param scratch TextureDecoder.Scratch?
+---@return ModelAsset.TextureReference
+---@return MaterialCompiler.AlphaUsage
+---@return string bankKey
+---@return string bytes
+local function publishPair(textureName, paletteName, texture, decoderOpts, textures, scratch)
+  local rgba, alphaUsage = decodePair(decoderOpts, texture, scratch)
+  local ok, raster = pcall(RasterImageFormat.encode, texture.width, texture.height, rgba)
+  rgba:release()
+  if not ok then
+    error(raster, 0)
+  end
+  local bytes = NativeTextureBank.encode({ textureName = textureName, paletteName = paletteName, raster = raster })
+  local key = Hashing.sha1hex(DECODER_VERSION .. bytes)
+  textures[key] = bytes
+  return {
+    file = MapAssetCache.textureBankPath(key),
+    textureName = textureName,
+    paletteName = paletteName,
+  },
+    alphaUsage,
+    key,
+    bytes
+end
+
+---@param pairs MaterialCompiler.PairMemo
+---@return table<MaterialCompiler.TexturePack, table<MaterialCompiler.Texture, table<MaterialCompiler.Palette|string, MaterialCompiler.CachedPair>>> base
+---@return table<string, MaterialCompiler.CachedPair> derived
+local function memoTables(pairs)
+  local base = pairs.base
+  if base == nil then
+    base = {}
+    pairs.base = base
+  end
+  local derived = pairs.derived
+  if derived == nil then
+    derived = {}
+    pairs.derived = derived
+  end
+  return base, derived
+end
+
+---@param mat MaterialCompiler.MaterialBinding
+---@param pack MaterialCompiler.TexturePack
+---@param textures table<string, string>
+---@param unresolved MaterialCompiler.UnresolvedBinding[]|nil
+---@param opts MaterialCompiler.ResolveOptions?
+---@return MaterialCompiler.ResolvedMaterial
 function MaterialCompiler.resolveTexture(mat, pack, textures, unresolved, opts)
   opts = opts or {}
-  local record = { texture = nil }
+  local pairs = opts.pairs or {} ---@type MaterialCompiler.PairMemo
+  local record = { texture = nil } ---@type MaterialCompiler.ResolvedMaterial
   local tex = mat.textureName and pack.textureByName[mat.textureName] or nil
-  local pal
+  local pal ---@type MaterialCompiler.Palette?
   if mat.textureName and not tex then
     if unresolved then
       unresolved[#unresolved + 1] =
@@ -150,27 +256,123 @@ function MaterialCompiler.resolveTexture(mat, pack, textures, unresolved, opts)
   end
 
   if tex then
-    local decoderOpts = Nsbtx.decoderOpts(pack, tex, pal)
-    local key = MaterialCompiler.decodeTexture(tex, decoderOpts, textures, mat.textureName, opts.textureScratch)
-
-    record.texture = key
-    record.textureFormat = tex.formatRaw
-    -- DS texcoords are in texel units; the geometry step divides by these to
-    -- normalize UVs to [0,1]. Not serialized into the scene material.
-    record.texWidth = tex.width
-    record.texHeight = tex.height
+    local baseMemo, _ = memoTables(pairs)
+    local byTexture = baseMemo[pack]
+    if byTexture == nil then
+      byTexture = {}
+      baseMemo[pack] = byTexture
+    end
+    local byPalette = byTexture[tex]
+    if byPalette == nil then
+      byPalette = {}
+      byTexture[tex] = byPalette
+    end
+    local paletteKey = pal or NO_PALETTE
+    local paletteMemo = byPalette --[[@as table<MaterialCompiler.Palette|string, MaterialCompiler.CachedPair>]]
+    local cached = paletteMemo[paletteKey]
+    if cached == nil then
+      local decoderOpts = Nsbtx.decoderOpts(pack, tex, pal) --[[@as MaterialCompiler.DecoderOptions]]
+      local selector, alphaUsage, bankKey, bytes =
+        publishPair(tex.name, pal and pal.name or nil, tex, decoderOpts, textures, opts.scratch)
+      cached = {
+        selector = selector,
+        bankKey = bankKey,
+        bytes = bytes,
+        alphaUsage = alphaUsage,
+        formatRaw = tex.formatRaw,
+        width = tex.width,
+        height = tex.height,
+      }
+      paletteMemo[paletteKey] = cached
+    elseif textures[cached.bankKey] == nil then
+      textures[cached.bankKey] = cached.bytes
+    end
+    record.texture = cached.selector
+    record.textureFormat = cached.formatRaw
+    record.texWidth = cached.width
+    record.texHeight = cached.height
+    record.alphaUsage = cached.alphaUsage
   end
   return record
 end
 
--- materials: list of { index, name, textureName?, paletteName? }.
--- pack: an Nsbtx.decode result. Returns { materials = {...}, textures = { [sha1] =
--- {pixels,width,height,alphaUsage} }, unresolved = { {material,kind,name,source} } }.
+---@param texture MaterialCompiler.Texture
+---@param texels string
+---@param indexData string?
+---@param paletteName string?
+---@param paletteData string?
+---@param textures table<string, string>
+---@param opts MaterialCompiler.DerivedTextureBankOptions?
+---@return ModelAsset.TextureReference
+function MaterialCompiler.derivedTextureBank(texture, texels, indexData, paletteName, paletteData, textures, opts)
+  opts = opts or {}
+  local indexBytes = indexData or ""
+  local paletteBytes = paletteData or ""
+  local sourceBytes = texels .. indexBytes .. paletteBytes
+  local identity = table.concat({
+    "derived",
+    tostring(texture.formatRaw),
+    tostring(texture.width),
+    tostring(texture.height),
+    texture.color0Transparent == true and "1" or "0",
+    texture.name,
+    paletteName == nil and "0" or "1" .. paletteName,
+    tostring(#texels),
+    tostring(#indexBytes),
+    tostring(#paletteBytes),
+  }, "\0") .. "\0" .. sourceBytes
+  local pairKey = Hashing.sha1hex(identity)
+  local pairs = opts.pairs or {}
+  local _, derivedMemo = memoTables(pairs)
+  local cached = derivedMemo[pairKey]
+  if cached ~= nil then
+    if textures[cached.bankKey] == nil then
+      textures[cached.bankKey] = cached.bytes
+    end
+    return cached.selector
+  end
+  local paletteOffset = #texels + #indexBytes
+  ---@type MaterialCompiler.DecoderPack
+  local pack = {
+    bytes = sourceBytes,
+    offsets = { plttDataEnd = #sourceBytes },
+  }
+  ---@type MaterialCompiler.Texture
+  local replacement = {
+    name = texture.name,
+    formatRaw = texture.formatRaw,
+    width = texture.width,
+    height = texture.height,
+    color0Transparent = texture.color0Transparent,
+    dataAbsolute = 0,
+    dataSize = #texels,
+    compressedInfoOffset = #texels,
+  }
+  ---@type MaterialCompiler.Palette?
+  local palette = paletteName ~= nil and { name = paletteName, dataAbsolute = paletteOffset } or nil
+  local selector, _, bankKey, bankBytes = publishPair(
+    texture.name,
+    paletteName,
+    replacement,
+    Nsbtx.decoderOpts(pack, replacement, palette) --[[@as MaterialCompiler.DecoderOptions]],
+    textures,
+    opts.scratch
+  )
+  derivedMemo[pairKey] = { selector = selector, bankKey = bankKey, bytes = bankBytes }
+  return selector
+end
+
+---@param materials MaterialCompiler.Material[]
+---@param pack MaterialCompiler.TexturePack
+---@param opts MaterialCompiler.CompileOptions?
+---@return MaterialCompiler.CompileResult
 function MaterialCompiler.compile(materials, pack, opts)
   opts = opts or {}
-  local records, textures, unresolved = {}, {}, {}
-  local textureScratch = opts.textureScratch or TextureDecoder.newScratch()
-
+  local records = {} ---@type MaterialCompiler.CompiledMaterial[]
+  local textures = opts.textures or {} ---@type table<string, string>
+  local unresolved = {} ---@type MaterialCompiler.UnresolvedBinding[]
+  local pairs = opts.pairs or {} ---@type MaterialCompiler.PairMemo
+  local scratch = opts.scratch or TextureDecoder.newScratch()
   for _, mat in ipairs(materials) do
     local record = {
       id = mat.index,
@@ -179,44 +381,33 @@ function MaterialCompiler.compile(materials, pack, opts)
       wrap = { x = "clamp", y = "clamp" },
       flip = { x = false, y = false },
       diffuse = { r = 255, g = 255, b = 255, a = 255 },
-    }
-
-    -- Wrap/flip come from the material's texImageParam (what the DS programs per
-    -- material), not the NSBTX texture template -- the template reads clamp for
-    -- map textures, which collapses tiling UVs (e.g. flowers). A failed bind
-    -- leaves them as the material stored them, so they are read unconditionally.
+    } ---@type MaterialCompiler.CompiledMaterial
     if mat.textureName then
       record.wrap = { x = wrapMode(mat.repeatX), y = wrapMode(mat.repeatY) }
       record.flip = { x = mat.flipX or false, y = mat.flipY or false }
     end
-
     local resolved = MaterialCompiler.resolveTexture(mat, pack, textures, unresolved, {
       context = opts.context,
-      textureScratch = textureScratch,
+      pairs = pairs,
+      scratch = scratch,
     })
     record.texture = resolved.texture
     record.textureFormat = resolved.textureFormat
     record.texWidth = resolved.texWidth
     record.texHeight = resolved.texHeight
-
-    if resolved.texture then
-      -- The block was located right iff the material's stored original size
-      -- matches the texture it binds; a mismatch means a parse offset is wrong.
-      if mat.origWidth then
-        local tex = pack.textureByName[mat.textureName]
-        assert(
-          mat.origWidth == tex.width and mat.origHeight == tex.height,
-          "material " .. mat.name .. " origWH does not match bound texture " .. mat.textureName
-        )
-      end
+    record.alphaUsage = resolved.alphaUsage
+    if resolved.texture and mat.origWidth then
+      local textureName = mat.textureName --[[@as string]]
+      local tex = pack.textureByName[textureName] --[[@as MaterialCompiler.Texture]]
+      assert(
+        mat.origWidth == tex.width and mat.origHeight == tex.height,
+        "material " .. mat.name .. " origWH does not match bound texture " .. mat.textureName
+      )
     end
-
     records[#records + 1] = record
   end
-
   return { materials = records, textures = textures, unresolved = unresolved }
 end
 
 MaterialCompiler.DECODER_VERSION = DECODER_VERSION
-
 return MaterialCompiler

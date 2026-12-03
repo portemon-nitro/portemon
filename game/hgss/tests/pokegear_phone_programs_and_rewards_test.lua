@@ -31,24 +31,26 @@ local SOURCE_PURCHASES = {
   { sourceIndex = 7, nativeItemId = 266, threshold = 40000, cost = 200 },
   { sourceIndex = 8, nativeItemId = 275, threshold = 50000, cost = 200 },
 }
+-- sGiftBerryTable order from mom_gift.c: the resistance berries,
+-- ITEM_OCCA_BERRY through ITEM_CHILAN_BERRY.
 local SOURCE_BERRIES = {
-  "CHERI_BERRY",
-  "CHESTO_BERRY",
-  "PECHA_BERRY",
-  "RAWST_BERRY",
-  "ASPEAR_BERRY",
-  "LEPPA_BERRY",
-  "ORAN_BERRY",
-  "PERSIM_BERRY",
-  "LUM_BERRY",
-  "SITRUS_BERRY",
-  "FIGY_BERRY",
-  "WIKI_BERRY",
-  "MAGO_BERRY",
-  "AGUAV_BERRY",
-  "IAPAPA_BERRY",
-  "RAZZ_BERRY",
-  "BLUK_BERRY",
+  "OCCA_BERRY",
+  "PASSHO_BERRY",
+  "WACAN_BERRY",
+  "RINDO_BERRY",
+  "YACHE_BERRY",
+  "CHOPLE_BERRY",
+  "KEBIA_BERRY",
+  "SHUCA_BERRY",
+  "COBA_BERRY",
+  "PAYAPA_BERRY",
+  "TANGA_BERRY",
+  "CHARTI_BERRY",
+  "KASIB_BERRY",
+  "HABAN_BERRY",
+  "COLBUR_BERRY",
+  "BABIRI_BERRY",
+  "CHILAN_BERRY",
 }
 local SOURCE_ITEM_KEYS = {
   [25] = "HYPER_POTION",
@@ -61,7 +63,7 @@ local SOURCE_ITEM_KEYS = {
   [287] = "CHOICE_SCARF",
 }
 for index, key in ipairs(SOURCE_BERRIES) do
-  SOURCE_ITEM_KEYS[148 + index] = key
+  SOURCE_ITEM_KEYS[183 + index] = key
 end
 
 local function sourceMomPurchases()
@@ -79,7 +81,7 @@ local function sourceMomPurchases()
     records[#records + 1] = {
       kind = "berry",
       sourceIndex = index - 1,
-      nativeItemId = 148 + index,
+      nativeItemId = 183 + index,
       threshold = 0,
       cost = 100,
       key = key,
@@ -132,7 +134,7 @@ end
 -- requires the dim roles on every validating manifest.
 local function phoneDimSection()
   local section = {
-    panel = visualRef("assets/generated/pokegear/phone-panel.png"),
+    panel = visualRef("assets/generated/pokegear/phone-panel.g4im"),
     foregroundDim = {},
     foregroundDimChoice = {},
     dimShellForeground = {},
@@ -154,7 +156,7 @@ local function phoneDimSection()
     dimSprites[sequence] = {
       frames = {
         {
-          image = "assets/generated/pokegear/phone-sprite-dim-phone-" .. sequence .. "-1.png",
+          image = "assets/generated/pokegear/phone-sprite-dim-phone-" .. sequence .. "-1.g4im",
           width = 16,
           height = 16,
           anchorX = -8,
@@ -176,14 +178,14 @@ end
 ---@return table
 local function fixtureManifest()
   return {
-    schema = "g4-pokegear-assets-v4",
+    schema = "g4-pokegear-assets-v6",
     skins = { 0, 1, 2, 3, 4, 5 },
-    shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.png") },
-    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.png") },
+    shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
+    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
     phone = phoneDimSection(),
-    map = { base = visualRef("assets/generated/pokegear/map-base.png") },
-    fly = { base = visualRef("assets/generated/pokegear/fly-base.png") },
-    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.png") },
+    map = { base = visualRef("assets/generated/pokegear/map-base.g4im") },
+    fly = { base = visualRef("assets/generated/pokegear/fly-base.g4im") },
+    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.g4im") },
     catalog = {
       contacts = {
         { key = "custom.mom", family = "mother", sortWeight = 10 },
@@ -250,6 +252,19 @@ local function recordingInstantAudio(log)
     log[#log + 1] = sequence
   end
   return audio
+end
+
+---@param played string[] recorded sequence plays
+---@param sequence string sequence identity under test
+---@return integer count plays of the named sequence
+local function countPlayed(played, sequence)
+  local count = 0
+  for _, playedSequence in ipairs(played) do
+    if playedSequence == sequence then
+      count = count + 1
+    end
+  end
+  return count
 end
 
 local function phoneMessages()
@@ -465,21 +480,17 @@ function T.tests.normal_hangup_runs_the_source_three_message_timer()
       "every staged line is one of the three source messages"
     )
   end
-  local off, debug, selects = 0, 0, 0
-  for _, sequence in ipairs(played) do
-    if sequence == "SEQ_SE_GS_PHONE_OFF" then
-      off = off + 1
-    end
-    if sequence == "SEQ_SE_DP_BOX03" then
-      debug = debug + 1
-    end
-    if sequence == "SEQ_SE_DP_SELECT" then
-      selects = selects + 1
-    end
-  end
-  Assert.equal(off, 1, "the normal hangup plays the source PHONE_OFF tone exactly once")
-  Assert.equal(debug, 0, "the normal hangup plays no debug click tone behind its staged lines")
-  Assert.equal(selects, 0, "a cancelled call skips the pre-hangup wait tone")
+  Assert.equal(
+    countPlayed(played, "SEQ_SE_GS_PHONE_OFF"),
+    1,
+    "the normal hangup plays the source PHONE_OFF tone exactly once"
+  )
+  Assert.equal(
+    countPlayed(played, "SEQ_SE_DP_BOX03"),
+    0,
+    "the normal hangup plays no debug click tone behind its staged lines"
+  )
+  Assert.equal(countPlayed(played, "SEQ_SE_DP_SELECT"), 0, "a cancelled call skips the pre-hangup wait tone")
   -- Forced release of a live call settles immediately without
   -- replaying the tone.
   local secondHandle = call:begin({
@@ -500,33 +511,226 @@ function T.tests.normal_hangup_runs_the_source_three_message_timer()
     "message",
     "the second call waits for a press after its script"
   )
+  local selectsBeforeWait = countPlayed(played, "SEQ_SE_DP_SELECT")
   call:step(secondHandle, { advance = true })
   Assert.equal(
     (call:view(secondHandle) --[[@as table<string, unknown>]]).stage,
     "hangingUp",
     "the second call reaches its staged hangup"
   )
-  local selectsAfter = 0
-  for _, sequence in ipairs(played) do
-    if sequence == "SEQ_SE_DP_SELECT" then
-      selectsAfter = selectsAfter + 1
-    end
-  end
-  Assert.equal(selectsAfter, 1, "the completed script plays the pre-hangup button tone once")
-  local releasedBefore = 0
-  for _, sequence in ipairs(played) do
-    if sequence == "SEQ_SE_GS_PHONE_OFF" then
-      releasedBefore = releasedBefore + 1
-    end
-  end
+  Assert.equal(
+    countPlayed(played, "SEQ_SE_DP_SELECT"),
+    selectsBeforeWait + 1,
+    "the completed script plays the pre-hangup button tone once"
+  )
+  local releasedBefore = countPlayed(played, "SEQ_SE_GS_PHONE_OFF")
   call:release(secondHandle)
-  local released = 0
-  for _, sequence in ipairs(played) do
-    if sequence == "SEQ_SE_GS_PHONE_OFF" then
-      released = released + 1
+  Assert.equal(
+    countPlayed(played, "SEQ_SE_GS_PHONE_OFF"),
+    releasedBefore,
+    "forced release settles without replaying the tone"
+  )
+end
+
+-- Every press that dismisses a fully printed page voices the source
+-- SELECT tone, like TextPrinterContinue behind each printer wait; a press
+-- that only fast-forwards a typing page stays silent. Incoming and
+-- outgoing calls print through the same stage.
+function T.tests.dismissing_a_printed_page_plays_the_source_select_tone()
+  local PhoneCall = require("game.hgss.src.pokegear.PhoneCall")
+  local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
+  local record = PokegearAssetSchema.validate(fixtureManifest())
+  assert(record ~= nil, "the synthetic contact catalog must validate through the asset schema")
+  local PokegearState = require("libs.hgss.src.save.PokegearState")
+  local PokegearRandom = require("game.hgss.src.pokegear.PokegearRandom")
+  local glyph = function(text)
+    return { kind = "glyph", code = 1, text = text, raw = { 1 } }
+  end
+  for _, direction in ipairs({ "incoming", "outgoing" }) do
+    local state = PokegearState.new({ seed = 4244 }, catalogRefs(record))
+    state:registerContact("custom.kurt")
+    local played = {}
+    local messages = phoneMessages()
+    messages.resolveLine = function()
+      return {
+        tokens = {
+          glyph("A"),
+          glyph("B"),
+          glyph("C"),
+          { kind = "page_break", raw = { 1 } },
+          glyph("D"),
+          glyph("E"),
+          glyph("F"),
+        },
+      }
+    end
+    local call = PhoneCall.new({
+      state = state,
+      catalog = record.catalog,
+      messages = messages,
+      world = { flags = {}, rematchReady = {}, nativeSelectorFacts = localPhoneSelectorFacts() },
+      audio = recordingInstantAudio(played),
+      random = PokegearRandom.new(4244),
+    })
+    local handle =
+      call:begin({ id = "blip-" .. direction, contact = "custom.kurt", direction = direction, kind = "ordinary" })
+    settleDial(call, handle)
+    call:step(handle, {})
+    local view = call:view(handle) --[[@as table<string, unknown>]]
+    Assert.equal(view.stage, "message", direction .. " calls open on their printed text")
+    Assert.isTrue(view.revealed < view.total, direction .. " calls type their first page")
+    call:step(handle, { advance = true })
+    Assert.equal(countPlayed(played, "SEQ_SE_DP_SELECT"), 0, "fast-forwarding a typing page plays no tone")
+    local pages = #view.lines --[[@as table]]
+    Assert.isTrue(pages >= 2, "the synthetic script prints several pages")
+    for turned = 1, pages - 1 do
+      call:step(handle, { advance = true })
+      Assert.equal(
+        countPlayed(played, "SEQ_SE_DP_SELECT"),
+        turned,
+        direction .. " page turns play the source SELECT tone once each"
+      )
+      for _ = 1, 40 do
+        call:step(handle, {})
+      end
     end
   end
-  Assert.equal(released, releasedBefore, "forced release settles without replaying the tone")
+end
+
+-- Source call text ends on a printer wait only when its last page asks
+-- for one: text without a trailing break hands its finished page straight
+-- to PhoneCall_WaitButtonBeforeHangup, so one press hangs up. A trailing
+-- break still holds the page for its own press first.
+function T.tests.final_page_waits_for_a_press_only_behind_a_trailing_break()
+  local PhoneCall = require("game.hgss.src.pokegear.PhoneCall")
+  local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
+  local record = PokegearAssetSchema.validate(fixtureManifest())
+  assert(record ~= nil, "the synthetic contact catalog must validate through the asset schema")
+  local PokegearState = require("libs.hgss.src.save.PokegearState")
+  local PokegearRandom = require("game.hgss.src.pokegear.PokegearRandom")
+  local glyph = { kind = "glyph", code = 1, text = "A", raw = { 1 } }
+  local cases = {
+    { name = "unterminated text", tokens = { glyph, glyph }, presses = 1 },
+    {
+      name = "text behind a trailing break",
+      tokens = { glyph, glyph, { kind = "prompt_break", raw = { 1 } } },
+      presses = 2,
+    },
+  }
+  for _, case in ipairs(cases) do
+    local state = PokegearState.new({ seed = 4245 }, catalogRefs(record))
+    state:registerContact("custom.kurt")
+    local played = {}
+    local messages = phoneMessages()
+    messages.resolveLine = function()
+      return { tokens = case.tokens }
+    end
+    local call = PhoneCall.new({
+      state = state,
+      catalog = record.catalog,
+      messages = messages,
+      world = { flags = {}, rematchReady = {}, nativeSelectorFacts = localPhoneSelectorFacts() },
+      audio = recordingInstantAudio(played),
+      random = PokegearRandom.new(4245),
+    })
+    local handle =
+      call:begin({ id = "final-" .. case.name, contact = "custom.kurt", direction = "incoming", kind = "ordinary" })
+    settleDial(call, handle)
+    for _ = 1, 40 do
+      call:step(handle, {})
+    end
+    Assert.equal(
+      #(call:view(handle) --[[@as table]]).lines,
+      1,
+      case.name .. " prints one page"
+    )
+    for press = 1, case.presses do
+      Assert.equal(
+        (call:view(handle) --[[@as table<string, unknown>]]).stage,
+        "message",
+        case.name .. " holds its printed page before press " .. press
+      )
+      call:step(handle, { advance = true })
+      Assert.equal(countPlayed(played, "SEQ_SE_DP_SELECT"), press, case.name .. " voices each press once")
+    end
+    Assert.equal(
+      (call:view(handle) --[[@as table<string, unknown>]]).stage,
+      "hangingUp",
+      case.name .. " hangs up after its last press"
+    )
+  end
+end
+
+-- A player who confirms the finished conversation with B hears the same
+-- source wait-button tone as A: PhoneCall_WaitButtonBeforeHangup plays
+-- SEQ_SE_DP_SELECT before the staged hangup runs.
+function T.tests.button_wait_cancelled_with_b_plays_the_source_select_tone()
+  local PhoneCall = require("game.hgss.src.pokegear.PhoneCall")
+  local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
+  local record = PokegearAssetSchema.validate(fixtureManifest())
+  Assert.notNil(record, "the synthetic contact catalog must validate through the asset schema")
+  assert(record ~= nil, "synthetic catalog validated above")
+  local PokegearState = require("libs.hgss.src.save.PokegearState")
+  local PokegearRandom = require("game.hgss.src.pokegear.PokegearRandom")
+  local state = PokegearState.new({ seed = 4243 }, catalogRefs(record))
+  state:registerContact("custom.kurt")
+  local world = { flags = {}, rematchReady = {}, nativeSelectorFacts = localPhoneSelectorFacts() }
+  local played = {}
+  local call = PhoneCall.new({
+    state = state,
+    catalog = record.catalog,
+    messages = phoneMessages(),
+    world = world,
+    audio = recordingInstantAudio(played),
+    random = PokegearRandom.new(4243),
+  })
+  local handle = call:begin({
+    id = "button-wait-b",
+    contact = "custom.kurt",
+    direction = "outgoing",
+    kind = "ordinary",
+  })
+  settleDial(call, handle)
+  call:step(handle, { advance = true })
+  call:step(handle, { advance = true })
+  local selectsBeforeWait = countPlayed(played, "SEQ_SE_DP_SELECT")
+  call:step(handle, { cancel = true })
+  Assert.equal(
+    (call:view(handle) --[[@as table<string, unknown>]]).stage,
+    "hangingUp",
+    "cancelling the finished conversation enters the staged hangup"
+  )
+  Assert.equal(
+    countPlayed(played, "SEQ_SE_DP_SELECT"),
+    selectsBeforeWait + 1,
+    "cancelling the button wait plays the source button tone once"
+  )
+  for _ = 1, 40 do
+    if call:result(handle) ~= nil then
+      break
+    end
+    call:step(handle, {})
+  end
+  Assert.notNil(call:result(handle), "the B hangup settles on its staged timer")
+
+  -- The forced cancel boundary (a host-owned call cancelled at the same
+  -- wait) voices the tone too before settling at once.
+  local second = call:begin({
+    id = "button-wait-forced",
+    contact = "custom.kurt",
+    direction = "outgoing",
+    kind = "ordinary",
+  })
+  settleDial(call, second)
+  call:step(second, { advance = true })
+  call:step(second, { advance = true })
+  selectsBeforeWait = countPlayed(played, "SEQ_SE_DP_SELECT")
+  call:cancel(second, "hangup")
+  Assert.equal(
+    countPlayed(played, "SEQ_SE_DP_SELECT"),
+    selectsBeforeWait + 1,
+    "forced cancellation at the button wait plays the source tone once"
+  )
 end
 
 -- A missing world owner is an attributed dependency failure, never an
@@ -883,7 +1087,7 @@ function T.tests.savings_purchases_follow_source_order_with_fifo_boundaries()
     end
     local itemCatalog = {
       itemKeyByNativeId = function(_, nativeId)
-        assert(nativeId ~= 165, "the catalog omits the last source berry")
+        assert(nativeId ~= 200, "the catalog omits the last source berry")
         return TEST_ITEM_CATALOG:itemKeyByNativeId(nativeId)
       end,
     }
@@ -914,7 +1118,7 @@ function T.tests.savings_purchases_follow_source_order_with_fifo_boundaries()
     local random = PokegearRandom.new(132)
     local invalidCatalog = {
       itemKeyByNativeId = function(_, nativeId)
-        assert(nativeId ~= 165, "the catalog omits the final battle berry")
+        assert(nativeId ~= 200, "the catalog omits the final battle berry")
         return TEST_ITEM_CATALOG:itemKeyByNativeId(nativeId)
       end,
     }
@@ -1588,6 +1792,7 @@ function T.tests.trainer_win_commits_mom_savings_with_the_prize()
       gender = 0,
       trainerId = 1,
       money = 3000,
+      coins = 0,
       badges = {},
       nationalDex = false,
       runningShoes = false,
@@ -1613,14 +1818,33 @@ function T.tests.trainer_win_commits_mom_savings_with_the_prize()
     player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN" },
   })
   local pokegearState = PokegearState.new({ seed = 82 }, catalogRefs(record))
+  local terminalResult = nil ---@type table<string, unknown>?
   local battle = BattleRuntime.new({
     request = { id = "launch-mom-settlement", kind = "trainer", payload = { trainer = "rival-early" } },
     scenario = scenario,
+    presentation = {
+      enter = function()
+        return true
+      end,
+      present = function(packet)
+        if packet.result ~= nil then
+          terminalResult = packet.result
+        end
+      end,
+      ready = function()
+        return true
+      end,
+      leave = function()
+        return true
+      end,
+      dispose = function() end,
+    },
     party = owner,
     player = { record = playerRecord, context = playerContext },
     pokegear = {
       state = pokegearState,
       random = require("game.hgss.src.pokegear.PokegearRandom").new(82),
+      savingsEnabled = true,
       itemCatalog = TEST_ITEM_CATALOG,
       momPurchases = sourceMomPurchases(),
     },
@@ -1684,6 +1908,10 @@ function T.tests.trainer_win_commits_mom_savings_with_the_prize()
   Assert.equal((receipt.pokegear --[[@as table]]).transfer, 16, "the receipt carries the staged transfer")
   Assert.equal((pokegearState:readPhone().mom --[[@as table]]).balance, 16, "the commit banks the share")
   Assert.equal(playerRecord.profile.money, 3000, "staging never touches the input record")
+  -- BtlCmd_PayPrizeMoney: the active savings choice selects msg 1275.
+  local result = assert(terminalResult, "the terminal packet carries its result")
+  Assert.equal(result.moneyGained, 64, "the narrated prize is the full trainer prize before the savings share")
+  Assert.equal(result.sentToMom, true, "active savings narrate the share sent to Mom")
   battle:dispose()
 end
 
@@ -2507,7 +2735,7 @@ local EXPECTATION_FIELDS = {
 ---@field rematchWins integer? wins carried by the staged invitation
 ---@field entryOpts { index: integer, fields: table<string, unknown> }[]? staged slot values
 ---@field noEntryOpts integer? slot whose staging must stay absent
----@field plays string[]? leading effects, in order
+---@field plays string[]? leading program effects, in order, apart from page tones
 ---@field flags string[]? story-flag writes
 
 ---@param name string scenario name carried by every failure message
@@ -2914,8 +3142,14 @@ local function runFamilyCase(case)
       Assert.equal(staged.record.wins, case.rematchWins, case.name .. " carries its staged win count")
     end
   end
+  local programEffects = {}
+  for _, sequence in ipairs(played.effects) do
+    if sequence ~= "SEQ_SE_DP_SELECT" then
+      programEffects[#programEffects + 1] = sequence
+    end
+  end
   for index, want in ipairs(case.plays or {}) do
-    Assert.equal(played.effects[index], want, case.name .. " plays source effect " .. index)
+    Assert.equal(programEffects[index], want, case.name .. " plays source effect " .. index)
   end
   if case.flags ~= nil then
     Assert.deepEqual(played.world.flags, case.flags, case.name .. " writes its story flags")

@@ -32,6 +32,7 @@ local function worldDouble(warps)
   local world = {
     warpCalls = { plan = 0, begin = 0 },
     order = {},
+    cheered = {},
     departureTicks = 3,
     arrivalTicks = 2,
     planned = nil,
@@ -54,6 +55,9 @@ local function worldDouble(warps)
       return { map = "MAP_NEW_BARK", warp = 0, fieldX = 695, fieldZ = 397, facing = "south" }
     end
     error("world double plans only dig and teleport returns", 0)
+  end
+  function world:cheerPerformingFollower(plan)
+    self.cheered[#self.cheered + 1] = plan.kind
   end
   function world:stepWarpDeparture(plan)
     self.order[#self.order + 1] = "depart"
@@ -88,6 +92,17 @@ local function worldDouble(warps)
     self.followerSlot = slot
     return self.followerPerforming == true
   end
+  function world:isTeleportFollowerPerforming(slot, avatarMode)
+    self.teleportAvatarMode = avatarMode
+    return avatarMode ~= "cycling" and avatarMode ~= "surfing" and self:isFollowerPerforming(slot)
+  end
+  function world:isFlyFollowerPerforming(slot, avatarMode)
+    self.flyAvatarMode = avatarMode
+    return avatarMode ~= "cycling" and avatarMode ~= "surfing" and self:isFollowerPerforming(slot)
+  end
+  function world:shouldRecallFlyFollower()
+    return false
+  end
   function world:isStrengthActive()
     return false
   end
@@ -104,6 +119,7 @@ end
 local function contextWith()
   return {
     mapId = 176,
+    avatarMode = "walking",
     badges = {},
     fieldUse = { cave = true, escapeAllowed = true, teleportAllowed = true },
   }
@@ -112,6 +128,7 @@ end
 local function flyContextWith()
   return {
     mapId = 33,
+    avatarMode = "walking",
     badges = { storm = true },
     fieldUse = { flyAllowed = true },
   }
@@ -146,6 +163,7 @@ function T.dig_plans_and_runs_to_done_through_one_warp()
   Assert.notNil(outcome, "dig must settle")
   Assert.equal(outcome.kind, "done", "dig must run to done")
   Assert.equal(world.warpCalls.begin, 1, "the warp must start exactly once across polls")
+  Assert.deepEqual(world.cheered, { "dig" }, "the departure offers the follower its cheer once")
   local settled = runtime:advance(plan)
   Assert.equal(settled.kind, "done", "a settled plan stays done without re-warping")
   Assert.equal(world.warpCalls.begin, 1, "settled polls never re-warp")
@@ -210,7 +228,10 @@ function T.escape_rope_refuses_per_the_item_check_before_any_plan()
   Assert.isFalse(runtime:isBusy())
   local escorted = contextWith()
   escorted.humanFollower = true
-  Assert.equal(runtime:queue({ move = "escape_rope", context = escorted, travel = travelWith(nil) }).kind, "have_follower")
+  Assert.equal(
+    runtime:queue({ move = "escape_rope", context = escorted, travel = travelWith(nil) }).kind,
+    "have_follower"
+  )
 end
 
 function T.warping_runs_departure_then_one_warp_then_arrival_before_done()
@@ -322,6 +343,7 @@ end
 
 function T.fly_stages_destination_choice()
   local world = worldDouble()
+  world.followerPerforming = true
   local runtime = runtimeWith(world)
   local travel = travelWith(nil)
   local fly = {
@@ -332,12 +354,9 @@ function T.fly_stages_destination_choice()
     travel = travel,
     mapContext = {
       fieldMap = "test.field.new-bark",
-      location = "test.place.new-bark",
-      matrixX = 96,
-      matrixY = 64,
-      region = "johto",
+      cellX = 3,
+      cellY = 2,
       unlockLevel = 1,
-      specialMode = nil,
       playerGender = "boy",
     },
     destinations = { "test.fly.violet", "test.fly.new-bark" },
@@ -347,6 +366,7 @@ function T.fly_stages_destination_choice()
   local plan = runtime:plan(runtime:takePending())
   Assert.equal(plan.kind, "fly", "fly stages a destination-choice plan")
   Assert.equal(plan.phase, "choose_destination", "fly waits in its choice phase")
+  Assert.isTrue(plan.withFollowMon, "Fly captures the source visible-lead performer branch")
   Assert.isTrue(runtime:isBusy(), "the staged choice holds the runtime gate")
   local outcome = runtime:advance(plan)
   Assert.equal(outcome.kind, "running", "the choice waits without travel")

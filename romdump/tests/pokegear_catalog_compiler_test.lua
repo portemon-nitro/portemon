@@ -291,11 +291,24 @@ function T.header_sets_validate_bindings_and_reject_bad_transfers()
   )
 end
 
--- Map location and flypoint records keep their five identities distinct
--- across outdoor, indoor, fallback, and special roles, and every
--- flypoint reference resolves. Unknown versions fail loudly and records
--- detach from the producer tables.
+-- Map location records carry their key, map reference, and flypoint
+-- identity, and every flypoint reference resolves. Unknown versions fail loudly and
+-- records detach from the producer tables.
 function T.map_location_and_flypoint_records_cover_their_roles()
+  local PokegearMapReference = require("romdump.src.catalog.hgss.pokegear_map")
+  local FieldMoveSources = require("romdump.src.config.FieldMoveSources")
+  local flypointKeys = {}
+  for _, flypoint in ipairs(PokegearMapReference.flypoints) do
+    Assert.isTrue(type(flypoint.key) == "string", "region-map flypoints carry semantic destination keys")
+    Assert.isTrue(flypointKeys[flypoint.key] ~= true, "region-map destination keys are unique")
+    local spawnKey = FieldMoveSources.FLYPOINT_SPAWNS[flypoint.key]
+    Assert.notNil(spawnKey, "every visible flypoint resolves to its retail spawn")
+    Assert.notNil(FieldMoveSources.SPAWN_DESTINATIONS[spawnKey], "every flypoint has a landing record")
+    Assert.notNil(FieldMoveSources.SPECIAL_SPAWN_DESTINATIONS[spawnKey], "every flypoint has a return record")
+    flypointKeys[flypoint.key] = true
+  end
+  Assert.equal(27, #PokegearMapReference.flypoints, "the source selector exposes every retail destination row")
+
   local PokegearSources = require("romdump.src.config.PokegearSources")
   for _, versionId in ipairs({ "heartgold", "soulsilver" }) do
     local locations = PokegearSources.mapLocationRecords(versionId)
@@ -307,41 +320,27 @@ function T.map_location_and_flypoint_records_cover_their_roles()
       Assert.notNil(fly.key, "flypoints carry semantic keys")
       flyKeys[fly.key] = true
     end
+    for key in pairs(flypointKeys) do
+      Assert.isTrue(flyKeys[key] == true, versionId .. " catalog includes every selectable flypoint")
+    end
     local roles = { outdoor = 0, indoor = 0, fallback = 0 }
     local specials = {}
     for _, entry in ipairs(locations) do
-      for _, role in ipairs({ "fieldMap", "matrix", "location", "section", "flypoint" }) do
-        Assert.notNil(entry[role], versionId .. " locations distinguish their " .. role .. " identity")
-      end
       Assert.notNil(entry.key, "locations carry semantic keys")
-      Assert.notNil(entry.region, "locations carry their region")
+      Assert.isTrue(type(entry.mapRef) == "number", "locations carry their map-header reference")
+      Assert.notNil(entry.flypoint, versionId .. " locations state their flypoint identity")
       if type(entry.flypoint) == "string" then
         Assert.isTrue(flyKeys[entry.flypoint] == true, "location flypoints reference the compiled table")
       end
-      if entry.special ~= nil then
-        specials[entry.special] = true
-      elseif entry.explicitX == nil then
-        roles.outdoor = roles.outdoor + 1
-      elseif entry.explicitX == 0 and entry.explicitY == 0 then
-        roles.fallback = roles.fallback + 1
-      else
-        roles.indoor = roles.indoor + 1
-      end
-    end
-    Assert.isTrue(roles.outdoor > 0, "outdoor main-matrix maps project without header coordinates")
-    Assert.isTrue(roles.indoor > 0, "indoor maps keep explicit header coordinates")
-    Assert.isTrue(roles.fallback > 0, "zero-coordinate maps take the exterior fallback")
-    for _, special in ipairs({ "mt-silver", "indigo", "sinjoh", "aqua" }) do
-      Assert.isTrue(specials[special] == true, "the " .. special .. " special keeps its tabled coordinates")
     end
   end
   Assert.throws(function()
     PokegearSources.mapLocationRecords("platinum")
   end, "an unsupported version never compiles an empty map")
   local first = PokegearSources.mapLocationRecords("heartgold")
-  first[1].matrix.x = -1
+  first[1].key = "mutated"
   local second = PokegearSources.mapLocationRecords("heartgold")
-  Assert.isTrue(second[1].matrix.x ~= -1, "location records detach from the producer table")
+  Assert.isTrue(second[1].key ~= "mutated", "location records detach from the producer table")
 end
 
 -- Radio reception sets transcribe the native channel-selection source:
@@ -553,6 +552,67 @@ function T.word_script_definitions_carry_parseable_word_references()
     end
   end
   Assert.isTrue(seen > 0, "the script table stages word picks")
+end
+
+-- The source rematch sets are projected keyed by the base trainer a
+-- phonebook entry names, and a dump whose trainer archive cannot back a
+-- referenced trainer fails the build instead of publishing a plausible row.
+function T.rematch_sets_project_native_rows_and_validate_their_trainers()
+  local PokegearCatalogCompiler = require("romdump.src.digest.ui.PokegearCatalogCompiler")
+  local PokegearSources = require("romdump.src.config.PokegearSources")
+  local trainerCount = 728
+  local function romFsWithTrainers(count)
+    return {
+      openNarc = function(_, name)
+        Assert.equal(name, "trainer_data", "rematch validation reads the trainer archive")
+        if count == nil then
+          return nil, "missing archive"
+        end
+        return {
+          memberCount = function()
+            return count
+          end,
+        }
+      end,
+    }
+  end
+  local compiled = assert(PokegearCatalogCompiler.compileRematchSets(romFsWithTrainers(trainerCount)))
+  Assert.equal(compiled.trainerCount, trainerCount, "the projection reports its validated trainer count")
+  for base, entries in pairs(compiled.rows) do
+    Assert.isTrue(type(base) == "number" and base >= 1, "rematch rows are keyed by their base trainer")
+    Assert.equal(#entries, 6, "every rematch row keeps its six source entries")
+    Assert.equal(entries[1], base, "every rematch row opens with its own base trainer")
+  end
+  local joey = assert(compiled.rows[8], "the source set of the Route 30 youngster projects")
+  Assert.deepEqual(
+    joey,
+    { 8, 8, 279, 280, 510, 0 },
+    "the projected row preserves the source entry order and its none sentinel"
+  )
+  local projected = 0
+  for _ in pairs(compiled.rows) do
+    projected = projected + 1
+  end
+  Assert.equal(
+    projected,
+    #PokegearSources.trainerRematchSets,
+    "every source rematch row projects exactly once"
+  )
+
+  local missing, missingErr = PokegearCatalogCompiler.compileRematchSets(romFsWithTrainers(nil))
+  Assert.isNil(missing, "an unavailable trainer archive fails the projection")
+  Assert.equal(
+    assert(missingErr).code,
+    PokegearCatalogCompiler.ERROR.SOURCE_UNAVAILABLE,
+    "the missing archive is attributed"
+  )
+  local short, shortErr = PokegearCatalogCompiler.compileRematchSets(romFsWithTrainers(9))
+  Assert.isNil(short, "a rematch row naming a trainer the dump lacks fails the projection")
+  Assert.equal(
+    assert(shortErr).code,
+    PokegearCatalogCompiler.ERROR.REMATCH_INVALID,
+    "the missing trainer is attributed to the rematch data"
+  )
 end
 
 return { tests = T }

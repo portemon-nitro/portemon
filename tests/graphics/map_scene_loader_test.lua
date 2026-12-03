@@ -7,15 +7,18 @@
 -- graphics; the unknown-wrap rejection and every post-acquisition failure that
 -- releases already-acquired images use an injected fake graphics namespace.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
 local Errors = require("libs.errors.src.Errors")
 local MapAssetCache = require("libs.assets.src.MapAssetCache")
 local MapSceneLoader = require("libs.hgss.src.presentation.MapSceneLoader")
 local MeshWriter = require("libs.assets.src.model.MeshWriter")
 local CollisionGridAsset = require("libs.assets.src.field.CollisionGridAsset")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local SceneMesh = require("libs.hgss.src.presentation.SceneMesh")
+local ControllableImageOwner = require("tests.support.ControllableImageOwner")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
+local SynchronousWaitProbe = require("tests.support.SynchronousWaitProbe")
 
 local T = {}
 
@@ -113,9 +116,17 @@ local function cacheFs()
   end
   local blob = {
     [geomPath] = MeshWriter.encode(triangleBatch()),
-    [texPath] = PngWriter.encode(1, 1, string.char(255, 0, 0, 255)),
+    [texPath] = RasterEncoder.encode(1, 1, string.char(255, 0, 0, 255)),
     [MapAssetCache.collisionPath(1)] = CollisionGridAsset.encode({ width = 32, height = 32, cells = cells }),
   }
+  local references = {}
+  local function acquireSource(reference)
+    local lease = { value = assert(reference).data }
+    function lease:release()
+      self.value = nil
+    end
+    return lease
+  end
   local result = {
     read = function(_, path)
       return blob[path]
@@ -123,6 +134,27 @@ local function cacheFs()
     loadLua = function(_, path)
       return luaFiles[path]
     end,
+    -- Presented collision borrows the resident compact bytes: one immutable
+    -- reference per generated payload, taken through the acquirer below.
+    resolveAsset = function(_, path)
+      local payload = blob[path]
+      if type(payload) ~= "string" then
+        return nil
+      end
+      local reference = references[path]
+      if reference == nil then
+        reference = {
+          path = path,
+          sourceId = "base:map-scene-loader-test",
+          contentId = "map-scene-loader-test\0" .. path,
+          size = #payload,
+          data = assert(love.data.newByteData(payload)),
+        }
+        references[path] = reference
+      end
+      return reference
+    end,
+    acquireSource = acquireSource,
   }
   ---@cast result CacheFs
   return result, geomPath, texPath, luaFiles, blob
@@ -145,6 +177,15 @@ local function fakeGraphics()
       end
       images[#images + 1] = image
       return image
+    end,
+    newMesh = function()
+      local mesh = { released = false }
+      mesh.setVertices = function() end
+      mesh.setVertexMap = function() end
+      mesh.release = function()
+        mesh.released = true
+      end
+      return mesh
     end,
   }
   ---@cast graphics SceneFakeGraphics
@@ -185,6 +226,10 @@ local function fakeAssetPreparationQueue(cache, opts)
   -- prove failure propagation and cleanup of already-realized resources.
   local waitFailurePath = opts.waitFailurePath
   local waitFailureMessage = opts.waitFailureMessage or "injected preparation wait failure"
+  -- A single path whose preparation reports a terminal failure result, the
+  -- ordinary non-throwing "failed" status the real queue keeps the ticket for.
+  local pollFailurePath = opts.pollFailurePath
+  local pollFailureMessage = opts.pollFailureMessage or "injected preparation failure"
   local records = {}
   local nextToken = 0
   -- Requests actually routed through this queue, in order: the tests assert
@@ -192,22 +237,28 @@ local function fakeAssetPreparationQueue(cache, opts)
   -- synchronous acquisition (ignoring the injected queue) cannot pass by
   -- accident.
   local requestLog = {}
-  local queue = { requestLog = requestLog }
+  -- Cancellations in order, so a failed build can prove which ticket its
+  -- unwind dropped, and the live-ticket census a failed build must empty.
+  local cancelCalls = {}
+  local queue = { requestLog = requestLog, cancelCalls = cancelCalls }
   local function payloadFor(record)
     if record.kind == "mesh" then
       return SceneMesh.prepareUpload(assert(cache:read(record.path), "missing mesh " .. record.path))
     end
     local bytes = assert(cache:read(record.path), "missing texture " .. record.path)
-    return { imageData = love.image.newImageData(love.filesystem.newFileData(bytes, "tex.png")) }
+    return { imageData = ImageDerivative.imageDataFromBytes(bytes, "tex.g4im") }
   end
   function queue:request(kind, path, priority)
     nextToken = nextToken + 1
     records[nextToken] = { kind = kind, path = path, priority = priority, polls = 0 }
-    requestLog[#requestLog + 1] = { kind = kind, path = path, priority = priority }
+    requestLog[#requestLog + 1] = { token = nextToken, kind = kind, path = path, priority = priority }
     return nextToken
   end
   function queue:poll(token)
     local record = assert(records[token], "unknown token")
+    if pollFailurePath ~= nil and record.path == pollFailurePath then
+      return "failed", pollFailureMessage
+    end
     if waitFailurePath ~= nil and record.path == waitFailurePath then
       return "pending"
     end
@@ -220,11 +271,14 @@ local function fakeAssetPreparationQueue(cache, opts)
     end
     return "ready"
   end
+  -- A take transfers one kernel lease over the shared decoded value, exactly
+  -- like the selected queue: the caller owns it and returns it through the
+  -- decoded owner below.
   function queue:take(token)
     local record = assert(records[token], "unknown token")
     local payload = assert(record.payload, "take before ready")
     records[token] = nil
-    return payload
+    return { value = { kind = record.kind, payload = payload } }
   end
   function queue:promote(token, priority)
     local record = assert(records[token], "unknown token")
@@ -241,10 +295,65 @@ local function fakeAssetPreparationQueue(cache, opts)
     return self:take(token)
   end
   function queue:cancel(token)
+    cancelCalls[#cancelCalls + 1] = token
     records[token] = nil
   end
+  -- Live tickets still owned by a caller: queued/ready records no take, wait,
+  -- or cancel consumed.
+  ---@return integer
+  function queue:outstandingTickets()
+    local total = 0
+    for _ in pairs(records) do
+      total = total + 1
+    end
+    return total
+  end
   function queue:release() end
+  -- The borrowed decoded CPU owner these leases return through.
+  queue.decoded = {
+    leased = 0,
+    returned = 0,
+    trims = 0,
+    returnLease = function(self, lease)
+      if lease == nil then
+        return false
+      end
+      lease.value = nil
+      self.returned = self.returned + 1
+      return true
+    end,
+    trim = function(self)
+      self.trims = self.trims + 1
+      return 0
+    end,
+  }
+  queue.decoded.leased = 0
   return queue
+end
+
+-- Every staged build in this suite borrows compact collision through the
+-- fixture's selected acquirer, so its options carry the same capability the
+-- production composition injects.
+local function beginScene(cache, scene, opts)
+  opts = opts or {}
+  opts.acquireSource = opts.acquireSource or cache.acquireSource
+  if opts.imageAssets ~= nil and opts.assetPreparation == nil then
+    local queue = fakeAssetPreparationQueue(cache)
+    opts.assetPreparation = queue
+    opts.decoded = queue.decoded
+  end
+  if opts.imageAssets ~= nil and opts.assetPreparation ~= nil and opts.decoded ~= nil then
+    local images = opts.imageAssets
+    images._preparation = { queue = opts.assetPreparation, decoded = opts.decoded }
+    function images:preparation()
+      return self._preparation
+    end
+  end
+  return MapSceneLoader.begin(cache, scene, opts)
+end
+
+local function loadScene(cache, scene, opts)
+  return beginScene(cache, scene, opts):finish()
 end
 
 function T.same_texture_with_different_wraps_gets_independent_images()
@@ -253,7 +362,7 @@ function T.same_texture_with_different_wraps_gets_independent_images()
     scene({ material(0, texPath, { x = "clamp", y = "clamp" }), material(1, texPath, { x = "repeat", y = "repeat" }) })
   s.mapBatches = { batch(geomPath, 0), batch(geomPath, 1) }
   local images = SharedImagePoolFake.new()
-  local runtime = MapSceneLoader.load(cache, s, { imageAssets = images })
+  local runtime = loadScene(cache, s, { imageAssets = images })
   local clampImage = runtime.mapDraws[1].material.image
   local repeatImage = runtime.mapDraws[2].material.image
   Assert.isTrue(clampImage ~= repeatImage, "shared pixels with different wraps must not alias")
@@ -271,7 +380,7 @@ function T.same_texture_and_wrap_share_one_image()
     material(1, texPath, { x = "repeat", y = "clamp" }),
   })
   s.mapBatches = { batch(geomPath, 0), batch(geomPath, 1) }
-  local runtime = MapSceneLoader.load(cache, s, { imageAssets = SharedImagePoolFake.new() })
+  local runtime = loadScene(cache, s, { imageAssets = SharedImagePoolFake.new() })
   Assert.equal(runtime.mapDraws[1].material.image, runtime.mapDraws[2].material.image)
   Assert.equal(runtime.stats.textureCount, 1)
   runtime:release()
@@ -296,7 +405,7 @@ function T.scene_and_building_descriptor_samplers_stay_independent()
     batches = { batch(geomPath, 0) },
     materials = { material(0, texPath, { x = "repeat", y = "repeat" }) },
   }
-  local runtime = MapSceneLoader.load(cache, s, { imageAssets = SharedImagePoolFake.new() })
+  local runtime = loadScene(cache, s, { imageAssets = SharedImagePoolFake.new() })
   Assert.equal(runtime.stats.textureCount, 2)
   local sceneImage = runtime.mapDraws[1].material.image
   local buildingImage = runtime.staticBuildingDraws[1].material.image
@@ -308,7 +417,7 @@ function T.unknown_wrap_modes_fail_loudly()
   local cache, geomPath, texPath = cacheFs()
   local s = scene({ material(0, texPath, { x = "mirror", y = "clamp" }) })
   s.mapBatches = { batch(geomPath, 0) }
-  local ok, err = pcall(MapSceneLoader.load, cache, s)
+  local ok, err = pcall(MapSceneLoader.load, cache, s, { imageAssets = SharedImagePoolFake.new() })
   Assert.isTrue(
     not ok and Errors.is(err) and err.code == "SCENE_DESC_BAD_WRAP",
     "raises SCENE_DESC_BAD_WRAP: " .. tostring(err.code)
@@ -323,7 +432,7 @@ function T.failed_mesh_load_releases_acquired_images()
   s.mapBatches = { { geometry = "missing-geometry.g4mesh", material = 0 } }
   local images = SharedImagePoolFake.new()
   local err = Assert.throws(function()
-    MapSceneLoader.load(cache, s, { graphics = fakeGraphics(), imageAssets = images })
+    loadScene(cache, s, { graphics = fakeGraphics(), imageAssets = images })
   end)
   Assert.isTrue(tostring(err):find("missing mesh missing-geometry.g4mesh", 1, true) ~= nil, "mesh failure propagates")
   Assert.equal(images.uploads, 1, "the scene material image was borrowed")
@@ -359,7 +468,7 @@ function T.one_mesh_center_serves_every_consumer_and_placement()
     batches = { batch(geomPath, 0) },
     materials = { material(0, texPath, { x = "clamp", y = "clamp" }) },
   }
-  local runtime = MapSceneLoader.load(cache, s, { imageAssets = SharedImagePoolFake.new() })
+  local runtime = loadScene(cache, s, { imageAssets = SharedImagePoolFake.new() })
   local expectedCenter = { 1, 0, 1 }
   Assert.deepEqual(runtime.mapDraws[1].center, expectedCenter, "the terrain draw carries the mesh center")
   Assert.deepEqual(runtime.staticBuildingDraws[1].center, expectedCenter, "placement 0 carries the same mesh center")
@@ -391,7 +500,7 @@ function T.failed_descriptor_load_releases_acquired_images()
   s.buildingInstances = { { modelKey = "missing", transform = IDENTITY } }
   local images = SharedImagePoolFake.new()
   local err = Assert.throws(function()
-    MapSceneLoader.load(cache, s, { graphics = fakeGraphics(), imageAssets = images })
+    loadScene(cache, s, { graphics = fakeGraphics(), imageAssets = images })
   end)
   Assert.isTrue(tostring(err):find("missing model missing", 1, true) ~= nil, "descriptor failure propagates")
   Assert.equal(images.uploads, 1, "the scene material image was borrowed")
@@ -412,7 +521,7 @@ function T.unknown_wrap_in_a_building_descriptor_releases_acquired_images()
   }
   local images = SharedImagePoolFake.new()
   local err = Assert.throws(function()
-    MapSceneLoader.load(cache, s, { graphics = fakeGraphics(), imageAssets = images })
+    loadScene(cache, s, { graphics = fakeGraphics(), imageAssets = images })
   end)
   Assert.isTrue(Errors.is(err) and err.code == "SCENE_DESC_BAD_WRAP", "raises SCENE_DESC_BAD_WRAP")
   Assert.equal(images.uploads, 1, "the scene image was borrowed before the descriptor failed")
@@ -427,7 +536,17 @@ function T.failed_transform_mode_releases_acquired_gpu_objects()
   local s = scene({ material(0, texPath, { x = "clamp", y = "clamp" }) })
   s.mapBatches = { { geometry = geomPath, material = 0, transformMode = "spooky" } }
   local images = SharedImagePoolFake.new()
-  local ok, err = pcall(MapSceneLoader.load, cache, s, { graphics = fakeGraphics(), imageAssets = images })
+  local queue = fakeAssetPreparationQueue(cache)
+  images._preparation = { queue = queue, decoded = queue.decoded }
+  function images:preparation()
+    return self._preparation
+  end
+  local ok, err = pcall(MapSceneLoader.load, cache, s, {
+    graphics = fakeGraphics(),
+    imageAssets = images,
+    assetPreparation = queue,
+    decoded = queue.decoded,
+  })
   Assert.isTrue(
     not ok and Errors.is(err) and err.code == "MAP_SCENE_UNSUPPORTED_TRANSFORM_MODE",
     "raises the transform-mode error"
@@ -446,7 +565,7 @@ function T.staged_scene_build_advances_one_atomic_operation_per_work_unit()
   })
   s.mapBatches = { batch(geomPath, 0), batch(geomPath, 1) }
   local meshAcquisitions = 0
-  local task = MapSceneLoader.begin(cache, s, {
+  local task = beginScene(cache, s, {
     graphics = fakeGraphics(),
     imageAssets = SharedImagePoolFake.new(),
     meshBuilder = function()
@@ -464,7 +583,7 @@ function T.staged_scene_build_advances_one_atomic_operation_per_work_unit()
   Assert.isTrue(meshAcquisitions <= 2, "two work units perform at most two atomic mesh acquisitions")
 
   local staged = task:finish()
-  local synchronous = MapSceneLoader.load(cache, s, {
+  local synchronous = loadScene(cache, s, {
     graphics = fakeGraphics(),
     imageAssets = SharedImagePoolFake.new(),
     meshBuilder = fakeMesh,
@@ -489,7 +608,8 @@ function T.build_task_waits_without_consuming_budget_until_prepared_assets_are_r
   local s = scene({ material(0, texPath, { x = "clamp", y = "clamp" }) })
   s.mapBatches = { batch(geomPath, 0) }
   local queue = fakeAssetPreparationQueue(cache, { pendingPolls = 2 })
-  local task = MapSceneLoader.begin(cache, s, { assetPreparation = queue, imageAssets = SharedImagePoolFake.new() })
+  local task =
+    beginScene(cache, s, { assetPreparation = queue, decoded = queue.decoded, imageAssets = SharedImagePoolFake.new() })
 
   local guard = 0
   while not task:isReady() and guard < 100 do
@@ -508,7 +628,7 @@ function T.build_task_waits_without_consuming_budget_until_prepared_assets_are_r
   )
 
   local runtime = task:takeResult()
-  local synchronous = MapSceneLoader.load(cache, s, { imageAssets = SharedImagePoolFake.new() })
+  local synchronous = loadScene(cache, s, { imageAssets = SharedImagePoolFake.new() })
   Assert.equal(#runtime.mapDraws, 1, "the frame-0 scene still assembles once preparation completes")
   Assert.deepEqual(
     runtime.mapDraws[1].center,
@@ -531,7 +651,7 @@ function T.ready_prepared_resources_still_respect_the_per_call_work_budget()
   s.mapBatches = { batch(geomPath, 0), batch(geomPath, 1) }
   local queue = fakeAssetPreparationQueue(cache, { pendingPolls = 0 })
   local images = SharedImagePoolFake.new()
-  local task = MapSceneLoader.begin(cache, s, { assetPreparation = queue, imageAssets = images })
+  local task = beginScene(cache, s, { assetPreparation = queue, decoded = queue.decoded, imageAssets = images })
 
   Assert.equal(task:advance(1), 1, "one ready resource realization is charged as one work unit")
   Assert.isFalse(task:isReady(), "a multi-resource scene is not ready after one work unit")
@@ -542,6 +662,25 @@ function T.ready_prepared_resources_still_respect_the_per_call_work_budget()
   Assert.equal(images.uploads, 2, "both textures borrow through the shared owner")
   Assert.isTrue(#queue.requestLog >= 1, "mesh preparation for the scene is still routed through the injected queue")
   runtime:release()
+end
+
+-- The explicit synchronous entry blocks on a cold scene texture by sleeping for
+-- the worker instead of polling it: the scene assembles once the owner replies,
+-- within a bounded number of polls, and keeps no borrowed lease behind.
+function T.synchronous_finish_blocks_on_a_cold_texture_without_hot_polling()
+  local cache, geomPath, texPath = cacheFs()
+  local s = scene({ material(0, texPath, { x = "clamp", y = "clamp" }) })
+  s.mapBatches = { batch(geomPath, 0) }
+  local images = ControllableImageOwner.new()
+  local probe = SynchronousWaitProbe.new(images, { publishAfterSleeps = 2 })
+  probe:install()
+  local ok, runtimeOrFailure = pcall(loadScene, cache, s, { imageAssets = images })
+  probe:restore()
+  Assert.isTrue(ok, "the blocking scene load completes: " .. tostring(runtimeOrFailure))
+  Assert.isTrue(probe.sleeps >= 1, "the blocking wait handed the CPU to the worker instead of polling it")
+  Assert.equal(#runtimeOrFailure.mapDraws, 1, "the completed scene draws its terrain batch")
+  runtimeOrFailure:release()
+  Assert.equal(images:outstandingLeases(), 0, "releasing the completed scene returns every borrowed lease")
 end
 
 -- A synchronous finish() whose outstanding mesh preparation fails inside
@@ -558,7 +697,11 @@ function T.synchronous_finish_propagates_preparation_wait_failure_and_releases_r
     waitFailureMessage = "injected preparation wait failure",
   })
   local images = SharedImagePoolFake.new()
-  local task = MapSceneLoader.begin(cache, s, { graphics = graphics, assetPreparation = queue, imageAssets = images })
+  local task = beginScene(
+    cache,
+    s,
+    { graphics = graphics, assetPreparation = queue, decoded = queue.decoded, imageAssets = images }
+  )
 
   Assert.equal(task:advance(1), 1, "the first work unit borrows the texture")
   Assert.isFalse(task:isReady(), "the scene is not ready while the mesh preparation is pending")
@@ -578,9 +721,49 @@ function T.synchronous_finish_propagates_preparation_wait_failure_and_releases_r
   Assert.equal(images:prune(), 1, "the failed finish leaves exactly one idle image")
   Assert.isTrue(borrowed.released, "the borrowed image is reclaimed exactly once")
   Assert.equal(borrowed.releaseCount, 1, "the failed finish reclaims the borrowed image exactly once")
+  Assert.equal(#queue.cancelCalls, 1, "the failed wait cancels the ticket it was suspended on exactly once")
+  Assert.equal(
+    queue.cancelCalls[1],
+    assert(queue.requestLog[#queue.requestLog].token, "the recorded mesh request carries no token"),
+    "the cancelled ticket is the awaited mesh preparation"
+  )
+  Assert.equal(queue:outstandingTickets(), 0, "the failed finish leaves no ticket charged to the session queue")
 
   task:release()
   Assert.equal(images:stats().outstandingLeases, 0, "releasing the failed task returns nothing further")
+  Assert.equal(#queue.cancelCalls, 1, "releasing the failed task cancels nothing twice")
+end
+
+-- A preparation that reports a terminal failure result (poll answers "failed"
+-- without raising) fails the staged build with its ticket still owned, so the
+-- unwind cancels it instead of leaving failed work charged to the session.
+function T.terminal_preparation_failure_cancels_the_outstanding_ticket()
+  local cache, geomPath, texPath = cacheFs()
+  local s = scene({ material(0, texPath, { x = "clamp", y = "clamp" }) })
+  s.mapBatches = { batch(geomPath, 0) }
+  local queue = fakeAssetPreparationQueue(cache, {
+    pollFailurePath = geomPath,
+    pollFailureMessage = "injected GX failure",
+  })
+  local images = SharedImagePoolFake.new()
+  local task = beginScene(cache, s, { assetPreparation = queue, decoded = queue.decoded, imageAssets = images })
+
+  Assert.equal(task:advance(1), 1, "the first work unit borrows the texture")
+  local err = Assert.throws(function()
+    task:advance(1)
+  end, "a terminal preparation failure fails the staged build")
+  Assert.isTrue(
+    tostring(err):find("injected GX failure", 1, true) ~= nil,
+    "the preparation cause propagates: " .. tostring(err)
+  )
+  Assert.equal(#queue.cancelCalls, 1, "the failed build cancels its outstanding ticket exactly once")
+  Assert.equal(queue.cancelCalls[1], assert(queue.requestLog[#queue.requestLog].token), "it cancels its own ticket")
+  Assert.equal(queue:outstandingTickets(), 0, "the failed build leaves no ticket charged to the session queue")
+  Assert.equal(images:stats().outstandingLeases, 0, "the failed build returns the borrowed lease")
+  Assert.equal(images:prune(), 1, "the failed build leaves exactly one idle image")
+
+  task:release()
+  Assert.equal(#queue.cancelCalls, 1, "releasing the failed task cancels nothing twice")
 end
 
 -- Resolve the physical image a draw material renders from, whether the
@@ -623,12 +806,12 @@ function T.overlapping_neighbor_scenes_share_one_physical_image()
   sceneB.mapBatches = { batch(geomPath, 0) }
   local pool = SharedImagePoolFake.new()
   local meshesA, meshesB = {}, {}
-  local runtimeA = MapSceneLoader.load(cache, sceneA, {
+  local runtimeA = loadScene(cache, sceneA, {
     graphics = fakeGraphics(),
     meshBuilder = trackedMeshes(meshesA),
     imageAssets = pool,
   })
-  local runtimeB = MapSceneLoader.load(cache, sceneB, {
+  local runtimeB = loadScene(cache, sceneB, {
     graphics = fakeGraphics(),
     meshBuilder = trackedMeshes(meshesB),
     imageAssets = pool,

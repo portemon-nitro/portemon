@@ -173,10 +173,10 @@ local function snapshot(mode, overrides)
       { combatant = 3, side = 2, hp = 57, maxHp = 57, visible = true, name = "FOE", level = 20, shakeDx = 0 },
     },
     commands = {
-      { id = "fight", enabled = true },
-      { id = "bag", enabled = true },
-      { id = "pokemon", enabled = true },
-      { id = "run", enabled = true },
+      { id = "fight", enabled = true, label = "FIGHT" },
+      { id = "bag", enabled = true, label = "BAG" },
+      { id = "pokemon", enabled = true, label = "POKEMON" },
+      { id = "run", enabled = true, label = "RUN" },
     },
     moves = {
       { slot = 0, name = "TACKLE", pp = 35, maxPp = 35, moveType = "NORMAL", enabled = true },
@@ -1207,14 +1207,11 @@ local function openLearnRig(layout)
     rig.assets.released[key] = (rig.assets.released[key] or 0) + 1
   end
   local bag = HgssBagService.new({ catalog = ItemFixture.makeCatalog() })
-  local scenario = ScenarioFactory.fromEncounter(
-    { attemptId = launchId .. "-attempt", mon = foe },
-    {
-      party = owner,
-      bag = bag,
-      player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN" },
-    }
-  )
+  local scenario = ScenarioFactory.fromEncounter({ attemptId = launchId .. "-attempt", mon = foe }, {
+    party = owner,
+    bag = bag,
+    player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN" },
+  })
   local screen = BattleScreenState.new({
     splRandomState = { state = 0 },
     launchId = launchId,
@@ -1962,7 +1959,11 @@ function T.compact_bag_draws_cursor_corners_around_keyboard_focus()
   local function assertCorners(box, what)
     local corners = cursorDraws()
     Assert.equal(#corners, 4, what .. " frames all four corners")
-    Assert.deepEqual(corners[1], { handle = "battle:cursor-tl", x = box.x - 40, y = box.y - 40 }, what .. " hugs the top-left")
+    Assert.deepEqual(
+      corners[1],
+      { handle = "battle:cursor-tl", x = box.x - 40, y = box.y - 40 },
+      what .. " hugs the top-left"
+    )
     Assert.deepEqual(
       corners[4],
       { handle = "battle:cursor-br", x = box.x + box.w - 40, y = box.y + box.h - 40 },

@@ -9,7 +9,7 @@ local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
 local FieldUiAssetCache = require("libs.assets.src.field.FieldUiAssetCache")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local PromptController = require("libs.hgss.src.ui.YesNoPromptController")
 local PromptRenderer = require("libs.hgss.src.ui.YesNoPromptRenderer")
 
@@ -111,7 +111,7 @@ function T.an_unhighlighted_pending_choice_draws_both_rows_with_normal_art()
 end
 
 local SHARED_ATLAS_ASSET = "hgss.yes_no_prompt.atlas"
-local SHARED_ATLAS_PATH = "assets/generated/field/ui/yes-no-prompt-atlas.png"
+local SHARED_ATLAS_PATH = "assets/generated/field/ui/yes-no-prompt-atlas.g4im"
 
 -- A schema-valid prompt layout packing all four button states as distinct
 -- 48x32 rects in one shared 192x32 atlas image. The icon and naming
@@ -133,7 +133,7 @@ end
 
 local function cacheWithSharedAtlas()
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
-  cache:write(SHARED_ATLAS_PATH, PngWriter.encode(192, 32, string.rep(string.char(9, 9, 9, 255), 192 * 32)))
+  cache:write(SHARED_ATLAS_PATH, RasterEncoder.encode(192, 32, string.rep(string.char(9, 9, 9, 255), 192 * 32)))
   return cache
 end
 

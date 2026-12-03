@@ -484,6 +484,15 @@ local function acceptNestedSentence(flow)
       flow:updateFixed({})
     end
     Assert.notNil(level, "the sentence editor must open its browser")
+    -- The open reports transition until its staged command completes;
+    -- settle to the stable level before scanning the category lists.
+    for _ = 1, 240 do
+      local current = assert(findNestedEditor(flowStatus(flow)), "the browser keeps its status")
+      if current.view.level ~= "transition" then
+        break
+      end
+      flow:updateFixed({})
+    end
     local listed = false
     for _ = 1, 40 do
       local current = assert(findNestedEditor(flowStatus(flow)), "the browser keeps its status")
@@ -515,6 +524,15 @@ local function acceptNestedSentence(flow)
       drive(flow, { { type = "navigate", direction = "down" } })
     end
     drive(flow, { { type = "navigate", direction = "up" } })
+    -- Steering can leave a row scroll in flight; settle to the stable
+    -- list so the choice is admitted instead of gated.
+    for _ = 1, 12 do
+      local current = assert(findNestedEditor(flowStatus(flow)), "the browser keeps its status")
+      if current.view.level == "list" then
+        break
+      end
+      flow:updateFixed({})
+    end
     drive(flow, { { type = "confirm" } })
     for _ = 1, 240 do
       local current = findNestedEditor(flowStatus(flow))
@@ -1317,7 +1335,7 @@ function T.tests.native_letter_plan_prepares_without_draw_and_reports_missing_ar
         error("failed preparation never opens the shared editor", 0)
       end,
       prepare = function(_)
-        return false, "mailbox image missing at assets/generated/pc/stationery-0-write-background.png"
+        return false, "mailbox image missing at assets/generated/pc/stationery-0-write-background.g4im"
       end,
       manifest = manifest,
       measureDisplay = function()

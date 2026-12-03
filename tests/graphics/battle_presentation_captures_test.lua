@@ -8,6 +8,7 @@
 -- published HUD bounds, menu artwork with its labels, and narration ink; a second render of each
 -- view must be identical. PNG copies land beside the run for inspection.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
 local PartyPresentationFixture = require("tests.support.PartyPresentationFixture")
 local StubLease = require("tests.support.StubLease")
@@ -16,7 +17,8 @@ local BattlePresentationModel = require("game.hgss.src.battle.BattlePresentation
 local BattleScene = require("libs.hgss.src.presentation.BattleScene")
 local BattleScreenState = require("game.hgss.tests.support.BattleScreenFixture")
 local BattleTimelineFixture = require("game.hgss.tests.support.BattleTimelineFixture")
-local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
+local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local FieldFontCache = require("libs.assets.src.field.FieldFontCache")
 local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
 local FieldUiAssetCache = require("libs.assets.src.field.FieldUiAssetCache")
@@ -30,7 +32,7 @@ local ItemFixture = require("libs.items.tests.item_fixture")
 local ItemIconAssetProvider = require("libs.hgss.src.presentation.ItemIconAssetProvider")
 local MonCache = require("libs.assets.src.MonCache")
 local MoveIconCache = require("libs.assets.src.MoveIconCache")
-local PngWriter = require("libs.assets.src.PngWriter")
+local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 local RomImporter = require("romdump.src.source.RomImporter")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 
@@ -57,7 +59,7 @@ local NATIVE_DOUBLES_HUD_ORIGINS = {
 local function readyVersions()
   local versions = {}
   for _, versionId in ipairs(GameVersion.ORDER) do
-    if RomImporter.isReady(versionId) then
+    if RomImporter.isReady(versionId) and GeneratedCacheFixture.isPrepared(versionId) then
       versions[#versions + 1] = versionId
     end
   end
@@ -135,7 +137,7 @@ end
 
 local function decodeData(scope, cacheFs, path, what)
   local bytes = assert(cacheFs:read(path), "the staged cache carries " .. what .. " at " .. path)
-  return scope:own(love.image.newImageData(love.filesystem.newFileData(bytes, path)))
+  return scope:own(ImageDerivative.imageDataFromBytes(bytes, path))
 end
 
 local function stagedImage(scope, cacheFs, path, what)
@@ -186,7 +188,7 @@ local function cropPortrait(scope, cacheFs, selector, pageId)
     cacheFs:read(MonCache.pageImagePath("portraits", pageId)),
     "the staged cache carries portrait page " .. tostring(pageId)
   )
-  local page = scope:own(love.image.newImageData(love.filesystem.newFileData(bytes, "portraits/" .. pageId)))
+  local page = scope:own(ImageDerivative.imageDataFromBytes(bytes, MonCache.pageImagePath("portraits", pageId)))
   local cropped = scope:own(love.image.newImageData(entry.width, entry.height))
   cropped:paste(page, 0, 0, entry.x, entry.y, entry.width, entry.height)
   local occupied = 0
@@ -212,7 +214,7 @@ local function cropIconFrames(scope, cacheFs, selector)
   local manifest = assert(cacheFs:loadLua(MonCache.iconManifestPath()), "the staged cache carries its icon manifest")
   local entry = assert(manifest.entries[selector], "the staged icon manifest plans " .. selector)
   local bytes = assert(cacheFs:read(MonCache.iconPagePath(entry.pageId)), "the staged cache carries the icon page")
-  local page = scope:own(love.image.newImageData(love.filesystem.newFileData(bytes, "icons/" .. entry.pageId)))
+  local page = scope:own(ImageDerivative.imageDataFromBytes(bytes, MonCache.iconPagePath(entry.pageId)))
   local frames, pixels = {}, {}
   for index, frame in ipairs(entry.frames) do
     local cropped = scope:own(love.image.newImageData(frame.width, frame.height))
@@ -319,6 +321,30 @@ local function captureServices(scope, cacheFs, versionId)
   local pokeBall = assert(pokeBallLeaf.entry, versionId .. " stages the fixture ball")
   for _, frame in ipairs(pokeBall.frames) do
     images[frame.drawableKey] = stagedImage(scope, cacheFs, frame.image, versionId .. " fixture ball frame")
+  end
+  -- Ball send-out, burst, and click particles resolve through the same
+  -- staged leaves production reads: the capture harness stages every
+  -- seal/burst/genericBurst texture the POKE_BALL entry carries, so the
+  -- seal the opening send-out starts never waits past its texture limit.
+  do
+    local particles = pokeBall.particles
+    if type(particles) == "table" then
+      for _, setName in ipairs({ "seal", "burst", "genericBurst" }) do
+        local set = particles[setName]
+        if type(set) == "table" and type(set.textures) == "table" then
+          for _, texture in ipairs(set.textures) do
+            local textureId = assert(texture.id, versionId .. " stages its ball particle texture id")
+            local key = "battle-ball-particle:POKE_BALL:" .. setName .. ":" .. tostring(textureId)
+            images[key] = stagedImage(
+              scope,
+              cacheFs,
+              assert(texture.image, versionId .. " stages its ball particle image"),
+              versionId .. " fixture ball particle " .. key
+            )
+          end
+        end
+      end
+    end
   end
   images["hud:enemy"] = stagedImage(
     scope,
@@ -554,7 +580,10 @@ local function captureServices(scope, cacheFs, versionId)
       local palette = assert(cacheFs:loadLua(layer.palette.path), versionId .. " stages the BG3 palette")
       local bytes =
         assert(cacheFs:read(BattlePresentationCache.sceneImagePath(sceneKey)), versionId .. " stages its scene image")
-      local imageWidth, imageHeight = PngWriter.completeDimensions(bytes)
+      local raster = assert(RasterImageFormat.read(bytes, function()
+        return ""
+      end))
+      local imageWidth, imageHeight = raster.width, raster.height
       Assert.equal(imageWidth, record.canvasWidth, versionId .. " stages the complete scene image width")
       Assert.equal(imageHeight, record.canvasHeight, versionId .. " stages the complete scene image height")
       local terrainSprites = {}
@@ -839,6 +868,7 @@ local function openingPacket()
         portraitSelector = MonCache.portraitSelector(LEAD_SPECIES, 0, "male", false, "back"),
         name = LEAD_SPECIES,
         gender = "male",
+        ballKey = "POKE_BALL",
         level = 9,
         hp = 30,
         maxHp = 30,
@@ -853,6 +883,7 @@ local function openingPacket()
         selector = "back",
         portraitSelector = MonCache.portraitSelector(LEAD_SPECIES, 0, "male", false, "back"),
         name = LEAD_SPECIES,
+        ballKey = "POKE_BALL",
         level = 9,
         hp = 28,
         maxHp = 28,
@@ -1425,7 +1456,9 @@ local function hardwareReference(source)
       else
         local function channel(v)
           local c5 = math.floor(v * 31 + 0.5)
-          if c5 <= 0 then return 0 end
+          if c5 <= 0 then
+            return 0
+          end
           return (2 * c5 + 1) / 63
         end
         out:setPixel(x, y, channel(r), channel(g), channel(b), a)
@@ -1447,8 +1480,10 @@ end
 ---@return number native left edge in lattice pixels
 ---@return number native top edge in lattice pixels
 local function settledPortraitOrigin(row, probe, versionId)
-  local speciesHeight =
-    assert(type(probe.sourceHeight) == "number" and probe.sourceHeight, versionId .. " publishes settled species heights")
+  local speciesHeight = assert(
+    type(probe.sourceHeight) == "number" and probe.sourceHeight,
+    versionId .. " publishes settled species heights"
+  )
   local centerX = row.settledX + (probe.entryDx or 0) + (probe.shakeDx or 0)
   local centerY = row.settledY + speciesHeight + (probe.entryDy or 0)
   local left = centerX - 40 + (probe.pictureXOffset or 0)
@@ -1756,7 +1791,18 @@ end
 ---@param gaugeExperience table<integer, { tile: integer, sourceTile: integer }>? staged gauge-task experience patches overriding the static fills
 ---@return fun(x: integer, y: integer): integer?, integer?, integer? locator naming the strip tile and texel, nil outside the cell
 ---@return table<integer, { src: integer, half: string }> printer source behind each overwritten destination tile
-local function scaledCellLookup(strip, section, box, patchSpans, sideType, battler, playerBox, wildEnemy, offsetY, gaugeExperience)
+local function scaledCellLookup(
+  strip,
+  section,
+  box,
+  patchSpans,
+  sideType,
+  battler,
+  playerBox,
+  wildEnemy,
+  offsetY,
+  gaugeExperience
+)
   local frame = assert(section.animation.frames[1], "the staged HUD animation has an initial frame")
   local cell = assert(section.cells[frame.cell + 1], "the initial HUD frame selects a cell")
   local objects = cell.objs
@@ -1791,9 +1837,7 @@ local function scaledCellLookup(strip, section, box, patchSpans, sideType, battl
     sources[patch.tile] = { src = componentBase + patch.sourceTile, half = "full" }
   end
   local caught = wildEnemy and battler.caught or nil
-  for _, patch in ipairs(
-    BattleScene.hudIconPatchTiles(patchSpans, sideType, battler.condition, battler.gender, caught)
-  ) do
+  for _, patch in ipairs(BattleScene.hudIconPatchTiles(patchSpans, sideType, battler.condition, battler.gender, caught)) do
     sources[patch.tile] = { src = componentBase + patch.sourceTile, half = "full" }
   end
   local function printerTile(character)
@@ -1808,8 +1852,7 @@ local function scaledCellLookup(strip, section, box, patchSpans, sideType, battl
     for row = 0, 1 do
       local leading = window[row + 1]
       for column = 0, 7 do
-        local tile = column < leading.count and leading.tile + column
-          or window[row + 3].tile + column - leading.count
+        local tile = column < leading.count and leading.tile + column or window[row + 3].tile + column - leading.count
         sources[tile] = { src = digitBase + 10, half = "full" }
       end
     end
@@ -1842,8 +1885,7 @@ local function scaledCellLookup(strip, section, box, patchSpans, sideType, battl
     if type(battler.level) == "number" and battler.level >= 100 then
       into, span = 0, 0
     end
-    local expPatches = gaugeExperience
-      or BattleScene.expPatchTiles(patchSpans, BattleScene.expTileFills(into, span))
+    local expPatches = gaugeExperience or BattleScene.expPatchTiles(patchSpans, BattleScene.expTileFills(into, span))
     for _, patch in ipairs(expPatches) do
       sources[patch.tile] = { src = componentBase + patch.sourceTile, half = "full" }
     end
@@ -1931,7 +1973,7 @@ function T.sleep_and_burn_render_distinct_native_and_compact_status_pixels(scope
     context:skip("status pixel comparison needs a ready user-owned ROM with staged battle assets")
   end
   do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     assertStatusSourceFamilies(cacheFs, versionId)
     assertStatusStripPixels(scope, cacheFs, versionId)
     local native = captureScreen(scope, cacheFs, versionId, dualMeasurement())
@@ -1981,7 +2023,7 @@ function T.compact_command_view_uses_real_scene_text_frames_and_hud(scope, conte
     context:skip("the battle captures need a ready user-owned ROM with a derived cache")
   end
   for _, versionId in ipairs(versions) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     local screen, _, portraitCells = captureScreen(scope, cacheFs, versionId, compactMeasurement())
     driveToCommand(screen, versionId)
     local plan = livePlan(screen, versionId)
@@ -2186,7 +2228,10 @@ function T.compact_command_view_uses_real_scene_text_frames_and_hud(scope, conte
           end
           error(versionId .. " resolves its compact battler", 0)
         end
-        for _, spec in ipairs({ { key = "mon:" .. MonCache.portraitSelector(FOE_SPECIES, 0, "male", false), sideType = 1 }, { key = "mon:" .. MonCache.portraitSelector(LEAD_SPECIES, 0, "male", false, "back"), sideType = 0 } }) do
+        for _, spec in ipairs({
+          { key = "mon:" .. MonCache.portraitSelector(FOE_SPECIES, 0, "male", false), sideType = 1 },
+          { key = "mon:" .. MonCache.portraitSelector(LEAD_SPECIES, 0, "male", false, "back"), sideType = 0 },
+        }) do
           local cell = assert(portraitCells[spec.key], versionId .. " crops " .. spec.key)
           local row = settledRow(spec.sideType)
           local probe = settledBattler(spec.sideType)
@@ -2314,8 +2359,7 @@ function T.compact_command_view_uses_real_scene_text_frames_and_hud(scope, conte
               -- the layout rectangle; the settled command view carries
               -- no backdrop state, so padding stays opaque black.
               local red, green, blue, alpha = pixel[1], pixel[2], pixel[3], pixel[4]
-              sourced = quantize(red) == 0 and quantize(green) == 0 and quantize(blue) == 0
-                and quantize(alpha) == 255
+              sourced = quantize(red) == 0 and quantize(green) == 0 and quantize(blue) == 0 and quantize(alpha) == 255
             end
           end
           if not sourced then
@@ -2432,12 +2476,19 @@ function T.compact_command_view_uses_real_scene_text_frames_and_hud(scope, conte
     end
     for _, spec in ipairs({
       { sideType = 1, key = "mon:" .. MonCache.portraitSelector(FOE_SPECIES, 0, "male", false), label = "foe" },
-      { sideType = 0, key = "mon:" .. MonCache.portraitSelector(LEAD_SPECIES, 0, "male", false, "back"), label = "lead" },
+      {
+        sideType = 0,
+        key = "mon:" .. MonCache.portraitSelector(LEAD_SPECIES, 0, "male", false, "back"),
+        label = "lead",
+      },
     }) do
       local ref = fittedPortraitFor(spec.sideType, spec.key)
       local x0, y0 = math.floor(ref.fx), math.floor(ref.fy)
       local x1, y1 = math.ceil(ref.fx + 80 * ref.scale) - 1, math.ceil(ref.fy + 80 * ref.scale) - 1
-      Assert.isTrue(x0 >= sceneBox.x and y0 >= sceneBox.y, versionId .. " keeps its " .. spec.label .. " portrait on the scene")
+      Assert.isTrue(
+        x0 >= sceneBox.x and y0 >= sceneBox.y,
+        versionId .. " keeps its " .. spec.label .. " portrait on the scene"
+      )
       Assert.isTrue(
         x1 < sceneBox.x + sceneBox.width and y1 < 120,
         versionId .. " keeps its " .. spec.label .. " portrait above the earliest dock"
@@ -2463,7 +2514,9 @@ function T.compact_command_view_uses_real_scene_text_frames_and_hud(scope, conte
       Assert.isTrue(
         matches / occupied > 0.9,
         versionId
-          .. " draws its " .. spec.label .. " portrait at its exact settled placement ("
+          .. " draws its "
+          .. spec.label
+          .. " portrait at its exact settled placement ("
           .. tostring(matches)
           .. "/"
           .. tostring(occupied)
@@ -2483,7 +2536,7 @@ function T.native_doubles_draws_the_four_staged_source_hud_cells(scope, context)
     context:skip("native doubled HUD pixel checks need a ready user-owned ROM with a derived cache")
   end
   for _, versionId in ipairs(versions) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     local screen = captureScreen(scope, cacheFs, versionId, dualMeasurement())
     drivePacketToCommand(screen, versionId, doubledBattlePacket(), "trainer")
     local plan = livePlan(screen, versionId)
@@ -2577,6 +2630,7 @@ function T.compact_doubles_captures_four_bounded_panels_and_half_scale_portraits
         selector = "back",
         portraitSelector = portraitByPosition[3].selector,
         name = "CHIKORITA",
+        ballKey = "POKE_BALL",
         level = 9,
         hp = 30,
         maxHp = 30,
@@ -2592,6 +2646,7 @@ function T.compact_doubles_captures_four_bounded_panels_and_half_scale_portraits
         selector = "back",
         portraitSelector = portraitByPosition[4].selector,
         name = "HERACROSS",
+        ballKey = "POKE_BALL",
         level = 12,
         hp = 18,
         maxHp = 24,
@@ -2661,7 +2716,7 @@ function T.compact_doubles_captures_four_bounded_panels_and_half_scale_portraits
   end
 
   for _, versionId in ipairs(versions) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     local measurement = compactMeasurement()
     local screen, images, portraitCells = captureScreen(scope, cacheFs, versionId, measurement, {
       monCatalog = {
@@ -2827,258 +2882,285 @@ function T.compact_doubles_captures_four_bounded_panels_and_half_scale_portraits
         }
       end
 
-        -- Panel cover at host coordinates: shifted boxes with exact
-        -- regions, bars and frame bands. Panels draw after the world, so
-        -- panel-covered portrait texels show panel art. Text and frame
-        -- bands carry no staged pixel oracle: each such texel is proven
-        -- covered by its exact region instead of pixel-verified, and
-        -- that gap is documented with its evidence in the census counts.
-        local frameInsets = FieldDialogueTheme.applicationFrameInsets()
-        local fillProbe = scope:own(FieldTextRenderer.new({ cacheFs = cacheFs }))
-        local fillRGB = fillProbe:windowBackgroundColor()
-        local fillByte = {
-          math.floor(fillRGB[1] * 255 + 0.5),
-          math.floor(fillRGB[2] * 255 + 0.5),
-          math.floor(fillRGB[3] * 255 + 0.5),
+      -- Panel cover at host coordinates: shifted boxes with exact
+      -- regions, bars and frame bands. Panels draw after the world, so
+      -- panel-covered portrait texels show panel art. Text and frame
+      -- bands carry no staged pixel oracle: each such texel is proven
+      -- covered by its exact region instead of pixel-verified, and
+      -- that gap is documented with its evidence in the census counts.
+      local frameInsets = FieldDialogueTheme.applicationFrameInsets()
+      local fillProbe = scope:own(FieldTextRenderer.new({ cacheFs = cacheFs }))
+      local fillRGB = fillProbe:windowBackgroundColor()
+      local fillByte = {
+        math.floor(fillRGB[1] * 255 + 0.5),
+        math.floor(fillRGB[2] * 255 + 0.5),
+        math.floor(fillRGB[3] * 255 + 0.5),
+      }
+      local panelCovers = {}
+      for _, box in ipairs(boxes) do
+        local owner = nil
+        for _, battler in ipairs(liveDoubles.battlers) do
+          if battler.position == box.position then
+            owner = battler
+            break
+          end
+        end
+        local shiftScale = math.min(box.width / 128, box.height / 64)
+        local shiftX = ((owner ~= nil and owner.hudOffsetX or 0) or 0) * shiftScale
+        local shiftY = ((owner ~= nil and owner.hudOffsetY or 0) or 0) * shiftScale
+        local shifted = {
+          x = frame.x + box.x + shiftX,
+          y = frame.y + box.y + shiftY,
+          width = box.width,
+          height = box.height,
         }
-        local panelCovers = {}
-        for _, box in ipairs(boxes) do
-          local owner = nil
-          for _, battler in ipairs(liveDoubles.battlers) do
-            if battler.position == box.position then
-              owner = battler
-              break
-            end
-          end
-          local shiftScale = math.min(box.width / 128, box.height / 64)
-          local shiftX = ((owner ~= nil and owner.hudOffsetX or 0) or 0) * shiftScale
-          local shiftY = ((owner ~= nil and owner.hudOffsetY or 0) or 0) * shiftScale
-          local shifted = {
-            x = frame.x + box.x + shiftX,
-            y = frame.y + box.y + shiftY,
-            width = box.width,
-            height = box.height,
+        local regions = {}
+        for _, region in ipairs(box.regions or {}) do
+          regions[#regions + 1] = {
+            id = region.id,
+            text = region.text,
+            x = shifted.x + (region.x - box.x),
+            y = shifted.y + (region.y - box.y),
+            width = region.width,
+            height = region.height,
           }
-          local regions = {}
-          for _, region in ipairs(box.regions or {}) do
-            regions[#regions + 1] = {
-              id = region.id,
-              text = region.text,
-              x = shifted.x + (region.x - box.x),
-              y = shifted.y + (region.y - box.y),
-              width = region.width,
-              height = region.height,
-            }
-          end
-          local bar = nil
-          if box.bar ~= nil then
-            bar = {
-              x = shifted.x + (box.bar.x - box.x),
-              y = shifted.y + (box.bar.y - box.y),
-              width = box.bar.width,
-              height = box.bar.height,
-              fraction = box.bar.fraction,
-            }
-          end
-          local content = {
-            x = shifted.x + frameInsets.left,
-            y = shifted.y + frameInsets.top + 1,
-            width = shifted.width - frameInsets.left - frameInsets.right,
-            height = shifted.height - frameInsets.top - frameInsets.bottom - 2,
+        end
+        local bar = nil
+        if box.bar ~= nil then
+          bar = {
+            x = shifted.x + (box.bar.x - box.x),
+            y = shifted.y + (box.bar.y - box.y),
+            width = box.bar.width,
+            height = box.bar.height,
+            fraction = box.bar.fraction,
           }
-          panelCovers[#panelCovers + 1] = { box = shifted, regions = regions, bar = bar, content = content }
         end
-        local function barByteRGB(fraction)
-          if fraction > 0.5 then
-            return { 51, 204, 51 }
-          elseif fraction > 0.2 then
-            return { 230, 204, 51 }
-          end
-          return { 230, 51, 51 }
+        local content = {
+          x = shifted.x + frameInsets.left,
+          y = shifted.y + frameInsets.top + 1,
+          width = shifted.width - frameInsets.left - frameInsets.right,
+          height = shifted.height - frameInsets.top - frameInsets.bottom - 2,
+        }
+        panelCovers[#panelCovers + 1] = { box = shifted, regions = regions, bar = bar, content = content }
+      end
+      local function barByteRGB(fraction)
+        if fraction > 0.5 then
+          return { 51, 204, 51 }
+        elseif fraction > 0.2 then
+          return { 230, 204, 51 }
         end
-        local function inRect(x, y, rect)
-          return x >= rect.x and x < rect.x + rect.width and y >= rect.y and y < rect.y + rect.height
-        end
-        -- Topmost panel cover at one host pixel: text regions first
-        -- (drawn over fill), then the bar, then the frame band outside
-        -- the content rectangle, else the flat fill interior.
-        ---@return string? cover kind, nil outside every panel
-        ---@return table? cover detail behind bar fills
-        local function panelCoverAt(x, y)
-          for _, cover in ipairs(panelCovers) do
-            if inRect(x, y, cover.box) then
-              for _, region in ipairs(cover.regions) do
-                if type(region.text) == "string" and region.text ~= "" and inRect(x, y, region) then
-                  return "text", region, cover
-                end
+        return { 230, 51, 51 }
+      end
+      local function inRect(x, y, rect)
+        return x >= rect.x and x < rect.x + rect.width and y >= rect.y and y < rect.y + rect.height
+      end
+      -- Topmost panel cover at one host pixel: text regions first
+      -- (drawn over fill), then the bar, then the frame band outside
+      -- the content rectangle, else the flat fill interior.
+      ---@return string? cover kind, nil outside every panel
+      ---@return table? cover detail behind bar fills
+      local function panelCoverAt(x, y)
+        for _, cover in ipairs(panelCovers) do
+          if inRect(x, y, cover.box) then
+            for _, region in ipairs(cover.regions) do
+              if type(region.text) == "string" and region.text ~= "" and inRect(x, y, region) then
+                return "text", region, cover
               end
-              if cover.bar ~= nil and inRect(x, y, cover.bar) then
-                return "bar", cover.bar, cover
-              end
-              if not inRect(x, y, cover.content) then
-                return "frame", cover.box, cover
-              end
-              return "fill", cover.box, cover
             end
+            if cover.bar ~= nil and inRect(x, y, cover.bar) then
+              return "bar", cover.bar, cover
+            end
+            if not inRect(x, y, cover.content) then
+              return "frame", cover.box, cover
+            end
+            return "fill", cover.box, cover
           end
-          return nil
         end
-        for _, item in ipairs(fitted) do
-          local rect, fx, fy, reference = item.rect, item.fx, item.fy, item.reference
-          local occupied, visibleMismatch, fillMismatch, barMismatch, winnerMismatch = 0, 0, 0, 0, 0
-          local textCovered, frameCovered, boundaryOk, tieGap = 0, 0, 0, 0
-          for y = rect.y, rect.y + rect.height - 1 do
-            for x = rect.x, rect.x + rect.width - 1 do
-              local fu = ((x + 0.5) - fx) / fitDoubles.scale
-              local fv = ((y + 0.5) - fy) / fitDoubles.scale
-              local u, v = math.floor(fu), math.floor(fv)
-              if u >= 0 and v >= 0 and u < reference:getWidth() and v < reference:getHeight() then
-                local r2, g2, b2, a2 = reference:getPixel(u, v)
-                if a2 > 0.5 and x >= 0 and y >= 0 and x < first:getWidth() and y < first:getHeight() then
-                  occupied = occupied + 1
-                  local r1, g1, b1, a1 = first:getPixel(x, y)
-                  local kind, detail, cover = panelCoverAt(x, y)
-                  if kind == "text" or kind == "frame" then
-                    -- Proven covered by panel wording or frame art: the
-                    -- exact region is the evidence, with no staged pixel
-                    -- oracle behind font and frame ink (documented gap).
-                    if kind == "text" then
-                      textCovered = textCovered + 1
-                    else
-                      frameCovered = frameCovered + 1
-                    end
-                  elseif kind == "bar" then
-                    local want = barByteRGB(detail.fraction)
-                    if not (quantize(r1) == want[1] and quantize(g1) == want[2] and quantize(b1) == want[3]) then
-                      -- The bar rect can sit under the frame band where
-                      -- staged frame art has no pixel oracle: those
-                      -- texels join the proven frame cover instead of
-                      -- failing as bar art.
-                      if cover ~= nil and not inRect(x, y, cover.content) then
-                        frameCovered = frameCovered + 1
-                      else
-                        barMismatch = barMismatch + 1
-                      end
-                    end
-                  elseif kind == "fill" then
-                    if not (quantize(r1) == fillByte[1] and quantize(g1) == fillByte[2] and quantize(b1) == fillByte[3]) then
-                      fillMismatch = fillMismatch + 1
-                    end
+        return nil
+      end
+      for _, item in ipairs(fitted) do
+        local rect, fx, fy, reference = item.rect, item.fx, item.fy, item.reference
+        local occupied, visibleMismatch, fillMismatch, barMismatch, winnerMismatch = 0, 0, 0, 0, 0
+        local textCovered, frameCovered, boundaryOk, tieGap = 0, 0, 0, 0
+        for y = rect.y, rect.y + rect.height - 1 do
+          for x = rect.x, rect.x + rect.width - 1 do
+            local fu = ((x + 0.5) - fx) / fitDoubles.scale
+            local fv = ((y + 0.5) - fy) / fitDoubles.scale
+            local u, v = math.floor(fu), math.floor(fv)
+            if u >= 0 and v >= 0 and u < reference:getWidth() and v < reference:getHeight() then
+              local r2, g2, b2, a2 = reference:getPixel(u, v)
+              if a2 > 0.5 and x >= 0 and y >= 0 and x < first:getWidth() and y < first:getHeight() then
+                occupied = occupied + 1
+                local r1, g1, b1, a1 = first:getPixel(x, y)
+                local kind, detail, cover = panelCoverAt(x, y)
+                if kind == "text" or kind == "frame" then
+                  -- Proven covered by panel wording or frame art: the
+                  -- exact region is the evidence, with no staged pixel
+                  -- oracle behind font and frame ink (documented gap).
+                  if kind == "text" then
+                    textCovered = textCovered + 1
                   else
-                    -- Portraits depth-resolve on the shared target: the
-                    -- larger native depth wins, transparent winner texels
-                    -- fall through to this portrait.
-                    local winner, wu, wv = nil, 0, 0
-                    for _, other in ipairs(fitted) do
-                      if other ~= item and other.depth > item.depth then
-                        local ou = math.floor(((x + 0.5) - other.fx) / fitDoubles.scale)
-                        local ov = math.floor(((y + 0.5) - other.fy) / fitDoubles.scale)
-                        if ou >= 0 and ov >= 0 and ou < other.reference:getWidth() and ov < other.reference:getHeight() then
-                          local _, _, _, oa = other.reference:getPixel(ou, ov)
-                          if oa > 0.5 and (winner == nil or other.depth > winner.depth) then
-                            winner, wu, wv = other, ou, ov
+                    frameCovered = frameCovered + 1
+                  end
+                elseif kind == "bar" then
+                  local want = barByteRGB(detail.fraction)
+                  if not (quantize(r1) == want[1] and quantize(g1) == want[2] and quantize(b1) == want[3]) then
+                    -- The bar rect can sit under the frame band where
+                    -- staged frame art has no pixel oracle: those
+                    -- texels join the proven frame cover instead of
+                    -- failing as bar art.
+                    if cover ~= nil and not inRect(x, y, cover.content) then
+                      frameCovered = frameCovered + 1
+                    else
+                      barMismatch = barMismatch + 1
+                    end
+                  end
+                elseif kind == "fill" then
+                  if
+                    not (quantize(r1) == fillByte[1] and quantize(g1) == fillByte[2] and quantize(b1) == fillByte[3])
+                  then
+                    fillMismatch = fillMismatch + 1
+                  end
+                else
+                  -- Portraits depth-resolve on the shared target: the
+                  -- larger native depth wins, transparent winner texels
+                  -- fall through to this portrait.
+                  local winner, wu, wv = nil, 0, 0
+                  for _, other in ipairs(fitted) do
+                    if other ~= item and other.depth > item.depth then
+                      local ou = math.floor(((x + 0.5) - other.fx) / fitDoubles.scale)
+                      local ov = math.floor(((y + 0.5) - other.fy) / fitDoubles.scale)
+                      if
+                        ou >= 0
+                        and ov >= 0
+                        and ou < other.reference:getWidth()
+                        and ov < other.reference:getHeight()
+                      then
+                        local _, _, _, oa = other.reference:getPixel(ou, ov)
+                        if oa > 0.5 and (winner == nil or other.depth > winner.depth) then
+                          winner, wu, wv = other, ou, ov
+                        end
+                      end
+                    end
+                  end
+                  -- Exact-boundary ties admit neighbor verification:
+                  -- fractional origins that land a host pixel center
+                  -- mathematically on a texel boundary let the shared
+                  -- rasterizer sample either neighbor, and either side
+                  -- must verify exactly. A tie that verifies through
+                  -- neither neighbor nor the scene behind a transparent
+                  -- sample joins the proven-tie documented gap instead
+                  -- of failing as a placed texel.
+                  local nearInt = function(f)
+                    local frac = f - math.floor(f)
+                    return frac < 1e-6 or frac > 1 - 1e-6
+                  end
+                  local function neighborVerified(ref, uu, vv, wu, wv)
+                    local aus = { uu }
+                    local avs = { vv }
+                    if nearInt(wu) then
+                      aus[#aus + 1] = uu - 1
+                      aus[#aus + 1] = uu + 1
+                    end
+                    if nearInt(wv) then
+                      avs[#avs + 1] = vv - 1
+                      avs[#avs + 1] = vv + 1
+                    end
+                    for _, au in ipairs(aus) do
+                      for _, av in ipairs(avs) do
+                        if au >= 0 and av >= 0 and au < ref:getWidth() and av < ref:getHeight() then
+                          local ar, ag, ab, aa = ref:getPixel(au, av)
+                          if aa > 0.5 and sameHardwarePixel(r1, g1, b1, a1, ar, ag, ab) then
+                            return true
                           end
                         end
                       end
                     end
-                    -- Exact-boundary ties admit neighbor verification:
-                    -- fractional origins that land a host pixel center
-                    -- mathematically on a texel boundary let the shared
-                    -- rasterizer sample either neighbor, and either side
-                    -- must verify exactly. A tie that verifies through
-                    -- neither neighbor nor the scene behind a transparent
-                    -- sample joins the proven-tie documented gap instead
-                    -- of failing as a placed texel.
-                    local nearInt = function(f)
-                      local frac = f - math.floor(f)
-                      return frac < 1e-6 or frac > 1 - 1e-6
+                    return false
+                  end
+                  local function sceneVerified()
+                    local tx = math.floor(((x + 0.5) - (frame.x + fitDoubles.offsetX)) / fitDoubles.scale)
+                    local ty = math.floor(((y + 0.5) - (frame.y + fitDoubles.offsetY)) / fitDoubles.scale)
+                    if tx >= 0 and ty >= 0 and tx < 256 and ty < 192 then
+                      local sr, sg, sb = sceneSource:getPixel(tx, ty)
+                      return sameHardwarePixel(r1, g1, b1, a1, sr, sg, sb)
                     end
-                    local function neighborVerified(ref, uu, vv, wu, wv)
-                      local aus = { uu }
-                      local avs = { vv }
-                      if nearInt(wu) then
-                        aus[#aus + 1] = uu - 1
-                        aus[#aus + 1] = uu + 1
-                      end
-                      if nearInt(wv) then
-                        avs[#avs + 1] = vv - 1
-                        avs[#avs + 1] = vv + 1
-                      end
-                      for _, au in ipairs(aus) do
-                        for _, av in ipairs(avs) do
-                          if au >= 0 and av >= 0 and au < ref:getWidth() and av < ref:getHeight() then
-                            local ar, ag, ab, aa = ref:getPixel(au, av)
-                            if aa > 0.5 and sameHardwarePixel(r1, g1, b1, a1, ar, ag, ab) then
-                              return true
-                            end
-                          end
-                        end
-                      end
-                      return false
-                    end
-                    local function sceneVerified()
-                      local tx = math.floor(((x + 0.5) - (frame.x + fitDoubles.offsetX)) / fitDoubles.scale)
-                      local ty = math.floor(((y + 0.5) - (frame.y + fitDoubles.offsetY)) / fitDoubles.scale)
-                      if tx >= 0 and ty >= 0 and tx < 256 and ty < 192 then
-                        local sr, sg, sb = sceneSource:getPixel(tx, ty)
-                        return sameHardwarePixel(r1, g1, b1, a1, sr, sg, sb)
-                      end
-                      return false
-                    end
-                    if winner ~= nil then
-                      local wr, wg, wb = winner.reference:getPixel(wu, wv)
-                      local wfu = ((x + 0.5) - winner.fx) / fitDoubles.scale
-                      local wfv = ((y + 0.5) - winner.fy) / fitDoubles.scale
-                      local winnerTie = nearInt(wfu) or nearInt(wfv)
-                      if sameHardwarePixel(r1, g1, b1, a1, wr, wg, wb) then
-                        -- Covered texel matches the depth-winning portrait.
-                      elseif winnerTie and neighborVerified(winner.reference, wu, wv, wfu, wfv) then
-                        boundaryOk = boundaryOk + 1
-                      elseif winnerTie and sceneVerified() then
-                        boundaryOk = boundaryOk + 1
-                      elseif winnerTie then
-                        tieGap = tieGap + 1
-                      else
-                        winnerMismatch = winnerMismatch + 1
-                      end
-                    elseif sameHardwarePixel(r1, g1, b1, a1, r2, g2, b2) then
-                      -- Visible texel matches its exact six-bit identity.
-                    elseif (nearInt(fu) or nearInt(fv)) and neighborVerified(reference, u, v, fu, fv) then
+                    return false
+                  end
+                  if winner ~= nil then
+                    local wr, wg, wb = winner.reference:getPixel(wu, wv)
+                    local wfu = ((x + 0.5) - winner.fx) / fitDoubles.scale
+                    local wfv = ((y + 0.5) - winner.fy) / fitDoubles.scale
+                    local winnerTie = nearInt(wfu) or nearInt(wfv)
+                    if sameHardwarePixel(r1, g1, b1, a1, wr, wg, wb) then
+                      -- Covered texel matches the depth-winning portrait.
+                    elseif winnerTie and neighborVerified(winner.reference, wu, wv, wfu, wfv) then
                       boundaryOk = boundaryOk + 1
-                    elseif (nearInt(fu) or nearInt(fv)) and sceneVerified() then
+                    elseif winnerTie and sceneVerified() then
                       boundaryOk = boundaryOk + 1
-                    elseif nearInt(fu) or nearInt(fv) then
+                    elseif winnerTie then
                       tieGap = tieGap + 1
                     else
-                      visibleMismatch = visibleMismatch + 1
+                      winnerMismatch = winnerMismatch + 1
                     end
+                  elseif sameHardwarePixel(r1, g1, b1, a1, r2, g2, b2) then
+                    -- Visible texel matches its exact six-bit identity.
+                  elseif (nearInt(fu) or nearInt(fv)) and neighborVerified(reference, u, v, fu, fv) then
+                    boundaryOk = boundaryOk + 1
+                  elseif (nearInt(fu) or nearInt(fv)) and sceneVerified() then
+                    boundaryOk = boundaryOk + 1
+                  elseif nearInt(fu) or nearInt(fv) then
+                    tieGap = tieGap + 1
+                  else
+                    visibleMismatch = visibleMismatch + 1
                   end
                 end
               end
             end
           end
-          Assert.isTrue(occupied > 100, versionId .. " has visible source pixels for " .. item.selector)
-          Assert.equal(
-            visibleMismatch,
-            0,
-            versionId .. " resolves every visible texel of " .. item.selector .. " (" .. tostring(visibleMismatch) .. " mismatches)"
-          )
-          Assert.equal(
-            barMismatch,
-            0,
-            versionId .. " resolves every bar-covered texel of " .. item.selector .. " (" .. tostring(barMismatch) .. " mismatches)"
-          )
-          Assert.equal(
-            fillMismatch,
-            0,
-            versionId .. " resolves every fill-covered texel of " .. item.selector .. " (" .. tostring(fillMismatch) .. " mismatches)"
-          )
-          Assert.equal(
-            winnerMismatch,
-            0,
-            versionId .. " resolves every portrait-covered texel of " .. item.selector .. " (" .. tostring(winnerMismatch) .. " mismatches)"
-          )
         end
+        Assert.isTrue(occupied > 100, versionId .. " has visible source pixels for " .. item.selector)
+        Assert.equal(
+          visibleMismatch,
+          0,
+          versionId
+            .. " resolves every visible texel of "
+            .. item.selector
+            .. " ("
+            .. tostring(visibleMismatch)
+            .. " mismatches)"
+        )
+        Assert.equal(
+          barMismatch,
+          0,
+          versionId
+            .. " resolves every bar-covered texel of "
+            .. item.selector
+            .. " ("
+            .. tostring(barMismatch)
+            .. " mismatches)"
+        )
+        Assert.equal(
+          fillMismatch,
+          0,
+          versionId
+            .. " resolves every fill-covered texel of "
+            .. item.selector
+            .. " ("
+            .. tostring(fillMismatch)
+            .. " mismatches)"
+        )
+        Assert.equal(
+          winnerMismatch,
+          0,
+          versionId
+            .. " resolves every portrait-covered texel of "
+            .. item.selector
+            .. " ("
+            .. tostring(winnerMismatch)
+            .. " mismatches)"
+        )
+      end
 
       local sources = {
         { asset = assert(manifest.hud.enemy, versionId .. " stages enemy HUD strip") },
@@ -3244,7 +3326,7 @@ function T.compact_fight_view_prints_real_move_text(scope, context)
     context:skip("the battle captures need a ready user-owned ROM with a derived cache")
   end
   for _, versionId in ipairs(versions) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     local screen = captureScreen(scope, cacheFs, versionId, compactMeasurement())
     driveToCommand(screen, versionId)
     screen:input({ { type = "confirm" } })
@@ -3290,7 +3372,7 @@ function T.native_command_view_composes_real_scene_menu_and_narration(scope, con
     context:skip("the battle captures need a ready user-owned ROM with a derived cache")
   end
   for _, versionId in ipairs(versions) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     local screen, _, _, services = captureScreen(scope, cacheFs, versionId, dualMeasurement())
     driveToCommand(screen, versionId)
     local iconKey = MonCache.iconSelector(LEAD_SPECIES, 0, false)
@@ -3582,7 +3664,7 @@ function T.native_fight_view_prints_real_move_text(scope, context)
     context:skip("the battle captures need a ready user-owned ROM with a derived cache")
   end
   for _, versionId in ipairs(versions) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     local screen = captureScreen(scope, cacheFs, versionId, dualMeasurement())
     driveToCommand(screen, versionId)
     screen:input({ { type = "confirm" } })
@@ -3738,7 +3820,7 @@ function T.compact_child_return_repaints_the_parent_command(scope, context)
     context:skip("the battle captures need a ready user-owned ROM with a derived cache")
   end
   for _, versionId in ipairs(versions) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     local screen = captureScreen(scope, cacheFs, versionId, compactMeasurement())
     driveToCommand(screen, versionId)
     local plan = livePlan(screen, versionId)
@@ -3789,7 +3871,7 @@ function T.compact_settled_return_shows_the_result_word(scope, context)
     context:skip("the battle captures need a ready user-owned ROM with a derived cache")
   end
   for _, versionId in ipairs(versions) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     local screen = captureScreen(scope, cacheFs, versionId, compactMeasurement())
     driveToCommand(screen, versionId)
     local port = screen:presentationPort()
@@ -3892,7 +3974,7 @@ function T.drawable_keys_resolve_to_their_staged_source_images(scope, context)
     context:skip("the battle captures need a ready user-owned ROM with a derived cache")
   end
   for _, versionId in ipairs(versions) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     local manifest = BattlePresentationCache.load(cacheFs)
     local services = captureServices(scope, cacheFs, versionId)
     for _, entry in ipairs({
@@ -3966,7 +4048,7 @@ function T.compact_active_lead_draws_its_exact_canonical_portrait(scope, context
   local femaleBack = MonCache.portraitSelector(leadSpecies, 0, "female", false, "back")
   local foeSelector = MonCache.portraitSelector(FOE_SPECIES, 0, "male", false)
   for _, versionId in ipairs(versions) do
-    local cacheFs = CacheFs.forVersion(versionId)
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
     local portraits =
       assert(cacheFs:loadLua(MonCache.portraitManifestPath()), versionId .. " carries its portrait manifest")
     local femaleEntry =
@@ -3998,6 +4080,7 @@ function T.compact_active_lead_draws_its_exact_canonical_portrait(scope, context
         selector = "back",
         portraitSelector = maleBack,
         name = "BENCH",
+        ballKey = "POKE_BALL",
         level = 9,
         hp = 0,
         maxHp = 30,
@@ -4012,6 +4095,7 @@ function T.compact_active_lead_draws_its_exact_canonical_portrait(scope, context
         selector = "back",
         portraitSelector = femaleBack,
         name = "LIVE",
+        ballKey = "POKE_BALL",
         level = 9,
         hp = 28,
         maxHp = 28,
@@ -4111,7 +4195,12 @@ function T.compact_active_lead_draws_its_exact_canonical_portrait(scope, context
     local exactFemale, exactMale = exactAt(femaleScaled), exactAt(maleScaled)
     Assert.isTrue(
       exactFemale > exactMale,
-      versionId .. " draws the live lead selector instead of the first-slot male portrait (" .. tostring(exactFemale) .. " vs " .. tostring(exactMale) .. ")"
+      versionId
+        .. " draws the live lead selector instead of the first-slot male portrait ("
+        .. tostring(exactFemale)
+        .. " vs "
+        .. tostring(exactMale)
+        .. ")"
     )
   end
 end
@@ -4355,7 +4444,7 @@ function T.trainer_intro_draws_c02_frames_and_releases_throw_assets(scope, conte
   if versionId == nil then
     context:skip("trainer intro capture needs a ready user-owned ROM with staged battle assets")
   end
-  local cacheFs = CacheFs.forVersion(versionId)
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
   -- The capture names its exact selected leaves: the player backpic
   -- carries the source throw anchors and the foe front carries the
   -- multi-frame sequence the intro throw plays.
@@ -4475,10 +4564,17 @@ function T.intro_scene_draws_indexed_pool_art_through_its_palette(scope, context
   if versionId == nil then
     context:skip("intro palette capture needs staged battle assets")
   end
-  local cacheFs = CacheFs.forVersion(versionId)
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
   local record = assert(BattlePresentationCache.loadScene(cacheFs, SCENE_KEY), "intro scene staged")
   local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
-  local pool = ImageAssetPool.new(cacheFs, { graphics = love.graphics })
+  -- The session image owner borrows the selected CPU pair: one worker and one
+  -- decoded budget for the test lifetime, released after the pool.
+  local runtime = SelectedAssetRuntimeFixture.new(cacheFs, scope)
+  local pool = ImageAssetPool.new(cacheFs, {
+    graphics = love.graphics,
+    queue = runtime.preparationQueue,
+    decoded = runtime.decoded,
+  })
   scope:own({
     release = function()
       pcall(function()
@@ -4560,6 +4656,137 @@ function T.intro_scene_draws_indexed_pool_art_through_its_palette(scope, context
   Assert.isTrue(total > 0, "the intro scene covers the detail pane")
   local meanR, meanG = sumR / total, sumG / total
   Assert.isTrue(meanG > meanR, "the staged intro grass resolves green, not palette-index red")
+  pool:release(lease)
+end
+
+-- A mid-battle send-out ball stages its catalog cell as an indexed pool
+-- borrow and flashes through BallThrow_RunThrowArc's palette blend. The
+-- flashed draw must resolve the cell through its staged palette before the
+-- blend: every covered pixel is the source 5-bit blend of the unflashed
+-- palette color (up to the six-bit composite rounding), never a blend of
+-- raw index bytes.
+function T.flashing_send_out_ball_blends_its_indexed_cell_through_its_palette(scope, context)
+  local versionId = readyVersions()[1]
+  if versionId == nil then
+    context:skip("ball flash capture needs staged battle assets")
+  end
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
+  local leaf = assert(BattlePresentationCache.loadBall(cacheFs, "ball:POKE_BALL"), "the capture ball leaf is staged")
+  local frame = assert(leaf.entry.frames[1], "the staged ball carries its closed cell")
+  local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
+  local runtime = SelectedAssetRuntimeFixture.new(cacheFs, scope)
+  local pool = ImageAssetPool.new(cacheFs, {
+    graphics = love.graphics,
+    queue = runtime.preparationQueue,
+    decoded = runtime.decoded,
+  })
+  scope:own({
+    release = function()
+      pcall(function()
+        pool:dispose()
+      end)
+    end,
+  })
+  local token = pool:request(
+    frame.image,
+    { wrapX = "clamp", wrapY = "clamp", minFilter = "nearest", magFilter = "nearest" },
+    "demand"
+  )
+  local lease
+  for _ = 1, 600 do
+    local status, failure = pool:poll(token)
+    if status == "ready" then
+      lease = pool:acquire(token)
+      break
+    end
+    assert(status ~= "failed", "the ball cell stages decodably: " .. tostring(failure))
+    love.timer.sleep(0.01)
+  end
+  Assert.notNil(lease, "the ball cell borrows from the pool")
+  Assert.equal(lease.kind, "r8", "the catalog ball cell stages indexed")
+  local BattlePicturePass = require("libs.hgss.src.presentation.BattlePicturePass")
+  local BattleRenderer = require("game.hgss.src.battle.BattleRenderer")
+  local pass = scope:own(BattlePicturePass.new(love.graphics))
+  local resources = {
+    graphics = love.graphics,
+    text = {},
+    windows = { drawWindow = function() end },
+    assets = {
+      drawable = function(_, key)
+        return key == frame.drawableKey and lease or nil
+      end,
+      renderPictures = function(_, graphics, pictures)
+        return pass:render(graphics, pictures)
+      end,
+    },
+    frameKey = "unused",
+    sceneImageKey = "unused",
+  }
+  ---@param flash integer? source blend coefficient, nil while the ball is unflashed
+  ---@param visible boolean false renders the pane backdrop alone
+  ---@return love.ImageData rendered detail pane
+  local function render(flash, visible)
+    local canvas = scope:own(love.graphics.newCanvas(256, 192, { format = "rgba8", readable = true }))
+    love.graphics.setCanvas(canvas)
+    love.graphics.clear(0, 0, 0, 0)
+    BattleRenderer.drawPane(resources, {
+      battlers = {},
+      effectInstances = {},
+      slotGeometry = {},
+      hudSections = {},
+      message = "",
+      openingPresentation = {
+        playerTrainerVisible = false,
+        foeTrainerVisible = false,
+        trainerSlides = {},
+        terrainSlides = {},
+        ballThrow = {
+          selector = "ball:POKE_BALL",
+          x = 128,
+          y = 96,
+          drawableKey = frame.drawableKey,
+          rotation = 0,
+          visible = visible,
+          paletteFlash = flash,
+        },
+      },
+    }, "detail", {}, { x = 0, y = 0, width = 256, height = 192 })
+    love.graphics.setCanvas()
+    return scope:own(canvas:newImageData())
+  end
+  local backdrop = render(nil, false)
+  local plain = render(nil, true)
+  local flashed = render(8, true)
+  ---@param channel number normalized channel under the source blend
+  ---@return number normalized source blend toward white at coefficient eight
+  local function blendTowardWhite(channel)
+    local source5 = math.floor(channel * 31 + 0.5)
+    local blended5 = math.min(31, source5 + math.floor((31 - source5) * 8 / 16))
+    return (blended5 * 8 + math.floor(blended5 / 4)) / 255
+  end
+  -- The six-bit battle composite rounds both draws to its output
+  -- channels, at most two 8-bit units apart from the 5-bit expansion; a
+  -- blend of raw index bytes would miss by far more.
+  local TOLERANCE = 3 / 255
+  local covered = 0
+  for y = 80, 111 do
+    for x = 112, 143 do
+      local r, g, b = plain:getPixel(x, y)
+      local fr, fg, fb = flashed:getPixel(x, y)
+      local br, bg, bb = backdrop:getPixel(x, y)
+      -- The pane backdrop is opaque: the ball covers exactly the pixels
+      -- either draw changes.
+      local plainCovers = r ~= br or g ~= bg or b ~= bb
+      local flashCovers = fr ~= br or fg ~= bg or fb ~= bb
+      if plainCovers or flashCovers then
+        covered = covered + 1
+        Assert.near(fr, blendTowardWhite(r), TOLERANCE, "flashed red is the blend of the palette color")
+        Assert.near(fg, blendTowardWhite(g), TOLERANCE, "flashed green is the blend of the palette color")
+        Assert.near(fb, blendTowardWhite(b), TOLERANCE, "flashed blue is the blend of the palette color")
+      end
+    end
+  end
+  Assert.isTrue(covered > 16, "the ball cell covers its anchor")
   pool:release(lease)
 end
 

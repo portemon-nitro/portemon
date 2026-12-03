@@ -709,7 +709,7 @@ function T.v12_migration_adds_only_the_poison_counter()
   Assert.equal(source.schema, GameSave.LEGACY_V12_SCHEMA)
   Assert.isNil(source.fieldPoison, "v12 records carry no poison counter")
   local migrated = GameSave.migrateV12(source)
-  Assert.equal(migrated.schema, GameSave.SCHEMA, "the v12 step advances the envelope")
+  Assert.equal(migrated.schema, GameSave.LEGACY_V13_SCHEMA, "the v12 step advances the envelope")
   Assert.equal(source.schema, GameSave.LEGACY_V12_SCHEMA, "migration leaves its input untouched")
   Assert.isNil(source.fieldPoison, "migration never mutates its source record")
   Assert.deepEqual(migrated.fieldPoison, FieldPoisonSave.initial(), "v12 saves initialize the counter on phase zero")
@@ -793,6 +793,333 @@ function T.v8_migration_reconstructs_only_the_proven_radio_card()
   local normalized = assert(GameSave.normalize(v8record()))
   Assert.equal(normalized.schema, GameSave.SCHEMA, "normalization chains v8 through the companion step")
   Assert.notNil(normalized.pokegear, "normalized v8 records carry the companion bucket")
+end
+
+-- The v13 step adds the two closed buckets a settled gym mechanism owns: the
+-- single active union starts inactive and the follower inhibit bit starts
+-- clear. Every other field and bucket passes through untouched, no badge or
+-- story flag is inferred, and the source record is not mutated.
+function T.v13_migration_adds_only_the_gym_union_and_follower_inhibit()
+  local GymMechanismState = require("libs.hgss.src.field.GymMechanismState")
+  local FollowingMonState = require("libs.hgss.src.save.FollowingMonState")
+  local source = GameSave.migrateV12(GameSave.migrateV11(GameSave.migrateV10(v10record())))
+  Assert.equal(source.schema, GameSave.LEGACY_V13_SCHEMA)
+  Assert.isNil(source.gymmick, "v13 records carry no gym union")
+  Assert.isNil(source.followingMon, "v13 records carry no follower inhibit bucket")
+  local migrated = GameSave.migrateV13(source)
+  Assert.equal(migrated.schema, GameSave.LEGACY_V14_SCHEMA, "the v13 step advances the envelope to its own successor")
+  Assert.equal(source.schema, GameSave.LEGACY_V13_SCHEMA, "migration leaves its input untouched")
+  Assert.isNil(source.gymmick, "migration never mutates its source record")
+  Assert.deepEqual(migrated.gymmick, {
+    schema = GymMechanismState.SCHEMA,
+    kind = "none",
+    data = {},
+  }, "a pre-gym save starts with no active mechanism")
+  Assert.deepEqual(migrated.followingMon, {
+    schema = FollowingMonState.SCHEMA,
+    inhibited = false,
+  }, "a pre-gym save keeps the follower visible")
+  Assert.deepEqual(migrated.fieldPoison, source.fieldPoison, "migration preserves the poison counter")
+  Assert.deepEqual(migrated.world, source.world, "migration preserves world state exactly")
+  Assert.deepEqual(migrated.playerData.profile.badges, source.playerData.profile.badges)
+  local normalized = assert(GameSave.normalize(source))
+  Assert.equal(normalized.schema, GameSave.SCHEMA, "normalization chains v13 through the gym step")
+  Assert.deepEqual(normalized.gymmick, migrated.gymmick, "normalization installs the gym union")
+  local asNew = GameSave.migrateV13(v10record({ schema = GameSave.LEGACY_V13_SCHEMA }))
+  Assert.deepEqual(asNew.gymmick, migrated.gymmick, "the step is pure and idempotent in its own defaults")
+  -- The successor step is envelope-only: the encounter bucket keeps whatever
+  -- its own owner stored, so no roamer metadata is invented here.
+  local encounters = { schema = "hgss-encounter-v2", stateVersion = 2, steps = 4, repelSteps = 1, swarm = false }
+  local successor = {}
+  for key, value in pairs(migrated) do
+    successor[key] = value
+  end
+  successor.encounters = encounters
+  local envelope = GameSave.migrateV14(successor)
+  Assert.equal(envelope.schema, GameSave.LEGACY_V15_SCHEMA, "the v14 step advances the envelope to its own successor")
+  Assert.deepEqual(envelope.encounters, encounters, "the v14 step leaves the encounter bucket to its own owner")
+  Assert.deepEqual(envelope.gymmick, migrated.gymmick, "the v14 step preserves the settled gym union")
+  local hallOfFameEnvelope = GameSave.migrateV15(envelope)
+  Assert.equal(
+    hallOfFameEnvelope.schema,
+    GameSave.LEGACY_V16_SCHEMA,
+    "the v15 step advances the envelope to its own successor"
+  )
+  Assert.isNil(hallOfFameEnvelope.daycare, "the v15 step leaves the Day Care to its own step")
+  local current = GameSave.migrateV16(hallOfFameEnvelope)
+  Assert.equal(current.schema, GameSave.LEGACY_V17_SCHEMA, "the v16 step advances the envelope to its own successor")
+  Assert.deepEqual(current.encounters, encounters, "the v16 chain leaves the encounter bucket to its own owner")
+  Assert.deepEqual(current.gymmick, migrated.gymmick, "the v16 chain preserves the settled gym union")
+end
+
+-- The v15 step adds the recorded-clear history and nothing else: the bucket
+-- starts empty and every earlier owner passes through, including the roamer
+-- and gym buckets the previous slices introduced. A predecessor that already
+-- carries the bucket is malformed, never silently re-migrated.
+function T.v15_migration_adds_only_the_current_hall_of_fame_history()
+  local HallOfFameState = require("libs.hgss.src.save.HallOfFameState")
+  local GymMechanismState = require("libs.hgss.src.field.GymMechanismState")
+  local encounters = { schema = "hgss-encounter-v2", stateVersion = 2, steps = 7, repelSteps = 2, swarm = true }
+  local source = GameSave.migrateV14({
+    schema = GameSave.LEGACY_V14_SCHEMA,
+    saveId = "save-00000001",
+    versionId = "soulsilver",
+    playTimeSeconds = 0,
+    mapId = 1,
+    fieldX = 0,
+    fieldZ = 0,
+    worldY = 0,
+    surfaceId = 0,
+    terrainDependencyHash = "hash",
+    facing = "south",
+    playerData = { profile = { name = "GOLD", badges = {} } },
+    world = { flags = {}, variables = {} },
+    scripts = { schema = "g4-script-v3" },
+    auxiliaryUi = {},
+    audio = {},
+    mons = { schema = "g4-mons-v3" },
+    bag = {},
+    sysInfo = { schema = "hgss-sys-info-v1", mysteryGiftActive = true },
+    gameStats = {
+      schema = "hgss-stats-v2",
+      stateVersion = 2,
+      uniqueCaught = {},
+      uniqueTotal = 0,
+      score = 0,
+      mailWritten = 0,
+    },
+    gymmick = GymMechanismState.restore(nil):capture(),
+    followingMon = { schema = "hgss-following-mon-v1", inhibited = false },
+    encounters = encounters,
+  })
+  Assert.isNil(source.hallOfFame, "v15 records carry no recorded-clear history")
+  local migrated = GameSave.migrateV15(source)
+  Assert.equal(
+    migrated.schema,
+    GameSave.LEGACY_V16_SCHEMA,
+    "the v15 step advances the envelope to its own successor"
+  )
+  Assert.equal(source.schema, GameSave.LEGACY_V15_SCHEMA, "migration leaves its input untouched")
+  Assert.isNil(source.hallOfFame, "migration never mutates its source record")
+  Assert.deepEqual(migrated.hallOfFame, {
+    schema = HallOfFameState.SCHEMA,
+    stateVersion = HallOfFameState.STATE_VERSION,
+    total = 0,
+    records = {},
+  }, "a pre-ending save starts with no recorded clear")
+  Assert.deepEqual(migrated.encounters, encounters, "migration keeps the compiled roamer state")
+  Assert.deepEqual(migrated.gymmick, source.gymmick, "migration keeps the settled gym union")
+  Assert.equal(migrated.sysInfo.schema, "hgss-sys-info-v1", "the nested system-info bucket stays for its own owner")
+  Assert.equal(migrated.gameStats.stateVersion, 2, "the nested stats bucket stays for its own owner")
+  local ok = pcall(GameSave.migrateV15, GameSave.migrateV15(source))
+  Assert.isFalse(ok, "a v15 record that already carries the history is rejected")
+  local normalized = assert(GameSave.normalize(source))
+  Assert.equal(normalized.schema, GameSave.SCHEMA, "normalization chains v15 through the history and Day Care steps")
+  Assert.deepEqual(normalized.hallOfFame, migrated.hallOfFame, "normalization installs the empty history")
+  Assert.deepEqual(
+    normalized.daycare,
+    { schema = "hgss-daycare-v1", slots = {}, pendingEggPid = 0, eggCycleCounter = 0 },
+    "normalization installs the empty Day Care"
+  )
+end
+
+-- A current v14 record keeps whatever a settled ride wrote: normalization is
+-- envelope-only and never resets the union to its initial kind.
+function T.a_current_record_keeps_its_settled_gym_union()
+  local record = GameSave.migrateV14(GameSave.migrateV13(GameSave.migrateV12(GameSave.migrateV11(GameSave.migrateV10(v10record())))))
+  record.gymmick = { schema = "hgss-gymmick-v1", kind = "violet", data = { raised = true } }
+  record.followingMon = { schema = "hgss-following-mon-v1", inhibited = true }
+  local normalized = assert(GameSave.normalize(record))
+  Assert.deepEqual(normalized.gymmick, record.gymmick, "the settled ride survives normalization")
+  Assert.deepEqual(normalized.followingMon, record.followingMon)
+end
+
+-- The v16 step adds the empty Day Care and nothing else: no parent, pending
+-- egg, cycle progress, or gift identity is invented, the earlier Hall of Fame
+-- and roamer state survive, and the nested statistics bucket advances with the
+-- envelope. A predecessor that already carries the bucket is malformed.
+function T.v16_migration_adds_only_the_empty_day_care()
+  local DaycareState = require("libs.hgss.src.save.DaycareState")
+  local GameStatsSave = require("libs.hgss.src.save.GameStatsSave")
+  local HallOfFameState = require("libs.hgss.src.save.HallOfFameState")
+  local encounters = { schema = "hgss-encounter-v2", stateVersion = 2, steps = 9, repelSteps = 1, swarm = false }
+  local source = GameSave.migrateV15(GameSave.migrateV14({
+    schema = GameSave.LEGACY_V14_SCHEMA,
+    saveId = "save-00000001",
+    versionId = "soulsilver",
+    playTimeSeconds = 0,
+    mapId = 331,
+    fieldX = 3,
+    fieldZ = 7,
+    worldY = 0,
+    surfaceId = 0,
+    terrainDependencyHash = "hash",
+    facing = "north",
+    playerData = { profile = { name = "GOLD", badges = {} } },
+    world = { flags = {}, variables = {} },
+    scripts = { schema = "g4-script-v3" },
+    auxiliaryUi = {},
+    audio = {},
+    mons = { schema = "g4-mons-v3" },
+    bag = {},
+    sysInfo = { schema = "hgss-sys-info-v1", mysteryGiftActive = false },
+    gameStats = {
+      schema = "hgss-stats-v3",
+      stateVersion = 3,
+      uniqueCaught = {},
+      uniqueTotal = 0,
+      score = 0,
+      mailWritten = 0,
+      stepsBiked = 0,
+    },
+    gymmick = { schema = "hgss-gymmick-v1", kind = "none", data = {} },
+    followingMon = { schema = "hgss-following-mon-v1", inhibited = true },
+    encounters = encounters,
+  }))
+  assert(source.schema == GameSave.LEGACY_V16_SCHEMA, "the fixture reaches the v16 envelope")
+  Assert.isNil(source.daycare, "a v16 record carries no Day Care bucket")
+  local migrated = GameSave.migrateV16(source)
+  Assert.equal(migrated.schema, GameSave.LEGACY_V17_SCHEMA, "the v16 step advances the envelope to v17")
+  Assert.equal(source.schema, GameSave.LEGACY_V16_SCHEMA, "migration leaves its input untouched")
+  Assert.isNil(source.daycare, "migration never mutates its source record")
+  Assert.deepEqual(migrated.daycare, DaycareState.initial(), "a pre-custody save starts with an empty Day Care")
+  Assert.isNil(migrated.daycare.gift, "migration invents no gift identity")
+  Assert.deepEqual(migrated.encounters, encounters, "migration keeps the compiled roamer state")
+  Assert.deepEqual(migrated.followingMon, source.followingMon, "migration keeps the follower inhibit state")
+  Assert.deepEqual(migrated.hallOfFame, HallOfFameState.empty():capture(), "migration keeps the recorded history")
+  Assert.equal(migrated.gameStats.schema, GameStatsSave.SCHEMA, "the nested stats bucket advances with the envelope")
+  Assert.equal(migrated.gameStats.daycareDeposits, 0, "no deposit count is invented")
+  Assert.equal(migrated.gameStats.eggsHatched, 0, "no hatch count is invented")
+  Assert.equal(migrated.gameStats.leagueWins, 0, "a v3 bucket predates the League-win total")
+  Assert.equal(migrated.gameStats.score, 0, "the score survives the care step")
+  Assert.isFalse(pcall(GameSave.migrateV16, GameSave.migrateV16(source)), "a v16 record that carries a Day Care is rejected")
+  local normalized = assert(GameSave.normalize(source))
+  Assert.equal(normalized.schema, GameSave.SCHEMA, "normalization chains v16 through every later step")
+  Assert.deepEqual(normalized.daycare, migrated.daycare, "normalization installs the empty Day Care")
+end
+
+-- The v17 step adds only the empty Battle Point wallet and advances the
+-- nested statistics bucket to its point counters. No point, spend, or
+-- Frontier challenge record is invented, and every other bucket is copied.
+function T.v17_migration_adds_only_the_empty_battle_point_wallet()
+  local BattlePointsState = require("libs.hgss.src.save.BattlePointsState")
+  local GameStatsSave = require("libs.hgss.src.save.GameStatsSave")
+  local source = GameSave.migrateV16(GameSave.migrateV15(GameSave.migrateV14({
+    schema = GameSave.LEGACY_V14_SCHEMA,
+    saveId = "save-00000001",
+    versionId = "soulsilver",
+    playTimeSeconds = 0,
+    mapId = 331,
+    fieldX = 3,
+    fieldZ = 7,
+    worldY = 0,
+    surfaceId = 0,
+    terrainDependencyHash = "hash",
+    facing = "north",
+    playerData = { profile = { name = "GOLD", badges = {} } },
+    world = { flags = {}, variables = {} },
+    scripts = { schema = "g4-script-v3" },
+    auxiliaryUi = {},
+    audio = {},
+    mons = { schema = "g4-mons-v3" },
+    bag = {},
+    sysInfo = { schema = "hgss-sys-info-v1", mysteryGiftActive = false },
+    gameStats = {
+      schema = "hgss-stats-v4",
+      stateVersion = 4,
+      uniqueCaught = {},
+      uniqueTotal = 0,
+      score = 0,
+      mailWritten = 0,
+      stepsBiked = 0,
+      leagueWins = 3,
+    },
+    gymmick = { schema = "hgss-gymmick-v1", kind = "none", data = {} },
+    followingMon = { schema = "hgss-following-mon-v1", inhibited = true },
+    encounters = { schema = "hgss-encounter-v2", stateVersion = 2, steps = 9, repelSteps = 1, swarm = false },
+  })))
+  assert(source.schema == GameSave.LEGACY_V17_SCHEMA, "the fixture reaches the v17 envelope")
+  Assert.isNil(source.battlePoints, "a v17 record carries no Battle Point wallet")
+  -- A v17 save on disk carries the Day Care statistics bucket that release
+  -- wrote: real deposit and hatch totals, and no Battle Point counters.
+  source.gameStats = {
+    schema = GameStatsSave.V5_SCHEMA,
+    stateVersion = GameStatsSave.V5_STATE_VERSION,
+    uniqueCaught = {},
+    uniqueTotal = 0,
+    score = 0,
+    mailWritten = 0,
+    stepsBiked = 0,
+    leagueWins = 3,
+    daycareDeposits = 2,
+    eggsHatched = 1,
+  }
+
+  local walletStep = GameSave.migrateV17(source)
+  Assert.equal(walletStep.schema, GameSave.LEGACY_V18_SCHEMA, "the v17 step advances the envelope to the v18 schema")
+  local migrated = GameSave.migrateV18(walletStep)
+  Assert.equal(migrated.schema, GameSave.SCHEMA, "the v18 step advances the envelope to the current schema")
+  Assert.equal(source.schema, GameSave.LEGACY_V17_SCHEMA, "migration leaves its input untouched")
+  Assert.isNil(source.playerData.profile.coins, "migration never mutates its source profile")
+  Assert.equal(migrated.playerData.profile.coins, 0, "the v18 step initializes the empty coin balance")
+  Assert.isNil(source.battlePoints, "migration never mutates its source record")
+  Assert.deepEqual(migrated.battlePoints, { schema = "hgss-battle-points-v1", balance = 0 }, "the wallet starts empty")
+  Assert.deepEqual(migrated.battlePoints, BattlePointsState.new():capture(), "the wallet comes from its own owner")
+  Assert.isNil(migrated.frontier, "migration invents no Frontier challenge record")
+  Assert.equal(migrated.gameStats.schema, GameStatsSave.SCHEMA, "the nested stats bucket advances with the envelope")
+  Assert.equal(migrated.gameStats.battlePointsReceived, 0, "migration invents no received point")
+  Assert.equal(migrated.gameStats.battlePointsSpent, 0, "migration invents no spent point")
+  Assert.equal(migrated.gameStats.leagueWins, 3, "the League-win total survives the wallet step")
+  Assert.equal(migrated.gameStats.daycareDeposits, 2, "the Day Care deposit total survives the wallet step")
+  Assert.equal(migrated.gameStats.eggsHatched, 1, "the hatch total survives the wallet step")
+  Assert.deepEqual(migrated.encounters, source.encounters, "migration keeps the encounter state")
+  Assert.deepEqual(migrated.daycare, source.daycare, "migration keeps the Day Care custody")
+  Assert.isFalse(
+    pcall(GameSave.migrateV17, GameSave.migrateV17(source)),
+    "a v17 record that already carries a wallet is rejected"
+  )
+  local normalized = assert(GameSave.normalize(source))
+  Assert.equal(normalized.schema, GameSave.SCHEMA, "normalization chains v17 through the wallet step")
+  Assert.deepEqual(normalized.battlePoints, migrated.battlePoints, "normalization installs the empty wallet")
+end
+
+-- A current record keeps whatever settled balance it stores: normalization is
+-- envelope-only and never resets the saved wallet.
+function T.a_current_record_keeps_its_settled_battle_points()
+  local record = assert(GameSave.normalize(GameSave.migrateV17(GameSave.migrateV16(GameSave.migrateV15(
+    GameSave.migrateV14(GameSave.migrateV13(GameSave.migrateV12(GameSave.migrateV11(GameSave.migrateV10(v10record())))))
+  )))))
+  record.battlePoints = { schema = "hgss-battle-points-v1", balance = 168 }
+  local normalized = assert(GameSave.normalize(record))
+  Assert.deepEqual(normalized.battlePoints, { schema = "hgss-battle-points-v1", balance = 168 }, "the stored balance survives")
+  -- The envelope normalizes a present wallet untouched: its own owner refuses a
+  -- balance outside the source range at restore time instead of clamping it.
+  local BattlePointsState = require("libs.hgss.src.save.BattlePointsState")
+  Assert.throws(function()
+    return BattlePointsState.restore({ schema = "hgss-battle-points-v1", balance = 10000 })
+  end, "a stored balance outside the source range is refused by its owner")
+end
+
+-- A current record keeps whatever settled Day Care custody it stores:
+-- normalization is envelope-only and never resets the stored parents.
+function T.a_current_record_keeps_its_settled_day_care()
+  local DaycareState = require("libs.hgss.src.save.DaycareState")
+  local record = assert(GameSave.normalize(GameSave.migrateV16(GameSave.migrateV15(GameSave.migrateV14(
+    GameSave.migrateV13(GameSave.migrateV12(GameSave.migrateV11(GameSave.migrateV10(v10record()))))
+  )))))
+  local bucket = DaycareState.initial()
+  bucket.slots[1] = {
+    mon = {
+      schema = "g4-mon-v2",
+      species = "TYPHLOSION",
+      condition = { currentHp = 1, effects = {} },
+      capsule = { id = 0, seals = {} },
+    },
+    steps = 128,
+  }
+  record.daycare = bucket
+  local normalized = assert(GameSave.normalize(record))
+  Assert.deepEqual(normalized.daycare, bucket, "the stored custody survives normalization")
 end
 
 return { tests = T }

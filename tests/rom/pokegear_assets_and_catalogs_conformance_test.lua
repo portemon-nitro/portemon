@@ -115,10 +115,8 @@ local function compileFamily(romFs, versionId)
   if cached == nil then
     local loaded, PokegearAssetCompiler = pcall(require, "romdump.src.digest.ui.PokegearAssetCompiler")
     Assert.isTrue(loaded, "the pokegear family compiler must be published")
-    cached = assert(
-      PokegearAssetCompiler.compile(romFs, versionId),
-      "the pokegear family must compile from the owned dump"
-    )
+    cached =
+      assert(PokegearAssetCompiler.compile(romFs, versionId), "the pokegear family must compile from the owned dump")
     compiledByVersion[versionId] = cached
   end
   return cached
@@ -175,21 +173,14 @@ function T.pokegear_world_planes_compile_row_major(romFs, versionId)
   local manifest = assert(compiled.manifest, "the bundle carries its manifest")
   local assets = assert(compiled.assets or compiled.files, "the bundle carries its staged assets")
   local selections = assert(compiled.provenance.selections, "the bundle publishes its selections")
-  local worldSelection = assert(
-    selections["map.world.skin0"],
-    "the bundle publishes the world plane selection"
-  )
-  Assert.equal(
-    worldSelection.members.layout,
-    "linear",
-    "the world plane selection declares the row-major layout"
-  )
+  local worldSelection = assert(selections["map.world.skin0"], "the bundle publishes the world plane selection")
+  Assert.equal(worldSelection.members.layout, "linear", "the world plane selection declares the row-major layout")
   local flySelection = assert(selections["fly.world"], "the bundle publishes the fly world selection")
   Assert.equal(flySelection.members.layout, "linear", "the fly world selection declares the row-major layout")
 
   local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
   local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
-  local PngWriter = require("romdump.src.digest.PngEncoder")
+  local PngWriter = require("tests.support.RasterEncoder")
   local Lz10 = require("romdump.src.digest.Lz10")
   local archive = openArchive(romFs, "a/1/4/4")
   local function plain(memberId)
@@ -211,10 +202,7 @@ function T.pokegear_world_planes_compile_row_major(romFs, versionId)
   local skinZero = assert(mapWorld[0], "the map section carries its first skin")
   local staged = assert(assets[skinZero.image], "the staged assets carry the world plane")
   Assert.equal(staged, render("linear"), "the staged world plane matches the row-major render")
-  Assert.isTrue(
-    staged ~= render(nil),
-    "the staged world plane differs from the hardware-blocked reading"
-  )
+  Assert.isTrue(staged ~= render(nil), "the staged world plane differs from the hardware-blocked reading")
 end
 
 -- The shell OBJ set (clock digits, colon, weekday, reception, strip
@@ -263,7 +251,7 @@ function T.pokegear_shell_cursor_compiles_per_skin(romFs, versionId)
 
   local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
   local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
-  local PngWriter = require("romdump.src.digest.PngEncoder")
+  local PngWriter = require("tests.support.RasterEncoder")
   local Lz10 = require("romdump.src.digest.Lz10")
   local archive = openArchive(romFs, "a/1/4/3")
   local function plain(memberId)

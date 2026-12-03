@@ -1,8 +1,8 @@
--- Stable error codes for the storage package (SaveFs, CacheFs,
--- ArtifactPublisher). Modules must reference the named constants, never bare
--- literals, so a rename stays in one place. Save and cache keep separate
--- namespaces: the two scoped filesystem types share mechanics but never
--- error codes. Pure domain module: no love dependency.
+-- Stable error codes for the storage package (SaveFs, CacheFs). Modules must
+-- reference the named constants, never bare literals, so a rename stays in one
+-- place. Save and cache keep separate namespaces: the two scoped filesystem
+-- types share mechanics but never error codes. Pure domain module: no love
+-- dependency.
 
 local Errors = {}
 
@@ -34,7 +34,18 @@ Errors.CACHE_WRITE_FAILED = "CACHE_WRITE_FAILED"
 Errors.CACHE_REMOVE_FAILED = "CACHE_REMOVE_FAILED"
 Errors.CACHE_REPLACE_FAILED = "CACHE_REPLACE_FAILED"
 Errors.CACHE_DECODE_FAILED = "CACHE_DECODE_FAILED"
+Errors.CACHE_ARCHIVE_WRITE_FAILED = "CACHE_ARCHIVE_WRITE_FAILED"
+Errors.CACHE_ARCHIVE_REPLACE_FAILED = "CACHE_ARCHIVE_REPLACE_FAILED"
+Errors.CACHE_ARCHIVE_LIMIT_EXCEEDED = "CACHE_ARCHIVE_LIMIT_EXCEEDED"
+Errors.CACHE_ARCHIVE_UNREADABLE = "CACHE_ARCHIVE_UNREADABLE"
+Errors.CACHE_ARCHIVE_SCHEMA_INVALID = "CACHE_ARCHIVE_SCHEMA_INVALID"
 Errors.CACHE_PUBLISH_ROLLBACK_INCOMPLETE = "CACHE_PUBLISH_ROLLBACK_INCOMPLETE"
 Errors.CACHE_PUBLISH_CLEANUP_FAILED = "CACHE_PUBLISH_CLEANUP_FAILED"
+Errors.MOD_CONFIG_INVALID = "MOD_CONFIG_INVALID"
+Errors.MOD_PACKAGE_INVALID = "MOD_PACKAGE_INVALID"
+Errors.MOD_PACKAGE_INCOMPATIBLE = "MOD_PACKAGE_INCOMPATIBLE"
+Errors.MOD_PACKAGE_MOUNT_FAILED = "MOD_PACKAGE_MOUNT_FAILED"
+Errors.MOD_PACKAGE_UNMOUNT_FAILED = "MOD_PACKAGE_UNMOUNT_FAILED"
+Errors.MOD_ASSET_READ_FAILED = "MOD_ASSET_READ_FAILED"
 
 return Errors

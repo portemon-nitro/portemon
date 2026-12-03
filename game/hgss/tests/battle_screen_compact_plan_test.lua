@@ -14,7 +14,6 @@ local BattlePresentationManifestFixture = require("tests.support.BattlePresentat
 local FieldDialogueTheme = require("libs.hgss.src.ui.FieldDialogueTheme")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 
-
 -- Drains one typed composition frame through the recording boundary so
 -- compact content assertions observe production draws without GPU.
 ---@param graphics table recording graphics boundary under drawing
@@ -83,10 +82,10 @@ local function snapshot(mode, overrides)
       { combatant = 3, side = 2, hp = 57, maxHp = 57, visible = true, name = "FOE", level = 20, shakeDx = 0 },
     },
     commands = {
-      { id = "fight", enabled = true },
-      { id = "bag", enabled = true },
-      { id = "pokemon", enabled = true },
-      { id = "run", enabled = true },
+      { id = "fight", enabled = true, label = "FIGHT" },
+      { id = "bag", enabled = true, label = "BAG" },
+      { id = "pokemon", enabled = true, label = "POKEMON" },
+      { id = "run", enabled = true, label = "RUN" },
     },
     moves = {
       { slot = 0, name = "TACKLE", pp = 35, maxPp = 35, moveType = "NORMAL", enabled = true },
@@ -1106,11 +1105,8 @@ function T.two_option_dock_adapts_the_source_answers_to_one_surface()
     )
     Assert.isTrue(dock.content.y + 32 <= top.y, "the question keeps its two lines above the answers" .. tag)
     for _, row in ipairs({ top, bottom }) do
-      local press = plan.mapInput(
-        { type = "pointer_down", pointerId = "tap:" .. row.id, x = row.x + 8, y = row.y + 8 },
-        view,
-        plan
-      )
+      local press =
+        plan.mapInput({ type = "pointer_down", pointerId = "tap:" .. row.id, x = row.x + 8, y = row.y + 8 }, view, plan)
       Assert.notNil(press, "the " .. row.id .. " row claims its tap" .. tag)
       Assert.equal(press.control.id, row.id, "the tap names its own answer cell" .. tag)
       Assert.equal(press.control.scope, case.mode, "the tap answers under the offer's own scope" .. tag)
@@ -1132,6 +1128,23 @@ function T.two_option_dock_adapts_the_source_answers_to_one_surface()
     end
     Assert.equal(cursors, 1, "the cursor rests on the selected answer" .. tag)
   end
+end
+
+-- Staged question wording keeps its explicit line breaks through the
+-- compact dock: a source page break between the send-in notice and the
+-- switch question paints on two lines instead of reflowing into one
+-- glued line that overflows the question area.
+function T.two_option_dock_keeps_explicit_question_line_breaks()
+  require(COMPACT_MODULE)
+  local view = snapshot("shift", {
+    message = "SEND IN LINE\nSWITCH LINE",
+    selection = "yes",
+    twoOption = { route = "menu/switch-or-keep", top = "Switch", bottom = "Keep" },
+  })
+  local plan = resolve(singleMeasurement(256, 192, "compact-plan-test:two-option-breaks"), view)
+  local ink = censusOf(planDrawText(plan, view))
+  Assert.equal(ink["SEND IN LINE"], 1, "the dock paints the first staged question line")
+  Assert.equal(ink["SWITCH LINE"], 1, "the dock paints the second staged question line")
 end
 
 -- Multi-actor decisions name the acting battler at each dock's acting
@@ -1174,7 +1187,6 @@ function T.multi_actor_docks_name_the_acting_battler()
     end
   end
 end
-
 
 -- One battlefield transform fits the native lattice inside the scene
 -- rectangle: every world picture, particle, background and managed

@@ -6,6 +6,7 @@ local Assert = require("tests.support.Assert")
 local Errors = require("libs.errors.src.Errors")
 local FieldCoordinates = require("libs.hgss.src.field.FieldCoordinates")
 local FieldActorManager = require("libs.hgss.src.actors.FieldActorManager")
+local IceBlocks = require("libs.hgss.src.field.IceBlocks")
 local FieldEventState = require("libs.hgss.src.field.FieldEventState")
 local FieldObjectSave = require("libs.hgss.src.save.FieldObjectSave")
 local FieldPlayer = require("libs.hgss.src.actors.FieldPlayer")
@@ -1022,6 +1023,7 @@ end
 
 function T.leaving_current_map_clears_fixed_step_and_retained_draw_records()
   local mgr = manager({ object({}) })
+  Assert.notNil(mgr:activeMap(), "the actor manager exposes its current live map identity")
   local actor = assert(mgr:getById("map:61:object:0"))
   local advances = 0
   local advance = actor.advancePresentationTick
@@ -1033,6 +1035,7 @@ function T.leaving_current_map_clears_fixed_step_and_retained_draw_records()
   Assert.equal(#records, 1)
 
   mgr:leaveMap(61)
+  Assert.isNil(mgr:activeMap(), "leaving clears the active map identity before its resources retire")
   mgr:beginFixedStep()
   mgr:step(1)
 
@@ -1246,6 +1249,163 @@ function T.occupancy_is_keyed_by_map_cell_and_surface()
   Assert.isNil(getAt(mgr, 61, 8, 3, 0))
   Assert.isNil(getAt(mgr, 60, 9, 3, 0))
   Assert.equal(assert(getAt(mgr, 61, 9, 3, 0)).actorId, "map:61:object:0")
+end
+
+function T.resident_actor_iteration_includes_the_owning_map()
+  local mgr, _, _, map = manager({ object({ x = 9, z = 3 }) })
+  local observed = {}
+  mgr:forEachResidentActor(function(actor, runtimeMap)
+    observed[#observed + 1] = { actor = actor, runtimeMap = runtimeMap }
+  end)
+  Assert.equal(#observed, 1)
+  Assert.equal(observed[1].actor.actorId, "map:61:object:0")
+  Assert.equal(observed[1].runtimeMap, map)
+  mgr:dispose()
+end
+
+function T.ice_block_push_lookup_resolves_the_adjacent_surface()
+  local map = runtimeMap({ object({ x = 4, z = 5, spriteId = IceBlocks.SPRITE_ID }) })
+  map.terrain = TerrainSurface.new({
+    plates = {
+      {
+        id = 0,
+        minX = 0,
+        minZ = 0,
+        maxX = 4,
+        maxZ = 32,
+        normal = { x = 0, y = 1, z = 0 },
+        distance = 0,
+        slopeClass = "flat",
+      },
+      {
+        id = 1,
+        minX = 4,
+        minZ = 0,
+        maxX = 32,
+        maxZ = 32,
+        normal = { x = 0, y = 1, z = 0 },
+        distance = 0,
+        slopeClass = "flat",
+      },
+    },
+  })
+  local mgr = manager({ object({ x = 4, z = 5, spriteId = IceBlocks.SPRITE_ID }) }, {
+    map = map,
+    assets = fakeAssets({ [99] = true, [34] = true, [29] = true, [0] = true, [IceBlocks.SPRITE_ID] = true }),
+  })
+  local actorId = IceBlocks.facingBlock(mgr, map, {
+    fieldX = 3,
+    fieldZ = 5,
+    surfaceId = 0,
+    worldY = 0,
+    facing = "east",
+  })
+  Assert.equal(actorId, "map:61:object:0", "the neighboring plate's occupancy is queried")
+  mgr:dispose()
+end
+
+function T.sliding_ice_block_detects_a_merge_on_the_next_surface()
+  local events = {
+    object({ x = 3, z = 5, spriteId = IceBlocks.SPRITE_ID }),
+    object({ index = 1, objectEventId = 1, x = 4, z = 5, spriteId = IceBlocks.SPRITE_ID }),
+  }
+  local map = runtimeMap(events)
+  map.collision = {
+    containsLocal = function(_, x, z)
+      return x >= 0 and x < 40 and z >= 0 and z < 32
+    end,
+    isBlockedLocal = function()
+      return false
+    end,
+    getLocal = function()
+      return { blocked = false, behavior = 32 }
+    end,
+  }
+  map.terrain = TerrainSurface.new({
+    plates = {
+      {
+        id = 0,
+        minX = 0,
+        minZ = 0,
+        maxX = 4,
+        maxZ = 32,
+        normal = { x = 0, y = 1, z = 0 },
+        distance = 0,
+        slopeClass = "flat",
+      },
+      {
+        id = 1,
+        minX = 4,
+        minZ = 0,
+        maxX = 32,
+        maxZ = 32,
+        normal = { x = 0, y = 1, z = 0 },
+        distance = 0,
+        slopeClass = "flat",
+      },
+    },
+  })
+  local mgr = manager(events, {
+    map = map,
+    assets = fakeAssets({ [99] = true, [34] = true, [29] = true, [0] = true, [IceBlocks.SPRITE_ID] = true }),
+  })
+  local check = IceBlocks.slideCheck(mgr, map, { fieldX = 0, fieldZ = 0 }, "map:61:object:0", "east")
+  Assert.isTrue(check.occupied, "the block on the neighboring terrain plate occupies the destination")
+  Assert.equal(check.occupantBlock, "map:61:object:1", "the push resolves the merge target")
+  Assert.isFalse(check.wall, "coplanar adjacent terrain does not become a wall")
+  mgr:dispose()
+end
+
+function T.sliding_ice_block_does_not_merge_with_an_object_on_an_unrelated_elevation()
+  local events = {
+    object({ x = 3, z = 5, spriteId = IceBlocks.SPRITE_ID }),
+    object({ index = 1, objectEventId = 1, x = 4, z = 5, spriteId = IceBlocks.SPRITE_ID }),
+  }
+  local map = runtimeMap(events)
+  map.collision = {
+    containsLocal = function(_, x, z)
+      return x >= 0 and x < 40 and z >= 0 and z < 32
+    end,
+    isBlockedLocal = function()
+      return false
+    end,
+    getLocal = function()
+      return { blocked = false, behavior = 32 }
+    end,
+  }
+  map.terrain = TerrainSurface.new({
+    plates = {
+      {
+        id = 0,
+        minX = 0,
+        minZ = 0,
+        maxX = 4,
+        maxZ = 32,
+        normal = { x = 0, y = 1, z = 0 },
+        distance = 0,
+        slopeClass = "flat",
+      },
+      {
+        id = 1,
+        minX = 4,
+        minZ = 0,
+        maxX = 32,
+        maxZ = 32,
+        normal = { x = 0, y = 1, z = 0 },
+        distance = 4,
+        slopeClass = "flat",
+      },
+    },
+  })
+  local mgr = manager(events, {
+    map = map,
+    assets = fakeAssets({ [99] = true, [34] = true, [29] = true, [0] = true, [IceBlocks.SPRITE_ID] = true }),
+  })
+  local check = IceBlocks.slideCheck(mgr, map, { fieldX = 0, fieldZ = 0 }, "map:61:object:0", "east")
+  Assert.isFalse(check.occupied, "an actor on a higher surface is outside the block's collision band")
+  Assert.isNil(check.occupantBlock)
+  Assert.isTrue(check.wall, "the height change still stops the slide")
+  mgr:dispose()
 end
 
 function T.recentered_surface_ids_do_not_change_actor_occupancy()
@@ -3788,6 +3948,85 @@ function T.destination_outside_the_retained_set_retires_every_other_entry()
   mgr:dispose()
 end
 
+-- A warp, Fly, or Teleport back onto the active map enters a fresh view of
+-- the same map whose actors share identities with the active entry. A failed
+-- replacement leaves the active actors and their autonomy untouched; a
+-- successful one retires the superseded entry so the replacement owns every
+-- actor exactly once.
+function T.reentering_a_fresh_view_of_the_active_map_replaces_its_entry()
+  local mgr, eventState, assets, current = manager({ object({}) })
+  local stale = assert(mgr:getById("map:61:object:0"))
+  local failing = runtimeMap({ object({}), object({ index = 1, objectEventId = 1, facingDirection = "northwest" }) }, 61)
+  throwsCode("ACTOR_FACING_INVALID", function()
+    mgr:enterMap(failing, eventState)
+  end)
+  Assert.isTrue(mgr:getById("map:61:object:0") == stale, "a failed replacement keeps the active actor")
+  Assert.notNil(mgr.autonomy:state("map:61:object:0"), "a failed replacement returns the active autonomy")
+  local fresh = runtimeMap({ object({}) }, 61)
+  mgr:enterMap(fresh, eventState)
+  Assert.equal(mgr.currentMapId, 61)
+  Assert.isTrue(mgr.maps[61].runtimeMap == fresh, "the fresh view owns the map entry")
+  Assert.isTrue(mgr.maps[61].runtimeMap ~= current, "the superseded view retired")
+  local actor = assert(mgr:getById("map:61:object:0"), "the fresh entry rebuilds the map's actors")
+  Assert.isTrue(actor ~= stale, "the replacement actor is newly built")
+  Assert.notNil(mgr.autonomy:state("map:61:object:0"), "retiring the superseded entry keeps the new autonomy")
+  Assert.equal(assets:total(), 1, "the superseded entry released its visual")
+  mgr:dispose()
+end
+
+-- A failed same-map replacement must not damage the live entry: removal
+-- overrides stage before suspension and commit only with the replacement,
+-- so a malformed snapshot, a bad RNG record, or a population failure all
+-- leave the active actors, their autonomy, and the recorded removals
+-- usable.
+function T.failed_same_map_replacement_keeps_the_live_entry_untouched()
+  local objects = {
+    object({ movementType = "wander_north_south" }),
+    object({ index = 1, objectEventId = 1 }),
+  }
+  local removal = { mapId = 61, objectEventId = 1 }
+  local mgr, eventState = manager(objects, { restoredObjects = { removed = { removal } } })
+  Assert.isNil(mgr:getById("map:61:object:1"), "the recorded removal skips construction")
+  local stale = assert(mgr:getById("map:61:object:0"))
+  local fresh = runtimeMap(objects, 61)
+
+  local malformedOk = pcall(function()
+    mgr:enterMap(fresh, eventState, { removed = { "malformed" } })
+  end)
+  Assert.isFalse(malformedOk, "a malformed removal snapshot fails the replacement")
+  Assert.isTrue(mgr:getById("map:61:object:0") == stale, "a malformed snapshot keeps the active actor")
+  Assert.notNil(mgr.autonomy:state("map:61:object:0"), "a malformed snapshot keeps the active autonomy")
+  Assert.isTrue(mgr.removedOverrides["61:1"] == true, "a malformed snapshot keeps the recorded removal")
+
+  local badRngOk = pcall(function()
+    mgr:enterMap(fresh, eventState, { removed = { removal }, rng = "bogus" })
+  end)
+  Assert.isFalse(badRngOk, "a malformed RNG snapshot fails the replacement")
+  Assert.isTrue(mgr:getById("map:61:object:0") == stale, "a bad RNG record keeps the active actor")
+  Assert.notNil(mgr.autonomy:state("map:61:object:0"), "a bad RNG record keeps the active autonomy")
+  Assert.isTrue(mgr.removedOverrides["61:1"] == true, "a bad RNG record keeps the recorded removal")
+
+  local otherRemoval = { mapId = 61, objectEventId = 0 }
+  local failingObjects = {
+    object({ movementType = "wander_north_south" }),
+    object({ index = 1, objectEventId = 1 }),
+    object({ index = 2, objectEventId = 2, facingDirection = "northwest" }),
+  }
+  local failing = runtimeMap(failingObjects, 61)
+  throwsCode("ACTOR_FACING_INVALID", function()
+    mgr:enterMap(failing, eventState, { removed = { otherRemoval } })
+  end)
+  Assert.isTrue(mgr:getById("map:61:object:0") == stale, "a failed population keeps the active actor")
+  Assert.notNil(mgr.autonomy:state("map:61:object:0"), "a failed population keeps the active autonomy")
+  Assert.isTrue(mgr.removedOverrides["61:1"] == true, "a failed population keeps the recorded removal")
+  Assert.isNil(mgr.removedOverrides["61:0"], "a failed population stages no override")
+
+  mgr:enterMap(runtimeMap(objects, 61), eventState, { removed = { removal } })
+  Assert.isNil(mgr:getById("map:61:object:1"), "the recorded removal survives the failed attempts")
+  Assert.notNil(mgr.autonomy:state("map:61:object:0"), "the replacement attaches its autonomy")
+  mgr:dispose()
+end
+
 function T.a_recomposed_view_of_a_held_neighbor_rebuilds_it_on_admission()
   local mgr, assets, current, neighbor = retainedPair()
   mgr:retainMaps({ current, neighbor })
@@ -4079,6 +4318,155 @@ function T.repositioning_a_source_identified_actor_onto_its_own_cell_is_stable()
     assert(mgr:getAt(61, stableCandidate(32, 3, 1, "1:0", 13))),
     actor,
     "repositioning onto the committed cell must keep the actor claimed"
+  )
+  mgr:dispose()
+end
+
+-- The Day Care's two reserved yard objects: an install replaces any existing
+-- object of the same reserved id, the semantic sprite stays the caller's
+-- following-mon record while the presentation visual is the resolved one, the
+-- reserved objects are never captured as source objects, and an ordinary solid
+-- actor keeps its own capture and occupancy behavior.
+function T.reserved_day_care_objects_replace_without_capturing()
+  local objects = { object({ objectEventId = 0, x = 2, z = 3, eventFlag = 0 }) }
+  local assets = fakeAssets({ [99] = true, [20153] = true, [20154] = true })
+  local mgr = manager(objects, { assets = assets })
+  local descriptor = { visualId = 20153, size = 4, objectParam = 1024 }
+  local first = assert(mgr:installReservedObject({
+    mapId = 61,
+    numericId = 250,
+    sprite = descriptor,
+    visualId = 20153,
+    fieldX = 5,
+    fieldZ = 5,
+    facing = "south",
+    movementType = "look_north_south_east",
+  }))
+  Assert.equal(first, "map:61:object:250")
+  local actor = assert(mgr:getById(first))
+  Assert.equal(actor.spriteId, descriptor, "the semantic sprite is the caller's following-mon record")
+  Assert.equal(actor.visualId, 20153, "the presentation visual is the descriptor's own id")
+  Assert.equal(actor:isSolid(), false, "a yard object never blocks")
+  Assert.deepEqual(actor:getFieldPosition(), { fieldX = 5, fieldZ = 5 })
+  Assert.equal(actor.facing, "south", "source direction 1 is south")
+
+  local replaced = assert(mgr:installReservedObject({
+    mapId = 61,
+    numericId = 250,
+    sprite = descriptor,
+    visualId = 20154,
+    fieldX = 5,
+    fieldZ = 5,
+    facing = "south",
+    movementType = "look_north_south_east",
+  }))
+  Assert.equal(replaced, first, "the replacement keeps the reserved identity")
+  local live = {}
+  for _, entry in ipairs(mgr:actorsOf(61)) do
+    if entry.objectEventId == 250 then
+      live[#live + 1] = entry
+    end
+  end
+  Assert.equal(#live, 1, "repeating the install never duplicates the yard object")
+  Assert.equal(assets:total(), 2, "the replacement released the previous visual exactly once")
+
+  local captured = mgr:captureObjects()
+  for actorId in pairs(captured.actors or {}) do
+    Assert.isTrue(
+      actorId ~= first,
+      "derived yard objects are never captured as source objects"
+    )
+  end
+  Assert.notNil(captured.actors["map:61:object:0"], "an ordinary source actor still captures")
+
+  Assert.equal(mgr:clearReservedObject(250), first)
+  Assert.isNil(mgr:getById(first))
+  Assert.isNil(mgr:clearReservedObject(250), "clearing an absent yard object is a no-op")
+  mgr:dispose()
+end
+
+function T.reserved_day_care_objects_reject_unknown_ids()
+  local objects = { object({ objectEventId = 0, x = 2, z = 3 }) }
+  local mgr = manager(objects)
+  throwsCode("ACTOR_PARTNER_ID_INVALID", function()
+    mgr:installReservedObject({
+      mapId = 61,
+      numericId = 3,
+      sprite = { visualId = 20153 },
+      visualId = 20153,
+      fieldX = 5,
+      fieldZ = 5,
+      facing = "south",
+      movementType = "look_north_south_east",
+    })
+  end)
+  Assert.throws(function()
+    mgr:clearReservedObject(3)
+  end, "an ordinary object id is not a reserved yard object")
+  mgr:dispose()
+end
+
+-- Source object-event defaults written before a map's objects exist
+-- (Field_SetEventDefaultMovement/Field_SetEventDefaultDirection): the write is
+-- staged on the entering map view, applied when the field creates the object,
+-- rejected for an identity that view does not declare, cleared with the entry,
+-- and never persisted.
+function T.staged_object_event_defaults_apply_when_the_entry_creates_the_object()
+  local activeObjects = { object({ objectEventId = 0 }) }
+  local enteringObjects = { object({ objectEventId = 0 }), object({ objectEventId = 1, x = 4, z = 5 }) }
+  local mgr = manager(activeObjects)
+  local entering = runtimeMap(enteringObjects, 62)
+  local eventState = FieldEventState.new()
+
+  mgr:beginEntry(entering)
+  Assert.isTrue(
+    mgr:setEventDefaultMovementType(1, "wander_around"),
+    "the entering map declares the object, so its default movement stages"
+  )
+  Assert.isTrue(mgr:setEventDefaultFacing(1, "east"), "the entering map declares the object, so its facing stages")
+  Assert.isFalse(
+    mgr:setEventDefaultMovementType(5, "wander_around"),
+    "an object the entering map does not declare stages nothing"
+  )
+  Assert.isFalse(mgr:setEventDefaultFacing(5, "east"), "an undeclared object stages no facing")
+
+  mgr:enterMap(entering, eventState, nil)
+  local actor = assert(mgr:getById("map:62:object:1"), "the entry creates the declared object")
+  Assert.equal(actor.movementType, "wander_around", "the created object takes the staged default movement")
+  Assert.equal(mgr:getFacing("map:62:object:1"), "east", "the created object takes the staged default facing")
+  local untouched = assert(mgr:getById("map:62:object:0"))
+  Assert.equal(untouched.movementType, "stationary", "an object without a staged default keeps its source movement")
+  Assert.equal(mgr:getFacing("map:62:object:0"), "south", "an object without a staged default keeps its source facing")
+  Assert.equal(
+    assert(enteringObjects[2]).movementType,
+    "stationary",
+    "the shared generated map record is never mutated"
+  )
+
+  local captured = mgr:captureObjects()
+  Assert.isNil(captured.eventDefaults, "staged defaults never reach the persisted snapshot")
+  Assert.isNil(FieldObjectSave.validate(captured).eventDefaults, "the validated snapshot carries no defaults")
+
+  mgr:leaveMap(62)
+  Assert.isNil(mgr.eventDefaults[entering], "retiring the map entry clears its staged defaults")
+  mgr:dispose()
+end
+
+-- The live-object path stays exactly as it was: a live actor's movement and
+-- facing change at once and stage nothing.
+function T.live_object_writes_stage_no_defaults()
+  local objects = { object({ objectEventId = 0 }) }
+  local mgr = manager(objects)
+  local entering = runtimeMap(objects, 61)
+  mgr:beginEntry(entering)
+  mgr:setMovementType("map:61:object:0", "wander_around")
+  mgr:setFacing("map:61:object:0", "west")
+  local actor = assert(mgr:getById("map:61:object:0"))
+  Assert.equal(actor.movementType, "wander_around", "the live actor takes the movement at once")
+  Assert.equal(mgr:getFacing("map:61:object:0"), "west", "the live actor takes the facing at once")
+  Assert.isNil(
+    mgr.eventDefaults[entering],
+    "a live-object write stages no object-event default"
   )
   mgr:dispose()
 end

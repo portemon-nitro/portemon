@@ -41,6 +41,8 @@ local AudioBank = require("libs.assets.src.audio.AudioBank")
 ---@field _currentMap unknown
 ---@field _fieldMusic integer|nil
 ---@field _musicOverride integer|nil
+---@field _surfMusicSourceOverride integer|nil
+---@field _surfMusicStaged boolean
 ---@field _environment { sequence: integer }|nil
 ---@field _pendingFieldMusicPolicy FieldAudioControllerPendingMusicPolicy|nil
 ---@field _eventState unknown
@@ -50,6 +52,8 @@ local AudioBank = require("libs.assets.src.audio.AudioBank")
 ---@field _prewarmMemoOrder string[]
 ---@field isEffectPlaying fun(self: FieldAudioController, idOrSymbol: integer|string): boolean
 ---@field isEffectWaitComplete fun(self: FieldAudioController, idOrSymbol: integer|string): boolean
+---@field beginSurfMusic fun(self: FieldAudioController)
+---@field cancelSurfMusic fun(self: FieldAudioController)
 local FieldAudioController = {}
 FieldAudioController.__index = FieldAudioController
 
@@ -87,6 +91,8 @@ function FieldAudioController.new(opts)
     _currentMap = nil,
     _fieldMusic = nil,
     _musicOverride = nil,
+    _surfMusicSourceOverride = nil,
+    _surfMusicStaged = false,
     _environment = nil,
     _pendingFieldMusicPolicy = nil,
     _policySuspendedBy = nil,
@@ -188,9 +194,11 @@ end
 
 -- Loads a prepared map's selected music metadata without changing playback state.
 -- It also publishes one prediction round for the map's reachable audio banks
--- (day/night alternates, flag and traversal overrides, soundplates): the
--- epoch owns soft background demand only, and the sounding music, radio,
--- fades, and cries keep their hard references regardless of the round.
+-- (day/night alternates, flag and traversal overrides, soundplates): the epoch
+-- owns soft background demand only, so a member whose bytes still live on disk
+-- enqueues through the shared preparation queue instead of blocking the frame
+-- that prepared the map. The sounding music, radio, fades, and cries keep their
+-- hard references regardless of the round.
 ---@param runtimeMap FieldAudioController.RuntimeMap
 function FieldAudioController:prewarmMapMusic(runtimeMap)
   local reference = self:mapHeaderMusic(assert(runtimeMap.fieldData))
@@ -199,7 +207,7 @@ function FieldAudioController:prewarmMapMusic(runtimeMap)
   end
   local sequence = self._provider:sequence(reference)
   self._provider:bank(sequence.bankId)
-  self:_warmPredictedBanks(assert(runtimeMap.fieldData))
+  self:_prefetchPredictedBanks(assert(runtimeMap.fieldData))
 end
 
 -- The current prediction round: a monotonically increasing soft-demand
@@ -252,43 +260,57 @@ function FieldAudioController:bankSampleKeys(bankId)
   return keys
 end
 
--- Warms an explicit bank set through the provider without touching
--- playback: the driver's current-first/near-second admission path.
+-- Enrolls an explicit bank set through the provider's background source
+-- path without touching playback or waiting for materialization.
 ---@param bankIds integer[]
-function FieldAudioController:prewarmAudioBanks(bankIds)
-  if type(self._provider.prewarmBank) ~= "function" then
+function FieldAudioController:prewarmAudioBanksBackground(bankIds)
+  if type(self._provider.prewarmBankBackground) ~= "function" then
     return
   end
   for _, bankId in ipairs(bankIds) do
-    self._provider:prewarmBank(bankId)
+    self._provider:prewarmBankBackground(bankId)
   end
 end
 
 -- Adopts already-ready background sample payloads without blocking.
 ---@return integer adopted count
 function FieldAudioController:drainBackgroundSamples()
-  if type(self._provider.drainReadySamples) ~= "function" then
-    return 0
-  end
   return self._provider:drainReadySamples()
-end
-
--- Trims idle samples oldest-first, shielding the keep set and every live
--- voice. Reports the evicted count; adverse budget overflow stays visible
--- in the provider census instead of cutting audio.
----@param keepKeys string[]|nil current-first protection priority
----@return integer
-function FieldAudioController:trimIdleSamples(keepKeys)
-  return self._provider:trim(keepKeys)
 end
 
 -- Drops background sample interest outside the current predicted set.
 ---@param predictedSet table<string, boolean>
 function FieldAudioController:cancelUnpredictedSamples(predictedSet)
-  if type(self._provider.cancelUnpredicted) ~= "function" then
-    return
-  end
   self._provider:cancelUnpredicted(predictedSet)
+end
+
+-- Stages one battle bank's required selected sample sources without
+-- voicing: true once every closure sample is base resident or retained,
+-- false while any selected read is unsettled, nil plus a terminal cause
+-- on failure. The retained holds survive the admission boundary so
+-- eviction cannot reintroduce a synchronous disk wait at first use.
+-- Providers without the required-source contract stay ready, preserving
+-- the derived-bank-only behavior.
+---@param bankId integer
+---@return boolean? ready true when every required source is held, false while pending, nil on failure
+---@return string? terminal failure naming the bank and sample key, nil otherwise
+function FieldAudioController:requireBattleBankSources(bankId)
+  local provider = self._provider
+  if type(provider.requireBankSources) ~= "function" then
+    return true
+  end
+  return provider:requireBankSources(bankId)
+end
+
+-- Returns every retained required hold of one battle bank exactly once.
+---@param bankId integer
+---@return integer released hold count
+function FieldAudioController:releaseBattleBankSources(bankId)
+  local provider = self._provider
+  if type(provider.releaseBankSources) ~= "function" then
+    return 0
+  end
+  return provider:releaseBankSources(bankId)
 end
 
 -- The reachable audio bank ids of the current prediction round, in stable
@@ -430,23 +452,6 @@ function FieldAudioController:_memoizedPredictedBankIds(fieldData)
   return bankIds
 end
 
--- Publishes one prediction round for a field record and warms its banks
--- through the provider without touching playback. Providers without a bank
--- prewarm keep the metadata-only behavior, so headless policy composition
--- never decodes a sample.
----@param fieldData table<string, unknown>
-function FieldAudioController:_warmPredictedBanks(fieldData)
-  if type(self._provider.prewarmBank) ~= "function" then
-    return
-  end
-  local bankIds = self:_memoizedPredictedBankIds(fieldData)
-  self._predictionEpoch = self._predictionEpoch + 1
-  self._predictedBankIds = bankIds
-  for _, bankId in ipairs(bankIds) do
-    self._provider:prewarmBank(bankId)
-  end
-end
-
 -- Publishes one prediction round for a field record as background interest
 -- only: missing samples enqueue through the shared queue and nothing
 -- decodes synchronously, so map entry, zone transitions, and overrides
@@ -468,8 +473,9 @@ end
 -- The traversal music the live avatar mode selects on the current map: the
 -- first generated traversal rule for that mode whose suppressing flag is
 -- clear. Nil without a traversal owner, a map, or a matching rule.
+---@param modeOverride string? traversal mode to resolve instead of the live avatar mode
 ---@return integer|nil
-function FieldAudioController:_traversalMusic()
+function FieldAudioController:_traversalMusic(modeOverride)
   local traversal = self._traversal
   if traversal == nil or self._currentMap == nil then
     return nil
@@ -478,7 +484,7 @@ function FieldAudioController:_traversalMusic()
   if music == nil or music.traversalOverrides == nil then
     return nil
   end
-  local mode = traversal()
+  local mode = modeOverride or traversal()
   for _, rule in ipairs(music.traversalOverrides) do
     if rule.traversal == mode and not (rule.unlessFlagId ~= nil and self._eventState:isFlagSet(rule.unlessFlagId)) then
       return self._provider:sequence(rule.sequence).id
@@ -494,14 +500,47 @@ end
 function FieldAudioController:syncTraversalMusic()
   assert(self._traversal ~= nil, "traversal music follows an avatar traversal owner")
   local traversalMusic = self:_traversalMusic()
+  if self._policySuspendedBy ~= nil or self._sound:currentRadioSequence() ~= nil then
+    return
+  end
   if traversalMusic ~= nil then
     self._musicOverride = nil
   end
   local target = self:effectiveMusic()
-  if target == nil or self._policySuspendedBy ~= nil or self._sound:currentRadioSequence() ~= nil then
+  if target == nil then
     return
   end
   self._sound:queueMusicReplacement(target, traversalMusic ~= nil and 1 or 4)
+end
+
+-- Task_Surf starts its traversal music before the mount and follower prelude;
+-- the avatar remains in its current state until the hop is ready.
+function FieldAudioController:beginSurfMusic()
+  local traversalMusic = self:_traversalMusic("surfing")
+  if traversalMusic == nil or self._policySuspendedBy ~= nil or self._sound:currentRadioSequence() ~= nil then
+    return
+  end
+  assert(not self._surfMusicStaged, "Surf music staging cannot overlap")
+  self._surfMusicSourceOverride = self._musicOverride
+  self._surfMusicStaged = true
+  self._musicOverride = nil
+  self._sound:queueMusicReplacement(traversalMusic, 1)
+end
+
+function FieldAudioController:commitSurfMusic()
+  self._surfMusicSourceOverride = nil
+  self._surfMusicStaged = false
+end
+
+-- Restore the current field/radio policy when the staged Surf task aborts.
+function FieldAudioController:cancelSurfMusic()
+  if not self._surfMusicStaged then
+    return
+  end
+  self._musicOverride = self._surfMusicSourceOverride
+  self._surfMusicSourceOverride = nil
+  self._surfMusicStaged = false
+  self:syncTraversalMusic()
 end
 
 -- Returns the effective field music: traversal music > persisted override >
@@ -880,6 +919,24 @@ function FieldAudioController:updateSoundFrame()
   end
 end
 
+-- The source footstep volume (Sound_ApplyFootstepVariation; the variation
+-- state is never advanced, so its first row always applies).
+local FOOTSTEP_VOLUME = 42
+
+-- A player footstep (PlayerAvatar_PlayFootstepSound): PlaySEWithFieldBank
+-- borrows the current field music's bank, PlaySE uses the sequence's own.
+---@param sequence string
+---@param fieldBank boolean
+function FieldAudioController:playFootstep(sequence, fieldBank)
+  if fieldBank then
+    assert(self._fieldMusic ~= nil, "a field-bank footstep requires base field music")
+    local fieldBgm = self._provider:sequence(self._fieldMusic)
+    self._sound:playWithBankOverride(sequence, fieldBgm.bankId, FOOTSTEP_VOLUME)
+  else
+    self._sound:play(sequence, FOOTSTEP_VOLUME)
+  end
+end
+
 -- Script facade delegation to GameSound
 
 ---@param idOrSymbol integer|string effect sequence reference under staging
@@ -959,6 +1016,11 @@ end
 function FieldAudioController:temporaryMusic(idOrSymbol)
   self._pendingFieldMusicPolicy = nil
   self._sound:temporaryMusic(idOrSymbol)
+end
+
+function FieldAudioController:pauseMusicAndPlay(idOrSymbol)
+  self._pendingFieldMusicPolicy = nil
+  self._sound:pauseMusicAndPlay(idOrSymbol)
 end
 
 ---@param species integer numeric species identity behind the cry voice

@@ -5,7 +5,8 @@ local Assert = require("tests.support.Assert")
 local BattlePresentationCache = require("libs.assets.src.battle.BattlePresentationCache")
 local BattleEncounterSelector = require("libs.hgss.src.transition.BattleEncounterSelector")
 local BattleDataCache = require("libs.assets.src.battle.BattleDataCache")
-local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
+local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local FinalizedGameFixture = require("tests.support.FinalizedGameFixture")
 local FieldState = require("game.hgss.src.field.FieldState")
 local LocalClock = require("game.src.LocalClock")
@@ -35,7 +36,7 @@ local function readyVersion()
 end
 
 local function freshGame(versionId, location)
-  local cacheFs = CacheFs.forVersion(versionId)
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
   local catalog = MonBucket.openCatalogs(versionId)
   local fontDef = FieldFontLoader.load(cacheFs)
   local monService = HgssMonService.new({
@@ -101,9 +102,14 @@ local function assertPresentedRoute(scope, versionId, cacheFs, case)
     )
     return true
   end
+  -- The presented runtime borrows the selected epoch's CPU owners for the
+  -- boot; the scope releases them after the state disposes.
+  local assetRuntime = SelectedAssetRuntimeFixture.new(cacheFs, scope)
   local state = FieldState.new(freshGame(versionId, case.location), {
     splRandomState = { state = 0 },
     derivedAssets = derivedAssets,
+    cacheFs = cacheFs,
+    assetRuntime = assetRuntime,
     localClock = LocalClock.new(function()
       return { year = 2000, month = 1, day = 1, hour = 12, minute = 0, second = 0 }
     end),
@@ -184,11 +190,25 @@ local function assertPresentedRoute(scope, versionId, cacheFs, case)
   end
   Assert.isTrue(changedFrames >= 2, case.name .. " changes native pixels across source ticks")
   Assert.isNil(runtime.battleCoordinator:activeBattle(), case.name .. " remains before battle intro")
+  -- Run the route to completion before scope teardown: tearing down
+  -- mid-transition leaves live transition voices holding decoded sample
+  -- leases on whatever tick teardown lands on, which makes the teardown
+  -- census timing-dependent. The non-render leg above already settles
+  -- the same way; the frame assertions all ran before this drain.
+  for _ = 1, case.sampleTicks do
+    state:update(1 / 60)
+    local status = state.battleEnvelope:transitionStatus()
+    if status == nil or status.phase ~= "running" then
+      Assert.equal(status and status.phase, "complete", case.name .. " runs its source route to completion")
+      return
+    end
+  end
+  error(case.name .. " did not complete its source route within the sampled ticks", 0)
 end
 
 function T.field_transition_composes_selected_native_frames_before_battle_intro(scope)
   local versionId = readyVersion()
-  local cacheFs = CacheFs.forVersion(versionId)
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
   local romFs, romSource = RomSourcePath.openReader(versionId)
   assert(romFs, tostring(romSource))
   local okFacts, facts = pcall(NavigationFacts.discover, cacheFs, romFs)
@@ -276,6 +296,15 @@ suite.metadata.derivedAssets = {
   "mon-portrait-page:0",
   "audio-bank:702",
   "audio-bank:709",
+  -- The launch voices the battle effect bank and the CHIKORITA lead's cry.
+  "audio-bank:751",
+  "audio-bank:152",
+  -- The Route 29 trainer opener (Wade's CATERPIE) voices its send-out cry
+  -- from its species bank: admission pre-seeds every foe-side opener.
+  "audio-bank:10",
+  -- The encounter music the field starts on its transition tick: the wild
+  -- and ordinary-trainer battle tracks live in their own source bank.
+  "audio-bank:720",
   "audio-bank:728",
 }
 

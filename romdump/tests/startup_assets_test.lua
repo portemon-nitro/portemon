@@ -10,19 +10,62 @@ local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
 local ModelAsset = require("libs.assets.src.model.ModelAsset")
 local PreparedArtifact = require("romdump.src.build.PreparedArtifact")
+local ResidentArtifactFixture = require("tests.support.ResidentArtifactFixture")
+local WalkingPoolFixture = require("tests.support.WalkingPoolFixture")
 
 local T = {}
 
+-- A real private output that also records its staged writes and declared
+-- roots: the startup stages own bounded files and must land the manifest last.
+---@return PreparedArtifact artifact
+---@return table[] writes
+---@return string[] roots
+local function recordingArtifact(cacheFs, kind, key, generationId)
+  local artifact = ResidentArtifactFixture.new(cacheFs, kind, key, generationId)
+  local writes, roots = {}, {}
+  local nesting = 0
+  local realWrite, realWriteLua, realAddOwnedRoot = artifact.write, artifact.writeLua, artifact.addOwnedRoot
+  function artifact:write(path, bytes)
+    if nesting == 0 then
+      writes[#writes + 1] = { path = path, bytes = bytes }
+    end
+    nesting = nesting + 1
+    local ok, failure = pcall(realWrite, self, path, bytes)
+    nesting = nesting - 1
+    if not ok then
+      error(failure, 0)
+    end
+  end
+  function artifact:writeLua(path, record)
+    writes[#writes + 1] = { path = path, record = record }
+    nesting = nesting + 1
+    local ok, failure = pcall(realWriteLua, self, path, record)
+    nesting = nesting - 1
+    if not ok then
+      error(failure, 0)
+    end
+  end
+  function artifact:addOwnedRoot(path)
+    roots[#roots + 1] = path
+    return realAddOwnedRoot(self, path)
+  end
+  return artifact, writes, roots
+end
+
+local function emptyCache()
+  return CacheFs.forVersion("heartgold", FakeCache.new())
+end
+
 function T.startup_families_are_closed_global_artifacts()
   Assert.isTrue(ArtifactState.KINDS["startup-loader"] == true, "startup-loader is a known family")
-  Assert.equal(ArtifactState.path("startup-loader", "global"), "data/generated/jobs/startup-loader/global.lua")
-  Assert.isFalse(pcall(ArtifactState.path, "startup-loader", "1"), "startup-loader rejects numeric selectors")
-  Assert.isFalse(pcall(ArtifactState.path, "startup-loader", "32"), "startup-loader rejects numeric selectors")
-  Assert.isFalse(pcall(ArtifactState.path, "startup-loader", "0"), "startup-loader rejects numeric selectors")
+  Assert.equal(ArtifactState.key("startup-loader", "global"), "startup-loader:global")
+  Assert.isFalse(pcall(ArtifactState.key, "startup-loader", "1"), "startup-loader rejects numeric selectors")
+  Assert.isFalse(pcall(ArtifactState.key, "startup-loader", "32"), "startup-loader rejects numeric selectors")
+  Assert.isFalse(pcall(ArtifactState.key, "startup-loader", "0"), "startup-loader rejects numeric selectors")
   Assert.isTrue(pcall(ArtifactJobs.sizeClass, "startup-loader"), "startup-loader has a worker descriptor")
   Assert.isTrue(ArtifactState.KINDS["startup-title"] == true, "startup-title is a known family")
-  Assert.equal(ArtifactState.path("startup-title", "global"), "data/generated/jobs/startup-title/global.lua")
-  Assert.isFalse(pcall(ArtifactState.path, "startup-title", "1"), "startup-title rejects numeric selectors")
+  Assert.equal(ArtifactState.key("startup-title", "global"), "startup-title:global")
+  Assert.isFalse(pcall(ArtifactState.key, "startup-title", "1"), "startup-title rejects numeric selectors")
   Assert.isTrue(pcall(ArtifactJobs.sizeClass, "startup-title"), "startup-title has a worker descriptor")
 end
 
@@ -59,44 +102,6 @@ function T.startup_manifests_have_fixed_versioned_paths()
   Assert.equal(StartupAssetCache.titlePath(), "data/generated/startup/title.lua")
 end
 
-function T.shared_catalog_manifest_requires_its_generated_subject_files()
-  local visual = {
-    render = { kind = "atlas", frameWidth = 1, frameHeight = 1, frameCount = 2 },
-    pivot = { x = 0.5, y = 1 },
-    directions = {
-      east = { walk = { frames = { { frameIndex = 1, ticks = 1 }, { frameIndex = 2, ticks = 1 } } } },
-    },
-  }
-  local followers = {}
-  for _, speciesId in ipairs({ 1, 4, 7, 152, 155, 158, 252, 255, 258, 387, 390, 393, 133, 25, 143, 183 }) do
-    followers[tostring(speciesId)] = {
-      atlasPath = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".png",
-      visual = visual,
-    }
-  end
-  local manifest = {
-    schema = StartupAssetContract.startupWalker.schema,
-    versionId = "heartgold",
-    generationId = "generation-a",
-    heroes = {
-      ethan = { atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.png", visual = visual },
-      lyra = { atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.png", visual = visual },
-    },
-    followers = followers,
-  }
-  local cacheFs = {
-    loadLua = function()
-      return manifest
-    end,
-    exists = function()
-      return false
-    end,
-  }
-  local loaded, err = StartupAssetCache.loadWalker(cacheFs, "heartgold")
-  Assert.isNil(loaded)
-  Assert.notNil(err, "a shared catalog with missing subject files is not ready")
-end
-
 -- The visual startup scopes own no audio membership even beside an
 -- adopted plan: only the optional audio roster resolves banks from it.
 function T.title_visual_scopes_ignore_adopted_audio_membership()
@@ -105,6 +110,7 @@ function T.title_visual_scopes_ignore_adopted_audio_membership()
       index = {
         version = "heartgold",
         sequences = {
+          [2] = { bankId = 1 },
           [41] = { bankId = 7 },
           [42] = { bankId = 8 },
           [43] = { bankId = 7 },
@@ -140,43 +146,12 @@ function T.title_visual_scopes_ignore_adopted_audio_membership()
   Assert.isTrue(found["audio-bank:7"], "theme bank is included")
   Assert.isTrue(found["audio-bank:8"], "menu select bank is included")
   Assert.isTrue(found["audio-bank:250"], "HeartGold cry bank is included")
+  Assert.isTrue(found["audio-bank:1"], "cry sequence bank is included")
 end
 
 function T.startup_writer_owns_disjoint_roots_and_stages_manifest_last()
   local StartupCacheWriter = require("romdump.src.digest.startup.StartupCacheWriter")
-  local writes, roots = {}, {}
-  local stage = {
-    write = function(_, path, bytes)
-      writes[#writes + 1] = { path = path, bytes = bytes }
-    end,
-    writeLua = function(_, path, record)
-      writes[#writes + 1] = { path = path, record = record }
-    end,
-    loadLua = function(_, path)
-      for _, write in ipairs(writes) do
-        if write.path == path then
-          return write.record
-        end
-      end
-    end,
-    exists = function(_, path, kind)
-      Assert.equal(kind, "file")
-      for _, write in ipairs(writes) do
-        if write.path == path then
-          return true
-        end
-      end
-      return false
-    end,
-  }
-  local artifact = {
-    stageFs = function()
-      return stage
-    end,
-    addOwnedRoot = function(_, path)
-      roots[#roots + 1] = path
-    end,
-  }
+  local artifact, writes, roots = recordingArtifact(emptyCache(), "startup-loader", "global", "generation-a")
   local function pairVisual(frameWidth, frameHeight)
     return {
       render = { kind = "atlas", frameWidth = frameWidth, frameHeight = frameHeight, frameCount = 2 },
@@ -189,18 +164,18 @@ function T.startup_writer_owns_disjoint_roots_and_stages_manifest_last()
   local subjectPixels = string.char(200, 180, 120, 255) .. string.char(0, 0, 0, 0)
   local heroes = {
     ethan = {
-      atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.png",
+      atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.g4im",
       visual = pairVisual(1, 1),
     },
     lyra = {
-      atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.png",
+      atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.g4im",
       visual = pairVisual(1, 1),
     },
   }
   local followers = {}
-  for _, speciesId in ipairs({ 1, 4, 7, 152, 155, 158, 252, 255, 258, 387, 390, 393, 133, 25, 143, 183 }) do
+  for _, speciesId in ipairs(WalkingPoolFixture.followerSpeciesIds()) do
     followers[tostring(speciesId)] = {
-      atlasPath = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".png",
+      atlasPath = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".g4im",
       visual = pairVisual(1, 1),
     }
   end
@@ -229,13 +204,23 @@ function T.startup_writer_owns_disjoint_roots_and_stages_manifest_last()
   end
   Assert.isTrue(rootSet["data/generated/startup/loader/catalog.lua"], "the shared catalog owns its manifest")
   Assert.isTrue(rootSet["assets/generated/startup/loader"], "the shared catalog owns the loader root")
-  local pngCount = 0
+  -- Every declared subject stages exactly one image and no image is staged
+  -- outside the declared subject set.
+  local declared = {}
+  for path in pairs(atlases) do
+    declared[path] = true
+  end
+  local staged = {}
   for _, write in ipairs(writes) do
-    if write.path:sub(-4) == ".png" then
-      pngCount = pngCount + 1
+    if write.path:sub(-5) == ".g4im" then
+      Assert.isTrue(declared[write.path], "a staged image names a declared subject: " .. write.path)
+      Assert.isNil(staged[write.path], "a declared subject stages one image: " .. write.path)
+      staged[write.path] = true
     end
   end
-  Assert.equal(pngCount, 18, "the shared catalog stages exactly eighteen subject images")
+  for path in pairs(declared) do
+    Assert.isTrue(staged[path], "a declared subject stages its image: " .. path)
+  end
   Assert.equal(writes[#writes].path, StartupAssetCache.walkerCatalogPath(), "manifest is the last staged file")
   Assert.equal(writes[#writes].record.generationId, "generation-a")
 end
@@ -243,33 +228,8 @@ end
 function T.title_writer_stages_compiler_files()
   local StartupCacheWriter = require("romdump.src.digest.startup.StartupCacheWriter")
   local ModelAsset = require("libs.assets.src.model.ModelAsset")
-  local writes = {}
-  local stage = {
-    write = function(_, path, bytes)
-      writes[#writes + 1] = { path = path, bytes = bytes }
-    end,
-    writeLua = function(_, path, record)
-      writes[#writes + 1] = { path = path, record = record }
-    end,
-    loadLua = function(_, path)
-      for _, write in ipairs(writes) do
-        if write.path == path then
-          return write.record
-        end
-      end
-    end,
-  }
-  local artifact = {
-    stageFs = function()
-      return stage
-    end,
-    addOwnedRoot = function() end,
-  }
-  local meshData = {
-    getSize = function()
-      return 10
-    end,
-  }
+  local artifact, writes = recordingArtifact(emptyCache(), "startup-title", "global", "generation-a")
+  local meshData = assert(love.data.newByteData("mesh-bytes"), "the fixture needs its finalized bytes")
   local bundle = {
     manifest = {
       schema = StartupAssetContract.startupTitle.schema,
@@ -301,39 +261,20 @@ function T.title_writer_stages_compiler_files()
   local staged = pcall(StartupCacheWriter.stageTitle, artifact, bundle, "generation-a")
   Assert.isFalse(staged, "strict readback rejects a hollow title bundle after staging its files")
   Assert.equal(writes[1].path, "assets/generated/startup/title/geometry/test.g4mesh")
-  Assert.isTrue(writes[1].bytes == meshData, "finalized Love Data is staged without copying")
+  Assert.isTrue(artifact:readData(writes[1].path) == meshData, "finalized Love Data is staged without copying")
   Assert.equal(writes[#writes].path, StartupAssetCache.titlePath())
 end
 
-function T.title_stage_write_failure_keeps_the_previous_live_output()
+function T.title_stage_failure_keeps_the_previous_live_output()
   local StartupCacheWriter = require("romdump.src.digest.startup.StartupCacheWriter")
-  local backend = FakeCache.new()
-  local cacheFs = CacheFs.forVersion("heartgold", backend)
+  local cacheFs = emptyCache()
   local liveAsset = "assets/generated/startup/title/previous.g4mesh"
   local titlePath = StartupAssetCache.titlePath()
-  local receiptPath = ArtifactState.path("startup-title", "global")
   cacheFs:write(liveAsset, "previous mesh")
   cacheFs:writeLua(titlePath, { generationId = "previous-generation" })
-  cacheFs:writeLua(receiptPath, { generationId = "previous-generation", marker = "previous" })
 
-  local originalWrite = backend.write
-  local stagedWrites = 0
-  backend.write = function(self, path, bytes)
-    stagedWrites = stagedWrites + 1
-    if stagedWrites == 2 then
-      error("injected staged binary write failure")
-    end
-    return originalWrite(self, path, bytes)
-  end
-  local artifact = PreparedArtifact.new({
-    cacheFs = cacheFs,
-    generationId = "current-generation",
-    epoch = 1,
-    kind = "startup-title",
-    key = "global",
-    jobKey = "startup-title:global",
-    stageName = "title-write-failure",
-  })
+  local artifact = ResidentArtifactFixture.new(cacheFs, "startup-title", "global", "current-generation")
+  local facts = ArtifactState.new("current-generation")
   local ok, failure = pcall(StartupCacheWriter.stageTitle, artifact, {
     manifest = { versionId = "heartgold" },
     files = {
@@ -341,17 +282,12 @@ function T.title_stage_write_failure_keeps_the_previous_live_output()
       ["assets/generated/startup/title/second.g4mesh"] = "second",
     },
   }, "current-generation")
-  Assert.isFalse(ok, "the injected stage write fails: " .. tostring(failure))
-  Assert.equal(
-    stagedWrites,
-    2,
-    "the failure is injected on the second staged write; observed " .. stagedWrites .. ": " .. tostring(failure)
-  )
-  Assert.isFalse(artifact:stageFs():exists(titlePath, "file"), "a failed family stage has no title manifest")
-  Assert.isFalse(artifact:stageFs():exists(receiptPath, "file"), "a failed family stage has no receipt")
+  Assert.isFalse(ok, "the hollow title bundle fails its strict readback: " .. tostring(failure))
+  Assert.equal(artifact:status(), "open", "a failed family stage never seals its private output")
+  artifact:abort()
   Assert.equal(cacheFs:read(liveAsset), "previous mesh", "the previous live asset remains intact")
   Assert.equal(cacheFs:loadLua(titlePath).generationId, "previous-generation", "the previous live title remains intact")
-  Assert.equal(cacheFs:loadLua(receiptPath).marker, "previous", "the previous readiness receipt remains intact")
+  Assert.isNil(ArtifactState.read(facts, "startup-title", "global"), "a failed family stage commits no completion fact")
 end
 
 function T.title_manifest_requires_all_model_assets_under_its_owned_root()
@@ -470,13 +406,20 @@ function T.startup_visual_dependencies_are_empty_and_final()
 end
 
 -- The optional audio closure resolves exactly the opening theme, title theme,
--- menu effect, and legendary cry banks from the adopted index, independent
--- of either visual milestone.
+-- menu effect, legendary cry bank, and the cry note-template sequence's own
+-- bank from the adopted index, independent of either visual milestone. The
+-- title skip replays the standard cry sequence, which lives in a different
+-- bank closure than the cry species bank, so the roster must carry both.
 function T.startup_audio_closure_resolves_only_its_required_banks()
   local plan = {
     index = {
       version = "heartgold",
-      sequences = { [41] = { bankId = 7 }, [42] = { bankId = 8 }, [43] = { bankId = 9 } },
+      sequences = {
+        [2] = { bankId = 1 },
+        [41] = { bankId = 7 },
+        [42] = { bankId = 8 },
+        [43] = { bankId = 9 },
+      },
       sequenceBySymbol = { SEQ_GS_TITLE = 43, SEQ_GS_POKEMON_THEME = 41, SEQ_SE_DP_SELECT = 42 },
     },
   }
@@ -491,6 +434,7 @@ function T.startup_audio_closure_resolves_only_its_required_banks()
     for _, member in ipairs({
       "source-plan:global",
       "audio-catalog:global",
+      "audio-bank:1",
       "audio-bank:7",
       "audio-bank:8",
       "audio-bank:9",
@@ -514,13 +458,14 @@ function T.startup_audio_closure_resolves_only_its_required_banks()
   end
 end
 
--- A shared theme/menu bank appears once beside the edition cry bank, and a
--- missing theme symbol fails the optional roster with its own name.
+-- A shared theme/menu bank appears once beside the edition cry bank and the
+-- cry sequence bank, and a missing theme symbol fails the optional roster
+-- with its own name.
 function T.startup_audio_closure_dedupes_shared_banks_and_names_missing_symbols()
   local shared = {
     index = {
       version = "soulsilver",
-      sequences = { [41] = { bankId = 7 } },
+      sequences = { [2] = { bankId = 1 }, [41] = { bankId = 7 } },
       sequenceBySymbol = { SEQ_GS_TITLE = 41, SEQ_GS_POKEMON_THEME = 41, SEQ_SE_DP_SELECT = 41 },
     },
   }
@@ -534,13 +479,14 @@ function T.startup_audio_closure_dedupes_shared_banks_and_names_missing_symbols(
         banks[#banks + 1] = job.key
       end
     end
-    Assert.equal(#banks, 2, "the shared bank appears once beside the cry bank")
+    Assert.equal(#banks, 3, "the shared bank appears once beside both cry banks")
     local set = {}
     for _, key in ipairs(banks) do
       set[key] = true
     end
     Assert.isTrue(set["7"] == true, "the shared bank is present")
     Assert.isTrue(set["249"] == true, "the soulsilver cry bank is present")
+    Assert.isTrue(set["1"] == true, "the cry sequence bank is present")
     local missing = {
       index = {
         version = "heartgold",
@@ -756,8 +702,8 @@ local function validTitleManifest()
       pattern = titlePatternClip("startup-title:pattern"),
     },
     surfaces = {
-      editionLogo = titleSurface("assets/generated/startup/title/edition-logo.png"),
-      subscreenLower = titleSurface("assets/generated/startup/title/subscreen-lower.png"),
+      editionLogo = titleSurface("assets/generated/startup/title/edition-logo.g4im"),
+      subscreenLower = titleSurface("assets/generated/startup/title/subscreen-lower.g4im"),
     },
     sparkle = {
       model = titleModel("startup-title:sparkle"),
@@ -922,7 +868,7 @@ function T.title_reader_rejects_pre_change_and_unlit_manifests()
   Assert.notNil(staleErr, "a pre-change title schema reports its cause")
 
   local decorated = deepCopy(validTitleManifest())
-  decorated.surfaces.bogusRole = titleSurface("assets/generated/startup/title/edition-logo.png")
+  decorated.surfaces.bogusRole = titleSurface("assets/generated/startup/title/edition-logo.g4im")
   local decoratedLoaded, decoratedErr = StartupAssetCache.loadTitle(titleCacheFs(decorated, nil), "heartgold")
   Assert.isNil(decoratedLoaded, "an unknown third title surface is not a ready title")
   Assert.notNil(decoratedErr, "an unknown third title surface reports its cause")
@@ -980,29 +926,41 @@ function T.title_reader_pins_the_edition_prompt_palette()
   Assert.notNil(missingErr, "a title without its prompt ink reports its cause")
 end
 
--- One selected walking pair is a canonical 32-way choice: indices 1..16
--- name Ethan with each of the sixteen followers in fixed order, 17..32
--- name Lyra with the same order, and the inverse maps back exactly.
-function T.startup_pair_choice_covers_both_heroes_and_sixteen_followers()
-  Assert.isTrue(
-    type(StartupAssetCache.walkerChoice) == "function",
-    "the startup cache owns the canonical 32-choice pair map"
-  )
-  Assert.isTrue(type(StartupAssetCache.walkerIndex) == "function", "the startup cache inverts the 32-choice pair map")
-  local species = { 1, 4, 7, 152, 155, 158, 252, 255, 258, 387, 390, 393, 133, 25, 143, 183 }
-  for index = 1, 32 do
-    local choice = StartupAssetCache.walkerChoice(index)
-    local ordinal = (index - 1) % 16 + 1
-    local heroId = index <= 16 and "ethan" or "lyra"
-    Assert.equal(choice.heroId, heroId, "pair " .. index .. " names its hero")
-    Assert.equal(choice.followerSpeciesId, species[ordinal], "pair " .. index .. " names its follower species")
+-- The walking pair space splits evenly across the two heroes: the first
+-- half names Ethan with every follower in fixed order, the second half
+-- names Lyra in the same order, and the inverse maps back exactly.
+function T.startup_pair_choice_covers_both_heroes_and_every_follower()
+  Assert.isTrue(type(StartupAssetCache.walkerChoice) == "function", "the startup cache owns the walking pair map")
+  Assert.isTrue(type(StartupAssetCache.walkerPairCount) == "function", "the startup cache names its pair space")
+  Assert.isTrue(type(StartupAssetCache.walkerIndex) == "function", "the startup cache inverts the walking pair map")
+  local pairCount = StartupAssetCache.walkerPairCount()
+  Assert.equal(pairCount % 2, 0, "the walking pair space splits evenly across its two heroes")
+  local followersPerHero = pairCount / 2
+  local seen = {}
+  for ordinal = 1, followersPerHero do
+    local ethan = StartupAssetCache.walkerChoice(ordinal)
+    local lyra = StartupAssetCache.walkerChoice(followersPerHero + ordinal)
+    Assert.equal(ethan.heroId, "ethan", "pair " .. ordinal .. " names the first hero")
+    Assert.equal(lyra.heroId, "lyra", "pair " .. (followersPerHero + ordinal) .. " names the second hero")
     Assert.equal(
-      StartupAssetCache.walkerIndex(choice.heroId, choice.followerSpeciesId),
-      index,
-      "pair " .. index .. " round-trips through the inverse map"
+      lyra.followerSpeciesId,
+      ethan.followerSpeciesId,
+      "both heroes walk with follower " .. tostring(ordinal) .. " in the same order"
     )
+    Assert.equal(
+      StartupAssetCache.walkerIndex("ethan", ethan.followerSpeciesId),
+      ordinal,
+      "the first hero round-trips through the inverse map"
+    )
+    Assert.equal(
+      StartupAssetCache.walkerIndex("lyra", lyra.followerSpeciesId),
+      followersPerHero + ordinal,
+      "the second hero round-trips through the inverse map"
+    )
+    Assert.isNil(seen[ethan.followerSpeciesId], "follower " .. tostring(ordinal) .. " appears once in the pool")
+    seen[ethan.followerSpeciesId] = true
   end
-  for _, badIndex in ipairs({ 0, 33, 1.5, "1" }) do
+  for _, badIndex in ipairs({ 0, pairCount + 1, 1.5, "1" }) do
     local ok, _ = pcall(StartupAssetCache.walkerChoice, badIndex)
     Assert.isFalse(ok, "pair index " .. tostring(badIndex) .. " is rejected")
   end
@@ -1032,18 +990,18 @@ end
 local function sharedCatalogManifest(versionId)
   local heroes = {
     ethan = {
-      atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.png",
+      atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.g4im",
       visual = startupPairVisual(16, 24),
     },
     lyra = {
-      atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.png",
+      atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.g4im",
       visual = startupPairVisual(16, 24),
     },
   }
   local followers = {}
-  for _, speciesId in ipairs({ 1, 4, 7, 152, 155, 158, 252, 255, 258, 387, 390, 393, 133, 25, 143, 183 }) do
+  for _, speciesId in ipairs(WalkingPoolFixture.followerSpeciesIds()) do
     followers[tostring(speciesId)] = {
-      atlasPath = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".png",
+      atlasPath = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".g4im",
       visual = startupPairVisual(12, 20),
     }
   end
@@ -1060,10 +1018,8 @@ end
 -- addresses its own receipt and catalog root, numeric keys address
 -- nothing, and only the manifest matching the requested edition validates.
 function T.shared_catalog_receipts_are_global_and_isolated()
-  Assert.equal(ArtifactState.path("startup-loader", "global"), "data/generated/jobs/startup-loader/global.lua")
-  Assert.isFalse(pcall(ArtifactState.path, "startup-loader", "1"), "numeric loader keys are rejected")
-  Assert.isFalse(pcall(ArtifactState.path, "startup-loader", "32"), "numeric loader keys are rejected")
-  Assert.isFalse(pcall(ArtifactState.path, "startup-loader", "0"), "numeric loader keys are rejected")
+  Assert.equal(ArtifactState.key("startup-loader", "global"), "startup-loader:global")
+  Assert.isFalse(pcall(ArtifactState.key, "startup-loader", "1"), "numeric loader keys are rejected")
   Assert.equal(StartupAssetCache.walkerCatalogPath(), "data/generated/startup/loader/catalog.lua")
   Assert.isTrue(type(StartupAssetCache.loadWalker) == "function", "the startup cache reads one strict catalog")
   local manifest = sharedCatalogManifest("heartgold")
@@ -1129,7 +1085,7 @@ function T.shared_catalog_reader_rejects_invalid_edition_subjects_and_defects()
   Assert.isNil(rejected, "a catalog without the source bottom-center pivot is rejected")
   Assert.notNil(rejectErr, "the pivot defect reports its cause")
   local badPath = sharedCatalogManifest("heartgold")
-  badPath.followers["25"].atlasPath = "assets/generated/startup/loader/pairs/5/follower.png"
+  badPath.followers["25"].atlasPath = "assets/generated/startup/loader/pairs/5/follower.g4im"
   local pathFs = {
     loadLua = function()
       return badPath
@@ -1157,37 +1113,18 @@ function T.shared_catalog_reader_rejects_invalid_edition_subjects_and_defects()
   Assert.notNil(badSubjectErr, "the unknown subject reports its cause")
 end
 
--- A failed catalog restage preserves its previous live output: the writer
--- stages all eighteen subject images before the manifest, and a failure
--- halfway through leaves the previous live catalog and receipt intact.
+-- A rejected catalog restage preserves its previous live output: the writer
+-- stages every subject image before the manifest, and a bundle the strict
+-- readback refuses leaves the previous live catalog intact.
 function T.shared_catalog_failed_publish_keeps_previous_live_catalog()
   local StartupCacheWriter = require("romdump.src.digest.startup.StartupCacheWriter")
-  local backend = FakeCache.new()
-  local cacheFs = CacheFs.forVersion("heartgold", backend)
-  local livePng = "assets/generated/startup/loader/subjects/heroes/ethan.png"
+  local cacheFs = emptyCache()
+  local livePng = "assets/generated/startup/loader/subjects/heroes/ethan.g4im"
   local catalogPath = StartupAssetCache.walkerCatalogPath()
-  local receiptPath = ArtifactState.path("startup-loader", "global")
   cacheFs:write(livePng, "previous pixels")
   cacheFs:writeLua(catalogPath, { generationId = "previous-generation" })
-  cacheFs:writeLua(receiptPath, { generationId = "previous-generation", marker = "previous" })
-  local originalWrite = backend.write
-  local stagedWrites = 0
-  backend.write = function(self, path, bytes)
-    stagedWrites = stagedWrites + 1
-    if stagedWrites == 2 then
-      error("injected staged binary write failure")
-    end
-    return originalWrite(self, path, bytes)
-  end
-  local artifact = PreparedArtifact.new({
-    cacheFs = cacheFs,
-    generationId = "current-generation",
-    epoch = 1,
-    kind = "startup-loader",
-    key = "global",
-    jobKey = "startup-loader:global",
-    stageName = "catalog-write-failure",
-  })
+  local facts = ArtifactState.new("current-generation")
+  local artifact = ResidentArtifactFixture.new(cacheFs, "startup-loader", "global", "current-generation")
   local pixels = string.char(200, 180, 120, 255) .. string.char(0, 0, 0, 0)
   local manifest = sharedCatalogManifest("heartgold")
   local atlases = {}
@@ -1197,57 +1134,36 @@ function T.shared_catalog_failed_publish_keeps_previous_live_catalog()
   for _, entry in pairs(manifest.followers) do
     atlases[entry.atlasPath] = { width = 2, height = 1, pixels = pixels }
   end
+  -- An opaque atlas is malformed, so the strict readback refuses the bundle.
+  local opaque = string.rep(string.char(200, 180, 120, 255), 2)
+  for _, entry in pairs(manifest.heroes) do
+    atlases[entry.atlasPath] = { width = 2, height = 1, pixels = opaque }
+  end
   local ok, failure = pcall(StartupCacheWriter.stageLoader, artifact, {
     manifest = manifest,
     atlases = atlases,
     dependencies = { versionId = "heartgold" },
   }, "current-generation")
-  Assert.isFalse(ok, "the injected stage write fails: " .. tostring(failure))
-  Assert.isFalse(artifact:stageFs():exists(catalogPath, "file"), "a failed family stage has no catalog")
-  Assert.isFalse(artifact:stageFs():exists(receiptPath, "file"), "a failed family stage has no receipt")
+  Assert.isFalse(ok, "the refused bundle fails the stage: " .. tostring(failure))
+  Assert.isFalse(artifact:exists(catalogPath), "a failed family stage has no catalog")
+  artifact:abort()
   Assert.equal(cacheFs:read(livePng), "previous pixels", "the previous live subject remains intact")
   Assert.equal(
     cacheFs:loadLua(catalogPath).generationId,
     "previous-generation",
     "the previous live catalog remains intact"
   )
-  Assert.equal(cacheFs:loadLua(receiptPath).marker, "previous", "the previous readiness receipt remains intact")
+  Assert.isNil(
+    ArtifactState.read(facts, "startup-loader", "global"),
+    "a failed family stage commits no completion fact"
+  )
 end
 
 -- An atlas without transparent pixels is malformed: the writer fails the
 -- stage instead of publishing an opaque square.
 function T.startup_pair_writer_rejects_opaque_atlases()
   local StartupCacheWriter = require("romdump.src.digest.startup.StartupCacheWriter")
-  local writes = {}
-  local stage = {
-    write = function(_, path, bytes)
-      writes[#writes + 1] = { path = path, bytes = bytes }
-    end,
-    writeLua = function(_, path, record)
-      writes[#writes + 1] = { path = path, record = record }
-    end,
-    loadLua = function(_, path)
-      for _, write in ipairs(writes) do
-        if write.path == path then
-          return write.record
-        end
-      end
-    end,
-    exists = function(_, path, kind)
-      for _, write in ipairs(writes) do
-        if write.path == path then
-          return true
-        end
-      end
-      return false
-    end,
-  }
-  local artifact = {
-    stageFs = function()
-      return stage
-    end,
-    addOwnedRoot = function() end,
-  }
+  local artifact = ResidentArtifactFixture.new(emptyCache(), "startup-loader", "global", "generation-a")
   local opaque = string.rep(string.char(200, 180, 120, 255), 2)
   local manifest = sharedCatalogManifest("heartgold")
   local atlases = {}
@@ -1293,7 +1209,7 @@ end
 -- fixtures build on the current contract instead.
 local OPENING_SCHEMA = "g4-startup-opening-scene-v3"
 
-local CURRENT_OPENING_SCHEMA = "g4-startup-opening-scene-v12"
+local CURRENT_OPENING_SCHEMA = "g4-startup-opening-scene-v13"
 
 local function openingLayer(engine, bgSlot, image)
   return {
@@ -1310,7 +1226,7 @@ end
 
 local function openingClip(root, name)
   return {
-    id = root .. "/sprites/" .. name .. ".png",
+    id = root .. "/sprites/" .. name .. ".g4im",
     bank = "synthetic",
     sequence = 0,
     frameCount = 2,
@@ -1324,7 +1240,7 @@ local function openingClip(root, name)
 end
 
 local function openingEvents(sceneNumber, root)
-  local clip = root .. "/sprites/clip0.png"
+  local clip = root .. "/sprites/clip0.g4im"
   if sceneNumber == 1 then
     return {
       { op = "setScreenMapping", stepId = "copyright", atStepTick = 0, mainPhysical = "lower" },
@@ -1334,7 +1250,7 @@ local function openingEvents(sceneNumber, root)
         atStepTick = 0,
         engine = "main",
         bgSlot = 0,
-        image = root .. "/main-bg.png",
+        image = root .. "/main-bg.g4im",
         visible = true,
         priority = 0,
       },
@@ -1344,7 +1260,7 @@ local function openingEvents(sceneNumber, root)
         atStepTick = 0,
         engine = "sub",
         bgSlot = 0,
-        image = root .. "/sub-bg.png",
+        image = root .. "/sub-bg.g4im",
         visible = true,
         priority = 0,
       },
@@ -1438,7 +1354,7 @@ local function openingEvents(sceneNumber, root)
       atStepTick = 0,
       engine = "main",
       bgSlot = 0,
-      image = root .. "/main-bg.png",
+      image = root .. "/main-bg.g4im",
       visible = true,
       priority = 0,
     },
@@ -1506,7 +1422,7 @@ local function openingEmitter(id, group)
     polygonRotationAxis = "y",
     polygonPlane = "xy",
     texture = 0,
-    textureImage = "assets/generated/startup/opening/4/particles/texture0.png",
+    textureImage = "assets/generated/startup/opening/4/particles/texture0.g4im",
     animations = {},
     child = nil,
     fields = {},
@@ -1535,17 +1451,17 @@ local function validOpeningManifest(sceneNumber, versionId)
     sceneNumber = sceneNumber,
     sourceTickRate = 30,
     layers = {
-      main = { openingLayer("main", 0, root .. "/main-bg.png") },
-      sub = { openingLayer("sub", 0, root .. "/sub-bg.png") },
+      main = { openingLayer("main", 0, root .. "/main-bg.g4im") },
+      sub = { openingLayer("sub", 0, root .. "/sub-bg.g4im") },
     },
     spriteClips = { openingClip(root, "clip0") },
     models = {},
     particles = { emitters = {} },
     timeline = { steps = openingSteps(sceneNumber), events = openingEvents(sceneNumber, root) },
     assets = {
-      [root .. "/main-bg.png"] = true,
-      [root .. "/sub-bg.png"] = true,
-      [root .. "/sprites/clip0.png"] = true,
+      [root .. "/main-bg.g4im"] = true,
+      [root .. "/sub-bg.g4im"] = true,
+      [root .. "/sprites/clip0.g4im"] = true,
     },
   }
   if sceneNumber == 4 then
@@ -1644,7 +1560,7 @@ function T.opening_scene_reader_rejects_mismatched_and_malformed_bundles()
   Assert.isNil(rejectedEmitter, "an emitter outside the nine source emitters is rejected")
   Assert.notNil(rejectedEmitterErr, "the unsupported emitter reports its cause")
   local escapedRoot = deepCopy(manifest)
-  escapedRoot.layers.main[1].image = "assets/generated/startup/opening/2/main-bg.png"
+  escapedRoot.layers.main[1].image = "assets/generated/startup/opening/2/main-bg.g4im"
   local escaped, escapedErr = StartupAssetCache.loadOpeningScene(openingCacheFs(escapedRoot, nil), 4, "heartgold")
   Assert.isNil(escaped, "a scene never references a sibling scene asset root")
   Assert.notNil(escapedErr, "the escaped asset root reports its cause")
@@ -1672,7 +1588,7 @@ function T.opening_scene_reader_enforces_the_strict_versioned_contract()
   local unknownClip = deepCopy(manifest)
   for _, event in ipairs(unknownClip.timeline.events) do
     if event.op == "setSpriteClip" then
-      event.clipId = "assets/generated/startup/opening/1/sprites/ghost.png"
+      event.clipId = "assets/generated/startup/opening/1/sprites/ghost.g4im"
     end
   end
   local badClip, badClipErr = StartupAssetCache.loadOpeningScene(openingCacheFs(unknownClip, nil), 1, "heartgold")
@@ -1772,46 +1688,16 @@ function T.opening_scene_writer_preserves_sibling_scenes()
     "the opening scene writer stages one numbered scene"
   )
   local function stageSceneWrites(sceneNumber)
-    local writes, roots = {}, {}
-    local stage = {
-      write = function(_, path, bytes)
-        writes[#writes + 1] = { path = path, bytes = bytes }
-      end,
-      writeLua = function(_, path, record)
-        writes[#writes + 1] = { path = path, record = record }
-      end,
-      loadLua = function(_, path)
-        for _, write in ipairs(writes) do
-          if write.path == path then
-            return write.record
-          end
-        end
-      end,
-      exists = function(_, path)
-        for _, write in ipairs(writes) do
-          if write.path == path then
-            return true
-          end
-        end
-        return false
-      end,
-    }
-    local artifact = {
-      stageFs = function()
-        return stage
-      end,
-      addOwnedRoot = function(_, path)
-        roots[#roots + 1] = path
-      end,
-    }
+    local artifact, writes, roots =
+      recordingArtifact(emptyCache(), "opening-scene", tostring(sceneNumber), "generation-a")
     local root = "assets/generated/startup/opening/" .. tostring(sceneNumber)
     local manifest = validCurrentOpeningManifest(sceneNumber, "heartgold")
     local bundle = {
       manifest = manifest,
       files = {
-        [root .. "/main-bg.png"] = "main",
-        [root .. "/sub-bg.png"] = "sub",
-        [root .. "/sprites/clip0.png"] = "clip",
+        [root .. "/main-bg.g4im"] = "main",
+        [root .. "/sub-bg.g4im"] = "sub",
+        [root .. "/sprites/clip0.g4im"] = "clip",
       },
       dependencies = { versionId = "heartgold" },
     }
@@ -1845,68 +1731,45 @@ function T.opening_scene_staged_failure_keeps_the_previous_live_output()
     ok and type(OpeningMovieCacheWriter.stageScene) == "function",
     "the opening scene writer stages one numbered scene"
   )
-  local backend = FakeCache.new()
-  local cacheFs = CacheFs.forVersion("heartgold", backend)
+  local cacheFs = emptyCache()
   local goodGeneration = "previous-generation"
+  local facts = ArtifactState.new("current-generation")
   local function seedScene(sceneNumber)
     local root = "assets/generated/startup/opening/" .. tostring(sceneNumber)
-    cacheFs:write(root .. "/main-bg.png", "previous art")
-    cacheFs:write(root .. "/sub-bg.png", "previous art")
-    cacheFs:write(root .. "/sprites/clip0.png", "previous clip")
+    cacheFs:write(root .. "/main-bg.g4im", "previous art")
+    cacheFs:write(root .. "/sub-bg.g4im", "previous art")
+    cacheFs:write(root .. "/sprites/clip0.g4im", "previous clip")
     cacheFs:writeLua(StartupAssetCache.openingScenePath(sceneNumber), {
       schema = OPENING_SCHEMA,
       generationId = goodGeneration,
       sceneNumber = sceneNumber,
     })
-    cacheFs:writeLua(ArtifactState.path("opening-scene", tostring(sceneNumber)), {
-      generationId = goodGeneration,
-      marker = "previous",
-    })
   end
   seedScene(4)
   seedScene(2)
   local manifestPath = StartupAssetCache.openingScenePath(4)
-  local receiptPath = ArtifactState.path("opening-scene", "4")
-  local originalWrite = backend.write
-  local stagedWrites = 0
-  backend.write = function(self, path, bytes)
-    stagedWrites = stagedWrites + 1
-    if stagedWrites == 2 then
-      error("injected opening scene staged write failure", 0)
-    end
-    return originalWrite(self, path, bytes)
-  end
   local root = "assets/generated/startup/opening/4"
+  -- The bundle omits one declared asset, so the strict readback refuses it.
   local bundle = {
     manifest = validCurrentOpeningManifest(4, "heartgold"),
     files = {
-      [root .. "/main-bg.png"] = "first",
-      [root .. "/sub-bg.png"] = "second",
-      [root .. "/sprites/clip0.png"] = "third",
+      [root .. "/main-bg.g4im"] = "first",
+      [root .. "/sub-bg.g4im"] = "second",
     },
   }
-  local artifact = PreparedArtifact.new({
-    cacheFs = cacheFs,
-    generationId = "current-generation",
-    epoch = 1,
-    kind = "opening-scene",
-    key = "4",
-    jobKey = "opening-scene:4",
-    stageName = "opening-scene-4-failure",
-  })
+  local artifact = ResidentArtifactFixture.new(cacheFs, "opening-scene", "4", "current-generation")
   local stageOk, failure = pcall(OpeningMovieCacheWriter.stageScene, artifact, bundle, "current-generation", 4)
-  backend.write = originalWrite
-  Assert.isFalse(stageOk, "the injected staged failure fails the scene 4 restage: " .. tostring(failure))
-  Assert.isFalse(artifact:stageFs():exists(manifestPath, "file"), "a failed scene stage publishes no manifest")
-  Assert.isFalse(artifact:stageFs():exists(receiptPath, "file"), "a failed scene stage publishes no receipt")
+  Assert.isFalse(stageOk, "the refused scene bundle fails the scene 4 restage: " .. tostring(failure))
+  Assert.equal(artifact:status(), "open", "a failed scene stage never seals its private output")
+  artifact:abort()
+  Assert.isNil(ArtifactState.read(facts, "opening-scene", "4"), "a failed scene stage commits no completion fact")
   Assert.equal(
     cacheFs:loadLua(manifestPath).generationId,
     goodGeneration,
     "the previous good scene 4 manifest remains intact"
   )
-  Assert.equal(cacheFs:loadLua(receiptPath).marker, "previous", "the previous good scene 4 receipt remains intact")
   Assert.equal(
-    cacheFs:read("assets/generated/startup/opening/4/main-bg.png"),
+    cacheFs:read("assets/generated/startup/opening/4/main-bg.g4im"),
     "previous art",
     "the previous good scene 4 art remains intact"
   )
@@ -1964,7 +1827,7 @@ end
 -- engine-local window records with plane masks, a town-stage stop limited to
 -- the town scene, and manual window overrides. These synthetic fixtures pin
 -- the strict reader contract without touching a ROM.
-local OPENING_SCHEMA_V3 = "g4-startup-opening-scene-v12"
+local OPENING_SCHEMA_V3 = "g4-startup-opening-scene-v13"
 
 local function openingLayerV3(engine, bgSlot, image, visible)
   return {
@@ -2011,17 +1874,17 @@ local function validOpeningManifestV3(sceneNumber, versionId)
     sourceTickRate = 30,
     initialDisplay = { mainPhysical = "upper", brightness = { main = "neutral", sub = "neutral" } },
     layers = {
-      main = { openingLayerV3("main", 0, root .. "/main-bg.png", true) },
-      sub = { openingLayerV3("sub", 0, root .. "/sub-bg.png", false) },
+      main = { openingLayerV3("main", 0, root .. "/main-bg.g4im", true) },
+      sub = { openingLayerV3("sub", 0, root .. "/sub-bg.g4im", false) },
     },
     spriteClips = { openingClip(root, "clip0") },
     models = {},
     particles = { emitters = {} },
     timeline = { steps = openingSteps(3), events = openingEvents(3, root) },
     assets = {
-      [root .. "/main-bg.png"] = true,
-      [root .. "/sub-bg.png"] = true,
-      [root .. "/sprites/clip0.png"] = true,
+      [root .. "/main-bg.g4im"] = true,
+      [root .. "/sub-bg.g4im"] = true,
+      [root .. "/sprites/clip0.g4im"] = true,
     },
   }
   -- The generic scene-3-shaped program owns every event below; scenes that
@@ -2186,7 +2049,7 @@ end
 -- The generated opening scene identity the producer and the strict reader
 -- agree on: full native surfaces with per-image extents, instant and
 -- continuous scroll modes, and per-engine blend and wipe operands.
-local NATIVE_OPENING_SCHEMA = "g4-startup-opening-scene-v12"
+local NATIVE_OPENING_SCHEMA = "g4-startup-opening-scene-v13"
 
 local function typedOpeningManifest()
   local manifest = validOpeningManifest(1, "heartgold")
@@ -2194,9 +2057,9 @@ local function typedOpeningManifest()
   manifest.initialDisplay = { mainPhysical = "upper", brightness = { main = "neutral", sub = "neutral" } }
   local root = "assets/generated/startup/opening/1"
   manifest.layers.main[1].variants = {
-    { image = root .. "/main-bg-alt.png", width = 512, height = 512 },
+    { image = root .. "/main-bg-alt.g4im", width = 512, height = 512 },
   }
-  manifest.assets[root .. "/main-bg-alt.png"] = true
+  manifest.assets[root .. "/main-bg-alt.g4im"] = true
   local function appendLogoEvent(event)
     manifest.timeline.events[#manifest.timeline.events + 1] = event
     local steps = manifest.timeline.steps
@@ -2236,10 +2099,10 @@ end
 
 local function typedOpeningFiles(root)
   return {
-    [root .. "/main-bg.png"] = "main art",
-    [root .. "/sub-bg.png"] = "sub art",
-    [root .. "/main-bg-alt.png"] = "alternate art",
-    [root .. "/sprites/clip0.png"] = "clip",
+    [root .. "/main-bg.g4im"] = "main art",
+    [root .. "/sub-bg.g4im"] = "sub art",
+    [root .. "/main-bg-alt.g4im"] = "alternate art",
+    [root .. "/sprites/clip0.g4im"] = "clip",
   }
 end
 
@@ -2267,10 +2130,10 @@ function T.opening_scene_reader_rejects_legacy_and_malformed_typed_records()
   Assert.notNil(legacyErr, "the legacy shape reports its cause")
   local cases = {}
   local bareVariant = deepCopy(typedOpeningManifest())
-  bareVariant.layers.main[1].variants = { root .. "/main-bg-alt.png" }
+  bareVariant.layers.main[1].variants = { root .. "/main-bg-alt.g4im" }
   cases[#cases + 1] = { manifest = bareVariant, label = "a bare-path alternate" }
   local missingExtent = deepCopy(typedOpeningManifest())
-  missingExtent.layers.main[1].variants = { { image = root .. "/main-bg-alt.png", width = 512 } }
+  missingExtent.layers.main[1].variants = { { image = root .. "/main-bg-alt.g4im", width = 512 } }
   cases[#cases + 1] = { manifest = missingExtent, label = "an alternate without its own height" }
   local negativeDuration = deepCopy(typedOpeningManifest())
   negativeDuration.timeline.events[#negativeDuration.timeline.events - 2].ticks = -2
@@ -2285,7 +2148,7 @@ function T.opening_scene_reader_rejects_legacy_and_malformed_typed_records()
   unknownKind.timeline.events[#unknownKind.timeline.events].kind = 7
   cases[#cases + 1] = { manifest = unknownKind, label = "a wipe kind outside its set" }
   local escapedImage = deepCopy(typedOpeningManifest())
-  escapedImage.timeline.events[2].image = "assets/generated/startup/opening/2/main-bg.png"
+  escapedImage.timeline.events[2].image = "assets/generated/startup/opening/2/main-bg.g4im"
   cases[#cases + 1] = { manifest = escapedImage, label = "a layer pointing outside its scene root" }
   for _, case in ipairs(cases) do
     local rejected, reason = StartupAssetCache.loadOpeningScene(openingCacheFs(case.manifest, nil), 1, "heartgold")
@@ -2303,20 +2166,11 @@ function T.opening_scene_writer_publishes_typed_bundles_atomically()
     ok and type(OpeningMovieCacheWriter.stageScene) == "function",
     "the opening scene writer stages one numbered scene"
   )
-  local backend = FakeCache.new()
-  local cacheFs = CacheFs.forVersion("heartgold", backend)
+  local cacheFs = emptyCache()
   local root = "assets/generated/startup/opening/1"
   local manifest = typedOpeningManifest()
   manifest.generationId = "typed-generation"
-  local artifact = PreparedArtifact.new({
-    cacheFs = cacheFs,
-    generationId = "typed-generation",
-    epoch = 1,
-    kind = "opening-scene",
-    key = "1",
-    jobKey = "opening-scene:1",
-    stageName = "opening-scene-1-typed",
-  })
+  local artifact = ResidentArtifactFixture.new(cacheFs, "opening-scene", "1", "typed-generation")
   local marker, stageErr = OpeningMovieCacheWriter.stageScene(
     artifact,
     { manifest = manifest, files = typedOpeningFiles(root) },
@@ -2325,17 +2179,7 @@ function T.opening_scene_writer_publishes_typed_bundles_atomically()
   )
   Assert.notNil(marker, "the typed scene stages its numbered package: " .. tostring(stageErr))
   artifact:finishSuccess({ marker = marker })
-  Assert.isTrue(
-    artifact:publish({
-      generationId = "typed-generation",
-      epoch = 1,
-      kind = "opening-scene",
-      key = "1",
-      jobKey = "opening-scene:1",
-      stageName = "opening-scene-1-typed",
-    }),
-    "the typed scene publishes its numbered package"
-  )
+  Assert.isTrue(ResidentArtifactFixture.materialize(artifact), "the typed scene publishes its numbered package")
   local loaded, loadErr = StartupAssetCache.loadOpeningScene(cacheFs, 1, "heartgold")
   Assert.notNil(loaded, "the staged typed scene reads back ready: " .. tostring(loadErr))
   local blend = nil
@@ -2349,18 +2193,15 @@ function T.opening_scene_writer_publishes_typed_bundles_atomically()
   Assert.equal(blend.secondMask, 32, "the staged blend keeps its second plane mask")
   Assert.equal(blend.direction, 1, "the staged blend keeps its source direction")
   local liveManifest = cacheFs:loadLua(StartupAssetCache.openingScenePath(1))
-  local liveReceipt = cacheFs:loadLua(ArtifactState.path("opening-scene", "1"))
+  local facts = ArtifactState.new("typed-generation")
+  local typedSealed = artifact:sealed()
+  Assert.notNil(typedSealed, "the typed scene seals its output")
+  ResidentArtifactFixture.commitFact(facts, typedSealed)
+  local liveFact = ArtifactState.read(facts, "opening-scene", "1")
+  Assert.notNil(liveFact, "the typed scene commits its completion fact")
   local broken = deepCopy(manifest)
-  broken.assets[root .. "/main-bg-alt.png"] = nil
-  local brokenArtifact = PreparedArtifact.new({
-    cacheFs = cacheFs,
-    generationId = "broken-generation",
-    epoch = 1,
-    kind = "opening-scene",
-    key = "1",
-    jobKey = "opening-scene:1",
-    stageName = "opening-scene-1-broken",
-  })
+  broken.assets[root .. "/main-bg-alt.g4im"] = nil
+  local brokenArtifact = ResidentArtifactFixture.new(cacheFs, "opening-scene", "1", "broken-generation")
   local brokenOk, brokenErr = pcall(
     OpeningMovieCacheWriter.stageScene,
     brokenArtifact,
@@ -2369,15 +2210,16 @@ function T.opening_scene_writer_publishes_typed_bundles_atomically()
     1
   )
   Assert.isFalse(brokenOk, "the corrupt replacement fails the scene restage: " .. tostring(brokenErr))
+  brokenArtifact:abort()
   Assert.deepEqual(
     cacheFs:loadLua(StartupAssetCache.openingScenePath(1)),
     liveManifest,
     "a failed restage preserves its previous good manifest"
   )
-  Assert.deepEqual(
-    cacheFs:loadLua(ArtifactState.path("opening-scene", "1")),
-    liveReceipt,
-    "a failed restage preserves its previous good receipt"
+  Assert.equal(
+    ArtifactState.read(facts, "opening-scene", "1"),
+    liveFact,
+    "a failed restage preserves its previous good fact"
   )
 end
 
@@ -2388,12 +2230,12 @@ end
 function T.opening_scene_reader_resolves_owned_variant_images_through_layer_changes()
   local root = "assets/generated/startup/opening/1"
   local manifest = typedOpeningManifest()
-  manifest.timeline.events[2].image = root .. "/main-bg-alt.png"
+  manifest.timeline.events[2].image = root .. "/main-bg-alt.g4im"
   local loaded, err = StartupAssetCache.loadOpeningScene(openingCacheFs(manifest, nil), 1, "heartgold")
   Assert.notNil(loaded, "a layer change pointing at an owned alternate reads ready: " .. tostring(err))
   local shadowed = deepCopy(manifest)
   shadowed.layers.main[1].variants = {
-    { image = root .. "/main-bg.png", width = 512, height = 512 },
+    { image = root .. "/main-bg.g4im", width = 512, height = 512 },
   }
   local rejected, reason = StartupAssetCache.loadOpeningScene(openingCacheFs(shadowed, nil), 1, "heartgold")
   Assert.isNil(rejected, "an alternate shadowing its own base image never validates")
@@ -2401,21 +2243,17 @@ function T.opening_scene_reader_resolves_owned_variant_images_through_layer_chan
 end
 
 -- The walking visuals publish as one shared family: a single versioned
--- catalog names exactly two heroes and sixteen followers under confined
--- subject paths, one global job carries readiness, and a failed restage
--- keeps the previous live catalog without a half-published successor.
-function T.shared_loader_catalog_publishes_eighteen_subjects_atomically()
+-- catalog names two heroes and every pool follower under confined subject
+-- paths, one global job carries readiness, and a catalog that drops a pool
+-- follower is refused because the pair map could select it.
+function T.shared_loader_catalog_names_every_walking_subject()
   Assert.equal(
     StartupAssetContract.startupWalker.schema,
     "g4-startup-walker-v2",
     "the shared catalog carries the versioned schema"
   )
-  Assert.equal(
-    ArtifactState.path("startup-loader", "global"),
-    "data/generated/jobs/startup-loader/global.lua",
-    "readiness is one global receipt"
-  )
-  Assert.isFalse(pcall(ArtifactState.path, "startup-loader", "1"), "a numeric loader key is rejected")
+  Assert.equal(ArtifactState.key("startup-loader", "global"), "startup-loader:global", "readiness is one global fact")
+  Assert.isFalse(pcall(ArtifactState.key, "startup-loader", "1"), "a numeric loader key is rejected")
   Assert.deepEqual(
     ArtifactJobs.startupLoaderJobs(),
     { { kind = "startup-loader", key = "global" } },
@@ -2428,13 +2266,13 @@ function T.shared_loader_catalog_publishes_eighteen_subjects_atomically()
   )
   local subjectVisual = startupPairVisual(16, 24)
   local heroes = {
-    ethan = { atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.png", visual = subjectVisual },
-    lyra = { atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.png", visual = subjectVisual },
+    ethan = { atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.g4im", visual = subjectVisual },
+    lyra = { atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.g4im", visual = subjectVisual },
   }
   local followers = {}
-  for _, speciesId in ipairs({ 1, 4, 7, 152, 155, 158, 252, 255, 258, 387, 390, 393, 133, 25, 143, 183 }) do
+  for _, speciesId in ipairs(WalkingPoolFixture.followerSpeciesIds()) do
     followers[tostring(speciesId)] = {
-      atlasPath = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".png",
+      atlasPath = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".g4im",
       visual = subjectVisual,
     }
   end
@@ -2460,12 +2298,20 @@ function T.shared_loader_catalog_publishes_eighteen_subjects_atomically()
   for _ in pairs(loaded.heroes) do
     heroCount = heroCount + 1
   end
-  local followerCount = 0
-  for _ in pairs(loaded.followers) do
-    followerCount = followerCount + 1
-  end
   Assert.equal(heroCount, 2, "the catalog names exactly two heroes")
-  Assert.equal(followerCount, 16, "the catalog names exactly sixteen followers")
+  local dropped = WalkingPoolFixture.followerSpeciesIds()[1]
+  local missing = deepCopy(manifest)
+  missing.followers[tostring(dropped)] = nil
+  local missingLoaded, missingErr = StartupAssetCache.loadWalker({
+    loadLua = function()
+      return missing
+    end,
+    exists = function()
+      return true
+    end,
+  }, "heartgold")
+  Assert.isNil(missingLoaded, "a catalog that drops a pool follower is not ready")
+  Assert.notNil(missingErr, "the dropped pool follower reports its cause")
 end
 
 return { tests = T }

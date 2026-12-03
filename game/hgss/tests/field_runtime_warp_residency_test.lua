@@ -14,6 +14,8 @@ local MapSceneLoader = require("libs.hgss.src.presentation.MapSceneLoader")
 local MeshWriter = require("libs.assets.src.model.MeshWriter")
 local CollisionFixture = require("tests.support.CollisionFixture")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
+local ResidentCache = require("libs.storage.src.ResidentCache")
+local RasterEncoder = require("tests.support.RasterEncoder")
 
 local T = {}
 
@@ -24,6 +26,7 @@ local function map(mapId, sceneType)
     fieldData = { events = { objects = {} } },
     cameraType = 0,
     coordinateOrigin = { x = 0, z = 0 },
+    renderEnvironment = { baseWeatherId = 0 },
   }
 end
 
@@ -59,6 +62,10 @@ local function coverage(name, descriptors, destinationMapId)
   function owner:containsGlobal()
     Assert.isFalse(self.released, self.name .. " was used after release")
     return true
+  end
+  function owner:setPrefetchFocus(fieldX, fieldZ, facing)
+    Assert.isFalse(self.released, self.name .. " was used after release")
+    self.focusX, self.focusZ, self.focusFacing = fieldX, fieldZ, facing
   end
   function owner:queuePrefetch()
     Assert.isFalse(self.released, self.name .. " was used after release")
@@ -97,6 +104,7 @@ local function runtimeView(logicalMap, physicalCoverage)
     fieldData = logicalMap.fieldData,
     cameraType = logicalMap.cameraType,
     coordinateOrigin = logicalMap.coordinateOrigin,
+    renderEnvironment = logicalMap.renderEnvironment,
     coverage = physicalCoverage,
     logicalMap = logicalMap,
   }
@@ -141,6 +149,11 @@ local function fixture(options)
   -- transaction fails here.
   local actors = setmetatable({}, {
     __index = function(_, key)
+      if key == "activeMap" then
+        return function()
+          return nil
+        end
+      end
       error("logical residency must not reach FieldActorManager." .. tostring(key), 0)
     end,
   })
@@ -172,6 +185,7 @@ local function fixture(options)
     actors = actors,
     mapLoader = loader,
     transition = {
+      beginHostUpdate = function() end,
       phase = "idle",
       fadeAlpha = 1,
       player = nil,
@@ -188,6 +202,7 @@ local function fixture(options)
       beginMapEntry = function() end,
     },
     scentTint = { updateSourceFrame = function() end },
+    fishingHost = { updateFixed = function() end, notice = function() end },
     screenFade = {
       isOpaque = function()
         return true
@@ -198,14 +213,21 @@ local function fixture(options)
       updateSourceFrame = function() end,
     },
     scripts = { onMapSwap = function() end },
+    playerAvatar = {
+      durableState = function()
+        return "walking"
+      end,
+    },
     zoneController = { currentMap = maps[10] },
     fieldTerrainEffectController = { clear = function() end },
+    fieldReflections = { clear = function() end, updateField = function() end },
     applicationHost = {
       error = function()
         return nil
       end,
     },
   }, FieldRuntime)
+  FieldRuntimeFixture.withSwapPresentationNoops(runtime)
   runtime.battleCoordinator = FieldBattleCoordinator.new(runtime)
   runtime = FieldRuntimeFixture.withApricornDateOwner(runtime)
   runtime.worldSwapCoordinator = FieldWorldSwapCoordinator.new(runtime)
@@ -228,6 +250,11 @@ local function requireTransitionBoundary(coordinator)
     type(coordinator.commitTransition) == "function",
     "warp residency publication must be owned by the live coordinator"
   )
+end
+
+-- The committed arrival: a warp always lands on a field position with a facing.
+local function arrivalPlayer()
+  return { fieldX = 32, fieldZ = 32, facing = "south" }
 end
 
 local function prepare(coordinator, destinationMap, destinationCoverage)
@@ -253,7 +280,7 @@ function T.replacement_warp_keeps_runtime_and_logical_owner_together()
   f.runtime:_commitSwap(
     { destinationMap = destination },
     "south",
-    { player = {}, camera = {}, playerVisual = {}, physical = physical, residency = transaction }
+    { player = arrivalPlayer(), camera = {}, playerVisual = {}, physical = physical, residency = transaction }
   )
 
   Assert.equal(f.runtime.physicalCoverage, destinationCoverage)
@@ -312,7 +339,7 @@ function T.indoor_and_outdoor_round_trip_keeps_each_owner_valid()
   f.runtime:_commitSwap(
     { destinationMap = indoor },
     "south",
-    { player = {}, camera = {}, playerVisual = {}, residency = indoorTransaction }
+    { player = arrivalPlayer(), camera = {}, playerVisual = {}, residency = indoorTransaction }
   )
 
   Assert.isNil(f.coordinator.coverage)
@@ -332,7 +359,7 @@ function T.indoor_and_outdoor_round_trip_keeps_each_owner_valid()
   f.runtime:_commitSwap(
     { destinationMap = destination },
     "north",
-    { player = {}, camera = {}, playerVisual = {}, physical = physical, residency = outdoorTransaction }
+    { player = arrivalPlayer(), camera = {}, playerVisual = {}, physical = physical, residency = outdoorTransaction }
   )
 
   Assert.equal(f.coordinator.coverage, destinationCoverage)
@@ -447,10 +474,27 @@ local function warpSceneCache()
   local texPath = MapAssetCache.texturePath("bbbb")
   local stagedTexPath = MapAssetCache.texturePath("cccc")
   local collisionFile = "data/test/warp-rollback-collision.g4collision"
+  local textureBytes = RasterEncoder.encode(16, 16, string.rep(string.char(20, 40, 160, 255), 16 * 16))
   local blob = {
     [geomPath] = MeshWriter.encode(triangleBatch()),
+    [texPath] = textureBytes,
+    [stagedTexPath] = textureBytes,
     [collisionFile] = CollisionFixture.asset(32, 32),
   }
+  local references = {}
+  for path, bytes in pairs(blob) do
+    local packed = ResidentCache.pack(love.data.newByteData(bytes), path)
+    references[path] = {
+      path = path,
+      sourceId = "base:warp-rollback-fixture",
+      contentId = "warp-rollback-fixture\0" .. path,
+      size = packed.size,
+      method = packed.method,
+      body = packed.body,
+      unsignedCrc32 = packed.unsignedCrc32,
+      compressedSha256 = packed.compressedSha256,
+    }
+  end
   local cache = {
     read = function(_, path)
       return blob[path]
@@ -458,11 +502,14 @@ local function warpSceneCache()
     loadLua = function(_, _)
       return nil
     end,
+    resolveAsset = function(_, path)
+      return references[path]
+    end,
   }
   return cache, geomPath, texPath, stagedTexPath, collisionFile
 end
 
-local function fakeSceneGraphics()
+local function fakeSceneGraphics(meshes)
   local images = {}
   local graphics = {
     images = images,
@@ -476,8 +523,41 @@ local function fakeSceneGraphics()
       images[#images + 1] = image
       return image
     end,
+    newMesh = function()
+      local mesh = { released = false }
+      mesh.setVertices = function() end
+      mesh.setVertexMap = function() end
+      mesh.release = function()
+        mesh.released = true
+      end
+      if meshes ~= nil then
+        meshes[#meshes + 1] = mesh
+      end
+      return mesh
+    end,
   }
   return graphics
+end
+
+-- Synchronous stand-in for the selected preparation worker over the fixture
+-- cache: probes realize the same upload shape the worker publishes.
+local function scenePreparation(cache)
+  local SceneMesh = require("libs.hgss.src.presentation.SceneMesh")
+  local queue = {}
+  function queue:request(kind, path, priority)
+    return { kind = kind, path = path, priority = priority }
+  end
+  function queue:wait(request)
+    local bytes = assert(cache:read(request.path), "missing fixture geometry " .. tostring(request.path))
+    local payload = request.kind == "g4gx" and SceneMesh.prepareNativeBank(bytes) or SceneMesh.prepareUpload(bytes)
+    return { value = { kind = request.kind, payload = payload } }
+  end
+  local decoded = {}
+  function decoded:returnLease()
+    return true
+  end
+  function decoded:trim() end
+  return queue, decoded
 end
 
 local function trackedMeshes(store)
@@ -512,13 +592,24 @@ local CLAMP_SAMPLER = { wrapX = "clamp", wrapY = "clamp" }
 -- failed destination publishes no phantom physical image, and only the
 -- staged coverage is disposed.
 function T.failed_staged_warp_cancels_only_staged_image_leases()
-  local pool = SharedImagePoolFake.new()
   local cache, geomPath, texPath, stagedTexPath, collisionFile = warpSceneCache()
+  local queue, decoded = scenePreparation(cache)
+  local pool = SharedImagePoolFake.new({ preparation = { queue = queue, decoded = decoded } })
   local currentMeshes = {}
   local current = MapSceneLoader.load(cache, warpScene(1, geomPath, texPath, collisionFile), {
-    graphics = fakeSceneGraphics(),
-    meshBuilder = trackedMeshes(currentMeshes),
+    graphics = fakeSceneGraphics(currentMeshes),
     imageAssets = pool,
+    acquireSource = function(reference)
+      local data = require("libs.storage.src.ResidentCache").readBlob(reference)
+      return {
+        value = data,
+        release = function()
+          if reference.method == 8 then
+            data:release()
+          end
+        end,
+      }
+    end,
   })
   Assert.equal(pool.uploads, 1, "the current scene borrows its texture from the shared owner")
   local liveImage = materialImage(current.mapDraws[1].material)
@@ -548,8 +639,18 @@ function T.failed_staged_warp_cancels_only_staged_image_leases()
   local stagedTask =
     MapSceneLoader.begin(cache, warpScene(2, "missing-geometry.g4mesh", stagedTexPath, collisionFile), {
       graphics = fakeSceneGraphics(),
-      meshBuilder = trackedMeshes({}),
       imageAssets = pool,
+      acquireSource = function(reference)
+        local data = require("libs.storage.src.ResidentCache").readBlob(reference)
+        return {
+          value = data,
+          release = function()
+            if reference.method == 8 then
+              data:release()
+            end
+          end,
+        }
+      end,
     })
   local okScene = pcall(function()
     return stagedTask:finish()

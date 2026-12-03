@@ -8,10 +8,11 @@
 -- any field step or launch can ask for battle work.
 
 local Assert = require("tests.support.Assert")
+local GameStats = require("libs.hgss.src.mons.GameStats")
 local FieldRuntimeFixture = require("tests.support.FieldRuntimeFixture")
 local BattleDataCache = require("libs.assets.src.battle.BattleDataCache")
 local BattlePresentationCache = require("libs.assets.src.battle.BattlePresentationCache")
-local CacheFs = require("libs.storage.src.CacheFs")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local CatalogFixture = require("libs.mons.tests.catalog_fixture")
 local FieldEventState = require("libs.hgss.src.field.FieldEventState")
 local FieldOverworldLifecycle = require("libs.hgss.src.field.FieldOverworldLifecycle")
@@ -104,6 +105,16 @@ local function fakeRuntime(overrides)
   }, FieldRuntime))
   for key, value in pairs(overrides or {}) do
     runtime[key] = value
+  end
+  -- Production boot always owns live game stats, and the committed-step
+  -- player doubles here walk rather than ride.
+  runtime.gameStats = runtime.gameStats or GameStats.new({ species = { CHIKORITA = true } })
+  runtime.actors.dispose = runtime.actors.dispose or function() end
+  local player = runtime.player
+  if player ~= nil and player.takeBikedSteps == nil then
+    function player.takeBikedSteps()
+      return 0
+    end
   end
   local coordinator = FieldBattleCoordinator.new(runtime)
   for _, key in ipairs({
@@ -222,10 +233,10 @@ function T.startBattle_commits_trick_held_item_exchange_to_the_party()
   local foe = foeRecord("TOTODILE", 4, 0x5EED0004)
   foe.heldItem = "CHERI_BERRY"
   local request = { id = "launch-trick-items", kind = "wild", payload = { species = "TOTODILE", level = 4, mon = foe } }
-  local scenario = ScenarioFactory.fromEncounter(
-    request.payload,
-    { party = party, player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN" } }
-  )
+  local scenario = ScenarioFactory.fromEncounter(request.payload, {
+    party = party,
+    player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN" },
+  })
   local portRecord = { enters = 0, frames = {}, leaves = 0, disposed = 0 }
   local battle =
     runtime:startBattle({ request = request, scenario = scenario, presentation = headlessPort(portRecord) })
@@ -252,10 +263,10 @@ function T.startBattle_runs_the_owned_lifetime_to_commit_and_return()
   -- The lifetime now runs through knockout rewards under the corrected
   -- battle laws, so the scenario carries the same detached player
   -- identity the resolution suites use.
-  local scenario = ScenarioFactory.fromEncounter(
-    request.payload,
-    { party = party, player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN" } }
-  )
+  local scenario = ScenarioFactory.fromEncounter(request.payload, {
+    party = party,
+    player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN" },
+  })
   local battle = runtime:startBattle({
     request = request,
     scenario = scenario,
@@ -374,6 +385,9 @@ function T.host_status_waits_for_the_native_lifecycle_boundary_by_outcome()
   local successful = { "win", "capture", "flee" }
   local absentOutcomes = { "loss", "draw" }
 
+  -- The source's own numeric outcome word the settled generic word projects to.
+  local nativeOutcomes = { win = 1, loss = 2, draw = 3, capture = 4, flee = 5 }
+
   local function runtimeFor(result)
     local phase = "absent"
     local overworld = {
@@ -399,6 +413,7 @@ function T.host_status_waits_for_the_native_lifecycle_boundary_by_outcome()
           phase = "complete",
           result = result,
           sourceResult = 1,
+          nativeOutcome = nativeOutcomes[result],
           outcomeReceipt = { committed = true },
         }
       end,
@@ -590,9 +605,20 @@ function T.prepared_encounters_are_consumed_exactly_once()
   Assert.isFalse(runtime:cancelPendingEncounter(), "release without a hold reports itself")
 
   runtime:attemptEncounter({ method = "grass" })
+  local caughtReads = {}
+  runtime.dexKnowledge = {
+    isCaught = function(_, species)
+      caughtReads[#caughtReads + 1] = species
+      return false
+    end,
+    prepareChanges = function()
+      error("this launch resolves no dex changes", 2)
+    end,
+  }
   local battle = runtime:startBattle({
     request = { id = "launch-pending", kind = "wild", payload = { species = "TOTODILE", level = 4 } },
   })
+  Assert.equal(#caughtReads, 1, "the launch reads the wild species' caught flag once")
   Assert.deepEqual(consumed, { 11, 11 }, "launch consumes the held preparation")
   Assert.isNil(runtime.pendingEncounterId)
   Assert.equal(battle:status().phase, "preparing")
@@ -1240,6 +1266,21 @@ local function leadStepRuntime(overrides)
   end
 end
 
+---@param values integer[] raw draws to answer in order
+---@return { nextRaw: fun(): integer, calls: integer } world stream stand-in with its live draw count
+local function rawTokens(values)
+  local stream = { calls = 0 }
+  function stream.nextRaw()
+    stream.calls = stream.calls + 1
+    local value = values[stream.calls]
+    if value == nil then
+      error("the step drew beyond its supplied raw values", 0)
+    end
+    return value
+  end
+  return stream
+end
+
 function T.scenarios_carry_the_follower_slot_for_send_outs()
   local party = newPartyOwner()
   local request = { id = "launch-follow", kind = "wild", payload = { species = "TOTODILE", level = 4 } }
@@ -1248,7 +1289,11 @@ function T.scenarios_carry_the_follower_slot_for_send_outs()
       return true
     end,
   }
-  local runtime = fakeRuntime({ monService = party, followingMon = followingMon })
+  -- Production boot always composes the mon catalog, and the wild factory
+  -- resolves a bare species descriptor through it, so the composition fake
+  -- carries it too.
+  local monCatalog = CatalogFixture.makeCatalog()
+  local runtime = fakeRuntime({ monService = party, followingMon = followingMon, monCatalog = monCatalog })
   local scenario = runtime:buildBattleScenario(request)
   Assert.equal(scenario.followMonSlot, 0, "the live follower slot rides the scenario so send-outs skip its ball")
   runtime.followingMon = {
@@ -1258,13 +1303,118 @@ function T.scenarios_carry_the_follower_slot_for_send_outs()
   }
   local absent = runtime:buildBattleScenario(request)
   Assert.isNil(absent.followMonSlot, "no follower out means send-outs keep their ball")
-  local slotless = fakeRuntime({ monService = { partyCount = function()
-    return 1
-  end } })
+  local slotless = fakeRuntime({
+    monService = {
+      partyCount = function()
+        return 1
+      end,
+    },
+    monCatalog = monCatalog,
+  })
   Assert.isNil(
     slotless:buildBattleScenario(request).followMonSlot,
     "a party without a lead slot never lends a follower slot"
   )
+end
+
+-- The third raw byte of a trainer launch selects the source's BATTLE_TYPE_11
+-- branch: a loss or a draw heals the published party and returns the field
+-- before the authored script continues, exactly once. Without the byte the
+-- authored script owns both, and an ordinary continuing battle keeps its
+-- restored field path.
+function T.trainer_launch_heal_byte_heals_and_restores_on_a_defeat()
+  for _, resultWord in ipairs({ "loss", "draw" }) do
+    local healed = 0
+    local resets = 0
+    local runtime = fakeRuntime({
+      _encounters = {
+        resetStepCounters = function()
+          resets = resets + 1
+        end,
+      },
+      monService = {
+        partyRevision = function()
+          return 7
+        end,
+        healParty = function()
+          healed = healed + 1
+        end,
+      },
+    })
+    local coordinator = runtime.battleCoordinator
+    coordinator:launchBattle({ kind = "trainer", details = { trainer = 700, trainer2 = 0, healOnLoss = 1 } })
+    local launch = assert(coordinator._battleLaunch, "the launch owns its record")
+    Assert.isTrue(launch.sourceHealOnLoss, "the third raw byte reaches the launch record")
+    Assert.isNil(launch.sourceFollowSlot, "an absent fourth byte selects no follow send-out")
+    runtime.overworld:updateFixed() -- the field is absent when the battle starts
+    launch.phase = "active"
+    coordinator.battleRuntime = {
+      update = function() end,
+      status = function()
+        return { phase = "complete" }
+      end,
+      dispose = function() end,
+    }
+    runtime.acceptCommittedBattleStatus = function(_, _, _, _)
+      return {
+        result = resultWord,
+        sourceResult = 0,
+        nativeOutcome = resultWord == "loss" and 2 or 3,
+        successful = false,
+        receipt = { rewards = {} },
+      }
+    end
+    coordinator:updateBattle()
+    Assert.equal(healed, 1, "the " .. resultWord .. " heals the canonical party exactly once")
+    Assert.equal(runtime.overworld:phase(), "restoring", "the field return precedes the authored continuation")
+    Assert.equal(runtime:lastBattleResult().result, resultWord, "the settled receipt names the source result")
+    Assert.equal(coordinator._battleLaunch, launch, "the script keeps its launch until the field returns")
+
+    runtime.overworld:updateFixed()
+    coordinator:updateBattle()
+    Assert.isNil(coordinator._battleLaunch, "the returned field releases the launch")
+    Assert.equal(coordinator._battleReceipt, launch, "the committed receipt names the launch")
+    Assert.equal(healed, 1, "the heal never repeats across the return ticks")
+    -- src/encounter.c::Task_StartEncounter clears both step counters after
+    -- every battle, before it reads the result.
+    Assert.equal(resets, 1, "the settled " .. resultWord .. " clears the encounter step counters once")
+  end
+
+  local ordinaryHealed = 0
+  local ordinary = fakeRuntime({
+    monService = {
+      partyRevision = function()
+        return 7
+      end,
+      healParty = function()
+        ordinaryHealed = ordinaryHealed + 1
+      end,
+    },
+  })
+  local plainCoordinator = ordinary.battleCoordinator
+  plainCoordinator:launchBattle({ kind = "trainer", details = { trainer = 700, trainer2 = 0, healOnLoss = 0 } })
+  local plainLaunch = assert(plainCoordinator._battleLaunch, "the ordinary launch owns its record")
+  Assert.isFalse(plainLaunch.sourceHealOnLoss, "a zero heal byte leaves the branch off")
+  plainLaunch.phase = "active"
+  plainCoordinator.battleRuntime = {
+    update = function() end,
+    status = function()
+      return { phase = "complete" }
+    end,
+    dispose = function() end,
+  }
+  ordinary.acceptCommittedBattleStatus = function()
+    return {
+      result = "loss",
+      sourceResult = 0,
+      nativeOutcome = 2,
+      successful = false,
+      receipt = { rewards = {} },
+    }
+  end
+  plainCoordinator:updateBattle()
+  Assert.equal(ordinaryHealed, 0, "an ordinary authored defeat leaves its healing to the source script")
+  Assert.isNil(plainCoordinator._battleLaunch, "an ordinary authored defeat returns control at once")
 end
 
 function T.committed_steps_name_the_live_party_lead_facts()
@@ -1299,9 +1449,10 @@ function T.committed_steps_name_the_live_party_lead_facts()
       return 0
     end,
   }
-  local catalog = { species = function(_)
-    return { genderRatio = 31 }
-  end,
+  local catalog = {
+    species = function(_)
+      return { genderRatio = 31 }
+    end,
   }
   local runtime, _, captured = leadStepRuntime({
     monService = monService,
@@ -1352,9 +1503,10 @@ function T.committed_steps_map_magnet_pull_and_static_onto_the_vocabulary()
         return 0
       end,
     }
-    local catalog = { species = function(_)
-      return { genderRatio = 31 }
-    end,
+    local catalog = {
+      species = function(_)
+        return { genderRatio = 31 }
+      end,
     }
     local runtime, _, captured = leadStepRuntime({ monService = monService, monCatalog = catalog })
     runtime:_consumeCommittedStep()
@@ -1601,7 +1753,7 @@ function T.field_moves_carry_the_lead_without_repel()
   Assert.equal(context.environment.weather, "none", "a map without snow reads none")
 end
 
-function T.egg_leads_arrive_without_an_ability()  -- An egg slot-0 lead maps to no ability while the record still rides
+function T.egg_leads_arrive_without_an_ability() -- An egg slot-0 lead maps to no ability while the record still rides
   -- for its level.
   local lead = {
     species = "TOTODILE",
@@ -2011,7 +2163,7 @@ end
 local function readyVersions()
   local versions = {}
   for _, versionId in ipairs(GameVersion.ORDER) do
-    if RomImporter.isReady(versionId) then
+    if RomImporter.isReady(versionId) and GeneratedCacheFixture.isPrepared(versionId) then
       versions[#versions + 1] = versionId
     end
   end
@@ -2034,6 +2186,7 @@ local function validEntry(versionId)
         gender = 0,
         trainerId = 1,
         money = 3000,
+        coins = 0,
         badges = {},
         nationalDex = false,
         runningShoes = false,
@@ -2045,6 +2198,7 @@ local function validEntry(versionId)
     fieldTravel = { lastHealSpawn = "SPAWN_NEW_BARK" },
     fashionCase = require("libs.hgss.src.save.FashionCaseState").empty(),
     sysInfo = require("libs.hgss.src.save.SysInfoState").empty(),
+    daycare = require("libs.hgss.src.save.DaycareState").initial(),
     fieldPoison = require("libs.hgss.src.save.FieldPoisonSave").initial(),
     playTime = PlayTime.new(),
     worldState = FieldEventState.new(),
@@ -2084,9 +2238,29 @@ local function requireVersions(context)
   return versions
 end
 
-local function runtimeOptions()
+---@param versionId string
+---@return table<string, unknown> headless runtime options over the produced corpus
+local function runtimeOptions(versionId)
   local Fixture = require("tests.support.FieldStatePresentationFixture")
-  return { presentation = false, derivedAssets = Fixture.iconHost().derivedAssets }
+  local AssetPreparationQueue = require("libs.hgss.src.presentation.AssetPreparationQueue")
+  local ResidentAssetCache = require("libs.hgss.src.field.ResidentAssetCache")
+  local cacheFs = GeneratedCacheFixture.reader(versionId)
+  local decoded = ResidentAssetCache.new({
+    idleByteLimit = 64 * 1024 * 1024,
+    release = function(value)
+      value:release()
+    end,
+  })
+  return {
+    presentation = false,
+    derivedAssets = Fixture.iconHost().derivedAssets,
+    cacheFs = cacheFs,
+    assetRuntime = {
+      cacheFs = cacheFs,
+      decoded = decoded,
+      preparationQueue = AssetPreparationQueue.new(cacheFs, { decoded = decoded }),
+    },
+  }
 end
 
 -- A production boot reaches the real encounter service: an attempt on the
@@ -2096,7 +2270,7 @@ end
 function T.boot_composes_the_live_encounter_service(context)
   local versions = requireVersions(context)
   for _, versionId in ipairs(versions) do
-    local runtime = FieldRuntime.new(validEntry(versionId), runtimeOptions())
+    local runtime = FieldRuntime.new(validEntry(versionId), runtimeOptions(versionId))
     local ok, err = xpcall(function()
       local attemptArgs = {
         eventId = 1,
@@ -2140,7 +2314,7 @@ end
 function T.boot_resolves_a_generated_trainer_identity(context)
   local versions = requireVersions(context)
   for _, versionId in ipairs(versions) do
-    local runtime = FieldRuntime.new(validEntry(versionId), runtimeOptions())
+    local runtime = FieldRuntime.new(validEntry(versionId), runtimeOptions(versionId))
     local battle = nil
     local ok, err = xpcall(function()
       Assert.isTrue(
@@ -2151,7 +2325,7 @@ function T.boot_resolves_a_generated_trainer_identity(context)
         runtime.monService:giveMon({ species = "CHIKORITA", level = 6 }),
         "the boot battle needs its second battle-eligible party member"
       )
-      local compiled = BattleDataCache.loadTrainers(CacheFs.forVersion(versionId))
+      local compiled = BattleDataCache.loadTrainers(GeneratedCacheFixture.reader(versionId))
       local key = firstTrainerKey(compiled)
       -- The smallest generated identity is a rival template, which resolves
       -- its display name from the saved profile's rival name (non-rival
@@ -2216,12 +2390,14 @@ function T.direct_battle_blocks_the_first_tick_and_releases_the_next()
     },
     transition = {
       error = nil,
+      beginHostUpdate = function() end,
       updateSourceFrame = function() end,
       consumeCompleted = function()
         return nil
       end,
     },
     scentTint = { updateSourceFrame = function() end },
+    fishingHost = { updateFixed = function() end, notice = function() end },
     screenFade = { updateSourceFrame = function() end },
   })
   local portRecord = { enters = 0, frames = {}, leaves = 0, disposed = 0 }
@@ -2266,10 +2442,10 @@ function T.owned_battle_interval_stays_suppressed_through_return()
   local foe = foeRecord("TOTODILE", 4, 0x5EED0004)
   local request =
     { id = "launch-owned-interval", kind = "wild", payload = { species = "TOTODILE", level = 4, mon = foe } }
-  local scenario = ScenarioFactory.fromEncounter(
-    request.payload,
-    { party = party, player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN" } }
-  )
+  local scenario = ScenarioFactory.fromEncounter(request.payload, {
+    party = party,
+    player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN" },
+  })
   local battle = runtime:startBattle({
     request = request,
     scenario = scenario,
@@ -2510,12 +2686,14 @@ function T.field_tick_keeps_battle_gate_positions()
     },
     transition = {
       error = nil,
+      beginHostUpdate = function() end,
       updateSourceFrame = function() end,
       consumeCompleted = function()
         return nil
       end,
     },
     scentTint = { updateSourceFrame = function() end },
+    fishingHost = { updateFixed = function() end, notice = function() end },
     screenFade = {
       updateSourceFrame = function() end,
     },
@@ -2560,9 +2738,326 @@ function T.field_tick_keeps_battle_gate_positions()
   Assert.equal(events[#events], "gate-true", "the leaving launch suppresses before the battle exists")
 end
 
+-- A committed step that resolved an encounter tile consults the source roamer
+-- gate after the tile rolls: the attempt names the ordinary table method
+-- with the raw map identity for the gate, while a slot on another route
+-- leaves the ordinary attempt untouched. The gate's draws live in the
+-- service stream after the tile opportunity, so the pre-attempt path draws
+-- nothing here.
+function T.committed_steps_meet_the_standing_roamer_through_the_source_gate()
+  local EncounterFixture = require("libs.hgss.tests.encounter_fixture")
+  local RoamerState = EncounterFixture.requirePresent(
+    "libs.hgss.src.encounters.HgssRoamerState",
+    "stable roaming state owns the source step gate"
+  )
+  local refs = EncounterFixture.refs()
+  local function stepRuntime(recordLocation, values)
+    local roamers = RoamerState.new({
+      records = { EncounterFixture.roamerRecord(EncounterFixture.roamerMon(), recordLocation, "roaming", 0) },
+      species = refs.species,
+      maps = refs.maps,
+    })
+    local stream = rawTokens(values)
+    local runtime, _, captured = leadStepRuntime({
+      roamerState = roamers,
+      scripts = { worldState = { rng = stream } },
+      session = {
+        tick = 41,
+        takeCommittedStep = function()
+          return { serial = 1, fieldX = 5, fieldZ = 7 }
+        end,
+        mapEntryController = {
+          isActive = function()
+            return false
+          end,
+        },
+        dialogue = {
+          isModal = function()
+            return false
+          end,
+        },
+        currentMap = { mapId = 11, fieldData = { wildEncounterMemberId = 11 }, effectiveWeatherId = 5 },
+      },
+    })
+    return runtime, captured, stream
+  end
+  local runtime, captured, stream = stepRuntime(11, {})
+  runtime:_consumeCommittedStep()
+  local context = assert(captured(), "the committed step attempts with the ordinary method and a roamer gate")
+  Assert.equal(context.method, "grass", "the attempt keeps the resolved tile method for source-order rolls")
+  Assert.equal(context.modifiers.roamerMapId, 11, "the attempt names the raw map identity for the gate")
+  Assert.isNil(context.modifiers.roamerKey, "the pre-attempt path preselects no roamer key")
+  Assert.isNil(context.modifiers.tileMethod, "the unified attempt stages no separate roaming tile method")
+  Assert.equal(context.mapId, 11, "the attempt keeps the encounter table member identity")
+  Assert.equal(stream.calls, 0, "the gate draws in the service stream after the tile rolls, not here")
+  -- Route locality: the same walk still names its map for the gate; the
+  -- service draws nothing for a map with no standing roamer, and the
+  -- pre-attempt path draws nothing either.
+  local elsewhere, elsewhereCaptured, quiet = stepRuntime(22, {})
+  elsewhere:_consumeCommittedStep()
+  local ordinary = assert(elsewhereCaptured(), "the committed step still attempts its own table")
+  Assert.equal(ordinary.method, "grass", "a roamer on another route leaves the ordinary encounter")
+  Assert.equal(ordinary.modifiers.roamerMapId, 11, "the gate still names the player's map; the service selects nothing")
+  Assert.equal(quiet.calls, 0, "route locality draws nothing pre-attempt")
+end
+
+-- Admission carries the borrowed record into the staged launch: the request
+-- names the roamer owner, its record, the launch revision and the route it was
+-- met on, while the prepared encounter keeps the stored identity.
+function T.roaming_launches_stage_the_borrowed_record()
+  local EncounterFixture = require("libs.hgss.tests.encounter_fixture")
+  local RoamerState = EncounterFixture.requirePresent(
+    "libs.hgss.src.encounters.HgssRoamerState",
+    "stable roaming state borrows its stored identity"
+  )
+  local refs = EncounterFixture.refs()
+  local stored = EncounterFixture.roamerMon()
+  local roamers = RoamerState.new({
+    records = { EncounterFixture.roamerRecord(stored, 11, "roaming", 0) },
+    species = refs.species,
+    maps = refs.maps,
+  })
+  local runtime = fakeRuntime({ roamerState = roamers })
+  local launches = {}
+  runtime.battleCoordinator = {
+    nextLaunchIdentity = function()
+      return "wild#1"
+    end,
+    clearReceipt = function() end,
+    launchPresentedBattle = function(_, launchId, request, method)
+      launches[#launches + 1] = { launchId = launchId, request = request, method = method }
+    end,
+  }
+  runtime:_admitStepEncounter({
+    id = 7,
+    mons = { { mon = { species = "EEVEE", level = 20 } } },
+    environment = { weather = "none" },
+  }, "grass", "roamer-eevee")
+  local launched = assert(launches[1], "the roaming encounter reaches the presented launch")
+  Assert.equal(launched.launchId, "wild#1", "the admission keeps its issued launch identity")
+  Assert.equal(launched.method, "grass", "the launch keeps the arrival tile method")
+  Assert.equal(launched.request.payload.species, "EEVEE", "the launch names the borrowed species")
+  Assert.equal(launched.request.payload.attemptId, 7, "the launch names the prepared attempt")
+  local spec = assert(launched.request.roamer, "a roaming launch names its settlement record")
+  Assert.isTrue(spec.owner == roamers, "the settlement stages through the field roamer owner")
+  Assert.equal(spec.key, "roamer-eevee", "the settlement names the borrowed record")
+  Assert.equal(spec.expectedRevision, 0, "the settlement carries the launch revision")
+  Assert.equal(spec.details.location, 11, "the settlement keeps the route the player met it on")
+  Assert.isTrue(launched.request.roamerBattle == true, "a roaming launch names its decision identity")
+  -- An ordinary admission stages no roamer settlement at all.
+  launches = {}
+  runtime:_admitStepEncounter({
+    id = 8,
+    mons = { { mon = { species = "EEVEE", level = 20 } } },
+    environment = { weather = "none" },
+  }, "grass", nil)
+  Assert.isNil(assert(launches[1]).request.roamer, "an ordinary wild launch stages no roamer settlement")
+  Assert.isNil(assert(launches[1]).request.roamerBattle, "an ordinary wild launch stages no roamer decision")
+end
+
+-- Admission carries the prepared foe record into the staged wild launch:
+-- the coordinator pre-seeds the foe cry bank from the carried record, so
+-- the send-out cry never voices a species bank the worker has not staged.
+function T.wild_launches_carry_the_prepared_foe_record()
+  local runtime = fakeRuntime({})
+  local launches = {}
+  runtime.battleCoordinator = {
+    nextLaunchIdentity = function()
+      return "wild#1"
+    end,
+    clearReceipt = function() end,
+    launchPresentedBattle = function(_, launchId, request, method)
+      launches[#launches + 1] = { launchId = launchId, request = request, method = method }
+    end,
+  }
+  local foe = { species = "PIDGEY", form = 0, level = 4 }
+  runtime:_admitStepEncounter({
+    id = 9,
+    mons = { { mon = foe } },
+    environment = { weather = "none" },
+  }, "grass", nil)
+  local launched = assert(launches[1], "the wild encounter reaches the presented launch")
+  Assert.equal(launched.request.payload.species, "PIDGEY", "the launch names the prepared species")
+  Assert.equal(launched.request.payload.attemptId, 9, "the launch names the prepared attempt")
+  Assert.isTrue(
+    launched.request.payload.mon == foe,
+    "the launch carries the prepared foe record for cry-bank preseeding"
+  )
+end
+
+-- The settled battle publishes one lifecycle word in the same publication
+-- step: 0 while roaming, 1 caught and 2 defeated. A receipt without a roamer
+-- settlement, an uncommitted receipt and a custom species without a source
+-- word all write nothing.
+function T.settled_roamer_battles_publish_one_lifecycle_word()
+  local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
+  local raikou = assert(FieldScriptSymbols.variablesByName.VAR_ROAMER_RAIKOU_STATUS)
+  local writes = {}
+  local active = nil
+  local runtime = fakeRuntime({
+    scripts = {
+      worldState = {
+        rng = {
+          nextRaw = function()
+            return 0
+          end,
+        },
+        setVar = function(_, id, value)
+          writes[#writes + 1] = { id = id, value = value }
+        end,
+      },
+    },
+  })
+  runtime.battleCoordinator = {
+    activeBattle = function()
+      return active
+    end,
+  }
+  local function settle(roamer)
+    writes = {}
+    active = {}
+    return runtime:acceptCommittedBattleStatus(nil, active, {
+      phase = "complete",
+      result = "win",
+      sourceResult = 1,
+      nativeOutcome = 1,
+      outcomeReceipt = { committed = true, rewards = {}, roamer = roamer },
+    })
+  end
+  for _, case in ipairs({ { "roaming", 0 }, { "caught", 1 }, { "defeated", 2 } }) do
+    local decision = settle({
+      key = "native.raikou",
+      mon = { species = "RAIKOU" },
+      native = { slot = 0 },
+      lifecycle = case[1],
+      revision = 1,
+      native = { slot = 0, routeIndex = 0 },
+    })
+    Assert.isTrue(decision.receipt.committed, "the settled battle reports its committed receipt")
+    Assert.equal(#writes, 1, "the settlement publishes exactly one word for " .. case[1])
+    Assert.equal(writes[1].id, raikou, "the word publishes through the source slot variable")
+    Assert.equal(writes[1].value, case[2], "a " .. case[1] .. " roamer reads " .. tostring(case[2]))
+  end
+  settle(nil)
+  Assert.equal(#writes, 0, "an ordinary battle publishes no roamer word")
+  -- A custom roamer species owns no source variable and publishes nothing.
+  settle({ key = "custom.eevee", mon = { species = "EEVEE" }, lifecycle = "caught", revision = 1 })
+  Assert.equal(#writes, 0, "a custom roamer species owns no source lifecycle word")
+  -- A rejected or stale outcome never returns a committed receipt.
+  writes = {}
+  active = {}
+  Assert.throws(function()
+    runtime:acceptCommittedBattleStatus(nil, active, {
+      phase = "complete",
+      result = "capture",
+      sourceResult = 1,
+      nativeOutcome = 4,
+      outcomeReceipt = { committed = false, rewards = {} },
+    })
+  end, "an uncommitted receipt is refused instead of publishing")
+  Assert.equal(#writes, 0, "a stale or failed commit publishes no lifecycle word")
+end
+
+-- The composed step path borrows the standing record: the gate passes the
+-- stored identity, hit points, and status into the prepared encounter with no
+-- re-selection draws beyond the source gate and the two tile rolls, and the
+-- admission names that exact record.
+function T.a_standing_roamer_launches_its_borrowed_identity()
+  local EncounterFixture = require("libs.hgss.tests.encounter_fixture")
+  local FieldFontCache = require("libs.assets.src.field.FieldFontCache")
+  local ItemFixture = require("libs.items.tests.item_fixture")
+  local RoamerState = EncounterFixture.requirePresent(
+    "libs.hgss.src.encounters.HgssRoamerState",
+    "stable roaming state borrows its stored identity"
+  )
+  local cacheFs = {
+    loadLua = function(_)
+      return { schema = FieldFontCache.SCHEMA, charmap = CatalogFixture.CHARMAP }
+    end,
+  }
+  local refs = EncounterFixture.refs()
+  local stored = EncounterFixture.roamerMon()
+  local roamers = RoamerState.new({
+    records = { EncounterFixture.roamerRecord(stored, 11, "roaming", 0) },
+    species = refs.species,
+    maps = refs.maps,
+  })
+  -- The movement and opportunity rolls both open on zero, then gate 1
+  -- passes the 1-in-2 refusal: source order is tile opportunity, roamer
+  -- gate, ordinary slot.
+  local stream = rawTokens({ 0, 0, 1 })
+  local runtime = fakeRuntime({
+    cacheFs = cacheFs,
+    monCatalog = CatalogFixture.makeCatalog(),
+    itemCatalog = ItemFixture.makeCatalog(),
+    roamerState = roamers,
+    versionId = "soulsilver",
+    monLanguage = "english",
+    player = { fieldX = 5, fieldZ = 7, facing = "south" },
+    scripts = { worldState = { rng = stream } },
+    session = {
+      tick = 12,
+      takeCommittedStep = function()
+        return { serial = 1, fieldX = 5, fieldZ = 7 }
+      end,
+      mapEntryController = {
+        isActive = function()
+          return false
+        end,
+      },
+      dialogue = {
+        isModal = function()
+          return false
+        end,
+      },
+      currentMap = {
+        mapId = 11,
+        mapSectionNativeId = 7,
+        fieldData = { wildEncounterMemberId = 11 },
+        effectiveWeatherId = 5,
+      },
+    },
+  })
+  runtime:composeEncounters(EncounterFixture.vectorCatalog())
+  local service = assert(runtime._encounters, "composition installs the encounter service")
+  service:noteStep()
+  service:noteStep()
+  service:noteStep()
+  runtime.arrivalBehavior = function()
+    return 2
+  end
+  local launches = {}
+  runtime.battleCoordinator = {
+    hasBattleWork = function()
+      return false
+    end,
+    hasPresentationFactory = function()
+      return true
+    end,
+    nextLaunchIdentity = function()
+      return "wild#roamer"
+    end,
+    clearReceipt = function() end,
+    launchPresentedBattle = function(_, launchId, request, method)
+      launches[#launches + 1] = { launchId = launchId, request = request, method = method }
+    end,
+  }
+  runtime:_consumeCommittedStep()
+  local prepared = assert(runtime.pendingEncounter, "the standing roamer prepares its encounter")
+  local mon = assert(prepared.mons[1].mon, "the prepared encounter carries its borrowed mon")
+  Assert.equal(mon.species, "EEVEE", "the prepared encounter is the standing roamer")
+  Assert.equal(mon.personality, stored.personality, "encounter construction borrows the stored identity")
+  Assert.equal(mon.condition.currentHp, 12, "encounter construction borrows the stored hit points")
+  Assert.deepEqual(mon.condition.effects, { { key = "burn" } }, "encounter construction borrows the stored status")
+  Assert.equal(stream.calls, 3, "the meeting draws the two tile rolls then the source gate")
+  local launched = assert(launches[1], "the roaming encounter reaches the presented launch")
+  Assert.equal(launched.request.roamer.key, "roamer-eevee", "the launch names the exact standing record")
+  Assert.equal(launched.request.roamer.expectedRevision, 0, "the launch carries the record revision")
+  Assert.isTrue(launched.request.roamer.owner == roamers, "the settlement stages through the field owner")
+end
+
 return {
-  tests = T,
-  metadata = {
+  tests = T,  metadata = {
     capabilities = { "rom_dump", "derived_assets" },
     derivedAssets = {
       "field-runtime",

@@ -50,7 +50,7 @@ function TransitionFamilyFactory.new(route, resources, graphics, services, conte
   elseif FALLBACK_WILD_ROLES[route.role] == true then
     effect = Overlay120FallbackEffect.new(route, resources, context)
   elseif FALLBACK_TRAINER_ROLES[route.role] == true then
-    effect = Overlay119Effect.new(route, resources)
+    effect = Overlay119Effect.new(route, resources, context, services)
     effect:prepareGraphics(graphics)
   elseif route.role == "trainer-transition" and route.task == nil then
     effect = Overlay117Effect.new(route, resources)
