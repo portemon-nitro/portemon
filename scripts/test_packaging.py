@@ -1477,6 +1477,414 @@ class NativeShellArtworkContractTest(unittest.TestCase):
             write_linux_artifact(artifact, payload)
             assert_embedded_payload(self, artifact, payload)
 
+ICON_HELPER = REPO_ROOT / "scripts" / "packaging" / "app_icon.py"
+EXPECTED_WINDOWS_ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)
+EXPECTED_ANDROID_DENSITIES = {
+    "drawable-mdpi": 48,
+    "drawable-hdpi": 72,
+    "drawable-xhdpi": 96,
+    "drawable-xxhdpi": 144,
+    "drawable-xxxhdpi": 192,
+}
+BRANDING_MASTER = "assets/branding/icon.png"
+
+
+def _png_chunk(kind: bytes, data: bytes) -> bytes:
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+
+def _write_rgba_png(path: Path, width: int, height: int, pixel) -> None:
+    rows = b"".join(
+        b"\x00" + b"".join(struct.pack("BBBB", *pixel(x, y)) for x in range(width))
+        for y in range(height)
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+        + _png_chunk(b"IDAT", zlib.compress(rows))
+        + _png_chunk(b"IEND", b"")
+    )
+
+
+def _quadrant_pixel(opaque: bool):
+    def pixel(x: int, y: int) -> tuple[int, int, int, int]:
+        left = x < 256
+        top = y < 256
+        if top and left:
+            return (220, 30, 30, 255)
+        if top and not left:
+            return (30, 200, 60, 255)
+        if not top and left:
+            return (40, 80, 220, 255 if opaque else 128)
+        return (230, 200, 40, 255 if opaque else 0)
+    return pixel
+
+
+def _write_synthetic_master(path: Path, *, opaque: bool) -> None:
+    _write_rgba_png(path, 512, 512, _quadrant_pixel(opaque))
+
+
+def _read_png(path: Path) -> tuple[int, int, int, list[bytes]]:
+    data = path.read_bytes()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n", f"not a PNG: {path}"
+    offset = 8
+    width = height = 0
+    color_type = 0
+    bit_depth = 0
+    idat = b""
+    while offset < len(data):
+        (length,) = struct.unpack(">I", data[offset:offset + 4])
+        kind = data[offset + 4:offset + 8]
+        chunk = data[offset + 8:offset + 8 + length]
+        if kind == b"IHDR":
+            width, height, bit_depth, color_type, _, _, _ = struct.unpack(">IIBBBBB", chunk)
+        elif kind == b"IDAT":
+            idat += chunk
+        offset += 12 + length
+    assert bit_depth == 8, f"unexpected bit depth in {path}"
+    if color_type not in (2, 6):
+        raise AssertionError(f"unexpected color type {color_type} in {path}")
+    channels = 4 if color_type == 6 else 3
+    raw = zlib.decompress(idat)
+    stride = width * channels
+    rows: list[bytes] = []
+    previous = bytearray(stride)
+    position = 0
+    for _ in range(height):
+        filter_type = raw[position]
+        position += 1
+        current = bytearray(raw[position:position + stride])
+        position += stride
+        if filter_type == 1:
+            for i in range(channels, stride):
+                current[i] = (current[i] + current[i - channels]) & 0xFF
+        elif filter_type == 2:
+            for i in range(stride):
+                current[i] = (current[i] + previous[i]) & 0xFF
+        elif filter_type == 3:
+            for i in range(stride):
+                left = current[i - channels] if i >= channels else 0
+                current[i] = (current[i] + ((left + previous[i]) >> 1)) & 0xFF
+        elif filter_type == 4:
+            for i in range(stride):
+                left = current[i - channels] if i >= channels else 0
+                up = previous[i]
+                upper_left = previous[i - channels] if i >= channels else 0
+                predictor = left + up - upper_left
+                distances = (abs(predictor - left), abs(predictor - up), abs(predictor - upper_left))
+                paeth = (left, up, upper_left)[distances.index(min(distances))]
+                current[i] = (current[i] + paeth) & 0xFF
+        elif filter_type != 0:
+            raise AssertionError(f"unsupported PNG filter {filter_type} in {path}")
+        rows.append(bytes(current))
+        previous = current
+    return width, height, color_type, rows
+
+
+def _sample(rows: list[bytes], channels: int, x: int, y: int) -> tuple[int, ...]:
+    base = x * channels
+    return tuple(rows[y][base:base + channels])
+
+
+def _parse_ico_frames(path: Path) -> list[tuple[int, int, bytes]]:
+    data = path.read_bytes()
+    reserved, kind, count = struct.unpack("<HHH", data[:6])
+    assert reserved == 0 and kind == 1, f"not an ICO file: {path}"
+    frames = []
+    for index in range(count):
+        entry = data[6 + index * 16:6 + (index + 1) * 16]
+        width_byte, height_byte, _, _, _, _, size, offset = struct.unpack("<BBBBHHII", entry)
+        declared = width_byte if width_byte != 0 else 256
+        assert (height_byte if height_byte != 0 else 256) == declared
+        frames.append((declared, size, data[offset:offset + size]))
+    return frames
+
+
+def _png_dimensions(data: bytes) -> tuple[int, int]:
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    offset = 8
+    while offset < len(data):
+        (length,) = struct.unpack(">I", data[offset:offset + 4])
+        kind = data[offset + 4:offset + 8]
+        if kind == b"IHDR":
+            width, height = struct.unpack(">II", data[offset + 8:offset + 16])
+            return width, height
+        offset += 12 + length
+    raise AssertionError("ICO frame has no IHDR")
+
+
+def _run_icon_helper(arguments: list[str], *, timeout: int = 180) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(ICON_HELPER), *arguments],
+        cwd=REPO_ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
+def _write_apple_catalog(directory: Path, images: list[dict[str, object]]) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    contents = {
+        "images": images,
+        "info": {"version": 1, "author": "synthetic packaging fixture"},
+    }
+    (directory / "Contents.json").write_text(json.dumps(contents, indent=2) + "\n", encoding="utf-8")
+
+
+def _mac_fixture_images() -> list[dict[str, object]]:
+    images: list[dict[str, object]] = []
+    for size, scale in ((16, 1), (16, 2), (32, 1), (32, 2), (128, 1), (128, 2), (256, 1), (256, 2), (512, 1), (512, 2)):
+        images.append({"size": f"{size}x{size}", "scale": f"{scale}x", "idiom": "mac", "filename": f"icon-{size}x{size}@{scale}x.png"})
+    return images
+
+
+def _phone_fixture_images() -> list[dict[str, object]]:
+    return [
+        {"size": "20x20", "scale": "2x", "idiom": "iphone"},
+        {"size": "20x20", "scale": "3x", "idiom": "iphone", "filename": "icon-20pt@3x.png"},
+        {"size": "29x29", "scale": "2x", "idiom": "iphone", "filename": "icon-29pt@2x.png"},
+        {"size": "29x29", "scale": "3x", "idiom": "iphone", "filename": "icon-29pt@3x.png"},
+        {"size": "40x40", "scale": "2x", "idiom": "iphone", "filename": "icon-40pt@2x.png"},
+        {"size": "40x40", "scale": "3x", "idiom": "iphone", "filename": "icon-40pt@3x.png"},
+        {"size": "60x60", "scale": "2x", "idiom": "iphone", "filename": "icon-60pt@2x.png"},
+        {"size": "60x60", "scale": "3x", "idiom": "iphone", "filename": "icon-60pt@3x.png"},
+        {"size": "76x76", "scale": "1x", "idiom": "ipad", "filename": "icon-76pt@1x.png"},
+        {"size": "76x76", "scale": "2x", "idiom": "ipad", "filename": "icon-76pt@2x.png"},
+        {"size": "83.5x83.5", "scale": "2x", "idiom": "ipad"},
+        {"size": "1024x1024", "scale": "1x", "idiom": "ios-marketing", "filename": "icon-1024.png"},
+    ]
+
+class NativeAppIconContractTest(unittest.TestCase):
+    def test_one_valid_master_drives_every_platform_variant(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            master = root / "master.png"
+            _write_synthetic_master(master, opaque=True)
+            before = master.read_bytes()
+
+            windows_output = root / "product.ico"
+            result = _run_icon_helper(["--source", str(master), "--platform", "windows", "--output", str(windows_output)])
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            frames = _parse_ico_frames(windows_output)
+            self.assertEqual(sorted(size for size, _, _ in frames), sorted(EXPECTED_WINDOWS_ICON_SIZES))
+            for declared, _, payload in frames:
+                self.assertTrue(payload.startswith(b"\x89PNG\r\n\x1a\n"), "icon frames must carry PNG data")
+                self.assertEqual(_png_dimensions(payload), (declared, declared))
+
+            linux_output = root / "product.png"
+            result = _run_icon_helper(["--source", str(master), "--platform", "linux", "--output", str(linux_output)])
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            width, height, color_type, rows = _read_png(linux_output)
+            self.assertEqual((width, height), (256, 256))
+            self.assertEqual(color_type, 6, "desktop artwork must retain its alpha channel")
+            self.assertEqual(_sample(rows, 4, 64, 64)[:3], (220, 30, 30))
+            self.assertEqual(_sample(rows, 4, 192, 64)[:3], (30, 200, 60))
+
+            shell = root / "shell"
+            result = _run_icon_helper(["--source", str(master), "--platform", "android", "--output", str(shell)])
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            for qualifier, size in EXPECTED_ANDROID_DENSITIES.items():
+                candidate = shell / "app" / "src" / "main" / "res" / qualifier / "love.png"
+                self.assertTrue(candidate.is_file(), f"missing density resource: {qualifier}")
+                width, height, color_type, _ = _read_png(candidate)
+                self.assertEqual((width, height), (size, size))
+                self.assertEqual(color_type, 6)
+
+            mac_catalog = root / "mac.xcassets" / "MacIcon.appiconset"
+            _write_apple_catalog(mac_catalog, _mac_fixture_images())
+            result = _run_icon_helper(["--source", str(master), "--platform", "macos", "--output", str(mac_catalog)])
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            contents = json.loads((mac_catalog / "Contents.json").read_text(encoding="utf-8"))
+            for entry in contents["images"]:
+                self.assertIn("filename", entry)
+                candidate = mac_catalog / str(entry["filename"])
+                self.assertTrue(candidate.is_file(), f"missing catalog image: {entry['filename']}")
+                size = int(str(entry["size"]).split("x")[0])
+                scale = int(str(entry["scale"]).rstrip("x"))
+                width, height, _, _ = _read_png(candidate)
+                self.assertEqual((width, height), (size * scale, size * scale))
+
+            phone_catalog = root / "phone.xcassets" / "PhoneIcon.appiconset"
+            _write_apple_catalog(phone_catalog, _phone_fixture_images())
+            result = _run_icon_helper(["--source", str(master), "--platform", "ios", "--output", str(phone_catalog)])
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            contents = json.loads((phone_catalog / "Contents.json").read_text(encoding="utf-8"))
+            by_name = {str(entry.get("filename")): entry for entry in contents["images"]}
+            self.assertNotIn("None", by_name)
+            self.assertNotIn("", by_name)
+            marketing = phone_catalog / "icon-1024.png"
+            self.assertTrue(marketing.is_file(), "the marketing slot must resolve to a real file")
+            width, height, color_type, _ = _read_png(marketing)
+            self.assertEqual((width, height), (1024, 1024))
+            self.assertEqual(color_type, 2, "phone artwork must be flattened without an alpha channel")
+
+            self.assertEqual(master.read_bytes(), before, "generation must never mutate its source image")
+
+    def test_desktop_keeps_transparency_while_phone_flattens_over_white(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            master = root / "translucent.png"
+            _write_synthetic_master(master, opaque=False)
+
+            linux_output = root / "desktop.png"
+            result = _run_icon_helper(["--source", str(master), "--platform", "linux", "--output", str(linux_output)])
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            width, height, color_type, rows = _read_png(linux_output)
+            self.assertEqual((width, height), (256, 256))
+            self.assertEqual(color_type, 6)
+            translucent = _sample(rows, 4, 64, 192)
+            self.assertTrue(100 <= translucent[3] <= 156, f"desktop alpha must survive conversion: {translucent}")
+            vanished = _sample(rows, 4, 192, 192)
+            self.assertEqual(vanished[3], 0, "a fully transparent quadrant must stay transparent on desktop")
+
+            phone_catalog = root / "phone.xcassets" / "PhoneIcon.appiconset"
+            _write_apple_catalog(phone_catalog, _phone_fixture_images())
+            result = _run_icon_helper(["--source", str(master), "--platform", "ios", "--output", str(phone_catalog)])
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            contents = json.loads((phone_catalog / "Contents.json").read_text(encoding="utf-8"))
+            candidates = [phone_catalog / str(entry["filename"]) for entry in contents["images"] if entry.get("filename")]
+            self.assertTrue(candidates)
+            for candidate in candidates:
+                _, _, color_type, _ = _read_png(candidate)
+                self.assertEqual(color_type, 2, f"phone artwork must carry no alpha channel: {candidate.name}")
+            marketing = phone_catalog / "icon-1024.png"
+            _, _, _, rows = _read_png(marketing)
+            corner = _sample(rows, 3, 1023, 1023)
+            self.assertTrue(all(channel >= 200 for channel in corner), f"transparent source must flatten to white: {corner}")
+            opposite = _sample(rows, 3, 100, 100)
+            self.assertTrue(opposite[0] >= 150, f"opaque artwork must survive flattening: {opposite}")
+
+    def test_invalid_master_fails_closed_and_keeps_prior_output(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sentinel_windows = root / "prior.ico"
+            sentinel_windows.write_bytes(b"prior validated icon\n")
+            sentinel_linux = root / "prior.png"
+            sentinel_linux.write_bytes(b"prior validated icon\n")
+            good = root / "good.png"
+            _write_synthetic_master(good, opaque=True)
+            result = _run_icon_helper(["--validate-only", "--source", str(good)])
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse((root / "unexpected.ico").exists())
+
+            band = b"".join(b"\x00" + b"\xff\x00\x00\xff" * 512 for _ in range(256))
+            non_square = (
+                b"\x89PNG\r\n\x1a\n"
+                + _png_chunk(b"IHDR", struct.pack(">IIBBBBB", 512, 256, 8, 6, 0, 0, 0))
+                + _png_chunk(b"IDAT", zlib.compress(band))
+                + _png_chunk(b"IEND", b"")
+            )
+            small_rows = b"".join(b"\x00" + b"\x00\x00\x00\xff" * 128 for _ in range(128))
+            too_small = (
+                b"\x89PNG\r\n\x1a\n"
+                + _png_chunk(b"IHDR", struct.pack(">IIBBBBB", 128, 128, 8, 6, 0, 0, 0))
+                + _png_chunk(b"IDAT", zlib.compress(small_rows))
+                + _png_chunk(b"IEND", b"")
+            )
+            clear_rows = b"".join(b"\x00" + b"\x00\x00\x00\x00" * 512 for _ in range(512))
+            all_transparent = (
+                b"\x89PNG\r\n\x1a\n"
+                + _png_chunk(b"IHDR", struct.pack(">IIBBBBB", 512, 512, 8, 6, 0, 0, 0))
+                + _png_chunk(b"IDAT", zlib.compress(clear_rows))
+                + _png_chunk(b"IEND", b"")
+            )
+            animated_rows = b"".join(b"\x00" + b"\x00\x00\x00\xff" * 64 for _ in range(64))
+            animated = (
+                b"\x89PNG\r\n\x1a\n"
+                + _png_chunk(b"IHDR", struct.pack(">IIBBBBB", 64, 64, 8, 6, 0, 0, 0))
+                + _png_chunk(b"acTL", struct.pack(">II", 2, 0))
+                + _png_chunk(b"IDAT", zlib.compress(animated_rows))
+                + _png_chunk(b"IEND", b"")
+            )
+            cases: dict[str, bytes | None] = {
+                "missing": None,
+                "corrupt": b"not an image at all\n",
+                "non-square": non_square,
+                "too-small": too_small,
+                "all-transparent": all_transparent,
+                "animated": animated,
+            }
+            for name, payload in cases.items():
+                with self.subTest(case=name):
+                    candidate = root / f"{name}.png"
+                    if payload is None:
+                        if candidate.exists():
+                            candidate.unlink()
+                    else:
+                        candidate.write_bytes(payload)
+                    result = _run_icon_helper(["--validate-only", "--source", str(candidate)])
+                    self.assertNotEqual(result.returncode, 0, f"{name} master must fail validation")
+                    result = _run_icon_helper(["--source", str(candidate), "--platform", "windows", "--output", str(root / f"{name}.ico")])
+                    self.assertNotEqual(result.returncode, 0, f"{name} master must not generate windows art")
+                    result = _run_icon_helper(["--source", str(candidate), "--platform", "linux", "--output", str(root / f"{name}-out.png")])
+                    self.assertNotEqual(result.returncode, 0, f"{name} master must not generate desktop art")
+            self.assertEqual(sentinel_windows.read_bytes(), b"prior validated icon\n")
+            self.assertEqual(sentinel_linux.read_bytes(), b"prior validated icon\n")
+            combined = _run_icon_helper(["--validate-only", "--source", str(good), "--platform", "windows"])
+            self.assertNotEqual(combined.returncode, 0, "validation mode takes no platform")
+            unknown = _run_icon_helper(["--source", str(good), "--platform", "bogus"])
+            self.assertNotEqual(unknown.returncode, 0, "unknown platforms must fail")
+
+    def test_apple_catalog_fills_missing_slots_without_leaving_stock_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            master = root / "master.png"
+            _write_synthetic_master(master, opaque=True)
+            catalog = root / "phone.xcassets" / "PhoneIcon.appiconset"
+            _write_apple_catalog(catalog, _phone_fixture_images())
+            result = _run_icon_helper(["--source", str(master), "--platform", "ios", "--output", str(catalog)])
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            contents = json.loads((catalog / "Contents.json").read_text(encoding="utf-8"))
+            self.assertEqual(contents["info"], {"version": 1, "author": "synthetic packaging fixture"})
+            seen: dict[str, tuple[int, int]] = {}
+            for entry in contents["images"]:
+                filename = entry.get("filename")
+                self.assertIsInstance(filename, str)
+                assert isinstance(filename, str)
+                self.assertTrue(filename and "/" not in filename and chr(92) not in filename, f"unsafe catalog name: {filename!r}")
+                candidate = catalog / filename
+                self.assertTrue(candidate.is_file(), f"catalog entry has no image: {filename}")
+                point = float(str(entry["size"]).split("x")[0])
+                scale = int(str(entry["scale"]).rstrip("x"))
+                expected = int(round(point * scale))
+                if point == 83.5:
+                    self.assertEqual(expected, 167)
+                width, height, _, _ = _read_png(candidate)
+                self.assertEqual((width, height), (expected, expected))
+                if filename in seen:
+                    self.assertEqual(seen[filename], (expected, expected), "shared filenames must agree on pixels")
+                seen[filename] = (expected, expected)
+            self.assertTrue(any(name.startswith("icon-20pt") for name in seen), "empty 20pt slots need deterministic names")
+            self.assertTrue(any("167" in name or "83" in name for name in seen), "the fractional slot needs a deterministic name")
+            marketing = [name for name in seen if "1024" in name]
+            self.assertTrue(marketing, "the marketing slot must survive conversion")
+            width, height, _, _ = _read_png(catalog / marketing[0])
+            self.assertEqual((width, height), (1024, 1024), "a 512 master must upscale to the marketing size")
+
+    def test_shared_payload_ignores_branding_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first_source = root / "first"
+            second_source = root / "second"
+            make_fixture(first_source)
+            make_fixture(second_source)
+            first_master = first_source / BRANDING_MASTER
+            second_master = second_source / BRANDING_MASTER
+            _write_rgba_png(first_master, 512, 512, lambda x, y: (10, 20, 30, 255))
+            _write_rgba_png(second_master, 512, 512, lambda x, y: (200, 210, 220, 255))
+            first_output = root / "first.love"
+            second_output = root / "second.love"
+            result = run_packer(first_source, first_output, root / "first.txt")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            result = run_packer(second_source, second_output, root / "second.txt")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(first_output.read_bytes(), second_output.read_bytes(), "branding bytes must not alter the payload")
+            with zipfile.ZipFile(first_output) as archive:
+                self.assertFalse(any(name.startswith("assets/branding/") for name in archive.namelist()))
+
 
 class DesktopBuilderContractTest(unittest.TestCase):
     def test_linux_wrapper_rejects_payload_identity_mismatch_before_dependencies(self) -> None:

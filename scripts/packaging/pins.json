@@ -66,6 +66,10 @@
     "cxx_standard": "23"
   },
   "release_tools": {
+    "rcedit": {
+      "url": "https://github.com/electron/rcedit.git",
+      "commit": "28a13190599ed35f472fbaea1179116a29ff8f10"
+    },
     "appimagetool": {
       "version": "13",
       "url": "https://github.com/AppImage/AppImageKit/releases/download/13/obsolete-appimagetool-x86_64.AppImage",

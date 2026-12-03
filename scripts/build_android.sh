@@ -102,6 +102,12 @@ if $release; then
     [[ -e "$path" ]] || { echo "build_android: locked Android tool is missing: $path" >&2; exit 1; }
   done
 fi
+
+icon_source="$repo/assets/branding/icon.png"
+python3 "$repo/scripts/packaging/app_icon.py" --validate-only --source "$icon_source" || {
+  echo "build_android: application icon source validation failed" >&2
+  exit 1
+}
 grep -qx 'Pkg.Revision = 28.2.13676358' "$ndk_root/source.properties" || {
   echo "build_android: ANDROID_NDK_ROOT is not locked NDK r28c" >&2
   exit 1
@@ -156,6 +162,22 @@ mv "$stage/love-$love_commit" "$shell/love/src/jni/love"
 patch --batch --forward -p1 -d "$shell" < scripts/packaging/android/toolchain-and-branding.patch
 patch --batch --forward -p1 -d "$shell" < scripts/packaging/android/rom-picker.patch
 cp scripts/packaging/android/RomPicker.java "$shell/love/src/main/java/org/love2d/android/RomPicker.java"
+for density in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+  [[ -f "$shell/app/src/main/res/drawable-$density/love.png" ]] || {
+    echo "build_android: staged shell is missing drawable-$density/love.png" >&2
+    exit 1
+  }
+done
+python3 "$repo/scripts/packaging/app_icon.py" --source "$icon_source" --platform android --output "$shell" || {
+  echo "build_android: application icon generation failed" >&2
+  exit 1
+}
+expected_icons="$stage/expected-icons"
+rm -rf -- "$expected_icons"
+mkdir -p "$expected_icons"
+for density in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+  cp "$shell/app/src/main/res/drawable-$density/love.png" "$expected_icons/drawable-$density.png"
+done
 
 # Rebuild every static LuaJIT archive from the patched source at API 21. No
 # checked-in upstream archive or filename-only cache is accepted as evidence.
@@ -266,6 +288,42 @@ with zipfile.ZipFile(apk) as archive:
                     match = re.search(r"0x[0-9a-fA-F]+$", line)
                     if match is None or int(match.group(0), 16) < 0x4000:
                         raise SystemExit(f"build_android: {name} has a LOAD segment below 16KB alignment")
+PY
+[[ -e "$build_tools/aapt2" ]] || { echo "build_android: locked Build Tools aapt2 is required" >&2; exit 1; }
+icon_badging="$("$build_tools/aapt2" dump badging "$apk")"
+python3 - "$apk" "$icon_badging" "$expected_icons" <<'PY'
+import re
+import sys
+import zipfile
+from io import BytesIO
+from pathlib import Path
+from PIL import Image
+apk, badging, expected_root = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
+wanted = {}
+for qualifier, size in (("drawable-mdpi", 48), ("drawable-hdpi", 72), ("drawable-xhdpi", 96), ("drawable-xxhdpi", 144), ("drawable-xxxhdpi", 192)):
+    with Image.open(expected_root / f"{qualifier}.png") as image:
+        wanted[size] = (image.size, image.convert("RGBA").tobytes())
+by_density = {}
+for match in re.finditer(r"application-icon-(\d+):'([^']+)'", badging):
+    by_density[int(match.group(1))] = match.group(2)
+for size, dpi in ((48, 160), (72, 240), (96, 320), (144, 480), (192, 640)):
+    if dpi not in by_density:
+        raise SystemExit(f"build_android: compiled APK is missing its {size}px launcher icon")
+    with zipfile.ZipFile(apk) as archive:
+        data = archive.read(by_density[dpi])
+    with Image.open(BytesIO(data)) as actual:
+        pixels = (actual.size, actual.convert("RGBA").tobytes())
+    if pixels != wanted[size]:
+        raise SystemExit(f"build_android: compiled {size}px launcher icon differs from the generated artwork")
+declared = set(by_density.values())
+declared.update(re.findall(r"application:[^\n]*?icon='([^']+)'", badging))
+for name in declared:
+    with zipfile.ZipFile(apk) as archive:
+        data = archive.read(name)
+    with Image.open(BytesIO(data)) as actual:
+        pixels = (actual.size, actual.convert("RGBA").tobytes())
+    if pixels not in wanted.values():
+        raise SystemExit(f"build_android: compiled APK references an unexpected launcher icon {name}")
 PY
 if $release; then
   "$build_tools/apksigner" verify --verbose --print-certs "$apk" >/dev/null

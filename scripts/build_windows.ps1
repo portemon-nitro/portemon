@@ -35,6 +35,10 @@ print(hashlib.sha256(payload.read_bytes()).hexdigest())
 if ($LASTEXITCODE -ne 0) { throw "build_windows: payload validation failed" }
 $payloadSha = $identity
 
+$iconSource = Join-Path $repo "assets/branding/icon.png"
+python3 (Join-Path $repo "scripts/packaging/app_icon.py") --validate-only --source $iconSource
+if ($LASTEXITCODE -ne 0) { throw "build_windows: application icon source validation failed" }
+
 $pins = Get-Content -Raw -LiteralPath (Join-Path $repo "scripts/packaging/pins.json") | ConvertFrom-Json
 $runtimePin = $pins.love_desktop.windows
 $cache = if ($env:PORTEMON_BUILD_CACHE) { $env:PORTEMON_BUILD_CACHE } else { Join-Path $repo ".agents/tmp/portemon-release/cache" }
@@ -67,6 +71,32 @@ try {
   }
   $executable = Join-Path $product "Portemon Nitro.exe"
   Copy-Item -LiteralPath (Join-Path $engine "love.exe") -Destination $executable
+  $stageIcon = Join-Path $stage "portemon.ico"
+  python3 (Join-Path $repo "scripts/packaging/app_icon.py") --source $iconSource --platform windows --output $stageIcon
+  if ($LASTEXITCODE -ne 0) { throw "build_windows: application icon generation failed" }
+  foreach ($tool in @("git", "cmake")) {
+    if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "build_windows: required build tool is missing: $tool (install Git and CMake)" }
+  }
+  $rceditSource = Join-Path $stage "rcedit-src"
+  $rceditBuild = Join-Path $stage "rcedit-build"
+  git clone --no-checkout $pins.release_tools.rcedit.url $rceditSource
+  if ($LASTEXITCODE -ne 0) { throw "build_windows: rcedit source checkout failed" }
+  git -C $rceditSource fetch --depth 1 origin $pins.release_tools.rcedit.commit
+  if ($LASTEXITCODE -ne 0) { throw "build_windows: rcedit pinned commit fetch failed" }
+  git -C $rceditSource checkout --detach FETCH_HEAD
+  if ($LASTEXITCODE -ne 0) { throw "build_windows: rcedit pinned commit checkout failed" }
+  $rceditHead = (git -C $rceditSource rev-parse HEAD).Trim()
+  if ($rceditHead -ne $pins.release_tools.rcedit.commit) { throw "build_windows: rcedit checkout identity mismatch" }
+  cmake -S $rceditSource -B $rceditBuild -A x64
+  if ($LASTEXITCODE -ne 0) { throw "build_windows: rcedit CMake configuration failed" }
+  cmake --build $rceditBuild --config Release
+  if ($LASTEXITCODE -ne 0) { throw "build_windows: rcedit build failed" }
+  $rceditExe = Join-Path $rceditBuild "Release/rcedit.exe"
+  if (-not (Test-Path -LiteralPath $rceditExe -PathType Leaf)) { throw "build_windows: rcedit build omitted its executable" }
+  & $rceditExe $executable --set-icon $stageIcon
+  if ($LASTEXITCODE -ne 0) { throw "build_windows: rcedit icon embedding failed" }
+  python3 (Join-Path $repo "scripts/packaging/app_icon.py") --verify-windows $executable --expected-ico $stageIcon
+  if ($LASTEXITCODE -ne 0) { throw "build_windows: pre-fusion icon resource verification failed" }
   $executableStream = [IO.File]::Open($executable, [IO.FileMode]::Append, [IO.FileAccess]::Write)
   $payloadStream = [IO.File]::OpenRead($Love)
   try {
@@ -100,6 +130,8 @@ if hashlib.sha256(data[data.rfind(b"PK\x03\x04"):]).hexdigest() != wanted:
     raise SystemExit("build_windows: fused payload digest differs")
 '@ | python3 - $executable $Love $payloadSha
   if ($LASTEXITCODE -ne 0) { throw "build_windows: fused payload verification failed" }
+  python3 (Join-Path $repo "scripts/packaging/app_icon.py") --verify-windows $executable --expected-ico $stageIcon
+  if ($LASTEXITCODE -ne 0) { throw "build_windows: fused icon resource verification failed" }
 
   Compress-Archive -LiteralPath $product -DestinationPath $temporaryOutput -CompressionLevel Optimal
   $archiveCheck = @'
@@ -112,6 +144,13 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
         raise SystemExit("build_windows: ZIP verification failed")
 '@ | python3 - $temporaryOutput
   if ($LASTEXITCODE -ne 0) { throw "build_windows: ZIP verification failed" }
+  $zipIconCheck = Join-Path $stage "zip-icon-check"
+  New-Item -ItemType Directory -Path $zipIconCheck | Out-Null
+  Expand-Archive -LiteralPath $temporaryOutput -DestinationPath $zipIconCheck
+  $zippedExe = Join-Path $zipIconCheck "Portemon Nitro/Portemon Nitro.exe"
+  if (-not (Test-Path -LiteralPath $zippedExe -PathType Leaf)) { throw "build_windows: ZIP omitted the fused executable" }
+  python3 (Join-Path $repo "scripts/packaging/app_icon.py") --verify-windows $zippedExe --expected-ico $stageIcon
+  if ($LASTEXITCODE -ne 0) { throw "build_windows: packaged icon resource verification failed" }
 
   $smokeRoot = Join-Path $stage "smoke"
   $smokeInstall = Join-Path $smokeRoot "read-only-install"

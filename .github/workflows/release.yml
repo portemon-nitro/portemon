@@ -40,9 +40,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libglx-mesa0
+      - name: Install locked packaging image tooling
+        run: |
+          python3 -m pip install --only-binary=:all: -r scripts/packaging/icon-requirements.txt
       - name: Run packaging and touch source gates
         run: |
-          python3 scripts/test_packaging.py PackagingContractTest ReleaseVersionContractTest -v
+          python3 scripts/test_packaging.py NativeAppIconContractTest PackagingContractTest ReleaseVersionContractTest -v
       - name: Build the portable payload
         env:
           VERSION: ${{ inputs.version }}
@@ -74,6 +77,10 @@ jobs:
       - uses: actions/download-artifact@v6
         with:
           name: release-payload
+      - name: Install locked packaging image tooling
+        shell: pwsh
+        run: |
+          python3 -m pip install --only-binary=:all: -r scripts/packaging/icon-requirements.txt
       - name: Build the Windows package with the pinned Visual C++ x64 toolchain
         shell: pwsh
         env:
@@ -106,6 +113,9 @@ jobs:
       - uses: actions/download-artifact@v6
         with:
           name: release-payload
+      - name: Install locked packaging image tooling
+        run: |
+          python3 -m pip install --only-binary=:all: -r scripts/packaging/icon-requirements.txt
       - name: Log the Apple toolchain
         run: |
           xcodebuild -version
@@ -156,6 +166,9 @@ jobs:
       - uses: actions/download-artifact@v6
         with:
           name: release-payload
+      - name: Install locked packaging image tooling
+        run: |
+          python3 -m pip install --only-binary=:all: -r scripts/packaging/icon-requirements.txt
       - name: Log the Apple toolchain
         run: |
           xcodebuild -version
@@ -213,6 +226,9 @@ jobs:
       - uses: actions/download-artifact@v6
         with:
           name: release-payload
+      - name: Install locked packaging image tooling
+        run: |
+          python3 -m pip install --only-binary=:all: -r scripts/packaging/icon-requirements.txt
       - name: Install native build dependencies
         run: |
           sudo apt-get update
@@ -253,6 +269,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends make gcc-multilib libc6-dev-i386 luajit
+      - name: Install locked packaging image tooling
+        run: |
+          python3 -m pip install --only-binary=:all: -r scripts/packaging/icon-requirements.txt
       - uses: actions/download-artifact@v6
         with:
           name: release-payload

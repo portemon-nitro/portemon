@@ -112,6 +112,12 @@ mapfile -t payload_fields <<< "$payload_info"
 payload_version="${payload_fields[0]}"
 payload_sha="${payload_fields[1]}"
 
+icon_source="$repo/assets/branding/icon.png"
+python3 "$repo/scripts/packaging/app_icon.py" --validate-only --source "$icon_source" || {
+  echo "build_ios: application icon source validation failed" >&2
+  exit 1
+}
+
 [[ "$(uname -s)" == "Darwin" ]] || { echo "build_ios: this builder requires macOS with Xcode" >&2; exit 1; }
 for command in xcodebuild xcrun lipo plutil ditto patch; do
   command -v "$command" >/dev/null || { echo "build_ios: required macOS host tool is missing: $command" >&2; exit 1; }
@@ -173,6 +179,34 @@ grep -q 'openRomPicker' "$apple_source/src/modules/system/wrap_System.cpp" || {
   echo "build_ios: iOS system bridge patch did not take effect" >&2
   exit 1
 }
+
+ios_iconset="$apple_source/platform/xcode/Images.xcassets/iOS AppIcon.appiconset"
+[[ -d "$ios_iconset" && -f "$ios_iconset/Contents.json" ]] || {
+  echo "build_ios: staged source is missing its upstream iOS app icon set" >&2
+  exit 1
+}
+python3 "$repo/scripts/packaging/app_icon.py" --source "$icon_source" --platform ios --output "$ios_iconset" || {
+  echo "build_ios: application icon catalog population failed" >&2
+  exit 1
+}
+python3 - "$ios_iconset" <<'PY'
+import json
+import sys
+from pathlib import Path
+from PIL import Image
+catalog = Path(sys.argv[1])
+contents = json.loads((catalog / "Contents.json").read_text())
+for entry in contents["images"]:
+    filename = entry.get("filename")
+    if not filename or "/" in filename or "\\" in filename:
+        raise SystemExit(f"build_ios: catalog entry has no resolvable file: {entry!r}")
+    with Image.open(catalog / filename) as image:
+        pixels = image.size
+    points = float(str(entry["size"]).split("x")[0])
+    scale = int(str(entry["scale"]).rstrip("x"))
+    if pixels != (round(points * scale), round(points * scale)):
+        raise SystemExit(f"build_ios: catalog image {filename} has wrong dimensions {pixels}")
+PY
 
 if $simulator; then
   sdk="iphonesimulator"
@@ -403,6 +437,9 @@ with zipfile.ZipFile(package) as archive:
         raise SystemExit("build_ios: IPA payload differs")
     if hashlib.sha256(archive.read(loves[0])).hexdigest() != wanted:
         raise SystemExit("build_ios: IPA payload checksum mismatch")
+    icons = [name for name in archive.namelist() if name.startswith(f"Payload/{bundle}/") and name.endswith(".png") and "Icon" in name.rsplit("/", 1)[-1]]
+    if not icons:
+        raise SystemExit("build_ios: IPA bundle carries no compiled icon resources")
 PY
   if [[ -e "$output" ]]; then mv "$output" "$backup"; fi
   if ! mv "$temporary_ipa" "$output"; then

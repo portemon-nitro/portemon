@@ -61,6 +61,12 @@ mapfile -t payload_fields <<< "$payload_info"
 [[ ${#payload_fields[@]} -eq 1 ]] || { echo "build_linux: invalid payload metadata" >&2; exit 1; }
 payload_sha="${payload_fields[0]}"
 
+icon_source="$repo/assets/branding/icon.png"
+python3 "$repo/scripts/packaging/app_icon.py" --validate-only --source "$icon_source" || {
+  echo "build_linux: application icon source validation failed" >&2
+  exit 1
+}
+
 for command in python3 curl tar make gcc ldd dpkg-query readelf desktop-file-validate; do
   command -v "$command" >/dev/null || { echo "build_linux: required host tool is missing: $command" >&2; exit 1; }
 done
@@ -144,16 +150,19 @@ mkdir -p "$native"
 cp "$nfd/libnfd.so" "$native/libnfd.so"
 cp "$nfd/LICENSE" "$native/LICENSE"
 cp LICENSE "$appdir/LICENSE"
-upstream_icon="$stage/upstream-love.png"
 [[ -f "$appdir/share/icons/hicolor/256x256/apps/love.png" ]] || {
   echo "build_linux: official AppImage omitted its shell icon" >&2
   exit 1
 }
-cp "$appdir/share/icons/hicolor/256x256/apps/love.png" "$upstream_icon"
-cp "$upstream_icon" "$appdir/portemon.png"
+generated_icon="$stage/portemon.png"
+python3 "$repo/scripts/packaging/app_icon.py" --source "$icon_source" --platform linux --output "$generated_icon" || {
+  echo "build_linux: application icon generation failed" >&2
+  exit 1
+}
+cp "$generated_icon" "$appdir/portemon.png"
 mkdir -p "$appdir/share/pixmaps" "$appdir/share/icons/hicolor/256x256/apps"
-cp "$upstream_icon" "$appdir/share/pixmaps/portemon.png"
-cp "$upstream_icon" "$appdir/share/icons/hicolor/256x256/apps/portemon.png"
+cp "$generated_icon" "$appdir/share/pixmaps/portemon.png"
+cp "$generated_icon" "$appdir/share/icons/hicolor/256x256/apps/portemon.png"
 
 # NFDe's portal backend needs D-Bus. Bundle its non-system shared dependency
 # closure and the corresponding distribution notices in the runtime lib path.
@@ -218,10 +227,10 @@ verify_offset="$($temporary_output --appimage-offset)"
 mkdir "$stage/verify"
 "$unsquashfs" -no-xattrs -o "$verify_offset" -d "$stage/verify" "$temporary_output" >/dev/null
 cmp "$love_payload" "$stage/verify/game.love"
-cmp "$upstream_icon" "$stage/verify/portemon.png"
-cmp "$upstream_icon" "$stage/verify/share/pixmaps/portemon.png"
-cmp "$upstream_icon" "$stage/verify/share/icons/hicolor/256x256/apps/portemon.png"
-cmp "$upstream_icon" "$stage/verify/.DirIcon"
+cmp "$generated_icon" "$stage/verify/portemon.png"
+cmp "$generated_icon" "$stage/verify/share/pixmaps/portemon.png"
+cmp "$generated_icon" "$stage/verify/share/icons/hicolor/256x256/apps/portemon.png"
+cmp "$generated_icon" "$stage/verify/.DirIcon"
 grep -q '^Icon=portemon$' "$stage/verify/portemon.desktop"
 test ! -e "$stage/verify/love.svg"
 cmp "$nfd/libnfd.so" "$stage/verify/app/native/linux/x64/libnfd.so"
