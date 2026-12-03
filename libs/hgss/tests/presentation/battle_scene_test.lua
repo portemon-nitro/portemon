@@ -371,13 +371,21 @@ function T.source_effect_bg_replaces_bg3_and_restores_the_previous_plane_on_remo
     effectColors[index + 1] = { r = 0, g = 0, b = 0 }
   end
   effectColors[2] = { r = 0, g = 180, b = 0 }
+  -- Retail backdrops address hardware bank 9 (native 0x90 slot): the
+  -- staged sixteen ride indices 144..159 over the persistent palette.
+  local effectMap =
+    { width = 8, height = 8, entries = { { tile = 0, flipH = false, flipV = false, palette = 9 } } }
   scene:installBackgroundLayer("effect/first", {
     character = { depth = 3, tiles = string.char(0x10) .. string.rep("\0", 31) },
-    screen = base.map,
+    screen = effectMap,
     palette = { colors = effectColors },
   })
   local effect = scene:backgroundRaster()
-  Assert.deepEqual({ effect:pixel(0, 0) }, { 0, 0, 0, 0 }, "transparent palette index does not reveal replaced BG3")
+  Assert.deepEqual(
+    { effect:pixel(0, 0) },
+    { 0, 0, 0, 255 },
+    "bank-9 nibble zero reads the staged effect window as opaque"
+  )
   Assert.deepEqual({ effect:pixel(1, 0) }, { 0, 180, 0, 255 }, "effect pixels replace the ordinary BG3 plane")
   Assert.equal(scene:backgroundRaster(), effect, "unchanged layer state reuses the uploaded BG3 source raster")
 
@@ -388,7 +396,7 @@ function T.source_effect_bg_replaces_bg3_and_restores_the_previous_plane_on_remo
   secondColors[2] = { r = 0, g = 0, b = 190 }
   scene:installBackgroundLayer("effect/second", {
     character = { depth = 3, tiles = string.char(0x10) .. string.rep("\0", 31) },
-    screen = base.map,
+    screen = effectMap,
     palette = { colors = secondColors },
   })
   Assert.deepEqual({ scene:backgroundRaster():pixel(1, 0) }, { 0, 0, 190, 255 }, "latest BG3 load is the visible plane")
@@ -399,17 +407,80 @@ function T.source_effect_bg_replaces_bg3_and_restores_the_previous_plane_on_remo
     "removing the latest load restores prior BG3 state"
   )
 
-  scene:patchBackgroundLayerMap("effect/first", 0, { tile = 0, flipH = true, flipV = false, palette = 0 })
+  scene:patchBackgroundLayerMap("effect/first", 0, { tile = 0, flipH = true, flipV = false, palette = 9 })
   local mapPatched = scene:backgroundRaster()
   Assert.isTrue(mapPatched ~= effect, "an effect map patch invalidates its BG3 source raster")
   Assert.deepEqual({ mapPatched:pixel(6, 0) }, { 0, 180, 0, 255 }, "map patches redraw the active effect plane")
-  scene:patchBackgroundLayerMap("effect/first", 0, { tile = 0, flipH = false, flipV = false, palette = 0 })
-  scene:patchBackgroundLayerPalette("effect/first", 1, { r = 0, g = 0, b = 190 })
+  scene:patchBackgroundLayerMap("effect/first", 0, { tile = 0, flipH = false, flipV = false, palette = 9 })
+  scene:patchBackgroundLayerPalette("effect/first", 145, { r = 0, g = 0, b = 190 })
   local patched = scene:backgroundRaster()
   Assert.isTrue(patched ~= effect, "an effect palette patch invalidates the BG3 raster")
   Assert.deepEqual({ patched:pixel(1, 0) }, { 0, 0, 190, 255 }, "effect palette patches reach the visible plane")
   scene:removeBackgroundLayer("effect/first")
   Assert.deepEqual({ scene:backgroundRaster():pixel(1, 0) }, { 200, 0, 0, 255 }, "removal restores the persistent BG3")
+end
+
+function T.effect_bg_layer_merges_retail_bank9_window_over_the_persistent_palette()
+  -- FLY regression: every shipped backdrop references hardware bank 9
+  -- (native 0x90 slot) while the staged NCLR carries only sixteen colors.
+  -- A bare sixteen-color palette crashes the rasterizer on any bank-9
+  -- texel; hardware instead keeps the persistent 256 around the sixteen
+  -- at 144..159, so bank-0 tiles keep battle colors while bank-9 tiles
+  -- show the effect.
+  local persistent = {}
+  for index = 1, 256 do
+    persistent[index] = { r = 10, g = 20, b = 30 }
+  end
+  persistent[2] = { r = 200, g = 0, b = 0 }
+  local effectColors = {}
+  for index = 1, 16 do
+    effectColors[index] = { r = 0, g = 0, b = 0 }
+  end
+  effectColors[2] = { r = 0, g = 180, b = 0 }
+  local tiles = string.char(0x11) .. string.rep("\0", 31)
+  local scene = BattleScene.new()
+  scene:installBackground({
+    characters = tiles,
+    colorMode = "4bpp",
+    map = {
+      width = 16,
+      height = 8,
+      entries = {
+        { tile = 0, flipH = false, flipV = false, palette = 0 },
+        { tile = 0, flipH = false, flipV = false, palette = 0 },
+      },
+    },
+    palette = { colors = persistent },
+  })
+  scene:installBackgroundLayer("battle-background-layer-3", {
+    character = { depth = 3, tiles = tiles },
+    screen = {
+      width = 16,
+      height = 8,
+      entries = {
+        { tile = 0, flipH = false, flipV = false, palette = 0 },
+        { tile = 0, flipH = false, flipV = false, palette = 9 },
+      },
+    },
+    palette = { colors = effectColors },
+  })
+  local raster = scene:backgroundRaster()
+  Assert.deepEqual(
+    { raster:pixel(1, 0) },
+    { 200, 0, 0, 255 },
+    "bank-0 tiles keep the persistent battle palette under the effect"
+  )
+  Assert.deepEqual(
+    { raster:pixel(9, 0) },
+    { 0, 180, 0, 255 },
+    "bank-9 tiles read the staged sixteen at hardware 144..159"
+  )
+  scene:removeBackgroundLayer("battle-background-layer-3")
+  Assert.deepEqual(
+    { scene:backgroundRaster():pixel(9, 0) },
+    { 200, 0, 0, 255 },
+    "removal restores the persistent plane under both banks"
+  )
 end
 
 function T.effect_bg_layer_accepts_a_smaller_native_canvas_than_the_persistent_plane()
@@ -459,22 +530,27 @@ function T.effect_bg_layer_accepts_decoded_battle_background_resource_slots()
   colors[2] = { r = 22, g = 44, b = 66 }
   local character = { depth = 3, tiles = string.char(0x11) .. string.rep("\0", 31) }
   local palette = { colors = colors }
-  local screen = {
+  local baseScreen = {
     width = 8,
     height = 8,
     entries = { { tile = 0, flipH = false, flipV = false, palette = 0 } },
+  }
+  local effectScreen = {
+    width = 8,
+    height = 8,
+    entries = { { tile = 0, flipH = false, flipV = false, palette = 9 } },
   }
   local scene = BattleScene.new()
   scene:installBackground({
     characters = character.tiles,
     colorMode = "4bpp",
-    map = screen,
+    map = baseScreen,
     palette = palette,
   })
   scene:installBackgroundLayer("battle-background-layer-3", {
     character = character,
     palette = palette,
-    screen = screen,
+    screen = effectScreen,
   })
 
   Assert.deepEqual(

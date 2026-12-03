@@ -1701,12 +1701,12 @@ local function backgroundServices(scene, journal, overrides)
     [BACKGROUND_RESOURCE_KEYS.screenDefault] = {
       width = 8,
       height = 8,
-      entries = { { tile = 0, flipH = false, flipV = false, palette = 0 } },
+      entries = { { tile = 0, flipH = false, flipV = false, palette = 9 } },
     },
     [BACKGROUND_RESOURCE_KEYS.screenAlternate] = {
       width = 8,
       height = 8,
-      entries = { { tile = 0, flipH = true, flipV = false, palette = 0 } },
+      entries = { { tile = 0, flipH = true, flipV = false, palette = 9 } },
     },
   }
   if type(overrides) == "table" then
@@ -1818,7 +1818,7 @@ function T.native_background_selection_uses_event_sides_and_spawn_time_parameter
     local pixel = { scene:backgroundRaster():pixel(1, 0) }
     local expected
     if case.alternate then
-      expected = { 0, 0, 0, 0 }
+      expected = { 0, 0, 0, 255 }
     else
       expected = { 0, 180, 0, 255 }
     end
@@ -1856,7 +1856,7 @@ function T.native_background_selection_persists_until_cleanup_and_rejects_missin
   end
   recordEqual(
     { scene:backgroundRaster():pixel(1, 0) },
-    { 0, 0, 0, 0 },
+    { 0, 0, 0, 255 },
     "the selected alternate remains installed after task completion and disposal"
   )
   player:dispose()
@@ -1954,8 +1954,8 @@ function T.background_resource_load_installs_the_staged_layer_and_holds_it_past_
   )
   Assert.deepEqual(
     { scene:backgroundRaster():pixel(0, 0) },
-    { 0, 0, 0, 0 },
-    "transparent palette index does not reveal the replaced BG3"
+    { 0, 0, 0, 255 },
+    "bank-9 nibble zero reads the staged effect window as opaque"
   )
   task:dispose()
   task:cancel("late")

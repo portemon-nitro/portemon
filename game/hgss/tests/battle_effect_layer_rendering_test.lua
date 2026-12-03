@@ -85,7 +85,7 @@ local function effectLayer()
     screen = {
       width = 8,
       height = 8,
-      entries = { { tile = 0, flipH = false, flipV = false, palette = 0 } },
+      entries = { { tile = 0, flipH = false, flipV = false, palette = 9 } },
     },
     palette = { colors = flatPalette(200, 40, 40) },
   }
