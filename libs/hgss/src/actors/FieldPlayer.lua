@@ -221,6 +221,19 @@ local function recoverableMovementError(err)
   return err.code == "FIELD_COORDINATES_OUT_OF_COVERAGE" or SurfaceResolver.isStepRejection(err)
 end
 
+-- The gym mechanism swaps runtimeMap.terrain under the player when its
+-- dynamic plate installs or removes (and coverage recenters replace the
+-- composed terrain the same way): a cached resolver would otherwise keep
+-- resolving against the retired object, so a current surface on the
+-- swapped-in plate reads as missing and the step crashes instead of
+-- resolving. Resync lazily before every cached-terrain resolve.
+---@param self FieldPlayer
+local function syncResolver(self)
+  if self.resolver.terrain ~= self.currentMap.terrain then
+    self.resolver = SurfaceResolver.new(self.currentMap.terrain)
+  end
+end
+
 ---@param options FieldPlayerOptions
 ---@return FieldPlayer
 function FieldPlayer.new(options)
@@ -336,6 +349,7 @@ end
 ---@param tiles integer? distance in tiles from the committed tile (default 1)
 ---@return table<string, unknown>?
 function FieldPlayer:_resolveStep(direction, bypassBlocking, planned, tiles)
+  syncResolver(self)
   local delta = assert(DELTAS[direction], "unknown field direction " .. tostring(direction))
   tiles = tiles or 1
   local destinationX, destinationZ = self.fieldX + delta.x * tiles, self.fieldZ + delta.z * tiles
@@ -854,6 +868,7 @@ function FieldPlayer:tryStep(direction, run)
 end
 
 function FieldPlayer:_resolveLedgeLanding(direction)
+  syncResolver(self)
   local delta = assert(DELTAS[direction], "unknown field direction " .. tostring(direction))
   local landingX, landingZ = self.fieldX + delta.x * 2, self.fieldZ + delta.z * 2
   local ok, result = pcall(function()

@@ -5390,7 +5390,18 @@ end
 function BattleRenderer.drawPane(resources, view, paneId, content, placement, compactUI)
   assert(type(resources) == "table", "pane drawing borrows its resources")
   assert(type(view) == "table", "pane drawing reads its snapshot")
-  local child = view.mode == "child" and view.childView or nil
+  -- Postbattle evolution completions project their view through the
+  -- outcome mode, not a battle-action child: the completion lane owns no
+  -- subflow, so the controller never enters the child mode while the
+  -- scene runs. Gate the evolution pane on the view kind instead of the
+  -- controller mode; every other child still requires the child mode.
+  local stagedChild = view.childView
+  local child = nil
+  if type(stagedChild) == "table" and stagedChild.kind == "evolution" and type(stagedChild.presentation) == "table" then
+    child = stagedChild
+  elseif view.mode == "child" then
+    child = stagedChild
+  end
   -- The capture nickname lane draws the real naming screen in the
   -- interaction pane (the lower-screen keyboard with its entry and mon
   -- subject) while the detail pane keeps the centered specimen over the
@@ -5414,14 +5425,18 @@ function BattleRenderer.drawPane(resources, view, paneId, content, placement, co
     end
   end
   if type(child) == "table" and child.kind == "evolution" and type(child.presentation) == "table" then
+    local palettes = view.textPalettes --[[@as table<string, table<string, unknown>>?]]
     if paneId == "detail" or paneId == "interaction" then
-      local palettes = view.textPalettes --[[@as table<string, table<string, unknown>>?]]
       BattleRenderer.drawEvolutionScreen(
         resources,
         child,
         paneId == "detail" and "main" or "sub",
         palettes ~= nil and palettes.narration or nil
       )
+    elseif paneId == "compact" then
+      -- Single-pane hosts have no sub screen: the compact pane carries
+      -- the main evolution scene alone.
+      BattleRenderer.drawEvolutionScreen(resources, child, "main", palettes ~= nil and palettes.narration or nil)
     end
   elseif paneId == "compact" then
     drawCompactScene(resources, view, content or {}, compactUI)

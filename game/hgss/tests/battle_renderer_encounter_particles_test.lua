@@ -412,6 +412,71 @@ function T.evolution_panes_draw_staged_layers_pictures_window_and_live_particles
   )
 end
 
+-- Postbattle evolutions project their view through the outcome mode, not a
+-- battle-action child: the completion lane owns no subflow, so the
+-- controller never enters the child mode while the scene runs. The panes
+-- gate on the evolution view kind instead of the controller mode, or the
+-- scene plays its sounds over the settled battlefield instead of drawing.
+function T.postbattle_evolution_draws_through_the_outcome_mode()
+  local FakeGraphics = require("tests.support.FakeGraphics")
+  local function image(width, height)
+    return {
+      width = width,
+      height = height,
+      getDimensions = function(self)
+        return self.width, self.height
+      end,
+      getWidth = function(self)
+        return self.width
+      end,
+      getHeight = function(self)
+        return self.height
+      end,
+    }
+  end
+  local mainBg = image(256, 192)
+  local art = { ["battle:evolution:main"] = mainBg }
+  local requested = {}
+  local graphics = FakeGraphics.new()
+  local resources = {
+    graphics = graphics,
+    assets = {
+      drawable = function(_, key)
+        requested[#requested + 1] = key
+        return art[key]
+      end,
+    },
+    windows = { drawWindow = function() end },
+    text = { drawTextForRole = function() end },
+    frameKey = "user_frame",
+  }
+  local view = {
+    mode = "outcome",
+    childView = {
+      kind = "evolution",
+      presentation = {
+        assetsReady = true,
+        phase = "sequence",
+        pokepicSelectors = nil,
+        presentation = {
+          window = { top = 0, bottom = 0 },
+          pictureCenter = { x = 128, y = 80 },
+          oldPictureScale = 0,
+          newPictureScale = 0,
+          message = "",
+        },
+      },
+    },
+    textPalettes = { narration = { colors = {} } },
+  }
+  BattleRenderer.drawPane(resources, view, "detail", {}, {})
+  local drewMain = false
+  for _, key in ipairs(requested) do
+    drewMain = drewMain or key == "battle:evolution:main"
+  end
+  Assert.isTrue(drewMain, "the outcome-mode evolution draws its main scene instead of the battlefield")
+end
+
 function T.encounter_particles_draw_pooled_leases_without_raw_draws()
   local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
   local FakeGraphics = require("tests.support.FakeGraphics")

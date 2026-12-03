@@ -130,4 +130,35 @@ function T.a_lease_requires_an_idle_rider_and_is_not_nested()
   Assert.isFalse(moving:isTransporting())
 end
 
+-- Leaving the Violet lift after its arrival stop resolves against the live
+-- terrain: the mechanism swaps runtimeMap.terrain when the dynamic plate
+-- installs, while the player caches its resolver from the pre-ride object.
+-- A stale cache reads the raised current surface as missing and crashes
+-- with TERRAIN_SURFACE_NOT_FOUND instead of stepping off the car.
+function T.a_step_off_the_settled_lift_resolves_against_the_live_plate()
+  local GymMechanismGeometry = require("libs.hgss.src.field.GymMechanismGeometry")
+  local map = runtimeMap()
+  local geometry = GymMechanismGeometry.new()
+  geometry:restoreViolet(false)
+  geometry:bindMap(map)
+  local p = FieldPlayer.new({ currentMap = map, fieldX = 15, fieldZ = 20, surfaceId = 0, facing = "north" })
+  p:beginTransport()
+  geometry:setVioletRaised(true)
+  p:commitTransport(15, 20, GymMechanismGeometry.ELEVATOR_TILES)
+  Assert.equal(
+    p.surfaceId,
+    GymMechanismGeometry.PLATE_SURFACE_ID,
+    "the arrival stop settles the rider onto the raised plate"
+  )
+  local step = p:resolveStep("east")
+  Assert.notNil(step, "leaving the car resolves a step instead of raising")
+  Assert.equal(step.fieldX, 16, "the rider steps off the car to the east")
+  Assert.equal(step.fieldZ, 20)
+  Assert.equal(
+    step.surfaceId,
+    GymMechanismGeometry.PLATE_SURFACE_ID,
+    "the adjacent car tile keeps the plate surface"
+  )
+end
+
 return { tests = T }
