@@ -377,6 +377,7 @@ function FieldSession.new(options)
   assert(
     options.player
       and options.player.updateFixed
+      and options.player.advanceTickMotion
       and options.player.presentationState
       and options.player.presentationStateInto
       and options.player.collisionCandidatesInto
@@ -2429,6 +2430,13 @@ function FieldSession:updateFixed(inputSnapshot)
     -- A held tick belongs to its higher-priority owner: an ambient ring
     -- quiets here while its pending trigger survives for a settled tick.
     offerPhoneOpportunity(self, true)
+    -- Session-owned traversal still progresses while manual input stays
+    -- frozen: field-move hops begin with "tick" advancement precisely so
+    -- the fixed field update (not the script task) advances them, and the
+    -- suppressed tick is that update while a menu script holds the lock.
+    -- Without this the hop never settles: the mount stages, then the
+    -- player walks in place on the shore forever.
+    self.player:advanceTickMotion()
     self.player:playOutWallBump()
     collapseCameraInterpolation(self.camera)
     if self.playerVisual then

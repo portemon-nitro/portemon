@@ -378,6 +378,9 @@ local function makeFieldSession(opts)
       return nil
     end,
     playOutWallBump = function() end,
+    advanceTickMotion = function()
+      return false
+    end,
     isForcedMoving = function()
       return false
     end,

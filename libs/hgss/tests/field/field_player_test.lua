@@ -1976,6 +1976,40 @@ function T.traverse_cancellation_restores_the_committed_tile()
   Assert.equal(p.surfaceId, 0)
 end
 
+-- The fixed field update owns "tick"-advancement scripted motion (field-move
+-- traversal): advanceTickMotion progresses it one fixed tick without
+-- ordinary input, settling the hop on its eighth tick, while caller-owned
+-- and ordinary motion stay untouched.
+function T.advance_tick_motion_progresses_only_tick_owned_scripted_motion()
+  local hop = player(shoreWaterMap(), 2, 3, 0, "south")
+  hop:setTraversalMode("surfing")
+  hop:beginScriptedAction({ action = "traverse", direction = "south", mode = "surfing", hop = true }, "tick")
+  for _ = 1, 7 do
+    Assert.isTrue(hop:isScriptedMoving(), "the hop stays in flight")
+    Assert.isFalse(hop:advanceTickMotion(), "the hop settles only on its eighth tick")
+  end
+  Assert.isTrue(hop:isScriptedMoving())
+  Assert.isTrue(hop:advanceTickMotion(), "the hop settles on its eighth tick")
+  Assert.isFalse(hop:isScriptedMoving())
+  hop:commitScriptedAction()
+  Assert.equal(hop.fieldX, 2)
+  Assert.equal(hop.fieldZ, 4)
+  Assert.equal(hop.surfaceId, 1)
+
+  local caller = player(shoreWaterMap(), 2, 3, 0, "south")
+  caller:setTraversalMode("surfing")
+  caller:beginScriptedAction({ action = "traverse", direction = "south", speed = "normal", mode = "surfing" })
+  local fromX, fromZ = caller.worldX, caller.worldZ
+  Assert.isFalse(caller:advanceTickMotion(), "caller-owned motion never advances on the session tick")
+  Assert.equal(caller.progressTicks, 0)
+  Assert.equal(caller.worldX, fromX)
+  Assert.equal(caller.worldZ, fromZ)
+
+  local idle = player(shoreWaterMap(), 2, 3, 0, "south")
+  Assert.isFalse(idle:advanceTickMotion(), "an idle player has no tick motion to advance")
+  Assert.equal(idle.motion, "idle")
+end
+
 -- Retail PlayerAvatar_FootStep: a blocked step plays a sixteen-update slow
 -- walk in place (movement 0x1C). The player never leaves its tile and stays
 -- logically idle (field input remains stationary), the held direction bumps

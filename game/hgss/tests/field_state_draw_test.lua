@@ -1769,6 +1769,9 @@ local function gatedSessionOptions(input, lifecycles, enterMapActors)
       updateFixed = function()
         return false
       end,
+      advanceTickMotion = function()
+        return false
+      end,
       clearGesturePresentation = function() end,
       presentationState = function(self)
         local locomotionActive = self.motion == "walking" or self.motion == "turning" or self.motion == "jumping"
@@ -2131,6 +2134,9 @@ function T.destination_frames_draw_and_acknowledge_only_after_successful_present
         worldZ = 0,
         motion = "idle",
         updateFixed = function()
+          return false
+        end,
+        advanceTickMotion = function()
           return false
         end,
         clearGesturePresentation = function() end,

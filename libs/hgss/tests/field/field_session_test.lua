@@ -389,6 +389,9 @@ local function baseOptions(overrides)
     return nil
   end
   player.playOutWallBump = player.playOutWallBump or function() end
+  player.advanceTickMotion = player.advanceTickMotion or function()
+    return false
+  end
   player.isForcedMoving = player.isForcedMoving or function()
     return false
   end
@@ -5091,6 +5094,42 @@ function T.held_ticks_play_a_wall_bump_out_and_object_talk_stops_it()
   Assert.equal(talker.motion, "turning", "the stopped avatar turns before it walks")
 end
 
+-- The fixed field update owns "tick"-advancement scripted motion
+-- (field-move traversal): while a script lock holds player input, the
+-- session still progresses the traversal one tick per suppressed tick and
+-- never runs ordinary player updates.
+function T.suppressed_ticks_advance_session_owned_traversal_motion()
+  local session, player = movementSession({
+    scriptScheduler = {
+      step = function() end,
+      playerInputOwned = function()
+        return true
+      end,
+      foregroundEnvironmentId = function()
+        return nil
+      end,
+      foregroundTrigger = function()
+        return nil
+      end,
+    },
+  })
+  local updates = 0
+  local realUpdate = player.updateFixed
+  player.updateFixed = function(self, input, run)
+    updates = updates + 1
+    return realUpdate(self, input, run)
+  end
+  player:beginScriptedAction({ action = "traverse", direction = "south", speed = "normal", mode = "walking" }, "tick")
+  Assert.isTrue(player:isScriptedMoving())
+  for _ = 1, FieldPlayerModule.WALK_STEP_TICKS do
+    session:updateFixed({})
+  end
+  Assert.equal(updates, 0, "suppressed ticks never run ordinary player updates")
+  Assert.isFalse(player:isScriptedMoving(), "session-owned traversal settles on suppressed ticks")
+  Assert.equal(player.fieldX, 0)
+  Assert.equal(player.fieldZ, 5)
+end
+
 local function completeWalkWithBoundaryInput(session, direction)
   session:updateFixed({ heldDirection = "east", pressedDirection = "east" })
   for _ = 1, 6 do
@@ -5463,6 +5502,9 @@ function T.supplied_avatar_state_advances_once_per_fixed_tick_in_every_branch()
       facing = "south",
       motion = "walking",
       updateFixed = function()
+        return false
+      end,
+      advanceTickMotion = function()
         return false
       end,
       collapseRenderInterpolation = function() end,

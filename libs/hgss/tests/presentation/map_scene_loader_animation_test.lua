@@ -1164,6 +1164,9 @@ function T.ambient_clip_advances_once_per_session_tick_and_through_dialogue()
       return nil
     end,
     playOutWallBump = function() end,
+    advanceTickMotion = function()
+      return false
+    end,
     isForcedMoving = function()
       return false
     end,

@@ -1147,6 +1147,32 @@ function FieldPlayer:_advanceJump()
   return true
 end
 
+-- Advance session-tick-owned scripted motion one fixed tick: the field-move
+-- traversal the fixed field update owns ("tick" advancement). Suppressed
+-- ticks (a script lock holding player input) freeze ordinary steps, slides,
+-- and caller-owned actions, so only the session-owned motion progresses
+-- here and manual input can never move the player. Returns true when a
+-- motion settled this tick.
+---@return boolean stepCompleted
+function FieldPlayer:advanceTickMotion()
+  local scripted = self._scriptedMotion
+  if scripted == nil or scripted.advancement ~= "tick" then
+    return false
+  end
+  if self._transport ~= nil then
+    return false
+  end
+  self.previousWorldX, self.previousWorldY, self.previousWorldZ = self.worldX, self.worldY, self.worldZ
+  if self.motion == "walking" then
+    return self:_advanceStep()
+  elseif self.motion == "turning" then
+    return self:_advanceTurn()
+  elseif self.motion == "jumping" then
+    return self:_advanceJump()
+  end
+  return false
+end
+
 ---@param input table<string, unknown>?
 ---@param run boolean? true when a fresh step should run: only the step that starts this tick takes the speed
 ---@return boolean stepCompleted

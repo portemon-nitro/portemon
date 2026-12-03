@@ -70,6 +70,9 @@ local function sessionOptions(overrides)
       updateFixed = function()
         return false
       end,
+      advanceTickMotion = function()
+        return false
+      end,
       takeCommittedTerrainSteps = function()
         return nil
       end,
