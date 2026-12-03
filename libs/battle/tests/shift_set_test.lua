@@ -679,9 +679,22 @@ function T.move_learning_returns_to_the_held_replacement()
   end
   Assert.notNil(learning, "the full move set suspends on its learning prompt")
   local actor = (learning --[[@as table]]).actors[1]
-  local decline = { actor = actor, kind = "confirm", payload = { decision = "decline" } }
-  local ok, replyErr = session:submit(SessionFixture.replyFor(learning --[[@as table]], { decline }))
-  Assert.isTrue(ok, "declining the lesson is accepted: " .. tostring(replyErr))
+  local noLearn = { actor = actor, kind = "confirm", payload = { decision = "no" } }
+  local ok, replyErr = session:submit(SessionFixture.replyFor(learning --[[@as table]], { noLearn }))
+  Assert.isTrue(ok, "answering No is accepted: " .. tostring(replyErr))
+  local givingUp = session:advance(64)
+  Assert.equal(givingUp.status, "waiting", "No suspends on the give-up question")
+  local giveUp = nil
+  for _, request in ipairs(givingUp.request.requests) do
+    if request.kind == "learn_move" then
+      giveUp = request
+    end
+  end
+  Assert.notNil(giveUp, "No opens the give-up question")
+  local giveUpActor = (giveUp --[[@as table]]).actors[1]
+  local yesGiveUp = { actor = giveUpActor, kind = "confirm", payload = { decision = "yes" } }
+  local doneOk, doneErr = session:submit(SessionFixture.replyFor(giveUp --[[@as table]], { yesGiveUp }))
+  Assert.isTrue(doneOk, "giving up is accepted: " .. tostring(doneErr))
   local offered = session:advance(1024)
   Assert.equal(offered.status, "waiting", "the held replacement suspends on the offer")
   local request = findShiftRequest(session, offered)

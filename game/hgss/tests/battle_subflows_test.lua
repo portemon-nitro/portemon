@@ -707,6 +707,17 @@ function T.empty_bag_opens_and_cancels()
   flows:dispose()
 end
 
+---@param view table<string, unknown> projected child view under inspection
+---@return table<string, table<string, unknown>> projected windows by retail print role
+local function learnWindowsByRole(view)
+  local windows = view.pageWindows --[[@as table<integer, table<string, unknown>>?]]
+  local byRole = {} ---@type table<string, table<string, unknown>>
+  for _, window in ipairs(windows or {}) do
+    byRole[tostring(window.role)] = window
+  end
+  return byRole
+end
+
 ---@param recipient integer roster-bound learning recipient under test preparation
 ---@return table<string, unknown> learn request with a full held move set
 local function learnRequest(recipient)
@@ -715,6 +726,7 @@ local function learnRequest(recipient)
     epoch = 4,
     controller = "player",
     kind = "learn_move",
+    stage = "select",
     incomingMove = "SAND_ATTACK",
     currentMoves = {
       { move = "TACKLE", pp = 35, ppUps = 0 },
@@ -723,7 +735,6 @@ local function learnRequest(recipient)
       { move = "LEER", pp = 30, ppUps = 0 },
     },
     actors = { { combatant = recipient } },
-    canDecline = true,
   }
 end
 
@@ -746,15 +757,15 @@ local function learnOptions(recipient)
     }
   end
   choices[#choices + 1] = {
-    id = "learn:decline",
+    id = "learn:cancel",
     role = "learn",
     enabled = true,
     reason = "refused",
-    display = { decision = "decline" },
+    display = { decision = "cancel" },
     choice = {
       actor = { combatant = recipient },
       kind = "confirm",
-      payload = { decision = "decline" },
+      payload = { decision = "cancel" },
     },
   }
   return {
@@ -808,77 +819,131 @@ function T.learning_hm_slots_refuse_with_their_retail_message()
   -- retail IsSelectedMonEgg/HM guards.
   intent.options.actors[1].currentMoves = request.currentMoves
   Assert.isTrue(flows:open(intent), "learning opens with an HM held")
+  -- Selecting the HM row previews it on the forget page without sealing.
   drive(flows, { type = "confirm" })
-  Assert.isNil(flows:takeResult(), "selecting an HM seals no reply")
-  Assert.isNil(flows:status().confirmation, "selecting an HM stages no confirmation")
-  Assert.isTrue(flows:status().active, "selecting an HM keeps the list")
+  drive(flows, { type = "confirm" })
+  Assert.isNil(flows:takeResult(), "selecting a row seals no reply")
+  settleWrapperPress(flows)
+  Assert.equal(flows:status().childView.partyPage, "forget_move", "the selection previews on the forget page")
+  -- FORGET on the HM refuses with the retail message and stays.
+  drive(flows, { type = "confirm" })
+  settleWrapperPress(flows)
+  Assert.isNil(flows:takeResult(), "forgetting an HM seals no reply")
+  local view = flows:status().childView --[[@as table<string, unknown>]]
+  Assert.equal(view.partyPage, "forget_move", "the refusal stays on the forget page")
+  local byRole = learnWindowsByRole(view)
+  Assert.equal(
+    byRole["move-desc"].text,
+    "HM moves can’t be forgotten now.",
+    "the refusal prints the retail HM message"
+  )
+  Assert.isTrue(flows:status().active, "the refusal keeps the menu")
   flows:dispose()
 end
 
-function T.learning_replace_confirms_its_roster_bound_fragment()
+-- Retail battle forget-a-move UI (battle_party_menu.c
+-- BATTLE_PARTY_MODE_LEARN_MOVE): the prompt opens directly on the learn
+-- page listing the four held moves plus the incoming move. There is no
+-- decline row and no confirmation staging: selecting a row previews it
+-- on the forget page, FORGET seals the replace at once, Back on the
+-- learn page declines at once, and Back on the forget page returns to
+-- the learn page.
+function T.learning_opens_on_the_retail_learn_page_with_the_new_move()
   local flows = coordinator()
   Assert.isTrue(flows:open(learnIntent(1)), "learning opens for the held recipient")
+  local view = flows:status().childView
+  Assert.notNil(view, "the open prompt projects its view")
+  Assert.equal(view.kind, "learn", "the view names the learning prompt")
+  Assert.equal(view.partyPage, "learn_move", "the prompt opens on the retail learn page")
+  Assert.isNil(view.confirmation, "the learn page stages no confirmation")
+  local ids = {}
+  for _, region in ipairs(assert(view.pageRegions, "the learn page projects its hit regions")) do
+    ids[#ids + 1] = region.id
+  end
+  Assert.deepEqual(
+    ids,
+    { "learn:0", "learn:1", "learn:2", "learn:3", "learn:4", "learn:toggle", "back" },
+    "the learn page lists the held moves plus the incoming move"
+  )
+  flows:dispose()
+end
+
+-- Retail replace flow: selecting a held row on the learn page previews
+-- it on the forget page, and FORGET seals the replace at once with no
+-- staged confirmation.
+function T.learning_replace_seals_through_the_retail_forget_page()
+  local flows = coordinator()
+  Assert.isTrue(flows:open(learnIntent(1)), "learning opens for the held recipient")
+  -- The first key only activates the cursor; down then walks to slot 2.
   drive(flows, { type = "navigate", direction = "down" })
   drive(flows, { type = "navigate", direction = "down" })
   drive(flows, { type = "confirm" })
   Assert.isNil(flows:takeResult(), "selecting a row seals no reply")
-  Assert.isTrue(flows:status().active, "selecting a row stays on its confirmation")
-  drive(flows, { type = "cancel" })
-  Assert.isNil(flows:takeResult(), "rejecting the confirmation seals no reply")
-  Assert.isTrue(flows:status().active, "rejecting the confirmation returns to the list")
+  settleWrapperPress(flows)
+  Assert.equal(flows:status().childView.partyPage, "forget_move", "the selection previews on the forget page")
   drive(flows, { type = "confirm" })
-  drive(flows, { type = "confirm" })
+  Assert.isNil(flows:takeResult(), "FORGET stages behind the press dip")
+  settleWrapperPress(flows)
   local result = flows:takeResult()
-  Assert.notNil(result, "confirming the replace stages its reply")
+  Assert.notNil(result, "FORGET seals the replace")
   local fragment = result.reply.choices[1]
   Assert.deepEqual(fragment.actor, { combatant = 1 }, "the replace binds the roster record without a token")
   Assert.equal(fragment.payload.decision, "replace", "the payload decides replace")
   Assert.equal(fragment.payload.slot, 2, "the payload names the zero-based move slot")
+  Assert.isNil(flows:takeResult(), "the reply reports once")
   flows:dispose()
 end
 
-function T.learning_back_never_auto_declines()
+-- Retail learn-page cancel exits with the incoming slot, which the
+-- barrier seals as a cancel toward the give-up question: no stop
+-- prompt, no second confirmation.
+function T.learning_learn_page_cancel_exits_toward_giving_up()
   local flows = coordinator()
   Assert.isTrue(flows:open(learnIntent(2)), "learning opens for the benched recipient")
   drive(flows, { type = "cancel" })
-  Assert.isNil(flows:takeResult(), "backing out of the list never auto-declines")
-  Assert.isTrue(flows:status().active, "backing out asks its stop confirmation")
+  Assert.isNil(flows:takeResult(), "the first cancel only activates the cursor")
+  Assert.equal(flows:status().childView.partyPage, "learn_move", "the menu stays on the learn page")
   drive(flows, { type = "cancel" })
-  Assert.isNil(flows:takeResult(), "rejecting the stop confirmation seals no reply")
-  Assert.isTrue(flows:status().active, "rejecting the stop confirmation returns to the list")
-  -- The stop confirmation replaces explicitly: confirming it declines.
-  drive(flows, { type = "cancel" })
-  drive(flows, { type = "confirm" })
+  settleWrapperPress(flows)
   local result = flows:takeResult()
-  Assert.notNil(result, "confirming the stop stages its reply")
-  Assert.equal(result.reply.choices[1].payload.decision, "decline", "the stop confirms the decline")
-  Assert.deepEqual(result.reply.choices[1].actor, { combatant = 2 }, "the decline binds its recipient")
+  Assert.notNil(result, "cancelling the learn page seals its reply")
+  Assert.equal(result.reply.choices[1].payload.decision, "cancel", "the cancel exits toward giving up")
+  Assert.deepEqual(result.reply.choices[1].actor, { combatant = 2 }, "the cancel binds its recipient")
+  Assert.isNil(flows:takeResult(), "the reply reports once")
   flows:dispose()
 end
 
-function T.learning_decline_row_confirms_before_sealing()
+-- Retail forget-page Back returns to the learn page inside the menu:
+-- it seals nothing and keeps the prompt open.
+function T.learning_forget_page_back_returns_to_the_learn_page()
   local flows = coordinator()
   Assert.isTrue(flows:open(learnIntent(2)), "learning opens for the benched recipient")
-  for _ = 1, 4 do
-    drive(flows, { type = "navigate", direction = "down" })
-  end
-  drive(flows, { type = "confirm" })
-  Assert.isNil(flows:takeResult(), "selecting decline seals no reply yet")
-  drive(flows, { type = "confirm" })
-  local result = flows:takeResult()
-  Assert.notNil(result, "confirming the decline stages its reply")
-  Assert.equal(result.reply.choices[1].payload.decision, "decline", "the decline matches its fragment")
+  Assert.isTrue(flows:activateControl("learn:1"), "the second held row takes its tap")
+  flows:tick()
+  settleWrapperPress(flows)
+  Assert.equal(flows:status().childView.partyPage, "forget_move", "the tap previews on the forget page")
+  Assert.isNil(flows:takeResult(), "previewing seals no reply")
+  Assert.isTrue(flows:activateControl("back"), "Back takes its tap")
+  flows:tick()
+  settleWrapperPress(flows)
+  Assert.isNil(flows:takeResult(), "returning seals no reply")
+  Assert.equal(flows:status().childView.partyPage, "learn_move", "Back returns to the learn page")
+  Assert.isTrue(flows:status().active, "the prompt stays open")
   flows:dispose()
 end
 
 function T.consecutive_learning_prompts_stay_separate()
   local flows = coordinator()
   Assert.isTrue(flows:open(learnIntent(1)), "the first prompt opens")
-  for _ = 1, 4 do
-    drive(flows, { type = "navigate", direction = "down" })
-  end
+  -- Activate, step right to slot 1, step down to slot 3, and preview it.
+  drive(flows, { type = "navigate", direction = "down" })
+  drive(flows, { type = "navigate", direction = "right" })
+  drive(flows, { type = "navigate", direction = "down" })
   drive(flows, { type = "confirm" })
+  settleWrapperPress(flows)
+  Assert.equal(flows:status().childView.partyPage, "forget_move", "the selection previews on the forget page")
   drive(flows, { type = "confirm" })
+  settleWrapperPress(flows)
   local first = flows:takeResult()
   Assert.notNil(first, "the first prompt stages its reply")
   Assert.equal(first.reply.requestId, 11, "the first reply binds the first prompt")
@@ -1285,32 +1350,56 @@ function T.forced_replacement_restages_whole_replies_after_close()
   flows:dispose()
 end
 
+-- Every held slot replaces through keys and taps: walking to the row
+-- (the first key only activates the cursor) previews it on the forget
+-- page, and FORGET seals the projected replace fragment at once.
 function T.learning_stages_every_held_choice_through_keys_and_taps()
   for slot = 0, 3 do
     local flows = coordinator()
     Assert.isTrue(flows:open(learnIntent(1)), "learning opens for the held recipient")
-    for _ = 1, slot do
-      drive(flows, { type = "navigate", direction = "down" })
-    end
-    drive(flows, { type = "confirm" })
-    Assert.isNil(flows:takeResult(), "staging seals no reply")
-    drive(flows, { type = "confirm" })
+    Assert.isTrue(flows:activateControl("learn:" .. tostring(slot)), "held row " .. slot .. " takes its tap")
+    flows:tick()
+    Assert.isNil(flows:takeResult(), "previewing seals no reply")
+    settleWrapperPress(flows)
+    Assert.equal(flows:status().childView.partyPage, "forget_move", "the selection previews on the forget page")
+    -- Touches deactivate the cursor, so FORGET answers its own tap.
+    Assert.isTrue(flows:activateControl("forget:confirm"), "FORGET takes its tap")
+    flows:tick()
+    settleWrapperPress(flows)
     local result = flows:takeResult()
-    Assert.notNil(result, "confirming seals the replace")
+    Assert.notNil(result, "FORGET seals the replace")
     Assert.equal(result.reply.choices[1].payload.decision, "replace", "the payload decides replace")
     Assert.equal(result.reply.choices[1].payload.slot, slot, "the payload names the zero-based move slot")
     flows:dispose()
   end
+  -- The keyboard walks the retail grid too: down from the top row
+  -- reaches slot 2, and FORGET seals it.
+  local walked = coordinator()
+  Assert.isTrue(walked:open(learnIntent(1)), "learning opens for the keyboard walk")
+  drive(walked, { type = "navigate", direction = "down" })
+  drive(walked, { type = "navigate", direction = "down" })
+  drive(walked, { type = "confirm" })
+  settleWrapperPress(walked)
+  Assert.equal(walked:status().childView.partyPage, "forget_move", "the keyboard walk previews on the forget page")
+  drive(walked, { type = "confirm" })
+  settleWrapperPress(walked)
+  local keys = walked:takeResult()
+  Assert.notNil(keys, "the keyboard walk seals the replace")
+  Assert.equal(keys.reply.choices[1].payload.slot, 2, "the walk names the zero-based move slot")
+  walked:dispose()
   local tapped = coordinator()
-  Assert.isTrue(tapped:open(learnIntent(1)), "learning opens for the pointer decline")
-  Assert.isTrue(tapped:activateControl("learn:decline"), "the decline row takes the tap")
+  Assert.isTrue(tapped:open(learnIntent(1)), "learning opens for the pointer flow")
+  Assert.isTrue(tapped:activateControl("learn:2"), "the third held row takes its tap")
   tapped:tick()
-  Assert.isNil(tapped:takeResult(), "staging decline seals no reply yet")
-  Assert.isTrue(tapped:activateControl("confirm"), "the confirmation takes the tap")
+  settleWrapperPress(tapped)
+  Assert.equal(tapped:status().childView.partyPage, "forget_move", "the tap previews on the forget page")
+  Assert.isTrue(tapped:activateControl("forget:confirm"), "FORGET takes its tap")
   tapped:tick()
-  local declined = tapped:takeResult()
-  Assert.notNil(declined, "confirming seals the decline")
-  Assert.equal(declined.reply.choices[1].payload.decision, "decline", "the tap confirms the decline")
+  settleWrapperPress(tapped)
+  local replaced = tapped:takeResult()
+  Assert.notNil(replaced, "the tap seals the replace")
+  Assert.equal(replaced.reply.choices[1].payload.decision, "replace", "the tap replaces")
+  Assert.equal(replaced.reply.choices[1].payload.slot, 2, "the tap names the zero-based move slot")
   tapped:dispose()
 end
 
@@ -2391,13 +2480,34 @@ function T.party_wrapper_taps_validate_against_retail_controls()
   flows:dispose()
 end
 
--- Retail learn rows print PP like the move list (PrintMoveListPP).
-function T.learning_rows_show_pp_like_retail()
-  local flows = coordinator()
+---@return table<string, unknown> minimal mon catalog behind learn PP facts
+local function learnMoveCatalog()
+  local basePp = {
+    TACKLE = 35,
+    TAIL_WHIP = 30,
+    GROWL = 40,
+    LEER = 30,
+    SAND_ATTACK = 15,
+    CUT = 30,
+  }
+  return {
+    move = function(_, key)
+      return { basePp = basePp[key] or 0 }
+    end,
+  }
+end
+
+-- Retail learn rows print PP like the move list (PrintLearnMovePage
+-- via PrintMoveListPP): each held move stages its PP parts and the
+-- incoming move stages its base PP from the mon catalog.
+function T.learning_learn_page_shows_pp_like_retail()
+  local flows = coordinator(nil, { monCatalog = learnMoveCatalog() })
   Assert.isTrue(flows:open(learnIntent(1)), "learning opens")
   local view = flows:status().childView --[[@as table<string, unknown>]]
-  local rows = view.rows --[[@as table<integer, table<string, unknown>>]]
-  Assert.equal(rows[1].sub, "PP 35/35", "held rows show their PP")
+  Assert.equal(view.partyPage, "learn_move", "learning opens on the learn page")
+  local byRole = learnWindowsByRole(view)
+  Assert.equal(byRole["move-pp:0"].text, "35/35", "held rows show their PP")
+  Assert.equal(byRole["new-move-pp"].text, "15/15", "the incoming move shows its base PP")
   flows:dispose()
 end
 
@@ -2409,6 +2519,15 @@ local STAGED_SPRITE_SECTION = {
     checkMovesTypes = { { x = 5, y = 6 }, { x = 7, y = 8 } },
     checkMovesMoves = { { x = 11, y = 12 }, { x = 13, y = 14 }, { x = 15, y = 16 }, { x = 17, y = 18 } },
     moveDetailTypes = { { x = 21, y = 22 }, { x = 23, y = 24 } },
+    learnMoveTypes = { { x = 41, y = 42 }, { x = 43, y = 44 } },
+    learnMoveMoves = {
+      { x = 45, y = 46 },
+      { x = 47, y = 48 },
+      { x = 49, y = 50 },
+      { x = 51, y = 52 },
+      { x = 53, y = 54 },
+    },
+    forgetMoveTypes = { { x = 55, y = 56 }, { x = 57, y = 58 } },
     fixed = {
       monIcon = { x = 31, y = 32 },
       statusIcon = { x = 33, y = 34 },

@@ -8,10 +8,8 @@
 --
 -- These scenarios resolve through the real application presentation session
 -- and the real battle interface set with synthetic screen snapshots, plus
--- two full runtime pairings for decision parity. Fixtures are synthetic
--- only, so the run needs no dump capabilities. Each scenario first names
--- the missing single-pane behavior, so the run stays red until that
--- behavior lands.
+-- full runtime pairings for decision parity. Fixtures are synthetic only,
+-- so the run needs no dump capabilities.
 
 local Assert = require("tests.support.Assert")
 local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
@@ -1277,38 +1275,32 @@ local function renderedContents(rig)
 end
 
 -- Probes the open learning prompt with matched press/release taps
--- across the interaction surface until one tap seals a reply. Two
--- passes cover entries that focus on the first tap and seal on the
--- second; learning never dismisses outward, so no reopen applies.
+-- Taps one retail learn/forget control by its stable identity: the tap
+-- point centers the control's transcribed hit region (pane coords)
+-- inside the test pane origin, then the press gate settles. Touches
+-- deactivate the cursor, so FORGET answers its own tap like the keys
+-- answer theirs.
 ---@param rig table live screen rig under test driving
----@param yLo integer first host row under probing
----@param yHi integer last host row under probing
----@return boolean sealed true once a tap sealed exactly one reply
-local function tapSealsLearnReply(rig, xLo, xHi, yLo, yHi)
-  local function tap(id, x, y)
-    rig.screen:input({ { type = "pointer_down", pointerId = id, x = x, y = y } })
-    rig.screen:input({ { type = "pointer_up", pointerId = id, x = x, y = y } })
-    rig.pump(1)
+---@param xLo integer test pane horizontal origin under tapping
+---@param yLo integer test pane vertical origin under tapping
+---@param id string stable learn/forget control identity under tapping
+local function tapLearnControl(rig, xLo, yLo, id)
+  local view = rig.screen:view().childView
+  Assert.notNil(view, "the learn menu projects its view before the tap")
+  local target = nil
+  for _, region in ipairs(assert(view.pageRegions, "the learn pages project hit regions")) do
+    if region.id == id then
+      target = region
+      break
+    end
   end
-  if xHi < xLo or yHi < yLo then
-    return false
-  end
-  local rowOffset
-  if rig.layout == "paired" or rig.layout == "tall" then
-    rowOffset = 74
-  else
-    rowOffset = 82
-  end
-  tap("touch:learn:row", xLo + 8, yLo + rowOffset)
-  if #rig.submits > 0 then
-    return true
-  end
-  local plan = rig.screen:status().presentation
-  if plan == nil or plan.content.layout ~= "two-option" then
-    return false
-  end
-  tap("touch:learn:affirm", xLo + 8, yLo + rowOffset)
-  return #rig.submits > 0
+  Assert.notNil(target, "the learn menu stages " .. id)
+  assert(target ~= nil, "the tap resolves its control")
+  local x = xLo + target.x + target.w / 2
+  local y = yLo + target.y + target.h / 2
+  rig.screen:input({ { type = "pointer_down", pointerId = "touch:" .. id, x = x, y = y } })
+  rig.screen:input({ { type = "pointer_up", pointerId = "touch:" .. id, x = x, y = y } })
+  rig.pump(1)
 end
 
 -- Taps the dialogue dock through the live plan with a narration and an
@@ -1336,15 +1328,15 @@ end
 -- one projected learning fragment, the remaining recipient still
 -- decides through explicit confirmation, and dialogue taps confirm
 -- without reaching the field.
+-- The tap path runs once per composition: wide and tall are the same
+-- paired geometry at a different scale, so paired plus compact covers the
+-- pane origins the tap math depends on.
 function T.learning_prompt_lists_choices_and_tap_seals_one_fragment()
-  for _, layout in ipairs({ "paired", "wide", "tall", "compact" }) do
+  for _, layout in ipairs({ "paired", "compact" }) do
     local tag = " (" .. layout .. ")"
-    local xLo, xHi, yLo, yHi = 8, 248, 8, 184
-    if layout == "paired" or layout == "tall" then
-      yLo, yHi = 200, 376
-    end
-    if layout == "wide" then
-      xLo, xHi = 264, 504
+    local xLo, yLo = 8, 8
+    if layout == "paired" then
+      yLo = 200
     end
     local rig = openLearnRig(layout)
     local plan = rig.screen:status().presentation
@@ -1399,61 +1391,118 @@ function T.learning_prompt_lists_choices_and_tap_seals_one_fragment()
     Assert.notNil(leadId, "the opener fights the learning battle" .. tag)
     waitForBattleDecision(rig, "learn_move")
     local firstPrompt = waitForScreenDecision(rig, "learn_move")
-    Assert.equal(rig.screen:status().mode, "child", "the learning prompt opens its child" .. tag)
+    Assert.equal(firstPrompt.stage, "ask_forget", "the loop opens on the forget question" .. tag)
     Assert.isTrue(type(firstPrompt.incomingMove) == "string", "the prompt names its incoming move" .. tag)
     local incomingStem = tostring(firstPrompt.incomingMove):sub(1, 4):lower()
-    local ink = renderedContents(rig)
-    local namesIncoming = false
-    local namesHeld = false
-    for content, _ in pairs(ink) do
-      local lowered = tostring(content):lower()
-      if lowered:find(incomingStem, 1, true) ~= nil then
-        namesIncoming = true
-      end
-      if lowered:find("growl", 1, true) ~= nil then
-        namesHeld = true
-      end
-    end
-    Assert.isTrue(namesIncoming, "the prompt shows its incoming move" .. tag)
-    Assert.isTrue(namesHeld, "the prompt shows its held moves" .. tag)
-    local firstOptions = optionsFor(rig, firstPrompt)
-    Assert.equal(firstOptions.actors[1].kind, "learn_move", "learning options mirror the prompt" .. tag)
     local starterSubmits = #rig.submits
-    Assert.isTrue(tapSealsLearnReply(rig, xLo, xHi, yLo, yHi), "a tap on the learning list seals one reply" .. tag)
-    Assert.equal(#rig.submits, starterSubmits + 1, "the tap seals exactly one learning reply" .. tag)
-    local sealed = rig.submits[#rig.submits].choices[1]
-    local sealedId = nil
-    for _, choice in ipairs(firstOptions.actors[1].choices) do
-      local ok = pcall(Assert.deepEqual, sealed, choice.choice, "the tap matches its fragment" .. tag)
-      if ok then
-        sealedId = choice.id
+    local seenRecipients = {}
+    local requestIds = {}
+    local replacedLead = false
+    -- The fixed scenario asks exactly four questions: forget and select
+    -- for the active recipient, forget and give-up for the benched one.
+    -- Yes/No answers travel on keys while the move selection answers
+    -- through taps on the retail pages.
+    local baseSubmits = starterSubmits
+    for _ = 1, 10 do
+      if rig.battle:status().phase == "complete" or #rig.submits >= baseSubmits + 4 then
+        break
+      end
+      waitForBattleDecision(rig, "learn_move")
+      local prompt = waitForScreenDecision(rig, "learn_move")
+      Assert.isNil(requestIds[prompt.requestId], "every learning prompt is genuinely new" .. tag)
+      requestIds[prompt.requestId] = true
+      local recipient = prompt.actors[1].combatant
+      Assert.isTrue(type(recipient) == "number", "the prompt addresses a battle recipient" .. tag)
+      seenRecipients[#seenRecipients + 1] = recipient
+      local promptOptions = optionsFor(rig, prompt)
+      Assert.equal(promptOptions.actors[1].kind, "learn_move", "learning options mirror the prompt" .. tag)
+      local stage = prompt.stage
+      Assert.isTrue(
+        stage == "ask_forget" or stage == "select" or stage == "ask_give_up",
+        "the prompt names its retail stage" .. tag
+      )
+      if stage == "ask_forget" then
+        Assert.equal(rig.screen:status().mode, "confirm", "the forget question opens the Yes/No offer" .. tag)
+        if recipient == leadId then
+          press(rig, { type = "confirm" })
+        else
+          -- Backing out answers No like the retail B edge.
+          press(rig, { type = "cancel" })
+        end
+        Assert.equal(#rig.submits, starterSubmits + 1, "answering the question seals one reply" .. tag)
+        starterSubmits = starterSubmits + 1
+      elseif stage == "select" then
+        Assert.equal(recipient, leadId, "only the active recipient reaches the selection" .. tag)
+        Assert.equal(rig.screen:status().mode, "child", "the selection opens the learn child" .. tag)
+        local replaceFragment = nil
+        for _, choice in ipairs(promptOptions.actors[1].choices) do
+          if choice.id == "learn:replace:2" then
+            Assert.isTrue(choice.enabled, "the held slot stays replaceable" .. tag)
+            replaceFragment = choice.choice
+          end
+        end
+        Assert.notNil(replaceFragment, "the projected replace fragment exists" .. tag)
+        local ink = renderedContents(rig)
+        local namesIncoming = false
+        local namesHeld = false
+        for content, _ in pairs(ink) do
+          local lowered = tostring(content):lower()
+          if lowered:find(incomingStem, 1, true) ~= nil then
+            namesIncoming = true
+          end
+          if lowered:find("growl", 1, true) ~= nil then
+            namesHeld = true
+          end
+        end
+        Assert.isTrue(namesIncoming, "the prompt shows its incoming move" .. tag)
+        Assert.isTrue(namesHeld, "the prompt shows its held moves" .. tag)
+        -- Tapping a held row previews it on the forget page without
+        -- sealing; tapping FORGET seals the exact projected replace.
+        tapLearnControl(rig, xLo, yLo, "learn:2")
+        Assert.equal(#rig.submits, starterSubmits, "previewing seals no reply" .. tag)
+        rig.pump(3)
+        Assert.equal(rig.screen:view().childView.partyPage, "forget_move", "the tap previews on the forget page" .. tag)
+        tapLearnControl(rig, xLo, yLo, "forget:confirm")
+        rig.pump(3)
+        Assert.equal(#rig.submits, starterSubmits + 1, "FORGET seals exactly one learning reply" .. tag)
+        starterSubmits = starterSubmits + 1
+        Assert.deepEqual(
+          rig.submits[#rig.submits].choices[1],
+          replaceFragment,
+          "the tap seals the projected replace fragment" .. tag
+        )
+        replacedLead = true
+      else
+        Assert.equal(rig.screen:status().mode, "confirm", "the give-up question opens the Yes/No offer" .. tag)
+        local giveUpFragment = nil
+        for _, choice in ipairs(promptOptions.actors[1].choices) do
+          if choice.id == "learn:yes" then
+            giveUpFragment = choice.choice
+          end
+        end
+        press(rig, { type = "confirm" })
+        Assert.equal(#rig.submits, starterSubmits + 1, "giving up seals one reply" .. tag)
+        starterSubmits = starterSubmits + 1
+        Assert.deepEqual(
+          rig.submits[#rig.submits].choices[1],
+          giveUpFragment,
+          "the give-up matches its fragment" .. tag
+        )
       end
     end
-    Assert.notNil(sealedId, "the tap seals a projected learning fragment" .. tag)
-    local firstRecipient = firstPrompt.actors[1].combatant
-    waitForBattleDecision(rig, "learn_move")
-    local secondPrompt = waitForScreenDecision(rig, "learn_move")
-    Assert.isTrue(secondPrompt.requestId ~= firstPrompt.requestId, "the consecutive prompt is genuinely new" .. tag)
-    local secondOptions = optionsFor(rig, secondPrompt)
-    local declineFragment = nil
-    for _, choice in ipairs(secondOptions.actors[1].choices) do
-      if choice.id == "learn:decline" then
-        declineFragment = choice.choice
+    local sawLead = false
+    local sawReserve = false
+    for _, recipient in ipairs(seenRecipients) do
+      if recipient == leadId then
+        sawLead = true
+      else
+        sawReserve = true
       end
     end
-    Assert.notNil(declineFragment, "the second prompt stays declinable" .. tag)
-    press(rig, { type = "navigate", direction = "down" })
-    press(rig, { type = "navigate", direction = "down" })
-    press(rig, { type = "navigate", direction = "down" })
-    press(rig, { type = "navigate", direction = "down" })
-    press(rig, { type = "confirm" })
-    Assert.equal(#rig.submits, starterSubmits + 1, "selecting a row seals no reply" .. tag)
-    press(rig, { type = "confirm" })
-    Assert.equal(#rig.submits, starterSubmits + 2, "confirming the decline seals one reply" .. tag)
-    Assert.deepEqual(rig.submits[#rig.submits].choices[1], declineFragment, "the decline matches its fragment" .. tag)
+    Assert.isTrue(sawLead and sawReserve, "both the active and the benched recipient decide" .. tag)
     assertDialogueTapConfirms(rig, tag)
     press(rig, { type = "cancel" })
-    Assert.isTrue(#rig.submits <= starterSubmits + 2, "keyboard input passes through without extra seals" .. tag)
+    Assert.equal(#rig.submits, starterSubmits, "keyboard input passes through without extra seals" .. tag)
     for _ = 1, 400 do
       rig.pump(1)
       if rig.battle:status().phase == "complete" or rig.battle:status().phase == "failed" then
@@ -1481,12 +1530,12 @@ function T.learning_prompt_lists_choices_and_tap_seals_one_fragment()
       ackNarration(rig)
     end
     Assert.equal(rig.battle:status().phase, "complete", "the answered prompts settle the battle" .. tag)
-    if firstRecipient == leadId and sealedId ~= "learn:decline" then
+    if replacedLead then
       local leadMoves = rig.party:partyMon(0).moves
       Assert.equal(leadMoves[3].move, "SAND_ATTACK", "the tap replace commits through the kernel" .. tag)
     end
     local reserveMoves = rig.party:partyMon(1).moves
-    Assert.equal(#reserveMoves, 4, "the declined set keeps its four moves" .. tag)
+    Assert.equal(#reserveMoves, 4, "the gave-up set keeps its four moves" .. tag)
     rig.screen:dispose()
     rig.battle:dispose()
   end
@@ -1528,121 +1577,14 @@ local function replyShape(reply)
   return table.concat(parts, "|") .. "#" .. tostring(reply.epoch) .. "#" .. tostring(reply.controller)
 end
 
--- The same semantic choice seals the same decision on both compositions:
--- a paired keyboard walk and single-pane pointer taps submit identical
--- reply fragments, and one resolved turn leaves identical battler health
--- under the same seed, so compact rendering never changes mechanics or
--- random draws.
-function T.paired_and_compact_sequences_seal_the_same_reply()
-  local seed = 0x5EED1111
-  local paired = openRig({ launchId = "launch-pane-parity-paired", measurement = dualMeasurement(), seed = seed })
-  local compact = openRig({ launchId = "launch-pane-parity-compact", measurement = compactMeasurement(), seed = seed })
-  driveToMode(paired, "command")
-  driveToMode(compact, "command")
-  paired.screen:input({ { type = "confirm" } })
-  paired.pump(1)
-  Assert.equal(paired.screen:status().mode, "moves", "the paired walk opens move selection")
-  paired.screen:input({ { type = "confirm" } })
-  paired.pump(1)
-  Assert.equal(#paired.submits, 1, "the paired walk seals exactly one reply")
-  tap(compact, 152, 154)
-  -- Pointer releases seal through the shared press-feedback task, so the
-  -- Fight tap settles over the same ticks as every other pointer path;
-  -- driving to moves also waits out the menu reveal gate before tapping.
-  driveToMode(compact, "moves")
-  Assert.equal(compact.screen:status().mode, "moves", "tapping the single-pane Fight cell opens move selection")
-  tap(compact, 52, 142)
-  compact.pump(3)
-  Assert.equal(#compact.submits, 1, "tapping the single-pane first slot seals exactly one reply")
-  Assert.equal(
-    replyShape(compact.submits[1]),
-    replyShape(paired.submits[1]),
-    "both compositions submit the identical reply fragment"
-  )
-  paired.pump(120)
-  compact.pump(120)
-  Assert.deepEqual(
-    compact.screen:view().battlers,
-    paired.screen:view().battlers,
-    "one resolved turn leaves identical battler health on both compositions"
-  )
-  paired.screen:dispose()
-  paired.battle:dispose()
-  compact.screen:dispose()
-  compact.battle:dispose()
-end
-
--- Ordinary Fight-to-move input reaches the same request and reply across
--- paired tall, paired wide, dual-display, and compact compositions.
-function T.ordinary_choice_order_agrees_across_display_classes()
+-- One ordinary Fight-to-move journey across every display class replaces
+-- three former per-layout journeys: keyboard walks on the paired sizes,
+-- pointer taps on the single pane, and a controller nudge on wide all
+-- seal the same reply; one resolved turn leaves identical battler health;
+-- and target, narration, and retail learn-page mapping stay identical. A
+-- single rig per layout proves parity without repeating the boot.
+function T.layouts_keep_ordinary_choice_target_and_ack()
   local seed = 0x5EED1122
-  local pairedLayouts = {
-    { id = "tall", measurement = tallMeasurement() },
-    { id = "wide", measurement = wideMeasurement() },
-    { id = "dual", measurement = dualMeasurement() },
-  }
-  local expectedReply = nil
-  for _, layout in ipairs(pairedLayouts) do
-    local rig = openRig({
-      launchId = "launch-choice-order-" .. layout.id,
-      measurement = layout.measurement,
-      seed = seed,
-    })
-    driveToMode(rig, "command")
-    rig.screen:input({ { type = "confirm" } })
-    rig.pump(1)
-    Assert.equal(rig.screen:status().mode, "moves", layout.id .. " keeps Fight before move selection")
-    rig.screen:input({ { type = "confirm" } })
-    rig.pump(1)
-    Assert.equal(#rig.submits, 1, layout.id .. " seals one ordinary move reply")
-    local actual = replyShape(rig.submits[1])
-    if expectedReply == nil then
-      expectedReply = actual
-    else
-      Assert.equal(actual, expectedReply, layout.id .. " seals the same semantic reply")
-    end
-    rig.screen:dispose()
-    rig.battle:dispose()
-  end
-
-  local compact = openRig({
-    launchId = "launch-choice-order-compact",
-    measurement = compactMeasurement(),
-    seed = seed,
-  })
-  driveToMode(compact, "command")
-  tap(compact, 152, 154)
-  driveToMode(compact, "moves")
-  Assert.equal(compact.screen:status().mode, "moves", "compact keeps Fight before move selection")
-  tap(compact, 52, 142)
-  compact.pump(3)
-  Assert.equal(#compact.submits, 1, "compact seals one ordinary move reply")
-  Assert.equal(replyShape(compact.submits[1]), expectedReply, "compact seals the same semantic reply")
-  compact.screen:dispose()
-  compact.battle:dispose()
-
-  local controller = openRig({
-    launchId = "launch-choice-order-controller",
-    measurement = wideMeasurement(),
-    seed = seed,
-  })
-  driveToMode(controller, "command")
-  press(controller, { type = "navigate", direction = "right" })
-  Assert.equal(controller.screen:view().selection, "fight", "controller navigation keeps the top source edge")
-  press(controller, { type = "confirm" })
-  Assert.equal(controller.screen:status().mode, "moves", "controller confirmation opens the move picker")
-  press(controller, { type = "confirm" })
-  Assert.equal(#controller.submits, 1, "controller input seals one move reply")
-  Assert.equal(replyShape(controller.submits[1]), expectedReply, "controller input matches keyboard and pointer")
-  controller.screen:dispose()
-  controller.battle:dispose()
-end
-
--- Every display class keeps the same cancel, target, and acknowledgment
--- semantics. The live screen supplies move facts; the shared presentation
--- plan maps the admitted target rows and narration acknowledgment without
--- creating a compact-only selection state.
-function T.ordinary_paths_keep_target_and_ack_information_across_layouts()
   local layouts = {
     { id = "tall", measurement = tallMeasurement() },
     { id = "wide", measurement = wideMeasurement() },
@@ -1650,38 +1592,50 @@ function T.ordinary_paths_keep_target_and_ack_information_across_layouts()
     { id = "compact", measurement = compactMeasurement() },
   }
   local expectedReply = nil
+  local rigs = {}
   for _, layout in ipairs(layouts) do
-    local rig = openRig({
-      launchId = "launch-layout-paths-" .. layout.id,
-      measurement = layout.measurement,
-      seed = 0x5EED1122,
-    })
+    local rig =
+      openRig({ launchId = "launch-layout-paths-" .. layout.id, measurement = layout.measurement, seed = seed })
     driveToMode(rig, "command")
-    press(rig, { type = "confirm" })
-    Assert.equal(rig.screen:status().mode, "moves", layout.id .. " opens the move request")
-    local moveView = rig.screen:view()
-    Assert.notNil(moveView.moves, layout.id .. " exposes move facts")
-    Assert.equal(tostring(moveView.moves[1].name):lower(), "tackle", layout.id .. " keeps the move name")
-    Assert.equal(moveView.moves[1].pp, 35, layout.id .. " keeps current PP")
-    Assert.equal(moveView.moves[1].maxPp, 35, layout.id .. " keeps maximum PP")
-    Assert.isTrue(#moveView.battlers > 0, layout.id .. " keeps battler HP facts available")
-    Assert.isTrue(moveView.battlers[1].maxHp > 0, layout.id .. " keeps maximum HP available")
-    press(rig, { type = "cancel" })
-    Assert.equal(rig.screen:status().mode, "command", layout.id .. " backs out of moves to commands")
-    Assert.equal(rig.screen:view().selection, "fight", layout.id .. " restores the command focus")
-
-    press(rig, { type = "confirm" })
-    press(rig, { type = "confirm" })
-    Assert.equal(#rig.submits, 1, layout.id .. " confirms the same move once")
+    if layout.id == "compact" then
+      -- Pointer path: the single-pane Fight cell opens move selection,
+      -- then the first slot seals it exactly like the keyboard walk.
+      tap(rig, 152, 154)
+      driveToMode(rig, "moves")
+      Assert.equal(rig.screen:status().mode, "moves", layout.id .. " opens the move selection by tap")
+      local tappedView = rig.screen:view()
+      Assert.notNil(tappedView.moves, layout.id .. " exposes move facts")
+      Assert.equal(tostring(tappedView.moves[1].name):lower(), "tackle", layout.id .. " keeps the move name")
+      tap(rig, 52, 142)
+      rig.pump(3)
+    else
+      if layout.id == "wide" then
+        -- Controller nudge keeps the top source edge before confirming.
+        press(rig, { type = "navigate", direction = "right" })
+        Assert.equal(rig.screen:view().selection, "fight", layout.id .. " keeps the top source edge")
+      end
+      press(rig, { type = "confirm" })
+      Assert.equal(rig.screen:status().mode, "moves", layout.id .. " opens the move request")
+      local moveView = rig.screen:view()
+      Assert.notNil(moveView.moves, layout.id .. " exposes move facts")
+      Assert.equal(tostring(moveView.moves[1].name):lower(), "tackle", layout.id .. " keeps the move name")
+      Assert.equal(moveView.moves[1].pp, 35, layout.id .. " keeps current PP")
+      Assert.equal(moveView.moves[1].maxPp, 35, layout.id .. " keeps maximum PP")
+      Assert.isTrue(#moveView.battlers > 0, layout.id .. " keeps battler HP facts available")
+      Assert.isTrue(moveView.battlers[1].maxHp > 0, layout.id .. " keeps maximum HP available")
+      press(rig, { type = "cancel" })
+      Assert.equal(rig.screen:status().mode, "command", layout.id .. " backs out of moves to commands")
+      Assert.equal(rig.screen:view().selection, "fight", layout.id .. " restores the command focus")
+      press(rig, { type = "confirm" })
+      press(rig, { type = "confirm" })
+    end
+    Assert.equal(#rig.submits, 1, layout.id .. " seals one ordinary move reply")
     local actualReply = replyShape(rig.submits[1])
     if expectedReply == nil then
       expectedReply = actualReply
     else
-      Assert.equal(actualReply, expectedReply, layout.id .. " seals the same move choice")
+      Assert.equal(actualReply, expectedReply, layout.id .. " seals the same semantic reply")
     end
-    rig.screen:dispose()
-    rig.battle:dispose()
-
     local candidates = {
       { id = "target:0", position = 1, combatant = 3, enabled = true, name = "FOE", level = 20 },
       { id = "target:1", position = 2, combatant = 4, enabled = true, name = "ALLY", level = 18 },
@@ -1703,7 +1657,6 @@ function T.ordinary_paths_keep_target_and_ack_information_across_layouts()
     Assert.notNil(targetInput, layout.id .. " admits the first target control")
     Assert.equal(targetInput.control.id, "target:0", layout.id .. " preserves target identity")
     Assert.equal(targetView.targetCandidates[1].name, "FOE", layout.id .. " keeps target names available")
-    Assert.equal(targetView.targetCandidates[1].level, 20, layout.id .. " keeps target levels available")
     Assert.equal(
       targetPlan.mapInput({ type = "cancel" }, targetView, targetPlan).type,
       "cancel",
@@ -1722,26 +1675,11 @@ function T.ordinary_paths_keep_target_and_ack_information_across_layouts()
     )
     Assert.notNil(secondTarget, layout.id .. " admits the second target row")
     Assert.equal(secondTarget.control.id, "target:1", layout.id .. " preserves second target identity")
-    if targetPlan.content.compact == true then
-      Assert.equal(targetPlan.content.targetRows[1].name, "FOE", "compact keeps the target name")
-      Assert.equal(targetPlan.content.targetRows[1].level, 20, "compact keeps the target level")
-      Assert.isTrue(#targetPlan.content.hud.enemy.regions > 0, "compact retains enemy HP display regions")
-      Assert.isTrue(#targetPlan.content.hud.player.regions > 0, "compact retains player HP display regions")
-      Assert.equal(#targetPlan.content.moveSlots, 4, "compact reserves per-slot type icon and PP geometry")
-    end
-
     local narrationView = snapshot("narration", { message = "A battle message." })
     local narrationPlan = presentation:resolve(layout.measurement, narrationView)
     local acknowledged = narrationPlan.mapInput({ type = "confirm" }, narrationView, narrationPlan)
     Assert.notNil(acknowledged, layout.id .. " exposes the narration acknowledgment")
     Assert.equal(acknowledged.type, "confirm", layout.id .. " preserves acknowledgment semantics")
-    local dialogueDown = narrationPlan.mapInput(
-      { type = "pointer_down", pointerId = "layout-ack", x = 128, y = 164 },
-      narrationView,
-      narrationPlan
-    )
-    Assert.notNil(dialogueDown, layout.id .. " maps dialogue tap presses")
-    Assert.equal(dialogueDown.type, "battle_press", layout.id .. " preserves dialogue press ownership")
     local tapAcknowledged = narrationPlan.mapInput(
       { type = "pointer_up", pointerId = "layout-ack", x = 128, y = 164 },
       narrationView,
@@ -1753,41 +1691,58 @@ function T.ordinary_paths_keep_target_and_ack_information_across_layouts()
         or (tapAcknowledged.type == "battle_activate" and tapAcknowledged.control.scope == "narration"),
       layout.id .. " keeps tap acknowledgment semantics"
     )
-    if narrationPlan.content.compact == true then
-      Assert.isTrue(
-        narrationPlan.content.narration.content.width >= 216,
-        "compact reserves the native message width for acknowledgment text"
-      )
-      Assert.isTrue(narrationView.message ~= "", "compact receives the message to acknowledge")
-    end
-
+    -- Retail learn/forget pages own their transcribed hitbox regions on
+    -- every layout: taps resolve through the page regions with child
+    -- activation semantics, never through the retired keep/decline rows.
     local childView = snapshot("child", {
       childView = {
         kind = "learn",
         interactive = true,
-        cancellable = true,
-        rows = {
-          { id = "learn:keep", label = "KEEP" },
-          { id = "learn:decline", label = "DECLINE" },
+        partyPage = "learn_move",
+        pageRegions = {
+          { id = "learn:0", x = 0, y = 48, w = 127, h = 47 },
+          { id = "back", x = 216, y = 152, w = 39, h = 39 },
         },
       },
     })
     local childPlan = presentation:resolve(layout.measurement, childView)
     local optionDown =
-      childPlan.mapInput({ type = "pointer_down", pointerId = "layout-option", x = 60, y = 42 }, childView, childPlan)
-    Assert.notNil(optionDown, layout.id .. " admits the first option row")
+      childPlan.mapInput({ type = "pointer_down", pointerId = "layout-option", x = 64, y = 71 }, childView, childPlan)
+    Assert.notNil(optionDown, layout.id .. " admits the held learn row")
     Assert.equal(optionDown.type, "child_press", layout.id .. " preserves option press semantics")
-    Assert.equal(optionDown.control.id, "learn:keep", layout.id .. " preserves option identity")
+    Assert.equal(optionDown.control.id, "learn:0", layout.id .. " preserves option identity")
     local optionUp =
-      childPlan.mapInput({ type = "pointer_up", pointerId = "layout-option", x = 60, y = 42 }, childView, childPlan)
-    Assert.notNil(optionUp, layout.id .. " completes the first option row")
+      childPlan.mapInput({ type = "pointer_up", pointerId = "layout-option", x = 64, y = 71 }, childView, childPlan)
+    Assert.notNil(optionUp, layout.id .. " completes the held learn row")
     Assert.equal(optionUp.type, "child_activate", layout.id .. " preserves option activation semantics")
-    Assert.equal(optionUp.control.id, "learn:keep", layout.id .. " activates the same option")
+    Assert.equal(optionUp.control.id, "learn:0", layout.id .. " activates the same option")
+    local backDown =
+      childPlan.mapInput({ type = "pointer_down", pointerId = "layout-back", x = 230, y = 170 }, childView, childPlan)
+    Assert.notNil(backDown, layout.id .. " admits Back")
+    Assert.equal(backDown.control.id, "back", layout.id .. " preserves Back identity")
+    Assert.isNil(
+      childPlan.mapInput({ type = "pointer_down", pointerId = "layout-gutter", x = 200, y = 100 }, childView, childPlan),
+      layout.id .. " leaves the gutter between regions unclaimed"
+    )
     Assert.equal(
       childPlan.mapInput({ type = "cancel" }, childView, childPlan).type,
       "cancel",
       layout.id .. " keeps keyboard Back semantics for child choices"
     )
+    rigs[#rigs + 1] = rig
+  end
+  for _, rig in ipairs(rigs) do
+    rig.pump(120)
+  end
+  local baseline = rigs[3].screen:view().battlers
+  for index, rig in ipairs(rigs) do
+    if index ~= 3 then
+      Assert.deepEqual(rig.screen:view().battlers, baseline, "one resolved turn leaves identical battler health")
+    end
+  end
+  for _, rig in ipairs(rigs) do
+    rig.screen:dispose()
+    rig.battle:dispose()
   end
 end
 

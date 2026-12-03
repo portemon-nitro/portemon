@@ -4763,6 +4763,75 @@ local function translateAbility(self, event)
   end
 end
 
+---@param self BattleTimeline
+---@param event table<string, unknown> sanitized kernel event under translation
+local function translateCantLearnMore(self, event)
+  local payload = event.payload --[[@as table<string, unknown>]]
+  local target = payload.combatant
+  assert(type(target) == "number", "cant-learn-more narration names its battler")
+  enqueueMessage(
+    self,
+    messageText(self, "battle/narration/cant-learn-more", {
+      combatName(self, target --[[@as integer]]),
+    }),
+    false,
+    BattleTimeline.AUTO_SCROLL_TICKS,
+    true
+  )
+end
+
+---@param self BattleTimeline
+---@param event table<string, unknown> sanitized kernel event under translation
+local function translateWhichMove(self, event)
+  local _ = event
+  enqueueMessage(
+    self,
+    messageText(self, "battle/narration/which-move", {}),
+    false,
+    BattleTimeline.AUTO_SCROLL_TICKS,
+    true
+  )
+end
+
+---@param self BattleTimeline
+---@param event table<string, unknown> sanitized kernel event under translation
+local function translateWellThen(self, event)
+  local _ = event
+  enqueueMessage(
+    self,
+    messageText(self, "battle/narration/well-then", {}),
+    false,
+    BattleTimeline.AUTO_SCROLL_TICKS,
+    true
+  )
+end
+
+---@param self BattleTimeline
+---@param event table<string, unknown> sanitized kernel event under translation
+local function translatePoof(self, event)
+  local _ = event
+  enqueueMessage(
+    self,
+    messageText(self, "battle/narration/one-two-poof", {}),
+    false,
+    BattleTimeline.AUTO_SCROLL_TICKS,
+    true
+  )
+end
+
+---@param self BattleTimeline
+---@param event table<string, unknown> sanitized kernel event under translation
+local function translateAndDots(self, event)
+  local _ = event
+  enqueueMessage(
+    self,
+    messageText(self, "battle/narration/and-dots", {}),
+    false,
+    BattleTimeline.AUTO_SCROLL_TICKS,
+    true
+  )
+end
+
 ---@type table<string, fun(self: BattleTimeline, event: table<string, unknown>)>
 local OTHER_TRANSLATORS = {
   flee = translateFlee,
@@ -4782,6 +4851,19 @@ local OTHER_TRANSLATORS = {
   item = translateItem,
   learn = translateLearn,
   declined = translateDeclined,
+  -- Retail level-up forget-a-move beats (battle_command.c Task_GetExp):
+  -- the wants/cant lines precede the forget question, the which-move
+  -- line precedes the party menu, well-then precedes the give-up
+  -- question, and the poof/forgot/and beats precede the learned line.
+  -- Every printer-suffixed line carries the task's hundred-update
+  -- auto-scroll wait like the learned and declined lines.
+  wants_to_learn = moveOutcome("battle/narration/wants-to-learn", "combatant", "move"),
+  cant_learn_more = translateCantLearnMore,
+  which_move = translateWhichMove,
+  well_then = translateWellThen,
+  poof = translatePoof,
+  forgot = moveOutcome("battle/narration/forgot-move", "combatant", "move"),
+  and_dots = translateAndDots,
   charged = translateCharged,
   delayed = translateDelayed,
   protected = translateProtected,

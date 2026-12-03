@@ -1,6 +1,6 @@
--- Shared title and footer wording for an open battle child modal. Bag,
--- learn, and move children keep their staged titles and guidance
--- captions; party and target children paint through the native roster
+-- Shared title and footer wording for an open battle child modal. Bag
+-- and move children keep their staged titles and guidance captions;
+-- party, target, and learn children paint through the native roster
 -- and the retail wrapper pages alone, so without staged wording they
 -- contribute no invented modal text. The helper never observes LÖVE,
 -- input, assets, or mutable state.
@@ -25,8 +25,6 @@ function BattleChildText.title(child)
       paging = " " .. tostring(page.current or 1) .. "/" .. tostring(page.count or 1)
     end
     return "BAG: " .. tostring(child.currentPocket or "?") .. paging
-  elseif kind == "learn" then
-    return "Forget a move for " .. tostring(child.incomingMove or "?") .. "?"
   elseif kind == "move" then
     assert(type(child.holderName) == "string" and child.holderName ~= "", "move selection names its holder")
     return child.holderName
@@ -42,8 +40,6 @@ function BattleChildText.subtitle(child)
   end
   if child.kind == "bag" then
     return "Select an item."
-  elseif child.kind == "learn" then
-    return "Select a move to forget."
   elseif child.kind == "move" then
     return "Restore which move?"
   end

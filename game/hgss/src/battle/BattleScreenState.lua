@@ -2114,41 +2114,6 @@ local function completionQuestionText(manifest, catalog, subject)
   return stagedBattleText(manifest, "battle/narration/caught-nickname-question", { name })
 end
 
----@param child table<string, unknown>? detached current child view
----@return table<string, unknown>? child view with source menu labels when confirmation is active
-function BattleScreenState:_twoOptionChildView(child)
-  if type(child) ~= "table" or child.kind ~= "learn" or type(child.confirmation) ~= "table" then
-    return child
-  end
-  local confirmation = child.confirmation --[[@as table<string, unknown>]]
-  local routeKey, topKey, bottomKey
-  if confirmation.kind == "replace" then
-    routeKey, topKey, bottomKey = "menu/keep-forget", "label/forget-move", "label/keep-move"
-  else
-    routeKey, topKey, bottomKey = "menu/yes-no", "label/yes", "label/no"
-  end
-  local menus = assert(self._manifest.menus, "learning confirmations require the staged menu catalog") --[[@as table<string, unknown>]]
-  local routes = assert(menus.routes, "learning confirmations require staged source routes") --[[@as table<string, unknown>]]
-  local route = assert(routes[routeKey], "learning confirmation selects its source menu route") --[[@as table<string, unknown>]]
-  local selected = {}
-  for _, key in
-    ipairs(route.messageEntries --[[@as table<integer, string>]])
-  do
-    selected[key] = true
-  end
-  assert(selected[topKey] == true and selected[bottomKey] == true, "the selected text set stages both source labels")
-  local messages = assert(self._manifest.messages, "learning labels require staged battle text") --[[@as table<string, unknown>]]
-  local entries = assert(messages.entries, "learning labels require staged message entries") --[[@as table<string, table<string, unknown>>]]
-  local topRecord = assert(entries[topKey], "the top source option has a staged label")
-  local bottomRecord = assert(entries[bottomKey], "the bottom source option has a staged label")
-  child.twoOption = {
-    route = routeKey,
-    top = menuLabelText(topRecord.tokens --[[@as table<integer, table<string, unknown>>]]),
-    bottom = menuLabelText(bottomRecord.tokens --[[@as table<integer, table<string, unknown>>]]),
-  }
-  return child
-end
-
 ---@param names table<integer, table<string, unknown>> displayed battlers by combatant identity
 ---@return string? retained select prompt while the command menu is open, nil otherwise
 function BattleScreenState:_commandPrompt(names)
@@ -2459,7 +2424,8 @@ local function snapshotMessage(self, names)
     else
       local shiftPrompt = self:_shiftPrompt()
       local useNextPrompt = self:_useNextPrompt()
-      message = shiftPrompt or useNextPrompt or commandPrompt or timelineMessage
+      local askPrompt = self:_confirmPrompt()
+      message = shiftPrompt or useNextPrompt or askPrompt or commandPrompt or timelineMessage
     end
   end
   return message, levelUpStats
@@ -2706,7 +2672,7 @@ end
 ---@return table<string, unknown>? button feedback
 ---@return table<string, unknown>? armed button
 local function snapshotCompletionViews(self)
-  local childView = self:_completionChildView(self:_twoOptionChildView(copyValue(self._subflows:status().childView)))
+  local childView = self:_completionChildView(copyValue(self._subflows:status().childView))
   if type(childView) == "table" then
     if childView.kind == "party" then
       childView.sourceTitle = stagedBattleText(self._manifest, "battle/child/party-title", {})
@@ -2714,9 +2680,9 @@ local function snapshotCompletionViews(self)
       childView.sourceTitle = stagedBattleText(self._manifest, "battle/child/target-title", {})
     elseif childView.kind == "move" then
       childView.sourcePrompt = stagedBattleText(self._manifest, "battle/child/move-prompt", {})
-    elseif childView.kind == "learn" and childView.twoOption == nil then
-      childView.sourcePrompt = stagedBattleText(self._manifest, "battle/child/learn-prompt", {})
     end
+    -- The retail learn/forget pages carry their own chrome through the
+    -- transcribed windows: no invented modal title or prompt rides them.
   end
   -- While the nickname question waits for its answer, the prompt names
   -- the decision instead of the settled terminal cue behind it. The
@@ -3256,7 +3222,9 @@ function BattleScreenState:_snapshot(borrowStatic)
       target = self._manifest.menus.target.screens,
       twoOption = self._manifest.menus.twoOption.screens,
     },
-    twoOption = copyValue(self:_shiftTwoOption() or self:_useNextTwoOption() or questionTwoOption),
+    twoOption = copyValue(
+      self:_shiftTwoOption() or self:_useNextTwoOption() or self:_confirmTwoOption() or questionTwoOption
+    ),
     hudPatchSpans = self._manifest.hud.patchSpans,
     cursor = self._manifest.hud.cursor,
     menuText = self:_menuText(),
@@ -5990,6 +5958,92 @@ function BattleScreenState:_activateShift(choice)
   self:_sealShiftStay()
 end
 
+-- Opens the learns asking question behind the staged Yes/No offer: No
+-- answers through the provided no fragment like the retail B edge,
+-- while Yes seals the matching yes fragment. The kernel keeps owning
+-- the decision; this mode only routes one epoch-bound reply per ask.
+function BattleScreenState:_enterConfirmPrompt()
+  self._targetCandidates = nil
+  self._targetRangeKey = nil
+  self._pendingMoveId = nil
+  self:cancelPointerCapture()
+  self._notice = nil
+  self._subflows:closeChild()
+  self._child = nil
+  self._selection = "yes"
+  self._mode = "confirm"
+end
+
+---@return table<string, unknown>? learning actor behind the held ask, nil without one
+function BattleScreenState:_confirmActor()
+  local entry = self:_actorOptions()
+  if type(entry) == "table" and entry.kind == "learn_move" then
+    return entry --[[@as table<string, unknown>]]
+  end
+  return nil
+end
+
+---@return string? staged question behind the held learn ask, nil without one
+function BattleScreenState:_confirmPrompt()
+  if self._mode ~= "confirm" then
+    return nil
+  end
+  local actor = self:_confirmActor()
+  if actor == nil then
+    return nil
+  end
+  if actor.stage == "ask_give_up" then
+    return stagedBattleText(self._manifest, "battle/learn/prompt/give-up", {})
+  end
+  return stagedBattleText(self._manifest, "battle/learn/prompt/forget-another", {})
+end
+
+---@return table<string, unknown>? staged source option labels behind the held ask, nil without one
+function BattleScreenState:_confirmTwoOption()
+  if self._mode ~= "confirm" or self:_confirmActor() == nil then
+    return nil
+  end
+  return self:_stagedTwoOption("menu/yes-no", "label/yes", "label/no", "learn asks require")
+end
+
+-- Seals the provided yes or no fragment for the held ask: prompt
+-- cancel, No, and keyboard Back all answer no exactly once, matching
+-- the retail Yes/No edge where backing out declines the question.
+---@param answer string staged learn answer identity under sealing
+function BattleScreenState:_sealConfirmAnswer(answer)
+  local actor = self:_confirmActor()
+  local fragment = nil
+  if type(actor) == "table" and type(actor.choices) == "table" then
+    for _, choice in
+      ipairs(actor.choices --[[@as table<integer, unknown>]])
+    do
+      if
+        type(choice) == "table" and (choice --[[@as table<string, unknown>]]).id == "learn:" .. answer
+      then
+        fragment = (choice --[[@as table<string, unknown>]]).choice
+        break
+      end
+    end
+  end
+  if type(fragment) ~= "table" then
+    self._mode = "failed"
+    self._error = "the learn ask carries its " .. answer .. " fragment for launch " .. self._launchId
+    return
+  end
+  self:_seal(copyValue(fragment --[[@as table<string, unknown>]]))
+end
+
+-- Answers the learn ask from one semantic edge: Yes seals the staged
+-- yes fragment while anything else seals No.
+---@param choice string yes-or-no answer behind the learn ask
+function BattleScreenState:_activateConfirm(choice)
+  if choice == "yes" then
+    self:_sealConfirmAnswer("yes")
+    return
+  end
+  self:_sealConfirmAnswer("no")
+end
+
 -- Opens the wild replacement offer over the first fainted entry: the
 -- staged question asks whether to send the next mon while Yes opens the
 -- party picker and No attempts escape. The kernel keeps owning the
@@ -6220,6 +6274,10 @@ function BattleScreenState:_enterActorPrompt()
   local mode = self:_modeForOptions(self._options)
   if mode == "shift" then
     self:_enterShiftPrompt()
+    return
+  end
+  if mode == "confirm" then
+    self:_enterConfirmPrompt()
     return
   end
   if mode ~= "child" then
@@ -7194,7 +7252,7 @@ function BattleScreenState:_consume(event)
       -- identical fragment as keyboard confirm on every layout.
       -- Keyboard focus still moves through navigate; command and move
       -- presses keep their focus bookkeeping above.
-    elseif self._mode == "shift" or self._mode == "use-next" then
+    elseif self._mode == "shift" or self._mode == "use-next" or self._mode == "confirm" then
       -- A prompt tap arms its answer cell and moves the selection so the
       -- matched release settles the identical fragment as keyboard input.
       local control = event.control --[[@as table<string, unknown>?]]
@@ -7265,6 +7323,15 @@ function BattleScreenState:_consume(event)
         then
           self:_activateShift(control.id == "confirm" and "yes" or "no")
         end
+      elseif self._mode == "confirm" then
+        local control = event.control --[[@as table<string, unknown>?]]
+        if
+          type(control) == "table"
+          and control.scope == "confirm"
+          and (control.id == "confirm" or control.id == "back")
+        then
+          self:_activateConfirm(control.id == "confirm" and "yes" or "no")
+        end
       elseif self._mode == "use-next" then
         local control = event.control --[[@as table<string, unknown>?]]
         if
@@ -7321,6 +7388,8 @@ function BattleScreenState:_confirm(source)
     end
   elseif self._mode == "shift" and type(self._selection) == "string" then
     self:_activateShift(self._selection --[[@as string]])
+  elseif self._mode == "confirm" and type(self._selection) == "string" then
+    self:_activateConfirm(self._selection --[[@as string]])
   elseif self._mode == "use-next" and type(self._selection) == "string" then
     self:_activateUseNext(self._selection --[[@as string]])
   elseif self._mode == "narration" or self._mode == "intro" then
@@ -7494,6 +7563,12 @@ function BattleScreenState:_cancel(source)
     -- the retail Yes/No edge where backing out declines the reserve.
     self:_playCancelFeedback()
     self:_activateUseNext("no")
+  elseif self._mode == "confirm" then
+    -- Cancelling a learn ask answers No without a second offer,
+    -- matching the retail Yes/No edge where backing out declines
+    -- the question.
+    self:_playCancelFeedback()
+    self:_activateConfirm("no")
   elseif self._mode == "target" then
     self:_activateTarget("cancel", nil, source)
   elseif self._mode == "moves" then
@@ -7562,7 +7637,7 @@ end
 
 ---@param direction string? navigation direction under selection
 function BattleScreenState:_stepNavigation(direction)
-  if self._mode == "shift" or self._mode == "use-next" then
+  if self._mode == "shift" or self._mode == "use-next" or self._mode == "confirm" then
     if
       type(direction) == "string"
       and (direction == "up" or direction == "down" or direction == "left" or direction == "right")
@@ -7849,6 +7924,12 @@ function BattleScreenState:_modeForOptions(options)
     end
     for _, actor in ipairs(options.actors) do
       if type(actor) == "table" and (actor.kind == "replacement" or actor.kind == "learn_move") then
+        -- The forget and give-up questions answer through the shared
+        -- Yes/No offer instead of the party menu; only the move
+        -- selection opens the learn child.
+        if actor.kind == "learn_move" and (actor.stage == "ask_forget" or actor.stage == "ask_give_up") then
+          return "confirm"
+        end
         return "child"
       end
     end
@@ -8785,12 +8866,7 @@ function BattleScreenState:_updateEncounterPaletteDrawables()
     activeLayout = "moves"
   elseif self._mode == "target" then
     activeLayout = "target"
-  elseif self._mode == "child" then
-    local child = self._subflows:status().childView
-    if type(child) == "table" and child.kind == "learn" and type(child.confirmation) == "table" then
-      activeLayout = "two-option"
-    end
-  elseif self._mode == "shift" or self._mode == "use-next" then
+  elseif self._mode == "shift" or self._mode == "use-next" or self._mode == "confirm" then
     -- The held offers answer through the source two-option planes.
     activeLayout = "two-option"
   else

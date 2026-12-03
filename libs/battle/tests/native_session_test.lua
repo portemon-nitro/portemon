@@ -1532,8 +1532,15 @@ function T.residual_terminal_knockout_stops_later_battler_conditions()
 
   local resumed = Executor.restore(paused, nativeContent())
   Assert.isTrue(
-    resumed:submit(SessionFixture.replyFor(prompt, { learnChoice(actor, "replace", 3) })),
+    resumed:submit(SessionFixture.replyFor(prompt, { learnChoice(actor, "yes") })),
     "the restored terminal learning prompt accepts its reply"
+  )
+  local selecting = resumed:advance(64)
+  local choice = findLearnPrompt(selecting)
+  Assert.notNil(choice, "answering yes opens the move selection")
+  Assert.isTrue(
+    resumed:submit(SessionFixture.replyFor(choice, { learnChoice(actor, "replace", 3) })),
+    "the restored selection accepts its replacement"
   )
   resumed:advance(64)
   local result = resumed:capture()
@@ -1605,8 +1612,15 @@ function T.nonterminal_residual_reward_keeps_later_poison_damage()
 
   local resumed = Executor.restore(paused, nativeContent())
   Assert.isTrue(
-    resumed:submit(SessionFixture.replyFor(prompt, { learnChoice(actor, "replace", 3) })),
+    resumed:submit(SessionFixture.replyFor(prompt, { learnChoice(actor, "yes") })),
     "the restored residual learning prompt accepts its reply"
+  )
+  local selecting = resumed:advance(64)
+  local choice = findLearnPrompt(selecting)
+  Assert.notNil(choice, "answering yes opens the move selection")
+  Assert.isTrue(
+    resumed:submit(SessionFixture.replyFor(choice, { learnChoice(actor, "replace", 3) })),
+    "the restored selection accepts its replacement"
   )
   resumed:advance(64)
   local result = resumed:capture()
@@ -3091,11 +3105,13 @@ function T.knockout_rewards_pause_on_move_learning_before_the_outcome()
   local prompt = findLearnPrompt(boundary)
   Assert.notNil(prompt, "the suspension names the pending learning prompt")
   Assert.equal(prompt.controller, "alpha", "the owning side answers its own learning prompt")
+  Assert.equal(prompt.stage, "ask_forget", "the full set asks to forget another move first")
   local actor = assert(prompt.actors[1], "the prompt addresses its recipient")
   Assert.equal(actor.combatant, 1, "the prompt addresses the battle recipient")
   Assert.equal(prompt.incomingMove, "SYNTHESIS", "crossing to level twelve prompts synthesis")
-  Assert.equal(#prompt.currentMoves, 4, "the prompt carries the four current moves")
-  Assert.isTrue(prompt.canDecline, "the prompt can be declined")
+  Assert.isNil(prompt.currentMoves, "the forget question carries no move list")
+  Assert.notNil(findSessionEvent(collected, "wants_to_learn"), "the pause narrates wants-to-learn")
+  Assert.notNil(findSessionEvent(collected, "cant_learn_more"), "the pause narrates cant-learn-more")
   local award = findSessionEvent(collected, "exp")
   Assert.notNil(award, "the knockout awards experience through the reward owner")
   Assert.equal(award.combatant, 1, "the award names the battle recipient")
@@ -3143,15 +3159,29 @@ function T.knockout_rewards_pause_on_move_learning_before_the_outcome()
     12,
     "the award crosses to level twelve"
   )
-  local ok, replyErr = session:submit(SessionFixture.replyFor(prompt, { learnChoice(actor, "replace", 3) }))
-  Assert.isTrue(ok, "the learning reply is accepted")
+  local ok, replyErr = session:submit(SessionFixture.replyFor(prompt, { learnChoice(actor, "yes") }))
+  Assert.isTrue(ok, "the forget answer is accepted")
   Assert.isNil(replyErr, "accepted replies carry no input error")
+  local selecting, selectingEvents = advanceCollecting(session, 64)
+  Assert.equal(selecting.status, "waiting", "Yes suspends on the move selection")
+  local choice = findLearnPrompt(selecting)
+  Assert.notNil(choice, "Yes opens the move selection")
+  Assert.equal(choice.stage, "select", "the selection names its stage")
+  Assert.equal(#choice.currentMoves, 4, "the selection carries the four current moves")
+  Assert.notNil(findSessionEvent(selectingEvents, "which_move"), "Yes narrates which-move")
+  local replaced, replaceErr = session:submit(SessionFixture.replyFor(choice, { learnChoice(actor, "replace", 3) }))
+  Assert.isTrue(replaced, "the replacement reply is accepted")
+  Assert.isNil(replaceErr, "accepted replacements carry no input error")
   local ended, closing = advanceCollecting(session, 64)
   Assert.equal(ended.status, "ended", "the battle ends once learning resolves with no reserve behind the foe")
   local learned = findSessionEvent(closing, "learn")
   Assert.notNil(learned, "the reply learns its move")
   Assert.equal(learned.move, "SYNTHESIS", "the reply learns the prompted move")
   Assert.equal(learned.combatant, 1, "the reply learns on the battle recipient")
+  Assert.notNil(findSessionEvent(closing, "poof"), "the replacement narrates poof")
+  local forgot = findSessionEvent(closing, "forgot")
+  Assert.notNil(forgot, "the replacement narrates the forgotten move")
+  Assert.notNil(findSessionEvent(closing, "and_dots"), "the replacement narrates and")
   local finished = session:capture()
   Assert.equal(finished.combatants[1].mon.moves[4].move, "SYNTHESIS", "the replacement lands in the named slot")
   Assert.equal(countSessionEvents(collected, "exp"), 1, "the opening run awards experience once")
@@ -3208,9 +3238,14 @@ function T.learning_suspensions_restore_without_a_second_award()
   for _, live in ipairs({ session, revived }) do
     local held = live == session and firstPrompt or secondPrompt
     local entry = assert(held.actors[1], "the prompt addresses its recipient")
-    local liveOk, liveErr = live:submit(SessionFixture.replyFor(held, { learnChoice(entry, "replace", 3) }))
+    local liveOk, liveErr = live:submit(SessionFixture.replyFor(held, { learnChoice(entry, "yes") }))
     Assert.isTrue(liveOk, "restored sessions accept the open learning reply")
     Assert.isNil(liveErr, "accepted replies carry no input error")
+    local selecting = SessionFixture.driveUntilSettled(live)
+    local choice = assert(findLearnPrompt(selecting), "Yes opens the move selection")
+    local replaced, replaceErr = live:submit(SessionFixture.replyFor(choice, { learnChoice(entry, "replace", 3) }))
+    Assert.isTrue(replaced, "restored selections accept the replacement")
+    Assert.isNil(replaceErr, "accepted replacements carry no input error")
   end
   local firstEnded, firstClosing = advanceCollecting(session, 64)
   local secondEnded, secondClosing = advanceCollecting(revived, 64)
@@ -3341,14 +3376,22 @@ function T.invalid_learning_replies_hold_the_prompt_open()
   Assert.equal(again.status, "waiting", "rejected replies leave the prompt open")
   Assert.equal(findLearnPrompt(again).requestId, prompt.requestId, "the same prompt waits after every rejection")
   Assert.equal(session:capture().combatants[1].mon.experience, held.experience, "rejected replies award nothing more")
-  local declined, declineErr = session:submit(SessionFixture.replyFor(prompt, { learnChoice(actor, "decline") }))
-  Assert.isTrue(declined, "the decline is accepted")
+  local refused, refuseErr = session:submit(SessionFixture.replyFor(prompt, { learnChoice(actor, "no") }))
+  Assert.isTrue(refused, "answering No is accepted")
+  Assert.isNil(refuseErr, "accepted replies carry no input error")
+  local givingUp, _ = advanceCollecting(session, 64)
+  Assert.equal(givingUp.status, "waiting", "No suspends on the give-up question")
+  local giveUp = findLearnPrompt(givingUp)
+  Assert.notNil(giveUp, "the suspension names the give-up prompt")
+  Assert.equal(giveUp.stage, "ask_give_up", "No skips straight to giving up")
+  local declined, declineErr = session:submit(SessionFixture.replyFor(giveUp, { learnChoice(actor, "yes") }))
+  Assert.isTrue(declined, "giving up is accepted")
   Assert.isNil(declineErr, "accepted replies carry no input error")
   local ended, closing = advanceCollecting(session, 64)
-  Assert.equal(ended.status, "ended", "the decline completes the battle")
-  Assert.isNil(findSessionEvent(closing, "learn"), "a decline learns no move")
-  Assert.equal(session:capture().combatants[1].mon.moves[4].move, "POISONPOWDER", "a decline keeps the old set")
-  Assert.deepEqual(ended.outcome.evolutionEligible, { 1 }, "the level gain still surfaces once after a decline")
+  Assert.equal(ended.status, "ended", "giving up completes the battle")
+  Assert.isNil(findSessionEvent(closing, "learn"), "giving up learns no move")
+  Assert.equal(session:capture().combatants[1].mon.moves[4].move, "POISONPOWDER", "giving up keeps the old set")
+  Assert.deepEqual(ended.outcome.evolutionEligible, { 1 }, "the level gain still surfaces once after giving up")
   session:dispose()
 end
 
@@ -5020,7 +5063,10 @@ function T.knockout_learning_suspends_before_the_next_queued_action()
   Assert.isTrue(state.combatants[5].hp > 0, "the second target is untouched while learning waits")
   local request = assert(findLearnPrompt(boundary), "the suspension carries the learning prompt")
   local actor = assert(request.actors[1], "the learning prompt addresses its recipient")
-  Assert.isTrue(session:submit(SessionFixture.replyFor(request, { learnChoice(actor, "decline") })))
+  Assert.isTrue(session:submit(SessionFixture.replyFor(request, { learnChoice(actor, "no") })))
+  local givingUp, _ = advanceCollecting(session, 64)
+  local giveUp = assert(findLearnPrompt(givingUp), "No opens the give-up question")
+  Assert.isTrue(session:submit(SessionFixture.replyFor(giveUp, { learnChoice(actor, "yes") })))
   local resumed, resumedEvents = advanceCollecting(session, 64)
   Assert.isTrue(announcesFaint(resumedEvents, 5), "the queued action resumes after learning is answered")
   session:dispose()
@@ -5103,10 +5149,16 @@ function T.replacement_obligations_survive_learning_suspension_in_order()
     local addressed = assert(open.actors[1], "the prompt addresses its recipient")
     local choice
     if not answeredSynthesis and open.incomingMove == "SYNTHESIS" and addressed.combatant == 1 then
-      choice = learnChoice(addressed, "replace", 3)
-      answeredSynthesis = true
+      if open.stage == "select" then
+        choice = learnChoice(addressed, "replace", 3)
+        answeredSynthesis = true
+      else
+        choice = learnChoice(addressed, "yes")
+      end
+    elseif open.stage == "ask_give_up" then
+      choice = learnChoice(addressed, "yes")
     else
-      choice = learnChoice(addressed, "decline")
+      choice = learnChoice(addressed, "no")
     end
     local ok, replyErr = session:submit(SessionFixture.replyFor(open, { choice }))
     Assert.isTrue(ok, "the learning reply is accepted")
@@ -5300,8 +5352,17 @@ function T.restored_replacement_hazard_faint_opens_learning_and_follow_on_arriva
     local prompt = assert(findLearnPrompt(boundary), "the restored first lesson reopens")
     local actor = assert(prompt.actors[1], "the first lesson addresses its recipient")
     Assert.isTrue(
-      live:submit(SessionFixture.replyFor(prompt, { learnChoice(actor, "replace", 3) })),
+      live:submit(SessionFixture.replyFor(prompt, { learnChoice(actor, "yes") })),
       "the first lesson is accepted"
+    )
+    local selecting, selectingEvents = advanceCollecting(live, 64)
+    for _, event in ipairs(selectingEvents) do
+      collected[#collected + 1] = event
+    end
+    local choice = assert(findLearnPrompt(selecting), "Yes opens the move selection")
+    Assert.isTrue(
+      live:submit(SessionFixture.replyFor(choice, { learnChoice(actor, "replace", 3) })),
+      "the replacement is accepted"
     )
     local frame, events = advanceCollecting(live, 64)
     for _, event in ipairs(events) do
@@ -5312,7 +5373,16 @@ function T.restored_replacement_hazard_faint_opens_learning_and_follow_on_arriva
     Assert.equal(live:capture().combatants[4].hp, 0, "the arriving reserve is fainted by the retained spikes")
     local secondActor = assert(secondPrompt.actors[1], "the second lesson addresses its recipient")
     Assert.isTrue(
-      live:submit(SessionFixture.replyFor(secondPrompt, { learnChoice(secondActor, "decline") })),
+      live:submit(SessionFixture.replyFor(secondPrompt, { learnChoice(secondActor, "no") })),
+      "the second lesson answers No"
+    )
+    local givingUp, givingUpEvents = advanceCollecting(live, 64)
+    for _, event in ipairs(givingUpEvents) do
+      collected[#collected + 1] = event
+    end
+    local giveUp = assert(findLearnPrompt(givingUp), "No opens the give-up question")
+    Assert.isTrue(
+      live:submit(SessionFixture.replyFor(giveUp, { learnChoice(secondActor, "yes") })),
       "the second lesson is answered"
     )
     local following, followEvents = advanceCollecting(live, 64)
@@ -5445,10 +5515,13 @@ function T.restored_shift_hazard_faint_keeps_its_learning_checkpoint()
       if prompt == nil then
         break
       end
-      lessons[#lessons + 1] = prompt.incomingMove
+      if prompt.stage == "ask_forget" then
+        lessons[#lessons + 1] = prompt.incomingMove
+      end
       local addressed = assert(prompt.actors[1], "the new lesson addresses its recipient")
+      local answer = prompt.stage == "ask_give_up" and "yes" or "no"
       Assert.isTrue(
-        live:submit(SessionFixture.replyFor(prompt, { learnChoice(addressed, "decline") })),
+        live:submit(SessionFixture.replyFor(prompt, { learnChoice(addressed, answer) })),
         "the new lesson is answered"
       )
       local nextFrame, nextEvents = advanceCollecting(live, 64)
@@ -11368,9 +11441,14 @@ function T.open_learning_prompts_resume_identically_across_snapshots()
     { live = revived, asked = secondPrompt },
   }) do
     local actor = assert(entry.asked.actors[1], "the prompt addresses its recipient")
-    local ok, replyErr = entry.live:submit(SessionFixture.replyFor(entry.asked, { learnChoice(actor, "decline") }))
-    Assert.isTrue(ok, "restored sessions accept the same decline")
-    Assert.isNil(replyErr, "accepted declines carry no input error")
+    local ok, replyErr = entry.live:submit(SessionFixture.replyFor(entry.asked, { learnChoice(actor, "no") }))
+    Assert.isTrue(ok, "restored sessions accept the same answer")
+    Assert.isNil(replyErr, "accepted answers carry no input error")
+    local givingUp = SessionFixture.driveUntilSettled(entry.live)
+    local giveUp = assert(findLearnPrompt(givingUp), "No opens the give-up question")
+    local yesOk, yesErr = entry.live:submit(SessionFixture.replyFor(giveUp, { learnChoice(actor, "yes") }))
+    Assert.isTrue(yesOk, "restored sessions accept giving up")
+    Assert.isNil(yesErr, "accepted give-ups carry no input error")
   end
   local firstEnded, firstClosing = advanceCollecting(session, 64)
   local secondEnded, secondClosing = advanceCollecting(revived, 64)
@@ -11771,9 +11849,16 @@ function T.native_prompts_keep_their_binding_law_and_failed_replies_hold_proposa
   local held = findLearnPrompt(waiting)
   Assert.notNil(held, "the held prompt stays answerable")
   Assert.equal(held.requestId, prompt.requestId, "the held prompt keeps its request")
-  local learned, learnedErr = session:submit(SessionFixture.replyFor(prompt, { learnChoice(recipient, "replace", 3) }))
-  Assert.isTrue(learned, "the token-free learning reply is accepted: " .. tostring(learnedErr))
-  Assert.isNil(learnedErr, "accepted learning carries no input error")
+  Assert.equal(held.stage, "ask_forget", "the held prompt keeps its stage")
+  local agreed, agreeErr = session:submit(SessionFixture.replyFor(prompt, { learnChoice(recipient, "yes") }))
+  Assert.isTrue(agreed, "the token-free learning reply is accepted: " .. tostring(agreeErr))
+  Assert.isNil(agreeErr, "accepted learning carries no input error")
+  local selecting = SessionFixture.driveUntilSettled(session)
+  local choice = findLearnPrompt(selecting)
+  Assert.notNil(choice, "Yes opens the move selection")
+  local learned, learnedErr = session:submit(SessionFixture.replyFor(choice, { learnChoice(recipient, "replace", 3) }))
+  Assert.isTrue(learned, "the token-free replacement is accepted: " .. tostring(learnedErr))
+  Assert.isNil(learnedErr, "accepted replacements carry no input error")
   session:dispose()
 
   local relief = contracts.Battle.newSession(woundedLeadScenario(1), nativeContent())

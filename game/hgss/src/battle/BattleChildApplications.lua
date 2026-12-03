@@ -39,14 +39,14 @@ local TUTORIAL_FINGER_TARGETS = { pocket_menu = "bagpocket:2", item_list = "bag:
 
 -- Canonical battle child hit geometry: the six list rows and the footer
 -- Back share one coordinate space with the rows the battle renderer
--- paints and the battle session hit-tests for party, move, and learn
--- children, so a tap and its paint resolve through the same regions.
--- Row identities stay stable (party:N, move:N, learn:N, learn:decline);
--- geometry depends only on the row index, never on row content. Bag taps
--- ride the transcribed retail hitboxes through BattleBagPockets instead.
+-- paints and the battle session hit-tests for party and move children,
+-- so a tap and its paint resolve through the same regions. Row
+-- identities stay stable (party:N, move:N); geometry depends only on
+-- the row index, never on row content. Bag taps ride the transcribed
+-- retail hitboxes through BattleBagPockets instead, and the battle
+-- learn/forget pages resolve through BattlePartyPages the same way.
 local CHILD_ROW = { x = 8, y = 32, width = 240, height = 20 }
 local CHILD_BACK = { x = 8, y = 152, width = 80, height = 40 }
-local CHILD_LEARN_BACK = { x = 8, y = 172, width = 240, height = 20 }
 
 ---@param rect table<string, number> canonical hit rectangle under testing
 ---@param x number tap horizontal position under testing
@@ -76,27 +76,6 @@ end
 ---@return table<string, number> rectangle center
 local function rectCenter(rect)
   return { x = rect.x + rect.width / 2, y = rect.y + rect.height / 2 }
-end
-
--- Resolves one native learning hit target over the canonical modal rows:
--- held rows select by move index while the fifth row and the footer
--- both decline through the shared cancel path.
----@param x number tap horizontal position under hit-testing
----@param y number tap vertical position under hit-testing
----@return table<string, unknown>? native hit target, nil outside every control
-local function battleLearnHit(x, y)
-  for index = 0, 3 do
-    if hitContains(rowRect(index + 1), x, y) then
-      return { kind = "move", index = index }
-    end
-  end
-  if hitContains(rowRect(5), x, y) then
-    return { kind = "return" }
-  end
-  if hitContains(CHILD_LEARN_BACK, x, y) then
-    return { kind = "return" }
-  end
-  return nil
 end
 
 -- Resolves one native Restore PP hit target over the canonical modal
@@ -181,19 +160,6 @@ local function battleTapPoint(kind, id, layout, _menus)
     end
     if id == "back" then
       return rectCenter(CHILD_BACK)
-    end
-    return nil
-  end
-  if kind == "learn" then
-    local slot = tonumber(id:match("^learn:(%d+)$") or "")
-    if slot ~= nil and slot % 1 == 0 and slot >= 0 and slot <= 3 then
-      return rectCenter(rowRect(math.floor(slot) + 1))
-    end
-    if id == "learn:decline" then
-      return rectCenter(rowRect(5))
-    end
-    if id == "back" then
-      return rectCenter(CHILD_LEARN_BACK)
     end
     return nil
   end
@@ -582,8 +548,8 @@ end
 
 -- Battle-local summary facts model over the staged learning prompt: the
 -- four held rows carry their staged move, PP, and upgrade facts with the
--- incoming move flagged, in slot order. The move-pick presentation
--- navigates and selects through these facts; no live mon is ever edited.
+-- incoming move flagged, in slot order. The barrier reads these facts
+-- for display; no live mon is ever edited.
 ---@param prompt table<string, unknown> staged learning prompt under projection
 ---@return table<string, unknown> battle-local summary facts model
 ---@return table<integer, table<string, unknown>> held-move fact rows in slot order
@@ -2952,111 +2918,461 @@ local function openPartyChild(intent, services)
   return child
 end
 
--- Composes the native summary/move-selection presentation in move-pick
--- mode over the staged learning prompt. The facts model projects the same
--- held-move facts the presentation navigates; move_pick mode never
--- reorders, so the held set cannot mutate through selection. Held-move
--- detail facts stay readable through moveFacts for the barrier view.
--- Composes the native summary/move-selection presentation in move-pick
--- mode over one staged learning prompt. The facts model projects the
--- same held-move facts the presentation navigates; move_pick mode never
--- reorders, so the held set cannot mutate through selection. Shared by
--- the battle-action learning child and the post-battle evolution child,
--- which carries no kernel fragments and answers its own domain instead.
----@param prompt table<string, unknown> staged learning prompt under composition
----@param services table<string, unknown>? borrowed battle services for catalog PP facts
----@return table<string, unknown>? composed move picker
----@return string? failure cause
-local function composeLearnPicker(prompt, services)
-  assert(type(prompt) == "table", "learning pickers carry their staged prompt")
-  local model, rows = battleSummaryModel(prompt)
-  -- Retail learn rows print PP like the move list (PrintMoveListPP):
-  -- resolve each held max from the mon catalog base PP and PP Ups,
-  -- falling back to current PP without a catalog.
-  local catalog = type(services) == "table" and services.monCatalog or nil
-  if type(rows) == "table" then
-    for _, row in ipairs(rows) do
-      if type(row) == "table" and type(row.maxPp) ~= "number" then
-        local max = tonumber(row.pp) or 0
-        if type(catalog) == "table" then
-          local lookup = catalog.move --[[@as fun(self: table<string, unknown>, key: string): table<string, unknown>?]]
-          if type(lookup) == "function" and type(row.move) == "string" then
-            local ok, facts = pcall(lookup, catalog, row.move)
-            if ok and type(facts) == "table" and type(facts.basePp) == "number" then
-              local ups = tonumber(row.ppUps) or 0
-              max = facts.basePp + math.floor(facts.basePp * ups / 5)
-            end
-          end
-        end
-        row.maxPp = max
-      end
+-- Retail battle learn-move cursor masks (battle_party_menu.c
+-- SetLearnMoveCursorMask/SetForgetMoveCursorMask with canToggleView 0):
+-- the learn page admits the held moves, the incoming move, and cancel
+-- while skipping the battle/contest view toggle; the forget page admits
+-- FORGET and cancel while skipping its toggle.
+local LEARN_CURSOR_MASK = 0x5F
+local FORGET_CURSOR_MASK = 5
+-- Retail selectedMove naming the incoming move (MAX_MON_MOVES): the
+-- learn-page cancel and the forget-page CANCEL button both exit with
+-- it, which the barrier declines like the 0xFF party-menu reply.
+local LEARN_NEW_SLOT = 4
+
+-- Retail learn/forget decomp button identities behind the press dip
+-- (BATTLE_PARTY_BUTTON_LEARN_MOVE_0-3, NEW_MOVE, FORGET, CANCEL): held
+-- moves ride 23-26, the incoming move rides 27, FORGET rides 28, and
+-- cancel rides 6 on both pages. The disabled view toggles never stage.
+---@param page string learn page under lookup
+---@param input integer decomp input index under lookup
+---@return integer decomp button identity behind the press dip
+local function learnPressButton(page, input)
+  if page == "learn_move" then
+    if input >= 0 and input <= 3 then
+      return 23 + input
     end
-  end
-  local function summaryLayout()
-    return { hitTest = battleLearnHit }
-  end
-  -- Retail forget guards (battle_party_menu.c IsSelectedMoveHM): HM
-  -- moves cannot be forgotten. The picker refuses these rows with its
-  -- protected notice instead of sealing, matching the native message
-  -- and stay-on-list behavior.
-  local protected = nil
-  local moves = prompt.currentMoves
-  if type(moves) == "table" then
-    for index = 1, 4 do
-      local entry = moves[index]
-      local key = type(entry) == "table" and entry.move or nil
-      if type(key) == "string" and BattleChildApplications.HM_MOVES[key] == true then
-        if protected == nil then
-          protected = {}
-        end
-        protected[index] = "hm"
-      end
+    if input == LEARN_NEW_SLOT then
+      return 27
     end
+    return 6
   end
-  local ok, controller = pcall(SummaryController.new, {
-    mode = "move_pick",
-    model = model,
-    resolveLayout = summaryLayout,
-    -- Move-pick mode never reorders and samples no live navigation: both
-    -- collaborators stay explicitly absent, which the controller asserts.
-    reorderMoves = nil,
-    readNavigation = nil,
-    -- Battle learning borrows the picker's fifth keep-moves row through
-    -- the machine replacement context: the native row cancels instead of
-    -- sealing, and the barrier interprets that cancel as decline intent
-    -- while every other cancel stays a stop question. Held rows seal
-    -- their move selection natively exactly like the machine flow.
-    request = {
-      kind = "learn",
-      context = "replace_machine",
-      prospectiveMove = prompt.incomingMove,
-      incomingMove = prompt.incomingMove,
-      protected = protected,
-    },
-  })
-  if not ok then
-    return nil, tostring(controller)
+  if input == 0 then
+    return 28
   end
-  return controller
+  return 6
 end
 
--- Drains one native move-picker outcome without sealing: a selected
--- row reports its move slot while a cancelled picker reports the
--- focused row it cancelled from. Exactly once per native seal.
----@param result table<string, unknown>? drained native picker result under parsing
----@param lastFocus integer focused move slot before the draining batch
----@return table<string, unknown>? picker outcome, nil while the picker stays open
-local function parsePickerOutcome(result, lastFocus)
-  if type(result) ~= "table" then
+---@param mask integer enabled-box bit mask under testing
+---@param input integer cursor box index under testing
+---@return boolean enabled true while the mask admits the box
+local function maskEnabled(mask, input)
+  if input < 0 or input >= 32 then
+    return false
+  end
+  return math.floor(mask / 2 ^ input) % 2 == 1
+end
+
+---@param boxes table<integer, table<string, unknown>> cursor boxes in page order
+---@param pos integer current cursor position under lookup
+---@param code integer decomp direction code under lookup
+---@return integer? neighbor box index with its return-link flag, nil outside the page
+local function learnNeighbor(boxes, pos, code)
+  local box = boxes[pos + 1]
+  if type(box) ~= "table" then
     return nil
   end
-  if result.kind == "move_selected" and type(result.moveSlot) == "number" then
-    return { kind = "move_selected", moveSlot = result.moveSlot, focus = result.moveSlot }
+  if code == 0 then
+    return box.up
   end
-  if result.kind == "cancelled" then
-    return { kind = "cancelled", focus = lastFocus }
+  if code == 1 then
+    return box.down
+  end
+  if code == 2 then
+    return box.leftNeighbor
+  end
+  return box.rightNeighbor
+end
+
+-- True while the entered box links back through the recorded position
+-- (BattleDpadCursor_HasReturnLink): the neighbor opposite the move
+-- direction carries bit 7.
+---@param box table<string, unknown> newly entered cursor box under lookup
+---@param code integer decomp direction code under lookup
+---@return boolean linked true while the opposite edge carries the return flag
+local function learnReturnLink(box, code)
+  if type(box) ~= "table" then
+    return false
+  end
+  if code == 0 then
+    return (tonumber(box.down) or 0) % 256 >= 128
+  end
+  if code == 1 then
+    return (tonumber(box.up) or 0) % 256 >= 128
+  end
+  if code == 2 then
+    return (tonumber(box.rightNeighbor) or 0) % 256 >= 128
+  end
+  return (tonumber(box.leftNeighbor) or 0) % 256 >= 128
+end
+
+-- Steps one d-pad edge with the retail mask walk
+-- (BattleDpadCursor_HandleInput): the neighbor in the edge direction
+-- resolves its return link through the recorded position, then skips
+-- disabled boxes further along the same direction, stopping when the
+-- walk loops back onto its origin. Returns the settled position and
+-- record.
+---@param boxes table<integer, table<string, unknown>> cursor boxes in page order
+---@param pos integer current cursor position under stepping
+---@param prev integer? recorded return-link position under stepping
+---@param code integer decomp direction code under stepping
+---@param mask integer enabled-box bit mask under stepping
+---@return integer settled cursor position
+---@return integer? settled return-link record
+local function learnMaskStep(boxes, pos, prev, code, mask)
+  local count = #boxes
+  local raw = learnNeighbor(boxes, pos, code)
+  if type(raw) ~= "number" then
+    return pos, prev
+  end
+  local input = raw % 256
+  if input >= 128 then
+    if prev ~= nil then
+      input = prev
+    else
+      input = input - 128
+    end
+  end
+  if input < 0 or input >= count then
+    return pos, prev
+  end
+  local firstEnabled = maskEnabled(mask, input)
+  while not maskEnabled(mask, input) do
+    local following = learnNeighbor(boxes, input, code)
+    if type(following) ~= "number" then
+      input = pos
+      break
+    end
+    local stripped = following % 256
+    if stripped >= 128 then
+      stripped = stripped - 128
+    end
+    if stripped == input or stripped == pos or stripped < 0 or stripped >= count then
+      input = pos
+      break
+    end
+    input = stripped
+  end
+  if input == pos then
+    return pos, prev
+  end
+  local entered = boxes[input + 1]
+  if learnReturnLink(entered, code) and firstEnabled then
+    return input, pos
+  end
+  return input, nil
+end
+
+-- Hit-tests one touch point over the learn/forget page geometry:
+-- staged hitboxes in Handle input order first, then the shared cancel
+-- rect, mirroring BattlePartyMenu_CheckTouchHitbox. Returns the decomp
+-- input index, nil outside every box.
+---@param page string learn page under testing
+---@param partySection table<string, unknown>? staged battle manifest party section
+---@param x number tap horizontal position under testing
+---@param y number tap vertical position under testing
+---@return integer? decomp input index, nil outside every box
+local function learnTouchInput(page, partySection, x, y)
+  if type(x) ~= "number" or type(y) ~= "number" then
+    return nil
+  end
+  local boxes = BattlePartyPages.hitboxes(page, partySection)
+  for index, box in ipairs(boxes) do
+    if x >= box.left and x < box.right and y >= box.top and y < box.bottom then
+      return index - 1
+    end
+  end
+  local cancel = BattlePartyPages.CANCEL_RECT
+  if x >= cancel.left and x < cancel.right and y >= cancel.top and y < cancel.bottom then
+    return BattlePartyPages.cancelInput(page)
   end
   return nil
+end
+
+-- Composes the retail battle learn-move menu (battle_party_menu.c
+-- BATTLE_PARTY_MODE_LEARN_MOVE): the learn page lists the four held
+-- moves plus the incoming move with the staged prompt behind display
+-- facts, and the forget page previews the selected move with its
+-- FORGET/CANCEL button. Navigation follows the transcribed cursor
+-- boxes with the retail enabled masks, touches resolve through the
+-- transcribed hitboxes, and every accepted press dips its button
+-- behind a gated press (WaitButtonAnim) before the page transition or
+-- exit applies. HM moves refuse with the retail stay-on-page notice
+-- instead of sealing. No live mon is ever edited.
+---@param prompt table<string, unknown> staged learning prompt under composition
+---@param services table<string, unknown>? borrowed battle services for staged geometry
+---@return table<string, unknown>? composed learn menu
+---@return string? failure cause
+local function composeLearnController(prompt, services)
+  assert(type(prompt) == "table", "learning menus carry their staged prompt")
+  local moves = assert(prompt.currentMoves, "learning prompts carry their held move set")
+  assert(type(moves) == "table" and #moves == 4, "learning prompts carry four held moves")
+  assert(
+    type(prompt.incomingMove) == "string" and prompt.incomingMove ~= "",
+    "learning prompts name their incoming move"
+  )
+  for slot = 1, 4 do
+    assert(type(moves[slot]) == "table", "held moves arrive as records")
+  end
+  local owned = type(services) == "table" and services or {}
+  local partySection = type(owned.partySection) == "table" and owned.partySection or nil
+  local controller = {
+    _page = "learn_move",
+    _selectedMove = 0,
+    _learnPos = 0,
+    _learnPrev = nil,
+    _forgetPos = 0,
+    _forgetPrev = nil,
+    _cursorActive = false,
+    _press = nil,
+    _acceptSeq = 0,
+    _inputApplied = false,
+    _hm = false,
+    _outcome = nil,
+    _disposed = false,
+  }
+  -- True while the named move is a hidden machine (src/item.c
+  -- sTMHMMoves HM01-HM08): the forget page refuses it with msg 60
+  -- instead of sealing, matching IsSelectedMoveHM.
+  ---@param moveKey string? move identity under guard lookup
+  ---@return boolean hidden true while the move is an HM
+  local function isHM(moveKey)
+    return type(moveKey) == "string" and BattleChildApplications.HM_MOVES[moveKey] == true
+  end
+  ---@param slot integer selected move slot under guard lookup (0-3 held, 4 incoming)
+  ---@return boolean hidden true while the selected move is an HM
+  local function selectedIsHM(slot)
+    if slot == LEARN_NEW_SLOT then
+      return isHM(prompt.incomingMove)
+    end
+    local entry = moves[slot + 1]
+    local key = type(entry) == "table" and entry.move or nil
+    return isHM(type(key) == "string" and key or nil)
+  end
+  ---@param apply fun() deferred page transition or exit behind the press dip
+  ---@param button integer decomp button identity behind the press dip
+  local function stagePress(apply, button)
+    -- Every staged press is an accepted input behind the barrier
+    -- DECIDE beat; the deferred transition applies once the release
+    -- is observed, matching WaitButtonAnim.
+    controller._acceptSeq = controller._acceptSeq + 1
+    controller._press = { button = button, phase = 1, apply = apply }
+  end
+  ---@param input integer decomp learn-page input under handling
+  local function handleLearnInput(input)
+    if input >= 0 and input <= LEARN_NEW_SLOT then
+      local selected = input
+      controller._learnPos = input
+      stagePress(function()
+        controller._selectedMove = selected
+        controller._page = "forget_move"
+        controller._hm = false
+      end, learnPressButton("learn_move", input))
+    elseif input == 6 then
+      stagePress(function()
+        controller._outcome = { kind = "cancelled", page = "learn_move" }
+      end, learnPressButton("learn_move", input))
+    end
+    -- The disabled view toggle (input 5) holds the page like the
+    -- source break: no press, no transition, no sound.
+  end
+  ---@param input integer decomp forget-page input under handling
+  local function handleForgetInput(input)
+    if input == 0 then
+      local selected = controller._selectedMove
+      if selectedIsHM(selected) then
+        controller._hm = true
+        stagePress(function() end, learnPressButton("forget_move", input))
+      else
+        stagePress(function()
+          if selected >= 0 and selected <= 3 then
+            controller._outcome = { kind = "move_selected", moveSlot = selected, focus = selected }
+          else
+            controller._outcome = { kind = "cancelled", page = "forget_move" }
+          end
+        end, learnPressButton("forget_move", input))
+      end
+    elseif input == 2 then
+      local back = controller._forgetPos
+      controller._forgetPos = 0
+      local _ = back
+      stagePress(function()
+        controller._page = "learn_move"
+        controller._hm = false
+      end, learnPressButton("forget_move", input))
+    end
+    -- The disabled view toggle (input 1) holds the page like the
+    -- source break: no press, no transition, no sound.
+  end
+  ---@param input integer decomp input index under touch handling
+  local function handleTouch(input)
+    -- Retail touch deactivates the d-pad cursor before handling the
+    -- hit box (BattlePartyMenu_DeactivateCursor).
+    controller._cursorActive = false
+    controller._learnPrev = nil
+    controller._forgetPrev = nil
+    if controller._page == "learn_move" then
+      handleLearnInput(input)
+    else
+      handleForgetInput(input)
+    end
+  end
+  ---@param direction string d-pad direction under stepping
+  local function stepDirection(direction)
+    local code = direction == "up" and 0
+      or direction == "down" and 1
+      or direction == "left" and 2
+      or direction == "right" and 3
+      or nil
+    assert(code ~= nil, "learn dpad steps name their direction")
+    if controller._page == "learn_move" then
+      local boxes = BattlePartyPages.cursorBoxes("learn_move", partySection)
+      local settled, record = learnMaskStep(boxes, controller._learnPos, controller._learnPrev, code, LEARN_CURSOR_MASK)
+      controller._learnPos = settled
+      controller._learnPrev = record
+    else
+      local boxes = BattlePartyPages.cursorBoxes("forget_move", partySection)
+      local settled, record =
+        learnMaskStep(boxes, controller._forgetPos, controller._forgetPrev, code, FORGET_CURSOR_MASK)
+      controller._forgetPos = settled
+      controller._forgetPrev = record
+    end
+  end
+  ---@return integer current cursor position behind selection
+  local function cursor()
+    if controller._page == "learn_move" then
+      return controller._learnPos
+    end
+    return controller._forgetPos
+  end
+  ---@param events table<integer, table<string, unknown>> semantic input batch under routing
+  function controller:input(events)
+    if controller._disposed or controller._outcome ~= nil then
+      return
+    end
+    for _, event in ipairs(events) do
+      if controller._outcome ~= nil then
+        break
+      end
+      if type(event) ~= "table" or type(event.type) ~= "string" then
+        break
+      end
+      if controller._press ~= nil then
+        -- Edges in between are dropped while the press dip shows.
+        break
+      end
+      local kind = event.type
+      if kind == "navigate" then
+        if type(event.direction) ~= "string" then
+          break
+        end
+        if not controller._cursorActive then
+          controller._cursorActive = true
+        else
+          stepDirection(event.direction)
+        end
+      elseif kind == "confirm" then
+        if not controller._cursorActive then
+          controller._cursorActive = true
+        else
+          local at = cursor()
+          if controller._page == "learn_move" then
+            handleLearnInput(at)
+          else
+            handleForgetInput(at)
+          end
+        end
+      elseif kind == "cancel" then
+        if not controller._cursorActive then
+          controller._cursorActive = true
+        else
+          if controller._page == "learn_move" then
+            handleLearnInput(BattlePartyPages.cancelInput("learn_move"))
+          else
+            handleForgetInput(BattlePartyPages.cancelInput("forget_move"))
+          end
+        end
+      elseif kind == "tap" and type(event.id) == "string" then
+        local page = controller._page
+        local ids = BattlePartyPages.inputIds(page)
+        local found = nil
+        for index, known in ipairs(ids) do
+          if known == event.id then
+            found = index - 1
+            break
+          end
+        end
+        if found ~= nil then
+          handleTouch(found)
+        end
+      elseif kind == "pointer_up" and type(event.x) == "number" and type(event.y) == "number" then
+        local at = learnTouchInput(controller._page, partySection, event.x, event.y)
+        if at ~= nil then
+          handleTouch(at)
+        end
+      elseif kind == "pointer_down" or kind == "pointer_cancel" then
+        -- Press topology stays with the barrier: the menu answers the
+        -- matched release alone, like CheckTouchHitbox sampling.
+      else
+        break
+      end
+    end
+    if controller._press ~= nil then
+      controller._inputApplied = true
+    end
+  end
+  ---@param _ integer source ticks under stepping (the press gate owns the clock)
+  function controller:stepSourceTick(_)
+    if controller._disposed then
+      return
+    end
+    local press = controller._press
+    if press == nil then
+      controller._inputApplied = false
+      return
+    end
+    -- The press dip advances PRESS, HOLD, RELEASE like
+    -- UpdateButtonAnim; the deferred transition applies once the
+    -- release is observed while input stays gated.
+    if controller._inputApplied and press.phase == 1 then
+      controller._inputApplied = false
+      return
+    end
+    if press.phase < 3 then
+      press.phase = press.phase + 1
+    else
+      controller._press = nil
+      press.apply()
+    end
+    controller._inputApplied = false
+  end
+  ---@return table<string, unknown>? drained exit outcome, nil while the menu stays open
+  function controller:takeOutcome()
+    if controller._press ~= nil then
+      return nil
+    end
+    local outcome = controller._outcome
+    controller._outcome = nil
+    return outcome
+  end
+  ---@return table<string, unknown> drawable menu record from the retail pages
+  function controller:status()
+    return {
+      open = controller._outcome == nil,
+      page = controller._page,
+      cursor = cursor(),
+      cursorActive = controller._cursorActive,
+      selectedMove = controller._selectedMove,
+      hm = controller._hm,
+      acceptSeq = controller._acceptSeq,
+      press = controller._press ~= nil and { button = controller._press.button, phase = controller._press.phase }
+        or nil,
+    }
+  end
+  function controller:dispose()
+    controller._disposed = true
+  end
+  return controller
 end
 
 ---@param intent table<string, unknown> validated learning intent under composition
@@ -3068,11 +3384,7 @@ local function openLearnChild(intent, services)
   assert(type(request) == "table", "learning children carry their staged prompt")
   assert(type(intent.options) == "table", "learning children carry their decision options")
   local _, rows = battleSummaryModel(request --[[@as table<string, unknown>]])
-  local _ = services
-  local controller, controllerErr = composeLearnPicker(request --[[@as table<string, unknown>]], services)
-  if controller == nil then
-    return nil, controllerErr
-  end
+  local controller = composeLearnController(request --[[@as table<string, unknown>]], services)
   local identity = childIdentity("learn", intent)
   local options = intent.options --[[@as table<string, unknown>]]
   local child = {
@@ -3082,9 +3394,6 @@ local function openLearnChild(intent, services)
     _controller = controller,
     _facts = rows,
     _options = options,
-    _nativeIntent = nil,
-    _nativeResult = nil,
-    _lastFocus = 0,
     _taken = false,
     _disposed = false,
   }
@@ -3097,33 +3406,29 @@ local function openLearnChild(intent, services)
     if self._disposed or self._taken then
       return
     end
-    -- Snapshot the picker focus before the batch runs: a terminal cancel
-    -- closes the controller, so the barrier interprets that cancel
-    -- against the row the picker showed when the batch arrived.
-    local before = self._controller:status()
-    if type(before) == "table" and before.open ~= false then
-      self._lastFocus = before.moveSlot
-    end
-    routeSemantic(self._controller, expandTaps("learn", events))
-    harvest(self, self._controller)
+    -- The retail menu answers taps by stable identity and keys by the
+    -- d-pad mask walk: pointer press topology stays with the barrier,
+    -- so only semantic edges travel here.
+    self._controller:input(events)
   end
-  -- Drains one native move-picker outcome without sealing: a selected
-  -- row reports its move slot while a cancelled picker reports the
-  -- focused row it cancelled from. Exactly once per native seal.
-  ---@return table<string, unknown>? picker outcome, nil while the picker stays open
+  -- Drains one retail menu exit without sealing: FORGET on a held move
+  -- reports its move slot while the learn-page cancel (and the CANCEL
+  -- button over the incoming move) report the incoming slot. Exactly
+  -- once per exit; the forget-page Back returns to the learn page
+  -- internally and drains nothing.
+  ---@return table<string, unknown>? menu outcome, nil while the menu stays open
   function child:takeLearnOutcome()
-    harvest(self, self._controller)
-    local result = self._nativeResult
-    self._nativeResult = nil
-    return parsePickerOutcome(result, self._lastFocus)
+    return self._controller:takeOutcome()
   end
-  ---@param _ integer source ticks under stepping (event-stepped controllers keep no clock)
-  function child:stepSourceTick(_) end
+  ---@param _ integer source ticks under stepping (the press gate owns the menu clock)
+  function child:stepSourceTick(_)
+    self._controller:stepSourceTick(1)
+  end
   ---@param _ table<string, unknown>? borrowed display facts (the returned record is renderer-agnostic data)
-  ---@return table<string, unknown> drawable summary record from the native presentation
+  ---@return table<string, unknown> drawable menu record from the retail pages
   function child:draw(_)
     local view = self._controller:status()
-    assert(type(view) == "table", "the native summary projects its drawable record")
+    assert(type(view) == "table", "the retail menu projects its drawable record")
     return view
   end
   ---@return string native application receipt
@@ -3136,14 +3441,14 @@ local function openLearnChild(intent, services)
       active = not self._disposed,
       kind = "learn",
       application = self._application,
-      native = self._nativeIntent or self._nativeResult,
+      native = nil,
     }
   end
-  -- Translates one native move selection into the authoritative learning
-  -- fragment it names: held slots bind their replace identity, the
-  -- decline row binds its decline identity. Anything else translates to
-  -- nil so no invented reply can seal.
-  ---@param moveSlot integer native move slot under translation (0..3 held, 4 decline)
+  -- Translates one retail menu selection into the authoritative
+  -- learning fragment it names: held slots bind their replace identity
+  -- while the incoming slot binds the cancel identity. Anything else
+  -- translates to nil so no invented reply can seal.
+  ---@param moveSlot integer menu move slot under translation (0..3 held, 4 incoming)
   ---@return table<string, unknown>? authoritative learning fragment, nil when stale
   function child:translateSelection(moveSlot)
     if type(moveSlot) ~= "number" or moveSlot % 1 ~= 0 then
@@ -3153,26 +3458,29 @@ local function openLearnChild(intent, services)
       return learnFragment(self._options, "learn:replace:" .. tostring(moveSlot))
     end
     if moveSlot == 4 then
-      return learnFragment(self._options, "learn:decline")
+      return learnFragment(self._options, "learn:cancel")
     end
     return nil
   end
   ---@return table<string, unknown>? bound result, exactly once
   function child:takeResult()
-    harvest(self, self._controller)
-    local result = self._nativeResult
-    if type(result) ~= "table" then
+    local outcome = self._controller:takeOutcome()
+    if type(outcome) ~= "table" then
       return nil
     end
-    if result.kind == "move_selected" and type(result.moveSlot) == "number" then
-      local fragment = self:translateSelection(result.moveSlot)
+    if outcome.kind == "move_selected" and type(outcome.moveSlot) == "number" then
+      local fragment = self:translateSelection(outcome.moveSlot)
       if fragment ~= nil then
         return takeChildResult(self, "choice", fragment)
       end
       return nil
     end
-    if result.kind == "cancelled" then
-      return takeChildResult(self, "cancelled")
+    if outcome.kind == "cancelled" then
+      local fragment = self:translateSelection(LEARN_NEW_SLOT)
+      if fragment ~= nil then
+        return takeChildResult(self, "choice", fragment)
+      end
+      return nil
     end
     return nil
   end
@@ -3181,10 +3489,8 @@ local function openLearnChild(intent, services)
       return
     end
     self._disposed = true
-    -- Disposal discards pending native evidence: a disposed child owns no
-    -- input and seals nothing, so stale intents never report afterwards.
-    self._nativeIntent = nil
-    self._nativeResult = nil
+    -- Disposal discards the menu: a disposed child owns no input and
+    -- seals nothing, so stale intents never report afterwards.
     self._controller:dispose()
   end
   return child

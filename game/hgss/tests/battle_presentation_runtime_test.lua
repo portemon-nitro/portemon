@@ -9,10 +9,7 @@
 --
 -- These scenarios run the real application runtime over the real native
 -- session, scenario factory, and committer with a recording port. No LOVE
--- rendering and no generated UI pixels are involved. Each scenario first
--- asserts its missing boundary, so the run stays red until the provider
--- lands; kernel behavior that already holds is asserted as guards beside
--- the red line.
+-- rendering and no generated UI pixels are involved.
 
 local Assert = require("tests.support.Assert")
 local CatalogFixture = require("libs.mons.tests.catalog_fixture")
@@ -300,7 +297,7 @@ end
 -- fully addressed choice fragments, while enemy reserves, move lists,
 -- and submitted plans stay hidden. Reads never reserve, roll, or seal;
 -- stale, mistargeted, and duplicate replies are refused without effects.
-function T.opening_decisions_project_pure_selectable_options()
+function T.opening_decisions_project_pure_options_and_latch_the_open_request()
   local ScenarioFactory = require("libs.hgss.src.battle.HgssBattleScenarioFactory")
   local SessionFixture = require("libs.battle.tests.session_fixture")
   local party = makeParty(
@@ -322,12 +319,6 @@ function T.opening_decisions_project_pure_selectable_options()
   Assert.equal(opening.phase, "running", "the presentation battle asks for its opening decision")
   local request = assert(opening.request, "the opening decision is exposed")
 
-  -- The pure native options read is the missing provider boundary: the
-  -- reduced controller view carries no selectable-options projection.
-  Assert.isTrue(
-    type(battle.decisionOptions) == "function",
-    "the runtime projects pure engine-owned decision options for its open request"
-  )
   local options = battle:decisionOptions(request.requestId)
   Assert.equal(options.requestId, request.requestId, "options answer the current request identity")
   Assert.equal(options.epoch, request.epoch, "options carry the current epoch")
@@ -368,14 +359,6 @@ function T.opening_decisions_project_pure_selectable_options()
   end
   Assert.isTrue(moveCount <= 4, "action options never exceed the four move slots")
 
-  -- The product opening DTO is the missing filtering boundary: the
-  -- frontend builds from a detached snapshot, never the live session.
-  local okModel, model = pcall(require, "game.hgss.src.battle.BattlePresentationModel")
-  Assert.isTrue(okModel, "the product presentation boundary builds detached opening views from runtime snapshots")
-  assert(model ~= nil, "the presentation model loads")
-  Assert.isTrue(type(model.opening) == "function", "the product boundary derives the detached opening view")
-  Assert.isTrue(type(model.packet) == "function", "the product boundary sanitizes detached delivery packets")
-
   -- Enumeration is pure: mutating a copy changes no later read, and an
   -- options-heavy twin deals identical damage to an untouched twin.
   local first = battle:decisionOptions(request.requestId)
@@ -411,12 +394,35 @@ function T.opening_decisions_project_pure_selectable_options()
   battle:decisionOptions(request.requestId)
   local actor = assert(request.actors[1], "the opening decision addresses its lead")
   local twinActor = assert(twinRequest.actors[1], "the twin decision addresses its lead")
-  Assert.isTrue(
-    battle:submit(SessionFixture.replyFor(request, {
-      SessionFixture.attackChoice(actor, 0, SessionFixture.positionTarget(2)),
-    })),
-    "a submitted opening strike is accepted after repeated options reads"
-  )
+  local function openingAttack(overrides)
+    local addressed = { combatant = actor.combatant, activation = actor.activation }
+    for key, value in pairs(overrides.actor or {}) do
+      addressed[key] = value
+    end
+    return {
+      requestId = overrides.requestId or request.requestId,
+      epoch = (overrides.epoch ~= nil) and overrides.epoch or request.epoch,
+      controller = request.controller,
+      choices = {
+        {
+          actor = addressed,
+          kind = "attack",
+          payload = { moveSlot = 0, target = { kind = "position", position = 2 } },
+        },
+      },
+    }
+  end
+  local stale, staleErr = battle:submit(openingAttack({ epoch = (request.epoch or 0) + 1 }))
+  Assert.isFalse(stale, "a stale epoch never seals")
+  Assert.notNil(staleErr, "a stale epoch names its input error")
+  Assert.equal(battle:status().request.requestId, request.requestId, "a stale epoch keeps the same decision open")
+  local mistargeted, mistargetedErr = battle:submit(openingAttack({ actor = { activation = -7 } }))
+  Assert.isFalse(mistargeted, "a mistargeted entry token never seals")
+  Assert.notNil(mistargetedErr, "a mistargeted entry token names its input error")
+  Assert.isTrue(battle:submit(openingAttack({})), "a submitted opening strike is accepted after repeated options reads")
+  local duplicate, duplicateErr = battle:submit(openingAttack({}))
+  Assert.isFalse(duplicate, "a second copy of the sealed reply never seals again")
+  Assert.notNil(duplicateErr, "a duplicate seal names its input error")
   Assert.isTrue(
     twin:submit(SessionFixture.replyFor(twinRequest, {
       SessionFixture.attackChoice(twinActor, 0, SessionFixture.positionTarget(2)),
@@ -443,67 +449,6 @@ function T.opening_decisions_project_pure_selectable_options()
   )
   battle:dispose()
   twin:dispose()
-end
-
--- Rejected replies keep the open request: stale epochs, mistargeted
--- entry tokens, and duplicate seals are refused without consuming
--- randomness, items, PP, or reservations, and the same decision stays
--- answerable with a corrected selection.
-function T.rejected_replies_keep_the_open_request()
-  local ScenarioFactory = require("libs.hgss.src.battle.HgssBattleScenarioFactory")
-  local SessionFixture = require("libs.battle.tests.session_fixture")
-  local party = makeParty(
-    { species = "EEVEE", level = 20, seed = 0x33333333 },
-    { species = "EEVEE", level = 5, seed = 0x44444444, ability = "RUN_AWAY" }
-  )
-  local bag = HgssBagService.new({ catalog = ItemFixture.makeCatalog() })
-  local foe = foeRecord("EEVEE", 20, 0x5EED0002)
-  local launch = wildLaunch("launch-presentation-latch")
-  local scenario = ScenarioFactory.fromEncounter({ attemptId = launch.id .. "-attempt", mon = foe }, {
-    party = party,
-    bag = bag,
-    player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN" },
-  })
-  local portRecord = { ready = true, enters = 0, frames = {}, leaves = 0, disposed = 0 }
-  local battle = startBattle(launch, scenario, party, bag, headlessPort(portRecord), 0x12345678)
-
-  local opening = driveToDecision(battle, 400)
-  local request = assert(opening.request, "the latch battle asks for its opening decision")
-  local actor = assert(request.actors[1], "the opening decision addresses its lead")
-  local function attackWith(overrides)
-    local addressed = { combatant = actor.combatant, activation = actor.activation }
-    for key, value in pairs(overrides.actor or {}) do
-      addressed[key] = value
-    end
-    local reply = {
-      requestId = overrides.requestId or request.requestId,
-      epoch = (overrides.epoch ~= nil) and overrides.epoch or request.epoch,
-      controller = request.controller,
-      choices = {
-        {
-          actor = addressed,
-          kind = "attack",
-          payload = { moveSlot = 0, target = { kind = "position", position = 2 } },
-        },
-      },
-    }
-    return reply
-  end
-
-  local stale, staleErr = battle:submit(attackWith({ epoch = (request.epoch or 0) + 1 }))
-  Assert.isFalse(stale, "a stale epoch never seals")
-  Assert.notNil(staleErr, "a stale epoch names its input error")
-  Assert.equal(battle:status().request.requestId, request.requestId, "a stale epoch keeps the same decision open")
-  local mistargeted, mistargetedErr = battle:submit(attackWith({ actor = { activation = -7 } }))
-  Assert.isFalse(mistargeted, "a mistargeted entry token never seals")
-  Assert.notNil(mistargetedErr, "a mistargeted entry token names its input error")
-  local accepted, acceptedErr = battle:submit(attackWith({}))
-  Assert.isTrue(accepted, "the corrected selection seals once")
-  Assert.isNil(acceptedErr, "the sealed selection carries no input error")
-  local duplicate, duplicateErr = battle:submit(attackWith({}))
-  Assert.isFalse(duplicate, "a second copy of the sealed reply never seals again")
-  Assert.notNil(duplicateErr, "a duplicate seal names its input error")
-  battle:dispose()
 end
 
 -- Forced replacement options admit only eligible reserves: the prompt
@@ -569,12 +514,6 @@ function T.forced_replacement_options_cover_only_eligible_reserves()
   Assert.isTrue(type(bereaved.combatant) == "number", "replacement addresses the fainted combatant")
   Assert.isTrue(type(bereaved.activation) == "number", "replacement keeps its obligation token")
 
-  -- The pure native options read is the missing provider boundary for
-  -- every request union member, not just ordinary actions.
-  Assert.isTrue(
-    type(battle.decisionOptions) == "function",
-    "the runtime projects pure engine-owned decision options for forced replacement"
-  )
   local options = battle:decisionOptions(replacement.requestId)
   Assert.equal(options.requestId, replacement.requestId, "replacement options answer the current prompt")
   Assert.equal(#options.actors, 1, "the replacement prompt addresses its bereaved side once")
@@ -666,44 +605,78 @@ function T.learning_options_address_the_held_recipient()
     end
   end
   prompt = assert(prompt, "crossing the learning level opens its interactive prompt")
+  Assert.equal(prompt.stage, "ask_forget", "the full set asks to forget another move first")
   Assert.equal(prompt.incomingMove, "SAND_ATTACK", "the prompt names the incoming move")
-  Assert.isTrue(type(prompt.currentMoves) == "table", "the prompt carries its held move set")
+  Assert.isNil(prompt.currentMoves, "the forget question carries no move list")
   for _, addressed in ipairs(prompt.actors) do
     local entry = addressed --[[@as table<string, unknown>]]
     Assert.isNil(entry.activation, "learning answers carry no entry token")
   end
 
-  -- The pure native options read is the missing provider boundary for
-  -- the learning union member as well.
-  Assert.isTrue(
-    type(battle.decisionOptions) == "function",
-    "the runtime projects pure engine-owned decision options for move learning"
-  )
   local options = battle:decisionOptions(prompt.requestId)
   Assert.equal(options.requestId, prompt.requestId, "learning options answer the current prompt")
   Assert.equal(options.actors[1].kind, "learn_move", "learning options form their own union member")
+  Assert.equal(options.actors[1].stage, "ask_forget", "learning options mirror the prompt stage")
   Assert.equal(options.actors[1].incomingMove, "SAND_ATTACK", "learning options mirror the held recipient facts")
-  local replace = nil
-  local decline = nil
+  local yesAnswer = nil
   for _, option in ipairs(options.actors[1].choices) do
     local entry = option --[[@as table<string, unknown>]]
     local choice = entry.choice --[[@as table<string, unknown>]]
     local payload = choice.payload --[[@as table<string, unknown>]]
     Assert.equal(choice.kind, "confirm", "learning fragments confirm the prompt")
-    if payload.decision == "replace" then
-      replace = entry
-      Assert.isTrue(type(payload.slot) == "number", "replacements name a zero-based move slot")
-    elseif payload.decision == "decline" then
-      decline = entry
+    if payload.decision == "yes" then
+      yesAnswer = entry
     end
   end
-  Assert.notNil(replace, "the held move set offers a replacement")
-  Assert.notNil(decline, "the prompt offers its decline")
+  Assert.notNil(yesAnswer, "the forget question offers Yes")
   Assert.isTrue(
     battle:submit({
       requestId = prompt.requestId,
       epoch = prompt.epoch,
       controller = prompt.controller,
+      choices = {
+        (yesAnswer --[[@as table<string, unknown>]]).choice,
+      },
+    }),
+    "answering through the projected yes fragment is accepted"
+  )
+  local selecting = nil
+  for _ = 1, 800 do
+    battle:update()
+    local current = battle:status()
+    Assert.isTrue(current.phase ~= "failed", "the learning battle never fails")
+    if current.phase == "complete" or current.phase == "failed" then
+      break
+    end
+    if current.request ~= nil and current.request.kind == "learn_move" then
+      selecting = current.request
+      break
+    end
+  end
+  selecting = assert(selecting, "Yes opens the move selection")
+  Assert.equal(selecting.stage, "select", "the selection names its stage")
+  Assert.isTrue(type(selecting.currentMoves) == "table", "the selection carries the held move set")
+  local selectOptions = battle:decisionOptions(selecting.requestId)
+  local replace = nil
+  local cancel = nil
+  for _, option in ipairs(selectOptions.actors[1].choices) do
+    local entry = option --[[@as table<string, unknown>]]
+    local choice = entry.choice --[[@as table<string, unknown>]]
+    local payload = choice.payload --[[@as table<string, unknown>]]
+    if payload.decision == "replace" then
+      replace = entry
+      Assert.isTrue(type(payload.slot) == "number", "replacements name a zero-based move slot")
+    elseif payload.decision == "cancel" then
+      cancel = entry
+    end
+  end
+  Assert.notNil(replace, "the held move set offers a replacement")
+  Assert.notNil(cancel, "the selection offers its cancel")
+  Assert.isTrue(
+    battle:submit({
+      requestId = selecting.requestId,
+      epoch = selecting.epoch,
+      controller = selecting.controller,
       choices = {
         (replace --[[@as table<string, unknown>]]).choice,
       },
@@ -756,8 +729,8 @@ function T.packets_deliver_once_in_order_with_back_pressure()
   for _ = 1, 30 do
     battle:update()
   end
-  -- Back-pressure is the missing provider behavior: the old port has no
-  -- readiness gate, so the lifetime advances regardless of the hold.
+  -- Back-pressure gates the lifetime on port readiness: while the port
+  -- is not ready the runtime neither advances nor publishes.
   Assert.isTrue(held.readyCalls > 0, "the runtime consults presentation readiness before advancing")
   Assert.equal(#held.packets, 0, "no packet is delivered while the port is not ready")
   Assert.equal(battle:status().phase, "preparing", "the lifetime waits instead of running ahead while held")

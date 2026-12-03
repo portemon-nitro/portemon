@@ -3233,13 +3233,13 @@ local function drawControls(resources, view, layout, regions)
         label("menu", menuText.cancel, CANCEL_ANCHOR, true, offsetY, sourcePalette(view, "menu", 2, 10, 11, 12))
       elseif
         layout == "two-option"
-        and (view.mode == "shift" or view.mode == "use-next" or (view.mode == "outcome" and view.completionQuestion == true))
+        and (view.mode == "shift" or view.mode == "use-next" or view.mode == "confirm" or (view.mode == "outcome" and view.completionQuestion == true))
         and (id == "confirm" or id == "back")
         and type(view.twoOption) == "table"
       then
-        -- The held Shift and use-next offers name their Yes/No answers
-        -- through the source two-option planes: confirm takes Yes, back
-        -- takes No.
+        -- The held Shift and use-next offers and the learn asking
+        -- questions name their Yes/No answers through the source
+        -- two-option planes: confirm takes Yes, back takes No.
         local options = view.twoOption --[[@as table<string, unknown>]]
         local content = id == "confirm" and options.top or options.bottom
         if type(content) == "string" then
@@ -3407,7 +3407,6 @@ local CHILD_TITLE = { x = 8, y = 8, maxWidth = 240 }
 local CHILD_ROW_Y0 = 32
 local CHILD_ROW_H = 20
 local CHILD_LABEL_X = 12
-local CHILD_DETAIL_X = 144
 local CHILD_BACK_LABEL = { x = 12, y = 156 }
 local CHILD_NOTICE = { x = 12, y = 172, maxWidth = 232 }
 -- Tabular row columns: the entry name width, the level or quantity
@@ -3415,20 +3414,6 @@ local CHILD_NOTICE = { x = 12, y = 172, maxWidth = 232 }
 -- trade the level column for a wider item name.
 local CHILD_COLUMNS = { nameWidth = 68, subX = 116, detailX = 156, detailWidth = 80 }
 local CHILD_BAG_COLUMNS = { nameWidth = 100, subX = 146, detailX = 180, detailWidth = 56 }
-
----@param text table<string, unknown> borrowed text services
----@param child table<string, unknown> detached child view under drawing
----@param box table<string, unknown> projected learning row under drawing
----@param index integer one-based row number
----@param y number row top under drawing
-local function drawLearnRow(text, child, box, index, y)
-  local marker = (child.focusId == box.id) and "> " or "  "
-  local label = marker .. tostring(index) .. ". " .. tostring(box.label or "")
-  text.drawText(fitLabel(text, label, 128), CHILD_LABEL_X, y + 4)
-  if type(box.detail) == "string" and box.detail ~= "" then
-    text.drawText(fitLabel(text, box.detail, 100), CHILD_DETAIL_X, y + 4)
-  end
-end
 
 -- Tabular rows share one column each for the focused number, the entry
 -- name, its level or quantity, and its health or legality facts, so
@@ -3455,9 +3440,9 @@ local function drawTabularRow(text, child, box, index, y)
   end
 end
 
--- The modal footer: Back on learning and cancellable children, the
--- forced-choice notice on party and target children, and the notice or
--- guidance caption outside learning. Bag paging and cancel ride the
+-- The modal footer: Back on cancellable children, the forced-choice
+-- notice on party and target children, and the notice or guidance
+-- caption. Bag paging and cancel ride the
 -- retail hitboxes painted with their rows, never separate steppers. The
 -- bag message page paints its refusal through the narration role
 -- (battle_bag_menu.c ShowMessage prints font 1 with fg 1/bg 15/shadow 2
@@ -3466,13 +3451,9 @@ end
 ---@param view table<string, unknown> internal semantic snapshot carrying the staged text palettes
 ---@param child table<string, unknown> detached child view under drawing
 local function drawChildFooter(text, view, child)
-  -- Party and target children own no modal footer: the native roster
-  -- and the retail wrapper pages carry their own chrome.
-  if child.kind == "party" or child.kind == "target" then
-    return
-  end
-  if child.kind == "learn" then
-    text.drawText("BACK", CHILD_NOTICE.x, CHILD_NOTICE.y)
+  -- Wrapper children own no modal footer: the native roster and the
+  -- retail wrapper pages carry their own chrome.
+  if child.kind == "party" or child.kind == "target" or child.kind == "learn" then
     return
   end
   if child.kind == "bag" then
@@ -4381,6 +4362,10 @@ local function drawWrapperFaces(resources, view, child)
       button = MOVES_BUTTON[tonumber(press.button) or -1]
     elseif page == "move_detail" and tonumber(press.button) == 4 then
       button = 6
+    elseif page == "learn_move" then
+      button = ({ [0] = 23, [1] = 24, [2] = 25, [3] = 26, [4] = 27, [6] = 6 })[tonumber(press.button) or -1]
+    elseif page == "forget_move" then
+      button = ({ [0] = 28, [2] = 6 })[tonumber(press.button) or -1]
     end
     local frame = PRESS_FRAME[tonumber(press.phase) or 0]
     if button ~= nil and frame ~= nil then
@@ -4545,8 +4530,7 @@ end
 
 -- Draws the open child as a battle-local modal over the lower pane: the
 -- title, every projected row with its focus and disabled marks, and the
--- permitted Back and pocket controls. A staged learning confirmation
--- draws the two-option menu instead. Upper-battlefield drawing is
+-- permitted Back and pocket controls. Upper-battlefield drawing is
 -- untouched.
 ---@param resources table<string, unknown> borrowed application collaborators
 ---@param view table<string, unknown> internal semantic snapshot carrying the staged text palettes
@@ -4566,15 +4550,21 @@ local function drawChild(resources, view, child)
     drawChildFooter(text, view, child)
     return
   end
-  -- Party and target lists paint through the native party renderer
-  -- alone, and the mon-menu/summary/move pages paint through their
-  -- retail page painter alone: the barrier projects no invented rows,
-  -- so without native paint the modal stays blank like the pending
-  -- picker instead of inventing a modal list.
-  if child.kind == "party" or child.kind == "target" then
+  -- Party, target, and learn pages paint through their retail page
+  -- painters alone: the barrier projects no invented rows, so without
+  -- native paint the modal stays blank like the pending picker
+  -- instead of inventing a modal list.
+  if child.kind == "party" or child.kind == "target" or child.kind == "learn" then
     if type(child.partyPage) == "string" then
       local wrapper = child.partyPage --[[@as string]]
-      if wrapper == "mon_menu" or wrapper == "summary" or wrapper == "moves" or wrapper == "move_detail" then
+      if
+        wrapper == "mon_menu"
+        or wrapper == "summary"
+        or wrapper == "moves"
+        or wrapper == "move_detail"
+        or wrapper == "learn_move"
+        or wrapper == "forget_move"
+      then
         drawPartyPageChild(resources, view, child)
         return
       end
@@ -4584,12 +4574,11 @@ local function drawChild(resources, view, child)
   text.drawText(fitLabel(text, BattleChildText.title(child), CHILD_TITLE.maxWidth), CHILD_TITLE.x, CHILD_TITLE.y)
   local rows = child.rows --[[@as table<integer, table<string, unknown>>?]]
   if type(rows) == "table" then
-    local drawRow = child.kind == "learn" and drawLearnRow or drawTabularRow
     for index, row in ipairs(rows) do
       if index > 6 then
         break
       end
-      drawRow(text, child, row, index, CHILD_ROW_Y0 + (index - 1) * CHILD_ROW_H)
+      drawTabularRow(text, child, row, index, CHILD_ROW_Y0 + (index - 1) * CHILD_ROW_H)
     end
   end
   drawChildFooter(text, view, child)
@@ -4692,46 +4681,6 @@ function BattleRenderer.drawNativeChild(resources, child, _)
   return false
 end
 
----@param resources table<string, unknown> borrowed application collaborators
----@param view table<string, unknown> internal semantic snapshot
----@param child table<string, unknown> confirmed learning child view with source labels
-local function drawTwoOptionConfirmation(resources, view, child)
-  assert(resources.graphics, "the battle render borrows its host graphics")
-  assert(resources.assets, "the battle render borrows its asset holder")
-  local text = assert(resources.text, "the battle render borrows its text services")
-  -- The armed child control selects its source option through the same
-  -- child-to-source mapping the presented two-option pane uses.
-  local pressed = (function()
-    local armed = view.armed --[[@as table<string, unknown>?]]
-    if type(armed) == "table" and armed.scope == "child" then
-      return BattleMenuPresenter.CHILD_TWO_OPTION[armed.id]
-    end
-    return nil
-  end)()
-  local labels = assert(child.twoOption, "learning confirmation carries source-selected labels") --[[@as table<string, unknown>]]
-  local top = assert(labels.top, "the top option has its staged source label") --[[@as string]]
-  local bottom = assert(labels.bottom, "the bottom option has its staged source label") --[[@as string]]
-  local regions = assert(BattleMenuRegions.forLayout("two-option"), "the two-option menu has source regions")
-  -- Source text objects sit eight pixels above their centered anchors; a
-  -- pressed option raises its label two more pixels.
-  local function drawOption(label, optionId, palette)
-    local region = nil
-    for _, candidate in ipairs(regions) do
-      if candidate.id == optionId then
-        region = candidate
-        break
-      end
-    end
-    local box = assert(region, "two-option labels match their source control region")
-    local anchorY = box.y + math.floor(box.h / 2) + 3
-    local artId = optionId == "confirm" and "yes" or "cancel"
-    local y = anchorY - (pressed == artId and 2 or 0) - 8
-    drawRoleText(text, "menu", label, 128 - math.floor(measureRoleText(text, "menu", label) / 2), y, palette)
-  end
-  drawOption(top, "confirm", sourcePalette(view, "menu", 2, 1, 2, 3))
-  drawOption(bottom, "back", sourcePalette(view, "menu", 2, 10, 11, 12))
-end
-
 -- Menu layer sections by drawable menu layout.
 local MENU_SECTIONS = { command = "command", moves = "moves", target = "target", ["two-option"] = "twoOption" }
 
@@ -4770,11 +4719,7 @@ local function drawInteraction(resources, view, content, placement)
     if BattleRenderer.drawNativeChild(resources, child, placement) then
       return
     end
-    if child.kind == "learn" and type(child.confirmation) == "table" then
-      drawTwoOptionConfirmation(resources, view, child)
-    else
-      drawChild(resources, view, child)
-    end
+    drawChild(resources, view, child)
     return
   end
   local graphics = assert(resources.graphics, "the battle render borrows its host graphics")
@@ -4793,7 +4738,7 @@ local function drawInteraction(resources, view, content, placement)
   -- confirm/back cells, so both the pressed feedback and the source plane
   -- blend resolve against the drawn layout.
   local menuView = view
-  if view.mode == "shift" or view.mode == "use-next" then
+  if view.mode == "shift" or view.mode == "use-next" or view.mode == "confirm" then
     menuView = {}
     for key, value in pairs(view) do
       menuView[key] = value
@@ -4814,6 +4759,7 @@ local function drawInteraction(resources, view, content, placement)
     or view.mode == "target"
     or view.mode == "shift"
     or view.mode == "use-next"
+    or view.mode == "confirm"
     or (view.mode == "outcome" and view.completionQuestion == true)
   -- Retail hides every plane but SUB_2 while no menu is open
   -- (BattleInput_ShowOnlySubBgLayer2): the plain backdrop without
@@ -5014,8 +4960,8 @@ function BattleRenderer.drawCompactDock(resources, view, dock)
   })
 end
 
--- Presents the learning confirmation two-option planes through the
--- sub engine with the armed child control selecting its source option.
+-- Presents the source two-option planes through the sub engine with
+-- the armed child control selecting its source option.
 ---@param resources table<string, unknown> borrowed application collaborators
 ---@param view table<string, unknown> semantic snapshot carrying the menu layers and armed control
 ---@param overlay (fun(pressed: string?))? label content behind the planes

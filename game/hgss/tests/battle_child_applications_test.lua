@@ -134,15 +134,15 @@ local function learnIntent(recipient)
     }
   end
   choices[#choices + 1] = {
-    id = "learn:decline",
+    id = "learn:cancel",
     role = "learn",
     enabled = true,
     reason = "refused",
-    display = { decision = "decline" },
+    display = { decision = "cancel" },
     choice = {
       actor = { combatant = recipient },
       kind = "confirm",
-      payload = { decision = "decline" },
+      payload = { decision = "cancel" },
     },
   }
   return {
@@ -158,6 +158,7 @@ local function learnIntent(recipient)
       epoch = 4,
       controller = "player",
       kind = "learn_move",
+      stage = "select",
       incomingMove = "SAND_ATTACK",
       currentMoves = moves,
       actors = { { combatant = recipient } },
@@ -578,7 +579,13 @@ function T.party_child_refuses_stale_slots_without_inventing_replies()
   child:dispose()
 end
 
-function T.learn_child_reports_native_summary_facts_and_translates_moves()
+-- Retail battle learn menu (battle_party_menu.c
+-- BATTLE_PARTY_MODE_LEARN_MOVE): the learn page lists the four held
+-- moves plus the incoming move, and the forget page previews the
+-- selected move. Held-move detail facts stay readable through
+-- moveFacts, and selections translate into the authoritative
+-- replace/decline fragments without sealing on their own.
+function T.learn_child_runs_the_retail_learn_menu_and_translates_moves()
   local child, openErr = BattleChildApplications.open(learnIntent(1), {})
   Assert.notNil(child, "move learning composes: " .. tostring(openErr))
   assert(child ~= nil, "the learning child composes")
@@ -588,9 +595,25 @@ function T.learn_child_reports_native_summary_facts_and_translates_moves()
   Assert.equal(facts[1].move, "TACKLE", "the first held fact names its move")
   Assert.equal(facts[1].pp, 35, "the first held fact carries its PP")
   Assert.isFalse(facts[1].incoming == true, "held facts mark only the incoming move")
+  local opened = child:draw(nil)
+  Assert.equal(opened.page, "learn_move", "the menu opens on the retail learn page")
+  -- The first confirm only activates the cursor; the second selects slot 0.
   child:input({ { type = "confirm" } })
+  child:input({ { type = "confirm" } })
+  Assert.isNil(child:takeLearnOutcome(), "selecting a row seals no outcome yet")
+  -- Inputs and source ticks pair like the barrier tick: the selecting
+  -- input holds phase 1, then three ticks advance PRESS, HOLD, RELEASE
+  -- before the deferred transition applies.
+  for _ = 1, 4 do
+    child:stepSourceTick(1)
+  end
+  Assert.equal(child:draw(nil).page, "forget_move", "the selection previews on the forget page")
+  child:input({ { type = "confirm" } })
+  for _ = 1, 4 do
+    child:stepSourceTick(1)
+  end
   local result = child:takeResult()
-  Assert.notNil(result, "the native move selection translates into a bound result")
+  Assert.notNil(result, "FORGET translates into a bound result")
   assert(result ~= nil, "the translated result seals")
   Assert.deepEqual(
     result.reply.choices[1].payload,
@@ -598,10 +621,10 @@ function T.learn_child_reports_native_summary_facts_and_translates_moves()
     "the translation binds the first held slot"
   )
   Assert.isNil(child:takeResult(), "the translated result reports exactly once")
-  local decline = child:translateSelection(4)
-  Assert.notNil(decline, "the decline row translates through the composer")
-  assert(decline ~= nil, "the decline fragment resolves")
-  Assert.equal(decline.payload.decision, "decline", "the decline translation declines without replacing")
+  local cancelled = child:translateSelection(4)
+  Assert.notNil(cancelled, "the incoming slot translates through the composer")
+  assert(cancelled ~= nil, "the cancel fragment resolves")
+  Assert.equal(cancelled.payload.decision, "cancel", "the cancel translation exits without replacing")
   Assert.isNil(child:translateSelection(9), "an out-of-range slot translates to nothing")
   child:dispose()
 end

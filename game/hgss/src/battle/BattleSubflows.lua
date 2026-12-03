@@ -3,8 +3,8 @@
 -- move learning run on one native child controller at a time over the
 -- detached snapshots the parent intent carries: the native Party, Bag,
 -- and Summary controllers own focus, animation, and terminal results
--- while this barrier retains only request identity, the staged item or
--- learning confirmation, and the open intent behind recomposition.
+-- while this barrier retains only request identity, the staged item,
+-- and the open intent behind recomposition.
 -- Semantic edges buffer until the accepted source tick, one native
 -- controller tick runs per tick, and every success copies a
 -- kernel-projected choice fragment bound to the opening launch and
@@ -76,7 +76,6 @@ local PARTY_REASON_KEYS = {
 ---@field _stagedItem string? staged battle item behind target selection
 ---@field _stagedCursor BagBattleCursor? browser exit cursor behind the staged item
 ---@field _stagedHolder integer? chosen holder behind Restore PP move selection
----@field _learnConfirm table<string, unknown>? staged learning confirmation behind its explicit confirm
 ---@field _composed table<string, unknown>? concrete battle child application behind the active child
 ---@field _queued table<integer, table<string, unknown>> buffered semantic edges behind the next source tick
 ---@field _intent table<string, unknown>? validated open intent behind recomposition
@@ -203,7 +202,6 @@ function BattleSubflows:_tickSoundBefore()
     pending = self._pending ~= nil,
     staged = self._stagedItem,
     active = self._active,
-    confirm = self._learnConfirm ~= nil,
     bagPage = type(view) == "table" and view.bagPage or nil,
     bagListPage = type(page) == "table" and page.current or nil,
     partyPage = type(view) == "table" and view.partyPage or nil,
@@ -224,7 +222,6 @@ function BattleSubflows:_emitTickSounds(before)
   local afterPending = self._pending ~= nil
   local afterStaged = self._stagedItem
   local afterActive = self._active
-  local afterConfirm = self._learnConfirm ~= nil
   local afterBagPage = type(afterView) == "table" and afterView.bagPage or nil
   local afterPage = type(afterView) == "table" and afterView.page or nil
   local afterBagListPage = type(afterPage) == "table" and afterPage.current or nil
@@ -248,10 +245,6 @@ function BattleSubflows:_emitTickSounds(before)
     return
   end
   if before.staged == nil and afterStaged ~= nil then
-    self:_play(DECIDE_SOUND)
-    return
-  end
-  if before.confirm ~= afterConfirm then
     self:_play(DECIDE_SOUND)
     return
   end
@@ -341,7 +334,6 @@ function BattleSubflows.new(opts)
     _openPartyValue = nil,
     _stagedItem = nil,
     _stagedHolder = nil,
-    _learnConfirm = nil,
     _composed = nil,
     _queued = {},
     _intent = nil,
@@ -485,8 +477,8 @@ end
 
 -- Records the open identity and clears any previous child state. A new
 -- open supersedes its predecessor without applying it. The validated
--- intent stays behind recomposition so a refused cancel can rebuild the
--- same native picker without inventing a request.
+-- intent stays behind the active child for projections that read the
+-- staged prompt beside the native status.
 ---@param intent table<string, unknown> validated child intent under capture
 function BattleSubflows:_capture(intent)
   self:closeChild()
@@ -503,7 +495,6 @@ function BattleSubflows:_capture(intent)
   self._notice = nil
   self._stagedItem = nil
   self._stagedHolder = nil
-  self._learnConfirm = nil
   self._queued = {}
 end
 
@@ -533,23 +524,6 @@ local function composeChild(self, intent)
     partySection = self._partySection,
     resolveMessage = self._resolveMessage,
   })
-end
-
--- Rebuilds the same native picker after a refused cancel closed it: the
--- barrier disposes the sealed controller and composes a fresh one over
--- the stored open intent, so the child keeps owning input with its
--- request identity intact.
-function BattleSubflows:_reopenComposed()
-  local intent = assert(self._intent, "reopen keeps its open intent")
-  local child, childErr = composeChild(self, intent)
-  if child == nil then
-    self._notice = tostring(childErr or "the child failed to reopen")
-    return
-  end
-  if self._composed ~= nil then
-    self._composed:dispose()
-  end
-  self._composed = child
 end
 
 ---@param intent table<string, unknown> party selection intent under opening
@@ -617,13 +591,16 @@ local function openLearn(self, intent)
   if type(request.incomingMove) ~= "string" or request.incomingMove == "" then
     return false, "learning prompts name their incoming move"
   end
+  if request.stage ~= "select" then
+    return false, "the learn child answers only the move selection"
+  end
   for slot = 0, 3 do
     if learnFragment(options, "learn:replace:" .. tostring(slot)) == nil then
       return false, "the held slot stays replaceable"
     end
   end
-  if learnFragment(options, "learn:decline") == nil then
-    return false, "the prompt stays declinable"
+  if learnFragment(options, "learn:cancel") == nil then
+    return false, "the prompt stays cancellable"
   end
   local child, childErr = composeChild(self, intent)
   if child == nil then
@@ -922,9 +899,6 @@ end
 -- Runs the single native controller tick: flushes the buffered batch
 -- through the one composed child, advances its presentation clock once,
 -- then drains only its final native outcomes into staged barrier results.
--- A staged learning confirmation owns its barrier edges instead: the
--- native picker already sealed, so confirm seals the stored fragment and
--- cancel rebuilds the native list.
 function BattleSubflows:tick()
   if self._disposed or self._active == nil then
     self._queued = {}
@@ -942,44 +916,6 @@ function BattleSubflows:tick()
     end
     self._queued = {}
     composed:stepSourceTick(1)
-    self:_emitTickSounds(before)
-    return
-  end
-  if self._learnConfirm ~= nil then
-    for _, event in ipairs(self._queued) do
-      if self._pending ~= nil then
-        break
-      end
-      if type(event) == "table" and event.type == "confirm" then
-        local confirmation = self._learnConfirm --[[@as table<string, unknown>]]
-        self._learnConfirm = nil
-        self._pending = {
-          kind = "choice",
-          reply = self:_bind(assert(confirmation.fragment, "confirmations carry their fragment")),
-        }
-      elseif type(event) == "table" and event.type == "cancel" then
-        -- Rejecting the confirmation returns to the native list with its
-        -- focus restored. The rebuilt picker opens on its first row and
-        -- the native picker resolves one action per tick, so the barrier
-        -- walks it back to the staged row with one edge per step inside
-        -- this same tick; no user edge is duplicated and later ticks
-        -- resume the single-tick path.
-        local confirmation = self._learnConfirm --[[@as table<string, unknown>]]
-        local focus = tonumber(confirmation.focus) or 0
-        self._learnConfirm = nil
-        self:_reopenComposed()
-        local fresh = self._composed
-        if fresh ~= nil then
-          local target = math.min(math.max(math.floor(focus), 0), 4)
-          local stepped = 0
-          while stepped < target do
-            fresh:input({ { type = "navigate", direction = "down" } })
-            stepped = stepped + 1
-          end
-        end
-      end
-    end
-    self._queued = {}
     self:_emitTickSounds(before)
     return
   end
@@ -1044,52 +980,31 @@ function BattleSubflows:tick()
       self:_stageMove(outcome)
     end
   elseif self._active == "learn" then
+    -- Retail exits seal at once: FORGET on a held move replaces it
+    -- while the learn-page cancel (and the CANCEL button over the
+    -- incoming move) cancel back toward the give-up question. The
+    -- forget-page Back returns to the learn page inside the menu and
+    -- never seals.
     local outcome = composed:takeLearnOutcome()
     if outcome ~= nil then
       if outcome.kind == "move_selected" then
         local fragment = composed:translateSelection(outcome.moveSlot --[[@as integer]])
         if fragment ~= nil then
-          self._learnConfirm = {
-            kind = "replace",
-            slot = outcome.moveSlot,
-            focus = outcome.moveSlot,
-            fragment = fragment,
-          }
+          self._pending = { kind = "choice", reply = self:_bind(fragment) }
         else
           self._notice = "The selection expired."
         end
       elseif outcome.kind == "cancelled" then
         local decline = composed:translateSelection(4)
-        if outcome.focus == 4 and decline ~= nil then
-          self._learnConfirm = { kind = "decline", focus = 4, fragment = decline }
+        if decline ~= nil then
+          self._pending = { kind = "choice", reply = self:_bind(decline) }
         else
-          local stop = learnFragment(self:_openOptions(), "learn:decline")
-          if stop ~= nil then
-            self._learnConfirm = { kind = "stop", focus = outcome.focus, fragment = stop }
-          else
-            self._notice = "The selection expired."
-          end
+          self._notice = "The selection expired."
         end
       end
     end
   end
   self:_emitTickSounds(before)
-end
-
----@param entry unknown held move entry under labeling
----@return string visible move wording
-local function learnMoveLabel(entry)
-  if type(entry) == "table" then
-    for _, key in ipairs({ "move", "name", "key" }) do
-      local wording = entry[key]
-      if type(wording) == "string" and wording ~= "" then
-        return wording
-      end
-    end
-  elseif type(entry) == "string" and entry ~= "" then
-    return entry
-  end
-  return "Unknown"
 end
 
 -- Resolves the staged window template boxes for one wrapper page:
@@ -1107,6 +1022,8 @@ local function pageWindowBoxes(self, page)
     or page == "summary" and "summary"
     or page == "moves" and "checkMoves"
     or page == "move_detail" and "moveDetail"
+    or page == "learn_move" and "learnMove"
+    or page == "forget_move" and "forgetMove"
     or nil
   if key == nil then
     return nil
@@ -1147,12 +1064,17 @@ end
 
 -- Buttons behind one wrapper page in BattlePartyButton order for
 -- pressed/disabled faces (DrawPageButtons): prev/next page across
--- mons, the page links, the move tabs, and cancel.
+-- mons, the page links, the move tabs, and cancel. The battle learn
+-- page rides LEARN_MOVE_0-3, NEW_MOVE, the disabled view toggle, and
+-- cancel; the forget page rides FORGET, the disabled view toggle, and
+-- cancel.
 local WRAPPER_BUTTONS = {
   mon_menu = { 7, 8, 10, 6 },
   summary = { 12, 13, 11, 6 },
   moves = { 14, 15, 16, 17, 12, 13, 9, 6 },
   move_detail = { 30, 31, 32, 33, 6 },
+  learn_move = { 23, 24, 25, 26, 27, 18, 6 },
+  forget_move = { 28, 18, 6 },
 }
 
 -- Resolves the tile-unit button rects for one wrapper page from the
@@ -1496,6 +1418,9 @@ end
 ---@field checkMovesTypes table<integer, { x: number, y: number }> staged check-moves mon-type anchors
 ---@field moveDetailTypes table<integer, { x: number, y: number }> staged move-detail mon-type anchors
 ---@field checkMovesMoves table<integer, { x: number, y: number }> staged check-moves move icon anchors
+---@field learnMoveTypes table<integer, { x: number, y: number }> staged learn-move mon-type anchors
+---@field learnMoveMoves table<integer, { x: number, y: number }> staged learn-move move icon anchors
+---@field forgetMoveTypes table<integer, { x: number, y: number }> staged forget-move mon-type anchors
 
 -- Pinned retail page sprite anchors (battle_party_menu.c
 -- ShowMonMenuSprites/ShowSummarySprites/ShowCheckMovesSprites/
@@ -1520,6 +1445,15 @@ local FALLBACK_POSITIONS = {
   checkMovesTypes = { { x = 130, y = 16 }, { x = 164, y = 16 } },
   moveDetailTypes = { { x = 130, y = 16 }, { x = 164, y = 16 } },
   checkMovesMoves = { { x = 24, y = 80 }, { x = 152, y = 80 }, { x = 24, y = 128 }, { x = 152, y = 128 } },
+  learnMoveTypes = { { x = 130, y = 16 }, { x = 164, y = 16 } },
+  learnMoveMoves = {
+    { x = 24, y = 80 },
+    { x = 152, y = 80 },
+    { x = 24, y = 128 },
+    { x = 152, y = 128 },
+    { x = 88, y = 176 },
+  },
+  forgetMoveTypes = { { x = 130, y = 16 }, { x = 164, y = 16 } },
 } --[[@as BattlePageSpriteAnchors]]
 
 ---@param value unknown candidate anchor under validation
@@ -1590,6 +1524,9 @@ local function resolvePositions(partySection)
     checkMovesTypes = 2,
     moveDetailTypes = 2,
     checkMovesMoves = 4,
+    learnMoveTypes = 2,
+    learnMoveMoves = 5,
+    forgetMoveTypes = 2,
   }
   for key, needed in pairs(lists) do
     local validated = anchorList(staged[key], needed)
@@ -2511,88 +2448,300 @@ local function projectMoveRows(self, native)
   return view
 end
 
--- Projects the native learning rows for paint and hit regions: the four
--- held moves from the staged prompt, the decline entry, the native
--- picker focus, and the staged barrier confirmation. Rows never seal on
--- their own; taps route through the same native focus as keyboard input.
----@return table<string, unknown>? detached learning child view, nil without its prompt
-local function projectLearnRows(self)
+-- Names the staged incoming-move template for the learn page
+-- (gBattlePartyMoveNameMsgIds carries the four held slots plus the
+-- msg 0006 id 73 incoming placeholder).
+---@return string staged incoming-move name key
+local function incomingMoveNameKey()
+  return moveNameKey(4)
+end
+
+-- Projects the retail battle learn/forget pages (battle_party_menu.c
+-- pages 6-7, BATTLE_PARTY_MODE_LEARN_MOVE) over the staged prompt: the
+-- learn page lists the four held moves with their move-list PP plus the
+-- incoming move with its base PP, and the forget page previews the
+-- selected move (or the incoming move) with its detail windows and the
+-- FORGET/CANCEL button. Focus, cursor, press, and hit regions follow
+-- the transcribed geometry with the retail enabled masks; the HM
+-- refusal prints its msg 60 text through the description window while
+-- the cleared detail windows stay empty and the category icon hides,
+-- like PrintHMCantBeForgotten/ClearBattleMoveInfo. Pages project no
+-- invented rows and stage no confirmation: FORGET and the learn-page
+-- cancel seal through the drained menu outcome, and the forget-page
+-- Back returns to the learn page inside the menu.
+---@param self BattleSubflows barrier under projection
+---@param native table<string, unknown> retail menu status under projection
+---@return table<string, unknown> detached learn/forget child view
+local function projectLearnPage(self, native)
   local intent = assert(self._intent, "learning projects its open intent")
   local request = intent.request --[[@as table<string, unknown>]]
-  local moves = request.currentMoves --[[@as table<integer, unknown>]]
-  -- Held-move detail facts come from the composed native summary owner:
-  -- the same battle-local facts model the move-pick presentation
-  -- navigates. The decline row carries no held facts.
-  local facts = nil
-  if self._composed ~= nil then
-    local moveFacts = self._composed.moveFacts
-    if type(moveFacts) == "function" then
-      local ok, held = pcall(moveFacts, self._composed)
-      if ok and type(held) == "table" then
-        facts = held
+  local held = request.currentMoves --[[@as table<integer, unknown>]]
+  assert(type(held) == "table" and #held == 4, "learning prompts carry four held moves")
+  local incoming = request.incomingMove
+  assert(type(incoming) == "string" and incoming ~= "", "learning prompts name their incoming move")
+  local page = native.page == "forget_move" and "forget_move" or "learn_move"
+  local cursor = math.floor(tonumber(native.cursor) or 0)
+  local selected = math.floor(tonumber(native.selectedMove) or 0)
+  if selected < 0 or selected > 4 then
+    selected = 4
+  end
+  local combatant = nil
+  local actors = request.actors
+  if type(actors) == "table" and type(actors[1]) == "table" then
+    combatant = actors[1].combatant
+  end
+  local record = {}
+  if type(combatant) == "number" then
+    for _, candidate in ipairs(self:_openParty()) do
+      if type(candidate) == "table" and candidate.combatant == combatant then
+        record = candidate
+        break
       end
     end
   end
-  local rows = {}
-  for index = 1, 4 do
-    local row = {
-      id = "learn:" .. tostring(index - 1),
-      label = learnMoveLabel(moves[index]),
-      detail = "Replace",
-      enabled = true,
-    } --[[@as table<string, unknown>]]
-    if type(facts) == "table" and type(facts[index]) == "table" then
-      row.facts = facts[index]
-      -- Retail learn rows print PP like the move list
-      -- (PrintLearnMovePage via PrintMoveListPP).
-      local fact = facts[index] --[[@as table<string, unknown>]]
-      local pp = tonumber(fact.pp)
-      local maxPp = tonumber(fact.maxPp)
-      if pp ~= nil then
-        if maxPp == nil then
-          maxPp = pp
-        end
-        row.sub = self:_resolveOr("battle/party/move/pp", "PP") .. " " .. tostring(pp) .. "/" .. tostring(maxPp)
-      end
-    end
-    rows[#rows + 1] = row
-  end
-  rows[#rows + 1] = { id = "learn:decline", label = "Decline", detail = "Keep moves", enabled = true }
-  local focusId = nil
-  local nativeNotice = nil
-  if self._composed ~= nil then
-    local ok, native = pcall(self._composed.draw, self._composed, nil)
-    if ok and type(native) == "table" and native.open ~= false then
-      local moveSlot = native.moveSlot
-      if type(moveSlot) == "number" and moveSlot >= 0 and moveSlot <= 3 then
-        focusId = "learn:" .. tostring(moveSlot)
-      elseif moveSlot == 4 then
-        focusId = "learn:decline"
-      end
-      -- Retail HM guard surfaces its msg 60 text over the list: the
-      -- native picker refuses with its protected notice, the barrier
-      -- maps that reason to the staged party key.
-      local notice = native.notice
-      if type(notice) == "table" and notice.reason == "hm" then
-        nativeNotice = self:_resolveOr("battle/party/message/hm-forget", "HM moves can’t be forgotten now.")
-      end
-    end
-  end
-  local view = {
+  local rawSlot = tonumber(record.slot) or 0
+  assert(rawSlot % 1 == 0, "page slots stay integral")
+  local slot = rawSlot --[[@as integer]]
+  local positions = pagePositions(self)
+  local shell = {
     kind = "learn",
     purpose = self._purpose,
     interactive = true,
-    notice = self._notice or nativeNotice,
+    notice = nil,
     cancellable = false,
-    rows = rows,
-    focusId = focusId,
-    confirmation = copyValue(self._learnConfirm),
-    incomingMove = request.incomingMove,
+    rows = nil,
+    partyPage = page,
+    incomingMove = incoming,
   } --[[@as table<string, unknown>]]
-  if self._composed ~= nil then
-    view.application = self._composed:application()
+  if page == "learn_move" then
+    if cursor >= 0 and cursor <= 4 then
+      shell.focusId = "learn:" .. tostring(cursor)
+    elseif cursor == 5 then
+      shell.focusId = "learn:toggle"
+    else
+      shell.focusId = "back"
+    end
+  else
+    if cursor == 0 then
+      shell.focusId = "forget:confirm"
+    elseif cursor == 1 then
+      shell.focusId = "forget:toggle"
+    else
+      shell.focusId = "back"
+    end
   end
-  return view
+  shell.pageCursor = cursor
+  shell.cursorActive = native.cursorActive == true
+  local press = native.press
+  if type(press) == "table" then
+    shell.pagePress = { button = press.button, phase = press.phase }
+  else
+    shell.pagePress = nil
+  end
+  shell.pageAccept = tonumber(native.acceptSeq) or 0
+  -- Hit regions in decomp hitbox order with the shared cancel rect
+  -- so pointer taps resolve through the same geometry paint uses.
+  -- The disabled view toggles keep their stable identities so
+  -- touches on them resolve instead of missing the page.
+  local regions = {} ---@type table<integer, table<string, unknown>>
+  for pos, box in ipairs(BattlePartyPages.hitboxes(page, self._partySection)) do
+    regions[#regions + 1] = {
+      id = BattlePartyPages.inputIds(page)[pos],
+      x = box.left,
+      y = box.top,
+      w = box.right - box.left,
+      h = box.bottom - box.top,
+    }
+  end
+  local cancel = BattlePartyPages.CANCEL_RECT
+  regions[#regions + 1] =
+    { id = "back", x = cancel.left, y = cancel.top, w = cancel.right - cancel.left, h = cancel.bottom - cancel.top }
+  shell.pageRegions = regions
+  shell.windowBoxes = pageWindowBoxes(self, page)
+  shell.pageButtonRects = pageButtonRects(self, page)
+  shell.pageCursorBoxes = pageCursorBoxes(self, page)
+  -- Window text roles in Print page order. Retail prints every
+  -- staged slot; empty facts keep their neutral shape instead of
+  -- inventing display text.
+  local windows = {} ---@type table<integer, table<string, unknown>>
+  windows[#windows + 1] = { role = "mon-name", text = monRowLabel(self, record, slot) }
+  windows[#windows + 1] = {
+    role = "mon-gender",
+    text = monGenderSub(self, record) or "",
+    female = monGenderFemale(record),
+  }
+  local sprites = {} ---@type table<integer, table<string, unknown>>
+  local iconKey = pageIconKey(record)
+  if iconKey ~= nil then
+    sprites[#sprites + 1] = { kind = "icon", key = iconKey, x = positions.monIcon.x, y = positions.monIcon.y }
+  end
+  for index, key in ipairs(pageMonTypes(self, record)) do
+    local anchor = page == "learn_move" and positions.learnMoveTypes[index] or positions.forgetMoveTypes[index]
+    if anchor == nil then
+      break
+    end
+    sprites[#sprites + 1] = { kind = "mon-type", key = key, x = anchor.x, y = anchor.y }
+  end
+  local heldItem = type(record.heldItem) == "string" and record.heldItem or nil
+  if heldItem ~= nil and heldItem ~= "" and heldItem ~= "NONE" then
+    sprites[#sprites + 1] = {
+      kind = "held-item",
+      key = heldItem,
+      x = positions.monIcon.x + positions.heldItemDelta.x,
+      y = positions.monIcon.y + positions.heldItemDelta.y,
+    }
+  end
+  local capsule = record.capsule
+  if type(capsule) == "table" and tonumber(capsule.id) ~= nil and tonumber(capsule.id) ~= 0 then
+    sprites[#sprites + 1] = {
+      kind = "capsule",
+      key = tostring(capsule.id),
+      x = positions.monIcon.x + positions.capsuleDelta.x,
+      y = positions.monIcon.y + positions.capsuleDelta.y,
+    }
+  end
+  if page == "learn_move" then
+    for moveSlot = 0, 3 do
+      local facts = pageMoveFacts(self, held[moveSlot + 1])
+      local name = tostring(facts.name)
+      windows[#windows + 1] = {
+        role = "move-name:" .. tostring(moveSlot),
+        text = self:_resolveOr(moveNameKey(moveSlot), name, { name }),
+      }
+      windows[#windows + 1] = {
+        role = "move-pp:" .. tostring(moveSlot),
+        label = self:_resolveOr("battle/party/move/pp", "PP"),
+        current = self:_resolveOr("battle/party/move/pp-current", tostring(facts.pp), { tostring(facts.pp) }),
+        slash = self:_resolveOr("battle/party/move/pp-slash", "/"),
+        max = self:_resolveOr("battle/party/move/pp-max", tostring(facts.maxPp), { tostring(facts.maxPp) }),
+        text = tostring(facts.pp) .. "/" .. tostring(facts.maxPp),
+        currentCount = facts.pp,
+        maxCount = facts.maxPp,
+      }
+      if type(facts.type) == "string" and facts.type ~= "" then
+        local anchor = positions.learnMoveMoves[moveSlot + 1]
+        if anchor ~= nil then
+          sprites[#sprites + 1] = { kind = "move-type", key = facts.type, x = anchor.x, y = anchor.y }
+        end
+      end
+    end
+    -- The incoming move prints with its base PP like PrintLearnMovePage
+    -- (GetMoveAttr MOVEATTR_PP for both current and maximum).
+    local incomingFacts = pageMoveFacts(self, { move = incoming })
+    local incomingName = tostring(incomingFacts.name)
+    windows[#windows + 1] = {
+      role = "new-move-name",
+      text = self:_resolveOr(incomingMoveNameKey(), incomingName, { incomingName }),
+    }
+    windows[#windows + 1] = {
+      role = "new-move-pp",
+      label = self:_resolveOr("battle/party/move/pp", "PP"),
+      current = self:_resolveOr(
+        "battle/party/move/pp-current",
+        tostring(incomingFacts.maxPp),
+        { tostring(incomingFacts.maxPp) }
+      ),
+      slash = self:_resolveOr("battle/party/move/pp-slash", "/"),
+      max = self:_resolveOr(
+        "battle/party/move/pp-max",
+        tostring(incomingFacts.maxPp),
+        { tostring(incomingFacts.maxPp) }
+      ),
+      text = tostring(incomingFacts.maxPp) .. "/" .. tostring(incomingFacts.maxPp),
+      currentCount = incomingFacts.maxPp,
+      maxCount = incomingFacts.maxPp,
+    }
+    if type(incomingFacts.type) == "string" and incomingFacts.type ~= "" then
+      local anchor = positions.learnMoveMoves[5]
+      if anchor ~= nil then
+        sprites[#sprites + 1] = { kind = "move-type", key = incomingFacts.type, x = anchor.x, y = anchor.y }
+      end
+    end
+  else
+    -- Retail forget content follows context->selectedMove, not the
+    -- cursor: hovering cancel keeps previewing the selected move.
+    -- The incoming preview (selectedMove 4) names the new move through
+    -- the msg 73 placeholder like PrintForgetMovePage.
+    local preview = selected <= 3 and held[selected + 1] or { move = incoming }
+    local facts = pageMoveFacts(self, preview)
+    local moveName = tostring(facts.name)
+    windows[#windows + 1] = {
+      role = "move-name",
+      text = self:_resolveOr(moveNameKey(selected), moveName, { moveName }),
+    }
+    windows[#windows + 1] = { role = "pp-label", text = self:_resolveOr("battle/party/move/pp-label", "PP") }
+    windows[#windows + 1] = {
+      role = "pp-value",
+      current = self:_resolveOr("battle/party/move/pp-current", tostring(facts.pp), { tostring(facts.pp) }),
+      slash = self:_resolveOr("battle/party/move/pp-slash", "/"),
+      max = self:_resolveOr("battle/party/move/pp-max", tostring(facts.maxPp), { tostring(facts.maxPp) }),
+      text = tostring(facts.pp) .. "/" .. tostring(facts.maxPp),
+      currentCount = facts.pp,
+      maxCount = facts.maxPp,
+    }
+    windows[#windows + 1] =
+      { role = "accuracy-label", text = self:_resolveOr("battle/party/move/accuracy", "ACCURACY") }
+    windows[#windows + 1] = { role = "power-label", text = self:_resolveOr("battle/party/move/power", "POWER") }
+    local hm = native.hm == true
+    local accuracyText = self:_resolveOr("battle/party/move/no-value", "---")
+    if not hm and facts.accuracy ~= nil and facts.accuracy > 0 then
+      accuracyText =
+        self:_resolveOr("battle/party/move/accuracy-value", tostring(facts.accuracy), { tostring(facts.accuracy) })
+    end
+    windows[#windows + 1] = { role = "accuracy-value", text = accuracyText }
+    local powerText = self:_resolveOr("battle/party/move/no-value", "---")
+    if not hm and facts.power ~= nil and facts.power > 1 then
+      powerText = self:_resolveOr("battle/party/move/power-value", tostring(facts.power), { tostring(facts.power) })
+    end
+    windows[#windows + 1] = { role = "power-value", text = powerText }
+    -- The HM refusal prints its msg 60 text through the description
+    -- window while the cleared detail windows stay empty, matching
+    -- PrintHMCantBeForgotten with ClearBattleMoveInfo.
+    if hm then
+      windows[#windows + 1] = {
+        role = "move-desc",
+        text = self:_resolveOr("battle/party/message/hm-forget", "HM moves can’t be forgotten now."),
+      }
+    else
+      windows[#windows + 1] =
+        { role = "move-desc", text = type(facts.description) == "string" and facts.description or "" }
+    end
+    windows[#windows + 1] =
+      { role = "category-label", text = self:_resolveOr("battle/party/move/category", "CATEGORY") }
+    local categoryText = ""
+    if not hm then
+      local category = facts.category
+      if category == "physical" then
+        categoryText = self:_resolveOr("battle/party/move/category-physical", "PHYSICAL")
+      elseif category == "special" then
+        categoryText = self:_resolveOr("battle/party/move/category-special", "SPECIAL")
+      elseif category == "status" then
+        categoryText = self:_resolveOr("battle/party/move/category-status", "STATUS")
+      end
+    end
+    windows[#windows + 1] = { role = "category-value", text = categoryText }
+    -- PrintForgetButtonLabel: FORGET while a held move previews,
+    -- CANCEL over the incoming move.
+    if selected <= 3 then
+      windows[#windows + 1] = { role = "button", text = self:_resolveOr("battle/party/button/forget", "FORGET") }
+    else
+      windows[#windows + 1] = { role = "button", text = self:_resolveOr("battle/party/button/cancel", "CANCEL") }
+    end
+    if type(facts.type) == "string" and facts.type ~= "" then
+      sprites[#sprites + 1] =
+        { kind = "move-type", key = facts.type, x = positions.moveDetailMoveIcon.x, y = positions.moveDetailMoveIcon.y }
+    end
+    if not hm and type(facts.category) == "string" and facts.category ~= "" then
+      sprites[#sprites + 1] =
+        { kind = "category", key = facts.category, x = positions.categoryIcon.x, y = positions.categoryIcon.y }
+    end
+  end
+  shell.pageWindows = windows
+  shell.pageSprites = sprites
+  if self._composed ~= nil then
+    shell.application = self._composed:application()
+  end
+  return shell
 end
 
 -- Detached naming child view for paint and hit regions: the native naming
@@ -2646,7 +2795,6 @@ function BattleSubflows:status()
     record.stagedItem = self._stagedItem
   end
   if self._active == "learn" then
-    record.confirmation = copyValue(self._learnConfirm)
     local intent = self._intent
     if type(intent) == "table" and type(intent.request) == "table" then
       local request = intent.request --[[@as table<string, unknown>]]
@@ -2656,7 +2804,8 @@ function BattleSubflows:status()
     if self._composed ~= nil then
       local ok, native = pcall(self._composed.draw, self._composed, nil)
       if ok and type(native) == "table" and native.open ~= false then
-        record.focus = native.moveSlot
+        record.focus = native.cursor
+        record.page = native.page
       end
     end
   end
@@ -2676,8 +2825,8 @@ end
 -- Projects the detached child view for paint and hit regions from the
 -- native controller status. Party/target rows read the native roster
 -- status with its focus and kernel eligibility; bag rows read the native
--- pocket window and kernel item policy; learning rows read the native
--- picker focus with the staged prompt. Read-only snapshots only.
+-- pocket window and kernel item policy; the learn/forget pages read the
+-- retail menu status with the staged prompt. Read-only snapshots only.
 ---@return table<string, unknown>? detached child view, nil while no child owns input
 function BattleSubflows:_projectChildView()
   if self._disposed or self._active == nil then
@@ -2711,7 +2860,11 @@ function BattleSubflows:_projectChildView()
     end
     return projectMoveRows(self, native)
   elseif self._active == "learn" then
-    return projectLearnRows(self)
+    local ok, native = pcall(self._composed.draw, self._composed, nil)
+    if not ok then
+      return nil
+    end
+    return projectLearnPage(self, native --[[@as table<string, unknown>]])
   elseif self._active == "naming" then
     return namingChildView(self)
   end
@@ -2745,19 +2898,6 @@ function BattleSubflows:activateControl(id)
     self._queued[#self._queued + 1] = { type = "name_control", id = id }
     return true
   end
-  -- The staged learning confirmation owns its barrier edges: confirm
-  -- seals the stored fragment while Back rebuilds the native list.
-  if self._learnConfirm ~= nil then
-    if id == "confirm" then
-      self._queued[#self._queued + 1] = { type = "confirm" }
-      return true
-    end
-    if id == "back" then
-      self._queued[#self._queued + 1] = { type = "cancel" }
-      return true
-    end
-    return false
-  end
   local view = self:_projectChildView()
   if view == nil then
     return false
@@ -2765,9 +2905,17 @@ function BattleSubflows:activateControl(id)
   -- Wrapper pages validate against the decomp input order: every
   -- stable control identity arms while foreign identities refuse.
   -- Taps on empty move slots arm but stay on the list like retail
-  -- MOVE_NONE breaks.
+  -- MOVE_NONE breaks. The battle learn/forget pages ride the same
+  -- wrapper validation with their transcribed input order.
   local wrapper = type(view.partyPage) == "string" and view.partyPage or nil
-  if wrapper == "mon_menu" or wrapper == "summary" or wrapper == "moves" or wrapper == "move_detail" then
+  if
+    wrapper == "mon_menu"
+    or wrapper == "summary"
+    or wrapper == "moves"
+    or wrapper == "move_detail"
+    or wrapper == "learn_move"
+    or wrapper == "forget_move"
+  then
     for _, knownId in ipairs(BattlePartyPages.inputIds(wrapper)) do
       if knownId == id then
         self._queued[#self._queued + 1] = { type = "tap", id = id }
@@ -2788,7 +2936,7 @@ function BattleSubflows:activateControl(id)
       known = true
     end
   end
-  -- Bag, learn, and move rows still project their rows behind
+  -- Bag and move rows still project their rows behind
   -- validation; party/target rows are gone with their invented modal.
   if not known and type(view.rows) == "table" then
     for _, row in
@@ -2859,7 +3007,6 @@ function BattleSubflows:closeChild()
   end
   self._stagedItem = nil
   self._stagedCursor = nil
-  self._learnConfirm = nil
   self._queued = {}
   self._intent = nil
   self._active = nil

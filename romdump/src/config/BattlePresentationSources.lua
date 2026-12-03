@@ -2382,6 +2382,21 @@ BattlePresentationSources.MESSAGE_RECORDS = {
   -- attempting escape before any reserve enters. Runtime reaches it only
   -- through the semantic useNextPrompt route on wild replacements.
   ["battle/prompt/use-next"] = { bank = "scriptController", messageId = 11 },
+  -- Source level-up forget-a-move beats behind Task_GetExp
+  -- (battle_command.c, bank 197 messages 1178-1191): the wants/cant
+  -- narration precedes the forget question, the which-move line precedes
+  -- the party menu, well-then precedes the give-up question, and the
+  -- poof/forgot/and beats precede the learned line. The two Yes/No
+  -- questions answer through the staged two-option planes.
+  ["battle/narration/wants-to-learn"] = { bank = "scriptController", messageId = 1178 },
+  ["battle/narration/cant-learn-more"] = { bank = "scriptController", messageId = 1179 },
+  ["battle/learn/prompt/forget-another"] = { bank = "scriptController", messageId = 1180 },
+  ["battle/narration/which-move"] = { bank = "scriptController", messageId = 1183 },
+  ["battle/narration/well-then"] = { bank = "scriptController", messageId = 1184 },
+  ["battle/learn/prompt/give-up"] = { bank = "scriptController", messageId = 1185 },
+  ["battle/narration/one-two-poof"] = { bank = "scriptController", messageId = 1189 },
+  ["battle/narration/forgot-move"] = { bank = "scriptController", messageId = 1190 },
+  ["battle/narration/and-dots"] = { bank = "scriptController", messageId = 1191 },
   -- Source catching-tutorial select prompt on the throwing turn
   -- (battle_controller_opponent.c PRINT_PROMPT: msg_0197_01226 plus the
   -- lesson author's trainer gender), printed at text speed before the

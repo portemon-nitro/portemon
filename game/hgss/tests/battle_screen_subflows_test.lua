@@ -1,20 +1,19 @@
 -- Screen-level coverage for the battle child flows: voluntary and forced
 -- party selection without persistent reordering, battle bag selection with
 -- consumption owned only by native execution and capture, held-recipient
--- move learning with explicit replace and decline confirmations, and child
+-- move learning through the retail forget/select/give-up loop, and child
 -- input and lifetime isolation.
 --
 -- Every flow drives the real battle lifetime (real scenario factory, real
 -- native session, real committer) through the real screen and its
 -- presentation port, with paired and compact display facts and recording
 -- graphics and audio doubles. Fixtures stay synthetic, so the run needs no
--- dump capability. Each flow first reaches its decision point through
--- production composition, then requires the dedicated party, bag, and
--- learning child owner, so the run stays red until that owner lands.
+-- dump capability. Each flow reaches its decision point through production
+-- composition, then answers through the dedicated party, bag, and learning
+-- child owner.
 
 local Assert = require("tests.support.Assert")
 local BattlePresentationManifestFixture = require("tests.support.BattlePresentationManifestFixture")
-local PartyPresentationFixture = require("tests.support.PartyPresentationFixture")
 local PartyPresentationFixture = require("tests.support.PartyPresentationFixture")
 local FakeGraphics = require("tests.support.FakeGraphics")
 local CatalogFixture = require("libs.mons.tests.catalog_fixture")
@@ -1141,7 +1140,7 @@ end
 -- journey covers an active replace and a benched decline in arrival
 -- order: the list opens on its first row and a rejected confirmation
 -- keeps the list focus.
-function T.move_learning_confirms_replace_or_decline_for_held_recipients()
+function T.move_learning_walks_the_retail_loop_for_held_recipients()
   for _, layout in ipairs({ "paired", "compact" }) do
     local tag = " (" .. layout .. ")"
     -- Medium-fast experience reaches level eight at 512, so both pinned
@@ -1214,36 +1213,66 @@ function T.move_learning_confirms_replace_or_decline_for_held_recipients()
       end
     end
     Assert.notNil(reserveId, "the production roster carries its benched reserve" .. tag)
-    waitForBattleDecision(rig, "learn_move")
-    local firstPrompt = waitForScreenDecision(rig, "learn_move")
-    Assert.equal(rig.screen:status().mode, "child", "the learning prompt opens its child" .. tag)
-    Assert.isTrue(type(firstPrompt.incomingMove) == "string", "the prompt names its incoming move" .. tag)
-    Assert.isTrue(
-      type(firstPrompt.currentMoves) == "table" and #firstPrompt.currentMoves == 4,
-      "the prompt carries its held move set" .. tag
-    )
     requireChildOwner("held-recipient move learning")
     local seenRecipients = {}
     local learningSubmits = 0
-    for round = 1, 2 do
-      local prompt = nil
-      if round == 1 then
-        prompt = firstPrompt
-      else
-        waitForBattleDecision(rig, "learn_move")
-        prompt = waitForScreenDecision(rig, "learn_move")
-        Assert.isTrue(prompt.requestId ~= firstPrompt.requestId, "the consecutive prompt is genuinely new" .. tag)
+    local detailedSelectDone = false
+    local requestIds = {}
+    -- The fixed scenario asks exactly four questions: forget and
+    -- select for the active recipient, forget and give-up for the
+    -- benched one. The loop breaks once all four seal; the terminal
+    -- narration pump below carries the battle to completion.
+    for _ = 1, 10 do
+      if rig.battle:status().phase == "complete" or learningSubmits >= 4 then
+        break
       end
+      waitForBattleDecision(rig, "learn_move")
+      local prompt = waitForScreenDecision(rig, "learn_move")
+      Assert.isNil(requestIds[prompt.requestId], "every learning prompt is genuinely new" .. tag)
+      requestIds[prompt.requestId] = true
       local recipient = prompt.actors[1].combatant
       Assert.isTrue(recipient == leadId or recipient == reserveId, "the prompt addresses its recipient" .. tag)
       Assert.isNil(prompt.actors[1].activation, "learning answers carry no entry token" .. tag)
       seenRecipients[#seenRecipients + 1] = recipient
       local promptOptions = optionsFor(rig, prompt)
       Assert.equal(promptOptions.actors[1].kind, "learn_move", "learning options mirror the prompt" .. tag)
-      if recipient == leadId then
-        -- Active replace: selecting a row only stages its confirmation,
-        -- resize and rejection return to the list, and confirming emits
-        -- the exact roster-bound choice.
+      local stage = prompt.stage
+      Assert.isTrue(
+        stage == "ask_forget" or stage == "select" or stage == "ask_give_up",
+        "the prompt names its retail stage" .. tag
+      )
+      if stage == "ask_forget" then
+        -- The forget question answers through the shared Yes/No offer:
+        -- Yes opens the move selection while No skips to giving up.
+        Assert.equal(rig.screen:status().mode, "confirm", "the forget question opens the Yes/No offer" .. tag)
+        Assert.equal(
+          rig.screen:view().message,
+          "Make it forget another move?",
+          "the forget question prints its staged line" .. tag
+        )
+        local wantYes = recipient == leadId
+        if wantYes then
+          press(rig, { type = "confirm" })
+        else
+          press(rig, { type = "navigate", direction = "down" })
+          press(rig, { type = "confirm" })
+        end
+        Assert.equal(#rig.submits, learningSubmits + 1, "answering the question seals one reply" .. tag)
+        learningSubmits = learningSubmits + 1
+        local fragmentId = wantYes and "learn:yes" or "learn:no"
+        local fragment = nil
+        for _, choice in ipairs(promptOptions.actors[1].choices) do
+          if choice.id == fragmentId then
+            fragment = choice.choice
+          end
+        end
+        Assert.deepEqual(rig.submits[#rig.submits].choices[1], fragment, "the answer matches its fragment" .. tag)
+      elseif stage == "select" then
+        -- Only the active recipient reaches the selection: walking to
+        -- a held row previews it on the forget page, Back returns to
+        -- the learn page without sealing, and FORGET seals the exact
+        -- roster-bound choice at once.
+        Assert.equal(recipient, leadId, "only the active recipient reaches the selection" .. tag)
         local replaceSlot = 2
         local replaceFragment = nil
         for _, choice in ipairs(promptOptions.actors[1].choices) do
@@ -1253,21 +1282,37 @@ function T.move_learning_confirms_replace_or_decline_for_held_recipients()
           end
         end
         Assert.notNil(replaceFragment, "the projected replace fragment exists" .. tag)
+        -- The first key only activates the cursor; down then walks to slot 2.
         press(rig, { type = "navigate", direction = "down" })
         press(rig, { type = "navigate", direction = "down" })
+        if not detailedSelectDone then
+          -- A resize with no press pending seals nothing and keeps the menu.
+          rig.measurement = measurementFor(rig.layout == "paired" and "compact" or "paired")
+          rig.pump(2)
+          Assert.equal(#rig.submits, learningSubmits, "a resize seals no reply" .. tag)
+          Assert.equal(rig.screen:status().mode, "child", "a resize keeps the child" .. tag)
+          Assert.equal(rig.screen:view().childView.focusId, "learn:2", "the resize keeps the cursor" .. tag)
+          detailedSelectDone = true
+        end
         press(rig, { type = "confirm" })
         Assert.equal(#rig.submits, learningSubmits, "selecting a row seals no reply" .. tag)
-        Assert.equal(rig.screen:status().mode, "child", "selecting a row stays on its confirmation" .. tag)
-        rig.measurement = measurementFor(rig.layout == "paired" and "compact" or "paired")
-        rig.pump(2)
-        Assert.equal(#rig.submits, learningSubmits, "a resize during confirmation seals no reply" .. tag)
-        Assert.equal(rig.screen:status().mode, "child", "a resize during confirmation keeps the child" .. tag)
+        Assert.equal(rig.screen:status().mode, "child", "selecting a row previews, never confirms" .. tag)
+        rig.pump(3)
+        Assert.equal(
+          rig.screen:view().childView.partyPage,
+          "forget_move",
+          "the selection previews on the forget page" .. tag
+        )
         press(rig, { type = "cancel" })
-        Assert.equal(#rig.submits, learningSubmits, "rejecting the confirmation seals no reply" .. tag)
-        Assert.equal(rig.screen:status().mode, "child", "rejecting the confirmation returns to the list" .. tag)
+        rig.pump(3)
+        Assert.equal(#rig.submits, learningSubmits, "Back to the learn page seals no reply" .. tag)
+        Assert.equal(rig.screen:view().childView.partyPage, "learn_move", "Back returns to the learn page" .. tag)
         press(rig, { type = "confirm" })
+        rig.pump(3)
+        Assert.equal(rig.screen:view().childView.partyPage, "forget_move", "reselecting previews again" .. tag)
         press(rig, { type = "confirm" })
-        Assert.equal(#rig.submits, learningSubmits + 1, "confirming the replace seals one reply" .. tag)
+        rig.pump(3)
+        Assert.equal(#rig.submits, learningSubmits + 1, "FORGET seals one reply" .. tag)
         learningSubmits = learningSubmits + 1
         Assert.deepEqual(
           rig.submits[#rig.submits].choices[1],
@@ -1280,35 +1325,27 @@ function T.move_learning_confirms_replace_or_decline_for_held_recipients()
           "the replace binds the roster record without a token" .. tag
         )
       else
-        -- Benched decline: backing out of the list opens the explicit
-        -- stop confirmation instead of declining, and confirming the
-        -- decline action emits the decline fragment.
-        local declineFragment = nil
+        -- The give-up question answers Yes to decline at once.
+        Assert.equal(recipient, reserveId, "only the benched recipient reaches giving up" .. tag)
+        Assert.equal(rig.screen:status().mode, "confirm", "the give-up question opens the Yes/No offer" .. tag)
+        Assert.equal(
+          rig.screen:view().message,
+          "Should this Pokémon give up on learning this new move?",
+          "the give-up question prints its staged line" .. tag
+        )
+        local giveUpFragment = nil
         for _, choice in ipairs(promptOptions.actors[1].choices) do
-          if choice.id == "learn:decline" then
-            Assert.isTrue(choice.enabled, "the prompt stays declinable" .. tag)
-            declineFragment = choice.choice
+          if choice.id == "learn:yes" then
+            giveUpFragment = choice.choice
           end
         end
-        Assert.notNil(declineFragment, "the projected decline fragment exists" .. tag)
-        press(rig, { type = "cancel" })
-        Assert.equal(#rig.submits, learningSubmits, "backing out of the list never auto-declines" .. tag)
-        Assert.equal(rig.screen:status().mode, "child", "backing out asks its stop confirmation" .. tag)
-        press(rig, { type = "cancel" })
-        Assert.equal(#rig.submits, learningSubmits, "rejecting the stop confirmation seals no reply" .. tag)
-        Assert.equal(rig.screen:status().mode, "child", "rejecting the stop confirmation returns to the list" .. tag)
-        press(rig, { type = "navigate", direction = "down" })
-        press(rig, { type = "navigate", direction = "down" })
-        press(rig, { type = "navigate", direction = "down" })
-        press(rig, { type = "navigate", direction = "down" })
         press(rig, { type = "confirm" })
-        press(rig, { type = "confirm" })
-        Assert.equal(#rig.submits, learningSubmits + 1, "confirming the decline seals one reply" .. tag)
+        Assert.equal(#rig.submits, learningSubmits + 1, "giving up seals one reply" .. tag)
         learningSubmits = learningSubmits + 1
         Assert.deepEqual(
           rig.submits[#rig.submits].choices[1],
-          declineFragment,
-          "the decline matches its fragment" .. tag
+          giveUpFragment,
+          "the give-up matches its fragment" .. tag
         )
       end
     end

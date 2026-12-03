@@ -961,21 +961,19 @@ function T.child_footer_wording_matches_across_compact_and_paired_draws()
       title = nil,
     },
     {
+      -- Retail learn/forget pages paint through the wrapper pages
+      -- alone: no invented title, guidance, or occupancy rides either
+      -- modal.
       name = "learn",
       child = {
         kind = "learn",
+        partyPage = "learn_move",
+        focusId = "learn:0",
         incomingMove = "EMBER",
-        focusId = "move:0",
-        rows = {
-          { id = "move:0", label = "TACKLE", detail = "NORMAL", enabled = true },
-          { id = "move:1", label = "GROWL", detail = "NORMAL", enabled = true },
-          { id = "move:2", label = "SPLASH", detail = "NORMAL", enabled = false },
-          { id = "move:3", label = "REST", detail = "PSYCHIC", enabled = true },
-        },
       },
       caption = nil,
       occupancy = nil,
-      title = "Forget a move for EMBER?",
+      title = nil,
     },
     {
       name = "move",
@@ -1003,7 +1001,6 @@ function T.child_footer_wording_matches_across_compact_and_paired_draws()
   }
   local captions = {
     "Select an item.",
-    "Select a move to forget.",
     "Restore which move?",
   }
   for _, case in ipairs(cases) do

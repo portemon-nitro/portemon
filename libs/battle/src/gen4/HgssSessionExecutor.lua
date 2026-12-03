@@ -8466,9 +8466,14 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
     })
     -- The protocol envelope carries only the decision identity; the
     -- learning facts ride the request beside it for the controller.
+    -- The stage selects the prompt: the forget and give-up questions
+    -- answer yes or no, while the selection replaces a held slot or
+    -- cancels back toward giving up.
+    issued.stage = request.stage
     issued.incomingMove = request.incomingMove
-    issued.currentMoves = moves
-    issued.canDecline = true
+    if request.stage == "select" then
+      issued.currentMoves = moves
+    end
     state.status = "waiting"
   end
 
@@ -10300,10 +10305,21 @@ local function checkLearningBinding(state, choice)
   end
   local payload = choice.payload --[[@as table<string, unknown>]]
   local decision = payload.decision
-  if decision ~= "replace" and decision ~= "decline" then
-    return BattleErrors.input("learning replies decide replace or decline", {})
+  local pending = child.frame.pending --[[@as table<string, unknown>]]
+  local stage = type(pending) == "table" and pending.stage or nil
+  if stage ~= "ask_forget" and stage ~= "select" and stage ~= "ask_give_up" then
+    return BattleErrors.input("learning replies answer an open retail prompt", {})
   end
-  if decision == "decline" then
+  if stage == "select" then
+    if decision ~= "replace" and decision ~= "cancel" then
+      return BattleErrors.input("move selections replace a slot or cancel", {})
+    end
+    if decision == "cancel" then
+      return nil
+    end
+  elseif decision ~= "yes" and decision ~= "no" then
+    return BattleErrors.input("yes-no prompts answer yes or no", {})
+  else
     return nil
   end
   local slot = payload.slot
@@ -11352,51 +11368,78 @@ end
 ---@param moveFacts table<string, table<string, unknown>> immutable move facts by move identity
 ---@return table<string, unknown> learning options addressing the held recipient
 local function learningActorOptions(state, request, actor, admitted, battleKind, moveFacts)
-  local held = {}
-  if type(request.currentMoves) == "table" then
-    held = request.currentMoves --[[@as table<integer, table<string, unknown>>]]
-  end
+  local stage = request.stage --[[@as string?]]
+  assert(
+    stage == "ask_forget" or stage == "select" or stage == "ask_give_up",
+    "learning options project their retail stage"
+  )
   local entry = {
     combatant = actor.combatant,
     kind = "learn_move",
+    stage = stage,
     incomingMove = request.incomingMove,
-    currentMoves = copyValue(held),
     choices = {},
   } --[[@as table<string, unknown>]]
   local choices = entry.choices --[[@as table<integer, table<string, unknown>>]]
-  for slot = 0, #held - 1 do
-    local heldEntry = held[slot + 1] --[[@as table<string, unknown>]]
-    local move = type(heldEntry) == "table" and heldEntry.move or nil
-    local facts = type(move) == "string" and moveFacts[move] or nil
-    local choice = {
-      actor = { combatant = actor.combatant },
-      kind = "confirm",
-      payload = { decision = "replace", slot = slot },
-    } --[[@as table<string, unknown>]]
-    local rejected = probeChoice(state, choice, HgssSessionExecutor.LEARN_DECISION_KIND, admitted, battleKind, nil, nil)
-    choices[#choices + 1] = {
-      id = "learn:replace:" .. slot,
-      role = "learn",
-      display = {
-        move = move,
-        name = (type(facts) == "table" and type(facts.name) == "string") and facts.name or move,
-      },
-      enabled = rejected == nil,
-      reason = rejected == nil and nil or refusalReason(rejected),
-      choice = choice,
-    }
+  if stage == "select" then
+    local held = {}
+    if type(request.currentMoves) == "table" then
+      held = request.currentMoves --[[@as table<integer, table<string, unknown>>]]
+    end
+    entry.currentMoves = copyValue(held)
+    for slot = 0, #held - 1 do
+      local heldEntry = held[slot + 1] --[[@as table<string, unknown>]]
+      local move = type(heldEntry) == "table" and heldEntry.move or nil
+      local facts = type(move) == "string" and moveFacts[move] or nil
+      local choice = {
+        actor = { combatant = actor.combatant },
+        kind = "confirm",
+        payload = { decision = "replace", slot = slot },
+      } --[[@as table<string, unknown>]]
+      local rejected =
+        probeChoice(state, choice, HgssSessionExecutor.LEARN_DECISION_KIND, admitted, battleKind, nil, nil)
+      choices[#choices + 1] = {
+        id = "learn:replace:" .. slot,
+        role = "learn",
+        display = {
+          move = move,
+          name = (type(facts) == "table" and type(facts.name) == "string") and facts.name or move,
+        },
+        enabled = rejected == nil,
+        reason = rejected == nil and nil or refusalReason(rejected),
+        choice = choice,
+      }
+    end
+    do
+      local choice = {
+        actor = { combatant = actor.combatant },
+        kind = "confirm",
+        payload = { decision = "cancel" },
+      } --[[@as table<string, unknown>]]
+      local rejected =
+        probeChoice(state, choice, HgssSessionExecutor.LEARN_DECISION_KIND, admitted, battleKind, nil, nil)
+      choices[#choices + 1] = {
+        id = "learn:cancel",
+        role = "learn",
+        display = { decision = "cancel" },
+        enabled = rejected == nil,
+        reason = rejected == nil and nil or refusalReason(rejected),
+        choice = choice,
+      }
+    end
+    return entry
   end
-  do
+  for _, answer in ipairs({ "yes", "no" }) do
     local choice = {
       actor = { combatant = actor.combatant },
       kind = "confirm",
-      payload = { decision = "decline" },
+      payload = { decision = answer },
     } --[[@as table<string, unknown>]]
     local rejected = probeChoice(state, choice, HgssSessionExecutor.LEARN_DECISION_KIND, admitted, battleKind, nil, nil)
     choices[#choices + 1] = {
-      id = "learn:decline",
+      id = "learn:" .. answer,
       role = "learn",
-      display = { decision = "decline" },
+      display = { decision = answer },
       enabled = rejected == nil,
       reason = rejected == nil and nil or refusalReason(rejected),
       choice = choice,

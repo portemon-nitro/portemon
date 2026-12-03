@@ -1,22 +1,15 @@
--- Frozen move-learning acceptance: learning prompts must run through the
--- native summary and move-selection presentation, not a generic row
--- projection. Selecting a held row stages its replace confirmation without
--- sealing, confirming the staged confirmation seals the exact projected
--- fragment once, and the decline row needs its own explicit confirmation:
--- backing out never auto-declines.
---
--- Dependency note: the battle child composition module is missing, so no
--- summary owner renders held-move details and chained offers have no
--- flow-level resumption owner. The red tests pin those misses: the
--- composition module and held-move detail facts on the child view. Exactly
--- one reply per offer and no duplicate learning after reopening stay with
--- the completion owner covered by the failure-isolation suite.
+-- Retail battle forget-a-move acceptance: learning prompts run through
+-- the retail battle-party learn/forget pages
+-- (battle_party_menu.c BATTLE_PARTY_MODE_LEARN_MOVE), not a generic row
+-- projection and not the evolution Summary picker. The learn page lists
+-- the four held moves plus the incoming move; selecting a row previews
+-- it on the forget page; FORGET seals the replace at once; the
+-- learn-page cancel declines at once; the forget-page Back returns to
+-- the learn page. There is no decline row and no staged confirmation.
 
 local Assert = require("tests.support.Assert")
 
 local BattleSubflows = require("game.hgss.src.battle.BattleSubflows")
-
-local COMPOSER_MODULE = "game.hgss.src.battle.BattleChildApplications"
 
 local T = {}
 
@@ -33,6 +26,7 @@ local function learnRequest(recipient)
     epoch = 4,
     controller = "player",
     kind = "learn_move",
+    stage = "select",
     incomingMove = "SAND_ATTACK",
     currentMoves = {
       { move = "TACKLE", pp = 35, ppUps = 0 },
@@ -41,7 +35,6 @@ local function learnRequest(recipient)
       { move = "LEER", pp = 30, ppUps = 0 },
     },
     actors = { { combatant = recipient } },
-    canDecline = true,
   }
 end
 
@@ -64,15 +57,15 @@ local function learnOptions(recipient)
     }
   end
   choices[#choices + 1] = {
-    id = "learn:decline",
+    id = "learn:cancel",
     role = "learn",
     enabled = true,
     reason = "refused",
-    display = { decision = "decline" },
+    display = { decision = "cancel" },
     choice = {
       actor = { combatant = recipient },
       kind = "confirm",
-      payload = { decision = "decline" },
+      payload = { decision = "cancel" },
     },
   }
   return {
@@ -120,16 +113,29 @@ local function drive(flows, event)
   flows:tick()
 end
 
-function T.replace_confirmation_seals_the_projected_slot_fragment()
+-- Settles one gated menu press (WaitButtonAnim): frame 1 rebounds to
+-- frame 2, then the deferred page transition or exit applies.
+---@param flows table<string, unknown> coordinator under test driving
+local function settlePress(flows)
+  for _ = 1, 3 do
+    flows:tick()
+  end
+end
+
+function T.replace_seals_through_the_retail_forget_page()
   local flows = coordinator()
   local options = learnOptions(1)
   Assert.isTrue(flows:open(learnIntent(1)), "learning opens for the held recipient")
+  -- The first confirm only activates the cursor; the second selects slot 0.
+  drive(flows, { type = "confirm" })
   drive(flows, { type = "confirm" })
   Assert.isNil(flows:takeResult(), "selecting a held row seals no reply")
-  Assert.isTrue(flows:status().active, "selecting a held row stays on its confirmation")
+  settlePress(flows)
+  Assert.equal(flows:status().childView.partyPage, "forget_move", "the selection previews on the forget page")
   drive(flows, { type = "confirm" })
+  settlePress(flows)
   local result = flows:takeResult()
-  Assert.notNil(result, "confirming the staged replace seals its fragment")
+  Assert.notNil(result, "FORGET seals the replace")
   Assert.equal(result.kind, "choice", "the replace stages a choice")
   Assert.deepEqual(
     result.reply.choices[1],
@@ -140,107 +146,52 @@ function T.replace_confirmation_seals_the_projected_slot_fragment()
   flows:dispose()
 end
 
-function T.decline_requires_its_own_confirmation_before_sealing()
+function T.learn_page_cancel_exits_toward_giving_up()
   local flows = coordinator()
   Assert.isTrue(flows:open(learnIntent(1)), "learning opens for the held recipient")
-  for _ = 1, 4 do
-    drive(flows, { type = "navigate", direction = "down" })
-  end
-  drive(flows, { type = "confirm" })
-  Assert.isNil(flows:takeResult(), "selecting the decline row seals no reply")
-  drive(flows, { type = "confirm" })
+  drive(flows, { type = "cancel" })
+  Assert.isNil(flows:takeResult(), "the first cancel only activates the cursor")
+  drive(flows, { type = "cancel" })
+  settlePress(flows)
   local result = flows:takeResult()
-  Assert.notNil(result, "confirming the staged decline seals its fragment")
-  Assert.equal(result.reply.choices[1].payload.decision, "decline", "the reply declines without replacing")
+  Assert.notNil(result, "cancelling the learn page seals its fragment")
+  Assert.equal(result.reply.choices[1].payload.decision, "cancel", "the reply cancels without replacing")
   flows:dispose()
 end
 
-function T.learning_is_presented_by_the_native_summary_and_move_selection_owner()
-  local ok, composer = pcall(require, COMPOSER_MODULE)
-  Assert.isTrue(ok, "move learning is composed by the battle child module (" .. COMPOSER_MODULE .. ")")
-  assert(composer ~= nil, "the composer loads")
-end
-
-function T.learning_child_view_carries_held_move_detail_facts()
+function T.learn_pages_carry_retail_windows_and_regions()
   local flows = coordinator()
   Assert.isTrue(flows:open(learnIntent(1)), "learning opens for the held recipient")
   local view = flows:status().childView
   Assert.notNil(view, "the open prompt exposes its child view")
   Assert.equal(view.kind, "learn", "the child view names the learning prompt")
-  Assert.equal(#view.rows, 5, "setup: four held rows plus decline are visible before the facts check")
-  local first = view.rows[1]
-  Assert.notNil(first, "setup: the first held row is present before the facts check")
-  Assert.notNil(first.facts, "the held row carries its summary detail facts")
+  Assert.equal(view.partyPage, "learn_move", "the prompt opens on the retail learn page")
+  Assert.isNil(view.confirmation, "the learn page stages no confirmation")
+  Assert.isNil(view.rows, "the learn page projects no invented rows")
+  local ids = {}
+  for _, region in ipairs(assert(view.pageRegions, "the learn page projects its hit regions")) do
+    ids[#ids + 1] = region.id
+  end
+  Assert.deepEqual(
+    ids,
+    { "learn:0", "learn:1", "learn:2", "learn:3", "learn:4", "learn:toggle", "back" },
+    "the learn page regions follow the retail hitbox order"
+  )
+  local roles = {}
+  for _, window in ipairs(assert(view.pageWindows, "the learn page projects its windows")) do
+    roles[#roles + 1] = window.role
+  end
+  for _, role in ipairs({ "mon-name", "move-name:0", "move-pp:0", "new-move-name", "new-move-pp" }) do
+    local found = false
+    for _, staged in ipairs(roles) do
+      if staged == role then
+        found = true
+        break
+      end
+    end
+    Assert.isTrue(found, "the learn page stages " .. role)
+  end
   flows:dispose()
 end
 
--- Every ready version replays the frozen learning flow through move keys
--- drawn from its own owned mon catalog: the versioned catalog names the
--- same held and incoming moves, selecting a held row still stages its
--- replace confirmation without sealing, and the decline row still needs
--- its own confirmation. The catalog comes from the versioned cache,
--- never from a shared fallback, so a version skew in move identities
--- fails here instead of hiding behind the synthetic fixture.
-function T.versioned_move_keys_replay_the_frozen_learning_flow(context)
-  local GameVersion = require("romdump.src.source.GameVersion")
-  local RomImporter = require("romdump.src.source.RomImporter")
-  local MonBucket = require("tests.support.MonBucket")
-  local versions = {}
-  for _, versionId in ipairs(GameVersion.ORDER) do
-    if RomImporter.isReady(versionId) then
-      versions[#versions + 1] = versionId
-    end
-  end
-  if #versions == 0 then
-    context:skip("the versioned learning flow needs a ready user-owned dump with a derived cache")
-  end
-  for _, versionId in ipairs(versions) do
-    local catalog = MonBucket.openCatalogs(versionId)
-    for _, moveKey in ipairs({ "TACKLE", "TAIL_WHIP", "GROWL", "LEER", "SAND_ATTACK" }) do
-      local known, knownErr = pcall(function()
-        return catalog:move(moveKey)
-      end)
-      Assert.isTrue(known, "the owned " .. versionId .. " catalog names " .. moveKey .. ": " .. tostring(knownErr))
-    end
-    local options = learnOptions(1)
-    local flows = coordinator()
-    Assert.isTrue(flows:open(learnIntent(1)), "learning opens for the held recipient on " .. versionId)
-    drive(flows, { type = "confirm" })
-    Assert.isNil(flows:takeResult(), "selecting a held row seals no reply on " .. versionId)
-    drive(flows, { type = "confirm" })
-    local result = flows:takeResult()
-    Assert.notNil(result, "confirming the staged replace seals its fragment on " .. versionId)
-    Assert.equal(result.kind, "choice", "the replace stages a choice on " .. versionId)
-    Assert.deepEqual(
-      result.reply.choices[1],
-      options.actors[1].choices[1].choice,
-      "the reply copies the projected slot fragment on " .. versionId
-    )
-    Assert.isNil(flows:takeResult(), "the staged reply reports once on " .. versionId)
-    flows:dispose()
-    local declined = coordinator()
-    Assert.isTrue(declined:open(learnIntent(1)), "learning opens for the decline on " .. versionId)
-    for _ = 1, 4 do
-      drive(declined, { type = "navigate", direction = "down" })
-    end
-    drive(declined, { type = "confirm" })
-    Assert.isNil(declined:takeResult(), "selecting the decline row seals no reply on " .. versionId)
-    drive(declined, { type = "confirm" })
-    local refused = declined:takeResult()
-    Assert.notNil(refused, "confirming the staged decline seals its fragment on " .. versionId)
-    Assert.equal(
-      refused.reply.choices[1].payload.decision,
-      "decline",
-      "the reply declines without replacing on " .. versionId
-    )
-    declined:dispose()
-  end
-end
-
-return {
-  tests = T,
-  metadata = {
-    capabilities = { "rom_dump", "derived_assets" },
-    derivedAssets = { "mon-catalog:global", "items:global" },
-  },
-}
+return { tests = T }

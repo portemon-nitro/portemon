@@ -84,10 +84,11 @@ local function findEvent(events, kind)
   return nil
 end
 
--- A full set pauses the battle on its learning prompt: the first step
--- reports the ordered prompt for the new move with the four current moves
--- and stays unfinished, the replacement lands with reset power points,
--- and the battle only completes once the decision is consumed.
+-- A full set walks the retail prompt stages: the first step reports the
+-- forget question with its two narration lines and stays unfinished,
+-- Yes opens the move selection, and the replacement lands with reset
+-- power points through the retail poof/forgot/and/learned beats. The
+-- battle only completes once every staged decision is consumed.
 function T.a_full_set_pauses_on_its_learning_prompt_until_replaced()
   local Progression = progressionOwner("resumable rewards own learning pauses and reload timing")
   Assert.isTrue(type(Progression.start) == "function", "the reward owner starts knockout work")
@@ -101,10 +102,14 @@ function T.a_full_set_pauses_on_its_learning_prompt_until_replaced()
   Assert.isFalse(paused.done, "the battle stays paused while a prompt is outstanding")
   Assert.notNil(paused.request, "the pause carries its learning prompt")
   Assert.equal(paused.request.kind, "learn_move", "the prompt names move learning")
+  Assert.equal(paused.request.stage, "ask_forget", "the full set first asks to forget another move")
   Assert.equal(paused.request.combatant, 1, "the prompt names its recipient")
   Assert.equal(paused.request.incomingMove, "SYNTHESIS", "crossing to level twelve prompts synthesis")
-  Assert.equal(#paused.request.currentMoves, 4, "the prompt carries the four current moves")
-  Assert.isTrue(paused.request.canDecline, "the prompt can be declined")
+  Assert.isNil(paused.request.currentMoves, "the forget question carries no move list")
+  local wants = findEvent(paused.events, "wants_to_learn")
+  Assert.notNil(wants, "the pause narrates the wants-to-learn line")
+  Assert.equal(wants.move, "SYNTHESIS", "the wants line names the incoming move")
+  Assert.notNil(findEvent(paused.events, "cant_learn_more"), "the pause narrates the four-move line")
   local stats = findEvent(paused.events, "stats")
   Assert.notNil(stats, "the pause reports its explicit stat reload")
   Assert.equal(stats.maxHpBefore, 28, "the reload opens from the level-nine maximum")
@@ -122,19 +127,67 @@ function T.a_full_set_pauses_on_its_learning_prompt_until_replaced()
     paused.frame.recipients[1].levelUps[1].statsAfter.maxHp > 0,
     "detached narration facts cannot mutate the resumable reward frame"
   )
+  local selecting =
+    Progression.step(paused.flow, Progression.validateFrame(paused.frame), { combatant = 1, decision = "yes" })
+  Assert.isFalse(selecting.done, "Yes keeps the battle paused on the selection")
+  Assert.equal(selecting.request.stage, "select", "Yes opens the move selection")
+  Assert.equal(#selecting.request.currentMoves, 4, "the selection carries the four current moves")
+  Assert.notNil(findEvent(selecting.events, "which_move"), "Yes narrates the which-move line")
   local decided = Progression.step(
-    paused.flow,
-    Progression.validateFrame(paused.frame),
+    selecting.flow,
+    Progression.validateFrame(selecting.frame),
     { combatant = 1, decision = "replace", slot = 3 }
   )
   Assert.isTrue(decided.done, "the battle resumes once the decision is consumed")
   Assert.isNil(decided.request, "no prompt survives its decision")
+  Assert.notNil(findEvent(decided.events, "poof"), "the replacement narrates the poof beat")
+  local forgot = findEvent(decided.events, "forgot")
+  Assert.notNil(forgot, "the replacement narrates the forgotten move")
+  Assert.equal(forgot.move, "POISONPOWDER", "the forgotten move names the replaced slot")
+  Assert.notNil(findEvent(decided.events, "and_dots"), "the replacement narrates the and beat")
   local moves = decided.flow.mons[1].moves
   Assert.equal(moves[4].move, "SYNTHESIS", "the replacement lands in the named slot")
   Assert.equal(moves[4].pp, 5, "a learned move resets to its base power points")
   Assert.equal(moves[4].ppUps, 0, "a learned move carries no power-point ups")
   Assert.equal(decided.flow.mons[1].experience, 1019, "the award applies exactly once")
   Assert.equal(decided.flow.mons[1].evs.defense, 4, "the effort award applies exactly once")
+end
+
+-- Answering No to the forget question skips the selection and asks
+-- whether to give up: Yes declines and moves on, while No reprints
+-- only the wants-to-learn line and asks again for the same move.
+function T.forget_no_and_give_up_answers_walk_the_retail_loop()
+  local Progression = progressionOwner("learning answers walk the retail loop")
+  local mon = makeMon(11, {})
+  pinProgressionBaseline(mon, 419, 28)
+  local opened = Progression.start(startInput({ entry(mon, 600, { defense = 4 }) }))
+  local paused = Progression.step(opened.flow, Progression.validateFrame(opened.frame), nil)
+  Assert.equal(paused.request.stage, "ask_forget", "the full set asks to forget first")
+  local givingUp =
+    Progression.step(paused.flow, Progression.validateFrame(paused.frame), { combatant = 1, decision = "no" })
+  Assert.isFalse(givingUp.done, "No keeps the battle paused on the give-up question")
+  Assert.equal(givingUp.request.stage, "ask_give_up", "No skips straight to giving up")
+  Assert.isNil(findEvent(givingUp.events, "which_move"), "No never previews the selection")
+  Assert.notNil(findEvent(givingUp.events, "well_then"), "No narrates the well-then line")
+  local retrying =
+    Progression.step(givingUp.flow, Progression.validateFrame(givingUp.frame), { combatant = 1, decision = "no" })
+  Assert.isFalse(retrying.done, "refusing to give up keeps the battle paused")
+  Assert.equal(retrying.request.stage, "ask_forget", "refusing loops back to the forget question")
+  Assert.notNil(findEvent(retrying.events, "wants_to_learn"), "the loop reprints wants-to-learn")
+  Assert.isNil(findEvent(retrying.events, "cant_learn_more"), "the loop does not repeat the four-move line")
+  local selecting =
+    Progression.step(retrying.flow, Progression.validateFrame(retrying.frame), { combatant = 1, decision = "yes" })
+  Assert.equal(selecting.request.stage, "select", "Yes reopens the selection")
+  local declined =
+    Progression.step(selecting.flow, Progression.validateFrame(selecting.frame), { combatant = 1, decision = "cancel" })
+  Assert.equal(declined.request.stage, "ask_give_up", "cancelling the selection asks to give up")
+  local done =
+    Progression.step(declined.flow, Progression.validateFrame(declined.frame), { combatant = 1, decision = "yes" })
+  Assert.isTrue(done.done, "giving up resumes the battle")
+  local declinedEvent = findEvent(done.events, "declined")
+  Assert.notNil(declinedEvent, "giving up reports the did-not-learn line")
+  Assert.equal(declinedEvent.move, "SYNTHESIS", "the did-not-learn line names the incoming move")
+  Assert.equal(done.flow.mons[1].moves[4].move, "POISONPOWDER", "giving up keeps the old set")
 end
 
 function T.traded_experience_reports_each_level_and_stat_snapshot()
@@ -182,18 +235,81 @@ function T.free_slots_fill_declines_stick_and_stale_replies_change_nothing()
   pinProgressionBaseline(mon, 419, 28)
   local pending = Progression.start(startInput({ entry(mon, 600, { defense = 4 }) }))
   local paused = Progression.step(pending.flow, Progression.validateFrame(pending.frame), nil)
+  Assert.equal(paused.request.stage, "ask_forget", "the full set asks to forget first")
+  local givingUp =
+    Progression.step(paused.flow, Progression.validateFrame(paused.frame), { combatant = 1, decision = "no" })
+  Assert.equal(givingUp.request.stage, "ask_give_up", "No asks whether to give up")
   local declined =
-    Progression.step(paused.flow, Progression.validateFrame(paused.frame), { combatant = 1, decision = "decline" })
-  Assert.isTrue(declined.done, "a decline resumes the battle")
-  Assert.equal(declined.flow.mons[1].moves[4].move, "POISONPOWDER", "a decline keeps the old set")
-  local stale = Progression.step(
-    declined.flow,
-    Progression.validateFrame(declined.frame),
-    { combatant = 1, decision = "replace", slot = 3 }
-  )
-  Assert.isTrue(stale.done, "a stale reply after a decline stays finished")
+    Progression.step(givingUp.flow, Progression.validateFrame(givingUp.frame), { combatant = 1, decision = "yes" })
+  Assert.isTrue(declined.done, "giving up resumes the battle")
+  Assert.equal(declined.flow.mons[1].moves[4].move, "POISONPOWDER", "giving up keeps the old set")
+  local stale =
+    Progression.step(declined.flow, Progression.validateFrame(declined.frame), { combatant = 1, decision = "yes" })
+  Assert.isTrue(stale.done, "a stale reply after giving up stays finished")
   Assert.equal(#stale.events, 0, "a stale reply emits nothing new")
   Assert.equal(stale.flow.mons[1].moves[4].move, "POISONPOWDER", "a stale reply changes no move")
+end
+
+-- Cancelling the move selection asks whether to give up, exactly like
+-- answering No to the forget question: the same well-then line precedes
+-- the same give-up prompt for the same pending move.
+function T.select_cancel_asks_whether_to_give_up()
+  local Progression = progressionOwner("selection cancels route through give-up")
+  local mon = makeMon(11, {})
+  pinProgressionBaseline(mon, 419, 28)
+  local opened = Progression.start(startInput({ entry(mon, 600, { defense = 4 }) }))
+  local paused = Progression.step(opened.flow, Progression.validateFrame(opened.frame), nil)
+  local selecting =
+    Progression.step(paused.flow, Progression.validateFrame(paused.frame), { combatant = 1, decision = "yes" })
+  Assert.equal(selecting.request.stage, "select", "Yes opens the move selection")
+  local givingUp =
+    Progression.step(selecting.flow, Progression.validateFrame(selecting.frame), { combatant = 1, decision = "cancel" })
+  Assert.isFalse(givingUp.done, "cancelling the selection stays paused")
+  Assert.equal(givingUp.request.stage, "ask_give_up", "the cancel asks whether to give up")
+  Assert.equal(givingUp.request.incomingMove, "SYNTHESIS", "the give-up prompt names the same move")
+  Assert.notNil(findEvent(givingUp.events, "well_then"), "the cancel narrates the well-then line")
+  Assert.isNil(findEvent(givingUp.events, "declined"), "the cancel declines nothing yet")
+  local done =
+    Progression.step(givingUp.flow, Progression.validateFrame(givingUp.frame), { combatant = 1, decision = "yes" })
+  Assert.isTrue(done.done, "giving up after a cancel resumes the battle")
+  Assert.notNil(findEvent(done.events, "declined"), "the give-up reports did-not-learn")
+  Assert.equal(done.flow.mons[1].moves[4].move, "POISONPOWDER", "the cancelled set is untouched")
+end
+
+-- Replies carry their stage: a replacement aimed at a yes-no prompt
+-- and a yes aimed at the move selection both raise the typed input
+-- error with the prompt still outstanding, while a foreign combatant
+-- holds the continuation silently.
+function T.mismatched_stage_replies_error_while_foreign_recipients_hold()
+  local Progression = progressionOwner("replies bind their prompt stage")
+  local mon = makeMon(11, {})
+  pinProgressionBaseline(mon, 419, 28)
+  local opened = Progression.start(startInput({ entry(mon, 600, { defense = 4 }) }))
+  local paused = Progression.step(opened.flow, Progression.validateFrame(opened.frame), nil)
+  local held = copy(paused.frame)
+  Assert.throws(function()
+    Progression.step(
+      paused.flow,
+      Progression.validateFrame(paused.frame),
+      { combatant = 1, decision = "replace", slot = 0 }
+    )
+  end, "a replacement aimed at the forget question raises the typed input error")
+  Assert.deepEqual(paused.frame, held, "the rejected reply leaves the prompt untouched")
+  local selecting =
+    Progression.step(paused.flow, Progression.validateFrame(paused.frame), { combatant = 1, decision = "yes" })
+  local selectingHeld = copy(selecting.frame)
+  Assert.throws(function()
+    Progression.step(selecting.flow, Progression.validateFrame(selecting.frame), { combatant = 1, decision = "no" })
+  end, "a yes-no answer aimed at the selection raises the typed input error")
+  Assert.deepEqual(selecting.frame, selectingHeld, "the rejected answer leaves the selection untouched")
+  local foreign = Progression.step(
+    selecting.flow,
+    Progression.validateFrame(selecting.frame),
+    { combatant = 2, decision = "replace", slot = 0 }
+  )
+  Assert.isFalse(foreign.done, "a foreign reply holds the continuation")
+  Assert.equal(foreign.request.stage, "select", "the held prompt still awaits its recipient")
+  Assert.equal(#foreign.events, 0, "a foreign reply emits nothing")
 end
 
 -- A frame copied mid-prompt restores the same battle: completing the copy
@@ -211,16 +327,24 @@ function T.a_frame_copied_mid_prompt_restores_without_double_award()
   local restoredFlow = { mons = copy(first.flow.mons), catalog = catalog() }
   local restoredFrame = Progression.validateFrame(copy(first.frame))
   SessionFixture.assertPlainData(restoredFrame, "restored frame")
+  local function answerYes(flow, frame)
+    return Progression.step(flow, Progression.validateFrame(frame), { combatant = 1, decision = "yes" })
+  end
+  local selecting = answerYes(first.flow, first.frame)
+  local reselecting = answerYes(restoredFlow, restoredFrame)
+  Assert.equal(selecting.request.stage, "select", "both branches open the selection")
+  Assert.equal(reselecting.request.stage, "select", "the restored branch opens the selection")
   local reply = { combatant = 1, decision = "replace", slot = 3 }
-  local done = Progression.step(first.flow, Progression.validateFrame(first.frame), reply)
-  local redone = Progression.step(restoredFlow, restoredFrame, copy(reply))
+  local done = Progression.step(selecting.flow, Progression.validateFrame(selecting.frame), reply)
+  local redone = Progression.step(reselecting.flow, Progression.validateFrame(reselecting.frame), copy(reply))
   Assert.isTrue(done.done and redone.done, "both branches complete with the same reply")
   Assert.deepEqual(redone.flow.mons, done.flow.mons, "restore reaches identical mons")
   Assert.equal(done.flow.mons[1].experience, 1019, "restore awards experience exactly once")
   Assert.equal(done.flow.mons[1].evs.defense, 4, "restore awards effort exactly once")
   Assert.deepEqual(redone.events, done.events, "restore replays identical completion events")
   local second = runToPause(51)
-  local secondDone = Progression.step(second.flow, Progression.validateFrame(second.frame), reply)
+  local secondSelecting = answerYes(second.flow, second.frame)
+  local secondDone = Progression.step(secondSelecting.flow, Progression.validateFrame(secondSelecting.frame), reply)
   Assert.deepEqual(secondDone.flow.mons, done.flow.mons, "identical runs never diverge")
 end
 
@@ -702,15 +826,16 @@ function T.benched_share_earners_learn_through_a_roster_scoped_prompt()
   local prompt = findLearnPrompt(suspended)
   Assert.notNil(prompt, "the suspension names the pending learning prompt")
   Assert.equal(prompt.controller, "alpha", "the owning side answers its own learning prompt")
+  Assert.equal(prompt.stage, "ask_forget", "the full set asks to forget another move first")
   local actor = assert(prompt.actors[1], "the prompt addresses its recipient")
   Assert.equal(actor.combatant, 3, "the prompt addresses the benched recipient")
   Assert.isNil(actor.activation, "learning prompts carry no entry token")
   Assert.equal(prompt.incomingMove, "SYNTHESIS", "crossing to level twelve prompts synthesis")
-  Assert.equal(#prompt.currentMoves, 4, "the prompt carries the four current moves")
+  Assert.isNil(prompt.currentMoves, "the forget question carries no move list")
   local gains = expGains(knockoutEvents)
   Assert.deepEqual(gains[3], { 41 }, "the benched share lands once before the prompt")
   local tokened, tokenErr =
-    session:submit(SessionFixture.replyFor(prompt, { learnReply({ combatant = 3, activation = 999 }, "replace", 3) }))
+    session:submit(SessionFixture.replyFor(prompt, { learnReply({ combatant = 3, activation = 999 }, "yes") }))
   Assert.isFalse(tokened, "a tokened learning reply answers nothing")
   Assert.notNil(tokenErr, "rejected learning replies report their input error")
   local snapshot = session:capture()
@@ -722,10 +847,17 @@ function T.benched_share_earners_learn_through_a_roster_scoped_prompt()
   for _, live in ipairs({ session, revived }) do
     local held = assert(findLearnPrompt(live == session and first or second), "the run keeps its prompt")
     local entry = assert(held.actors[1], "the prompt addresses its recipient")
-    local ok, err =
-      live:submit(SessionFixture.replyFor(held, { learnReply({ combatant = entry.combatant }, "replace", 3) }))
+    local ok, err = live:submit(SessionFixture.replyFor(held, { learnReply({ combatant = entry.combatant }, "yes") }))
     Assert.isTrue(ok, "the combatant-only reply is accepted")
     Assert.isNil(err, "accepted replies carry no input error")
+    local selecting = SessionFixture.driveUntilSettled(live)
+    local choice = assert(findLearnPrompt(selecting), "Yes opens the move selection")
+    Assert.equal(choice.stage, "select", "the selection names its stage")
+    Assert.equal(#choice.currentMoves, 4, "the selection carries the four current moves")
+    local chosen, chooseErr =
+      live:submit(SessionFixture.replyFor(choice, { learnReply({ combatant = entry.combatant }, "replace", 3) }))
+    Assert.isTrue(chosen, "the replacement reply is accepted")
+    Assert.isNil(chooseErr, "accepted replacements carry no input error")
   end
   local firstEnded, firstClosing = drainEvents(session)
   local secondEnded, secondClosing = drainEvents(revived)
@@ -742,10 +874,11 @@ function T.benched_share_earners_learn_through_a_roster_scoped_prompt()
   revived:dispose()
 end
 
--- Declining keeps the old set: the benched prompt resolves without
--- touching a move, the battle resumes past the same continuation once,
--- and the shared award still lands exactly once.
-function T.benched_learners_keep_their_set_when_they_decline()
+-- Giving up keeps the old set: answering No to the forget question and
+-- Yes to the give-up question resolves without touching a move, the
+-- battle resumes past the same continuation once, and the shared award
+-- still lands exactly once.
+function T.benched_learners_keep_their_set_when_they_give_up()
   local contracts = SessionFixture.sessionContracts()
   local content = testContent()
   local striker = tackleSeed(1, 11)
@@ -785,19 +918,28 @@ function T.benched_learners_keep_their_set_when_they_decline()
   local suspended, _ = drainEvents(session)
   local prompt = findLearnPrompt(suspended)
   Assert.notNil(prompt, "the suspension names the pending learning prompt")
+  Assert.equal(prompt.stage, "ask_forget", "the full set asks to forget first")
   local actor = assert(prompt.actors[1], "the prompt addresses its recipient")
   Assert.isNil(actor.activation, "benched prompts carry no entry token")
-  local ok, err =
-    session:submit(SessionFixture.replyFor(prompt, { learnReply({ combatant = actor.combatant }, "decline") }))
-  Assert.isTrue(ok, "the decline is accepted")
+  local ok, err = session:submit(SessionFixture.replyFor(prompt, { learnReply({ combatant = actor.combatant }, "no") }))
+  Assert.isTrue(ok, "answering No is accepted")
   Assert.isNil(err, "accepted replies carry no input error")
+  local givingUp, _ = drainEvents(session)
+  Assert.equal(givingUp.status, "waiting", "No suspends on the give-up question")
+  local giveUp = findLearnPrompt(givingUp)
+  Assert.notNil(giveUp, "the suspension names the give-up prompt")
+  Assert.equal(giveUp.stage, "ask_give_up", "No skips straight to giving up")
+  local done, derr =
+    session:submit(SessionFixture.replyFor(giveUp, { learnReply({ combatant = actor.combatant }, "yes") }))
+  Assert.isTrue(done, "giving up is accepted")
+  Assert.isNil(derr, "accepted give-ups carry no input error")
   local ended, closing = drainEvents(session)
-  Assert.equal(ended.status, "ended", "the decline resumes the battle past learning")
+  Assert.equal(ended.status, "ended", "giving up resumes the battle past learning")
   local finished = session:capture()
-  Assert.equal(finished.combatants[3].mon.moves[4].move, "POISONPOWDER", "a decline keeps the old set")
+  Assert.equal(finished.combatants[3].mon.moves[4].move, "POISONPOWDER", "giving up keeps the old set")
   Assert.equal(finished.combatants[3].mon.experience, 1013, "the award applies exactly once")
   Assert.isNil(findLearnPrompt(ended), "no prompt survives its decision")
-  Assert.notNil(findEvent(closing, "declined"), "the decline reports its decision")
+  Assert.notNil(findEvent(closing, "declined"), "the give-up reports did-not-learn")
   session:dispose()
 end
 
@@ -846,9 +988,16 @@ function T.active_learners_answer_without_an_entry_token()
   local actor = assert(prompt.actors[1], "the prompt addresses its recipient")
   Assert.equal(actor.combatant, 1, "the prompt addresses the active recipient")
   Assert.isNil(actor.activation, "active prompts carry no entry token either")
-  local ok, err = session:submit(SessionFixture.replyFor(prompt, { learnReply({ combatant = 1 }, "replace", 3) }))
+  local ok, err = session:submit(SessionFixture.replyFor(prompt, { learnReply({ combatant = 1 }, "yes") }))
   Assert.isTrue(ok, "the combatant-only reply is accepted")
   Assert.isNil(err, "accepted replies carry no input error")
+  local selecting, _ = drainEvents(session)
+  local choice = findLearnPrompt(selecting)
+  Assert.notNil(choice, "Yes opens the move selection")
+  local replaced, replaceErr =
+    session:submit(SessionFixture.replyFor(choice, { learnReply({ combatant = 1 }, "replace", 3) }))
+  Assert.isTrue(replaced, "the replacement reply is accepted")
+  Assert.isNil(replaceErr, "accepted replacements carry no input error")
   local ended, closing = drainEvents(session)
   Assert.equal(ended.status, "ended", "the battle ends once learning resolves")
   local finished = session:capture()

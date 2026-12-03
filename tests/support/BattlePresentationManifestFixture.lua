@@ -1497,6 +1497,27 @@ local function fullManifest()
         end
         return rows
       end
+      -- Retail battle learn/forget touchscreen hitboxes in Handle input
+      -- order (battle_party_menu.c sBattlePartyLearnMoveHitboxes and
+      -- sBattlePartyForgetMoveHitboxes, without the shared cancel rect):
+      -- coordinate taps in screen tests must resolve through true
+      -- geometry instead of the degenerate placeholders above.
+      local function learnBoxes()
+        return {
+          { top = 48, bottom = 95, left = 0, right = 127 },
+          { top = 48, bottom = 95, left = 128, right = 255 },
+          { top = 96, bottom = 143, left = 0, right = 127 },
+          { top = 96, bottom = 143, left = 128, right = 255 },
+          { top = 144, bottom = 191, left = 64, right = 191 },
+          { top = 0, bottom = 39, left = 184, right = 255 },
+        }
+      end
+      local function forgetBoxes()
+        return {
+          { top = 152, bottom = 191, left = 0, right = 207 },
+          { top = 0, bottom = 39, left = 184, right = 255 },
+        }
+      end
       local function cursors(count)
         local rows = {}
         for _ = 1, count do
@@ -1512,6 +1533,28 @@ local function fullManifest()
           }
         end
         return rows
+      end
+      -- Retail battle learn/forget d-pad cursor boxes in page order
+      -- (gBattlePartyPage6CursorBoxes and gBattlePartyPage7CursorBoxes):
+      -- keyboard walks in screen tests must resolve through true
+      -- geometry instead of the degenerate placeholders above.
+      local function learnCursors()
+        return {
+          { left = 8, top = 56, right = 120, bottom = 88, up = 5, down = 2, leftNeighbor = 0, rightNeighbor = 1 },
+          { left = 136, top = 56, right = 248, bottom = 88, up = 5, down = 3, leftNeighbor = 0, rightNeighbor = 1 },
+          { left = 8, top = 104, right = 120, bottom = 136, up = 0, down = 4, leftNeighbor = 2, rightNeighbor = 3 },
+          { left = 136, top = 104, right = 248, bottom = 136, up = 1, down = 6, leftNeighbor = 2, rightNeighbor = 3 },
+          { left = 72, top = 152, right = 184, bottom = 184, up = 2, down = 4, leftNeighbor = 4, rightNeighbor = 6 },
+          { left = 192, top = 8, right = 248, bottom = 24, up = 5, down = 129, leftNeighbor = 0, rightNeighbor = 5 },
+          { left = 224, top = 160, right = 248, bottom = 184, up = 3, down = 6, leftNeighbor = 4, rightNeighbor = 6 },
+        }
+      end
+      local function forgetCursors()
+        return {
+          { left = 8, top = 160, right = 200, bottom = 184, up = 1, down = 0, leftNeighbor = 0, rightNeighbor = 2 },
+          { left = 192, top = 8, right = 248, bottom = 24, up = 1, down = 130, leftNeighbor = 0, rightNeighbor = 1 },
+          { left = 224, top = 160, right = 248, bottom = 184, up = 1, down = 2, leftNeighbor = 0, rightNeighbor = 2 },
+        }
       end
       local function spots(count)
         local rows = {}
@@ -1552,8 +1595,8 @@ local function fullManifest()
           checkMoves = boxes(7),
           moveDetail = boxes(4),
           restorePP = boxes(4),
-          learnMove = boxes(6),
-          forgetMove = boxes(2),
+          learnMove = learnBoxes(),
+          forgetMove = forgetBoxes(),
         },
         buttonRects = rects,
         cursorBoxes = {
@@ -1563,10 +1606,10 @@ local function fullManifest()
           checkMoves = cursors(8),
           moveDetail = cursors(5),
           restorePP = cursors(5),
-          learnMove = cursors(7),
-          forgetMove = cursors(3),
-          learnMoveContest = cursors(7),
-          forgetMoveContest = cursors(3),
+          learnMove = learnCursors(),
+          forgetMove = forgetCursors(),
+          learnMoveContest = learnCursors(),
+          forgetMoveContest = forgetCursors(),
         },
         spritePositions = {
           listIcons = spots(6),
@@ -1895,7 +1938,9 @@ local function fullManifest()
         ["battle/narration/no-stealing"] = messageRecord({ "Don't be a thief!" }),
         ["battle/narration/item-no-effect"] = messageRecord({ "It won’t do any good to use that!" }),
         ["battle/narration/item-could-not-be-used"] = messageRecord({ "Items can’t be used here." }),
-        ["battle/narration/no-running-from-trainer"] = messageRecord({ "No! There’s no running\nfrom a Trainer battle!" }),
+        ["battle/narration/no-running-from-trainer"] = messageRecord({
+          "No! There’s no running\nfrom a Trainer battle!",
+        }),
         ["battle/narration/cant-escape"] = messageRecord({ "Can’t escape!" }),
         ["battle/narration/ability-prevents-escape"] = messageRecord({ false, " prevents\nescape with ", false, "!" }),
         ["battle/narration/wild-ability-prevents-escape"] = messageRecord({
@@ -2035,6 +2080,15 @@ local function fullManifest()
         ["battle/narration/foretold/foe"] = messageRecord({ "The foe’s ", false, " foresaw an attack!" }),
         ["battle/narration/did-not-learn"] = messageRecord({ false, " did not learn ", false, "." }),
         ["battle/narration/learn-move"] = messageRecord({ false, " learned ", false, "!" }),
+        ["battle/narration/wants-to-learn"] = messageRecord({ false, " wants to learn the move ", false, "." }),
+        ["battle/narration/cant-learn-more"] = messageRecord({ false, " can’t learn more than four moves." }),
+        ["battle/learn/prompt/forget-another"] = messageRecord({ "Make it forget another move?" }),
+        ["battle/narration/which-move"] = messageRecord({ "Which move should be forgotten?" }),
+        ["battle/narration/well-then"] = messageRecord({ "Well, then..." }),
+        ["battle/learn/prompt/give-up"] = messageRecord({ "Should this Pokémon give up on learning this new move?" }),
+        ["battle/narration/one-two-poof"] = messageRecord({ "1, 2, and... ... Poof!" }),
+        ["battle/narration/forgot-move"] = messageRecord({ false, " forgot how to use ", false, "." }),
+        ["battle/narration/and-dots"] = messageRecord({ "And..." }),
         ["battle/narration/charged/own"] = messageRecord({ false, " began charging power!" }),
         ["battle/narration/charged/wild"] = messageRecord({ "The wild ", false, " began charging power!" }),
         ["battle/narration/charged/foe"] = messageRecord({ "The foe’s ", false, " began charging power!" }),

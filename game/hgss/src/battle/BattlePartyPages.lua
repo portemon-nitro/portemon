@@ -107,11 +107,61 @@ local PINNED_DETAIL_BOXES = {
   { left = 224, top = 160, right = 248, bottom = 184, up = 4, down = 4, leftNeighbor = 131, rightNeighbor = 4 },
 }
 
+-- Pinned battle learn-move hitboxes in Handle input order (held moves
+-- 0-3, the incoming move, view toggle); cancel rides CANCEL_RECT
+-- (battle_party_menu.c sBattlePartyLearnMoveHitboxes). The toggle never
+-- activates in battle (canToggleView stays 0): the d-pad mask skips it
+-- (0x5F) and touches on it hold the page like the source break.
+local PINNED_LEARN_HITBOXES = {
+  { top = 48, bottom = 95, left = 0, right = 127 },
+  { top = 48, bottom = 95, left = 128, right = 255 },
+  { top = 96, bottom = 143, left = 0, right = 127 },
+  { top = 96, bottom = 143, left = 128, right = 255 },
+  { top = 144, bottom = 191, left = 64, right = 191 },
+  { top = 0, bottom = 39, left = 184, right = 255 },
+}
+
+-- Pinned battle forget-move hitboxes in Handle input order (FORGET,
+-- view toggle); cancel rides CANCEL_RECT and returns to the learn page
+-- (battle_party_menu.c sBattlePartyForgetMoveHitboxes). The toggle
+-- never activates in battle: the d-pad mask skips it (5) and touches
+-- on it hold the page like the source break.
+local PINNED_FORGET_HITBOXES = {
+  { top = 152, bottom = 191, left = 0, right = 207 },
+  { top = 0, bottom = 39, left = 184, right = 255 },
+}
+
+-- Pinned battle learn-move cursor boxes in page order (held moves 0-3,
+-- incoming move, view toggle, cancel), transcribed from
+-- gBattlePartyPage6CursorBoxes. Box 5 (down) = 129 carries the
+-- return-link flag back through the recorded position.
+local PINNED_LEARN_BOXES = {
+  { left = 8, top = 56, right = 120, bottom = 88, up = 5, down = 2, leftNeighbor = 0, rightNeighbor = 1 },
+  { left = 136, top = 56, right = 248, bottom = 88, up = 5, down = 3, leftNeighbor = 0, rightNeighbor = 1 },
+  { left = 8, top = 104, right = 120, bottom = 136, up = 0, down = 4, leftNeighbor = 2, rightNeighbor = 3 },
+  { left = 136, top = 104, right = 248, bottom = 136, up = 1, down = 6, leftNeighbor = 2, rightNeighbor = 3 },
+  { left = 72, top = 152, right = 184, bottom = 184, up = 2, down = 4, leftNeighbor = 4, rightNeighbor = 6 },
+  { left = 192, top = 8, right = 248, bottom = 24, up = 5, down = 129, leftNeighbor = 0, rightNeighbor = 5 },
+  { left = 224, top = 160, right = 248, bottom = 184, up = 3, down = 6, leftNeighbor = 4, rightNeighbor = 6 },
+}
+
+-- Pinned battle forget-move cursor boxes in page order (FORGET, view
+-- toggle, cancel), transcribed from gBattlePartyPage7CursorBoxes.
+-- Box 1 (down) = 130 carries the return-link flag back through the
+-- recorded position.
+local PINNED_FORGET_BOXES = {
+  { left = 8, top = 160, right = 200, bottom = 184, up = 1, down = 0, leftNeighbor = 0, rightNeighbor = 2 },
+  { left = 192, top = 8, right = 248, bottom = 24, up = 1, down = 130, leftNeighbor = 0, rightNeighbor = 1 },
+  { left = 224, top = 160, right = 248, bottom = 184, up = 1, down = 2, leftNeighbor = 0, rightNeighbor = 2 },
+}
+
 local PINNED_HITBOXES = {
   mon_menu = PINNED_MONMENU_HITBOXES,
   summary = PINNED_SUMMARY_HITBOXES,
   moves = PINNED_MOVES_HITBOXES,
   move_detail = PINNED_DETAIL_HITBOXES,
+  learn_move = PINNED_LEARN_HITBOXES,
+  forget_move = PINNED_FORGET_HITBOXES,
 }
 
 local PINNED_BOXES = {
@@ -119,20 +169,30 @@ local PINNED_BOXES = {
   summary = PINNED_SUMMARY_BOXES,
   moves = PINNED_MOVES_BOXES,
   move_detail = PINNED_DETAIL_BOXES,
+  learn_move = PINNED_LEARN_BOXES,
+  forget_move = PINNED_FORGET_BOXES,
 }
 
 -- Stable control identities in decomp Handle input order; cancel is
--- always last, matching the B-button cancelButton per page.
+-- always last, matching the B-button cancelButton per page. The learn
+-- and forget view toggles never activate in battle (canToggleView stays
+-- 0) but keep their stable identities so touches on them resolve
+-- through the same geometry paint uses instead of missing the page.
 local INPUT_IDS = {
   mon_menu = { "switch", "summary", "moves", "back" },
   summary = { "summary:prev", "summary:next", "summary:moves", "back" },
   moves = { "move:0", "move:1", "move:2", "move:3", "moves:prev", "moves:next", "moves:summary", "back" },
   move_detail = { "move:0", "move:1", "move:2", "move:3", "back" },
+  learn_move = { "learn:0", "learn:1", "learn:2", "learn:3", "learn:4", "learn:toggle", "back" },
+  forget_move = { "forget:confirm", "forget:toggle", "back" },
 }
 
 -- B-button input per page (DEFINE_GET_PAGE_INPUT cancelButton:
--- mon-menu 3, summary 3, check-moves 7, move-detail 4).
-local CANCEL_INPUT = { mon_menu = 3, summary = 3, moves = 7, move_detail = 4 }
+-- mon-menu 3, summary 3, check-moves 7, move-detail 4). The battle
+-- learn page cancels with input 6 (selectedMove = MAX) and exits; the
+-- battle forget page cancels with input 2 and returns to the learn
+-- page like HandleForgetMoveInput.
+local CANCEL_INPUT = { mon_menu = 3, summary = 3, moves = 7, move_detail = 4, learn_move = 6, forget_move = 2 }
 
 ---@param value unknown candidate box under validation
 ---@return boolean valid true while the box carries numeric rect edges
@@ -173,6 +233,12 @@ local function hitboxKey(page)
   if page == "move_detail" then
     return "moveDetail"
   end
+  if page == "learn_move" then
+    return "learnMove"
+  end
+  if page == "forget_move" then
+    return "forgetMove"
+  end
   return nil
 end
 
@@ -196,6 +262,12 @@ function BattlePartyPages.pageArtKey(page)
   end
   if page == "move_detail" then
     return "party:page/move-detail"
+  end
+  if page == "learn_move" then
+    return "party:page/learn-move"
+  end
+  if page == "forget_move" then
+    return "party:page/forget-move"
   end
   return nil
 end
@@ -353,6 +425,44 @@ function BattlePartyPages.textLayout(page)
     end
     return layout
   end
+  if page == "learn_move" then
+    -- PrintLearnMovePage: the mon name, the four held move names
+    -- centered with their move-list PP, and the incoming move with its
+    -- base PP (msg 0006 id 73 names the incoming move like PrintMoveName).
+    local layout = {
+      ["mon-name"] = { window = 0, font = "hud", x = 0, y = 0, fg = 15, sh = 14, bg = 0 },
+      ["mon-gender"] = { window = 0, font = "hud", align = "right", y = 0, fg = 7, sh = 8, bg = 0 },
+      ["new-move-name"] = { window = 5, font = "menu", align = "center", y = 7, fg = 7, sh = 8, bg = 9 },
+      ["new-move-pp"] = { window = 5, font = "hud", parts = "move-pp", fg = 15, sh = 14, bg = 0 },
+    }
+    for moveSlot = 0, 3 do
+      layout["move-name:" .. tostring(moveSlot)] =
+        { window = 1 + moveSlot, font = "menu", align = "center", y = 7, fg = 7, sh = 8, bg = 9 }
+      layout["move-pp:" .. tostring(moveSlot)] =
+        { window = 1 + moveSlot, font = "hud", parts = "move-pp", fg = 15, sh = 14, bg = 0 }
+    end
+    return layout
+  end
+  if page == "forget_move" then
+    -- PrintForgetMovePage: the mon name, the selected (or incoming,
+    -- via msg 73) move name, its PP/accuracy/power/description/category
+    -- detail, and the FORGET/CANCEL button label.
+    return {
+      ["mon-name"] = { window = 0, font = "hud", x = 0, y = 0, fg = 15, sh = 14, bg = 0 },
+      ["mon-gender"] = { window = 0, font = "hud", align = "right", y = 0, fg = 7, sh = 8, bg = 0 },
+      ["move-name"] = { window = 1, font = "hud", x = 0, y = 0, fg = 15, sh = 14, bg = 0 },
+      ["pp-label"] = { window = 2, font = "hud", x = 0, y = 0, fg = 15, sh = 14, bg = 0 },
+      ["pp-value"] = { window = 3, font = "hud", parts = "pp", fg = 15, sh = 14, bg = 0 },
+      ["accuracy-label"] = { window = 4, font = "hud", x = 0, y = 0, fg = 15, sh = 14, bg = 0 },
+      ["accuracy-value"] = { window = 6, font = "hud", align = "right", y = 0, fg = 1, sh = 2, bg = 0 },
+      ["power-label"] = { window = 5, font = "hud", x = 0, y = 0, fg = 15, sh = 14, bg = 0 },
+      ["power-value"] = { window = 7, font = "hud", align = "right", y = 0, fg = 1, sh = 2, bg = 0 },
+      ["move-desc"] = { window = 8, font = "hud", x = 0, y = 0, fg = 1, sh = 2, bg = 0 },
+      ["category-label"] = { window = 9, font = "hud", align = "center", y = 0, fg = 15, sh = 14, bg = 0 },
+      ["category-value"] = { window = 10, font = "hud", x = 0, y = 0, fg = 1, sh = 2, bg = 0 },
+      ["button"] = { window = 11, font = "menu", align = "center", y = 5, fg = 7, sh = 8, bg = 9 },
+    }
+  end
   assert(page == "move_detail", "wrapper text names its page")
   return {
     ["mon-name"] = { window = 6, font = "hud", x = 0, y = 0, fg = 15, sh = 14, bg = 0 },
@@ -390,8 +500,13 @@ end
 ---@return integer opening cursor position behind SetPageCursor
 function BattlePartyPages.initialCursor(page, selectedMove)
   -- SetPageCursor seats no position for the summary page (SetBoxes
-  -- resets it to 0) and the selected move for the move pages.
+  -- resets it to 0) and the selected move for the move pages. The
+  -- battle learn and forget pages keep their own cursor memories
+  -- (learnMovePosition/forgetMovePosition), which open at zero.
   if page == "summary" then
+    return 0
+  end
+  if page == "learn_move" or page == "forget_move" then
     return 0
   end
   assert(page == "moves" or page == "move_detail", "wrapper cursors name their page")

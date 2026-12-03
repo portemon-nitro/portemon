@@ -247,6 +247,22 @@ function Progression.start(input)
   return { flow = flow, frame = frame }
 end
 
+-- Retail learn-prompt stages (battle_command.c Task_GetExp): the full
+-- set first asks whether to forget another move, the Yes answer opens
+-- the move selection, and either the selection cancel or a No answer
+-- asks whether to give up on the new move. Giving up declines and moves
+-- on; refusing the give-up reprints the wants-to-learn line for the
+-- same move. Free slots still fill silently without any prompt.
+local STAGE_ASK_FORGET = "ask_forget"
+local STAGE_SELECT = "select"
+local STAGE_ASK_GIVE_UP = "ask_give_up"
+
+---@param stage unknown learning stage under validation
+---@return boolean valid true for the three retail prompt stages
+local function isStage(stage)
+  return stage == STAGE_ASK_FORGET or stage == STAGE_SELECT or stage == STAGE_ASK_GIVE_UP
+end
+
 ---@param opportunity unknown
 ---@param what string
 local function checkOpportunity(opportunity, what)
@@ -315,6 +331,9 @@ function Progression.validateFrame(frame)
     assert(type(frame.pending) == "table", "reward prompts are records")
     assert(isPositiveInt(frame.pending.combatant), "reward prompts name their recipient")
     assert(type(frame.pending.move) == "string" and frame.pending.move ~= "", "reward prompts name a move")
+    if frame.pending.stage ~= nil then
+      assert(isStage(frame.pending.stage), "reward prompts name their retail stage")
+    end
   end
   return frame
 end
@@ -350,42 +369,58 @@ end
 ---@param mon table<string, unknown>
 ---@param combatant integer
 ---@param move string
+---@param stage string retail prompt stage behind the request
 ---@return table<string, unknown>
-local function learningRequest(mon, combatant, move)
-  return {
+local function learningRequest(mon, combatant, move, stage)
+  assert(isStage(stage), "learning prompts name their retail stage")
+  local request = {
     kind = "learn_move",
+    stage = stage,
     combatant = combatant,
     incomingMove = move,
-    currentMoves = slotViews(mon),
-    canDecline = true,
   }
+  if stage == STAGE_SELECT then
+    request.currentMoves = slotViews(mon)
+  end
+  return request
 end
 
---- Validates a matched learning reply, returning the decided action and,
---- for replacements, the validated zero-based slot. Anything else is a
---- typed input error with no state touched.
+--- Validates a matched learning reply against its prompt stage,
+--- returning the decided action and, for replacements, the validated
+--- zero-based slot. Anything else is a typed input error with no state
+--- touched.
 ---@param reply table<string, unknown>
+---@param stage string retail prompt stage behind the pending prompt
 ---@return string, integer?
-local function checkReply(reply)
+local function checkReply(reply, stage)
+  assert(isStage(stage), "learning replies answer a retail stage")
   local decision = reply.decision
-  if decision ~= "replace" and decision ~= "decline" then
-    error(BattleErrors.input("learning replies decide replace or decline", { decision = decision }))
+  if stage == STAGE_SELECT then
+    if decision ~= "replace" and decision ~= "cancel" then
+      error(BattleErrors.input("move selections replace a slot or cancel", { decision = decision }))
+    end
+    assert(type(decision) == "string", "move selections replace a slot or cancel")
+    if decision == "cancel" then
+      return decision, nil
+    end
+    local slot = reply.slot
+    if type(slot) ~= "number" or slot % 1 ~= 0 then
+      error(BattleErrors.input("replacements name a zero-based move slot", { slot = slot }))
+    end
+    assert(type(slot) == "number", "replacement slots validate before use")
+    return decision, slot
   end
-  assert(type(decision) == "string", "learning replies decide replace or decline")
-  if decision == "decline" then
-    return decision, nil
+  if decision ~= "yes" and decision ~= "no" then
+    error(BattleErrors.input("yes-no prompts answer yes or no", { decision = decision, stage = stage }))
   end
-  local slot = reply.slot
-  if type(slot) ~= "number" or slot % 1 ~= 0 then
-    error(BattleErrors.input("replacements name a zero-based move slot", { slot = slot }))
-  end
-  assert(type(slot) == "number", "replacement slots validate before use")
-  return decision, slot
+  assert(type(decision) == "string", "yes-no prompts answer yes or no")
+  return decision, nil
 end
 
 --- Advances reward work: reports each recipient facts once, fills free
---- slots silently, and otherwise pauses on the ordered learning prompt
---- until its decision is consumed. A consumed decision lands exactly
+--- slots silently, and otherwise walks one full-set opportunity through
+--- the retail prompt stages (ask to forget, select, ask to give up)
+--- until its decisions are consumed. A consumed decision lands exactly
 --- once; a missing or mismatched reply holds the same continuation with
 --- no new effects.
 ---@param flow table<string, unknown>
@@ -405,7 +440,12 @@ function Progression.step(flow, frame, reply)
   local index = frame.recipientIndex
   local pending = nil
   if frame.pending ~= nil then
-    pending = { combatant = frame.pending.combatant, move = frame.pending.move }
+    pending = {
+      combatant = frame.pending.combatant,
+      move = frame.pending.move,
+      stage = frame.pending.stage or STAGE_SELECT,
+    }
+    assert(isStage(pending.stage), "reward prompts resume their retail stage")
   end
 
   local function monFor(recipient)
@@ -443,21 +483,44 @@ function Progression.step(flow, frame, reply)
     assert(recipient ~= nil, "an outstanding prompt names a live recipient")
     assert(recipient.combatant == pending.combatant, "an outstanding prompt names its recipient")
     if type(reply) == "table" and reply.combatant == pending.combatant then
-      local decision, slot = checkReply(reply)
+      local decision, slot = checkReply(reply, pending.stage)
       local mon = monFor(recipient)
-      if decision == "replace" then
-        assert(slot ~= nil, "replacements validated their slot")
-        if slot >= #mon.moves then
-          error(BattleErrors.input("replacements name a held zero-based move slot", { slot = slot }))
+      if pending.stage == STAGE_ASK_FORGET then
+        if decision == "yes" then
+          events[#events + 1] = { kind = "which_move", combatant = recipient.combatant }
+          pending.stage = STAGE_SELECT
+        else
+          events[#events + 1] = { kind = "well_then" }
+          pending.stage = STAGE_ASK_GIVE_UP
         end
-        flow.mons[recipient.monIndex] = LevelProgression.replace(mon, slot, pending.move, catalog)
-        events[#events + 1] = { kind = "learn", combatant = recipient.combatant, move = pending.move }
-      else
+      elseif pending.stage == STAGE_SELECT then
+        if decision == "replace" then
+          assert(slot ~= nil, "replacements validated their slot")
+          if slot >= #mon.moves then
+            error(BattleErrors.input("replacements name a held zero-based move slot", { slot = slot }))
+          end
+          local forgotten = mon.moves[slot + 1]
+          assert(type(forgotten) == "table" and type(forgotten.move) == "string", "replacements name a held move slot")
+          flow.mons[recipient.monIndex] = LevelProgression.replace(mon, slot, pending.move, catalog)
+          events[#events + 1] = { kind = "poof" }
+          events[#events + 1] = { kind = "forgot", combatant = recipient.combatant, move = forgotten.move }
+          events[#events + 1] = { kind = "and_dots" }
+          events[#events + 1] = { kind = "learn", combatant = recipient.combatant, move = pending.move }
+          recipient.cursor = recipient.cursor + 1
+          pending = nil
+        else
+          events[#events + 1] = { kind = "well_then" }
+          pending.stage = STAGE_ASK_GIVE_UP
+        end
+      elseif decision == "yes" then
         LevelProgression.decline(mon, pending.move)
         events[#events + 1] = { kind = "declined", combatant = recipient.combatant, move = pending.move }
+        recipient.cursor = recipient.cursor + 1
+        pending = nil
+      else
+        events[#events + 1] = { kind = "wants_to_learn", combatant = recipient.combatant, move = pending.move }
+        pending.stage = STAGE_ASK_FORGET
       end
-      recipient.cursor = recipient.cursor + 1
-      pending = nil
     end
   end
 
@@ -483,14 +546,16 @@ function Progression.step(flow, frame, reply)
         recipient.cursor = recipient.cursor + 1
       else
         local opportunity = recipient.opportunities[recipient.cursor]
-        pending = { combatant = recipient.combatant, move = opportunity.move }
-        request = learningRequest(mon, recipient.combatant, opportunity.move)
+        pending = { combatant = recipient.combatant, move = opportunity.move, stage = STAGE_ASK_FORGET }
+        events[#events + 1] = { kind = "wants_to_learn", combatant = recipient.combatant, move = opportunity.move }
+        events[#events + 1] = { kind = "cant_learn_more", combatant = recipient.combatant }
+        request = learningRequest(mon, recipient.combatant, opportunity.move, STAGE_ASK_FORGET)
         break
       end
     end
   else
     local recipient = recipients[index]
-    request = learningRequest(monFor(recipient), recipient.combatant, pending.move)
+    request = learningRequest(monFor(recipient), recipient.combatant, pending.move, pending.stage)
   end
 
   local done = request == nil

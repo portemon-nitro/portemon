@@ -250,15 +250,11 @@ local function scopeFor(mode, view)
     return "target"
   elseif mode == "narration" then
     return "narration"
-  elseif mode == "child" and type(view) == "table" and type(view.childView) == "table" then
-    local child = view.childView --[[@as table<string, unknown>]]
-    if child.kind == "learn" and type(child.confirmation) == "table" then
-      return "two-option"
-    end
-  elseif mode == "shift" or mode == "use-next" then
-    -- The held Shift offer and the wild replacement offer answer through
-    -- the source two-option identities instead of the command menu, with
-    -- the compact dock adapting those cells to one surface.
+  elseif mode == "shift" or mode == "use-next" or mode == "confirm" then
+    -- The held Shift offer, the wild replacement offer, and the learn
+    -- asking questions answer through the source two-option identities
+    -- instead of the command menu, with the compact dock adapting those
+    -- cells to one surface.
     return "two-option"
   elseif mode == "outcome" and type(view) == "table" and view.completionQuestion == true then
     return "two-option"
@@ -534,11 +530,10 @@ end
 ---@param child table<string, unknown> detached child view under resolution
 ---@return table<string, unknown> canonical child plan content
 local function childContent(child)
-  local twoOption = child.kind == "learn" and type(child.confirmation) == "table"
   local rows = {}
   local source = child.rows --[[@as table<integer, table<string, unknown>>?]]
   local bagRegions = nil
-  if child.kind == "bag" and child.empty ~= true and not twoOption then
+  if child.kind == "bag" and child.empty ~= true then
     bagRegions = {}
     for _, region in
       ipairs(BattleBagPockets.hitRegions(type(child.bagPage) == "string" and child.bagPage or "item_list"))
@@ -546,7 +541,7 @@ local function childContent(child)
       bagRegions[region.id] = region
     end
   end
-  if not twoOption and type(source) == "table" then
+  if type(source) == "table" then
     for index, row in ipairs(source) do
       if index <= 6 then
         local box = row --[[@as table<string, unknown>]]
@@ -567,9 +562,6 @@ local function childContent(child)
     end
   end
   local backRect = { x = 8, y = 152, width = 80, height = 40 }
-  if child.kind == "learn" then
-    backRect = { x = 8, y = 172, width = 240, height = 20 }
-  end
   -- Wrapper pages carry their transcribed hitbox regions for taps;
   -- the roster paints through the native renderer alone.
   local partyPage = type(child.partyPage) == "string" and child.partyPage or nil
@@ -595,12 +587,8 @@ local function childContent(child)
     pageRegions = pageRegions,
     bagPage = type(child.bagPage) == "string" and child.bagPage or nil,
     -- The native roster and the transcribed wrapper regions own their
-    -- cancel paths; the generic modal Back stays with bag/learn/move.
-    hasBack = not twoOption
-      and child.kind ~= "party"
-      and child.kind ~= "target"
-      and (child.cancellable == true or child.kind == "learn"),
-    twoOption = twoOption,
+    -- cancel paths; the generic modal Back stays with bag/move.
+    hasBack = child.kind ~= "party" and child.kind ~= "target" and child.kind ~= "learn" and child.cancellable == true,
     hasPocketNav = false,
     back = backRect,
     pocketPrev = { x = 96, y = 152, width = 76, height = 40 },
@@ -759,6 +747,7 @@ function BattleCompactInterface.contentFor(view)
   if
     mode == "shift"
     or mode == "use-next"
+    or mode == "confirm"
     or (mode == "outcome" and type(view) == "table" and view.completionQuestion == true)
   then
     local content = contentOf(TWO_OPTION_OUTER)
@@ -840,8 +829,7 @@ end
 -- Child hit regions from the same canonical rows the modal paints,
 -- plus the footer Back; battle bag pages resolve through the shared
 -- retail hitbox order so compact taps agree with the decomp geometry
--- exactly like the paired case. A staged learning confirmation maps
--- its two source options.
+-- exactly like the paired case.
 ---@param child table<string, unknown>? canonical child plan content under mapping
 ---@return table<integer, table<string, unknown>>? active hit regions with their scopes
 local function childRegions(child)
@@ -862,17 +850,18 @@ local function childRegions(child)
     end
     return regions
   end
-  if child.twoOption == true then
-    return {
-      { id = "confirm", x = 8, y = 40, width = 240, height = 56, scope = "child" },
-      { id = "back", x = 8, y = 112, width = 240, height = 56, scope = "child" },
-    }
-  end
   -- Wrapper pages resolve through their transcribed hitbox regions
   -- with the shared cancel rect; the roster paints through the native
   -- renderer alone, so without it taps name nothing.
   local page = type(child.partyPage) == "string" and child.partyPage or nil
-  if page == "mon_menu" or page == "summary" or page == "moves" or page == "move_detail" then
+  if
+    page == "mon_menu"
+    or page == "summary"
+    or page == "moves"
+    or page == "move_detail"
+    or page == "learn_move"
+    or page == "forget_move"
+  then
     local regions = {}
     if type(child.pageRegions) == "table" then
       for _, region in ipairs(child.pageRegions) do
@@ -952,7 +941,7 @@ local function regionsFor(content, mode, view)
   if mode == "narration" or mode == "outcome" then
     return { { id = "dialogue", x = 0, y = 0, width = 256, height = 192, scope = mode } }
   end
-  if mode == "shift" or mode == "use-next" then
+  if mode == "shift" or mode == "use-next" or mode == "confirm" then
     -- Pointer taps arm the two adapted answer rows directly: confirm
     -- answers the source top option and back the bottom one through the
     -- same semantic edges as the keypad.
@@ -1043,7 +1032,12 @@ function BattleCompactInterface.mapInput(event, view, plan)
     local childView = view.childView
     local native = type(childView) == "table" and childView.native or nil
     local page = type(childView) == "table" and childView.partyPage or nil
-    local isWrapper = page == "mon_menu" or page == "summary" or page == "moves" or page == "move_detail"
+    local isWrapper = page == "mon_menu"
+      or page == "summary"
+      or page == "moves"
+      or page == "move_detail"
+      or page == "learn_move"
+      or page == "forget_move"
     -- The native roster resolves through the full-surface native tap;
     -- wrapper pages own their transcribed hitbox regions instead, since
     -- the child answers wrapper taps by stable identity, not coordinates.
@@ -1932,63 +1926,11 @@ local function drawCompactHud(resources, view, content)
   end)
 end
 
--- Draws the staged learning confirmation as the source two-option menu
--- with its staged labels centered on the option anchors; a pressed
--- option raises its label two pixels.
----@param resources table<string, unknown> borrowed application collaborators
----@param view table<string, unknown> internal semantic snapshot under drawing
----@param childView table<string, unknown>? detached child view carrying the staged labels
-local function drawTwoOptionModal(resources, view, childView)
-  local text = resources.text --[[@as table<string, unknown>]]
-  local BattleRenderer = require("game.hgss.src.battle.BattleRenderer")
-  local sourceLabels = assert(childView, "the child snapshot carries source text") --[[@as table<string, unknown>]]
-  local labels = assert(sourceLabels.twoOption, "learning confirmation carries staged source labels") --[[@as table<string, unknown>]]
-  local drawText = text.drawTextForRole --[[@as fun(role: string, content: string, x: number, y: number, colors: table<string, integer>?)?]]
-  local measureText = text.measureForRole --[[@as fun(role: string, content: string): table<string, number>?]]
-  local function overlay(pressed)
-    local function drawOption(value, anchorY, colors, optionId)
-      local label = assert(value, "the two-option source label is staged") --[[@as string]]
-      local width = measureText ~= nil and measureText("menu", label).width or text.measure(label).width
-      local y = pressed == optionId and anchorY - 2 or anchorY
-      if drawText ~= nil then
-        drawText("menu", label, 128 - math.floor(width / 2), y, colors)
-      else
-        text.drawText(label, 128 - math.floor(width / 2), y)
-      end
-    end
-    drawOption(labels.top, 67, { foreground = 1, shadow = 2, background = 3 }, "yes")
-    drawOption(labels.bottom, 139, { foreground = 10, shadow = 11, background = 12 }, "cancel")
-  end
-  BattleRenderer.drawTwoOptionPane(resources, view, overlay)
-end
-
 -- Tabular row columns relative to the row origin: the entry name width,
 -- the level or quantity column, and the health or legality column with
 -- its width. Bag rows trade the level column for a wider item name.
 local CHILD_ROW_COLUMNS = { nameWidth = 68, subX = 116, detailX = 156, detailWidth = 80 }
 local CHILD_BAG_ROW_COLUMNS = { nameWidth = 100, subX = 146, detailX = 180, detailWidth = 56 }
-
----@param text table<string, unknown> borrowed text services
----@param box table<string, unknown> canonical learning row under drawing
----@param index integer one-based row number
----@param focused boolean true when the row holds the child focus
-local function drawLearnRow(text, box, index, focused)
-  local x, y =
-    box.x, --[[@as number]]
-    box.y --[[@as number]]
-  local label = tostring(box.label or "")
-  if focused then
-    label = CURSOR .. " " .. label
-  end
-  label = tostring(index) .. ". " .. label
-  if box.enabled ~= true and box.empty ~= true then
-    label = label .. " [X]"
-  end
-  drawLabel(text, fitText(text, label, 128), x + 4, y + 4)
-  if type(box.detail) == "string" and box.detail ~= "" then
-    drawLabel(text, fitText(text, box.detail, 96), x + 136, y + 4)
-  end
-end
 
 ---@param text table<string, unknown> borrowed text services
 ---@param box table<string, unknown> canonical party, target, or bag row under drawing
@@ -2013,41 +1955,21 @@ local function drawTabularRow(text, box, index, focused, columns)
   end
 end
 
----@param childView table<string, unknown> detached child view carrying the staged confirmation
----@return string staged confirmation wording
-local function learnConfirmation(childView)
-  local confirmation = childView.confirmation --[[@as table<string, unknown>]]
-  if confirmation.kind == "stop" then
-    return "Stop learning " .. tostring(childView.incomingMove or "?") .. "?"
-  elseif confirmation.kind == "decline" then
-    return "Do not learn " .. tostring(childView.incomingMove or "?") .. "?"
-  end
-  local rows = childView.rows --[[@as table<integer, table<string, unknown>>?]]
-  local slot = confirmation.slot --[[@as integer?]]
-  local name = "?"
-  if type(rows) == "table" and type(slot) == "number" and type(rows[slot + 1]) == "table" then
-    name = tostring(rows[slot + 1].label or "?")
-  end
-  return "Forget " .. name .. "?"
-end
-
--- The modal footer: the staged learning confirmation wording, Back or
--- the forced-choice notice, bag pocket stepping, and the notice or
--- guidance caption outside learning.
+-- The modal footer: Back or the forced-choice notice, bag pocket
+-- stepping, and the notice or guidance caption. Wrapper children
+-- (party, target, learn) own no modal footer: the native roster and
+-- the retail wrapper pages carry their own chrome.
 ---@param text table<string, unknown> borrowed text services
 ---@param childPlan table<string, unknown> canonical child plan content
 ---@param childView table<string, unknown>? detached child view under drawing
 local function drawChildFooter(text, childPlan, childView)
-  -- Party and target children own no modal footer: the native roster
-  -- and the retail wrapper pages carry their own chrome.
+  -- Wrapper children own no modal footer: the native roster and the
+  -- retail wrapper pages carry their own chrome.
   local kind = type(childPlan) == "table" and childPlan.kind or nil
-  if kind == "party" or kind == "target" then
+  if kind == "party" or kind == "target" or kind == "learn" then
     return
   end
   local view = type(childView) == "table" and childView or nil
-  if view ~= nil and view.kind == "learn" and type(view.confirmation) == "table" then
-    drawLabel(text, fitText(text, learnConfirmation(view), 232), 12, 136)
-  end
   if childPlan.hasBack == true then
     local back = childPlan.back --[[@as table<string, unknown>]]
     drawLabel(text, "BACK", back.x --[[@as number]] + 4, back.y --[[@as number]] + 4)
@@ -2058,7 +1980,7 @@ local function drawChildFooter(text, childPlan, childView)
     drawLabel(text, "<", 100, 156)
     drawLabel(text, ">", 232, 156)
   end
-  if view == nil or view.kind == "learn" then
+  if view == nil then
     return
   end
   local notice = view.notice
@@ -2360,6 +2282,10 @@ local function drawCompactWrapperPage(resources, view, childView)
       button = ({ [0] = 14, [1] = 15, [2] = 16, [3] = 17, [4] = 12, [5] = 13, [6] = 9, [7] = 6 })[tonumber(press.button) or -1]
     elseif page == "move_detail" and tonumber(press.button) == 4 then
       button = 6
+    elseif page == "learn_move" then
+      button = ({ [0] = 23, [1] = 24, [2] = 25, [3] = 26, [4] = 27, [6] = 6 })[tonumber(press.button) or -1]
+    elseif page == "forget_move" then
+      button = ({ [0] = 28, [2] = 6 })[tonumber(press.button) or -1]
     end
     local frame = ({ [1] = 1, [2] = 2, [3] = 0 })[tonumber(press.phase) or 0]
     if button ~= nil and frame ~= nil then
@@ -2526,9 +2452,9 @@ local function drawCompactWrapperPage(resources, view, childView)
 end
 
 -- Draws the open child as a fullscreen 256x192 modal: the title,
--- every projected row with its focus and disabled marks, the staged
--- learning confirmation, and the permitted Back and pocket controls.
--- The battlefield stays hidden behind the modal while open.
+-- every projected row with its focus and disabled marks, and the
+-- permitted Back and pocket controls. The battlefield stays hidden
+-- behind the modal while open.
 ---@param resources table<string, unknown> borrowed application collaborators
 ---@param view table<string, unknown> internal semantic snapshot under drawing
 ---@param content table<string, unknown> canonical compact plan content under drawing
@@ -2546,18 +2472,21 @@ local function drawChildModal(resources, view, content, placement)
     end
     -- Wrapper pages paint through their retail page painter; the
     -- native roster stays hidden behind them.
-    if childView.kind == "party" or childView.kind == "target" then
+    if childView.kind == "party" or childView.kind == "target" or childView.kind == "learn" then
       local page = childView.partyPage --[[@as string?]]
-      if page == "mon_menu" or page == "summary" or page == "moves" or page == "move_detail" then
+      if
+        page == "mon_menu"
+        or page == "summary"
+        or page == "moves"
+        or page == "move_detail"
+        or page == "learn_move"
+        or page == "forget_move"
+      then
         drawCompactWrapperPage(resources, view, childView)
         return
       end
       return
     end
-  end
-  if childPlan.twoOption == true then
-    drawTwoOptionModal(resources, view, childView)
-    return
   end
   fillBox(resources.graphics, background, { x = 0, y = 0, width = 256, height = 192 })
   -- The open battle bag composites its staged retail page behind the
@@ -2615,11 +2544,7 @@ local function drawChildModal(resources, view, content, placement)
   if type(rows) == "table" then
     local columns = childPlan.kind == "bag" and CHILD_BAG_ROW_COLUMNS or CHILD_ROW_COLUMNS
     for index, row in ipairs(rows) do
-      if childPlan.kind == "learn" then
-        drawLearnRow(text, row, index, focusId == row.id)
-      else
-        drawTabularRow(text, row, index, focusId == row.id, columns)
-      end
+      drawTabularRow(text, row, index, focusId == row.id, columns)
     end
   end
   drawChildFooter(text, childPlan, childView)
@@ -2778,6 +2703,7 @@ function BattleCompactInterface.render(resources, view, plan)
     elseif
       mode == "shift"
       or mode == "use-next"
+      or mode == "confirm"
       or (mode == "outcome" and type(view) == "table" and view.completionQuestion == true)
     then
       local function drawTwoOptionSubDock()

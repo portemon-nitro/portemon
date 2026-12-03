@@ -468,6 +468,63 @@ function T.learned_line_carries_the_source_auto_scroll()
   Assert.isTrue(timeline:settled(), "the lesson drains")
 end
 
+-- battle_command.c Task_GetExp forget-a-move beats: wants-to-learn and
+-- cant-learn-more precede the forget question, which-move precedes the
+-- party menu, well-then precedes the give-up question, and
+-- poof/forgot/and precede the learned line. Every printer-suffixed
+-- line holds its hundred-update auto-scroll like the learned line.
+function T.forget_a_move_beats_narrate_the_retail_sequence()
+  local timeline = BattleTimeline.new({ sound = function(_) end, textSpeed = "fastest" })
+  timeline:reset(openingView())
+  local beats = {
+    {
+      kind = "wants_to_learn",
+      payload = { combatant = 1, move = "TACKLE" },
+      text = "LEAD wants to learn the move Tackle.",
+    },
+    { kind = "cant_learn_more", payload = { combatant = 1 }, text = "LEAD can’t learn more than four moves." },
+    { kind = "which_move", payload = { combatant = 1 }, text = "Which move should be forgotten?" },
+    { kind = "well_then", payload = {}, text = "Well, then..." },
+    { kind = "poof", payload = {}, text = "1, 2, and... ... Poof!" },
+    { kind = "forgot", payload = { combatant = 1, move = "TACKLE" }, text = "LEAD forgot how to use Tackle." },
+    { kind = "and_dots", payload = {}, text = "And..." },
+    { kind = "learn", payload = { combatant = 1, move = "TACKLE" }, text = "LEAD learned Tackle!" },
+  }
+  for index, beat in ipairs(beats) do
+    local tag = "beat " .. tostring(index) .. " (" .. beat.kind .. ")"
+    Assert.isTrue(
+      timeline:present(
+        packet(
+          index,
+          { event(beat.kind, { payload = beat.payload, after = { hp = { [1] = 52, [3] = 57 } } }) },
+          openingView()
+        )
+      ),
+      "the beat is accepted: " .. tag
+    )
+    local wording = nil
+    for _ = 1, 200 do
+      advance(timeline)
+      if timeline:message() ~= "" then
+        wording = timeline:message()
+        local frozen = wording
+        advance(timeline)
+        if timeline:message() == frozen then
+          wording = frozen
+          break
+        end
+      end
+    end
+    Assert.equal(wording, beat.text, "the beat reveals its staged line: " .. tag)
+    for _ = 1, 40 do
+      advance(timeline)
+    end
+    Assert.isTrue(timeline:messageActive(), "the beat holds its auto-scroll: " .. tag)
+    drain(timeline, 200)
+    Assert.isTrue(timeline:settled(), "the beat drains: " .. tag)
+  end
+end
+
 -- battle_controller_opponent.c bag menu task: every bag line prints, then
 -- the task counts 30 frames once printing ends (no \r auto-scroll).
 function T.bag_use_line_holds_the_menu_task_beat()
