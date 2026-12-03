@@ -175,14 +175,12 @@ local function verifyVersion(scope, versionId)
     "presentation stays at tick 0 until its first frame can be drawn"
   )
 
-  local imageAcquisitions, quadAcquisitions, cacheReads = 0, 0, 0
-  local namingDrawImages, namingDrawQuads, namingDrawReads = 0, 0, 0
+  local imageAcquisitions, cacheReads = 0, 0
   local graphics = love.graphics
-  local originalNewImage, originalNewQuad = graphics.newImage, graphics.newQuad
+  local originalNewImage = graphics.newImage
   local cacheFs = assert(state.presentationResources.cacheFs, "field presentation owns the cache filesystem")
   local originalRead = cacheFs.read
   local namingRenderer = state.presentationResources:monNamingRenderer()
-  local originalNamingDraw = namingRenderer.draw
   local namingManifest = namingRenderer.naming
   local markerRecords = assert(namingManifest.pokemonGenderMarkers)
   local markerImages = {}
@@ -219,22 +217,14 @@ local function verifyVersion(scope, versionId)
     imageAcquisitions = imageAcquisitions + 1
     return originalNewImage(...)
   end
-  graphics.newQuad = function(...)
-    quadAcquisitions = quadAcquisitions + 1
-    return originalNewQuad(...)
-  end
+  -- Glyph quads stay lazy on first draw as renderer-owned geometry, so draw
+  -- must not acquire images or read generated files: only those two prove
+  -- unprepared field resources.
   cacheFs.read = function(self, ...)
     cacheReads = cacheReads + 1
     return originalRead(self, ...)
   end
   local canvas = scope:own(graphics.newCanvas(width, height))
-  namingRenderer.draw = function(self, ...)
-    local imagesBefore, quadsBefore, readsBefore = imageAcquisitions, quadAcquisitions, cacheReads
-    originalNamingDraw(self, ...)
-    namingDrawImages = namingDrawImages + imageAcquisitions - imagesBefore
-    namingDrawQuads = namingDrawQuads + quadAcquisitions - quadsBefore
-    namingDrawReads = namingDrawReads + cacheReads - readsBefore
-  end
   local function renderNamingFrame(expectedTick, expectedFrameIdx)
     local current = assert(runtime.monNaming:status(), "the retail naming task remains active")
     local presentation = current.snapshot.presentation
@@ -289,10 +279,9 @@ local function verifyVersion(scope, versionId)
       "sequence 50 returns to its first source frame after the loop"
     )
   end, debug.traceback)
-  graphics.newImage, graphics.newQuad = originalNewImage, originalNewQuad
+  graphics.newImage = originalNewImage
   graphics.draw = originalGraphicsDraw
   cacheFs.read = originalRead
-  namingRenderer.draw = originalNamingDraw
   namingRenderer.drawSubject = originalDrawSubject
   if not ok then
     error(err, 0)
@@ -308,9 +297,6 @@ local function verifyVersion(scope, versionId)
   end
   if imageAcquisitions ~= 0 then
     failures[#failures + 1] = "draw created " .. imageAcquisitions .. " images"
-  end
-  if quadAcquisitions ~= 0 then
-    failures[#failures + 1] = "draw created " .. quadAcquisitions .. " quads"
   end
   local failureText = table.concat(failures, "; ")
   Assert.equal(failureText, "", "production naming graphics contract: " .. failureText)

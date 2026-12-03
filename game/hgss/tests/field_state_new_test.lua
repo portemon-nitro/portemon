@@ -233,18 +233,19 @@ function T.prepared_entry_crosses_into_the_runtime_options()
   )
 end
 
-function T.state_constructs_the_field_ui_renderers()
-  local state = bootWithCapturedRuntimeOptions(fieldStateOptions())
-  Assert.notNil(state.presentationResources.signpostRenderer, "the state constructs the signpost renderer")
-  Assert.notNil(state.presentationResources.startMenuRenderer, "the state constructs the start menu renderer")
-  Assert.notNil(state.presentationResources.trainerCardRenderer, "the state constructs the trainer card renderer")
-  state:dispose()
-end
-
-function T.state_composes_explicit_presentation_owners()
+-- The composition: FieldState owns a presentation resource aggregate and an
+-- actor presentation aggregate, and constructs the signpost, Start Menu, and
+-- Trainer Card renderers against the runtime's cache and immutable window
+-- style catalogue, so their GPU resources are owned and released by the state
+-- (never by controllers or the catalogue). One boot proves the whole
+-- aggregate instead of one boot per accessor.
+function T.state_composes_presentation_owners_and_ui_renderers()
   local state = bootWithCapturedRuntimeOptions(fieldStateOptions())
   Assert.notNil(state.presentationResources, "FieldState owns a presentation resource aggregate")
   Assert.notNil(state.actorPresentation, "FieldState owns an actor presentation aggregate")
+  Assert.notNil(state.presentationResources.signpostRenderer, "the state constructs the signpost renderer")
+  Assert.notNil(state.presentationResources.startMenuRenderer, "the state constructs the start menu renderer")
+  Assert.notNil(state.presentationResources.trainerCardRenderer, "the state constructs the trainer card renderer")
   state:dispose()
 end
 
@@ -257,9 +258,10 @@ function T.state_construction_installs_the_terrain_model_factory()
   Assert.isTrue(type(factory) == "function", "presentation construction installs the terrain model factory")
   local ok, err = pcall(factory, "missing-kind")
   Assert.isFalse(ok, "the installed factory resolves through the real terrain renderer")
+  local message = tostring(err)
   Assert.isTrue(
-    tostring(err):find("terrain renderer is missing", 1, true) ~= nil,
-    "the installed factory resolves through the real terrain renderer: " .. tostring(err)
+    message:find("missing-kind", 1, true) ~= nil and message:find("terrain renderer", 1, true) ~= nil,
+    "the installed factory resolves through the real terrain renderer: " .. message
   )
   state:dispose()
 end

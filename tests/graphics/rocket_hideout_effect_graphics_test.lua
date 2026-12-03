@@ -184,7 +184,10 @@ local function stagedImageOwner(scope, cache)
   }).pool
 end
 
-function T.the_trap_models_render_at_their_published_anchor(scope, context)
+-- One ROM compile proves both hideout effects instead of one compile per
+-- effect: the trap models render at their published anchor, then the same
+-- renderer admits and paints the alarm overlay over its source tilemap.
+function T.hideout_effects_render_traps_and_alarm_at_published_geometry(scope, context)
   local versionId, definitions, compiled = compiledEffects(context)
   if versionId == nil then
     return
@@ -237,23 +240,10 @@ function T.the_trap_models_render_at_their_published_anchor(scope, context)
     Assert.isTrue(moved.centroidX > base.centroidX, "a trap anchored two tiles east draws further right")
     trap:dispose()
   end
-end
 
-function T.the_alarm_overlay_paints_its_source_tilemap(scope, context)
-  local versionId, definitions, compiled = compiledEffects(context)
-  if versionId == nil then
-    return
-  end
-  local cache = stageCompiledAssets(versionId, compiled)
-  local imagePool = stagedImageOwner(scope, cache)
-  local pool = scope:own(GpuAssetPool.new(cache, { imageAssets = imagePool }))
-  local renderer = StoryEffectRenderer.new(definitions, pool)
-  scope:own({
-    release = function()
-      renderer:dispose()
-    end,
-  })
-  local canvas = scope:own(love.graphics.newCanvas(256, 192))
+  -- The overlay realizes on first admission, not at field entry: admit it
+  -- before painting, mirroring the hideout effect start.
+  renderer:ensureAlarmOverlay()
 
   local function paint(blend)
     love.graphics.setCanvas(canvas)

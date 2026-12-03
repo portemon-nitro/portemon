@@ -27,23 +27,10 @@ function InputGlyphs.new(section)
   assert(type(section) == "table", "the badge lookup requires its generated section")
   assert(type(section.glyphs) == "table", "the badge section carries its glyph table")
   local glyphs = section.glyphs
-  local requiredSizes = {
-    a = { 16, 16 },
-    b = { 16, 16 },
-    x = { 16, 16 },
-    y = { 16, 16 },
-    psCross = { 16, 16 },
-    psCircle = { 16, 16 },
-    psSquare = { 16, 16 },
-    psTriangle = { 16, 16 },
-  }
-  for key, size in pairs(requiredSizes) do
-    local rect = assert(glyphs[key], "the badge section requires " .. key .. " art")
-    assert(rect.width == size[1] and rect.height == size[2], "the badge section requires native geometry for " .. key)
-  end
-  for _, key in ipairs({ "keyTab", "keyEscape", "keyReturn" }) do
-    assert(type(glyphs[key]) == "table", "the badge section requires " .. key .. " art")
-  end
+  -- Admission never polices artwork geometry: the lookup borrows the
+  -- generated section verbatim and missing art resolves to nothing at
+  -- draw time, so trimmed compiler output and touch-only families stay
+  -- admissible.
   -- The keyboard art must stay truthful to the shared alias authority: a
   -- drifted confirm/cancel/menu alias fails here, never as a wrong hint.
   assert(HgssInputBindings.isActionKey("return"), "the badge lookup needs the confirm alias")

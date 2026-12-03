@@ -218,21 +218,55 @@ local function pumpGame(game, ticks)
   end
 end
 
-function T.tests.fixture_records_carry_independently_owned_bag_state()
-  local versionId = AcceptanceHarness.defaultVersion()
-  local first = seedRecord("save-first", versionId)
-  local second = seedRecord("save-second", versionId)
-  Assert.notNil(first.bag, "each fixture record carries its bag bucket")
-  Assert.notNil(second.bag, "each fixture record carries its bag bucket")
-  Assert.isTrue(first.bag ~= second.bag, "fixture records never share a bag bucket")
-  Assert.isTrue(first.bag.pockets ~= second.bag.pockets, "fixture records never share bag pockets")
-  for _, pocketKey in ipairs(BagSave.POCKET_ORDER) do
-    Assert.isTrue(
-      first.bag.pockets[pocketKey] ~= second.bag.pockets[pocketKey],
-      "fixture records never share a bag pocket array: " .. pocketKey
-    )
+-- Snapshot of the Continue handoff gates for timeout diagnostics: planning
+-- and runtime readiness, the drawn loader frame, and the staged
+-- destination's progress (scene task vs. outdoor physical coverage).
+-- Reads only, never advances, so a stalled handoff reports instead of
+-- hanging silently behind a bare frame count.
+local function describeContinueGates(game)
+  local ok, snapshot = pcall(function()
+    local state = game.state
+  if type(state) ~= "table" or state.kind == nil then
+    return "game is no longer in preparation"
   end
-  Assert.isTrue(first.bag.registered ~= second.bag.registered, "fixture records never share bag registration")
+  local parts = {
+    "phase=" .. tostring(state.phase),
+    "planning=" .. tostring(state.planningReady),
+    "runtime=" .. tostring(state.runtimeReady),
+    "draw=" .. tostring(state.drawObserved),
+    "loader=" .. tostring(state.loader ~= nil),
+    "transferred=" .. tostring(state.transferred),
+  }
+  local entry = state.preparedEntry
+  if entry == nil then
+    parts[#parts + 1] = "entry=missing"
+    return table.concat(parts, " ")
+  end
+  parts[#parts + 1] = "entryReady=" .. tostring(entry._ready)
+  parts[#parts + 1] = "entryFailure=" .. tostring(entry._failure)
+  local coverage = entry._coverageTask
+  if coverage == nil then
+    parts[#parts + 1] = "coverage=none"
+    if entry._task ~= nil then
+      parts[#parts + 1] = "sceneReady=" .. tostring(entry._task:isReady())
+    end
+    return table.concat(parts, " ")
+  end
+  local total = 0
+  if type(coverage._descriptors) == "table" then
+    total = #coverage._descriptors
+  end
+  parts[#parts + 1] = "coverage=" .. tostring(coverage._nextIndex) .. "/" .. tostring(total)
+  local pending = coverage._pending
+  if pending ~= nil then
+    parts[#parts + 1] = "cellPhase=" .. tostring(pending.phase)
+  end
+  return table.concat(parts, " ")
+  end)
+  if not ok then
+    return "gate snapshot unavailable: " .. tostring(snapshot)
+  end
+  return snapshot
 end
 
 function T.tests.continue_loads_early_and_overlaps_geometry_before_transfer()
@@ -282,6 +316,12 @@ function T.tests.continue_loads_early_and_overlaps_geometry_before_transfer()
       return false
     end,
     requestLogicalField = function(_, _)
+      if geometryReady then
+        return true
+      end
+      return false
+    end,
+    ensureLogicalField = function(_, _)
       if geometryReady then
         return true
       end
@@ -362,16 +402,28 @@ function T.tests.continue_loads_early_and_overlaps_geometry_before_transfer()
       geometryReady = true
       runtimeReady = true
       waited = 0
-      while #fieldCalls == 0 and waited < 60 do
+      -- The staged Continue destination transfers its resident scene plus
+      -- the outdoor physical coverage through the single-slot preparation
+      -- worker, so the commit waits on worker-backed staging instead of a
+      -- fixed frame count: the bound only guards a genuinely stalled
+      -- handoff, and the diagnostics name the pending gate on timeout.
+      while #fieldCalls == 0 and waited < 600 do
         game:update(1 / 60)
         game:draw()
         waited = waited + 1
       end
-      Assert.equal(#fieldCalls, 1, "field entry commits once geometry and runtime are both ready")
+      Assert.equal(
+        #fieldCalls,
+        1,
+        "field entry commits once geometry and runtime are both ready (" .. describeContinueGates(game) .. ")"
+      )
       Assert.equal(fieldCalls[1].saveId, saveId, "field receives the early loaded record")
       Assert.equal(game.state, entered, "the committed field becomes the running state")
       Assert.deepEqual(store:listMetadata(), listedBefore, "Continue mutates neither the catalog nor any payload")
-      Assert.equal(loaderBuilds(), 1, "settling never rebuilds the production planning loader")
+      -- Two loaders by design, neither rebuilt: the retained planning
+      -- loader plus the staged entry's owned loader, which the transfer
+      -- moves into the field instead of rebuilding behind a second screen.
+      Assert.equal(loaderBuilds(), 2, "settling builds the staged entry loader once and rebuilds nothing")
     end)
     game:dispose()
     stopCounting()

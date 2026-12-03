@@ -182,6 +182,9 @@ local function drawableState(order, previewStatus, presentable, ui)
   local worldViewport = { x = 0, y = 0, width = 512, height = 384 }
   local resources = {
     drawMart = function() end,
+    closedHudPlan = function()
+      return nil
+    end,
     drawAreaPreview = function(_, preview)
       if preview ~= nil then
         order[#order + 1] = "preview"
@@ -396,7 +399,12 @@ local function visiblePreview()
   return { imageKey = "preview.x", imageAlpha = 1, blackAlpha = 0, timeSlot = 1, stage = "hold" }
 end
 
-function T.the_field_draws_the_preview_above_the_world_below_the_banner_and_cover(scope)
+-- One draw-order test covers the whole preview layering contract instead of
+-- one canvas per case: visible preview above the world, hidden preview
+-- painting nothing, covered preview under the banner and script surfaces,
+-- banner surviving the world gate, and the translucent blend compositing
+-- over the drawn destination.
+function T.field_preview_draw_order_layers_world_preview_banner_and_script_surfaces(scope)
   local order = {}
   render(scope, order, visiblePreview(), true)
   Assert.deepEqual(
@@ -408,29 +416,25 @@ function T.the_field_draws_the_preview_above_the_world_below_the_banner_and_cove
   local hidden = {}
   render(scope, hidden, nil, true)
   Assert.deepEqual(hidden, { "world", "banner", "scriptCover" }, "a hidden preview paints nothing")
-end
 
-function T.a_hidden_preview_keeps_the_banner_and_covered_script_ui_above_it(scope)
-  local order = {}
+  local covered = {}
   render(
     scope,
-    order,
+    covered,
     { imageKey = "preview.x", imageAlpha = 1, blackAlpha = 1, timeSlot = 1, stage = "fade_in" },
     false,
     { dialogue = true, choice = true }
   )
   Assert.deepEqual(
-    order,
+    covered,
     { "preview", "banner", "dialogue", "choice", "scriptCover" },
     "the banner and covered script-owned surfaces paint above the preview while the world stays hidden"
   )
-end
 
-function T.a_hidden_destination_without_a_preview_still_shows_the_banner(scope)
-  local order = {}
-  render(scope, order, nil, false)
+  local gated = {}
+  render(scope, gated, nil, false)
   Assert.deepEqual(
-    order,
+    gated,
     { "banner", "scriptCover" },
     "the banner is never swallowed by the world gate, even with no preview active"
   )
@@ -440,19 +444,17 @@ function T.a_hidden_destination_without_a_preview_still_shows_the_banner(scope)
     banner = false,
   })
   Assert.deepEqual(idle, { "preview", "scriptCover" }, "an ineligible banner paints nothing over the covered preview")
-end
 
-function T.a_presentable_blend_composites_the_preview_over_the_drawn_world(scope)
-  local order = {}
+  local blend = {}
   render(
     scope,
-    order,
+    blend,
     { imageKey = "preview.x", imageAlpha = 0.5, blackAlpha = 0, timeSlot = 1, stage = "blend_out" },
     true,
     { dialogue = true }
   )
   Assert.deepEqual(
-    order,
+    blend,
     { "world", "preview", "banner", "dialogue", "scriptCover" },
     "the translucent reveal composites over the drawn destination, below the banner and script surfaces"
   )

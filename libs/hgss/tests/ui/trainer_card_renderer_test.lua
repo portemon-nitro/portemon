@@ -180,10 +180,10 @@ function T.construction_failure_missing_manifest_is_rejected()
 end
 
 -- A quad failure after the card image was created must release the acquired
--- card image before the constructor rethrows (the 65 glyph quads belong to
--- the caller-owned text renderer and succeed first).
+-- card image before the constructor rethrows. Text glyph quads stay lazy on
+-- first draw, so the card quad is the first quad built during construction.
 function T.quad_failure_releases_the_acquired_card_image()
-  local graphics = renderedGraphics({ failOnQuadCall = 66 })
+  local graphics = renderedGraphics({ failOnQuadCall = 1 })
   local text = withTextRenderer(fixtureCache(), graphics)
   local ok = pcall(function()
     TrainerCardRenderer.new({ cacheFs = fixtureCache(), manifest = MANIFEST, text = text, graphics = graphics })

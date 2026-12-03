@@ -9,8 +9,6 @@ local FieldViewport = require("libs.hgss.src.presentation.FieldViewport")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local WindowConfig = require("game.src.WindowConfig")
 
-local FIELD_BACKDROP_BLACK = { 0, 0, 0 }
-
 local T = {}
 
 -- No choice is ever presented on these draw paths: the shared host stays
@@ -143,6 +141,9 @@ local function drawableState(environment, worldViewport, windowWidth, windowHeig
     spriteItems = {},
     presentationResources = {
       drawMart = function() end,
+      closedHudPlan = function()
+        return nil
+      end,
       renderer = {
         draw = function(_, _, _, _, _, drawViewport)
           local world = drawViewport.worldViewport
@@ -244,37 +245,30 @@ function T.portrait_expanded_viewport_fills_host_without_backdrop_strips(scope)
   Assert.equal(quantize(bottomBlue), 255, "portrait world must reach the bottom host edge")
 end
 
-function T.building_map_paints_host_area_black_while_world_still_renders(scope)
-  local image, world, windowWidth, windowHeight = renderOnCanvas(scope, "building")
-  local outsideX, outsideY = 2, 2
-  Assert.isTrue(
-    outsideX < world.x and outsideY < world.y,
-    "outside sample must be outside worldViewport at " .. windowWidth .. "x" .. windowHeight
-  )
-  local r, g, b = image:getPixel(outsideX, outsideY)
-  Assert.notNil(r, "outside pixel must be readable")
-  Assert.equal(quantize(r), 0, "building host area r must be black")
-  Assert.equal(quantize(g), 0, "building host area g must be black")
-  Assert.equal(quantize(b), 0, "building host area b must be black")
-  local insideX = math.floor(world.x + world.width / 2)
-  local insideY = math.floor(world.y + world.height / 2)
-  local ir, ig, ib = image:getPixel(insideX, insideY)
-  Assert.equal(quantize(ir), 255, "world rendering must still appear inside worldViewport")
-  Assert.equal(quantize(ig), 255, "world rendering must still appear inside worldViewport")
-  Assert.equal(quantize(ib), 255, "world rendering must still appear inside worldViewport")
-end
-
-function T.outdoors_map_paints_host_area_black_while_world_still_renders(scope)
-  local image, world, _, _ = renderOnCanvas(scope, "outdoors")
-  local r, g, b = image:getPixel(2, 2)
-  Assert.notNil(r, "outside pixel must be readable")
-  Assert.equal(quantize(r), FIELD_BACKDROP_BLACK[1], "outdoors host area r must be black")
-  Assert.equal(quantize(g), FIELD_BACKDROP_BLACK[2], "outdoors host area g must be black")
-  Assert.equal(quantize(b), FIELD_BACKDROP_BLACK[3], "outdoors host area b must be black")
-  local insideX = math.floor(world.x + world.width / 2)
-  local insideY = math.floor(world.y + world.height / 2)
-  local ir, _, _ = image:getPixel(insideX, insideY)
-  Assert.equal(quantize(ir), 255, "world rendering must still appear inside worldViewport")
+-- Host pixels outside worldViewport stay black on every field map instead of
+-- falling back to the application background color, while the world still
+-- renders inside. One test loops both environments instead of one boot per
+-- transition environment: the backdrop contract never varies by map.
+function T.maps_paint_host_area_black_while_world_still_renders(scope)
+  for _, environment in ipairs({ "building", "outdoors" }) do
+    local image, world, windowWidth, windowHeight = renderOnCanvas(scope, environment)
+    local outsideX, outsideY = 2, 2
+    Assert.isTrue(
+      outsideX < world.x and outsideY < world.y,
+      environment .. " outside sample must be outside worldViewport at " .. windowWidth .. "x" .. windowHeight
+    )
+    local r, g, b = image:getPixel(outsideX, outsideY)
+    Assert.notNil(r, environment .. " outside pixel must be readable")
+    Assert.equal(quantize(r), 0, environment .. " host area r must be black")
+    Assert.equal(quantize(g), 0, environment .. " host area g must be black")
+    Assert.equal(quantize(b), 0, environment .. " host area b must be black")
+    local insideX = math.floor(world.x + world.width / 2)
+    local insideY = math.floor(world.y + world.height / 2)
+    local ir, ig, ib = image:getPixel(insideX, insideY)
+    Assert.equal(quantize(ir), 255, environment .. " world rendering must still appear inside worldViewport")
+    Assert.equal(quantize(ig), 255, environment .. " world rendering must still appear inside worldViewport")
+    Assert.equal(quantize(ib), 255, environment .. " world rendering must still appear inside worldViewport")
+  end
 end
 
 local suite = GraphicsSmoke.suite(T)

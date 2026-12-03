@@ -59,6 +59,7 @@ end
 local function fakeRuntime(overrides)
   local battleFlags = {}
   local runtime = FieldRuntimeFixture.withApricornDateOwner(setmetatable({
+    fontDef = { glyphs = { [0] = { advance = 8 } }, charmap = CatalogFixture.CHARMAP, lineHeight = 16 },
     battleRuntime = nil,
     _battleLaunch = nil,
     _battleReceipts = {},
@@ -2532,6 +2533,10 @@ local function modalRuntime(topology)
     viewportWidth = 256,
     viewportHeight = 192,
     screenTopology = topology,
+    mapLoader = {
+      world = {},
+      release = function() end,
+    },
     input = modalRecordingInput(),
     displayContext = {
       measure = function(_, width, height)

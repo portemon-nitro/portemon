@@ -649,6 +649,15 @@ function FieldStatePresentationFixture.withPressTracking(state)
   state._shortcutTabPresses = state._shortcutTabPresses or {}
   state._suppressedHudPointers = state._suppressedHudPointers or {}
   state._stalePointerTails = state._stalePointerTails or {}
+  -- Bare presentation doubles in draw-focused suites omit the closed-HUD
+  -- plan; the production draw always resolves one, so conform the fake
+  -- here to keep those suites focused on their own surface.
+  local resources = state.presentationResources
+  if type(resources) == "table" and resources.closedHudPlan == nil then
+    resources.closedHudPlan = function()
+      return nil
+    end
+  end
   return state
 end
 

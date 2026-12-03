@@ -17,6 +17,7 @@ local FieldInput = require("libs.hgss.src.field.FieldInput")
 local FieldViewport = require("libs.hgss.src.presentation.FieldViewport")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local FieldTerrainEffectController = require("libs.hgss.src.world.FieldTerrainEffectController")
+local DisplayContext = require("libs.ui.src.DisplayContext")
 local FieldStatePresentationFixture = require("tests.support.FieldStatePresentationFixture")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
 local SummaryAcceptanceFixture = require("tests.support.SummaryAcceptanceFixture")
@@ -66,9 +67,20 @@ local function boot(withCover)
   -- CPU pair: the fixture worker serves the same upload shape a worker
   -- publishes, and the paired owner accepts the returned lease.
   local assetPreparation, decoded = ScenePreparationFixture.new(cache)
+  local topologyProvider = function(width, height)
+    return ScreenTopology.oneDisplay({
+      id = "main",
+      rect = { x = 0, y = 0, width = width, height = height },
+      touch = false,
+      role = "world",
+    })
+  end
+  local displayContext = DisplayContext.new({ topologyProvider = topologyProvider })
   local originalNew = FieldRuntime.new
   FieldRuntime.new = function(_, _)
     return setmetatable({
+      displayContext = displayContext,
+      presentationDisplay = displayContext:measure(hostWidth, hostHeight),
       cacheFs = cache,
       assetNeeds = AssetNeedsRegistry.new(),
       derivedAssets = FieldStatePresentationFixture.iconHost().derivedAssets,
@@ -202,9 +214,10 @@ local function boot(withCover)
           return { visible = false }
         end,
       },
-      resizePresentation = function(_, width, height)
+      resizePresentation = function(self, width, height)
         viewport.worldViewport = { x = 0, y = 0, width = width, height = height }
         dims.width, dims.height = width, height
+        self.presentationDisplay = displayContext:measure(width, height)
       end,
       dispose = function() end,
       update = function() end,
@@ -246,6 +259,11 @@ local function boot(withCover)
         dialogueHost = {
           yesNoPresentation = function()
             return nil
+          end,
+        },
+        worldState = {
+          isFlagSet = function()
+            return false
           end,
         },
       },
@@ -299,14 +317,7 @@ local function boot(withCover)
   end
   local game = { saveId = "save-00000001", versionId = "heartgold" }
   local options = {
-    topologyProvider = function(width, height)
-      return ScreenTopology.oneDisplay({
-        id = "main",
-        rect = { x = 0, y = 0, width = width, height = height },
-        touch = false,
-        role = "world",
-      })
-    end,
+    topologyProvider = topologyProvider,
   }
   if withCover then
     options.initialFadeIn = true
@@ -498,7 +509,12 @@ function T.resize_mid_reveal_covers_the_resized_surface()
   end
 end
 
-function T.gameplay_presses_are_gated_until_the_reveal_completes()
+-- One covered boot proves the whole input contract instead of one boot per
+-- property: gameplay presses never reach FieldInput under the cover, a
+-- direction held under the cover leaves no edge and nothing held, and after
+-- release, focus loss, and the reveal, no stale edge survives while normal
+-- input routes again.
+function T.covered_entry_gates_input_without_stale_edges()
   local state, probe = boot(true)
   local calls = {}
   local recording = {}
@@ -522,6 +538,9 @@ function T.gameplay_presses_are_gated_until_the_reveal_completes()
       calls[#calls + 1] = { name, ... }
     end
   end
+  -- The gated-input probe replaces the runtime input, but the stale-edge
+  -- contract reads the real FieldInput snapshot, so keep a handle to it.
+  local realInput = probe.input
   state.runtime.input = recording --[[@as FieldInput]]
   local ok, err = pcall(function()
     state:keypressed("down")
@@ -548,16 +567,36 @@ function T.gameplay_presses_are_gated_until_the_reveal_completes()
         "no gameplay press/pointer/axis may reach FieldInput under the cover: " .. call[1]
       )
     end
+    -- While the cover is still active, the real input owner must also keep
+    -- no edge: swap it back in and press before any release completes.
+    state.runtime.input = realInput
+    state:keypressed("down")
+    local covered = realInput:snapshot()
+    Assert.isNil(covered.pressedDirection, "a direction pressed under the cover leaves no edge")
+    Assert.isNil(covered.heldDirection, "a direction pressed under the cover leaves nothing held")
     -- Release and focus-loss paths stay safe while covered.
+    state.runtime.input = recording --[[@as FieldInput]]
     state:keyreleased("down")
     state:keyreleased("m")
     state:gamepadreleased(JOYSTICK, "dpdown")
     state:mousereleased(15, 36, 1)
     state:touchreleased(9, 5, 6)
     state:focus(false)
+    state.runtime.input = realInput
+    state:keyreleased("down")
+    state:focus(false)
     for _ = 1, 7 do
       state:update(SourceTick.DT)
     end
+    local settled = realInput:snapshot()
+    Assert.isNil(settled.pressedDirection, "releasing under the cover leaves no stale edge after the reveal")
+    Assert.isNil(settled.heldDirection, nil)
+    Assert.isFalse(settled.actionDown)
+    state:keypressed("right")
+    local routed = realInput:snapshot()
+    Assert.equal(routed.pressedDirection, "east", "normal input resumes after the reveal")
+    state:keyreleased("right")
+    state.runtime.input = recording --[[@as FieldInput]]
     local afterCalls = #calls
     state:keypressed("down")
     state:keypressed("m")
@@ -565,34 +604,6 @@ function T.gameplay_presses_are_gated_until_the_reveal_completes()
     state:mousepressed(12, 34, 1)
     local gated = #calls - afterCalls
     Assert.isTrue(gated >= 4, "the same inputs route normally once the reveal completes")
-    Assert.equal(probe.input:snapshot().heldDirection, nil)
-  end, debug.traceback)
-  state:dispose()
-  if not ok then
-    error(err, 0)
-  end
-end
-
-function T.no_stale_edge_survives_keys_held_under_the_cover()
-  local state, probe = boot(true)
-  local ok, err = pcall(function()
-    state:keypressed("down")
-    local during = probe.input:snapshot()
-    Assert.isNil(during.pressedDirection, "a direction pressed under the cover leaves no edge")
-    Assert.isNil(during.heldDirection, "a direction pressed under the cover leaves nothing held")
-    state:keyreleased("down")
-    state:focus(false)
-    for _ = 1, 7 do
-      state:update(SourceTick.DT)
-    end
-    local settled = probe.input:snapshot()
-    Assert.isNil(settled.pressedDirection, "releasing under the cover leaves no stale edge after the reveal")
-    Assert.isNil(settled.heldDirection, nil)
-    Assert.isFalse(settled.actionDown)
-    state:keypressed("right")
-    local routed = probe.input:snapshot()
-    Assert.equal(routed.pressedDirection, "east", "normal input resumes after the reveal")
-    state:keyreleased("right")
   end, debug.traceback)
   state:dispose()
   if not ok then

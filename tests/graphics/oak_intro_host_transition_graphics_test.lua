@@ -133,7 +133,12 @@ local function inside(inner, outer)
     and inner.y + inner.height <= outer.y + outer.height
 end
 
-T.wide_host_enters_selection_immediately_with_oak_hidden = function(scope)
+-- One Oak boot proves the whole selection geometry contract instead of one
+-- multi-thousand-tick drive per host size: the wide host enters selection
+-- immediately with Oak hidden and drift-free cards, and the same session
+-- keeps the cards inside the selector region across a tall-host resize,
+-- through the confirm round-trip, and back into selection.
+T.selection_layout_stays_stable_across_hosts_resize_and_confirm = function(scope)
   local state = compose(scope, AcceptanceHarness.defaultVersion(), 1920, 1080)
   local entered = beginGenderSelection(state)
   Assert.equal(entered.phase, "gender_select")
@@ -159,21 +164,15 @@ T.wide_host_enters_selection_immediately_with_oak_hidden = function(scope)
   for gender = 0, 1 do
     Assert.deepEqual(settled.layout.genderButtons[gender].rect, before[gender], "cards must not drift without a slide")
   end
-end
 
-T.resized_tall_host_keeps_selection_geometry_stable = function(scope)
-  local state = compose(scope, AcceptanceHarness.defaultVersion(), 390, 844)
-  local entered = beginGenderSelection(state)
-  Assert.equal(entered.phase, "gender_select")
-  Assert.isNil(entered.layout.subject)
-
-  state:resize(430, 900)
-  local resized = state:view()
-  Assert.equal(resized.phase, "gender_select")
-  local selectorRegion = assert(resized.layout.selectorRegion)
+  state:resize(390, 844)
+  local tall = state:view()
+  Assert.equal(tall.phase, "gender_select")
+  Assert.isNil(tall.layout.subject)
+  local tallRegion = assert(tall.layout.selectorRegion)
   for gender = 0, 1 do
-    local entry = assert(resized.layout.genderButtons[gender])
-    Assert.isTrue(inside(entry.rect, selectorRegion), "resized cards must stay inside the selector region")
+    local entry = assert(tall.layout.genderButtons[gender])
+    Assert.isTrue(inside(entry.rect, tallRegion), "resized cards must stay inside the selector region")
   end
 
   state:keypressed("return")
@@ -200,6 +199,7 @@ local CatalogFixture = require("libs.mons.tests.catalog_fixture")
 local ItemFixture = require("libs.items.tests.item_fixture")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
 local FieldTerrainEffectController = require("libs.hgss.src.world.FieldTerrainEffectController")
+local DisplayContext = require("libs.ui.src.DisplayContext")
 local InactiveMonNaming = require("tests.support.InactiveMonNaming")
 local PokedexDexFixture = require("libs.hgss.tests.mons.pokedex_dex_fixture")
 
@@ -374,9 +374,20 @@ local function bootCoveredField(scope)
     fakeFogTable[index] = 0
   end
   local fakeFog = { enabled = false, color = 0, offset = 0, slope = 0, alpha = 0, table = fakeFogTable }
+  local topologyProvider = function(width, height)
+    return ScreenTopology.oneDisplay({
+      id = "main",
+      rect = { x = 0, y = 0, width = width, height = height },
+      touch = false,
+      role = "world",
+    })
+  end
+  local displayContext = DisplayContext.new({ topologyProvider = topologyProvider })
   local originalNew = FieldRuntime.new
   FieldRuntime.new = function(_, _)
     local runtime = setmetatable({
+      displayContext = displayContext,
+      presentationDisplay = displayContext:measure(hostWidth, hostHeight),
       cacheFs = cache,
       easyChatCatalog = EasyChatCatalog.new(assert(EasyChatCache.loadCatalog(cache))),
       assetNeeds = AssetNeedsRegistry.new(),
@@ -476,7 +487,10 @@ local function bootCoveredField(scope)
           return {}
         end,
       },
-      resizePresentation = function() end,
+      resizePresentation = function(self, width, height)
+        viewport.worldViewport = { x = 0, y = 0, width = width, height = height }
+        self.presentationDisplay = displayContext:measure(width, height)
+      end,
       dispose = function() end,
       update = function() end,
       errorText = nil,
@@ -557,6 +571,11 @@ local function bootCoveredField(scope)
             return nil
           end,
         },
+        worldState = {
+          isFlagSet = function()
+            return false
+          end,
+        },
       },
       signpost = {
         isModal = function()
@@ -599,14 +618,7 @@ local function bootCoveredField(scope)
     return runtime
   end
   local ok, state = pcall(FieldState.new, { saveId = "save-00000001", versionId = "heartgold" }, {
-    topologyProvider = function(width, height)
-      return ScreenTopology.oneDisplay({
-        id = "main",
-        rect = { x = 0, y = 0, width = width, height = height },
-        touch = false,
-        role = "world",
-      })
-    end,
+    topologyProvider = topologyProvider,
     initialFadeIn = true,
   })
   FieldRuntime.new = originalNew

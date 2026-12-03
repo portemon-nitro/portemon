@@ -141,15 +141,16 @@ function T.missing_frame_strip_is_a_typed_error()
   text:release()
 end
 
--- The shared text renderer owns the font atlas and its glyph quads: a quad
--- failure after the atlas was created must release the acquired atlas before
--- the constructor rethrows.
+-- The shared text renderer owns the font atlas and mask atlas: a shader
+-- failure after both atlases were created must release them before the
+-- constructor rethrows. Glyph quads stay lazy on first draw, so quad
+-- failures can no longer occur during construction.
 function T.text_renderer_constructor_failure_releases_the_atlas()
-  local lg = fakeGraphics({ imageSizes = { { 16, 16 }, { 16, 16 } }, failOnQuadCall = 1 })
+  local lg = fakeGraphics({ imageSizes = { { 16, 16 }, { 16, 16 } }, failOnShaderCall = 1 })
   local err = Assert.throws(function()
     FieldTextRenderer.new({ cacheFs = uiCache(), graphics = lg })
   end)
-  Assert.isTrue(tostring(err):find("injected newQuad failure", 1, true) ~= nil, "rethrows the quad failure")
+  Assert.isTrue(tostring(err):find("injected newShader failure", 1, true) ~= nil, "rethrows the shader failure")
   Assert.equal(#lg.images, 2, "the font atlas and mask atlas were created before the failure")
   Assert.equal(lg.images[1].released, true, "the atlas was released")
   Assert.equal(lg.images[2].released, true, "the mask atlas was released")

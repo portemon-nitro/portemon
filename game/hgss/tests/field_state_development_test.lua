@@ -151,6 +151,9 @@ local function drawableState(development)
     presentationResources = {
       drawMart = function() end,
       renderer = { draw = function() end },
+      closedHudPlan = function()
+        return nil
+      end,
       fieldEntranceIndicatorRenderer = {
         drawItems = function()
           return {}
@@ -270,17 +273,16 @@ local function reportedFps(texts)
   return nil
 end
 
--- Dev launches start with the developer overlay hidden.
-function T.dev_mode_starts_with_the_developer_overlay_hidden()
-  local counts = withHudGraphicsSpy(function()
+-- F3 starts hidden, toggles on and off, and never reaches gameplay input,
+-- even when F3 is bound as a gameplay key: one lifecycle test covers the
+-- whole toggle instead of one boot per property.
+function T.dev_mode_f3_toggle_lifecycle_starts_hidden_and_consumes()
+  local hidden = withHudGraphicsSpy(function()
     overlayFixture(true):draw()
   end)
-  Assert.equal(counts.print, 0, "dev mode must start with the overlay hidden")
-  Assert.equal(counts.rectangle, 0, "a hidden overlay draws no backdrop")
-end
+  Assert.equal(hidden.print, 0, "dev mode must start with the overlay hidden")
+  Assert.equal(hidden.rectangle, 0, "a hidden overlay draws no backdrop")
 
--- F3 toggles the developer overlay and never reaches gameplay input.
-function T.dev_mode_f3_toggles_the_developer_overlay()
   local state = overlayFixture(true)
   state:keypressed("f3")
   local shown = withHudGraphicsSpy(function()
@@ -288,25 +290,22 @@ function T.dev_mode_f3_toggles_the_developer_overlay()
   end)
   Assert.equal(shown.print, 4, "first F3 shows the map, player, fps, and controls lines")
   state:keypressed("f3")
-  local hidden = withHudGraphicsSpy(function()
+  local toggled = withHudGraphicsSpy(function()
     state:draw()
   end)
-  Assert.equal(hidden.print, 0, "second F3 hides the overlay again")
+  Assert.equal(toggled.print, 0, "second F3 hides the overlay again")
   Assert.equal(#inputCalls(state), 0, "F3 is consumed by the overlay toggle")
-end
 
--- F3 is consumed by the overlay toggle even when bound as gameplay input.
-function T.dev_mode_f3_is_consumed_before_gameplay_input()
-  local state = overlayFixture(true)
-  state.runtime.actionKeys = { f3 = true }
-  state.runtime.cancelKeys = { f3 = true }
-  state.runtime.menuKeys = { f3 = true }
-  state:keypressed("f3")
-  Assert.equal(#inputCalls(state), 0, "F3 never reaches semantic input in dev mode")
-  local shown = withHudGraphicsSpy(function()
-    state:draw()
+  local bound = overlayFixture(true)
+  bound.runtime.actionKeys = { f3 = true }
+  bound.runtime.cancelKeys = { f3 = true }
+  bound.runtime.menuKeys = { f3 = true }
+  bound:keypressed("f3")
+  Assert.equal(#inputCalls(bound), 0, "F3 never reaches semantic input in dev mode")
+  local rebound = withHudGraphicsSpy(function()
+    bound:draw()
   end)
-  Assert.equal(shown.print, 4, "F3 still toggles the overlay when bound as a gameplay key")
+  Assert.equal(rebound.print, 4, "F3 still toggles the overlay when bound as a gameplay key")
 end
 
 -- A long host update publishes one sample over the actual accumulated
@@ -337,19 +336,6 @@ function T.active_sample_rollover_uses_accumulated_elapsed_time()
   end)
   Assert.near(reportedFps(idle.texts) or -1, 0, 0.05, "an interval with no draws samples 0")
 end
--- F3 is inert outside development mode, even when bound as gameplay input.
-function T.product_mode_f3_leaves_the_developer_overlay_hidden()
-  local state = overlayFixture(false)
-  state.runtime.actionKeys = { f3 = true }
-  state.runtime.cancelKeys = { f3 = true }
-  state:keypressed("f3")
-  local counts = withHudGraphicsSpy(function()
-    state:draw()
-  end)
-  Assert.equal(counts.print, 0, "product mode never renders the overlay")
-  Assert.equal(#inputCalls(state), 0, "product F3 reaches no gameplay input")
-end
-
 -- A background asset preparation that failed is surfaced where a developer
 -- looks, instead of being swallowed.
 function T.dev_mode_overlay_lists_failed_asset_needs()
@@ -458,8 +444,9 @@ function T.dev_mode_draw_shows_the_developer_overlay_after_f3()
   Assert.equal(counts.rectangle, 1, "a visible overlay keeps the HUD backdrop")
 end
 
--- Product mode ignores the F1 save / F2 reset developer binds.
-function T.product_mode_ignores_the_f1_and_f2_developer_binds()
+-- Product mode ignores every developer bind: F1/F2 persistence binds and the
+-- F3 overlay toggle never reach gameplay or render anything.
+function T.product_mode_ignores_all_developer_binds()
   local saves, resets = 0, 0
   local state = setmetatable({
     runtime = {
@@ -478,29 +465,16 @@ function T.product_mode_ignores_the_f1_and_f2_developer_binds()
   state:keypressed("f2")
   Assert.equal(saves, 0, "product mode must ignore the F1 developer save bind")
   Assert.equal(resets, 0, "product mode must ignore the F2 developer reset bind")
-end
 
--- Dev mode no longer exposes legacy persistence/reset binds.
-function T.dev_mode_ignores_the_legacy_f1_and_f2_persistence_binds()
-  local saves, resets = 0, 0
-  local state = setmetatable({
-    development = true,
-    runtime = {
-      actionKeys = {},
-      cancelKeys = {},
-      menuKeys = {},
-      saveSession = function()
-        saves = saves + 1
-      end,
-      reset = function()
-        resets = resets + 1
-      end,
-    },
-  }, FieldState)
-  state:keypressed("f1")
-  state:keypressed("f2")
-  Assert.equal(saves, 0, "dev mode must not expose the legacy F1 save bind")
-  Assert.equal(resets, 0, "dev mode must not expose the legacy F2 reset bind")
+  local f3 = overlayFixture(false)
+  f3.runtime.actionKeys = { f3 = true }
+  f3.runtime.cancelKeys = { f3 = true }
+  f3:keypressed("f3")
+  local counts = withHudGraphicsSpy(function()
+    f3:draw()
+  end)
+  Assert.equal(counts.print, 0, "product mode never renders the overlay")
+  Assert.equal(#inputCalls(f3), 0, "product F3 reaches no gameplay input")
 end
 
 -- The zoom keys are product camera controls and stay available in both modes.

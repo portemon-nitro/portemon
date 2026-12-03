@@ -177,6 +177,9 @@ local function drawableState(order, bannerStatus)
   local resources
   resources = {
     drawMart = function() end,
+    closedHudPlan = function()
+      return nil
+    end,
     drawMapNameBanner = function(_, banner, bounds)
       resources.bannerBounds = bounds
       if banner ~= nil and banner:status() ~= nil then

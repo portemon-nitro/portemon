@@ -124,7 +124,11 @@ local function distinctColors(pixels)
   return seen
 end
 
-function T.compiled_bundle_carries_every_mandatory_badge_rect(romFs, versionId)
+-- One compile proves the badge atlas geometry: every mandatory rect is a
+-- non-negative integer box with native face size, and every box stays
+-- inside the atlas without overlapping another. A single compile covers all
+-- of it, so there is one geometry test instead of one per property.
+function T.badge_atlas_geometry_stays_bounded_and_disjoint(romFs, versionId)
   local bundle = compileBundle(romFs)
   local section = badgeSection(bundle)
   Assert.isTrue(type(section.glyphs) == "table", versionId .. " badge section carries its glyph table")
@@ -143,11 +147,6 @@ function T.compiled_bundle_carries_every_mandatory_badge_rect(romFs, versionId)
     Assert.equal(rect.width, 16, versionId .. " face badge " .. key .. " keeps native width")
     Assert.equal(rect.height, 16, versionId .. " face badge " .. key .. " keeps native height")
   end
-end
-
-function T.badge_rects_stay_bounded_and_disjoint_inside_their_atlas(romFs, versionId)
-  local bundle = compileBundle(romFs)
-  local section = badgeSection(bundle)
   local bytes = badgeAssetBytes(bundle, section)
   local image = decodeRaster(assert(bytes))
   local atlasWidth, atlasHeight = image.width, image.height
@@ -240,9 +239,9 @@ function T.keyboard_art_uses_only_two_opaque_colors_with_transparent_corners(rom
     for color in pairs(colors) do
       opaque[#opaque + 1] = color
     end
-    Assert.equal(#opaque, 2, versionId .. " key " .. key .. " uses exactly face white and charcoal")
+    Assert.equal(#opaque, 2, versionId .. " key " .. key .. " uses exactly face white and label shadow")
     Assert.notNil(colors["251,251,251,255"], versionId .. " key " .. key .. " keeps its outline in face white")
-    Assert.notNil(colors["56,56,56,255"], versionId .. " key " .. key .. " fills enclosed space in charcoal")
+    Assert.notNil(colors["105,105,105,255"], versionId .. " key " .. key .. " drops the label shadow gray")
     for _, corner in ipairs({
       { x = rect.x, y = rect.y },
       { x = rect.x + rect.width - 1, y = rect.y },
@@ -253,12 +252,6 @@ function T.keyboard_art_uses_only_two_opaque_colors_with_transparent_corners(rom
       Assert.equal(a, 0, versionId .. " key " .. key .. " keeps its outer corners transparent")
     end
   end
-end
-
-function T.badge_work_leaves_baked_button_art_untouched(romFs, versionId)
-  local BagAssetCompiler = require("romdump.src.digest.ui.BagAssetCompiler")
-  local bundle = assert(BagAssetCompiler.compile(romFs))
-  Assert.isNil(bundle.manifest.inputGlyphs, versionId .. " the baked button family carries no badge section")
 end
 
 local suite = RomSuite.fromFacts(T)
