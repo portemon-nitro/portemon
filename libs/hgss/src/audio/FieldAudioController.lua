@@ -940,16 +940,19 @@ end
 -- Script facade delegation to GameSound
 
 ---@param idOrSymbol integer|string effect sequence reference under staging
+---@param initialVolume integer? source-domain starting level in 0..128
+---@param tempoRatio integer? sequence tempo ratio, defaulting to single rate
 ---@return boolean started true once the effect voice starts
-function FieldAudioController:play(idOrSymbol)
-  return self._sound:play(idOrSymbol)
+function FieldAudioController:play(idOrSymbol, initialVolume, tempoRatio)
+  return self._sound:play(idOrSymbol, initialVolume, tempoRatio)
 end
 
 ---@param idOrSymbol integer|string effect sequence reference under staging
 ---@param pan integer signed NNS track-pan offset
+---@param tempoRatio integer? sequence tempo ratio, defaulting to single rate
 ---@return boolean started true when the effect voice starts
-function FieldAudioController:playPanned(idOrSymbol, pan)
-  return self._sound:playPanned(idOrSymbol, pan)
+function FieldAudioController:playPanned(idOrSymbol, pan, tempoRatio)
+  return self._sound:playPanned(idOrSymbol, pan, tempoRatio)
 end
 
 ---@param idOrSymbol integer|string effect sequence reference under release
@@ -991,9 +994,10 @@ function FieldAudioController:currentMapId()
 end
 
 ---@param idOrSymbol integer|string fanfare sequence reference under staging
+---@param tempoRatio integer? sequence tempo ratio, defaulting to single rate
 ---@return boolean started true once the fanfare voice starts
-function FieldAudioController:playFanfare(idOrSymbol)
-  return self._sound:playFanfare(idOrSymbol)
+function FieldAudioController:playFanfare(idOrSymbol, tempoRatio)
+  return self._sound:playFanfare(idOrSymbol, tempoRatio)
 end
 
 function FieldAudioController:isFanfarePlaying()

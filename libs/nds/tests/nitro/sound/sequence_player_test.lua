@@ -4683,4 +4683,97 @@ function T.typed_pointer_render_matches_table_render_across_interval_boundaries(
   end
 end
 
+-- Battle speedup voices sequence effects at double and quadruple tempo
+-- ratios: the ratio multiplies the authored tempo (sequence ticks arrive
+-- faster in wall-clock time) while note keys -- the transposed MIDI key
+-- selecting the bank leaf -- never shift.
+local function twoNoteProgram()
+  return {
+    { op = "note", key = 60, velocity = 127, duration = 1 },
+    { op = "wait", duration = 8 },
+    { op = "note", key = 60, velocity = 127, duration = 1 },
+    { op = "end" },
+  }
+end
+
+---@param tempoRatio integer? explicit startup ratio, nil for the default
+local function playRatioWithLog(tempoRatio, provider, player)
+  local handle = player:createHandle()
+  player:play(handle, provider:sequence(0), provider:bank(12), tempoRatio)
+  return handle
+end
+
+function T.tempo_ratio_defaults_to_single_rate_and_accelerates_ticks()
+  local function secondNoteAt(totalFrames, tempoRatio)
+    local mixer = stubMixer()
+    local player, provider = engine({ [0] = seq(twoNoteProgram()) }, { mixer = mixer })
+    playRatioWithLog(tempoRatio, provider, player)
+    player:render(totalFrames)
+    return #mixer.log.noteOns, mixer.log.noteOns
+  end
+  -- After 2500 frames (10 sound intervals) the doubled ratio already
+  -- voiced both notes while single rate is still inside its 8-tick wait.
+  local defaultOns = secondNoteAt(2500, nil)
+  Assert.equal(defaultOns, 1, "single rate voices one note after 2500 frames")
+  local explicitOns = secondNoteAt(2500, 256)
+  Assert.equal(explicitOns, 1, "an explicit 256 ratio matches the default cadence")
+  local doubleOns, doubleNotes = secondNoteAt(2500, 512)
+  Assert.equal(doubleOns, 2, "double tempo voices both notes after 2500 frames")
+  for _, note in ipairs(doubleNotes) do
+    Assert.equal(note.key, 60, "accelerated notes keep their authored key")
+  end
+  local quadrupleOns = secondNoteAt(2500, 1024)
+  Assert.equal(quadrupleOns, 2, "quadruple tempo voices both notes after 2500 frames")
+end
+
+function T.tempo_ratio_preserves_note_pitch()
+  local mixer = stubMixer()
+  local player, provider = engine({ [0] = seq(twoNoteProgram()) }, { mixer = mixer })
+  playRatioWithLog(1024, provider, player)
+  player:render(2500)
+  Assert.equal(#mixer.log.noteOns, 2, "accelerated playback voices both notes")
+  for _, note in ipairs(mixer.log.noteOns) do
+    Assert.equal(note.key, 60, "accelerated notes keep their authored pitch")
+  end
+end
+
+function T.tempo_ratio_does_not_leak_across_reused_handles()
+  local mixer = stubMixer()
+  local player, provider = engine({ [0] = seq(twoNoteProgram()) }, { mixer = mixer })
+  local handle = playRatioWithLog(1024, provider, player)
+  player:render(2500)
+  Assert.equal(#mixer.log.noteOns, 2, "the accelerated instance voices both notes")
+  player:stopHandle(handle)
+  -- The same player drives the same mixer, so clear its log before the
+  -- replay: the replayed instance must stand on its own ratio.
+  for key in pairs(mixer.log) do
+    mixer.log[key] = {}
+  end
+  player:play(handle, provider:sequence(0), provider:bank(12))
+  player:render(2500)
+  Assert.equal(#mixer.log.noteOns, 1, "a reused handle replays at single rate without acceleration leak")
+end
+
+function T.authored_tempo_changes_multiply_the_startup_ratio()
+  local program = {
+    { op = "tempo", amount = 240 },
+    { op = "note", key = 60, velocity = 127, duration = 1 },
+    { op = "wait", duration = 8 },
+    { op = "note", key = 60, velocity = 127, duration = 1 },
+    { op = "end" },
+  }
+  local function onsAfter(frames, tempoRatio)
+    local mixer = stubMixer()
+    local player, provider = engine({ [0] = seq(program) }, { mixer = mixer })
+    playRatioWithLog(tempoRatio, provider, player)
+    player:render(frames)
+    return #mixer.log.noteOns
+  end
+  -- At authored 240 BPM the default ratio voices the second note after
+  -- 1500 frames; the quadrupled ratio is already done: the authored
+  -- tempo change multiplied the startup ratio instead of replacing it.
+  Assert.equal(onsAfter(1500, 256), 1, "authored allegro at single ratio holds its wait")
+  Assert.equal(onsAfter(1500, 1024), 2, "the startup ratio still multiplies after an authored tempo change")
+end
+
 return { tests = T }

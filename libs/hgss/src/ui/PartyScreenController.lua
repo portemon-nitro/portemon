@@ -60,14 +60,15 @@ local YesNoPromptController = require("libs.hgss.src.ui.YesNoPromptController")
 ---@field _capsuleSlot integer? the party slot whose capsule confirmation is open
 ---@field _result PartyScreenController.Result?
 ---@field _closed boolean
----@field _tick integer
+---@field _tick integer logic tick behind progression clocks (press gates, swaps, slides, HP animation)
+---@field _cosmeticTick number real-time tick behind decorative icon animation (fractional at accelerated battle speeds)
 ---@field _donorSlot integer?
 ---@field _donorMoveSlot integer?
 ---@field _menuPress { index: integer, timer: integer }? the armed source press gate: an arm frame, two pressed ticks, two selected ticks, then exactly one semantic dispatch
 ---@field _cancelPress { timer: integer, restart: boolean }? the armed root footer press: an arm frame, two base ticks, two selected ticks, then the close publishes
 ---@field _swapSource integer?
 ---@field _seq integer[]
----@field _seqBase integer[]
+---@field _seqBase number[] icon sequence bases in cosmetic ticks (fractional at accelerated battle speeds)
 ---@field _panelSlide integer
 ---@field _targetOrigin "menu"|"context"?
 ---@field _giveDisposition "party"|"bag"?
@@ -339,6 +340,7 @@ function PartyScreenController.new(opts)
     _result = nil,
     _closed = false,
     _tick = 0,
+    _cosmeticTick = 0,
     _donorSlot = nil,
     _donorMoveSlot = nil,
     _menuPress = nil,
@@ -439,6 +441,8 @@ end
 -- Tracks icon animation sequences per slot: the sequence clock starts on
 -- first observation and restarts only when the sequence changes, so
 -- steady health holds its rhythm while a new sequence starts at zero.
+-- Bases ride the cosmetic clock so HP-dependent cadence holds its 1x
+-- rhythm at accelerated battle speeds.
 ---@param view PartyScreenController.View
 function PartyScreenController:_trackSequences(view)
   for slot0 = 0, 5 do
@@ -453,7 +457,7 @@ function PartyScreenController:_trackSequences(view)
     end
     if sequence ~= self._seq[slot0 + 1] then
       self._seq[slot0 + 1] = sequence
-      self._seqBase[slot0 + 1] = self._tick
+      self._seqBase[slot0 + 1] = self._cosmeticTick
     end
   end
 end
@@ -1995,13 +1999,24 @@ end
 -- invalidates staged state. At most one state consumes an event batch: the batch ends when a
 -- transition fires, an intent emits, a message acknowledges, or a
 -- terminal result records. A completed controller ignores further input.
+-- The logic tick advances once per call while the decorative icon clock
+-- advances by the cosmetic step (1 at single rate, fractional at
+-- accelerated battle speeds), so icons hold their 1x cadence while
+-- presses, swaps, slides, and HP animation keep their full pace.
 ---@param uiInput table[]
-function PartyScreenController:updateFixed(uiInput)
+---@param cosmeticStep number? real-time cosmetic pacing, defaulting to single rate
+function PartyScreenController:updateFixed(uiInput, cosmeticStep)
   assert(type(uiInput) == "table", "the party input must be an event list")
   if self._closed then
     return
   end
+  local step = cosmeticStep
+  if step == nil then
+    step = 1
+  end
+  assert(type(step) == "number" and step > 0, "the cosmetic step must be a positive number")
   self._tick = self._tick + 1
+  self._cosmeticTick = self._cosmeticTick + step
   local previousRevision = self._reconciledRevision
   local view = self:refreshFacts()
   self:_trackSequences(view)
@@ -2215,13 +2230,23 @@ function PartyScreenController:status()
   end
   local sequences = {}
   local sequenceTicks = {}
+  -- Decorative icon clocks ride the cosmetic tick: the exposed values
+  -- stay integral for the renderer while the fractional remainder is
+  -- preserved internally, so accelerated battles hold the 1x cadence
+  -- without inconsistent rounding. Sequence restarts still align with
+  -- the observed HP/status change.
+  local cosmeticTick = math.floor(self._cosmeticTick)
   for slot0 = 0, 5 do
     local sequence = self._seq[slot0 + 1] or 1
     if swapStatus ~= nil and (slot0 == swapStatus.source or slot0 == swapStatus.destination) then
       sequence = 0
     end
     sequences[slot0 + 1] = sequence
-    sequenceTicks[slot0 + 1] = self._tick - (self._seqBase[slot0 + 1] or self._tick)
+    local base = self._seqBase[slot0 + 1]
+    if base == nil then
+      base = self._cosmeticTick
+    end
+    sequenceTicks[slot0 + 1] = math.floor(self._cosmeticTick - base)
   end
   local menuPress
   if self._menuPress ~= nil then
@@ -2306,7 +2331,7 @@ function PartyScreenController:status()
     prompt = self._prompt and self._prompt:status() or nil,
     swap = swapStatus,
     anim = {
-      tick = self._tick,
+      tick = cosmeticTick,
       sequences = sequences,
       sequenceTicks = sequenceTicks,
       panelSlide = self._panelSlide,

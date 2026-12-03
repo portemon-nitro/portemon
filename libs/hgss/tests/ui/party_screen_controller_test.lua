@@ -3030,4 +3030,63 @@ function T.resume_option_emits_a_continue_intent_over_the_slot()
   Assert.equal(nativeStatus(controller).cursorNode, 1)
 end
 
+-- Battle child hosting steps the party controller at the accelerated
+-- source rate while decorative icons must hold their 1x cadence: the
+-- cosmetic step scales icon advancement (1/speed) while the logic tick
+-- still advances once per call, so presses, swaps, slides, and HP
+-- animation keep their full pace.
+function T.cosmetic_step_decouples_icon_cadence_from_logic_ticks()
+  local single, _, _ = newController()
+  for _ = 1, 8 do
+    single:updateFixed({})
+  end
+  local singleStatus = status(single)
+  local quadruple, _, _ = newController()
+  for _ = 1, 32 do
+    quadruple:updateFixed({}, 0.25)
+  end
+  local quadStatus = status(quadruple)
+  Assert.equal(quadStatus.anim.tick, singleStatus.anim.tick, "icons share their cadence over equal real time")
+  Assert.deepEqual(
+    quadStatus.anim.sequenceTicks,
+    singleStatus.anim.sequenceTicks,
+    "per-slot icon phases share their cadence"
+  )
+  Assert.equal(quadruple._tick, 32, "logic still advances once per source tick")
+  Assert.equal(single._tick, 8, "single-rate logic advances once per tick")
+  Assert.isTrue(quadStatus.anim.tick % 1 == 0, "exposed icon ticks stay integral for the renderer")
+  for _, sequenceTick in ipairs(quadStatus.anim.sequenceTicks) do
+    Assert.isTrue(sequenceTick % 1 == 0, "exposed sequence ticks stay integral")
+  end
+end
+
+function T.default_cosmetic_step_preserves_single_rate_cadence()
+  local defaulted, _, _ = newController()
+  for _ = 1, 8 do
+    defaulted:updateFixed({})
+  end
+  local explicit, _, _ = newController()
+  for _ = 1, 8 do
+    explicit:updateFixed({}, 1)
+  end
+  Assert.deepEqual(status(explicit).anim, status(defaulted).anim, "an omitted step matches single rate")
+end
+
+function T.icon_sequence_restarts_align_with_hp_changes_in_cosmetic_time()
+  local controller, _, model = newController()
+  for _ = 1, 4 do
+    controller:updateFixed({}, 0.5)
+  end
+  Assert.equal(status(controller).anim.tick, 2, "fractional steps accumulate")
+  -- Drop the first slot into the yellow zone: its sequence restarts at
+  -- zero in cosmetic time while steady slots keep their rhythm.
+  local changed = slots(2)
+  changed[1].currentHp = 5
+  model.setSlots(changed)
+  controller:updateFixed({}, 0.5)
+  local anim = status(controller).anim
+  Assert.equal(anim.sequenceTicks[1], 0, "the changed slot restarts its icon phase")
+  Assert.equal(anim.sequenceTicks[2], 2, "steady slots keep their cosmetic phase")
+end
+
 return { tests = T }

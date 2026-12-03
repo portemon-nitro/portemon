@@ -24,13 +24,13 @@ local SAMPLE_RATE = 48000
 ---@return table voice double with the full engine port surface
 local function fullSink(log)
   local sink = { log = log, playing = {}, cry = nil, cryFinished = true, fanfare = false }
-  function sink:play(symbol)
-    log[#log + 1] = { op = "play", receiver = self, symbol = symbol }
+  function sink:play(symbol, initialVolume, tempoRatio)
+    log[#log + 1] = { op = "play", receiver = self, symbol = symbol, initialVolume = initialVolume, tempoRatio = tempoRatio }
     sink.playing[symbol] = true
     return true
   end
-  function sink:playPanned(symbol, pan)
-    log[#log + 1] = { op = "playPanned", receiver = self, symbol = symbol, pan = pan }
+  function sink:playPanned(symbol, pan, tempoRatio)
+    log[#log + 1] = { op = "playPanned", receiver = self, symbol = symbol, pan = pan, tempoRatio = tempoRatio }
     sink.playing[symbol] = true
     return true
   end
@@ -55,8 +55,8 @@ local function fullSink(log)
     sink.playing[symbol] = true
     return true
   end
-  function sink:playFanfare(symbol)
-    log[#log + 1] = { op = "playFanfare", receiver = self, symbol = symbol }
+  function sink:playFanfare(symbol, tempoRatio)
+    log[#log + 1] = { op = "playFanfare", receiver = self, symbol = symbol, tempoRatio = tempoRatio }
     sink.fanfare = true
     return true
   end
@@ -431,6 +431,39 @@ function T.warning_and_progression_voices_keep_their_operation_contract()
   Assert.isFalse(voice:voiceComplete(progression), "a started progression waits while active")
   local ok = pcall(voice.playEffect, voice, "synthetic-operation-unstaged")
   Assert.isFalse(ok, "an unstaged progression symbol never reads as played")
+end
+
+function T.tempo_ratios_map_battle_speeds_to_sequence_playback()
+  Assert.equal(BattleAudio.tempoRatioForSpeed(nil), 256, "an absent speed plays at single rate")
+  Assert.equal(BattleAudio.tempoRatioForSpeed(1), 256, "single rate plays at 256")
+  Assert.equal(BattleAudio.tempoRatioForSpeed(2), 512, "double rate plays at 512")
+  Assert.equal(BattleAudio.tempoRatioForSpeed(4), 1024, "quadruple rate plays at 1024")
+  Assert.isFalse(pcall(BattleAudio.tempoRatioForSpeed, 3), "unknown speeds never map")
+end
+
+function T.effect_and_fanfare_calls_forward_their_tempo_ratio()
+  local log = {}
+  local sink = fullSink(log)
+  local voice = BattleAudio.new({ sink = sink, launchId = "launch-tempo" })
+  voice:playEffect("SEQ_SE_DP_KOUKA_M")
+  Assert.isNil(log[#log].tempoRatio, "default effects carry no tempo override")
+  voice:playEffect("SEQ_SE_DP_KOUKA_M", nil, 512)
+  Assert.equal(log[#log].tempoRatio, 512, "un-panned battle effects forward their ratio")
+  voice:playEffect("SEQ_SE_DP_KOUKA_M", 117, 1024)
+  Assert.equal(log[#log].pan, 117, "panned battle effects keep their source pan")
+  Assert.equal(log[#log].tempoRatio, 1024, "panned battle effects forward their ratio")
+  voice:playFanfare("SEQ_GS_WIN1", 512)
+  Assert.equal(log[#log].tempoRatio, 512, "battle fanfares forward their ratio")
+  voice:playCry({ species = 152 })
+  Assert.isNil(log[#log].tempoRatio, "cries never carry a tempo override")
+end
+
+function T.accelerated_battle_effects_stay_audible_without_pitch_shift()
+  local voice, player = adapterOverEngine({ "synthetic-operation-tempo" })
+  voice:playEffect("synthetic-operation-tempo", nil, 1024)
+  local samples = player:render(4000)
+  Assert.isTrue(peakAbs(leftChannel(samples, 4000)) > 0, "the accelerated effect renders audibly")
+  Assert.isTrue(voice:stopVoice(voice:playEffect("synthetic-operation-tempo")), "replays release")
 end
 
 return { tests = T }

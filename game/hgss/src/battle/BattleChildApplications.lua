@@ -619,7 +619,10 @@ end
 -- controller state; the controllers observe only matched synthetic pairs.
 ---@param controller table<string, unknown> real application controller under stepping
 ---@param events table<integer, table<string, unknown>> semantic input batch under routing
-local function routeSemantic(controller, events)
+---@param cosmeticStep number? real-time cosmetic pacing behind icon animation, defaulting to single rate.
+--- Forwarded only to controllers that accept pacing (party icon cadence); summary and browser
+--- controllers observe the batch alone.
+local function routeSemantic(controller, events, cosmeticStep)
   local batch = {}
   for _, event in ipairs(events) do
     if type(event) == "table" and type(event.type) == "string" then
@@ -651,9 +654,24 @@ local function routeSemantic(controller, events)
     end
     return
   end
-  local step = controller.updateFixed --[[@as fun(self: table<string, unknown>, events: table<integer, table<string, unknown>>)]]
+  local step = controller.updateFixed --[[@as fun(self: table<string, unknown>, events: table<integer, table<string, unknown>>, pacing: number?)]]
   assert(type(step) == "function", "composed controllers step their semantic batch")
-  step(controller, batch)
+  step(controller, batch, cosmeticStep)
+end
+
+-- Resolves the real-time cosmetic pacing for battle party controllers:
+-- the envelope steps the battle screen once per accelerated source tick,
+-- so party icons advance by 1/speed per tick to hold their 1x cadence.
+-- Field callers without a battle speed keep single-rate pacing.
+---@param services table<string, unknown>? borrowed battle services under composition
+---@return number cosmetic step per source tick
+local function cosmeticStepFor(services)
+  local speed = type(services) == "table" and services.battleSpeed or nil
+  if speed == nil then
+    return 1
+  end
+  assert(speed == 1 or speed == 2 or speed == 4, "battle children run at 1x, 2x, or 4x")
+  return 1 / speed --[[@as number]]
 end
 
 ---@param controller table<string, unknown> real application controller under draining
@@ -2138,17 +2156,23 @@ function BattleChildApplications.openTargetPicker(roster, eligible, itemKey, ser
   if not ok then
     return nil, tostring(controller)
   end
-  local picker = { _controller = controller, _disposed = false, _layout = nativePartyLayout, _menus = partyMenus }
+  local picker = {
+    _controller = controller,
+    _disposed = false,
+    _layout = nativePartyLayout,
+    _menus = partyMenus,
+    _cosmeticStep = cosmeticStepFor(services),
+  }
   ---@param events table<integer, table<string, unknown>> semantic input batch under routing
   function picker:input(events)
     if not self._disposed then
-      routeSemantic(self._controller, events)
+      routeSemantic(self._controller, events, self._cosmeticStep)
     end
   end
   ---@param events table<integer, table<string, unknown>> semantic input batch under stepping
   function picker:updateFixed(events)
     if not self._disposed then
-      self._controller:updateFixed(events)
+      self._controller:updateFixed(events, self._cosmeticStep)
     end
   end
   -- Resolves the pending target use: text shows over the list, anything
@@ -2429,6 +2453,7 @@ local function openPartyChild(intent, services)
     _cursorActive = false,
     _prevCursor = nil,
     _press = nil,
+    _cosmeticStep = cosmeticStepFor(services),
   }
   -- Retail battle summary/move pages (battle_party_menu.c pages 2-4)
   -- over the detached roster: touch resolves through the transcribed
@@ -2755,7 +2780,10 @@ local function openPartyChild(intent, services)
       self._inputApplied = true
       return
     end
-    self._controller:updateFixed(expandTaps("party", monMenuTaps(self, events), self._layout, self._menus))
+    self._controller:updateFixed(
+      expandTaps("party", monMenuTaps(self, events), self._layout, self._menus),
+      self._cosmeticStep
+    )
     harvest(self, self._controller)
     drainPageIntent()
     self._inputApplied = true
@@ -2788,7 +2816,7 @@ local function openPartyChild(intent, services)
     if self._page ~= nil then
       return
     end
-    self._controller:updateFixed({})
+    self._controller:updateFixed({}, self._cosmeticStep)
     harvest(self, self._controller)
     drainPageIntent()
   end

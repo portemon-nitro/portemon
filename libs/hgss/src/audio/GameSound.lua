@@ -63,17 +63,17 @@ local PlayerFaderTimeline = require("libs.hgss.src.audio.PlayerFaderTimeline")
 ---@field private _faderTimeline PlayerFaderTimeline
 ---@field private _cryActive boolean
 ---@field new fun(opts: { provider: AudioAssetProvider, player: SequencePlayer, completionAvailable: boolean?, cry: table<string, unknown>?, mapMusic: fun(): integer|string|nil? }): GameSound
----@field play fun(self: GameSound, idOrSymbol: integer|string, initialVolume: integer?)
+---@field play fun(self: GameSound, idOrSymbol: integer|string, initialVolume: integer?, tempoRatio: integer?): boolean
 ---@field stop fun(self: GameSound, idOrSymbol: integer|string)
 ---@field play fun(self: GameSound, idOrSymbol: integer|string): boolean
----@field playPanned fun(self: GameSound, idOrSymbol: integer|string, pan: integer): boolean
+---@field playPanned fun(self: GameSound, idOrSymbol: integer|string, pan: integer, tempoRatio: integer?): boolean
 ---@field stop fun(self: GameSound, idOrSymbol: integer|string): boolean
 ---@field isEffectPlaying fun(self: GameSound, idOrSymbol: integer|string): boolean
 ---@field isEffectWaitComplete fun(self: GameSound, idOrSymbol: integer|string): boolean
 ---@field playMusic fun(self: GameSound, idOrSymbol: integer|string): boolean
 ---@field stopMusic fun(self: GameSound): boolean
 ---@field currentMusic fun(self: GameSound): integer?
----@field playFanfare fun(self: GameSound, idOrSymbol: integer|string): boolean
+---@field playFanfare fun(self: GameSound, idOrSymbol: integer|string, tempoRatio: integer?): boolean
 ---@field isFanfarePlaying fun(self: GameSound): boolean
 ---@field playCry fun(self: GameSound, species: integer, pattern: integer, form: integer?, mode: integer?, pan: integer?, volume: integer?, pitch: integer?): boolean
 ---@field isCryFinished fun(self: GameSound): boolean
@@ -93,7 +93,7 @@ local PlayerFaderTimeline = require("libs.hgss.src.audio.PlayerFaderTimeline")
 ---@field updateSoundFrame fun(self: GameSound)
 ---@field moveSequenceVolume fun(self: GameSound, idOrSymbol: integer|string, target: integer, durationFrames: integer)
 ---@field stopSequenceWithFade fun(self: GameSound, idOrSymbol: integer|string, durationFrames: integer)
----@field playWithBankOverride fun(self: GameSound, sequenceRef: integer|string, bankRef: integer|string, initialVolume: integer?)
+---@field playWithBankOverride fun(self: GameSound, sequenceRef: integer|string, bankRef: integer|string, initialVolume: integer?, tempoRatio: integer?)
 
 -- One applied fader timeline per NNS player. `level` is the level this
 -- module last asked SequencePlayer to apply (always 0..127 after the apply
@@ -136,6 +136,24 @@ local FANFARE_POST_WAIT_FRAMES = 15
 -- boundary (HGSS GF_SndHandleMoveVolume(0, 128, 15) on soundplate exit).
 local PLAYER_FADER_FULL = 127
 local SOURCE_FULL_RESTORE = 128
+
+-- The default sequence tempo ratio: single-rate playback. Battle speeds
+-- scale it (2x to 512, 4x to 1024) so sequence command execution, note
+-- durations, and authored delays accelerate without transposing pitches.
+local DEFAULT_TEMPO_RATIO = 256
+
+---@param tempoRatio integer?
+---@return integer
+local function checkTempoRatio(tempoRatio)
+  if tempoRatio == nil then
+    return DEFAULT_TEMPO_RATIO
+  end
+  assert(
+    type(tempoRatio) == "number" and tempoRatio % 1 == 0 and tempoRatio >= 1,
+    "tempo ratio must be a positive integer"
+  )
+  return tempoRatio --[[@as integer]]
+end
 
 ---@param initialVolume integer?
 local function assertInitialVolume(initialVolume)
@@ -191,12 +209,16 @@ function GameSound.new(opts)
 end
 
 -- Starts a resolved sequence on the engine player and resets fader bookkeeping
--- only when the engine attaches a fresh instance.
+-- only when the engine attaches a fresh instance. An optional tempo ratio
+-- (default 256) accelerates sequence command execution without
+-- transposing pitches; each fresh instance carries its own ratio so
+-- reused handles never inherit a previous playback's acceleration.
 ---@param sequence table<string, unknown>
+---@param tempoRatio integer?
 ---@return boolean
-function GameSound:_startResolvedSequence(sequence)
+function GameSound:_startResolvedSequence(sequence, tempoRatio)
   local bank = self._provider:bank(sequence.bankId)
-  local accepted = self._player:play(self:_handleForPlayer(sequence.player.id), sequence, bank)
+  local accepted = self._player:play(self:_handleForPlayer(sequence.player.id), sequence, bank, tempoRatio)
   if accepted then
     self:_resetPlayerFader(sequence.player.id)
   end
@@ -206,10 +228,11 @@ end
 -- Resolves a sequence reference and starts it on the engine player, returning
 -- the resolved sequence for the caller's bookkeeping.
 ---@param idOrSymbol integer|string
+---@param tempoRatio integer?
 ---@return table<string, unknown>, boolean
-function GameSound:_startSequence(idOrSymbol)
+function GameSound:_startSequence(idOrSymbol, tempoRatio)
   local sequence = self._provider:sequence(idOrSymbol)
-  local accepted = self:_startResolvedSequence(sequence)
+  local accepted = self:_startResolvedSequence(sequence, tempoRatio)
   return sequence, accepted
 end
 
@@ -337,10 +360,12 @@ end
 -- PlaySE_SetVolume: the voice starts at the level before any ramp owns it.
 ---@param idOrSymbol integer|string
 ---@param initialVolume integer?
+---@param tempoRatio integer? sequence tempo ratio, defaulting to single rate
 ---@return boolean accepted true when the engine starts the sequence
-function GameSound:play(idOrSymbol, initialVolume)
+function GameSound:play(idOrSymbol, initialVolume, tempoRatio)
   assertInitialVolume(initialVolume)
-  local sequence, accepted = self:_startSequence(idOrSymbol)
+  local ratio = checkTempoRatio(tempoRatio)
+  local sequence, accepted = self:_startSequence(idOrSymbol, ratio)
   if accepted and initialVolume ~= nil then
     self:_applyInitialVolume(sequence.player.id, initialVolume)
   end
@@ -360,10 +385,12 @@ end
 -- player, matching PlaySE_SetPan after PlaySE starts the sequence.
 ---@param idOrSymbol integer|string
 ---@param pan integer signed NNS track-pan offset
+---@param tempoRatio integer? sequence tempo ratio, defaulting to single rate
 ---@return boolean accepted true when the engine starts the sequence
-function GameSound:playPanned(idOrSymbol, pan)
+function GameSound:playPanned(idOrSymbol, pan, tempoRatio)
   assert(type(pan) == "number" and pan % 1 == 0, "effect pan must be an integer track offset")
-  local sequence, accepted = self:_startSequence(idOrSymbol)
+  local ratio = checkTempoRatio(tempoRatio)
+  local sequence, accepted = self:_startSequence(idOrSymbol, ratio)
   if accepted then
     self._player:setHandleTrackPan(self:_handleForPlayer(sequence.player.id), pan)
   end
@@ -450,17 +477,24 @@ end
 -- the post-play wait is held on field ticks before the pause lifts. Only
 -- the still-current BGM is resumed at completion; a BGM replaced or stopped
 -- during the fanfare is never resumed, even if its detached instance remains
--- active. Without a current BGM the pause is a no-op.
+-- active. Without a current BGM the pause is a no-op. An optional tempo
+-- ratio accelerates the fanfare sequence and scales the post-play wait
+-- (15 frames at single rate, 8 at double, 4 at quadruple, rounding
+-- fractional counts upward); the wait still begins only after actual
+-- sequence completion.
 ---@param idOrSymbol integer|string
+---@param tempoRatio integer? sequence tempo ratio, defaulting to single rate
 ---@return boolean started true once the fanfare voice starts
-function GameSound:playFanfare(idOrSymbol)
+function GameSound:playFanfare(idOrSymbol, tempoRatio)
+  local ratio = checkTempoRatio(tempoRatio)
   local sequence = self._provider:sequence(idOrSymbol)
-  self._fanfare = { playerId = sequence.player.id, frames = FANFARE_POST_WAIT_FRAMES }
+  local frames = math.ceil(FANFARE_POST_WAIT_FRAMES * DEFAULT_TEMPO_RATIO / ratio)
+  self._fanfare = { playerId = sequence.player.id, frames = frames }
   if self._currentMusic ~= nil then
     local bgm = self._provider:sequence(self._currentMusic)
     self._player:pauseHandle(self:_handleForPlayer(bgm.player.id))
   end
-  self:_startResolvedSequence(sequence)
+  self:_startResolvedSequence(sequence, ratio)
   return true
 end
 
@@ -749,11 +783,13 @@ end
 ---@param sequenceRef integer|string
 ---@param bankRef integer|string
 ---@param initialVolume integer?
-function GameSound:playWithBankOverride(sequenceRef, bankRef, initialVolume)
+---@param tempoRatio integer? sequence tempo ratio, defaulting to single rate
+function GameSound:playWithBankOverride(sequenceRef, bankRef, initialVolume, tempoRatio)
   assertInitialVolume(initialVolume)
+  local ratio = checkTempoRatio(tempoRatio)
   local sequence = self._provider:sequence(sequenceRef)
   local bank = self._provider:bank(bankRef)
-  local accepted = self._player:playWithBankOverride(self:_handleForPlayer(sequence.player.id), sequence, bank)
+  local accepted = self._player:playWithBankOverride(self:_handleForPlayer(sequence.player.id), sequence, bank, ratio)
   if accepted then
     self:_resetPlayerFader(sequence.player.id)
     if initialVolume ~= nil then

@@ -63,6 +63,7 @@ local PARTY_REASON_KEYS = {
 ---@field _partySection table<string, unknown>? borrowed battle manifest party section behind page sprite anchors
 ---@field _audioEffect? fun(symbol: string) borrowed battle sound boundary behind menu feedback
 ---@field _resolveMessage? fun(key: string, subs: table<integer, string>?): string borrowed staged message resolver behind retail text
+---@field _battleSpeed integer frozen launch presentation speed factor behind cosmetic pacing
 ---@field _active string? live child kind: party, bag, target, move, learn, or naming
 ---@field _purpose string? selection purpose behind the active child
 ---@field _cancellable boolean cancel permission behind the active child
@@ -290,6 +291,7 @@ end
 ---@field partySection table<string, unknown>? borrowed battle manifest party section behind page sprite anchors
 ---@field audioEffect? fun(symbol: string) borrowed battle sound boundary behind menu feedback
 ---@field resolveMessage? fun(key: string, subs: table<integer, string>?): string borrowed staged message resolver behind retail text
+---@field battleSpeed integer? frozen launch presentation speed factor, defaulting to single rate
 
 ---@param opts BattleSubflows.Options
 ---@return BattleSubflows
@@ -314,8 +316,14 @@ function BattleSubflows.new(opts)
   if opts.resolveMessage ~= nil then
     assert(type(opts.resolveMessage) == "function", "battle message resolution arrives as a function")
   end
+  local battleSpeed = opts.battleSpeed
+  if battleSpeed == nil then
+    battleSpeed = 1
+  end
+  assert(battleSpeed == 1 or battleSpeed == 2 or battleSpeed == 4, "battle children run at 1x, 2x, or 4x")
   return setmetatable({
     _launchId = opts.launchId,
+    _battleSpeed = battleSpeed,
     _itemCatalog = opts.itemCatalog,
     _monCatalog = opts.monCatalog,
     _battleMenus = opts.battleMenus,
@@ -523,6 +531,7 @@ local function composeChild(self, intent)
     battleMenus = self._battleMenus,
     partySection = self._partySection,
     resolveMessage = self._resolveMessage,
+    battleSpeed = self._battleSpeed,
   })
 end
 

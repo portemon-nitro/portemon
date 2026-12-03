@@ -19,8 +19,8 @@ local Errors = require("libs.errors.src.Errors")
 ---@field _sequence integer operation sequence behind handle identity
 ---@field new fun(opts: { sink: table<string, unknown>, launchId: string, generation: string? }): BattleAudio
 ---@field startMusic fun(self: BattleAudio, symbol: string): table<string, unknown>
----@field playEffect fun(self: BattleAudio, symbol: string, pan: integer?): table<string, unknown>
----@field playFanfare fun(self: BattleAudio, symbol: string): table<string, unknown>
+---@field playEffect fun(self: BattleAudio, symbol: string, pan: integer?, tempoRatio: integer?): table<string, unknown>
+---@field playFanfare fun(self: BattleAudio, symbol: string, tempoRatio: integer?): table<string, unknown>
 ---@field playCry fun(self: BattleAudio, spec: table<string, unknown>): table<string, unknown>
 ---@field stopVoice fun(self: BattleAudio, handle: table<string, unknown>): boolean
 ---@field voiceComplete fun(self: BattleAudio, handle: table<string, unknown>): boolean
@@ -93,6 +93,28 @@ BattleAudio.SIDE_PAN = {
   foe = 117,
   player = -117,
 }
+
+-- Battle sequence tempo ratios by presentation speed: the underlying
+-- sequence player multiplies the authored tempo by (ratio / 256),
+-- accelerating command execution, note durations, and authored delays
+-- without transposing note pitches. Single rate is the default.
+BattleAudio.TEMPO_RATIOS = {
+  [1] = 256,
+  [2] = 512,
+  [4] = 1024,
+}
+
+-- Maps a battle presentation speed factor to its sequence tempo ratio.
+---@param speed integer? battle speed factor, defaulting to single rate
+---@return integer tempo ratio behind accelerated battle sequences
+function BattleAudio.tempoRatioForSpeed(speed)
+  if speed == nil then
+    return 256
+  end
+  local ratio = BattleAudio.TEMPO_RATIOS[speed]
+  assert(ratio ~= nil, "battle speeds run at 1x, 2x, or 4x")
+  return ratio --[[@as integer]]
+end
 
 ---@param opts { sink: table<string, unknown>, launchId: string, generation: string? }
 ---@return BattleAudio
@@ -229,24 +251,42 @@ end
 ---@param self BattleAudio
 ---@param symbol string effect sequence symbol under staging
 ---@param pan integer? source track-pan offset when the retail cue sets one
+---@param tempoRatio integer? sequence tempo ratio, defaulting to single rate
 ---@return table<string, unknown> launch-scoped effect voice handle
-function BattleAudio:playEffect(symbol, pan)
+function BattleAudio:playEffect(symbol, pan, tempoRatio)
   local cue = checkSymbol(symbol)
+  local ratio = nil
+  if tempoRatio ~= nil then
+    assert(
+      type(tempoRatio) == "number" and tempoRatio % 1 == 0 and tempoRatio >= 1,
+      "battle effects carry tempo ratio as a positive integer"
+    )
+    ratio = tempoRatio --[[@as integer]]
+  end
   if pan == nil then
-    self:_dispatch("effect-start", "play", cue, cue)
+    self:_dispatch("effect-start", "play", cue, cue, nil, ratio)
   else
     assert(type(pan) == "number" and pan % 1 == 0, "battle effects carry source pan as an integer offset")
-    self:_dispatch("effect-start", "playPanned", cue, cue, pan)
+    self:_dispatch("effect-start", "playPanned", cue, cue, pan, ratio)
   end
   return self:_handle("effect", { symbol = cue, pan = pan })
 end
 
 ---@param self BattleAudio
 ---@param symbol string fanfare sequence symbol under staging
+---@param tempoRatio integer? sequence tempo ratio, defaulting to single rate
 ---@return table<string, unknown> launch-scoped fanfare voice handle
-function BattleAudio:playFanfare(symbol)
+function BattleAudio:playFanfare(symbol, tempoRatio)
   local cue = checkSymbol(symbol)
-  self:_dispatch("fanfare-start", "playFanfare", cue, cue)
+  local ratio = nil
+  if tempoRatio ~= nil then
+    assert(
+      type(tempoRatio) == "number" and tempoRatio % 1 == 0 and tempoRatio >= 1,
+      "battle fanfares carry tempo ratio as a positive integer"
+    )
+    ratio = tempoRatio --[[@as integer]]
+  end
+  self:_dispatch("fanfare-start", "playFanfare", cue, cue, ratio)
   return self:_handle("fanfare", { symbol = cue })
 end
 

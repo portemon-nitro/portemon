@@ -133,12 +133,12 @@ local Rgb555 = require("libs.codec.src.Rgb555")
 ---@field _notice string? transient refusal banner
 ---@field _showTimelineMessage boolean whether a source-selected event message temporarily replaces the command prompt
 ---@field _signature string? measurement signature behind the published plan
----@field _cursorTick integer keypad corner animation clock in presentation ticks
+---@field _cursorTick number keypad corner animation clock in real-time ticks (fractional at accelerated speeds)
 ---@field _cursorWasVisible boolean whether the previous published cursor was visible
 ---@field _cursorSelection string? selection owning the current corner animation
----@field _bagCursorTick integer battle-bag corner shimmer clock in presentation ticks
+---@field _bagCursorTick number battle-bag corner shimmer clock in real-time ticks (fractional at accelerated speeds)
 ---@field _bagCursorIdentity string? focused bag page and control owning the current shimmer
----@field _wrapperCursorTick integer battle-party wrapper corner shimmer clock in presentation ticks
+---@field _wrapperCursorTick number battle-party wrapper corner shimmer clock in real-time ticks (fractional at accelerated speeds)
 ---@field _wrapperCursorIdentity string? focused wrapper page and control owning the current shimmer
 ---@field _activeEffectTick integer active player bob clock in presentation ticks
 ---@field _activeEffectRunning boolean whether the player selection bob is active
@@ -147,9 +147,9 @@ local Rgb555 = require("libs.codec.src.Rgb555")
 ---@field _battleSpeed integer frozen launch presentation speed factor behind voice holds
 ---@field _menuGateTicks integer source ticks until menu input opens
 ---@field _messageScrollY integer source BG1 message-window scroll from -51 to 0
----@field _menuPulseBlend integer source palette blend coefficient from 0 through 16
+---@field _menuPulseBlend number source palette blend coefficient from 0 through 16 (fractional at accelerated speeds)
 ---@field _menuPulseDirection 0|1 source palette pulse direction
----@field _iconAnimationTick integer mon icon animation clock in source ticks
+---@field _iconAnimationTick number mon icon animation clock in real-time ticks (fractional at accelerated speeds)
 ---@field _scene table<string, unknown> native visual-state owner for entry travel and scroll
 ---@field _pictureAnimSeqSeen table<string, integer> last restarted picture-animation sequence by activation identity
 ---@field _battleAnimationsOn boolean false while the launch disables battle animations
@@ -463,6 +463,12 @@ local function failNative(screen, reason)
 end
 
 ---@param screen BattleScreenState owning screen behind voice routing
+---@return integer battle sequence tempo ratio behind accelerated effects
+local function battleTempoRatio(screen)
+  return BattleAudio.tempoRatioForSpeed(screen._battleSpeed)
+end
+
+---@param screen BattleScreenState owning screen behind voice routing
 ---@param name unknown staged voice identity under playback
 ---@param extra unknown? voice operands behind playback
 ---@return string staged voice key under monitoring
@@ -493,12 +499,12 @@ local function nativeVoicePlay(screen, name, extra)
       volume = extra.volume,
     })
   elseif type(extra) == "number" then
-    handle = screen._battleAudio:playEffect(name, extra --[[@as integer]])
+    handle = screen._battleAudio:playEffect(name, extra --[[@as integer]], battleTempoRatio(screen))
   else
     -- Sound-task operand records (pan motion, repeats) drive the task
     -- itself; the voice starts unpanned.
     assert(extra == nil or type(extra) == "table", "player voice operands are a pan or a task record")
-    handle = screen._battleAudio:playEffect(name)
+    handle = screen._battleAudio:playEffect(name, nil, battleTempoRatio(screen))
   end
   screen._nativeVoices[name] = handle
   screen._nativeVoiceArmed[name] = nil
@@ -1202,6 +1208,7 @@ function BattleScreenState.new(opts)
       monCatalog = opts.monCatalog,
       battleMenus = opts.battleMenus,
       partySection = type(manifest.party) == "table" and manifest.party or nil,
+      battleSpeed = battleSpeed,
     }),
     _partySnapshot = nil,
     _inventorySnapshot = nil,
@@ -1565,6 +1572,7 @@ function BattleScreenState.new(opts)
     partySection = type(self._manifest.party) == "table" and self._manifest.party or nil,
     audioEffect = subflowAudioEffect,
     resolveMessage = subflowResolveMessage,
+    battleSpeed = self._battleSpeed,
   })
   return self
 end
@@ -5440,8 +5448,11 @@ end
 local function playEffectCue(self, cue)
   assert(type(cue.symbol) == "string" and cue.symbol ~= "", "effect cues name their staged symbol")
   -- Legacy string-role sinks carry no mix; they voice the role alone.
+  -- Battle effects accelerate with the launch speed while menu
+  -- navigation and confirmation feedback voice at single rate.
   local pan = not self._legacyAudio and cue.pan or nil
-  local handle = self._battleAudio:playEffect(cue.symbol --[[@as string]], pan --[[@as integer?]])
+  local handle =
+    self._battleAudio:playEffect(cue.symbol --[[@as string]], pan --[[@as integer?]], battleTempoRatio(self))
   if type(cue.voiceKey) == "string" then
     self._nativeVoices[cue.voiceKey] = handle
   end
@@ -5462,7 +5473,7 @@ end
 ---@param cue table<string, unknown> typed fanfare cue under dispatch
 local function playFanfareCue(self, cue)
   assert(type(cue.symbol) == "string" and cue.symbol ~= "", "fanfare cues name their staged symbol")
-  local handle = self._battleAudio:playFanfare(cue.symbol --[[@as string]])
+  local handle = self._battleAudio:playFanfare(cue.symbol --[[@as string]], battleTempoRatio(self))
   if cue.waitForVoice == true then
     self._waitingCueVoice = handle
   end
@@ -5603,9 +5614,10 @@ end
 -- Records one menu-cancel feedback voice behind the backing-out edge.
 -- Retail bag/party cancels voice DECIDE (battle_bag_menu.c and
 -- battle_party_menu.c cancel paths); the menu slide-in cue stays staged
--- but unused by these child paths.
+-- but unused by these child paths. Menu feedback voices at single rate
+-- even at accelerated battle speeds.
 function BattleScreenState:_playCancelFeedback()
-  self:_playCue({ kind = "effect", symbol = BattleAudio.SINK_SOUNDS.decide })
+  self._battleAudio:playEffect(BattleAudio.SINK_SOUNDS.decide)
 end
 
 -- Voices one staged select cue behind a keypad focus move: cursor
@@ -9642,16 +9654,22 @@ function BattleScreenState:updateFixed(dt)
       end
       self:_stepEncounterParticles()
       self:_stepBallParticles()
-      self._iconAnimationTick = self._iconAnimationTick + 1
+      -- Decorative UI clocks run at real-time cadence regardless of the
+      -- launch speed: the envelope steps this screen once per accelerated
+      -- source tick, so each tick advances cosmetics by 1/speed. Fractional
+      -- progression is preserved so multi-tick animation phases stay
+      -- consistent; battle progression above keeps its accelerated pace.
+      local cosmeticStep = 1 / (self._battleSpeed or 1)
+      self._iconAnimationTick = self._iconAnimationTick + cosmeticStep
       self._messageScrollY = math.min(0, self._messageScrollY + 6)
       if self._menuPulseDirection == 0 then
-        self._menuPulseBlend = self._menuPulseBlend + 2
+        self._menuPulseBlend = self._menuPulseBlend + 2 * cosmeticStep
         if self._menuPulseBlend >= 17 then
           self._menuPulseBlend = 15
           self._menuPulseDirection = 1
         end
       else
-        self._menuPulseBlend = self._menuPulseBlend - 2
+        self._menuPulseBlend = self._menuPulseBlend - 2 * cosmeticStep
         if self._menuPulseBlend <= 0 then
           self._menuPulseBlend = 1
           self._menuPulseDirection = 0
@@ -9751,10 +9769,15 @@ function BattleScreenState:updateFixed(dt)
     self._activeEffectRunning = false
   end
   local cursorVisible = self._keyboardFocus and self._mode ~= "child"
+  -- Cursor and selection shimmer runs at real-time cadence like the
+  -- other decorative clocks: scale the accepted source ticks by the
+  -- launch speed so accelerated battles keep the 1x rhythm. Resets
+  -- still snap to zero on visibility, selection, or focus changes.
+  local cursorStep = sourceTicks / (self._battleSpeed or 1)
   if not cursorVisible or not self._cursorWasVisible or self._cursorSelection ~= self._selection then
     self._cursorTick = 0
   else
-    self._cursorTick = self._cursorTick + sourceTicks
+    self._cursorTick = self._cursorTick + cursorStep
   end
   -- The battle-bag d-pad cursor shimmers while active and restarts
   -- on every focus move or page turn (BattleDpadCursor_SetRect
@@ -9770,7 +9793,7 @@ function BattleScreenState:updateFixed(dt)
   if bagIdentity == nil or bagIdentity ~= self._bagCursorIdentity then
     self._bagCursorTick = 0
   else
-    self._bagCursorTick = self._bagCursorTick + sourceTicks
+    self._bagCursorTick = self._bagCursorTick + cursorStep
   end
   self._bagCursorIdentity = bagIdentity
   -- The battle-party wrapper d-pad cursor shimmers while active and
@@ -9786,7 +9809,7 @@ function BattleScreenState:updateFixed(dt)
   if wrapperIdentity == nil or wrapperIdentity ~= self._wrapperCursorIdentity then
     self._wrapperCursorTick = 0
   else
-    self._wrapperCursorTick = self._wrapperCursorTick + sourceTicks
+    self._wrapperCursorTick = self._wrapperCursorTick + cursorStep
   end
   self._wrapperCursorIdentity = wrapperIdentity
   self._cursorWasVisible = cursorVisible

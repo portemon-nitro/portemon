@@ -1563,4 +1563,106 @@ function T.music_start_reports_voice_admission_without_losing_semantic_identity(
   Assert.equal(sound:currentMusic(), 0, "the semantic reference follows the accepted request")
 end
 
+-- Battle speed voices sequence effects and fanfares through an explicit
+-- tempo ratio: double (512) and quadruple (1024) ratios complete the
+-- same authored sequence in fewer wall-clock frames, the default stays
+-- at single rate, and the ratio never leaks into later playbacks through
+-- the reused canonical player handle.
+function T.battle_effects_accelerate_with_tempo_ratio_while_defaults_hold()
+  local function completesAfter(playFn)
+    local sound, player = newGameSound()
+    playFn(sound)
+    -- SEQ_TEST_EFFECT voices a duration-1 note: at single rate the
+    -- second sequence tick lands on the third sound interval, so 500
+    -- frames still hold the voice while 1000 frames retire it.
+    player:render(500)
+    local early = sound:isEffectWaitComplete("SEQ_TEST_EFFECT")
+    player:render(500)
+    local late = sound:isEffectWaitComplete("SEQ_TEST_EFFECT")
+    return early, late
+  end
+  local defaultEarly, defaultLate = completesAfter(function(sound)
+    sound:play("SEQ_TEST_EFFECT")
+  end)
+  Assert.isFalse(defaultEarly, "a default effect still plays after 500 frames")
+  Assert.isTrue(defaultLate, "a default effect completes after 1000 frames")
+  local explicitEarly, explicitLate = completesAfter(function(sound)
+    sound:play("SEQ_TEST_EFFECT", nil, 256)
+  end)
+  Assert.equal(explicitEarly, defaultEarly, "an explicit 256 ratio matches the default cadence")
+  Assert.equal(explicitLate, defaultLate, "an explicit 256 ratio matches the default completion")
+  local sound, player = newGameSound()
+  sound:play("SEQ_TEST_EFFECT", nil, 1024)
+  player:render(500)
+  Assert.isTrue(
+    sound:isEffectWaitComplete("SEQ_TEST_EFFECT"),
+    "a quadrupled effect completes after 500 frames"
+  )
+end
+
+function T.panned_battle_effects_accelerate_with_tempo_ratio()
+  local sound, player = newGameSound()
+  sound:playPanned("SEQ_TEST_EFFECT", 117, 1024)
+  player:render(500)
+  Assert.isTrue(
+    sound:isEffectWaitComplete("SEQ_TEST_EFFECT"),
+    "a quadrupled panned effect completes after 500 frames"
+  )
+  local steady, steadyPlayer = newGameSound()
+  steady:playPanned("SEQ_TEST_EFFECT", 117)
+  steadyPlayer:render(500)
+  Assert.isFalse(
+    steady:isEffectWaitComplete("SEQ_TEST_EFFECT"),
+    "a default panned effect still plays after 500 frames"
+  )
+end
+
+function T.accelerated_effects_do_not_leak_into_later_playbacks()
+  local sound, player = newGameSound()
+  sound:play("SEQ_TEST_EFFECT", nil, 1024)
+  player:render(500)
+  Assert.isTrue(sound:isEffectWaitComplete("SEQ_TEST_EFFECT"), "the accelerated effect completes")
+  sound:play("SEQ_TEST_EFFECT")
+  player:render(500)
+  Assert.isFalse(
+    sound:isEffectWaitComplete("SEQ_TEST_EFFECT"),
+    "the replayed effect runs at single rate through the reused handle"
+  )
+  player:render(500)
+  Assert.isTrue(sound:isEffectWaitComplete("SEQ_TEST_EFFECT"), "the replayed effect completes")
+end
+
+-- Battle fanfares scale both the sequence and the post-play wait: 15
+-- frames at single rate, 8 at double, 4 at quadruple (fractional counts
+-- round upward). The wait still begins only after actual sequence
+-- completion, and background music still resumes afterwards.
+---@param tempoRatio integer? battle tempo ratio behind the fanfare
+---@return integer post-play frames behind the ratio
+local function fanfareWaitFrames(tempoRatio)
+  local sound, player = newGameSound()
+  sound:playMusic("SEQ_TEST_BGM")
+  player:render(250)
+  sound:playFanfare("SEQ_TEST_FANFARE", tempoRatio)
+  Assert.isTrue(sound:isFanfarePlaying(), "the fanfare starts playing")
+  -- Retire the duration-1 fanfare note: 1000 frames complete it at
+  -- single rate, and accelerated ratios finish no later.
+  player:render(1000)
+  local frames = 0
+  while sound:isFanfarePlaying() do
+    sound:updateSoundFrame()
+    frames = frames + 1
+    Assert.isTrue(frames <= FANFARE_POST_WAIT_TICKS, "the post-play wait stays bounded")
+  end
+  Assert.equal(sound:currentMusic(), 0, "the fanfare never stops the bgm reference")
+  Assert.isTrue(sound:isEffectPlaying("SEQ_TEST_BGM"), "the resumed bgm player still plays")
+  return frames
+end
+
+function T.battle_fanfares_scale_the_post_play_wait_with_tempo()
+  Assert.equal(fanfareWaitFrames(nil), 15, "single-rate fanfares wait 15 frames")
+  Assert.equal(fanfareWaitFrames(256), 15, "an explicit 256 ratio waits 15 frames")
+  Assert.equal(fanfareWaitFrames(512), 8, "doubled fanfares wait 8 frames")
+  Assert.equal(fanfareWaitFrames(1024), 4, "quadrupled fanfares wait 4 frames")
+end
+
 return { tests = T }

@@ -1347,7 +1347,18 @@ end
 -- Shared instance creation for sequence starts. `enforceBank` controls
 -- whether a mismatched bank id is rejected (ordinary play) or allowed
 -- (explicit donor-bank override).
-local function startSequenceInstance(self, handle, sequence, bank, enforceBank, ordinarySequence)
+local function checkTempoRatio(tempoRatio)
+  if tempoRatio == nil then
+    return 256
+  end
+  assert(
+    type(tempoRatio) == "number" and tempoRatio % 1 == 0 and tempoRatio >= 1,
+    "tempo ratio must be a positive integer"
+  )
+  return tempoRatio --[[@as integer]]
+end
+
+local function startSequenceInstance(self, handle, sequence, bank, enforceBank, ordinarySequence, tempoRatio)
   validateHandle(self, handle)
   assert(sequence and bank, "play requires a sequence and a bank")
   if enforceBank and bank.id ~= sequence.bankId then
@@ -1448,9 +1459,12 @@ local function startSequenceInstance(self, handle, sequence, bank, enforceBank, 
     channelMask = channelMask,
     -- The source PlayerInit fields (SND_seq.c): tempo 120, tempoRatio 256,
     -- tempoCounter 240 -- the counter that produces the first sequence tick
-    -- on the first sound interval after play.
+    -- on the first sound interval after play. An explicit tempo ratio
+    -- accelerates sequence command execution, note durations, and authored
+    -- delays without transposing note pitches; it multiplies the authored
+    -- tempo rather than replacing it.
     tempo = DEFAULT_TEMPO,
-    tempoRatio = 256,
+    tempoRatio = checkTempoRatio(tempoRatio),
     tempoCounter = SND_TIMER_RATE,
     -- The player-level volume (the NNS player->volume): starts at the
     -- sequence's initial volume; master_volume commands change it.
@@ -1528,23 +1542,24 @@ end
 -- state (tempo 120, tempoRatio 256, tempoCounter 240) and the entry track
 -- is armed, but play() does not fetch or execute the entry program: the
 -- (tempoCounter 240 naturally produces it). The global sound phase and the
--- shared RNG are never reset by a play.
-function SequencePlayer:play(handle, sequence, bank)
-  return startSequenceInstance(self, handle, sequence, bank, true, true)
+-- shared RNG are never reset by a play. An optional tempo ratio (default
+-- 256) multiplies the authored tempo without transposing note pitches.
+function SequencePlayer:play(handle, sequence, bank, tempoRatio)
+  return startSequenceInstance(self, handle, sequence, bank, true, true, tempoRatio)
 end
 
 -- Starts a provider-independent sequence without assigning it an SDAT
 -- sequence number. Synthetic callers must not collide with ordinary IDs.
-function SequencePlayer:playSynthetic(handle, sequence, bank)
-  return startSequenceInstance(self, handle, sequence, bank, true, false)
+function SequencePlayer:playSynthetic(handle, sequence, bank, tempoRatio)
+  return startSequenceInstance(self, handle, sequence, bank, true, false, tempoRatio)
 end
 
 -- Starts `sequence` with an explicit donor bank whose id may differ from
 -- `sequence.bankId`. This is the sole bank-mismatch exception for
 -- environmental soundplates that use the base field BGM's bank. Every other
 -- player/channel/sequence invariant is identical to ordinary play.
-function SequencePlayer:playWithBankOverride(handle, sequence, bank)
-  return startSequenceInstance(self, handle, sequence, bank, false, true)
+function SequencePlayer:playWithBankOverride(handle, sequence, bank, tempoRatio)
+  return startSequenceInstance(self, handle, sequence, bank, false, true, tempoRatio)
 end
 
 -- Sets the player's fader level (0..127, the volume domain -- the NNS
