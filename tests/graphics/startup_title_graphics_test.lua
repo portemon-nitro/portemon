@@ -626,7 +626,12 @@ local function tallAndDualKeepTheirSourceRoles(scope, context)
         and lowerRect.y + lowerRect.height <= upperHalf.y + upperHalf.height + 1,
       "tall upper art stays inside its half"
     )
-    Assert.near(lowerRect.y, upperHalf.y, 2, "tall upper art aligns to the top of its half")
+    Assert.near(
+      lowerRect.y + lowerRect.height / 2,
+      upperHalf.y + upperHalf.height / 2,
+      2,
+      "tall upper art centers vertically in its half"
+    )
     local canvasDraws = drawsOf(draws, scene.canvas)
     Assert.isTrue(#canvasDraws >= 1, "tall lower stage renders the legendary")
     local canvasWidth, canvasHeight = scene.canvas:getDimensions()

@@ -924,9 +924,9 @@ local function stageComposition(safe, canvasHeight)
   }
 end
 
--- Tall host: upper 3D cover over the top half, the edition mark covering
--- the lower half fractionally without edge bars, and the lower art at the
--- largest fitting integer scale top-aligned inside its half. The model
+-- Tall host: upper 2D edition art over the top half, the lower 3D cover
+-- below it, and the upper art at the largest fitting integer scale
+-- vertically centered inside its half. The model
 -- target stays the fixed sourced 4:3 shape; only the upper stage rect
 -- adapts to the host.
 local function tallComposition(safe)
@@ -951,7 +951,7 @@ local function tallComposition(safe)
     art = {
       scale = artScale,
       x = lower.x + (lower.width - artWidth) / 2,
-      y = lower.y,
+      y = lower.y + (lower.height - artHeight) / 2,
       width = artWidth,
       height = artHeight,
     },
