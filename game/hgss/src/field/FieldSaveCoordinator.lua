@@ -287,14 +287,95 @@ function FieldSaveCoordinator:save()
   assert(runtime.saveStore, "manual Save requires a save store")
   -- Keep this call on the runtime facade so test/runtime subclasses may
   -- replace the menu-specific capture policy without owning persistence.
+  -- The capture runs while the avatar is still settled: the saving pose
+  -- below would trip the avatar-stability gate (touch_save_app.c sets its
+  -- pose before Field_SaveGameNormal, whose visual never enters the record).
   local record, reason = runtime:_captureManualSaveFromMenu()
   assert(record, reason)
-  if runtime.savePublished then
-    runtime.saveStore:save(record)
-  else
-    runtime.saveStore:publishFirst(record)
-    runtime.savePublished = true
+  -- The retail pose is conditional: walking shows saving, Rocket shows
+  -- rocket_saving, any other durable (cycling, surfing) shows no pose
+  -- (Field_PlayerMovementSavingSet returns NULL outside those states).
+  local avatar = runtime.playerAvatar
+  local poseName, durableName
+  if avatar ~= nil and type(avatar.durableState) == "function" then
+    local durable = avatar:durableState()
+    if durable == "walking" then
+      poseName, durableName = "saving", "walking"
+    elseif durable == "rocket" then
+      poseName, durableName = "rocket_saving", "rocket"
+    end
   end
+  if poseName ~= nil then
+    local ownedAvatar = assert(avatar, "manual Save poses through the avatar transition owner")
+    ownedAvatar:queueTransition(poseName)
+    assert(type(runtime.applyAvatarTransitions) == "function", "manual Save materializes the pose through the runtime")
+    runtime:applyAvatarTransitions()
+  end
+  local function publish()
+    if runtime.savePublished then
+      runtime.saveStore:save(record)
+    else
+      runtime.saveStore:publishFirst(record)
+      runtime.savePublished = true
+    end
+  end
+  local publishOk, publishErr = pcall(publish)
+  if not publishOk then
+    -- A failed write never shows Game Saved nor plays the jingle
+    -- (touch_save_app.c SAVE_FAILED): restore the pose before surfacing.
+    if poseName ~= nil then
+      local ownedAvatar = assert(avatar, "manual Save restores through the avatar transition owner")
+      ownedAvatar:queueTransition(assert(durableName, "manual Save restores its durable pose"))
+      runtime:applyAvatarTransitions()
+    end
+    error(publishErr, 0)
+  end
+  -- PRINT_SAVED_MESSAGE (msg 0040:16, player name via TRNAME): the modal
+  -- holds the field while the printer runs, exactly like the poison-cure
+  -- chain. The pose stays held across the message so the synchronous
+  -- publish -- which takes no frames -- remains perceptible; retail clears
+  -- before its message only because its NAND write already held the pose.
+  local dialogueHost =
+    assert(runtime.scripts and runtime.scripts.dialogueHost, "manual Save requires the dialogue host")
+  local sessionDialogue =
+    assert(runtime.session and runtime.session.dialogue, "manual Save requires the field dialogue")
+  local formatted = dialogueHost:resolveMessage("msg.hgss.0040.00016", {}, { [0] = { text = "player_name" } })
+  local frameIndex = runtime.playerData and runtime.playerData.options and runtime.playerData.options.textFrame or nil
+  local handle
+  local openOk, openErr = pcall(function()
+    handle = sessionDialogue:open({
+      id = "field-manual-save",
+      message = formatted,
+      allowCancel = false,
+      frameIndex = frameIndex,
+    })
+  end)
+  if not openOk then
+    if poseName ~= nil then
+      local ownedAvatar = assert(avatar, "manual Save restores through the avatar transition owner")
+      ownedAvatar:queueTransition(assert(durableName, "manual Save restores its durable pose"))
+      runtime:applyAvatarTransitions()
+    end
+    error(openErr, 0)
+  end
+  -- The jingle fires after the print with a retail-style hold before the
+  -- auto-close (touch_save_app.c SAVE_SUCCEEDED + CloseApp >30 frames;
+  -- game_clear.c WAIT_SE_SAVE_FRAMES covers the ending's own save). The
+  -- per-tick stepper below owns the SE-once/hold/auto-close/pose-restore;
+  -- these callbacks only cover an externally cancelled box.
+  local function restore()
+    if poseName ~= nil then
+      local ownedAvatar = assert(avatar, "manual Save restores through the avatar transition owner")
+      ownedAvatar:queueTransition(assert(durableName, "manual Save restores its durable pose"))
+      runtime:applyAvatarTransitions()
+    end
+    runtime.saveFeedback = nil
+  end
+  assert(handle, "manual Save dialogue open returns a handle")
+  handle:onComplete(restore)
+  handle:onCancel(restore)
+  handle:onError(restore)
+  runtime.saveFeedback = { pose = poseName, durable = durableName, sePlayed = false, hold = 0 }
 end
 
 return FieldSaveCoordinator

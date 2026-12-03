@@ -283,7 +283,7 @@ function FieldState.new(game, options)
     local fieldPresentationResources =
       assert(self.presentationResources, "the presented battle envelope borrows its field presentation resources")
     local function resolveFieldPokedex()
-      return fieldPresentationResources:pokedex()
+      return fieldPresentationResources:pokedex() --[[@as table<string, unknown>]]
     end
     local summaryManifest =
       assert(self.presentationResources.summaryManifest, "battle evolution summaries borrow the field Summary family")

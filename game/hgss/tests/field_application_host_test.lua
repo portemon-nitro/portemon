@@ -247,10 +247,31 @@ function T.tests.manual_save_publishes_then_updates_through_the_menu_host()
     local runtime = game.runtime
     game:setWorldState({ flag = FieldScriptSymbols.flagsByName.FLAG_GOT_SAVE_BUTTON })
     ensureTouchPlacement(game, 256, 192)
+    local function completeSaveFeedback(label)
+      Assert.notNil(runtime.saveFeedback, label .. " must stage its feedback owner")
+      Assert.isTrue(runtime.session.dialogue:isModal(), label .. " must hold the field modally")
+      local dialogueStatus = runtime.session.dialogue:status()
+      Assert.equal(dialogueStatus.bankId, 40, label .. " reads bank 40")
+      Assert.equal(dialogueStatus.messageId, 16, label .. " reads msg 0040:16 Game Saved")
+      Assert.equal(
+        runtime.playerAvatar:status().visualState,
+        "saving",
+        label .. " must hold the retail saving pose across the message"
+      )
+      game:advanceUntil(label .. " completes", function()
+        return not runtime.session.dialogue:isModal() and runtime.saveFeedback == nil
+      end, 240)
+      Assert.equal(
+        runtime.playerAvatar:status().visualState,
+        "walking",
+        label .. " must restore the pose only after the hold"
+      )
+    end
     openMenu(game)
     activateActionById(game, "vanilla.save")
     Assert.equal(runtime.applicationHost:status().phase, "closed")
     Assert.equal(runtime.savePublished, true)
+    completeSaveFeedback("the first save")
     ---@type { listMetadata: fun(self: table): table[] }
     local saveStore = assert(runtime.saveStore)
     Assert.equal(#saveStore:listMetadata(), 1, "the first manual save must publish exactly one reserved record")
@@ -260,6 +281,7 @@ function T.tests.manual_save_publishes_then_updates_through_the_menu_host()
 
     openMenu(game)
     activateActionById(game, "vanilla.save")
+    completeSaveFeedback("the update")
     Assert.equal(
       #saveStore:listMetadata(),
       1,
@@ -283,6 +305,13 @@ function T.tests.manual_save_publishes_then_updates_through_the_menu_host()
       "the injected write failure must surface as the production error boundary, not be swallowed"
     )
     Assert.notNil(runtime.applicationHost:error(), "the surfaced failure must carry the underlying save error")
+    Assert.isNil(runtime.saveFeedback, "a failed write stages no feedback owner")
+    Assert.isFalse(runtime.session.dialogue:isModal(), "a failed write never opens Game Saved")
+    Assert.equal(
+      runtime.playerAvatar:status().visualState,
+      "walking",
+      "a failed write restores the pose instead of holding it"
+    )
     Assert.equal(
       #saveStore:listMetadata(),
       1,

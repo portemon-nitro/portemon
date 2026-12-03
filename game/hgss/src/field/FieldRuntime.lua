@@ -567,6 +567,12 @@ end
 ---@field save fun(self: FieldRuntimeSaveStore, record: table<string, unknown>)
 ---@field publishFirst fun(self: FieldRuntimeSaveStore, record: table<string, unknown>)
 
+---@class FieldRuntimeSaveFeedback
+---@field pose string? held saving pose while the saved message shows
+---@field durable string? durable restored after the message closes
+---@field sePlayed boolean whether the save jingle has played
+---@field hold integer fixed ticks held after the jingle
+
 ---@class FieldRuntime
 ---@field versionId string
 ---@field fieldMoveEffectStep (fun(cue: table<string, unknown>))? source-tick presenter for live field-move effects
@@ -584,6 +590,7 @@ end
 ---@field private _endingUi boolean? whether the League ending owns the field's modal input lane
 ---@field saveStore FieldRuntimeSaveStore? global publication owner
 ---@field savePublished boolean whether the reserved record has been published
+---@field saveFeedback FieldRuntimeSaveFeedback? manual-save jingle/hold/pose-restore stepper state (nil outside the saved-message hold)
 ---@field saveCoordinator FieldSaveCoordinator required save capture/publication owner
 ---@field worldSwapCoordinator FieldWorldSwapCoordinator required staged transition/world owner
 ---@field menuComposer FieldMenuCompositionCoordinator required menu/presentation composition owner
@@ -2970,6 +2977,7 @@ function FieldRuntime:update(dt)
     end
     local inputSnapshot = self.input:snapshot()
     self.session:updateFixed(inputSnapshot)
+    self:_stepSaveFeedback()
     self:_advanceFlashDarkness(self.runtimeMap)
     if self.scripts and self.scripts.fieldMoveCue then
       self.scripts.fieldMoveCue:updateFixed()
@@ -6401,6 +6409,40 @@ end
 
 function FieldRuntime:_saveCheckpoint()
   return assert(self.saveCoordinator, "field runtime has no save coordinator"):save()
+end
+
+-- Manual-save feedback stepper (one fixed tick): plays SEQ_SE_DP_SAVE once
+-- the saved-message printer reaches its close wait, holds the message for
+-- SAVE_HOLD_FRAMES, then auto-closes like touch_save_app.c CloseApp. The
+-- open-time callbacks own pose restoration; this stepper only times the
+-- jingle and the hold. A box closed externally before the print simply
+-- never plays the jingle; its cancel/error callback already restored.
+function FieldRuntime:_stepSaveFeedback()
+  local feedback = self.saveFeedback
+  if feedback == nil then
+    return
+  end
+  local session = self.session
+  local dialogue = session ~= nil and session.dialogue or nil
+  if dialogue == nil or not dialogue:isModal() then
+    return
+  end
+  local status = dialogue:status()
+  if feedback.sePlayed ~= true then
+    if status.state ~= "WAITING_CLOSE" and status.state ~= "CLOSING" and status.state ~= "CLOSED" then
+      return
+    end
+    local audio = self.audio or (self.scriptHosts ~= nil and self.scriptHosts.audio or nil)
+    assert(audio ~= nil and type(audio.play) == "function", "manual Save requires an audio host for the jingle")
+    audio:play("SEQ_SE_DP_SAVE")
+    feedback.sePlayed = true
+    feedback.hold = 0
+    return
+  end
+  feedback.hold = (feedback.hold or 0) + 1
+  if feedback.hold >= 30 then
+    dialogue:close()
+  end
 end
 
 -- The fishing rods' runtime scripts by item; the Bicycle has its own.

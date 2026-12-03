@@ -28,7 +28,7 @@ local TransitionFamilyFactory = require("libs.hgss.src.transition.TransitionFami
 -- Resolves the registration-card pokedex owner at battle launch: a table
 -- borrows directly (the historical test shape) while a callable resolves
 -- the lazily owned field leaf only when a battle actually needs it.
----@param pokedex table<string, unknown>?|fun(): table<string, unknown>?
+---@param pokedex (table<string, unknown>|fun(): table<string, unknown>)?
 ---@return table<string, unknown>?
 local function resolvePokedexOwner(pokedex)
   if type(pokedex) == "function" then
@@ -46,7 +46,7 @@ end
 ---@field _text table<string, unknown> borrowed text services behind plan rendering
 ---@field _windows table<string, unknown> borrowed window services behind plan rendering
 ---@field _screenAudio table<string, unknown> semantic cue-audio boundary behind the screen
----@field _pokedex table<string, unknown>?|fun(): table<string, unknown>? borrowed field pokedex owner behind the registration card, or a callable resolving it only when a battle launches
+---@field _pokedex (table<string, unknown>|fun(): table<string, unknown>)? borrowed field pokedex owner behind the registration card, or a callable resolving it only when a battle launches
 ---@field _itemCatalog table<string, unknown>? borrowed immutable item catalog behind battle bag grouping
 ---@field _monCatalog table<string, unknown>? borrowed immutable mon catalog behind machine display facts
 ---@field _bagCursor table<string, unknown>? borrowed runtime-only field bag cursor behind the last-used shortcut
@@ -132,7 +132,7 @@ FieldBattlePresentation.MAX_CATCH_UP = 6
 ---@field windows table<string, unknown> borrowed window services behind plan rendering
 ---@field text table<string, unknown> borrowed text services behind plan rendering
 ---@field audio table<string, unknown>? semantic cue-audio boundary behind the screen
----@field pokedex table<string, unknown>?|fun(): table<string, unknown>? borrowed field presentation resource owner behind the registration card, or a callable resolving it only when a battle launches
+---@field pokedex (table<string, unknown>|fun(): table<string, unknown>)? borrowed field presentation resource owner behind the registration card, or a callable resolving it only when a battle launches
 ---@field measureDisplay fun(): table<string, unknown> live display facts
 ---@field derivedAssets table<string, function>? borrowed staged battle-art demand host
 ---@field graphics table<string, unknown>? host graphics namespace enabling GPU upload, nil for data descriptors

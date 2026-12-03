@@ -456,6 +456,24 @@ end
 
 function T.manual_save_keeps_publication_state_across_menu_openings()
   local calls = {}
+  local opened = 0
+  local fakeDialogue = {
+    isModal = function()
+      return false
+    end,
+    open = function(_, _)
+      opened = opened + 1
+      return {
+        onComplete = function() end,
+        onCancel = function() end,
+        onError = function() end,
+      }
+    end,
+    status = function()
+      return { state = "CLOSED" }
+    end,
+    close = function() end,
+  }
   local runtime = setmetatable({
     savePublished = false,
     saveStore = {
@@ -466,19 +484,48 @@ function T.manual_save_keeps_publication_state_across_menu_openings()
         calls[#calls + 1] = { kind = "update", record = record }
       end,
     },
+    session = { dialogue = fakeDialogue },
+    scripts = {
+      dialogueHost = {
+        resolveMessage = function()
+          return { bankId = 40, messageId = 16, text = "", tokens = {} }
+        end,
+      },
+    },
+    playerData = { options = { textFrame = 0 } },
   }, FieldRuntime)
   runtime.saveCoordinator = FieldSaveCoordinator.new(runtime)
   runtime._captureManualSaveFromMenu = function()
     return { saveId = "save-00000001" }
   end
   runtime:_saveCheckpoint()
+  runtime.saveFeedback = nil
   runtime:_saveCheckpoint()
   Assert.equal(runtime.savePublished, true)
   Assert.deepEqual({ calls[1].kind, calls[2].kind }, { "publish", "update" })
+  Assert.equal(opened, 2, "each published save opens its saved message")
 end
 
 function T.failed_first_manual_save_remains_retryable_as_first_publication()
   local attempts = 0
+  local opened = 0
+  local fakeDialogue = {
+    isModal = function()
+      return false
+    end,
+    open = function(_, _)
+      opened = opened + 1
+      return {
+        onComplete = function() end,
+        onCancel = function() end,
+        onError = function() end,
+      }
+    end,
+    status = function()
+      return { state = "CLOSED" }
+    end,
+    close = function() end,
+  }
   local runtime = setmetatable({
     savePublished = false,
     saveStore = {
@@ -489,6 +536,15 @@ function T.failed_first_manual_save_remains_retryable_as_first_publication()
         end
       end,
     },
+    session = { dialogue = fakeDialogue },
+    scripts = {
+      dialogueHost = {
+        resolveMessage = function()
+          return { bankId = 40, messageId = 16, text = "", tokens = {} }
+        end,
+      },
+    },
+    playerData = { options = { textFrame = 0 } },
   }, FieldRuntime)
   runtime.saveCoordinator = FieldSaveCoordinator.new(runtime)
   runtime._captureManualSaveFromMenu = function()
@@ -498,9 +554,12 @@ function T.failed_first_manual_save_remains_retryable_as_first_publication()
     runtime:_saveCheckpoint()
   end)
   Assert.equal(runtime.savePublished, false)
+  Assert.equal(opened, 0, "a failed write never opens Game Saved")
+  Assert.isNil(runtime.saveFeedback, "a failed write leaves no feedback owner")
   runtime:_saveCheckpoint()
   Assert.equal(runtime.savePublished, true)
   Assert.equal(attempts, 2)
+  Assert.equal(opened, 1, "the retry opens its saved message")
 end
 
 function T.dispose_releases_runtime_without_capturing_or_persisting()
