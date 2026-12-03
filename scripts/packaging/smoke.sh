@@ -9,5 +9,8 @@ smoke_environment_text="$(
   python3 "$(dirname "${BASH_SOURCE[0]}")/smoke_environment.py" \
     --platform "$platform" --root "$root" --format env
 )"
-mapfile -t smoke_environment <<< "$smoke_environment_text"
+smoke_environment=()
+while IFS= read -r line; do
+  [[ -n "$line" ]] && smoke_environment+=("$line")
+done <<< "$smoke_environment_text"
 exec env "${smoke_environment[@]}" "$@"

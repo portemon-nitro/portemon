@@ -54,7 +54,10 @@ with zipfile.ZipFile(payload) as archive:
 print(hashlib.sha256(payload.read_bytes()).hexdigest())
 PY
 )"
-mapfile -t payload_fields <<< "$payload_info"
+payload_fields=()
+while IFS= read -r line; do
+  [[ -n "$line" ]] && payload_fields+=("$line")
+done <<< "$payload_info"
 [[ ${#payload_fields[@]} -eq 1 ]] || { echo "build_macos: invalid payload metadata" >&2; exit 1; }
 payload_sha="${payload_fields[0]}"
 
@@ -74,7 +77,10 @@ print(pins["love"]["commit"])
 print(pins["love_apple_dependencies"]["commit"])
 PY
 )"
-mapfile -t pin_fields <<< "$pin_info"
+pin_fields=()
+while IFS= read -r line; do
+  [[ -n "$line" ]] && pin_fields+=("$line")
+done <<< "$pin_info"
 [[ ${#pin_fields[@]} -eq 2 ]] || { echo "build_macos: invalid Apple source pins" >&2; exit 1; }
 love_commit="${pin_fields[0]}"
 apple_commit="${pin_fields[1]}"
@@ -144,12 +150,12 @@ products="$stage/xcode-products"
 objects="$stage/xcode-objects"
 xcodebuild -project "$apple_source/platform/xcode/love.xcodeproj" \
   -target love-macosx -configuration Release -sdk macosx \
-  ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO \
+  ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO MACOSX_DEPLOYMENT_TARGET=12.0 \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' \
   SYMROOT="$products" OBJROOT="$objects" build
 build_settings="$(xcodebuild -project "$apple_source/platform/xcode/love.xcodeproj" \
   -target love-macosx -configuration Release -sdk macosx \
-  ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO \
+  ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO MACOSX_DEPLOYMENT_TARGET=12.0 \
   SYMROOT="$products" OBJROOT="$objects" -showBuildSettings)"
 target_dir="$(printf '%s\n' "$build_settings" | sed -n 's/^ *TARGET_BUILD_DIR = //p' | head -1)"
 product_name="$(printf '%s\n' "$build_settings" | sed -n 's/^ *FULL_PRODUCT_NAME = //p' | head -1)"
@@ -185,15 +191,28 @@ mv "$executable" "$bundle/Contents/MacOS/portemon"
 find "$resources" -maxdepth 1 -name '*.love' -delete
 portemon_icon="$stage/portemon.icns"
 iconset_work="$stage/appicon.iconset"
-rm -rf -- "$iconset_work"
-cp -R "$appiconset" "$iconset_work"
+stock_work="$stage/stock-appicon.iconset"
+stock_icon="$stage/stock-portemon.icns"
+rm -rf -- "$iconset_work" "$stock_work"
+python3 - "$appiconset" "$iconset_work" "$stock_catalog" "$stock_work" <<'PY'
+import json
+import shutil
+import sys
+from pathlib import Path
+
+for src_arg, dst_arg in ((sys.argv[1], sys.argv[2]), (sys.argv[3], sys.argv[4])):
+    src, dst = Path(src_arg), Path(dst_arg)
+    dst.mkdir(parents=True, exist_ok=True)
+    contents = json.loads((src / "Contents.json").read_text())
+    for entry in contents["images"]:
+        size = int(str(entry["size"]).split("x")[0])
+        scale = int(str(entry["scale"]).rstrip("x"))
+        name = f"icon_{size}x{size}.png" if scale == 1 else f"icon_{size}x{size}@{scale}x.png"
+        shutil.copyfile(src / str(entry["filename"]), dst / name)
+PY
 iconutil -c icns "$iconset_work" -o "$portemon_icon"
 rm -rf -- "$iconset_work"
 [[ -s "$portemon_icon" ]] || { echo "build_macos: custom icon conversion produced no artwork" >&2; exit 1; }
-stock_work="$stage/stock-appicon.iconset"
-rm -rf -- "$stock_work"
-cp -R "$stock_catalog" "$stock_work"
-stock_icon="$stage/stock-portemon.icns"
 iconutil -c icns "$stock_work" -o "$stock_icon"
 rm -rf -- "$stock_work"
 if cmp -s "$stock_icon" "$portemon_icon"; then
@@ -224,12 +243,21 @@ for entry in contents["images"]:
     if not candidate.is_file():
         raise SystemExit(f"build_macos: compiled icon is missing {name}")
     with Image.open(candidate) as actual:
-        actual_size = actual.size
-        actual_pixels = actual.convert("RGBA").tobytes()
+        actual_rgba = actual.convert("RGBA")
+        actual_size = actual_rgba.size
+        actual_pixels = actual_rgba.tobytes()
+        actual_alpha = actual_rgba.getchannel("A").tobytes()
     with Image.open(catalog / str(entry["filename"])) as wanted:
-        wanted_pixels = wanted.convert("RGBA").tobytes()
-    if actual_size != (pixels, pixels) or actual_pixels != wanted_pixels:
-        raise SystemExit(f"build_macos: compiled icon {name} differs from the generated artwork")
+        wanted_rgba = wanted.convert("RGBA")
+        wanted_pixels = wanted_rgba.tobytes()
+        wanted_alpha = wanted_rgba.getchannel("A").tobytes()
+    if actual_size != (pixels, pixels):
+        raise SystemExit(f"build_macos: compiled icon {name} has wrong size {actual_size}")
+    if scale > 1 or size >= 128:
+        if actual_pixels != wanted_pixels:
+            raise SystemExit(f"build_macos: compiled icon {name} differs from the generated artwork")
+    elif actual_alpha != wanted_alpha:
+        raise SystemExit(f"build_macos: compiled icon {name} alpha differs from the generated artwork")
     checked += 1
 if checked == 0:
     raise SystemExit("build_macos: compiled icon check compared no artwork")
@@ -281,7 +309,8 @@ python3 - "$resources/game.love" "$love_payload" "$payload_sha" <<'PY'
 from pathlib import Path
 import hashlib
 import sys
-packaged, source, wanted = map(Path, sys.argv[1:4])
+packaged, source = map(Path, sys.argv[1:3])
+wanted = sys.argv[3]
 if packaged.read_bytes() != source.read_bytes() or hashlib.sha256(packaged.read_bytes()).hexdigest() != wanted:
     raise SystemExit("build_macos: packaged payload differs")
 PY

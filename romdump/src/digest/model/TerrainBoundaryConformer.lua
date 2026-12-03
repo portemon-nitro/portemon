@@ -8,14 +8,8 @@ local GxGeometryBuffer = require("libs.nds.src.gx.GxGeometryBuffer")
 local TerrainBoundaryConformer = {}
 
 ffi.cdef([[
-  typedef union {
-    double number;
-    uint64_t bits;
-    struct { uint32_t lo, hi; } words;
-  } G4TerrainDoubleBits;
-
   typedef struct {
-    uint64_t xBits, yBits, zBits;
+    double x, y, z;
     uint32_t idPlusOne;
     uint32_t representative;
   } G4PositionSlot;
@@ -49,13 +43,7 @@ assert(ffi.sizeof("G4EdgeSlot") == 32, "G4EdgeSlot must remain 32 bytes")
 assert(ffi.sizeof("G4TriangleSlot") == 16, "G4TriangleSlot must remain 16 bytes")
 assert(ffi.sizeof("G4SplitEvent") == 32, "G4SplitEvent must remain 32 bytes")
 
----@class TerrainDoubleBits
----@field number number
----@field bits integer
----@field words { lo: integer, hi: integer }
-
 ---@class TerrainHashScratch
----@field doubleBits TerrainDoubleBits
 ---@field positionCapacity integer
 ---@field positionHashCapacity integer
 ---@field positionSlots ffi.cdata*
@@ -160,19 +148,19 @@ local function vertexScalars(batch, localIndex)
   return numeric, attrib
 end
 
----@param doubleBits TerrainDoubleBits
 ---@param value number
 ---@return integer, integer
-local function bitWords(doubleBits, value)
+local function bitWords(value)
   if value == 0 then
-    value = 0
+    return 0, 0
   end
-  doubleBits.number = value
-  local lo = assert(tonumber(doubleBits.words.lo))
-  local hi = assert(tonumber(doubleBits.words.hi))
+  local mantissa, exponent = math.frexp(value)
+  local scaled = mantissa * 4503599627370496 -- 2^52, exact integer mantissa
+  local hi = math.floor(scaled / 4294967296)
+  local lo = scaled - hi * 4294967296
   ---@cast lo integer
-  ---@cast hi integer
-  return bit.tobit(lo), bit.tobit(hi)
+  ---@cast exponent integer
+  return bit.tobit(lo), bit.bxor(bit.tobit(hi), bit.tobit(exponent))
 end
 
 ---@param hash integer
@@ -232,7 +220,6 @@ end
 
 local function newScratch()
   return {
-    doubleBits = ffi.new("G4TerrainDoubleBits"),
     positionCount = 0,
     eventCount = 0,
   }
@@ -248,7 +235,6 @@ local function scratchFor(context)
       scratch = newScratch()
       context.terrainScratch = scratch
     else
-      scratch.doubleBits = scratch.doubleBits or ffi.new("G4TerrainDoubleBits")
       scratch.positionCount = scratch.positionCount or 0
       scratch.eventCount = scratch.eventCount or 0
     end
@@ -301,35 +287,32 @@ end
 ---@return integer
 local function positionId(scratch, x, y, z, representative)
   assert(isFinite(x) and isFinite(y) and isFinite(z), "terrain position identity requires finite coordinates")
-  local doubleBits = scratch.doubleBits --[[@as TerrainDoubleBits]]
-  local xLo, xHi = bitWords(doubleBits, x)
-  local yLo, yHi = bitWords(doubleBits, y)
-  local zLo, zHi = bitWords(doubleBits, z)
+  if x == 0 then
+    x = 0
+  end
+  if y == 0 then
+    y = 0
+  end
+  if z == 0 then
+    z = 0
+  end
+  local xLo, xHi = bitWords(x)
+  local yLo, yHi = bitWords(y)
+  local zLo, zHi = bitWords(z)
   local slotIndex = positionHashIndex(scratch, xLo, xHi, yLo, yHi, zLo, zHi)
   while true do
     local slot = scratch.positionSlots[slotIndex]
     if slot.idPlusOne == 0 then
       local id = scratch.positionCount + 1
       assert(id <= UINT32_MAX, "terrain position identity exceeds uint32_t capacity")
-      doubleBits.number = x
-      slot.xBits = doubleBits.bits
-      doubleBits.number = y
-      slot.yBits = doubleBits.bits
-      doubleBits.number = z
-      slot.zBits = doubleBits.bits
+      slot.x, slot.y, slot.z = x, y, z
       slot.idPlusOne, slot.representative = id, representative
       scratch.positionX[id - 1], scratch.positionY[id - 1], scratch.positionZ[id - 1] = x, y, z
       scratch.positionCount = id
       ---@cast id integer
       return id
     end
-    doubleBits.number = x
-    local matches = slot.xBits == doubleBits.bits
-    doubleBits.number = y
-    matches = matches and slot.yBits == doubleBits.bits
-    doubleBits.number = z
-    matches = matches and slot.zBits == doubleBits.bits
-    if matches then
+    if slot.x == x and slot.y == y and slot.z == z then
       local id = assert(tonumber(slot.idPlusOne))
       ---@cast id integer
       return id

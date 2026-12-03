@@ -24,6 +24,10 @@ local function descriptorFor(indexBundle, matrixMemberId)
 end
 
 function T.known_physical_cells_compile_with_real_terrain_geometry(romFs)
+  local wasJitOn = jit and jit.status and jit.status()
+  if jit and jit.on then
+    jit.on()
+  end
   local indexBundle = assert(FieldCellCompiler.compileIndex(romFs))
   local scratch = {
     geometryArena = GxGeometryBuffer.new(),
@@ -31,7 +35,7 @@ function T.known_physical_cells_compile_with_real_terrain_geometry(romFs)
     terrainScratch = {},
   }
 
-  for _, matrixMemberId in ipairs({ 188, 283 }) do
+  for _, matrixMemberId in ipairs({ 71, 188, 283 }) do
     local descriptor = assert(descriptorFor(indexBundle, matrixMemberId), "known physical cell descriptor is indexed")
     local compiled = FieldCellCompiler.compileCell(romFs, descriptor, scratch)
     Assert.notNil(compiled.cell, "physical field cell compilation returns a cell")
@@ -39,6 +43,9 @@ function T.known_physical_cells_compile_with_real_terrain_geometry(romFs)
     Assert.isTrue(next(compiled.meshes) ~= nil, "physical field cell contains serialized mesh artifacts")
     Assert.isTrue(type(compiled.cell.collisionData) == "table", "physical field cell contains collision data")
     Assert.isTrue(type(compiled.cell.terrainData) == "table", "physical field cell contains terrain data")
+  end
+  if not wasJitOn and jit and jit.off then
+    jit.off()
   end
 end
 
