@@ -145,6 +145,62 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  ios:
+    needs: payload
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v6
+        with:
+          name: release-payload
+      - name: Log the Apple toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun simctl list -j runtimes | head -c 2000
+          uname -m
+      - name: Build the resignable device IPA
+        env:
+          VERSION: ${{ inputs.version }}
+          VERSION_CODE: ${{ github.run_number }}
+        run: |
+          scripts/build_ios.sh --love "portemon-nitro-$VERSION.love" --version "$VERSION" \
+            --version-code "$VERSION_CODE" --output "portemon-nitro-$VERSION-ios-arm64.ipa"
+          sha256sum "portemon-nitro-$VERSION-ios-arm64.ipa" | tee "$RUNNER_TEMP/ios-device.sha256"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ios-candidate
+          path: portemon-nitro-${{ inputs.version }}-ios-arm64.ipa
+          if-no-files-found: error
+          retention-days: 7
+      - name: Build the matching simulator shell
+        env:
+          VERSION: ${{ inputs.version }}
+          VERSION_CODE: ${{ github.run_number }}
+        run: |
+          scripts/build_ios.sh --simulator --love "portemon-nitro-$VERSION.love" --version "$VERSION" \
+            --version-code "$VERSION_CODE" --output "$RUNNER_TEMP/Portemon Nitro.app"
+      - name: Run the simulator boot and worker smoke
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          bash scripts/packaging/ios/smoke.sh --app "$RUNNER_TEMP/Portemon Nitro.app" \
+            --love "portemon-nitro-$VERSION.love" --version "$VERSION"
+      - name: Verify the device IPA is unchanged after simulator proof
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          sha256sum -c "$RUNNER_TEMP/ios-device.sha256"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-ios
+          path: portemon-nitro-${{ inputs.version }}-ios-arm64.ipa
+          if-no-files-found: error
+          retention-days: 7
+
   linux:
     needs: payload
     if: ${{ !inputs.apple_only }}
@@ -240,8 +296,8 @@ jobs:
           retention-days: 7
 
   draft:
-    needs: [payload, windows, macos, linux, android]
-    if: ${{ !inputs.apple_only }}
+    needs: [payload, windows, macos, linux, android, ios]
+    if: ${{ !cancelled() && !inputs.apple_only && needs.payload.result == 'success' && needs.windows.result == 'success' && needs.macos.result == 'success' && needs.linux.result == 'success' && needs.android.result == 'success' }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -251,6 +307,15 @@ jobs:
           pattern: release-*
           merge-multiple: true
           path: dist
+      - name: Record the optional iOS outcome
+        env:
+          IOS_RESULT: ${{ needs.ios.result }}
+        run: |
+          if [ "$IOS_RESULT" = "success" ]; then
+            echo "Verified iOS asset included alongside the required platforms."
+          else
+            echo "Experimental iOS asset omitted (iOS result: $IOS_RESULT); required platforms remain mandatory."
+          fi
       - name: Create draft prerelease
         env:
           GH_TOKEN: ${{ github.token }}

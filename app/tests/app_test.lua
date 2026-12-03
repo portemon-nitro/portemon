@@ -906,6 +906,20 @@ function T.desktop_menu_entry_has_no_virtual_controls_or_reservations()
   end)
 end
 
+function T.ios_menu_entry_creates_the_existing_virtual_controller()
+  withAppHarness({ dev = false }, function()
+    return false
+  end, function(result)
+    result.osName = "iOS"
+    result.hostWidth, result.hostHeight = 360, 800
+    App._ensureLauncherResources()
+    Assert.notNil(App._touchGamepad, "iOS joins the existing mobile virtual controller path")
+    result.osName = "Linux"
+    App._ensureLauncherResources()
+    Assert.isNil(App._touchGamepad, "leaving the mobile path releases the shared controller")
+  end)
+end
+
 function T.android_safe_area_only_change_cancels_once_before_one_resize()
   withAppHarness({ dev = false }, function()
     return false

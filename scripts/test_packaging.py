@@ -41,6 +41,8 @@ SMOKE_RUNNER = REPO_ROOT / "scripts" / "packaging" / "smoke.sh"
 NFD_BUILDER = REPO_ROOT / "scripts" / "packaging" / "build_nfd.py"
 APPLE_STAGE = REPO_ROOT / "scripts" / "packaging" / "stage_apple.sh"
 MACOS_BUILDER = REPO_ROOT / "scripts" / "build_macos.sh"
+IOS_BUILDER = REPO_ROOT / "scripts" / "build_ios.sh"
+IOS_SMOKE_DRIVER = REPO_ROOT / "scripts" / "packaging" / "ios" / "smoke.sh"
 RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
 MACOS_JIT_PROBE_MARKER = "MACOS_JIT_SMOKE_OK"
 RELEASE_VERSION = "0.1.0-alpha.1"
@@ -2048,6 +2050,175 @@ class MacShellJitContractTest(unittest.TestCase):
             self.assertEqual(slices.returncode, 0, slices.stdout + slices.stderr)
             self.assertIn("arm64", slices.stdout)
             self.assertIn("x86_64", slices.stdout)
+
+
+def run_ios_builder(
+    arguments: list[str], *, environment: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    if environment:
+        env.update(environment)
+    return subprocess.run(
+        ["bash", str(IOS_BUILDER), *arguments],
+        cwd=REPO_ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        env=env,
+    )
+
+
+def ios_device_blocker() -> str | None:
+    if sys.platform != "darwin":
+        return "iOS device packaging requires macOS with Xcode; this host cannot link or inspect an iPhoneOS binary"
+    for command in ("xcodebuild", "lipo"):
+        if shutil.which(command) is None:
+            return f"required iOS packaging tool is missing: {command}"
+    return None
+
+
+class IosReleaseContractTest(unittest.TestCase):
+    def assert_builder_answered(self, result: subprocess.CompletedProcess[str]) -> None:
+        self.assertIsNone(
+            re.search(r"[Nn]o such file", result.stdout + result.stderr),
+            "the iOS builder entry point itself must answer",
+        )
+
+    def test_builder_rejects_a_malformed_version_without_touching_existing_output(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            payload = make_payload(root)
+            output = root / "previous.ipa"
+            output.write_bytes(b"previous validated IPA\n")
+            result = run_ios_builder(
+                [
+                    "--love", str(payload),
+                    "--version", "not-a-version",
+                    "--version-code", "7",
+                    "--output", str(output),
+                ]
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assert_builder_answered(result)
+            self.assertEqual(output.read_bytes(), b"previous validated IPA\n")
+
+    def test_builder_requires_a_positive_integral_build_code(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            payload = make_payload(root)
+            for build_code in ("0", "-3", "1.5", "", "seven"):
+                with self.subTest(build_code=build_code):
+                    output = root / f"previous-{build_code or 'empty'}.ipa"
+                    output.write_bytes(b"previous validated IPA\n")
+                    result = run_ios_builder(
+                        [
+                            "--love", str(payload),
+                            "--version", RELEASE_VERSION,
+                            "--version-code", build_code,
+                            "--output", str(output),
+                        ]
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assert_builder_answered(result)
+                    self.assertEqual(output.read_bytes(), b"previous validated IPA\n")
+
+    def test_builder_rejects_a_payload_output_alias_before_any_host_build(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            payload = make_payload(root)
+            before = payload.read_bytes()
+            result = run_ios_builder(
+                [
+                    "--love", str(payload),
+                    "--version", RELEASE_VERSION,
+                    "--version-code", "7",
+                    "--output", str(payload),
+                ]
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assert_builder_answered(result)
+            self.assertEqual(payload.read_bytes(), before)
+
+    def test_workflow_builds_the_device_package_on_apple_silicon_without_secrets(self) -> None:
+        sections = workflow_job_sections(RELEASE_WORKFLOW.read_text())
+        self.assertIn("ios", sections)
+        assert "ios" in sections
+        self.assertIn("macos-15", sections["ios"])
+        self.assertIn("build_ios.sh", sections["ios"])
+        self.assertIn("ios-candidate", sections["ios"])
+        self.assertNotIn("secrets", sections["ios"])
+
+    def test_workflow_holds_the_candidate_out_of_the_release_glob_until_simulator_proof(self) -> None:
+        sections = workflow_job_sections(RELEASE_WORKFLOW.read_text())
+        self.assertIn("ios", sections)
+        assert "ios" in sections
+        self.assertIn("ios-candidate", sections["ios"])
+        self.assertIn("release-ios", sections["ios"])
+        self.assertIn("draft", sections)
+        self.assertIn("pattern: release-*", sections["draft"])
+        self.assertNotIn("ios-candidate", sections["draft"])
+
+    def test_draft_treats_the_candidate_as_optional_but_keeps_required_platforms_mandatory(self) -> None:
+        sections = workflow_job_sections(RELEASE_WORKFLOW.read_text())
+        self.assertIn("draft", sections)
+        draft = sections["draft"]
+        for required in ("payload", "windows", "macos", "linux", "android", "ios"):
+            with self.subTest(job=required):
+                self.assertIn(required, draft)
+        condition = next((line for line in draft.splitlines() if line.strip().startswith("if:")), None)
+        self.assertIsNotNone(condition, "the draft gate keeps its explicit dispatch condition")
+        assert condition is not None
+        self.assertIn("apple_only", condition)
+        self.assertNotIn(
+            "needs.ios.result == 'success'",
+            condition,
+            "an unverified candidate must never block the otherwise successful draft",
+        )
+
+    def test_device_package_carries_an_iphoneos_arm64_executable(self) -> None:
+        blocker = ios_device_blocker()
+        if blocker is not None:
+            self.skipTest(f"unverified native iOS gate: {blocker}")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            payload = make_payload(root)
+            output = root / f"portemon-nitro-{RELEASE_VERSION}-ios-arm64.ipa"
+            result = run_ios_builder(
+                [
+                    "--love", str(payload),
+                    "--version", RELEASE_VERSION,
+                    "--version-code", "7",
+                    "--output", str(output),
+                ]
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(output.is_file())
+            with zipfile.ZipFile(output) as package:
+                apps = {
+                    name.split("/")[1]
+                    for name in package.namelist()
+                    if name.startswith("Payload/") and name.count("/") >= 2
+                }
+                self.assertEqual(len(apps), 1, "device IPA carries exactly one application bundle")
+                (bundle,) = apps
+                plist_name = next(
+                    name for name in package.namelist() if name.endswith(f"{bundle}/Info.plist")
+                )
+                info = plistlib.loads(package.read(plist_name))
+                self.assertEqual(info["CFBundleIdentifier"], "io.github.portemonnitro.portemon")
+                love_members = [name for name in package.namelist() if name.endswith(".love")]
+                self.assertEqual(len(love_members), 1)
+                self.assertTrue(love_members[0].endswith(f"{bundle}/game.love"))
+                self.assertEqual(package.read(love_members[0]), payload.read_bytes())
+
+    def test_matching_simulator_shell_boots_through_the_host_smoke_driver(self) -> None:
+        blocker = ios_device_blocker()
+        if blocker is not None:
+            self.skipTest(f"unverified native iOS gate: {blocker}")
+        if shutil.which("xcrun") is None:
+            self.skipTest("unverified native iOS gate: required simulator tool is missing: xcrun")
+        self.assertTrue(IOS_SMOKE_DRIVER.is_file(), "the simulator smoke driver must exist beside the builder")
 
 
 if __name__ == "__main__":

@@ -67,7 +67,7 @@ local function withAvailabilityProbe(spec, fn)
 end
 
 function T.unsupported_platform_has_no_native_bridge()
-  withAvailabilityProbe({ os = "iOS" }, function(picker, calls)
+  withAvailabilityProbe({ os = "tvOS" }, function(picker, calls)
     Assert.equal(picker.available(), false)
     Assert.equal(calls.init, 0)
     Assert.equal(calls.quit, 0)
@@ -114,7 +114,7 @@ function T.unsupported_platform_reports_drop_fallback()
   local system = love.system
   local originalGetOS = system.getOS
   system.getOS = function()
-    return "iOS"
+    return "tvOS"
   end
   local result = NativeRomPicker.openSingle()
   system.getOS = originalGetOS
@@ -260,7 +260,7 @@ local function withAndroidHost(spec, fn)
   local originalPoll = love.system.pollRomPicker
   package.loaded[PICKER_MODULE] = nil
   love.system.getOS = function()
-    return "Android"
+    return spec.os or "Android"
   end
   love.system.openRomPicker = function()
     calls.open = calls.open + 1
@@ -463,6 +463,128 @@ function T.android_malformed_or_unsafe_terminal_results_fail_before_removal()
     if not ok then
       error(err, 0)
     end
+  end)
+end
+
+function T.ios_bridge_availability_and_open_return_one_pending_request()
+  withAndroidHost({ os = "iOS" }, function(picker, calls)
+    Assert.equal(picker.available(), true, "both private iOS bindings are required")
+    Assert.deepEqual(picker.openSingle(), { kind = "pending", requestId = ANDROID_REQUEST })
+    Assert.deepEqual(calls, { open = 1, poll = 0 }, "opening the chooser never polls or blocks")
+  end)
+  withAndroidHost({ os = "iOS", missingPoll = true }, function(picker)
+    Assert.equal(picker.available(), false, "a half-present bridge is not an iOS picker")
+  end)
+  withAndroidHost({ os = "iOS", openBusy = true }, function(picker, calls)
+    local result = picker.openSingle()
+    Assert.equal(result.kind, "error")
+    Assert.isTrue(result.message:find("still finishing", 1, true) ~= nil, "native busy errors stay actionable")
+    Assert.deepEqual(calls, { open = 1, poll = 0 }, "a busy reattempt opens no second chooser")
+  end)
+end
+
+function T.ios_terminal_results_follow_the_existing_mobile_protocol()
+  withAndroidHost({
+    os = "iOS",
+    results = {
+      {
+        requestId = ANDROID_REQUEST,
+        kind = "path",
+        relativePath = "imports/" .. ANDROID_REQUEST .. ".nds",
+        displayName = "My game.NDS",
+      },
+    },
+  }, function(picker, calls)
+    Assert.equal(type(picker.poll), "function", "iOS completion needs nonblocking result polling")
+    local path = writeAndroidStage(ANDROID_REQUEST)
+    local ok, err = pcall(function()
+      local result = picker.poll(ANDROID_REQUEST)
+      Assert.deepEqual(result, {
+        requestId = ANDROID_REQUEST,
+        kind = "path",
+        relativePath = path,
+        displayName = "My game.NDS",
+      })
+      Assert.notNil(love.filesystem.getInfo(path), "a matching result transfers no file ownership to the adapter")
+      Assert.isNil(picker.poll(ANDROID_REQUEST), "the native terminal result is one-shot")
+      Assert.deepEqual(calls, { open = 0, poll = 2 })
+    end)
+    pcall(love.filesystem.remove, path)
+    if not ok then
+      error(err, 0)
+    end
+  end)
+  withAndroidHost({
+    os = "iOS",
+    results = {
+      {
+        requestId = ANDROID_REQUEST,
+        kind = "path",
+        relativePath = "imports/" .. ANDROID_REQUEST .. ".zip",
+        displayName = "cloud copy.zip",
+      },
+    },
+  }, function(picker)
+    local path = writeAndroidStage(ANDROID_REQUEST, "zip")
+    local ok, err = pcall(function()
+      Assert.isNil(picker.poll(nil), "no current token never navigates or imports")
+      Assert.isNil(love.filesystem.getInfo(path), "an abandoned completed stage is removed")
+    end)
+    pcall(love.filesystem.remove, path)
+    if not ok then
+      error(err, 0)
+    end
+  end)
+  withAndroidHost({
+    os = "iOS",
+    results = {
+      { requestId = ANDROID_REQUEST, kind = "cancel" },
+      { requestId = ANDROID_REQUEST, kind = "error", message = "copy failed" },
+    },
+  }, function(picker)
+    Assert.deepEqual(picker.poll(ANDROID_REQUEST), { requestId = ANDROID_REQUEST, kind = "cancel" })
+    Assert.deepEqual(picker.poll(ANDROID_REQUEST), {
+      requestId = ANDROID_REQUEST,
+      kind = "error",
+      message = "copy failed",
+    })
+    Assert.isNil(picker.poll(ANDROID_REQUEST))
+  end)
+  withAndroidHost({
+    os = "iOS",
+    results = {
+      {
+        requestId = ANDROID_REQUEST,
+        kind = "path",
+        relativePath = "imports/not-a-uuid.nds",
+        displayName = "unsafe.nds",
+      },
+    },
+  }, function(picker)
+    Assert.equal(type(picker.poll), "function", "iOS protocol validation needs result polling")
+    local path = writeAndroidStage("not-a-uuid", "nds", false)
+    local ok, err = pcall(function()
+      Assert.throws(function()
+        picker.poll(ANDROID_REQUEST)
+      end, "an invalid stage name is rejected before removal")
+      Assert.notNil(love.filesystem.getInfo(path), "protocol rejection never deletes an unvalidated path")
+    end)
+    pcall(love.filesystem.remove, path)
+    if not ok then
+      error(err, 0)
+    end
+  end)
+end
+
+function T.ios_missing_native_bridge_is_unavailable_without_desktop_fallback()
+  withAndroidHost({ os = "iOS", missingPoll = true }, function(picker)
+    Assert.equal(picker.available(), false, "a half-present bridge is not an iOS picker")
+    local result = picker.openSingle()
+    Assert.equal(result.kind, "error")
+    Assert.isTrue(
+      result.message:find("drag and drop", 1, true) == nil,
+      "a mobile host never falls back to desktop drop wording"
+    )
   end)
 end
 

@@ -66,7 +66,7 @@ local BOOT_MAX_DURATION = 5
 ---@field _startupWarmup { epoch: integer, versionId: string, preparation: table<string, function> }?|nil
 ---@field startupWarmupError string? background preparation diagnostic, never a menu gate
 ---@field launcherRenderer LauncherRenderer?|nil process-owned launcher painter
----@field _touchGamepad TouchGamepad?|nil Android-only borrowed virtual input source
+---@field _touchGamepad TouchGamepad?|nil mobile borrowed virtual input source
 ---@field _safeRect { x: number, y: number, width: number, height: number }? latest published native safe rectangle
 ---@field _lastTouchReconcile { settings: table<string, unknown>?, touchMode: string?, game: table<string, unknown>?, attached: table<string, unknown>? }? last reconciled attachment inputs
 ---@field _touchGamepadSuspended boolean host is temporarily nonpresentable
@@ -1009,15 +1009,17 @@ function App._ensureLauncherResources()
   if App.launcherAudio == nil then
     App.launcherAudio = LauncherAudio.new()
   end
-  if App._touchGamepad == nil and love.system.getOS() == "Android" then
-    local renderer = assert(App.launcherRenderer, "Android controls require the launcher renderer")
+  local osName = love.system.getOS()
+  local mobile = osName == "Android" or osName == "iOS"
+  if App._touchGamepad == nil and mobile then
+    local renderer = assert(App.launcherRenderer, "Mobile controls require the launcher renderer")
     ---@cast renderer TouchGamepadRenderer
     App._touchGamepad = TouchGamepad.new(renderer, {
       inputProfile = App.inputProfile,
     })
     App._suspendedTouchIds = {}
     App._syncDrawableSize()
-  elseif App._touchGamepad ~= nil and love.system.getOS() ~= "Android" then
+  elseif App._touchGamepad ~= nil and not mobile then
     App._touchGamepad:setTarget(nil)
     App._touchGamepad = nil
     App._padGame = nil

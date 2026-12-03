@@ -84,14 +84,79 @@ local function verifyWorkers()
   pool = nil
 end
 
+local function verifyIosBuildOnly()
+  assert(love.system.getOS() == "iOS", "iOS probe ran on the wrong platform")
+  assert(jit ~= nil and jit.status() == false, "iOS shell must run without JIT")
+  local ffi = require("ffi")
+  local cell = ffi.new("uint8_t[4]")
+  cell[0], cell[1] = 7, 3
+  assert(cell[0] + cell[1] == 10, "iOS FFI roundtrip failed in main")
+  local channelName = "portemon-ios-smoke"
+  local channel = love.thread.getChannel(channelName)
+  channel:clear()
+  local workerSource = string.format(
+    "local channel = love.thread.getChannel(%q)\n" ..
+      "local jitOk = (jit == nil or jit.status() == false)\n" ..
+      "local ffiOk = false\n" ..
+      "local ok, ffi = pcall(require, %q)\n" ..
+      "if ok then\n" ..
+      "  local cell = ffi.new(%q)\n" ..
+      "  cell[0], cell[1] = 7, 3\n" ..
+      "  ffiOk = (cell[0] + cell[1] == 10)\n" ..
+      "end\n" ..
+      "channel:supply({ jit = jitOk, ffi = ffiOk })\n",
+    channelName,
+    "ffi",
+    "uint8_t[4]"
+  )
+  local worker = love.thread.newThread(workerSource)
+  worker:start()
+  local report = channel:demand(20)
+  assert(type(report) == "table", "iOS worker produced no JIT/FFI report")
+  assert(report.jit == true, "iOS worker must run without JIT")
+  assert(report.ffi == true, "iOS FFI roundtrip failed in a worker")
+  local NativeRomPicker = require("app.src.launcher.NativeRomPicker")
+  assert(NativeRomPicker.available() == true, "iOS native picker bridge is unavailable")
+  assert(App ~= nil and App._touchGamepad ~= nil, "iOS launcher has no virtual controller")
+  local opened = NativeRomPicker.openSingle()
+  assert(type(opened) == "table" and opened.kind == "pending", "iOS picker open must return one pending request")
+  assert(
+    type(opened.requestId) == "string"
+      and opened.requestId:match("^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$"),
+    "iOS picker token must be a UUID"
+  )
+  local settled = NativeRomPicker.poll(opened.requestId)
+  local pickerNote = "pending"
+  if settled ~= nil then
+    assert(settled.requestId == opened.requestId, "iOS picker settled the wrong request")
+    assert(settled.kind == "cancel" or settled.kind == "error", "unexpected iOS picker settlement")
+    pickerNote = settled.kind
+  end
+  local BuildInfo = require("app.src.BuildInfo")
+  print(string.format(
+    "IOS_SMOKE_OK version=%s jit=off ffi=ok worker_jit=off worker_ffi=ok picker=%s controller=present frames=%d",
+    BuildInfo.version,
+    pickerNote,
+    frames
+  ))
+  io.flush()
+end
+
 local function finish()
   verifySelection()
   verifyWorkers()
-  shutdown()
   local BuildInfo = require("app.src.BuildInfo")
+  local mobileIos = love.system.getOS() == "iOS"
+  if mobileIos then
+    verifyIosBuildOnly()
+  end
+  shutdown()
   print(string.format("ARCHIVE_SMOKE_OK version=%s frames=%d", BuildInfo.version, frames))
+  io.flush()
   complete = true
-  love.event.quit(0)
+  if not mobileIos then
+    love.event.quit(0)
+  end
 end
 
 local function runProbe()

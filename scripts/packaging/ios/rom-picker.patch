@@ -1,0 +1,484 @@
+diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/common/ios.h stage/src/common/ios.h
+--- a/src/common/ios.h	2023-12-03 09:44:36.000000000 -0300
++++ b/src/common/ios.h	2026-12-02 21:30:26.399616652 -0300
+@@ -58,6 +58,18 @@
+  **/
+ bool openURL(const std::string &url);
+ 
++struct RomPickerResult
++{
++	std::string requestId;
++	std::string kind;
++	std::string relativePath;
++	std::string displayName;
++	std::string message;
++};
++
++bool openRomPicker(const char *saveDirectory, std::string &requestId, std::string &message);
++bool pollRomPicker(RomPickerResult &result);
++
+ /**
+  * Returns the full path to the executable.
+  **/
+diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/common/ios.mm stage/src/common/ios.mm
+--- a/src/common/ios.mm	2023-12-03 09:44:36.000000000 -0300
++++ b/src/common/ios.mm	2026-12-02 21:31:27.112895648 -0300
+@@ -254,6 +254,306 @@
+ 
+ @end // LoveAudioInterruptionListener
+ 
++// Portemon iOS ROM picker: one process-owned pending request speaking the
++// existing asynchronous mobile protocol (openRomPicker/pollRomPicker). UIKit
++// presentation runs on the main queue; the provider copy runs off the main
++// thread; the terminal result is consumed exactly once via pollRomPicker.
++// No Lua state is retained across asynchronous work.
++#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
++#include <mutex>
++
++@interface PortemonRomPickerDelegate : NSObject <UIDocumentPickerDelegate>
++@end
++
++namespace
++{
++
++enum class PickerPhase
++{
++	Idle,
++	Accepted,
++	Presenting,
++	Copying,
++	Terminal,
++};
++
++struct PickerState
++{
++	std::mutex mutex;
++	PickerPhase phase = PickerPhase::Idle;
++	std::string requestId;
++	std::string saveDirectory;
++	std::string terminalKind;
++	std::string terminalRelativePath;
++	std::string terminalDisplayName;
++	std::string terminalMessage;
++};
++
++PickerState &pickerState()
++{
++	static PickerState state;
++	return state;
++}
++
++static PortemonRomPickerDelegate *gPickerDelegate = nil;
++static UIDocumentPickerViewController *gPickerController = nil;
++
++void publishTerminalLocked(PickerState &state, const std::string &kind,
++	const std::string &relativePath, const std::string &displayName,
++	const std::string &message)
++{
++	state.phase = PickerPhase::Terminal;
++	state.terminalKind = kind;
++	state.terminalRelativePath = relativePath;
++	state.terminalDisplayName = displayName;
++	state.terminalMessage = message;
++}
++
++void publishTerminal(const std::string &requestId, const std::string &kind,
++	const std::string &relativePath, const std::string &displayName,
++	const std::string &message)
++{
++	PickerState &state = pickerState();
++	std::lock_guard<std::mutex> guard(state.mutex);
++	if (state.phase == PickerPhase::Idle || state.requestId != requestId)
++		return;
++	if (state.phase == PickerPhase::Terminal)
++		return;
++	publishTerminalLocked(state, kind, relativePath, displayName, message);
++}
++
++void releasePickerUI()
++{
++	gPickerDelegate = nil;
++	gPickerController = nil;
++
++}
++
++UIViewController *pickerPresenter()
++{
++	UIWindow *window = nil;
++	for (UIScene *scene in [UIApplication sharedApplication].connectedScenes)
++	{
++		if (scene.activationState != UISceneActivationStateForegroundActive)
++			continue;
++		if (![scene isKindOfClass:[UIWindowScene class]])
++			continue;
++		for (UIWindow *candidate in ((UIWindowScene *) scene).windows)
++		{
++			if (candidate.isKeyWindow)
++			{
++				window = candidate;
++				break;
++			}
++		}
++		if (window == nil)
++			window = ((UIWindowScene *) scene).windows.firstObject;
++		if (window != nil)
++			break;
++	}
++	if (window == nil)
++		return nil;
++	UIViewController *presenter = window.rootViewController;
++	while (presenter.presentedViewController != nil)
++		presenter = presenter.presentedViewController;
++	return presenter;
++}
++
++void presentPickerOnMain(const std::string &requestId);
++void copyPickedURL(NSURL *url, const std::string &requestId,
++	const std::string &displayName, const std::string &extension);
++
++void presentPickerOnMain(const std::string &requestId)
++{
++	PickerState &state = pickerState();
++	{
++		std::lock_guard<std::mutex> guard(state.mutex);
++		if (state.phase != PickerPhase::Accepted || state.requestId != requestId)
++			return;
++		state.phase = PickerPhase::Presenting;
++	}
++	UIViewController *presenter = pickerPresenter();
++	if (presenter == nil)
++	{
++		publishTerminal(requestId, "error", "", "", "no foreground presenter is available for the file picker");
++		return;
++	}
++	NSArray *types = @[ UTTypeData, UTTypeZIPArchive ];
++	UIDocumentPickerViewController *controller = [[UIDocumentPickerViewController alloc]
++		initForOpeningContentTypes:types asCopy:YES];
++	controller.allowsMultipleSelection = NO;
++	PortemonRomPickerDelegate *delegate = [[PortemonRomPickerDelegate alloc] init];
++	controller.delegate = delegate;
++	gPickerDelegate = delegate;
++	gPickerController = controller;
++	[presenter presentViewController:controller animated:YES completion:nil];
++
++}
++
++void copyPickedURL(NSURL *url, const std::string &requestId,
++	const std::string &displayName, const std::string &extension)
++{
++	PickerState &state = pickerState();
++	std::string saveDirectory;
++	{
++		std::lock_guard<std::mutex> guard(state.mutex);
++		if (state.phase != PickerPhase::Presenting || state.requestId != requestId)
++			return;
++		state.phase = PickerPhase::Copying;
++		saveDirectory = state.saveDirectory;
++	}
++	BOOL scoped = [url startAccessingSecurityScopedResource];
++	NSString *saveRoot = @(saveDirectory.c_str());
++	NSString *importsDir = [saveRoot stringByAppendingPathComponent:@"imports"];
++	NSString *finalName = [NSString stringWithFormat:@"%s.%s", requestId.c_str(), extension.c_str()];
++	NSString *partialName = [NSString stringWithFormat:@"%s.part", requestId.c_str()];
++	NSString *partialPath = [importsDir stringByAppendingPathComponent:partialName];
++	NSString *finalPath = [importsDir stringByAppendingPathComponent:finalName];
++	NSFileManager *manager = [NSFileManager defaultManager];
++	NSError *error = nil;
++	if (![manager createDirectoryAtPath:importsDir withIntermediateDirectories:YES attributes:nil error:&error])
++	{
++		if (scoped)
++			[url stopAccessingSecurityScopedResource];
++		publishTerminal(requestId, "error", "", "", "the file picker could not prepare its private stage");
++		return;
++	}
++	[manager removeItemAtPath:partialPath error:nil];
++	if ([manager fileExistsAtPath:finalPath])
++	{
++		if (scoped)
++			[url stopAccessingSecurityScopedResource];
++		publishTerminal(requestId, "error", "", "", "the file picker stage already holds this request");
++		return;
++	}
++	NSFileCoordinator *coordinator = [[NSFileCoordinator alloc] init];
++	__block NSError *readError = nil;
++	__block BOOL coordinated = NO;
++	[coordinator coordinateReadingItemAtURL:url options:0 error:&readError
++		byAccessor:^(NSURL *coordinatedURL) {
++			NSInputStream *input = [NSInputStream inputStreamWithURL:coordinatedURL];
++			[input open];
++			if ([input streamStatus] == NSStreamStatusError)
++			{
++				readError = [[input streamError]];
++				return;
++			}
++			if (![manager createFileAtPath:partialPath contents:nil attributes:nil])
++			{
++				readError = [[NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError userInfo:nil]];
++				return;
++			}
++			NSOutputStream *output = [NSOutputStream outputStreamToFileAtPath:partialPath append:NO];
++			[output open];
++			uint8_t buffer[64 * 1024];
++			while ([input hasBytesAvailable])
++			{
++				NSInteger got = [input read:buffer maxLength:sizeof(buffer)];
++				if (got < 0)
++				{
++					readError = [[input streamError]];
++					break;
++				}
++				if (got == 0)
++					break;
++				NSInteger wrote = [output write:buffer maxLength:(NSUInteger) got];
++				if (wrote != got)
++				{
++					readError = [[output streamError]];
++					if (readError == nil)
++						readError = [[NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError userInfo:nil]];
++					break;
++				}
++			}
++			[input close];
++			[output close];
++			coordinated = (readError == nil);
++		}];
++	
++	if (scoped)
++		[url stopAccessingSecurityScopedResource];
++	if (!coordinated)
++	{
++		[manager removeItemAtPath:partialPath error:nil];
++		publishTerminal(requestId, "error", "", "", "the selected file could not be copied to the private stage");
++		return;
++	}
++	NSError *moveError = nil;
++	if (![manager moveItemAtPath:partialPath toPath:finalPath error:&moveError])
++	{
++		[manager removeItemAtPath:partialPath error:nil];
++		publishTerminal(requestId, "error", "", "", "the selected file could not be staged for import");
++		return;
++	}
++	std::string relative = std::string("imports/") + requestId + "." + extension;
++	publishTerminal(requestId, "path", relative, displayName, "");
++}
++
++} // anonymous namespace
++
++@implementation PortemonRomPickerDelegate
++
++- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls
++{
++	(void) controller;
++	PickerState &state = pickerState();
++	std::string requestId;
++	{
++		std::lock_guard<std::mutex> guard(state.mutex);
++		if (state.phase != PickerPhase::Presenting)
++			return;
++		requestId = state.requestId;
++	}
++	if (urls.count != 1)
++	{
++		publishTerminal(requestId, "error", "", "", "the file picker returned an unexpected selection");
++		return;
++	}
++	NSURL *url = urls[0];
++	NSString *lastComponent = url.lastPathComponent ?: @"";
++	NSString *extension = url.pathExtension.lowercaseString ?: @"";
++	if (![extension isEqualToString:@"nds"] && ![extension isEqualToString:@"zip"])
++	{
++		publishTerminal(requestId, "error", "", "", "unsupported file type; choose a .nds or .zip file");
++		return;
++	}
++	if (lastComponent.length == 0)
++	{
++		publishTerminal(requestId, "error", "", "", "the selected file has no usable name");
++		return;
++	}
++	std::string display = std::string([lastComponent UTF8String] ?: "");
++	std::string ext = std::string([extension UTF8String] ?: "");
++	if (display.empty() || (ext != "nds" && ext != "zip"))
++	{
++		publishTerminal(requestId, "error", "", "", "the selected file has no usable name");
++		return;
++	}
++	dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
++		@autoreleasepool
++		{
++			NSURL *copied = url;
++			copyPickedURL(copied, requestId, display, ext);
++		}
++	});
++}
++
++- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller
++{
++	(void) controller;
++	PickerState &state = pickerState();
++	std::string requestId;
++	{
++		std::lock_guard<std::mutex> guard(state.mutex);
++		if (state.phase != PickerPhase::Presenting && state.phase != PickerPhase::Accepted)
++			return;
++		requestId = state.requestId;
++	}
++	publishTerminal(requestId, "cancel", "", "", "");
++}
++
++@end
++
+ namespace love
+ {
+ namespace ios
+@@ -494,6 +794,67 @@
+ 	}
+ }
+ 
++bool openRomPicker(const char *saveDirectory, std::string &requestId, std::string &message)
++{
++	if (saveDirectory == nullptr || saveDirectory[0] == '\0')
++	{
++		message = "the native save directory is unavailable";
++		return false;
++	}
++	PickerState &state = pickerState();
++	{
++		std::lock_guard<std::mutex> guard(state.mutex);
++		if (state.phase != PickerPhase::Idle)
++		{
++			message = "the previous picker operation is still finishing";
++			return false;
++		}
++		NSString *token = [[NSUUID UUID] UUIDString].lowercaseString;
++		state.requestId = std::string([token UTF8String]);
++		state.saveDirectory = std::string(saveDirectory);
++		state.terminalKind.clear();
++		state.terminalRelativePath.clear();
++		state.terminalDisplayName.clear();
++		state.terminalMessage.clear();
++		state.phase = PickerPhase::Accepted;
++		requestId = state.requestId;
++	}
++	dispatch_async(dispatch_get_main_queue(), ^{
++		@autoreleasepool
++		{
++			presentPickerOnMain(requestId);
++		}
++	});
++	return true;
++}
++
++bool pollRomPicker(RomPickerResult &result)
++{
++	PickerState &state = pickerState();
++	std::lock_guard<std::mutex> guard(state.mutex);
++	if (state.phase != PickerPhase::Terminal)
++		return false;
++	result.requestId = state.requestId;
++	result.kind = state.terminalKind;
++	result.relativePath = state.terminalRelativePath;
++	result.displayName = state.terminalDisplayName;
++	result.message = state.terminalMessage;
++	state.phase = PickerPhase::Idle;
++	state.requestId.clear();
++	state.saveDirectory.clear();
++	state.terminalKind.clear();
++	state.terminalRelativePath.clear();
++	state.terminalDisplayName.clear();
++	state.terminalMessage.clear();
++	dispatch_async(dispatch_get_main_queue(), ^{
++		@autoreleasepool
++		{
++			releasePickerUI();
++		}
++	});
++	return true;
++}
++
+ } // ios
+ } // love
+ 
+diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/modules/system/wrap_System.cpp stage/src/modules/system/wrap_System.cpp
+--- a/src/modules/system/wrap_System.cpp	2023-12-03 09:44:36.000000000 -0300
++++ b/src/modules/system/wrap_System.cpp	2026-12-02 21:30:29.960688855 -0300
+@@ -22,6 +22,11 @@
+ #include "wrap_System.h"
+ #include "sdl/System.h"
+ 
++#ifdef LOVE_IOS
++#include "common/ios.h"
++#include "filesystem/physfs/Filesystem.h"
++#endif
++
+ namespace love
+ {
+ namespace system
+@@ -101,6 +106,57 @@
+ 	return 1;
+ }
+ 
++#ifdef LOVE_IOS
++int w_openRomPicker(lua_State *L)
++{
++	auto filesystem = Module::getInstance<filesystem::Filesystem>(Module::M_FILESYSTEM);
++	std::string requestId, message;
++	luax_catchexcept(L, [&]() {
++		love::ios::openRomPicker(filesystem->getSaveDirectory().c_str(), requestId, message);
++	});
++	if (requestId.empty())
++	{
++		lua_pushnil(L);
++		luax_pushstring(L, message);
++	}
++	else
++	{
++		luax_pushstring(L, requestId);
++	}
++	return requestId.empty() ? 2 : 1;
++}
++
++int w_pollRomPicker(lua_State *L)
++{
++	love::ios::RomPickerResult result;
++	bool available = false;
++	luax_catchexcept(L, [&]() { available = love::ios::pollRomPicker(result); });
++	if (!available)
++	{
++		lua_pushnil(L);
++		return 1;
++	}
++	lua_newtable(L);
++	lua_pushstring(L, result.requestId.c_str());
++	lua_setfield(L, -2, "requestId");
++	lua_pushstring(L, result.kind.c_str());
++	lua_setfield(L, -2, "kind");
++	if (result.kind == "path")
++	{
++		lua_pushstring(L, result.relativePath.c_str());
++		lua_setfield(L, -2, "relativePath");
++		lua_pushstring(L, result.displayName.c_str());
++		lua_setfield(L, -2, "displayName");
++	}
++	else if (result.kind == "error")
++	{
++		lua_pushstring(L, result.message.c_str());
++		lua_setfield(L, -2, "message");
++	}
++	return 1;
++}
++#endif
++
+ static const luaL_Reg functions[] =
+ {
+ 	{ "getOS", w_getOS },
+@@ -111,6 +167,10 @@
+ 	{ "openURL", w_openURL },
+ 	{ "vibrate", w_vibrate },
+ 	{ "hasBackgroundMusic", w_hasBackgroundMusic },
++#ifdef LOVE_IOS
++	{ "openRomPicker", w_openRomPicker },
++	{ "pollRomPicker", w_pollRomPicker },
++#endif
+ 	{ 0, 0 }
+ };
+ 
