@@ -65,38 +65,94 @@ end
 
 ---@param self EasyChatPresentationResources
 ---@param lease table<string, unknown>
+---@return string? first cleanup failure
 function EasyChatPresentationResources:_releaseLeaseInterests(lease)
-  local pool = self._imagePool
-  for _, token in ipairs(lease._pendingTokens or {}) do
-    pcall(pool.cancel, pool, token)
-  end
-  lease._pendingTokens = {}
-  for path, acquired in pairs(lease._acquired or {}) do
-    if acquired ~= nil and type(acquired.release) == "function" then
-      pcall(acquired.release, acquired)
-    end
-    lease._acquired[path] = nil
-  end
-  if lease._prompt ~= nil then
-    local prompt = lease._prompt
-    lease._prompt = nil
-    if type(prompt.release) == "function" then
-      pcall(prompt.release, prompt)
-    elseif type(prompt.dispose) == "function" then
-      pcall(prompt.dispose, prompt)
+  -- Owned renderers release first so no drawn frame can observe a borrow
+  -- the pool already reclaimed; pooled borrows return through the real
+  -- pool:release(lease) contract exactly once each, then only outstanding
+  -- (never consumed) tokens cancel. Cleanup continues past individual
+  -- faults but surfaces the first failure so leaks never hide silently.
+  local firstFailure = nil
+  local function track(ok, err)
+    if not ok and firstFailure == nil then
+      firstFailure = tostring(err)
     end
   end
   if lease._renderer ~= nil then
     local renderer = lease._renderer
     lease._renderer = nil
-    if type(renderer.dispose) == "function" then
-      pcall(renderer.dispose, renderer)
-    elseif type(renderer.release) == "function" then
-      pcall(renderer.release, renderer)
+    track(pcall(renderer.release, renderer))
+  end
+  if lease._prompt ~= nil then
+    local prompt = lease._prompt
+    lease._prompt = nil
+    track(pcall(prompt.release, prompt))
+  end
+  local pool = self._imagePool
+  for path, acquired in pairs(lease._acquired or {}) do
+    lease._acquired[path] = nil
+    if acquired ~= nil then
+      track(pcall(pool.release, pool, acquired))
     end
   end
+  for _, token in ipairs(lease._pendingTokens or {}) do
+    track(pcall(pool.cancel, pool, token))
+  end
+  lease._pendingTokens = {}
   lease._manifest = nil
   lease._committed = nil
+  lease._tokens = {}
+  lease._promptPaths = nil
+  return firstFailure
+end
+
+-- Resolves the finite prompt image set once: the compact Yes/No button
+-- visuals named by the field UI manifest. The same token map backs the
+-- editor and prompt images so the manifest is traversed a single time.
+---@param self EasyChatPresentationResources
+---@return string[] promptPaths
+---@return string? failure
+function EasyChatPresentationResources:_promptPathsFor()
+  local section = type(self._uiManifest) == "table" and self._uiManifest.yesNoPrompt or nil
+  local shapes = type(section) == "table" and section.shapes or nil
+  local compact = type(shapes) == "table" and shapes.compact or nil
+  if type(compact) ~= "table" then
+    return {}, "easy chat prompt section is missing from the field UI manifest"
+  end
+  local seen, promptPaths = {}, {}
+  local assets = type(self._uiManifest.assets) == "table" and self._uiManifest.assets or {}
+  for _, row in ipairs({ "yes", "no" }) do
+    local states = compact[row]
+    if type(states) ~= "table" then
+      return {}, "easy chat prompt section carries no " .. row .. " row"
+    end
+    for _, state in ipairs({ "normal", "selected" }) do
+      local visual = states[state]
+      local assetId = type(visual) == "table" and visual.asset or nil
+      local entry = type(assetId) == "string" and assets[assetId] or nil
+      local path = type(entry) == "table" and entry.image or nil
+      if type(path) ~= "string" or path == "" then
+        return {}, "easy chat prompt visual carries no image: " .. row .. "." .. state
+      end
+      if seen[path] == nil then
+        seen[path] = true
+        promptPaths[#promptPaths + 1] = path
+      end
+    end
+  end
+  return promptPaths, nil
+end
+
+---@param owner EasyChatPresentationResources
+---@param lease table<string, unknown>
+---@param primary string preparation failure that triggered cleanup
+---@return table<string, unknown> failed outcome carrying both causes
+local function failCleanup(owner, lease, primary)
+  local cleanup = owner:_releaseLeaseInterests(lease)
+  if cleanup ~= nil then
+    return { kind = "failed", error = primary .. "; release: " .. tostring(cleanup) }
+  end
+  return { kind = "failed", error = primary }
 end
 
 ---@param owner EasyChatPresentationResources
@@ -110,27 +166,52 @@ local function prepareLease(owner, lease)
   local request = assert(derived.requestEasyChat, "editor preparation requests through the semantic cache host")
   local ready, failure = request("required")
   if failure ~= nil then
-    owner:_releaseLeaseInterests(lease)
-    return { kind = "failed", error = tostring(failure) }
+    return failCleanup(owner, lease, tostring(failure))
   end
   if ready ~= true then
     return { kind = "pending" }
   end
+  -- The compact choice prompt is a mandatory collaborator: resolve its
+  -- finite button paths before enrolling any image interest so each
+  -- token has exactly one consumption path. Editor paths acquire into
+  -- the renderer image set; prompt-only paths stay pending interests
+  -- and the prompt constructor owns its independent borrows.
+  if lease._promptPaths == nil then
+    local promptPaths, promptFailure = owner:_promptPathsFor()
+    if promptFailure ~= nil then
+      return failCleanup(owner, lease, promptFailure)
+    end
+    lease._promptPaths = promptPaths
+  end
   if lease._manifest == nil then
     local ok, manifest = pcall(EasyChatCache.loadManifest, owner._cacheFs)
     if not ok or type(manifest) ~= "table" then
-      owner:_releaseLeaseInterests(lease)
-      return { kind = "failed", error = "easy chat manifest is unavailable: " .. tostring(manifest) }
+      return failCleanup(owner, lease, "easy chat manifest is unavailable: " .. tostring(manifest))
     end
     lease._manifest = manifest
-    local paths = EasyChatCache.referencedPaths(manifest)
+    local promptOnly = {}
+    for _, path in ipairs(lease._promptPaths or {}) do
+      promptOnly[path] = true
+    end
+    lease._promptOnly = promptOnly
+    local editorPaths = EasyChatCache.referencedPaths(manifest)
     local pool = owner._imagePool
-    for _, path in ipairs(paths) do
+    for _, path in ipairs(editorPaths) do
       if lease._tokens[path] == nil then
         local okRequest, token = pcall(pool.request, pool, path, POOLED_SAMPLER, "demand")
         if not okRequest then
-          owner:_releaseLeaseInterests(lease)
-          return { kind = "failed", error = "easy chat image request failed: " .. tostring(token) }
+          return failCleanup(owner, lease, "easy chat image request failed: " .. tostring(token))
+        end
+        lease._tokens[path] = token
+        lease._pendingTokens[#lease._pendingTokens + 1] = token
+      end
+      promptOnly[path] = nil
+    end
+    for _, path in ipairs(lease._promptPaths or {}) do
+      if lease._tokens[path] == nil then
+        local okRequest, token = pcall(pool.request, pool, path, POOLED_SAMPLER, "demand")
+        if not okRequest then
+          return failCleanup(owner, lease, "easy chat prompt request failed: " .. tostring(token))
         end
         lease._tokens[path] = token
         lease._pendingTokens[#lease._pendingTokens + 1] = token
@@ -138,38 +219,102 @@ local function prepareLease(owner, lease)
     end
   end
   local pool = owner._imagePool
+  local promptOnly = lease._promptOnly or {}
   local images = {}
   for path, token in pairs(lease._tokens) do
-    if lease._acquired[path] == nil then
-      local status, pollFailure = pool:poll(token)
-      if status == "failed" then
-        owner:_releaseLeaseInterests(lease)
-        return { kind = "failed", error = "easy chat image is missing: " .. tostring(pollFailure) }
+    if promptOnly[path] ~= true then
+      if lease._acquired[path] == nil then
+        local status, pollFailure = pool:poll(token)
+        if status == "failed" then
+          return failCleanup(owner, lease, "easy chat image is missing: " .. tostring(pollFailure))
+        end
+        if status ~= "ready" then
+          return { kind = "pending" }
+        end
+        local okAcquire, acquired = pcall(pool.acquire, pool, token)
+        if not okAcquire then
+          return failCleanup(owner, lease, "easy chat image acquire failed: " .. tostring(acquired))
+        end
+        if acquired == nil then
+          return failCleanup(owner, lease, "easy chat image acquire failed: missing handle at " .. path)
+        end
+        lease._acquired[path] = acquired
+        for index, pending in ipairs(lease._pendingTokens) do
+          if pending == token then
+            table.remove(lease._pendingTokens, index)
+            break
+          end
+        end
       end
-      if status ~= "ready" then
-        return { kind = "pending" }
-      end
-      local okAcquire, acquired = pcall(pool.acquire, pool, token)
-      if not okAcquire then
-        owner:_releaseLeaseInterests(lease)
-        return { kind = "failed", error = "easy chat image acquire failed: " .. tostring(acquired) }
-      end
-      lease._acquired[path] = acquired
-      for index, pending in ipairs(lease._pendingTokens) do
-        if pending == token then
-          table.remove(lease._pendingTokens, index)
-          break
+      images[path] = lease._acquired[path]
+    end
+  end
+  local manifest = assert(lease._manifest, "prepared leases resolve their manifest before commit")
+  -- A field UI manifest without the prompt section fails instead of
+  -- publishing a renderer that cannot draw choice rows. Prompt-only
+  -- interests poll for readiness here but are never acquired: the
+  -- prompt constructor owns its independent borrows below, identically on
+  -- the first-poll-ready and delayed-ready paths. Shared paths reuse the
+  -- already-acquired editor borrow as their readiness proof and never
+  -- re-poll a consumed token.
+  if lease._prompt == nil then
+    for _, path in ipairs(lease._promptPaths or {}) do
+      if promptOnly[path] ~= true then
+        if lease._acquired[path] == nil then
+          return failCleanup(owner, lease, "easy chat prompt image is missing: shared path never acquired at " .. path)
+        end
+      else
+        local token = assert(lease._tokens[path], "prompt interests resolve their token")
+        local status, pollFailure = pool:poll(token)
+        if status == "failed" then
+          return failCleanup(owner, lease, "easy chat prompt image is missing: " .. tostring(pollFailure))
+        end
+        if status ~= "ready" then
+          return { kind = "pending" }
         end
       end
     end
-    local acquired = lease._acquired[path]
-    images[path] = (type(acquired) == "table" and acquired.image) or acquired
+    local YesNoPromptRenderer = require("libs.hgss.src.ui.YesNoPromptRenderer")
+    local okPrompt, prompt = pcall(YesNoPromptRenderer.new, {
+      cacheFs = owner._cacheFs,
+      manifest = owner._uiManifest,
+      graphics = owner._graphics,
+      imagePool = owner._imagePool,
+    })
+    if not okPrompt then
+      return failCleanup(owner, lease, "easy chat prompt failed: " .. tostring(prompt))
+    end
+    lease._prompt = prompt
+    -- The prompt owns its independent borrows now: settle the temporary
+    -- readiness-only interests immediately so no pending token outlives
+    -- its consumer and the ordinary close cancels nothing it never used.
+    -- A thrown cancellation is a preparation failure: retain the failed
+    -- ticket for the remaining cleanup instead of committing an
+    -- inconsistent state. A false return only means the pool already
+    -- dropped the ticket, so bookkeeping still clears.
+    for path in pairs(promptOnly) do
+      local token = lease._tokens[path]
+      if token ~= nil then
+        local okCancel, cancelled = pcall(pool.cancel, pool, token)
+        if not okCancel then
+          return failCleanup(owner, lease, "easy chat prompt cancel failed: " .. tostring(cancelled))
+        end
+        lease._tokens[path] = nil
+        for index = #lease._pendingTokens, 1, -1 do
+          if lease._pendingTokens[index] == token then
+            table.remove(lease._pendingTokens, index)
+            break
+          end
+        end
+      end
+    end
+    lease._promptOnly = {}
   end
-  local manifest = assert(lease._manifest, "prepared leases resolve their manifest before commit")
   local EasyChatRenderer = require("libs.hgss.src.ui.EasyChatRenderer")
   local okRenderer, renderer = pcall(EasyChatRenderer.new, {
     manifest = manifest,
     images = images,
+    graphics = owner._graphics,
     text0 = owner._text0,
     text1 = owner._text1,
     text4 = owner._text4,
@@ -177,9 +322,9 @@ local function prepareLease(owner, lease)
     prompt = lease._prompt,
   })
   if not okRenderer then
-    owner:_releaseLeaseInterests(lease)
-    return { kind = "failed", error = "easy chat renderer failed: " .. tostring(renderer) }
+    return failCleanup(owner, lease, "easy chat renderer failed: " .. tostring(renderer))
   end
+  lease._renderer = renderer
   local committed = {
     manifest = manifest,
     images = images,
@@ -211,6 +356,8 @@ function EasyChatPresentationResources:acquire()
     _pendingTokens = {},
     _acquired = {},
     _prompt = nil,
+    _promptPaths = nil,
+    _promptOnly = nil,
     _renderer = nil,
     _committed = nil,
   }
@@ -220,22 +367,32 @@ function EasyChatPresentationResources:acquire()
     end
     local ok, outcome = pcall(prepareLease, owner, self)
     if not ok then
-      owner:_releaseLeaseInterests(self)
+      local cleanup = owner:_releaseLeaseInterests(self)
+      if cleanup ~= nil then
+        return { kind = "failed", error = tostring(outcome) .. "; release: " .. tostring(cleanup) }
+      end
       return { kind = "failed", error = tostring(outcome) }
     end
     return outcome
   end
+  --- Releases the per-open lease, returning every acquired image lease
+  -- exactly once after owned renderers release. Returns the first
+  -- cleanup failure, if any, so ordinary-close faults surface instead
+  -- of latching a clean release.
+  ---@return string? first cleanup failure
   function lease:release()
     if self._released then
-      return
+      return nil
     end
     self._released = true
+    local failure = nil
     if not owner._released then
-      owner:_releaseLeaseInterests(self)
+      failure = owner:_releaseLeaseInterests(self)
     end
     if owner._lease == self then
       owner._lease = nil
     end
+    return failure
   end
   self._lease = lease
   return lease
@@ -243,19 +400,22 @@ end
 
 -- Idempotent release of the field lifetime: invalidates the active
 -- lease, returns every acquired image lease exactly once, and releases
--- only the owned renderer. Borrowed fonts, frame renderer, image pool,
--- filesystem, and derived request service stay alive.
+-- only the owned prompt and renderer. Borrowed fonts, frame renderer, image pool,
+-- filesystem, and derived request service stay alive. Returns the first
+-- cleanup failure, if any.
+---@return string? first cleanup failure
 function EasyChatPresentationResources:release()
   if self._released then
-    return
+    return nil
   end
   self._released = true
   local lease = self._lease
   self._lease = nil
   if lease ~= nil then
     lease._released = true
-    self:_releaseLeaseInterests(lease)
+    return self:_releaseLeaseInterests(lease)
   end
+  return nil
 end
 
 return EasyChatPresentationResources

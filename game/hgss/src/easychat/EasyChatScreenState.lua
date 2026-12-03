@@ -17,8 +17,8 @@ local EasyChatInterface = require("game.hgss.src.easychat.EasyChatInterface")
 ---@field _effect fun(sequence: unknown)? borrowed audio effect sink
 ---@field _session ApplicationPresentation owned presentation session
 ---@field _catalog table<string, unknown>? borrowed word catalog behind sentence drawing
----@field _cacheFs CacheFs? borrowed cache filesystem for stub-lease text
 ---@field _menu table<string, unknown>? detached per-open menu snapshot
+---@field _frameIndex integer? per-open user frame choice
 ---@field _assets table<string, unknown>? last committed whole ready bundle
 ---@field _phase string preparing, editor, exit, done, failed
 ---@field _entryTick integer entry fade updates since commit
@@ -75,8 +75,8 @@ end
 ---@field overrides table<string, unknown>? existing presentation overrides
 ---@field effect (fun(sequence: unknown))? borrowed audio effect sink
 ---@field catalog table<string, unknown>? borrowed word catalog behind sentence drawing
----@field cacheFs CacheFs? borrowed cache filesystem for stub-lease text
 ---@field menu table<string, unknown>? detached per-open menu snapshot
+---@field frameIndex integer? per-open user frame choice
 
 ---@param opts EasyChatScreenState.Options
 ---@return EasyChatScreenState
@@ -105,8 +105,8 @@ function EasyChatScreenState.new(opts)
     _effect = opts.effect,
     _session = session,
     _catalog = opts.catalog,
-    _cacheFs = opts.cacheFs,
     _menu = opts.menu,
+    _frameIndex = opts.frameIndex,
     _assets = nil,
     _phase = "preparing",
     _entryTick = 0,
@@ -123,101 +123,61 @@ function EasyChatScreenState.new(opts)
 end
 
 ---@param self EasyChatScreenState
+---@return string? first lease release failure
 function EasyChatScreenState:_releaseLease()
   if self._released then
-    return
+    return nil
   end
   self._released = true
   local lease = self._lease
   self._lease = nil
   if lease ~= nil then
-    lease:release()
+    local ok, failure = pcall(lease.release, lease)
+    if not ok then
+      return tostring(failure)
+    end
+    if failure ~= nil then
+      return tostring(failure)
+    end
   end
+  return nil
+end
+
+---@param self EasyChatScreenState
+---@param cause unknown primary failure
+---@param disposeController boolean? true disposes the editor core as well
+---@return string combined diagnostic carrying cleanup detail
+function EasyChatScreenState:_failWith(cause, disposeController)
+  local releaseFailure = self:_releaseLease()
+  self._phase = "failed"
+  local combined = tostring(cause)
+  if releaseFailure ~= nil then
+    combined = combined .. "; release: " .. tostring(releaseFailure)
+  end
+  self._preparationError = combined
+  if disposeController == true and self._controller ~= nil then
+    pcall(self._controller.dispose, self._controller)
+    self._controller = nil
+  end
+  return combined
 end
 
 ---@param self EasyChatScreenState
 ---@param assets table<string, unknown> committed whole ready bundle
----@return table<string, unknown> enriched bundle with its renderer
+---@return table<string, unknown> same bundle after validating its renderer port
 function EasyChatScreenState:_commitBundle(assets)
   assert(type(assets) == "table", "the committed bundle stays a record")
-  -- Stub leases behind the documented binding carry no GPU bundle; the
-  -- editor still commits its lifecycle over an empty presentation while
-  -- production leases always carry the whole bundle.
-  local manifest = assets.manifest
-  if manifest == nil then
-    manifest = { layers = {}, buttons = {}, sequences = {}, palettes = {} }
-  end
-  local images = assets.images
-  if images == nil then
-    images = {}
-  end
-  local bundle = {
-    manifest = manifest,
-    images = images,
-    text0 = assets.text0,
-    text1 = assets.text1,
-    text4 = assets.text4,
-    window = assets.window,
-    prompt = assets.prompt,
-    menu = assets.menu or self._menu,
-    interface = assets.interface,
-  }
-  local catalog = self._catalog
-  if bundle.interface == nil and type(catalog) == "table" and type(catalog.interface) == "table" then
-    bundle.interface = catalog.interface
-  end
-  if assets.renderer ~= nil then
-    bundle.renderer = assets.renderer
-    return bundle
-  end
-  -- Stub leases without realized images commit textless: attempting GPU
-  -- realization here would trip the headless render trap. Leases carrying
-  -- realized images prove a GPU-backed presentation context, so the
-  -- screen realizes its standalone text owners then.
-  local realizedImages = false
-  for _ in pairs(images) do
-    realizedImages = true
-    break
-  end
-  if bundle.text0 == nil and realizedImages and self._cacheFs ~= nil then
-    local ok, text0 = pcall(function()
-      local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
-      return FieldTextRenderer.new({ cacheFs = self._cacheFs, fontId = 0 })
-    end)
-    if ok then
-      bundle.text0 = text0
-    end
-  end
-  if bundle.text1 == nil and realizedImages and self._cacheFs ~= nil then
-    local ok, text1 = pcall(function()
-      local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
-      return FieldTextRenderer.new({ cacheFs = self._cacheFs, fontId = 1 })
-    end)
-    if ok then
-      bundle.text1 = text1
-    end
-  end
-  if bundle.text4 == nil and realizedImages and self._cacheFs ~= nil then
-    local ok, text4 = pcall(function()
-      local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
-      return FieldTextRenderer.new({ cacheFs = self._cacheFs, fontId = 4 })
-    end)
-    if ok then
-      bundle.text4 = text4
-    end
-  end
-  local EasyChatRenderer = require("libs.hgss.src.ui.EasyChatRenderer")
-  local renderer = EasyChatRenderer.new({
-    manifest = manifest,
-    images = images,
-    text0 = bundle.text0,
-    text1 = bundle.text1,
-    text4 = bundle.text4,
-    window = bundle.window,
-    prompt = bundle.prompt,
-  })
-  bundle.renderer = renderer
-  return bundle
+  -- A ready bundle is committable only through its renderer port: a
+  -- renderer-less bundle fails instead of drawing a blank presentation.
+  -- Screen-owned semantic state (menu, catalog, frame) stays on the
+  -- screen status and never mutates the resource-owned bundle, so the
+  -- ready port has exactly one authority.
+  local renderer = assets.renderer
+  assert(
+    type(renderer) == "table" and type(renderer.drawPair) == "function",
+    "the ready bundle carries no renderer port: status.assets.renderer must draw the native pair"
+  )
+  return assets
 end
 
 ---@param self EasyChatScreenState
@@ -227,33 +187,23 @@ function EasyChatScreenState:_stepPreparing(events)
   local lease = assert(self._lease, "preparation steps resolve their lease")
   local ok, outcome = pcall(lease.prepare, lease)
   if not ok then
-    local cause = outcome
-    self:_releaseLease()
-    self._phase = "failed"
-    self._preparationError = tostring(cause)
-    error(cause, 0)
+    error(self:_failWith(outcome, false), 0)
   end
   assert(type(outcome) == "table", "the preparation lease reports its state")
   if outcome.kind == "failed" then
-    local cause = outcome.error or "editor preparation failed"
-    self:_releaseLease()
-    self._phase = "failed"
-    self._preparationError = tostring(cause)
-    error(cause, 0)
+    error(self:_failWith(outcome.error or "editor preparation failed", false), 0)
   end
   if outcome.kind == "ready" then
     local commitOk, bundle = pcall(function()
       return self:_commitBundle(assert(outcome.assets, "the ready bundle carries its assets"))
     end)
     if not commitOk then
-      self:_releaseLease()
-      self._phase = "failed"
-      self._preparationError = tostring(bundle)
-      error(bundle, 0)
+      error(self:_failWith(bundle, false), 0)
     end
     self._assets = bundle
     self._phase = "editor"
     self._entryTick = 0
+    self._view = self:_projectView()
   end
 end
 
@@ -270,13 +220,7 @@ function EasyChatScreenState:_stepEditor(events)
   local controller = assert(self._controller, "editor steps resolve their controller")
   local ok, failure = pcall(controller.updateFixed, controller, mapped)
   if not ok then
-    self:_releaseLease()
-    self._phase = "failed"
-    self._preparationError = tostring(failure)
-    if self._controller ~= nil then
-      self._controller = nil
-    end
-    error(failure, 0)
+    error(self:_failWith(failure, true), 0)
   end
   local view = controller:view()
   if type(view) == "table" and view.exiting == true and self._published == nil then
@@ -292,14 +236,15 @@ function EasyChatScreenState:_stepExit()
   if controller ~= nil then
     local ok, failure = pcall(controller.updateFixed, controller, {})
     if not ok then
-      self._phase = "failed"
-      self._preparationError = tostring(failure)
-      self._controller = nil
-      error(failure, 0)
+      error(self:_failWith(failure, true), 0)
     end
   end
   self._exitTick = self._exitTick + 1
-  self._view = self:_projectView()
+  if self._controller == nil then
+    self._view = { mode = 0, level = "composition", time = 0, inputMode = "buttons" }
+  else
+    self._view = self:_projectView()
+  end
   if self._exitTick >= 7 then
     self._phase = "done"
     if controller ~= nil then
@@ -382,6 +327,12 @@ function EasyChatScreenState:status()
   if self._catalog ~= nil then
     status.catalog = self._catalog
   end
+  if self._menu ~= nil then
+    status.menu = self._menu
+  end
+  if self._frameIndex ~= nil then
+    status.frameIndex = self._frameIndex
+  end
   return status
 end
 
@@ -413,10 +364,13 @@ end
 
 -- Idempotent release of the per-open lifetime: the session, controller,
 -- and lease release exactly once in every phase; a pending result is
--- discarded and no result is reported after disposal.
+-- discarded and no result is reported after disposal. Returns the first
+-- lease cleanup failure so an ordinary close surfaces instead of latching
+-- a clean release.
+---@return string? first lease cleanup failure
 function EasyChatScreenState:dispose()
   if self._disposed then
-    return
+    return nil
   end
   self._disposed = true
   self._session:dispose()
@@ -424,8 +378,9 @@ function EasyChatScreenState:dispose()
     self._controller:dispose()
     self._controller = nil
   end
-  self:_releaseLease()
+  local failure = self:_releaseLease()
   self._published = nil
+  return failure
 end
 
 return EasyChatScreenState

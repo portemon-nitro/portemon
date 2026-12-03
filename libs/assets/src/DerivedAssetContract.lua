@@ -879,12 +879,13 @@ DerivedAssetContract.pokedex = {
 -- The Easy Chat family carries the semantic word data catalog (dictionary
 -- rows, templates, curated categories, authored initials, interface text,
 -- password words, avatar tables) and the editor presentation manifest
--- (native layers, buttons, animation sequences, palettes) as two
--- independently published scopes under one versioned identity.
+-- (six native palette variants of the five layer planes, source patches,
+-- semantic sprite sequences, and palette roles) as two independently
+-- published scopes under one versioned identity.
 DerivedAssetContract.easyChat = {
   cacheFormat = "hgss-easy-chat-v1",
   catalogSchema = "hgss-easy-chat-catalog-v1",
-  schema = "hgss-easy-chat-ui-v1",
+  schema = "hgss-easy-chat-ui-v3",
 }
 
 -- The summary class carries the source-independent native summary

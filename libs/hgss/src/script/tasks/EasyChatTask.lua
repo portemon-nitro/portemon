@@ -278,8 +278,13 @@ local function finishEdit(state, ctx, result)
   -- Ordinary edits own no fade: restore the suspended field exactly
   -- once before closing, whether the draft was accepted, unchanged,
   -- or cancelled, so gameplay resumes after the script completes.
+  -- A failed close surfaces to the owning task instead of latching a
+  -- clean completion.
   restoreOnce(state, ctx)
-  hostFor(ctx):close(liveHandle(state, ctx))
+  local closeFailure = hostFor(ctx):close(liveHandle(state, ctx))
+  if closeFailure ~= nil then
+    error(closeFailure, 0)
+  end
   state.phase = "done"
   state.completed = true
   return { complete = true, state = state }
@@ -386,7 +391,10 @@ function EasyChatTask.poll(state, ctx)
     end
     screen:clearIfCurrent(state.fadeLease)
     state.fadeLease = nil
-    host:close(handle)
+    local closeFailure = host:close(handle)
+    if closeFailure ~= nil then
+      error(closeFailure, 0)
+    end
     publishGreeting(state, ctx, result)
     state.phase = "done"
     state.completed = true

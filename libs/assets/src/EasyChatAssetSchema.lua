@@ -454,6 +454,10 @@ local function checkInterface(data)
       return err
     end
   end
+  local ordinaryErr = checkTokens(interface.ordinary, "ordinary instruction")
+  if ordinaryErr then
+    return ordinaryErr
+  end
   return nil
 end
 
@@ -486,18 +490,60 @@ function EasyChatAssetSchema.validateCatalog(catalog)
 end
 
 local LAYER_ROLES = {
-  compositionMain = true,
-  categories = true,
-  backdrop = true,
-  compositionSub = true,
-  buttons = true,
-  modeStates = true,
+  controlsBackdrop = true,
+  categoryPlane = true,
+  controlsSentence = true,
+  informationPage = true,
+  informationSentence = true,
 }
 
-local BUTTON_ROLES = {
-  confirm = true,
-  cancel = true,
-  quit = true,
+local PATCH_ROLES = {
+  mainButtons = true,
+  listButton = true,
+  groupSelected = true,
+  groupNormal = true,
+  abcSelected = true,
+  abcNormal = true,
+}
+
+-- Semantic sprite roles the current source paths draw, keyed by the
+-- source animation index (src/application/easy_chat_app_panels.c
+-- cursor setup). Unmapped source sequences never reach the manifest.
+local SEQUENCE_ROLES = {
+  wordSlotCursorActive = true,
+  wordSlotCursorInactive = true,
+  mainButtonCursorActive = true,
+  mainButtonCursorInactive = true,
+  categoryCursorActive = true,
+  initialCursorActive = true,
+  listWordCursorActive = true,
+  sentenceCursorActive = true,
+  sentenceCursorInactive = true,
+  backCursor = true,
+  sliderThumb = true,
+  templateArrowLeft = true,
+  templateArrowRight = true,
+  sliderBar = true,
+  listArrowUp = true,
+  listArrowDown = true,
+}
+
+local COLOR_TRIPLE_ROLES = {
+  literal = true,
+  word = true,
+  instruction = true,
+  buttons = true,
+  categoryEnabled = true,
+  categoryDisabled = true,
+  listWord = true,
+  tab = true,
+}
+
+local COLOR_RGB_ROLES = {
+  controlsBackdrop = true,
+  informationBackdrop = true,
+  sentenceFill = true,
+  slotFill = true,
 }
 
 ---@param value unknown
@@ -521,84 +567,232 @@ local function checkAssetPath(value, label)
   return nil
 end
 
----@param manifest table<string, unknown>
+---@param value unknown
+---@param label string
 ---@return Errors.Error?
-local function checkLayers(manifest)
-  if not isDenseList(manifest.layers) then
-    return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "manifest carries no dense layers", {})
+local function checkByte(value, label)
+  if not isInteger(value) or value < 0 or value > 255 then
+    return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, label .. " carries no palette byte", { label = label })
   end
-  if #manifest.layers == 0 then
-    return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "manifest carries no layers", {})
+  return nil
+end
+
+---@param value unknown
+---@param label string
+---@return Errors.Error?
+local function checkRgb(value, label)
+  if type(value) ~= "table" then
+    return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, label .. " carries no RGB record", { label = label })
   end
-  local seen = {}
-  for _, layer in ipairs(manifest.layers) do
+  return checkByte(value.r, label .. " red")
+    or checkByte(value.g, label .. " green")
+    or checkByte(value.b, label .. " blue")
+end
+
+---@param value unknown
+---@param label string
+---@param transparent boolean? background may be the transparent index
+---@return Errors.Error?
+local function checkTriple(value, label, transparent)
+  if type(value) ~= "table" then
+    return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, label .. " carries no color triple", { label = label })
+  end
+  local err = checkRgb(value.foreground, label .. " foreground") or checkRgb(value.shadow, label .. " shadow")
+  if err then
+    return err
+  end
+  local background = value.background
+  if type(background) ~= "table" then
+    return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, label .. " carries no background record", { label = label })
+  end
+  err = checkRgb(background, label .. " background")
+  if err then
+    return err
+  end
+  local alpha = background.a
+  if transparent and alpha == 0 then
+    return nil
+  end
+  if alpha ~= 1 then
+    return fail(
+      EasyChatAssetSchema.ERROR.SHAPE_INVALID,
+      label .. " background carries no opaque alpha",
+      { label = label }
+    )
+  end
+  return nil
+end
+
+---@param colors table<string, unknown>
+---@return Errors.Error?
+local function checkColors(colors)
+  for role in pairs(colors) do
+    if COLOR_TRIPLE_ROLES[role] ~= true and COLOR_RGB_ROLES[role] ~= true then
+      return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "palette role names an unknown role " .. tostring(role), {})
+    end
+  end
+  for role in pairs(COLOR_RGB_ROLES) do
+    local err = checkRgb(colors[role], "palette role " .. role)
+    if err then
+      return err
+    end
+  end
+  for role in pairs(COLOR_TRIPLE_ROLES) do
+    local transparent = role == "listWord" or role == "tab"
+    local err = checkTriple(colors[role], "palette role " .. role, transparent)
+    if err then
+      return err
+    end
+  end
+  return nil
+end
+
+---@param patch unknown
+---@param label string
+---@return Errors.Error?
+local function checkPatch(patch, label)
+  if type(patch) ~= "table" then
+    return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, label .. " carries no patch record", { label = label })
+  end
+  local pathErr = checkAssetPath(patch.image, label)
+  if pathErr then
+    return pathErr
+  end
+  for _, field in ipairs({ "width", "height", "x", "y" }) do
+    if not isInteger(patch[field]) or patch[field] < 0 then
+      return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, label .. " carries no integral " .. field, { label = label })
+    end
+  end
+  if patch.width <= 0 or patch.height <= 0 then
+    return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, label .. " carries empty dimensions", { label = label })
+  end
+  return nil
+end
+
+---@param variant unknown
+---@param index integer
+---@return Errors.Error?
+local function checkVariant(variant, index)
+  local label = "variant " .. index
+  if type(variant) ~= "table" then
+    return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, label .. " is not a record", {})
+  end
+  local layers = variant.layers
+  if type(layers) ~= "table" then
+    return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, label .. " carries no layer planes", {})
+  end
+  for role in pairs(layers) do
+    if LAYER_ROLES[role] ~= true then
+      return fail(
+        EasyChatAssetSchema.ERROR.SHAPE_INVALID,
+        label .. " layer names an unknown role " .. tostring(role),
+        {}
+      )
+    end
+  end
+  for role in pairs(LAYER_ROLES) do
+    local layer = layers[role]
     if type(layer) ~= "table" then
-      return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "layer is not a record", {})
+      return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, label .. " carries no " .. role .. " plane", {})
     end
-    if LAYER_ROLES[layer.role] ~= true then
-      return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "layer names an unknown role " .. tostring(layer.role), {})
-    end
-    if seen[layer.role] then
-      return fail(EasyChatAssetSchema.ERROR.DUPLICATE_KEY, "layer role repeats " .. tostring(layer.role), {})
-    end
-    seen[layer.role] = true
-    local pathErr = checkAssetPath(layer.image, "layer " .. tostring(layer.role))
+    local pathErr = checkAssetPath(layer.image, label .. " layer " .. role)
     if pathErr then
       return pathErr
     end
     if not isInteger(layer.width) or layer.width <= 0 or not isInteger(layer.height) or layer.height <= 0 then
       return fail(
         EasyChatAssetSchema.ERROR.SHAPE_INVALID,
-        "layer " .. tostring(layer.role) .. " carries invalid dimensions",
+        label .. " layer " .. role .. " carries invalid dimensions",
         {}
       )
     end
   end
-  return nil
+  local patches = variant.patches
+  if type(patches) ~= "table" then
+    return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, label .. " carries no source patches", {})
+  end
+  for role in pairs(patches) do
+    if PATCH_ROLES[role] ~= true then
+      return fail(
+        EasyChatAssetSchema.ERROR.SHAPE_INVALID,
+        label .. " patch names an unknown role " .. tostring(role),
+        {}
+      )
+    end
+  end
+  for role in pairs(PATCH_ROLES) do
+    local err = checkPatch(patches[role], label .. " patch " .. role)
+    if err then
+      return err
+    end
+  end
+  local colors = variant.colors
+  if type(colors) ~= "table" then
+    return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, label .. " carries no palette roles", {})
+  end
+  return checkColors(colors)
 end
 
 ---@param manifest table<string, unknown>
 ---@return Errors.Error?
 local function checkSequences(manifest)
-  if not isDenseList(manifest.sequences) then
-    return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "manifest carries no dense sequences", {})
+  local sequences = manifest.sequences
+  if type(sequences) ~= "table" then
+    return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "manifest carries no role-keyed sequences", {})
   end
-  if #manifest.sequences == 0 then
-    return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "manifest carries no sequences", {})
-  end
-  for _, sequence in ipairs(manifest.sequences) do
-    if type(sequence) ~= "table" then
-      return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "sequence is not a record", {})
+  for role in pairs(sequences) do
+    if SEQUENCE_ROLES[role] ~= true then
+      return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "sequence names an unknown role " .. tostring(role), {})
     end
-    if type(sequence.role) ~= "string" or sequence.role == "" then
-      return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "sequence names no role", {})
+  end
+  for role in pairs(SEQUENCE_ROLES) do
+    local sequence = sequences[role]
+    if type(sequence) ~= "table" then
+      return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "sequence " .. role .. " is not a record", {})
+    end
+    -- The closed decoded playback enum (G2dDecoder PLAY_MODE table): no
+    -- other mode string survives compilation, so silent fallthrough
+    -- through an unknown mode is a schema failure, never a draw guess.
+    if
+      sequence.playMode ~= "forward"
+      and sequence.playMode ~= "forward_loop"
+      and sequence.playMode ~= "reverse"
+      and sequence.playMode ~= "reverse_loop"
+    then
+      return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "sequence " .. role .. " names no playback mode", {})
     end
     if not isDenseList(sequence.frames) or #sequence.frames == 0 then
-      return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "sequence " .. sequence.role .. " carries no frames", {})
+      return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "sequence " .. role .. " carries no frames", {})
+    end
+    if
+      not isInteger(sequence.loopStartFrameIdx)
+      or sequence.loopStartFrameIdx < 0
+      or sequence.loopStartFrameIdx >= #sequence.frames
+    then
+      return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "sequence " .. role .. " carries no valid loop index", {})
     end
     for _, frame in ipairs(sequence.frames) do
       if type(frame) ~= "table" then
-        return fail(
-          EasyChatAssetSchema.ERROR.SHAPE_INVALID,
-          "sequence " .. sequence.role .. " frame is not a record",
-          {}
-        )
+        return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "sequence " .. role .. " frame is not a record", {})
       end
-      local pathErr = checkAssetPath(frame.image, "sequence " .. sequence.role .. " frame")
+      local pathErr = checkAssetPath(frame.image, "sequence " .. role .. " frame")
       if pathErr then
         return pathErr
       end
-      if not isInteger(frame.duration) or frame.duration <= 0 then
+      if not isInteger(frame.width) or frame.width <= 0 or not isInteger(frame.height) or frame.height <= 0 then
         return fail(
           EasyChatAssetSchema.ERROR.SHAPE_INVALID,
-          "sequence " .. sequence.role .. " frame carries invalid timing",
+          "sequence " .. role .. " frame carries invalid dimensions",
           {}
         )
       end
-      if not isInteger(frame.originX) or not isInteger(frame.originY) then
+      if not isInteger(frame.duration) or frame.duration <= 0 then
+        return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "sequence " .. role .. " frame carries invalid timing", {})
+      end
+      if not isInteger(frame.offsetX) or not isInteger(frame.offsetY) then
         return fail(
           EasyChatAssetSchema.ERROR.SHAPE_INVALID,
-          "sequence " .. sequence.role .. " frame carries no anchor facts",
+          "sequence " .. role .. " frame carries no signed anchor offsets",
           {}
         )
       end
@@ -621,25 +815,18 @@ function EasyChatAssetSchema.validateManifest(manifest)
   if manifest.versionId ~= "heartgold" and manifest.versionId ~= "soulsilver" then
     return nil, fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "manifest names an unknown version", {})
   end
-  local err = checkLayers(manifest) or checkSequences(manifest)
-  if err then
-    return nil, err
+  if not isDenseList(manifest.variants) or #manifest.variants ~= 6 then
+    return nil, fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "manifest carries no six palette variants", {})
   end
-  if not isDenseList(manifest.buttons) then
-    return nil, fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "manifest carries no dense buttons", {})
-  end
-  for _, button in ipairs(manifest.buttons) do
-    if type(button) ~= "table" or BUTTON_ROLES[button.role] ~= true then
-      return nil,
-        fail(
-          EasyChatAssetSchema.ERROR.SHAPE_INVALID,
-          "manifest button names an unknown role " .. tostring(type(button) == "table" and button.role),
-          {}
-        )
+  for index, variant in ipairs(manifest.variants) do
+    local err = checkVariant(variant, index)
+    if err then
+      return nil, err
     end
   end
-  if not isDenseList(manifest.palettes) then
-    return nil, fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "manifest carries no dense palettes", {})
+  local err = checkSequences(manifest)
+  if err then
+    return nil, err
   end
   return manifest --[[@as table<string, unknown>]]
 end

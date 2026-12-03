@@ -48,11 +48,12 @@ local function requireFeature(moduleName, missingMessage)
 end
 
 -- Binds the documented headless preparation lease: the acceptance runtime
--- never realizes GPU images, so the editor commits a ready bundle of stub
--- assets at the field preparation seam instead of the real image pool.
--- The stub stands in for the GPU-owned bundle only; input, lifecycle, and
--- results stay production. Returns the binding identity and a release
--- counter proving every per-open lease releases exactly once.
+-- never realizes GPU images, so the editor commits a ready bundle carrying
+-- the same renderer draw port production uses, with drawing trapped, at
+-- the field preparation seam instead of the real image pool. The trap
+-- stands in for the GPU-owned bundle only; input, lifecycle, and results
+-- stay production. Returns the binding identity and a release counter
+-- proving every per-open lease releases exactly once.
 ---@param runtime table
 ---@return unknown bindingId, fun(): integer releases
 local function bindHeadlessWordEditor(runtime)
@@ -61,7 +62,11 @@ local function bindHeadlessWordEditor(runtime)
   local binding = bind(runtime, function()
     return {
       prepare = function()
-        return { kind = "ready", assets = {} }
+        local port = { headlessTrap = true }
+        function port.drawPair()
+          error("the headless word editor never draws through its renderer port", 0)
+        end
+        return { kind = "ready", assets = { renderer = port } }
       end,
       release = function()
         releases = releases + 1
@@ -164,6 +169,23 @@ local function waitReady(getStatus, send)
   end, READY_BUDGET)
 end
 
+-- Settles any in-flight staged browser command to its stable level:
+-- opening, paging, scrolling, and closing all report "transition"
+-- until the source command completes. Bounded; a stall fails with the
+-- stalled level.
+---@param getStatus fun(): table
+---@param send fun(events: table)
+local function settleBrowser(getStatus, send)
+  for _ = 1, FLOW_BUDGET do
+    local status = getStatus()
+    if status.view.level ~= "transition" then
+      return status
+    end
+    send({})
+  end
+  error("the staged browser command never settles (" .. tostring(getStatus().view.level) .. ")", 0)
+end
+
 -- Moves focus to CONFIRM from any composition focus without wrapping:
 -- down to the clamped bottom, then one step up.
 ---@param send fun(events: table)
@@ -217,6 +239,7 @@ local function selectAnyWord(getStatus, send)
   waitFor("opens its browser", getStatus, send, function(s)
     return s.view.level ~= "composition"
   end, FLOW_BUDGET)
+  settleBrowser(getStatus, send)
   for _ = 1, BROWSER_BUDGET do
     local status = getStatus()
     local level = status.view.level
@@ -228,15 +251,14 @@ local function selectAnyWord(getStatus, send)
       "the browser stays in its category lists, not " .. tostring(level)
     )
     send({ { type = "confirm" } })
-    for _ = 1, 30 do
-      send({})
-    end
+    settleBrowser(getStatus, send)
     local opened = getStatus()
     if opened.view.level == "list" then
       break
     end
     if opened.view.level == "composition" then
       send({ { type = "confirm" } })
+      settleBrowser(getStatus, send)
     else
       send({ { type = "navigate", direction = "down" } })
     end
@@ -762,6 +784,160 @@ function T.tests.learned_words_and_saved_phrases_survive_capture_reload_and_admi
     local ok = pcall(State.restore, bad, language, catalog)
     Assert.isFalse(ok, "a malformed present bucket fails admission without reset")
     Assert.equal(game:renderAttempts(), 0, "the save journey stops before GPU rendering")
+  end)
+end
+
+-- Repeated browser journeys across both pair fields release exactly
+-- once with no stale state: the first field opens its browser, reaches
+-- a word list, Select-switches tabs, and Backing out still returns to
+-- composition; reopening preserves the tab, both fields take a word,
+-- and the pair accepts end to end. Aborting a second editor mid-list
+-- publishes nothing, and a fresh open still becomes ready.
+function T.tests.repeated_browser_journeys_across_fields_release_exactly_once_without_stale_state()
+  Fixture.withGame(Fixture.TOWN, function(game)
+    local Composition = requireFeature(
+      "game.hgss.src.easychat.EasyChatComposition",
+      "the shared word editor is not composed yet: no mode can open, confirm, or publish a result"
+    )
+    local runtime = game.runtime
+    assert(runtime.easyChatCatalog, "the field runtime owns the shared word catalog before any editor opens")
+    assert(runtime.easyChatState, "the field runtime owns the saved word state before any editor opens")
+    local binding, releases = bindHeadlessWordEditor(runtime)
+    local unbind =
+      assert(runtime.unbindEasyChatPreparation, "the field runtime releases the word editor preparation binding")
+
+    local screen = Composition.open(runtime, {
+      mode = 1,
+      words = { NULL_WORD, NULL_WORD },
+      promptId = 0,
+      alwaysConfirm = false,
+      inputMode = "buttons",
+    })
+    local send = directSend(screen)
+    local getStatus = function()
+      return screen:status()
+    end
+    waitReady(getStatus, send)
+    local function reachList(label)
+      send({ { type = "confirm" } })
+      waitFor("opens its browser " .. label, getStatus, send, function(s)
+        return s.view.level ~= "composition"
+      end, FLOW_BUDGET)
+      settleBrowser(getStatus, send)
+      for _ = 1, BROWSER_BUDGET do
+        local status = getStatus()
+        if status.view.level == "list" then
+          return status
+        end
+        Assert.isTrue(
+          status.view.level == "categories" or status.view.level == "abc",
+          "the browser stays in its category lists, not " .. tostring(status.view.level)
+        )
+        send({ { type = "confirm" } })
+        settleBrowser(getStatus, send)
+        local opened = getStatus()
+        if opened.view.level == "list" then
+          return opened
+        end
+        if opened.view.level == "composition" then
+          send({ { type = "confirm" } })
+          waitFor("reopens its browser " .. label, getStatus, send, function(s)
+            return s.view.level ~= "composition"
+          end, FLOW_BUDGET)
+          settleBrowser(getStatus, send)
+        else
+          send({ { type = "navigate", direction = "down" } })
+        end
+      end
+      error("the browser never reaches a word list " .. label, 0)
+    end
+    -- First field: open, reach a list, switch tabs, Back out.
+    reachList("for the first field")
+    send({ { type = "button", button = "select" } })
+    local switched = waitFor("switches its tab", getStatus, send, function(s)
+      return s.view.level == "categories" or s.view.level == "abc"
+    end, FLOW_BUDGET)
+    Assert.equal(switched.view.browser.tab, "abc", "selecting from the list switches to ABC")
+    send({ { type = "cancel" } })
+    local back = nil
+    for _ = 1, FLOW_BUDGET do
+      if getStatus().view.level == "composition" then
+        back = true
+        break
+      end
+      send({})
+    end
+    Assert.isTrue(back == true, "switching tabs from a word list never traps Back: cancel still returns to composition")
+    -- Reopening preserves the switched tab; choose a word into each
+    -- field across two browser round trips.
+    send({ { type = "confirm" } })
+    local reopened = waitFor("reopens its browser", getStatus, send, function(s)
+      return s.view.level == "categories" or s.view.level == "abc"
+    end, FLOW_BUDGET)
+    Assert.equal(reopened.view.browser.tab, "abc", "reopening preserves the selected tab")
+    reachList("for the switched tab")
+    send({ { type = "navigate", direction = "down" } })
+    send({ { type = "navigate", direction = "up" } })
+    send({ { type = "confirm" } })
+    waitFor("returns to composition after the first word choice", getStatus, send, function(s)
+      return s.view.level == "composition"
+    end, FLOW_BUDGET)
+    send({ { type = "navigate", direction = "down" } })
+    reachList("for the second field")
+    send({ { type = "confirm" } })
+    waitFor("returns to composition after the second word choice", getStatus, send, function(s)
+      return s.view.level == "composition"
+    end, FLOW_BUDGET)
+    Assert.isNil(screen:takeResult(), "word choices publish nothing before confirmation")
+    focusConfirm(send)
+    send({ { type = "confirm" } })
+    acceptAnswerPrompt(getStatus, send)
+    Assert.isNil(screen:takeResult(), "no result publishes before the exit fade completes")
+    local result = takeDirectResult(screen, send)
+    Assert.equal(result.mode, 1, "the result names its paired-word mode")
+    Assert.isFalse(result.cancelled, "confirming YES accepts the pair")
+    Assert.isTrue(result.changed, "two chosen words count as changed")
+    Assert.isTrue(result.words[1] ~= NULL_WORD, "the first chosen word reaches the terminal result")
+    Assert.isTrue(result.words[2] ~= NULL_WORD, "the second chosen word reaches the terminal result")
+    Assert.isNil(screen:takeResult(), "the terminal result publishes exactly once")
+    screen:dispose()
+    Assert.equal(releases(), 1, "the first editor releases its lease exactly once")
+    -- Aborting a second editor mid-list publishes nothing, and a fresh
+    -- open still becomes ready.
+    local aborted = Composition.open(runtime, {
+      mode = 0,
+      words = { NULL_WORD, NULL_WORD },
+      promptId = 0,
+      alwaysConfirm = false,
+      inputMode = "buttons",
+    })
+    local abortedSend = directSend(aborted)
+    local abortedStatus = function()
+      return aborted:status()
+    end
+    waitReady(abortedStatus, abortedSend)
+    abortedSend({ { type = "confirm" } })
+    waitFor("opens its browser before the abort", abortedStatus, abortedSend, function(s)
+      return s.view.level ~= "composition"
+    end, FLOW_BUDGET)
+    Assert.isNil(aborted:takeResult(), "an aborted editor publishes nothing")
+    aborted:dispose()
+    Assert.equal(releases(), 2, "the aborted editor still releases its lease exactly once")
+    local fresh = Composition.open(runtime, {
+      mode = 0,
+      words = { NULL_WORD, NULL_WORD },
+      promptId = 0,
+      alwaysConfirm = false,
+      inputMode = "buttons",
+    })
+    local freshSend = directSend(fresh)
+    waitReady(function()
+      return fresh:status()
+    end, freshSend)
+    fresh:dispose()
+    Assert.equal(releases(), 3, "every per-open lease releases exactly once")
+    unbind(runtime, binding)
+    Assert.equal(game:renderAttempts(), 0, "the repeated journey stops before GPU rendering")
   end)
 end
 

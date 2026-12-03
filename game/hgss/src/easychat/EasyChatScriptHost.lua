@@ -80,13 +80,21 @@ function EasyChatScriptHost:step(handle, events)
   local screen = active.screen
   local ok, failure = pcall(screen.updateFixed, screen, events)
   if not ok then
-    self:close(handle)
-    error(failure, 0)
+    local closeFailure = self:close(handle)
+    local combined = tostring(failure)
+    if closeFailure ~= nil then
+      combined = combined .. "; close: " .. tostring(closeFailure)
+    end
+    error(combined, 0)
   end
   local status = screen:status()
   if type(status) == "table" and status.preparationError ~= nil then
-    self:close(handle)
-    error(status.preparationError, 0)
+    local closeFailure = self:close(handle)
+    local combined = tostring(status.preparationError)
+    if closeFailure ~= nil then
+      combined = combined .. "; close: " .. tostring(closeFailure)
+    end
+    error(combined, 0)
   end
 end
 
@@ -116,18 +124,29 @@ function EasyChatScriptHost:result(handle)
 end
 
 -- Releases the child and its lease. Idempotent: closing without a child
--- or with the live handle both succeed exactly once per open. The
--- terminal publication survives for one post-close read.
+-- returns nil, closing the live handle detaches first, then releases the
+-- screen exactly once and returns the first cleanup failure so the owning
+-- task surfaces it instead of latching a clean close. The terminal
+-- publication survives for one post-close read even when cleanup fails.
 ---@param handle table<string, unknown>? live child identity
+---@return string? first screen disposal failure
 function EasyChatScriptHost:close(handle)
   local active = self._active
   if active == nil then
-    return
+    return nil
   end
   assert(handle == active.handle, "word editor handle is stale or foreign")
-  active.screen:dispose()
+  local screen = active.screen
   self._active = nil
   self._last = { handle = active.handle, result = active.result }
+  local ok, failure = pcall(screen.dispose, screen)
+  if not ok then
+    return tostring(failure)
+  end
+  if failure ~= nil then
+    return tostring(failure)
+  end
+  return nil
 end
 
 ---@return boolean
