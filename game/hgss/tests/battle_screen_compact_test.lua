@@ -182,11 +182,8 @@ local function snapshot(mode, overrides)
       { slot = 2, name = "TAIL WHIP", pp = 0, maxPp = 30, moveType = "NORMAL", enabled = false, reason = "no PP left" },
       { slot = 3, enabled = false, reason = "empty" },
     },
-    partyRoster = {
-      { slot = 0, hp = 52, maxHp = 52 },
-      { slot = 1, hp = 21, maxHp = 21 },
-    },
-    foeCount = 1,
+    ownBalls = { 1, 1, 0, 0, 0, 0 },
+    foeBalls = { 1, 0, 0, 0, 0, 0 },
     arrowFrame = 0,
     childIntent = nil,
     slotGeometry = manifest.battlefield.slots,
@@ -676,6 +673,44 @@ function T.target_and_narration_take_full_width_docks()
     narration.mapInput({ type = "pointer_down", pointerId = "touch:0", outside = true }, quiet, narration),
     "outside presses never dismiss narration"
   )
+end
+
+-- Resolution narration owns the same dialogue tap as the menu-owned
+-- narration: while the timeline plays (awaiting_resolution or intro),
+-- a tap anywhere on the surface acknowledges the shown message or
+-- stat window, so touch-only players advance level-up pages without a
+-- gamepad confirm.
+function T.resolution_narration_answers_dialogue_taps()
+  for _, mode in ipairs({ "awaiting_resolution", "intro" }) do
+    local plan = resolve(compactMeasurement(), snapshot(mode, { selection = nil, message = "A wild test." }))
+    local view = snapshot(mode, { selection = nil, message = "A wild test." })
+    local down = mappedAt(plan, view, 128, 96)
+    Assert.notNil(down, "the " .. mode .. " surface answers taps while narration plays")
+    Assert.equal(down.type, "battle_press", "the " .. mode .. " tap arms through the battle press")
+    Assert.equal(
+      down.control.scope,
+      mode,
+      "the " .. mode .. " tap carries its own mode scope"
+    )
+    local up = plan.mapInput({ type = "pointer_up", pointerId = "touch:0", x = 128, y = 96 }, view, plan)
+    Assert.notNil(up, "the " .. mode .. " tap completes")
+    Assert.equal(up.type, "battle_activate", "the " .. mode .. " tap completes through the battle release")
+    Assert.equal(up.control.scope, mode, "the " .. mode .. " release keeps its mode scope")
+    Assert.equal(up.control.id, "dialogue", "the " .. mode .. " release acknowledges the dialogue")
+    local statsPlan =
+      resolve(compactMeasurement(), snapshot(mode, { selection = nil, message = "", levelUpStats = { level = 5 } }))
+    local statsView = snapshot(mode, { selection = nil, message = "", levelUpStats = { level = 5 } })
+    Assert.notNil(
+      mappedAt(statsPlan, statsView, 128, 96),
+      "the " .. mode .. " stat window answers taps without narration text"
+    )
+    local quietPlan = resolve(compactMeasurement(), snapshot(mode, { selection = nil, message = "" }))
+    local quietView = snapshot(mode, { selection = nil, message = "" })
+    Assert.isNil(
+      mappedAt(quietPlan, quietView, 128, 96),
+      "the settled " .. mode .. " surface claims no tap"
+    )
+  end
 end
 
 -- Other single-surface sizes keep every control reachable: 320x240 takes

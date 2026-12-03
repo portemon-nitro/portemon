@@ -233,6 +233,22 @@ local function mapDialogue(event, view)
   return nil
 end
 
+-- Narration owns input exactly when the timeline shows it: the
+-- menu-owned narration and outcome modes always do, while the
+-- resolution and intro modes do only while a message or stat window
+-- is up, so settled surfaces claim no tap.
+---@param view table<string, unknown> internal semantic snapshot under mapping
+---@return boolean true while narration owns input
+local function hasDialogue(view)
+  if type(view) ~= "table" then
+    return false
+  end
+  if type(view.levelUpStats) == "table" then
+    return true
+  end
+  return type(view.message) == "string" and view.message ~= ""
+end
+
 ---@param event table<string, unknown> session-inverted logical input
 ---@param regions table<string, unknown>[] active child hit regions
 ---@return table<string, unknown>? semantic battle input, nil when the battle ignores it
@@ -468,6 +484,12 @@ local function mapBattleInput(event, view, plan)
       end
       return nil
     end
+    return mapDialogue(event, view)
+  end
+  if (view.mode == "awaiting_resolution" or view.mode == "intro") and hasDialogue(view) then
+    -- Resolution and intro narration own the same full-surface dialogue
+    -- tap as the menu-owned narration modes, so a tap acknowledges the
+    -- shown message or stat window while the timeline plays.
     return mapDialogue(event, view)
   end
   if regions == nil then

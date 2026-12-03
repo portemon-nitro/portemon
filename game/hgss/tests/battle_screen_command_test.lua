@@ -1612,6 +1612,64 @@ function T.touch_release_waits_for_native_button_feedback_before_sealing_once()
   Assert.equal(finalSubmissions, 1, "completed feedback seals the legal move exactly once")
 end
 
+-- Tapping the surface advances the stat window while the turn resolves:
+-- the pointer path acknowledges exactly like the keypad confirm, so
+-- touch-only players leave the level-up pages without a gamepad.
+function T.taps_advance_the_stat_window_while_resolving()
+  local rig = openRig({ launchId = "launch-screen-tap-stats-local" })
+  driveToMode(rig, "command")
+  -- The injected experience plays while the turn resolves, matching the
+  -- production resolution mode that owns narration input.
+  rig.screen._mode = "awaiting_resolution"
+  local statsBefore = { hp = 45, attack = 30, defense = 25, specialAttack = 30, specialDefense = 27, speed = 20 }
+  local statsAfter = { hp = 48, attack = 32, defense = 26, specialAttack = 31, specialDefense = 27, speed = 22 }
+  rig.screen._timeline:present({
+    launchId = "launch-screen-tap-stats-local",
+    packetId = rig.screen._timeline._lastPacketId + 1,
+    events = {
+      {
+        kind = "exp",
+        payload = {
+          combatant = 1,
+          gained = 1261,
+          experienceBefore = 8000,
+          experienceAfter = 9261,
+          expSegments = { { level = 20, startExp = 8000, targetExp = 9261, fromPixels = 0, toPixels = 96 } },
+          levelUps = { { level = 21, statsBefore = statsBefore, statsAfter = statsAfter } },
+        },
+        after = { hp = { [1] = 52 } },
+      },
+    },
+    before = { own = {}, foes = {} },
+    after = { own = { { combatant = 1, experience = 9261, level = 21 } }, foes = {} },
+  })
+  local stats = nil
+  for _ = 1, 900 do
+    rig.pump(1)
+    stats = rig.screen._timeline:levelUpStats()
+    if stats ~= nil then
+      break
+    end
+    if rig.screen._timeline:messageActive() then
+      rig.screen._timeline:ack()
+    end
+  end
+  Assert.notNil(stats, "the injected experience reaches its stat window")
+  Assert.equal(stats.page, "delta", "the window opens on the gain page")
+  rig.screen:input({ { type = "pointer_down", pointerId = "touch:stats", x = 128, y = 288 } })
+  rig.screen:input({ { type = "pointer_up", pointerId = "touch:stats", x = 128, y = 288 } })
+  rig.pump(1)
+  local advanced = rig.screen._timeline:levelUpStats()
+  Assert.notNil(advanced, "the tap keeps the window open on its next page")
+  Assert.equal(advanced.page, "total", "the tap advances the gain page to the totals")
+  rig.screen:input({ { type = "pointer_down", pointerId = "touch:stats", x = 128, y = 288 } })
+  rig.screen:input({ { type = "pointer_up", pointerId = "touch:stats", x = 128, y = 288 } })
+  rig.pump(1)
+  Assert.isNil(rig.screen._timeline:levelUpStats(), "the second tap releases the totals page")
+  rig.screen:dispose()
+  rig.battle:dispose()
+end
+
 -- A genuinely spent move set keeps its slot with the kernel reason and
 -- refuses without spending the turn, while the kernel struggle entry
 -- stays reachable beside the native slots.
@@ -2435,11 +2493,8 @@ local function nativeView(overrides)
       { slot = 0, name = "TACKLE", pp = 35, maxPp = 35, moveType = "NORMAL", enabled = true },
       { slot = 1, name = "GROWL", pp = 40, maxPp = 40, moveType = "NORMAL", enabled = true },
     },
-    partyRoster = {
-      { slot = 0, hp = 30, maxHp = 30 },
-      { slot = 1, hp = 0, maxHp = 28 },
-    },
-    foeCount = 2,
+    ownBalls = { 1, 2, 0, 0, 0, 0 },
+    foeBalls = { 1, 1, 0, 0, 0, 0 },
     arrowFrame = 1,
     hudPatchSpans = battleManifest().hud.patchSpans,
     textPalettes = {
@@ -3156,7 +3211,7 @@ function T.native_gauges_use_source_cells_by_roster_visibility()
   Assert.equal(player[1].quad.x, 128, "the healthy lead selects source cell two")
   Assert.equal(player[1].quad.w, 32, "the player row uses the native 32px source family")
   Assert.equal(player[1].quad.imgW, 512, "the player cell references its own staged source strip")
-  Assert.equal(player[5].quad.x, 256, "the fainted reserve selects source cell three")
+  Assert.equal(player[5].quad.x, 384, "the fainted reserve selects source cell four")
   Assert.equal(player[9].quad.x, 0, "the empty slots keep source cell one")
   Assert.equal(player[9].x, 34, "the third slot keeps its source pitch and cell offset")
   local enemy = drawsOf(drawn.graphics, "gauges:enemy")
@@ -3168,6 +3223,38 @@ function T.native_gauges_use_source_cells_by_roster_visibility()
   Assert.equal(enemy[1].quad.imgW, 128, "the opponent cell references its own staged source strip")
   Assert.equal(enemy[3].quad.x, 32, "the second foe selects its source cell")
   Assert.equal(enemy[5].quad.x, 0, "unrevealed foes keep the absent cell")
+end
+
+-- Party balls track the committed six-ball statuses per side (retail
+-- ballStatus in battle_controller.c): healthy, statused, and fainted
+-- balls each select their own source animation cell, and the trainer
+-- enemy row reflects the foe party instead of the revealed count.
+function T.native_gauges_show_committed_party_statuses_per_side()
+  local drawn = drawNativePane(
+    "interaction",
+    nativeView({
+      battleKind = "trainer",
+      partyRoster = {},
+      foeCount = 0,
+      ownBalls = { 1, 3, 2, 0, 0, 0 },
+      foeBalls = { 1, 1, 2, 3, 0, 0 },
+    }),
+    "command",
+    {}
+  )
+  local player = drawsOf(drawn.graphics, "gauges:player")
+  Assert.equal(#player, 24, "the player row still bands six 32px cells")
+  Assert.equal(player[1].quad.x, 128, "the healthy lead selects the healthy cell")
+  Assert.equal(player[5].quad.x, 256, "the statused reserve selects the statused cell")
+  Assert.equal(player[9].quad.x, 384, "the fainted reserve selects the fainted cell")
+  Assert.equal(player[13].quad.x, 0, "empty player slots keep the absent cell")
+  local enemy = drawsOf(drawn.graphics, "gauges:enemy")
+  Assert.equal(#enemy, 12, "the enemy row still bands six cells")
+  Assert.equal(enemy[1].quad.x, 32, "the healthy foe lead selects the healthy cell")
+  Assert.equal(enemy[3].quad.x, 32, "the second healthy foe selects the healthy cell")
+  Assert.equal(enemy[5].quad.x, 96, "the fainted foe selects the fainted cell")
+  Assert.equal(enemy[7].quad.x, 64, "the statused foe selects the statused cell")
+  Assert.equal(enemy[9].quad.x, 0, "empty foe slots keep the absent cell")
 end
 
 function T.opening_presentation_gates_party_gauge_rows()

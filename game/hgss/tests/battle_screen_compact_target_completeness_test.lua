@@ -86,10 +86,8 @@ local function snapshot(mode, candidates)
       { slot = 2, enabled = false, reason = "empty" },
       { slot = 3, enabled = false, reason = "empty" },
     },
-    partyRoster = {
-      { slot = 0, hp = 20, maxHp = 20 },
-    },
-    foeCount = 2,
+    ownBalls = { 1, 0, 0, 0, 0, 0 },
+    foeBalls = { 1, 1, 0, 0, 0, 0 },
     arrowFrame = 0,
     childIntent = nil,
     slotGeometry = manifest.battlefield.slots,

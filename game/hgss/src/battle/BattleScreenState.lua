@@ -2378,33 +2378,43 @@ local function enrichSnapshotSlides(self, openingPresentation, sceneAssets)
   end
 end
 
--- Collects the snapshot roster, foe count, and combatant records by slot.
----@param self BattleScreenState
----@param battlers table<integer, table<string, unknown>> detached battlers under snapshot
----@return table<integer, table<string, unknown>> roster records
----@return integer foe count
----@return table<integer, table<string, unknown>> battlers by combatant
-local function snapshotRoster(self, battlers)
-  local roster = {}
-  local latest = self._pendingFinal or self._latestView
-  if type(latest) == "table" and type(latest.own) == "table" then
-    for _, record in ipairs(latest.own) do
-      if type(record) == "table" then
-        roster[#roster + 1] = { slot = record.slot, hp = record.hp, maxHp = record.maxHp }
+-- Collects one side's committed six-ball gauge statuses, defaulting
+-- every slot to absent: older or synthetic views without committed
+-- statuses paint no balls instead of guessing.
+---@param latest table<string, unknown>? latest battle view under snapshot
+---@param key string ball status field under collection
+---@return table<integer, integer> six committed ball statuses
+local function snapshotBalls(latest, key)
+  local balls = { 0, 0, 0, 0, 0, 0 } ---@type table<integer, integer>
+  if type(latest) == "table" and type(latest[key]) == "table" then
+    local committed = latest[key] --[[@as table<integer, unknown>]]
+    for index = 1, 6 do
+      local status = committed[index]
+      if type(status) == "number" and status % 1 == 0 and status >= 0 and status <= 3 then
+        balls[index] = status --[[@as integer]]
       end
     end
   end
-  local foes = 1
-  if type(latest) == "table" and type(latest.foes) == "table" then
-    foes = math.max(1, #latest.foes)
-  end
+  return balls
+end
+
+-- Collects the snapshot ball statuses and combatant records by slot.
+---@param self BattleScreenState
+---@param battlers table<integer, table<string, unknown>> detached battlers under snapshot
+---@return table<integer, integer> committed own ball statuses
+---@return table<integer, integer> committed foe ball statuses
+---@return table<integer, table<string, unknown>> battlers by combatant
+local function snapshotRoster(self, battlers)
+  local latest = self._pendingFinal or self._latestView
+  local ownBalls = snapshotBalls(latest, "ownBalls")
+  local foeBalls = snapshotBalls(latest, "foeBalls")
   local names = {}
   for _, battler in ipairs(battlers) do
     if type(battler) == "table" and type(battler.combatant) == "number" then
       names[battler.combatant] = battler
     end
   end
-  return roster, foes, names
+  return ownBalls, foeBalls, names
 end
 
 -- Resolves the snapshot narration line from notice, timeline, and prompts.
@@ -2963,7 +2973,7 @@ function BattleScreenState:_snapshot(borrowStatic)
       end
     end
   end
-  local roster, foes, names = snapshotRoster(self, battlers)
+  local ownBalls, foeBalls, names = snapshotRoster(self, battlers)
   local message, levelUpStats = snapshotMessage(self, names)
   local acting = snapshotActing(self, names, battlers)
   local commandIcon = snapshotCommandIcon(self, acting, latest)
@@ -3238,8 +3248,8 @@ function BattleScreenState:_snapshot(borrowStatic)
     gaugePatchTiles = gaugePatchTiles,
     commands = self:_commands(),
     moves = self:_moves(),
-    partyRoster = roster,
-    foeCount = foes,
+    ownBalls = ownBalls,
+    foeBalls = foeBalls,
     actor = acting,
     commandIcon = self._mode == "command" and commandIcon or nil,
     targetCandidates = targets,
@@ -7264,7 +7274,12 @@ function BattleScreenState:_consume(event)
         self._armed = { scope = control.scope, id = control.id, pointerId = event.pointerId }
         self._selection = control.id == "confirm" and "yes" or "no"
       end
-    elseif self._mode == "narration" or self._mode == "outcome" then
+    elseif
+      self._mode == "narration"
+      or self._mode == "outcome"
+      or self._mode == "awaiting_resolution"
+      or self._mode == "intro"
+    then
       -- A dialogue tap arms exactly like a command press so the matched
       -- release can acknowledge the shown page; an unmatched press never
       -- arms and its release falls away through the shared capture check.
@@ -7301,7 +7316,12 @@ function BattleScreenState:_consume(event)
     if
       sameControl(armed, event.control --[[@as table<string, unknown>?]], event.pointerId)
     then
-      if self._mode == "narration" or self._mode == "outcome" then
+      if
+        self._mode == "narration"
+        or self._mode == "outcome"
+        or self._mode == "awaiting_resolution"
+        or self._mode == "intro"
+      then
         local control = event.control --[[@as table<string, unknown>?]]
         if
           self:_completionQuestionActive()

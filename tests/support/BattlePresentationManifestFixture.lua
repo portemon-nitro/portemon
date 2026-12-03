@@ -191,12 +191,12 @@ end
 
 ---@param image string staged gauge strip
 ---@param cellSize integer source NCER object size
----@return table source gauge family with absent, healthy, and fainted cells
+---@return table source gauge family with absent, healthy, statused, and fainted cells
 local function gaugeSection(image, cellSize)
   local section = spriteSection(image)
   section.cells = {}
   local tilesPerCell = (cellSize / 8) ^ 2
-  for state = 0, 2 do
+  for state = 0, 3 do
     section.cells[state + 1] = {
       objs = {
         {
@@ -220,11 +220,18 @@ local function gaugeSection(image, cellSize)
       },
     }
   end
-  section.animation = {
-    playMode = "forward_loop",
-    loopStartFrameIdx = 0,
-    frames = { { cell = 1, duration = 4, x = 0, y = 0 } },
-  }
+  local function singleFrame(cell)
+    return {
+      playMode = "forward_loop",
+      loopStartFrameIdx = 0,
+      frames = { { cell = cell, duration = 4, x = 0, y = 0 } },
+    }
+  end
+  section.animation = singleFrame(0)
+  -- The staged families keep every per-state animation exactly like the
+  -- source NANR members (battle_input.c loads all four sequences):
+  -- sequence N holds its single state cell N.
+  section.animations = { singleFrame(0), singleFrame(1), singleFrame(2), singleFrame(3) }
   return section
 end
 

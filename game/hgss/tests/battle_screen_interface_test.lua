@@ -185,11 +185,8 @@ local function view(mode)
       { combatant = 1, side = 1, hp = 52, maxHp = 52, visible = true, name = "LEAD", level = 20, shakeDx = 0 },
       { combatant = 3, side = 2, hp = 57, maxHp = 57, visible = true, name = "FOE", level = 20, shakeDx = 0 },
     },
-    partyRoster = {
-      { slot = 0, hp = 52, maxHp = 52 },
-      { slot = 1, hp = 21, maxHp = 21 },
-    },
-    foeCount = 1,
+    ownBalls = { 1, 1, 0, 0, 0, 0 },
+    foeBalls = { 1, 0, 0, 0, 0, 0 },
     arrowFrame = 0,
     childIntent = nil,
     commands = {
@@ -272,6 +269,49 @@ function T.command_anchors_map_gaps_and_outside_do_not()
     plan.mapInput({ type = "pointer_down", pointerId = "touch:0", outside = true }, snapshot, plan),
     "outside presses never dismiss a battle"
   )
+end
+
+-- Resolution narration owns the same dialogue tap as the menu-owned
+-- narration: while the timeline plays (awaiting_resolution or intro),
+-- a tap on the interaction pane acknowledges the shown message or stat
+-- window, so touch-only players advance level-up pages without a
+-- gamepad confirm.
+function T.resolution_narration_answers_dialogue_taps()
+  local session = ApplicationPresentation.new(BattleScreenInterface.defaults(), nil)
+  for _, mode in ipairs({ "awaiting_resolution", "intro" }) do
+    local snapshot = view(mode)
+    snapshot.message = "A wild test."
+    snapshot.selection = nil
+    local plan = session:resolve(dualMeasurement(), snapshot)
+    local down =
+      plan.mapInput({ type = "pointer_down", pointerId = "touch:0", x = 128, y = 96 }, snapshot, plan)
+    Assert.notNil(down, "the " .. mode .. " surface answers taps while narration plays")
+    Assert.equal(down.type, "battle_press", "the " .. mode .. " tap arms through the battle press")
+    Assert.equal(down.control.scope, mode, "the " .. mode .. " tap carries its own mode scope")
+    Assert.equal(down.control.id, "dialogue", "the " .. mode .. " tap arms the dialogue")
+    local up = plan.mapInput({ type = "pointer_up", pointerId = "touch:0", x = 128, y = 96 }, snapshot, plan)
+    Assert.notNil(up, "the " .. mode .. " tap completes")
+    Assert.equal(up.type, "battle_activate", "the " .. mode .. " tap completes through the battle release")
+    Assert.equal(up.control.scope, mode, "the " .. mode .. " release keeps its mode scope")
+    Assert.equal(up.control.id, "dialogue", "the " .. mode .. " release acknowledges the dialogue")
+    local statsSnapshot = view(mode)
+    statsSnapshot.message = ""
+    statsSnapshot.levelUpStats = { level = 5 }
+    statsSnapshot.selection = nil
+    local statsPlan = session:resolve(dualMeasurement(), statsSnapshot)
+    Assert.notNil(
+      statsPlan.mapInput({ type = "pointer_down", pointerId = "touch:0", x = 128, y = 96 }, statsSnapshot, statsPlan),
+      "the " .. mode .. " stat window answers taps without narration text"
+    )
+    local quietSnapshot = view(mode)
+    quietSnapshot.message = ""
+    quietSnapshot.selection = nil
+    local quietPlan = session:resolve(dualMeasurement(), quietSnapshot)
+    Assert.isNil(
+      quietPlan.mapInput({ type = "pointer_down", pointerId = "touch:0", x = 128, y = 96 }, quietSnapshot, quietPlan),
+      "the settled " .. mode .. " surface claims no tap"
+    )
+  end
 end
 
 -- Retail learn/forget pages own their transcribed hitbox regions:

@@ -181,10 +181,8 @@ local function snapshot(overrides)
       { id = "run", enabled = true },
     },
     moves = {},
-    partyRoster = {
-      { slot = 0, hp = 30, maxHp = 30 },
-    },
-    foeCount = 1,
+    ownBalls = { 1, 0, 0, 0, 0, 0 },
+    foeBalls = { 1, 0, 0, 0, 0, 0 },
     arrowFrame = 0,
     effectInstances = {},
     slotGeometry = ManifestFixture.manifest().battlefield.slots,

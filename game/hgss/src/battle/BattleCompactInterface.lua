@@ -907,6 +907,18 @@ local function childRegions(child)
   return regions
 end
 
+---@param view table<string, unknown>? internal semantic snapshot under mapping
+---@return boolean true while narration owns input
+local function hasDialogue(view)
+  if type(view) ~= "table" then
+    return false
+  end
+  if type(view.levelUpStats) == "table" then
+    return true
+  end
+  return type(view.message) == "string" and view.message ~= ""
+end
+
 ---@param content table<string, unknown> canonical compact plan content
 ---@param mode string controller mode under mapping
 ---@param view table<string, unknown> internal semantic snapshot carrying the mode scope
@@ -939,6 +951,12 @@ local function regionsFor(content, mode, view)
     return regions
   end
   if mode == "narration" or mode == "outcome" then
+    return { { id = "dialogue", x = 0, y = 0, width = 256, height = 192, scope = mode } }
+  end
+  if (mode == "awaiting_resolution" or mode == "intro") and hasDialogue(view) then
+    -- Resolution and intro narration own the same full-surface dialogue
+    -- tap as the menu-owned narration modes, so a tap acknowledges the
+    -- shown message or stat window while the timeline plays.
     return { { id = "dialogue", x = 0, y = 0, width = 256, height = 192, scope = mode } }
   end
   if mode == "shift" or mode == "use-next" or mode == "confirm" then

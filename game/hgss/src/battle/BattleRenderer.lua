@@ -3305,15 +3305,38 @@ local function drawControls(resources, view, layout, regions)
 end
 
 -- Draws one party gauge cell from its source family and NCER cell.
+-- Retail ball gauge animation selection (battle_input.c
+-- BattleInput_GetBallGaugeAnimSeq): status 0 absent, 1 healthy,
+-- 2 fainted, 3 statused map to animation sequences 0, 1, 3, 2.
+---@param status integer committed ball status under drawing
+---@return integer animation sequence behind the status
+local function gaugeAnimation(status)
+  if status == 1 then
+    return 1
+  elseif status == 2 then
+    return 3
+  elseif status == 3 then
+    return 2
+  end
+  return 0
+end
+
+-- Draws one party gauge cell from its source state animation: each
+-- staged sequence holds its single state cell, exactly like the source
+-- NANR members the producer stages whole.
 ---@param graphics table<string, unknown> injected host graphics
 ---@param image table<string, unknown> staged gauge strip handle under drawing
 ---@param family table<string, unknown> source family carrying cell geometry
 ---@param slotX number slot horizontal origin under drawing
 ---@param slotY number slot vertical origin under drawing
----@param state integer roster visibility state under drawing: 0 absent, 1 present, 2 fainted
-local function drawGaugeCell(graphics, image, family, slotX, slotY, state)
+---@param status integer committed ball status under drawing: 0 absent, 1 healthy, 2 fainted, 3 statused
+local function drawGaugeCell(graphics, image, family, slotX, slotY, status)
+  local animations = assert(family.animations, "a staged party gauge carries its source state animations")
+  local animation = assert(animations[gaugeAnimation(status) + 1], "a staged party gauge animates every roster state") --[[@as table<string, unknown>]]
+  local frames = assert(animation.frames, "a staged party gauge animation carries its source frames") --[[@as table[] ]]
+  local frame = assert(frames[1], "a staged party gauge state holds its single source cell")
   local cells = assert(family.cells, "a staged party gauge carries source NCER cells") --[[@as table[] ]]
-  local cell = assert(cells[state + 1], "a staged party gauge has a source cell for each roster state")
+  local cell = assert(cells[frame.cell + 1], "a staged party gauge has a source cell for each roster state")
   -- Headless descriptors and other pixel-less stand-ins carry no strip
   -- pixels: gauge cells stay missing exactly like an unstaged strip.
   local stripWidth = stripWidthOf(image)
@@ -3325,11 +3348,10 @@ local function drawGaugeCell(graphics, image, family, slotX, slotY, state)
   end
 end
 
--- Draws the party rows from their native source families by roster
--- visibility: the committed battle roster behind the player row, the
--- revealed active-foe count behind the trainer-battle enemy row. Unrevealed foes keep
--- the absent cell, so no unrevealed species ever shows. A missing strip
--- draws nothing, never a substitute.
+-- Draws the party rows from the committed six-ball statuses: the own
+-- party behind the player row, the foe party behind the trainer-battle
+-- enemy row. Absent balls keep the absent cell, so no unrevealed foe
+-- species ever shows. A missing strip draws nothing, never a substitute.
 ---@param resources table<string, unknown> borrowed application collaborators
 ---@param view table<string, unknown> internal semantic snapshot
 local function drawGauges(resources, view)
@@ -3344,22 +3366,18 @@ local function drawGauges(resources, view)
     assert(type(opening.playerTrainerVisible) == "boolean", "opening visibility names the player trainer sprite")
     assert(type(opening.foeTrainerVisible) == "boolean", "opening visibility names the foe trainer sprite")
   end
-  local roster = {}
-  if type(view.partyRoster) == "table" then
-    roster = view.partyRoster --[[@as table[] ]]
+  local ownBalls = {} ---@type table<integer, integer>
+  if type(view.ownBalls) == "table" then
+    ownBalls = view.ownBalls --[[@as table<integer, integer>]]
   end
   local playerGaugeVisible = opening == nil or opening.playerGaugeVisible == true
   local playerArt = playerGaugeVisible and assets:drawable("gauges:player") or nil
   if playerArt ~= nil then
     local playerFamily = assert(families.player, "the battle view carries the player gauge family")
     for index = 0, 5 do
-      local entry = roster[index + 1]
-      local state = 0
-      if entry ~= nil and type(entry.hp) == "number" then
-        state = (
-          entry.hp --[[@as number]]
-          > 0
-        ) and 1 or 2
+      local status = ownBalls[index + 1]
+      if type(status) ~= "number" or status % 1 ~= 0 or status < 0 or status > 3 then
+        status = 0
       end
       drawGaugeCell(
         graphics,
@@ -3367,7 +3385,7 @@ local function drawGauges(resources, view)
         playerFamily,
         GAUGE_PLAYER_X + GAUGE_PLAYER_PITCH * index,
         GAUGE_PLAYER_Y,
-        state
+        status --[[@as integer]]
       )
     end
   end
@@ -3382,11 +3400,14 @@ local function drawGauges(resources, view)
   local enemyArt = assets:drawable("gauges:enemy")
   local enemyFamily = assert(families.enemy, "the battle view carries the opponent gauge family")
   if enemyArt ~= nil then
-    local revealed = (type(view.foeCount) == "number" and view.foeCount or 1) --[[@as integer]]
+    local foeBalls = {} ---@type table<integer, integer>
+    if type(view.foeBalls) == "table" then
+      foeBalls = view.foeBalls --[[@as table<integer, integer>]]
+    end
     for index = 0, 5 do
-      local state = 0
-      if index < revealed then
-        state = 1
+      local status = foeBalls[index + 1]
+      if type(status) ~= "number" or status % 1 ~= 0 or status < 0 or status > 3 then
+        status = 0
       end
       drawGaugeCell(
         graphics,
@@ -3394,7 +3415,7 @@ local function drawGauges(resources, view)
         enemyFamily,
         GAUGE_ENEMY_RIGHT - GAUGE_ENEMY_PITCH * index,
         GAUGE_ENEMY_Y,
-        state
+        status --[[@as integer]]
       )
     end
   end

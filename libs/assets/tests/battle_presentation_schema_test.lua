@@ -937,6 +937,24 @@ function T.consumed_lower_obj_sprites_require_source_index_descriptors()
   Assert.isFalse(Schema.isValidManifest(mismatchedExtent), "the consumed gauge map matches its source art extent")
 end
 
+function T.party_gauge_families_require_four_state_cells_and_animations()
+  local valid = manifest()
+  local result, failure = Schema.isValidManifest(valid)
+  Assert.isTrue(result, "the staged gauge families validate: " .. tostring(failure))
+
+  local shortCells = manifest()
+  shortCells.hud.partyGauges[1].cells[4] = nil
+  Assert.isFalse(Schema.isValidManifest(shortCells), "gauge families carry four state cells")
+
+  local shortAnims = manifest()
+  shortAnims.hud.partyGauges[2].animations[4] = nil
+  Assert.isFalse(Schema.isValidManifest(shortAnims), "gauge families carry four state animations")
+
+  local remapped = manifest()
+  remapped.hud.partyGauges[1].animations[3].frames[1].cell = 3
+  Assert.isFalse(Schema.isValidManifest(remapped), "gauge state animations hold their own state cell")
+end
+
 function T.trainer_source_index_variants_bind_context_to_physical_slots()
   local valid = ManifestFixture.trainerPictureRecord("back:PKMN_TRAINER_ETHAN")
   local sourceIndices = valid.entry.animation.sequences[1].frames[1].sourceIndices

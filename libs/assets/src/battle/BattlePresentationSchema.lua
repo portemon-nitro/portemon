@@ -3809,6 +3809,25 @@ local function checkHud(manifest, context)
       true,
       "subObj"
     )
+    -- The ball gauge keeps one state cell per ball status (absent,
+    -- healthy, statused, fainted) selected through its four single-cell
+    -- state animations (battle_input.c BattleInput_GetBallGaugeAnimSeq
+    -- maps 0/1/2/3 to sequences 0/1/3/2): the renderer draws the status
+    -- animation's cell, so the layout below is a hard contract.
+    local field = "manifest hud.partyGauges[" .. index .. "]"
+    if not Validate.isArray(family.cells) or #family.cells ~= 4 then
+      fail(CODE_MANIFEST, field .. " carries four state cells", context)
+    end
+    if not Validate.isArray(family.animations) or #family.animations ~= 4 then
+      fail(CODE_MANIFEST, field .. " carries four state animations", context)
+    end
+    for animIndex, animation in ipairs(family.animations) do
+      local frames = type(animation) == "table" and animation.frames or nil
+      local frame = type(frames) == "table" and frames[1] or nil
+      if type(frame) ~= "table" or frame.cell ~= animIndex - 1 then
+        fail(CODE_MANIFEST, field .. ".animations[" .. animIndex .. "] holds its state cell", context)
+      end
+    end
   end
   -- Terrain bake inputs are producer metadata, not staged sprites: the
   -- shared per-type cells and animation without an image or palette.

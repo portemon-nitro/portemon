@@ -104,10 +104,8 @@ local function snapshot(overrides)
       { id = "run", enabled = true, label = "RUN" },
     },
     moves = {},
-    partyRoster = {
-      { slot = 0, hp = 52, maxHp = 52 },
-    },
-    foeCount = 1,
+    ownBalls = { 1, 0, 0, 0, 0, 0 },
+    foeBalls = { 1, 0, 0, 0, 0, 0 },
     arrowFrame = 0,
     childIntent = nil,
   }

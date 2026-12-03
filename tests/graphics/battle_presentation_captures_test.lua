@@ -905,6 +905,11 @@ local function openingPacket()
         maxHp = 12,
       },
     },
+    -- The capture deliveries commit the same six-ball statuses
+    -- production packets carry (retail ballStatus): the standing lead
+    -- and its healthy reserve select the healthy cells.
+    ownBalls = { 1, 1, 0, 0, 0, 0 },
+    foeBalls = { 1, 0, 0, 0, 0, 0 },
   }
   local options = {
     actors = {
@@ -1056,6 +1061,7 @@ local function doubledBattlePacket()
     hp = 8,
     maxHp = 12,
   }
+  packet.after.foeBalls = { 1, 1, 0, 0, 0, 0 }
   return packet
 end
 
@@ -1102,6 +1108,11 @@ end
 local function withCondition(packet, condition, packetId)
   packet.packetId = packetId
   packet.after.foes[1].condition = condition
+  -- The committed ball flips with the status exactly like production
+  -- deliveries, whose model packs the statused foe as ball status 3.
+  if type(packet.after.foeBalls) == "table" then
+    packet.after.foeBalls[1] = 3
+  end
   -- Synthetic status emissions carry the same identity facts
   -- production does: the applying lead and the targeted foe resolve
   -- through the event-time views at selection.
@@ -2712,6 +2723,7 @@ function T.compact_doubles_captures_four_bounded_panels_and_half_scale_portraits
       },
       { kind = "command", choices = { moveChoice("move:0", "TACKLE", 35, 35, "NORMAL", 0) } },
     }
+    packet.after.foeBalls = { 1, 1, 0, 0, 0, 0 }
     return packet
   end
 
@@ -3909,6 +3921,8 @@ function T.compact_settled_return_shows_the_result_word(scope, context)
             maxHp = 12,
           },
         },
+        ownBalls = { 1, 0, 0, 0, 0, 0 },
+        foeBalls = { 2, 0, 0, 0, 0, 0 },
       },
       events = {
         { kind = "fainted", sequence = 1, payload = { combatant = 2 } },

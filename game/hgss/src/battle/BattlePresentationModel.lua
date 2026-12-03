@@ -660,6 +660,75 @@ local function playerParticipants(snapshot)
   return owned
 end
 
+-- Retail ball statuses behind the party gauge (battle_controller.c
+-- SelectCommand packet): 0 absent, 1 healthy, 2 fainted, 3 statused.
+-- Eggs and empty species consume no ball, so they never advance the
+-- packing; an unreadable combatant stays absent instead of guessing.
+---@param combatant table<string, unknown>? battle-local combatant under inspection
+---@return integer? packed ball status, nil when the slot consumes no ball
+local function ballStatusOf(combatant)
+  if type(combatant) ~= "table" then
+    return nil
+  end
+  local mon = combatant.mon --[[@as table<string, unknown>?]]
+  if type(mon) == "table" then
+    if mon.isEgg == true then
+      return nil
+    end
+    local species = mon.species
+    if type(species) ~= "string" or species == "" or species == "NONE" or species == "EGG" then
+      return nil
+    end
+  end
+  local hp = combatant.hp
+  if type(hp) ~= "number" then
+    return nil
+  end
+  if hp <= 0 then
+    return 2
+  end
+  if type(mon) == "table" and majorConditionOf(mon) ~= nil then
+    return 3
+  end
+  return 1
+end
+
+-- Packs one side's ball statuses in party order. A lone roster fills
+-- from the first ball; paired multi/tag rosters fill the first party
+-- from the first ball and the second party from the fourth ball
+-- (battle_controller.c restarts the second party at count 3).
+---@param snapshot table<string, unknown> detached battle snapshot under projection
+---@param rosters table<integer, table<integer, integer>> ordered participant rosters under packing
+---@return table<integer, integer> six committed ball statuses
+local function packBallStatuses(snapshot, rosters)
+  local statuses = { 0, 0, 0, 0, 0, 0 } ---@type table<integer, integer>
+  local combatants = snapshot.combatants --[[@as table<integer, table<string, unknown>>?]]
+  if type(combatants) ~= "table" then
+    return statuses
+  end
+  for rosterIndex, roster in ipairs(rosters) do
+    local slot = rosterIndex == 1 and 1 or 4
+    if type(roster) == "table" then
+      for _, id in ipairs(roster) do
+        if slot > 6 then
+          break
+        end
+        local status = ballStatusOf(combatants[
+          id --[[@as integer]]
+        ])
+        if status ~= nil then
+          statuses[slot] = status --[[@as integer]]
+          slot = slot + 1
+        end
+      end
+    end
+    if rosterIndex >= 2 then
+      break
+    end
+  end
+  return statuses
+end
+
 -- Dynamic facts view over one detached snapshot: the current own roster
 -- with party-slot mapping and the active visible opponents. Foe
 -- reserves, move sets, inventories, trainer policy, and sealed choices
@@ -748,11 +817,59 @@ function BattlePresentationModel.view(snapshot, scenario, deps)
       end
     end
   end
+  -- Committed six-ball gauge statuses per side (retail ballStatus):
+  -- the own gauge walks the player-controlled rosters while the foe
+  -- gauge walks every opposing-side roster, so reserves, faints, and
+  -- status conditions all surface without ever naming foe species.
+  -- Foe reserves never enter the display records above.
+  local ownSide = 1
+  if type(listed) == "table" then
+    for _, participant in pairs(listed) do
+      if type(participant) == "table" and participant.controller == "player" then
+        if type(participant.side) == "number" then
+          ownSide = participant.side --[[@as integer]]
+        end
+        break
+      end
+    end
+  end
+  local ownRosters = {} ---@type table<integer, table<integer, integer>>
+  local foeSideRosters = {} ---@type table<integer, table<integer, integer>>
+  do
+    local order = snapshot.participantOrder --[[@as table<integer, integer>?]]
+    local ids = {} ---@type table<integer, integer>
+    if type(order) == "table" then
+      for _, id in ipairs(order) do
+        ids[#ids + 1] = id --[[@as integer]]
+      end
+    elseif type(listed) == "table" then
+      for id in pairs(listed) do
+        ids[#ids + 1] = id --[[@as integer]]
+      end
+      table.sort(ids)
+    end
+    for _, id in ipairs(ids) do
+      local participant = type(listed) == "table" and listed[
+        id --[[@as integer]]
+      ] or nil
+      if type(participant) == "table" and type(participant.roster) == "table" then
+        if participant.controller == "player" then
+          ownRosters[#ownRosters + 1] = participant.roster --[[@as table<integer, integer>]]
+        elseif participant.side ~= ownSide then
+          foeSideRosters[#foeSideRosters + 1] = participant.roster --[[@as table<integer, integer>]]
+        end
+      end
+    end
+  end
+  local ownBalls = packBallStatuses(snapshot, ownRosters)
+  local foeBalls = packBallStatuses(snapshot, foeSideRosters)
   return {
     round = snapshot.round,
     status = snapshot.status,
     own = own,
     foes = foes,
+    ownBalls = ownBalls,
+    foeBalls = foeBalls,
     participants = participants,
     environment = environment,
     playerName = playerName,
