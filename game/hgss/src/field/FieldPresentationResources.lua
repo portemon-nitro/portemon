@@ -2619,11 +2619,17 @@ function FieldPresentationResources:prepareFlySpriteImages(status)
 end
 
 -- Draws the source banner, selected mon and trainer in their window planes;
--- Fly objects leave the window after takeoff begins.
+-- Fly objects leave the window after takeoff begins. The banner background
+-- and its scroll layers fill the whole live screen (the background repeats
+-- horizontally at the banner's native period, like the battle transition
+-- backdrop), while the mon, trainer, and flyer stay centered in the central
+-- 4:3 reference frame. fullFrame is the live screen rectangle and defaults
+-- to the reference frame, which keeps native-size tests pixel-identical.
 ---@param status table<string, unknown>?
 ---@param referenceFrame LayoutGeometry.Rect canonical MAIN field screen
 ---@param fieldScale integer resolved field pixel scale
-function FieldPresentationResources:drawFieldMoveCutIn(status, referenceFrame, fieldScale)
+---@param fullFrame LayoutGeometry.Rect? live screen rectangle behind the fill
+function FieldPresentationResources:drawFieldMoveCutIn(status, referenceFrame, fieldScale, fullFrame)
   if status == nil then
     return
   end
@@ -2640,14 +2646,22 @@ function FieldPresentationResources:drawFieldMoveCutIn(status, referenceFrame, f
   local placement = FieldPresentationResources.mainDisplayPlacement(referenceFrame, fieldScale)
   local frame = placement.frame
   local scale = placement.scale
-  local x = frame.x + status.left * scale
+  local full = fullFrame or referenceFrame
+  local fullX = assert(full.x, "the cut-in fill needs its screen origin")
+  local fullWidth = assert(full.width, "the cut-in fill needs its screen width")
   local y = frame.y + status.top * scale
-  local width = math.max(1, (256 - status.left) * scale)
   local height = math.max(1, (status.bottom - status.top) * scale)
+  -- The horizontal window opening stays a source-geometry concern; the
+  -- presented band always spans the live screen so wide layouts never show
+  -- the frozen field beside the banner.
+  local bannerX, bannerWidth = fullX, math.max(1, fullWidth)
   local graphics = love.graphics
   graphics.push("all")
   local ok, err = pcall(function()
     graphics.setColor(1, 1, 1, 1)
+    -- One banner tile per 256 source pixels, anchored so the central copy
+    -- lands exactly on the reference frame; neighbors repeat outward to
+    -- cover the live screen on wide layouts.
     local function drawFlyImage(record, localX, localY, spriteScale, rotationDegrees)
       local path = assert(record.path, "Fly sprite frames carry generated texture paths")
       local sprite = assert(self._flyCutInImages[path], "Fly sprite images are prepared before draw")
@@ -2665,7 +2679,11 @@ function FieldPresentationResources:drawFieldMoveCutIn(status, referenceFrame, f
     local function drawScrollLayer(layer)
       local manifest = assert(self._fieldMoveCutInManifest, "cut-in scroll manifest is admitted before draw")
       local tick = assert(status.scrollTick, "cut-in scroll presentation carries its fixed source tick")
-      graphics.setScissor(x, y, width, height)
+      graphics.setScissor(bannerX, y, bannerWidth, height)
+      -- The scrolled strip repeats every 256 source pixels; copy it across
+      -- the live screen so the side bars scroll with the central window.
+      local bandLeft = (bannerX - frame.x) / scale
+      local bandRight = bandLeft + bannerWidth / scale
       for _, scrollSprite in ipairs(manifest.scrollSprites) do
         if scrollSprite.layer == layer then
           local localY = scrollSprite.y
@@ -2686,8 +2704,11 @@ function FieldPresentationResources:drawFieldMoveCutIn(status, referenceFrame, f
             local spriteFrame = scrollSprite.frames[frameIndex]
             local sprite =
               assert(self._flyCutInImages[spriteFrame.image], "cut-in scroll images are prepared before draw")
-            for copy = 0, 1 do
-              local localX = (scrollSprite.x + scrollSprite.speed * tick + copy * 256) % 512
+            local baseX = scrollSprite.x + scrollSprite.speed * tick
+            local firstCopy = math.floor((bandLeft - baseX) / 256) - 1
+            local lastCopy = math.ceil((bandRight - baseX) / 256) + 1
+            for copy = firstCopy, lastCopy do
+              local localX = baseX + copy * 256
               graphics.draw(
                 sprite,
                 frame.x + (localX + spriteFrame.offsetX) * scale,
@@ -2717,8 +2738,13 @@ function FieldPresentationResources:drawFieldMoveCutIn(status, referenceFrame, f
       return assert(frames[#frames], "cut-in sprite animation has at least one frame")
     end
     if status.variant ~= "fly_with_follower" then
-      graphics.setScissor(x, y, width, height)
-      graphics.draw(assert(image), frame.x, frame.y, 0, scale, scale)
+      graphics.setScissor(bannerX, y, bannerWidth, height)
+      local tileWidth = 256 * scale
+      local firstTile = math.floor((bannerX - frame.x) / tileWidth)
+      local lastTile = math.ceil((bannerX + bannerWidth - frame.x) / tileWidth) - 1
+      for tile = firstTile, lastTile do
+        graphics.draw(assert(image), frame.x + tile * tileWidth, frame.y, 0, scale, scale)
+      end
       drawScrollLayer("rear")
       if status.flyObjectsOutsideWindow ~= true and status.phase ~= "open_width" and status.phase ~= "open_height" then
         local gender = assert(status.playerGender, "the field cut-in trainer uses the player profile gender")

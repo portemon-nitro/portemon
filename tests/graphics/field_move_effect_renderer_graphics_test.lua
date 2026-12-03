@@ -636,6 +636,136 @@ function T.retail_move_cutin_draws_portrait_trainer_and_scrolling_art(scope, con
   Assert.isTrue(outsideBannerPixels > 0, "ordinary Fly trainer and flyer render outside the closing banner window")
 end
 
+-- Wide layouts fill the whole screen with the cut-in banner: the background
+-- repeats horizontally past the central 4:3 frame while the mon, trainer,
+-- and scroll pattern stay registered with the narrow render.
+function T.move_cutin_banner_repeats_across_the_live_screen(scope, context)
+  local GameVersion = require("romdump.src.source.GameVersion")
+  local RomImporter = require("romdump.src.source.RomImporter")
+  local versionId
+  for _, candidate in ipairs(GameVersion.ORDER) do
+    if RomImporter.isReady(candidate) then
+      versionId = candidate
+      break
+    end
+  end
+  if versionId == nil then
+    context:skip("compiled field-move cut-in resources require a ready game dump")
+    return
+  end
+  local cache = GeneratedCacheFixture.reader(versionId)
+  local manifest = cache:loadLua(require("libs.assets.src.MonCache").portraitManifestPath())
+  if type(manifest) ~= "table" then
+    context:skip("compiled mon portraits are unavailable")
+    return
+  end
+  local selector
+  for candidate, entry in pairs(manifest.entries) do
+    if entry.pageId == 0 then
+      selector = candidate
+      break
+    end
+  end
+  if selector == nil then
+    context:skip("compiled portrait page zero has no selector")
+    return
+  end
+  local mon = { portraitSelector = selector }
+  local effects = assert(cache:loadLua(FieldEffectAssetCache.definitionPath("lance_departure")))
+  local resources = setmetatable({
+    cacheFs = cache,
+    _flyCutInAssets = assert(effects.flyCutIn),
+    _flyCutInImages = {},
+  }, FieldPresentationResources)
+  scope:own({
+    release = function()
+      if resources._fieldMoveCutInImage then
+        resources._fieldMoveCutInImage:release()
+      end
+      if resources._monPictureImage then
+        resources._monPictureImage:release()
+      end
+      for _, image in pairs(resources._flyCutInImages) do
+        image:release()
+      end
+    end,
+  })
+  local status = {
+    id = 1,
+    variant = "banner",
+    playerGender = "male",
+    trainerSequence = 6,
+    trainerTick = 0,
+    scrollTick = 0,
+    left = 0,
+    top = 56,
+    bottom = 136,
+    monX = 192,
+    mon = mon,
+  }
+  Assert.equal(resources:prepareFieldMoveCutIn(status), status.id, "generated cut-in receipt identifies its request")
+  local narrow = scope:own(love.graphics.newCanvas(256, 192))
+  love.graphics.setCanvas(narrow)
+  love.graphics.clear(0, 0, 0, 0)
+  resources:drawFieldMoveCutIn(status, { x = 0, y = 0, width = 256, height = 192 }, 1)
+  love.graphics.setCanvas()
+  local narrowPixels = scope:own(narrow:newImageData())
+  local wide = scope:own(love.graphics.newCanvas(384, 192))
+  love.graphics.setCanvas(wide)
+  love.graphics.clear(0, 0, 0, 0)
+  resources:drawFieldMoveCutIn(
+    status,
+    { x = 64, y = 0, width = 256, height = 192 },
+    1,
+    { x = 0, y = 0, width = 384, height = 192 }
+  )
+  love.graphics.setCanvas()
+  local widePixels = scope:own(wide:newImageData())
+  local function pixel(data, x, y)
+    local red, green, blue, alpha = data:getPixel(x, y)
+    return string.format("%.3f/%.3f/%.3f/%.3f", red, green, blue, alpha)
+  end
+  for _, x in ipairs({ 10, 63, 320, 373 }) do
+    local _, _, _, alpha = widePixels:getPixel(x, 96)
+    Assert.isTrue(alpha > 0, "the banner fills the live screen at host x " .. x)
+  end
+  for y = 0, 191 do
+    for x = 0, 255 do
+      Assert.equal(
+        pixel(widePixels, x + 64, y),
+        pixel(narrowPixels, x, y),
+        "the central frame matches the narrow render at (" .. x .. "," .. y .. ")"
+      )
+    end
+  end
+  narrowPixels:release()
+  -- Push the sprites off the band so the side bars carry only the repeated
+  -- background and scroll pattern, then verify the exact tile repeat.
+  status.trainerX, status.trainerY = 128, 200
+  status.monX = 400
+  love.graphics.setCanvas(wide)
+  love.graphics.clear(0, 0, 0, 0)
+  resources:drawFieldMoveCutIn(
+    status,
+    { x = 64, y = 0, width = 256, height = 192 },
+    1,
+    { x = 0, y = 0, width = 384, height = 192 }
+  )
+  love.graphics.setCanvas()
+  widePixels:release()
+  widePixels = scope:own(wide:newImageData())
+  for y = 56, 135 do
+    for x = 0, 63 do
+      Assert.equal(
+        pixel(widePixels, x, y),
+        pixel(widePixels, x + 256, y),
+        "the side bars repeat the banner tile at (" .. x .. "," .. y .. ")"
+      )
+    end
+  end
+  widePixels:release()
+end
+
 function T.dark_cave_flash_renders_the_retail_aperture_over_weather_11(scope, context)
   local GameVersion = require("romdump.src.source.GameVersion")
   local RomImporter = require("romdump.src.source.RomImporter")

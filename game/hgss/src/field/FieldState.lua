@@ -2343,14 +2343,17 @@ function FieldState:_drawPhoneCallWindow(resources, appStatus)
 end
 
 -- Draws the script-owned Town map and Fly selector through the shared
--- presentation pipeline: the plan carries its own leaf renderer and
--- content, framed by nothing. Statuses without a view or plan draw
--- nothing instead of failing the field frame.
+-- application pipeline: the published plan's own leaf renderers draw one
+-- pane per surface, then the selected outer frame paints over them like
+-- every other framed field app. A frameless legacy plan (hosts without
+-- display facts) draws through its own leaf renderer directly.
+-- Statuses without a view or plan draw nothing instead of failing the
+-- field frame.
 ---@param resources FieldPresentationResources
 ---@param appStatus table<string, unknown> the script host status
 function FieldState:_drawScriptFlyMap(resources, appStatus)
   local plan = appStatus.presentation --[[@as table<string, unknown>]]
-  if type(plan) ~= "table" or type(plan.render) ~= "function" then
+  if type(plan) ~= "table" then
     return
   end
   local graphics = assert(love and love.graphics, "companion drawing requires its host graphics namespace")
@@ -2362,6 +2365,25 @@ function FieldState:_drawScriptFlyMap(resources, appStatus)
     textRenderer = resources.textRenderer,
     phoneNameTextRenderer = resources.phoneNameTextRenderer,
   }, appStatus, plan)
+  local frames = plan.frames --[[@as table[] ]]
+  if type(frames) == "table" and #frames > 0 then
+    local window = assert(resources.windowRenderer, "companion frame drawing needs its window renderer")
+    local frameIndex =
+      assert(resources.applicationFrameIndex, "companion frame drawing needs its application frame index")
+    graphics.push("all")
+    local ok, err = pcall(function()
+      for _, frame in ipairs(frames) do
+        LogicalSurface.draw(graphics, assert(frame.placement, "the outer frame carries its placement"), function()
+          local contentBox = assert(frame.contentBox, "the outer frame carries its content box")
+          window:drawApplicationFrame(contentBox, frameIndex)
+        end)
+      end
+    end)
+    graphics.pop()
+    if not ok then
+      error(err, 0)
+    end
+  end
 end
 
 -- Draws the incoming-call notice while the coordinator rings: the shared
@@ -2801,7 +2823,8 @@ function FieldState:draw()
     resources:drawFieldMoveCutIn(
       cutIn,
       self.runtime.viewport.referenceFrame,
-      self.runtime.fieldPixelScale:resolvedScale()
+      self.runtime.fieldPixelScale:resolvedScale(),
+      self.runtime.viewport.worldViewport
     )
   end
   local landing = cue and cue:landingPresentation() or nil
