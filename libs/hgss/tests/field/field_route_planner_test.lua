@@ -239,6 +239,19 @@ function T.entry_goal_ends_at_the_intended_stand_with_a_terminal()
   Assert.equal(result.terminal.direction, "north")
 end
 
+function T.surfing_mode_plans_onto_walkable_shore_as_disembark()
+  -- While surfing, ordinary resolveStep refuses the shore (disembark),
+  -- but the planner must still route onto it: tapping the shore while
+  -- surfing should walk the water and disembark.
+  local map = fakeMap()
+  local context = contextFor(map, 4, 0, { mode = "surfing" })
+  local result = FieldRoutePlanner.plan(context, tileGoal(6, 0, 0), {})
+  Assert.equal(result.status, "exact")
+  Assert.equal(#result.steps, 2)
+  Assert.equal(result.finalState.fieldX, 6)
+  Assert.equal(result.finalState.fieldZ, 0)
+end
+
 function T.malformed_goals_fail_fast()
   local map = fakeMap()
   local context = contextFor(map, 4, 0)

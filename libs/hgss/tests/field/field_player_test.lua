@@ -1866,6 +1866,10 @@ function T.surfing_toward_shore_initiates_disembark_without_committing()
   Assert.equal(p.fieldX, 2)
   Assert.equal(p.fieldZ, 4)
   Assert.isNil(p:resolveStep("north"))
+  local shore = p:resolveDisembarkStep("north")
+  Assert.notNil(shore, "tap navigation needs the terrain-valid shore landing")
+  Assert.equal(shore.fieldX, 2)
+  Assert.equal(shore.fieldZ, 3)
 end
 
 function T.traverse_action_runs_planned_motion_at_walk_cadence()

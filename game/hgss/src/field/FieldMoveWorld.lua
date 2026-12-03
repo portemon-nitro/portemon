@@ -2023,7 +2023,14 @@ local function planClimb(self, runtimeMap, mapId, position, facing, delta)
       if perpendicularClimb then
         landingIntent = nil
       end
+      -- A climb wall is ascended or descended: the landing sits above the
+      -- wall base when climbing up and below the wall top when climbing
+      -- down, so the first matching plate in either direction wins.
+      -- A perpendicular wall keeps the resolver default instead.
       local landing = selectTraversalSurface(runtimeMap, x, z, currentY, landingIntent)
+      if landing == nil and landingIntent ~= nil then
+        landing = selectTraversalSurface(runtimeMap, x, z, currentY, "below")
+      end
       if landing == nil then
         return { kind = "not_here" }
       end

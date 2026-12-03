@@ -638,6 +638,13 @@ function FieldRoutePlanner.plan(context, goal, limits)
         local probe = probeAt(map, context.occupancy, node, context.mode)
         for _, direction in ipairs(DIRECTIONS) do
           local destination = probe:resolveStep(direction)
+          -- While surfing, the shore refuses ordinary steps so the session
+          -- can arbitrate the disembark task, but tap navigation still
+          -- needs the terrain-valid landing to plan and emit its final
+          -- shore edge (which the session converts into the task).
+          if destination == nil and context.mode == "surfing" and probe.resolveDisembarkStep ~= nil then
+            destination = probe:resolveDisembarkStep(direction)
+          end
           if destination then
             local surfaceKey = surfaceKeyOf(map, destination)
             if surfaceKey == nil or crossesLogicalZone(map, destination) then

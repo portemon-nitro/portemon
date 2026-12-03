@@ -795,6 +795,22 @@ function FieldPlayer:resolveStep(direction)
   return self:_resolveStep(direction)
 end
 
+-- Non-mutating disembark query for tap navigation while surfing: ordinary
+-- resolveStep refuses the shore so the session can arbitrate the
+-- disembark task, but the route planner and the navigation admission need
+-- the terrain-valid landing to plan and emit the final shore edge (which
+-- the session still converts into the disembark task). Nil unless the
+-- decision is a disembark or its destination fails to resolve.
+---@param direction FieldDirection
+---@return { fieldX: integer, fieldZ: integer, localX: integer, localZ: integer, worldX: number, worldY: number, worldZ: number, surfaceId: integer }|nil
+function FieldPlayer:resolveDisembarkStep(direction)
+  assert(DELTAS[direction], "unknown field direction " .. tostring(direction))
+  if self:_stepDecision(direction).kind ~= "disembark" then
+    return nil
+  end
+  return self:_resolveStep(direction)
+end
+
 -- Turn in place: the same facing-only mutation the script `turn` service
 -- performs, exposed as a narrow public operation so callers that need
 -- deterministic facing setup do not have to attempt a movement step.

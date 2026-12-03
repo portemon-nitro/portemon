@@ -797,6 +797,24 @@ function T.surf_mount_waits_then_hops_and_dismount_only_hops()
   Assert.equal(segmentTicks(rig, exit, 1), 8)
 end
 
+function T.climb_descends_to_a_lower_landing()
+  -- Descending a climb wall from the top: the wall at (5,3) rides the
+  -- upper plate at height 2 while the landing at (4,3) is the base
+  -- ground at height 0.
+  local behaviorAt = { ["5:3"] = 76 }
+  local map = rigMap(behaviorAt, {
+    flatPlate(0, 0, 0, 32, 32, 0),
+    flatPlate(1, 5, 3, 7, 4, 2),
+  })
+  local player = FieldPlayer.new({ currentMap = map, fieldX = 6, fieldZ = 3, surfaceId = 1, facing = "west" })
+  local rig = setup(map, player, rigAvatar("walking"))
+  local plan = rig.world:planTraversal({ move = "rock_climb" })
+  Assert.equal(plan.kind, "rock_climb")
+  Assert.equal(#plan.segments, 2)
+  Assert.equal(plan.segments[2].fieldX, 4)
+  Assert.equal(plan.segments[2].worldY, 0)
+end
+
 function T.climb_refuses_mismatched_orientation()
   local behaviorAt = { ["4:2"] = 75 }
   local map = rigMap(behaviorAt, { flatPlate(0, 0, 0, 32, 32, 0) })

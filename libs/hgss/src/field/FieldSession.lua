@@ -965,6 +965,16 @@ function FieldSession:_navigationQuery()
     if step ~= nil then
       return { kind = "step", fieldX = step.fieldX, fieldZ = step.fieldZ, surfaceId = step.surfaceId }
     end
+    -- While surfing, the shore refuses ordinary steps so the session can
+    -- arbitrate the disembark task, but tap navigation still drives that
+    -- final shore edge through the ordinary input path (which the session
+    -- converts into the task).
+    if player.resolveDisembarkStep ~= nil then
+      local shore = player:resolveDisembarkStep(direction)
+      if shore ~= nil then
+        return { kind = "step", fieldX = shore.fieldX, fieldZ = shore.fieldZ, surfaceId = shore.surfaceId }
+      end
+    end
     return nil
   end
   local function queryLiveIntendedEntry(direction, targetX, targetZ)
