@@ -219,7 +219,14 @@ local function stageImages(self)
     if drawable == nil then
       return nil
     end
-    textures[#textures + 1] = { id = textureId, drawable = drawable }
+    textures[#textures + 1] = {
+      id = textureId,
+      drawable = drawable,
+      alphaUsage = assert(
+        sourceTexture.alphaUsage,
+        "evolution SPL textures stage their decoder coverage flags: " .. tostring(textureId)
+      ),
+    }
   end
   local graphics = assert(manifest.evolutionGraphics, "evolution stages its screen graphics") --[[@as table<string, unknown>]]
   for _, layer in ipairs({ "main", "sub", "menu" }) do

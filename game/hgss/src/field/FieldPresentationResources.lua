@@ -361,8 +361,14 @@ local function buildPresenters(owner)
       mainId, subId = "interaction", "hero"
     elseif inputKey == "party" then
       mainId, subId = "content", "detail"
-    elseif inputKey == "summary" or inputKey == "evolution" then
+    elseif inputKey == "summary" then
       mainId, subId = "main", "sub"
+      summaryExit = true
+    elseif inputKey == "evolution" then
+      -- The menu-opened evolution scene presents one single-screen body
+      -- pane like the start menu, never the dual main/sub pair, so its
+      -- transitions dim that one pane.
+      mainId, subId = "content", nil
       summaryExit = true
     elseif inputKey == "apricorn-box" then
       mainId, subId = "lower", "upper"

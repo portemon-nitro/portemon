@@ -490,4 +490,88 @@ function T.uv_spans_follow_repeat_powers_and_mirror_flags()
   Assert.equal(child.vertices[3].v, -2, "the child signed t span negates its x2 repeat")
 end
 
+-- The shared system collector feeds the battle compositor and the
+-- evolution pane from identical primitives: compiled per-texture coverage
+-- rides each primitive, while sets without compiled usage keep the
+-- picture blanket instead of hardening translucent texels.
+function T.system_collection_attaches_compiled_coverage_per_texture()
+  local opaque, glass = image("opaque"), image("glass")
+  local sim = simulate({ runtime(record(), { particle({ texNo = 0 }), particle({ texNo = 1 }) }) })
+  local systems = {
+    {
+      simulation = sim,
+      textures = { [0] = opaque, [1] = glass },
+      textureAlphaUsage = {
+        [0] = { hasZero = false, hasPartial = false, hasOpaque = true },
+        [1] = { hasZero = false, hasPartial = true, hasOpaque = true },
+      },
+    },
+  }
+  local primitives = SplParticleDraw.collectSystemsPrimitives(systems)
+  Assert.equal(#primitives, 2, "both system particles append")
+  local byMaterial = {}
+  for _, primitive in ipairs(primitives) do
+    byMaterial[primitive.material] = primitive.alphaUsage
+  end
+  Assert.deepEqual(
+    byMaterial[opaque],
+    { hasZero = false, hasPartial = false, hasOpaque = true },
+    "opaque textures keep their exact coverage"
+  )
+  Assert.deepEqual(
+    byMaterial[glass],
+    { hasZero = false, hasPartial = true, hasOpaque = true },
+    "translucent textures keep their exact coverage"
+  )
+  local blanketSim = simulate({ runtime(record(), { particle({ texNo = 0 }) }) })
+  local blanket = SplParticleDraw.collectSystemsPrimitives({ { simulation = blanketSim, textures = { [0] = opaque } } })
+  Assert.deepEqual(
+    blanket[1].alphaUsage,
+    { hasZero = true, hasOpaque = true },
+    "sets without compiled usage keep the picture blanket"
+  )
+end
+
+-- The shared system draw paints opaque and cutout primitives before
+-- translucent ones with explicit blend state, matching the hardware
+-- opaque-then-translucent ordering instead of one far-first pass.
+function T.system_draw_orders_opaque_before_translucent_with_explicit_blend()
+  local graphics = recorder()
+  graphics.blends = {}
+  graphics.stack = 0
+  function graphics.push()
+    graphics.stack = graphics.stack + 1
+  end
+  function graphics.pop()
+    graphics.stack = graphics.stack - 1
+  end
+  function graphics.setBlendMode(mode, alpha)
+    graphics.blends[#graphics.blends + 1] = { mode, alpha }
+  end
+  local opaque, glass = image("opaque"), image("glass")
+  local sim = simulate({
+    runtime(record(), {
+      particle({ texNo = 1, z = -2 }),
+      particle({ texNo = 0, z = 1 }),
+    }),
+  })
+  local systems = {
+    {
+      simulation = sim,
+      textures = { [0] = opaque, [1] = glass },
+      textureAlphaUsage = {
+        [0] = { hasZero = false, hasPartial = false, hasOpaque = true },
+        [1] = { hasZero = false, hasPartial = true, hasOpaque = true },
+      },
+    },
+  }
+  SplParticleDraw.drawSystems(graphics, systems, 128, 96)
+  Assert.equal(#graphics.calls, 2, "both primitives draw")
+  Assert.equal(graphics.calls[1].image.name, "opaque", "opaque paints before translucent at any depth")
+  Assert.equal(graphics.calls[2].image.name, "glass", "translucent paints over opaque")
+  Assert.deepEqual(graphics.blends[1], { "alpha", "alphamultiply" }, "the passes set explicit blend state")
+  Assert.equal(graphics.stack, 0, "the passes restore the graphics stack")
+  Assert.deepEqual(graphics.color, { 1, 1, 1, 1 }, "the draw color resets")
+end
+
 return { tests = T }

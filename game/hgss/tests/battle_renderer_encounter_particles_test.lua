@@ -284,7 +284,7 @@ function T.evolution_panes_draw_staged_layers_pictures_window_and_live_particles
   Assert.deepEqual(
     graphics.scissorIntersections[1].requested,
     { 0, 40, 256, 80 },
-    "evolution Pokepics and particles use the moving retail window"
+    "the BG0 3D particles stay clipped to the moving retail window while the OBJ portraits draw full-screen"
   )
   Assert.isTrue(
     graphics.draws[1].image == mainBg,
@@ -372,19 +372,27 @@ function T.evolution_panes_draw_staged_layers_pictures_window_and_live_particles
   Assert.equal(cursorDraw.x, 124, "the cursor uses its source raster x origin")
   Assert.equal(cursorDraw.y, 68, "the cursor uses its source raster y origin")
 
-  evolution.childView.presentation.picturePaletteFade = { color = "white", coefficient = 8 }
-  evolution.childView.presentation.scenePaletteFade = { color = "black", coefficient = 4 }
+  evolution.childView.presentation.presentation.picturePaletteFade = { color = "white", coefficient = 8 }
+  evolution.childView.presentation.presentation.scenePaletteFade = { color = "black", coefficient = 4 }
   BattleRenderer.drawPane(resources, evolution, "detail", {}, {})
+  local sent = {}
+  for _, shader in ipairs(graphics.shaders) do
+    for _, entry in ipairs(shader.sends) do
+      sent[entry.name] = entry.value
+    end
+  end
+  Assert.deepEqual(sent.u_fadeTarget, { 1, 1, 1 }, "the live Pokepic fade targets source white")
+  Assert.equal(sent.u_fadeCoefficient, 8, "the live Pokepic fade carries its current coefficient")
   local fadedPortrait = nil
   for _, draw in ipairs(graphics.draws) do
-    if draw.image == oldFrame1 and draw.color[1] == 1 and draw.color[2] == 1 and draw.color[3] == 1 then
+    if draw.image == oldFrame1 then
       fadedPortrait = draw
     end
   end
   Assert.deepEqual(
     fadedPortrait.color,
-    { 1, 1, 1, 0.5 },
-    "the source white Pokepic fade overlays the old picture at its current coefficient"
+    { 1, 1, 1, 1 },
+    "the source white Pokepic fade recolors the old picture through the palette blend, never a translucent overlay"
   )
   local sceneFade = graphics.rectangles[#graphics.rectangles]
   Assert.deepEqual(

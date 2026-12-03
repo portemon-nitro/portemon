@@ -202,6 +202,9 @@ function T.scene_holds_the_field_music_from_construction_and_restores_it_once_on
   Assert.equal(audio.calls[1], "suspend:menu-evolution:1", "the scene claims the policy at construction")
   scene:updateFixed({ { type = "confirm" } })
   Assert.equal(scene:status().presentation.inputKey, "evolution", "a pending scene still publishes its plan")
+  local panes = scene:status().presentation.panes
+  Assert.equal(#panes, 1, "the single-screen scene publishes one body pane like the start menu")
+  Assert.equal(panes[1].id, "content", "the single pane carries the canonical body identity")
   Assert.isNil(scene:takeResult(), "a pending scene seals nothing")
   scene:dispose()
   scene:dispose()

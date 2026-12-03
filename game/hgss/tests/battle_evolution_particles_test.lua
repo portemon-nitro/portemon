@@ -31,6 +31,7 @@ function T.evolution_scene_creates_requested_emitters_in_one_live_system()
   Assert.equal(#systems, 1, "the retail ParticleScene owns one SPL system")
   Assert.equal(#systems[1].simulation.emitters, 2, "created emitters share that system")
   Assert.equal(systems[1].simulation.emitters[1].y, 0x560 / 4096, "emitters use ParticleScene_SetEmitterPosition")
+  Assert.isNil(systems[1].textureAlphaUsage, "sets without staged coverage fall back to the picture blanket")
   local emitterAge = systems[1].simulation.emitters[1].age
   particles:advance()
   Assert.equal(
@@ -42,6 +43,25 @@ function T.evolution_scene_creates_requested_emitters_in_one_live_system()
   particles:clear()
   Assert.isFalse(particles:isActive(), "clearing the scene retires its active state")
   Assert.equal(#particles:systems(), 0, "clearing removes the draw system")
+end
+
+function T.staged_coverage_rides_the_draw_system_for_the_shared_classifier()
+  local set = particleSet()
+  for _, texture in ipairs(set.textures) do
+    texture.alphaUsage = { hasZero = false, hasPartial = true, hasOpaque = true }
+  end
+  local particles = BattleEvolutionParticles.new({
+    set = set,
+    emitterPosition = { x = 0, y = 0x560 / 4096, z = 0 },
+    splRandomState = { state = 0 },
+  })
+  particles:createEmitter(0)
+  local systems = particles:systems()
+  Assert.equal(
+    systems[1].textureAlphaUsage[0],
+    set.textures[1].alphaUsage,
+    "the staged decoder flags ride the draw system into the shared collector"
+  )
 end
 
 return { tests = T }

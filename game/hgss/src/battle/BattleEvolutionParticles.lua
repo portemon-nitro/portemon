@@ -4,13 +4,14 @@
 local SplParticleSimulation = require("libs.hgss.src.presentation.SplParticleSimulation")
 
 ---@class BattleEvolutionParticles.Options
----@field set { seed: integer?, emitters: table<string, unknown>[], textures: { id: integer, drawable: table<string, unknown> }[] } compiled EvolutionScene resource
+---@field set { seed: integer?, emitters: table<string, unknown>[], textures: { id: integer, drawable: table<string, unknown>, alphaUsage: table<string, unknown>? }[] } compiled EvolutionScene resource
 ---@field emitterPosition { x: number, y: number, z: number } retail scene emitter placement
 ---@field splRandomState table<string, integer>? borrowed boot stream record shared by every manager of one boot
 
 ---@class BattleEvolutionParticles
 ---@field _simulation SplParticleSimulation one source EvolutionScene particle system
 ---@field _textures table<integer, table<string, unknown>> staged texture images by source id
+---@field _textureAlphaUsage table<integer, table<string, unknown>>? compiled transparency classification by source id, nil while a texture stages without one
 ---@field _emitters table<integer, boolean> emitter resources already created
 ---@field _records table<integer, table<string, unknown>> compiled emitter records
 ---@field _position { x: number, y: number, z: number } retail scene emitter position
@@ -30,11 +31,25 @@ function BattleEvolutionParticles.new(opts)
   )
   local position = assert(opts.emitterPosition, "evolution SPL needs its retail emitter placement")
   local textures = {}
+  local textureAlphaUsage = {}
+  local alphaComplete = true
   for _, texture in ipairs(assert(set.textures, "evolution SPL carries staged textures")) do
     local id = assert(texture.id, "evolution texture carries its source id")
     local drawable = assert(texture.drawable, "evolution texture is uploaded before scene creation")
     assert(textures[id] == nil, "evolution SPL texture ids are unique")
     textures[id] = drawable
+    -- The compiled set carries the decoder's exact coverage flags so the
+    -- shared collector classifies transparent texels instead of hardening
+    -- them into the cutout/opaque path; legacy sets without any usage
+    -- fall back to the picture blanket downstream.
+    if type(texture.alphaUsage) == "table" then
+      textureAlphaUsage[id] = texture.alphaUsage
+    else
+      alphaComplete = false
+    end
+  end
+  if not alphaComplete then
+    textureAlphaUsage = nil
   end
   local randomState = assert(opts.splRandomState, "evolution particles borrow their boot stream record")
   local simulation = SplParticleSimulation.new(randomState, 0, set.emitters)
@@ -44,6 +59,7 @@ function BattleEvolutionParticles.new(opts)
   return setmetatable({
     _simulation = simulation,
     _textures = textures,
+    _textureAlphaUsage = textureAlphaUsage,
     _emitters = {},
     _records = set.emitters,
     _splRandomState = opts.splRandomState,
@@ -76,12 +92,12 @@ function BattleEvolutionParticles:isActive()
   return #self._simulation.emitters > 0
 end
 
----@return { simulation: SplParticleSimulation, textures: table<integer, table<string, unknown>> }[] live draw systems
+---@return { simulation: SplParticleSimulation, textures: table<integer, table<string, unknown>>, textureAlphaUsage: table<integer, table<string, unknown>>? }[] live draw systems
 function BattleEvolutionParticles:systems()
   if not self:isActive() then
     return {}
   end
-  return { { simulation = self._simulation, textures = self._textures } }
+  return { { simulation = self._simulation, textures = self._textures, textureAlphaUsage = self._textureAlphaUsage } }
 end
 
 function BattleEvolutionParticles:clear()

@@ -39,6 +39,9 @@ end
 
 -- Printer port: a message stays active for two steps and fires its
 -- printer-callback controls once at the first step, like the timeline.
+-- WAIT callbacks (1 and 2) are re-polled every step like the source
+-- printer task: the message holds while any of them reports unfinished,
+-- so a long fanfare keeps its message on screen for its full length.
 local function newPrinter()
   local printer = { latest = nil, remaining = 0, text = "", controls = {}, fired = false }
   function printer:announce(text, _, _, controls)
@@ -66,8 +69,15 @@ local function newPrinter()
     if not self.fired then
       self.fired = true
       for index, control in ipairs(self.controls) do
-        if control.kind == "callback" then
+        if control.kind == "callback" and not control.wait then
           Assert.isTrue(owner:printerCallback(self.latest, control.callback, index), "start callbacks release at once")
+        end
+      end
+    end
+    for index, control in ipairs(self.controls) do
+      if control.kind == "callback" and control.wait then
+        if not owner:printerCallback(self.latest, control.callback, index) then
+          return
         end
       end
     end
@@ -76,9 +86,11 @@ local function newPrinter()
   return printer
 end
 
--- Audio port: every voice reports complete after two polls, or never
--- when `stuck` models an unfinished real-time voice.
-local function newAudio(stuck)
+-- Audio port: every voice reports complete after two polls, fanfares
+-- after `fanfarePolls`, or never when `stuck` models unfinished
+-- real-time voices. A long fanfare models the multi-second LVUP jingle
+-- the learned-move messages wait out through their WAIT 2 control.
+local function newAudio(stuck, fanfarePolls)
   local audio = { started = {}, stopped = {} }
   local function start(kind)
     return function(self, name)
@@ -95,7 +107,13 @@ local function newAudio(stuck)
   end
   function audio:voiceComplete(voice)
     voice.polls = voice.polls + 1
-    return not stuck and voice.polls >= 2
+    if stuck then
+      return false
+    end
+    if voice.kind == "fanfare" then
+      return voice.polls >= (fanfarePolls or 2)
+    end
+    return voice.polls >= 2
   end
   return audio
 end
@@ -139,13 +157,13 @@ local function newAssets()
   return assets
 end
 
----@param opts { speed: integer, stuckVoices: boolean, moves: table[]? }
+---@param opts { speed: integer, stuckVoices: boolean, fanfarePolls: integer?, moves: table[]? }
 ---@return table rig presenter with its fake ports and recordings
 local function compose(opts)
   local catalog = evolutionCatalog()
   local rig = {
     printer = newPrinter(),
-    audio = newAudio(opts.stuckVoices),
+    audio = newAudio(opts.stuckVoices, opts.fanfarePolls),
     assets = newAssets(),
     poses = BattleScene.new(),
     textKeys = {},
@@ -169,7 +187,16 @@ local function compose(opts)
     manifest = ManifestFixture.launchView(),
     text = function(key, _, controls)
       rig.textKeys[#rig.textKeys + 1] = key
-      if #rig.textKeys == 1 then
+      -- Retail WAIT controls ride the learned and congratulations
+      -- messages: the LVUP/SHINKAOME start fires once, then the
+      -- trailing WAIT 2 holds the printer until that fanfare ends.
+      if key == "evolution/4" or key == "evolution/1202" then
+        controls.controls[1] = { glyphIndex = 0, kind = "callback", callback = 5, wait = false }
+        controls.controls[2] = { glyphIndex = 1, kind = "callback", callback = 2, wait = true }
+      elseif key == "evolution/918" then
+        controls.controls[1] = { glyphIndex = 0, kind = "callback", callback = 3, wait = false }
+        controls.controls[2] = { glyphIndex = 1, kind = "callback", callback = 2, wait = true }
+      elseif #rig.textKeys == 1 then
         controls.controls[1] = { glyphIndex = 0, kind = "callback", callback = 4, wait = false }
       end
       return "text:" .. key
@@ -346,6 +373,59 @@ function T.wait_callbacks_follow_voice_completion_at_single_rate_only()
     )
     presenter:dispose()
   end
+end
+
+-- Retail holds the learned-move message for the whole LVUP jingle: its
+-- trailing WAIT 2 keeps the printer on the line until the fanfare
+-- started by WAIT 5 finishes, and only then does the 30-tick
+-- WAIT_FANFARE beat run. A 25-poll fanfare must hold the message for
+-- its full length, then release into exactly thirty learned ticks.
+function T.learned_messages_hold_for_the_full_fanfare_then_wait_thirty_ticks()
+  local rig = compose({ speed = 1, stuckVoices = false, fanfarePolls = 25 })
+  local announcedAt = nil
+  for step = 1, 4000 do
+    Assert.isNil(tick(rig), "nothing settles before the learned message")
+    if rig.printer.text == "text:evolution/4" then
+      announcedAt = step
+      break
+    end
+  end
+  assert(announcedAt ~= nil, "the free slot prints its learned message")
+  Assert.isNil(tick(rig), "the fanfare starts on the first print step")
+  local sawLvup = false
+  for _, voice in ipairs(rig.audio.started) do
+    sawLvup = sawLvup or voice.name == "SEQ_ME_LVUP"
+  end
+  Assert.isTrue(sawLvup, "the learned message voices the level-up fanfare")
+  for _ = 1, 20 do
+    Assert.isNil(tick(rig), "the printer holds the learned line through its fanfare")
+    Assert.isTrue(rig.printer:messageActive(), "the learned message stays active")
+  end
+  local learnedAt = nil
+  local released = false
+  local lastPhase = nil
+  for _ = 1, 120 do
+    Assert.isNil(tick(rig), "nothing settles through the fanfare wait")
+    local phase = rig.presenter:view().phase
+    if phase ~= lastPhase then
+      lastPhase = phase
+    end
+    if not released then
+      -- The printer release tick already ran the transition, so the
+      -- thirty-tick WAIT_FANFARE starts counting here.
+      released = not rig.printer:messageActive()
+    end
+    if released then
+      if phase == "learned" then
+        learnedAt = (learnedAt or 0) + 1
+      elseif learnedAt ~= nil then
+        break
+      end
+    end
+  end
+  assert(learnedAt ~= nil, "the message releases into the learned beat")
+  Assert.equal(learnedAt, 30, "WAIT_FANFARE spans exactly thirty ticks after the jingle")
+  rig.presenter:dispose()
 end
 
 return { tests = T }

@@ -2,11 +2,10 @@
 -- FieldEvolutionScene leases its assets from the real battle presentation
 -- envelope over the prepared cache, and its status draws through the
 -- evolution application interface, the real BattleRenderer, and the field
--- draw services. The waiting scene paints opaque black on both screens; once
--- its assets are ready the top screen shows the staged scene, the old
+-- draw services. The waiting scene paints its single pane opaque black;
+-- once its assets are ready the pane shows the staged scene, the old
 -- Pokepic portrait in color around the source picture center, and the
--- narration window with its printed message, and the bottom screen paints
--- its opaque staged screen.
+-- narration window with its printed message.
 
 local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
 local Assert = require("tests.support.Assert")
@@ -214,14 +213,14 @@ function T.ready_scene_draws_staged_art_on_both_screens(scope, context)
     love.graphics.setCanvas()
     return scope:own(canvas:newImageData())
   end
-  local main = { x = 0, y = 0, width = 256, height = 192 }
+  local main = { x = 0, y = 192, width = 256, height = 192 }
   local sub = { x = 0, y = 192, width = 256, height = 192 }
-  local messageBox = { x = MESSAGE_BOX.x, y = MESSAGE_BOX.y, width = MESSAGE_BOX.width, height = MESSAGE_BOX.height }
+  local messageBox =
+    { x = MESSAGE_BOX.x, y = MESSAGE_BOX.y + 192, width = MESSAGE_BOX.width, height = MESSAGE_BOX.height }
 
   local waiting = drawFrame()
-  Assert.equal(countMatching(waiting, main, isLit), 0, "a scene waiting on its core paints the top screen black")
-  Assert.equal(countMatching(waiting, sub, isLit), 0, "a scene waiting on its core paints the bottom screen black")
-  Assert.equal(countMatching(waiting, main, isAny), 256 * 192, "the waiting top screen is opaque black, not unpainted")
+  Assert.equal(countMatching(waiting, main, isLit), 0, "a scene waiting on its core paints its single pane black")
+  Assert.equal(countMatching(waiting, main, isAny), 256 * 192, "the waiting pane is opaque black, not unpainted")
 
   -- Drive the scene until its assets are ready and the narration prints.
   local frame
@@ -261,12 +260,12 @@ function T.ready_scene_draws_staged_art_on_both_screens(scope, context)
   local center = picture.pictureCenter
   local withoutPortrait = drawFrame(bare)
   local near, far = 0, 0
-  for y = 0, 191 do
+  for y = 192, 383 do
     for x = 0, 255 do
       local r1, g1, b1, a1 = frame:getPixel(x, y)
       local r2, g2, b2, a2 = withoutPortrait:getPixel(x, y)
       if r1 ~= r2 or g1 ~= g2 or b1 ~= b2 or a1 ~= a2 then
-        if math.abs(x - center.x) <= 48 and math.abs(y - center.y) <= 48 then
+        if math.abs(x - center.x) <= 48 and math.abs(y - 192 - center.y) <= 48 then
           near = near + 1
         else
           far = far + 1
@@ -277,15 +276,16 @@ function T.ready_scene_draws_staged_art_on_both_screens(scope, context)
   Assert.isTrue(near > 200, "the Pokepic portrait paints around its source picture center")
   Assert.equal(far, 0, "the portrait changes nothing away from its picture center")
 
+  local pictureArea =
+    { x = PICTURE_AREA.x, y = PICTURE_AREA.y + 192, width = PICTURE_AREA.width, height = PICTURE_AREA.height }
   Assert.isTrue(
-    countMatching(frame, PICTURE_AREA, isLit) > 200,
-    "the ready top screen paints staged scene art above the narration window"
+    countMatching(frame, pictureArea, isLit) > 200,
+    "the ready pane paints staged scene art above the narration window"
   )
   Assert.isTrue(countMatching(frame, messageBox, isLit) > 1000, "the narration window paints its background")
   Assert.isTrue(countMatching(frame, messageBox, isInk) > 20, "the narration window prints its message text")
-  -- The plain scene's bottom art is staged black: the pane still paints
-  -- its whole opaque screen once ready.
-  Assert.equal(countMatching(frame, sub, isAny), 256 * 192, "the ready bottom screen paints an opaque screen")
+  -- The single pane still paints its whole opaque screen once ready.
+  Assert.equal(countMatching(frame, sub, isAny), 256 * 192, "the ready pane paints an opaque screen")
 end
 
 local suite = GraphicsSmoke.suite(T)

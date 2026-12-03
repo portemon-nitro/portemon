@@ -58,6 +58,9 @@ local SummaryModel = require("libs.hgss.src.ui.SummaryModel")
 ---@field _phase string current presentation phase
 ---@field _beat string retail transformation substate
 ---@field _clock integer ticks spent in the current phase
+---@field _waitRemaining integer? ticks left on the armed concurrent message wait, nil when no wait is armed
+---@field _blinkTimer integer PaletteBlink frame 0..31 behind the entry shimmer
+---@field _blinkRunning boolean PaletteBlink task runs until the transformation beat pauses it
 ---@field _windowTop integer retail main-screen window top edge
 ---@field _windowBottom integer retail main-screen window bottom edge
 ---@field _oldScale integer old Pokepic affine scale
@@ -96,6 +99,10 @@ BattleEvolutionState.OSCILLATION_TICKS = 2
 BattleEvolutionState.WIDEN_WINDOW_TICKS = 8
 BattleEvolutionState.FANFARE_TICKS = 30
 BattleEvolutionState.CANCEL_MESSAGE_TICKS = 20
+-- Retail PaletteBlink shimmer cadence: slots 11-14 of MAIN_BG palette 11
+-- show their own color for 24 frames, then slot 15 for 8 frames.
+BattleEvolutionState.BLINK_PERIOD_TICKS = 32
+BattleEvolutionState.BLINK_SUBSTITUTE_TICKS = 24
 
 -- Retail msg_0197 indices (pokeheartgold msgdata/msg/msg_0197.gmm).
 BattleEvolutionState.MSG_WHAT_COMBINED = 915
@@ -244,6 +251,9 @@ function BattleEvolutionState.new(opts)
     _phase = "entry",
     _beat = "entry",
     _clock = 0,
+    _waitRemaining = nil,
+    _blinkTimer = 0,
+    _blinkRunning = true,
     _prompt = nil,
     _learnStep = nil,
     _replacementStep = nil,
@@ -293,6 +303,31 @@ function BattleEvolutionState.new(opts)
     "entry"
   )
   return self
+end
+
+-- Arms one concurrent message wait: the retail timer is set when its
+-- message prints and runs down every source frame, even while the
+-- printer holds the sequence, so the wait after a short print still
+-- spans the full beat instead of starting only once printing ends.
+---@param ticks integer retail wait length behind the message
+function BattleEvolutionState:_armWait(ticks)
+  assert(type(ticks) == "number" and ticks % 1 == 0 and ticks >= 0, "message waits stay non-negative integers")
+  assert(self._waitRemaining == nil, "message waits never overlap")
+  self._waitRemaining = ticks
+end
+
+-- Reports whether the armed concurrent wait ran out, consuming it.
+-- Unarmed phases never wait.
+---@return boolean elapsed true once the armed wait finished
+function BattleEvolutionState:_waitElapsed()
+  if self._waitRemaining == nil then
+    return false
+  end
+  if self._waitRemaining > 0 then
+    return false
+  end
+  self._waitRemaining = nil
+  return true
 end
 
 -- Records one sequenced effect request for the audio/visual owners. The
@@ -491,9 +526,18 @@ function BattleEvolutionState:stepSourceTick(ticks)
   local count = ticks or 1
   assert(type(count) == "number" and count % 1 == 0 and count >= 0, "evolution ticks stay non-negative integers")
   for _ = 1, count do
+    if self._result ~= nil then
+      break
+    end
+    -- Retail message-timer waits run concurrently with their printer:
+    -- the countdown ticks every source frame even while the message
+    -- holds the sequence, so a short print still waits out the full
+    -- beat. Gated clocks below stay frozen until their printer clears.
+    if self._waitRemaining ~= nil and self._waitRemaining > 0 then
+      self._waitRemaining = self._waitRemaining - 1
+    end
     if
-      self._result ~= nil
-      or self._printerPending
+      self._printerPending
       or self._cryPending
       or self._picturePending
       or self._phase == "learn"
@@ -518,11 +562,10 @@ function BattleEvolutionState:stepSourceTick(ticks)
         species = self._species,
         form = self._form,
       })
-    elseif
-      self._phase == "cancel"
-      and self._beat == "cancel_wait_message"
-      and self._clock >= BattleEvolutionState.CANCEL_MESSAGE_TICKS
-    then
+      -- Retail CANCEL_WAIT_MESSAGE waits printer completion AND its
+      -- 20-tick timer concurrently.
+      self:_armWait(BattleEvolutionState.CANCEL_MESSAGE_TICKS)
+    elseif self._phase == "cancel" and self._beat == "cancel_wait_message" and self:_waitElapsed() then
       self._beat = "cancel_finish"
       self._clock = 0
       self:_recordPalette(
@@ -540,6 +583,11 @@ function BattleEvolutionState:stepSourceTick(ticks)
         self._phase = "play_cry"
       end
       self._clock = 0
+      -- Retail restarts the PaletteBlink shimmer on the START beat: the
+      -- entry message palette runs the blink until the transformation
+      -- beat pauses it.
+      self._blinkTimer = 0
+      self._blinkRunning = true
     elseif self._phase == "print_what" and not self:_scenePalettePending() then
       self._phase = "entry_what"
       self:_record({ kind = "message", phase = "entry", msg = BattleEvolutionState.MSG_WHAT })
@@ -560,6 +608,10 @@ function BattleEvolutionState:stepSourceTick(ticks)
       self._phase = "transformation"
       self._clock = 0
       self._beat = "particle_delay"
+      -- Retail pauses the PaletteBlink shimmer once the transformation
+      -- starts: the palette stays frozen at whatever 32-frame beat the
+      -- entry cries left it on for the rest of the scene.
+      self._blinkRunning = false
       self._windowTop = 0
       self._windowBottom = 160
       self._oldScale = 256
@@ -635,6 +687,14 @@ function BattleEvolutionState:stepSourceTick(ticks)
         (self._particles ~= nil and not self._particles:isActive())
         or (self._particles == nil and self._clock >= BattleEvolutionState.OSCILLATION_TICKS)
       then
+        -- Retail snaps both affines the moment the particle scene drains:
+        -- the old picture collapses to zero and the new picture opens to
+        -- full scale before the widen beat, so the congratulations and
+        -- everything after it show the evolved mon, never the unevolved
+        -- one at a frozen partial oscillation scale.
+        self._oldScale = 0
+        self._newScale = 256
+        self._scaleOscillation = 0
         self._beat = "widen_window"
         self._clock = 0
         self:_record({
@@ -689,7 +749,11 @@ function BattleEvolutionState:stepSourceTick(ticks)
         species = assert(self._newSpecies),
         form = self._form,
       })
-    elseif self._phase == "evolved_message" and self._clock >= 40 then
+      -- Retail REGISTER waits printer completion AND its 40-tick timer
+      -- concurrently, so the congratulations hold spans the longer of
+      -- printing and the timer instead of stacking both.
+      self:_armWait(40)
+    elseif self._phase == "evolved_message" and self:_waitElapsed() then
       self._phase = "try_learn_move"
       self._clock = 0
     elseif self._phase == "try_learn_move" then
@@ -732,12 +796,18 @@ function BattleEvolutionState:stepSourceTick(ticks)
         species = assert(self._newSpecies),
         move = prompt.move,
       })
+      -- Retail WANTS_TO_LEARN waits printer completion AND its 30-tick
+      -- timer concurrently.
+      self:_armWait(30)
     elseif self._phase == "stop_message_ready" then
       local prompt = assert(self._prompt, "the stop question retains its pending move")
       self._phase = "decline_stop_message"
       self._clock = 0
       self:_record({ kind = "message", phase = "learn", msg = BattleEvolutionState.MSG_STOP_TRYING, move = prompt.move })
-    elseif self._phase == "stop_message_wait" and self._clock >= 1 then
+      -- Retail ASK_STOP_LEARNING waits printer completion AND its
+      -- 1-tick timer concurrently.
+      self:_armWait(1)
+    elseif self._phase == "stop_message_wait" and self:_waitElapsed() then
       self._phase = "stop_menu_ready"
       self._clock = 0
     elseif self._phase == "stop_menu_ready" then
@@ -759,10 +829,10 @@ function BattleEvolutionState:stepSourceTick(ticks)
     elseif self._phase == "fanfare" and self._clock >= BattleEvolutionState.FANFARE_TICKS then
       self._phase = "try_learn_move"
       self._clock = 0
-    elseif self._phase == "decline_wait" and self._clock >= 30 then
+    elseif self._phase == "decline_wait" and self:_waitElapsed() then
       self._phase = "try_learn_move"
       self._clock = 0
-    elseif self._phase == "learn_messages" and self._learnStep == 1 and self._clock >= 30 then
+    elseif self._phase == "learn_messages" and self._learnStep == 1 and self:_waitElapsed() then
       self._learnStep = 2
       self._clock = 0
     elseif self._phase == "learn_messages" and self._learnStep == 2 then
@@ -774,14 +844,20 @@ function BattleEvolutionState:stepSourceTick(ticks)
         msg = BattleEvolutionState.MSG_KNOWS_FOUR,
         species = assert(self._newSpecies),
       })
-    elseif self._phase == "learn_messages" and self._learnStep == 3 and self._clock >= 30 then
+      -- Retail KNOWS_FOUR waits printer completion AND its 30-tick
+      -- timer concurrently.
+      self:_armWait(30)
+    elseif self._phase == "learn_messages" and self._learnStep == 3 and self:_waitElapsed() then
       self._learnStep = 4
       self._clock = 0
     elseif self._phase == "learn_messages" and self._learnStep == 4 then
       self._learnStep = 5
       self._clock = 0
       self:_record({ kind = "message", phase = "learn", msg = BattleEvolutionState.MSG_SHOULD_DELETE })
-    elseif self._phase == "learn_messages" and self._learnStep == 5 and self._clock >= 1 then
+      -- Retail ASK_DELETE waits printer completion AND its 1-tick
+      -- timer concurrently.
+      self:_armWait(1)
+    elseif self._phase == "learn_messages" and self._learnStep == 5 and self:_waitElapsed() then
       self._learnStep = 6
       self._clock = 0
     elseif self._phase == "learn_messages" and self._learnStep == 6 then
@@ -805,7 +881,10 @@ function BattleEvolutionState:stepSourceTick(ticks)
       self._replacementStep = 1
       self._clock = 0
       self:_record({ kind = "message", phase = "learn", msg = BattleEvolutionState.MSG_POOF })
-    elseif self._phase == "replacement_messages" and self._replacementStep == 1 and self._clock >= 30 then
+      -- Retail PRINT_POOF waits printer completion AND its 30-tick
+      -- timer concurrently.
+      self:_armWait(30)
+    elseif self._phase == "replacement_messages" and self._replacementStep == 1 and self:_waitElapsed() then
       self._replacementStep = 2
       self._clock = 0
     elseif self._phase == "replacement_messages" and self._replacementStep == 2 then
@@ -818,14 +897,20 @@ function BattleEvolutionState:stepSourceTick(ticks)
         species = assert(self._newSpecies),
         move = assert(self._forgottenMove),
       })
-    elseif self._phase == "replacement_messages" and self._replacementStep == 3 and self._clock >= 30 then
+      -- Retail PRINT_FORGOT waits printer completion AND its 30-tick
+      -- timer concurrently.
+      self:_armWait(30)
+    elseif self._phase == "replacement_messages" and self._replacementStep == 3 and self:_waitElapsed() then
       self._replacementStep = 4
       self._clock = 0
     elseif self._phase == "replacement_messages" and self._replacementStep == 4 then
       self._replacementStep = 5
       self._clock = 0
       self:_record({ kind = "message", phase = "learn", msg = BattleEvolutionState.MSG_AND })
-    elseif self._phase == "replacement_messages" and self._replacementStep == 5 and self._clock >= 30 then
+      -- Retail PRINT_AND waits printer completion AND its 30-tick
+      -- timer concurrently.
+      self:_armWait(30)
+    elseif self._phase == "replacement_messages" and self._replacementStep == 5 and self:_waitElapsed() then
       self._replacementStep = 6
       self._clock = 0
     elseif self._phase == "replacement_messages" and self._replacementStep == 6 then
@@ -843,7 +928,9 @@ function BattleEvolutionState:stepSourceTick(ticks)
 end
 
 -- The retail task draws its particle system every source frame, including
--- while text/audio/palette gates hold the evolution state machine.
+-- while text/audio/palette gates hold the evolution state machine. The
+-- PaletteBlink task runs on the same per-frame cadence, so its 32-frame
+-- shimmer ticks here too, even while the sequence clock holds.
 ---@param ticks integer? presentation ticks under stepping, one when omitted
 function BattleEvolutionState:stepPresentationSourceTick(ticks)
   if self._disposed then
@@ -857,6 +944,11 @@ function BattleEvolutionState:stepPresentationSourceTick(ticks)
   if self._particles ~= nil then
     for _ = 1, count do
       self._particles:advance()
+    end
+  end
+  if self._blinkRunning then
+    for _ = 1, count do
+      self._blinkTimer = (self._blinkTimer + 1) % BattleEvolutionState.BLINK_PERIOD_TICKS
     end
   end
 end
@@ -892,6 +984,9 @@ function BattleEvolutionState:answerLearn(reply)
       species = newSpecies,
       move = prompt.move,
     })
+    -- Retail WAIT_DID_NOT_LEARN waits printer completion AND its
+    -- 30-tick timer concurrently.
+    self:_armWait(30)
     self._prompt = nil
     self._phase = "decline_wait"
     self._clock = 0
@@ -1156,6 +1251,12 @@ function BattleEvolutionState:draw()
       pictureCenter = pictureCenter,
       pokepicSelectors = self._pokepicSelectors ~= nil and copyValue(self._pokepicSelectors) or nil,
       particleSystems = self._particles ~= nil and self._particles:systems() or {},
+      -- Retail PaletteBlink shimmer over MAIN_BG palette 11: the entry
+      -- message palette cycles the 32-frame beat while the sequence runs
+      -- its entry beats, then freezes paused for the transformation and
+      -- everything after it. Slots 11-14 show slot 15 while substituting.
+      blinkTimer = self._blinkTimer,
+      blinkSubstituting = self._blinkTimer >= BattleEvolutionState.BLINK_SUBSTITUTE_TICKS,
     },
     learnPrompt = self:learnPrompt(),
     learnedMove = self._learnedMove ~= nil and copyValue(self._learnedMove) or nil,

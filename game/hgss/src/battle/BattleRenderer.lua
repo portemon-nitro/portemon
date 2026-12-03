@@ -1153,60 +1153,15 @@ end
 -- Appends native particle polygons in source submission order: move
 -- systems, then encounter, then ball. The capture already ran at the
 -- native graphics phase; drawing never advances simulation or RNG.
--- Compiled per-texture alpha usage rides each primitive into the shared
--- Gx classification so transparent texels discard instead of writing
--- depth on the opaque path; textures without compiled usage keep the
--- picture blanket, which already discards alpha-zero corners.
+-- Collection rides the shared SplParticleDraw producer so the battle
+-- compositor and the evolution pane classify identical primitives.
 ---@param view table<string, unknown> internal semantic snapshot under drawing
 ---@param out table<integer, table<string, unknown>> caller-owned ordered primitive array
 local function collectParticlePrimitives(view, out)
   for _, key in ipairs({ "moveParticleSystems", "encounterParticleSystems", "ballParticleSystems" }) do
     local systems = view[key] --[[@as table<integer, table<string, unknown>>?]]
     if systems ~= nil then
-      for _, system in ipairs(systems) do
-        local simulation = system.simulation --[[@as table<string, unknown>?]]
-        local textures = system.textures --[[@as table<integer, table<string, unknown>>?]]
-        if simulation ~= nil and textures ~= nil then
-          local usageByTexture = system.textureAlphaUsage --[[@as table<integer, table<string, unknown>>?]]
-          local usageByMaterial = nil
-          if type(usageByTexture) == "table" then
-            usageByMaterial = {}
-            for texNo, usage in pairs(usageByTexture) do
-              local handle = textures[texNo]
-              if handle ~= nil then
-                usageByMaterial[handle] = usage
-              end
-            end
-          end
-          ---@param runtime table<string, unknown>
-          ---@param particle table<string, unknown>
-          ---@param child table<string, unknown>?
-          ---@return table<string, unknown> staged particle texture
-          local function resolveTexture(runtime, particle, child)
-            local _ = runtime
-            local texNo = child ~= nil and child.texNo or particle.texNo
-            return assert(textures[texNo], "particle texture is staged")
-          end
-          local first = #out + 1
-          SplParticleDraw.appendPrimitives(simulation, nil, resolveTexture, out)
-          for index = first, #out do
-            local primitive = out[index]
-            if usageByMaterial == nil then
-              -- Systems without a compiled usage table (legacy synthetic
-              -- rigs) keep the picture blanket, which already discards
-              -- alpha-zero corners instead of writing depth on the
-              -- opaque path.
-              primitive.alphaUsage = { hasZero = true, hasOpaque = true }
-            else
-              -- Staged textures carry their exact decoder coverage flags:
-              -- a missing entry fails loudly instead of hardening
-              -- translucent texels into the cutout/opaque classification.
-              primitive.alphaUsage =
-                assert(usageByMaterial[primitive.material], "particle texture is staged with its alpha usage")
-            end
-          end
-        end
-      end
+      SplParticleDraw.collectSystemsPrimitives(systems, out)
     end
   end
 end
@@ -5170,25 +5125,131 @@ local function drawEvolutionSummary(resources, state, pane)
   renderer:drawPane(status, pane, bundle)
 end
 
+---@param color string source palette fade color
+---@return number, number, number RGB target color
+local function evolutionFadeColor(color)
+  if color == "white" then
+    return 1, 1, 1
+  end
+  assert(color == "black", "EvolutionScene palette fades target black or white")
+  return 0, 0, 0
+end
+
+-- Returns the staged narration palette with the retail PaletteBlink
+-- substitution applied: while the blink beat sits at 24..31, MAIN_BG
+-- palette 11 slots 11-14 show slot 15, so staged entries 12-15 take
+-- entry 16. The message fg/shadow resolve from entries 2-3, so today's
+-- text triple is unchanged; any future content on the blinked slots
+-- shimmers exactly like the source instead of staying frozen.
+---@param colors table[] staged sixteen-color narration palette
+---@return table[] palette with the blink substitution applied
+local function blinkRemappedPaletteColors(colors)
+  assert(#colors == 16, "narration palettes carry sixteen staged colors")
+  local remapped = {}
+  for index, color in ipairs(colors) do
+    remapped[index] = color
+  end
+  local substitute = assert(colors[16], "narration palettes carry their slot-15 color")
+  remapped[12] = substitute
+  remapped[13] = substitute
+  remapped[14] = substitute
+  remapped[15] = substitute
+  return remapped
+end
+
 -- Draws live SPL particle systems over the evolution pane through the
--- retained sibling overlay wrapper. The battle-composed main scene owns
--- its own primitive path; this child pane keeps the overlay draw.
+-- shared collector and the shared two-pass projection: opaque and cutout
+-- primitives paint first, then translucent primitives paint far-first over
+-- them, so the evolution pane classifies identical primitives to the
+-- battle compositor instead of a parallel path.
 ---@param graphics table<string, unknown> injected host graphics
----@param systems table<integer, { simulation: SplParticleSimulation, textures: table<integer, table<string, unknown>> }>|nil live systems in creation order
+---@param systems table<integer, { simulation: SplParticleSimulation, textures: table<integer, table<string, unknown>>, textureAlphaUsage: table<integer, table<string, unknown>>? }>|nil live systems in creation order
 local function drawParticleSystems(graphics, systems)
   if systems == nil then
     return
   end
-  for _, system in ipairs(systems) do
-    ---@param _ table<string, unknown>
-    ---@param particle table<string, unknown>
-    ---@param child table<string, unknown>|nil
-    ---@return table<string, unknown>|userdata staged texture handle behind the particle
-    local function resolveTexture(_, particle, child)
-      local texNo = child ~= nil and child.texNo or particle.texNo
-      return assert(system.textures[texNo], "particle texture is staged")
-    end
-    SplParticleDraw.draw(graphics, system.simulation, { centerX = 128, centerY = 96, resolveTexture = resolveTexture })
+  SplParticleDraw.drawSystems(graphics, systems, 128, 96)
+end
+
+-- Draws one evolution Pokepic under the active picture fade: a live
+-- Pokepic palette fade toward white or black lerps every sampled texel
+-- through the shared palette-fade shader (the retail
+-- Pokepic_StartPaletteFade blend), exactly like the battle copy path,
+-- instead of tinting the draw color, which leaves the sprite in full
+-- color. Without a fade the portrait draws through the exact sampler.
+---@param graphics table<string, unknown> host graphics
+---@param assets table<string, unknown> battle image owner
+---@param selector string canonical portrait selector
+---@param frame integer source Pokepic animation frame
+---@param x number center x
+---@param y number center y
+---@param scale number uniform scale
+---@param fade table<string, unknown>? active picture palette fade with `color` and `coefficient`
+local function drawFadedEvolutionPortrait(graphics, assets, selector, frame, x, y, scale, fade)
+  local image = evolutionPortrait(assets, selector, frame)
+  if image == nil then
+    return
+  end
+  local picture = pictureImage(image)
+  if picture == nil then
+    return
+  end
+  if type(fade) ~= "table" then
+    drawEvolutionPortrait(graphics, image, picture, x, y, scale)
+    return
+  end
+  local coefficient = assert(fade.coefficient, "Pokepic fades carry a blend coefficient")
+  if type(coefficient) ~= "number" or coefficient <= 0 then
+    drawEvolutionPortrait(graphics, image, picture, x, y, scale)
+    return
+  end
+  local red, green, blue = evolutionFadeColor(assert(fade.color, "Pokepic fades carry a blend color"))
+  local palette = nil
+  if picture.imageKind == "r8" then
+    palette = assert(picture.palette, "indexed portrait fades resolve through their exact palette")
+  end
+  local width, height
+  if image.quad ~= nil then
+    width = assert(image.frameW, "portrait page frames carry their width") --[[@as number]]
+    height = assert(image.frameH, "portrait page frames carry their height") --[[@as number]]
+  else
+    width, height = picture.image:getDimensions()
+  end
+  if image.quad ~= nil then
+    drawPaletteFaded(
+      graphics,
+      { red, green, blue },
+      coefficient,
+      palette,
+      0,
+      false,
+      picture.image,
+      image.quad,
+      x,
+      y,
+      0,
+      scale,
+      scale,
+      width / 2,
+      height / 2
+    )
+  else
+    drawPaletteFaded(
+      graphics,
+      { red, green, blue },
+      coefficient,
+      palette,
+      0,
+      false,
+      picture.image,
+      x,
+      y,
+      0,
+      scale,
+      scale,
+      width / 2,
+      height / 2
+    )
   end
 end
 
@@ -5211,6 +5272,7 @@ local function drawEvolutionMain(resources, evolution, textPalette)
   local selectors = state.pokepicSelectors --[[@as table<string, string>?]]
   local oldScale = assert(presentation.oldPictureScale, "evolution views carry the old Pokepic scale") / 256
   local newScale = assert(presentation.newPictureScale, "evolution views carry the new Pokepic scale") / 256
+  local pictureFade = presentation.picturePaletteFade --[[@as table<string, unknown>?]]
   graphics.push("all")
   graphics.setBlendMode("alpha", "alphamultiply")
   graphics.setColor(0, 0, 0, 1)
@@ -5220,26 +5282,21 @@ local function drawEvolutionMain(resources, evolution, textPalette)
   if background ~= nil then
     drawArtwork(graphics, background, nil, 0, 0)
   end
+  -- Retail Pokepics are OBJs: the outside window mask keeps BG1 and OBJ
+  -- visible, so the portraits draw full-screen while only the BG0 3D
+  -- particles stay clipped to the narrowing window.
+  if selectors ~= nil then
+    local function drawPicture(selector, scale, frame, xOffset)
+      if scale <= 0 then
+        return
+      end
+      drawFadedEvolutionPortrait(graphics, assets, selector, frame, center.x + xOffset, center.y, scale, pictureFade)
+    end
+    drawPicture(selectors.old, oldScale, presentation.oldPictureFrame or 0, presentation.oldPictureXOffset or 0)
+    drawPicture(selectors.new, newScale, presentation.newPictureFrame or 0, presentation.newPictureXOffset or 0)
+  end
   if bottom > top then
     LogicalSurface.clip(graphics, { x = 0, y = top, width = 256, height = bottom - top }, function()
-      local function drawPicture(selector, scale, frame, xOffset)
-        if scale <= 0 then
-          return
-        end
-        local image = evolutionPortrait(assets, selector, frame)
-        if image == nil then
-          return
-        end
-        local picture = pictureImage(image)
-        if picture == nil then
-          return
-        end
-        drawEvolutionPortrait(graphics, image, picture, center.x + xOffset, center.y, scale)
-      end
-      if selectors ~= nil then
-        drawPicture(selectors.old, oldScale, presentation.oldPictureFrame or 0, presentation.oldPictureXOffset or 0)
-        drawPicture(selectors.new, newScale, presentation.newPictureFrame or 0, presentation.newPictureXOffset or 0)
-      end
       drawParticleSystems(graphics, presentation.particleSystems --[[@as table<integer, table<string, unknown>>?]])
     end)
   end
@@ -5250,6 +5307,11 @@ local function drawEvolutionMain(resources, evolution, textPalette)
   if type(message) == "string" and message ~= "" then
     local graphicsText = assert(resources.text, "evolution messages use the battle text services")
     local colors = assert(textPalette, "evolution messages use the staged narration text palette").colors --[[@as table[] ]]
+    -- The sub-screen menu keeps its own SUB_BG palette; only the
+    -- main-pane message rides the blinked MAIN_BG font palette.
+    if presentation.blinkSubstituting == true then
+      colors = blinkRemappedPaletteColors(colors)
+    end
     local palette = paletteFromColors(colors, 0, 1, 2, 15)
     LogicalSurface.clip(graphics, messageBox, function()
       local row = 0
@@ -5321,74 +5383,17 @@ local function drawEvolutionWaiting(graphics)
   graphics.pop()
 end
 
----@param color string source palette fade color
----@return number, number, number RGB target color
-local function evolutionFadeColor(color)
-  if color == "white" then
-    return 1, 1, 1
-  end
-  assert(color == "black", "EvolutionScene palette fades target black or white")
-  return 0, 0, 0
-end
-
----@param resources table<string, unknown> borrowed application collaborators
----@param state table<string, unknown> evolution child render state
-local function drawEvolutionPictureFade(resources, state)
-  local stateView = assert(state.presentation, "evolution fades read their child presentation") --[[@as table<string, unknown>]]
-  local presentation = assert(stateView.presentation, "evolution fades read source picture state") --[[@as table<string, unknown>]]
-  local fade = stateView.picturePaletteFade --[[@as table<string, unknown>?]]
-  if fade == nil then
-    return
-  end
-  local graphics = assert(resources.graphics, "evolution picture fades borrow host graphics")
-  local assets = assert(resources.assets, "evolution picture fades borrow battle image handles")
-  local selectors = stateView.pokepicSelectors --[[@as table<string, string>?]]
-  if selectors == nil then
-    return
-  end
-  local window = assert(presentation.window, "evolution picture fades follow the retail window") --[[@as table<string, number>]]
-  local center = assert(presentation.pictureCenter, "evolution picture fades use the Pokepic center") --[[@as table<string, number>]]
-  local red, green, blue = evolutionFadeColor(assert(fade.color, "Pokepic fades carry a blend color"))
-  local alpha = assert(fade.coefficient, "Pokepic fades carry a blend coefficient") / 16
-  if alpha <= 0 then
-    return
-  end
-  graphics.push("all")
-  graphics.setBlendMode("alpha", "alphamultiply")
-  graphics.setColor(red, green, blue, alpha)
-  LogicalSurface.clip(graphics, {
-    x = 0,
-    y = assert(window.top),
-    width = 256,
-    height = math.max(0, assert(window.bottom) - window.top),
-  }, function()
-    for _, role in ipairs({ "old", "new" }) do
-      local scale = assert(presentation[role .. "PictureScale"]) / 256
-      if scale > 0 then
-        local frame = assert(presentation[role .. "PictureFrame"]) --[[@as integer]]
-        local image = evolutionPortrait(assets, selectors[role], frame)
-        if image ~= nil then
-          local picture = pictureImage(image)
-          if picture ~= nil then
-            local xOffset = presentation[role .. "PictureXOffset"] --[[@as number?]]
-            drawEvolutionPortrait(graphics, image, picture, center.x + (xOffset or 0), center.y, scale)
-          end
-        end
-      end
-    end
-  end)
-  graphics.pop()
-end
-
 ---@param resources table<string, unknown> borrowed application collaborators
 ---@param child table<string, unknown> evolution child render view
 ---@param pane string destination source screen
 local function drawEvolutionFade(resources, child, pane)
-  if pane == "main" then
-    drawEvolutionPictureFade(resources, child)
-  end
+  local _ = pane
+  -- The presenter projects both palette fades onto the inner scene
+  -- state, never the outer child record: reading the outer level draws
+  -- no fade while the entry, transformation, and finish beats run.
   local stateView = assert(child.presentation, "evolution fades read their child presentation") --[[@as table<string, unknown>]]
-  local fade = stateView.scenePaletteFade --[[@as table<string, unknown>?]]
+  local scene = assert(stateView.presentation, "evolution fades read their inner scene state") --[[@as table<string, unknown>]]
+  local fade = scene.scenePaletteFade --[[@as table<string, unknown>?]]
   if fade == nil then
     return
   end

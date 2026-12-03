@@ -463,6 +463,30 @@ function T.transformation_waits_and_window_follow_retail_tick_boundaries()
   Assert.deepEqual(emitters.emitters, { 1, 2, 7, 8, 9, 11 }, "the narrow-window completion starts the retail group")
 end
 
+-- Retail snaps both affines the moment the oscillation ends: the old
+-- picture collapses to zero and the new picture opens to full scale, so
+-- the congratulations and everything after it show the evolved mon.
+function T.oscillation_end_snaps_affines_to_the_evolved_mon()
+  local catalog = evolutionCatalog(graftLevelSlot)
+  local mon = subjectAt(catalog, "CHIKORITA", 16, { moveEntry("TACKLE") })
+  local state = stateFor(catalog, mon)
+  runUntilOscillation(state)
+  local mid = state:draw().presentation
+  Assert.isTrue(mid.oldPictureScale > 0, "the oscillation still shows the old picture mid-beat")
+  Assert.isTrue(mid.newPictureScale < 256, "the oscillation still hides the new picture mid-beat")
+  advance(state, BattleEvolutionState.OSCILLATION_TICKS)
+  Assert.equal(state:draw().beat, "widen_window", "the oscillation fallback ends the beat")
+  local snapped = state:draw().presentation
+  Assert.equal(snapped.oldPictureScale, 0, "the old picture collapses at the oscillation end")
+  Assert.equal(snapped.newPictureScale, 256, "the new picture opens fully at the oscillation end")
+  runUntilSettled(state, 1200)
+  local final = state:draw().presentation
+  Assert.equal(final.oldPictureScale, 0, "the settled scene still hides the unevolved picture")
+  Assert.equal(final.newPictureScale, 256, "the settled scene shows the evolved picture")
+  local selectors = state:draw().pokepicSelectors
+  Assert.equal(selectors.new, "TOTODILE/f0/male/plain", "the shown picture is the evolved species")
+end
+
 -- Non-battle sources skip the What? beat and combine the progress line:
 -- field level-up still cancels but never prints What.
 function T.field_level_skips_what_and_combines_evolving()
@@ -872,6 +896,120 @@ function T.full_moves_pause_for_replace_then_decline_in_order()
     names[#names + 1] = entry.move
   end
   Assert.deepEqual(names, { "WATER_GUN", "GROWL", "RAZOR_LEAF", "SCRATCH" }, "replace and decline land exactly")
+end
+
+-- Retail message-timer waits run concurrently with their printer: the
+-- countdown ticks while the message prints, so a long print already
+-- waited out the beat and the sequence continues on the first tick
+-- after the printer completes instead of waiting again.
+function T.message_timer_waits_run_while_their_message_prints()
+  local catalog = evolutionCatalog(graftLevelSlot)
+  local mon = subjectAt(catalog, "CHIKORITA", 16, {
+    moveEntry("TACKLE"),
+    moveEntry("GROWL"),
+    moveEntry("RAZOR_LEAF"),
+    moveEntry("POISONPOWDER"),
+  })
+  local state = stateFor(catalog, mon)
+  runUntilPhase(state, "wants_to_learn", 1200)
+  advance(state, 1)
+  Assert.equal(state:status().phase, "learn_messages", "the 1193 print opens the battery")
+  Assert.isTrue(state:status().printerPending, "1193 owns the printer")
+  Assert.deepEqual(messageIds(state), { 916, 917, 918, 1193 }, "only 1193 printed so far")
+  -- Hold the printer for longer than the 30-tick wait without ever
+  -- completing it: the concurrent countdown must drain meanwhile.
+  for _ = 1, 40 do
+    completeVoice(state)
+    state:stepPresentationSourceTick(1)
+    state:stepSourceTick(1)
+    Assert.deepEqual(messageIds(state), { 916, 917, 918, 1193 }, "the battery holds while printing")
+  end
+  state:completeMessage()
+  state:stepSourceTick(1)
+  Assert.equal(state:draw().phase, "learn_messages", "the gate releases the battery")
+  state:stepSourceTick(1)
+  Assert.deepEqual(
+    messageIds(state),
+    { 916, 917, 918, 1193, 1194 },
+    "the waited-out beat continues at once after printing"
+  )
+end
+
+-- The congratulations 40-tick REGISTER wait runs while 918 prints,
+-- including its SHINKAOME fanfare hold.
+function T.evolved_message_wait_runs_while_congratulations_print()
+  local catalog = evolutionCatalog(graftLevelSlot)
+  local mon = subjectAt(catalog, "CHIKORITA", 16, { moveEntry("TACKLE") })
+  local state = stateFor(catalog, mon)
+  runUntilPhase(state, "transformation", 400)
+  runUntilCry(state, "new")
+  -- Finish the new cry, then hold every printer while stepping both
+  -- clocks like a host frame.
+  local function holdPrinter()
+    if state:status().palettePending then
+      completePaletteFade(state)
+    end
+    completeVoice(state)
+    state:stepPresentationSourceTick(1)
+    state:stepSourceTick(1)
+  end
+  for _ = 1, 400 do
+    holdPrinter()
+    if state:status().phase == "evolved_message" and state:status().printerPending then
+      break
+    end
+  end
+  Assert.equal(state:status().phase, "evolved_message", "the new cry opens congratulations")
+  Assert.isTrue(state:status().printerPending, "918 owns the printer")
+  for _ = 1, 50 do
+    holdPrinter()
+    Assert.equal(state:status().phase, "evolved_message", "congratulations hold while printing")
+  end
+  state:completeMessage()
+  state:stepSourceTick(1)
+  Assert.equal(state:status().phase, "try_learn_move", "the waited-out register continues at once")
+end
+
+-- Retail PaletteBlink shimmers MAIN_BG palette 11 slots 11-14 toward
+-- slot 15 for 8 of every 32 presentation frames while the entry runs,
+-- then freezes paused for the transformation and everything after.
+function T.palette_blink_cycles_during_entry_and_freezes_on_transformation()
+  local catalog = evolutionCatalog(graftLevelSlot)
+  local mon = subjectAt(catalog, "CHIKORITA", 16, { moveEntry("TACKLE") })
+  local state = stateFor(catalog, mon)
+  Assert.equal(state:draw().presentation.blinkTimer, 0, "the blink opens on frame zero")
+  local seenSubstituting, seenPlain = false, false
+  for _ = 1, 64 do
+    state:stepPresentationSourceTick(1)
+    local presentation = state:draw().presentation
+    if presentation.blinkSubstituting then
+      seenSubstituting = true
+      Assert.isTrue(
+        presentation.blinkTimer >= BattleEvolutionState.BLINK_SUBSTITUTE_TICKS,
+        "substitution runs on frames 24..31"
+      )
+    else
+      seenPlain = true
+      Assert.isTrue(
+        presentation.blinkTimer < BattleEvolutionState.BLINK_SUBSTITUTE_TICKS,
+        "plain frames run on beats 0..23"
+      )
+    end
+  end
+  Assert.isTrue(seenSubstituting and seenPlain, "the entry blink cycles both beats")
+  runUntilPhase(state, "transformation", 1200)
+  local frozenTimer = state:draw().presentation.blinkTimer
+  local frozenSubstituting = state:draw().presentation.blinkSubstituting
+  for _ = 1, 100 do
+    state:stepPresentationSourceTick(1)
+    advance(state, 1)
+  end
+  Assert.equal(state:draw().presentation.blinkTimer, frozenTimer, "the transformation freezes the blink frame")
+  Assert.equal(
+    state:draw().presentation.blinkSubstituting,
+    frozenSubstituting,
+    "the frozen beat keeps its substitution"
+  )
 end
 
 function T.free_move_slots_print_each_new_move_and_wait_thirty_ticks()
