@@ -59,14 +59,19 @@ local function newActors()
 end
 
 -- A recording phone owner: the Day-Care call is one trigger flag on the
--- companion state, so the fixture observes the raise without a phone app.
+-- companion state plus the source ringSoon hurry on the transient phone
+-- line, so the fixture observes both without a phone app.
 local function newPhone()
-  local record = { raised = {}, eggTriggerKey = "gear.trigger.5", eggHatchedTriggerKey = "gear.trigger.0" }
+  local record =
+    { raised = {}, hurried = {}, eggTriggerKey = "gear.trigger.5", eggHatchedTriggerKey = "gear.trigger.0" }
   record.state = {
     setTrigger = function(_, key, active)
       record.raised[#record.raised + 1] = { key = key, active = active }
     end,
   }
+  record.accelerate = function(key)
+    record.hurried[#record.hurried + 1] = key
+  end
   return record
 end
 
@@ -512,6 +517,11 @@ function T.a_step_check_stores_only_the_pending_identity()
     world.phone.raised,
     { { key = "gear.trigger.5", active = true } },
     "a successful check raises the durable Day-Care call"
+  )
+  Assert.deepEqual(
+    world.phone.hurried,
+    { "gear.trigger.5" },
+    "a successful check hurries the call like the source ringSoon"
   )
   Assert.isTrue(world.service:hasEgg(), "the pending identity answers the source egg query")
   Assert.equal(world.state:eggCycleCounter(), 0, "the 255th counter value completes its own cycle")

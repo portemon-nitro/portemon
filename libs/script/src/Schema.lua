@@ -481,11 +481,14 @@ Schema.OPERATIONS = {
   },
   -- Companion trigger switch: sets or clears one durable phone trigger
   -- in the same tick. The trigger names a source trigger slot; active
-  -- commits the pending call, inactive clears it.
+  -- commits the pending call, inactive clears it. A set may hurry the
+  -- transient incoming-call clock like the source ringSoon; clearing
+  -- never hurries.
   pokegear_set_trigger = {
     fields = {
       trigger = { type = "scalar_or_value", required = true },
       active = { type = "boolean", required = true },
+      ringSoon = { type = "boolean", required = false },
     },
   },
   -- Phonebook entry resolution: reads a trainer number and writes the
@@ -2910,7 +2913,7 @@ Schema.CONSTRUCTORS = {
       {
         signature = "S.pokegearSetTrigger(spec)",
         canonical = "op=pokegear_set_trigger",
-        notes = "spec={trigger,active}; trigger names a source slot, active switches it. Clearing never replays.",
+        notes = "spec={trigger,active,ringSoon?}; trigger names a source slot, active switches it, ringSoon hurries the call like the source. Clearing never replays.",
       },
       {
         signature = "S.phoneResolveContact(spec)",

@@ -852,6 +852,17 @@ function FieldScriptComposition.compose(runtime, options)
   local function setFieldPlayerVisible(visible)
     assert(runtime.playerVisual, "field move visibility requires the live player visual"):setVisible(visible)
   end
+  -- The source ringSoon hurry behind ScrCmd_SetPhoneCallTrigger: a set
+  -- script trigger with its hurry byte accelerates the transient
+  -- incoming-call clock exactly like the C SetCallTrigger call sites.
+  -- Absent or torn-down lines hurry nothing; the durable flag above
+  -- already committed.
+  local function hurryPhoneTrigger(triggerKey)
+    local calls = runtime.incomingCalls
+    if calls ~= nil then
+      calls:setTrigger(triggerKey, true)
+    end
+  end
   local scripts = FieldScripts.new({
     cacheFs = options.cacheFs,
     overrideFs = runtime.overrideFs,
@@ -980,6 +991,7 @@ function FieldScriptComposition.compose(runtime, options)
       runtime.pokegearRandom,
       options.itemCatalog
     ),
+    phoneTriggerSoon = hurryPhoneTrigger,
     radioMusic = gearRadio,
   })
   runtime.blackoutFlow = assert(scripts.blackoutFlow)

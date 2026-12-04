@@ -731,7 +731,15 @@ local function checkSetPhoneTrigger(ins, step)
   if type(raw) ~= "number" then
     return "opcode 148 trigger switch value changed by translation"
   end
-  return checkGearTriggerInner(148, ins, step, raw ~= 0)
+  -- Opcode 148 always sets: the second source byte is the ringSoon hurry.
+  local inner = checkGearTriggerInner(148, ins, step, true)
+  if inner ~= nil then
+    return inner
+  end
+  if step.ringSoon ~= (raw ~= 0) then
+    return "opcode 148 trigger hurry changed by translation"
+  end
+  return nil
 end
 
 local function checkUnsetPhoneTrigger(ins, step)

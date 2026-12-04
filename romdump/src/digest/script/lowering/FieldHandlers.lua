@@ -1597,20 +1597,29 @@ function GearLowering.checkRegisteredPhoneNumber(ins)
   }
 end
 
+-- ScrCmd_SetPhoneCallTrigger always sets its flag: the second source byte
+-- is the ring-manager ringSoon hurry, never an on/off switch (the single
+-- in-ROM use sets the Elm pokerus call with a zero hurry). Clearing is the
+-- separate UnsetPhoneCallTrigger row below.
 function GearLowering.setPhoneTrigger(ins)
-  local active = Operands.operandValue(ins.operands[2])
-  if type(active) ~= "number" or active % 1 ~= 0 or active < 0 or active > 255 then
+  local ringSoon = Operands.operandValue(ins.operands[2])
+  if type(ringSoon) ~= "number" or ringSoon % 1 ~= 0 or ringSoon < 0 or ringSoon > 255 then
     Errors.raise("SCRIPT_UNKNOWN_PHONE_TRIGGER", "phone trigger switches carry a source switch value", {
       sourceOffset = ins.offset,
       opcode = ins.opcode,
-      active = active,
+      active = ringSoon,
     })
   end
-  return { op = "pokegear_set_trigger", trigger = GearLowering.gearTrigger(ins, 1), active = active ~= 0 }
+  return {
+    op = "pokegear_set_trigger",
+    trigger = GearLowering.gearTrigger(ins, 1),
+    active = true,
+    ringSoon = ringSoon ~= 0,
+  }
 end
 
 function GearLowering.unsetPhoneCallTrigger(ins)
-  return { op = "pokegear_set_trigger", trigger = GearLowering.gearTrigger(ins, 1), active = false }
+  return { op = "pokegear_set_trigger", trigger = GearLowering.gearTrigger(ins, 1), active = false, ringSoon = false }
 end
 
 function GearLowering.openTownMap()

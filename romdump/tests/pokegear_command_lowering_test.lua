@@ -118,13 +118,18 @@ function T.tests.card_registration_names_its_closed_card()
 end
 
 function T.tests.trigger_switches_fold_slots_to_durable_keys()
+  -- ScrCmd_SetPhoneCallTrigger always sets: its second source byte is the
+  -- ring-manager ringSoon hurry, never an on/off switch (scr_seq_0003 sets
+  -- the Elm pokerus call with a zero hurry). Clearing is opcode 149.
   local set = lowerSingle(148, { 1, 0 })
   Assert.equal(set.op, "pokegear_set_trigger")
   Assert.equal(set.trigger, "gear.trigger.1")
-  Assert.isFalse(set.active, "a zero switch value clears")
+  Assert.isTrue(set.active, "a zero switch value still sets its flag")
+  Assert.isFalse(set.ringSoon, "a zero switch value skips the hurry")
   local setOn = lowerSingle(148, { 5, 1 })
   Assert.equal(setOn.trigger, "gear.trigger.5")
   Assert.isTrue(setOn.active, "a nonzero switch value commits")
+  Assert.isTrue(setOn.ringSoon, "a nonzero switch value hurries the call")
   local clear = lowerSingle(149, { 12 })
   Assert.equal(clear.op, "pokegear_set_trigger")
   Assert.equal(clear.trigger, "gear.trigger.12")

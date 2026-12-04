@@ -1746,6 +1746,62 @@ function T.tests.battle_publication_settles_companion_savings_exactly_once()
   Assert.equal((state:readPhone().mom --[[@as table]]).balance, 125, "the failed preparation moves no savings")
 end
 
+-- A published savings candidate reports whether it queued a gift: the
+-- field accelerates the incoming-call clock only behind a queued gift,
+-- mirroring the source ringSoon that rides the battle gift trigger.
+function T.tests.savings_publication_reports_whether_it_queued_a_gift()
+  local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
+  local record = PokegearAssetSchema.validate(fixtureManifest())
+  Assert.notNil(record, "the synthetic contact catalog must validate through the asset schema")
+  assert(record ~= nil, "synthetic catalog validated above")
+  local PokegearState = require("libs.hgss.src.save.PokegearState")
+  local PokegearRandom = require("game.hgss.src.pokegear.PokegearRandom")
+
+  do
+    local state = PokegearState.new({ seed = 511 }, catalogRefs(record))
+    local candidate = prepareBattle({
+      state = state,
+      beforePlayer = 1000,
+      afterPlayer = 5000,
+      momBalance = 0,
+      battleKind = "trainer",
+      outcomeId = "gift-report-1",
+    }, state:revision())
+    local receipt = candidate.publish()
+    Assert.isTrue(receipt.triggered == true, "a queued purchase reports its gift call")
+    Assert.isTrue(
+      state:readPhone().triggers["gear.trigger.12"] == true,
+      "the queued purchase stages the source Mom gift trigger"
+    )
+  end
+
+  do
+    local state = PokegearState.new({ seed = 512 }, catalogRefs(record))
+    local candidate = prepareBattle({
+      state = state,
+      beforePlayer = 1000,
+      afterPlayer = 1004,
+      momBalance = 0,
+      battleKind = "trainer",
+      outcomeId = "gift-report-2",
+    }, state:revision())
+    local receipt = candidate.publish()
+    Assert.isFalse(receipt.triggered == true, "a giftless deposit reports no gift call")
+  end
+
+  do
+    local state = PokegearState.new({ seed = 513 }, catalogRefs(record))
+    local candidate = preparePurchases(state:revision(), {
+      state = state,
+      balance = 950,
+      previousBalance = 800,
+      random = PokegearRandom.new(513),
+    })
+    local receipt = candidate.publish()
+    Assert.isTrue(receipt.triggered == true, "a queued purchase walk reports its gift call")
+  end
+end
+
 -- A won trainer battle commits Mom savings atomically with the prize:
 -- the player keeps the gain minus the transferred quarter share, the
 -- savings bank the share, and the receipt carries both candidates.

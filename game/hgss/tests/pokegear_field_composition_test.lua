@@ -635,6 +635,41 @@ function T.tests.trigger_switches_roundtrip_through_save_state()
   Assert.deepEqual(friends.state:readPhone().triggers, {}, "clearing leaves no residue")
 end
 
+-- Opcode 148 always sets its flag: the lowered ringSoon only hurries the
+-- transient line, mirroring ScrCmd_SetPhoneCallTrigger (scr_seq_0003 sets
+-- the Elm pokerus call with a zero hurry). A set without hurry stages the
+-- durable flag alone; a hurried set hurries exactly once.
+function T.tests.trigger_hurry_rides_beside_the_durable_set()
+  local friends = companion()
+  local bundle = composeGear(friends)
+  local hurried = {}
+  local services = scriptServices(bundle, friends)
+  services.phoneTriggerSoon = function(triggerKey)
+    hurried[#hurried + 1] = triggerKey
+  end
+  local run = handlerRun(services)
+  Assert.equal(
+    Runtime.executeNode({ op = "pokegear_set_trigger", trigger = 1, active = true, ringSoon = false }, run),
+    Runtime.OUTCOME_CONTINUE,
+    "a set without hurry commits same-tick"
+  )
+  Assert.deepEqual(friends.state:readPhone().triggers, { ["gear.trigger.1"] = true }, "the flag stages")
+  Assert.deepEqual(hurried, {}, "an unhurried set never touches the phone line")
+  Assert.equal(
+    Runtime.executeNode({ op = "pokegear_set_trigger", trigger = 5, active = true, ringSoon = true }, run),
+    Runtime.OUTCOME_CONTINUE,
+    "a hurried set commits same-tick"
+  )
+  Assert.isTrue(friends.state:readPhone().triggers["gear.trigger.5"] == true, "the hurried flag stages")
+  Assert.deepEqual(hurried, { "gear.trigger.5" }, "a hurried set hurries its own trigger once")
+  local bareRun = handlerRun(scriptServices(bundle, friends))
+  Assert.equal(
+    Runtime.executeNode({ op = "pokegear_set_trigger", trigger = 1, active = true }, bareRun),
+    Runtime.OUTCOME_CONTINUE,
+    "a set without a hurry field commits same-tick"
+  )
+end
+
 function T.tests.phonebook_resolution_uses_the_source_none_sentinel()
   local friends = companion()
   local bundle = composeGear(friends)

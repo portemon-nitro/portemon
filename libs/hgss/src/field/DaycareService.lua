@@ -80,7 +80,7 @@ local CYCLE_COUNTER_RANGE = 256
 ---@field private _hasPenalty (fun(): boolean)? native RTC-penalty override for the egg cycle
 ---@field private _lc fun(): integer the source linear draw shared with mon creation
 ---@field private _mt fun(): integer the source 32-bit draw shared with the companion feature
----@field private _phone { state: table<string, unknown>, eggTriggerKey: string, eggHatchedTriggerKey: string } the phone call owner
+---@field private _phone { state: table<string, unknown>, eggTriggerKey: string, eggHatchedTriggerKey: string, accelerate: (fun(key: string))? } the phone call owner
 ---@field private _events { state: table<string, unknown>, togepiFlagId: integer } the source flag owner for the hatched gift
 ---@field private _hatch { slot: integer, subject: table<string, unknown>, finalized: boolean, monCommitted: boolean?, wantGift: boolean?, giftApplied: boolean? }? the live hatch application's claim
 ---@field private _currentMap fun(): table<string, unknown>|nil
@@ -161,6 +161,9 @@ function DaycareService.new(opts)
   assert(type(phone.state) == "table", "the Day Care service requires the phone state owner")
   assert(type(phone.eggTriggerKey) == "string", "the Day Care service requires its call trigger key")
   assert(type(phone.eggHatchedTriggerKey) == "string", "the Day Care service requires its hatched-egg call key")
+  if phone.accelerate ~= nil then
+    assert(type(phone.accelerate) == "function", "the Day Care call hurry is callable")
+  end
   local events = assert(opts.events, "the Day Care service requires the field event state")
   assert(type(events.state) == "table", "the Day Care service requires the field event state")
   assert(type(events.togepiFlagId) == "number", "the Day Care service requires the hatched-gift flag")
@@ -624,13 +627,17 @@ function DaycareService:_storedParents()
   return { first, second }
 end
 
--- Raise the source Day-Care call on the existing trigger owner. The successful
--- step check reports even when the produced identity is zero.
+-- Raise the source Day-Care call on the existing trigger owner, hurrying
+-- the transient line exactly like the source SetCallTrigger ringSoon. The
+-- successful step check reports even when the produced identity is zero.
 function DaycareService:_raiseEggCall()
   local phone = self._phone
   local state = phone.state
   assert(type(state.setTrigger) == "function", "the Day Care call needs the phone state owner")
   state:setTrigger(phone.eggTriggerKey, true)
+  if phone.accelerate ~= nil then
+    phone.accelerate(phone.eggTriggerKey)
+  end
 end
 
 -- Move the party's unhatched Eggs one completed cycle closer to hatching
@@ -856,12 +863,16 @@ function DaycareService:finishHatch()
 end
 
 -- Source FieldSystem_TryTriggerElmEggHatchedCall: the matcher's own trigger and
--- story flag, with no registration or timer gate.
+-- story flag, with no registration or timer gate. The ringSoon hurry rides
+-- beside the durable flag exactly like the source.
 function DaycareService:_raiseElmEggHatched()
   local phone = self._phone
   local phoneState = phone.state
   assert(type(phoneState.setTrigger) == "function", "the hatched egg call needs the phone state owner")
   phoneState:setTrigger(phone.eggHatchedTriggerKey, true)
+  if phone.accelerate ~= nil then
+    phone.accelerate(phone.eggHatchedTriggerKey)
+  end
   local events = self._events
   assert(type(events.state.setFlag) == "function", "the hatched gift needs the field event state")
   events.state:setFlag(events.togepiFlagId)

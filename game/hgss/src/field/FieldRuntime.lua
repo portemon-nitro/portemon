@@ -1965,6 +1965,14 @@ function FieldRuntime:_composeFieldServices(boot)
     end
     return clock:hasPenalty() == true
   end
+  -- The source SetCallTrigger ringSoon hurry: a Day-Care trigger set
+  -- stages its durable flag above, and the transient line hurries here.
+  local function acceleratePhoneTrigger(triggerKey)
+    local calls = self.incomingCalls
+    if calls ~= nil then
+      calls:setTrigger(triggerKey, true)
+    end
+  end
   self.daycare = DaycareService.new({
     state = self.daycareState,
     hasPenalty = daycareHasPenalty,
@@ -1983,6 +1991,7 @@ function FieldRuntime:_composeFieldServices(boot)
       state = assert(self.pokegearState, "the Day Care needs the companion state"),
       eggTriggerKey = self:_pokegearTriggerKey(5),
       eggHatchedTriggerKey = self:_pokegearTriggerKey(0),
+      accelerate = acceleratePhoneTrigger,
     },
     events = {
       state = assert(self.eventState, "the Day Care needs the field event state"),
@@ -5185,6 +5194,14 @@ function FieldRuntime:acceptCommittedBattleStatus(launch, battle, status)
     -- settled battle publishes one observable receipt.
     launch.rewards = receipt.rewards
     self.battleCoordinator:adoptCommittedPlayerMoney(launch, receipt)
+  end
+  -- A battle that queued a Mom gift hurries its call exactly like the
+  -- source ringSoon behind FieldSystem_DepositBattleMoneyToMomsSavings:
+  -- the durable flag already committed with the receipt, and only the
+  -- transient eligibility clock still needs the hurry.
+  local settledPokegear = receipt.pokegear
+  if type(settledPokegear) == "table" and settledPokegear.triggered == true and self.incomingCalls ~= nil then
+    self.incomingCalls:setTrigger(self:_pokegearTriggerKey(12), true)
   end
   -- A committed roaming battle publishes its lifecycle word in this same
   -- publication step: 0 while roaming, 1 caught and 2 defeated. A rejected or stale

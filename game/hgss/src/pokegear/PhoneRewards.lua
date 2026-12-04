@@ -241,8 +241,10 @@ function PhoneRewards.prepareBattle(opts, expectedRevision)
       }
       stagedMom.balance = stagedMom.balance - PhoneRewards.BERRY_COST
     end
+    -- The receipt reports whether a gift queued so the field can hurry the
+    -- gift call exactly like the source ringSoon behind the battle trigger.
     publishSavings(owner, expectedRevision, stagedMom, queued and PhoneRewards.MOM_GIFT_TRIGGER or nil)
-    return { transfer = transfer, playerMoney = playerMoney, momBalance = stagedMom.balance }
+    return { transfer = transfer, playerMoney = playerMoney, momBalance = stagedMom.balance, triggered = queued }
   end
   return {
     isCurrent = isCurrent,
@@ -250,6 +252,7 @@ function PhoneRewards.prepareBattle(opts, expectedRevision)
     transfer = transfer,
     playerMoney = playerMoney,
     momBalance = stagedMom.balance,
+    triggered = queued,
     outcomeId = opts.outcomeId,
   }
 end
@@ -384,9 +387,9 @@ function PhoneRewards.preparePurchases(expectedRevision, opts)
       stagedMom.balance = stagedMom.balance - PhoneRewards.BERRY_COST
     end
     publishSavings(owner, expectedRevision, stagedMom, queued and PhoneRewards.MOM_GIFT_TRIGGER or nil)
-    return { balance = stagedMom.balance, gifts = copyQueue(stagedMom.gifts) }
+    return { balance = stagedMom.balance, gifts = copyQueue(stagedMom.gifts), triggered = queued }
   end
-  return { isCurrent = isCurrent, publish = publish }
+  return { isCurrent = isCurrent, publish = publish, triggered = queued }
 end
 
 -- Stages the queue-only half of the source gift delivery. The source script

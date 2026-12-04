@@ -2963,6 +2963,50 @@ function T.settled_roamer_battles_publish_one_lifecycle_word()
   Assert.equal(#writes, 0, "a stale or failed commit publishes no lifecycle word")
 end
 
+-- A committed battle whose savings queued a Mom gift accelerates the
+-- incoming-call clock behind the source slot-12 trigger, exactly like
+-- the retail ringSoon that rides FieldSystem_DepositBattleMoneyToMomsSavings.
+-- A giftless settlement never touches the phone line.
+function T.a_queued_mom_gift_accelerates_the_gift_call()
+  local active = {}
+  local raised = {}
+  local runtime = fakeRuntime({
+    incomingCalls = {
+      setTrigger = function(_, key, accelerate)
+        raised[#raised + 1] = { key = key, accelerate = accelerate }
+      end,
+    },
+    pokegearCatalog = {
+      callTriggers = {
+        { slot = 12, key = "gear.trigger.12", contact = "custom.mom" },
+      },
+    },
+  })
+  runtime.battleCoordinator = {
+    activeBattle = function()
+      return active
+    end,
+  }
+  local function settle(pokegear)
+    raised = {}
+    return runtime:acceptCommittedBattleStatus(nil, active, {
+      phase = "complete",
+      result = "win",
+      sourceResult = 1,
+      nativeOutcome = 1,
+      outcomeReceipt = { committed = true, rewards = {}, pokegear = pokegear },
+    })
+  end
+  settle({ transfer = 125, playerMoney = 375, momBalance = 125, triggered = true })
+  Assert.equal(#raised, 1, "a queued gift raises exactly one accelerated trigger")
+  Assert.equal(raised[1].key, "gear.trigger.12", "the raise names the source Mom gift trigger")
+  Assert.isTrue(raised[1].accelerate, "the raise hurries the call like the source ringSoon")
+  settle({ transfer = 1, playerMoney = 3, momBalance = 1, triggered = false })
+  Assert.equal(#raised, 0, "a giftless deposit never touches the phone line")
+  settle(nil)
+  Assert.equal(#raised, 0, "a battle without savings never touches the phone line")
+end
+
 -- The composed step path borrows the standing record: the gate passes the
 -- stored identity, hit points, and status into the prepared encounter with no
 -- re-selection draws beyond the source gate and the two tile rolls, and the

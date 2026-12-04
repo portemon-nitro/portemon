@@ -77,7 +77,11 @@ function PhoneTriggerSources.baobaMemoryLoss()
   missingDetector(11, "safari", "Baoba safari memory loss")
 end
 
--- The Mom gift purchase raises slot 12 (Mom 27).
+-- The Mom gift purchase raises slot 12 (Mom 27) in the battle settlement
+-- itself (PhoneRewards stages the durable flag and the field accept hurries
+-- the transient line), so there is no separate field detector to add. This
+-- stub only preserves the slot inventory shape for the still-missing raisers
+-- below; it must never run on the Mom path.
 function PhoneTriggerSources.momGift()
   missingDetector(12, "mom", "the Mom gift purchase")
 end

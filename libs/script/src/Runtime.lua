@@ -3244,11 +3244,26 @@ do
     state:registerCard(node.card)
     return Runtime.OUTCOME_CONTINUE
   end
+  -- The source ScrCmd_SetPhoneCallTrigger always sets its flag: its second
+  -- byte is the ring-manager ringSoon hurry, while clearing is the separate
+  -- unset row. A set with ringSoon hurries the transient incoming-call clock
+  -- through the phoneTriggerSoon service; a set without it only stages the
+  -- durable flag, and a clear never hurries.
   function GearEval.handlePokegearSetTrigger(node, run)
     requireForeground(run, "pokegear_set_trigger")
     local state = GearEval.gearState(run)
     assert(type(state.setTrigger) == "function", "trigger switches commit through the companion state")
-    state:setTrigger(GearEval.evalTrigger(node, run), node.active == true)
+    local key = GearEval.evalTrigger(node, run)
+    if node.active ~= true then
+      state:setTrigger(key, false)
+      return Runtime.OUTCOME_CONTINUE
+    end
+    state:setTrigger(key, true)
+    if node.ringSoon == true then
+      local hurry = requireService(run, "phoneTriggerSoon")
+      assert(type(hurry) == "function", "trigger hurries commit through the phone line")
+      hurry(key)
+    end
     return Runtime.OUTCOME_CONTINUE
   end
   function GearEval.handlePhoneResolveContact(node, run)
