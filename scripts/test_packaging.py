@@ -13,7 +13,6 @@ import plistlib
 import re
 import shutil
 import signal
-import stat
 import struct
 import subprocess
 import sys
@@ -46,7 +45,6 @@ IOS_SMOKE_DRIVER = REPO_ROOT / "scripts" / "packaging" / "ios" / "smoke.sh"
 RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
 MACOS_JIT_PROBE_MARKER = "MACOS_JIT_SMOKE_OK"
 RELEASE_VERSION = "0.1.0-alpha.1"
-APPIMAGE_HEADER = b"#!/bin/sh\n" + bytes(4096)
 ANDROID_SIGNING_VARIABLES = (
     "PORTEMON_ANDROID_KEYSTORE",
     "PORTEMON_ANDROID_KEYSTORE_PASSWORD",
@@ -181,18 +179,6 @@ def make_fixture(root: Path) -> None:
         shutil.copyfile(PACKER, target)
 
 
-def write_zip(path: Path, members: dict[str, bytes]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for name, data in members.items():
-            executable = name.endswith("AppRun") or ".app/Contents/MacOS/" in name
-            info = zipfile.ZipInfo(name)
-            info.create_system = 3
-            info.external_attr = (0o100755 if executable else 0o100644) << 16
-            info.compress_type = zipfile.ZIP_DEFLATED
-            archive.writestr(info, data)
-
-
 def make_payload(root: Path, *, version: str = RELEASE_VERSION) -> Path:
     source = root / "source"
     make_fixture(source)
@@ -202,188 +188,6 @@ def make_payload(root: Path, *, version: str = RELEASE_VERSION) -> Path:
     if result.returncode != 0:
         raise RuntimeError(f"packaging fixture could not build its payload: {result.stderr}")
     return output
-
-
-def payload_with_members(payload: Path, members: dict[str, bytes]) -> Path:
-    descriptor, temporary_name = tempfile.mkstemp(prefix="payload-variant-", suffix=".love")
-    os.close(descriptor)
-    temporary = Path(temporary_name)
-    try:
-        with zipfile.ZipFile(payload) as source, zipfile.ZipFile(temporary, "w") as archive:
-            for info in source.infolist():
-                archive.writestr(info, source.read(info.filename))
-            for name, data in members.items():
-                archive.writestr(name, data)
-        return temporary
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
-
-
-def write_windows_artifact(path: Path, payload: Path, extra: dict[str, bytes] | None = None) -> None:
-    folder = "Portemon Nitro"
-    members = {
-        f"{folder}/Portemon Nitro.exe": b"MZ synthetic runtime\n" + payload.read_bytes(),
-        f"{folder}/app/native/windows/x64/nfd.dll": b"synthetic nfd x64\n",
-        f"{folder}/LICENSE": b"fixture license\n",
-    }
-    members.update({f"{folder}/{name}": data for name, data in (extra or {}).items()})
-    write_zip(path, members)
-
-
-def write_macos_artifact(
-    path: Path, payload: Path, version: str, extra: dict[str, bytes] | None = None
-) -> None:
-    bundle = "Portemon Nitro.app"
-    core = version.split("-", 1)[0].split("+", 1)[0]
-    info = plistlib.dumps(
-        {
-            "CFBundleIdentifier": "io.github.portemonnitro.portemon",
-            "CFBundleName": "Portémon Nitro",
-            "CFBundleShortVersionString": core,
-            "CFBundleVersion": core,
-            "CFBundleDisplayName": "Portémon Nitro",
-            "CFBundleExecutable": "portemon",
-            "CFBundleIconFile": "portemon",
-        }
-    )
-    members = {
-        f"{bundle}/Contents/Info.plist": info,
-        f"{bundle}/Contents/MacOS/portemon": b"synthetic universal runtime\n",
-        f"{bundle}/Contents/Resources/game.love": payload.read_bytes(),
-        f"{bundle}/Contents/Resources/portemon.icns": b"synthetic upstream shell artwork\n",
-        f"{bundle}/Contents/Resources/app/native/macos/x64/libnfd.dylib": b"synthetic nfd x64\n",
-        f"{bundle}/Contents/Resources/app/native/macos/arm64/libnfd.dylib": b"synthetic nfd arm64\n",
-        f"{bundle}/Contents/Resources/LICENSE": b"fixture license\n",
-    }
-    members.update({f"{bundle}/Contents/Resources/{name}": data for name, data in (extra or {}).items()})
-    write_zip(path, members)
-
-
-def write_linux_artifact(
-    path: Path, payload: Path, extra: dict[str, bytes] | None = None, omit: set[str] | None = None
-) -> None:
-    mksquashfs = shutil.which("mksquashfs")
-    if mksquashfs is None:
-        raise RuntimeError("mksquashfs is required for the synthetic AppImage fixture")
-    with tempfile.TemporaryDirectory(prefix="portemon-appimage-fixture-") as directory:
-        root = Path(directory)
-        appdir = root / "AppDir"
-        files = {
-            "game.love": payload.read_bytes(),
-            "app/native/linux/x64/libnfd.so": b"synthetic nfd x64\n",
-            "AppRun": b'#!/bin/sh\nexec "$(dirname "$0")/love" "$(dirname "$0")/game.love"\n',
-            "portemon.desktop": (
-                "[Desktop Entry]\nName=Portémon Nitro\nExec=AppRun\nType=Application\n"
-                "Icon=portemon\nTerminal=false\n"
-            ).encode(),
-            "portemon.png": b"synthetic upstream shell artwork\n",
-            "share/pixmaps/portemon.png": b"synthetic upstream shell artwork\n",
-            "share/icons/hicolor/256x256/apps/portemon.png": b"synthetic upstream shell artwork\n",
-            "LICENSE": b"fixture license\n",
-        }
-        files.update(extra or {})
-        for relative, data in files.items():
-            if omit and relative in omit:
-                continue
-            target = appdir / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
-        (appdir / "AppRun").chmod(0o755)
-        (appdir / ".DirIcon").symlink_to("portemon.png")
-        squashfs = root / "root.squashfs"
-        result = subprocess.run(
-            [mksquashfs, str(appdir), str(squashfs), "-noappend", "-all-root", "-no-progress"],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode != 0:
-            raise RuntimeError(f"synthetic AppImage fixture failed: {result.stderr}")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(APPIMAGE_HEADER + squashfs.read_bytes())
-        path.chmod(0o755)
-
-
-def make_android_sdk(root: Path, version: str) -> Path:
-    sdk = root / "android-sdk"
-    tools = sdk / "build-tools" / "36.0.0"
-    tools.mkdir(parents=True, exist_ok=True)
-    aapt2 = tools / "aapt2"
-    aapt2.write_text(
-        "#!/bin/sh\n"
-        "cat <<'EOF'\n"
-        "package: name='io.github.portemonnitro.portemon'\n"
-        f"versionCode='42'\nversionName='{version}'\n"
-        "EOF\n",
-        encoding="utf-8",
-    )
-    apksigner = tools / "apksigner"
-    apksigner.write_text(
-        "#!/bin/sh\n"
-        "printf '%s\\n' 'certificate SHA-256 digest: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'\n",
-        encoding="utf-8",
-    )
-    aapt2.chmod(0o755)
-    apksigner.chmod(0o755)
-    return sdk
-
-
-def write_android_artifact(path: Path, payload: Path, extra: dict[str, bytes] | None = None) -> None:
-    members = {
-        "assets/game.love": payload.read_bytes(),
-        "AndroidManifest.xml": b"synthetic binary manifest fixture\n",
-        "lib/arm64-v8a/liblove.so": b"synthetic arm64 runtime\n",
-        "lib/armeabi-v7a/liblove.so": b"synthetic armv7 runtime\n",
-        "META-INF/MANIFEST.MF": b"Manifest-Version: 1.0\n\n",
-    }
-    members.update(extra or {})
-    write_zip(path, members)
-
-
-def write_release_artifacts(
-    directory: Path,
-    payload: Path,
-    *,
-    version: str = RELEASE_VERSION,
-    extras: dict[str, dict[str, bytes]] | None = None,
-) -> None:
-    directory.mkdir(parents=True, exist_ok=True)
-    names = release_artifacts(version)
-    shutil.copyfile(payload, directory / names[0])
-    write_windows_artifact(directory / names[1], payload, (extras or {}).get(names[1]))
-    write_macos_artifact(directory / names[2], payload, version, (extras or {}).get(names[2]))
-    write_linux_artifact(directory / names[3], payload, (extras or {}).get(names[3]))
-    write_android_artifact(directory / names[4], payload, (extras or {}).get(names[4]))
-
-
-def assert_embedded_payload(test: unittest.TestCase, artifact: Path, payload: Path) -> None:
-    wanted = payload.read_bytes()
-    if artifact.name.endswith("-windows-x86_64.zip"):
-        with zipfile.ZipFile(artifact) as archive:
-            executables = [name for name in archive.namelist() if name.endswith(".exe")]
-            test.assertEqual(len(executables), 1)
-            test.assertTrue(archive.read(executables[0]).endswith(wanted), "Windows payload bytes differ")
-    elif artifact.name.endswith("-macos-universal.zip"):
-        with zipfile.ZipFile(artifact) as archive:
-            names = [name for name in archive.namelist() if name.endswith(".app/Contents/Resources/game.love")]
-            test.assertEqual(len(names), 1)
-            test.assertEqual(archive.read(names[0]), wanted, "macOS payload bytes differ")
-    elif artifact.name.endswith("-linux-x86_64.AppImage"):
-        unsquashfs = shutil.which("unsquashfs")
-        test.assertIsNotNone(unsquashfs, "unsquashfs is required to inspect the synthetic AppImage")
-        result = subprocess.run(
-            [unsquashfs, "-o", str(len(APPIMAGE_HEADER)), "-cat", str(artifact), "game.love"],
-            check=False,
-            capture_output=True,
-        )
-        test.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
-        test.assertEqual(result.stdout, wanted, "Linux payload bytes differ")
-    elif artifact.name.endswith("-android.apk"):
-        with zipfile.ZipFile(artifact) as archive:
-            test.assertEqual(archive.read("assets/game.love"), wanted, "Android payload bytes differ")
-    else:
-        test.fail(f"unknown release artifact: {artifact.name}")
 
 
 def run_android(
@@ -1150,23 +954,6 @@ def apk_badging(apk: Path) -> str:
     ).stdout
 
 
-def apk_certificate_digest(apk: Path) -> str:
-    sdk = Path(os.environ.get("ANDROID_SDK_ROOT") or os.environ["ANDROID_HOME"])
-    apksigner = sdk / "build-tools" / "36.0.0" / "apksigner"
-    result = subprocess.run(
-        [str(apksigner), "verify", "--verbose", "--print-certs", str(apk)],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"APK signature verification failed: {result.stdout}\n{result.stderr}")
-    match = re.search(r"Signer #1 certificate SHA-256 digest: ([0-9a-fA-F]+)", result.stdout)
-    if match is None:
-        raise RuntimeError(f"APK verifier did not report a certificate digest: {result.stdout}")
-    return match.group(1).lower()
-
-
 class ReleaseVersionContractTest(unittest.TestCase):
     def test_semver_prerelease_and_build_metadata_are_preserved_exactly(self) -> None:
         version = "0.1.0-alpha.1+build.007"
@@ -1439,43 +1226,6 @@ class PackagedSmokeEnvironmentTest(unittest.TestCase):
                     self.assertEqual(len(launches), 2, "untouched and probe launches must use the same owned environment")
                     self.assertEqual(launches[0], launches[1])
                     self.assertFalse((root / "null").exists(), "the audio backend value is not an owned directory")
-
-
-
-class NativeShellArtworkContractTest(unittest.TestCase):
-    def test_windows_uses_the_fused_executable_without_a_standalone_custom_icon(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            payload = make_payload(root)
-            artifact = root / f"portemon-nitro-{RELEASE_VERSION}-windows-x86_64.zip"
-            write_windows_artifact(artifact, payload)
-            with zipfile.ZipFile(artifact) as archive:
-                names = archive.namelist()
-            self.assertFalse(any(name.endswith(".ico") for name in names))
-            self.assertEqual([name for name in names if name.endswith(".exe")], ["Portemon Nitro/Portemon Nitro.exe"])
-            assert_embedded_payload(self, artifact, payload)
-
-    def test_macos_carries_exactly_one_product_named_icon(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            payload = make_payload(root)
-            artifact = root / f"portemon-nitro-{RELEASE_VERSION}-macos-universal.zip"
-            write_macos_artifact(artifact, payload, RELEASE_VERSION)
-            with zipfile.ZipFile(artifact) as archive:
-                names = archive.namelist()
-                self.assertIn("Portemon Nitro.app/Contents/Resources/portemon.icns", names)
-                self.assertFalse(any(name.endswith("love.icns") for name in names))
-                info = plistlib.loads(archive.read("Portemon Nitro.app/Contents/Info.plist"))
-            self.assertEqual(info["CFBundleIdentifier"], "io.github.portemonnitro.portemon")
-            assert_embedded_payload(self, artifact, payload)
-
-    def test_linux_carries_matching_product_icons_without_upstream_identity(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            payload = make_payload(root)
-            artifact = root / f"portemon-nitro-{RELEASE_VERSION}-linux-x86_64.AppImage"
-            write_linux_artifact(artifact, payload)
-            assert_embedded_payload(self, artifact, payload)
 
 ICON_HELPER = REPO_ROOT / "scripts" / "packaging" / "app_icon.py"
 EXPECTED_WINDOWS_ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)

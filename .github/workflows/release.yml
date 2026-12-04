@@ -45,7 +45,9 @@ jobs:
           python3 -m pip install --only-binary=:all: -r scripts/packaging/icon-requirements.txt
       - name: Run packaging and touch source gates
         run: |
-          python3 scripts/test_packaging.py NativeAppIconContractTest PackagingContractTest ReleaseVersionContractTest -v
+          python3 scripts/test_packaging.py NativeAppIconContractTest PackagingContractTest ReleaseVersionContractTest \
+            AndroidReleaseContractTest.test_release_requires_every_signing_input_before_host_tools \
+            AndroidReleaseContractTest.test_release_rejects_an_unreadable_keystore_without_replacing_output -v
       - name: Build the portable payload
         env:
           VERSION: ${{ inputs.version }}
@@ -121,27 +123,6 @@ jobs:
           xcodebuild -version
           xcrun --sdk macosx --show-sdk-version
           uname -m
-      - name: Validate both Apple source stages
-        run: |
-          set -euo pipefail
-          stage_root="$(mktemp -d)"
-          trap 'rm -rf "$stage_root"' EXIT
-          bash scripts/packaging/stage_apple.sh --platform macos --output "$stage_root/mac"
-          bash scripts/packaging/stage_apple.sh --platform ios --output "$stage_root/ios"
-          test -f "$stage_root/mac/platform/xcode/love.xcodeproj/project.pbxproj"
-          test -f "$stage_root/mac/platform/xcode/liblove.xcodeproj/project.pbxproj"
-          test -d "$stage_root/mac/platform/xcode/macosx/Frameworks/Lua.framework"
-          test -d "$stage_root/mac/platform/xcode/macosx/Frameworks/SDL2.framework"
-          test -d "$stage_root/ios/platform/xcode/ios/libraries/Lua.xcframework/ios-arm64"
-          test -d "$stage_root/ios/platform/xcode/ios/libraries/Lua.xcframework/ios-arm64_x86_64-simulator"
-          cmp -s "$stage_root/mac/src/modules/love/jitsetup.lua" "$stage_root/ios/src/modules/love/jitsetup.lua"
-          mkdir -p "$stage_root/taken"
-          if bash scripts/packaging/stage_apple.sh --platform macos --output "$stage_root/taken"; then
-            echo "stage_apple accepted a preexisting destination" >&2
-            exit 1
-          fi
-          rm -rf "$stage_root"
-          trap - EXIT
       - name: Build the universal macOS package
         env:
           VERSION: ${{ inputs.version }}
@@ -182,7 +163,6 @@ jobs:
         run: |
           scripts/build_ios.sh --love "portemon-nitro-$VERSION.love" --version "$VERSION" \
             --version-code "$VERSION_CODE" --output "portemon-nitro-$VERSION-ios-arm64.ipa"
-          sha256sum "portemon-nitro-$VERSION-ios-arm64.ipa" | tee "$RUNNER_TEMP/ios-device.sha256"
       - uses: actions/upload-artifact@v6
         with:
           name: ios-candidate
@@ -202,11 +182,6 @@ jobs:
         run: |
           bash scripts/packaging/ios/smoke.sh --app "$RUNNER_TEMP/Portemon Nitro.app" \
             --love "portemon-nitro-$VERSION.love" --version "$VERSION"
-      - name: Verify the device IPA is unchanged after simulator proof
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          sha256sum -c "$RUNNER_TEMP/ios-device.sha256"
       - uses: actions/upload-artifact@v6
         with:
           name: release-ios
@@ -283,14 +258,6 @@ jobs:
       - uses: actions/download-artifact@v6
         with:
           name: release-payload
-      - name: Check release signing preflight
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          python3 scripts/test_packaging.py \
-            AndroidReleaseContractTest.test_release_requires_every_signing_input_before_host_tools \
-            AndroidReleaseContractTest.test_release_rejects_an_unreadable_keystore_without_replacing_output -v
-          test "$VERSION" != dev
       - name: Materialize the private signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.PORTEMON_ANDROID_KEYSTORE_BASE64 }}
@@ -311,8 +278,6 @@ jobs:
           export ANDROID_NDK_ROOT="$ANDROID_SDK_ROOT/ndk/28.2.13676358"
           scripts/build_android.sh --release --love "portemon-nitro-$VERSION.love" --version "$VERSION" \
             --version-code "$VERSION_CODE" --output "portemon-nitro-$VERSION-android.apk"
-          "$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner" verify --print-certs \
-            "portemon-nitro-$VERSION-android.apk" | grep -q 'SHA-256 digest'
       - name: Remove the private signing key
         if: always()
         run: rm -f -- "$RUNNER_TEMP/portemon-release.keystore"

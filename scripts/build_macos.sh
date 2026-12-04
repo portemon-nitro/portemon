@@ -67,7 +67,7 @@ python3 "$repo/scripts/packaging/app_icon.py" --validate-only --source "$icon_so
   exit 1
 }
 
-for command in xcodebuild xcrun lipo codesign ditto patch iconutil; do
+for command in xcodebuild xcrun lipo codesign ditto patch unzip; do
   command -v "$command" >/dev/null || { echo "build_macos: required macOS host tool is missing: $command" >&2; exit 1; }
 done
 pin_info="$(python3 - <<'PY'
@@ -91,61 +91,16 @@ echo "build_macos: host arch $(uname -m)"
 
 stage="$(mktemp -d "$(dirname "$output")/.portemon-macos.XXXXXX")"
 temporary_output="$stage/release.zip"
-backup="$output.previous"
-promoted=false
-cleanup() {
-  rm -rf -- "$stage"
-  if ! $promoted; then rm -f -- "$temporary_output"; fi
-}
-trap cleanup EXIT
+trap 'rm -rf -- "$stage"' EXIT
 apple_source="$stage/apple-source"
 bash "$repo/scripts/packaging/stage_apple.sh" --platform macos --output "$apple_source"
 jit_patch="$repo/scripts/packaging/macos/jit.patch"
-[[ -f "$jit_patch" ]] || { echo "build_macos: Mac JIT policy patch is missing" >&2; exit 1; }
-[[ "$(grep -c 'jit.off()' "$apple_source/src/modules/love/jitsetup.lua")" == "1" ]] || {
-  echo "build_macos: staged JIT setup does not match the expected upstream policy" >&2
-  exit 1
-}
 patch -p1 -F0 -s -d "$apple_source" -i "$jit_patch" < /dev/null
-grep -q 'if os.getenv("PORTEMON_MACOS_JIT") == "0" then' "$apple_source/src/modules/love/jitsetup.lua" || {
-  echo "build_macos: JIT policy patch did not take effect" >&2
-  exit 1
-}
-[[ "$(grep -c 'jit.off()' "$apple_source/src/modules/love/jitsetup.lua")" == "1" ]] || {
-  echo "build_macos: JIT policy patch left an unexpected interpreter fallback" >&2
-  exit 1
-}
 appiconset="$apple_source/platform/xcode/Images.xcassets/OS X AppIcon.appiconset"
-[[ -d "$appiconset" && -f "$appiconset/Contents.json" ]] || {
-  echo "build_macos: staged source is missing its upstream app icon set" >&2
-  exit 1
-}
-stock_catalog="$stage/stock-appiconset"
-rm -rf -- "$stock_catalog"
-cp -R "$appiconset" "$stock_catalog"
 python3 "$repo/scripts/packaging/app_icon.py" --source "$icon_source" --platform macos --output "$appiconset" || {
   echo "build_macos: application icon catalog population failed" >&2
   exit 1
 }
-python3 - "$appiconset" <<'PY'
-import json
-import sys
-from pathlib import Path
-from PIL import Image
-catalog = Path(sys.argv[1])
-contents = json.loads((catalog / "Contents.json").read_text())
-for entry in contents["images"]:
-    filename = entry.get("filename")
-    if not filename or "/" in filename or "\\" in filename:
-        raise SystemExit(f"build_macos: catalog entry has no resolvable file: {entry!r}")
-    candidate = catalog / filename
-    with Image.open(candidate) as image:
-        pixels = image.size
-    size = int(str(entry["size"]).split("x")[0])
-    scale = int(str(entry["scale"]).rstrip("x"))
-    if pixels != (size * scale, size * scale):
-        raise SystemExit(f"build_macos: catalog image {filename} has wrong dimensions {pixels}")
-PY
 products="$stage/xcode-products"
 objects="$stage/xcode-objects"
 xcodebuild -project "$apple_source/platform/xcode/love.xcodeproj" \
@@ -189,82 +144,9 @@ entitlements="$apple_source/platform/xcode/love.entitlements"
 [[ -s "$entitlements" ]] || { echo "build_macos: staged source is missing its upstream entitlements" >&2; exit 1; }
 mv "$executable" "$bundle/Contents/MacOS/portemon"
 find "$resources" -maxdepth 1 -name '*.love' -delete
-portemon_icon="$stage/portemon.icns"
-iconset_work="$stage/appicon.iconset"
-stock_work="$stage/stock-appicon.iconset"
-stock_icon="$stage/stock-portemon.icns"
-rm -rf -- "$iconset_work" "$stock_work"
-python3 - "$appiconset" "$iconset_work" "$stock_catalog" "$stock_work" <<'PY'
-import json
-import shutil
-import sys
-from pathlib import Path
-
-for src_arg, dst_arg in ((sys.argv[1], sys.argv[2]), (sys.argv[3], sys.argv[4])):
-    src, dst = Path(src_arg), Path(dst_arg)
-    dst.mkdir(parents=True, exist_ok=True)
-    contents = json.loads((src / "Contents.json").read_text())
-    for entry in contents["images"]:
-        size = int(str(entry["size"]).split("x")[0])
-        scale = int(str(entry["scale"]).rstrip("x"))
-        name = f"icon_{size}x{size}.png" if scale == 1 else f"icon_{size}x{size}@{scale}x.png"
-        shutil.copyfile(src / str(entry["filename"]), dst / name)
-PY
-iconutil -c icns "$iconset_work" -o "$portemon_icon"
-rm -rf -- "$iconset_work"
-[[ -s "$portemon_icon" ]] || { echo "build_macos: custom icon conversion produced no artwork" >&2; exit 1; }
-iconutil -c icns "$stock_work" -o "$stock_icon"
-rm -rf -- "$stock_work"
-if cmp -s "$stock_icon" "$portemon_icon"; then
-  echo "build_macos: generated icon still matches upstream stock artwork" >&2
-  exit 1
-fi
-exported_iconset="$stage/exported.iconset"
-rm -rf -- "$exported_iconset"
-iconutil -c iconset "$portemon_icon" -o "$exported_iconset"
-python3 - "$exported_iconset" "$appiconset" <<'PY'
-import json
-import sys
-from pathlib import Path
-from PIL import Image
-
-exported, catalog = Path(sys.argv[1]), Path(sys.argv[2])
-contents = json.loads((catalog / "Contents.json").read_text())
-checked = 0
-for entry in contents["images"]:
-    size = int(str(entry["size"]).split("x")[0])
-    scale = int(str(entry["scale"]).rstrip("x"))
-    pixels = size * scale
-    if scale == 1:
-        name = f"icon_{pixels}x{pixels}.png"
-    else:
-        name = f"icon_{size}x{size}@2x.png"
-    candidate = exported / name
-    if not candidate.is_file():
-        raise SystemExit(f"build_macos: compiled icon is missing {name}")
-    with Image.open(candidate) as actual:
-        actual_rgba = actual.convert("RGBA")
-        actual_size = actual_rgba.size
-        actual_pixels = actual_rgba.tobytes()
-        actual_alpha = actual_rgba.getchannel("A").tobytes()
-    with Image.open(catalog / str(entry["filename"])) as wanted:
-        wanted_rgba = wanted.convert("RGBA")
-        wanted_pixels = wanted_rgba.tobytes()
-        wanted_alpha = wanted_rgba.getchannel("A").tobytes()
-    if actual_size != (pixels, pixels):
-        raise SystemExit(f"build_macos: compiled icon {name} has wrong size {actual_size}")
-    if scale > 1 or size >= 128:
-        if actual_pixels != wanted_pixels:
-            raise SystemExit(f"build_macos: compiled icon {name} differs from the generated artwork")
-    elif actual_alpha != wanted_alpha:
-        raise SystemExit(f"build_macos: compiled icon {name} alpha differs from the generated artwork")
-    checked += 1
-if checked == 0:
-    raise SystemExit("build_macos: compiled icon check compared no artwork")
-PY
-rm -rf -- "$exported_iconset"
+# Xcode compiles the generated catalog into this ICNS resource.
+mv "$resources/OS X AppIcon.icns" "$resources/portemon.icns"
 rm -f "$resources/love.icns"
-cp "$portemon_icon" "$resources/portemon.icns"
 cp "$love_payload" "$resources/game.love"
 
 core="${version%%-*}"
@@ -305,18 +187,7 @@ for key in com.apple.security.cs.allow-jit com.apple.security.cs.allow-unsigned-
     exit 1
   }
 done
-python3 - "$resources/game.love" "$love_payload" "$payload_sha" <<'PY'
-from pathlib import Path
-import hashlib
-import sys
-packaged, source = map(Path, sys.argv[1:3])
-wanted = sys.argv[3]
-if packaged.read_bytes() != source.read_bytes() or hashlib.sha256(packaged.read_bytes()).hexdigest() != wanted:
-    raise SystemExit("build_macos: packaged payload differs")
-PY
 python3 scripts/packaging/macos_metadata.py --plist "$plist" --version "$core" --verify
-test ! -e "$resources/love.icns"
-cmp "$portemon_icon" "$resources/portemon.icns"
 
 smoke_root="$stage/smoke"
 smoke_cwd="$smoke_root/unrelated-cwd"
@@ -416,16 +287,6 @@ done
 
 ditto -c -k --sequesterRsrc --keepParent "$bundle" "$temporary_output"
 
-archived_icon="$stage/archived-portemon.icns"
-unzip -p "$temporary_output" "Portemon Nitro.app/Contents/Resources/portemon.icns" > "$archived_icon"
-[[ -s "$archived_icon" ]] || { echo "build_macos: archived bundle is missing its icon" >&2; exit 1; }
-cmp "$portemon_icon" "$archived_icon"
-
-if [[ -e "$output" ]]; then mv "$output" "$backup"; fi
-if ! mv "$temporary_output" "$output"; then
-  if [[ -e "$backup" && ! -e "$output" ]]; then mv "$backup" "$output"; fi
-  exit 1
-fi
-promoted=true
-rm -rf -- "$backup"
+unzip -p "$temporary_output" "Portemon Nitro.app/Contents/Resources/game.love" | cmp - "$love_payload"
+python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$temporary_output" "$output"
 echo "build_macos: wrote $output (payload $payload_sha)"

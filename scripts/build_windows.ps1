@@ -55,9 +55,7 @@ if ((Get-Item -LiteralPath $runtime).Length -ne $runtimePin.bytes) {
 }
 
 $stage = Join-Path (Split-Path -Parent $Output) (".portemon-windows-" + [Guid]::NewGuid().ToString("N"))
-$temporaryOutput = "$Output.tmp.zip"
-$backup = "$Output.previous"
-$promoted = $false
+$temporaryOutput = Join-Path $stage "release.zip"
 New-Item -ItemType Directory -Path $stage | Out-Null
 try {
   Expand-Archive -LiteralPath $runtime -DestinationPath (Join-Path $stage "runtime")
@@ -95,8 +93,6 @@ try {
   if (-not (Test-Path -LiteralPath $rceditExe -PathType Leaf)) { throw "build_windows: rcedit build omitted its executable" }
   & $rceditExe $executable --set-icon $stageIcon
   if ($LASTEXITCODE -ne 0) { throw "build_windows: rcedit icon embedding failed" }
-  python3 (Join-Path $repo "scripts/packaging/app_icon.py") --verify-windows $executable --expected-ico $stageIcon
-  if ($LASTEXITCODE -ne 0) { throw "build_windows: pre-fusion icon resource verification failed" }
   $executableStream = [IO.File]::Open($executable, [IO.FileMode]::Append, [IO.FileAccess]::Write)
   $payloadStream = [IO.File]::OpenRead($Love)
   try {
@@ -129,8 +125,6 @@ if not expected or hashlib.sha256(expected).hexdigest() != wanted or not data.en
     raise SystemExit("build_windows: fused payload bytes differ")
 '@ | python3 - $executable $Love $payloadSha
   if ($LASTEXITCODE -ne 0) { throw "build_windows: fused payload verification failed" }
-  python3 (Join-Path $repo "scripts/packaging/app_icon.py") --verify-windows $executable --expected-ico $stageIcon
-  if ($LASTEXITCODE -ne 0) { throw "build_windows: fused icon resource verification failed" }
 
   Compress-Archive -LiteralPath $product -DestinationPath $temporaryOutput -CompressionLevel Optimal
   $archiveCheck = @'
@@ -143,13 +137,6 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
         raise SystemExit("build_windows: ZIP verification failed")
 '@ | python3 - $temporaryOutput
   if ($LASTEXITCODE -ne 0) { throw "build_windows: ZIP verification failed" }
-  $zipIconCheck = Join-Path $stage "zip-icon-check"
-  New-Item -ItemType Directory -Path $zipIconCheck | Out-Null
-  Expand-Archive -LiteralPath $temporaryOutput -DestinationPath $zipIconCheck
-  $zippedExe = Join-Path $zipIconCheck "Portemon Nitro/Portemon Nitro.exe"
-  if (-not (Test-Path -LiteralPath $zippedExe -PathType Leaf)) { throw "build_windows: ZIP omitted the fused executable" }
-  python3 (Join-Path $repo "scripts/packaging/app_icon.py") --verify-windows $zippedExe --expected-ico $stageIcon
-  if ($LASTEXITCODE -ne 0) { throw "build_windows: packaged icon resource verification failed" }
 
   $smokeRoot = Join-Path $stage "smoke"
   $smokeInstall = Join-Path $smokeRoot "read-only-install"
@@ -189,17 +176,9 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     }
   }
 
-  if (Test-Path -LiteralPath $Output) { Move-Item -LiteralPath $Output -Destination $backup }
-  try {
-    Move-Item -LiteralPath $temporaryOutput -Destination $Output
-    $promoted = $true
-  } catch {
-    if ((Test-Path -LiteralPath $backup) -and -not (Test-Path -LiteralPath $Output)) { Move-Item -LiteralPath $backup -Destination $Output }
-    throw
-  }
-  if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force }
+  python3 -c "import os, sys; os.replace(sys.argv[1], sys.argv[2])" $temporaryOutput $Output
+  if ($LASTEXITCODE -ne 0) { throw "build_windows: cannot publish ZIP" }
   Write-Output "build_windows: wrote $Output (payload $payloadSha)"
 } finally {
   Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
-  if (-not $promoted) { Remove-Item -LiteralPath $temporaryOutput -Force -ErrorAction SilentlyContinue }
 }

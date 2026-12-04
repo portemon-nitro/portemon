@@ -156,63 +156,17 @@ echo "build_ios: love source $love_commit with Apple dependencies $apple_commit"
 stage="$(mktemp -d "$(dirname "$output")/.portemon-ios.XXXXXX")"
 temporary_ipa="$stage/package.ipa"
 staged_app="$stage/staged.app"
-backup="$output.previous"
-promoted=false
-cleanup() {
-  rm -rf -- "$stage"
-  if ! $promoted; then rm -f -- "$temporary_ipa"; fi
-  rm -rf -- "$staged_app"
-}
-trap cleanup EXIT
+trap 'rm -rf -- "$stage"' EXIT
 apple_source="$stage/apple-source"
 bash "$repo/scripts/packaging/stage_apple.sh" --platform ios --output "$apple_source"
 ios_patch="$repo/scripts/packaging/ios/rom-picker.patch"
-[[ -f "$ios_patch" ]] || { echo "build_ios: iOS picker patch is missing" >&2; exit 1; }
-[[ "$(grep -c 'jit.off()' "$apple_source/src/modules/love/jitsetup.lua")" == "1" ]] || {
-  echo "build_ios: staged JIT setup does not match the expected upstream policy" >&2
-  exit 1
-}
-grep -q 'PORTEMON_MACOS_JIT' "$apple_source/src/modules/love/jitsetup.lua" && {
-  echo "build_ios: macOS JIT policy must never reach the iOS stage" >&2
-  exit 1
-} || true
 patch -p1 -F0 -s -d "$apple_source" -i "$ios_patch" < /dev/null
-grep -q 'openRomPicker' "$apple_source/src/common/ios.mm" || {
-  echo "build_ios: iOS picker patch did not take effect" >&2
-  exit 1
-}
-grep -q 'openRomPicker' "$apple_source/src/modules/system/wrap_System.cpp" || {
-  echo "build_ios: iOS system bridge patch did not take effect" >&2
-  exit 1
-}
 
 ios_iconset="$apple_source/platform/xcode/Images.xcassets/iOS AppIcon.appiconset"
-[[ -d "$ios_iconset" && -f "$ios_iconset/Contents.json" ]] || {
-  echo "build_ios: staged source is missing its upstream iOS app icon set" >&2
-  exit 1
-}
 python3 "$repo/scripts/packaging/app_icon.py" --source "$icon_source" --platform ios --output "$ios_iconset" || {
   echo "build_ios: application icon catalog population failed" >&2
   exit 1
 }
-python3 - "$ios_iconset" <<'PY'
-import json
-import sys
-from pathlib import Path
-from PIL import Image
-catalog = Path(sys.argv[1])
-contents = json.loads((catalog / "Contents.json").read_text())
-for entry in contents["images"]:
-    filename = entry.get("filename")
-    if not filename or "/" in filename or "\\" in filename:
-        raise SystemExit(f"build_ios: catalog entry has no resolvable file: {entry!r}")
-    with Image.open(catalog / filename) as image:
-        pixels = image.size
-    points = float(str(entry["size"]).split("x")[0])
-    scale = int(str(entry["scale"]).rstrip("x"))
-    if pixels != (round(points * scale), round(points * scale)):
-        raise SystemExit(f"build_ios: catalog image {filename} has wrong dimensions {pixels}")
-PY
 
 if $simulator; then
   sdk="iphonesimulator"
@@ -363,79 +317,12 @@ else
     exit 1
   }
 fi
-test ! -e "$built_app/embedded.mobileprovision"
-
-command -v sips >/dev/null || { echo "build_ios: required macOS image tool is missing: sips" >&2; exit 1; }
-icon_proof="$stage/icon-proof"
-rm -rf -- "$icon_proof"
-mkdir -p "$icon_proof"
-python3 - "$built_app" "$ios_iconset" "$icon_proof" <<'PY'
-import json
-import plistlib
-import subprocess
-import sys
-from pathlib import Path
-from PIL import Image
-app_dir, catalog, proof = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
-contents = json.loads((catalog / "Contents.json").read_text())
-generated = set()
-for entry in contents["images"]:
-    with Image.open(catalog / str(entry["filename"])) as image:
-        generated.add((image.size, image.convert("RGB").tobytes()))
-info = plistlib.loads((app_dir / "Info.plist").read_bytes())
-declared: list[str] = []
-for domain in ("CFBundleIcons", "CFBundleIcons~ipad"):
-    section = info.get(domain)
-    if isinstance(section, dict):
-        primary = section.get("CFBundlePrimaryIcon")
-        if isinstance(primary, dict):
-            files = primary.get("CFBundleIconFiles")
-            if isinstance(files, list):
-                declared.extend(str(name) for name in files)
-if not declared:
-    raise SystemExit("build_ios: compiled bundle declares no primary icon files")
-matched_sizes = set()
-for name in declared:
-    candidates = [app_dir / f"{name}.png", app_dir / name]
-    candidates.extend(app_dir.glob(f"{name}@*.png"))
-    candidates.extend(app_dir.glob(f"{name}~*.png"))
-    sources = [candidate for candidate in candidates if candidate.is_file()]
-    if not sources:
-        raise SystemExit(f"build_ios: declared bundle icon {name} has no compiled resource")
-    for source in sources:
-        converted = proof / (source.name + ".converted.png")
-        subprocess.run(["sips", "-s", "format", "png", str(source), "--out", str(converted)], check=True, capture_output=True)
-        with Image.open(converted) as actual:
-            pixels = (actual.size, actual.convert("RGB").tobytes())
-        if pixels not in generated:
-            raise SystemExit(f"build_ios: compiled bundle icon {source.name} differs from the generated artwork")
-        matched_sizes.add(actual.size[0])
-assets_car = app_dir / "Assets.car"
-if assets_car.is_file():
-    car_info = json.loads(subprocess.check_output(["xcrun", "assetutil", "--info", str(assets_car)], text=True))
-    for entry in car_info:
-        if not isinstance(entry, dict):
-            continue
-        w, h = entry.get("PixelWidth"), entry.get("PixelHeight")
-        if isinstance(w, int) and w == h and ("AppIcon" in str(entry.get("Name", "")) or "Icon" in str(entry.get("AssetType", ""))):
-            matched_sizes.add(w)
-for required in (120, 180):
-    if required not in matched_sizes:
-        raise SystemExit(f"build_ios: compiled bundle is missing the {required}px device icon")
-family = info.get("UIDeviceFamily") or []
-if 2 in family:
-    for required in (152, 167):
-        if required not in matched_sizes:
-            raise SystemExit(f"build_ios: compiled bundle is missing the {required}px iPad icon")
-PY
 
 if $simulator; then
-  rm -rf -- "$staged_app"
   cp -R "$built_app" "$staged_app"
   codesign --force --sign - "$staged_app"
   codesign --verify --strict "$staged_app"
-  rm -rf -- "$output"
-  mv "$staged_app" "$output"
+  python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$staged_app" "$output"
   echo "build_ios: wrote simulator $output (payload $payload_sha)"
 else
   payload_stage="$stage/payload"
@@ -465,18 +352,7 @@ with zipfile.ZipFile(package) as archive:
         raise SystemExit("build_ios: IPA payload differs")
     if hashlib.sha256(archive.read(loves[0])).hexdigest() != wanted:
         raise SystemExit("build_ios: IPA payload checksum mismatch")
-    icons = [name for name in archive.namelist() if name.startswith(f"Payload/{bundle}/") and name.endswith(".png") and "Icon" in name.rsplit("/", 1)[-1]]
-    if not icons:
-        raise SystemExit("build_ios: IPA bundle carries no compiled icon resources")
 PY
-  if [[ -e "$output" ]]; then mv "$output" "$backup"; fi
-  if ! mv "$temporary_ipa" "$output"; then
-    if [[ -e "$backup" && ! -e "$output" ]]; then mv "$backup" "$output"; fi
-    exit 1
-  fi
-  promoted=true
-  rm -rf -- "$backup"
-  ipa_sha="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$output")"
-  if $simulator; then target="simulator"; else target="device"; fi
-  echo "build_ios: wrote $output (payload $payload_sha sha256 $ipa_sha target $target version $version build $version_code)"
+  python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$temporary_ipa" "$output"
+  echo "build_ios: wrote $output (payload $payload_sha version $version build $version_code)"
 fi

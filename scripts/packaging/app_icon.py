@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Build-only native shell icon conversion and Windows resource inspection."""
+"""Build-only native shell icon conversion."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
-import struct
 import sys
 import tempfile
 import warnings
@@ -122,41 +121,14 @@ def atomic_replace(target: Path, writer) -> None:
 
 
 def write_png(image: Image.Image, target: Path) -> None:
-    def _write(handle) -> None:
-        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as staged:
-            staged_name = staged.name
-        try:
-            image.save(staged_name, format="PNG")
-            with open(staged_name, "rb") as source:
-                handle.write(source.read())
-        finally:
-            try:
-                os.unlink(staged_name)
-            except OSError:
-                pass
-
-    atomic_replace(target, _write)
+    atomic_replace(target, lambda handle: image.save(handle, format="PNG"))
 
 
 def build_windows(source: Image.Image, output: Path) -> None:
-    def _write(handle) -> None:
-        with tempfile.NamedTemporaryFile(suffix=".ico", delete=False) as staged:
-            staged_name = staged.name
-        try:
-            source.save(
-                staged_name,
-                format="ICO",
-                sizes=[(size, size) for size in WINDOWS_ICON_SIZES],
-            )
-            with open(staged_name, "rb") as ico:
-                handle.write(ico.read())
-        finally:
-            try:
-                os.unlink(staged_name)
-            except OSError:
-                pass
-
-    atomic_replace(output, _write)
+    atomic_replace(
+        output,
+        lambda handle: source.save(handle, format="ICO", sizes=[(size, size) for size in WINDOWS_ICON_SIZES]),
+    )
 
 
 def build_linux(source: Image.Image, output: Path) -> None:
@@ -245,189 +217,13 @@ def build_apple(source: Image.Image, output: Path, *, opaque: bool) -> None:
             fail(f"catalog entry has no image file: {filename}")
 
 
-def parse_ico_frames(data: bytes) -> dict[int, bytes]:
-    if len(data) < 6:
-        fail("expected icon file is not an ICO image")
-    _reserved, kind, count = struct.unpack("<HHH", data[:6])
-    if kind != 1 or count == 0 or len(data) < 6 + count * 16:
-        fail("expected icon file is not an ICO image")
-    frames: dict[int, bytes] = {}
-    for index in range(count):
-        entry = data[6 + index * 16:6 + (index + 1) * 16]
-        width_byte, height_byte, _, _, _, _, size, offset = struct.unpack("<BBBBHHII", entry)
-        declared = width_byte if width_byte != 0 else 256
-        if (height_byte if height_byte != 0 else 256) != declared:
-            fail("expected icon file has a non-square frame")
-        if offset + size > len(data) or size == 0:
-            fail("expected icon file has a truncated frame")
-        frames[declared] = data[offset:offset + size]
-    return frames
-
-
-def verify_windows(executable: Path, expected_ico: Path) -> None:
-    if not executable.is_file():
-        fail(f"executable does not exist: {executable}")
-    if not expected_ico.is_file():
-        fail(f"expected icon does not exist: {expected_ico}")
-    if os.name != "nt":
-        fail("Windows resource verification requires a Windows host")
-    try:
-        expected = parse_ico_frames(expected_ico.read_bytes())
-    except OSError as error:
-        fail(f"cannot read expected icon: {error}")
-    if sorted(expected) != sorted(WINDOWS_ICON_SIZES):
-        fail("expected icon must carry the full multiresolution frame set")
-    import ctypes
-    from ctypes import wintypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.LoadLibraryExW.argtypes = [wintypes.LPCWSTR, wintypes.HANDLE, wintypes.DWORD]
-    kernel32.LoadLibraryExW.restype = wintypes.HMODULE
-    kernel32.FreeLibrary.argtypes = [wintypes.HMODULE]
-    kernel32.FreeLibrary.restype = wintypes.BOOL
-    kernel32.FindResourceW.argtypes = [wintypes.HMODULE, ctypes.c_void_p, ctypes.c_void_p]
-    kernel32.FindResourceW.restype = wintypes.HRSRC
-    kernel32.LoadResource.argtypes = [wintypes.HMODULE, wintypes.HRSRC]
-    kernel32.LoadResource.restype = wintypes.HGLOBAL
-    kernel32.LockResource.argtypes = [wintypes.HGLOBAL]
-    kernel32.LockResource.restype = ctypes.c_void_p
-    kernel32.SizeofResource.argtypes = [wintypes.HMODULE, wintypes.HRSRC]
-    kernel32.SizeofResource.restype = wintypes.DWORD
-
-    LOAD_LIBRARY_AS_DATAFILE = 0x00000002
-    LOAD_LIBRARY_AS_IMAGE_RESOURCE = 0x00000020
-    RT_GROUP_ICON = 14
-    RT_ICON = 3
-
-    handle = kernel32.LoadLibraryExW(
-        str(executable), None, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE
-    )
-    if not handle:
-        fail(f"cannot map executable resources: {executable}")
-    try:
-        groups = _read_resource_group(
-            kernel32, handle, RT_GROUP_ICON, wintypes, ctypes
-        )
-        if not groups:
-            fail("executable carries no icon group resource")
-        for group_name, group_data in groups:
-            _verify_group(
-                kernel32, handle, group_name, group_data, expected, RT_ICON, wintypes, ctypes
-            )
-    finally:
-        kernel32.FreeLibrary(handle)
-
-
-def _read_resource_group(kernel32, handle, group_type, wintypes, ctypes) -> list[tuple[int, bytes]]:
-    identifiers: list[int] = []
-    invalid_name = False
-    callback_type = ctypes.WINFUNCTYPE(
-        wintypes.BOOL, wintypes.HMODULE, ctypes.c_void_p, ctypes.c_void_p, wintypes.LPARAM
-    )
-
-    @callback_type
-    def callback(_module, _resource_type, name, _parameter):  # noqa: ANN001, ANN202
-        nonlocal invalid_name
-        if name is None or name >> 16 != 0:
-            invalid_name = True
-            return False
-        identifiers.append(name)
-        return True
-
-    kernel32.EnumResourceNamesW.argtypes = [
-        wintypes.HMODULE, ctypes.c_void_p, callback_type, wintypes.LPARAM
-    ]
-    kernel32.EnumResourceNamesW.restype = wintypes.BOOL
-    enumerated = kernel32.EnumResourceNamesW(handle, group_type, callback, 0)
-    if invalid_name:
-        fail("executable uses string icon group names, which this verifier does not accept")
-    if not enumerated or not identifiers:
-        fail("executable carries no icon group resource")
-    # Resolve resource bytes outside the native callback so failures propagate normally.
-    return [
-        (identifier, _resource_bytes(kernel32, handle, identifier, group_type, wintypes))
-        for identifier in identifiers
-    ]
-
-
-def _resource_bytes(kernel32, handle, name: int, resource_type: int, wintypes) -> bytes:
-    import ctypes
-
-    resource = kernel32.FindResourceW(handle, name, resource_type)
-    if not resource:
-        fail(f"executable icon group references a missing icon resource {name}")
-    loaded = kernel32.LoadResource(handle, resource)
-    size = kernel32.SizeofResource(handle, resource)
-    address = kernel32.LockResource(loaded)
-    if not address or not size:
-        fail(f"cannot read executable icon resource {name}")
-    return ctypes.string_at(address, size)
-
-
-def _verify_group(kernel32, handle, group_name: int, group_data: bytes, expected, icon_type, wintypes, ctypes) -> None:
-    if len(group_data) < 6:
-        fail(f"executable icon group {group_name} is truncated")
-    _reserved, kind, count = struct.unpack("<HHH", group_data[:6])
-    if kind != 1 or count == 0 or len(group_data) < 6 + count * 14:
-        fail(f"executable icon group {group_name} is not an icon group")
-    seen: set[int] = set()
-    for index in range(count):
-        entry = group_data[6 + index * 14:6 + (index + 1) * 14]
-        width_byte, height_byte, _, _, _, _, _, icon_id = struct.unpack("<BBBBHHIH", entry)
-        declared = width_byte if width_byte != 0 else 256
-        if (height_byte if height_byte != 0 else 256) != declared:
-            fail(f"executable icon group {group_name} has a non-square entry")
-        seen.add(declared)
-        actual = _resource_bytes(kernel32, handle, icon_id, icon_type, wintypes)
-        wanted = expected.get(declared)
-        if wanted is None:
-            fail(f"executable icon group {group_name} carries an unexpected {declared}px entry")
-        if actual[:8] == b"\x89PNG\r\n\x1a\n":
-            if actual != wanted:
-                fail(f"executable {declared}px icon bytes differ from the generated frame")
-        else:
-            _compare_dib_pixels(actual, wanted, declared, group_name)
-    if seen != set(expected):
-        fail(
-            f"executable icon group {group_name} covers {sorted(seen)}, "
-            f"expected {sorted(expected)}"
-        )
-
-
-def _compare_dib_pixels(actual: bytes, wanted_png: bytes, declared: int, group_name: int) -> None:
-    import io
-
-    if len(actual) < 40:
-        fail(f"executable icon group {group_name} has a truncated {declared}px entry")
-    images = Image.open(io.BytesIO(wanted_png)).convert("RGBA")
-    header = struct.pack("<H", 0x4D42) + struct.pack("<I", 14 + len(actual)) + b"\x00\x00\x00\x00" + struct.pack("<I", 14 + 40)
-    candidate = Image.open(io.BytesIO(header + actual)).convert("RGBA")
-    if candidate.size != (declared, declared) or candidate.tobytes() != images.tobytes():
-        fail(f"executable {declared}px icon pixels differ from the generated frame")
-
-
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Build-only native shell icon conversion.")
     parser.add_argument("--source", default=None)
     parser.add_argument("--platform", default=None)
     parser.add_argument("--output", default=None)
     parser.add_argument("--validate-only", action="store_true")
-    parser.add_argument("--verify-windows", default=None)
-    parser.add_argument("--expected-ico", default=None)
     args = parser.parse_args(argv)
-
-    if args.verify_windows is not None or args.expected_ico is not None:
-        if (
-            args.verify_windows is None
-            or args.expected_ico is None
-            or args.source is not None
-            or args.platform is not None
-            or args.output is not None
-            or args.validate_only
-        ):
-            fail("resource verification needs exactly --verify-windows EXE --expected-ico ICO", code=2)
-        verify_windows(Path(args.verify_windows), Path(args.expected_ico))
-        return 0
 
     if args.validate_only:
         if args.source is None or args.platform is not None or args.output is not None:

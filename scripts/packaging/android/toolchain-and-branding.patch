@@ -48,7 +48,8 @@
 +            if (project.hasProperty("portemon.android.release")) {
 +                signingConfig signingConfigs.release
 +            }
-             minifyEnabled true
+-            minifyEnabled true
++            minifyEnabled false
              proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
          }
 @@ -59,6 +77,11 @@
@@ -155,6 +156,14 @@
          externalNativeBuild {
              ndkBuild {
                  arguments "-j" + Runtime.runtime.availableProcessors()
+@@ -64,6 +64,6 @@
+     buildTypes {
+         release {
+-            minifyEnabled true
++            minifyEnabled false
+             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+         }
+         debug {
 --- a/love/proguard-rules.pro
 +++ b/love/proguard-rules.pro
 @@ -15,3 +15,5 @@
@@ -369,3 +378,15 @@
          SDL_zero(event);
          while (ASensorEventQueue_getEvents(sensor->hwdata->eventqueue, &event, 1) > 0) {
              SDL_PrivateSensorUpdate(sensor, 0, event.data, SDL_arraysize(event.data));
+--- a/love/src/jni/libmodplug-0.8.8.4/Android.mk
++++ b/love/src/jni/libmodplug-0.8.8.4/Android.mk
+@@ -5,7 +5,8 @@
+
+ LOCAL_MODULE    := libmodplug
+ LOCAL_CFLAGS    := -fexceptions -g -Dlinux -DHAVE_GCC_DESTRUCTOR=1 -DOPT_GENERIC -DREAL_IS_FLOAT
+-LOCAL_CPPFLAGS  := ${LOCAL_CFLAGS}
++# This version still uses register, which C++17 removed.
++LOCAL_CPPFLAGS  := ${LOCAL_CFLAGS} -std=c++14
+
+ LOCAL_C_INCLUDES := \
+   ${LOCAL_PATH} \

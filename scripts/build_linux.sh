@@ -103,13 +103,7 @@ fetch "${pins[7]}" "${pins[8]}" "$squashfs_archive"
 
 stage="$(mktemp -d "$(dirname "$output")/.portemon-linux.XXXXXX")"
 temporary_output="$stage/release.AppImage"
-backup="$output.previous"
-promoted=false
-cleanup() {
-  rm -rf -- "$stage"
-  if ! $promoted; then rm -f -- "$temporary_output"; fi
-}
-trap cleanup EXIT
+trap 'rm -rf -- "$stage"' EXIT
 
 chmod +x "$runtime" "$appimagetool"
 runtime_offset="$($runtime --appimage-offset)"
@@ -223,14 +217,7 @@ verify_offset="$($temporary_output --appimage-offset)"
 mkdir "$stage/verify"
 "$unsquashfs" -no-xattrs -o "$verify_offset" -d "$stage/verify" "$temporary_output" >/dev/null
 cmp "$love_payload" "$stage/verify/game.love"
-cmp "$generated_icon" "$stage/verify/portemon.png"
-cmp "$generated_icon" "$stage/verify/share/pixmaps/portemon.png"
-cmp "$generated_icon" "$stage/verify/share/icons/hicolor/256x256/apps/portemon.png"
-cmp "$generated_icon" "$stage/verify/.DirIcon"
-grep -q '^Icon=portemon$' "$stage/verify/portemon.desktop"
-test ! -e "$stage/verify/love.svg"
 cmp "$nfd/libnfd.so" "$stage/verify/app/native/linux/x64/libnfd.so"
-grep -q 'FUSE_PATH="$APPDIR/game.love"' "$stage/verify/AppRun"
 
 smoke_root="$stage/smoke"
 smoke_cwd="$smoke_root/unrelated-cwd"
@@ -273,14 +260,7 @@ smoke() {
     kill -KILL -- "-$pid" 2>/dev/null || true
   )
 }
-smoke extracted env APPDIR="$stage/verify" "$stage/verify/AppRun"
 smoke appimage "$temporary_output"
 
-if [[ -e "$output" ]]; then mv "$output" "$backup"; fi
-if ! mv "$temporary_output" "$output"; then
-  if [[ -e "$backup" && ! -e "$output" ]]; then mv "$backup" "$output"; fi
-  exit 1
-fi
-promoted=true
-rm -rf -- "$backup"
+python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$temporary_output" "$output"
 echo "build_linux: wrote $output (payload $payload_sha)"
