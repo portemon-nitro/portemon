@@ -3527,8 +3527,12 @@ end
 -- Composes the existing naming screen for a captured subject. The subject
 -- is the authoritative battle capture record the completion caller stages:
 -- without it the real controller cannot name a species and the child
--- fails its boundary instead of inventing one. Text starts from the empty
--- default; the sealed text reports through takeResult exactly once.
+-- fails its boundary instead of inventing one. Every staged subject fact
+-- (icon key, gender marker) rides into the controller untouched, exactly
+-- like the field nickname host: the shared chrome draws the drawable
+-- record, so dropping facts here crashes the capture draw after a
+-- successful chrome preparation. Text starts from the empty default; the
+-- sealed text reports through takeResult exactly once.
 ---@param intent table<string, unknown> validated naming intent under composition
 ---@param services table<string, unknown> borrowed battle services under composition
 ---@return table<string, unknown>? composed naming child
@@ -3550,10 +3554,11 @@ local function openNamingChild(intent, services)
   if effect == nil then
     effect = silentNamingEffect
   end
-  local namingSubject = { kind = "pokemon", species = subject.species }
-  if subject.form ~= nil then
-    namingSubject.form = subject.form
+  local namingSubject = {}
+  for key, value in pairs(subject) do
+    namingSubject[key] = value
   end
+  namingSubject.kind = "pokemon"
   local ok, controller = pcall(NamingScreenController.new, {
     kind = "pokemon",
     maxLength = 10,

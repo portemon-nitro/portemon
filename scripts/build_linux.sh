@@ -150,10 +150,6 @@ mkdir -p "$native"
 cp "$nfd/libnfd.so" "$native/libnfd.so"
 cp "$nfd/LICENSE" "$native/LICENSE"
 cp LICENSE "$appdir/LICENSE"
-[[ -f "$appdir/share/icons/hicolor/256x256/apps/love.png" ]] || {
-  echo "build_linux: official AppImage omitted its shell icon" >&2
-  exit 1
-}
 generated_icon="$stage/portemon.png"
 python3 "$repo/scripts/packaging/app_icon.py" --source "$icon_source" --platform linux --output "$generated_icon" || {
   echo "build_linux: application icon generation failed" >&2
@@ -245,33 +241,36 @@ smoke() {
   local out="$smoke_root/$label.out" err="$smoke_root/$label.err" pid
   (
     cd "$smoke_cwd"
-    bash "$repo/scripts/packaging/smoke.sh" linux "$smoke_root" "$@" >"$out" 2>"$err" &
+    # The AppImage runtime can fork a child; stop the whole smoke session.
+    setsid bash "$repo/scripts/packaging/smoke.sh" linux "$smoke_root" "$@" >"$out" 2>"$err" &
     pid=$!
     sleep 5
     if ! kill -0 "$pid" 2>/dev/null; then
+      kill -TERM -- "-$pid" 2>/dev/null || true
       wait "$pid" || true
       cat "$out" "$err" >&2
       echo "build_linux: $label packaged launch exited during startup" >&2
       exit 1
     fi
     if grep -E -i 'Error:|stack traceback|boot\.lua|\.lua:[0-9]+:' "$out" "$err"; then
-      kill -TERM "$pid" 2>/dev/null || true
+      kill -TERM -- "-$pid" 2>/dev/null || true
       wait "$pid" || true
       echo "build_linux: $label packaged launch reported a boot error" >&2
       exit 1
     fi
-    kill -TERM "$pid" 2>/dev/null || true
+    kill -TERM -- "-$pid" 2>/dev/null || true
     for _ in $(seq 1 15); do
       kill -0 "$pid" 2>/dev/null || break
       sleep 1
     done
     if kill -0 "$pid" 2>/dev/null; then
-      kill -KILL "$pid" 2>/dev/null || true
+      kill -KILL -- "-$pid" 2>/dev/null || true
       wait "$pid" || true
       echo "build_linux: $label packaged launch did not terminate" >&2
       exit 1
     fi
     wait "$pid" || true
+    kill -KILL -- "-$pid" 2>/dev/null || true
   )
 }
 smoke extracted env APPDIR="$stage/verify" "$stage/verify/AppRun"

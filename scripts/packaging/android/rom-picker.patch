@@ -71,7 +71,7 @@
  #include <unordered_map>
  
  #include <SDL.h>
-@@ -42,6 +43,68 @@
+@@ -42,6 +43,93 @@
  namespace android
  {
  
@@ -87,6 +87,31 @@
 +	}
 +}
 +
++// SDL returns local Activity references, including on its long-lived Lua thread.
++// Scope all JNI references to one bridge call, including exception paths.
++class RomPickerLocalFrame
++{
++public:
++	explicit RomPickerLocalFrame(JNIEnv *env) : env(env)
++	{
++		if (env == nullptr)
++			throw std::runtime_error("Android ROM picker has no JNI environment");
++		if (env->PushLocalFrame(32) < 0)
++		{
++			checkJni(env);
++			throw std::runtime_error("Android ROM picker could not allocate JNI references");
++		}
++	}
++
++	~RomPickerLocalFrame() { env->PopLocalFrame(nullptr); }
++
++	RomPickerLocalFrame(const RomPickerLocalFrame &) = delete;
++	RomPickerLocalFrame &operator=(const RomPickerLocalFrame &) = delete;
++
++private:
++	JNIEnv *env;
++};
++
 +std::string fromJavaString(JNIEnv *env, jstring value)
 +{
 +	if (value == nullptr)
@@ -95,9 +120,9 @@
 +	checkJni(env);
 +	jclass charsetClass = env->FindClass("java/nio/charset/StandardCharsets");
 +	checkJni(env);
-+	jmethodID utf8 = env->GetStaticMethodID(charsetClass, "UTF_8", "()Ljava/nio/charset/Charset;");
++	jfieldID utf8 = env->GetStaticFieldID(charsetClass, "UTF_8", "Ljava/nio/charset/Charset;");
 +	checkJni(env);
-+	jobject charset = env->CallStaticObjectMethod(charsetClass, utf8);
++	jobject charset = env->GetStaticObjectField(charsetClass, utf8);
 +	checkJni(env);
 +	jmethodID getBytes = env->GetMethodID(stringClass, "getBytes", "(Ljava/nio/charset/Charset;)[B");
 +	checkJni(env);
@@ -127,11 +152,11 @@
 +	return fromJavaString(env, value);
 +}
 +
-+jobject currentActivity(JNIEnv *env)
++jobject currentActivity()
 +{
-+	jobject activity = (jobject) SDL_AndroidGetActivity(); // Borrowed from SDL.
++	jobject activity = (jobject) SDL_AndroidGetActivity();
 +	if (activity == nullptr)
-+		throw std::runtimeError("Android ROM picker has no current Activity");
++		throw std::runtime_error("Android ROM picker has no current Activity");
 +	return activity;
 +}
 +
@@ -140,14 +165,15 @@
  void setImmersive(bool immersive_active)
  {
  	JNIEnv *env = (JNIEnv*) SDL_AndroidGetJNIEnv();
-@@ -150,6 +213,80 @@
+@@ -150,6 +238,74 @@
  	return path;
  }
  
 +bool openRomPicker(const char *saveDirectory, std::string &requestId, std::string &message)
 +{
 +	JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
-+	jobject activity = currentActivity(env);
++	RomPickerLocalFrame frame(env);
++	jobject activity = currentActivity();
 +	jclass clazz = env->GetObjectClass(activity);
 +	checkJni(env);
 +	jmethodID method = env->GetMethodID(clazz, "openRomPicker", "(Ljava/lang/String;)[Ljava/lang/String;");
@@ -173,16 +199,14 @@
 +	else
 +		throw std::runtime_error("Android ROM picker returned a malformed open result");
 +
-+	env->DeleteLocalRef(values);
-+	env->DeleteLocalRef(directory);
-+	env->DeleteLocalRef(clazz);
 +	return !requestId.empty();
 +}
 +
 +bool pollRomPicker(RomPickerResult &result)
 +{
 +	JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
-+	jobject activity = currentActivity(env);
++	RomPickerLocalFrame frame(env);
++	jobject activity = currentActivity();
 +	jclass clazz = env->GetObjectClass(activity);
 +	checkJni(env);
 +	jmethodID method = env->GetMethodID(clazz, "pollRomPicker", "()[Ljava/lang/String;");
@@ -190,10 +214,7 @@
 +	jobjectArray values = (jobjectArray) env->CallObjectMethod(activity, method);
 +	checkJni(env);
 +	if (values == nullptr)
-+	{
-+		env->DeleteLocalRef(clazz);
 +		return false;
-+	}
 +	if (env->GetArrayLength(values) != 5)
 +		throw std::runtime_error("Android ROM picker returned a malformed terminal result");
 +	result.requestId = arrayField(env, values, 0);
@@ -213,8 +234,6 @@
 +	if (!valid)
 +		throw std::runtime_error("Android ROM picker returned a malformed terminal result");
 +
-+	env->DeleteLocalRef(values);
-+	env->DeleteLocalRef(clazz);
 +	return true;
 +}
 +
@@ -223,19 +242,20 @@
  	JNIEnv *env = (JNIEnv*) SDL_AndroidGetJNIEnv();
 --- a/love/src/jni/love/src/modules/system/wrap_System.cpp
 +++ b/love/src/jni/love/src/modules/system/wrap_System.cpp
-@@ -22,6 +22,11 @@
+@@ -22,6 +22,12 @@
  #include "wrap_System.h"
  #include "sdl/System.h"
  
 +#ifdef LOVE_ANDROID
 +#include "common/android.h"
++#include "common/Exception.h"
 +#include "filesystem/physfs/Filesystem.h"
 +#endif
 +
  namespace love
  {
  namespace system
-@@ -101,6 +106,57 @@
+@@ -101,6 +107,59 @@
  	return 1;
  }
  
@@ -245,7 +265,9 @@
 +	auto filesystem = Module::getInstance<filesystem::Filesystem>(Module::M_FILESYSTEM);
 +	std::string requestId, message;
 +	luax_catchexcept(L, [&]() {
-+		love::android::openRomPicker(filesystem->getSaveDirectory().c_str(), requestId, message);
++		if (filesystem == nullptr)
++			throw love::Exception("Android ROM picker requires the filesystem module");
++		love::android::openRomPicker(filesystem->getSaveDirectory(), requestId, message);
 +	});
 +	if (requestId.empty())
 +	{
@@ -293,7 +315,7 @@
  static const luaL_Reg functions[] =
  {
  	{ "getOS", w_getOS },
-@@ -111,6 +167,10 @@
+@@ -111,6 +170,10 @@
  	{ "openURL", w_openURL },
  	{ "vibrate", w_vibrate },
  	{ "hasBackgroundMusic", w_hasBackgroundMusic },

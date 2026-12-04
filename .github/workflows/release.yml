@@ -233,12 +233,18 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config \
-            libdbus-1-dev liblzma-dev liblzo2-dev libzstd-dev zlib1g-dev desktop-file-utils
+            libdbus-1-dev liblzma-dev liblzo2-dev libzstd-dev zlib1g-dev desktop-file-utils \
+            xvfb xauth libgl1 libegl1 libgl1-mesa-dri libglx-mesa0 libfuse2
       - name: Build the Linux AppImage
         env:
           VERSION: ${{ inputs.version }}
+          SDL_VIDEODRIVER: x11
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          # CI need not have a usable /dev/fuse; still exercise the AppImage runtime.
+          APPIMAGE_EXTRACT_AND_RUN: '1'
         run: |
-          scripts/build_linux.sh --love "portemon-nitro-$VERSION.love" --version "$VERSION" \
+          xvfb-run -a -s '-screen 0 1280x720x24' \
+            scripts/build_linux.sh --love "portemon-nitro-$VERSION.love" --version "$VERSION" \
             --output "portemon-nitro-$VERSION-linux-x86_64.AppImage"
       - uses: actions/upload-artifact@v6
         with:
@@ -261,9 +267,11 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
       - name: Install locked Android tools
         run: |
-          yes | sdkmanager --licenses >/dev/null
           sdkmanager "ndk;28.2.13676358" "build-tools;36.0.0" "platforms;android-36"
       - name: Install 32-bit LuaJIT host prerequisites
         run: |
@@ -300,6 +308,7 @@ jobs:
           PORTEMON_ANDROID_KEY_ALIAS: ${{ secrets.PORTEMON_ANDROID_KEY_ALIAS }}
           PORTEMON_ANDROID_KEY_PASSWORD: ${{ secrets.PORTEMON_ANDROID_KEY_PASSWORD }}
         run: |
+          export ANDROID_NDK_ROOT="$ANDROID_SDK_ROOT/ndk/28.2.13676358"
           scripts/build_android.sh --release --love "portemon-nitro-$VERSION.love" --version "$VERSION" \
             --version-code "$VERSION_CODE" --output "portemon-nitro-$VERSION-android.apk"
           "$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner" verify --print-certs \

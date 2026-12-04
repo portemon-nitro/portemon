@@ -108,12 +108,15 @@ python3 "$repo/scripts/packaging/app_icon.py" --validate-only --source "$icon_so
   echo "build_android: application icon source validation failed" >&2
   exit 1
 }
-grep -qx 'Pkg.Revision = 28.2.13676358' "$ndk_root/source.properties" || {
-  echo "build_android: ANDROID_NDK_ROOT is not locked NDK r28c" >&2
+# Match the exact pinned revision, not incidental properties-file whitespace.
+grep -Eq '^[[:space:]]*Pkg\.Revision[[:space:]]*=[[:space:]]*28\.2\.13676358[[:space:]]*$' "$ndk_root/source.properties" || {
+  echo "build_android: ANDROID_NDK_ROOT is not locked NDK r28c: $ndk_root" >&2
+  grep -E '^[[:space:]]*Pkg\.Revision' "$ndk_root/source.properties" >&2 || true
   exit 1
 }
-grep -qx 'Pkg.Revision = 36.0.0' "$build_tools/source.properties" || {
-  echo "build_android: locked Build Tools 36.0.0 are required" >&2
+grep -Eq '^[[:space:]]*Pkg\.Revision[[:space:]]*=[[:space:]]*36\.0\.0[[:space:]]*$' "$build_tools/source.properties" || {
+  echo "build_android: locked Build Tools 36.0.0 are required: $build_tools" >&2
+  grep -E '^[[:space:]]*Pkg\.Revision' "$build_tools/source.properties" >&2 || true
   exit 1
 }
 
@@ -278,6 +281,9 @@ with zipfile.ZipFile(apk) as archive:
         raise SystemExit("build_android: native libraries must be stored uncompressed for alignment")
     with tempfile.TemporaryDirectory(dir=apk.parent) as directory:
         for name in native:
+            # Android's 16 KiB page-size requirement applies to 64-bit ABIs.
+            abi = PurePosixPath(name).parts[1]
+            minimum_alignment = 0x4000 if abi in {"arm64-v8a", "x86_64"} else 0x1000
             target = Path(directory) / Path(name).name
             target.write_bytes(archive.read(name))
             listing = subprocess.check_output([
@@ -286,8 +292,8 @@ with zipfile.ZipFile(apk) as archive:
             for line in listing.splitlines():
                 if line.lstrip().startswith("LOAD "):
                     match = re.search(r"0x[0-9a-fA-F]+$", line)
-                    if match is None or int(match.group(0), 16) < 0x4000:
-                        raise SystemExit(f"build_android: {name} has a LOAD segment below 16KB alignment")
+                    if match is None or int(match.group(0), 16) < minimum_alignment:
+                        raise SystemExit(f"build_android: {name} has a LOAD segment below {minimum_alignment // 1024}KB alignment")
 PY
 [[ -e "$build_tools/aapt2" ]] || { echo "build_android: locked Build Tools aapt2 is required" >&2; exit 1; }
 icon_badging="$("$build_tools/aapt2" dump badging "$apk")"

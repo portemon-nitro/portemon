@@ -319,31 +319,35 @@ def verify_windows(executable: Path, expected_ico: Path) -> None:
 
 
 def _read_resource_group(kernel32, handle, group_type, wintypes, ctypes) -> list[tuple[int, bytes]]:
-    found: list[tuple[int, bytes]] = []
+    identifiers: list[int] = []
+    invalid_name = False
+    callback_type = ctypes.WINFUNCTYPE(
+        wintypes.BOOL, wintypes.HMODULE, ctypes.c_void_p, ctypes.c_void_p, wintypes.LPARAM
+    )
 
-    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMODULE, ctypes.c_void_p, wintypes.LPARAM)
-    def callback(_module, name, _parameter):  # noqa: ANN001, ANN202
-        identifier = ctypes.cast(name, ctypes.c_void_p).value
-        if identifier is None or identifier >> 16 != 0:
-            fail("executable uses string icon group names, which this verifier does not accept")
-        resource = kernel32.FindResourceW(handle, identifier, group_type)
-        if not resource:
-            fail("cannot locate executable icon group resource")
-        loaded = kernel32.LoadResource(handle, resource)
-        size = kernel32.SizeofResource(handle, resource)
-        address = kernel32.LockResource(loaded)
-        if not address or not size:
-            fail("cannot read executable icon group resource")
-        found.append((identifier, ctypes.string_at(address, size)))
+    @callback_type
+    def callback(_module, _resource_type, name, _parameter):  # noqa: ANN001, ANN202
+        nonlocal invalid_name
+        if name is None or name >> 16 != 0:
+            invalid_name = True
+            return False
+        identifiers.append(name)
         return True
 
     kernel32.EnumResourceNamesW.argtypes = [
-        wintypes.HMODULE, ctypes.c_void_p, ctypes.c_void_p, wintypes.LPARAM
+        wintypes.HMODULE, ctypes.c_void_p, callback_type, wintypes.LPARAM
     ]
     kernel32.EnumResourceNamesW.restype = wintypes.BOOL
-    if not kernel32.EnumResourceNamesW(handle, group_type, callback, 0):
+    enumerated = kernel32.EnumResourceNamesW(handle, group_type, callback, 0)
+    if invalid_name:
+        fail("executable uses string icon group names, which this verifier does not accept")
+    if not enumerated or not identifiers:
         fail("executable carries no icon group resource")
-    return found
+    # Resolve resource bytes outside the native callback so failures propagate normally.
+    return [
+        (identifier, _resource_bytes(kernel32, handle, identifier, group_type, wintypes))
+        for identifier in identifiers
+    ]
 
 
 def _resource_bytes(kernel32, handle, name: int, resource_type: int, wintypes) -> bytes:

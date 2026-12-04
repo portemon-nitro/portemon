@@ -124,10 +124,9 @@ import hashlib
 import sys
 executable, payload, wanted = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 data = executable.read_bytes()
-if not data.endswith(payload.read_bytes()):
+expected = payload.read_bytes()
+if not expected or hashlib.sha256(expected).hexdigest() != wanted or not data.endswith(expected):
     raise SystemExit("build_windows: fused payload bytes differ")
-if hashlib.sha256(data[data.rfind(b"PK\x03\x04"):]).hexdigest() != wanted:
-    raise SystemExit("build_windows: fused payload digest differs")
 '@ | python3 - $executable $Love $payloadSha
   if ($LASTEXITCODE -ne 0) { throw "build_windows: fused payload verification failed" }
   python3 (Join-Path $repo "scripts/packaging/app_icon.py") --verify-windows $executable --expected-ico $stageIcon

@@ -3,7 +3,7 @@
 # packaged launcher, worker, interpreter/FFI, picker and controller evidence.
 set -euo pipefail
 
-repo="$(cd "$(dirname "$0")/../.." && pwd)"
+repo="$(cd "$(dirname "$0")/../../.." && pwd)"
 cd "$repo"
 sim_app=""
 love_payload=""
@@ -64,30 +64,33 @@ if loves[0].read_bytes() != payload.read_bytes():
     raise SystemExit("ios smoke: simulator payload differs from the release archive")
 PY
 
+# Prefer the runtime matching the active simulator SDK, or an older supported
+# runtime. Device types are scoped to that runtime, not chosen independently.
 runtimes_json="$(xcrun simctl list -j runtimes)"
-devices_json="$(xcrun simctl list -j devicetypes)"
-selected_runtime="$(python3 - "$runtimes_json" <<'PY'
+sdk_version="$(xcrun --sdk iphonesimulator --show-sdk-version)"
+selection="$(python3 - "$runtimes_json" "$sdk_version" <<'PY'
 import json
 import sys
+
+def version_tuple(version):
+    return tuple(int(part) for part in version.split("."))
+
+sdk = version_tuple(sys.argv[2])
 runtimes = json.loads(sys.argv[1]).get("runtimes", [])
-usable = [entry for entry in runtimes if entry.get("isAvailable", True) and "iOS" in str(entry.get("name", ""))]
-if not usable:
-    raise SystemExit("ios smoke: no available iOS simulator runtime (blocked capability)")
-usable.sort(key=lambda entry: str(entry.get("version", "")))
-print(usable[-1]["identifier"])
+usable = [entry for entry in runtimes
+          if entry.get("isAvailable", True)
+          and entry["identifier"].startswith("com.apple.CoreSimulator.SimRuntime.iOS-")
+          and (15, 0) <= version_tuple(entry["version"]) <= sdk
+          and "arm64" in entry.get("supportedArchitectures", [])]
+for runtime in sorted(usable, key=lambda entry: version_tuple(entry["version"]), reverse=True):
+    for phone in runtime.get("supportedDeviceTypes", []):
+        if phone.get("productFamily") == "iPhone":
+            print(runtime["identifier"], phone["identifier"])
+            sys.exit(0)
+raise SystemExit(f"ios smoke: no supported arm64 iPhone/runtime pair for simulator SDK {sys.argv[2]}")
 PY
 )"
-selected_device="$(python3 - "$devices_json" <<'PY'
-import json
-import sys
-devices = json.loads(sys.argv[1]).get("devicetypes", [])
-phones = [entry for entry in devices if "iPhone" in str(entry.get("name", ""))]
-if not phones:
-    raise SystemExit("ios smoke: no supported iPhone device type (blocked capability)")
-names = sorted(entry["identifier"] for entry in phones)
-print(names[-1])
-PY
-)"
+read -r selected_runtime selected_device <<< "$selection"
 echo "ios smoke: runtime $selected_runtime device $selected_device"
 
 work="$(mktemp -d)"
@@ -112,31 +115,23 @@ xcrun simctl install "$simulator_id" "$sim_app"
 product_log="$work/product.log"
 xcrun simctl launch --console "$simulator_id" "$bundle_id" >"$product_log" 2>&1 &
 launch_pid=$!
-deadline=$((SECONDS + 120))
-booted=false
-while ((SECONDS < deadline)); do
-  if grep -q "no-game\|selection\|ARCHIVE_SMOKE_OK\|launcher" "$product_log" 2>/dev/null; then
-    booted=true
-    break
-  fi
-  if ! kill -0 "$launch_pid" 2>/dev/null; then
-    break
-  fi
-  sleep 2
-done
-xcrun simctl terminate "$simulator_id" "$bundle_id" >/dev/null 2>&1 || true
-wait "$launch_pid" 2>/dev/null || true
-if ! $booted; then
+# The unmodified product has no launcher-ready console marker. Check that it
+# stays alive without a boot error; the composed Lua probe below proves readiness.
+sleep 10
+if ! kill -0 "$launch_pid" 2>/dev/null; then
+  wait "$launch_pid" 2>/dev/null || true
   cat "$product_log" >&2 || true
-  echo "ios smoke: packaged simulator application did not reach its launcher (blocked or failed gate)" >&2
+  echo "ios smoke: packaged simulator application exited during startup" >&2
   exit 1
 fi
-echo "ios smoke: product boot reached its launcher without the upstream game selector"
+xcrun simctl terminate "$simulator_id" "$bundle_id" >/dev/null 2>&1 || true
+wait "$launch_pid" 2>/dev/null || true
 if grep -Ei "Error:|stack traceback|boot\.lua|\.lua:[0-9]+:" "$product_log"; then
   echo "ios smoke: packaged simulator application reported a boot error" >&2
   exit 1
 fi
-xcrun simctl uninstall "$simulator_id" "$bundle_id" >/dev/null 2>&1 || true
+echo "ios smoke: unmodified product remained alive during startup"
+xcrun simctl uninstall "$simulator_id" "$bundle_id"
 
 probe_app="$work/Probe.app"
 probe_love="$work/probe.love"
@@ -157,31 +152,35 @@ with zipfile.ZipFile(source) as origin, zipfile.ZipFile(probe, "w") as archive:
     archive.writestr("conf.lua", original_conf + b"\n" + b"local packagedConf = love.conf\nfunction love.conf(t)\n  packagedConf(t)\n  t.modules.audio = false\nend\n")
 PY
 cp "$probe_love" "$probe_app/game.love"
+# Replacing the bundled payload invalidates any existing resource signature.
+codesign --force --sign - "$probe_app"
 xcrun simctl install "$simulator_id" "$probe_app"
 probe_log="$work/probe.log"
-xcrun simctl launch --console "$simulator_id" "$bundle_id" >"$probe_log" 2>&1 &
+SIMCTL_CHILD_PORTEMON_SMOKE_VERSION="$version" xcrun simctl launch --console "$simulator_id" "$bundle_id" >"$probe_log" 2>&1 &
 probe_pid=$!
 deadline=$((SECONDS + 180))
 marker=""
 while ((SECONDS < deadline)); do
-  marker="$(grep -h "IOS_SMOKE_OK" "$probe_log" 2>/dev/null | head -1 || true)"
-  if [[ -n "$marker" ]]; then
+  marker="$(grep -F "IOS_SMOKE_OK version=$version " "$probe_log" 2>/dev/null | head -1 || true)"
+  if [[ -n "$marker" ]] && grep -Fq "ARCHIVE_SMOKE_OK version=$version " "$probe_log"; then
     break
   fi
-  if grep -q "ARCHIVE_SMOKE_OK" "$probe_log" 2>/dev/null; then
+  if ! kill -0 "$probe_pid" 2>/dev/null; then
     break
   fi
   sleep 2
 done
 xcrun simctl terminate "$simulator_id" "$bundle_id" >/dev/null 2>&1 || true
 wait "$probe_pid" 2>/dev/null || true
-xcrun simctl screenshot "$simulator_id" "$work/probe.png" >/dev/null 2>&1 || true
-if [[ -z "$marker" ]]; then
+if [[ -z "$marker" ]] || ! grep -Fq "ARCHIVE_SMOKE_OK version=$version " "$probe_log"; then
   cat "$probe_log" >&2 || true
-  echo "ios smoke: simulator probe reported no IOS_SMOKE_OK marker" >&2
+  echo "ios smoke: simulator probe did not complete both success checks" >&2
   exit 1
 fi
-echo "$marker" | grep -q "version=$version" || { echo "ios smoke: probe version mismatch" >&2; exit 1; }
+if grep -Ei "archive smoke:|Error:|stack traceback|boot\.lua|\.lua:[0-9]+:" "$probe_log"; then
+  echo "ios smoke: simulator probe reported a boot error" >&2
+  exit 1
+fi
 echo "$marker"
 echo "ios smoke: simulator $simulator_id runtime $selected_runtime device $selected_device"
 echo "ios smoke: proven packaged boot, worker, interpreter/FFI, picker availability and controller evidence"

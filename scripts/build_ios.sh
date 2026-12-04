@@ -432,6 +432,8 @@ PY
 if $simulator; then
   rm -rf -- "$staged_app"
   cp -R "$built_app" "$staged_app"
+  codesign --force --sign - "$staged_app"
+  codesign --verify --strict "$staged_app"
   rm -rf -- "$output"
   mv "$staged_app" "$output"
   echo "build_ios: wrote simulator $output (payload $payload_sha)"

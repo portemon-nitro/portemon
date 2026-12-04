@@ -641,6 +641,21 @@ function T.naming_child_requires_its_committed_subject()
 end
 
 ---@return table<string, unknown> naming intent without its committed subject
+function T.naming_child_keeps_the_production_subject_facts_for_chrome_draw()
+  local intent = namingIntent()
+  intent.subject = { kind = "pokemon", species = 25, form = 0, gender = "male", iconKey = "icon:25:0" }
+  local child, openErr = BattleChildApplications.open(intent, {})
+  Assert.notNil(child, "capture naming composes: " .. tostring(openErr))
+  assert(child ~= nil, "the naming child composes")
+  local view = child:draw(nil)
+  assert(type(view) == "table", "the naming child projects its drawable record")
+  local subject = assert(view.subject, "the drawable naming record carries its subject")
+  Assert.equal(subject.iconKey, "icon:25:0", "the drawable subject keeps the icon key the field chrome draws")
+  Assert.equal(subject.gender, "male", "the drawable subject keeps the gender marker the field chrome draws")
+  Assert.equal(subject.species, 25, "the drawable subject keeps its species")
+  child:dispose()
+end
+
 function T.naming_child_seals_entered_text_exactly_once()
   local child, openErr = BattleChildApplications.open(namingIntent(), {})
   Assert.notNil(child, "capture naming composes: " .. tostring(openErr))

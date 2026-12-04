@@ -57,7 +57,15 @@ function Fixture.with(fn)
       versions = heartGoldVersions,
     }
 
-    local soulSilverSpec = BannerIconFixture.spec("IPGE", soulSilverBanner.block, "SOULSILVER-BANNER")
+    local soulSilverSpec = BannerIconFixture.spec("IPGE", soulSilverBanner.block, "SS-BANNER")
+    -- The soulsilver ROM must be unique per fixture instance: parallel test
+    -- workers share one save directory, so a static payload would map every
+    -- worker onto the same canonical archive and trip the unowned assertion.
+    -- The banner pixels stay fixed for the icon oracle; only unmapped
+    -- payload bytes carry the owner label (the title field is 12 bytes, so
+    -- uniqueness must not live there).
+    soulSilverSpec.overlays9 = { "OVERLAY0-SOULSILVER-" .. heartGold.label }
+    soulSilverSpec.unmapped = { "UNMAPPED-SOULSILVER-" .. heartGold.label }
     local soulSilverData = NdsBuilder.build(soulSilverSpec)
     local soulSilverSha1 = RomSource.fromString(soulSilverData):sha1()
     local soulSilverInfo = {
