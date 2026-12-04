@@ -3404,6 +3404,20 @@ local function drawGauges(resources, view)
     if type(view.foeBalls) == "table" then
       foeBalls = view.foeBalls --[[@as table<integer, integer>]]
     end
+    -- A trainer always fields a lead: an all-absent delivery carries no
+    -- committed statuses (an older or synthetic view), so show the lead
+    -- exactly like the pre-status foe count did instead of an empty row.
+    local missingLead = true
+    for check = 1, 6 do
+      local present = foeBalls[check]
+      if type(present) == "number" and present % 1 == 0 and present >= 1 and present <= 3 then
+        missingLead = false
+        break
+      end
+    end
+    if missingLead then
+      foeBalls = { 1, 0, 0, 0, 0, 0 }
+    end
     for index = 0, 5 do
       local status = foeBalls[index + 1]
       if type(status) ~= "number" or status % 1 ~= 0 or status < 0 or status > 3 then

@@ -528,6 +528,15 @@ function BagRenderer:_drawHeroForeground(presentation, descriptionPalette)
     printAt(tostring(facts.pp), text.ppValue)
     printAt(facts.power <= 1 and labels.unavailable or tostring(facts.power), text.powerValue)
     printAt(facts.accuracy == 0 and labels.unavailable or tostring(facts.accuracy), text.accuracyValue)
+    local moveDescription = facts.description
+    if type(moveDescription) ~= "string" then
+      moveDescription = type(selected.description) == "string" and selected.description or nil
+    end
+    if type(moveDescription) == "string" then
+      local moveTextRect = manifest.hero.description.textRect
+      setColor(self._graphics, WHITE)
+      self:_drawPaletteLines(moveDescription, moveTextRect.x, moveTextRect.y, descriptionPalette, 3)
+    end
     return
   end
   drawVisual(graphics, assert(self._visuals.descriptionFrame), 0, 0)

@@ -3257,6 +3257,22 @@ function T.native_gauges_show_committed_party_statuses_per_side()
   Assert.equal(enemy[9].quad.x, 0, "empty foe slots keep the absent cell")
 end
 
+function T.trainer_gauges_show_lead_when_committed_statuses_are_missing()
+  local drawn = drawNativePane(
+    "interaction",
+    nativeView({
+      battleKind = "trainer",
+      ownBalls = { 0, 0, 0, 0, 0, 0 },
+      foeBalls = { 0, 0, 0, 0, 0, 0 },
+    }),
+    "command",
+    {}
+  )
+  local enemy = drawsOf(drawn.graphics, "gauges:enemy")
+  Assert.equal(#enemy, 12, "the enemy row still bands six cells")
+  Assert.equal(enemy[1].quad.x, 32, "a missing foe delivery still shows its lead instead of an empty row")
+end
+
 function T.opening_presentation_gates_party_gauge_rows()
   local drawn = drawNativePane(
     "interaction",

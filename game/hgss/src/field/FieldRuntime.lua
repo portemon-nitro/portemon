@@ -6739,6 +6739,13 @@ function FieldRuntime:_setLiveWeather(runtimeMap, weatherId, captureFlashCameraO
   if self.gymMechanism ~= nil then
     self.gymMechanism:applyEnvironment(runtimeMap)
   end
+  -- Dark-cave weather uses a max-density black fog preset that would bake
+  -- every fog-gated billboard to pitch black. The retail Flash aperture
+  -- (flash_darkness) provides the cave darkness instead, so actors stay
+  -- exempt exactly like the Ecruteak gym's fog exemption.
+  if runtimeMap.flashDarknessScale ~= nil then
+    environment.actorFogEnabled = false
+  end
   if captureFlashCameraOffset and self.player ~= nil and self.camera ~= nil then
     self:_captureFlashDarknessCameraOffset(runtimeMap, self.player, self.camera)
   end
@@ -6821,6 +6828,10 @@ function FieldRuntime:_retireFlashDarkness(runtimeMap)
   runtimeMap.flashDarknessTicks = nil
   runtimeMap.flashDarknessScale = nil
   runtimeMap.flashDarknessCameraOffset = nil
+  local environment = runtimeMap.renderEnvironment
+  if type(environment) == "table" then
+    environment.actorFogEnabled = nil
+  end
 end
 
 -- Advance the active map's field lighting from the injected local clock,

@@ -248,6 +248,7 @@ function T.projects_machine_move_facts_without_publishing_native_identity()
         basePp = 35,
         power = 40,
         accuracy = 100,
+        description = "Focuses before striking.",
       }
     end,
   }
@@ -259,6 +260,7 @@ function T.projects_machine_move_facts_without_publishing_native_identity()
     pp = 35,
     power = 40,
     accuracy = 100,
+    description = "Focuses before striking.",
   })
   Assert.isNil(machine.selected.tmhmMoveNativeId, "the projected record does not leak the item move identity")
 

@@ -266,6 +266,21 @@ function T.weather_activation_restores_steady_flash_state_without_starting_a_fad
   Assert.isTrue(field.screenFade:fadeDone(), "activation clears the previous Flash fade")
 end
 
+function T.dark_cave_disables_actor_fog_to_keep_sprites_lit()
+  local catalog = validCatalog()
+  local calls = { today = 0, penalty = 0, prepareTransition = 0 }
+  local field = runtimeWithClock(catalog, calls, destinationMap(1, 11, {}))
+  local map = field.runtimeMap
+  field:_setLiveWeather(map, 11)
+  Assert.equal(
+    map.renderEnvironment.actorFogEnabled,
+    false,
+    "dark-cave weather exempts actors from its max fog so the player and follower stay lit"
+  )
+  field:_setLiveWeather(map, 0)
+  Assert.isNil(map.renderEnvironment.actorFogEnabled, "leaving the cave restores the source actor fog gate")
+end
+
 function T.flash_aperture_captures_its_camera_relative_anchor_when_activated()
   local field = runtimeWithClock(validCatalog(), { today = 0, penalty = 0, prepareTransition = 0 }, nil)
   local map = destinationMap(1, 11, {})

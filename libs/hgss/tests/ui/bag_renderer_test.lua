@@ -981,7 +981,7 @@ function T.hero_switches_between_machine_summary_and_ordinary_description()
   for _, label in ipairs({ "TYPE", "35", "CATEGORY", "40", "100" }) do
     Assert.isTrue(printedText(content, label), "the machine summary prints " .. label)
   end
-  Assert.isFalse(printedText(content, "TM01 description"), "the machine summary replaces ordinary description text")
+  Assert.isTrue(printedText(content, "TM01 description"), "the machine summary keeps the move description text")
   draw:release()
 
   local lowerContent = text()

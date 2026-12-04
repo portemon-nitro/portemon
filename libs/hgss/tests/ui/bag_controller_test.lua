@@ -889,7 +889,14 @@ local function fieldController(bag, cursor, context)
   local monCatalog = {
     moveByNativeId = function(_, nativeId)
       assert(type(nativeId) == "number", "move lookup names its native identity")
-      return { moveType = "NORMAL", category = "physical", basePp = 35, power = 50, accuracy = 95 }
+      return {
+        moveType = "NORMAL",
+        category = "physical",
+        basePp = 35,
+        power = 50,
+        accuracy = 95,
+        description = "A test move description.",
+      }
     end,
   }
   return BagController.new({

@@ -78,12 +78,14 @@ local function projectSlot(service, registrationSlot, itemKey, quantity, monCata
       type(move.basePp) == "number" and type(move.power) == "number" and type(move.accuracy) == "number",
       "TM/HM move carries display facts"
     )
+    assert(type(move.description) == "string", "TM/HM move carries its description")
     slot.moveSummary = {
       moveType = move.moveType,
       category = move.category,
       pp = move.basePp,
       power = move.power,
       accuracy = move.accuracy,
+      description = move.description,
     }
   end
   return slot

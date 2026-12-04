@@ -104,6 +104,7 @@ local function monCatalog()
         basePp = 35,
         power = 40,
         accuracy = 100,
+        description = "A test move description.",
       }
     end,
   }
