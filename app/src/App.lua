@@ -27,6 +27,7 @@ local GameSaveStore = require("libs.hgss.src.save.GameSaveStore")
 local Errors = require("libs.errors.src.Errors")
 local StartupTitleState = require("app.src.launcher.StartupTitleState")
 local StartupAudioSession = require("app.src.audio.StartupAudioSession")
+local WindowIcon = require("app.src.launcher.WindowIcon")
 local SaveFs = require("libs.storage.src.SaveFs")
 local ResidentAssetCache = require("libs.hgss.src.field.ResidentAssetCache")
 local AssetPreparationQueue = require("libs.hgss.src.presentation.AssetPreparationQueue")
@@ -1703,6 +1704,7 @@ end
 function App.load(opts)
   App.opts = opts or {}
   maximizeWindowOnDesktop()
+  WindowIcon.apply()
   App._cleanupAbandonedImports()
   App.drawableWidth, App.drawableHeight = nil, nil
   App.pixelRatio = nil
