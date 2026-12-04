@@ -381,7 +381,8 @@ function T.tests.item_mode_selection_grows_and_deselection_shrinks_the_held_item
 end
 
 -- Panel slide tracks ease 8 px per frame toward the published visibility:
--- the party panel 18 frames, the L/R shift 19, the action menu 11, bottom
+-- the party panel slides 18 frames vertically (48 to 192) and shifts 19
+-- frames horizontally between sides (16 to 168), the action menu 11, bottom
 -- buttons 3, the box tray 6, the wallpaper list 7, the title 11, marking
 -- 18, moves 12, item 9, and the deposit selector unfolds in 6 steps. The
 -- first sighting starts placed, so boot shows no motion.
@@ -393,27 +394,35 @@ function T.tests.panel_tracks_ease_eight_pixels_per_frame_toward_visibility()
     menu = { actions = { "move" }, selected = 1 },
     infoPanel = "moves",
   }))
-  Assert.equal(opened.panels.partyX, 16, "the party panel opens placed")
+  Assert.equal(opened.panels.partyX, 16, "the party panel opens placed horizontally")
+  Assert.equal(opened.panels.partyY, 48, "the party panel opens placed vertically")
   Assert.equal(opened.panels.trayY, 0, "the tray strip opens placed")
   Assert.equal(opened.panels.menuX, 0, "the action list opens placed")
   Assert.equal(opened.panels.movesX, 0, "the Move panel opens placed")
   Assert.equal(opened.panels.buttonsY, 0, "the buttons open placed")
   local closed = view({ tray = "closed" })
+  local ys = {}
   local xs = {}
   for _ = 1, 19 do
-    xs[#xs + 1] = animator:step(closed).panels.partyX
+    local panels = animator:step(closed).panels
+    ys[#ys + 1] = panels.partyY
+    xs[#xs + 1] = panels.partyX
   end
-  Assert.equal(xs[1], 8, "the panel eases eight pixels per frame")
-  Assert.equal(xs[18], -128, "the panel hides fully left after eighteen frames")
-  Assert.equal(xs[19], -128, "a settled panel stays hidden")
+  Assert.equal(ys[1], 56, "the panel eases eight pixels per frame downward")
+  Assert.equal(xs[1], 16, "the hidden panel keeps its side while sliding out")
+  Assert.equal(ys[18], 192, "the panel hides fully below after eighteen frames")
+  Assert.equal(ys[19], 192, "a settled panel stays hidden")
   local shifted = view({ tray = "right" })
-  local rights = {}
-  for _ = 1, 37 do
-    rights[#rights + 1] = animator:step(shifted).panels.partyX
+  local rightsX, rightsY = {}, {}
+  for _ = 1, 19 do
+    local panels = animator:step(shifted).panels
+    rightsX[#rightsX + 1] = panels.partyX
+    rightsY[#rightsY + 1] = panels.partyY
   end
-  Assert.equal(rights[1], -120, "reopening eases from the hidden edge")
-  Assert.equal(rights[19], 24, "the shift advances eight pixels per frame")
-  Assert.equal(rights[37], 168, "the panel arrives after thirty-seven frames")
+  Assert.equal(rightsX[1], 24, "reopening eases horizontally from the kept side")
+  Assert.equal(rightsY[1], 184, "reopening eases vertically from the hidden edge")
+  Assert.equal(rightsX[19], 168, "the shift lands after nineteen frames")
+  Assert.equal(rightsY[18], 48, "the panel arrives vertically after eighteen frames")
 end
 
 -- A direct L/R shift crosses in nineteen frames without hiding first.
@@ -422,11 +431,15 @@ function T.tests.party_panel_shifts_sides_without_hiding()
   animator:step(view({ tray = "left" }))
   local shifted = view({ tray = "right" })
   local xs = {}
+  local ys = {}
   for _ = 1, 19 do
-    xs[#xs + 1] = animator:step(shifted).panels.partyX
+    local panels = animator:step(shifted).panels
+    xs[#xs + 1] = panels.partyX
+    ys[#ys + 1] = panels.partyY
   end
   Assert.equal(xs[1], 24, "the shift eases right from the left edge")
   Assert.equal(xs[19], 168, "the 152 px shift lands after nineteen frames")
+  Assert.equal(ys[19], 48, "a side shift never leaves the visible row")
 end
 
 -- Rest panels name the static offsets an unstepped draw uses: visible
@@ -434,7 +447,8 @@ end
 function T.tests.rest_panels_name_static_offsets()
   local animator = PcStorageAnimation.new()
   local rest = animator:restPanels(view({ tray = "left", infoPanel = "moves" }))
-  Assert.equal(rest.partyX, 16, "the open panel rests at its origin")
+  Assert.equal(rest.partyX, 16, "the open panel rests at its side origin")
+  Assert.equal(rest.partyY, 48, "the open panel rests at its visible row")
   Assert.equal(rest.movesX, 0, "the published sub-panel rests shown")
   Assert.equal(rest.itemY, 72, "the hidden sub-panel rests hidden")
   Assert.equal(rest.trayY, -48, "the closed strip rests hidden")

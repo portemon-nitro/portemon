@@ -328,4 +328,269 @@ function T.tests.field_move_cutin_portrait_demand_failure_names_its_page()
   )
 end
 
+-- The Storage info portrait page is compiled on demand like the cut-in
+-- portrait above: box mons were never party-warmed, so preparation must
+-- demand the selected portrait page at foreground urgency and report
+-- pending instead of enrolling a decode for bytes the installed view does
+-- not hold yet (previously: "compiled Storage image missing at
+-- assets/generated/mon/portraits/211.g4im").
+local STORAGE_SELECTOR = "TOTODILE/f0/male/plain"
+local STORAGE_PAGE_ID = 211
+
+---@param hostBehavior "pending"|"ready"|"failed"|nil
+---@param opts { manifest?: table<string, unknown>|false, selector?: string|false, storagePending?: boolean }?
+local function storagePortraitFixture(hostBehavior, opts)
+  opts = opts or {}
+  local demands = {}
+  local host = nil
+  if hostBehavior ~= nil then
+    host = {
+      requestMonPortraitPage = function(pageId, urgency)
+        demands[#demands + 1] = { pageId = pageId, urgency = urgency }
+        if hostBehavior == "ready" then
+          return true
+        elseif hostBehavior == "failed" then
+          return nil, "the worker stalled"
+        end
+        return false
+      end,
+    }
+  end
+  local prepares = {}
+  local commits = {}
+  local storagePending = opts.storagePending == true
+  local storageRenderer = {
+    prepare = function(_, view)
+      prepares[#prepares + 1] = view
+      if storagePending then
+        return false
+      end
+      return true
+    end,
+    animatedViews = function(_)
+      return {}
+    end,
+    commitPrepared = function(_, view)
+      commits[#commits + 1] = view
+    end,
+  }
+  local manifest = false
+  if opts.manifest ~= nil then
+    manifest = opts.manifest
+  else
+    manifest = {
+      entries = {
+        [STORAGE_SELECTOR] = { pageId = STORAGE_PAGE_ID },
+      },
+    }
+  end
+  local resources = setmetatable({
+    cacheFs = {
+      loadLua = function(_, path)
+        if path == MonCache.portraitManifestPath() then
+          return manifest
+        end
+        error("unexpected Storage manifest read: " .. tostring(path), 0)
+      end,
+    },
+    monIconProvider = {
+      prepareKeys = function(_)
+        return true
+      end,
+    },
+    itemIconProvider = {},
+    storageRenderer = storageRenderer,
+    summaryRenderer = {},
+    mailboxRenderer = {},
+    photoAlbumRenderer = {},
+    partyScreenRenderer = {},
+    textRenderer = {},
+    windowRenderer = {},
+    bagRenderer = {},
+    heroRenderer = {},
+    applicationFrameIndex = 1,
+  }, FieldPresentationResources)
+  local selector = STORAGE_SELECTOR
+  if opts.selector ~= nil then
+    selector = opts.selector
+  end
+  local visualView = { mode = 0, wallpaperId = 0, boxSlots = {}, party = {} }
+  if selector ~= false then
+    visualView.info = { portraitSelector = selector }
+  end
+  local status = { app = "storage", visualView = visualView }
+  local runtime = {
+    cacheFs = resources.cacheFs,
+    monCatalog = {},
+    messageProvider = {},
+    derivedAssets = host,
+  }
+  local originalGraphics = love.graphics
+  love.graphics = {}
+  return resources, status, runtime, demands, prepares, commits, originalGraphics
+end
+
+function T.tests.storage_preparation_demands_its_cold_portrait_page_before_enrolling_visuals()
+  local resources, status, runtime, demands, prepares, _, originalGraphics =
+    storagePortraitFixture("pending", {})
+  local ready, failure = resources:preparePcApplication(status, runtime)
+  love.graphics = originalGraphics
+  Assert.isFalse(ready, "a cold portrait page keeps the host unready")
+  Assert.isNil(failure, "a cold portrait page reports no failure")
+  Assert.equal(#demands, 1, "the cold page is demanded once")
+  Assert.equal(demands[1].pageId, STORAGE_PAGE_ID, "the demand names the selected portrait page")
+  Assert.equal(demands[1].urgency, "required", "the Storage demand runs at foreground urgency")
+  Assert.equal(#prepares, 0, "no visual enrolls before the demanded page stages")
+end
+
+function T.tests.storage_preparation_admits_visuals_once_the_portrait_page_is_ready()
+  local resources, status, runtime, demands, prepares, commits, originalGraphics =
+    storagePortraitFixture("pending", {})
+  local ready, failure = resources:preparePcApplication(status, runtime)
+  Assert.isFalse(ready, "a cold portrait page keeps the host unready")
+  runtime.derivedAssets.requestMonPortraitPage = function(pageId, urgency)
+    demands[#demands + 1] = { pageId = pageId, urgency = urgency }
+    return true
+  end
+  ready, failure = resources:preparePcApplication(status, runtime)
+  love.graphics = originalGraphics
+  Assert.isTrue(ready, "the staged portrait page turns the host ready")
+  Assert.isNil(failure, "a ready host reports no failure")
+  Assert.equal(#demands, 2, "the staged page is demanded again on retry")
+  Assert.equal(#prepares, 1, "the staged page enrolls its visuals exactly once")
+  Assert.isTrue(prepares[1] == status.visualView, "preparation admits the exact published view")
+  Assert.equal(#commits, 1, "the ready editor-free view installs at once")
+end
+
+function T.tests.storage_preparation_reports_a_terminal_portrait_demand_failure()
+  local resources, status, runtime, demands, prepares, _, originalGraphics =
+    storagePortraitFixture("failed", {})
+  local ready, failure = resources:preparePcApplication(status, runtime)
+  love.graphics = originalGraphics
+  Assert.isFalse(ready, "a failed portrait demand keeps the host unready")
+  Assert.isTrue(
+    tostring(failure):find(tostring(STORAGE_PAGE_ID), 1, true) ~= nil,
+    "the demand failure names its page, got: " .. tostring(failure)
+  )
+  Assert.equal(#demands, 1, "the failed page is demanded once")
+  Assert.equal(#prepares, 0, "no visual enrolls behind a failed demand")
+end
+
+function T.tests.storage_preparation_without_a_portrait_selector_skips_the_demand()
+  local resources, status, runtime, demands, prepares, _, originalGraphics =
+    storagePortraitFixture(nil, { selector = false })
+  local ready, failure = resources:preparePcApplication(status, runtime)
+  love.graphics = originalGraphics
+  Assert.isTrue(ready, "a portrait-free view stays ready without a demand host")
+  Assert.isNil(failure, "a portrait-free view reports no failure")
+  Assert.equal(#demands, 0, "no portrait page is demanded without a selector")
+  Assert.equal(#prepares, 1, "the portrait-free view enrolls its visuals directly")
+end
+
+function T.tests.storage_preparation_unknown_portrait_selector_skips_the_demand()
+  local resources, status, runtime, demands, prepares, _, originalGraphics = storagePortraitFixture(nil, {
+    selector = "MISSING/f0/male/plain",
+  })
+  local ready, failure = resources:preparePcApplication(status, runtime)
+  love.graphics = originalGraphics
+  Assert.isTrue(ready, "an unmapped selector draws without a portrait like the renderer")
+  Assert.isNil(failure, "an unmapped selector reports no failure")
+  Assert.equal(#demands, 0, "no portrait page is demanded without a manifest entry")
+  Assert.equal(#prepares, 1, "the view enrolls its visuals directly")
+end
+
+-- The generated portrait manifest is immutable build output: preparation
+-- reads it once per presentation lifetime instead of re-parsing the
+-- document on every frame while the box screen stays open.
+function T.tests.storage_preparation_reads_its_portrait_manifest_once()
+  local resources, status, runtime, _, _, _, originalGraphics = storagePortraitFixture("ready", {
+    manifest = {
+      entries = {
+        ["CHIKORITA/f0/male/plain"] = { pageId = 7 },
+        [STORAGE_SELECTOR] = { pageId = STORAGE_PAGE_ID },
+      },
+    },
+    selector = "CHIKORITA/f0/male/plain",
+  })
+  local loads = 0
+  local cacheFs = assert(resources.cacheFs, "the Storage fixture carries its cache filesystem")
+  local rawLoad = assert(cacheFs.loadLua, "the Storage fixture reads its manifest through loadLua")
+  cacheFs.loadLua = function(reader, path)
+    loads = loads + 1
+    return rawLoad(reader, path)
+  end
+  runtime.cacheFs = cacheFs
+  local ready, failure = resources:preparePcApplication(status, runtime)
+  Assert.isTrue(ready, "a staged portrait page keeps the host ready for the first mon")
+  Assert.isNil(failure, "a staged portrait page reports no failure for the first mon")
+  status.visualView.info.portraitSelector = STORAGE_SELECTOR
+  ready, failure = resources:preparePcApplication(status, runtime)
+  love.graphics = originalGraphics
+  Assert.isTrue(ready, "a staged portrait page keeps the host ready for the next mon")
+  Assert.isNil(failure, "a staged portrait page reports no failure for the next mon")
+  Assert.equal(loads, 1, "the immutable portrait manifest reads once across Storage navigation")
+end
+
+-- An open Summary owns the Storage screen: while its bundle stages the
+-- host waits on the leaf and enrolls no Storage visual behind it.
+function T.tests.storage_preparation_waits_for_its_open_summary_child()
+  local resources, status, runtime, _, prepares, _, originalGraphics = storagePortraitFixture("ready", {})
+  status.childKind = "summary"
+  status.summaryChildStatus = { open = true, preparationState = "pending", presentation = {} }
+  local ready, failure = resources:preparePcApplication(status, runtime)
+  love.graphics = originalGraphics
+  Assert.isFalse(ready, "a staging Summary keeps the Storage host unready")
+  Assert.isNil(failure, "a staging Summary reports no failure")
+  Assert.equal(#prepares, 0, "no Storage visual enrolls while the Summary stages")
+end
+
+-- A staged Summary readies the Storage host even when the Storage backend
+-- itself is still cold: the leaf owns readiness while it is open.
+function T.tests.storage_preparation_readies_once_its_open_summary_stages()
+  local resources, status, runtime, _, prepares, _, originalGraphics = storagePortraitFixture("ready", {})
+  resources.storageRenderer.prepare = function(_, view)
+    prepares[#prepares + 1] = view
+    return false
+  end
+  status.childKind = "summary"
+  status.summaryChildStatus =
+    { open = true, preparationState = "ready", presentation = {}, resources = { manifest = {} } }
+  local ready, failure = resources:preparePcApplication(status, runtime)
+  love.graphics = originalGraphics
+  Assert.isTrue(ready, "a staged Summary readies the Storage host behind a cold Storage backend")
+  Assert.isNil(failure, "a staged Summary reports no failure")
+  Assert.equal(#prepares, 0, "the Summary owns readiness while it is open")
+end
+
+function T.tests.storage_preparation_names_its_open_summary_failure()
+  local resources, status, runtime, _, _, _, originalGraphics = storagePortraitFixture("ready", {})
+  status.childKind = "summary"
+  status.summaryChildStatus = { open = true, preparationState = "failed", preparationError = "the worker stalled" }
+  local ready, failure = resources:preparePcApplication(status, runtime)
+  love.graphics = originalGraphics
+  Assert.isFalse(ready, "a failed Summary keeps the Storage host unready")
+  Assert.isTrue(
+    tostring(failure):find("the worker stalled", 1, true) ~= nil,
+    "the Summary failure names its cause, got: " .. tostring(failure)
+  )
+end
+
+-- An open box-name editor readies the Storage host through its naming
+-- chrome: the leaf owns readiness while it edits, not the Storage visuals.
+function T.tests.storage_preparation_readies_its_open_box_name_child()
+  local resources, status, runtime, _, prepares, _, originalGraphics = storagePortraitFixture("ready", {})
+  resources.storageRenderer.prepare = function(_, view)
+    prepares[#prepares + 1] = view
+    return false
+  end
+  resources.namingRenderer = {}
+  status.childKind = "boxName"
+  status.boxNameChildStatus = { snapshot = {}, presentation = {} }
+  local ready, failure = resources:preparePcApplication(status, runtime)
+  love.graphics = originalGraphics
+  Assert.isTrue(ready, "an open box-name editor readies the Storage host behind a cold Storage backend")
+  Assert.isNil(failure, "an open box-name editor reports no failure")
+  Assert.equal(#prepares, 0, "the naming chrome owns readiness while it edits")
+end
+
 return T

@@ -75,6 +75,21 @@ function BoxNamingState:result()
   return result.kind == "submit" and { kind = "submit", text = result.text } or { kind = "cancel" }
 end
 
+-- The presentation snapshot the Storage parent draws while the editor owns
+-- the screen: the controller snapshot the plan renders with the resolved
+-- plan. Nil before open, mirroring the field naming host.
+---@return table<string, unknown>?
+function BoxNamingState:status()
+  local controller = self._controller
+  if controller == nil then
+    return nil
+  end
+  return {
+    snapshot = controller:snapshot(),
+    presentation = assert(self._session, "an open box naming owns its presentation session"):plan(),
+  }
+end
+
 function BoxNamingState:dispose()
   if self._session ~= nil then
     self._session:dispose()

@@ -2089,18 +2089,22 @@ function T.sliding_panels_ease_in_from_their_hidden_edge()
   local open = panelView("left", nil)
   admit(renderer, open)
   local frame = renderer:stepAnimation(open)
-  Assert.equal(frame.panels.partyX, -120, "one step eases the panel eight pixels off its hidden edge")
+  Assert.equal(frame.panels.partyY, 184, "one step eases the panel eight pixels off its hidden edge")
+  Assert.equal(frame.panels.partyX, 16, "the hidden panel keeps its side while sliding in")
   local start = #graphics.draws
   renderer:drawPane(open, {}, "lower", placement(), frame)
   local panel = renderer._images[manifest.storage.ui.partyTrayMove.image]
   local drewAt = nil
+  local drewY = nil
   for index = start + 1, #graphics.draws do
     if graphics.draws[index].image == panel then
       drewAt = graphics.draws[index].x
+      drewY = graphics.draws[index].y
     end
   end
   renderer:release()
-  Assert.equal(drewAt, -120, "the sliding panel draws at its eased offset")
+  Assert.equal(drewAt, 16, "the sliding panel keeps its side while easing in")
+  Assert.equal(drewY, 184, "the sliding panel draws at its eased vertical offset")
 end
 
 function T.box_tray_strip_slides_down_from_above()
@@ -2208,14 +2212,17 @@ function T.closing_panels_slide_out_before_hiding()
   local start = #graphics.draws
   renderer:drawPane(shut, {}, "lower", placement(), frame)
   local partyPanel = renderer._images[manifest.storage.ui.partyTrayMove.image]
+  local partyY = nil
   local partyX = nil
   for index = start + 1, #graphics.draws do
     if graphics.draws[index].image == partyPanel then
+      partyY = graphics.draws[index].y
       partyX = graphics.draws[index].x
     end
   end
   renderer:release()
-  Assert.equal(partyX, 8, "the party panel slides out before hiding")
+  Assert.equal(partyY, 56, "the party panel slides down before hiding")
+  Assert.equal(partyX, 16, "the closing panel keeps its side while sliding out")
 end
 
 function T.closing_party_panel_keeps_drawing_party_icons()

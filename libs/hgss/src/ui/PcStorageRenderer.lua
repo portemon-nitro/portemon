@@ -703,7 +703,7 @@ local function requiredPaths(self, view)
     end)
     if ok and type(transit) == "table" then
       for _, id in ipairs(transit) do
-        if id == "partyX" then
+        if id == "partyY" or id == "partyX" then
           add(view.mode >= 2 and ui.partyTrayMove or ui.partyTray)
         elseif id == "movesX" then
           add(ui.movesPanel)
@@ -1917,6 +1917,10 @@ local function drawBoxTray(self, view, panels)
   local graphics = self._graphics
   local deposit = tray.mode == "deposit"
   local stripY = type(panels) == "table" and type(panels.trayY) == "number" and panels.trayY or 0
+  -- The deposit selector is a fixed band at y=48 that unfolds in place:
+  -- its thumbnails, arrows, marker, cursor and label never ride the box
+  -- tray's slide (trayY stays hidden while the selector is open).
+  local contentY = deposit and 0 or stripY
   if deposit then
     -- The source blanks the band around the strip rather than painting it, so
     -- the layers underneath still show above and below the selector row. The
@@ -1966,7 +1970,7 @@ local function drawBoxTray(self, view, panels)
           variant = thumbnail.locked
         end
       end
-      drawVisual(self, variant, rect.x, rect.y + stripY)
+      drawVisual(self, variant, rect.x, rect.y + contentY)
       if type(entry.dots) == "table" and type(thumbnail) == "table" then
         for slot, colorIndex in pairs(entry.dots) do
           local color = thumbnail.dots and thumbnail.dots[colorIndex] or nil
@@ -1979,7 +1983,7 @@ local function drawBoxTray(self, view, panels)
                 graphics.rectangle,
                 "fill",
                 rect.x + thumbnail.dotOrigin.x + col * thumbnail.dotStep,
-                rect.y + stripY + thumbnail.dotOrigin.y + row * thumbnail.dotStep,
+                rect.y + contentY + thumbnail.dotOrigin.y + row * thumbnail.dotStep,
                 2,
                 2
               )
@@ -1998,7 +2002,7 @@ local function drawBoxTray(self, view, panels)
       if type(center) == "table" and type(visual) == "table" and type(center.x) == "number" then
         local ax = type(visual.anchorX) == "number" and visual.anchorX or 0
         local ay = type(visual.anchorY) == "number" and visual.anchorY or 0
-        drawVisual(self, visual, center.x + ax, center.y + stripY + ay)
+        drawVisual(self, visual, center.x + ax, center.y + contentY + ay)
       end
     end
   end
@@ -2015,7 +2019,7 @@ local function drawBoxTray(self, view, panels)
       if type(centerX) == "number" and type(trayUi.marker) == "table" then
         local ax = type(trayUi.marker.anchorX) == "number" and trayUi.marker.anchorX or 0
         local ay = type(trayUi.marker.anchorY) == "number" and trayUi.marker.anchorY or 0
-        drawVisual(self, trayUi.marker, centerX + ax, centerY + stripY + ay)
+        drawVisual(self, trayUi.marker, centerX + ax, centerY + contentY + ay)
       end
     end
   end
@@ -2035,7 +2039,7 @@ local function drawBoxTray(self, view, panels)
   if type(trayUi.cursor) == "table" then
     local ax = type(trayUi.cursor.anchorX) == "number" and trayUi.cursor.anchorX or 0
     local ay = type(trayUi.cursor.anchorY) == "number" and trayUi.cursor.anchorY or 0
-    drawVisual(self, trayUi.cursor, plateX + ax, plateY + stripY + ay)
+    drawVisual(self, trayUi.cursor, plateX + ax, plateY + contentY + ay)
   end
   local boxCenters = PcStorageGeometry.TRAY_BOX_CENTERS
   local boxCenterX = type(boxCenters) == "table" and boxCenters[column + 1] or plateX
@@ -2045,7 +2049,7 @@ local function drawBoxTray(self, view, panels)
   if type(trayUi.label) == "table" and type(boxCenterX) == "number" then
     local ax = type(trayUi.label.anchorX) == "number" and trayUi.label.anchorX or 0
     local ay = type(trayUi.label.anchorY) == "number" and trayUi.label.anchorY or 0
-    drawVisual(self, trayUi.label, boxCenterX + ax, labelY + stripY + ay)
+    drawVisual(self, trayUi.label, boxCenterX + ax, labelY + contentY + ay)
   end
   if self._text ~= nil and type(self._text.drawText) == "function" then
     local selected = type(tray.boxes) == "table" and tray.boxes[column + 1] or nil
@@ -2057,7 +2061,7 @@ local function drawBoxTray(self, view, panels)
       local nameOffset = PcStorageGeometry.TRAY_NAME_OFFSET
       local countOffset = PcStorageGeometry.TRAY_COUNT_OFFSET
       if type(nameOffset) == "table" and type(countOffset) == "table" then
-        local textY = plateY + stripY + (type(nameOffset.y) == "number" and nameOffset.y or 0)
+        local textY = plateY + contentY + (type(nameOffset.y) == "number" and nameOffset.y or 0)
         drawFieldCenteredLine(
           self,
           tostring(selected.name),
@@ -2092,7 +2096,7 @@ local function drawEditor(self, view, panels)
   end
   local graphics = self._graphics
   graphics.setColor(1, 1, 1, 1)
-  local markingX = type(panels) == "table" and type(panels.markingX) == "number" and panels.markingX or 0
+  local markingY = type(panels) == "table" and type(panels.markingY) == "number" and panels.markingY or 0
   local wallpaperY = type(panels) == "table" and type(panels.wallpaperY) == "number" and panels.wallpaperY or 0
   local storage = self._manifest and self._manifest.storage
   if type(storage) ~= "table" or type(storage.ui) ~= "table" then
@@ -2108,7 +2112,7 @@ local function drawEditor(self, view, panels)
         local well = markings[bit]
         if type(well) == "table" then
           local visual = well[marked and "set" or "clear"]
-          drawVisual(self, visual, 192 + 32 * (bit % 2) + markingX, 64 + 24 * math.floor(bit / 2))
+          drawVisual(self, visual, 192 + 32 * (bit % 2), 64 + 24 * math.floor(bit / 2) + markingY)
         end
       end
     end
@@ -2117,10 +2121,10 @@ local function drawEditor(self, view, panels)
     local cancel = PcStorageGeometry.MARKING_CANCEL_RECT
     drawPanelLabel(
       self,
-      { x = confirm.x + markingX, y = confirm.y, width = confirm.width, height = confirm.height },
+      { x = confirm.x, y = confirm.y + markingY, width = confirm.width, height = confirm.height },
       72
     )
-    drawPanelLabel(self, { x = cancel.x + markingX, y = cancel.y, width = cancel.width, height = cancel.height }, 73)
+    drawPanelLabel(self, { x = cancel.x, y = cancel.y + markingY, width = cancel.width, height = cancel.height }, 73)
   elseif editor.kind == "wallpaper" then
     local art = storage.wallpaperSwatchArt
     local unlocks = view.wallpaperUnlocks
@@ -2218,8 +2222,10 @@ local function drawEditor(self, view, panels)
   graphics.setColor(1, 1, 1, 1)
 end
 
--- Party icons are 32x32 sprites centred in the open tray.
-local function drawPartyMon(self, resources, mon, slot, side, carried, view, dx)
+-- Party icons are 32x32 sprites centred in the open tray. The panel slides
+-- vertically (PCBox_SlideIn/OutPartyPanel) and shifts horizontally between
+-- sides (PCBox_ShiftPartyPanelRight/Left), so the ride offset is two-axis.
+local function drawPartyMon(self, resources, mon, slot, side, carried, view, dx, dy)
   if type(mon) ~= "table" then
     return
   end
@@ -2232,7 +2238,7 @@ local function drawPartyMon(self, resources, mon, slot, side, carried, view, dx)
   end
   local icons = type(resources) == "table" and resources.icons or nil
   local x = rect.x + (type(dx) == "number" and dx or 0)
-  local y = rect.y - (carried and CARRY_LIFT or 0)
+  local y = rect.y + (type(dy) == "number" and dy or 0) - (carried and CARRY_LIFT or 0)
   local alpha = not carried and dimmedIcon(view, "party", slot) and DIMMED_ALPHA or 1
   local iconSize = PcStorageGeometry.PARTY_ICON_SIZE
   if type(iconSize) ~= "number" then
@@ -2564,10 +2570,12 @@ function PcStorageRenderer:drawPane(view, resources, paneId, placement, animated
         end
       end
     end
-    local panelDx = 0
+    local panelDx, panelDy = 0, 0
     local partyX = type(panels) == "table" and panels.partyX or nil
+    local partyY = type(panels) == "table" and panels.partyY or nil
     local restPartyX = type(rest) == "table" and rest.partyX or nil
-    local showParty = not lowered and (trayOpen or (stepped ~= nil and partyX ~= restPartyX))
+    local restPartyY = type(rest) == "table" and rest.partyY or nil
+    local showParty = not lowered and (trayOpen or (stepped ~= nil and (partyX ~= restPartyX or partyY ~= restPartyY)))
     -- A closing panel keeps painting while its slide is still in transit, so
     -- the icons ride the last shown side after the published side is gone.
     local side = traySide or frame.panelSide or "left"
@@ -2582,14 +2590,16 @@ function PcStorageRenderer:drawPane(view, resources, paneId, placement, animated
         and type(origin.x) == "number"
         and type(origin.y) == "number"
         and type(partyX) == "number"
+        and type(partyY) == "number"
       then
         -- Move/Item modes load the panel art that carries the SWITCH/EXIT plate.
         -- Either variant is enrolled, so a stale mode/visibility mix still draws.
         local trayMove = storage.ui and storage.ui.partyTrayMove or nil
         local trayNormal = storage.ui and storage.ui.partyTray or nil
         local partyTray = view.mode >= 2 and (trayMove or trayNormal) or (trayNormal or trayMove)
-        drawVisual(self, partyTray, partyX, origin.y)
+        drawVisual(self, partyTray, partyX, partyY)
         panelDx = partyX - origin.x
+        panelDy = partyY - origin.y
       else
         showParty = false
       end
@@ -2598,7 +2608,8 @@ function PcStorageRenderer:drawPane(view, resources, paneId, placement, animated
       local origins = PcStorageGeometry.PARTY_TRAY_ORIGINS
       local panel = type(origins) == "table" and origins.right or nil
       if type(panel) == "table" then
-        drawVisual(self, storage.ui and storage.ui.markingPanel or nil, panel.x, panel.y)
+        local markingY = type(panels) == "table" and type(panels.markingY) == "number" and panels.markingY or 0
+        drawVisual(self, storage.ui and storage.ui.markingPanel or nil, panel.x, panel.y + markingY)
       end
     end
     pcall(drawBoxTray, self, view, panels)
@@ -2613,7 +2624,7 @@ function PcStorageRenderer:drawPane(view, resources, paneId, placement, animated
             and not releasedSlot(view, "party", slot - 1)
         end)
         if okHide and hide then
-          pcall(drawPartyMon, self, resources, mon, slot - 1, side, false, view, panelDx)
+          pcall(drawPartyMon, self, resources, mon, slot - 1, side, false, view, panelDx, panelDy)
         end
       end
     end
@@ -2629,11 +2640,12 @@ function PcStorageRenderer:drawPane(view, resources, paneId, placement, animated
         and showParty
       then
         if type(panelLabel.x) == "number" and type(panelLabel.messageId) == "number" then
-          drawPanelLabel(
-            self,
-            { x = panelLabel.x + panelDx, y = panelLabel.y, width = panelLabel.width, height = panelLabel.height },
-            panelLabel.messageId
-          )
+          drawPanelLabel(self, {
+            x = panelLabel.x + panelDx,
+            y = panelLabel.y + panelDy,
+            width = panelLabel.width,
+            height = panelLabel.height,
+          }, panelLabel.messageId)
         end
       end
     end
@@ -2724,7 +2736,11 @@ function PcStorageRenderer:drawPane(view, resources, paneId, placement, animated
         if okButtons and type(buttons) == "table" then
           local buttonsDY = 0
           if type(panels) == "table" then
-            buttonsDY = view.boxTray ~= nil and (panels.trayY or 0) or (panels.buttonsY or 0)
+            -- The tray's own plates ride the tray strip; the deposit
+            -- selector's EXIT rides the bottom bar. Only the box tray
+            -- shares the strip's slide.
+            local onTray = view.boxTray ~= nil and type(view.boxTray) == "table" and view.boxTray.mode == "box"
+            buttonsDY = onTray and (panels.trayY or 0) or (panels.buttonsY or 0)
           end
           if type(buttonsDY) ~= "number" then
             buttonsDY = 0

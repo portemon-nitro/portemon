@@ -104,16 +104,20 @@ local ITEM_SLOT_OFFSET = 8
 -- action menu 11, bottom buttons 3, the box tray 6, the wallpaper list 7,
 -- the title 11, marking 18, moves 12, item 9, and the deposit unfold 6.
 local PANEL_RATE = 8
+-- The party panel rests at y=48 on either side and hides below the
+-- screen at y=192 (PCBox_PlacePartyPanelLeftHidden/RightHidden and
+-- SlideIn/OutPartyPanel): the slide is vertical, the side selects the x
+-- origin. The horizontal shift between sides is 152 px (19 cells).
 local PARTY_LEFT_X = 16
 local PARTY_RIGHT_X = 168
-local PARTY_HIDDEN_LEFT_X = -128
-local PARTY_HIDDEN_RIGHT_X = 312
+local PARTY_VISIBLE_Y = 48
+local PARTY_HIDDEN_Y = 192
 local TRAY_HIDDEN_Y = -48
 local BUTTONS_HIDDEN_Y = 24
 local MENU_HIDDEN_X = 88
 local MOVES_HIDDEN_X = 96
 local ITEM_HIDDEN_Y = 72
-local MARKING_HIDDEN_X = 144
+local MARKING_HIDDEN_Y = 144
 local WALLPAPER_HIDDEN_Y = -56
 local TITLE_HIDDEN_X = 88
 local UNFOLD_STEPS = 6
@@ -130,7 +134,7 @@ local RELEASE_GROW_STEP = 0.05
 ---@field carryDrop integer? pixels the carried icon still sits below the hand's ride
 ---@field heldItemScale number? scale of the selected held-item sprite while it grows
 ---@field heldItemShrink { iconKey: string, x: number, y: number, scale: number }? a deselected held item shrinking at its sprite position
----@field panels table<string, number>? per-panel slide offsets: partyX is absolute, trayUnfold counts 0..6, the rest are pixel offsets
+---@field panels table<string, number>? per-panel slide offsets: partyX/partyY are absolute, trayUnfold counts 0..6, the rest are pixel offsets
 ---@field panelSide "left"|"right"? the last shown party-panel side, for painting a closing slide
 ---@field itemFrom { domain: string, slot: integer }?
 ---@field itemTo { domain: string, slot: integer }?
@@ -479,7 +483,7 @@ function PcStorageAnimation:retainedViews(view)
   return views
 end
 
--- The slide-track targets for one published view: absolute party-panel x,
+-- The slide-track targets for one published view: absolute party-panel x/y,
 -- tray strip y, deposit unfold steps, and pixel offsets for the buttons,
 -- action menu, info sub-panels, marking panel, wallpaper bar and title.
 ---@param view table<string, unknown>
@@ -489,10 +493,14 @@ local function panelTargets(view, lastSide)
   local traySide = view.tray ~= "closed" and view.tray or view.transferSide
   local side = traySide or (view.mode == 0 and "left") or nil
   local targets = {} ---@type table<string, number>
+  -- The horizontal side persists while closed so a closing slide keeps its
+  -- side; a side shift while open eases across (PCBox_ShiftPartyPanelRight).
+  local shownSide = side or lastSide
+  targets.partyX = shownSide == "right" and PARTY_RIGHT_X or PARTY_LEFT_X
   if side ~= nil then
-    targets.partyX = side == "right" and PARTY_RIGHT_X or PARTY_LEFT_X
+    targets.partyY = PARTY_VISIBLE_Y
   else
-    targets.partyX = lastSide == "right" and PARTY_HIDDEN_RIGHT_X or PARTY_HIDDEN_LEFT_X
+    targets.partyY = PARTY_HIDDEN_Y
   end
   local boxTray = view.boxTray
   targets.trayY = type(boxTray) == "table" and boxTray.mode == "box" and 0 or TRAY_HIDDEN_Y
@@ -502,7 +510,7 @@ local function panelTargets(view, lastSide)
   targets.movesX = view.infoPanel == "moves" and 0 or MOVES_HIDDEN_X
   targets.itemY = view.infoPanel == "item" and 0 or ITEM_HIDDEN_Y
   local editorKind = type(view.editor) == "table" and view.editor.kind or nil
-  targets.markingX = editorKind == "markings" and 0 or MARKING_HIDDEN_X
+  targets.markingY = editorKind == "markings" and 0 or MARKING_HIDDEN_Y
   targets.wallpaperY = editorKind == "wallpaper" and 0 or WALLPAPER_HIDDEN_Y
   targets.titleX = view.menu ~= nil
       and view.menu.address == nil
@@ -722,8 +730,12 @@ end
 ---@param frame PcStorageAnimation.Frame
 function PcStorageAnimation:_stepPanels(view, frame)
   local targets = panelTargets(view, self._partySide or "left")
-  if targets.partyX == PARTY_LEFT_X or targets.partyX == PARTY_RIGHT_X then
-    self._partySide = targets.partyX == PARTY_RIGHT_X and "right" or "left"
+  if targets.partyY == PARTY_VISIBLE_Y then
+    local traySide = view.tray ~= "closed" and view.tray or view.transferSide
+    local side = traySide or (view.mode == 0 and "left") or nil
+    if side ~= nil then
+      self._partySide = side
+    end
   end
   if self._panels == nil then
     self._panels = {}

@@ -184,6 +184,8 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field _previewImageKey string? the semantic key of the retained area-preview image
 ---@field _fieldMoveCutInManifest FieldMoveCutInBannerAssetCache.Manifest?
 ---@field _fieldMovePortraitManifest table<string, unknown>?
+---@field _storagePortraitManifest table<string, unknown>? cached Storage info portrait manifest
+---@field _storagePortraitManifestLoaded boolean? pins the one Storage portrait manifest read per presentation lifetime
 ---@field _fieldMoveCutInImage love.Image?
 ---@field _fieldMoveCutInPortraitReceipt { id: integer, image: love.Image, quad: love.Quad, width: integer, height: integer }?
 ---@field battleTextRenderers table<string, FieldTextRenderer>?
@@ -1329,6 +1331,67 @@ local function iconKeysForStorageView(view, iconKeys, seen)
   return iconKeys
 end
 
+-- Compiles the selected mon's info portrait page before any Storage visual
+-- enrolls: box mons were never party-warmed, so the page is demanded
+-- through the provisioner seam at foreground urgency (the Summary and
+-- HallOfFame pattern). A cold page reports pending so a later update
+-- retries instead of enrolling a decode for bytes the installed view does
+-- not hold yet; a view without a resolvable selector needs no demand and
+-- proceeds exactly like the renderer, which draws it without a portrait.
+---@param resources FieldPresentationResources
+---@param view table<string, unknown> the published Storage snapshot
+---@param runtime FieldRuntime live derived-asset host owner
+---@return boolean ready true once the portrait page is staged or unneeded
+---@return string? failure terminal demand failure, nil while pending or unneeded
+local function demandStoragePortrait(resources, view, runtime)
+  local info = type(view) == "table" and view.info or nil
+  local selector = type(info) == "table" and info.portraitSelector or nil
+  if type(selector) ~= "string" or selector == "" then
+    return true
+  end
+  -- The manifest is immutable build output: read it once per presentation
+  -- lifetime instead of re-parsing the multi-megabyte document on every
+  -- frame the box screen stays open. An unreadable document stays absent
+  -- so later frames skip the demand exactly like the renderer, which draws
+  -- without a portrait when its own manifest is missing.
+  if resources._storagePortraitManifestLoaded ~= true then
+    resources._storagePortraitManifestLoaded = true
+    local cacheFs = resources.cacheFs
+    if type(cacheFs) == "table" and type(cacheFs.loadLua) == "function" then
+      local okManifest, manifest = pcall(cacheFs.loadLua, cacheFs, MonCache.portraitManifestPath())
+      if okManifest and type(manifest) == "table" and type(manifest.entries) == "table" then
+        resources._storagePortraitManifest = manifest
+      end
+    end
+  end
+  local manifest = resources._storagePortraitManifest
+  if type(manifest) ~= "table" then
+    return true
+  end
+  local entries = manifest.entries
+  if type(entries) ~= "table" then
+    return true
+  end
+  local entry = entries[selector]
+  if type(entry) ~= "table" or type(entry.pageId) ~= "number" then
+    return true
+  end
+  local pageId = entry.pageId
+  local derived = type(runtime) == "table" and runtime.derivedAssets or nil
+  local request = type(derived) == "table" and derived.requestMonPortraitPage or nil
+  if type(request) ~= "function" then
+    return false
+  end
+  local okDemand, ready, demandFailure = pcall(request, pageId, "required")
+  if not okDemand then
+    return false, "Storage portrait demand failed for page " .. tostring(pageId) .. ": " .. tostring(ready)
+  end
+  if demandFailure ~= nil then
+    return false, "Storage portrait demand failed for page " .. tostring(pageId) .. ": " .. tostring(demandFailure)
+  end
+  return ready == true
+end
+
 ---@param status table<string, unknown> active PC status published by the host
 ---@param runtime FieldRuntime live mon catalog owner
 ---@return boolean ready
@@ -1346,6 +1409,26 @@ function FieldPresentationResources:preparePcApplication(status, runtime)
         assert(status.bagChildStatus, "Storage picker preparation requires its Bag leaf")
       )
     end
+    -- An open Summary owns the screen through its own preparation lease:
+    -- the leaf gates the host while the admitted Storage parent stays
+    -- installed behind it, so closing the leaf is instant.
+    if status.childKind == "summary" then
+      local childStatus = assert(status.summaryChildStatus, "Storage summary preparation requires its Summary leaf")
+      local preparationState = childStatus.preparationState
+      if preparationState == "ready" then
+        return true
+      end
+      if preparationState == "failed" then
+        return false, "Storage summary preparation failed: " .. tostring(childStatus.preparationError)
+      end
+      return false
+    end
+    -- The box-name editor resolves its naming chrome synchronously, so the
+    -- host only waits on the shared naming renderer the leaf draws through.
+    if status.childKind == "boxName" then
+      assert(status.boxNameChildStatus, "Storage box-name preparation requires its naming leaf")
+      return self:prepareMonNamingSubject({ kind = "box" })
+    end
     local seen = {} ---@type table<string, boolean>
     local visualView = assert(status.visualView, "Storage preparation requires its published view")
     iconKeysForStorageView(visualView, iconKeys, seen)
@@ -1361,9 +1444,21 @@ function FieldPresentationResources:preparePcApplication(status, runtime)
     -- Readiness composes independent prerequisites without serializing enrollment.
     local iconsReady, iconsFailure =
       assert(self.monIconProvider, "PC applications borrow the shared mon icon provider"):prepareKeys(iconKeys)
-    local imagesReady, imageFailure = assert(self.storageRenderer, "Storage borrows its owned renderer"):prepare(
-      assert(status.visualView, "Storage preparation requires its published view")
-    )
+    local portraitReady, portraitFailure = demandStoragePortrait(self, visualView, runtime)
+    if portraitFailure ~= nil then
+      return false, portraitFailure
+    end
+    -- The renderer's page-image request resolves against the installed
+    -- view, so visuals enroll only once the demanded page staged: a cold
+    -- page waits for a later update instead of failing on its missing file.
+    local imagesReady, imageFailure
+    if portraitReady then
+      imagesReady, imageFailure = assert(self.storageRenderer, "Storage borrows its owned renderer"):prepare(
+        assert(status.visualView, "Storage preparation requires its published view")
+      )
+    else
+      imagesReady, imageFailure = false, nil
+    end
     if not iconsReady or not imagesReady then
       return iconsReady and imagesReady, iconsFailure or imageFailure
     end
@@ -1450,6 +1545,8 @@ function FieldPresentationResources:pcApplicationResources(runtime)
     icons = assert(self.monIconProvider, "PC applications borrow the shared mon icon provider"),
     itemIcons = assert(self.itemIconProvider, "Storage borrows the shared item icon provider"),
     storageRenderer = assert(self.storageRenderer, "Storage borrows its owned renderer"),
+    summaryRenderer = assert(self.summaryRenderer, "Storage borrows the shared Summary renderer"),
+    namingRenderer = self.namingRenderer,
     mailboxRenderer = assert(self.mailboxRenderer, "Mailbox borrows its owned renderer"),
     photoAlbumRenderer = assert(self.photoAlbumRenderer, "Photo Album borrows its owned renderer"),
     partyScreenRenderer = assert(self.partyScreenRenderer, "Mailbox pickers borrow the shared party renderer"),

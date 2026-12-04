@@ -3210,8 +3210,14 @@ function StorageScreenState:status()
     -- reference is read-only for composition and is never persisted.
     admittedParentView = self._admittedParentView,
   }
-  if self._childKind == "heldItemPicker" and self._child ~= nil then
-    status.bagChildStatus = self._child:status()
+  if self._child ~= nil then
+    if self._childKind == "heldItemPicker" then
+      status.bagChildStatus = self._child:status()
+    elseif self._childKind == "summary" then
+      status.summaryChildStatus = self._child:status()
+    elseif self._childKind == "boxName" then
+      status.boxNameChildStatus = self._child:status()
+    end
   end
   return status
 end
@@ -3238,6 +3244,27 @@ function StorageScreenState:admitParentPresentation()
   self._admittedParentSignature = assert(self._publishedMeasurementSignature)
 end
 
+--- The drawable child plan while a Summary or box-name leaf owns the
+--- screen: the leaf's resolved plan once it stages (a Summary only counts
+--- as staged with its bundle ready), nil while it is still pending. The
+--- held-item picker keeps its own Bag route; Storage has no other
+--- drawable children.
+---@return ApplicationPlan? presentation, table<string, unknown>? childStatus
+local function stagedChildPresentation(self)
+  local child, kind = self._child, self._childKind
+  if child == nil or (kind ~= "summary" and kind ~= "boxName") then
+    return nil
+  end
+  local childStatus = child:status()
+  if type(childStatus) ~= "table" or type(childStatus.presentation) ~= "table" then
+    return nil
+  end
+  if kind == "summary" and childStatus.preparationState ~= "ready" then
+    return nil
+  end
+  return childStatus.presentation, childStatus
+end
+
 function StorageScreenState:draw(resources, presentationReady)
   assert(not self._disposed, "disposed Storage draws nothing")
   assert(type(resources) == "table", "Storage draw borrows its renderer resources")
@@ -3259,9 +3286,33 @@ function StorageScreenState:draw(resources, presentationReady)
       return
     end
   elseif presentationReady then
-    local published = self:_ensurePublished()
-    ApplicationPresentation.draw(assert(love.graphics), resources, published, self._session:plan())
-    return
+    -- A staged Summary or box-name leaf paints its own surface: the leaf
+    -- owns the screen exactly like the Bag picker above, while a staging
+    -- leaf falls through to the admitted parent below.
+    if self._child ~= nil and (self._childKind == "summary" or self._childKind == "boxName") then
+      local presentation, childStatus = stagedChildPresentation(self)
+      if presentation ~= nil then
+        local leafStatus = assert(childStatus, "a staged child carries its status")
+        local hostGraphics = assert(love.graphics, "Storage child drawing requires its host graphics namespace")
+        if self._childKind == "summary" then
+          ApplicationPresentation.draw(hostGraphics, {
+            graphics = hostGraphics,
+            summaryRenderer = assert(resources.summaryRenderer, "Storage borrows the shared Summary renderer"),
+            summaryBundle = assert(leafStatus.resources, "the summary plan carries its ready bundle"),
+          }, leafStatus, presentation)
+        else
+          ApplicationPresentation.draw(hostGraphics, {
+            graphics = hostGraphics,
+            namingRenderer = assert(resources.namingRenderer, "Storage borrows the naming renderer"),
+          }, assert(leafStatus.snapshot, "the naming leaf publishes the snapshot its plan draws"), presentation)
+        end
+        return
+      end
+    else
+      local published = self:_ensurePublished()
+      ApplicationPresentation.draw(assert(love.graphics), resources, published, self._session:plan())
+      return
+    end
   end
   local admittedView = self._admittedParentView
   local admittedPlan = self._admittedParentPlan
@@ -3280,6 +3331,15 @@ function StorageScreenState:presentationPlan(presentationReady)
   if self._child ~= nil and self._childKind == "heldItemPicker" then
     if presentationReady then
       return self._child:status().presentation
+    end
+    return self._admittedParentPlan
+  end
+  if self._child ~= nil and (self._childKind == "summary" or self._childKind == "boxName") then
+    if presentationReady then
+      local presentation = stagedChildPresentation(self)
+      if presentation ~= nil then
+        return presentation
+      end
     end
     return self._admittedParentPlan
   end

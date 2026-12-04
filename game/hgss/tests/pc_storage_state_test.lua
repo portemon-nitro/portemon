@@ -20,6 +20,7 @@ local Party = require("libs.mons.src.Party")
 local MonCache = require("libs.assets.src.MonCache")
 local MoveIconCache = require("libs.assets.src.MoveIconCache")
 local PcStorageState = require("game.hgss.src.pc.StorageScreenState")
+local BoxNamingState = require("game.hgss.src.pc.BoxNamingState")
 local PcPresentationFixture = require("tests.support.PcPresentationFixture")
 local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 local PcStorageGeometry = require("libs.hgss.src.ui.PcStorageGeometry")
@@ -948,6 +949,9 @@ function T.child_cancel_returns_to_the_same_mode_box_and_focus()
           result = nil
           return nextResult
         end,
+        status = function()
+          return {}
+        end,
         dispose = function()
           disposed = disposed + 1
         end,
@@ -979,6 +983,9 @@ function T.nested_child_receives_the_original_raw_pointer_batch()
       result = function()
         return nil
       end,
+      status = function()
+        return {}
+      end,
       dispose = function() end,
     }
   end
@@ -1006,6 +1013,9 @@ function T.direct_disposal_releases_a_live_child_once()
       updateFixed = function() end,
       result = function()
         return nil
+      end,
+      status = function()
+        return {}
       end,
       dispose = function()
         disposed = disposed + 1
@@ -1042,6 +1052,9 @@ function T.storage_pointer_capture_cancellation_drops_release_and_reaches_child(
       updateFixed = function() end,
       result = function()
         return nil
+      end,
+      status = function()
+        return {}
       end,
       cancelPointerCapture = function()
         childCancelled = childCancelled + 1
@@ -1189,6 +1202,9 @@ function T.take_held_item_and_edit_box_records_return_through_child_results()
           request.result = nil
           return nextResult
         end,
+        status = function()
+          return {}
+        end,
         dispose = function() end,
       }
     end
@@ -1231,6 +1247,9 @@ function T.cancelled_summary_and_name_children_return_to_parent()
         updateFixed = function() end,
         result = function()
           return { kind = "cancel" }
+        end,
+        status = function()
+          return {}
         end,
         dispose = function()
           disposed = disposed + 1
@@ -2257,6 +2276,9 @@ function T.mixed_batch_opening_a_child_defers_trailing_input_to_the_child()
           end
           return nil
         end,
+        status = function()
+          return {}
+        end,
         dispose = function()
           disposed = disposed + 1
         end,
@@ -2552,6 +2574,8 @@ local function stateResources(renderer)
     bagRenderer = {},
     heroRenderer = {},
     itemIcons = {},
+    summaryRenderer = {},
+    namingRenderer = {},
     textRenderer = {},
     windowRenderer = {
       drawWindow = function() end,
@@ -2756,6 +2780,221 @@ function T.pending_picker_draws_the_admitted_parent()
   if not ok then
     error(err, 0)
   end
+end
+
+-- Opening SUMMARY from the action list hands the screen to the Summary
+-- leaf: the parent exposes the live child status, the ready draw paints
+-- the child's own surface, and the published plan is the child's plan.
+function T.ready_summary_draws_the_child_surface_instead_of_the_parent()
+  local mons = monService()
+  local summaryDraws = 0
+  local childPresentation = {
+    panes = {},
+    frames = {},
+    content = {},
+    inputKey = "summary",
+    render = function()
+      summaryDraws = summaryDraws + 1
+    end,
+  }
+  local childStatus =
+    { open = true, preparationState = "ready", resources = {}, presentation = childPresentation }
+  local options = openOptions(mons, 2, "wide")
+  options.childFactories.summary = function()
+    return {
+      updateFixed = function() end,
+      result = function()
+        return nil
+      end,
+      status = function()
+        return childStatus
+      end,
+      dispose = function() end,
+    }
+  end
+  local state = PcStorageState.new(options)
+  local pool, inner, _ = stateImageOwner()
+  local renderer, graphics, _ = stateRenderer(pool)
+  admitStateView(renderer, state:status().visualView)
+  recordAdmittedParent(state)
+  local admittedPlan = state:presentationPlan()
+  Assert.notNil(admittedPlan, "admission publishes its plan")
+  local resources = stateResources(renderer)
+  local savedLove = scopeStateLove(graphics)
+  local ok, err = pcall(function()
+    state:updateFixed({ { type = "action", action = "summary" } })
+    Assert.equal(state:status().childKind, "summary", "Summary owns the screen while open")
+    Assert.isTrue(
+      state:status().summaryChildStatus == childStatus,
+      "the parent exposes the live Summary leaf"
+    )
+    local drew, drawFailure = pcall(function()
+      state:draw(resources, true)
+    end)
+    Assert.isTrue(drew, "a ready Summary draws through its own surface: " .. tostring(drawFailure))
+    Assert.equal(summaryDraws, 1, "a ready Summary paints the child, not the Storage parent")
+    Assert.isTrue(
+      state:presentationPlan(true) == childPresentation,
+      "a ready Summary publishes the child plan"
+    )
+    state:dispose()
+    renderer:dispose()
+    Assert.equal(inner:stats().outstandingLeases, 0, "closing returns every visual lease")
+  end)
+  rawset(_G, "love", savedLove)
+  if not ok then
+    error(err, 0)
+  end
+end
+
+-- A staging Summary keeps the admitted Storage parent on screen: the draw
+-- still paints the admitted wallpaper and the published plan stays the
+-- admitted one until the leaf stages.
+function T.pending_summary_keeps_the_admitted_parent_visible()
+  local mons = monService()
+  local summaryDraws = 0
+  local childPresentation = {
+    panes = {},
+    frames = {},
+    content = {},
+    inputKey = "summary",
+    render = function()
+      summaryDraws = summaryDraws + 1
+    end,
+  }
+  local childStatus =
+    { open = true, preparationState = "pending", resources = nil, presentation = childPresentation }
+  local options = openOptions(mons, 2, "wide")
+  options.childFactories.summary = function()
+    return {
+      updateFixed = function() end,
+      result = function()
+        return nil
+      end,
+      status = function()
+        return childStatus
+      end,
+      dispose = function() end,
+    }
+  end
+  local state = PcStorageState.new(options)
+  local pool, inner, _ = stateImageOwner()
+  local renderer, graphics, manifest = stateRenderer(pool)
+  admitStateView(renderer, state:status().visualView)
+  recordAdmittedParent(state)
+  local admittedPlan = state:presentationPlan()
+  Assert.notNil(admittedPlan, "admission publishes its plan")
+  local oldImage = assert(renderer._images[manifest.storage.wallpapers[0].image], "admission installs its wallpaper")
+  local resources = stateResources(renderer)
+  local savedLove = scopeStateLove(graphics)
+  local ok, err = pcall(function()
+    state:updateFixed({ { type = "action", action = "summary" } })
+    Assert.equal(state:status().childKind, "summary", "Summary owns the screen while open")
+    local drew, drawFailure = pcall(function()
+      state:draw(resources, true)
+    end)
+    Assert.isTrue(drew, "a pending Summary keeps its draw safe: " .. tostring(drawFailure))
+    local drawsBefore = #graphics.draws
+    state:draw(resources, true)
+    Assert.isTrue(
+      drawsStateImageSince(graphics, drawsBefore, oldImage),
+      "a pending Summary falls back to the admitted parent"
+    )
+    Assert.equal(summaryDraws, 0, "a pending Summary paints no child surface")
+    Assert.isTrue(
+      state:presentationPlan(true) == admittedPlan,
+      "a pending Summary keeps the admitted plan"
+    )
+    state:dispose()
+    renderer:dispose()
+    Assert.equal(inner:stats().outstandingLeases, 0, "closing returns every visual lease")
+  end)
+  rawset(_G, "love", savedLove)
+  if not ok then
+    error(err, 0)
+  end
+end
+
+-- The box-name editor follows the same child contract as Summary: the
+-- parent exposes the live naming leaf, the ready draw paints the child's
+-- own surface, and the published plan is the child's plan.
+function T.ready_box_name_draws_the_child_surface_instead_of_the_parent()
+  local mons = monService()
+  local namingDraws = 0
+  local childPresentation = {
+    panes = {},
+    frames = {},
+    content = {},
+    inputKey = "naming",
+    render = function()
+      namingDraws = namingDraws + 1
+    end,
+  }
+  local childStatus = { snapshot = {}, presentation = childPresentation }
+  local options = openOptions(mons, 2, "wide")
+  options.childFactories.boxName = function()
+    return {
+      updateFixed = function() end,
+      result = function()
+        return nil
+      end,
+      status = function()
+        return childStatus
+      end,
+      dispose = function() end,
+    }
+  end
+  local state = PcStorageState.new(options)
+  local pool, inner, _ = stateImageOwner()
+  local renderer, graphics, _ = stateRenderer(pool)
+  admitStateView(renderer, state:status().visualView)
+  recordAdmittedParent(state)
+  Assert.notNil(state:presentationPlan(), "admission publishes its plan")
+  local resources = stateResources(renderer)
+  local savedLove = scopeStateLove(graphics)
+  local ok, err = pcall(function()
+    state:updateFixed({ { type = "action", action = "boxName" } })
+    Assert.equal(state:status().childKind, "boxName", "box naming owns the screen while open")
+    Assert.isTrue(
+      state:status().boxNameChildStatus == childStatus,
+      "the parent exposes the live naming leaf"
+    )
+    local drew, drawFailure = pcall(function()
+      state:draw(resources, true)
+    end)
+    Assert.isTrue(drew, "a ready naming editor draws through its own surface: " .. tostring(drawFailure))
+    Assert.equal(namingDraws, 1, "a ready naming editor paints the child, not the Storage parent")
+    Assert.isTrue(
+      state:presentationPlan(true) == childPresentation,
+      "a ready naming editor publishes the child plan"
+    )
+    state:dispose()
+    renderer:dispose()
+    Assert.equal(inner:stats().outstandingLeases, 0, "closing returns every visual lease")
+  end)
+  rawset(_G, "love", savedLove)
+  if not ok then
+    error(err, 0)
+  end
+end
+
+-- The box-name leaf publishes the snapshot its plan draws: without a
+-- status the Storage parent can neither prepare nor present the editor.
+function T.box_naming_publishes_its_snapshot_with_a_drawable_plan()
+  local naming = BoxNamingState.new({
+    charmap = CatalogFixture.CHARMAP,
+    measureDisplay = function()
+      return measurement("wide")
+    end,
+    effect = function() end,
+  })
+  naming:open({ currentText = "BOX 1", maxLength = 8 })
+  local status = naming:status()
+  Assert.notNil(status, "an open box-name editor publishes its status")
+  Assert.notNil(status.snapshot, "the naming leaf publishes the snapshot its plan draws")
+  Assert.notNil(status.presentation, "the naming leaf publishes its resolved plan")
+  Assert.equal(status.presentation.inputKey, "naming", "the naming plan carries the naming role")
+  naming:dispose()
 end
 
 function T.failed_replacement_surfaces_its_cause_and_keeps_the_admitted_parent()
