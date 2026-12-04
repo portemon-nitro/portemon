@@ -116,6 +116,20 @@ def _run_production_lizard_csv(work: Path, repository: Path, candidates: list[st
 class CandidateScopeTest(unittest.TestCase):
     """Declarative production data stays out of the pre-analyzer candidate set."""
 
+    def test_lua_type_stub_is_classified_outside_production_scope(self) -> None:
+        repository = _init_repository(
+            {
+                "runtime/api.lua": "---@meta\n---@class PortemonRuntime\nreturn {}\n",
+                "game/src/engine.lua": _function_body(),
+            }
+        )
+        self.addCleanup(
+            lambda: subprocess.run(["rm", "-rf", str(repository)], check=False)
+        )
+        candidates = run_scope("candidates", repository)
+        self.assertIn("game/src/engine.lua", candidates)
+        self.assertNotIn("runtime/api.lua", candidates)
+
     def test_config_and_reference_subtrees_are_absent_from_candidates(self) -> None:
         repository = _init_repository(
             {

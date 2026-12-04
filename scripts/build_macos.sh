@@ -94,6 +94,16 @@ temporary_output="$stage/release.zip"
 trap 'rm -rf -- "$stage"' EXIT
 apple_source="$stage/apple-source"
 bash "$repo/scripts/packaging/stage_apple.sh" --platform macos --output "$apple_source"
+git -C "$apple_source" apply --check --ignore-space-change \
+  "$repo/scripts/packaging/runtime.patch" < /dev/null
+git -C "$apple_source" apply --ignore-space-change \
+  "$repo/scripts/packaging/runtime.patch" < /dev/null
+runtime_artifact="$(python3 scripts/runtime.py build --target macos-universal)"
+runtime_library="$runtime_artifact/lib/libportemon_runtime.a"
+[[ -s "$runtime_library" ]] || {
+  echo "build_macos: verified native runtime archive is missing" >&2
+  exit 1
+}
 jit_patch="$repo/scripts/packaging/macos/jit.patch"
 patch -p1 -F0 -s -d "$apple_source" -i "$jit_patch" < /dev/null
 appiconset="$apple_source/platform/xcode/Images.xcassets/OS X AppIcon.appiconset"
@@ -106,6 +116,8 @@ objects="$stage/xcode-objects"
 xcodebuild -project "$apple_source/platform/xcode/love.xcodeproj" \
   -target love-macosx -configuration Release -sdk macosx \
   ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO MACOSX_DEPLOYMENT_TARGET=12.0 \
+  OTHER_CPLUSPLUSFLAGS="\$(inherited) -I$repo" \
+  OTHER_LDFLAGS="\$(inherited) -Wl,-force_load,$runtime_library" \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' \
   SYMROOT="$products" OBJROOT="$objects" build
 build_settings="$(xcodebuild -project "$apple_source/platform/xcode/love.xcodeproj" \

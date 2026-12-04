@@ -1,0 +1,57 @@
+// Protected Lua entry with exception translation outside VM unwinding.
+#include "runtime/src/bridge/lua_call.hpp"
+
+extern "C" {
+#include "lua.h"
+}
+
+#include <string>
+#include <utility>
+
+namespace portemon::runtime::bridge {
+namespace {
+
+int trampoline(lua_State* state) {
+    auto* call = static_cast<ProtectedCall*>(lua_touserdata(state, 1));
+    try {
+        return call->entry(state, call->context);
+    } catch (...) {
+        call->exception = std::current_exception();
+        lua_pushliteral(state, "native exception in protected runtime call");
+        return lua_error(state);
+    }
+}
+
+} // namespace
+
+void push_protected_trampoline(lua_State* state) { lua_pushcfunction(state, trampoline); }
+
+Result<std::monostate> invoke_protected(lua_State* state, int original_top, int argument_count,
+                                        ProtectedCall& call) {
+    const int status = lua_pcall(state, argument_count, 0, 0);
+    if (status == 0) {
+        lua_settop(state, original_top);
+        return Result<std::monostate>::success();
+    }
+
+    Error failure{ErrorCode::invalid_input, "protected Lua call failed"};
+    if (call.exception) {
+        try {
+            std::rethrow_exception(call.exception);
+        } catch (const std::bad_alloc&) {
+            failure = Error{ErrorCode::allocation_failed, "native allocation failed"};
+        } catch (const std::exception& error) {
+            failure = Error{ErrorCode::invalid_input, error.what()};
+        } catch (...) {
+            failure = Error{ErrorCode::invalid_input, "native runtime call failed"};
+        }
+    } else if (lua_type(state, -1) == LUA_TSTRING) {
+        std::size_t length = 0;
+        const char* message = lua_tolstring(state, -1, &length);
+        failure.context.assign(message, length);
+    }
+    lua_settop(state, original_top);
+    return Result<std::monostate>::failure(std::move(failure));
+}
+
+} // namespace portemon::runtime::bridge

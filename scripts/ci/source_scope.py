@@ -45,6 +45,8 @@ def classify(path: str) -> str:
 
     if "tests" in parts:
         return "test"
+    if normalized == "runtime/api.lua":
+        return "type"
     if root == "vendor":
         return "vendor"
     if root == "types":

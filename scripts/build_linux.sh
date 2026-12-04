@@ -123,6 +123,19 @@ appdir="$stage/AppDir"
   echo "build_linux: unexpected official AppDir layout" >&2
   exit 1
 }
+custom_host="$(python3 scripts/runtime.py build --target linux-x86_64)" || {
+  echo "build_linux: verified project runtime build failed" >&2
+  exit 1
+}
+custom_root="$(dirname "$(dirname "$custom_host")")"
+[[ -f "$custom_root/libexec/love" && -f "$custom_root/lib/liblove.so" ]] || {
+  echo "build_linux: verified project runtime omitted its executable or linked engine" >&2
+  exit 1
+}
+cp "$custom_host" "$appdir/bin/love"
+mkdir -p "$appdir/libexec"
+cp "$custom_root/libexec/love" "$appdir/libexec/love"
+cp "$custom_root/lib/liblove.so" "$appdir/lib/liblove.so"
 cp "$love_payload" "$appdir/game.love"
 python3 - "$appdir/AppRun" <<'PY'
 from pathlib import Path

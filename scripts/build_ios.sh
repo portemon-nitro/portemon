@@ -159,6 +159,10 @@ staged_app="$stage/staged.app"
 trap 'rm -rf -- "$stage"' EXIT
 apple_source="$stage/apple-source"
 bash "$repo/scripts/packaging/stage_apple.sh" --platform ios --output "$apple_source"
+git -C "$apple_source" apply --check --ignore-space-change \
+  "$repo/scripts/packaging/runtime.patch" < /dev/null
+git -C "$apple_source" apply --ignore-space-change \
+  "$repo/scripts/packaging/runtime.patch" < /dev/null
 ios_patch="$repo/scripts/packaging/ios/rom-picker.patch"
 patch -p1 -F0 -s -d "$apple_source" -i "$ios_patch" < /dev/null
 ios_update_patch="$repo/scripts/packaging/ios/update-download.patch"
@@ -173,21 +177,41 @@ python3 "$repo/scripts/packaging/app_icon.py" --source "$icon_source" --platform
 
 if $simulator; then
   sdk="iphonesimulator"
-  archs="arm64"
+  archs="arm64 x86_64"
+  runtime_targets=(ios-simulator-arm64 ios-simulator-x86_64)
 else
   sdk="iphoneos"
   archs="arm64"
+  runtime_targets=(ios-arm64)
+fi
+runtime_libraries=()
+for runtime_target in "${runtime_targets[@]}"; do
+  runtime_artifact="$(python3 scripts/runtime.py build --target "$runtime_target")"
+  runtime_library="$runtime_artifact/lib/libportemon_runtime.a"
+  [[ -s "$runtime_library" ]] || {
+    echo "build_ios: verified native runtime archive is missing for $runtime_target" >&2
+    exit 1
+  }
+  runtime_libraries+=("$runtime_library")
+done
+if $simulator; then
+  runtime_library="$stage/libportemon_runtime-simulator.a"
+  xcrun lipo -create "${runtime_libraries[@]}" -output "$runtime_library"
+else
+  runtime_library="${runtime_libraries[0]}"
 fi
 products="$stage/xcode-products"
 objects="$stage/xcode-objects"
 xcodebuild -project "$apple_source/platform/xcode/love.xcodeproj" \
   -target love-ios -configuration Release -sdk "$sdk" \
-  ARCHS="$archs" ONLY_ACTIVE_ARCH=YES IPHONEOS_DEPLOYMENT_TARGET=15.0 \
+  ARCHS="$archs" ONLY_ACTIVE_ARCH=$(if $simulator; then echo NO; else echo YES; fi) IPHONEOS_DEPLOYMENT_TARGET=15.0 \
+  OTHER_CPLUSPLUSFLAGS="\$(inherited) -I$repo" \
+  OTHER_LDFLAGS="\$(inherited) -Wl,-force_load,$runtime_library" \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' \
   SYMROOT="$products" OBJROOT="$objects" build
 build_settings="$(xcodebuild -project "$apple_source/platform/xcode/love.xcodeproj" \
   -target love-ios -configuration Release -sdk "$sdk" \
-  ARCHS="$archs" ONLY_ACTIVE_ARCH=YES \
+  ARCHS="$archs" ONLY_ACTIVE_ARCH=$(if $simulator; then echo NO; else echo YES; fi) \
   SYMROOT="$products" OBJROOT="$objects" -showBuildSettings)"
 target_dir="$(printf '%s\n' "$build_settings" | sed -n 's/^ *TARGET_BUILD_DIR = //p' | head -1)"
 product_name="$(printf '%s\n' "$build_settings" | sed -n 's/^ *FULL_PRODUCT_NAME = //p' | head -1)"

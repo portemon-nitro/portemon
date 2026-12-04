@@ -28,7 +28,7 @@
   "workspace": {
     "checkThirdParty": false,
     "useGitIgnore": true,
-    "library": ["vendor/love2d-types"],
+    "library": ["vendor/love2d-types", "runtime/api.lua"],
     "ignoreDir": [
       ".cache",
       ".git",

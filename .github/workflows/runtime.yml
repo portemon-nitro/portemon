@@ -1,0 +1,131 @@
+name: Native runtime
+
+on:
+  push:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 50
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: KyleMayes/install-llvm-action@v2
+        with:
+          version: 20.1.8
+
+      - name: Install LÖVE Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config python3 \
+            libasound2-dev libdbus-1-dev libdecor-0-dev libegl1-mesa-dev \
+            libfreetype-dev libgl1-mesa-dev libmodplug-dev libmpg123-dev \
+            libopenal-dev libphysfs-dev libpulse-dev libtheora-dev \
+            libudev-dev libvorbis-dev libx11-dev libxcursor-dev libxext-dev \
+            libxi-dev libxinerama-dev libxrandr-dev libxxf86vm-dev
+
+      - name: Verify native toolchain and stage pinned sources
+        run: python3 scripts/runtime.py setup
+
+      - name: Check native source and tool policy
+        run: python3 scripts/runtime.py check
+
+      - name: Run native host contracts in Debug and Release
+        run: python3 scripts/runtime.py test
+
+      - name: Run native host contracts with sanitizers
+        run: python3 scripts/runtime.py test --sanitizers
+
+      - name: Build and probe the Linux release host
+        run: python3 scripts/runtime.py build --target linux-x86_64
+
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 50
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Enter the Visual Studio x64 toolchain
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $installation = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $installation) { throw "Visual Studio with the VC x64 tools was not found" }
+          $vcvars = Join-Path $installation "VC\Auxiliary\Build\vcvars64.bat"
+          & cmd /c "`"$vcvars`" >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($matches[1], $matches[2]) }
+          }
+          if (-not (Get-Command cl -ErrorAction SilentlyContinue)) { throw "MSVC x64 compiler is not on PATH" }
+
+      - name: Build, install and probe the Windows runtime
+        shell: pwsh
+        run: python3 scripts/runtime.py build --target windows-x86_64
+
+  apple:
+    runs-on: macos-15
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - uses: KyleMayes/install-llvm-action@v2
+        with:
+          version: 20.1.8
+
+      - name: Stage pinned native inputs
+        run: python3 scripts/runtime.py setup
+
+      - name: Build and install the macOS universal runtime archive
+        run: python3 scripts/runtime.py build --target macos-universal
+
+      - name: Build and install the iOS device runtime archive
+        run: python3 scripts/runtime.py build --target ios-arm64
+
+      - name: Build and install the iOS arm64 simulator runtime archive
+        run: python3 scripts/runtime.py build --target ios-simulator-arm64
+
+      - name: Build and install the iOS x86_64 simulator runtime archive
+        run: python3 scripts/runtime.py build --target ios-simulator-x86_64
+
+  android:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 70
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'ndk;28.2.13676358'
+
+      - name: Set the pinned Android NDK
+        run: echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: Build and install the Android armv7 runtime archive
+        run: python3 scripts/runtime.py build --target android-armeabi-v7a
+
+      - name: Build and install the Android arm64 runtime archive
+        run: python3 scripts/runtime.py build --target android-arm64-v8a
+
+      - name: Build and install the Android x86_64 runtime archive
+        run: python3 scripts/runtime.py build --target android-x86_64

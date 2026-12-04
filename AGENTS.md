@@ -37,6 +37,7 @@ Read the narrowest authoritative source instead of duplicating it:
 - `app/AGENTS.md`: product process, launcher, tooling, and provisioning rules.
 - `game/AGENTS.md`: retail-game layer and generic running-game host rules.
 - `game/hgss/AGENTS.md`: concrete HGSS retail composition and policy rules.
+- `runtime/AGENTS.md`: native runtime ownership, Lua/LÖVE boundary, C++ rules and gates.
 - `.agents/docs/adr/`: durable rationale for architectural decisions likely to be revisited.
 - `.agents/skills/`: workflows. Skills should consume repository guidance, not restate it.
 
@@ -135,6 +136,9 @@ package.
   `game` owns only lifecycle and host adapters. Neither game package decodes ROM formats or
   imports ROM-derived references. The `app` launcher/import UI is the sole provisioning
   exception that reaches `romdump`; runtime packages do not.
+- `runtime/` owns the embedded native host boundary and its direct Lua/LÖVE bridge. Lua retains
+  asset membership, source selection, parameters, destinations, and demand policy; native code
+  owns algorithms and physical execution. Keep platform API use in `runtime/src/bridge`.
 - Producer test: if changing a module can change generated output for an unchanged raw dump
   without changing the shared asset contract, that implementation belongs under `romdump`.
 - Source physical IDs, paths, offsets, and packing belong in producer dependencies or

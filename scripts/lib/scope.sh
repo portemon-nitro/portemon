@@ -107,7 +107,7 @@ in_production_scope() {
     # Unmodified third-party source: the exact vendored dkjson file stays
     # byte-identical to upstream (provenance in its README), so it is never formatted.
     app/src/launcher/update/vendor/dkjson.lua) return 1 ;;
-    vendor/* | types/*) return 1 ;;
+    vendor/* | types/* | runtime/api.lua) return 1 ;;
     site/* | data/generated/*) return 1 ;;
     .agents/* | .cache/* | .claude/* | import-output/* | log/* | tmp/*) return 1 ;;
     scripts/* | tools/* | .github/*) return 1 ;;

@@ -3,12 +3,13 @@
 # LÖVE 11.5 uses XDG_DATA_HOME on Linux, but PhysFS's user home on macOS.
 # Give only the child process a private home; the calling shell is untouched.
 set -euo pipefail
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 if [ "$(uname -s)" = Darwin ] && [ -n "${XDG_DATA_HOME:-}" ]; then
   case "$XDG_DATA_HOME" in
     /*) ;;
     *) echo "love: XDG_DATA_HOME must be an absolute path" >&2; exit 1 ;;
   esac
   mkdir -p -- "$XDG_DATA_HOME"
-  exec env HOME="$XDG_DATA_HOME" love "$@"
+  exec env HOME="$XDG_DATA_HOME" python3 "$REPO_ROOT/scripts/runtime.py" exec -- "$@"
 fi
-exec love "$@"
+exec python3 "$REPO_ROOT/scripts/runtime.py" exec -- "$@"

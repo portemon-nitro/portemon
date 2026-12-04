@@ -62,6 +62,10 @@ ownership from the plausible bug.
 
 ## Runner and discovery
 
+- Native runtime tests are owned by `runtime/tests` and run through `python3 scripts/runtime.py
+  test`; the actual-host fixture must run in the unpublished custom LÖVE test host. Do not
+  substitute stock LÖVE or a mocked host for module, Data, or physical I/O lifecycle evidence.
+
 - `scripts/test.sh` is the only test entry point. A plain run executes the
   regular suites used for routine development; the runner's own suites are
   excluded from it. `scripts/test.sh --self-test` executes only the

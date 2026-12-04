@@ -54,6 +54,17 @@ IOS_SMOKE_DRIVER = REPO_ROOT / "scripts" / "packaging" / "ios" / "smoke.sh"
 RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
 MACOS_JIT_PROBE_MARKER = "MACOS_JIT_SMOKE_OK"
 RELEASE_VERSION = "0.1.0-alpha.1"
+RUNTIME_INPUT_DIGEST = "1" * 64
+ASSET_CONTRACT_SOURCE_DIGEST = hashlib.sha256(
+    (REPO_ROOT / "libs/assets/src/DerivedAssetContract.lua").read_bytes()
+).hexdigest()
+PRODUCER_INPUTS_SPEC = importlib.util.spec_from_file_location(
+    "portemon_producer_inputs", REPO_ROOT / "scripts" / "packaging" / "producer_inputs.py"
+)
+assert PRODUCER_INPUTS_SPEC is not None and PRODUCER_INPUTS_SPEC.loader is not None
+PRODUCER_INPUTS_MODULE = importlib.util.module_from_spec(PRODUCER_INPUTS_SPEC)
+PRODUCER_INPUTS_SPEC.loader.exec_module(PRODUCER_INPUTS_MODULE)
+APPIMAGE_HEADER = b"#!/bin/sh\n" + bytes(4096)
 ANDROID_SIGNING_VARIABLES = (
     "PORTEMON_ANDROID_KEYSTORE",
     "PORTEMON_ANDROID_KEYSTORE_PASSWORD",
@@ -159,13 +170,19 @@ def fixture_png(width: int, height: int) -> bytes:
 def make_fixture(root: Path) -> None:
     for tree in (
         "app/src", "game/src", "game/hgss/src", "romdump/src", "data/manifests",
-        "data/scripts/manifests", "data/scripts/overrides",
+        "data/scripts/manifests", "data/scripts/overrides", "libs/assets/src",
+        "libs/codec/src", "libs/errors/src", "libs/math/src", "libs/nds/src",
+        "libs/script/src", "libs/storage/src", "gen4",
     ):
         (root / tree).mkdir(parents=True, exist_ok=True)
     for relative in SOURCE_FILES:
         target = root / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REPO_ROOT / relative, target)
+    shutil.copyfile(
+        REPO_ROOT / "libs/assets/src/DerivedAssetContract.lua",
+        root / "libs/assets/src/DerivedAssetContract.lua",
+    )
     for relative in FONT_FILES + OBSOLETE_LAUNCHER_FILES + CUSTOM_BRANDING_FILES:
         write_file(root, relative, b"isolated packaging fixture\n")
     write_file(root, BOOT_LOGO_FILE, fixture_png(451, 115))
@@ -186,6 +203,9 @@ def make_fixture(root: Path) -> None:
         target = root / "scripts" / "pack_love.py"
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(PACKER, target)
+        producer_inputs = root / "scripts" / "packaging" / "producer_inputs.py"
+        producer_inputs.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO_ROOT / "scripts" / "packaging" / "producer_inputs.py", producer_inputs)
 
 
 def make_payload(root: Path, *, version: str = RELEASE_VERSION) -> Path:
@@ -237,6 +257,7 @@ def run_packer(
     listing: Path,
     *,
     version: str = "1.2.3",
+    asset_contract_source_digest: str = ASSET_CONTRACT_SOURCE_DIGEST,
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
@@ -244,6 +265,12 @@ def run_packer(
             str(root / "scripts" / "pack_love.py"),
             "--version",
             version,
+            "--runtime-protocol",
+            "1",
+            "--runtime-input-digest",
+            RUNTIME_INPUT_DIGEST,
+            "--asset-contract-source-digest",
+            asset_contract_source_digest,
             "--output",
             str(output),
             "--listing",
@@ -1309,7 +1336,24 @@ class PackagingContractTest(unittest.TestCase):
 
                 identity = archive.read("app/src/BuildInfo.lua").decode("utf-8")
                 self.assertRegex(identity, r'version\s*=\s*"1\.2\.3"')
+                self.assertIn(f'runtimeProtocol = 1', identity)
+                self.assertIn(f'runtimeInputDigest = "{RUNTIME_INPUT_DIGEST}"', identity)
+                self.assertIn(
+                    f'assetContractSourceDigest = "{ASSET_CONTRACT_SOURCE_DIGEST}"', identity
+                )
                 self.assertNotIn("commit", identity)
+                self.assertIn("data/manifests/producer_stamp.lua", names)
+                receipt = archive.read("data/manifests/producer_stamp.lua")
+                self.assertEqual(
+                    receipt,
+                    (
+                        'return { schema = 1, luaDigest = "'
+                        + PRODUCER_INPUTS_MODULE.producer_digest(root)
+                        + '", assetContractSourceDigest = "'
+                        + ASSET_CONTRACT_SOURCE_DIGEST
+                        + '" }\n'
+                    ).encode(),
+                )
                 self.assertNotIn("development", identity)
 
                 timestamps = {info.date_time for info in archive.infolist()}
@@ -1334,6 +1378,35 @@ class PackagingContractTest(unittest.TestCase):
                 identity = archive.read("app/src/BuildInfo.lua").decode("utf-8")
                 self.assertRegex(identity, r'version\s*=\s*"dev"')
                 self.assertNotIn("commit", identity)
+
+    def test_source_receipt_and_contract_mismatch_preserve_last_good_payload(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            make_fixture(root)
+            output = root / "payload.love"
+            listing = root / "payload.txt"
+            result = run_packer(root, output, listing)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            previous_payload = output.read_bytes()
+            previous_listing = listing.read_bytes()
+
+            result = run_packer(
+                root,
+                output,
+                listing,
+                asset_contract_source_digest="3" * 64,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("asset-contract source digest", result.stderr)
+            self.assertEqual(output.read_bytes(), previous_payload)
+            self.assertEqual(listing.read_bytes(), previous_listing)
+
+            write_file(root, "data/manifests/producer_stamp.lua", b"untrusted source stamp\n")
+            result = run_packer(root, output, listing)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("generated for staging", result.stderr)
+            self.assertEqual(output.read_bytes(), previous_payload)
+            self.assertEqual(listing.read_bytes(), previous_listing)
 
     def test_native_shell_art_is_excluded_from_the_runtime_payload(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

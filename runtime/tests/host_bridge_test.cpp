@@ -1,0 +1,480 @@
+// Actual-host checks for LÖVE-owned I/O, cancellation and destination settlement.
+#include "runtime/src/bridge/host_io.hpp"
+#include "runtime/src/bridge/lua_value.hpp"
+#include "runtime/src/bridge/runtime_data.hpp"
+#include "runtime/src/producer/host.hpp"
+#include "runtime/src/storage/buffer.hpp"
+#include "runtime/tests/test_support.hpp"
+
+#include "common/Module.h"
+#include "common/config.h"
+#include "modules/filesystem/Filesystem.h"
+#include "modules/image/Image.h"
+
+extern "C" {
+#include "lauxlib.h"
+#include "lua.h"
+#include "lualib.h"
+}
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <condition_variable>
+#include <cstddef>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace portemon::runtime::tests {
+namespace {
+
+using producer::HostIo;
+using producer::IoCompletion;
+using producer::IoToken;
+using storage::ImmutableBuffer;
+
+bool load_result(lua_State* state, const char* source) {
+    return luaL_loadstring(state, source) == 0 && lua_pcall(state, 0, 1, 0) == 0;
+}
+
+void lua_value_tests() {
+    lua_State* state = luaL_newstate();
+    PORTEMON_CHECK(state != nullptr);
+    if (state == nullptr) {
+        return;
+    }
+    luaL_openlibs(state);
+
+    PORTEMON_CHECK(
+        load_result(state, "return {name='fixture', [2]=true, empty={}, bytes='a\\000b'}"));
+    auto parsed = bridge::LuaReader::read(state, -1);
+    PORTEMON_CHECK(parsed);
+    if (parsed) {
+        const auto& table = parsed.value().as_table();
+        PORTEMON_CHECK(table.keys.size() == 4);
+        PORTEMON_CHECK(table.values.size() == 4);
+        bool found_empty = false;
+        bool found_bytes = false;
+        for (std::size_t index = 0; index < table.keys.size(); ++index) {
+            if (const auto* key = std::get_if<std::string>(&table.keys[index]);
+                key != nullptr && *key == "empty") {
+                found_empty =
+                    table.values[index].is_table() && table.values[index].as_table().values.empty();
+            }
+            if (const auto* key = std::get_if<std::string>(&table.keys[index]);
+                key != nullptr && *key == "bytes") {
+                found_bytes =
+                    table.values[index].is_string() && table.values[index].as_string().size() == 3;
+            }
+        }
+        PORTEMON_CHECK(found_empty);
+        PORTEMON_CHECK(found_bytes);
+    }
+    lua_settop(state, 0);
+
+    PORTEMON_CHECK(load_result(state, "local t={}; t.self=t; return t"));
+    PORTEMON_CHECK(!bridge::LuaReader::read(state, -1));
+    lua_settop(state, 0);
+
+    PORTEMON_CHECK(load_result(state, "return setmetatable({}, {})"));
+    PORTEMON_CHECK(!bridge::LuaReader::read(state, -1));
+    lua_settop(state, 0);
+
+    PORTEMON_CHECK(load_result(state, "return function() end"));
+    PORTEMON_CHECK(!bridge::LuaReader::read(state, -1));
+    lua_close(state);
+}
+
+ImmutableBuffer buffer_from(std::string_view text) {
+    auto created = storage::BufferBuilder::create(text.size());
+    PORTEMON_CHECK(created);
+    if (!created) {
+        return nullptr;
+    }
+    auto builder = std::move(created).value();
+    auto resized = builder.resize(text.size());
+    PORTEMON_CHECK(resized);
+    if (!resized) {
+        return nullptr;
+    }
+    auto destination = builder.writable_range(0, text.size());
+    PORTEMON_CHECK(destination);
+    if (!destination) {
+        return nullptr;
+    }
+    std::transform(text.begin(), text.end(), destination.value().begin(), [](char value) {
+        return static_cast<std::byte>(static_cast<unsigned char>(value));
+    });
+    auto sealed = std::move(builder).seal();
+    PORTEMON_CHECK(sealed);
+    return sealed ? std::move(sealed).value() : nullptr;
+}
+
+struct StreamSignal final {
+    std::mutex mutex;
+    std::condition_variable condition;
+    std::size_t chunks = 0;
+    bool hold_second = false;
+    bool second_released = false;
+
+    void publish_chunk() {
+        std::lock_guard<std::mutex> lock(mutex);
+        ++chunks;
+        condition.notify_all();
+    }
+
+    void hold_second_chunk() {
+        std::lock_guard<std::mutex> lock(mutex);
+        hold_second = true;
+    }
+
+    void wait_for_second_release() {
+        std::unique_lock<std::mutex> lock(mutex);
+        condition.wait(lock, [this] { return !hold_second || second_released; });
+    }
+
+    void release_second_chunk() {
+        std::lock_guard<std::mutex> lock(mutex);
+        second_released = true;
+        condition.notify_all();
+    }
+
+    bool wait_for_chunk(std::size_t wanted) {
+        std::unique_lock<std::mutex> lock(mutex);
+        return condition.wait_for(lock, std::chrono::seconds(5),
+                                  [this, wanted] { return chunks >= wanted; });
+    }
+};
+
+class SliceStream final : public producer::ByteStream {
+  public:
+    SliceStream(ImmutableBuffer buffer, std::shared_ptr<StreamSignal> signal = nullptr)
+        : buffer_(std::move(buffer)), signal_(std::move(signal)) {}
+
+    Result<producer::StreamChunk> next(std::size_t maximum_bytes) override {
+        if (position_ > 0 && signal_ != nullptr) {
+            signal_->wait_for_second_release();
+        }
+        if (position_ == buffer_->size()) {
+            return Result<producer::StreamChunk>::success(producer::StreamChunk{buffer_, {}, true});
+        }
+        const std::size_t length = std::min(maximum_bytes, buffer_->size() - position_);
+        const auto all_bytes = buffer_->bytes();
+        const auto bytes = all_bytes.subspan(position_, length);
+        position_ += length;
+        if (signal_ != nullptr) {
+            signal_->publish_chunk();
+        }
+        return Result<producer::StreamChunk>::success(
+            producer::StreamChunk{buffer_, bytes, position_ == buffer_->size()});
+    }
+
+  private:
+    ImmutableBuffer buffer_;
+    std::shared_ptr<StreamSignal> signal_;
+    std::size_t position_ = 0;
+};
+
+class CompletionQueue final {
+  public:
+    std::optional<IoCompletion> wait(HostIo& host, IoToken token) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (std::chrono::steady_clock::now() < deadline) {
+            const auto found =
+                std::find_if(pending_.begin(), pending_.end(), [token](const IoCompletion& item) {
+                    return std::visit(
+                        [token](const auto& completion) { return completion.token == token; },
+                        item);
+                });
+            if (found != pending_.end()) {
+                IoCompletion result = std::move(*found);
+                pending_.erase(found);
+                return result;
+            }
+            auto received = host.drain(16);
+            std::optional<IoCompletion> result;
+            for (auto& item : received) {
+                if (std::visit([](const auto& completion) { return completion.token; }, item) ==
+                        token &&
+                    !result) {
+                    result = std::move(item);
+                } else {
+                    pending_.push_back(std::move(item));
+                }
+            }
+            if (result) {
+                return result;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return std::nullopt;
+    }
+
+    [[nodiscard]] bool contains(IoToken token) const {
+        return std::any_of(pending_.begin(), pending_.end(), [token](const IoCompletion& item) {
+            return std::visit([token](const auto& completion) { return completion.token == token; },
+                              item);
+        });
+    }
+
+  private:
+    std::vector<IoCompletion> pending_;
+};
+
+bool write_text(const std::filesystem::path& path, std::string_view text) {
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    file.write(text.data(), static_cast<std::streamsize>(text.size()));
+    return static_cast<bool>(file);
+}
+
+} // namespace
+
+void host_bridge_tests() {
+    lua_value_tests();
+    auto* filesystem =
+        love::Module::getInstance<love::filesystem::Filesystem>(love::Module::M_FILESYSTEM);
+    auto* image = love::Module::getInstance<love::image::Image>(love::Module::M_IMAGE);
+    auto created = bridge::create_host_io(filesystem, image);
+    if (!created) {
+        std::cerr << created.error().context << '\n';
+    }
+    PORTEMON_CHECK(created);
+    if (!created) {
+        return;
+    }
+    std::shared_ptr<HostIo> host = std::move(created).value();
+    CompletionQueue completions;
+    const auto root = std::filesystem::path(filesystem->getSaveDirectory()) / "runtime-host-tests";
+    std::error_code file_error;
+    std::filesystem::remove_all(root, file_error);
+    std::filesystem::create_directories(root);
+
+    auto shared_bytes = buffer_from("shared-data");
+    bridge::RuntimeData runtime_data(shared_bytes);
+    bridge::RuntimeData* runtime_clone = runtime_data.clone();
+    PORTEMON_CHECK(runtime_clone->buffer() == runtime_data.buffer());
+    PORTEMON_CHECK(runtime_clone->getData() == runtime_data.getData());
+    runtime_clone->release();
+
+    std::array<std::byte, 4096> pixels{};
+    auto icon_token = host->submit(producer::EncodeIconPng{producer::SessionEpoch{2}, pixels});
+    PORTEMON_CHECK(icon_token);
+    auto icon = icon_token ? completions.wait(*host, icon_token.value()) : std::nullopt;
+    PORTEMON_CHECK(icon.has_value());
+    if (icon && std::holds_alternative<producer::EncodeIconPngCompletion>(*icon)) {
+        const auto& encoded = std::get<producer::EncodeIconPngCompletion>(*icon).result;
+        PORTEMON_CHECK(encoded);
+        if (encoded) {
+            constexpr std::array<std::byte, 8> png_signature{
+                std::byte{0x89}, std::byte{'P'},  std::byte{'N'},  std::byte{'G'},
+                std::byte{0x0D}, std::byte{0x0A}, std::byte{0x1A}, std::byte{0x0A}};
+            PORTEMON_CHECK(encoded.value()->bytes().size() >= png_signature.size());
+            PORTEMON_CHECK(std::equal(png_signature.begin(), png_signature.end(),
+                                      encoded.value()->bytes().begin()));
+        }
+    }
+
+    const auto source = root / "source.bin";
+    PORTEMON_CHECK(write_text(source, "abcdef"));
+    auto open_token = host->submit(
+        producer::OpenRead{producer::SessionEpoch{3}, producer::ExternalPath{source.string()}});
+    PORTEMON_CHECK(open_token);
+    auto opened = open_token ? completions.wait(*host, open_token.value()) : std::nullopt;
+    PORTEMON_CHECK(opened.has_value());
+    if (opened && std::holds_alternative<producer::OpenReadCompletion>(*opened)) {
+        const auto& result = std::get<producer::OpenReadCompletion>(*opened).result;
+        PORTEMON_CHECK(result);
+        if (result) {
+            const auto lease = result.value();
+            PORTEMON_CHECK(lease.size == 6);
+            auto range_token =
+                host->submit(producer::ReadRange{producer::SessionEpoch{3}, lease.id, 1, 3});
+            PORTEMON_CHECK(range_token);
+            auto range = range_token ? completions.wait(*host, range_token.value()) : std::nullopt;
+            PORTEMON_CHECK(range.has_value());
+            if (range && std::holds_alternative<producer::ReadRangeCompletion>(*range)) {
+                const auto& bytes = std::get<producer::ReadRangeCompletion>(*range).result;
+                PORTEMON_CHECK(bytes);
+                if (bytes) {
+                    const std::string_view wanted("bcd");
+                    PORTEMON_CHECK(bytes.value()->bytes().size() == wanted.size());
+                    const auto expected = std::as_bytes(std::span(wanted));
+                    PORTEMON_CHECK(std::equal(bytes.value()->bytes().begin(),
+                                              bytes.value()->bytes().end(), expected.begin()));
+                }
+            }
+            auto builder_result = storage::BufferBuilder::create(8);
+            PORTEMON_CHECK(builder_result);
+            if (builder_result) {
+                auto builder = std::move(builder_result).value();
+                PORTEMON_CHECK(builder.resize(8));
+                auto fill_token = host->submit(producer::ReadIntoBuilder{
+                    producer::SessionEpoch{3}, lease.id, 2, std::move(builder), 1, 3});
+                PORTEMON_CHECK(fill_token);
+                auto filled =
+                    fill_token ? completions.wait(*host, fill_token.value()) : std::nullopt;
+                PORTEMON_CHECK(filled.has_value());
+                if (filled &&
+                    std::holds_alternative<producer::ReadIntoBuilderCompletion>(*filled)) {
+                    auto& result_builder =
+                        std::get<producer::ReadIntoBuilderCompletion>(*filled).result;
+                    PORTEMON_CHECK(result_builder);
+                    if (result_builder) {
+                        auto view = result_builder.value().writable_range(1, 3);
+                        PORTEMON_CHECK(view);
+                        if (view) {
+                            PORTEMON_CHECK(view.value()[0] == std::byte{'c'});
+                            PORTEMON_CHECK(view.value()[2] == std::byte{'e'});
+                        }
+                    }
+                }
+            }
+            auto close_token =
+                host->submit(producer::CloseRead{producer::SessionEpoch{3}, lease.id});
+            PORTEMON_CHECK(close_token);
+            auto closed = close_token ? completions.wait(*host, close_token.value()) : std::nullopt;
+            PORTEMON_CHECK(closed.has_value());
+        }
+    }
+
+    auto traversal_token =
+        host->submit(producer::ReadOwned{producer::SessionEpoch{4}, "../outside.bin"});
+    PORTEMON_CHECK(traversal_token);
+    auto traversal =
+        traversal_token ? completions.wait(*host, traversal_token.value()) : std::nullopt;
+    PORTEMON_CHECK(traversal.has_value());
+    if (traversal && std::holds_alternative<producer::ReadOwnedCompletion>(*traversal)) {
+        PORTEMON_CHECK(!std::get<producer::ReadOwnedCompletion>(*traversal).result);
+    }
+
+#if !defined(_WIN32)
+    const auto outside = root / "outside.bin";
+    const auto link = root / "link";
+    PORTEMON_CHECK(write_text(outside, "outside"));
+    std::filesystem::create_symlink(outside, link, file_error);
+    PORTEMON_CHECK(!file_error);
+    if (!file_error) {
+        auto symlink_token =
+            host->submit(producer::ReadOwned{producer::SessionEpoch{4}, "runtime-host-tests/link"});
+        PORTEMON_CHECK(symlink_token);
+        auto symlink =
+            symlink_token ? completions.wait(*host, symlink_token.value()) : std::nullopt;
+        PORTEMON_CHECK(symlink.has_value());
+        if (symlink && std::holds_alternative<producer::ReadOwnedCompletion>(*symlink)) {
+            PORTEMON_CHECK(!std::get<producer::ReadOwnedCompletion>(*symlink).result);
+        }
+    }
+#endif
+
+    const auto probe = root / "probe.bin";
+    PORTEMON_CHECK(write_text(probe, "probe"));
+    auto stream_data = buffer_from(std::string(512U * 1024U, 'w'));
+    auto signal = std::make_shared<StreamSignal>();
+    signal->hold_second_chunk();
+    const std::string probe_relative = "runtime-host-tests/probe.bin";
+    auto write_token = host->submit(producer::WriteOwned{
+        producer::SessionEpoch{5}, "runtime-host-tests/progress.stage",
+        std::make_shared<SliceStream>(stream_data, signal), std::chrono::milliseconds(1000)});
+    PORTEMON_CHECK(write_token);
+    PORTEMON_CHECK(signal->wait_for_chunk(1));
+    auto probe_token = host->submit(producer::ReadOwned{producer::IntakeTicket{9}, probe_relative});
+    PORTEMON_CHECK(probe_token);
+    auto probe_result = probe_token ? completions.wait(*host, probe_token.value()) : std::nullopt;
+    PORTEMON_CHECK(probe_result.has_value());
+    PORTEMON_CHECK(!write_token || !completions.contains(write_token.value()));
+    signal->release_second_chunk();
+    PORTEMON_CHECK(signal->wait_for_chunk(2));
+    auto write_result = write_token ? completions.wait(*host, write_token.value()) : std::nullopt;
+    PORTEMON_CHECK(write_result.has_value());
+    if (write_result && std::holds_alternative<producer::WriteOwnedCompletion>(*write_result)) {
+        PORTEMON_CHECK(std::get<producer::WriteOwnedCompletion>(*write_result).result);
+    }
+
+    auto cancel_signal = std::make_shared<StreamSignal>();
+    auto cancel_token = host->submit(
+        producer::WriteOwned{producer::SessionEpoch{6}, "runtime-host-tests/cancel.stage",
+                             std::make_shared<SliceStream>(stream_data, cancel_signal),
+                             std::chrono::milliseconds(5000)});
+    PORTEMON_CHECK(cancel_token);
+    PORTEMON_CHECK(cancel_signal->wait_for_chunk(1));
+    if (cancel_token) {
+        host->cancel(cancel_token.value());
+    }
+    auto cancelled = cancel_token ? completions.wait(*host, cancel_token.value()) : std::nullopt;
+    PORTEMON_CHECK(cancelled.has_value());
+    if (cancelled && std::holds_alternative<producer::WriteOwnedCompletion>(*cancelled)) {
+        PORTEMON_CHECK(!std::get<producer::WriteOwnedCompletion>(*cancelled).result);
+    }
+    PORTEMON_CHECK(!std::filesystem::exists(root / "cancel.stage"));
+
+    PORTEMON_CHECK(write_text(root / "canonical.bin", "old"));
+    auto stage_token = host->submit(producer::WriteOwned{
+        producer::SessionEpoch{7}, "runtime-host-tests/rotate.stage",
+        std::make_shared<SliceStream>(buffer_from("new")), std::chrono::milliseconds(0)});
+    PORTEMON_CHECK(stage_token);
+    auto staged = stage_token ? completions.wait(*host, stage_token.value()) : std::nullopt;
+    PORTEMON_CHECK(staged.has_value());
+    producer::EpochPermit permit;
+    auto rotate_token = host->submit(producer::RotateOwned{
+        producer::SessionEpoch{7}, "runtime-host-tests/canonical.bin",
+        "runtime-host-tests/rotate.stage", "runtime-host-tests/backup.bin", permit});
+    PORTEMON_CHECK(rotate_token);
+    auto rotated = rotate_token ? completions.wait(*host, rotate_token.value()) : std::nullopt;
+    PORTEMON_CHECK(rotated.has_value());
+    if (rotated && std::holds_alternative<producer::RotateOwnedCompletion>(*rotated)) {
+        PORTEMON_CHECK(std::get<producer::RotateOwnedCompletion>(*rotated).result);
+    }
+    permit.revoke();
+    auto rejected_token = host->submit(producer::RotateOwned{
+        producer::SessionEpoch{7}, "runtime-host-tests/canonical.bin",
+        "runtime-host-tests/missing.stage", "runtime-host-tests/backup.bin", permit});
+    PORTEMON_CHECK(rejected_token);
+    auto rejected = rejected_token ? completions.wait(*host, rejected_token.value()) : std::nullopt;
+    PORTEMON_CHECK(rejected.has_value());
+    if (rejected && std::holds_alternative<producer::RotateOwnedCompletion>(*rejected)) {
+        PORTEMON_CHECK(!std::get<producer::RotateOwnedCompletion>(*rejected).result);
+    }
+
+    auto close_signal = std::make_shared<StreamSignal>();
+    auto close_write = host->submit(producer::WriteOwned{
+        producer::SessionEpoch{8}, "runtime-host-tests/close.stage",
+        std::make_shared<SliceStream>(stream_data, close_signal), std::chrono::milliseconds(5000)});
+    PORTEMON_CHECK(close_write);
+    PORTEMON_CHECK(close_signal->wait_for_chunk(1));
+    std::optional<Result<std::monostate>> close_result;
+    std::thread closer([&host, &close_result] { close_result = host->close(); });
+    closer.join();
+    PORTEMON_CHECK(close_result.has_value());
+    if (close_result) {
+        PORTEMON_CHECK(*close_result);
+    }
+    auto drained = close_write ? completions.wait(*host, close_write.value()) : std::nullopt;
+    PORTEMON_CHECK(drained.has_value());
+    if (drained && std::holds_alternative<producer::WriteOwnedCompletion>(*drained)) {
+        PORTEMON_CHECK(std::get<producer::WriteOwnedCompletion>(*drained).result);
+    }
+    std::filesystem::remove_all(root, file_error);
+}
+
+} // namespace portemon::runtime::tests
+
+extern "C" LOVE_EXPORT int portemon_runtime_host_tests() {
+    using namespace portemon::runtime::tests;
+    failures = 0;
+    try {
+        host_bridge_tests();
+    } catch (...) {
+        ++failures;
+    }
+    return failures == 0 ? 0 : 1;
+}

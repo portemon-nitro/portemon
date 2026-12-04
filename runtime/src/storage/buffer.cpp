@@ -1,0 +1,174 @@
+// Exclusive byte construction and immutable shared allocation ownership.
+#include "runtime/src/storage/buffer.hpp"
+
+#include <algorithm>
+#include <cassert>
+#include <limits>
+#include <new>
+#include <utility>
+
+namespace portemon::runtime::storage {
+
+BufferAllocation::BufferAllocation(std::unique_ptr<std::byte[]> bytes, std::size_t size,
+                                   std::size_t capacity) noexcept
+    : bytes_(std::move(bytes)), size_(size), capacity_(capacity) {
+    assert(size_ <= capacity_);
+    assert(capacity_ == 0 || bytes_ != nullptr);
+}
+
+std::size_t BufferAllocation::size() const noexcept { return size_; }
+
+std::size_t BufferAllocation::capacity() const noexcept { return capacity_; }
+
+std::span<const std::byte> BufferAllocation::bytes() const noexcept {
+    return {bytes_.get(), size_};
+}
+
+BufferBuilder::BufferBuilder(std::unique_ptr<std::byte[]> bytes, std::size_t size,
+                             std::size_t capacity) noexcept
+    : bytes_(std::move(bytes)), size_(size), capacity_(capacity) {
+    assert(size_ <= capacity_);
+    assert(capacity_ == 0 || bytes_ != nullptr);
+}
+
+BufferBuilder::BufferBuilder(BufferBuilder&& other) noexcept
+    : bytes_(std::move(other.bytes_)), size_(std::exchange(other.size_, 0)),
+      capacity_(std::exchange(other.capacity_, 0)), valid_(std::exchange(other.valid_, false)) {}
+
+BufferBuilder& BufferBuilder::operator=(BufferBuilder&& other) noexcept {
+    if (this == &other) {
+        return *this;
+    }
+    bytes_ = std::move(other.bytes_);
+    size_ = std::exchange(other.size_, 0);
+    capacity_ = std::exchange(other.capacity_, 0);
+    valid_ = std::exchange(other.valid_, false);
+    return *this;
+}
+
+portemon::runtime::Result<BufferBuilder> BufferBuilder::create(std::size_t capacity) {
+    if (capacity == 0) {
+        return portemon::runtime::Result<BufferBuilder>::success(BufferBuilder{});
+    }
+    std::unique_ptr<std::byte[]> bytes;
+    try {
+        bytes = std::make_unique<std::byte[]>(capacity);
+    } catch (const std::bad_array_new_length&) {
+        return portemon::runtime::Result<BufferBuilder>::failure(
+            {portemon::runtime::ErrorCode::overflow, "byte buffer capacity is not representable"});
+    } catch (const std::bad_alloc&) {
+        return portemon::runtime::Result<BufferBuilder>::failure(
+            {portemon::runtime::ErrorCode::allocation_failed, "could not allocate byte buffer"});
+    }
+    return portemon::runtime::Result<BufferBuilder>::success(
+        BufferBuilder(std::move(bytes), 0, capacity));
+}
+
+std::size_t BufferBuilder::size() const noexcept { return size_; }
+
+std::size_t BufferBuilder::capacity() const noexcept { return capacity_; }
+
+portemon::runtime::Result<std::monostate> BufferBuilder::resize(std::size_t size) {
+    if (!valid_) {
+        return portemon::runtime::Result<std::monostate>::failure(
+            {portemon::runtime::ErrorCode::invalid_input, "moved-from byte buffer builder"});
+    }
+    if (size > capacity_) {
+        auto reserved = reserve(size);
+        if (!reserved) {
+            return reserved;
+        }
+    }
+    if (size > size_) {
+        std::fill(bytes_.get() + size_, bytes_.get() + size, std::byte{});
+    }
+    size_ = size;
+    return portemon::runtime::Result<std::monostate>::success();
+}
+
+portemon::runtime::Result<std::monostate> BufferBuilder::append(std::span<const std::byte> bytes) {
+    if (!valid_) {
+        return portemon::runtime::Result<std::monostate>::failure(
+            {portemon::runtime::ErrorCode::invalid_input, "moved-from byte buffer builder"});
+    }
+    if (bytes.size() > std::numeric_limits<std::size_t>::max() - size_) {
+        return portemon::runtime::Result<std::monostate>::failure(
+            {portemon::runtime::ErrorCode::overflow, "byte buffer length overflow"});
+    }
+    const std::size_t required = size_ + bytes.size();
+    auto reserved = reserve(required);
+    if (!reserved) {
+        return reserved;
+    }
+    if (!bytes.empty()) {
+        std::copy(bytes.begin(), bytes.end(), bytes_.get() + size_);
+    }
+    size_ = required;
+    return portemon::runtime::Result<std::monostate>::success();
+}
+
+portemon::runtime::Result<std::span<std::byte>> BufferBuilder::writable_range(std::size_t offset,
+                                                                              std::size_t length) {
+    if (!valid_ || offset > size_ || length > size_ - offset) {
+        return portemon::runtime::Result<std::span<std::byte>>::failure(
+            {portemon::runtime::ErrorCode::out_of_range, "byte buffer range is out of bounds"});
+    }
+    return portemon::runtime::Result<std::span<std::byte>>::success(
+        std::span<std::byte>(offset == 0 ? bytes_.get() : bytes_.get() + offset, length));
+}
+
+portemon::runtime::Result<ImmutableBuffer> BufferBuilder::seal() && {
+    if (!valid_) {
+        return portemon::runtime::Result<ImmutableBuffer>::failure(
+            {portemon::runtime::ErrorCode::invalid_input, "moved-from byte buffer builder"});
+    }
+    try {
+        auto allocation = std::make_shared<BufferAllocation>(std::move(bytes_), size_, capacity_);
+        size_ = 0;
+        capacity_ = 0;
+        valid_ = false;
+        return portemon::runtime::Result<ImmutableBuffer>::success(std::move(allocation));
+    } catch (const std::bad_alloc&) {
+        return portemon::runtime::Result<ImmutableBuffer>::failure(
+            {portemon::runtime::ErrorCode::allocation_failed,
+             "could not publish immutable byte buffer"});
+    }
+}
+
+portemon::runtime::Result<std::monostate> BufferBuilder::reserve(std::size_t capacity) {
+    if (!valid_) {
+        return portemon::runtime::Result<std::monostate>::failure(
+            {portemon::runtime::ErrorCode::invalid_input, "moved-from byte buffer builder"});
+    }
+    if (capacity <= capacity_) {
+        return portemon::runtime::Result<std::monostate>::success();
+    }
+
+    std::size_t next_capacity = capacity_ == 0 ? 1 : capacity_;
+    while (next_capacity < capacity) {
+        if (next_capacity > std::numeric_limits<std::size_t>::max() / 2) {
+            next_capacity = capacity;
+            break;
+        }
+        next_capacity *= 2;
+    }
+
+    std::unique_ptr<std::byte[]> next;
+    try {
+        next = std::make_unique<std::byte[]>(next_capacity);
+    } catch (const std::bad_array_new_length&) {
+        return portemon::runtime::Result<std::monostate>::failure(
+            {portemon::runtime::ErrorCode::overflow, "byte buffer capacity is not representable"});
+    } catch (const std::bad_alloc&) {
+        return portemon::runtime::Result<std::monostate>::failure(
+            {portemon::runtime::ErrorCode::allocation_failed, "could not grow byte buffer"});
+    }
+    if (size_ != 0) {
+        std::copy_n(bytes_.get(), size_, next.get());
+    }
+    bytes_ = std::move(next);
+    capacity_ = next_capacity;
+    return portemon::runtime::Result<std::monostate>::success();
+}
+
+} // namespace portemon::runtime::storage

@@ -40,35 +40,30 @@ python3 (Join-Path $repo "scripts/packaging/app_icon.py") --validate-only --sour
 if ($LASTEXITCODE -ne 0) { throw "build_windows: application icon source validation failed" }
 
 $pins = Get-Content -Raw -LiteralPath (Join-Path $repo "scripts/packaging/pins.json") | ConvertFrom-Json
-$runtimePin = $pins.love_desktop.windows
-$cache = if ($env:PORTEMON_BUILD_CACHE) { $env:PORTEMON_BUILD_CACHE } else { Join-Path $repo ".agents/tmp/portemon-release/cache" }
-New-Item -ItemType Directory -Force -Path $cache, (Split-Path -Parent $Output) | Out-Null
-$runtime = Join-Path $cache $runtimePin.file
-if (-not (Test-Path -LiteralPath $runtime)) {
-  Invoke-WebRequest -Uri $runtimePin.url -OutFile $runtime
-}
-if ((Get-FileHash -LiteralPath $runtime -Algorithm SHA256).Hash.ToLowerInvariant() -ne $runtimePin.archive.value) {
-  throw "build_windows: official runtime checksum mismatch"
-}
-if ((Get-Item -LiteralPath $runtime).Length -ne $runtimePin.bytes) {
-  throw "build_windows: official runtime size differs from its pin"
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Output) | Out-Null
+$runtimeExecutable = python3 (Join-Path $repo "scripts/runtime.py") build --target windows-x86_64
+if ($LASTEXITCODE -ne 0) { throw "build_windows: verified MSVC runtime build failed" }
+$engine = Split-Path -Parent $runtimeExecutable
+if (-not (Test-Path -LiteralPath $runtimeExecutable -PathType Leaf)) {
+  throw "build_windows: verified runtime omitted its GUI host executable"
 }
 
 $stage = Join-Path (Split-Path -Parent $Output) (".portemon-windows-" + [Guid]::NewGuid().ToString("N"))
 $temporaryOutput = Join-Path $stage "release.zip"
 New-Item -ItemType Directory -Path $stage | Out-Null
 try {
-  Expand-Archive -LiteralPath $runtime -DestinationPath (Join-Path $stage "runtime")
-  $engine = Join-Path $stage "runtime/love-11.5-win64"
   $product = Join-Path $stage "Portemon Nitro"
   New-Item -ItemType Directory -Path $product | Out-Null
-  foreach ($name in @("love.dll", "lua51.dll", "SDL2.dll", "OpenAL32.dll", "mpg123.dll", "msvcp120.dll", "msvcr120.dll", "license.txt")) {
-    $source = Join-Path $engine $name
-    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "build_windows: official runtime omitted $name" }
-    Copy-Item -LiteralPath $source -Destination $product
-  }
+  Get-ChildItem -LiteralPath $engine -File -Recurse |
+    Where-Object { $_.Name -ne "love.exe" } |
+    ForEach-Object {
+      $relative = [IO.Path]::GetRelativePath($engine, $_.FullName)
+      $destination = Join-Path $product $relative
+      New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
+      Copy-Item -LiteralPath $_.FullName -Destination $destination
+    }
   $executable = Join-Path $product "Portemon Nitro.exe"
-  Copy-Item -LiteralPath (Join-Path $engine "love.exe") -Destination $executable
+  Copy-Item -LiteralPath $runtimeExecutable -Destination $executable
   $stageIcon = Join-Path $stage "portemon.ico"
   python3 (Join-Path $repo "scripts/packaging/app_icon.py") --source $iconSource --platform windows --output $stageIcon
   if ($LASTEXITCODE -ne 0) { throw "build_windows: application icon generation failed" }

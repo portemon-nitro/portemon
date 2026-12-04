@@ -2,8 +2,8 @@
 #
 # scripts/bin/ holds contributor-local installs from
 # scripts/lib/repo-setup.sh; it leads PATH so repo scripts use them
-# without further setup, then repo-setup ensures the Git hook path and
-# the `love` runtime (lint.sh additionally ensures its toolchain with
+# without further setup, then repo-setup ensures the Git hook path
+# (lint.sh additionally ensures its toolchain with
 # `repo-setup.sh --dev` after sourcing this file).
 case ":${PATH:-}:" in
   *":$PWD/scripts/bin:"*) ;;

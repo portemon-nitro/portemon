@@ -15,6 +15,39 @@
       "value": "508334a4b118199415bd34f64709d04797e1a4f86caa9be5dba07f90cfa37abb"
     }
   },
+  "runtime_dependencies": {
+    "nlohmann_json": {
+      "version": "3.12.0",
+      "url": "https://github.com/nlohmann/json/releases/download/v3.12.0/json.hpp",
+      "bytes": 953436,
+      "archive": {
+        "algorithm": "sha256",
+        "value": "aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63"
+      },
+      "license": "MIT",
+      "compiled_surface": ["json.hpp"]
+    },
+    "mbedtls_digest": {
+      "version": "3.6.8",
+      "url": "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2",
+      "bytes": 5558127,
+      "archive": {
+        "algorithm": "sha256",
+        "value": "bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b"
+      },
+      "license": "Apache-2.0",
+      "compiled_surface": ["library/sha1.c", "library/sha256.c", "library/platform_util.c"]
+    },
+    "love_windows_megasource": {
+      "commit": "48811d08a8edecea05c117022a38a91dd10f46f6",
+      "url": "https://codeload.github.com/love2d/megasource/tar.gz/48811d08a8edecea05c117022a38a91dd10f46f6",
+      "bytes": 19443420,
+      "archive": {
+        "algorithm": "sha256",
+        "value": "a62c1775716424300c08c7e49eb039af164c9ac9e23f2034a1d14eda8a9306bf"
+      }
+    }
+  },
   "love_apple_dependencies": {
     "url": "https://github.com/love2d/love-apple-dependencies.git",
     "commit": "5077db3cd05bc8323334e91d14e5847f7aa090a2"

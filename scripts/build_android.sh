@@ -162,6 +162,10 @@ actual_wrapper_sha="$(sha256sum "$shell/gradle/wrapper/gradle-wrapper.jar" | cut
 [[ "$actual_wrapper_sha" == "$wrapper_sha" ]] || { echo "build_android: pinned Gradle wrapper checksum mismatch" >&2; exit 1; }
 rm -rf "$shell/love/src/jni/love"
 mv "$stage/love-$love_commit" "$shell/love/src/jni/love"
+git -C "$shell/love/src/jni/love" apply --check --ignore-space-change \
+  "$repo/scripts/packaging/runtime.patch" < /dev/null
+git -C "$shell/love/src/jni/love" apply --ignore-space-change \
+  "$repo/scripts/packaging/runtime.patch" < /dev/null
 patch --batch --forward -p1 -d "$shell" < scripts/packaging/android/toolchain-and-branding.patch
 patch --batch --forward -p1 -d "$shell" < scripts/packaging/android/rom-picker.patch
 patch --batch --forward -p1 -d "$shell" < scripts/packaging/android/update-download.patch
@@ -228,6 +232,18 @@ for abi in "${abis[@]}"; do
   mkdir -p "$shell/love/src/jni/LuaJIT-2.1/android/$abi"
   cp "$stage/LuaJIT-$abi/src/libluajit.a" "$shell/love/src/jni/LuaJIT-2.1/android/$abi/libluajit.a"
   cp "$stage/LuaJIT-$abi/src/luajit.h" "$shell/love/src/jni/LuaJIT-2.1/android/$abi/luajit.h"
+done
+
+export ANDROID_NDK_HOME="$ndk_root"
+export PORTEMON_RUNTIME_SOURCE_ROOT="$repo"
+export PORTEMON_RUNTIME_ARCHIVE="portemon-runtime"
+for abi in armeabi-v7a arm64-v8a x86_64; do
+  runtime_target="android-$abi"
+  runtime_artifact="$(python3 scripts/runtime.py build --target "$runtime_target")"
+  runtime_destination="$shell/love/src/jni/love/portemon-runtime/$abi"
+  mkdir -p "$runtime_destination"
+  cp "$runtime_artifact/lib/$abi/libportemon_runtime.a" \
+    "$runtime_destination/libportemon_runtime.a"
 done
 
 mkdir -p "$shell/app/src/embed/assets"

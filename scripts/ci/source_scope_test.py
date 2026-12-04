@@ -44,6 +44,9 @@ class SourceScopeTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(SCOPE.classify(path), "production")
 
+    def test_runtime_api_library_is_type_scope(self) -> None:
+        self.assertEqual(SCOPE.classify("runtime/api.lua"), "type")
+
     def test_non_product_paths_have_explicit_categories(self) -> None:
         expected = {
             "tests/unit.lua": "test",

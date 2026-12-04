@@ -3,8 +3,7 @@
 #
 # Usage: scripts/lib/repo-setup.sh [--dev] [--yes]
 #
-# Without flags this ensures the local core.hooksPath and the pinned `love`
-# runtime; --dev additionally ensures the lint tools `stylua` and
+# Without flags this ensures the local core.hooksPath; --dev additionally ensures the lint tools `stylua` and
 # `lua-language-server`. Every missing tool is offered for install, one
 # tool at a time, into scripts/bin/ from that tool's official release
 # download; --yes accepts every install without prompting. Repo scripts
@@ -16,7 +15,6 @@
 # container (Containerfile) so a local install agrees with the gates.
 set -euo pipefail
 
-LOVE_VERSION="11.5"
 LUALS_VERSION="3.19.0"
 STYLUA_VERSION="2.5.2"
 
@@ -138,28 +136,6 @@ luals_platform() {
   echo "$os-$arch"
 }
 
-# Prints one of: appimage (Linux x86_64), macos (any Mac), and fails
-# with a pointer for hosts without an official LÖVE download.
-love_kind() {
-  local os="$1" arch="$2"
-  case "$os" in
-    Linux)
-      case "$arch" in
-        x86_64) echo "appimage" ;;
-        *)
-          echo "repo-setup: no official LÖVE download for Linux $arch; install it from your package manager (e.g. the ppa:bartbes/love-stable PPA used by Containerfile), then re-run this script" >&2
-          return 1
-          ;;
-      esac
-      ;;
-    Darwin) echo "macos" ;;
-    *)
-      echo "repo-setup: no official LÖVE download for $os; install LÖVE $LOVE_VERSION from https://love2d.org/, then re-run this script" >&2
-      return 1
-      ;;
-  esac
-}
-
 write_shim() {
   mkdir -p -- "$BIN_DIR"
   {
@@ -209,60 +185,9 @@ install_luals() {
   "$BIN_DIR/lua-language-server" --version
 }
 
-install_love() {
-  need_cmd curl love
-  local kind
-  kind="$(love_kind "$(uname -s)" "$(uname -m)")" || return 1
-  case "$kind" in
-    appimage) install_love_appimage ;;
-    macos) install_love_macos ;;
-  esac
-}
-
-install_love_appimage() {
-  local asset url
-  asset="love-${LOVE_VERSION}-x86_64.AppImage"
-  url="https://github.com/love2d/love/releases/download/${LOVE_VERSION}/${asset}"
-  ensure_work_dir
-  echo "repo-setup: downloading $asset ..."
-  download "$url" "$WORK_DIR/$asset"
-  chmod +x "$WORK_DIR/$asset"
-  mkdir -p -- "$WORK_DIR/love-extract"
-  (
-    cd "$WORK_DIR/love-extract"
-    "$WORK_DIR/$asset" --appimage-extract >/dev/null
-  )
-  if [ ! -x "$WORK_DIR/love-extract/squashfs-root/AppRun" ]; then
-    echo "repo-setup: $asset did not extract an AppRun entrypoint" >&2
-    return 1
-  fi
-  rm -rf -- "$BIN_DIR/love-appimage"
-  mkdir -p -- "$BIN_DIR/love-appimage"
-  mv -- "$WORK_DIR/love-extract/squashfs-root" "$BIN_DIR/love-appimage/squashfs-root"
-  write_shim love "love-appimage/squashfs-root/AppRun"
-  "$BIN_DIR/love" --version
-}
-
-install_love_macos() {
-  need_cmd unzip love
-  local asset url
-  asset="love-${LOVE_VERSION}-macos.zip"
-  url="https://github.com/love2d/love/releases/download/${LOVE_VERSION}/${asset}"
-  ensure_work_dir
-  echo "repo-setup: downloading $asset ..."
-  download "$url" "$WORK_DIR/$asset"
-  rm -rf -- "$WORK_DIR/love-macos" "$BIN_DIR/love.app"
-  mkdir -p -- "$WORK_DIR/love-macos"
-  unzip -q -o "$WORK_DIR/$asset" -d "$WORK_DIR/love-macos"
-  mv -- "$WORK_DIR/love-macos/love.app" "$BIN_DIR/love.app"
-  write_shim love "love.app/Contents/MacOS/love"
-  "$BIN_DIR/love" --version
-}
-
 install_tool() {
   mkdir -p -- "$BIN_DIR"
   case "$1" in
-    love) install_love ;;
     stylua) install_stylua ;;
     lua-language-server) install_luals ;;
   esac
@@ -270,7 +195,6 @@ install_tool() {
 
 describe_tool() {
   case "$1" in
-    love) echo "love (the LÖVE $LOVE_VERSION runtime that runs the game and tests)" ;;
     stylua) echo "stylua (the StyLua $STYLUA_VERSION formatter required by scripts/lint.sh)" ;;
     lua-language-server) echo "lua-language-server (the LuaLS $LUALS_VERSION analyzer required by scripts/lint.sh)" ;;
   esac
@@ -278,7 +202,6 @@ describe_tool() {
 
 manual_hint() {
   case "$1" in
-    love) echo "repo-setup: install LÖVE $LOVE_VERSION from https://love2d.org/ (or re-run with --yes once ready), then re-run your command" >&2 ;;
     stylua) echo "repo-setup: install StyLua $STYLUA_VERSION from https://github.com/JohnnyMorganz/StyLua/releases (or re-run with --yes once ready), then re-run your command" >&2 ;;
     lua-language-server) echo "repo-setup: install LuaLS $LUALS_VERSION from https://github.com/LuaLS/lua-language-server/releases (or re-run with --yes once ready), then re-run your command" >&2 ;;
   esac
@@ -318,67 +241,14 @@ offer_install() {
   esac
 }
 
-# Prints the installed LÖVE version (such as 11.5) taken from the first
-# line of `love --version` (for example "LOVE 11.5 (Mysterious
-# Mysteries)"). The release token must be a bare dotted number: a
-# malformed or development-suffixed answer such as
-# "LOVE 11.5-development" is never the pinned release. Prints nothing and
-# fails when the probe itself fails or its output is unrecognizable: an
-# unverified runtime is never a match.
-love_version() {
-  local output
-  if ! output="$(love --version 2>/dev/null)"; then
-    return 1
-  fi
-  local first token
-  first="$(printf '%s\n' "$output" | head -n 1)"
-  case "$first" in
-    "LOVE "*) token="${first#LOVE }" ;;
-    *) return 1 ;;
-  esac
-  token="${token%% *}"
-  case "$token" in
-    "" | *[!0-9.]* | .* | *. | *..*) return 1 ;;
-  esac
-  printf '%s\n' "$token"
-}
-
-# An installed `love` may predate the pinned runtime, so its version is
-# validated before reuse: a missing executable keeps the install offer, a
-# matching version is reused silently, and anything else goes through the
-# same install offer with a diagnostic naming what was found and what the
-# repository needs. The offer installs into scripts/bin/, which leads PATH
-# for repo scripts without touching the system install.
-ensure_love() {
-  if ! command -v love >/dev/null 2>&1; then
-    offer_install love || return "$?"
-    installed_any=1
-    return 0
-  fi
-  local detected=""
-  detected="$(love_version 2>/dev/null)" || detected=""
-  if [ "$detected" = "$LOVE_VERSION" ]; then
-    return 0
-  fi
-  if [ -z "$detected" ]; then
-    detected="unknown"
-  fi
-  offer_install love "found LÖVE $detected on PATH, but this repository requires LÖVE $LOVE_VERSION." || return "$?"
-  installed_any=1
-}
-
 ensure_hooks
 
-tools=(love)
+tools=()
 if [ "$WITH_DEV" = 1 ]; then
   tools+=(stylua lua-language-server)
 fi
 installed_any=0
 for tool in "${tools[@]}"; do
-  if [ "$tool" = love ]; then
-    ensure_love || exit "$?"
-    continue
-  fi
   if command -v "$tool" >/dev/null 2>&1; then
     continue
   fi

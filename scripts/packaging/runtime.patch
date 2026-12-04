@@ -1,0 +1,75 @@
+diff --git a/Android.mk b/Android.mk
+--- a/Android.mk
++++ b/Android.mk
+@@ -1,0 +2,8 @@
++
++ifneq ($(PORTEMON_RUNTIME_ARCHIVE),)
++include $(CLEAR_VARS)
++LOCAL_MODULE := portemon_runtime
++LOCAL_SRC_FILES := $(PORTEMON_RUNTIME_ARCHIVE)/$(TARGET_ARCH_ABI)/libportemon_runtime.a
++include $(PREBUILT_STATIC_LIBRARY)
++endif
++
+@@ -23 +31,2 @@
+-	${LOCAL_PATH}/src/libraries/glslang/glslang/Include
++	${LOCAL_PATH}/src/libraries/glslang/glslang/Include \
++	$(PORTEMON_RUNTIME_SOURCE_ROOT)
+@@ -101,0 +111,3 @@
++ifneq ($(PORTEMON_RUNTIME_ARCHIVE),)
++LOCAL_STATIC_LIBRARIES += portemon_runtime
++endif
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1807,0 +1808,24 @@
++if(DEFINED PORTEMON_RUNTIME_SOURCE_DIR)
++	if(PORTEMON_RUNTIME_TARGET STREQUAL "linux-x86_64")
++		set_target_properties(${LOVE_LIB_NAME} PROPERTIES OUTPUT_NAME "liblove" PREFIX "")
++	endif()
++	set(PORTEMON_LOVE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}" CACHE PATH "" FORCE)
++	if(DEFINED LOVE_LUA_INCLUDE_DIR)
++		set(PORTEMON_LUA_INCLUDE_DIR "${LOVE_LUA_INCLUDE_DIR}")
++	elseif(DEFINED MEGA_LUAJIT_INCLUDE)
++		set(PORTEMON_LUA_INCLUDE_DIR "${MEGA_LUAJIT_INCLUDE}")
++	else()
++		message(FATAL_ERROR "The native runtime requires LÖVE's configured Lua headers")
++	endif()
++	set(PORTEMON_LUA_INCLUDE_DIR "${PORTEMON_LUA_INCLUDE_DIR}" CACHE PATH "" FORCE)
++	add_subdirectory("${PORTEMON_RUNTIME_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/portemon-runtime")
++	target_link_libraries(${LOVE_LIB_NAME} portemon_runtime)
++	if(PORTEMON_RUNTIME_BUILD_TEST_HOST)
++		target_sources(${LOVE_LIB_NAME} PRIVATE $<TARGET_OBJECTS:portemon_runtime_host_tests>)
++		target_compile_definitions(${LOVE_EXE_NAME} PRIVATE PORTEMON_RUNTIME_TEST_HOST)
++	endif()
++	if(PORTEMON_RUNTIME_SANITIZERS)
++		target_link_options(${LOVE_EXE_NAME} PRIVATE -fsanitize=address,undefined)
++	endif()
++endif()
++
+diff --git a/src/love.cpp b/src/love.cpp
+--- a/src/love.cpp
++++ b/src/love.cpp
+@@ -22,0 +23 @@
++#include "common/config.h"
+@@ -24,0 +26 @@
++#include <cstdlib>
+@@ -27,0 +30,4 @@
++#ifdef PORTEMON_RUNTIME_TEST_HOST
++extern "C" LOVE_EXPORT int portemon_runtime_host_tests();
++#endif
++
+@@ -248,0 +255,5 @@
++
++#ifdef PORTEMON_RUNTIME_TEST_HOST
++	if (std::getenv("PORTEMON_RUNTIME_RUN_HOST_TESTS") != nullptr)
++		retval = portemon_runtime_host_tests();
++#endif
+diff --git a/src/modules/love/love.cpp b/src/modules/love/love.cpp
+--- a/src/modules/love/love.cpp
++++ b/src/modules/love/love.cpp
+@@ -28,0 +29 @@
++#include "runtime/src/bridge/lua_module.hpp"
+@@ -231,0 +233 @@
++	{ "portemon.runtime", luaopen_portemon_runtime },
+@@ -408,0 +411 @@
++	portemon_capture_invocation_thread();
