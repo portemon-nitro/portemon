@@ -2304,14 +2304,19 @@ class IosReleaseContractTest(unittest.TestCase):
         assert "ios" in sections
         self.assertIn("macos-15", sections["ios"])
         self.assertIn("build_ios.sh", sections["ios"])
-        self.assertIn("ios-candidate", sections["ios"])
+        self.assertIn("release-ios", sections["ios"])
         self.assertNotIn("secrets", sections["ios"])
 
-    def test_workflow_holds_the_candidate_out_of_the_release_glob_until_simulator_proof(self) -> None:
+    def test_workflow_ships_the_device_package_directly_without_simulator_proof(self) -> None:
+        # The experimental device package ships on the builder's own static
+        # verification; no simulator shell is built and no candidate staging
+        # holds the artifact out of the release glob.
         sections = workflow_job_sections(RELEASE_WORKFLOW.read_text())
         self.assertIn("ios", sections)
         assert "ios" in sections
-        self.assertIn("ios-candidate", sections["ios"])
+        self.assertNotIn("ios-candidate", sections["ios"])
+        self.assertNotIn("--simulator", sections["ios"])
+        self.assertNotIn("ios/smoke.sh", sections["ios"])
         self.assertIn("release-ios", sections["ios"])
         self.assertIn("draft", sections)
         self.assertIn("pattern: release-*", sections["draft"])

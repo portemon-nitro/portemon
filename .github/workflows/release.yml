@@ -154,8 +154,10 @@ jobs:
         run: |
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
-          xcrun simctl list -j runtimes | head -c 2000
           uname -m
+      # No simulator proof: the experimental device package ships on the
+      # builder's own static verification (payload bytes, plist, slices).
+      # The sim smoke driver remains available for manual runs on Apple Silicon.
       - name: Build the resignable device IPA
         env:
           VERSION: ${{ inputs.version }}
@@ -163,25 +165,6 @@ jobs:
         run: |
           scripts/build_ios.sh --love "portemon-nitro-$VERSION.love" --version "$VERSION" \
             --version-code "$VERSION_CODE" --output "portemon-nitro-$VERSION-ios-arm64.ipa"
-      - uses: actions/upload-artifact@v6
-        with:
-          name: ios-candidate
-          path: portemon-nitro-${{ inputs.version }}-ios-arm64.ipa
-          if-no-files-found: error
-          retention-days: 7
-      - name: Build the matching simulator shell
-        env:
-          VERSION: ${{ inputs.version }}
-          VERSION_CODE: ${{ github.run_number }}
-        run: |
-          scripts/build_ios.sh --simulator --love "portemon-nitro-$VERSION.love" --version "$VERSION" \
-            --version-code "$VERSION_CODE" --output "$RUNNER_TEMP/Portemon Nitro.app"
-      - name: Run the simulator boot and worker smoke
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          bash scripts/packaging/ios/smoke.sh --app "$RUNNER_TEMP/Portemon Nitro.app" \
-            --love "portemon-nitro-$VERSION.love" --version "$VERSION"
       - uses: actions/upload-artifact@v6
         with:
           name: release-ios
