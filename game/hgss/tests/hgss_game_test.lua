@@ -521,8 +521,43 @@ end
 -- loader is built exactly once after readiness before geometry is
 -- requested.
 function T.cold_continue_defers_world_read_until_field_planning_is_ready()
-  withCompositionSpies(function(modules, _)
+  withCompositionSpies(function(modules, context)
     withProductionLoaderObservation(cannedWorld(), function(observation)
+      -- Continue stages through exactly one PreparedFieldEntry: the stub
+      -- defers the production world read plus loader build until its first
+      -- poll (which only happens after entry planning is ready), then stays
+      -- ready without re-reading, mirroring PreparedFieldEntry._ensureLoader.
+      context.preparedEntry = function(options)
+        local MapAssetCache = require("libs.assets.src.MapAssetCache")
+        local FieldMapLoader = require("libs.hgss.src.world.FieldMapLoader")
+        local entry = { polls = 0, disposals = 0, takes = 0, location = options.location, _built = false }
+        function entry:poll()
+          self.polls = self.polls + 1
+          if not self._built then
+            self._built = true
+            local world = options.cacheFs:loadLua(MapAssetCache.worldPath())
+            FieldMapLoader.new(options.cacheFs, world, {})
+          end
+          return true
+        end
+        function entry:dispose()
+          self.disposals = self.disposals + 1
+        end
+        function entry:take()
+          self.takes = self.takes + 1
+          local transfer = { claims = 0, disposals = 0 }
+          function transfer:claim(_)
+            self.claims = self.claims + 1
+            return { mapLoader = {}, assetPreparation = {} }
+          end
+          function transfer:dispose()
+            self.disposals = self.disposals + 1
+          end
+          entry.transfer = transfer
+          return transfer
+        end
+        return entry
+      end
       local continueRecord = saveRecord("save-00000002")
       local contextStores = { fakeStore({ continueRecord }) }
       local storeModule = require("libs.hgss.src.save.GameSaveStore")
@@ -680,6 +715,34 @@ function T.missing_world_after_readiness_throws_the_original_cause()
     withProductionLoaderObservation(nil, function(observation)
       local continueRecord = saveRecord("save-00000002")
       context.stores[1] = fakeStore({ continueRecord })
+      -- Continue stages through PreparedFieldEntry, whose missing-world
+      -- diagnostic names entry preparation (not the New Game planning
+      -- loader path). The stub defers one world read until its first poll
+      -- and then stays failed without building a loader, mirroring the
+      -- production entry's terminal failure.
+      context.preparedEntry = function(options)
+        local MapAssetCache = require("libs.assets.src.MapAssetCache")
+        local entry = { polls = 0, disposals = 0, _failed = nil, _read = false }
+        function entry:poll()
+          self.polls = self.polls + 1
+          if self._failed ~= nil then
+            return false, self._failed
+          end
+          if not self._read then
+            self._read = true
+            options.cacheFs:loadLua(MapAssetCache.worldPath())
+            self._failed = "field world metadata is unavailable although entry preparation is running"
+          end
+          return false, self._failed
+        end
+        function entry:dispose()
+          self.disposals = self.disposals + 1
+        end
+        function entry:take()
+          error("prepared field entry failed", 0)
+        end
+        return entry
+      end
       local game = modules.hgssGame.new({
         versionId = READY_VERSION,
         entry = { kind = "continue", saveId = continueRecord.saveId },
@@ -694,7 +757,7 @@ function T.missing_world_after_readiness_throws_the_original_cause()
       game:dispose()
       Assert.isFalse(ok, "a missing world manifest after planning readiness must throw through the game update")
       Assert.isTrue(
-        string.find(tostring(err), "field world metadata is unavailable although entry planning is ready", 1, true)
+        string.find(tostring(err), "field world metadata is unavailable although entry preparation is running", 1, true)
           ~= nil,
         "the failure carries the original missing-world diagnostic: " .. tostring(err)
       )

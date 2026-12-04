@@ -221,6 +221,10 @@ local function prepareLease(owner, lease)
   local pool = owner._imagePool
   local promptOnly = lease._promptOnly or {}
   local images = {}
+  -- Poll every editor interest before acquiring any: a still-pending image
+  -- never leaves a partially acquired set behind, so a pending close
+  -- cancels its tokens with nothing to release and the acquire set stays
+  -- order-independent.
   for path, token in pairs(lease._tokens) do
     if promptOnly[path] ~= true then
       if lease._acquired[path] == nil then
@@ -231,6 +235,12 @@ local function prepareLease(owner, lease)
         if status ~= "ready" then
           return { kind = "pending" }
         end
+      end
+    end
+  end
+  for path, token in pairs(lease._tokens) do
+    if promptOnly[path] ~= true then
+      if lease._acquired[path] == nil then
         local okAcquire, acquired = pcall(pool.acquire, pool, token)
         if not okAcquire then
           return failCleanup(owner, lease, "easy chat image acquire failed: " .. tostring(acquired))

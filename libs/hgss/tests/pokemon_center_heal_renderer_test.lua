@@ -57,6 +57,9 @@ T.tests["draws each live healing model at its world position and releases it"] =
       build = function(_, fn)
         fn()
       end,
+      admit = function(_, fn)
+        return fn()
+      end,
       meshFor = function(_, path)
         Assert.equal(path, "ball-mesh")
         return { mesh = {}, center = { 0, 0, 0 } }
