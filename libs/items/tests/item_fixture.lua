@@ -47,6 +47,64 @@ local KNOWN = {
   -- them with the no-stealing message, wild battles consume them to flee.
   POKE_DOLL = { nativeId = 63, pocket = "items", name = "Poke Doll", battlePocket = 2, battleUseFunc = 3 },
   FLUFFY_TAIL = { nativeId = 64, pocket = "items", name = "Fluffy Tail", battlePocket = 2, battleUseFunc = 3 },
+  -- Direct in-place field uses (ITEMATTR_FIELDUSEFUNC 19/14): repels arm
+  -- the roamer counter, flutes set the encounter flute, honey triggers
+  -- Sweet Scent. All carry the party-use byte with no party flags, so the
+  -- bag offers USE with no party target.
+  REPEL = {
+    nativeId = 79,
+    pocket = "items",
+    battlePocket = 0,
+    battleUseFunc = 0,
+    fieldUseFunc = 19,
+    name = "Repel",
+    directUse = { kind = "repel", steps = 100 },
+  },
+  SUPER_REPEL = {
+    nativeId = 76,
+    pocket = "items",
+    battlePocket = 0,
+    battleUseFunc = 0,
+    fieldUseFunc = 19,
+    name = "Super Repel",
+    directUse = { kind = "repel", steps = 200 },
+  },
+  MAX_REPEL = {
+    nativeId = 77,
+    pocket = "items",
+    battlePocket = 0,
+    battleUseFunc = 0,
+    fieldUseFunc = 19,
+    name = "Max Repel",
+    directUse = { kind = "repel", steps = 250 },
+  },
+  BLACK_FLUTE = {
+    nativeId = 68,
+    pocket = "items",
+    battlePocket = 0,
+    battleUseFunc = 0,
+    fieldUseFunc = 19,
+    name = "Black Flute",
+    directUse = { kind = "flute", flute = "black" },
+  },
+  WHITE_FLUTE = {
+    nativeId = 69,
+    pocket = "items",
+    battlePocket = 0,
+    battleUseFunc = 0,
+    fieldUseFunc = 19,
+    name = "White Flute",
+    directUse = { kind = "flute", flute = "white" },
+  },
+  HONEY = {
+    nativeId = 94,
+    pocket = "items",
+    battlePocket = 0,
+    battleUseFunc = 0,
+    fieldUseFunc = 14,
+    name = "Honey",
+    directUse = { kind = "honey" },
+  },
   -- Retail embargo exception (battle_bag_menu.c TryUseItem): guard spec
   -- bypasses embargo even though its battle use-function is 0.
   GUARD_SPEC = { nativeId = 55, pocket = "items", name = "Guard Spec.", battlePocket = 2, battleUseFunc = 0 },
@@ -55,6 +113,7 @@ local KNOWN = {
     pocket = "medicine",
     battlePocket = 4,
     battleUseFunc = 2,
+    fieldUseFunc = 1,
     name = "Potion",
     partyUse = {
       kind = "medicine",
@@ -78,6 +137,7 @@ local KNOWN = {
     pocket = "medicine",
     battlePocket = 4,
     battleUseFunc = 2,
+    fieldUseFunc = 1,
     name = "Ether",
     partyUse = { kind = "pp", target = "one", restore = 10, mood = 0 },
   },
@@ -102,6 +162,7 @@ local KNOWN = {
     pocket = "berries",
     battlePocket = 8,
     battleUseFunc = 2,
+    fieldUseFunc = 8,
     berryNameSingular = "Cheri Berry",
     berryNamePlural = "Cheri Berries",
     partyUse = {
@@ -122,6 +183,7 @@ local KNOWN = {
     pocket = "berries",
     battlePocket = 4,
     battleUseFunc = 2,
+    fieldUseFunc = 8,
     berryNameSingular = "Sitrus Berry",
     berryNamePlural = "Sitrus Berries",
     partyUse = {
@@ -138,7 +200,14 @@ local KNOWN = {
       mood = 0,
     },
   },
-  BICYCLE = { nativeId = 450, pocket = "key_items", preventToss = true, selectable = true, battlePocket = 0 },
+  BICYCLE = {
+    nativeId = 450,
+    pocket = "key_items",
+    preventToss = true,
+    selectable = true,
+    battlePocket = 0,
+    fieldUseFunc = 4,
+  },
   -- The Spiky-Ear Pichu gift hold item (retail ROM): a real
   -- plate identity, carrying the shared plate form effect explicitly
   -- because named records bypass the placeholder plate rule below.
@@ -174,11 +243,15 @@ local function placeholder(nativeId, key)
     -- Retail battle use-function defaults to 0 (battle-only stat items)
     -- for synthetic placeholders; known records override above.
     battleUseFunc = 0,
+    -- Retail field use-function defaults to 0 (no field-bag USE) for
+    -- synthetic placeholders; known records override above.
+    fieldUseFunc = 0,
   }
   if nativeId >= 328 and nativeId <= 427 then
     record.pocket = "tmhm"
     record.tmhmMoveNativeId = 1
     record.partyUse = { kind = "machine" }
+    record.fieldUseFunc = 6
     if nativeId >= 420 then
       record.isHm = true
       record.canHold = false
@@ -225,6 +298,8 @@ function ItemFixture.buildAssetRoot()
         pocket = known.pocket,
         battlePocket = known.battlePocket or 0,
         battleUseFunc = known.battleUseFunc or 0,
+        fieldUseFunc = known.fieldUseFunc or 0,
+        directUse = known.directUse,
         preventToss = known.preventToss or false,
         selectable = known.selectable or false,
         isBall = known.isBall or false,
@@ -240,6 +315,7 @@ function ItemFixture.buildAssetRoot()
         record.canHold = known.pocket ~= "key_items" and known.pocket ~= "mail"
       end
       if known.pocket == "tmhm" then
+        record.fieldUseFunc = 6
         record.tmhmMoveNativeId = known.tmhmMoveNativeId
         record.partyUse = { kind = "machine" }
       end

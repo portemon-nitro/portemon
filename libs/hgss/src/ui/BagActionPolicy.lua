@@ -110,6 +110,8 @@ end
 ---@class BagActionFieldFacts
 ---@field itemKey string? the selected semantic item, nil when nothing is selected
 ---@field useKind string the catalog party-use kind ("none" when effect-free)
+---@field fieldUseFunc integer? the retail field use-function (ITEMATTR_FIELDUSEFUNC); nonzero gates the field-bag USE entry
+---@field directUse table<string, unknown>? the semantic direct in-place use (repel, flute, honey), nil for party-targeted items
 ---@field canHold boolean whether the catalog marks the item holdable
 ---@field isHm boolean whether the catalog marks the item a hidden machine
 ---@field pocket string? the catalog pocket of the selected item
@@ -144,6 +146,8 @@ function BagActionPolicy.fieldFacts(service, itemKey)
   local facts = {
     itemKey = nil,
     useKind = "none",
+    fieldUseFunc = 0,
+    directUse = nil,
     canHold = false,
     isHm = false,
     pocket = nil,
@@ -167,6 +171,14 @@ function BagActionPolicy.fieldFacts(service, itemKey)
   end
   facts.itemKey = itemKey
   facts.useKind = useKind
+  local fieldUseFunc = definition.fieldUseFunc
+  if type(fieldUseFunc) == "number" then
+    facts.fieldUseFunc = fieldUseFunc
+  end
+  local directUse = definition.directUse
+  if type(directUse) == "table" then
+    facts.directUse = directUse
+  end
   facts.canHold = definition.canHold == true
   facts.isHm = definition.isHm == true
   facts.pocket = definition.pocket
@@ -182,11 +194,13 @@ end
 -- Field-context menu: the source Use slot zero and Give slot two over the
 -- unchanged inventory slots (register/unregister-or-toss at one, move at
 -- three, implicit cancel at four). Use appears for any cataloged party
--- effect including deferred ones, which report later without consuming;
--- Give needs a holdable non-machine item, or stationery: authored Mail
--- attaches only through the composition boundary, never through raw
--- custody, so Give eligibility for stationery is the narrow Mail-or-
--- ordinary rule while generated holdability metadata stays unchanged.
+-- effect with a source field use, including deferred ones, which report
+-- later without consuming; direct in-place uses (repels, flutes, honey)
+-- offer Use with no party target and never open the picker. Give needs a
+-- holdable non-machine item, or stationery: authored Mail attaches only
+-- through the composition boundary, never through raw custody, so Give
+-- eligibility for stationery is the narrow Mail-or-ordinary rule while
+-- generated holdability metadata stays unchanged.
 ---@param facts BagActionFieldFacts
 ---@return { id: string, enabled: boolean, slot: integer }[]
 function BagActionPolicy.actionsForField(facts)
@@ -198,14 +212,18 @@ function BagActionPolicy.actionsForField(facts)
   if facts.itemKey ~= nil then
     assert(type(facts.itemKey) == "string" and facts.itemKey ~= "", "a selected action needs its item key")
     assert(type(facts.useKind) == "string", "the field policy needs the party-use kind")
-    -- The Apricorn Box, the Escape Rope, and the field-use key items (the
-    -- Bicycle and the fishing rods) need no party target; their refusals
-    -- come on selection.
+    -- The Apricorn Box, the Escape Rope, the field-use key items (the
+    -- Bicycle and the fishing rods), and the direct in-place uses
+    -- (repels, flutes, honey) need no party target; their refusals come
+    -- on selection. Every other Use needs both a party target and a
+    -- source field use: field-unusable effects (shards, dolls, battle
+    -- items) offer no Use even when their party record is medicinal.
     if
       facts.itemKey == "APRICORN_BOX"
       or facts.itemKey == "ESCAPE_ROPE"
       or FieldMovePolicy.hasKeyItemCheck(facts.itemKey)
-      or (targetsExist and facts.useKind ~= "none")
+      or facts.directUse ~= nil
+      or (targetsExist and facts.useKind ~= "none" and (facts.fieldUseFunc or 0) ~= 0)
     then
       actions[#actions + 1] = { id = "use", enabled = true, slot = 0 }
     end

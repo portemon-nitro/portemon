@@ -105,6 +105,41 @@ end
 -- holds the field while the block slides.
 BuiltinScripts.ICE_BLOCK_PUSH_SCRIPT = "runtime.ice_block_push"
 
+-- Direct in-place bag uses (bag_app.c BagApp_TryUseItemInPlace): the
+-- repel-use and flute-use dialogs from the Bag bank. The used item rides
+-- the first special variable as its native identity so one script serves
+-- every repel and flute; the player name buffers into slot zero and the
+-- item name into slot one, matching the native placeholder order.
+BuiltinScripts.REPEL_USE_SCRIPT = "runtime.repel_use"
+BuiltinScripts.REPEL_ACTIVE_SCRIPT = "runtime.repel_active"
+BuiltinScripts.FLUTE_SCRIPTS = {
+  black = "runtime.flute_black_use",
+  white = "runtime.flute_white_use",
+}
+
+local REPEL_USE_MESSAGE = "msg.hgss.0010.00062"
+local REPEL_ACTIVE_MESSAGE = "msg.hgss.0010.00063"
+local FLUTE_MESSAGES = {
+  black = "msg.hgss.0010.00065",
+  white = "msg.hgss.0010.00064",
+}
+
+---@param message string
+---@param sound string? the effect played before the dialog; nil plays none
+---@return table<integer, table<string, unknown>>
+local function directUseSteps(message, sound)
+  local steps = {}
+  if sound ~= nil then
+    steps[#steps + 1] = S.playSound({ sound = sound })
+  end
+  steps[#steps + 1] = S.bufferText({ slot = 0, value = S.playerName() })
+  steps[#steps + 1] = S.bufferText({ slot = 1, value = S.itemName(S.var("VAR_SPECIAL_x8000")) })
+  steps[#steps + 1] = S.message({ message = message, waitForPrint = true })
+  steps[#steps + 1] = S.waitInput({})
+  steps[#steps + 1] = S.closeMessage({ erase = true })
+  return steps
+end
+
 -- The registered key item's refusal (GetItemUseErrorMessage), by the
 -- item check's decision: the escort, costume, and Cycling Road refusals
 -- from the Bag bank, and Oak's words naming the player for every other
@@ -164,6 +199,18 @@ function BuiltinScripts.all()
   }
   for rod, id in pairs(BuiltinScripts.FISHING_SCRIPTS) do
     scripts[id] = S.script({ api = 1, id = id, locals = { outcome = "integer" }, steps = fishingSteps(rod) })
+  end
+  -- A successful repel use plays the card effect before its dialog
+  -- (bag_app.c BagApp_TryUseRepel); refusals and flutes play no effect.
+  scripts[BuiltinScripts.REPEL_USE_SCRIPT] = S.script({
+    api = 1,
+    id = BuiltinScripts.REPEL_USE_SCRIPT,
+    steps = directUseSteps(REPEL_USE_MESSAGE, "SEQ_SE_DP_CARD2"),
+  })
+  scripts[BuiltinScripts.REPEL_ACTIVE_SCRIPT] =
+    S.script({ api = 1, id = BuiltinScripts.REPEL_ACTIVE_SCRIPT, steps = directUseSteps(REPEL_ACTIVE_MESSAGE) })
+  for flute, id in pairs(BuiltinScripts.FLUTE_SCRIPTS) do
+    scripts[id] = S.script({ api = 1, id = id, steps = directUseSteps(FLUTE_MESSAGES[flute]) })
   end
   for kind, id in pairs(BuiltinScripts.ITEM_USE_REFUSAL_SCRIPTS) do
     scripts[id] = S.script({ api = 1, id = id, steps = refusalSteps(kind) })

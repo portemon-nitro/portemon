@@ -721,6 +721,25 @@ ItemSources.PARTY_FORM_CHANGE_KEYS = {
   GRACIDEA = true,
 }
 
+-- Direct in-place field uses for items whose party-use byte is set but whose
+-- party flags are all clear (bag_app.c BagApp_TryUseItemInPlace): repels arm
+-- the roamer counter from the hold-effect parameter, flutes set the
+-- encounter-rate flute without being consumed, and honey triggers the
+-- Sweet Scent encounter task. Recognized by semantic key so the catalog
+-- marks them explicitly; every other item resolves through partyUse.
+ItemSources.DIRECT_USE_REPEL_KEYS = {
+  REPEL = true,
+  SUPER_REPEL = true,
+  MAX_REPEL = true,
+}
+ItemSources.DIRECT_USE_FLUTE_KEYS = {
+  BLACK_FLUTE = "black",
+  WHITE_FLUTE = "white",
+}
+ItemSources.DIRECT_USE_HONEY_KEYS = {
+  HONEY = true,
+}
+
 -- Ball classification by source item identity: ITEM_* 1..16 plus the later
 -- ball additions 492..500, matching the BALL_* 1..25 vocabulary in
 -- the retail ROM's ball constants.

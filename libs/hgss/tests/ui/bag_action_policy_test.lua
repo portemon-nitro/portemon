@@ -153,6 +153,8 @@ local function fieldFacts(overrides)
   local record = {
     itemKey = "POTION",
     useKind = "medicine",
+    fieldUseFunc = 1,
+    directUse = nil,
     canHold = true,
     isHm = false,
     pocket = "medicine",
@@ -199,6 +201,48 @@ function T.field_use_requires_party_effect_metadata()
   Assert.isTrue(
     has(BagActionPolicy.actionsForField(fieldFacts({ useKind = "machine" })), "use"),
     "a machine offers Use into compatibility"
+  )
+end
+
+-- Direct in-place field uses (repels, flutes, honey) never target a party
+-- member: the bag offers USE even with an empty party, and the flow
+-- consumes or applies the item without opening the party picker. Retail
+-- asks no pokemon for these items (bag_app.c BagApp_TryUseItemInPlace).
+function T.field_direct_use_offers_use_without_party_targets()
+  for _, directUse in ipairs({
+    { kind = "repel", steps = 100 },
+    { kind = "flute", flute = "black" },
+    { kind = "honey" },
+  }) do
+    local actions = BagActionPolicy.actionsForField(fieldFacts({
+      itemKey = "REPEL",
+      useKind = "medicine",
+      fieldUseFunc = 19,
+      directUse = directUse,
+      partyEmpty = true,
+    }))
+    Assert.isTrue(has(actions, "use"), "a direct field use offers Use with an empty party")
+  end
+end
+
+-- Field USE needs a source field use: effect-free or field-unusable
+-- items never offer it, even when the party-use record maps to a
+-- flagged-but-effectless medicine shape (shards, dolls, X items).
+function T.field_use_requires_a_source_field_use()
+  Assert.isFalse(
+    has(
+      BagActionPolicy.actionsForField(fieldFacts({ useKind = "medicine", fieldUseFunc = 0 })),
+      "use"
+    ),
+    "a party effect with no field use offers no Use"
+  )
+  Assert.isFalse(
+    has(BagActionPolicy.actionsForField(fieldFacts({ useKind = "deferred", fieldUseFunc = 0 })), "use"),
+    "a deferred effect with no field use offers no Use"
+  )
+  Assert.isTrue(
+    has(BagActionPolicy.actionsForField(fieldFacts({ useKind = "medicine", fieldUseFunc = 1 })), "use"),
+    "a party effect with a field use keeps Use"
   )
 end
 

@@ -685,6 +685,83 @@ function T.tests.escape_rope_admission_takes_the_rope_then_runs_the_return_and_r
   Assert.deepEqual(refusedStarted, {})
 end
 
+-- Direct in-place bag uses admit through their own field action: a spent
+-- repel arms the roamer counter and consumes one item, an active repel
+-- keeps every item and reports that the effect lingers, flutes set the
+-- encounter flute without being consumed, and honey spends one item into
+-- the Sweet Scent script. All dialogs run through the new runtime-owned
+-- Bag-bank scripts.
+function T.tests.direct_repel_use_arms_consumes_and_reports_while_active_use_keeps_everything()
+  local composition = openComposition()
+  local started, vars = {}, {}
+  local client = {
+    startApplicationScript = function(_, scriptId, tick)
+      started[#started + 1] = { scriptId = scriptId, tick = tick }
+      return "instance"
+    end,
+  }
+  local runtime = admissionRuntime(composition, client)
+  local HgssRoamerState = require("libs.hgss.src.encounters.HgssRoamerState")
+  runtime.roamerState = HgssRoamerState.new({ records = {}, species = {}, maps = {} })
+  local bag = openBag()
+  Assert.isTrue(bag:add("REPEL", 2), "setup must stock repels")
+  Assert.isTrue(bag:add("SUPER_REPEL", 1), "setup must stock the stronger repel")
+  runtime.bagService = bag
+  runtime.scripts.worldState = {
+    setVar = function(_, id, value)
+      vars[id] = value
+    end,
+  }
+  runtime:_admitFieldAction("pokemon.field_item", { item = "REPEL" })
+  Assert.equal(runtime.roamerState:repelSteps(), 100, "a spent repel arms the full step count")
+  Assert.equal(bag:quantity("REPEL"), 1, "an arming use consumes exactly one item")
+  Assert.equal(started[1].scriptId, "runtime.repel_use")
+  Assert.equal(vars[0x8000], 79, "the dialog names the used repel")
+  started, vars = {}, {}
+  runtime:_admitFieldAction("pokemon.field_item", { item = "SUPER_REPEL" })
+  Assert.equal(runtime.roamerState:repelSteps(), 100, "an active repel is never overwritten")
+  Assert.equal(bag:quantity("SUPER_REPEL"), 1, "an active repel consumes nothing")
+  Assert.equal(started[1].scriptId, "runtime.repel_active")
+  Assert.equal(vars[0x8000], 76, "the refusal names the refused repel")
+  composition.dispose()
+end
+
+function T.tests.direct_flute_use_sets_the_flute_without_consuming_and_honey_spends_into_scent()
+  local composition = openComposition()
+  local started, vars = {}, {}
+  local client = {
+    startApplicationScript = function(_, scriptId, tick)
+      started[#started + 1] = { scriptId = scriptId, tick = tick }
+      return "instance"
+    end,
+  }
+  local runtime = admissionRuntime(composition, client)
+  local HgssRoamerState = require("libs.hgss.src.encounters.HgssRoamerState")
+  runtime.roamerState = HgssRoamerState.new({ records = {}, species = {}, maps = {} })
+  local bag = openBag()
+  Assert.isTrue(bag:add("BLACK_FLUTE", 1), "setup must stock the flute")
+  Assert.isTrue(bag:add("HONEY", 2), "setup must stock honey")
+  runtime.bagService = bag
+  runtime.scripts.worldState = {
+    setVar = function(_, id, value)
+      vars[id] = value
+    end,
+  }
+  runtime:_admitFieldAction("pokemon.field_item", { item = "BLACK_FLUTE" })
+  Assert.equal(runtime.roamerState:flute(), "black", "the flute use sets the encounter flute")
+  Assert.equal(bag:quantity("BLACK_FLUTE"), 1, "flutes are never consumed")
+  Assert.equal(started[1].scriptId, "runtime.flute_black_use")
+  started, vars = {}, {}
+  runtime:_admitFieldAction("pokemon.field_item", { item = "HONEY" })
+  Assert.equal(bag:quantity("HONEY"), 1, "honey spends exactly one item")
+  Assert.equal(vars[0x8000], 0, "the scent reads the lead performer")
+  Assert.equal(started[1].scriptId, "runtime.sweet_scent", "honey reuses the Sweet Scent encounter")
+  local ok, err = pcall(runtime._admitFieldAction, runtime, "pokemon.field_item", { item = "POTION" })
+  Assert.isFalse(ok, "a party-targeted item cannot admit as a direct use")
+  Assert.isTrue(tostring(err):find("admission", 1, true) ~= nil, "the refusal names the admission boundary")
+  composition.dispose()
+end
+
 function T.tests.busy_second_request_is_refused_without_touching_the_first()
   local composition = openComposition()
   local first = composition.fieldMoves:queue({

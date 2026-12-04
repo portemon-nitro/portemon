@@ -27,6 +27,7 @@ local Validate = require("libs.assets.src.Validate")
 ---@field private _routeMaps integer[] route index to map identity
 ---@field private _steps integer
 ---@field private _repelSteps integer
+---@field private _flute string? the played encounter flute ("black"/"white"), nil while silent
 ---@field private _swarm boolean
 ---@field private _playerRoutes { current: integer|false, previous: integer|false }
 local HgssRoamerState = {}
@@ -153,7 +154,7 @@ local function resolveNative(native, mapIdBySymbol)
   return ordered, routeMaps
 end
 
----@param args { records: table<string, unknown>[], species: table<string, boolean>, maps: table<integer, boolean>, native: table<string, unknown>?, mapIdBySymbol: table<string, integer>?, steps?: integer, repelSteps?: integer, swarm?: boolean, playerRoutes?: table<string, unknown> }
+---@param args { records: table<string, unknown>[], species: table<string, boolean>, maps: table<integer, boolean>, native: table<string, unknown>?, mapIdBySymbol: table<string, integer>?, steps?: integer, repelSteps?: integer, flute?: string, swarm?: boolean, playerRoutes?: table<string, unknown> }
 ---@return HgssRoamerState
 function HgssRoamerState.new(args)
   if type(args) ~= "table" then
@@ -195,6 +196,10 @@ function HgssRoamerState.new(args)
   if type(repelSteps) ~= "number" or repelSteps % 1 ~= 0 or repelSteps < 0 then
     Errors.raise("ENCOUNTER_INVALID_INPUT", "roamer step counters must be non-negative integers", {})
   end
+  local flute = args.flute
+  if flute ~= nil and flute ~= "black" and flute ~= "white" then
+    Errors.raise("ENCOUNTER_INVALID_INPUT", "roamer flute names an unknown flute", { flute = flute })
+  end
   local swarm = args.swarm or false
   if type(swarm) ~= "boolean" then
     Errors.raise("ENCOUNTER_INVALID_INPUT", "roamer swarm state must be a boolean", {})
@@ -218,6 +223,7 @@ function HgssRoamerState.new(args)
     _routeMaps = routeMaps,
     _steps = steps,
     _repelSteps = repelSteps,
+    _flute = flute,
     _swarm = swarm,
     _playerRoutes = playerRoutes,
   }, HgssRoamerState)
@@ -265,6 +271,7 @@ function HgssRoamerState.restore(bucket, refs, native)
     playerRoutes = valid.playerRoutes,
     steps = valid.steps,
     repelSteps = valid.repelSteps,
+    flute = valid.flute,
     swarm = valid.swarm,
   })
 end
@@ -280,6 +287,39 @@ end
 ---@return integer remaining repel steps
 function HgssRoamerState:repelSteps()
   return self._repelSteps
+end
+
+-- Arms the live repel counter, matching the native bag use (bag_app.c
+-- BagApp_SetRepelStepCount): the counter stores the full step count and
+-- ticks down once per committed step. Rejects non-integer and negative
+-- counts without touching the counter.
+---@param steps integer
+function HgssRoamerState:setRepelSteps(steps)
+  if type(steps) ~= "number" or steps % 1 ~= 0 or steps < 0 then
+    Errors.raise("ENCOUNTER_INVALID_INPUT", "repel steps must be a non-negative integer", { steps = steps })
+  end
+  assert(type(steps) == "number", "validated repel steps stay numeric")
+  self._repelSteps = steps
+end
+
+-- Reads the played flute for encounter preparation: black halves the table
+-- rate, white boosts it by half, silence stages no flute. The bag use owns
+-- the state; stepping never clears it.
+---@return string? "black", "white", or nil while silent
+function HgssRoamerState:flute()
+  return self._flute
+end
+
+-- Plays or clears the encounter flute, matching the native bag use
+-- (bag_app.c BagApp_SetFlute): the flutes are never consumed and stay
+-- played until another flute replaces them. Rejects unknown flutes
+-- without touching the state.
+---@param flute string? "black", "white", or nil to restore silence
+function HgssRoamerState:setFlute(flute)
+  if flute ~= nil and flute ~= "black" and flute ~= "white" then
+    Errors.raise("ENCOUNTER_INVALID_INPUT", "roamer flute names an unknown flute", { flute = flute })
+  end
+  self._flute = flute
 end
 
 -- Decrements the repel counter for one committed step, matching the native
@@ -492,7 +532,7 @@ end
 -- Captures the persistable encounter state: authoritative counters, the
 -- player route history, and the detached roamer records. Tables never
 -- persist.
----@return { steps: integer, repelSteps: integer, swarm: boolean, playerRoutes: table<string, unknown>, roamers: table<string, table<string, unknown>> }
+---@return { steps: integer, repelSteps: integer, flute: string?, swarm: boolean, playerRoutes: table<string, unknown>, roamers: table<string, table<string, unknown>> }
 function HgssRoamerState:capture()
   local roamers = {}
   for _, record in ipairs(self._records) do
@@ -502,6 +542,7 @@ function HgssRoamerState:capture()
   return {
     steps = self._steps,
     repelSteps = self._repelSteps,
+    flute = self._flute,
     swarm = self._swarm,
     playerRoutes = { current = self._playerRoutes.current, previous = self._playerRoutes.previous },
     roamers = roamers,

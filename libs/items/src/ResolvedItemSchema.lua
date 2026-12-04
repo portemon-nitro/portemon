@@ -238,6 +238,29 @@ end
 ---@param key string
 ---@param value table<string, unknown>
 ---@param context table<string, unknown>
+-- Direct in-place field use, validated when present so catalogs produced
+-- before the field-use import stay valid. Mirrors the generated asset
+-- shape: repels arm the roamer counter, flutes set the encounter flute,
+-- honey triggers Sweet Scent.
+local function assertDirectUse(key, value, context)
+  if type(value) ~= "table" then
+    fail("item " .. key .. " directUse must be a record", context)
+  end
+  if value.kind == "repel" then
+    checkKeys(value, { kind = true, steps = true }, context)
+    checkInteger(value.steps, 1, 255, context, "item " .. key .. " repel steps")
+  elseif value.kind == "flute" then
+    checkKeys(value, { kind = true, flute = true }, context)
+    if value.flute ~= "black" and value.flute ~= "white" then
+      fail("item " .. key .. " flute must be black or white", context)
+    end
+  elseif value.kind == "honey" then
+    checkKeys(value, { kind = true }, context)
+  else
+    fail("item " .. key .. " directUse kind must be repel, flute or honey", context)
+  end
+end
+
 local function assertFling(key, value, context)
   if type(value) ~= "table" then
     fail("item " .. key .. " fling must be a record", context)
@@ -331,6 +354,12 @@ local function assertItem(key, record, pockets, context)
     fail("item " .. key .. " heldFormEffect must be none, arceus_plate or griseous_orb", context)
   end
   assertPartyUse(key, record.partyUse, context)
+  if record.fieldUseFunc ~= nil then
+    checkInteger(record.fieldUseFunc, 0, 255, context, "item " .. key .. " fieldUseFunc")
+  end
+  if record.directUse ~= nil then
+    assertDirectUse(key, record.directUse, context)
+  end
   if record.heldBehavior ~= nil then
     BattleDataSchema.assertBehaviorRef(record.heldBehavior, context, "item " .. key .. " heldBehavior")
   end
@@ -467,8 +496,8 @@ function ResolvedItemSchema.assertCatalog(catalog)
   end
   -- Composed roots may carry mod metadata beyond the engine-known
   -- members; every known member below stays typed and versioned.
-  if catalog.schema ~= "g4-item-catalog-v6" then
-    fail("catalog schema must be g4-item-catalog-v6", context)
+  if catalog.schema ~= "g4-item-catalog-v7" then
+    fail("catalog schema must be g4-item-catalog-v7", context)
   end
   if type(catalog.version) ~= "table" then
     fail("catalog version must be a record", context)

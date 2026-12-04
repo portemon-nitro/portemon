@@ -186,6 +186,12 @@ local function checkShape(bucket)
   end
   checkCounter(bucket.steps, "step counter")
   checkCounter(bucket.repelSteps, "repel counter")
+  -- The played flute is optional: buckets written before the flute import
+  -- carry no key and restore to silence, while new captures persist the
+  -- played flute beside the counters.
+  if bucket.flute ~= nil and bucket.flute ~= "black" and bucket.flute ~= "white" then
+    fail("encounter flute names an unknown flute", { flute = bucket.flute })
+  end
   if type(bucket.swarm) ~= "boolean" then
     fail("encounter swarm state must be a boolean", {})
   end
@@ -374,6 +380,7 @@ function EncounterSave.capture(state)
     stateVersion = EncounterSave.STATE_VERSION,
     steps = capture.steps,
     repelSteps = capture.repelSteps,
+    flute = capture.flute,
     swarm = capture.swarm,
     playerRoutes = capture.playerRoutes,
     roamers = capture.roamers,

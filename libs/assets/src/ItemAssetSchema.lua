@@ -15,7 +15,7 @@ local BattleDataSchema = require("libs.assets.src.battle.BattleDataSchema")
 ---@class ItemAssetSchema
 local ItemAssetSchema = {}
 
-ItemAssetSchema.CATALOG_SCHEMA = "g4-item-catalog-v6"
+ItemAssetSchema.CATALOG_SCHEMA = "g4-item-catalog-v7"
 ItemAssetSchema.ICON_MANIFEST_SCHEMA = "g4-item-icons-v1"
 
 -- The eight source pockets in native order: native id, occupied-slot
@@ -53,6 +53,14 @@ local ITEM_FIELDS = {
   -- Retail battle use-function (ITEMATTR_BATTLEUSEFUNC) for TryUseItem
   -- gating: balls 1, servings 2, escape dolls 3, battle-only stats 0.
   battleUseFunc = true,
+  -- Retail field use-function (ITEMATTR_FIELDUSEFUNC) for field-bag USE
+  -- gating: nonzero means the bag offers USE (bag_app.c
+  -- BagApp_SetupItemMenu). Healing items ride 1, repels and flutes ride
+  -- 19, the Escape Rope rides 21.
+  fieldUseFunc = true,
+  -- Direct in-place field use for repels, flutes, and honey: consumed or
+  -- applied from the bag with no party target. Nil for every other item.
+  directUse = true,
   preventToss = true,
   selectable = true,
   isBall = true,
@@ -322,6 +330,32 @@ local function assertNaturalGift(key, value, context)
   end
 end
 
+-- Direct in-place field use: repels arm the roamer counter for their step
+-- count, flutes set the encounter-rate flute, honey triggers the Sweet
+-- Scent encounter. Every other item carries no directUse and routes
+-- through partyUse and field-move checks.
+local function assertDirectUse(key, value, context)
+  if value == nil then
+    return
+  end
+  if type(value) ~= "table" then
+    fail("ITEM_CATALOG_INVALID", "item " .. key .. " directUse must be a record", context)
+  end
+  if value.kind == "repel" then
+    checkKeys(value, { kind = true, steps = true }, context, "ITEM_CATALOG_INVALID")
+    checkInteger(value.steps, context, "ITEM_CATALOG_INVALID", "item " .. key .. " repel steps", 1, 255)
+  elseif value.kind == "flute" then
+    checkKeys(value, { kind = true, flute = true }, context, "ITEM_CATALOG_INVALID")
+    if value.flute ~= "black" and value.flute ~= "white" then
+      fail("ITEM_CATALOG_INVALID", "item " .. key .. " flute must be black or white", context)
+    end
+  elseif value.kind == "honey" then
+    checkKeys(value, { kind = true }, context, "ITEM_CATALOG_INVALID")
+  else
+    fail("ITEM_CATALOG_INVALID", "item " .. key .. " directUse kind must be repel, flute or honey", context)
+  end
+end
+
 local function assertItem(key, record, context)
   if type(key) ~= "string" or key == "" then
     fail("ITEM_CATALOG_INVALID", "item keys must be non-empty strings", context)
@@ -362,6 +396,11 @@ local function assertItem(key, record, context)
   if record.battleUseFunc ~= nil then
     checkInteger(record.battleUseFunc, context, "ITEM_CATALOG_INVALID", "item " .. key .. " battleUseFunc", 0, 255)
   end
+  -- Retail field use-function is required: the field bag gates USE on it
+  -- being nonzero, and direct in-place uses route on the semantic
+  -- directUse record below.
+  checkInteger(record.fieldUseFunc, context, "ITEM_CATALOG_INVALID", "item " .. key .. " fieldUseFunc", 0, 255)
+  assertDirectUse(key, record.directUse, context)
   checkBoolean(record.isBall, context, "ITEM_CATALOG_INVALID", "item " .. key .. " isBall")
   checkBoolean(record.friendshipBoost, context, "ITEM_CATALOG_INVALID", "item " .. key .. " friendshipBoost")
   checkNonEmptyString(record.icon, context, "ITEM_CATALOG_INVALID", "item " .. key .. " icon")

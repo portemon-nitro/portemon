@@ -5828,8 +5828,13 @@ function FieldRuntime:_consumeCommittedStep()
   local method = self:_stepEncounterMethod(map, self.player)
   -- One repel tick per committed step that reaches method resolution,
   -- matching the native per-step update: the encounter check below reads
-  -- the post-decrement counter.
-  local repelSteps = self:_consumeRepelStep()
+  -- the post-decrement counter. The step that spends the last repel step
+  -- claims the step with the source wear-off scene instead of attempting.
+  local repelSteps, woreOff = self:_consumeRepelStep()
+  if woreOff then
+    self:_claimRepelWoreOff()
+    return
+  end
   self:_raiseBikeShopCall()
   if method == nil then
     -- Steps outside encounter tiles never attempt, but they still count
@@ -5875,6 +5880,7 @@ function FieldRuntime:_consumeCommittedStep()
     facing = self.player.facing,
     repel = repelSteps > 0,
     repelSteps = repelSteps,
+    flute = self:_encounterFlute(),
     leadAbility = leadFacts.leadAbility,
     leadNature = leadFacts.leadNature,
     leadGender = leadFacts.leadGender,
@@ -6274,24 +6280,54 @@ local FLASH_DARK_WEATHER_ID = 11
 local FLASH_LIT_DARK_WEATHER_ID = 12
 
 -- Decrements the live repel counter for one committed step and answers
--- the remaining steps. Without roamer state the counter reads spent and
--- repel stays inactive instead of faulting.
+-- the remaining steps plus whether this step spent the last one. Without
+-- roamer state the counter reads spent and repel stays inactive instead
+-- of faulting.
 ---@return integer remaining repel steps
+---@return boolean true on the step that spends the last repel step
 function FieldRuntime:_consumeRepelStep()
   local roamers = self.roamerState
   if type(roamers) ~= "table" then
-    return 0
+    return 0, false
   end
+  local woreOff = false
   if type(roamers.stepRepel) == "function" then
-    roamers:stepRepel()
+    woreOff = roamers:stepRepel()
   end
   if type(roamers.repelSteps) == "function" then
     local steps = roamers:repelSteps()
     if type(steps) == "number" and steps >= 0 then
-      return math.floor(steps)
+      return math.floor(steps), woreOff
     end
   end
-  return 0
+  return 0, woreOff
+end
+
+-- Claims the step that spends the last repel step: the standard wear-off
+-- scene takes the field, and no later step effect -- the bike-shop call,
+-- friendship, or a delayed encounter -- runs for this step. The standard
+-- script identity is std_repel_wore_off 2022
+-- (include/constants/std_script.h) as the compiled corpus names it,
+-- started like the egg-hatch claim through the scene-script seam.
+function FieldRuntime:_claimRepelWoreOff()
+  local session = assert(self.session, "the wear-off claim requires the field session")
+  local client = assert(self.scripts and self.scripts.client, "the wear-off claim requires the script client")
+  local instanceId = client:startSceneScript("common.repel_wore_off", session.tick + 1)
+  assert(instanceId ~= nil, "the wear-off claim starts the source repel scene")
+end
+
+-- Reads the played encounter flute for one committed step, matching the
+-- native rate staging (field/encounter_check.c
+-- ApplyFluteEffectToEncounterRate): black halves the table rate, white
+-- boosts it by half, silence stages no flute. Without roamer state the
+-- rate stages silence instead of faulting.
+---@return string? "black", "white", or nil while silent
+function FieldRuntime:_encounterFlute()
+  local roamers = self.roamerState
+  if type(roamers) ~= "table" or type(roamers.flute) ~= "function" then
+    return nil
+  end
+  return roamers:flute()
 end
 
 -- The Bike Shop calls once the player has biked this many steps
@@ -6531,6 +6567,70 @@ function FieldRuntime:useKeyItem(itemKey, registered)
   return true
 end
 
+-- Uses a direct in-place bag item (bag_app.c BagApp_TryUseItemInPlace and
+-- the Honey menu use): repels arm the roamer counter from their cataloged
+-- step count, flutes set the encounter flute without being consumed, and
+-- honey spends one item into the Sweet Scent encounter script. An
+-- already-active repel keeps every item and reports that the effect
+-- lingers. Items without a cataloged direct use are an admission fault.
+-- Like the Escape Rope, the bag closes on use instead of staying open on
+-- the dialog the way retail does: the menu flow has no channel to publish
+-- a bag message, so the field prints the Bag-bank dialog.
+---@param itemKey string
+---@return unknown the scheduler claim on success
+function FieldRuntime:useFieldItem(itemKey)
+  local BuiltinScripts = require("libs.hgss.src.script.BuiltinScripts")
+  local ScriptInteractionClient = require("libs.hgss.src.script.ScriptInteractionClient")
+  local bag = assert(self.bagService, "direct item use requires the bag service")
+  local definition = bag:catalog():item(itemKey)
+  local directUse = definition.directUse
+  if type(directUse) ~= "table" then
+    error("pokemon.field_item admission without a direct in-place use: " .. tostring(itemKey), 0)
+  end
+  local kind = directUse.kind
+  local scriptId
+  if kind == "repel" then
+    local roamers = assert(self.roamerState, "repel use requires the field roamer owner")
+    if roamers:repelSteps() > 0 then
+      scriptId = BuiltinScripts.REPEL_ACTIVE_SCRIPT
+    else
+      roamers:setRepelSteps(assert(directUse.steps, "repel use carries its step count"))
+      assert(bag:take(itemKey, 1), "repel use requires the item in the bag")
+      scriptId = BuiltinScripts.REPEL_USE_SCRIPT
+    end
+  elseif kind == "flute" then
+    local roamers = assert(self.roamerState, "flute use requires the field roamer owner")
+    local flute = assert(directUse.flute, "flute use carries its flute")
+    roamers:setFlute(flute)
+    scriptId = assert(BuiltinScripts.FLUTE_SCRIPTS[flute], "flute use names its dialog")
+  elseif kind == "honey" then
+    assert(bag:take(itemKey, 1), "honey use requires the item in the bag")
+    scriptId = BuiltinScripts.SWEET_SCENT_SCRIPT
+  else
+    error("pokemon.field_item admission names an unknown direct use: " .. tostring(kind), 0)
+  end
+  local session = assert(self.session, "direct item use requires the field session")
+  local client = assert(self.scripts and self.scripts.client, "direct item use requires the script client")
+  local worldState = assert(self.scripts.worldState, "direct item use writes its script arguments")
+  if kind == "honey" then
+    -- Honey performs the lead's Sweet Scent: the scent task reads its
+    -- performer from the first special variable like the move path.
+    worldState:setVar(0x8000, 0)
+  else
+    -- The dialog names the used item: its native identity rides the
+    -- first special variable for the item-name text value.
+    worldState:setVar(0x8000, assert(definition.nativeId, "direct item use names its native identity"))
+  end
+  for id = 0x8001, 0x8003 do
+    worldState:setVar(id, 0)
+  end
+  local started = client:startApplicationScript(scriptId, session.tick + 1)
+  if started == nil or started == ScriptInteractionClient.RESULTS.blocked then
+    error("direct item use scheduling failed without a foreground claim", 0)
+  end
+  return started
+end
+
 -- The synchronous child-to-field admission command behind the host's
 -- field_action results. Queues the converged request, then claims the
 -- scheduler foreground synchronously: a normal return guarantees the
@@ -6554,6 +6654,10 @@ function FieldRuntime:_admitFieldAction(actionId, request)
     local started = self:useKeyItem(itemKey, false)
     assert(started, "key item admission requires a field-use key item")
     return started
+  end
+  if actionId == "pokemon.field_item" then
+    local itemKey = assert(request and request.item, "direct item admission names its item")
+    return self:useFieldItem(itemKey)
   end
   assert(actionId == "pokemon.field_move", "unknown field action " .. tostring(actionId))
   local BuiltinScripts = require("libs.hgss.src.script.BuiltinScripts")

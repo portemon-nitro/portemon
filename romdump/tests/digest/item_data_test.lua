@@ -121,6 +121,24 @@ function T.decodes_battle_use_function_for_try_use_item_gating()
   Assert.equal(plain.battleUseFunc, 0)
 end
 
+function T.decodes_field_use_function_for_bag_use_gating()
+  -- Repel shape (bag_app.c BagApp_SetupItemMenu): the field
+  -- use-function byte at offset 10 rides 19 while the battle function at
+  -- offset 11 stays 0.
+  local member = string.char(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 0, 1, 0) .. string.rep("\0", 20)
+  Assert.equal(#member, 34)
+  local decoded = assert(compiler().decodeItemData(member, {
+    archive = "item_data",
+    memberId = 79,
+  }))
+  Assert.equal(decoded.fieldUseFunc, 19)
+  local plain = assert(compiler().decodeItemData(memberWith(0, 0), {
+    archive = "item_data",
+    memberId = 17,
+  }))
+  Assert.equal(plain.fieldUseFunc, 0)
+end
+
 function T.rejects_malformed_item_members()
   local _, sizeErr = compiler().decodeItemData(string.rep("\0", 33), {
     archive = "item_data",
@@ -259,20 +277,20 @@ end
 -- normalized record through compileCatalog with a stub dump. Only the two
 -- crafted members carry party flags; every other identity decodes to an
 -- inert member with its source-required pocket so the build stays valid.
-local function catalogBytes(word, partyUse, flags, params, price)
+local function catalogBytes(word, partyUse, flags, params, price, fieldUseFunc, holdParam)
   price = price or 100
   local bytes = {
     price % 256,
     math.floor(price / 256),
     0,
-    0,
+    holdParam or 0,
     0,
     0,
     0,
     0,
     word % 256,
     math.floor(word / 256) % 256,
-    0,
+    fieldUseFunc or 0,
     0,
     partyUse and 1 or 0,
     0,
@@ -308,6 +326,21 @@ local function stubCatalogRom(overrides)
   end
   for nativeId = ItemSources.FIRST_TM, ItemSources.LAST_HM do
     members[ItemSources.itemDataMember(nativeId) + 1] = catalogBytes(3 * 128, false, nil, nil)
+  end
+  -- Direct in-place field uses keep their source shape by default: the
+  -- party-use byte set with no party flags, the field use-function, and
+  -- the hold parameter (repel steps, flute identity). Explicit overrides
+  -- below still win for the identity under test.
+  local directDefaults = {
+    [76] = catalogBytes(0, true, nil, nil, 500, 19, 200),
+    [77] = catalogBytes(0, true, nil, nil, 700, 19, 250),
+    [79] = catalogBytes(0, true, nil, nil, 350, 19, 100),
+    [68] = catalogBytes(0, true, nil, nil, 400, 19, 50),
+    [69] = catalogBytes(0, true, nil, nil, 500, 19, 150),
+    [94] = catalogBytes(0, true, nil, nil, 100, 14, 0),
+  }
+  for nativeId, member in pairs(directDefaults) do
+    members[ItemSources.itemDataMember(nativeId) + 1] = member
   end
   for nativeId, member in pairs(overrides) do
     members[ItemSources.itemDataMember(nativeId) + 1] = member
@@ -534,6 +567,26 @@ function T.special_bindings_carry_their_hold_bytes()
   Assert.equal(orb.heldBehavior.key, "griseous_orb")
   Assert.equal(orb.heldBehavior.params.holdEffect, 2, "the orb keeps its hold effect")
   Assert.equal(orb.heldBehavior.params.modifier, 10, "the orb keeps its hold modifier")
+end
+
+-- Repel shape through the public path: field use-function 19 with the
+-- hold parameter carrying the step count projects the semantic direct use
+-- alongside the field-use function, while ordinary items carry no direct
+-- use.
+function T.repels_project_their_direct_field_use()
+  -- REPEL: items pocket (word 0), party-use byte set with no party flags,
+  -- field use-function 19, hold parameter 100 steps.
+  local repel = catalogBytes(0, true, nil, nil, 350, 19, 100)
+  local catalog = assert(compiler().compileCatalog(stubCatalogRom({ [79] = repel }), { versionId = "heartgold" }))
+  local record = assert(catalog.items.REPEL, "REPEL must compile")
+  Assert.equal(record.fieldUseFunc, 19)
+  Assert.deepEqual(record.directUse, { kind = "repel", steps = 100 })
+  -- Ordinary medicine carries the field function but no direct use.
+  local potion = catalogBytes(128, true, { 0, 0, 0, 0, 0, 0x04, 0 }, { 0, 0, 0, 0, 0, 0, 20 }, 300, 1)
+  local catalogPotion =
+    assert(compiler().compileCatalog(stubCatalogRom({ [17] = potion }), { versionId = "heartgold" }))
+  Assert.equal(catalogPotion.items.POTION.fieldUseFunc, 1)
+  Assert.isNil(catalogPotion.items.POTION.directUse, "ordinary medicine carries no direct use")
 end
 
 return { tests = T }

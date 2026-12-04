@@ -45,10 +45,16 @@ end
 
 function T.full_pocket_rejects_a_new_item()
   local bag = inventory()
+  -- Fill from the catalog's own balls pocket: placeholder identities move
+  -- as real source identities join the fixture, so numeric ranges cannot
+  -- pin the pocket's contents.
+  local catalog = ItemFixture.makeCatalog()
   local added = 0
-  for nativeId = 2, 146, 6 do
-    if bag:add("ITEM_" .. nativeId, 1) then
-      added = added + 1
+  for _, key in ipairs(catalog:itemKeys()) do
+    if added < 24 and key ~= "POKE_BALL" and catalog:item(key).pocket == "balls" then
+      if bag:add(key, 1) then
+        added = added + 1
+      end
     end
   end
   Assert.equal(added, 24, "the ball pocket holds exactly 24 distinct items")

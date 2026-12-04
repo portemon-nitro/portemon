@@ -1702,6 +1702,79 @@ function T.committed_steps_read_inactive_repel_without_a_party()
   Assert.equal(context.environment.weather, "snow", "weather derives without a party")
 end
 
+-- The step that spends the last repel step claims the step with the
+-- source wear-off scene (std_repel_wore_off 2022): the counter reads
+-- spent and no encounter attempt runs for that step.
+function T.repel_wearing_off_claims_the_step_with_the_source_scene()
+  local EncounterFixture = require("libs.hgss.tests.encounter_fixture")
+  local RoamerState = EncounterFixture.requirePresent(
+    "libs.hgss.src.encounters.HgssRoamerState",
+    "stable roaming state owns the live repel counter"
+  )
+  local refs = EncounterFixture.refs()
+  local roamers = RoamerState.new({ records = {}, species = refs.species, maps = refs.maps, repelSteps = 1 })
+  local started = {}
+  local runtime, _, captured = leadStepRuntime({
+    roamerState = roamers,
+    scripts = {
+      client = {
+        startSceneScript = function(_, scriptId, tick)
+          started[#started + 1] = { scriptId = scriptId, tick = tick }
+          return "scene-1"
+        end,
+      },
+      worldState = {
+        rng = {
+          nextRaw = function()
+            return 0
+          end,
+        },
+      },
+    },
+  })
+  runtime:_consumeCommittedStep()
+  Assert.equal(roamers:repelSteps(), 0, "the wearing step spends the counter")
+  Assert.equal(#started, 1, "the wearing step starts exactly one scene")
+  Assert.equal(started[1].scriptId, "common.repel_wore_off", "wear-off runs the source scene")
+  Assert.isNil(captured(), "a claimed step attempts no encounter")
+end
+
+-- A live counter ticks without claiming: the scene stays down and the
+-- step attempts its encounter with the decremented counter.
+function T.live_repel_ticks_without_claiming_the_scene()
+  local EncounterFixture = require("libs.hgss.tests.encounter_fixture")
+  local RoamerState = EncounterFixture.requirePresent(
+    "libs.hgss.src.encounters.HgssRoamerState",
+    "stable roaming state owns the live repel counter"
+  )
+  local refs = EncounterFixture.refs()
+  local roamers = RoamerState.new({ records = {}, species = refs.species, maps = refs.maps, repelSteps = 5 })
+  local started = {}
+  local runtime, _, captured = leadStepRuntime({
+    roamerState = roamers,
+    scripts = {
+      client = {
+        startSceneScript = function(_, scriptId, tick)
+          started[#started + 1] = { scriptId = scriptId, tick = tick }
+          return "scene-1"
+        end,
+      },
+      worldState = {
+        rng = {
+          nextRaw = function()
+            return 0
+          end,
+        },
+      },
+    },
+  })
+  runtime:_consumeCommittedStep()
+  Assert.equal(roamers:repelSteps(), 4, "a live counter ticks once")
+  Assert.equal(#started, 0, "a live counter starts no scene")
+  local context = assert(captured(), "a live step still attempts its encounter")
+  Assert.equal(context.modifiers.repelSteps, 4)
+end
+
 -- Field moves carry the slot-0 lead for deterrence and generation but
 -- never arm repel: the scripted path leaves suppression to the lead
 -- ability alone.

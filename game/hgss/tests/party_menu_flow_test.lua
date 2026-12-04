@@ -994,6 +994,45 @@ function T.tests.bag_escape_rope_use_checks_the_item_rule_then_hands_the_field_a
   end
 end
 
+-- Direct in-place bag uses never open the party picker: a repel USE
+-- terminates to the field with a direct item request, and the field (not
+-- the flow) arms the counter and consumes the item at admission.
+function T.tests.bag_repel_use_hands_the_field_a_direct_item_request_without_a_party_target(context)
+  local versions = readyVersions()
+  if #versions == 0 then
+    if context ~= nil and type(context.hasCapability) == "function" then
+      context:skip("requires rom_dump and prepared assets")
+    end
+    error("menu flow needs a ready versioned cache", 0)
+  end
+  for _, versionId in ipairs(versions) do
+    for _, itemKey in ipairs({ "REPEL", "SUPER_REPEL", "MAX_REPEL", "BLACK_FLUTE", "WHITE_FLUTE", "HONEY" }) do
+      local rig = liveComposition(versionId, "bag")
+      local bagRevision = rig.bag:revision()
+      rig.flow:_routeBagIntent({ kind = "use", item = itemKey, bagRevision = bagRevision })
+      Assert.equal(rig.flow:status().page, "bag_browse", "a direct use never opens the party picker")
+      Assert.equal(
+        rig.flow:status().transition.phase,
+        "app_exit",
+        itemKey .. " leaves for the field"
+      )
+      local result
+      for _ = 1, 8 do
+        rig.flow:updateFixed({})
+        result = rig.flow:takeResult()
+        if result ~= nil then
+          break
+        end
+      end
+      Assert.equal(result.kind, "field_action")
+      Assert.equal(result.actionId, "pokemon.field_item")
+      Assert.deepEqual(result.request, { item = itemKey })
+      Assert.equal(rig.bag:revision(), bagRevision, "the field consumes the item at admission, not the flow")
+      rig.flow:dispose()
+    end
+  end
+end
+
 function T.tests.bag_key_item_use_checks_the_item_then_hands_the_field_the_item(context)
   local versions = readyVersions()
   if #versions == 0 then
@@ -1761,17 +1800,18 @@ local function progressionRig(versionId, makeEvolutionScene, level)
   local ItemCatalog = require("libs.items.src.ItemCatalog")
   local MonCatalog = require("libs.mons.src.MonCatalog")
   local itemRoot = ItemFixture.buildAssetRoot()
-  local function record(nativeId, key, partyUse)
+  local function record(nativeId, key, partyUse, fieldUseFunc)
     local entry = itemRoot.items["ITEM_" .. nativeId]
     itemRoot.items["ITEM_" .. nativeId] = nil
     entry.name = key
     entry.selectable = true
     entry.pocket = "items"
     entry.partyUse = partyUse
+    entry.fieldUseFunc = fieldUseFunc
     itemRoot.items[key] = entry
   end
-  record(50, "RARE_CANDY", { kind = "deferred", reason = "level_up", friendship = { lo = 5, med = 3, hi = 2 } })
-  record(82, "FIRE_STONE", { kind = "deferred", reason = "evolution" })
+  record(50, "RARE_CANDY", { kind = "deferred", reason = "level_up", friendship = { lo = 5, med = 3, hi = 2 } }, 1)
+  record(82, "FIRE_STONE", { kind = "deferred", reason = "evolution" }, 20)
   local itemCatalog = ItemCatalog.new(itemRoot)
   local monRoot = CatalogFixture.buildAssetRoot()
   monRoot.species.CHIKORITA.forms[0].evolutions = {

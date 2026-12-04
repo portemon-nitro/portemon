@@ -21,6 +21,7 @@ local FieldMovePolicy = require("libs.hgss.src.field.FieldMovePolicy")
 
 local TERMINAL_FIELD_ACTION = "pokemon.field_move"
 local KEY_ITEM_FIELD_ACTION = "pokemon.key_item"
+local DIRECT_ITEM_FIELD_ACTION = "pokemon.field_item"
 local ESCAPE_ROPE = "ESCAPE_ROPE"
 
 -- The complete set of pages the flow's single live child can occupy.
@@ -773,6 +774,35 @@ function PartyMenuFlow:_routeKeyItem(itemKey)
   })
 end
 
+-- A direct in-place bag use (repels, flutes, honey): no party target and
+-- no menu-side check. The use leaves for the field with the item
+-- identity; the field arms the effect, consumes the item when the source
+-- consumes it, and prints the Bag-bank dialog. Like the Rope, the bag
+-- closes on use instead of staying open on the message the way retail
+-- does: the flow has no channel to publish a bag message.
+---@param itemKey string
+function PartyMenuFlow:_routeDirectItem(itemKey)
+  self:_terminate({
+    kind = "field_action",
+    actionId = DIRECT_ITEM_FIELD_ACTION,
+    request = { item = itemKey },
+  })
+end
+
+-- Reads the catalog direct in-place use for routing: repels, flutes, and
+-- honey bypass the party picker. Every other item resolves through the
+-- party-use kind.
+---@param itemKey string
+---@return table<string, unknown>?
+function PartyMenuFlow:_directUse(itemKey)
+  local definition = self._assets.itemCatalog:item(itemKey)
+  local directUse = definition.directUse
+  if type(directUse) == "table" then
+    return directUse
+  end
+  return nil
+end
+
 -- Routes a bag intent into its party target page with a captured
 -- continuation. The launching batch stays with the retired bag child.
 ---@param intent table<string, unknown>
@@ -789,6 +819,10 @@ function PartyMenuFlow:_routeBagIntent(intent)
   end
   if intent.kind == "use" and FieldMovePolicy.hasKeyItemCheck(itemKey) then
     self:_routeKeyItem(itemKey)
+    return
+  end
+  if intent.kind == "use" and self:_directUse(itemKey) ~= nil then
+    self:_routeDirectItem(itemKey)
     return
   end
   local operation = intent.kind == "use" and "use" or "give"

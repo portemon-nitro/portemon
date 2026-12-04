@@ -77,6 +77,44 @@ function T.repel_steps_decrement_once_per_committed_step()
   Assert.equal(armed:capture().repelSteps, 0, "the spent counter persists")
 end
 
+function T.repel_counter_arms_through_its_owner()
+  local Roamers = Fixture.requirePresent(ROAMER_MODULE, "stable roaming state and lifecycle")
+  local refs = Fixture.refs()
+  local state = Roamers.new({ records = {}, species = refs.species, maps = refs.maps })
+  Assert.equal(state:repelSteps(), 0)
+  state:setRepelSteps(100)
+  Assert.equal(state:repelSteps(), 100, "arming sets the live counter")
+  Assert.equal(state:capture().repelSteps, 100, "the armed counter persists")
+  state:setRepelSteps(0)
+  Assert.equal(state:repelSteps(), 0, "arming zero spends the counter")
+  local err = Assert.throws(function()
+    state:setRepelSteps(-1)
+  end, "a negative repel count must fail")
+  Assert.isTrue(Errors.is(err))
+  Assert.equal(state:repelSteps(), 0, "a rejected arming keeps the counter")
+  local fractional = Assert.throws(function()
+    state:setRepelSteps(1.5)
+  end, "a fractional repel count must fail")
+  Assert.isTrue(Errors.is(fractional))
+end
+
+function T.flute_state_defaults_to_silence_and_sets_through_its_owner()
+  local Roamers = Fixture.requirePresent(ROAMER_MODULE, "stable roaming state and lifecycle")
+  local refs = Fixture.refs()
+  local state = Roamers.new({ records = {}, species = refs.species, maps = refs.maps })
+  Assert.isNil(state:flute(), "a fresh owner plays no flute")
+  state:setFlute("black")
+  Assert.equal(state:flute(), "black")
+  Assert.equal(state:capture().flute, "black", "the played flute persists")
+  state:setFlute(nil)
+  Assert.isNil(state:flute(), "clearing the flute restores silence")
+  local err = Assert.throws(function()
+    state:setFlute("brass")
+  end, "an unknown flute must fail")
+  Assert.isTrue(Errors.is(err))
+  Assert.isNil(state:flute(), "a rejected flute keeps the silence")
+end
+
 function T.roamer_encounters_reuse_the_stored_identity()
   local state, stored = roamingState()
   local found = state:prepareEncounter("roamer-eevee")
@@ -173,6 +211,38 @@ function T.save_round_trip_preserves_roamers_across_flee_and_reload()
   rejectionCode(function()
     caught:prepareEncounter("roamer-eevee")
   end, "ENCOUNTER_INVALID_INPUT")
+end
+
+function T.save_round_trip_preserves_repel_and_flute_state()
+  local Save = saveModule()
+  local refs = Fixture.refs()
+  local Roamers = Fixture.requirePresent(ROAMER_MODULE, "stable roaming state and lifecycle")
+  local state = Roamers.new({ records = {}, species = refs.species, maps = refs.maps, repelSteps = 100 })
+  state:setFlute("white")
+  local bucket = Save.capture(state)
+  Assert.equal(bucket.repelSteps, 100)
+  Assert.equal(bucket.flute, "white")
+  local reloaded = Roamers.restore(assert(Save.validate(bucket, refs)), refs)
+  Assert.equal(reloaded:repelSteps(), 100, "reloads keep the armed counter")
+  Assert.equal(reloaded:flute(), "white", "reloads keep the played flute")
+  -- Buckets written before the flute import carry no flute key and
+  -- restore to silence instead of failing.
+  local legacy = {
+    schema = "hgss-encounter-v2",
+    stateVersion = 2,
+    steps = 0,
+    repelSteps = 5,
+    swarm = false,
+    playerRoutes = { current = false, previous = false },
+    roamers = {},
+  }
+  local silent = Roamers.restore(assert(Save.validate(legacy, refs)), refs)
+  Assert.isNil(silent:flute(), "a bucket without a flute restores to silence")
+  Assert.equal(silent:repelSteps(), 5)
+  legacy.flute = "brass"
+  rejectionCode(function()
+    assert(Save.validate(legacy, refs))
+  end, "ENCOUNTER_SAVE_INVALID")
 end
 
 function T.save_validation_names_missing_selected_references()

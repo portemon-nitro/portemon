@@ -690,9 +690,12 @@ DerivedAssetContract.encounterCatalog = {
 -- v6 requires the native hold-effect bytes on every special held binding
 -- (plates, Griseous Orb, type boosters) plus Fling power, so a stale v5
 -- catalog without those required consumer facts must fail readiness.
+-- v7 adds the retail field use-function plus the semantic direct-use
+-- record (repel steps, flute color, honey) for in-place bag items, so a
+-- stale v6 catalog without those field-use facts must fail readiness.
 DerivedAssetContract.items = {
-  cacheFormat = "item-cache-v6",
-  catalogSchema = "g4-item-catalog-v6",
+  cacheFormat = "item-cache-v7",
+  catalogSchema = "g4-item-catalog-v7",
   indexSchema = "g4-item-index-v1",
   iconManifestSchema = "g4-item-icons-v1",
 }

@@ -143,6 +143,11 @@ function ItemCatalogCompiler.decodeItemData(member, context)
     -- servings 2, escape dolls 3, battle-only stat items 0. TryUseItem
     -- gates embargo and trainer escapes on it (battle_bag_menu.c).
     battleUseFunc = string.byte(member, ItemSources.ITEM_DATA_BATTLE_USE_FUNC_OFFSET + 1),
+    -- Retail field use-function (ITEMATTR_FIELDUSEFUNC): healing items
+    -- ride 1, repels and flutes ride 19, the Escape Rope rides 21.
+    -- BagApp_SetupItemMenu gates the field-bag USE entry on it being
+    -- nonzero (application/bag/bag_app.c).
+    fieldUseFunc = string.byte(member, ItemSources.ITEM_DATA_FIELD_USE_FUNC_OFFSET + 1),
     partyUse = string.byte(member, ItemSources.ITEM_DATA_PARTY_USE_OFFSET + 1) == 1,
     party = {
       slpHeal = has(0, 0),
@@ -584,6 +589,52 @@ local function resolveHeldBehavior(nativeId, key, pocketKey, isHm, decoded)
   }
 end
 
+-- Project one item's direct in-place field use from its decoded row.
+-- Repels, flutes, and honey carry the party-use byte with no party flags:
+-- they are used from the bag without a party target (bag_app.c
+-- BagApp_TryUseItemInPlace, field_use_item.c ItemMenuUseFunc_Honey).
+-- Repel steps ride the hold-effect parameter; flute color rides the
+-- semantic key; honey carries no parameters. Returns nil for every other
+-- item so runtime routing stays on partyUse and field-move checks.
+---@param key string
+---@param decoded table<string, unknown>
+---@return table<string, unknown>|nil
+local function resolveDirectUse(key, decoded)
+  if ItemSources.DIRECT_USE_REPEL_KEYS[key] then
+    local fieldUseFunc = assert(decoded.fieldUseFunc, "item decode carries no field use function")
+    assert(type(fieldUseFunc) == "number", "item field use function must be numeric")
+    if fieldUseFunc ~= 19 then
+      error(
+        Errors.new("ITEM_DIRECT_USE_MISMATCH", "item " .. key .. " carries an unexpected field use function", {
+          item = key,
+          fieldUseFunc = fieldUseFunc,
+        }),
+        0
+      )
+    end
+    local holdParam = assert(decoded.holdParam, "item decode carries no hold-effect param")
+    assert(type(holdParam) == "number", "item hold-effect param must be numeric")
+    if holdParam < 1 or holdParam > 255 then
+      error(
+        Errors.new("ITEM_DIRECT_USE_MISMATCH", "item " .. key .. " carries no repel step count", {
+          item = key,
+          holdParam = holdParam,
+        }),
+        0
+      )
+    end
+    return { kind = "repel", steps = holdParam }
+  end
+  local flute = ItemSources.DIRECT_USE_FLUTE_KEYS[key]
+  if flute ~= nil then
+    return { kind = "flute", flute = flute }
+  end
+  if ItemSources.DIRECT_USE_HONEY_KEYS[key] then
+    return { kind = "honey" }
+  end
+  return nil
+end
+
 -- Project one item's Fling/Natural Gift throw facts from its decoded
 -- item_data row. Effects and powers stay numeric: no semantic Fling-effect
 -- inventory exists in this pipeline. The Natural Gift type resolves to its
@@ -744,6 +795,12 @@ function ItemCatalogCompiler.compileCatalog(romFs, opts)
         battlePocket = assert(decoded.battlePocket, "item decode carries its battle pocket mask"),
         -- Retail battle use-function for TryUseItem gating.
         battleUseFunc = assert(decoded.battleUseFunc, "item decode carries its battle use function"),
+        -- Retail field use-function for field-bag USE gating
+        -- (BagApp_SetupItemMenu): nonzero means the bag offers USE.
+        fieldUseFunc = assert(decoded.fieldUseFunc, "item decode carries its field use function"),
+        -- Direct in-place field use for repels, flutes, and honey: used
+        -- from the bag with no party target. Nil for every other item.
+        directUse = resolveDirectUse(key, decoded),
         preventToss = decoded.preventToss,
         selectable = decoded.selectable,
         isBall = ItemSources.ballItemIds[nativeId] == true,
