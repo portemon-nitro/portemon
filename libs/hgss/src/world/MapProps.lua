@@ -303,6 +303,7 @@ function MapProps.new(opts)
     instances = opts.instances,
     placementIndex = {},
     doorIndex = buildDoorCensus(opts.placements, opts.doorTiles),
+    foreignDoorEntries = {},
   }, MapProps)
   for _, placement in ipairs(opts.placements) do
     assert(placement.placementIndex ~= nil, "placement missing placementIndex: " .. tostring(placement.modelKey))
@@ -335,6 +336,55 @@ function MapProps:updateFixed()
       anim.player.frame = anim.player.frame + 1
     end
   end
+  if self.foreignDoorEntries then
+    for _, entry in pairs(self.foreignDoorEntries) do
+      local anim = entry.animation
+      if anim and anim.semantic and anim.player.frameCount and anim.player.frame < anim.player.frameCount then
+        anim.player.frame = anim.player.frame + 1
+      end
+    end
+  end
+end
+
+-- Nearest placement to a global field tile, measured in the cell-centred
+-- tile frame the door census uses (tile centre vs placement pivot). Used
+-- for cross-cell door ownership: a large building can straddle a cell
+-- border with its pivot just across it, so the owning cell's own census
+-- resolves a nearby static prop while the true animated door lives in the
+-- neighbor cell. Returns the placement and squared distance, or nil when
+-- no placement satisfies the filter within the corpus bound.
+local function nearestPlacementIn(self, fieldX, fieldZ, originX, originZ, doorCapableOnly)
+  local best, bestDistSq
+  local boundSq = MapProps.MAX_DOOR_PIVOT_DISTANCE_TILES * MapProps.MAX_DOOR_PIVOT_DISTANCE_TILES
+  for _, placement in ipairs(self.placements) do
+    if
+      not doorCapableOnly
+      or (placement.doorRoles ~= nil and (placement.doorRoles.open ~= nil or placement.doorRoles.close ~= nil))
+    then
+      local tx, tz = placement.transform[13], placement.transform[15]
+      if type(tx) == "number" and type(tz) == "number" then
+        local cx = (fieldX - originX) + 0.5 - 16
+        local cz = (fieldZ - originZ) + 0.5 - 16
+        local dx, dz = tx - cx, tz - cz
+        local distSq = dx * dx + dz * dz
+        if distSq <= boundSq and (bestDistSq == nil or distSq < bestDistSq) then
+          best, bestDistSq = placement, distSq
+        end
+      end
+    end
+  end
+  return best, bestDistSq
+end
+
+-- Nearest placement regardless of door capability, within the door bound.
+function MapProps:nearestPlacement(fieldX, fieldZ, originX, originZ)
+  return nearestPlacementIn(self, fieldX, fieldZ, originX, originZ, false)
+end
+
+-- Nearest door-capable placement (generated open/close roles), within the
+-- door bound. Static props without roles never win here.
+function MapProps:nearestDoorPlacement(fieldX, fieldZ, originX, originZ)
+  return nearestPlacementIn(self, fieldX, fieldZ, originX, originZ, true)
 end
 
 -- The MapDoor handle: the resolved door at a tile. `instance` is the door's
@@ -489,6 +539,50 @@ function MapProps:doorAt(runtimeMap, fieldX, fieldZ)
     placementIndex = entry.placementIndex,
     modelKey = entry.modelKey,
     instance = entry.placementIndex ~= nil and self.instances[entry.placementIndex] or nil,
+    entry = entry,
+    doorSoundType = entry.doorSoundType,
+  }, MapDoor)
+end
+
+-- A door handle for a global tile whose true animated placement lives in
+-- this cell even though the tile itself does not (a building straddling a
+-- cell border). The entry is retained per global tile on this resolver so
+-- repeated resolutions share one playback slot, exactly like the
+-- per-tile doorIndex entries; the live instance is read from this
+-- resolver's instance table, so presentation attach flows through.
+---@param runtimeMap table<string, unknown> -- carries fieldData for the warp; collision/origin are not consulted
+---@param fieldX integer
+---@param fieldZ integer
+---@param placement table<string, unknown> -- door-capable placement from nearestDoorPlacement
+---@return MapDoor?
+function MapProps:foreignDoor(runtimeMap, fieldX, fieldZ, placement)
+  if placement == nil or placement.placementIndex == nil then
+    return nil
+  end
+  local warp = WarpSystem.findAt(runtimeMap, fieldX, fieldZ)
+  if not warp then
+    return nil
+  end
+  self.foreignDoorEntries = self.foreignDoorEntries or {}
+  local key = fieldX .. ":" .. fieldZ
+  local entry = self.foreignDoorEntries[key]
+  if entry == nil or entry.placementIndex ~= placement.placementIndex then
+    entry = {
+      placementIndex = placement.placementIndex,
+      modelKey = placement.modelKey,
+      animation = nil,
+      doorSoundType = placement.doorSoundType,
+      roles = placement.doorRoles,
+    }
+    self.foreignDoorEntries[key] = entry
+  end
+  return setmetatable({
+    x = fieldX,
+    z = fieldZ,
+    warp = warp,
+    placementIndex = entry.placementIndex,
+    modelKey = entry.modelKey,
+    instance = self.instances[entry.placementIndex],
     entry = entry,
     doorSoundType = entry.doorSoundType,
   }, MapDoor)

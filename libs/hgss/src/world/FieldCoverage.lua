@@ -13,6 +13,8 @@ local BillboardTransform = require("libs.hgss.src.presentation.BillboardTransfor
 local SurfaceResolver = require("libs.hgss.src.world.SurfaceResolver")
 local Errors = require("libs.errors.src.Errors")
 local FieldErrors = require("libs.hgss.src.field.FieldErrors")
+local WarpSystem = require("libs.hgss.src.transition.WarpSystem")
+local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 
 -- How many halo cells may be staged at once. A staged cell holds a partially
 -- built runtime (descriptor reads, collision source and terrain artifact), so
@@ -1977,7 +1979,61 @@ function FieldCoverage:doorAt(runtimeMap, fieldX, fieldZ)
   if not cell or not cell.mapProps then
     return nil
   end
-  return cell.mapProps:doorAt(cellSemanticView(runtimeMap, cell), fieldX, fieldZ)
+  local view = cellSemanticView(runtimeMap, cell)
+  local door = cell.mapProps:doorAt(view, fieldX, fieldZ)
+  -- Test doubles resolve to plain values; production resolves MapDoor
+  -- tables. Only tables participate in the cross-cell animated fallback.
+  if type(door) ~= "table" then
+    return door
+  end
+  local entry = door.entry
+  local hasRoles = entry ~= nil and entry.roles ~= nil and (entry.roles.open ~= nil or entry.roles.close ~= nil)
+  if hasRoles or door.instance ~= nil or door.doorSoundType ~= nil then
+    return door
+  end
+  -- The owning cell resolved statically (a nearby static prop won its
+  -- per-cell census) or missed its index, yet the tile is door-kind: a
+  -- large building can straddle the border with its animated pivot just
+  -- across it. Search committed cells for the global nearest door-capable
+  -- placement and prefer it when it beats the owning static owner.
+  if door == nil then
+    local localX, localZ = fieldX - view.coordinateOrigin.x, fieldZ - view.coordinateOrigin.z
+    if not view.collision:containsLocal(localX, localZ) then
+      return nil
+    end
+    if WarpSystem.findAt(runtimeMap, fieldX, fieldZ) == nil then
+      return nil
+    end
+    local behavior = assert(view.collision:getLocal(localX, localZ).behavior)
+    if not MetatileBehavior.isDoor(behavior) then
+      return nil
+    end
+  end
+  local owningDistSq
+  if type(cell.mapProps.nearestPlacement) == "function" and cell.origin then
+    owningDistSq = select(2, cell.mapProps:nearestPlacement(fieldX, fieldZ, cell.origin.x, cell.origin.z))
+  end
+  local bestCell, bestPlacement, bestDistSq
+  for _, other in pairs(self.cells) do
+    if
+      other ~= cell
+      and other.mapProps
+      and other.origin
+      and type(other.mapProps.nearestDoorPlacement) == "function"
+    then
+      local placement, distSq = other.mapProps:nearestDoorPlacement(fieldX, fieldZ, other.origin.x, other.origin.z)
+      if placement ~= nil and (bestDistSq == nil or distSq < bestDistSq) then
+        bestCell, bestPlacement, bestDistSq = other, placement, distSq
+      end
+    end
+  end
+  if bestPlacement ~= nil and (owningDistSq == nil or bestDistSq < owningDistSq) then
+    local foreign = bestCell.mapProps:foreignDoor(runtimeMap, fieldX, fieldZ, bestPlacement)
+    if foreign ~= nil then
+      return foreign
+    end
+  end
+  return door
 end
 
 -- Resolve the transition prop at a global outdoor coordinate through the

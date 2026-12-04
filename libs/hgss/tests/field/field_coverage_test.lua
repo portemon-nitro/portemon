@@ -2445,4 +2445,120 @@ function T.staged_collision_borrows_sources_without_blocking_publication()
   Assert.isNil(next(pendingQueue.tokens), "cancellation drops the staged source token")
 end
 
+-- A gym exterior straddling a cell border: the door tile lives in the
+-- owning cell while its animated building pivot lives just across the
+-- border in the neighbor cell. The owning cell's own census then resolves
+-- a nearby static prop, but the global nearest door-capable placement is
+-- the neighbor's gym door. The coverage must return the animated neighbor
+-- door (with sound and a timed open) instead of walking through the closed
+-- visual with no sound.
+function T.cross_cell_gym_door_prefers_the_neighbor_animated_placement()
+  local MapProps = require("libs.hgss.src.world.MapProps")
+  local DOOR_BEHAVIOR = 105
+  local doorTileX, doorTileZ = 31, 1
+  -- Owning cell (0,0): a static signboard 4 tiles from the door tile.
+  local owningPlacements = {
+    {
+      placementIndex = 0,
+      modelKey = "board",
+      transform = Matrix4.translate(11.5, 0, -14.5),
+      doorSoundType = nil,
+      doorRoles = nil,
+    },
+  }
+  local owningMapProps = MapProps.new({
+    placements = owningPlacements,
+    instances = {},
+    doorTiles = { { x = doorTileX, z = doorTileZ } },
+  })
+  -- Neighbor cell (1,0): the gym door 0.19 tiles from the same global tile.
+  local neighborPlacements = {
+    {
+      placementIndex = 0,
+      modelKey = "gym_door",
+      transform = Matrix4.translate(-16.5, 0, -14.69),
+      doorSoundType = 2,
+      doorRoles = { open = { frameCount = 4 }, close = { frameCount = 4 } },
+    },
+  }
+  local neighborMapProps = MapProps.new({
+    placements = neighborPlacements,
+    instances = {},
+    doorTiles = {},
+  })
+  local function owningCollision()
+    return {
+      containsLocal = function(_, x, z)
+        return x >= 0 and x < 32 and z >= 0 and z < 32
+      end,
+      getLocal = function(_, x, z)
+        if x == doorTileX and z == doorTileZ then
+          return { behavior = DOOR_BEHAVIOR, blocked = true }
+        end
+        return { behavior = 0, blocked = false }
+      end,
+      isBlockedLocal = function()
+        return false
+      end,
+    }
+  end
+  local function dummyCollision()
+    return {
+      containsLocal = function()
+        return true
+      end,
+      getLocal = function()
+        return { behavior = 0, blocked = false }
+      end,
+      isBlockedLocal = function()
+        return false
+      end,
+    }
+  end
+  local coverage = FieldCoverage.new({
+    matrixMemberId = 1,
+    index = makeIndex(2, 1),
+    anchorX = 0,
+    anchorZ = 0,
+    loadCell = function(descriptor)
+      local base = runtimeFactory({})(descriptor)
+      base.descriptor = descriptor
+      if descriptor.x == 0 and descriptor.z == 0 then
+        base.collision = owningCollision()
+        base.mapProps = owningMapProps
+      else
+        base.collision = dummyCollision()
+        base.mapProps = neighborMapProps
+      end
+      return base
+    end,
+  })
+  local fieldData = {
+    events = {
+      warps = {
+        { x = doorTileX, z = doorTileZ, index = 0, destinationMapId = 135, destinationWarpId = 0 },
+      },
+    },
+  }
+  local logicalMap = { mapId = 60, fieldData = fieldData }
+  local door = assert(
+    coverage:doorAt(logicalMap, doorTileX, doorTileZ),
+    "the border gym door resolves instead of degrading to the static board"
+  )
+  Assert.equal(door.modelKey, "gym_door", "the neighbor animated placement wins globally")
+  Assert.equal(door:open(), "SEQ_SE_DP_DOOR10", "the gym door plays its open sound")
+  Assert.isFalse(door:isFinished(), "the gym open waits on its timed role, not immediate")
+  local again = assert(
+    coverage:doorAt(logicalMap, doorTileX, doorTileZ),
+    "a fresh resolution observes the same foreign playback slot"
+  )
+  Assert.isTrue(again.entry == door.entry, "the neighbor foreign entry is retained per global tile")
+  Assert.isFalse(again:isFinished(), "the retained open still waits")
+  for _ = 1, 4 do
+    neighborMapProps:updateFixed()
+  end
+  Assert.isTrue(door:isFinished(), "the semantic-only open completes on the neighbor clock")
+  coverage:release()
+end
+
 return { metadata = { capabilities = {} }, tests = T }
