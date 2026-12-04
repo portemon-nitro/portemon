@@ -3775,6 +3775,18 @@ function BattleScreenState:openCompletion(intent)
   self._evolution = nil
   self._completionResult = nil
   if self._completion ~= nil and self._completion.kind == "capture_nickname" then
+    -- Pre-warm the shared naming chrome while the Yes/No question is
+    -- shown: the mon icon demand stages asynchronously, so starting it
+    -- at open gives it the handoff fade plus the question dwell to
+    -- resolve before the player answers Yes. Pending is ignored here;
+    -- the answer-time path below owns the ready gate.
+    local prewarmSubject = self:_completionNamingSubject()
+    if prewarmSubject ~= nil and self._namingProvider ~= nil then
+      local prewarm = self._namingProvider.prepare --[[@as fun(subject: table<string, unknown>): boolean, string?]]
+      if type(prewarm) == "function" then
+        pcall(prewarm, prewarmSubject)
+      end
+    end
     self._selection = "yes"
     -- The completed registration card retires before the nickname
     -- question draws: its opaque 256x192 compact cover would otherwise
@@ -3875,6 +3887,7 @@ end
 function BattleScreenState:_answerCompletionQuestion(declined)
   local completion = assert(self._completion, "answers bind the open completion")
   if declined then
+    completion.namingPending = nil
     local transferText = self:_pcTransferText(completion)
     if transferText ~= nil then
       self._timeline:announce(transferText, false, 30)
@@ -3972,12 +3985,23 @@ function BattleScreenState:_openCompletionNaming()
     local prepare = self._namingProvider.prepare --[[@as fun(subject: table<string, unknown>): boolean, string?]]
     if type(prepare) == "function" then
       local ok, ready, failure = pcall(prepare, namingSubject)
-      if not ok or ready ~= true then
+      if not ok then
         self._mode = "failed"
-        self._error = "capture naming chrome failed for launch "
-          .. self._launchId
-          .. ": "
-          .. tostring((not ok and ready or failure) or "unready")
+        self._error = "capture naming chrome failed for launch " .. self._launchId .. ": " .. tostring(ready)
+        return
+      end
+      if ready ~= true then
+        if failure ~= nil then
+          self._mode = "failed"
+          self._error = "capture naming chrome failed for launch " .. self._launchId .. ": " .. tostring(failure)
+          return
+        end
+        -- The mon icon demand is still staging: hold the question and
+        -- retry on a later tick instead of failing the battle. The
+        -- pre-warm at open usually covers this; a slow first load lands
+        -- here until the provider reports ready.
+        completion.namingPending = true
+        self:_invalidatePublishedView()
         return
       end
     end
@@ -4025,6 +4049,7 @@ function BattleScreenState:_openCompletionNaming()
   -- registration card now that its specimen handoff is done.
   self:_disposeRegistrationChild()
   self._completionChild = child
+  completion.namingPending = nil
   completion.stage = "naming"
 end
 
@@ -4166,6 +4191,16 @@ function BattleScreenState:_consumeCompletion(event)
     if not self:_captureHandoffSettled() then
       return true
     end
+    if completion.namingPending == true then
+      -- The Yes is banked while the naming chrome stages: hold input
+      -- until the retry opens naming, except cancel which abandons the
+      -- pending open and declines like No.
+      if event.type == "cancel" then
+        completion.namingPending = nil
+        self:_answerCompletionQuestion(true)
+      end
+      return true
+    end
     if event.type == "navigate" then
       completion.answer = completion.answer == 1 and 2 or 1
       self._selection = completion.answer == 1 and "yes" or "no"
@@ -4211,6 +4246,14 @@ function BattleScreenState:_drainCompletion()
   end
   if completion.kind == "evolution" then
     self:_drainEvolutionCompletion(completion)
+    return
+  end
+  if completion.stage == "question" then
+    -- A Yes answered while the naming chrome was still staging retries
+    -- here until the provider reports ready, then opens naming.
+    if completion.namingPending == true then
+      self:_openCompletionNaming()
+    end
     return
   end
   if completion.stage ~= "naming" then
@@ -7342,7 +7385,16 @@ function BattleScreenState:_consume(event)
           and control.scope == "two-option"
           and (control.id == "confirm" or control.id == "back")
         then
-          self:_answerCompletionQuestion(control.id ~= "confirm")
+          local pendingNaming = self._completion ~= nil and self._completion.namingPending == true
+          if pendingNaming and control.id == "confirm" then
+            -- The Yes is banked while the naming chrome stages: hold the
+            -- tap until the retry opens naming; a No tap still declines.
+          else
+            if pendingNaming then
+              self._completion.namingPending = nil
+            end
+            self:_answerCompletionQuestion(control.id ~= "confirm")
+          end
         elseif type(control) == "table" and control.scope == self._mode then
           self._timeline:ack()
         end

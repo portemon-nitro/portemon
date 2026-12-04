@@ -227,7 +227,7 @@ local function ackNarration(rig)
   end
 end
 
-local function driveToNamingStage(rig)
+local function driveToQuestion(rig)
   local SessionFixture = require("libs.battle.tests.session_fixture")
   local req = nil
   for _ = 1, 600 do
@@ -276,6 +276,11 @@ local function driveToNamingStage(rig)
       end
     end
   end
+  return rig
+end
+
+local function driveToNamingStage(rig)
+  driveToQuestion(rig)
   rig.screen:input({ { type = "confirm" } })
   rig.pump(3)
   local naming = rig.screen:status().completion
@@ -305,6 +310,42 @@ function T.yes_opens_naming_lane_with_production_pointer_mapping()
   )
   Assert.isTrue(#mapped > 0, "the glyph tap maps through the production session")
   Assert.equal(mapped[1].type, "name_cell", "the glyph tap reaches the naming controller as a cell edge")
+  rig.battle:dispose()
+  rig.screen:dispose()
+end
+
+-- A slow first icon load must hold the nickname question instead of
+-- failing the battle: the provider reports pending (false, no failure)
+-- until the worker stages the page, and the retry opens naming once it
+-- does. This is the production crash behind "capture naming chrome
+-- failed for launch wild#2: unready".
+function T.pending_naming_chrome_holds_the_question_instead_of_failing()
+  local rig = openRig()
+  local calls = 0
+  rig.screen._namingProvider = {
+    prepare = function(_subject)
+      calls = calls + 1
+      if calls <= 3 then
+        return false, nil
+      end
+      return true, nil
+    end,
+  }
+  driveToQuestion(rig)
+  Assert.isTrue(calls >= 1, "opening the completion pre-warms the naming chrome")
+  rig.screen:input({ { type = "confirm" } })
+  rig.pump(1)
+  local held = rig.screen:status()
+  Assert.isTrue(held.mode ~= "failed", "pending chrome never fails the battle")
+  Assert.notNil(held.completion, "pending chrome keeps the completion open")
+  Assert.equal(held.completion.stage, "question", "pending chrome holds the nickname question")
+  -- A second confirm while staging is swallowed, never a second open.
+  rig.screen:input({ { type = "confirm" } })
+  rig.pump(10)
+  local opened = rig.screen:status()
+  Assert.isTrue(opened.mode ~= "failed", "the retry never fails the battle")
+  Assert.notNil(opened.completion, "the retry keeps the completion open")
+  Assert.equal(opened.completion.stage, "naming", "the retry opens naming once chrome is ready")
   rig.battle:dispose()
   rig.screen:dispose()
 end
