@@ -153,6 +153,27 @@ function NewGamePreparationState:isPreparingAssets()
   return not self.fired and not self.cancelled and self.phase ~= "done"
 end
 
+-- Read-only required-milestone projection: only an actually pending
+-- milestone set blocks the foreground. A ready loader awaiting its first
+-- genuine draw, cancellation, transfer, or a terminal failure is never a
+-- gate; the uncertain phase is never claimed. Reads the last observed
+-- readiness only, never polls.
+---@return string? category or nil
+---@return string? static context or nil
+function NewGamePreparationState:performanceWait()
+  if self.fired or self.cancelled or self.phase == "done" then
+    return nil, nil
+  end
+  local progress = self.progress
+  if type(progress) ~= "table" or progress.state ~= "pending" then
+    return nil, nil
+  end
+  if progress.failure ~= nil then
+    return nil, nil
+  end
+  return "compilation", "New Game"
+end
+
 function NewGamePreparationState:update(dt)
   if self.loading ~= nil then
     self.loading:update(dt or 0)

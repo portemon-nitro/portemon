@@ -1356,4 +1356,63 @@ function T.tests.the_production_update_polls_full_after_the_service_and_policy_w
   end)
 end
 
+-- Foreground gate forwarding: the running-game host exposes the actual
+-- currently blocked asset requirement beside its broad throughput
+-- predicate. Only a pending requirement that truly prevents foreground
+-- advance projects a gate with its fixed category and static label; ready,
+-- authored-only, cancelled, and terminal states project nothing, an
+-- uncertain phase never claims compilation, and forwarding observes the
+-- child exactly once without polling readiness or changing progression.
+function T.tests.foreground_gate_forwarding_reports_only_true_blockage()
+  local ok, Game = pcall(require, "game.src.Game")
+  Assert.isTrue(ok, "the running-game host must provide game.src.Game: " .. tostring(Game))
+  Assert.isTrue(
+    type(Game.performanceWait) == "function",
+    "the running-game host forwards the actual foreground asset gate beside its throughput predicate"
+  )
+  local host = Game.new({ onExit = function() end })
+  local idleCategory, idleLabel = host:performanceWait()
+  Assert.isNil(idleCategory, "no state means no observed gate")
+  Assert.isNil(idleLabel, "no state means no observed gate label")
+  local observations = 0
+  host:setState({
+    dispose = function() end,
+    isPreparingAssets = function()
+      return true
+    end,
+    performanceWait = function()
+      observations = observations + 1
+      return "compilation", "New Game"
+    end,
+  })
+  local pendingCategory, pendingLabel = host:performanceWait()
+  Assert.equal(pendingCategory, "compilation", "a pending required milestone projects its proven phase")
+  Assert.equal(pendingLabel, "New Game", "a pending required milestone projects its static context")
+  Assert.equal(observations, 1, "forwarding observes the child exactly once without polling readiness")
+  Assert.isTrue(host:isPreparingAssets(), "the throughput predicate stays independent of the gate projection")
+  host:setState({
+    dispose = function() end,
+    performanceWait = function()
+      return nil, nil
+    end,
+  })
+  local readyCategory, readyLabel = host:performanceWait()
+  Assert.isNil(readyCategory, "a ready loader awaiting its first draw is not blocked")
+  Assert.isNil(readyLabel, "a ready loader awaiting its first draw carries no label")
+  host:setState({
+    dispose = function() end,
+    performanceWait = function()
+      return "assets", "Field entry"
+    end,
+  })
+  local mixedCategory, mixedLabel = host:performanceWait()
+  Assert.equal(mixedCategory, "assets", "a staged phase that is not proven never claims compilation")
+  Assert.equal(mixedLabel, "Field entry", "an uncertain stage still names its static context")
+  host:setState({ dispose = function() end })
+  local bareCategory, bareLabel = host:performanceWait()
+  Assert.isNil(bareCategory, "a state without the seam projects no gate")
+  Assert.isNil(bareLabel, "a state without the seam projects no label")
+  host:dispose()
+end
+
 return T

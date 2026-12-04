@@ -85,6 +85,7 @@ end
 ---@field _battleSpeed integer admitted presentation speed factor behind the launch, 1 outside launches
 ---@field _pendingFailed boolean true once the envelope reported its terminal launch failure
 ---@field _pendingBuild boolean true while a scheduled launch still awaits its deferred screen
+---@field _perfWaitScene boolean? true while the required battle-scene demand is actually pending
 ---@field _portDisposed boolean true once the live five-operation port released its screen
 ---@field _recoveryPointerId string|number|nil pending recovery press identity awaiting its release
 ---@field _screen table<string, unknown>? live per-launch battle screen
@@ -1159,6 +1160,7 @@ function FieldBattlePresentation.new(opts)
     _battleSpeed = 1,
     _pendingFailed = false,
     _pendingBuild = false,
+    _perfWaitScene = nil,
     _portDisposed = false,
     _recoveryPointerId = nil,
     _screen = nil,
@@ -4837,6 +4839,10 @@ end
 -- until the field drains it. Runs before the host advance on the same
 -- fixed tick, never from inside a port callback.
 function FieldBattlePresentation:_pollPendingScreen()
+  -- Fresh observation every tick: only the required scene demand pending
+  -- below re-arms the gate. Cover, transition, music, and background
+  -- prefetch never count.
+  self._perfWaitScene = nil
   if self._disposed then
     return
   end
@@ -4898,6 +4904,7 @@ function FieldBattlePresentation:_pollPendingScreen()
       return
     end
     if ready ~= true then
+      self._perfWaitScene = true
       return
     end
   end
@@ -5145,6 +5152,28 @@ end
 ---@return { coefficient: integer, color: integer } opaque-black cover status, 16 fully opaque
 function FieldBattlePresentation:cover()
   return { coefficient = self._cover, color = FieldBattlePresentation.COVER_COLOR }
+end
+
+-- Read-only battle-scene projection: only the required scene demand still
+-- pending while the current launch truly blocks on its screen. Ready,
+-- failed, settled, replaced, or disposed launches project nothing; the
+-- cover, transition, and music steps are never a compilation gate.
+---@return string? category or nil
+---@return string? static context or nil
+function FieldBattlePresentation:performanceWait()
+  if self._disposed then
+    return nil, nil
+  end
+  if self._launchId == nil or self._pendingFailed or not self._pendingBuild then
+    return nil, nil
+  end
+  if self._screen ~= nil or self._innerPort ~= nil then
+    return nil, nil
+  end
+  if self._perfWaitScene ~= true then
+    return nil, nil
+  end
+  return "compilation", "Battle scene"
 end
 
 ---@return boolean true while a presented launch holds field input and foreground

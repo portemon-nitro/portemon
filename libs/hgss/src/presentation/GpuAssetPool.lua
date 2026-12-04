@@ -119,6 +119,23 @@ local function guarded(pool, fn)
   end
 end
 
+-- Monotonic host seconds for an enabled mesh realization scope, or nil
+-- when the host timer is unavailable. Never called unless the queue is
+-- recording: disabled scopes perform no timer read at all.
+---@return number? seconds or nil
+local function meshRealizationNow()
+  local host = rawget(_G, "love")
+  local timer = host ~= nil and host.timer or nil
+  if type(timer) ~= "table" or type(timer.getTime) ~= "function" then
+    return nil
+  end
+  local ok, now = pcall(timer.getTime)
+  if not ok or type(now) ~= "number" then
+    return nil
+  end
+  return now
+end
+
 -- One live physical coverage shares immutable vertex/index payloads across
 -- its cell pools through a group owned by the coverage closure: the group
 -- holds one live entry per effective geometry key plus an owner count, while
@@ -678,44 +695,70 @@ function GpuAssetPool:meshFromPrepared(path, prepared)
   if borrowed ~= nil then
     return borrowed
   end
-  guarded(self, function()
-    assert(
-      type(prepared) == "table" and prepared.vertexData and prepared.indexData,
-      "prepared mesh payload is required"
-    )
-    assert(
-      prepared.indexType == "uint16" or prepared.indexType == "uint32",
-      "prepared mesh index type must be uint16 or uint32"
-    )
-    local mesh = self.graphics.newMesh(VertexFormat.LAYOUT, prepared.vertexCount, "triangles", "static")
-    ---@cast mesh GpuAssetPool.Mesh
-    -- Record ownership before the failure-capable upload steps, exactly
-    -- like the synchronous path, so a later failure pops and releases
-    -- exactly this mesh instead of orphaning it.
-    self.meshes[#self.meshes + 1] = mesh
-    if prepared.vertexCount == 0 then
-      Errors.raise(ErrorCodes.SCENE_DESC_EMPTY_MESH, "a mesh must have at least one vertex", { path = key })
+  -- Time only the actual main-thread miss scope (mesh creation plus
+  -- driver upload): cache and group hits returned above and never count.
+  -- The timer reads at most twice per miss and only while the queue
+  -- records; disabled or timerless hosts change nothing.
+  local queue = self._queue
+  local started = nil
+  if queue ~= nil and type(queue.performanceRecording) == "function" and queue:performanceRecording() then
+    started = meshRealizationNow()
+  end
+  local function realizeMesh()
+    guarded(self, function()
+      assert(
+        type(prepared) == "table" and prepared.vertexData and prepared.indexData,
+        "prepared mesh payload is required"
+      )
+      assert(
+        prepared.indexType == "uint16" or prepared.indexType == "uint32",
+        "prepared mesh index type must be uint16 or uint32"
+      )
+      local mesh = self.graphics.newMesh(VertexFormat.LAYOUT, prepared.vertexCount, "triangles", "static")
+      ---@cast mesh GpuAssetPool.Mesh
+      -- Record ownership before the failure-capable upload steps, exactly
+      -- like the synchronous path, so a later failure pops and releases
+      -- exactly this mesh instead of orphaning it.
+      self.meshes[#self.meshes + 1] = mesh
+      if prepared.vertexCount == 0 then
+        Errors.raise(ErrorCodes.SCENE_DESC_EMPTY_MESH, "a mesh must have at least one vertex", { path = key })
+      end
+      mesh:setVertices(prepared.vertexData)
+      mesh:setVertexMap(prepared.indexData, prepared.indexType)
+      local triangleCount = prepared.indexCount / 3
+      ---@cast triangleCount integer
+      entry = {
+        mesh = mesh,
+        triangles = triangleCount,
+        center = { prepared.centerX, prepared.centerY, prepared.centerZ },
+        bounds = {
+          minX = prepared.minX,
+          maxX = prepared.maxX,
+          minY = prepared.minY,
+          maxY = prepared.maxY,
+          minZ = prepared.minZ,
+          maxZ = prepared.maxZ,
+        },
+      }
+      self._meshCache[key] = entry
+      self.triangles = self.triangles + entry.triangles
+    end)
+  end
+  if started ~= nil then
+    -- The guarded rollback already released the partial mesh on failure:
+    -- the elapsed scope is still measured, then the original error
+    -- propagates with its message intact.
+    local ok, err = pcall(realizeMesh)
+    local finished = meshRealizationNow()
+    if finished ~= nil and queue ~= nil then
+      queue:recordPerformanceWork("realization", finished - started)
     end
-    mesh:setVertices(prepared.vertexData)
-    mesh:setVertexMap(prepared.indexData, prepared.indexType)
-    local triangleCount = prepared.indexCount / 3
-    ---@cast triangleCount integer
-    entry = {
-      mesh = mesh,
-      triangles = triangleCount,
-      center = { prepared.centerX, prepared.centerY, prepared.centerZ },
-      bounds = {
-        minX = prepared.minX,
-        maxX = prepared.maxX,
-        minY = prepared.minY,
-        maxY = prepared.maxY,
-        minZ = prepared.minZ,
-        maxZ = prepared.maxZ,
-      },
-    }
-    self._meshCache[key] = entry
-    self.triangles = self.triangles + entry.triangles
-  end)
+    if not ok then
+      error(err, 0)
+    end
+  else
+    realizeMesh()
+  end
   -- Publication happens only after mesh creation, vertex upload, and
   -- index-map upload all succeed: an upload failure publishes nothing and
   -- the guarded rollback already released the partial mesh.

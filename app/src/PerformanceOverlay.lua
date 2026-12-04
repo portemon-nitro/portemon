@@ -52,9 +52,31 @@
 ---@field _fullHeightNarrow number cached FULL strip height for narrow layouts
 ---@field _barCompiler { cells: integer, filled: integer } cached compiler slot-bar shape
 ---@field _barPreparation { cells: integer, filled: integer } cached preparation slot-bar shape
+---@field _assetSlots table<integer, PerformanceOverlay.AssetSlot>? sparse per-interval gate/work facts keyed by ring slot, FULL only
+---@field _prevGateCode integer previously observed gate category code, 0 when unblocked
+---@field _prevGateLabel string? previously observed gate static context
+---@field _frameSlot integer? ring slot of the interval the last sampleFrame call stored
+---@field _frameAdvanced boolean whether the last sampleFrame call stored an interval
+---@field _gateBits integer[]? per-graph-bucket observed category bitmask, FULL only
+---@field _workBits boolean[]? per-graph-bucket measured-work presence, FULL only
+---@field _assetSeen boolean whether valid measured work was ever collected since the last clear
+---@field _waitHeadline string cached FULL observed-wait headline
+---@field _waitCurrent string cached FULL current/last gate line
+---@field _waitPrep string cached FULL measured preparation-work line
+---@field _waitReal string cached FULL measured realization-work line
 
 local PerformanceOverlay = {}
 PerformanceOverlay.__index = PerformanceOverlay
+
+---@class PerformanceOverlay.AssetSlot
+---@field cat integer gate category code: 0 none, 1 compilation, 2 preparation, 3 assets
+---@field label string? static context of the observed gate
+---@field prepSeconds number measured preparation wall time in this interval
+---@field prepCount integer measured preparation scope count in this interval
+---@field prepMax number slowest measured preparation scope in this interval
+---@field realSeconds number measured realization wall time in this interval
+---@field realCount integer measured realization scope count in this interval
+---@field realMax number slowest measured realization scope in this interval
 
 ---@class PerformanceOverlay.Pool
 ---@field samples { now: number, busy: number, limit: number, completed: number, failed: number }[] bounded oldest-first receipt history
@@ -75,6 +97,29 @@ local WORKER_WARMUP_SECONDS = 1
 -- At most twelve drawn slot cells per pool: the count stays exact in text
 -- while the bar aggregates boundedly however large the budget grows.
 local SLOT_BAR_CELLS = 12
+-- Foreground gate category codes and the locked static label vocabulary.
+-- App and the overlay never print raw job keys, paths, or messages.
+local GATE_NONE = 0
+local GATE_COMPILATION = 1
+local GATE_PREPARATION = 2
+local GATE_ASSETS = 3
+local GATE_CODES = { compilation = GATE_COMPILATION, preparation = GATE_PREPARATION, assets = GATE_ASSETS }
+local GATE_LABELS = {
+  ["Opening scenes"] = true,
+  ["New Game"] = true,
+  ["Field entry"] = true,
+  ["Field warp"] = true,
+  ["Field visuals"] = true,
+  ["Starter"] = true,
+  ["Battle scene"] = true,
+}
+local GATE_NAMES = { [GATE_COMPILATION] = "compilation", [GATE_PREPARATION] = "preparation", [GATE_ASSETS] = "assets" }
+-- Timeline marker colors: amber compilation, cyan preparation, neutral gray
+-- assets, violet measured main-thread work.
+local MARK_COMPILATION = { 1, 0.65, 0.15, 1 }
+local MARK_PREPARATION = { 0.3, 0.9, 0.9, 1 }
+local MARK_ASSETS = { 0.7, 0.7, 0.7, 1 }
+local MARK_WORK = { 0.75, 0.45, 1, 1 }
 -- Memory labels resample at most once per active second.
 local MEMORY_CADENCE = 1
 
@@ -227,6 +272,18 @@ function PerformanceOverlay.new()
     _fullHeightNarrow = NARROW_HEIGHT,
     _barCompiler = { cells = 0, filled = 0 },
     _barPreparation = { cells = 0, filled = 0 },
+    _assetSlots = nil,
+    _prevGateCode = GATE_NONE,
+    _prevGateLabel = nil,
+    _frameSlot = nil,
+    _frameAdvanced = false,
+    _gateBits = nil,
+    _workBits = nil,
+    _assetSeen = false,
+    _waitHeadline = "",
+    _waitCurrent = "",
+    _waitPrep = "",
+    _waitReal = "",
   }, PerformanceOverlay)
 end
 
@@ -323,6 +380,71 @@ local function clearWorkerState(self)
   self._haveLabels = false
 end
 
+-- Allocates the FULL-only observed gate/work facts: the sparse slot map
+-- plus per-graph-bucket category and work presence.
+---@param self PerformanceOverlay
+local function allocateAssetState(self)
+  if self._assetSlots == nil then
+    self._assetSlots = {}
+  end
+  if self._gateBits == nil then
+    local bits = {}
+    for index = 1, GRAPH_BINS do
+      bits[index] = 0
+    end
+    self._gateBits = bits
+  end
+  if self._workBits == nil then
+    local marks = {}
+    for index = 1, GRAPH_BINS do
+      marks[index] = false
+    end
+    self._workBits = marks
+  end
+end
+
+-- Drops observed gate/work facts and anchors without touching frame
+-- history, worker observation, or allocations: suspension, selection, and
+-- queue turnover all retire the previous episode while C01 frames survive.
+---@param self PerformanceOverlay
+local function clearAssetContents(self)
+  if self._assetSlots ~= nil then
+    for slot in pairs(self._assetSlots) do
+      self._assetSlots[slot] = nil
+    end
+  end
+  if self._gateBits ~= nil then
+    for index = 1, GRAPH_BINS do
+      self._gateBits[index] = 0
+    end
+  end
+  if self._workBits ~= nil then
+    for index = 1, GRAPH_BINS do
+      self._workBits[index] = false
+    end
+  end
+  self._prevGateCode = GATE_NONE
+  self._prevGateLabel = nil
+  self._frameSlot = nil
+  self._frameAdvanced = false
+  self._assetSeen = false
+  self._waitHeadline = ""
+  self._waitCurrent = ""
+  self._waitPrep = ""
+  self._waitReal = ""
+  self._haveLabels = false
+end
+
+-- Releases FULL-only observed gate/work facts entirely: leaving the full
+-- preset carries no episode into the simpler presets.
+---@param self PerformanceOverlay
+local function releaseAssetState(self)
+  clearAssetContents(self)
+  self._assetSlots = nil
+  self._gateBits = nil
+  self._workBits = nil
+end
+
 local function allocateBuffers(self)
   if self._times == nil then
     local times = {}
@@ -367,6 +489,7 @@ function PerformanceOverlay:setMode(mode)
     releaseFont(self)
     dropHistory(self)
     clearWorkerState(self)
+    releaseAssetState(self)
     self._times = nil
     self._intervals = nil
     self._hist = nil
@@ -378,10 +501,14 @@ function PerformanceOverlay:setMode(mode)
   local wasFull = self._mode == "full"
   self._mode = mode
   allocateBuffers(self)
+  if mode == "full" then
+    allocateAssetState(self)
+  end
   if mode ~= "full" and wasFull then
-    -- Leaving FULL drops worker/resource observation while the shared frame
-    -- history survives for the simpler preset.
+    -- Leaving FULL drops worker/resource and observed gate/work histories
+    -- while the shared frame history survives for the simpler preset.
     clearWorkerState(self)
+    releaseAssetState(self)
   end
   if wasOff then
     dropHistory(self)
@@ -399,8 +526,19 @@ function PerformanceOverlay:suspend()
   self._suspended = true
   clearPool(self._pools.compiler)
   clearPool(self._pools.preparation)
+  clearAssetContents(self)
   self._workerVersion = self._workerVersion + 1
   self._haveLabels = false
+end
+
+-- Clears observed gate/work histories and the pending gate anchor without
+-- touching frame history or worker observation: selection or queue turnover
+-- retires the previous episode without manufacturing a frame discontinuity.
+function PerformanceOverlay:clearAssetObservations()
+  if self._released then
+    return
+  end
+  clearAssetContents(self)
 end
 
 ---@param slot integer ring slot being retired
@@ -410,6 +548,21 @@ local function retireSlot(self, slot)
   self._count60 = self._count60 - 1
   local bin = binForMs(interval * 1000)
   self._hist[bin] = self._hist[bin] - 1
+  if self._assetSlots ~= nil then
+    self._assetSlots[slot] = nil
+  end
+end
+
+-- Adds one gate category bit to a graph-bucket mask without native
+-- bitwise operators: categories use distinct powers of two.
+---@param bits integer current mask
+---@param bit integer category bit
+---@return integer updated mask
+local function markGateBit(bits, bit)
+  if bits % (bit * 2) < bit then
+    return bits + bit
+  end
+  return bits
 end
 
 ---@param nowSeconds number monotonic host time in seconds
@@ -419,12 +572,16 @@ function PerformanceOverlay:sampleFrame(nowSeconds)
   end
   if not finite(nowSeconds) or nowSeconds <= 0 then
     self._anchor = nil
+    self._frameSlot = nil
+    self._frameAdvanced = false
     return
   end
   local anchor = self._anchor
   if self._suspended or anchor == nil then
     self._anchor = nowSeconds
     self._suspended = false
+    self._frameSlot = nil
+    self._frameAdvanced = false
     return
   end
   local interval = nowSeconds - anchor
@@ -462,6 +619,11 @@ function PerformanceOverlay:sampleFrame(nowSeconds)
   local slot = self._head
   self._times[slot] = nowSeconds
   self._intervals[slot] = interval
+  if self._assetSlots ~= nil then
+    self._assetSlots[slot] = nil
+  end
+  self._frameSlot = slot
+  self._frameAdvanced = true
   self._head = slot + 1
   if self._head > RING_CAPACITY then
     self._head = 1
@@ -475,8 +637,18 @@ function PerformanceOverlay:sampleFrame(nowSeconds)
   if self._graphNo[graphSlot] ~= bucketNo then
     self._graphNo[graphSlot] = bucketNo
     self._graphMax[graphSlot] = interval * 1000
+    if self._gateBits ~= nil then
+      self._gateBits[graphSlot] = 0
+      self._workBits[graphSlot] = false
+    end
   elseif interval * 1000 > self._graphMax[graphSlot] then
     self._graphMax[graphSlot] = interval * 1000
+  end
+  -- The just-ended interval belongs to the previously observed gate
+  -- (left-endpoint hold); its bucket carries the category mark.
+  if self._gateBits ~= nil and self._prevGateCode ~= GATE_NONE then
+    local bit = self._prevGateCode == GATE_ASSETS and 4 or self._prevGateCode
+    self._gateBits[graphSlot] = markGateBit(self._gateBits[graphSlot], bit)
   end
 end
 
@@ -512,6 +684,21 @@ local function copyWorkerSnapshot(snapshot)
     end
   end
   return copy
+end
+
+-- Formats one observed gate/work span: milliseconds below one second,
+-- seconds at or above it. Nil stays an explicit unavailable marker.
+---@param seconds number? span in seconds or nil
+---@return string
+local function formatWaitDuration(seconds)
+  if seconds == nil then
+    return "--"
+  end
+  local milliseconds = seconds * 1000
+  if milliseconds >= 1000 then
+    return string.format("%.1fs", milliseconds / 1000)
+  end
+  return string.format("%.1fms", milliseconds)
 end
 
 ---@param snapshot unknown
@@ -594,6 +781,107 @@ end
 -- keeps independent bounded histories per pool, and computes sampled
 -- occupancy, throughput, and failure deltas on its own active-time axis.
 -- A nil snapshot marks its pool unavailable without fabricating idle zero.
+-- Attaches one FULL frame's observed foreground gate and measured
+-- main-thread work to the frame history, immediately after the same draw
+-- entry's sampleFrame call. The just-ended interval is attributed to the
+-- previously observed gate (left-endpoint hold) together with the
+-- just-drained work; the new observation anchors the next interval. No
+-- interval exists on first or resumed draws, and none is fabricated.
+-- FULL only; ignored otherwise. Unknown work is nil, distinct from a
+-- known zero.
+---@param categoryOrNil string? "compilation"|"preparation"|"assets" or nil
+---@param labelOrNil string? static context vocabulary or nil
+---@param workOrNil table<string, number>? borrowed scalar work record or nil
+function PerformanceOverlay:observeAssetFrame(categoryOrNil, labelOrNil, workOrNil)
+  if self._released or self._mode ~= "full" then
+    return
+  end
+  local code = GATE_NONE
+  if categoryOrNil ~= nil then
+    assert(GATE_CODES[categoryOrNil] ~= nil, "unknown asset gate category " .. tostring(categoryOrNil))
+    assert(GATE_LABELS[labelOrNil] == true, "unknown asset gate context " .. tostring(labelOrNil))
+    code = GATE_CODES[categoryOrNil]
+  else
+    assert(labelOrNil == nil, "an unblocked foreground gate carries no context")
+  end
+  if workOrNil ~= nil then
+    assert(type(workOrNil) == "table", "measured asset work travels as a scalar record")
+    for _, field in ipairs({
+      "preparationSeconds",
+      "preparationCount",
+      "preparationMaxSeconds",
+      "realizationSeconds",
+      "realizationCount",
+      "realizationMaxSeconds",
+    }) do
+      local value = workOrNil[field]
+      assert(
+        type(value) == "number" and value == value and value >= 0 and value < math.huge,
+        "measured asset work carries finite non-negative " .. field
+      )
+    end
+    assert(
+      workOrNil.preparationCount % 1 == 0 and workOrNil.realizationCount % 1 == 0,
+      "measured asset work counts whole scopes"
+    )
+    assert(
+      workOrNil.preparationMaxSeconds <= workOrNil.preparationSeconds,
+      "measured preparation maximum never exceeds its total"
+    )
+    assert(
+      workOrNil.realizationMaxSeconds <= workOrNil.realizationSeconds,
+      "measured realization maximum never exceeds its total"
+    )
+  end
+  if self._frameAdvanced and self._assetSlots ~= nil and self._frameSlot ~= nil then
+    local slot = self._frameSlot
+    local previousCode = self._prevGateCode
+    local hasWork = workOrNil ~= nil and (workOrNil.preparationCount > 0 or workOrNil.realizationCount > 0)
+    if previousCode ~= GATE_NONE or hasWork then
+      local entry = self._assetSlots[slot]
+      if entry == nil then
+        entry = {
+          cat = GATE_NONE,
+          label = nil,
+          prepSeconds = 0,
+          prepCount = 0,
+          prepMax = 0,
+          realSeconds = 0,
+          realCount = 0,
+          realMax = 0,
+        }
+        self._assetSlots[slot] = entry
+      end
+      entry.cat = previousCode
+      entry.label = self._prevGateLabel
+      if workOrNil ~= nil then
+        entry.prepSeconds = workOrNil.preparationSeconds
+        entry.prepCount = workOrNil.preparationCount
+        entry.prepMax = workOrNil.preparationMaxSeconds
+        entry.realSeconds = workOrNil.realizationSeconds
+        entry.realCount = workOrNil.realizationCount
+        entry.realMax = workOrNil.realizationMaxSeconds
+        self._assetSeen = true
+      end
+    end
+  end
+  self._prevGateCode = code
+  self._prevGateLabel = labelOrNil
+  self._frameAdvanced = false
+  if
+    workOrNil ~= nil
+    and (workOrNil.preparationCount > 0 or workOrNil.realizationCount > 0)
+    and self._workBits ~= nil
+    and self._graphNo ~= nil
+  then
+    local bucketNo = math.floor(self._active / GRAPH_BUCKET)
+    local graphSlot = (bucketNo % GRAPH_BINS) + 1
+    if self._graphNo[graphSlot] == bucketNo then
+      self._workBits[graphSlot] = true
+    end
+  end
+end
+
 ---@param compilerSnapshot table<string, unknown>? bounded compiler projection or nil
 ---@param preparationSnapshot table<string, unknown>? bounded preparation projection or nil
 ---@param nowSeconds number monotonic host time in seconds
@@ -838,9 +1126,199 @@ local function sampleWorkerMemory(self)
   self._haveLabels = false
 end
 
+-- Recomputes the FULL observed gate/work summary over the trailing sixty
+-- seconds: contiguous blocked intervals form one episode regardless of
+-- reason changes, gate spans clip to the window, per-category totals stay
+-- separate, and measured work is independent of gate time. The bounded
+-- scan covers only live ring samples at the label cadence.
 ---@param self PerformanceOverlay
+local function refreshAssetLabels(self)
+  local unavailable = "Asset waits (60s): observed --"
+  if self._assetSlots == nil or self._anchor == nil or self._size <= 0 then
+    self._waitHeadline = unavailable
+    self._waitCurrent = "current --"
+    self._waitPrep = "Main prep wait --"
+    self._waitReal = "Realize --"
+    return
+  end
+  local newest = self._anchor
+  local cutoff = newest - WINDOW_60
+  local runs = {}
+  local open = nil
+  local categories = { 0, 0, 0 }
+  local prepSum, prepCalls, prepWorst = 0, 0, 0
+  local realSum, realCalls, realWorst = 0, 0, 0
+  local windowCats = {}
+  local windowLabels = {}
+  local slot = self._tail
+  for _ = 1, self._size do
+    local endTime = self._times[slot]
+    local interval = self._intervals[slot]
+    local span = endTime - math.max(endTime - interval, cutoff)
+    local entry = self._assetSlots[slot]
+    local gate = entry ~= nil and entry.cat or GATE_NONE
+    if gate ~= GATE_NONE and span > 0 then
+      if open == nil then
+        open = { duration = 0, finish = endTime, cats = {}, labels = {} }
+      end
+      open.duration = open.duration + span
+      open.finish = endTime
+      open.cats[gate] = true
+      windowCats[gate] = true
+      if entry.label ~= nil then
+        open.labels[entry.label] = true
+        windowLabels[entry.label] = true
+      end
+      categories[gate] = categories[gate] + span
+    elseif open ~= nil then
+      runs[#runs + 1] = open
+      open = nil
+    end
+    if entry ~= nil then
+      prepSum = prepSum + entry.prepSeconds
+      prepCalls = prepCalls + entry.prepCount
+      if entry.prepMax > prepWorst then
+        prepWorst = entry.prepMax
+      end
+      realSum = realSum + entry.realSeconds
+      realCalls = realCalls + entry.realCount
+      if entry.realMax > realWorst then
+        realWorst = entry.realMax
+      end
+    end
+    slot = slot + 1
+    if slot > RING_CAPACITY then
+      slot = 1
+    end
+  end
+  if open ~= nil then
+    runs[#runs + 1] = open
+  end
+  local count, union, longest = 0, 0, 0
+  for _, run in ipairs(runs) do
+    if run.duration > 0 then
+      count = count + 1
+      union = union + run.duration
+      if run.duration > longest then
+        longest = run.duration
+      end
+    end
+  end
+  if count == 0 then
+    self._waitHeadline = unavailable
+    self._waitCurrent = "current --"
+  else
+    local parts = {}
+    for code = GATE_COMPILATION, GATE_ASSETS do
+      if categories[code] > 0 then
+        parts[#parts + 1] = GATE_NAMES[code] .. " " .. formatWaitDuration(categories[code])
+      end
+    end
+    local catCount, labelCount = 0, 0
+    for _ in pairs(windowCats) do
+      catCount = catCount + 1
+    end
+    for _ in pairs(windowLabels) do
+      labelCount = labelCount + 1
+    end
+    local episodes = count == 1 and "1 episode" or tostring(count) .. " episodes"
+    self._waitHeadline = "Asset waits (60s): observed "
+      .. formatWaitDuration(union)
+      .. " in "
+      .. episodes
+      .. ", longest "
+      .. formatWaitDuration(longest)
+      .. " ("
+      .. ((catCount > 1 or labelCount > 1) and "mixed " or "")
+      .. table.concat(parts, ", ")
+      .. ")"
+    if self._active < WINDOW_60 then
+      self._waitHeadline = self._waitHeadline .. "*"
+    end
+    local last = runs[#runs]
+    local runCats, onlyCat = 0, nil
+    for cat in pairs(last.cats) do
+      runCats = runCats + 1
+      onlyCat = cat
+    end
+    local runLabels, onlyLabel = 0, nil
+    for label in pairs(last.labels) do
+      runLabels = runLabels + 1
+      onlyLabel = label
+    end
+    local reason
+    if runCats > 1 or runLabels > 1 then
+      reason = "mixed"
+    else
+      reason = (onlyCat ~= nil and GATE_NAMES[onlyCat] or "assets") .. (onlyLabel ~= nil and " " .. onlyLabel or "")
+    end
+    local newestSlot = self._head - 1
+    if newestSlot < 1 then
+      newestSlot = RING_CAPACITY
+    end
+    local newestEntry = self._assetSlots[newestSlot]
+    if newestEntry ~= nil and newestEntry.cat ~= GATE_NONE then
+      self._waitCurrent = "current " .. reason .. " " .. formatWaitDuration(last.duration)
+    else
+      self._waitCurrent = "last "
+        .. reason
+        .. " "
+        .. formatWaitDuration(last.duration)
+        .. ", "
+        .. formatWaitDuration(newest - last.finish)
+        .. " ago"
+    end
+  end
+  if not self._assetSeen then
+    self._waitPrep = "Main prep wait --"
+    self._waitReal = "Realize --"
+  else
+    local function callWord(calls)
+      return tostring(calls) .. (calls == 1 and " call" or " calls")
+    end
+    local newestSlot = self._head - 1
+    if newestSlot < 1 then
+      newestSlot = RING_CAPACITY
+    end
+    local newestEntry = self._assetSlots[newestSlot]
+    local latestPrep = "--"
+    local latestReal = "--"
+    if newestEntry ~= nil then
+      if newestEntry.prepCount > 0 then
+        latestPrep = formatWaitDuration(newestEntry.prepSeconds)
+      end
+      if newestEntry.realCount > 0 then
+        latestReal = formatWaitDuration(newestEntry.realSeconds)
+      end
+    end
+    self._waitPrep = "Main prep wait "
+      .. formatWaitDuration(prepSum)
+      .. " total, "
+      .. callWord(prepCalls)
+      .. ", max "
+      .. (prepCalls > 0 and formatWaitDuration(prepWorst) or "--")
+      .. " (latest "
+      .. latestPrep
+      .. ")"
+    self._waitReal = "Realize "
+      .. formatWaitDuration(realSum)
+      .. " total, "
+      .. callWord(realCalls)
+      .. ", max "
+      .. (realCalls > 0 and formatWaitDuration(realWorst) or "--")
+      .. " (latest "
+      .. latestReal
+      .. ")"
+  end
+end
+
 local function refreshWorkerLabels(self)
   local wide, narrow = {}, {}
+  -- Observed waits follow the worker/resource facts: headline,
+  -- current/last, then the two measured-work rows. They stay behind the
+  -- pool rows so the long-lived pool labels keep their line priority.
+  local waitWide = { self._waitHeadline, self._waitCurrent, self._waitPrep, self._waitReal }
+  local waitNarrow = { self._waitHeadline, self._waitCurrent, self._waitPrep, self._waitReal }
   local function buildPool(title, pool, mainTail, kindsExtra)
     local stale = poolUnavailable(self, pool)
     local current = pool.current
@@ -896,6 +1374,12 @@ local function refreshWorkerLabels(self)
     .. " MiB"
   wide[#wide + 1] = memoryLine
   narrow[#narrow + 1] = memoryLine
+  for _, row in ipairs(waitWide) do
+    wide[#wide + 1] = row
+  end
+  for _, row in ipairs(waitNarrow) do
+    narrow[#narrow + 1] = row
+  end
   self._fullWide = wide
   self._fullNarrow = narrow
   local barRows = 0
@@ -1007,6 +1491,7 @@ local function refreshLabels(self)
   self._lineNarrow1 = narrow1
   self._lineNarrow2 = narrow2
   if self._mode == "full" then
+    refreshAssetLabels(self)
     refreshWorkerLabels(self)
   end
   for index = #self._segments, 1, -1 do
@@ -1231,6 +1716,44 @@ function PerformanceOverlay:draw(graphics, safeRect, pixelRatio)
           end
         end
       end
+      -- FULL observation marks ride the same time axis above the frame
+      -- trace: one short category tick per observed gate bucket and a
+      -- distinct violet tick where main-thread work was measured. Marks
+      -- record what was observed, never a cause; SIMPLE never draws them.
+      if full and self._gateBits ~= nil and self._workBits ~= nil and self._graphNo ~= nil then
+        local currentBucket = math.floor(self._active / GRAPH_BUCKET)
+        for offset = GRAPH_BINS - 1, 0, -1 do
+          local bucketNo = currentBucket - offset
+          local bucketSlot = (bucketNo % GRAPH_BINS) + 1
+          if self._graphNo[bucketSlot] == bucketNo then
+            local bits = self._gateBits[bucketSlot]
+            if bits ~= nil and bits ~= 0 then
+              local tickX = plotPoint(offset, 0, graphLeft, graphWidth, graphTop, graphHeight)
+              local lane = 0
+              if bits % 2 == 1 then
+                graphics.setColor(MARK_COMPILATION[1], MARK_COMPILATION[2], MARK_COMPILATION[3], MARK_COMPILATION[4])
+                graphics.line(tickX + lane, graphTop, tickX + lane, graphTop + 4)
+                lane = lane + 2
+              end
+              if bits % 4 >= 2 then
+                graphics.setColor(MARK_PREPARATION[1], MARK_PREPARATION[2], MARK_PREPARATION[3], MARK_PREPARATION[4])
+                graphics.line(tickX + lane, graphTop, tickX + lane, graphTop + 4)
+                lane = lane + 2
+              end
+              if bits % 8 >= 4 then
+                graphics.setColor(MARK_ASSETS[1], MARK_ASSETS[2], MARK_ASSETS[3], MARK_ASSETS[4])
+                graphics.line(tickX + lane, graphTop, tickX + lane, graphTop + 4)
+              end
+            end
+            if self._workBits[bucketSlot] then
+              local workX = plotPoint(offset, 0, graphLeft, graphWidth, graphTop, graphHeight)
+              graphics.setColor(MARK_WORK[1], MARK_WORK[2], MARK_WORK[3], MARK_WORK[4])
+              graphics.line(workX - 2, graphTop + 5, workX + 1, graphTop + 5)
+            end
+          end
+        end
+        graphics.setColor(1, 1, 1, 1)
+      end
     end
   end)
   graphics.pop()
@@ -1262,6 +1785,7 @@ function PerformanceOverlay:release()
   releaseFont(self)
   dropHistory(self)
   clearWorkerState(self)
+  releaseAssetState(self)
   self._times = nil
   self._intervals = nil
   self._hist = nil

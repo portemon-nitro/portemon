@@ -98,6 +98,14 @@
 ---@field private _perfCompleted integer settled physical attempts for bounded observation
 ---@field private _perfFailed integer interrupted physical attempts for bounded observation
 ---@field private _perfDemandAt table<integer, number> demand-lane admission time by token for oldest-wait observation
+---@field private _perfRecording boolean whether synchronous main-thread work is collected
+---@field private _perfPrepSeconds number accumulated blocking demand wall time in seconds
+---@field private _perfPrepCount integer measured blocking demand count
+---@field private _perfPrepMax number slowest measured blocking demand in seconds
+---@field private _perfRealSeconds number accumulated realization wall time in seconds
+---@field private _perfRealCount integer measured realization scope count
+---@field private _perfRealMax number slowest measured realization scope in seconds
+---@field private _perfRecord table<string, number> queue-owned reusable scalar drain record
 local AssetPreparationQueue = {}
 AssetPreparationQueue.__index = AssetPreparationQueue
 
@@ -424,6 +432,21 @@ function AssetPreparationQueue.new(cacheFs, options)
     _perfCompleted = 0,
     _perfFailed = 0,
     _perfDemandAt = {},
+    _perfRecording = false,
+    _perfPrepSeconds = 0,
+    _perfPrepCount = 0,
+    _perfPrepMax = 0,
+    _perfRealSeconds = 0,
+    _perfRealCount = 0,
+    _perfRealMax = 0,
+    _perfRecord = {
+      preparationSeconds = 0,
+      preparationCount = 0,
+      preparationMaxSeconds = 0,
+      realizationSeconds = 0,
+      realizationCount = 0,
+      realizationMaxSeconds = 0,
+    },
   }, AssetPreparationQueue)
 end
 
@@ -1178,6 +1201,85 @@ function AssetPreparationQueue:performanceSnapshot()
   }
 end
 
+-- Resets the bounded main-thread work accumulator without touching the
+-- borrowed reusable record's identity: the next take starts from zero.
+function AssetPreparationQueue:_resetPerformanceWork()
+  self._perfPrepSeconds = 0
+  self._perfPrepCount = 0
+  self._perfPrepMax = 0
+  self._perfRealSeconds = 0
+  self._perfRealCount = 0
+  self._perfRealMax = 0
+end
+
+-- Toggles collection of bounded synchronous main-thread work. Disabled by
+-- default; idempotent for a repeated value, and any transition resets the
+-- accumulator so an enable never inherits another identity's measurements.
+---@param enabled boolean
+function AssetPreparationQueue:setPerformanceRecording(enabled)
+  local want = enabled == true
+  if self._perfRecording == want then
+    return
+  end
+  self._perfRecording = want
+  self:_resetPerformanceWork()
+end
+
+-- Whether synchronous main-thread work is currently collected. A cheap
+-- scalar with no allocation and no timer read.
+---@return boolean
+function AssetPreparationQueue:performanceRecording()
+  return self._perfRecording == true
+end
+
+-- Adds one measured main-thread scope to the accumulator. Only the enabled
+-- queue collects; disabled, negative, or nonfinite durations never corrupt
+-- it. No event list, no resource reference: six bounded scalars.
+---@param kind "preparation"|"realization"
+---@param seconds number elapsed wall time in seconds
+function AssetPreparationQueue:recordPerformanceWork(kind, seconds)
+  assert(kind == "preparation" or kind == "realization", "unknown performance work kind " .. tostring(kind))
+  if not self._perfRecording then
+    return
+  end
+  if type(seconds) ~= "number" or seconds ~= seconds or seconds < 0 or seconds == math.huge then
+    return
+  end
+  if kind == "preparation" then
+    self._perfPrepSeconds = self._perfPrepSeconds + seconds
+    self._perfPrepCount = self._perfPrepCount + 1
+    if seconds > self._perfPrepMax then
+      self._perfPrepMax = seconds
+    end
+  else
+    self._perfRealSeconds = self._perfRealSeconds + seconds
+    self._perfRealCount = self._perfRealCount + 1
+    if seconds > self._perfRealMax then
+      self._perfRealMax = seconds
+    end
+  end
+end
+
+-- Drains the accumulator into the queue-owned reusable record and resets
+-- it. Returns nil while disabled (unknown work, never a fabricated zero).
+-- The record is borrowed only until the next take or reset: the single App
+-- consumer copies its six scalars at once and never retains the table.
+---@return table<string, number>? borrowed scalar record or nil when disabled
+function AssetPreparationQueue:takePerformanceWork()
+  if not self._perfRecording then
+    return nil
+  end
+  local record = self._perfRecord
+  record.preparationSeconds = self._perfPrepSeconds
+  record.preparationCount = self._perfPrepCount
+  record.preparationMaxSeconds = self._perfPrepMax
+  record.realizationSeconds = self._perfRealSeconds
+  record.realizationCount = self._perfRealCount
+  record.realizationMaxSeconds = self._perfRealMax
+  self:_resetPerformanceWork()
+  return record
+end
+
 -- Publish one validated completion into the shared decoded owner and give every
 -- surviving requester its own lease over that single value. The publication,
 -- the borrows and the trim happen here, in one non-yielding main-thread step, so
@@ -1764,8 +1866,18 @@ function AssetPreparationQueue:wait(token)
     if record.state == "failed" then
       error("asset preparation failed for " .. tostring(record.path) .. ": " .. tostring(record.failure), 0)
     end
-    local response =
-      assert(self._reply, "a pending preparation token needs its worker"):demand(WAIT_HEALTH_PROBE_SECONDS)
+    local reply = assert(self._reply, "a pending preparation token needs its worker")
+    local response
+    if self._perfRecording then
+      -- Time only the actual blocking demand on a pending physical job:
+      -- cache hits and ready transfers never reach this branch, and the
+      -- disabled wait performs no timer read at all.
+      local started = perfNow()
+      response = reply:demand(WAIT_HEALTH_PROBE_SECONDS)
+      self:recordPerformanceWork("preparation", perfNow() - started)
+    else
+      response = reply:demand(WAIT_HEALTH_PROBE_SECONDS)
+    end
     if response ~= nil then
       self:_absorb(response)
       self:_dispatch()
@@ -1877,6 +1989,8 @@ function AssetPreparationQueue:release()
   self._forwarded = {}
   self._sourceInterests = {}
   self._perfDemandAt = {}
+  self._perfRecording = false
+  self:_resetPerformanceWork()
   for _, worker in ipairs(self._workers) do
     worker.busyToken = nil
     worker.performanceKind = nil

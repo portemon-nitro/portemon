@@ -1314,6 +1314,38 @@ function FieldState:_starterPresentationHolding()
   return not starter:isPresentationReady()
 end
 
+-- Read-only field gate composition: the live active battle scene first,
+-- then the live warp transition, then the held starter admission, then post-
+-- transition actor admission. Simultaneous gates resolve to one reason in
+-- that precedence; ready animation, intentional fades, and modals never
+-- count. Never requests or polls an asset: only live owner facts.
+---@return string? category or nil
+---@return string? static context or nil
+function FieldState:performanceWait()
+  local envelope = self.battleEnvelope
+  if envelope ~= nil and type(envelope.performanceWait) == "function" then
+    local battleCategory, battleLabel = envelope:performanceWait()
+    if battleCategory ~= nil then
+      return battleCategory, battleLabel
+    end
+  end
+  local runtime = self.runtime
+  local transition = runtime ~= nil and runtime.transition or nil
+  if transition ~= nil and type(transition.performanceWait) == "function" then
+    local warpCategory, warpLabel = transition:performanceWait()
+    if warpCategory ~= nil then
+      return warpCategory, warpLabel
+    end
+  end
+  if self:_starterPresentationHolding() then
+    return "assets", "Starter"
+  end
+  if self:_isGameplayVisualHold() and self._actorDesiredReady ~= true and self._entryFade == nil then
+    return "preparation", "Field visuals"
+  end
+  return nil, nil
+end
+
 -- Suspends modal UI semantics while the open starter chooser is still
 -- preparing its hidden presentation, then restarts the visible repeat window
 -- once it is drawable. Suspension clears semantic edges through the input

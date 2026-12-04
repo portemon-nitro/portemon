@@ -171,6 +171,24 @@ function Game:isPreparingAssets()
   return query(state) == true
 end
 
+-- Forwards the current child's read-only foreground asset-gate projection
+-- once: the actual pending requirement that prevents foreground advance,
+-- or nil, nil when the child is settled or has no such seam. A missing
+-- method is ordinary gameplay, not a readiness state.
+---@return string? category "compilation"|"preparation"|"assets" or nil
+---@return string? static context label or nil
+function Game:performanceWait()
+  local state = self.state
+  if state == nil then
+    return nil, nil
+  end
+  local query = state.performanceWait
+  if type(query) ~= "function" then
+    return nil, nil
+  end
+  return query(state)
+end
+
 ---@param result table<string, unknown>|nil
 function Game:exit(result)
   if self.terminal then

@@ -86,6 +86,7 @@ local BOOT_MAX_DURATION = 5
 ---@field _perfNextAt number? next eligible full-preset worker sample host time, nil when a sample is due at once
 ---@field _perfEpoch integer? selection epoch the worker telemetry identity tracks
 ---@field _perfQueue table<string, function>?|nil preparation queue the worker telemetry identity tracks
+---@field _perfRecordQueue table<string, function>?|nil preparation queue synchronous main-thread recording follows
 ---@field inputProfile InputProfile process-owned physical gamepad normalization and active-input record
 ---@field _swallowedPointers table<string, boolean> pointer releases owned by startup during a transfer
 ---@field _bootSwallowedInputs table<string, boolean> held initiating boot inputs consumed before a route
@@ -358,6 +359,7 @@ function App._retireSelection()
   end
   App._disarmWorkerTelemetry()
   App.setState(nil)
+  App._stopAssetRecording()
   -- A retired selection owns no execution policy: the replacement epoch starts
   -- under the ordinary interactive policy until its own presentation reports.
   App._cacheLoading = false
@@ -395,6 +397,9 @@ function App._releaseAssetRuntime()
   if record == nil then
     return
   end
+  -- Recording never outlives its queue: disable before the release joins
+  -- the worker, never after.
+  App._stopAssetRecording()
   -- Later owners borrow resources released by earlier owners, so do not
   -- advance teardown when one owner fails. Keep the record available for the
   -- next close attempt and prohibit a replacement selection from orphaning it.
@@ -470,6 +475,9 @@ function App._ensureAssetRuntime(epoch)
     preparationQueue = queueOrError,
   }
   App._assetRuntime = record
+  -- A queue installed mid-update still records before subsequent state
+  -- work when the full preset and an eligible host own the frame.
+  App._syncAssetRecording()
   return record
 end
 
@@ -2314,6 +2322,142 @@ function App._disarmWorkerTelemetry()
   end
 end
 
+-- Stops synchronous main-thread recording on the tracked queue without
+-- touching the overlay: suspension, invalid drawables, and selection
+-- retirement all park the accumulator while frame history survives.
+function App._stopAssetRecording()
+  local queue = App._perfRecordQueue
+  App._perfRecordQueue = nil
+  if queue ~= nil then
+    pcall(function()
+      queue:setPerformanceRecording(false)
+    end)
+  end
+end
+
+-- The live selected-epoch preparation queue, or nil when no runtime is
+-- selected or the runtime belongs to a retired epoch. Never creates one:
+-- only the already-selected owner is ever observed or recorded.
+---@return table<string, unknown>? live selected queue or nil
+local function selectedPreparationQueue()
+  local epoch = App.epoch
+  local runtime = App._assetRuntime
+  if type(epoch) ~= "number" or runtime == nil or runtime.epoch ~= epoch then
+    return nil
+  end
+  return runtime.preparationQueue
+end
+
+---@return boolean whether main-thread recording may run this frame
+local function assetRecordingEligible()
+  if App._foreground ~= true or App._touchGamepadSuspended then
+    return false
+  end
+  return graphicsHostActive()
+end
+
+-- Synchronizes synchronous main-thread recording with the effective preset
+-- and foreground eligibility before state work runs. FULL plus an eligible
+-- host enables the live queue; anything else parks the tracked queue. A
+-- queue identity change retires the overlay's gate/work histories so no
+-- work from the old owner ever attaches to the new one; C01 frame history
+-- survives. Queues without the recording seam are never touched.
+function App._syncAssetRecording()
+  local overlay = App._performanceOverlay
+  local full = overlay ~= nil and overlay:mode() == "full"
+  local queue = selectedPreparationQueue()
+  if queue ~= nil then
+    if
+      type(queue.setPerformanceRecording) ~= "function"
+      or type(queue.performanceRecording) ~= "function"
+      or type(queue.takePerformanceWork) ~= "function"
+    then
+      queue = nil
+    end
+  end
+  local want = nil
+  if full and queue ~= nil and assetRecordingEligible() then
+    want = queue
+  end
+  if App._perfRecordQueue ~= want then
+    App._stopAssetRecording()
+    if want ~= nil then
+      App._perfRecordQueue = want
+      pcall(function()
+        want:setPerformanceRecording(true)
+      end)
+    end
+    if overlay ~= nil and overlay:mode() == "full" then
+      overlay:clearAssetObservations()
+    end
+    return
+  end
+  if want ~= nil then
+    local recording = want:performanceRecording()
+    if recording ~= true then
+      -- Re-arm when the flag was lost under us (for example a queue the
+      -- update installed after the last sync) without touching identity.
+      pcall(function()
+        want:setPerformanceRecording(true)
+      end)
+    end
+  end
+end
+
+-- Observes one foreground gate and drains one frame of measured
+-- main-thread work at the eligible draw entry, immediately after the C01
+-- frame sample the same entry took. A missing state seam projects no gate
+-- and a missing queue leaves work unknown without blocking the gate.
+-- FULL only; never polls readiness or drives asset work.
+function App._observeAssetGate()
+  local overlay = App._performanceOverlay
+  if overlay == nil or overlay:mode() ~= "full" then
+    return
+  end
+  if App._foreground ~= true or App._touchGamepadSuspended or not graphicsHostActive() then
+    return
+  end
+  local work = nil
+  local queue = selectedPreparationQueue()
+  if queue ~= nil and type(queue.takePerformanceWork) == "function" then
+    local ok, record = pcall(function()
+      return queue:takePerformanceWork()
+    end)
+    if ok and type(record) == "table" then
+      local function scalar(value)
+        if type(value) == "number" and value == value and value >= 0 and value < math.huge then
+          return value
+        end
+        return 0
+      end
+      local function tally(value)
+        local counted = scalar(value)
+        if counted % 1 ~= 0 then
+          return 0
+        end
+        return counted
+      end
+      work = {
+        preparationSeconds = scalar(record.preparationSeconds),
+        preparationCount = tally(record.preparationCount),
+        preparationMaxSeconds = scalar(record.preparationMaxSeconds),
+        realizationSeconds = scalar(record.realizationSeconds),
+        realizationCount = tally(record.realizationCount),
+        realizationMaxSeconds = scalar(record.realizationMaxSeconds),
+      }
+    end
+  end
+  local category, label = nil, nil
+  local state = App.state
+  if state ~= nil and type(state.performanceWait) == "function" then
+    local ok, gateCategory, gateLabel = pcall(state.performanceWait, state)
+    if ok then
+      category, label = gateCategory, gateLabel
+    end
+  end
+  overlay:observeAssetFrame(category, label, work)
+end
+
 -- Samples one worker observation for the full preset after the normal
 -- service, state, and execution-policy work: polls the compiler service,
 -- snapshots the selected preparation queue only when it still belongs to the
@@ -2401,6 +2545,7 @@ end
 
 function App.update(dt)
   App._syncPerformanceOverlay()
+  App._syncAssetRecording()
   App._syncDrawableSize()
   App._reconcileHaptics()
   if App._touchGamepadSuspended then
@@ -2596,6 +2741,7 @@ function App._publishDrawableSize(width, height, pixelRatio, safeRect)
       App._performanceOverlay:suspend()
     end
     App._disarmWorkerTelemetry()
+    App._stopAssetRecording()
     return
   end
   local changed = App._forceDisplayPublication
@@ -2738,7 +2884,9 @@ function App.draw()
   if App._touchGamepadSuspended then
     return
   end
+  App._syncAssetRecording()
   App._samplePerformanceOverlay()
+  App._observeAssetGate()
   love.graphics.setColor(1, 1, 1, 1)
   if App._bootIntro ~= nil then
     App._bootIntro:draw()
@@ -3121,6 +3269,7 @@ function App.focus(focused)
   end
   if not focused then
     App._disarmWorkerTelemetry()
+    App._stopAssetRecording()
     if App._touchGamepad ~= nil then
       App._touchGamepad:cancel()
     end

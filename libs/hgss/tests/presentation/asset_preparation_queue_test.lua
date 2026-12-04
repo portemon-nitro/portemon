@@ -2137,4 +2137,91 @@ function T.preparation_snapshots_follow_dispatched_work_not_logical_interest()
   end)
 end
 
+-- Bounded main-thread work recording: the preparation queue measures the
+-- actual synchronous demand block and image/mesh realization scopes exactly
+-- once each, only while recording. A disabled queue reports unknown work
+-- rather than a fabricated zero, cache hits record nothing, draining
+-- resets the accumulator, release disables collection, failures keep their
+-- original error, and measurement adds no worker traffic.
+function T.synchronous_main_thread_work_records_once_per_scope_only_while_recording()
+  local AssetPreparationQueue = requireQueue()
+  local host = fakeThreadHost()
+  local now = { value = 1000 }
+  host.love.timer = {
+    getTime = function()
+      return now.value
+    end,
+  }
+  withLove(host.love, function()
+    local queue = newQueue(fakeCacheFs())
+    Assert.isTrue(
+      type(queue.setPerformanceRecording) == "function"
+        and type(queue.performanceRecording) == "function"
+        and type(queue.recordPerformanceWork) == "function"
+        and type(queue.takePerformanceWork) == "function",
+      "the preparation queue records bounded main-thread work beside its physical snapshot"
+    )
+    Assert.isFalse(queue:performanceRecording(), "main-thread recording starts disabled")
+    Assert.isNil(queue:takePerformanceWork(), "a disabled queue reports unknown work, never a fabricated zero")
+    local idle = queue:request("mesh", "geometry/unrecorded.g4mesh", "demand")
+    Assert.isTrue(requestWasPushedFor(host, idle), "the idle worker takes the request immediately")
+    local idleIndex = requestChannelIndexFor(host, idle)
+    local idleReply = responseChannelFor(host, idleIndex)
+    idleReply.onDemand = function()
+      now.value = now.value + 0.5
+      idleReply.onDemand = nil
+      return meshResponse(idle, "geometry/unrecorded.g4mesh")
+    end
+    local idleLease = queue:wait(idle)
+    Assert.notNil(assert(idleLease.value).payload, "the unrecorded demand still transfers its payload")
+    Assert.isNil(queue:takePerformanceWork(), "a disabled blocking wait leaves no measured work behind")
+    Assert.equal(pushCountFor(host, idle), 1, "observation adds no worker traffic of its own")
+    queue:setPerformanceRecording(true)
+    Assert.isTrue(queue:performanceRecording(), "recording toggles on explicitly")
+    local token = queue:request("mesh", "geometry/recorded.g4mesh", "demand")
+    local requestIndex = requestChannelIndexFor(host, token)
+    local reply = responseChannelFor(host, requestIndex)
+    reply.onDemand = function()
+      now.value = now.value + 0.5
+      reply.onDemand = nil
+      return meshResponse(token, "geometry/recorded.g4mesh")
+    end
+    local lease = queue:wait(token)
+    Assert.notNil(assert(lease.value).payload, "the recorded demand still transfers its payload")
+    Assert.equal(pushCountFor(host, token), 1, "a measured wait dispatches exactly once")
+    local measured = queue:takePerformanceWork()
+    Assert.notNil(measured, "an enabled queue with observed work reports its accumulator")
+    Assert.near(measured.preparationSeconds, 0.5, 1e-9, "one blocking demand measures its exact wall time")
+    Assert.equal(measured.preparationCount, 1, "one blocking demand counts exactly once")
+    Assert.near(measured.preparationMaxSeconds, 0.5, 1e-9, "one blocking demand carries its own maximum")
+    Assert.equal(measured.realizationSeconds, 0, "no realization scope ran yet")
+    Assert.equal(measured.realizationCount, 0, "no realization scope ran yet")
+    queue:recordPerformanceWork("realization", 0.25)
+    queue:recordPerformanceWork("realization", 0.25)
+    local realized = queue:takePerformanceWork()
+    Assert.near(realized.realizationSeconds, 0.5, 1e-9, "each miss scope adds its wall time once")
+    Assert.equal(realized.realizationCount, 2, "each miss scope counts once")
+    Assert.near(realized.realizationMaxSeconds, 0.25, 1e-9, "the maximum tracks the slowest scope")
+    Assert.equal(realized.preparationCount, 0, "draining resets the demand side too")
+    queue:recordPerformanceWork("preparation", -1)
+    local kept = queue:takePerformanceWork()
+    Assert.equal(kept.preparationSeconds, 0, "a negative duration never corrupts the accumulator")
+    Assert.equal(kept.preparationCount, 0, "a negative duration never counts")
+    local terminal = queue:request("mesh", "geometry/failing.g4mesh", "demand")
+    local terminalIndex = requestChannelIndexFor(host, terminal)
+    responseChannelFor(host, terminalIndex):push(failureResponse(terminal, "mesh", "geometry/failing.g4mesh"))
+    local failure = Assert.throws(function()
+      queue:wait(terminal)
+    end, "a failing demand still raises instead of hanging")
+    Assert.isTrue(
+      tostring(failure):find("asset preparation failed for geometry/failing.g4mesh", 1, true) ~= nil,
+      "measurement preserves the original failure cause: " .. tostring(failure)
+    )
+    queue:setPerformanceRecording(false)
+    Assert.isFalse(queue:performanceRecording(), "recording toggles off explicitly")
+    Assert.isNil(queue:takePerformanceWork(), "a disabled queue reports unknown work again")
+    queue:release()
+  end)
+end
+
 return { tests = T }

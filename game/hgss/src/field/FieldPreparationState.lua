@@ -125,6 +125,7 @@ function FieldPreparationState.new(options)
     loaderArtObserved = false,
     loaderArtFailure = nil,
     drawObserved = false,
+    _perfWait = nil,
   }, FieldPreparationState)
   -- The themed stage is painted from the first frame, so its walking
   -- sprites are enrolled with it: the shared worker starts compiling the
@@ -195,6 +196,10 @@ function FieldPreparationState:_pollMilestone(name, kind)
     else
       self.runtimeReady = true
     end
+  else
+    -- A still-pending required milestone genuinely holds the transfer:
+    -- the phase is proven, so this is a compilation gate.
+    self._perfWait = "compilation"
   end
 end
 
@@ -277,6 +282,7 @@ function FieldPreparationState:_pollGeometry()
     error(failure, 0)
   end
   if not ready then
+    self._perfWait = "compilation"
     return
   end
   if not self.runtimeReady then
@@ -321,6 +327,12 @@ function FieldPreparationState:_pollContinueGeometry()
     error(entryFailure, 0)
   end
   if not entryReady then
+    -- Destination staging overlaps runtime readiness and its phase is not
+    -- proven: a simultaneous still-pending required milestone keeps its
+    -- compilation gate instead.
+    if self._perfWait == nil then
+      self._perfWait = "assets"
+    end
     return
   end
   if not self.runtimeReady then
@@ -356,6 +368,23 @@ function FieldPreparationState:isPreparingAssets()
   return not self.transferred and not self.cancelled and self.phase ~= "done"
 end
 
+-- Read-only field-entry projection: the last update's actually pending
+-- branch, or nothing when the entry is ready, transferred, cancelled, or
+-- terminal. Ready-but-unpainted loader dwell, save loading, authored
+-- paint, and the transfer itself never count.
+---@return string? category or nil
+---@return string? static context or nil
+function FieldPreparationState:performanceWait()
+  if self.transferred or self.cancelled or self.phase == "done" then
+    return nil, nil
+  end
+  local pending = self._perfWait
+  if pending == "compilation" or pending == "preparation" or pending == "assets" then
+    return pending, "Field entry"
+  end
+  return nil, nil
+end
+
 function FieldPreparationState:update(dt)
   if self.loading ~= nil then
     self.loading:update(dt or 0)
@@ -363,6 +392,9 @@ function FieldPreparationState:update(dt)
   if self.transferred or self.cancelled or self.phase == "done" then
     return
   end
+  -- Fresh observation every tick: the branch polls below re-arm the
+  -- pending reason when the transfer is still genuinely held.
+  self._perfWait = nil
   self:_pollLoaderArt()
   if self.kind == "continue" and not self.loadAttempted then
     self:_loadContinue()

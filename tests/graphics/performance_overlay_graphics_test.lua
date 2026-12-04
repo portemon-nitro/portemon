@@ -479,4 +479,222 @@ function T.one_instance_paints_every_layout_from_shared_history(scope)
   overlay:release()
 end
 
+-- Observed foreground waits form rolling episodes with measured work
+-- marks: one contiguous blocked span counts once even across category
+-- changes, cumulative and longest clip exactly to the trailing minute, an
+-- unrelated slow frame stays unattributed, measured realization work stays
+-- independent of gate time, and suspension, preset exit, and window expiry
+-- all retire the wait readout instead of retaining stale marks.
+local function lineWith(text, token)
+  for entry in string.gmatch(text, "[^\n]+") do
+    if entry:find(token, 1, true) then
+      return entry
+    end
+  end
+  return nil
+end
+
+local function hasToken(text, token)
+  return text:find(token, 1, true) ~= nil
+end
+
+local function lineHasNumberNear(line, expected, tolerance)
+  for _, value in ipairs(numbersIn(line)) do
+    if math.abs(value - expected) <= tolerance then
+      return true
+    end
+  end
+  return false
+end
+
+local function isAmberMark(color)
+  return color[1] ~= nil
+    and color[1] > 0.85
+    and color[2] ~= nil
+    and color[2] > 0.35
+    and color[2] < 0.9
+    and color[3] ~= nil
+    and color[3] < 0.45
+end
+
+local function isVioletMark(color)
+  return color[1] ~= nil
+    and color[1] > 0.4
+    and color[2] ~= nil
+    and color[3] ~= nil
+    and color[3] > 0.5
+    and (color[3] - color[2]) > 0.15
+end
+
+function T.observed_waits_form_single_episodes_with_measured_work_marks(scope)
+  local overlay = overlayModule().new()
+  Assert.isTrue(
+    type(overlay.observeAssetFrame) == "function",
+    "the host overlay attaches observed foreground gates and measured main-thread work to its frame history"
+  )
+  overlay:setMode("full")
+  local now = 30000
+  local function frame(category, label, work)
+    now = now + 1 / 60
+    overlay:sampleFrame(now)
+    overlay:observeAssetFrame(category, label, work)
+  end
+  for _ = 1, 60 do
+    frame("compilation", "Opening scenes", nil)
+  end
+  for _ = 1, 60 do
+    frame("preparation", "Field entry", nil)
+  end
+  for _ = 1, 30 do
+    frame(nil, nil, nil)
+  end
+  now = now + 0.5
+  overlay:sampleFrame(now)
+  overlay:observeAssetFrame(nil, nil, nil)
+  for _ = 1, 30 do
+    frame(nil, nil, nil)
+  end
+  local realized = {
+    preparationSeconds = 0,
+    preparationCount = 0,
+    preparationMaxSeconds = 0,
+    realizationSeconds = 0.004,
+    realizationCount = 1,
+    realizationMaxSeconds = 0.004,
+  }
+  now = now + 1 / 60
+  overlay:sampleFrame(now)
+  overlay:observeAssetFrame(nil, nil, realized)
+  for _ = 1, 30 do
+    frame(nil, nil, nil)
+  end
+  local function labels(width, height)
+    local texts = paintLabels(function()
+      drawToCanvas(scope, overlay, { x = 0, y = 0, width = width, height = height }, width, height, CLEAR)
+    end)
+    return table.concat(texts, "\n")
+  end
+  local full = labels(800, 600)
+  Assert.isTrue(hasToken(full, "Asset waits"), "the full strip carries its observed wait section")
+  Assert.isTrue(hasToken(full, "observed"), "wait labels read as observations, never causes")
+  local waits = lineWith(full, "Asset waits")
+  Assert.notNil(waits, "the wait section publishes its headline")
+  Assert.isTrue(
+    lineHasNumberNear(waits, 2, 0.3),
+    "one contiguous two-second blockage accumulates its exact clipped span: " .. tostring(waits)
+  )
+  Assert.isTrue(hasToken(waits, "mixed"), "category changes inside one blockage share one episode")
+  local worst = lineWith(full, "worst")
+  Assert.notNil(worst, "the full strip keeps the worst raw frame")
+  Assert.isTrue(
+    lineHasNumberNear(worst, 500, 5),
+    "the unrelated slow frame survives on the worst line: " .. tostring(worst)
+  )
+  local realize = lineWith(full, "Realize")
+  Assert.notNil(realize, "measured main-thread work has its own row")
+  Assert.isTrue(
+    lineHasNumberNear(realize, 4, 1),
+    "realization work reports in milliseconds, apart from gate time: " .. tostring(realize)
+  )
+  local narrow = labels(320, 480)
+  Assert.isTrue(hasToken(narrow, "Asset waits"), "the narrow layout keeps the wait section")
+  local marked = overlayModule().new()
+  marked:setMode("full")
+  local markNow = 40000
+  for _ = 1, 120 do
+    markNow = markNow + 1 / 60
+    marked:sampleFrame(markNow)
+    marked:observeAssetFrame("compilation", "Opening scenes", nil)
+  end
+  for _ = 1, 30 do
+    markNow = markNow + 1 / 60
+    marked:sampleFrame(markNow)
+    marked:observeAssetFrame(nil, nil, realized)
+  end
+  local graphics = love.graphics
+  local originalSetColor = graphics.setColor
+  local seen = {}
+  graphics.setColor = function(r, g, b, a)
+    seen[#seen + 1] = { r, g, b, a }
+    return originalSetColor(r, g, b, a)
+  end
+  local colorOk, colorErr = pcall(function()
+    marked:draw(graphics, { x = 0, y = 0, width = 800, height = 600 }, 1)
+  end)
+  graphics.setColor = originalSetColor
+  Assert.isTrue(colorOk, "the marked draw must not throw: " .. tostring(colorErr))
+  local amber, violet = false, false
+  for _, color in ipairs(seen) do
+    if isAmberMark(color) then
+      amber = true
+    end
+    if isVioletMark(color) then
+      violet = true
+    end
+  end
+  Assert.isTrue(amber, "an observed compilation interval marks the timeline in amber")
+  Assert.isTrue(violet, "measured realization work marks the timeline in violet")
+  marked:setMode("simple")
+  local simpleSeen = {}
+  graphics.setColor = function(r, g, b, a)
+    simpleSeen[#simpleSeen + 1] = { r, g, b, a }
+    return originalSetColor(r, g, b, a)
+  end
+  local simpleOk, simpleErr = pcall(function()
+    marked:draw(graphics, { x = 0, y = 0, width = 800, height = 600 }, 1)
+  end)
+  graphics.setColor = originalSetColor
+  Assert.isTrue(simpleOk, "the simple draw must not throw: " .. tostring(simpleErr))
+  for _, color in ipairs(simpleSeen) do
+    Assert.isFalse(isAmberMark(color), "steady pacing in the simple preset keeps the neutral graph")
+    Assert.isFalse(isVioletMark(color), "measured work never marks the simple preset")
+  end
+  marked:release()
+  overlay:suspend()
+  now = now + 3600
+  overlay:sampleFrame(now)
+  overlay:observeAssetFrame(nil, nil, nil)
+  for _ = 1, 30 do
+    frame(nil, nil, nil)
+  end
+  local resumed = labels(800, 600)
+  local resumedWaits = lineWith(resumed, "Asset waits")
+  Assert.notNil(resumedWaits, "the wait section survives suspension")
+  Assert.isTrue(hasToken(resumedWaits, "--"), "suspended time contributes no episode: " .. tostring(resumedWaits))
+  for _ = 1, 120 do
+    frame("compilation", "Opening scenes", nil)
+  end
+  Assert.isTrue(
+    lineHasNumberNear(assert(lineWith(labels(800, 600), "Asset waits")), 2, 0.3),
+    "a fresh blockage reads again after the discontinuity"
+  )
+  overlay:setMode("simple")
+  local simpleLabels = paintLabels(function()
+    drawToCanvas(scope, overlay, { x = 0, y = 0, width = 800, height = 600 }, 800, 600, CLEAR)
+  end)
+  local simpleJoined = table.concat(simpleLabels, "\n")
+  Assert.isFalse(hasToken(simpleJoined, "Asset waits"), "leaving full drops the wait section")
+  Assert.isFalse(hasToken(simpleJoined, "Realize"), "leaving full drops the work rows")
+  overlay:setMode("full")
+  for _ = 1, 30 do
+    frame(nil, nil, nil)
+  end
+  local cleared = lineWith(labels(800, 600), "Asset waits")
+  Assert.notNil(cleared, "the wait section returns with full")
+  Assert.isTrue(hasToken(cleared, "--"), "exiting full retires the previous episode: " .. tostring(cleared))
+  for _ = 1, 120 do
+    frame("assets", "Field warp", nil)
+  end
+  for _ = 1, 3660 do
+    frame(nil, nil, nil)
+  end
+  local expired = lineWith(labels(800, 600), "Asset waits")
+  Assert.notNil(expired, "the wait section outlives its window")
+  Assert.isTrue(
+    hasToken(expired, "--"),
+    "an episode fully outside the trailing minute reads unavailable: " .. tostring(expired)
+  )
+  overlay:release()
+end
+
 return GraphicsSmoke.suite(T)

@@ -128,6 +128,7 @@ local SurfaceResolver = require("libs.hgss.src.world.SurfaceResolver")
 ---@field clock fun(): number? -- measured-time source bounding one staging slice; defaults to the monotonic presentation clock
 ---@field _clock fun(): number -- measured-time source bounding one staging slice
 ---@field _destinationSliceDeadline number? -- staging bound of the current host update, shared by its fixed ticks; nil until the first drive of the update
+---@field _perfWait string? -- actually pending readiness category observed on the last tick, nil while authored motion owns the field
 ---@field selectPreview fun(sourceMap: RuntimeFieldMap, destinationMap: RuntimeFieldMap, profileId: integer|nil): { imageKey: string, timeSlot: integer, profileId: integer|nil }? -- post-commit source-selected area-preview selector
 ---@field follower { isPresent: fun(): boolean, recall: fun(), rejoin: fun(reason: string) }? -- optional presence-gated follower collaborator: panel departure recall, panel/preview arrival rejoin
 ---@field preview FieldAreaPreview? the active time-aware area preview, nil outside the preview substate
@@ -257,6 +258,7 @@ function FieldTransition.new(options)
     _outdoorEnterDestination = nil,
     destinationStage = nil,
     destinationStageStarted = false,
+    _perfWait = nil,
     _clock = options.clock or love.timer.getTime,
     _destinationSliceDeadline = nil,
   }, FieldTransition)
@@ -655,6 +657,7 @@ local function resetTransient(self)
   self.destinationStage = nil
   self.destinationStageStarted = false
   self._destinationSliceDeadline = nil
+  self._perfWait = nil
 end
 
 -- Keep the destination warp resolution as the logical anchor and retain the
@@ -775,6 +778,7 @@ local function beginProfile(self)
   local sourceEnvironment = sourceMap.fieldData and sourceMap.fieldData.transitionEnvironment
   assert(sourceEnvironment, "source transition environment required")
   assert(type(self.loader.requestTransitionEnvironment) == "function", "field map transition metadata demand required")
+  self._perfWait = nil
   local ok, ready, destinationMapId, destinationEnvironment, failure = pcall(demandDestinationEnvironment, self)
   if not ok then
     self:_abort(ready)
@@ -787,6 +791,7 @@ local function beginProfile(self)
   if not ready then
     self.phase = FieldTransition.PHASES.await_destination_environment
     self.locked = true
+    self._perfWait = "compilation"
     return false
   end
   self.profileId = FieldTransitionProfile.selectEnvironment(sourceEnvironment, assert(destinationEnvironment), {
@@ -1169,6 +1174,7 @@ end
 ---@return boolean source visual is realized
 local function realizeSourceVisual(self)
   local sourceMap = assert(self.sourceMap, "door visual wait requires its source map")
+  self._perfWait = nil
   if sourceMap.scene ~= nil or sourceMap.sceneRuntime ~= nil then
     if self.sourceKind == "door" and self.waitsForDoorVisual and self.doorAt ~= nil then
       local ok, door = pcall(self.doorAt, sourceMap, self.sourceWarp.x, self.sourceWarp.z)
@@ -1177,6 +1183,7 @@ local function realizeSourceVisual(self)
         local roles = entry ~= nil and entry.roles or nil
         local hasRoles = roles ~= nil and (roles.open ~= nil or roles.close ~= nil)
         if hasRoles and door.instance == nil then
+          self._perfWait = "preparation"
           return false
         end
       end
@@ -1199,6 +1206,7 @@ local function realizeSourceVisual(self)
     error(failure, 0)
   end
   if not ready then
+    self._perfWait = "compilation"
     return false
   end
   self.sourceMap = assert(self.loader:load(mapId), "realized source visual is required")
@@ -1330,6 +1338,23 @@ function FieldTransition:_abort(err)
   self.sourceMap, self.sourceWarp, self.resolution, self.prepared = nil, nil, nil, nil
   self.error = err
   self.warpContext = context
+end
+
+-- Read-only warp gate projection: the actually pending readiness branch
+-- observed on the last tick, or nothing while authored choreography,
+-- fades, preview, or hold own the field. Never polls: only the readiness
+-- the transition already evaluated.
+---@return string? category or nil
+---@return string? static context or nil
+function FieldTransition:performanceWait()
+  if self.phase == FieldTransition.PHASES.idle then
+    return nil, nil
+  end
+  local pending = self._perfWait
+  if pending == "compilation" or pending == "preparation" or pending == "assets" then
+    return pending, "Field warp"
+  end
+  return nil, nil
 end
 
 -- The preview-owned profile-8 arrival reuses the player's coherent vertical
@@ -1473,6 +1498,7 @@ function FieldTransition:updateFixed(inputSnapshot)
         return self:_abort(requestError)
       end
       if not requestReady then
+        self._perfWait = "compilation"
         return false
       end
       -- Stage the destination under the held cover before it is resolved: the
@@ -1498,6 +1524,7 @@ function FieldTransition:updateFixed(inputSnapshot)
         return self:_abort(slicedReady)
       end
       if not slicedReady then
+        self._perfWait = "assets"
         return false
       end
       -- The transition keeps the finished stage owned through resolution: the
@@ -1550,6 +1577,7 @@ function FieldTransition:updateFixed(inputSnapshot)
     if not resolveOk then
       return self:_abort(err)
     end
+    self._perfWait = nil
     self.phase = FieldTransition.PHASES.swap_map
     return false
   end

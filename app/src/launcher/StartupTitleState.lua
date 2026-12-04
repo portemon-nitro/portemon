@@ -981,6 +981,30 @@ function StartupTitleState:isPreparingAssets()
   return not self.disposed and self.phase == "loading"
 end
 
+-- Read-only opening admission projection: the foreground stays on the
+-- loader while a required opening scene is still pending. Reads only the
+-- already-observed readiness; never requests, never advances. Audio
+-- acceptance, title dwell, and fades never count; adoption, handoff,
+-- failure, or cancellation clear the gate.
+---@return string? category or nil
+---@return string? static context or nil
+function StartupTitleState:performanceWait()
+  if self.disposed or self.phase ~= "loading" then
+    return nil, nil
+  end
+  if self.sceneFailed or self.movie ~= nil then
+    return nil, nil
+  end
+  local observed = self.openingObserved
+  for sceneNumber = 1, OPENING_SCENE_COUNT do
+    local required = sceneNumber == 1 or observed[1] == true
+    if required and observed[sceneNumber] ~= true then
+      return "compilation", "Opening scenes"
+    end
+  end
+  return nil, nil
+end
+
 function StartupTitleState:update(dt)
   if not self:_live() then
     self:dispose()

@@ -38,6 +38,23 @@ local ImageSampling = require("libs.nds.src.love.ImageSampling")
 -- hardware.
 local DEFAULT_IDLE_IMAGE_BYTES = 64 * 1024 * 1024
 
+-- Monotonic host seconds for an enabled realization scope, or nil when the
+-- host timer is unavailable. Never called unless the queue is recording:
+-- disabled scopes perform no timer read at all.
+---@return number? seconds or nil
+local function realizationNow()
+  local host = rawget(_G, "love")
+  local timer = host ~= nil and host.timer or nil
+  if type(timer) ~= "table" or type(timer.getTime) ~= "function" then
+    return nil
+  end
+  local ok, now = pcall(timer.getTime)
+  if not ok or type(now) ~= "number" then
+    return nil
+  end
+  return now
+end
+
 ---@class ImageAssetPoolSampler
 ---@field wrapX string horizontal wrap mode
 ---@field wrapY string vertical wrap mode
@@ -1065,10 +1082,32 @@ function ImageAssetPool:acquire(token)
     dropStaleAlias(self, request.logicalKey, key)
     error("physical image left the pool under its request", 0)
   end
+  -- Time only the actual main-thread miss scope (CPU realization plus
+  -- driver staging): hits returned above and the preparatory worker wait
+  -- never count. The timer reads at most twice per miss and only while
+  -- the queue records; disabled or timerless hosts change nothing.
+  local queue = self._queue
+  local recording = queue ~= nil and type(queue.performanceRecording) == "function" and queue:performanceRecording()
+  local started = nil
+  if recording then
+    started = realizationNow()
+  end
+  local function noteRealization()
+    if started ~= nil then
+      local finished = realizationNow()
+      if finished ~= nil then
+        queue:recordPerformanceWork("realization", finished - started)
+      end
+    end
+  end
+  local function noteMiss()
+    noteRealization()
+  end
   local payload = assert(request.payload, "prepared image request has no payload")
   local realize = request.indexedSingle == true and realizeIndexedPayload or realizePayload
   local decodeOk, realized = pcall(realize, self, payload)
   if not decodeOk then
+    noteMiss()
     request.payload = nil
     self:_dropCpuLease(request)
     self._requests[token] = nil
@@ -1080,6 +1119,7 @@ function ImageAssetPool:acquire(token)
   local stageOk, image, palette =
     pcall(stagePhysicalObjects, staged, self._graphics, realized.sourceData, realized.paletteData, request.sampler)
   if not stageOk then
+    noteMiss()
     for _, object in ipairs(staged) do
       pcall(releaseStagedObject, object)
     end
@@ -1104,6 +1144,7 @@ function ImageAssetPool:acquire(token)
     self._images:publish(key, physical, realized.weight)
   end)
   if not publishOk then
+    noteMiss()
     pcall(releaseStagedObject, image)
     if palette ~= nil then
       pcall(releaseStagedObject, palette)
@@ -1113,6 +1154,7 @@ function ImageAssetPool:acquire(token)
     self._requests[token] = nil
     error(publishErr, 0)
   end
+  noteMiss()
   self._physicalCount = self._physicalCount + 1
   local borrowed = self._images:borrow(key)
   registerAlias(self, request.logicalKey, key)
