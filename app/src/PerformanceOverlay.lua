@@ -30,9 +30,11 @@
 ---@field _low number? published reciprocal low
 ---@field _lowOverflow boolean low sits in the overflow bin
 ---@field _worstMs number? published full-preset worst frame
----@field _lineWide string cached wide strip line
----@field _lineNarrow1 string cached narrow first line
----@field _lineNarrow2 string cached narrow second line
+---@field _lineWide PerformanceOverlay.ColoredRow cached wide header row (colored label runs)
+---@field _lineWide2 PerformanceOverlay.ColoredRow? cached wide second header row, FULL only
+---@field _lineNarrow1 PerformanceOverlay.ColoredRow cached narrow first row (colored label runs)
+---@field _lineNarrow2 PerformanceOverlay.ColoredRow cached narrow second row
+---@field _lineNarrow3 PerformanceOverlay.ColoredRow? cached narrow third row, FULL only
 ---@field _segments { slow: boolean, points: number[], flat: number[]? }[] uniform-color graph runs
 ---@field _flatLabel number? active time the cached batch was built for
 ---@field _flatLeft number cached batch graph left
@@ -46,8 +48,8 @@
 ---@field _memTextures number? sampled estimated texture memory in MiB
 ---@field _memActive number? active time of the latest memory sample, nil until the first strip primes it
 ---@field _p99ms number? nearest-rank 99th percentile frame time in milliseconds
----@field _fullWide string[] cached FULL worker/resource rows for wide layouts
----@field _fullNarrow string[] cached FULL worker/resource rows for narrow layouts
+---@field _fullWide PerformanceOverlay.ColoredRow[] cached FULL worker/resource rows for wide layouts
+---@field _fullNarrow PerformanceOverlay.ColoredRow[] cached FULL worker/resource rows for narrow layouts
 ---@field _fullHeightWide number cached FULL strip height for wide layouts
 ---@field _fullHeightNarrow number cached FULL strip height for narrow layouts
 ---@field _barCompiler { cells: integer, filled: integer } cached compiler slot-bar shape
@@ -60,10 +62,10 @@
 ---@field _gateBits integer[]? per-graph-bucket observed category bitmask, FULL only
 ---@field _workBits boolean[]? per-graph-bucket measured-work presence, FULL only
 ---@field _assetSeen boolean whether valid measured work was ever collected since the last clear
----@field _waitHeadline string cached FULL observed-wait headline
----@field _waitCurrent string cached FULL current/last gate line
----@field _waitPrep string cached FULL measured preparation-work line
----@field _waitReal string cached FULL measured realization-work line
+---@field _waitHeadline PerformanceOverlay.ColoredRow cached FULL observed-wait headline
+---@field _waitCurrent PerformanceOverlay.ColoredRow cached FULL current/last gate line
+---@field _waitPrep PerformanceOverlay.ColoredRow cached FULL measured preparation-work line
+---@field _waitReal PerformanceOverlay.ColoredRow cached FULL measured realization-work line
 
 local PerformanceOverlay = {}
 PerformanceOverlay.__index = PerformanceOverlay
@@ -84,6 +86,8 @@ PerformanceOverlay.__index = PerformanceOverlay
 ---@field lastNow number? host time of the latest valid receipt
 ---@field lastActive number active time of the latest valid receipt
 ---@field missing boolean latest receipt unavailable
+
+---@alias PerformanceOverlay.ColoredRow (number[]|string)[] LÖVE colored-text sequence of alternating RGBA colors and text runs
 
 -- Bounded worker observation: samples cover a full minute at the 4 Hz
 -- sampling pace with headroom.
@@ -145,12 +149,49 @@ local HIST_FINE = 10000
 local HIST_COARSE = 9000
 local HIST_OVERFLOW = HIST_FINE + HIST_COARSE + 1
 local QUANT_EPSILON = 1e-6
--- Host text metrics for one readable strip row: a fixed logical height with
--- a few units of padding, a dark translucent backdrop, and light text.
-local FONT_SIZE = 12
+-- Host text metrics: a larger face with a generous row rhythm so labels
+-- scan at a glance and the graph box has room to breathe. Strip heights
+-- grow from a top pad plus one row per printed line plus a bottom pad.
+local FONT_SIZE = 14
+local ROW_ADVANCE = 19
+local TOP_PAD = 6
+local BOTTOM_PAD = 6
 local WIDE_BREAKPOINT = 480
-local WIDE_HEIGHT = 34
-local NARROW_HEIGHT = 56
+local WIDE_HEIGHT = TOP_PAD + ROW_ADVANCE + BOTTOM_PAD
+local NARROW_HEIGHT = TOP_PAD + 2 * ROW_ADVANCE + BOTTOM_PAD
+-- The frametime graph floats right of the header rows instead of spanning
+-- the strip below the labels: a fixed box that reads at a glance while
+-- leaving the pacing groups room to breathe. FULL spans two header rows
+-- on wide layouts; every other layout spans the single first row.
+local GRAPH_WIDTH_WIDE = 170
+local GRAPH_WIDTH_NARROW = 90
+local GRAPH_HEIGHT_ONE_ROW = ROW_ADVANCE + 2
+local GRAPH_HEIGHT_TWO_ROWS = 2 * ROW_ADVANCE + 2
+-- Row styling: cool blue row names anchor each row, dim gray metric names
+-- recede, bright values pop. A metric name and its value always travel as
+-- one cell, so the eye lands on numbers first.
+local C_TITLE = { 0.55, 0.85, 1, 1 }
+local C_LABEL = { 0.64, 0.67, 0.72, 1 }
+local C_VALUE = { 1, 1, 1, 1 }
+-- Row-leading names share one value column: every name pads to the widest
+-- sibling so first values stack vertically across rows.
+local ROW_TITLES = {
+  "Compiler",
+  "Prep",
+  "Memory",
+  "Loading stalls",
+  "Now:",
+  "Last:",
+  "Main-thread prep",
+  "Apply",
+  "Busy",
+}
+local TITLE_COLS = 0
+for _, name in ipairs(ROW_TITLES) do
+  if #name > TITLE_COLS then
+    TITLE_COLS = #name
+  end
+end
 
 local MODES = { off = true, simple = true, full = true }
 
@@ -247,9 +288,11 @@ function PerformanceOverlay.new()
     _low = nil,
     _lowOverflow = false,
     _worstMs = nil,
-    _lineWide = "",
-    _lineNarrow1 = "",
-    _lineNarrow2 = "",
+    _lineWide = {},
+    _lineWide2 = nil,
+    _lineNarrow1 = {},
+    _lineNarrow2 = {},
+    _lineNarrow3 = nil,
     _segments = {},
     _flatLabel = nil,
     _flatLeft = 0,
@@ -280,10 +323,10 @@ function PerformanceOverlay.new()
     _gateBits = nil,
     _workBits = nil,
     _assetSeen = false,
-    _waitHeadline = "",
-    _waitCurrent = "",
-    _waitPrep = "",
-    _waitReal = "",
+    _waitHeadline = {},
+    _waitCurrent = {},
+    _waitPrep = {},
+    _waitReal = {},
   }, PerformanceOverlay)
 end
 
@@ -337,9 +380,11 @@ local function dropHistory(self)
   self._low = nil
   self._lowOverflow = false
   self._worstMs = nil
-  self._lineWide = ""
-  self._lineNarrow1 = ""
-  self._lineNarrow2 = ""
+  self._lineWide = {}
+  self._lineWide2 = nil
+  self._lineNarrow1 = {}
+  self._lineNarrow2 = {}
+  self._lineNarrow3 = nil
   for index = #self._segments, 1, -1 do
     self._segments[index] = nil
   end
@@ -428,10 +473,10 @@ local function clearAssetContents(self)
   self._frameSlot = nil
   self._frameAdvanced = false
   self._assetSeen = false
-  self._waitHeadline = ""
-  self._waitCurrent = ""
-  self._waitPrep = ""
-  self._waitReal = ""
+  self._waitHeadline = {}
+  self._waitCurrent = {}
+  self._waitPrep = {}
+  self._waitReal = {}
   self._haveLabels = false
 end
 
@@ -729,17 +774,25 @@ end
 ---@param nowSeconds number host time of the receipt
 local function absorbWorkerSnapshot(self, pool, snapshot, nowSeconds)
   if snapshot == nil or not validWorkerSnapshot(snapshot) then
-    -- An absence blanks the display at once. History re-anchors only after
-    -- a genuinely long gap; a single missed sample never discards the
-    -- ten-second window the rates are still covering.
-    if pool.missing then
+    -- A missed receipt holds the last display: the service re-queries on a
+    -- quarter-second pace while a fresh snapshot only spans one second, so
+    -- a single gap is a query round-trip, not vanished work. Only a
+    -- genuinely long gap re-anchors; pools that never reported stay
+    -- unavailable instead of fabricating idle zero.
+    if pool.current == nil then
+      if pool.missing then
+        return
+      end
+      pool.missing = true
+      self._workerVersion = self._workerVersion + 1
+      if pool.lastNow ~= nil and (nowSeconds - pool.lastNow) > WORKER_STALE_SECONDS then
+        clearPool(pool)
+      end
       return
     end
-    pool.missing = true
-    pool.current = nil
-    self._workerVersion = self._workerVersion + 1
     if pool.lastNow ~= nil and (nowSeconds - pool.lastNow) > WORKER_STALE_SECONDS then
       clearPool(pool)
+      self._workerVersion = self._workerVersion + 1
     end
     return
   end
@@ -780,7 +833,8 @@ end
 -- Snapshots are immutable display input: the overlay copies bounded scalars,
 -- keeps independent bounded histories per pool, and computes sampled
 -- occupancy, throughput, and failure deltas on its own active-time axis.
--- A nil snapshot marks its pool unavailable without fabricating idle zero.
+-- A missed receipt holds the last display across the query round-trip;
+-- only a long gap retires a pool to unavailable, never to idle zero.
 -- Attaches one FULL frame's observed foreground gate and measured
 -- main-thread work to the frame history, immediately after the same draw
 -- entry's sampleFrame call. The just-ended interval is attributed to the
@@ -901,7 +955,7 @@ end
 ---@param pool PerformanceOverlay.Pool
 ---@return boolean unavailable
 local function poolUnavailable(self, pool)
-  if pool.missing or pool.current == nil then
+  if pool.current == nil then
     return true
   end
   return (self._active - pool.lastActive) > WORKER_STALE_SECONDS
@@ -972,12 +1026,55 @@ local function formatMiB(mib)
   return string.format("%d", math.floor(mib + 0.5))
 end
 
+-- Appends one row-leading name padded to the shared value column, so
+-- every row's first value starts at the same horizontal offset.
+---@param row PerformanceOverlay.ColoredRow colored-text sequence under construction
+---@param title string row-leading name from the shared title set
+local function pushTitle(row, title)
+  row[#row + 1] = C_TITLE
+  row[#row + 1] = title .. string.rep(" ", TITLE_COLS - #title) .. "  "
+end
+
+-- Appends one dim metric name with breathing room before its bright value.
+---@param row PerformanceOverlay.ColoredRow colored-text sequence under construction
+---@param label string metric name
+---@param value string metric value
+local function pushCell(row, label, value)
+  row[#row + 1] = C_LABEL
+  row[#row + 1] = label .. "  "
+  row[#row + 1] = C_VALUE
+  row[#row + 1] = value
+end
+
+-- Appends the dim group separator between cells of one row.
+---@param row PerformanceOverlay.ColoredRow colored-text sequence under construction
+local function pushGap(row)
+  row[#row + 1] = C_LABEL
+  row[#row + 1] = "  |  "
+end
+
+-- Appends one bright value segment for values without a metric name.
+---@param row PerformanceOverlay.ColoredRow colored-text sequence under construction
+---@param value string
+local function pushValue(row, value)
+  row[#row + 1] = C_VALUE
+  row[#row + 1] = value
+end
+
+-- Appends one dim label continuation segment.
+---@param row PerformanceOverlay.ColoredRow colored-text sequence under construction
+---@param text string
+local function pushLabel(row, text)
+  row[#row + 1] = C_LABEL
+  row[#row + 1] = text
+end
+
 -- Top active kinds by sampled occupancy count, then name: at most three
 -- display with a remainder count. Raw canonical kinds only, never paths or
 -- installed identities.
 ---@param activeKinds table<string, number>
 ---@param extra string? trailing publication payload note, appended only when present
----@return string? kinds line, nil when there is nothing to list
+---@return PerformanceOverlay.ColoredRow? kinds row, nil when there is nothing to list
 local function kindsLine(activeKinds, extra)
   local ordered = {}
   for kind, count in pairs(activeKinds) do
@@ -994,16 +1091,21 @@ local function kindsLine(activeKinds, extra)
     end
     return first.kind < second.kind
   end)
-  local parts = {}
+  local line = {}
+  pushLabel(line, "  ")
   for index = 1, math.min(3, #ordered) do
-    parts[#parts + 1] = ordered[index].kind .. " " .. tostring(ordered[index].count)
+    if index > 1 then
+      pushLabel(line, ", ")
+    end
+    pushLabel(line, ordered[index].kind .. " ")
+    pushValue(line, tostring(ordered[index].count))
   end
-  local line = "  " .. table.concat(parts, ", ")
   if #ordered > 3 then
-    line = line .. " +" .. tostring(#ordered - 3) .. " more"
+    pushLabel(line, " +" .. tostring(#ordered - 3) .. " more")
   end
   if extra ~= nil and extra ~= "" then
-    line = line .. "  " .. extra
+    pushGap(line)
+    pushLabel(line, extra)
   end
   return line
 end
@@ -1018,48 +1120,44 @@ local function formatAged(value, unit)
   return string.format("%.1f", value) .. unit
 end
 
--- One pool's FULL main row split into a head (identity, occupancy, queue)
--- and a detail (sampled occupancy, throughput, oldest wait, failures).
--- Current counts are always exact; derived rates need a covered window and
--- otherwise stay a warmup marker instead of a fabricated zero. Wide layouts
--- join both halves; narrow layouts wrap them into labeled rows.
----@param title string
----@param current table<string, unknown>
----@param percent number? sampled ten-second occupancy
----@param rate number? successful outcomes per covered second
----@param failDelta number? failed outcomes over the sixty-second window
----@param tail string trailing resource note (held payload or empty)
----@return string head, string detail
-local function poolLines(title, current, percent, rate, failDelta, tail)
-  local head = title
-    .. " "
-    .. tostring(current.busy)
-    .. "/"
-    .. tostring(current.limit)
-    .. " | Q "
-    .. tostring(current.requiredQueued)
-    .. " req / "
-    .. tostring(current.backgroundQueued)
-    .. " bg"
-  local detail = "Busy "
+---@param title string row-leading name from the shared title set
+---@param current { busy: number?, limit: number?, requiredQueued: number?, backgroundQueued: number?, oldestRequiredSeconds: number? } latest worker snapshot copy for display
+---@param percent number? sampled busy percent over the ten-second window, nil without a covered window
+---@param rate number? sampled completions per second over the ten-second window, nil without a covered window
+---@param failDelta number? failed-outcome delta over the sixty-second window, nil without a covered window
+---@param readyMib string? preformatted ready-payload mebibytes label, nil when the pool reports none
+---@return PerformanceOverlay.ColoredRow head, PerformanceOverlay.ColoredRow detail colored-text sequences
+local function poolLines(title, current, percent, rate, failDelta, readyMib)
+  local head = {}
+  pushTitle(head, title)
+  pushValue(head, tostring(current.busy) .. "/" .. tostring(current.limit))
+  pushLabel(head, " workers")
+  pushGap(head)
+  pushCell(head, "Q", tostring(current.requiredQueued) .. " now / " .. tostring(current.backgroundQueued) .. " later")
+  local detail = {}
+  pushTitle(detail, "Busy")
   if percent == nil then
-    detail = detail .. "--"
+    pushValue(detail, "--")
   else
-    detail = detail .. formatRate(percent) .. "% 10s"
+    pushValue(detail, formatRate(percent) .. "% (10s)")
   end
+  pushGap(detail)
   if rate == nil then
-    detail = detail .. " | --/s"
+    pushCell(detail, "Done", "--/s")
   else
-    detail = detail .. " | " .. formatRate(rate) .. "/s"
+    pushCell(detail, "Done", formatRate(rate) .. "/s")
   end
-  detail = detail .. " | Oldest " .. formatAged(current.oldestRequiredSeconds, "s")
+  pushGap(detail)
+  pushCell(detail, "Oldest wait", formatAged(current.oldestRequiredSeconds, "s"))
+  pushGap(detail)
   if failDelta == nil then
-    detail = detail .. " | Fail --"
+    pushCell(detail, "Failed", "--")
   else
-    detail = detail .. " | Fail " .. tostring(math.floor(failDelta + 0.5))
+    pushCell(detail, "Failed", tostring(math.floor(failDelta + 0.5)))
   end
-  if tail ~= nil and tail ~= "" then
-    detail = detail .. " | " .. tail
+  if readyMib ~= nil then
+    pushGap(detail)
+    pushCell(detail, "Ready", readyMib)
   end
   return head, detail
 end
@@ -1133,12 +1231,24 @@ end
 -- scan covers only live ring samples at the label cadence.
 ---@param self PerformanceOverlay
 local function refreshAssetLabels(self)
-  local unavailable = "Asset waits (60s): observed --"
+  local unavailable = {}
+  pushTitle(unavailable, "Loading stalls")
+  pushLabel(unavailable, "(60s) ")
+  pushValue(unavailable, "--")
   if self._assetSlots == nil or self._anchor == nil or self._size <= 0 then
     self._waitHeadline = unavailable
-    self._waitCurrent = "current --"
-    self._waitPrep = "Main prep wait --"
-    self._waitReal = "Realize --"
+    local idle = {}
+    pushTitle(idle, "Now:")
+    pushValue(idle, "--")
+    self._waitCurrent = idle
+    local prepIdle = {}
+    pushTitle(prepIdle, "Main-thread prep")
+    pushValue(prepIdle, "--")
+    self._waitPrep = prepIdle
+    local applyIdle = {}
+    pushTitle(applyIdle, "Apply")
+    pushValue(applyIdle, "--")
+    self._waitReal = applyIdle
     return
   end
   local newest = self._anchor
@@ -1206,7 +1316,10 @@ local function refreshAssetLabels(self)
   end
   if count == 0 then
     self._waitHeadline = unavailable
-    self._waitCurrent = "current --"
+    local idle = {}
+    pushTitle(idle, "Now:")
+    pushValue(idle, "--")
+    self._waitCurrent = idle
   else
     local parts = {}
     for code = GATE_COMPILATION, GATE_ASSETS do
@@ -1221,20 +1334,21 @@ local function refreshAssetLabels(self)
     for _ in pairs(windowLabels) do
       labelCount = labelCount + 1
     end
-    local episodes = count == 1 and "1 episode" or tostring(count) .. " episodes"
-    self._waitHeadline = "Asset waits (60s): observed "
-      .. formatWaitDuration(union)
-      .. " in "
-      .. episodes
-      .. ", longest "
-      .. formatWaitDuration(longest)
-      .. " ("
-      .. ((catCount > 1 or labelCount > 1) and "mixed " or "")
-      .. table.concat(parts, ", ")
-      .. ")"
+    local stalls = count == 1 and "1 stall" or tostring(count) .. " stalls"
+    local headline = {}
+    pushTitle(headline, "Loading stalls")
+    pushLabel(headline, "(60s) ")
+    pushValue(headline, formatWaitDuration(union))
+    pushLabel(headline, " in " .. stalls .. ", longest ")
+    pushValue(headline, formatWaitDuration(longest))
+    pushLabel(
+      headline,
+      " (" .. ((catCount > 1 or labelCount > 1) and "mixed " or "") .. table.concat(parts, ", ") .. ")"
+    )
     if self._active < WINDOW_60 then
-      self._waitHeadline = self._waitHeadline .. "*"
+      pushLabel(headline, "*")
     end
+    self._waitHeadline = headline
     local last = runs[#runs]
     local runCats, onlyCat = 0, nil
     for cat in pairs(last.cats) do
@@ -1258,24 +1372,33 @@ local function refreshAssetLabels(self)
     end
     local newestEntry = self._assetSlots[newestSlot]
     if newestEntry ~= nil and newestEntry.cat ~= GATE_NONE then
-      self._waitCurrent = "current " .. reason .. " " .. formatWaitDuration(last.duration)
+      local current = {}
+      pushTitle(current, "Now:")
+      pushValue(current, reason)
+      pushGap(current)
+      pushValue(current, formatWaitDuration(last.duration))
+      self._waitCurrent = current
     else
-      self._waitCurrent = "last "
-        .. reason
-        .. " "
-        .. formatWaitDuration(last.duration)
-        .. ", "
-        .. formatWaitDuration(newest - last.finish)
-        .. " ago"
+      local lastLine = {}
+      pushTitle(lastLine, "Last:")
+      pushValue(lastLine, reason)
+      pushGap(lastLine)
+      pushValue(lastLine, formatWaitDuration(last.duration))
+      pushGap(lastLine)
+      pushValue(lastLine, formatWaitDuration(newest - last.finish) .. " ago")
+      self._waitCurrent = lastLine
     end
   end
   if not self._assetSeen then
-    self._waitPrep = "Main prep wait --"
-    self._waitReal = "Realize --"
+    local prepIdle = {}
+    pushTitle(prepIdle, "Main-thread prep")
+    pushValue(prepIdle, "--")
+    self._waitPrep = prepIdle
+    local applyIdle = {}
+    pushTitle(applyIdle, "Apply")
+    pushValue(applyIdle, "--")
+    self._waitReal = applyIdle
   else
-    local function callWord(calls)
-      return tostring(calls) .. (calls == 1 and " call" or " calls")
-    end
     local newestSlot = self._head - 1
     if newestSlot < 1 then
       newestSlot = RING_CAPACITY
@@ -1291,24 +1414,28 @@ local function refreshAssetLabels(self)
         latestReal = formatWaitDuration(newestEntry.realSeconds)
       end
     end
-    self._waitPrep = "Main prep wait "
-      .. formatWaitDuration(prepSum)
-      .. " total, "
-      .. callWord(prepCalls)
-      .. ", max "
-      .. (prepCalls > 0 and formatWaitDuration(prepWorst) or "--")
-      .. " (latest "
-      .. latestPrep
-      .. ")"
-    self._waitReal = "Realize "
-      .. formatWaitDuration(realSum)
-      .. " total, "
-      .. callWord(realCalls)
-      .. ", max "
-      .. (realCalls > 0 and formatWaitDuration(realWorst) or "--")
-      .. " (latest "
-      .. latestReal
-      .. ")"
+    local prep = {}
+    pushTitle(prep, "Main-thread prep")
+    pushCell(prep, "total", formatWaitDuration(prepSum))
+    pushGap(prep)
+    pushValue(prep, tostring(prepCalls))
+    pushLabel(prep, prepCalls == 1 and " call" or " calls")
+    pushGap(prep)
+    pushCell(prep, "max", prepCalls > 0 and formatWaitDuration(prepWorst) or "--")
+    pushGap(prep)
+    pushCell(prep, "latest", latestPrep)
+    self._waitPrep = prep
+    local apply = {}
+    pushTitle(apply, "Apply")
+    pushCell(apply, "total", formatWaitDuration(realSum))
+    pushGap(apply)
+    pushValue(apply, tostring(realCalls))
+    pushLabel(apply, realCalls == 1 and " call" or " calls")
+    pushGap(apply)
+    pushCell(apply, "max", realCalls > 0 and formatWaitDuration(realWorst) or "--")
+    pushGap(apply)
+    pushCell(apply, "latest", latestReal)
+    self._waitReal = apply
   end
 end
 
@@ -1319,18 +1446,29 @@ local function refreshWorkerLabels(self)
   -- pool rows so the long-lived pool labels keep their line priority.
   local waitWide = { self._waitHeadline, self._waitCurrent, self._waitPrep, self._waitReal }
   local waitNarrow = { self._waitHeadline, self._waitCurrent, self._waitPrep, self._waitReal }
-  local function buildPool(title, pool, mainTail, kindsExtra)
+  local function buildPool(title, pool, readyMib, kindsExtra)
     local stale = poolUnavailable(self, pool)
     local current = pool.current
     if stale or current == nil then
-      wide[#wide + 1] = title .. " --"
-      narrow[#narrow + 1] = title .. " --"
+      local idle = {}
+      pushTitle(idle, title)
+      pushValue(idle, "--")
+      wide[#wide + 1] = idle
+      narrow[#narrow + 1] = idle
       return { cells = 0, filled = 0 }
     end
     local _, percent, rate = workerWindow(pool.samples, 10)
     local fail = failDeltaSixty(pool.samples)
-    local head, detail = poolLines(title, current, percent, rate, fail, mainTail)
-    wide[#wide + 1] = head .. " | " .. detail
+    local head, detail = poolLines(title, current, percent, rate, fail, readyMib)
+    local row = {}
+    for _, part in ipairs(head) do
+      row[#row + 1] = part
+    end
+    pushGap(row)
+    for _, part in ipairs(detail) do
+      row[#row + 1] = part
+    end
+    wide[#wide + 1] = row
     narrow[#narrow + 1] = head
     narrow[#narrow + 1] = detail
     local kinds = kindsLine(current.activeKinds or {}, kindsExtra)
@@ -1360,20 +1498,20 @@ local function refreshWorkerLabels(self)
       compilerExtra = "pub " .. tostring(compilerCurrent.pendingPublications)
     end
   end
-  self._barCompiler = buildPool("Compiler", compiler, "", compilerExtra)
+  self._barCompiler = buildPool("Compiler", compiler, nil, compilerExtra)
   local preparationCurrent = preparation.current
-  local readyTail = "Ready -- MiB"
+  local readyMib = nil
   if preparationCurrent ~= nil and type(preparationCurrent.readyPayloadBytes) == "number" then
-    readyTail = "Ready " .. formatMiB(preparationCurrent.readyPayloadBytes / 1048576) .. " MiB"
+    readyMib = formatMiB(preparationCurrent.readyPayloadBytes / 1048576) .. " MiB"
   end
-  self._barPreparation = buildPool("Prep", preparation, readyTail, "")
-  local memoryLine = "Lua heap "
-    .. formatMiB(self._memHeap)
-    .. " MiB  Textures "
-    .. formatMiB(self._memTextures)
-    .. " MiB"
-  wide[#wide + 1] = memoryLine
-  narrow[#narrow + 1] = memoryLine
+  self._barPreparation = buildPool("Prep", preparation, readyMib, "")
+  local memory = {}
+  pushTitle(memory, "Memory")
+  pushCell(memory, "Lua heap", formatMiB(self._memHeap) .. " MiB")
+  pushGap(memory)
+  pushCell(memory, "Textures", formatMiB(self._memTextures) .. " MiB")
+  wide[#wide + 1] = memory
+  narrow[#narrow + 1] = memory
   for _, row in ipairs(waitWide) do
     wide[#wide + 1] = row
   end
@@ -1389,10 +1527,11 @@ local function refreshWorkerLabels(self)
   if self._barPreparation.cells > 0 then
     barRows = barRows + 1
   end
-  -- Strip heights grow from the fixed presets by one text row per cached
-  -- FULL line plus one compact slot-bar row per pool with sampled bars.
-  self._fullHeightWide = WIDE_HEIGHT + #wide * 13 + barRows * 8
-  self._fullHeightNarrow = NARROW_HEIGHT + #narrow * 13 + barRows * 8
+  -- Strip heights grow from the fixed presets by one row per cached FULL
+  -- body row plus one extra header row, plus one compact slot-bar row per
+  -- pool with sampled bars.
+  self._fullHeightWide = WIDE_HEIGHT + ROW_ADVANCE + #wide * ROW_ADVANCE + barRows * 8
+  self._fullHeightNarrow = NARROW_HEIGHT + ROW_ADVANCE + #narrow * ROW_ADVANCE + barRows * 8
 end
 
 local function refreshLabels(self)
@@ -1478,18 +1617,36 @@ local function refreshLabels(self)
   else
     lowText = formatRate(low)
   end
-  local wide = "FPS " .. formatRate(fps) .. "  AVG 60s" .. star .. " " .. formatRate(avg) .. "  1% LOW 60s " .. lowText
-  local narrow1 = "FPS " .. formatRate(fps) .. "  AVG 60s" .. star .. " " .. formatRate(avg)
-  local narrow2 = "1% LOW 60s " .. lowText .. "  30s"
-  if self._mode == "full" then
-    wide = wide .. "  P99 " .. formatMs(self._p99ms) .. "  worst " .. formatMs(worstMs)
-    narrow2 = narrow2 .. "  P99 " .. formatMs(self._p99ms) .. "  worst " .. formatMs(worstMs)
-  else
-    wide = wide .. "  30s"
-  end
-  self._lineWide = wide
+  local wide1 = {}
+  pushCell(wide1, "FPS", formatRate(fps))
+  pushGap(wide1)
+  pushCell(wide1, "AVG 60s" .. star, formatRate(avg))
+  pushGap(wide1)
+  pushCell(wide1, "1% LOW 60s", lowText)
+  self._lineWide = wide1
+  local narrow1 = {}
+  pushCell(narrow1, "FPS", formatRate(fps))
+  pushGap(narrow1)
+  pushCell(narrow1, "AVG 60s" .. star, formatRate(avg))
   self._lineNarrow1 = narrow1
+  local narrow2 = {}
+  pushCell(narrow2, "1% LOW 60s", lowText)
   self._lineNarrow2 = narrow2
+  if self._mode == "full" then
+    local wide2 = {}
+    pushCell(wide2, "P99", formatMs(self._p99ms))
+    pushGap(wide2)
+    pushCell(wide2, "worst", formatMs(worstMs))
+    self._lineWide2 = wide2
+    local narrow3 = {}
+    pushCell(narrow3, "P99", formatMs(self._p99ms))
+    pushGap(narrow3)
+    pushCell(narrow3, "worst", formatMs(worstMs))
+    self._lineNarrow3 = narrow3
+  else
+    self._lineWide2 = nil
+    self._lineNarrow3 = nil
+  end
   if self._mode == "full" then
     refreshAssetLabels(self)
     refreshWorkerLabels(self)
@@ -1586,8 +1743,10 @@ local function rebuildFlats(self, graphLeft, graphWidth, graphTop, graphHeight)
   end
 end
 
--- Draws the strip last on the host composition: one readable row at wide
--- sizes, a compact two-line wrap on narrow screens, always confined to the
+-- Draws the strip last on the host composition: a roomy header row at wide
+-- sizes, a compact two-line wrap on narrow screens, a second header row in
+-- the full preset, the frametime graph floating right of the headers, and
+-- the full worker/resource rows beneath, always confined to the
 -- published safe rectangle with the host graphics state restored even on
 -- error. Never clears or presents the framebuffer and never claims input.
 ---@param graphics love.graphics host graphics namespace
@@ -1632,12 +1791,22 @@ function PerformanceOverlay:draw(graphics, safeRect, pixelRatio)
     graphics.setColor(1, 1, 1, 1)
     local textBottom
     if wide then
-      graphics.print(self._lineWide, safeRect.x + 6, safeRect.y + 4)
-      textBottom = safeRect.y + 17
+      graphics.print(self._lineWide, safeRect.x + 6, safeRect.y + TOP_PAD)
+      if full then
+        graphics.print(self._lineWide2, safeRect.x + 6, safeRect.y + TOP_PAD + ROW_ADVANCE)
+        textBottom = safeRect.y + TOP_PAD + 2 * ROW_ADVANCE
+      else
+        textBottom = safeRect.y + TOP_PAD + ROW_ADVANCE
+      end
     else
-      graphics.print(self._lineNarrow1, safeRect.x + 6, safeRect.y + 3)
-      graphics.print(self._lineNarrow2, safeRect.x + 6, safeRect.y + 17)
-      textBottom = safeRect.y + 30
+      graphics.print(self._lineNarrow1, safeRect.x + 6, safeRect.y + TOP_PAD)
+      graphics.print(self._lineNarrow2, safeRect.x + 6, safeRect.y + TOP_PAD + ROW_ADVANCE)
+      if full then
+        graphics.print(self._lineNarrow3, safeRect.x + 6, safeRect.y + TOP_PAD + 2 * ROW_ADVANCE)
+        textBottom = safeRect.y + TOP_PAD + 3 * ROW_ADVANCE
+      else
+        textBottom = safeRect.y + TOP_PAD + 2 * ROW_ADVANCE
+      end
     end
     if full then
       -- FULL appends bounded worker/resource rows under the shared frame
@@ -1648,7 +1817,7 @@ function PerformanceOverlay:draw(graphics, safeRect, pixelRatio)
       local cursor = textBottom
       for _, row in ipairs(rows) do
         graphics.print(row, safeRect.x + 6, cursor)
-        cursor = cursor + 13
+        cursor = cursor + ROW_ADVANCE
       end
       local barCursor = cursor
       local function drawSlotBar(bar)
@@ -1672,13 +1841,17 @@ function PerformanceOverlay:draw(graphics, safeRect, pixelRatio)
       drawSlotBar(self._barPreparation)
       textBottom = barCursor
     end
-    -- Peak-preserving graph under the labels: filled buckets draw their
-    -- maximum frame time on a fixed 0..50 ms scale with guide lines at the
-    -- common frame budgets; slow buckets mark in amber, the rest neutral.
-    local graphTop = textBottom + (wide and 2 or 8)
-    local graphHeight = wide and 12 or 14
-    local graphLeft = safeRect.x + 4
-    local graphWidth = safeRect.width - 8
+    -- Peak-preserving graph floating right of the header rows: filled
+    -- buckets draw their maximum frame time on a fixed 0..50 ms scale with
+    -- guide lines at the common frame budgets; slow buckets mark in amber,
+    -- the rest neutral. FULL spans two header rows on wide layouts.
+    local graphWidth = wide and GRAPH_WIDTH_WIDE or GRAPH_WIDTH_NARROW
+    local graphLeft = safeRect.x + safeRect.width - graphWidth - 6
+    local graphTop = safeRect.y + TOP_PAD
+    local graphHeight = GRAPH_HEIGHT_ONE_ROW
+    if wide and full then
+      graphHeight = GRAPH_HEIGHT_TWO_ROWS
+    end
     if graphWidth > 0 and graphHeight > 0 then
       graphics.setColor(0.6, 0.6, 0.6, 0.8)
       for guide = 1, #GUIDE_BUDGETS_MS do

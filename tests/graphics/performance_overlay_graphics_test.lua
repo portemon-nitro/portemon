@@ -31,13 +31,28 @@ local function quantize(value)
 end
 
 -- Records overlay text calls while letting them reach the driver, so the
--- same draw feeds both the label assertions and the pixel confinement scan.
+-- same draw feeds both the label and the pixel confinement scan. Colored
+-- label runs flatten to their visible text; geometry still reaches the
+-- driver untouched.
+local function flattenPrint(text)
+  if type(text) ~= "table" then
+    return tostring(text)
+  end
+  local parts = {}
+  for _, part in ipairs(text) do
+    if type(part) == "string" then
+      parts[#parts + 1] = part
+    end
+  end
+  return table.concat(parts)
+end
+
 local function paintLabels(fn)
   local graphics = love.graphics
   local texts = {}
   local originalPrint = graphics.print
   graphics.print = function(text, x, y, ...)
-    texts[#texts + 1] = tostring(text)
+    texts[#texts + 1] = flattenPrint(text)
     return originalPrint(text, x, y, ...)
   end
   local ok, err = pcall(fn)
@@ -575,10 +590,10 @@ function T.observed_waits_form_single_episodes_with_measured_work_marks(scope)
     return table.concat(texts, "\n")
   end
   local full = labels(800, 600)
-  Assert.isTrue(hasToken(full, "Asset waits"), "the full strip carries its observed wait section")
-  Assert.isTrue(hasToken(full, "observed"), "wait labels read as observations, never causes")
-  local waits = lineWith(full, "Asset waits")
+  Assert.isTrue(hasToken(full, "Loading stalls"), "the full strip carries its observed wait section")
+  local waits = lineWith(full, "Loading stalls")
   Assert.notNil(waits, "the wait section publishes its headline")
+  Assert.isTrue(hasToken(waits, "60s"), "wait labels carry their trailing window, never a cause")
   Assert.isTrue(
     lineHasNumberNear(waits, 2, 0.3),
     "one contiguous two-second blockage accumulates its exact clipped span: " .. tostring(waits)
@@ -590,14 +605,14 @@ function T.observed_waits_form_single_episodes_with_measured_work_marks(scope)
     lineHasNumberNear(worst, 500, 5),
     "the unrelated slow frame survives on the worst line: " .. tostring(worst)
   )
-  local realize = lineWith(full, "Realize")
+  local realize = lineWith(full, "Apply")
   Assert.notNil(realize, "measured main-thread work has its own row")
   Assert.isTrue(
     lineHasNumberNear(realize, 4, 1),
     "realization work reports in milliseconds, apart from gate time: " .. tostring(realize)
   )
   local narrow = labels(320, 480)
-  Assert.isTrue(hasToken(narrow, "Asset waits"), "the narrow layout keeps the wait section")
+  Assert.isTrue(hasToken(narrow, "Loading stalls"), "the narrow layout keeps the wait section")
   local marked = overlayModule().new()
   marked:setMode("full")
   local markNow = 40000
@@ -658,14 +673,14 @@ function T.observed_waits_form_single_episodes_with_measured_work_marks(scope)
     frame(nil, nil, nil)
   end
   local resumed = labels(800, 600)
-  local resumedWaits = lineWith(resumed, "Asset waits")
+  local resumedWaits = lineWith(resumed, "Loading stalls")
   Assert.notNil(resumedWaits, "the wait section survives suspension")
   Assert.isTrue(hasToken(resumedWaits, "--"), "suspended time contributes no episode: " .. tostring(resumedWaits))
   for _ = 1, 120 do
     frame("compilation", "Opening scenes", nil)
   end
   Assert.isTrue(
-    lineHasNumberNear(assert(lineWith(labels(800, 600), "Asset waits")), 2, 0.3),
+    lineHasNumberNear(assert(lineWith(labels(800, 600), "Loading stalls")), 2, 0.3),
     "a fresh blockage reads again after the discontinuity"
   )
   overlay:setMode("simple")
@@ -673,13 +688,13 @@ function T.observed_waits_form_single_episodes_with_measured_work_marks(scope)
     drawToCanvas(scope, overlay, { x = 0, y = 0, width = 800, height = 600 }, 800, 600, CLEAR)
   end)
   local simpleJoined = table.concat(simpleLabels, "\n")
-  Assert.isFalse(hasToken(simpleJoined, "Asset waits"), "leaving full drops the wait section")
-  Assert.isFalse(hasToken(simpleJoined, "Realize"), "leaving full drops the work rows")
+  Assert.isFalse(hasToken(simpleJoined, "Loading stalls"), "leaving full drops the wait section")
+  Assert.isFalse(hasToken(simpleJoined, "Apply"), "leaving full drops the work rows")
   overlay:setMode("full")
   for _ = 1, 30 do
     frame(nil, nil, nil)
   end
-  local cleared = lineWith(labels(800, 600), "Asset waits")
+  local cleared = lineWith(labels(800, 600), "Loading stalls")
   Assert.notNil(cleared, "the wait section returns with full")
   Assert.isTrue(hasToken(cleared, "--"), "exiting full retires the previous episode: " .. tostring(cleared))
   for _ = 1, 120 do
@@ -688,7 +703,7 @@ function T.observed_waits_form_single_episodes_with_measured_work_marks(scope)
   for _ = 1, 3660 do
     frame(nil, nil, nil)
   end
-  local expired = lineWith(labels(800, 600), "Asset waits")
+  local expired = lineWith(labels(800, 600), "Loading stalls")
   Assert.notNil(expired, "the wait section outlives its window")
   Assert.isTrue(
     hasToken(expired, "--"),

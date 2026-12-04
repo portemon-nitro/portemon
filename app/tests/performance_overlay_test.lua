@@ -54,6 +54,21 @@ local function fullCandidate(overlay)
   }
 end
 
+-- Colored label runs flatten to their visible text so row assertions keep
+-- reading labels and numbers while the driver still receives the styling.
+local function flattenPrint(text)
+  if type(text) ~= "table" then
+    return tostring(text)
+  end
+  local parts = {}
+  for _, part in ipairs(text) do
+    if type(part) == "string" then
+      parts[#parts + 1] = part
+    end
+  end
+  return table.concat(parts)
+end
+
 -- Records real host graphics calls through the offscreen host, restoring
 -- every replaced entry on every path. Text and geometry calls are recorded
 -- without painting; color and font calls pass through so state restoration
@@ -64,7 +79,7 @@ local function withGraphicsSpy(fn)
   local originalPrint, originalRectangle, originalLine = graphics.print, graphics.rectangle, graphics.line
   local originalColor, originalFont = graphics.setColor, graphics.newFont
   graphics.print = function(text)
-    calls.prints[#calls.prints + 1] = tostring(text)
+    calls.prints[#calls.prints + 1] = flattenPrint(text)
   end
   graphics.rectangle = function()
     calls.rectangles = calls.rectangles + 1
@@ -144,7 +159,7 @@ local function drawString(overlay, width, height)
   local originalPrint = graphics.print
   local texts = {}
   graphics.print = function(text)
-    texts[#texts + 1] = tostring(text)
+    texts[#texts + 1] = flattenPrint(text)
   end
   local ok, err = pcall(function()
     overlay:draw(graphics, { x = 0, y = 0, width = width, height = height }, 1)
@@ -158,6 +173,10 @@ end
 
 local function hasToken(text, token)
   return text:find(token, 1, true) ~= nil
+end
+
+local function hasPattern(text, pattern)
+  return text:find(pattern) ~= nil
 end
 
 local function lineWith(text, token)
@@ -1150,8 +1169,8 @@ function T.tests.full_samples_the_selected_owners_at_most_every_quarter_second_s
     App._updateWorkerTelemetry()
     Assert.equal(#service.pollCalls, 3, "the tick after a jump stays paced")
     local text = drawString(overlay, 800, 600)
-    Assert.isTrue(hasToken(text, "Compiler 3/4"), "the compiler snapshot reaches the full panel")
-    Assert.isTrue(hasToken(text, "Prep 1/1"), "the matching queue snapshot reaches the full panel")
+    Assert.isTrue(hasPattern(text, "Compiler%s+3/4"), "the compiler snapshot reaches the full panel")
+    Assert.isTrue(hasPattern(text, "Prep%s+1/1"), "the matching queue snapshot reaches the full panel")
     Assert.isTrue(hasToken(text, "Lua heap"), "the full panel carries the sampled host memory row")
   end)
 end
@@ -1211,7 +1230,7 @@ function T.tests.leaving_full_clears_worker_history_and_stales_the_observation()
     App._assetRuntime = { epoch = 7, preparationQueue = queue }
     fakeNow.value = 1000
     App._updateWorkerTelemetry()
-    Assert.isTrue(hasToken(drawString(overlay, 800, 600), "Compiler 3/4"), "setup shows live rows")
+    Assert.isTrue(hasPattern(drawString(overlay, 800, 600), "Compiler%s+3/4"), "setup shows live rows")
     overlay:setMode("simple")
     overlayMode.value = "simple"
     fakeNow.value = 1000.5
@@ -1220,9 +1239,150 @@ function T.tests.leaving_full_clears_worker_history_and_stales_the_observation()
     Assert.equal(#service.pollCalls, 1, "leaving full sends no fresh query")
     overlay:setMode("full")
     local text = drawString(overlay, 800, 600)
-    Assert.isTrue(hasToken(text, "Compiler --"), "the cleared compiler history reads unavailable, not idle zero")
-    Assert.isTrue(hasToken(text, "Prep --"), "the cleared preparation history reads unavailable, not idle zero")
+    Assert.isTrue(hasPattern(text, "Compiler%s+%-%-"), "the cleared compiler history reads unavailable, not idle zero")
+    Assert.isTrue(hasPattern(text, "Prep%s+%-%-"), "the cleared preparation history reads unavailable, not idle zero")
   end)
+end
+
+function T.tests.brief_snapshot_gaps_hold_the_last_display()
+  local overlay = enabledOverlay("full")
+  local base = 30000
+  local now = feed(overlay, base, 1 / 60, 600)
+  local function compilerSample(completed)
+    return {
+      busy = 3,
+      limit = 4,
+      workers = 4,
+      requiredQueued = 1,
+      backgroundQueued = 2,
+      activeKinds = { map = 3 },
+      completed = completed,
+      failed = 0,
+      oldestRequiredSeconds = 1.4,
+      pendingPublications = 0,
+    }
+  end
+  local function preparationSample()
+    return {
+      busy = 1,
+      limit = 1,
+      workers = 1,
+      requiredQueued = 0,
+      backgroundQueued = 3,
+      activeKinds = { mesh = 1 },
+      completed = 0,
+      failed = 0,
+      oldestRequiredSeconds = nil,
+      readyPayloadBytes = 2 * 1048576,
+    }
+  end
+  for step = 0, 8 do
+    now = feed(overlay, now, 1 / 60, 15)
+    overlay:setWorkerSnapshots(compilerSample(step), preparationSample(), now)
+  end
+  Assert.isTrue(hasPattern(drawString(overlay, 800, 600), "Compiler%s+3/4"), "setup shows live rows")
+  now = feed(overlay, now, 1 / 60, 15)
+  overlay:setWorkerSnapshots(nil, nil, now)
+  local held = drawString(overlay, 800, 600)
+  Assert.isTrue(
+    hasPattern(held, "Compiler%s+3/4"),
+    "a single missed receipt holds the last compiler display"
+  )
+  Assert.isFalse(hasPattern(held, "Compiler%s+%-%-"), "a query round-trip never flashes unavailable")
+  Assert.isFalse(hasPattern(held, "Prep%s+%-%-"), "a query round-trip never flashes the preparation row")
+  now = feed(overlay, now, 1 / 60, 90)
+  overlay:setWorkerSnapshots(nil, nil, now)
+  local stale = drawString(overlay, 800, 600)
+  Assert.isTrue(hasPattern(stale, "Compiler%s+%-%-"), "a long absence retires to unavailable, not a held stale value")
+  Assert.isTrue(hasPattern(stale, "Prep%s+%-%-"), "a long absence retires the preparation row too")
+  overlay:release()
+end
+
+function T.tests.graph_floats_narrow_on_the_first_line_with_grouped_values()
+  local overlay = enabledOverlay("simple")
+  feed(overlay, 50000, 1 / 60, 600)
+  local text = drawString(overlay, 800, 600)
+  local first = lineWith(text, "FPS")
+  Assert.notNil(first, "the strip labels its frame pacing")
+  Assert.isTrue(first:find("|", 1, true) ~= nil, "paced values separate into groups")
+  local full = enabledOverlay("full")
+  feed(full, 51000, 1 / 60, 600)
+  -- Row-leading titles share one value column, and header prints travel
+  -- as styled label runs instead of flat strings.
+  local raw = {}
+  do
+    local graphics = love.graphics
+    local originalPrint = graphics.print
+    graphics.print = function(printable)
+      raw[#raw + 1] = printable
+    end
+    local ok, err = pcall(function()
+      full:draw(graphics, { x = 0, y = 0, width = 800, height = 600 }, 1)
+    end)
+    graphics.print = originalPrint
+    Assert.isTrue(ok, "the styled draw must not throw: " .. tostring(err))
+  end
+  Assert.isTrue(type(raw[1]) == "table", "header rows print styled label runs")
+  local seenTitle, seenLabel, seenValue = false, false, false
+  for _, part in ipairs(raw[1]) do
+    if type(part) == "table" then
+      if part[1] == 0.55 then
+        seenTitle = true
+      elseif part[1] == 1 then
+        seenValue = true
+      else
+        seenLabel = true
+      end
+    elseif part == "FPS" then
+      seenLabel = true
+    end
+  end
+  Assert.isTrue(seenLabel, "metric names travel dim")
+  Assert.isTrue(seenValue, "metric values travel bright")
+  local flatRows = {}
+  for _, printable in ipairs(raw) do
+    flatRows[#flatRows + 1] = flattenPrint(printable)
+  end
+  local fullText = table.concat(flatRows, "\n")
+  local compilerRow = lineWith(fullText, "Compiler")
+  local prepRow = lineWith(fullText, "Prep")
+  Assert.notNil(compilerRow, "the compiler row exists")
+  Assert.notNil(prepRow, "the preparation row exists")
+  Assert.equal(
+    compilerRow:find("%-%-"),
+    prepRow:find("%-%-"),
+    "row-leading titles share one value column"
+  )
+  withGraphicsSpy(function(calls)
+    full:draw(love.graphics, { x = 0, y = 0, width = 800, height = 600 }, 1)
+    Assert.isTrue(#calls.lines > 0, "the enabled overlay draws its graph line")
+    local maxY, minX = 0, math.huge
+    local function note(x, y)
+      if type(x) == "number" and x < minX then
+        minX = x
+      end
+      if type(y) == "number" and y > maxY then
+        maxY = y
+      end
+    end
+    for _, args in ipairs(calls.lines) do
+      if #args == 1 and type(args[1]) == "table" then
+        local flat = args[1]
+        for index = 1, #flat, 2 do
+          note(flat[index], flat[index + 1])
+        end
+      else
+        for index = 1, #args, 2 do
+          note(args[index], args[index + 1])
+        end
+      end
+    end
+    Assert.isTrue(maxY <= 48, "the taller frametime graph still rides the header rows")
+    Assert.isTrue(maxY > 20, "the graph grew past its old single-line height")
+    Assert.isTrue(minX >= 600, "the frametime graph is much narrower, floating right")
+  end)
+  overlay:release()
+  full:release()
 end
 
 function T.tests.focus_loss_clears_worker_history_and_stales_the_observation()
@@ -1239,12 +1399,12 @@ function T.tests.focus_loss_clears_worker_history_and_stales_the_observation()
     App._assetRuntime = { epoch = 7, preparationQueue = queue }
     fakeNow.value = 1000
     App._updateWorkerTelemetry()
-    Assert.isTrue(hasToken(drawString(overlay, 800, 600), "Compiler 3/4"), "setup shows live rows")
+    Assert.isTrue(hasPattern(drawString(overlay, 800, 600), "Compiler%s+3/4"), "setup shows live rows")
     App.focus(false)
     Assert.equal(service.clearCalls, 1, "suspension invalidates the service observation")
     Assert.equal(#service.pollCalls, 1, "suspension sends no fresh query")
     local text = drawString(overlay, 800, 600)
-    Assert.isTrue(hasToken(text, "Compiler --"), "suspended worker history reads unavailable")
+    Assert.isTrue(hasPattern(text, "Compiler%s+%-%-"), "suspended worker history reads unavailable")
     App.focus(true)
     Assert.isTrue(App._foreground, "focus returns to the foreground")
   end)
@@ -1280,8 +1440,8 @@ function T.tests.epoch_and_queue_turnover_resample_the_new_identity_from_clean_h
     Assert.equal(first.snapshotCalls, 5, "the retired queue is never sampled again")
     Assert.equal(replacement.snapshotCalls, 1, "turnover snapshots the replacement queue")
     local text = drawString(overlay, 800, 600)
-    Assert.isTrue(hasToken(text, "Prep 2/1"), "the replacement queue snapshot reaches the full panel")
-    Assert.isTrue(hasToken(text, "Busy --"), "rates re-anchor instead of blending retired history")
+    Assert.isTrue(hasPattern(text, "Prep%s+2/1"), "the replacement queue snapshot reaches the full panel")
+    Assert.isTrue(hasPattern(text, "Busy%s+%-%-"), "rates re-anchor instead of blending retired history")
     local follower = scriptedQueue(scriptedPreparationSnapshot(0, 1))
     App._assetRuntime = { epoch = 8, preparationQueue = follower }
     fakeNow.value = 1001.5
@@ -1289,7 +1449,7 @@ function T.tests.epoch_and_queue_turnover_resample_the_new_identity_from_clean_h
     Assert.equal(service.clearCalls, 2, "queue replacement invalidates the service observation")
     Assert.equal(replacement.snapshotCalls, 1, "the replaced queue is never sampled again")
     Assert.equal(follower.snapshotCalls, 1, "queue replacement snapshots the new queue")
-    Assert.isTrue(hasToken(drawString(overlay, 800, 600), "Prep 0/1"), "the new queue snapshot reaches the full panel")
+    Assert.isTrue(hasPattern(drawString(overlay, 800, 600), "Prep%s+0/1"), "the new queue snapshot reaches the full panel")
   end)
 end
 
@@ -1305,8 +1465,8 @@ function T.tests.telemetry_borrows_owners_without_creating_them_and_leaves_readi
     Assert.isNil(App.service, "observation without a service creates no service")
     Assert.isNil(App._assetRuntime, "observation without a runtime creates no runtime")
     local text = drawString(overlay, 800, 600)
-    Assert.isTrue(hasToken(text, "Compiler --"), "a missing compiler reads unavailable")
-    Assert.isTrue(hasToken(text, "Prep --"), "a missing queue reads unavailable")
+    Assert.isTrue(hasPattern(text, "Compiler%s+%-%-"), "a missing compiler reads unavailable")
+    Assert.isTrue(hasPattern(text, "Prep%s+%-%-"), "a missing queue reads unavailable")
     local service = scriptedService(7)
     service.answer = scriptedCompilerSnapshot(3, 4)
     local queue = scriptedQueue(scriptedPreparationSnapshot(1, 1))
@@ -1346,8 +1506,8 @@ function T.tests.the_production_update_polls_full_after_the_service_and_policy_w
     App.update(1 / 60)
     Assert.equal(#service.pollCalls, 1, "a back-to-back production update stays paced")
     local text = drawString(overlay, 800, 600)
-    Assert.isTrue(hasToken(text, "Compiler 3/4"), "production sampling reaches the full panel")
-    Assert.isTrue(hasToken(text, "Prep 1/1"), "the matching queue reaches the full panel")
+    Assert.isTrue(hasPattern(text, "Compiler%s+3/4"), "production sampling reaches the full panel")
+    Assert.isTrue(hasPattern(text, "Prep%s+1/1"), "the matching queue reaches the full panel")
     overlay:setMode("simple")
     overlayMode.value = "simple"
     App.update(1 / 60)

@@ -52,8 +52,20 @@ local function stubGraphics()
   function stub.newFont()
     return {}
   end
+  -- Colored label runs flatten to their visible text, matching the real
+  -- graphics host contract that prints a color/string sequence as one row.
   function stub.print(text)
-    prints[#prints + 1] = tostring(text)
+    if type(text) ~= "table" then
+      prints[#prints + 1] = tostring(text)
+      return
+    end
+    local parts = {}
+    for _, part in ipairs(text) do
+      if type(part) == "string" then
+        parts[#parts + 1] = part
+      end
+    end
+    prints[#prints + 1] = table.concat(parts)
   end
   return stub, prints
 end
@@ -151,8 +163,8 @@ function T.tests.host_overlay_and_queue_observation_follow_real_gameplay_without
     overlay:draw(stub, { x = 0, y = 0, width = 800, height = 600 }, 1)
     local full = table.concat(prints, "\n")
     Assert.notNil(lineWith(full, "FPS"), "frame pacing stays live through real gameplay")
-    Assert.isTrue(hasToken(full, "Asset waits"), "the full strip carries its observed wait section")
-    local waits = assert(lineWith(full, "Asset waits"), "the wait section publishes its headline over real gameplay")
+    Assert.isTrue(hasToken(full, "Loading stalls"), "the full strip carries its observed wait section")
+    local waits = assert(lineWith(full, "Loading stalls"), "the wait section publishes its headline over real gameplay")
     Assert.isTrue(
       hasToken(waits, "--"),
       "a path with no gate seam reads unavailable, never fabricated: " .. tostring(waits)
