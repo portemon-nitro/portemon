@@ -1294,7 +1294,7 @@ function T.tests.options_composition_gate_uses_real_window_and_source_art(scope)
   -- remain anywhere near the stop.
   for _, stop in ipairs({ { index = 1 }, { index = 51 }, { index = 101 } }) do
     local view = headlessSourceView()
-    view.scrollOffset = 168
+    view.scrollOffset = 192
     for _, row in ipairs(view.rows) do
       if row.id == "volume" then
         row.valueIndex = stop.index
@@ -1331,17 +1331,17 @@ function T.tests.options_composition_gate_uses_real_window_and_source_art(scope)
     )
     Assert.deepEqual(
       at(data, placement, stopX, railY + 2),
-      { oddR, oddG, oddB, 255 },
+      { evenR, evenG, evenB, 255 },
       "the plate stays clear below the rail once the tip stops in the bar at volume stop " .. stop.index
     )
     Assert.deepEqual(
       at(data, placement, stopX - 12, railY - 5),
-      { oddR, oddG, oddB, 255 },
+      { evenR, evenG, evenB, 255 },
       "the plate stays clear beside the half-size thumb at volume stop " .. stop.index
     )
     Assert.deepEqual(
       at(data, placement, stopX - 20, railY - 8),
-      { oddR, oddG, oddB, 255 },
+      { evenR, evenG, evenB, 255 },
       "the plate stays clear beside the thumb at volume stop " .. stop.index
     )
     local white, whiteAt = false, ""

@@ -265,12 +265,30 @@ local function buildDoubles(sink, calls)
         function pool:build(prepare)
           return prepare()
         end
+        function pool:admit(prepare)
+          return prepare()
+        end
         function pool:meshFor(_)
+          return { mesh = {}, center = { x = 0, y = 0, z = 0 } }
+        end
+        function pool:tryMeshFor(_)
           return { mesh = {}, center = { x = 0, y = 0, z = 0 } }
         end
         function pool:sharedImage(_, _, _)
           return {}
         end
+        function pool:trySharedImage(_, _, _)
+          return {}
+        end
+        function pool:heldImage(_, _, _)
+          return {}
+        end
+        function pool:prefetchGeometry(_) end
+        function pool:prefetchShared(_, _, _) end
+        function pool:checkpoint()
+          return { meshes = 0, triangles = 0, leases = 0, meshKeys = {}, pooledKeys = {}, imageTokens = {}, prefetch = {} }
+        end
+        function pool:rollbackTo(_) end
         return pool
       end,
     },
@@ -2572,6 +2590,7 @@ local function transitionPreparation(icons, renderer)
     monIconProvider = icons,
     itemIconProvider = {},
     storageRenderer = renderer,
+    summaryRenderer = {},
     mailboxRenderer = {},
     photoAlbumRenderer = {},
     partyScreenRenderer = {},

@@ -236,6 +236,10 @@ inbox = {
 
   function host:validationGate(importer)
     host.currentImporter = importer
+    self:waitFor(function()
+      importer:update()
+      return importer._queued ~= nil
+    end, "the real worker live session")
     local session = assert(importer._queued, "the real worker must own a live session")
     self:waitFor(function()
       importer:update()
@@ -247,6 +251,10 @@ inbox = {
 
   function host:commitGate(importer)
     host.currentImporter = importer
+    self:waitFor(function()
+      importer:update()
+      return importer._queued ~= nil
+    end, "the real worker live session")
     local session = assert(importer._queued, "the real worker must own a live session")
     self:waitFor(function()
       importer:update()
@@ -270,6 +278,9 @@ inbox = {
     local thread = importer._queued and importer._queued.thread or nil
     self:waitFor(function()
       importer:update()
+      if thread == nil and importer._queued ~= nil then
+        thread = importer._queued.thread
+      end
       return importer.state == expectedState
         or (expectedState ~= "idle" and (importer.state == "complete" or importer.state == "error"))
     end, "importer " .. tostring(expectedState))
@@ -310,6 +321,7 @@ inbox = {
     for _, importer in ipairs(host.importers) do
       pcall(importer.update, importer)
     end
+    pcall(require("romdump.src.source.RomImporter").shutdownProcessLease)
     love.thread.newThread = realNewThread
     love.thread.newChannel = realNewChannel
   end

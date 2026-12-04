@@ -81,6 +81,7 @@ local function sampleView()
     "shortcuts",
     "vibration",
     "gamepadLayout",
+    "performanceOverlay",
     "volume",
   }) do
     local choiceLabels = nil
@@ -414,7 +415,7 @@ function T.tests.labels_paint_a_single_source_palette_pass(scope)
   -- Scrolling to the bottom reveals the device group and volume; each
   -- paints once there and never at the top.
   local bottomed = sampleView()
-  bottomed.scrollOffset = 168
+  bottomed.scrollOffset = 192
   drawNative(scope, renderer, bottomed)
   local bottomCounts = {}
   for _, line in ipairs(drawnLines) do
@@ -978,7 +979,7 @@ function T.tests.slider_values_measure_in_font_advances_and_overflow_fails_loudl
   end
   local renderer = assert(resources._optionsRenderer, "open presentation retains its renderer")
   local view = headlessSourceView()
-  view.scrollOffset = 168
+  view.scrollOffset = 192
   for _, row in ipairs(view.rows) do
     if row.id == "volume" then
       row.valueLabel = "88888888%"
