@@ -33,6 +33,37 @@ end
 
 ---@param view table<string, unknown> controller observation for this request
 ---@param actor table<string, unknown> actor whose roster entry is inspected
+---@return integer? zero-based forced move slot under a sequence lock, nil when unlocked
+local function forcedSlotFor(view, actor)
+  -- Sequence-forced releases answer before any random selection: a
+  -- stored charge or lock owns the turn, mirroring FightInput
+  -- auto-selecting moveNoLockedInto while Battler_CanSelectAction is
+  -- false. The forced key rides the perspective view, so the reply
+  -- names the slot without guessing and draws nothing.
+  if type(view) == "table" and type(view.combatants) == "table" then
+    for _, entry in ipairs(view.combatants) do
+      if
+        type(entry) == "table"
+        and entry.combatant == actor.combatant
+        and type(entry.forcedMove) == "string"
+        and entry.forcedMove ~= ""
+      then
+        local moves = type(entry.mon) == "table" and entry.mon.moves or nil
+        if type(moves) == "table" then
+          for index, move in ipairs(moves) do
+            if type(move) == "table" and move.move == entry.forcedMove then
+              return index - 1
+            end
+          end
+        end
+      end
+    end
+  end
+  return nil
+end
+
+---@param view table<string, unknown> controller observation for this request
+---@param actor table<string, unknown> actor whose roster entry is inspected
 ---@return integer usable move count backing strike selection, at least one
 local function ownMoveCount(view, actor)
   if type(view) == "table" and type(view.combatants) == "table" then
@@ -81,13 +112,22 @@ function HgssOpponentControllers.wild(request, view, rng)
   local choices = {}
   for _, actor in ipairs(request.actors) do
     assert(type(actor) == "table", "replies answer actor records")
-    local slots = ownMoveCount(view, actor)
-    local draw = rng:nextU16("wild_strike", { controller = request.controller, request = request.requestId })
-    choices[#choices + 1] = {
-      actor = actor,
-      kind = "attack",
-      payload = { moveSlot = draw % slots, target = { kind = "position", position = target } },
-    }
+    local forced = forcedSlotFor(view, actor)
+    if forced ~= nil then
+      choices[#choices + 1] = {
+        actor = actor,
+        kind = "attack",
+        payload = { moveSlot = forced, target = { kind = "position", position = target } },
+      }
+    else
+      local slots = ownMoveCount(view, actor)
+      local draw = rng:nextU16("wild_strike", { controller = request.controller, request = request.requestId })
+      choices[#choices + 1] = {
+        actor = actor,
+        kind = "attack",
+        payload = { moveSlot = draw % slots, target = { kind = "position", position = target } },
+      }
+    end
   end
   return {
     requestId = request.requestId,

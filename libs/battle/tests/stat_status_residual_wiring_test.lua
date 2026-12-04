@@ -1280,7 +1280,7 @@ function T.fly_spends_pp_while_charging_and_strikes_on_its_next_action()
   local secondTurn, secondEvents = playTurn(
     session,
     strikeAnswer({
-      alpha = { slot = 1, target = SessionFixture.positionTarget(2) },
+      alpha = { slot = 0, target = SessionFixture.positionTarget(2) },
       beta = { slot = 0, target = SessionFixture.positionTarget(1) },
     })
   )
@@ -1488,7 +1488,7 @@ function T.sunlight_during_solar_beam_charge_cleans_up_the_forced_move()
   local _, releaseEvents = playTurn(
     session,
     strikeAnswer({
-      alpha = { slot = 1, target = SessionFixture.positionTarget(2) },
+      alpha = { slot = 0, target = SessionFixture.positionTarget(2) },
       beta = { slot = 0, target = SessionFixture.positionTarget(1) },
     })
   )
@@ -1527,7 +1527,7 @@ function T.shadow_force_breaks_protect_on_its_release()
   local _, events = playTurn(
     session,
     strikeAnswer({
-      alpha = { slot = 1, target = SessionFixture.positionTarget(2) },
+      alpha = { slot = 0, target = SessionFixture.positionTarget(2) },
       beta = { slot = 0, target = SessionFixture.positionTarget(1) },
     })
   )
@@ -1605,12 +1605,12 @@ function T.rollout_forces_its_move_and_doubles_damage_on_the_next_turn()
   local _, secondEvents = playTurn(
     session,
     strikeAnswer({
-      alpha = { slot = 1, target = SessionFixture.positionTarget(2) },
+      alpha = { slot = 0, target = SessionFixture.positionTarget(2) },
       beta = { slot = 0, target = SessionFixture.positionTarget(1) },
     })
   )
   local secondDamage = strikeDamage(secondEvents, "ROLLOUT")
-  Assert.notNil(secondDamage, "Rollout forces the same move despite Tackle selection")
+  Assert.notNil(secondDamage, "Rollout repeats its forced second rung")
   Assert.isTrue(secondDamage > firstDamage, "Rollout doubles its second rung")
   Assert.equal(combatantOf(session:capture(), 19).mon.moves[1].pp, 19, "forced Rollout actions do not spend another PP")
   session:dispose()
@@ -1686,18 +1686,18 @@ function T.rampage_forces_its_selected_move_on_the_following_turn()
   local _, secondEvents = playTurn(
     session,
     strikeAnswer({
-      alpha = { slot = 1, target = SessionFixture.positionTarget(2) },
+      alpha = { slot = 0, target = SessionFixture.positionTarget(2) },
       beta = { slot = 0, target = SessionFixture.positionTarget(1) },
     })
   )
-  Assert.notNil(strikeDamage(secondEvents, "OUTRAGE"), "Outrage overrides the next selected Tackle")
+  Assert.notNil(strikeDamage(secondEvents, "OUTRAGE"), "Outrage repeats its forced action")
   Assert.equal(combatantOf(session:capture(), 23).mon.moves[1].pp, 9, "a forced Outrage action spends no extra PP")
   local snapshot = session:capture()
   if #recordsWithKey(snapshot, "sequencemove") > 0 then
     local _, thirdEvents = playTurn(
       session,
       strikeAnswer({
-        alpha = { slot = 1, target = SessionFixture.positionTarget(2) },
+        alpha = { slot = 0, target = SessionFixture.positionTarget(2) },
         beta = { slot = 0, target = SessionFixture.positionTarget(1) },
       })
     )
@@ -1714,11 +1714,11 @@ function T.uproar_forces_three_strikes_and_blocks_sleep_until_it_ends()
   local user = movesetCombatant(25, 261, { moveSlot("UPROAR", 10), moveSlot("TACKLE", 35) })
   local target = movesetCombatant(26, 271, { moveSlot("SPORE", 15), moveSlot("SPLASH", 40) })
   local session = contracts.Battle.newSession(duelScenario({ user, target }, {}, {}), nativeContent())
-  for turn = 1, 3 do
+  for _ = 1, 3 do
     local _, events = playTurn(
       session,
       strikeAnswer({
-        alpha = { slot = turn == 1 and 0 or 1, target = SessionFixture.positionTarget(2) },
+        alpha = { slot = 0, target = SessionFixture.positionTarget(2) },
         beta = { slot = 0, target = SessionFixture.positionTarget(1) },
       })
     )

@@ -1451,6 +1451,41 @@ local function checkAttackBinding(state, choice, moveFacts, speciesFacts)
       end
     end
   end
+  -- Multi-turn sequence admission (native charge/rampage lock): while a
+  -- stored charge or lock forces the next strike, only the forced slot
+  -- binds; anything else refuses naming the sequence. FightInput
+  -- auto-selects moveNoLockedInto while Battler_CanSelectAction is
+  -- false, so the release turn never offers another move. Power points
+  -- never gate the forced slot: a one-PP charge still releases with an
+  -- empty forced slot, exactly like the native no-PP-check release
+  -- (execution likewise spends nothing for the forced strike).
+  do
+    local forcedSlot = nil
+    do
+      local forced = SequenceMoveState.forcedMove(state, actor.combatant --[[@as integer]])
+      local monMoves = type(entry.mon) == "table" and (entry.mon --[[@as table<string, unknown>]]).moves or nil
+      if type(forced) == "string" and forced ~= "" and type(monMoves) == "table" then
+        for index, record in
+          ipairs(monMoves --[[@as table<integer, unknown>]])
+        do
+          if
+            type(record) == "table" and (record --[[@as table<string, unknown>]]).move == forced
+          then
+            forcedSlot = index - 1
+            break
+          end
+        end
+      end
+    end
+    if forcedSlot ~= nil then
+      if payload.moveSlot ~= forcedSlot then
+        return BattleErrors.input("the sequence binds the forced move", { reason = "forced-move" })
+      end
+      local forcedEntry = (entry.mon --[[@as table<string, unknown>]]).moves[forcedSlot + 1]
+      moveName = (forcedEntry --[[@as table<string, unknown>]]).move --[[@as string]]
+      ownerSlot = forcedSlot
+    end
+  end
   if ownerSlot == nil then
     if payload.moveSlot ~= 0 or hasUsableSlot(entry.mon) then
       return BattleErrors.input("spent slots strike only through the exhausted struggle", {})
@@ -11039,13 +11074,35 @@ local function actionActorOptions(state, actor, admitted, battleKind, moveFacts,
   -- Usability mirrors the execution fallback exactly: the named move
   -- runs only with power points left, and anything else executes
   -- struggle. Random execution outcomes (paralysis, accuracy, escape
-  -- odds) never disable selection here.
+  -- odds) never disable selection here. A sequence-forced slot stays
+  -- selectable with no power points left: the locked release executes
+  -- without a power-point check, exactly like the admission gate.
+  local forcedSlot = nil
+  do
+    local forced = SequenceMoveState.forcedMove(state, actor.combatant --[[@as integer]])
+    local monMoves = mon ~= nil and mon.moves or nil
+    if type(forced) == "string" and forced ~= "" and type(monMoves) == "table" then
+      for index, record in
+        ipairs(monMoves --[[@as table<integer, unknown>]])
+      do
+        if
+          type(record) == "table" and (record --[[@as table<string, unknown>]]).move == forced
+        then
+          forcedSlot = index - 1
+          break
+        end
+      end
+    end
+  end
   local usable = 0
   for slot = 0, slots - 1 do
     local moveEntry = moves[slot + 1] --[[@as table<string, unknown>]]
     local key = type(moveEntry) == "table" and moveEntry.move or nil
     local named = resolveMove(mon, slot)
     local selectable = type(key) == "string" and named == key
+    if forcedSlot ~= nil and slot == forcedSlot and type(key) == "string" then
+      selectable = true
+    end
     if selectable then
       usable = usable + 1
     end
@@ -11621,7 +11678,23 @@ end
 ---@param controller string
 ---@return table<string, unknown> detached perspective view
 function HgssSessionExecutor:view(controller)
-  return BattleView.forController(self:_live(), controller)
+  local live = self:_live()
+  local view = BattleView.forController(live, controller)
+  -- Own sequence locks ride the perspective view: a battler mid-charge
+  -- or mid-rampage knows its forced release (native moveNoLockedInto is
+  -- read by its own side's controller), so owned controllers answer it
+  -- without guessing. Opposing entries never carry it.
+  if type(view.combatants) == "table" then
+    for _, entry in ipairs(view.combatants) do
+      if type(entry) == "table" and entry.active == true and type(entry.combatant) == "number" then
+        local forced = SequenceMoveState.forcedMove(live, entry.combatant --[[@as integer]])
+        if type(forced) == "string" and forced ~= "" then
+          entry.forcedMove = forced
+        end
+      end
+    end
+  end
+  return view
 end
 
 -- Runs one internal opponent decision against the session battle stream.

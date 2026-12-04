@@ -29,6 +29,7 @@ function T.species_and_move_key_views_are_sorted_copies()
   local expectedMoves = {
     "SCRATCH",
     "CUT",
+    "FLY",
     "SAND_ATTACK",
     "TACKLE",
     "TAIL_WHIP",

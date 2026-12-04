@@ -423,6 +423,7 @@ function CatalogFixture.buildAssetRoot()
       HARDEN = moveEntry(106, "Harden", "Raises defense.", "status", 0, "normal", 100, 30),
       BULLET_SEED = moveEntry(331, "Bullet Seed", "Shoots seeds.", "physical", 10, "grass", 100, 30),
       CUT = moveEntry(15, "Cut", "Cuts the foe.", "physical", 50, "normal", 95, 30),
+      FLY = moveEntry(19, "Fly", "Flies up, then strikes.", "physical", 90, "flying", 95, 15),
       TOXIC = moveEntry(92, "Toxic", "Badly poisons the foe.", "status", 0, "poison", 85, 10),
       -- The exhausted fallback every battle runtime may project: source
       -- native identity 165 with its ordinary single-foe bracket, so

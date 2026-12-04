@@ -2035,11 +2035,18 @@ function T.background_resource_failures_stay_closed()
       bareServices
     )
   )
+  -- Restoring an already-clean plane is a silent no-op: shipped
+  -- restores run unconditionally (SUPERPOWER restores with no staged
+  -- load in its program), so only a missing layer is tolerated while
+  -- duplicate installs and malformed loads keep failing closed below.
   local removed, removeFailure = pcall(cleanup.stepSourceTick, cleanup, { tick = 1 })
-  Assert.isTrue(not removed, "removing an absent layer never succeeds silently")
-  Assert.isTrue(
-    string.find(tostring(removeFailure), "battle-background-layer-3", 1, true) ~= nil,
-    "the unknown-layer rejection names the layer"
+  Assert.isTrue(removed, "restoring an absent layer succeeds silently")
+  Assert.isNil(removeFailure, "the tolerant restore carries no failure")
+  Assert.equal(cleanup:status(), "complete", "the tolerant restore still retires")
+  Assert.deepEqual(
+    { bare:backgroundRaster():pixel(1, 0) },
+    { 200, 0, 0, 255 },
+    "the tolerant restore leaves the persistent plane untouched"
   )
   cleanup:dispose()
 
@@ -2504,6 +2511,32 @@ function T.managed_sprite_frame_loop_owns_the_manager_draw_window()
   Assert.equal(cancelled:status(), "cancelled", "cancellation lands on cancelled")
   Assert.equal(copyDraws(withdrawn), false, "cancellation closes the draw window")
   cancelled:dispose()
+end
+
+function T.zero_step_paired_interpolation_retires_synchronously_without_writes()
+  -- Selector-73 paired interpolation lowers real scripts whose packed
+  -- timing word is absent: the five-word frame zero-fills initialSteps
+  -- and stepIntervalTicks (the compiler test documents the zero-fill).
+  -- FLY's release glides one such leg (NARC_a_0_1_0 member 19): the
+  -- native zero-initialized args give a zero-duration motion, and the
+  -- source linear update retires a zero-duration motion immediately
+  -- with no position write, so the spawn retires synchronously with no
+  -- patch instead of failing the occurrence.
+  local scene = sceneWithPair()
+  local services, journal = journalServices(scene)
+  local activation = { combatant = 1, activation = 1 }
+  local task = assert(BattleEffectTasks.create("pokemon-picture-paired-position-interpolation", {
+    battlerTarget = "target",
+    activation = activation,
+    parameters = { endpointX = 10, endpointY = 4, initialSteps = 0, stepIntervalTicks = 0 },
+  }, occurrenceContext(), services))
+  Assert.equal(task:status(), "pending", "the zero-step interpolation opens pending")
+  task:stepSourceTick({ tick = 1 })
+  Assert.equal(task:status(), "complete", "the zero-step interpolation retires on its first tick")
+  Assert.isNil(scene:pictureState(activation), "the zero-step run writes no activation patch")
+  Assert.equal(#scene:effectViews(), 0, "the zero-step run publishes no drawable picture")
+  task:dispose()
+  Assert.equal(#journal.released, #journal.acquired, "the zero-step run stages no leases")
 end
 
 return { tests = T }

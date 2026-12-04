@@ -873,10 +873,22 @@ local function decodeNativeStream(key, stream, callbacks, sounds, resolveSourceI
       local action = readWord(stream, key, offset)
       local packed = readWord(stream, key, offset + 4)
       local sourceSelector = packed % 65536
-      local taskSelector = sourceSelector + (opcode == 18 and 3 or 0)
-      local taskKind = sources().resolveVisualTaskKind(taskSelector)
-      if taskKind == nil then
-        error(decodeError(key, start, "invalid visual task selector", offset + 8), 0)
+      -- Native SwitchBackground (16) always stages its bgId member while
+      -- RestoreBackground (18) always restores the battle plane; the low
+      -- word only picks the native transition func (0-5 for switch,
+      -- low+3 for restore), never a different task. Out-of-range funcs
+      -- fail closed like the native table lookup would.
+      local taskKind
+      if opcode == 16 then
+        if sourceSelector > 5 then
+          error(decodeError(key, start, "invalid visual task selector", offset + 8), 0)
+        end
+        taskKind = "battle-background-resource-load"
+      else
+        if sourceSelector > 2 then
+          error(decodeError(key, start, "invalid visual task selector", offset + 8), 0)
+        end
+        taskKind = "battle-presentation-resource-cleanup"
       end
       instruction = {
         op = "start-visual-task",

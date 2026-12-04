@@ -22,6 +22,7 @@ local CaptureContext = require("libs.battle.src.gen4.CaptureContext")
 local Experience = require("libs.mons.src.gen4.Experience")
 local ItemUse = require("libs.battle.src.gen4.ItemUse")
 local Personality = require("libs.mons.src.gen4.Personality")
+local SequenceMoveState = require("libs.battle.src.gen4.SequenceMoveState")
 local StatStages = require("libs.battle.src.gen4.StatStages")
 local Stats = require("libs.mons.src.gen4.Stats")
 local Switching = require("libs.battle.src.gen4.Switching")
@@ -6817,6 +6818,40 @@ local function answerActor(state, authorities, participant, actor, opponents, cl
   local active = combatant.active
   if type(active) ~= "table" or active.activation ~= actor.activation then
     error(BattleErrors.input("locked references die with their entry", { combatant = actor.combatant }))
+  end
+  -- Sequence-forced strikes answer before any switch, item, or scoring:
+  -- a stored charge or lock owns the turn, mirroring FightInput
+  -- auto-selecting moveNoLockedInto while Battler_CanSelectAction is
+  -- false. No stream draw: the locked move never rolls selection.
+  do
+    local forced = SequenceMoveState.forcedMove(state, actor.combatant --[[@as integer]])
+    if type(forced) == "string" and forced ~= "" then
+      local forcedSlot = nil
+      local monMoves = type(combatant.mon) == "table" and (combatant.mon --[[@as table<string, unknown>]]).moves or nil
+      if type(monMoves) == "table" then
+        for index, record in
+          ipairs(monMoves --[[@as table<integer, unknown>]])
+        do
+          if
+            type(record) == "table" and (record --[[@as table<string, unknown>]]).move == forced
+          then
+            forcedSlot = index - 1
+            break
+          end
+        end
+      end
+      if forcedSlot ~= nil then
+        local foePosition = active.position
+        if #opponents > 0 and type(opponents[1].position) == "number" then
+          foePosition = opponents[1].position
+        end
+        return {
+          actor = actor,
+          kind = "attack",
+          payload = { moveSlot = forcedSlot, target = { kind = "position", position = foePosition } },
+        }
+      end
+    end
   end
   -- One static identity projection serves switch preparation and attack
   -- scoring for this answer; it dies with the answer while health,

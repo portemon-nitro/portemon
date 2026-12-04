@@ -374,6 +374,22 @@ local function visualDuration(parameters, kind)
   return nil
 end
 
+-- Reports whether one paired-interpolation spawn carries a zero compiled
+-- step product behind numeric endpoints: the five-word selector-73 frame
+-- zero-fills initialSteps and stepIntervalTicks, so a product of zero
+-- names the native zero-duration motion that retires immediately with no
+-- position write. A spawn without numeric endpoints or step operands is
+-- not a zero-step glide and stays malformed at construction.
+---@param parameters table<string, unknown> compiled task parameters
+---@return boolean zeroStep true for a well-formed zero-product paired spawn
+local function zeroStepPairedInterpolation(parameters)
+  return type(parameters.endpointX) == "number"
+    and type(parameters.endpointY) == "number"
+    and type(parameters.initialSteps) == "number"
+    and type(parameters.stepIntervalTicks) == "number"
+    and parameters.initialSteps * parameters.stepIntervalTicks == 0
+end
+
 -- Semantic picture targets resolving to the occurrence attacker side.
 local ATTACKER_PICTURE_NAMES = {
   attacker = true,
@@ -3435,7 +3451,13 @@ function BattleEffectBackgroundCleanup:stepSourceTick(tick)
   if not self._removed then
     local ok, err = pcall(self._scene.removeBackgroundLayer, self._scene, EFFECT_BACKGROUND_LAYER_KEY)
     if not ok then
-      error(err, 0)
+      -- Restoring an already-clean plane is a silent no-op: shipped
+      -- restores run unconditionally (SUPERPOWER restores with no staged
+      -- load in its program), so only a missing layer is tolerated while
+      -- every other scene failure still fails the occurrence.
+      if type(err) ~= "string" or err:find("unknown effect BG layer", 1, true) == nil then
+        error(err, 0)
+      end
     end
     self._removed = true
   end
@@ -3579,8 +3601,20 @@ local function newNativeVisualTask(kind, args, context, services)
   -- kinds: without a source boundary there is no owned interpolation
   -- lifetime, so the run owns no patch or sweep, and every other kind
   -- fails closed below instead of retiring silently. Timed spawns always
-  -- interpolate below.
-  if duration == nil and SYNCHRONOUS_MARKER_KINDS[kind] ~= true then
+  -- interpolate below. Selector-73 paired interpolation additionally
+  -- retires synchronously when its compiled step product is zero: the
+  -- five-word script frame zero-fills initialSteps and stepIntervalTicks
+  -- (the producer test documents the zero-fill), so shipped legs like
+  -- FLY's release glide carry a zero product. The native zero-initialized
+  -- args give a zero-duration motion, and the source linear update
+  -- retires a zero-duration motion immediately with no position write,
+  -- so the spawn owns no patch or sweep either. Endpoints stay
+  -- validated: a spawn without numeric endpoints is still malformed.
+  if
+    duration == nil
+    and SYNCHRONOUS_MARKER_KINDS[kind] ~= true
+    and not (kind == "pokemon-picture-paired-position-interpolation" and zeroStepPairedInterpolation(parameters))
+  then
     error("BATTLE_EFFECT_TASK_MALFORMED: kind " .. kind .. " retires only on compiled timing operands", 0)
   end
   if duration ~= nil then

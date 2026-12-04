@@ -3720,16 +3720,45 @@ function T.visual_task_selectors_resolve_to_closed_semantic_task_kinds()
   Assert.equal(
     program.instructions[2].taskKind,
     "battle-presentation-resource-cleanup",
-    "opcode 18 adds three before table selection"
+    "opcode 18 always restores the battle plane"
   )
   Assert.deepEqual(program.instructions[2].values, { 7, 0xabcd }, "opcode 18 preserves its task arguments")
+
+  -- Native SwitchBackground (16) always stages its bgId member while
+  -- RestoreBackground (18) always restores the battle plane; the low
+  -- word only picks the native transition func, never a different
+  -- task. FLY's charge switches to its sky with FadeIn (low 1) and
+  -- restores with FadeOut (low 1): without the restore lowering the
+  -- sky persists past the release and the second load collides.
+  local switchRestore = assert(compiler().compile({
+    key = "visual-task-switch-restore",
+    stream = table.concat({ u32(16), u32(55), u32(0x00020001), u32(18), u32(55), u32(0x00040001) }),
+  }))
+  Assert.equal(
+    switchRestore.instructions[1].taskKind,
+    "battle-background-resource-load",
+    "opcode 16 stages its bgId member for every transition func"
+  )
+  Assert.deepEqual(switchRestore.instructions[1].values, { 55, 2 }, "the switch preserves its member and effect flags")
+  Assert.equal(
+    switchRestore.instructions[2].taskKind,
+    "battle-presentation-resource-cleanup",
+    "opcode 18 restores instead of loading for every transition func"
+  )
+  Assert.deepEqual(switchRestore.instructions[2].values, { 55, 4 }, "the restore preserves its task arguments")
 
   local ok, err = pcall(compiler().compile, {
     key = "visual-task-invalid-selector",
     stream = table.concat({ u32(16), u32(0), u32(6) }),
   })
-  Assert.isFalse(ok, "out-of-range task-table selector fails closed")
-  Assert.equal(err.context.cursorOffset, 12, "invalid selector is rejected after its full source frame")
+  Assert.isFalse(ok, "out-of-range switch func fails closed")
+  Assert.equal(err.context.cursorOffset, 12, "invalid func is rejected after its full source frame")
+  local restoreOk, restoreErr = pcall(compiler().compile, {
+    key = "visual-task-invalid-restore-selector",
+    stream = table.concat({ u32(18), u32(0), u32(3) }),
+  })
+  Assert.isFalse(restoreOk, "out-of-range restore func fails closed")
+  Assert.equal(restoreErr.context.cursorOffset, 12, "invalid restore func is rejected after its full source frame")
 end
 
 function T.visual_task_background_load_resolves_its_staged_slots()
