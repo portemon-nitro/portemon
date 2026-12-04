@@ -481,7 +481,7 @@ function T.menu_slides_left_with_the_shared_hud_offset()
 end
 
 function T.menu_button_paints_transparent_label_with_badge_left_of_text()
-  local realGraphics = assert(love and love.graphics, "the HUD test runs inside the L\214VE process")
+  local realGraphics = assert(love.graphics, "the HUD test runs inside the L\214VE process")
   local captured = {}
   local stubGraphics = {
     push = function() end,
@@ -773,7 +773,7 @@ end
 -- tones (tmp/menushades.png): the shadow matches the reference dark gray
 -- and one mid-band rect paints in the inner-border green at the split.
 function T.menu_button_uses_dark_shadow_and_mid_face_shading()
-  local realGraphics = assert(love and love.graphics, "the HUD test runs inside the L\214VE process")
+  local realGraphics = assert(love.graphics, "the HUD test runs inside the L\214VE process")
   local capturedPalette = nil
   local rects = {}
   local current = { 1, 1, 1, 1 }

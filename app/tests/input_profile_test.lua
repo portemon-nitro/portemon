@@ -192,6 +192,7 @@ function T.tests.virtual_pad_tokens_bypass_physical_mapping_under_any_layout()
     shortcuts = committed.shortcuts,
     vibration = committed.vibration,
     gamepadLayout = "nds",
+    performanceOverlay = committed.performanceOverlay,
   })
   for _, raw in ipairs({ "a", "b", "x", "y" }) do
     Assert.equal(press(profile, virtual, raw), raw, "the Nintendo override never rewrites synthetic tokens")
@@ -223,6 +224,7 @@ function T.tests.held_press_survives_a_layout_change_without_reinterpretation()
     shortcuts = committed.shortcuts,
     vibration = committed.vibration,
     gamepadLayout = "xbox",
+    performanceOverlay = committed.performanceOverlay,
   })
   Assert.isNil(press(profile, pad, "b"), "the held source stays suppressed across the layout change")
   Assert.equal(profile:normalizeReleased(pad, "b"), "a", "release honors the press-time mapping, not the new one")
@@ -241,6 +243,7 @@ function T.tests.explicit_layout_override_resolves_ambiguous_printed_layouts()
     shortcuts = committed.shortcuts,
     vibration = committed.vibration,
     gamepadLayout = "nds",
+    performanceOverlay = committed.performanceOverlay,
   })
   Assert.equal(press(profile, mysteryPad(21), "b"), "a", "the Nintendo override swaps an ambiguous pad")
   profile:clear()
@@ -251,6 +254,7 @@ function T.tests.explicit_layout_override_resolves_ambiguous_printed_layouts()
     shortcuts = committed.shortcuts,
     vibration = committed.vibration,
     gamepadLayout = "xbox",
+    performanceOverlay = committed.performanceOverlay,
   })
   Assert.equal(press(profile2, nintendoPad(22), "b"), "b", "the Xbox override pins letter positions")
   local ps = playstationPad(23)
