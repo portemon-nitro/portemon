@@ -1728,6 +1728,682 @@ local function copyFragment(picture)
   }
 end
 
+---@param view table<string, unknown> internal semantic snapshot
+---@return number horizontal background scroll in native pixels
+---@return number vertical background scroll in native pixels
+local function bgScrollOf(view)
+  local scroll = view.bgScroll --[[@as table<string, unknown>?]]
+  local scrollX, scrollY = 0, 0
+  if type(scroll) == "table" then
+    scrollX, scrollY = numberOr(scroll.x, 0), numberOr(scroll.y, 0)
+  end
+  -- Scripted SetBgScroll writes land on the main-engine compositor:
+  -- components 0/1 drive the delta registers, 2/3 the position
+  -- register, and the composition consumer adds them to the base.
+  local sceneAnimation = view.sceneAnimation --[[@as table<string, unknown>?]]
+  local main = type(sceneAnimation) == "table" and sceneAnimation.main or nil
+  local compositor = type(main) == "table" and main.compositor or nil
+  if type(compositor) == "table" then
+    scrollX = scrollX + numberOr(compositor.bgScrollDx, 0) + numberOr(compositor.bgScrollX, 0)
+    scrollY = scrollY + numberOr(compositor.bgScrollDy, 0)
+  end
+  return scrollX, scrollY
+end
+-- Content keys name the complete pixel inputs behind one plane or OBJ
+-- fragment as an opaque string: equal keys mean the painter would emit
+-- identical pixels. View scalars serialize by value; staged art uses
+-- its resolution key strings; immutable staged tables held under the
+-- presentation lifetime use their identity. Keyless callbacks stay
+-- volatile and always repaint. Text and window services are borrowed
+-- production collaborators assumed stable for the presentation
+-- lifetime; holder replacement disposes the pass that retains them.
+---@param parts table<integer, string> key segments
+---@return string opaque content key
+local function paintKey(parts)
+  return table.concat(parts, "|")
+end
+
+---@param value unknown scalar paint input under keying
+---@return string stable scalar segment
+local function keyScalar(value)
+  if type(value) == "number" or type(value) == "string" or type(value) == "boolean" then
+    return tostring(value)
+  end
+  return ""
+end
+
+-- Selects the battlefield scene branch behind the main plane: the
+-- visible terrain slides use the unbaked intro scene, the retired BG3
+-- raster covers ordinary battles, and the static scene image is the
+-- fallback. Mirrors the painter's branch so keys and pixels agree.
+---@param view table<string, unknown> internal semantic snapshot
+---@return string scene branch behind the battlefield plane
+local function battlefieldSceneKind(view)
+  local opening = view.openingPresentation --[[@as table<string, unknown>?]]
+  if type(opening) == "table" and type(opening.terrainSlides) == "table" then
+    for _, slide in
+      ipairs(opening.terrainSlides --[[@as table[] ]])
+    do
+      if type(slide) == "table" and slide.visible == true then
+        return "intro"
+      end
+    end
+  end
+  if type(view.backgroundRaster) == "table" then
+    return "raster"
+  end
+  return "image"
+end
+
+-- Describes the visible terrain slides behind the battlefield plane:
+-- side, placement and the staged sprite art identity per slide.
+---@param view table<string, unknown> internal semantic snapshot
+---@return string ordered terrain slide descriptors
+local function terrainSlideDescriptors(view)
+  local opening = view.openingPresentation --[[@as table<string, unknown>?]]
+  local slides = type(opening) == "table" and opening.terrainSlides or nil
+  if type(slides) ~= "table" then
+    return ""
+  end
+  local sprites = view.terrainSprites --[[@as table<string, table<string, unknown>>?]]
+  local parts = {}
+  for _, slide in
+    ipairs(slides --[[@as table[] ]])
+  do
+    if type(slide) == "table" and slide.visible == true then
+      local sprite = type(sprites) == "table" and sprites[
+        slide.role --[[@as string]]
+      ] or nil
+      local drawable = type(sprite) == "table" and sprite.drawable or nil
+      local origin = type(sprite) == "table" and sprite.origin or nil
+      parts[#parts + 1] = keyScalar(slide.role)
+        .. ","
+        .. keyScalar(slide.x)
+        .. ","
+        .. keyScalar(slide.y)
+        .. ","
+        .. tostring(drawable)
+        .. ","
+        .. keyScalar(type(origin) == "table" and origin.x or nil)
+        .. ","
+        .. keyScalar(type(origin) == "table" and origin.y or nil)
+        .. ";"
+    end
+  end
+  return table.concat(parts)
+end
+
+-- Describes the trainer pictures behind the battlefield plane: the
+-- slide cues with their selected source frames, or the static
+-- visibility gates with the trainer class keys.
+---@param view table<string, unknown> internal semantic snapshot
+---@return string ordered trainer picture descriptors
+local function trainerDescriptors(view)
+  local opening = view.openingPresentation --[[@as table<string, unknown>?]]
+  if type(opening) ~= "table" then
+    return ""
+  end
+  local parts = {}
+  local slides = opening.trainerSlides
+  if type(slides) == "table" then
+    for _, slide in
+      ipairs(slides --[[@as table[] ]])
+    do
+      if type(slide) == "table" and slide.visible == true then
+        parts[#parts + 1] = keyScalar(slide.role)
+          .. ","
+          .. keyScalar(slide.selector)
+          .. ","
+          .. keyScalar(slide.x)
+          .. ","
+          .. keyScalar(slide.y)
+          .. ","
+          .. keyScalar(slide.frame)
+          .. ","
+          .. keyScalar(slide.phase)
+          .. ","
+          .. keyScalar(slide.paletteDrawableKey)
+          .. ","
+          .. keyScalar(slide.drawableKey)
+          .. ";"
+      end
+    end
+    return table.concat(parts)
+  end
+  parts[#parts + 1] = "player:" .. keyScalar(opening.playerTrainerVisible) .. ";"
+  parts[#parts + 1] = "foe:" .. keyScalar(opening.foeTrainerVisible) .. ";"
+  local player = view.playerTrainer --[[@as table<string, unknown>?]]
+  parts[#parts + 1] = "back:" .. keyScalar(type(player) == "table" and player.classKey or nil) .. ";"
+  local trainers = view.foeTrainers --[[@as table<integer, table<string, unknown>>?]]
+  if type(trainers) == "table" then
+    for _, trainer in ipairs(trainers) do
+      parts[#parts + 1] = "front:" .. keyScalar(type(trainer) == "table" and trainer.classKey or nil) .. ";"
+    end
+  end
+  return table.concat(parts)
+end
+
+-- Names the complete battlefield plane inputs: the resolved scene
+-- branch with its scrolled origin plus the terrain and trainer
+-- descriptors. The scroll applies everywhere except the unscrolled
+-- intro scene, exactly like the painter.
+---@param view table<string, unknown> internal semantic snapshot
+---@param resources table<string, unknown> borrowed application collaborators
+---@return string opaque battlefield content key
+local function battlefieldContentKey(view, resources)
+  local kind = battlefieldSceneKind(view)
+  local scenePart = ""
+  if kind == "intro" then
+    scenePart = "intro:" .. tostring(view.introScene)
+  elseif kind == "raster" then
+    local raster = view.backgroundRaster --[[@as table<string, unknown>]]
+    scenePart = "raster:" .. tostring(raster) .. ":" .. keyScalar(raster.width) .. "x" .. keyScalar(raster.height)
+  else
+    scenePart = "image:" .. keyScalar(resources.sceneImageKey)
+  end
+  local scrollX, scrollY = 0, 0
+  if kind ~= "intro" then
+    scrollX, scrollY = bgScrollOf(view)
+  end
+  return paintKey({
+    "bg3",
+    scenePart,
+    keyScalar(scrollX) .. "," .. keyScalar(scrollY),
+    terrainSlideDescriptors(view),
+    trainerDescriptors(view),
+  })
+end
+
+-- Serializes one staged text palette behind narration and HUD keys.
+---@param palettes table<string, unknown>? staged text palettes behind the view
+---@param role string palette role behind the key
+---@return string palette color descriptors
+local function paletteSignature(palettes, role)
+  local entry = type(palettes) == "table" and palettes[role] or nil
+  local colors = type(entry) == "table" and entry.colors or nil
+  if type(colors) ~= "table" then
+    return ""
+  end
+  local parts = {}
+  for index = 1, #colors do
+    local color = colors[index]
+    if type(color) == "table" then
+      parts[#parts + 1] = keyScalar(color.r) .. "," .. keyScalar(color.g) .. "," .. keyScalar(color.b) .. ";"
+    end
+  end
+  return table.concat(parts)
+end
+
+-- Names the complete narration window inputs: the message with its
+-- scroll, the level-up rows, the frame key and the narration palette.
+---@param view table<string, unknown> internal semantic snapshot
+---@param resources table<string, unknown> borrowed application collaborators
+---@return string opaque narration content key
+local function narrationContentKey(view, resources)
+  local stats = view.levelUpStats --[[@as table<string, unknown>?]]
+  local rows = ""
+  if type(stats) == "table" and type(stats.rows) == "table" then
+    local parts = {}
+    for _, row in
+      ipairs(stats.rows --[[@as table[] ]])
+    do
+      if type(row) == "table" then
+        parts[#parts + 1] = keyScalar(row.label) .. "=" .. keyScalar(row.value) .. ";"
+      end
+    end
+    rows = table.concat(parts)
+  end
+  return paintKey({
+    "window",
+    keyScalar(type(view.message) == "string" and view.message or ""),
+    keyScalar(view.messageScrollY),
+    rows,
+    keyScalar(resources.frameKey),
+    paletteSignature(view.textPalettes --[[@as table<string, unknown>?]], "narration"),
+  })
+end
+
+-- Describes one ball actor behind the thrown-ball fragment.
+---@param ball table<string, unknown>? ball throw cue under keying
+---@return string ball actor descriptors, empty while absent
+local function ballDescriptor(ball)
+  if type(ball) ~= "table" then
+    return ""
+  end
+  local flash = ball.paletteFlashColor --[[@as table<string, unknown>?]]
+  return keyScalar(ball.selector)
+    .. ","
+    .. keyScalar(ball.x)
+    .. ","
+    .. keyScalar(ball.y)
+    .. ","
+    .. keyScalar(ball.drawableKey)
+    .. ","
+    .. keyScalar(ball.paletteDrawableKey)
+    .. ","
+    .. keyScalar(ball.rotation)
+    .. ","
+    .. keyScalar(ball.visible)
+    .. ","
+    .. keyScalar(ball.fadeAlpha)
+    .. ","
+    .. keyScalar(ball.paletteFlash)
+    .. ","
+    .. keyScalar(type(flash) == "table" and flash.r or nil)
+    .. ","
+    .. keyScalar(type(flash) == "table" and flash.g or nil)
+    .. ","
+    .. keyScalar(type(flash) == "table" and flash.b or nil)
+    .. ";"
+end
+
+-- Names the complete thrown-ball OBJ inputs: the old, current and
+-- recall actors in submission order. Absent actors contribute nothing.
+---@param view table<string, unknown> internal semantic snapshot
+---@return string opaque ball content key
+local function ballContentKey(view)
+  local opening = view.openingPresentation --[[@as table<string, unknown>?]]
+  if type(opening) ~= "table" then
+    return paintKey({ "ball", "" })
+  end
+  local recalls = {}
+  local recallBalls = opening.recallBalls --[[@as table<string, table<string, unknown>>?]]
+  if type(recallBalls) == "table" then
+    local combatants = {}
+    for combatant in pairs(recallBalls) do
+      combatants[#combatants + 1] = combatant
+    end
+    table.sort(combatants)
+    for _, combatant in ipairs(combatants) do
+      recalls[#recalls + 1] = keyScalar(combatant) .. ":" .. ballDescriptor(recallBalls[combatant])
+    end
+  end
+  return paintKey({
+    "ball",
+    ballDescriptor(opening.ballThrowOld),
+    ballDescriptor(opening.ballThrow),
+    table.concat(recalls),
+  })
+end
+
+-- Names the silhouette coverage inputs behind a panel run: the
+-- silhouette target with the matched picture geometry.
+---@param view table<string, unknown> internal semantic snapshot
+---@param submissions table<integer, table<string, unknown>> collected picture submissions
+---@return string? opaque silhouette key, nil without a silhouette target
+local function silhouetteContentKey(view, submissions)
+  local sceneAnimation = view.sceneAnimation --[[@as table<string, unknown>?]]
+  local silhouette = type(sceneAnimation) == "table" and sceneAnimation.objWindowSilhouette or nil
+  if type(silhouette) ~= "table" then
+    return nil
+  end
+  if type(silhouette.combatant) ~= "number" or type(silhouette.activation) ~= "number" then
+    return nil
+  end
+  for _, submission in ipairs(submissions) do
+    if
+      submission.combatant == silhouette.combatant
+      and submission.activation == silhouette.activation
+      and submission.kind ~= "shadow"
+    then
+      if submission.image == nil then
+        return nil
+      end
+      return paintKey({
+        "silhouette",
+        keyScalar(silhouette.combatant),
+        keyScalar(silhouette.activation),
+        tostring(submission.image),
+        keyScalar(submission.centerX),
+        keyScalar(submission.centerY),
+        keyScalar(submission.width),
+        keyScalar(submission.height),
+        keyScalar(submission.frameX),
+        keyScalar(submission.frameY),
+        keyScalar(submission.frameW),
+        keyScalar(submission.frameH),
+        keyScalar(submission.flipH),
+      })
+    end
+  end
+  return nil
+end
+
+-- Serializes the HUD-relevant facts behind one displayed battler.
+---@param battler table<string, unknown>? displayed battler facts under keying
+---@return string battler HUD descriptors
+local function battlerHudSignature(battler)
+  if type(battler) ~= "table" then
+    return ""
+  end
+  return keyScalar(battler.combatant)
+    .. ","
+    .. keyScalar(battler.side)
+    .. ","
+    .. keyScalar(battler.position)
+    .. ","
+    .. keyScalar(battler.hp)
+    .. ","
+    .. keyScalar(battler.maxHp)
+    .. ","
+    .. keyScalar(battler.level)
+    .. ","
+    .. keyScalar(battler.name)
+    .. ","
+    .. keyScalar(battler.condition)
+    .. ","
+    .. keyScalar(battler.gender)
+    .. ","
+    .. keyScalar(battler.caught)
+    .. ","
+    .. keyScalar(battler.expInto)
+    .. ","
+    .. keyScalar(battler.expSpan)
+    .. ","
+    .. keyScalar(battler.healthBoxMode)
+    .. ","
+    .. keyScalar(battler.visible)
+    .. ","
+    .. keyScalar(battler.hudVisible)
+    .. ","
+    .. keyScalar(battler.hudOffsetX)
+    .. ","
+    .. keyScalar(battler.hudOffsetY)
+    .. ";"
+end
+
+-- Serializes the source gauge patch tiles behind one health or
+-- experience span: staged patch selections with their fill levels.
+---@param patches table<string, unknown>? task patch tiles behind the key
+---@return string patch tile descriptors
+local function gaugePatchSignature(patches)
+  if type(patches) ~= "table" then
+    return ""
+  end
+  local parts = {}
+  for _, span in ipairs({ patches.health, patches.experience }) do
+    if type(span) == "table" then
+      for _, tile in
+        ipairs(span --[[@as table[] ]])
+      do
+        if type(tile) == "table" then
+          parts[#parts + 1] = keyScalar(tile.tile)
+            .. ","
+            .. keyScalar(tile.sourceTile)
+            .. ","
+            .. keyScalar(tile.fill)
+            .. ";"
+        end
+      end
+    end
+    parts[#parts + 1] = "|"
+  end
+  return table.concat(parts)
+end
+
+-- Names the complete HUD OBJ inputs: the singles/doubles selection,
+-- every live battler's printed facts, the slot anchors, the staged
+-- section identities, the patch selections and the HUD palette.
+---@param view table<string, unknown> internal semantic snapshot
+---@param players table<integer, table<string, unknown>> live player-side battlers
+---@param enemies table<integer, table<string, unknown>> live enemy-side battlers
+---@param doublesHud table<string, unknown>? staged doubles sections behind the view
+---@return string opaque HUD content key
+local function hudFragmentKey(view, players, enemies, doublesHud)
+  local parts = { "hud", doublesFormat(view, players, enemies) and "double" or "single" }
+  for _, battler in ipairs(players) do
+    parts[#parts + 1] = battlerHudSignature(battler)
+  end
+  parts[#parts + 1] = "#"
+  for _, battler in ipairs(enemies) do
+    parts[#parts + 1] = battlerHudSignature(battler)
+  end
+  parts[#parts + 1] = "#"
+  local slots = view.slotGeometry --[[@as table<integer, table<string, unknown>>?]]
+  if type(slots) == "table" then
+    for _, row in ipairs(slots) do
+      if type(row) == "table" then
+        parts[#parts + 1] = keyScalar(row.sideType)
+          .. ","
+          .. keyScalar(row.hudX)
+          .. ","
+          .. keyScalar(row.hudY)
+          .. ","
+          .. keyScalar(row.hudPriority)
+          .. ","
+          .. keyScalar(row.hudBgPriority)
+          .. ";"
+      end
+    end
+  end
+  parts[#parts + 1] = "#"
+  local sections = view.hudSections --[[@as table<string, unknown>?]]
+  parts[#parts + 1] = tostring(type(sections) == "table" and sections.player or nil)
+  parts[#parts + 1] = tostring(type(sections) == "table" and sections.enemy or nil)
+  parts[#parts + 1] = tostring(doublesHud)
+  parts[#parts + 1] = tostring(view.hudPatchSpans)
+  local patches = view.gaugePatchTiles --[[@as table<string, unknown>?]]
+  if type(patches) == "table" then
+    local sides = {}
+    for side in pairs(patches) do
+      sides[#sides + 1] = side
+    end
+    table.sort(sides)
+    for _, side in ipairs(sides) do
+      parts[#parts + 1] = keyScalar(side) .. ":" .. gaugePatchSignature(patches[side])
+    end
+  end
+  parts[#parts + 1] = paletteSignature(view.textPalettes --[[@as table<string, unknown>?]], "hud")
+  parts[#parts + 1] = keyScalar(view.battleKind)
+  return paintKey(parts)
+end
+
+-- Serializes one staged gauge family behind the ball-state rows: the
+-- per-state source cells with their object placements.
+---@param family table<string, unknown>? staged gauge family under keying
+---@return string gauge family descriptors
+local function gaugeFamilySignature(family)
+  if type(family) ~= "table" then
+    return ""
+  end
+  local animations = family.animations --[[@as table[]?]]
+  local cells = family.cells --[[@as table[]?]]
+  if type(animations) ~= "table" or type(cells) ~= "table" then
+    return ""
+  end
+  local parts = {}
+  for index = 1, #animations do
+    local animation = animations[index]
+    local frames = type(animation) == "table" and animation.frames or nil
+    local first = type(frames) == "table" and frames[1] or nil
+    local cellIndex = type(first) == "table" and first.cell or nil
+    parts[#parts + 1] = keyScalar(cellIndex) .. ":"
+    local cell = type(cellIndex) == "number" and cells[cellIndex + 1] or nil
+    if type(cell) == "table" and type(cell.objs) == "table" then
+      for _, object in
+        ipairs(cell.objs --[[@as table[] ]])
+      do
+        if type(object) == "table" then
+          parts[#parts + 1] = keyScalar(object.tile)
+            .. ","
+            .. keyScalar(object.x)
+            .. ","
+            .. keyScalar(object.y)
+            .. ","
+            .. keyScalar(object.width)
+            .. ","
+            .. keyScalar(object.height)
+            .. ";"
+        end
+      end
+    end
+    parts[#parts + 1] = "|"
+  end
+  return table.concat(parts)
+end
+
+-- Names the complete gauge OBJ inputs: the row visibility, the staged
+-- family cells, the committed ball states and the resolved art
+-- presence. The arts resolve once here and ride the painter, so keys
+-- and pixels share one resolution.
+---@param view table<string, unknown> internal semantic snapshot
+---@param arts table<string, unknown> pre-resolved gauge strip art per side
+---@return string opaque gauge content key
+local function gaugeContentKey(view, arts)
+  local opening = view.openingPresentation --[[@as table<string, unknown>?]]
+  local families = view.gaugeFamilies --[[@as table<string, unknown>?]]
+  local ownBalls = {}
+  if type(view.ownBalls) == "table" then
+    for index = 1, 6 do
+      ownBalls[#ownBalls + 1] = keyScalar(view.ownBalls[index])
+    end
+  end
+  local foeBalls = {}
+  if type(view.foeBalls) == "table" then
+    for index = 1, 6 do
+      foeBalls[#foeBalls + 1] = keyScalar(view.foeBalls[index])
+    end
+  end
+  return paintKey({
+    "gauges",
+    keyScalar(opening == nil or opening.playerGaugeVisible == true),
+    keyScalar(opening ~= nil and opening.enemyGaugeVisible == true),
+    keyScalar(view.battleKind),
+    gaugeFamilySignature(type(families) == "table" and families.player or nil),
+    gaugeFamilySignature(type(families) == "table" and families.enemy or nil),
+    table.concat(ownBalls, ","),
+    table.concat(foeBalls, ","),
+    tostring(arts.playerArt),
+    tostring(arts.enemyArt),
+  })
+end
+
+-- Names the stripe transition plane behind a panel run: the
+-- rasterized tilemap identity with its scroll.
+---@param stripe table<string, unknown>? stripe snapshot under drawing
+---@return string? opaque stripe key, nil while no stripe paints
+local function stripeContentKey(stripe)
+  if type(stripe) ~= "table" or stripe.raster == nil then
+    return nil
+  end
+  local raster = stripe.raster --[[@as table<string, unknown>]]
+  return paintKey({
+    "stripe",
+    tostring(raster),
+    keyScalar(raster.width),
+    keyScalar(raster.height),
+    keyScalar(stripe.scrollX),
+    keyScalar(stripe.scrollY),
+  })
+end
+
+-- Describes the menu slide regions behind wrapped sub-engine planes:
+-- the outside clips with the per-plane scroll offsets.
+---@param menuWindows table<string, unknown>? native slide regions
+---@return string slide window descriptors, empty while static
+local function slideWindowSignature(menuWindows)
+  if type(menuWindows) ~= "table" then
+    return ""
+  end
+  local parts = {}
+  for _, name in ipairs({ "outsideTop", "outsideBottom" }) do
+    local region = menuWindows[name] --[[@as table<string, unknown>?]]
+    if type(region) == "table" then
+      parts[#parts + 1] = keyScalar(region.x)
+        .. ","
+        .. keyScalar(region.y)
+        .. ","
+        .. keyScalar(region.width)
+        .. ","
+        .. keyScalar(region.height)
+        .. ";"
+    else
+      parts[#parts + 1] = ";"
+    end
+  end
+  local scroll = menuWindows.scroll --[[@as table<string, unknown>?]]
+  local planes = {}
+  if type(scroll) == "table" then
+    for plane in pairs(scroll) do
+      planes[#planes + 1] = plane
+    end
+    table.sort(planes)
+    for _, plane in ipairs(planes) do
+      local offset = scroll[plane] --[[@as table<string, unknown>?]]
+      parts[#parts + 1] = keyScalar(plane)
+        .. ":"
+        .. keyScalar(type(offset) == "table" and offset.x or nil)
+        .. ","
+        .. keyScalar(type(offset) == "table" and offset.topY or nil)
+        .. ","
+        .. keyScalar(type(offset) == "table" and offset.bottomY or nil)
+        .. ";"
+    end
+  end
+  return table.concat(parts)
+end
+
+-- Names one interaction menu plane behind the sub engine: the layout
+-- and mode, the armed selection, the layer screens with their button
+-- states, and the slide offsets when the role scrolls.
+---@param layout string active menu layout
+---@param view table<string, unknown> semantic snapshot behind the content
+---@param role string sub-engine role behind the plane
+---@param entries table<integer, table<string, unknown>> grouped layer entries behind the role
+---@param slide string slide descriptors, empty while the role stays static
+---@return string opaque menu plane key
+local function menuPlaneContentKey(layout, view, role, entries, slide)
+  local parts = { "menu", layout, keyScalar(view.mode), role, slide }
+  local armed = view.armed --[[@as table<string, unknown>?]]
+  parts[#parts + 1] = keyScalar(type(armed) == "table" and armed.scope or nil)
+  parts[#parts + 1] = keyScalar(type(armed) == "table" and armed.id or nil)
+  parts[#parts + 1] = keyScalar(view.touchFeedback)
+  parts[#parts + 1] = keyScalar(view.menuPulse)
+  local moves = {}
+  if type(view.moves) == "table" then
+    for _, move in
+      ipairs(view.moves --[[@as table[] ]])
+    do
+      if type(move) == "table" then
+        moves[#moves + 1] = keyScalar(move.slot) .. ":" .. keyScalar(move.name) .. ":" .. keyScalar(move.moveType)
+      end
+    end
+  end
+  parts[#parts + 1] = table.concat(moves, ";")
+  for _, entry in ipairs(entries) do
+    local layer = entry.layer --[[@as table<string, unknown>?]]
+    parts[#parts + 1] = keyScalar(entry.index)
+      .. ","
+      .. keyScalar(type(layer) == "table" and layer.plane or nil)
+      .. ","
+      .. keyScalar(type(layer) == "table" and layer.priority or nil)
+      .. ","
+      .. keyScalar(type(layer) == "table" and layer.pulse or nil)
+    local buttons = type(layer) == "table" and layer.moveButtons or nil
+    if type(buttons) == "table" then
+      for slotIndex, button in
+        ipairs(buttons --[[@as table[] ]])
+      do
+        parts[#parts + 1] = ":"
+          .. keyScalar(slotIndex)
+          .. ","
+          .. keyScalar(type(button) == "table" and button.x or nil)
+          .. ","
+          .. keyScalar(type(button) == "table" and button.y or nil)
+      end
+    end
+    local feedback = type(layer) == "table" and layer.feedback or nil
+    if type(feedback) == "table" and type(armed) == "table" and type(armed.id) == "string" then
+      local control = feedback[armed.id] --[[@as table<string, unknown>?]]
+      local pressed = type(control) == "table" and control.pressed or nil
+      if type(pressed) == "table" then
+        parts[#parts + 1] = ":" .. keyScalar(armed.id) .. "," .. keyScalar(pressed.x) .. "," .. keyScalar(pressed.y)
+      end
+    end
+    parts[#parts + 1] = ";"
+  end
+  return paintKey(parts)
+end
 -- Presents one main-engine frame through the screen compositor.
 ---@param resources table<string, unknown> borrowed application collaborators
 ---@param view table<string, unknown> internal semantic snapshot under drawing
@@ -1768,6 +2444,10 @@ local function presentMainFrame(resources, view, layout, planes, objects)
   end
   local silhouette = silhouetteFragment(view, submissions)
   if silhouette ~= nil then
+    local silhouetteKey = silhouetteContentKey(view, submissions)
+    if silhouetteKey ~= nil then
+      silhouette.contentKey = silhouetteKey
+    end
     frameObjects[#frameObjects + 1] = silhouette
   end
   local framePlanes = planes
@@ -1845,7 +2525,7 @@ end
 -- Presents one sub-engine frame through the screen compositor.
 ---@param resources table<string, unknown> borrowed application collaborators
 ---@param view table<string, unknown> semantic snapshot behind the content
----@param planeDraws table<string, (fun(graphics: table<string, unknown>))?> content per sub-engine role
+---@param planeDraws table<string, { draw: fun(graphics: table<string, unknown>), contentKey: string? }> content per sub-engine role
 ---@param opts table<string, unknown>? presentation options
 local function presentSubFrame(resources, view, planeDraws, opts)
   local graphics = assert(resources.graphics, "the battle render borrows its host graphics")
@@ -1862,8 +2542,10 @@ local function presentSubFrame(resources, view, planeDraws, opts)
   end
   local planes = {}
   for _, role in ipairs({ "menu", "window", "transition", "battlefield" }) do
-    local draw = planeDraws[role]
-    if draw ~= nil then
+    local record = planeDraws[role]
+    if record ~= nil then
+      assert(type(record) == "table", "sub-engine planes carry their content records")
+      local draw = assert(record.draw, "sub-engine plane records carry their paint")
       if slideWindows ~= nil and (role == "menu" or role == "window") then
         local plane = role == "menu" and 0 or 1
         local content = draw
@@ -1872,7 +2554,13 @@ local function presentSubFrame(resources, view, planeDraws, opts)
         end
         draw = drawSlideContent
       end
-      planes[role] = { draw = draw }
+      -- Slide-wrapped content keeps only keys that already name the
+      -- slide offsets; producers never pass an unadjusted key through.
+      if record.contentKey ~= nil then
+        planes[role] = { draw = draw, contentKey = record.contentKey }
+      else
+        planes[role] = { draw = draw }
+      end
     end
   end
   if slideWindows ~= nil then
@@ -2427,28 +3115,6 @@ local function drawDoublesDetail(graphics, text, assets, sections, view, players
   end
 end
 
----@param view table<string, unknown> internal semantic snapshot
----@return number horizontal background scroll in native pixels
----@return number vertical background scroll in native pixels
-local function bgScrollOf(view)
-  local scroll = view.bgScroll --[[@as table<string, unknown>?]]
-  local scrollX, scrollY = 0, 0
-  if type(scroll) == "table" then
-    scrollX, scrollY = numberOr(scroll.x, 0), numberOr(scroll.y, 0)
-  end
-  -- Scripted SetBgScroll writes land on the main-engine compositor:
-  -- components 0/1 drive the delta registers, 2/3 the position
-  -- register, and the composition consumer adds them to the base.
-  local sceneAnimation = view.sceneAnimation --[[@as table<string, unknown>?]]
-  local main = type(sceneAnimation) == "table" and sceneAnimation.main or nil
-  local compositor = type(main) == "table" and main.compositor or nil
-  if type(compositor) == "table" then
-    scrollX = scrollX + numberOr(compositor.bgScrollDx, 0) + numberOr(compositor.bgScrollX, 0)
-    scrollY = scrollY + numberOr(compositor.bgScrollDy, 0)
-  end
-  return scrollX, scrollY
-end
-
 -- Resolves the battlefield scene layer: the snapshot's raster background
 -- when the asset holder renders one, else the selected scene image. A
 -- reported background failure draws no substitute scene.
@@ -2459,21 +3125,10 @@ end
 local function sceneLayer(resources, assets, view)
   local scene = nil
   local backgroundFailure = nil
-  local opening = view.openingPresentation --[[@as table<string, unknown>?]]
-  local terrainSlides = type(opening) == "table" and opening.terrainSlides or nil
-  local terrainVisible = false
-  if type(terrainSlides) == "table" then
-    for _, slide in ipairs(terrainSlides) do
-      if type(slide) == "table" and slide.visible == true then
-        terrainVisible = true
-        break
-      end
-    end
-  end
   -- The nickname specimen scene plays over the restored BG3: the staged
   -- background raster stays visible through the hold and restored fade
   -- (native ReinitMainBgLayers reloads the same battle background).
-  if terrainVisible then
+  if battlefieldSceneKind(view) == "intro" then
     scene = view.introScene --[[@as table<string, unknown>?]]
     assert(scene ~= nil, "visible terrain slides use the unbaked intro scene")
   elseif type(view.backgroundRaster) == "table" and type(assets.background) == "function" then
@@ -2994,7 +3649,14 @@ local function drawDetail(resources, view)
   graphics.setColor(1, 1, 1, 1)
   -- Detail composes one main-engine typed frame: the scene plane,
   -- thrown ball and HUD/narration enter their semantic roles while
-  -- pictures and particles ride the shared 3D target once.
+  -- pictures and particles ride the shared 3D target once. Retained
+  -- stages reuse the frame keys below while unknown content repaints.
+  local players, enemies = BattleViewRoster.liveSides(view)
+  local singles = not doublesFormat(view, players, enemies)
+  local battlefieldKey = battlefieldContentKey(view, resources)
+  local windowKey = narrationContentKey(view, resources)
+  local ballKey = ballContentKey(view)
+  local hudKey = hudFragmentKey(view, players, enemies, doublesHud)
   local function drawDetailBattlefield()
     drawSourceMainScene(resources, view)
   end
@@ -3005,9 +3667,11 @@ local function drawDetail(resources, view)
   local planes = {
     battlefield = {
       draw = drawDetailBattlefield,
+      contentKey = battlefieldKey,
     },
     window = {
       draw = drawDetailWindow,
+      contentKey = windowKey,
     },
   }
   local stripe = view.sceneAnimation ~= nil and view.sceneAnimation.stripe or nil
@@ -3016,14 +3680,17 @@ local function drawDetail(resources, view)
     local function drawStripeTransition()
       drawStripes(graphics, assets, stripeSnapshot)
     end
-    planes.transition = { draw = drawStripeTransition }
+    local stripeKey = stripeContentKey(stripeSnapshot)
+    if stripeKey ~= nil then
+      planes.transition = { draw = drawStripeTransition, contentKey = stripeKey }
+    else
+      planes.transition = { draw = drawStripeTransition }
+    end
   end
   local function drawDetailBall()
     drawThrownBall(graphics, assets, view)
   end
   local function drawDetailObjects()
-    local players, enemies = BattleViewRoster.liveSides(view)
-    local singles = not doublesFormat(view, players, enemies)
     if singles then
       drawSinglesDetail(graphics, text, assets, view, players, enemies)
     else
@@ -3054,12 +3721,14 @@ local function drawDetail(resources, view)
       submissionOrder = 1,
       oamMode = ballMode,
       draw = drawDetailBall,
+      contentKey = ballKey,
     },
     {
       objPriority = view.levelUpStats ~= nil and 1 or 0,
       submissionOrder = 2,
       oamMode = "normal",
       draw = drawDetailObjects,
+      contentKey = hudKey,
     },
   }
   restoreColor(graphics, r, g, b, a)
@@ -3348,16 +4017,14 @@ local function drawGaugeCell(graphics, image, family, slotX, slotY, status)
   end
 end
 
--- Draws the party rows from the committed six-ball statuses: the own
--- party behind the player row, the foe party behind the trainer-battle
--- enemy row. Absent balls keep the absent cell, so no unrevealed foe
--- species ever shows. A missing strip draws nothing, never a substitute.
----@param resources table<string, unknown> borrowed application collaborators
+-- Resolves the gauge strip art behind both rows once: the player row
+-- paints while its opening gate stays open, the foe row only in
+-- trainer battles with its own gate open. Keys and painters share
+-- this single resolution.
+---@param assets table<string, unknown> injected asset holder
 ---@param view table<string, unknown> internal semantic snapshot
-local function drawGauges(resources, view)
-  local graphics = assert(resources.graphics, "the battle render borrows its host graphics")
-  local assets = assert(resources.assets, "the battle render borrows its asset holder")
-  local families = assert(view.gaugeFamilies, "the battle view carries source gauge families")
+---@return table<string, unknown> resolved strip art per side, nil while a row stays hidden
+local function gaugeArtsFor(assets, view)
   local opening = view.openingPresentation --[[@as table<string, unknown>?]]
   if opening ~= nil then
     assert(type(opening) == "table", "opening presentation visibility arrives as a record")
@@ -3366,12 +4033,30 @@ local function drawGauges(resources, view)
     assert(type(opening.playerTrainerVisible) == "boolean", "opening visibility names the player trainer sprite")
     assert(type(opening.foeTrainerVisible) == "boolean", "opening visibility names the foe trainer sprite")
   end
+  local playerGaugeVisible = opening == nil or opening.playerGaugeVisible == true
+  local playerArt = playerGaugeVisible and assets:drawable("gauges:player") or nil
+  local enemyArt = nil
+  if view.battleKind ~= "wild" and (opening == nil or opening.enemyGaugeVisible == true) then
+    enemyArt = assets:drawable("gauges:enemy")
+  end
+  return { playerArt = playerArt, enemyArt = enemyArt }
+end
+
+-- Paints the party rows from the committed six-ball statuses through
+-- pre-resolved strip art: the own party behind the player row, the
+-- foe party behind the trainer-battle enemy row. Absent balls keep
+-- the absent cell, so no unrevealed foe species ever shows. A missing
+-- strip draws nothing, never a substitute.
+---@param graphics table<string, unknown> injected host graphics
+---@param playerArt table<string, unknown>? staged player gauge strip, nil while hidden
+---@param enemyArt table<string, unknown>? staged enemy gauge strip, nil while hidden
+---@param view table<string, unknown> internal semantic snapshot
+local function paintGauges(graphics, playerArt, enemyArt, view)
+  local families = assert(view.gaugeFamilies, "the battle view carries source gauge families")
   local ownBalls = {} ---@type table<integer, integer>
   if type(view.ownBalls) == "table" then
     ownBalls = view.ownBalls --[[@as table<integer, integer>]]
   end
-  local playerGaugeVisible = opening == nil or opening.playerGaugeVisible == true
-  local playerArt = playerGaugeVisible and assets:drawable("gauges:player") or nil
   if playerArt ~= nil then
     local playerFamily = assert(families.player, "the battle view carries the player gauge family")
     for index = 0, 5 do
@@ -3391,50 +4076,48 @@ local function drawGauges(resources, view)
   end
   -- BattleInput_EnableBallGauge shows the opponent row only in trainer
   -- battles; a wild encounter draws the player row alone.
-  if view.battleKind == "wild" then
+  if enemyArt == nil then
     return
   end
-  if opening ~= nil and opening.enemyGaugeVisible ~= true then
-    return
-  end
-  local enemyArt = assets:drawable("gauges:enemy")
   local enemyFamily = assert(families.enemy, "the battle view carries the opponent gauge family")
-  if enemyArt ~= nil then
-    local foeBalls = {} ---@type table<integer, integer>
-    if type(view.foeBalls) == "table" then
-      foeBalls = view.foeBalls --[[@as table<integer, integer>]]
+  local foeBalls = {} ---@type table<integer, integer>
+  if type(view.foeBalls) == "table" then
+    foeBalls = view.foeBalls --[[@as table<integer, integer>]]
+  end
+  -- A trainer always fields a lead: an all-absent delivery carries no
+  -- committed statuses (an older or synthetic view), so show the lead
+  -- exactly like the pre-status foe count did instead of an empty row.
+  local missingLead = true
+  for check = 1, 6 do
+    local present = foeBalls[check]
+    if type(present) == "number" and present % 1 == 0 and present >= 1 and present <= 3 then
+      missingLead = false
+      break
     end
-    -- A trainer always fields a lead: an all-absent delivery carries no
-    -- committed statuses (an older or synthetic view), so show the lead
-    -- exactly like the pre-status foe count did instead of an empty row.
-    local missingLead = true
-    for check = 1, 6 do
-      local present = foeBalls[check]
-      if type(present) == "number" and present % 1 == 0 and present >= 1 and present <= 3 then
-        missingLead = false
-        break
-      end
+  end
+  if missingLead then
+    foeBalls = { 1, 0, 0, 0, 0, 0 }
+  end
+  for index = 0, 5 do
+    local status = foeBalls[index + 1]
+    if type(status) ~= "number" or status % 1 ~= 0 or status < 0 or status > 3 then
+      status = 0
     end
-    if missingLead then
-      foeBalls = { 1, 0, 0, 0, 0, 0 }
-    end
-    for index = 0, 5 do
-      local status = foeBalls[index + 1]
-      if type(status) ~= "number" or status % 1 ~= 0 or status < 0 or status > 3 then
-        status = 0
-      end
-      drawGaugeCell(
-        graphics,
-        enemyArt --[[@as table<string, unknown>]],
-        enemyFamily,
-        GAUGE_ENEMY_RIGHT - GAUGE_ENEMY_PITCH * index,
-        GAUGE_ENEMY_Y,
-        status --[[@as integer]]
-      )
-    end
+    drawGaugeCell(
+      graphics,
+      enemyArt --[[@as table<string, unknown>]],
+      enemyFamily,
+      GAUGE_ENEMY_RIGHT - GAUGE_ENEMY_PITCH * index,
+      GAUGE_ENEMY_Y,
+      status --[[@as integer]]
+    )
   end
 end
 
+-- Draws the party rows from the committed six-ball statuses: the own
+-- party behind the player row, the foe party behind the trainer-battle
+-- enemy row. Absent balls keep the absent cell, so no unrevealed foe
+-- species ever shows. A missing strip draws nothing, never a substitute.
 -- Battle child modal geometry inside one 256x192 interaction surface.
 -- The paired pointer mapper publishes hit regions from these same
 -- numbers, so a painted row and its tap target always agree.
@@ -4811,12 +5494,20 @@ local function drawInteraction(resources, view, content, placement)
   end
   local planeDraws = {}
   for role, entries in pairs(grouped) do
+    local roleEntries = entries
+    -- Slide-wrapped roles carry their offsets in the key; static roles
+    -- never pass an adjusted key through.
+    local slide = ""
+    if menuWindows ~= nil and (role == "menu" or role == "window") then
+      slide = slideWindowSignature(menuWindows)
+    end
+    local planeKey = menuPlaneContentKey(layout, menuView, role, roleEntries, slide)
     local function drawInteractionPlane(planeGraphics)
-      for _, entry in ipairs(entries) do
+      for _, entry in ipairs(roleEntries) do
         BattleMenuPresenter.drawPlane(planeGraphics, assets, layout, menuView, entry)
       end
     end
-    planeDraws[role] = drawInteractionPlane
+    planeDraws[role] = { draw = drawInteractionPlane, contentKey = planeKey }
   end
   local objects = {}
   if inputMode then
@@ -4858,14 +5549,18 @@ local function drawInteraction(resources, view, content, placement)
     end
     objects[#objects + 1] = { objPriority = 0, submissionOrder = 1, oamMode = "normal", draw = overlay }
   end
+  -- The gauges share one art resolution between their key and
+  -- their painter, so retained stages never outlive their strips.
+  local gaugeArts = gaugeArtsFor(assets, view)
   local function drawInteractionGauges()
-    drawGauges(resources, view)
+    paintGauges(graphics, gaugeArts.playerArt, gaugeArts.enemyArt, view)
   end
   objects[#objects + 1] = {
     objPriority = 0,
     submissionOrder = 2,
     oamMode = "normal",
     draw = drawInteractionGauges,
+    contentKey = gaugeContentKey(view, gaugeArts),
   }
   presentSubFrame(
     resources,
@@ -4910,10 +5605,13 @@ local function drawCompactScene(resources, view, content, compactUI)
   local planes = {
     battlefield = {
       draw = drawCompactBattlefield,
+      contentKey = battlefieldContentKey(view, resources),
     },
   }
   if type(ui.window) == "function" then
     local windowDraw = ui.window --[[@as fun()]]
+    -- External compact window callbacks stay volatile: the renderer
+    -- cannot name their paint inputs.
     planes.window = { draw = windowDraw }
   end
   -- The thrown ball rides the shared present like the detail objects:
@@ -4940,6 +5638,7 @@ local function drawCompactScene(resources, view, content, compactUI)
       submissionOrder = 1,
       oamMode = ballMode,
       draw = drawCompactBall,
+      contentKey = ballContentKey(view),
     }
   end
   -- Compact HUD rides at its planned target coordinates after the
@@ -4988,7 +5687,7 @@ function BattleRenderer.drawCompactDock(resources, view, dock)
   local draw = assert(dock.draw, "compact docks draw their content")
   local rect = assert(dock.rect, "compact docks carry their dock rectangle")
   presentSubFrame(resources, view, {
-    menu = draw --[[@as fun(graphics: table<string, unknown>)]],
+    menu = { draw = draw },
   }, {
     clip = rect,
     bareRole = "menu",
@@ -5029,8 +5728,15 @@ function BattleRenderer.drawTwoOptionPane(resources, view, overlay)
   end
   local draws = {}
   for role, roleLayers in pairs(planeDraws) do
+    local entries = roleLayers
+    -- External label overlays keep the menu role volatile; resolved
+    -- layer screens carry keys naming their selected content.
+    local roleKey = nil
+    if not (role == "menu" and overlay ~= nil) then
+      roleKey = menuPlaneContentKey("two-option", subView, role, entries, "")
+    end
     local function drawTwoOptionRole(graphics)
-      for _, entry in ipairs(roleLayers) do
+      for _, entry in ipairs(entries) do
         BattleMenuPresenter.drawPlane(
           graphics,
           assert(resources.assets, "the battle render borrows its asset holder"),
@@ -5043,7 +5749,11 @@ function BattleRenderer.drawTwoOptionPane(resources, view, overlay)
         overlay(pressed)
       end
     end
-    draws[role] = drawTwoOptionRole
+    if roleKey ~= nil then
+      draws[role] = { draw = drawTwoOptionRole, contentKey = roleKey }
+    else
+      draws[role] = { draw = drawTwoOptionRole }
+    end
   end
   presentSubFrame(resources, subView, draws, { priority = subPriorities(layers) })
   return pressed

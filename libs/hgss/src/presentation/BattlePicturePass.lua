@@ -436,6 +436,13 @@ local function releaseCompositionResources(self)
     "_objTempMeta",
     "_objStage",
     "_compositionResolved",
+    "_subPlaneWindow",
+    "_subPlaneTransition",
+    "_subPlaneBattlefield",
+    "_subObjColor",
+    "_subObjMeta",
+    "_subObjCoverage",
+    "_subResolve",
   }) do
     if self[field] ~= nil then
       self[field]:release()
@@ -450,6 +457,21 @@ local function releaseCompositionResources(self)
   end
   self._compositionScratch = nil
   self._compositionGraphics = nil
+  -- Retained lanes borrow the canvases above, so they never outlive
+  -- this release: the next use rebuilds and restages from scratch.
+  self._battleLanes = nil
+end
+
+-- Allocates one native-size readable canvas for the private resolve.
+-- Every composition canvas is sampled by the resolve shaders, so all
+-- stay readable; the final borrowed canvas is read by the test and
+-- production presentation paths alike.
+---@param graphics table<string, unknown> host graphics namespace
+---@return unknown native 256x192 canvas
+local function newNativeCanvas(graphics)
+  local target = graphics.newCanvas(WIDTH, HEIGHT, { format = "rgba8", readable = true, dpiscale = 1 })
+  target:setFilter("nearest", "nearest")
+  return target
 end
 
 -- Lazily owns the shared native 3D target plus the private six-plane 2D
@@ -463,51 +485,68 @@ end
 ---@param self table<string, unknown> pass owning the resolve scratch
 ---@param graphics table<string, unknown> host graphics namespace
 local function ensureCompositionResources(self, graphics)
-  if self._compositionGx ~= nil and self._compositionGraphics ~= graphics then
+  if self._compositionGraphics ~= nil and self._compositionGraphics ~= graphics then
     releaseCompositionResources(self)
   end
-  if self._compositionGx ~= nil then
+  if self._planeSwap ~= nil then
     return
   end
   self._compositionGraphics = graphics
-  local gx = GxRenderer.new({ graphics = graphics, translucencyMode = GxRenderer.TRANSLUCENCY_EXACT })
-  local scratch = RenderQueue.newScratch({ sortMode = "manual" })
-  local function canvas()
-    -- Every composition canvas is sampled by the resolve shaders, so all
-    -- stay readable; the final borrowed canvas is read by the test and
-    -- production presentation paths alike.
-    local target = graphics.newCanvas(WIDTH, HEIGHT, { format = "rgba8", readable = true, dpiscale = 1 })
-    target:setFilter("nearest", "nearest")
-    return target
-  end
-  local staging = canvas()
-  local composite = graphics.newShader(assert(readCompositeSource(COMPOSITE_SHADER_PATH)))
-  local merge = graphics.newShader(MERGE_SHADER)
-  local meta = graphics.newShader(META_SHADER)
-  local row = graphics.newShader(ROW_SHADER)
-  local swap = canvas()
+  local swap = newNativeCanvas(graphics)
   swap:setWrap("repeat", "repeat")
-  self._compositionGx = gx
-  self._compositionScratch = scratch
-  self._compositionStaging = staging
-  self._compositionMeshes = {}
-  self._planeWorld = canvas()
-  self._planeMenu = canvas()
-  self._planeWindow = canvas()
-  self._planeTransition = canvas()
-  self._planeBattlefield = canvas()
+  self._planeWorld = newNativeCanvas(graphics)
+  self._planeMenu = newNativeCanvas(graphics)
+  self._planeWindow = newNativeCanvas(graphics)
+  self._planeTransition = newNativeCanvas(graphics)
+  self._planeBattlefield = newNativeCanvas(graphics)
   self._planeSwap = swap
-  self._objColor = canvas()
-  self._objMeta = canvas()
-  self._objCoverage = canvas()
-  self._objTemp = canvas()
-  self._objTempMeta = canvas()
-  self._objStage = canvas()
-  self._compositionResolved = canvas()
-  self._compositeShader = composite
-  self._mergeShader = merge
-  self._metaShader = meta
-  self._rowShader = row
+  self._objColor = newNativeCanvas(graphics)
+  self._objMeta = newNativeCanvas(graphics)
+  self._objCoverage = newNativeCanvas(graphics)
+  self._objTemp = newNativeCanvas(graphics)
+  self._objTempMeta = newNativeCanvas(graphics)
+  self._objStage = newNativeCanvas(graphics)
+  self._compositionResolved = newNativeCanvas(graphics)
+  self._compositeShader = graphics.newShader(assert(readCompositeSource(COMPOSITE_SHADER_PATH)))
+  self._mergeShader = graphics.newShader(MERGE_SHADER)
+  self._metaShader = graphics.newShader(META_SHADER)
+  self._rowShader = graphics.newShader(ROW_SHADER)
+end
+
+-- Lazily owns the main-engine 3D staging alone: the exact Gx target, one
+-- manual queue scratch, the world staging canvas and the reusable mesh
+-- pool. Sub-first flows never touch this set; the first main draw
+-- builds it, and the namespace guard above releases it on change.
+---@param self table<string, unknown> pass owning the resolve scratch
+local function ensureWorldResources(self)
+  if self._compositionGx ~= nil then
+    return
+  end
+  local graphics = assert(self._compositionGraphics, "composition binds its graphics namespace first")
+  self._compositionGx = GxRenderer.new({ graphics = graphics, translucencyMode = GxRenderer.TRANSLUCENCY_EXACT })
+  self._compositionScratch = RenderQueue.newScratch({ sortMode = "manual" })
+  self._compositionStaging = newNativeCanvas(graphics)
+  self._compositionMeshes = {}
+end
+
+-- Lazily owns the sub-engine retained copies: the window, transition and
+-- battlefield planes plus OBJ accumulation and resolve canvases. The
+-- sub engine always paints its own lane targets so alternating engines
+-- never share retained pixels; the copies allocate once on the first
+-- sub render and release with the pass.
+---@param self table<string, unknown> pass owning the resolve scratch
+local function ensureSubTargets(self)
+  if self._subPlaneWindow ~= nil then
+    return
+  end
+  local graphics = assert(self._compositionGraphics, "composition binds its graphics namespace first")
+  self._subPlaneWindow = newNativeCanvas(graphics)
+  self._subPlaneTransition = newNativeCanvas(graphics)
+  self._subPlaneBattlefield = newNativeCanvas(graphics)
+  self._subObjColor = newNativeCanvas(graphics)
+  self._subObjMeta = newNativeCanvas(graphics)
+  self._subObjCoverage = newNativeCanvas(graphics)
+  self._subResolve = newNativeCanvas(graphics)
 end
 
 ---@param primitive table<string, unknown> native polygon primitive
@@ -596,15 +635,15 @@ local function compositionMaterial(primitive)
   }
 end
 
--- Adapts one native polygon primitive to a manual-queue Gx item: homogeneous
--- float4 vertices preserve clip W, identity matrices keep the prepared
--- coordinates, and the existing alpha classifier selects the pass.
----@param graphics table<string, unknown> host graphics namespace
----@param meshes table<integer, unknown> reusable mesh pool
----@param index integer 1-based primitive position in native submission order
+-- Builds the homogeneous float4 vertex rows behind one native polygon
+-- primitive: clip units pass through the shared target untouched while
+-- the prepared colors ride the modulation channels.
 ---@param primitive table<string, unknown> native polygon primitive
----@return table<string, unknown> queue item
-local function adaptCompositionPrimitive(graphics, meshes, index, primitive)
+---@return table<integer, table<integer, number>> CPU vertex rows
+---@return number red normalized vertex red
+---@return number green normalized vertex green
+---@return number blue normalized vertex blue
+local function buildCompositionRows(primitive)
   local clipVertices = assert(primitive.vertices, "composition primitive carries its clip vertices")
   assert(#clipVertices >= 3, "composition primitive carries a polygon")
   local color5 = primitive.color5 or { r = 31, g = 31, b = 31 }
@@ -630,32 +669,7 @@ local function adaptCompositionPrimitive(graphics, meshes, index, primitive)
       0,
     }
   end
-  local mesh = meshes[index]
-  if mesh == nil then
-    mesh = graphics.newMesh(COMPOSITION_VERTEX_FORMAT, rows, "fan", "dynamic")
-    meshes[index] = mesh
-  else
-    mesh:setVertices(rows)
-  end
-  local material = compositionMaterial(primitive)
-  mesh:setTexture(material.image)
-  local topY, bottomY = compositionProjectedBounds(primitive)
-  return {
-    alphaClass = AlphaClassifier.classify(alpha5, "modulation", nil, material.alphaUsage),
-    transform = IDENTITY_MODEL,
-    modelNormal = IDENTITY_NORMAL,
-    mesh = mesh,
-    material = material,
-    polygonAlpha = alpha5 / 31,
-    polygonMode = "modulation",
-    lightMask = 0,
-    cullMode = (primitive.flags or {}).cullMode or "none",
-    polygonId = primitive.polygonId or 5,
-    fogEnabled = (primitive.flags or {}).fogEnabled == true,
-    center = { 0, 0, 0 },
-    sortBounds = nil,
-    projectedBounds = { topY = topY, bottomY = bottomY },
-  }
+  return rows, red, green, blue
 end
 
 -- Typed composition frame contract (this entry owns the frame delegation
@@ -813,6 +827,7 @@ local function compositionSortedObjects(objects)
       mode = mode,
       mosaic = fragment.mosaicEnabled == true,
       draw = fragment.draw,
+      contentKey = fragment.contentKey,
     }
   end
   table.sort(sorted, function(a, b)
@@ -864,6 +879,9 @@ end
 -- rasterized plane through its swap canvas. Rows sample
 -- floor((x - ox) / size) * size + ox so block origins stay exact under
 -- scroll; out-of-range rows wrap through the swap repeat mode.
+-- Contiguous rows sharing one offset resolve in a single draw with the
+-- exact same uniform and scissor rectangle; mosaic-only planes resolve
+-- in one full native draw. Grouping never changes sample origins.
 ---@param graphics table<string, unknown> host graphics namespace
 ---@param self table<string, unknown> pass owning the resolve scratch
 ---@param target unknown destination plane canvas
@@ -886,6 +904,16 @@ local function processPlaneRows(graphics, self, target, rows, block)
   rowShader:send("u_src", swap)
   rowShader:send("u_size", { WIDTH, HEIGHT })
   rowShader:send("u_block", block)
+  local startRow, runOX, runOY = 0, nil, nil
+  local function flushRun(lastRow)
+    if runOX == nil then
+      return
+    end
+    rowShader:send("u_offset", { runOX, runOY })
+    graphics.setScissor(0, startRow, WIDTH, lastRow - startRow + 1)
+    graphics.draw(swap, 0, 0)
+    runOX, runOY = nil, nil
+  end
   for row = 0, HEIGHT - 1 do
     local ox, oy = 0, 0
     if rows ~= nil then
@@ -894,10 +922,14 @@ local function processPlaneRows(graphics, self, target, rows, block)
       ox = entry.x or 0
       oy = entry.y or 0
     end
-    rowShader:send("u_offset", { ox, oy })
-    graphics.setScissor(0, row, WIDTH, 1)
-    graphics.draw(swap, 0, 0)
+    if runOX == nil then
+      startRow, runOX, runOY = row, ox, oy
+    elseif ox ~= runOX or oy ~= runOY then
+      flushRun(row - 1)
+      startRow, runOX, runOY = row, ox, oy
+    end
   end
+  flushRun(HEIGHT - 1)
   graphics.setScissor()
   graphics.setShader()
 end
@@ -910,10 +942,13 @@ end
 ---@param self table<string, unknown> pass owning the resolve scratch
 ---@param sorted table<integer, table<string, unknown>> ordered fragment copies
 ---@param mosaicSize integer active mosaic block, 1 disables
-local function rasterizeObjects(graphics, self, sorted, mosaicSize)
-  local colorAcc = assert(self._objColor, "composition owns its OBJ color target")
-  local metaAcc = assert(self._objMeta, "composition owns its OBJ metadata target")
-  local coverage = assert(self._objCoverage, "composition owns its OBJ coverage target")
+---@param colorAcc unknown winning color accumulator behind this engine lane
+---@param metaAcc unknown winning metadata accumulator behind this engine lane
+---@param coverage unknown OBJ-window coverage accumulator behind this engine lane
+local function rasterizeObjects(graphics, self, sorted, mosaicSize, colorAcc, metaAcc, coverage)
+  colorAcc = assert(colorAcc, "OBJ rasterization targets its color accumulator")
+  metaAcc = assert(metaAcc, "OBJ rasterization targets its metadata accumulator")
+  coverage = assert(coverage, "OBJ rasterization targets its coverage accumulator")
   local temp = assert(self._objTemp, "composition owns its OBJ raster target")
   local tempMeta = assert(self._objTempMeta, "composition owns its OBJ metadata raster")
   local stage = assert(self._objStage, "composition owns its OBJ merge stage")
@@ -999,16 +1034,533 @@ local function rasterizeObjects(graphics, self, sorted, mosaicSize)
   graphics.setShader()
 end
 
--- Resolves the rasterized planes and OBJ targets through the private
--- six-plane shader into the pass-owned native resolve canvas.
+-- Retained per-engine composition lane: one latest record per stage,
+-- owned by the pass and released with its canvases. Main and sub
+-- alternate through the same pass, so role-only identity never selects
+-- a record: every validity flag below is scoped to its engine lane.
+---@param self table<string, unknown> pass owning the retained lanes
+---@param engine string "main" or "sub"
+---@return table<string, unknown> mutable retained lane
+local function battleLane(self, engine)
+  if self._battleLanes == nil then
+    self._battleLanes = {}
+  end
+  local lane = self._battleLanes[engine]
+  if lane == nil then
+    lane = {
+      engine = engine,
+      slots = {},
+      queueSig = false,
+      queue = nil,
+      worldToken = nil,
+      worldValid = false,
+      planes = {},
+      objSig = false,
+      objValid = false,
+      resolveSig = false,
+      resolveValid = false,
+    }
+    self._battleLanes[engine] = lane
+  end
+  return lane
+end
+
+-- Resolves the retained canvas behind one 2D role in this lane: the
+-- main engine owns the existing targets, while the sub engine keeps
+-- lazily allocated copies once both engines hold cached results.
+---@param self table<string, unknown> pass owning the retained targets
+---@param lane table<string, unknown> retained engine lane
+---@param role string 2D role behind the lookup
+---@return unknown retained role canvas
+local function lanePlaneTarget(self, lane, role)
+  if role == "menu" then
+    assert(lane.engine == "sub", "the menu plane belongs to the sub engine")
+    return assert(self._planeMenu, "composition owns its menu plane")
+  end
+  if lane.engine == "sub" then
+    ensureSubTargets(self)
+    if role == "window" then
+      return assert(self._subPlaneWindow, "composition owns its sub window plane")
+    elseif role == "transition" then
+      return assert(self._subPlaneTransition, "composition owns its sub transition plane")
+    else
+      assert(role == "battlefield", "sub roles are menu, window, transition or battlefield")
+      return assert(self._subPlaneBattlefield, "composition owns its sub battlefield plane")
+    end
+  end
+  if role == "window" then
+    return assert(self._planeWindow, "composition owns its window plane")
+  elseif role == "transition" then
+    return assert(self._planeTransition, "composition owns its transition plane")
+  else
+    assert(role == "battlefield", "main roles are window, transition or battlefield")
+    return assert(self._planeBattlefield, "composition owns its battlefield plane")
+  end
+end
+
+-- Resolves the retained OBJ accumulation triple behind this lane.
+---@param self table<string, unknown> pass owning the retained targets
+---@param lane table<string, unknown> retained engine lane
+---@return unknown color accumulator
+---@return unknown metadata accumulator
+---@return unknown window-coverage accumulator
+local function laneObjTargets(self, lane)
+  if lane.engine == "sub" then
+    ensureSubTargets(self)
+    return assert(self._subObjColor, "composition owns its sub OBJ color"),
+      assert(self._subObjMeta, "composition owns its sub OBJ metadata"),
+      assert(self._subObjCoverage, "composition owns its sub OBJ coverage")
+  end
+  return assert(self._objColor, "composition owns its OBJ color target"),
+    assert(self._objMeta, "composition owns its OBJ metadata target"),
+    assert(self._objCoverage, "composition owns its OBJ coverage target")
+end
+
+-- Resolves the retained native resolve canvas behind this lane.
+---@param self table<string, unknown> pass owning the retained targets
+---@param lane table<string, unknown> retained engine lane
+---@return unknown retained resolve canvas
+local function laneResolveTarget(self, lane)
+  if lane.engine == "sub" then
+    ensureSubTargets(self)
+    return assert(self._subResolve, "composition owns its sub resolve")
+  end
+  return assert(self._compositionResolved, "composition owns its resolve canvas")
+end
+
+-- Compares one primitive against its retained slot without allocating:
+-- every number rides the call stack while staged resource handles keep
+-- their lease identity.
+---@param slot table<string, unknown> retained primitive slot
+---@param primitive table<string, unknown> native polygon primitive
+---@return boolean matches true when the slot still describes the primitive
+local function slotMatches(slot, primitive)
+  local clipVertices = primitive.vertices
+  if type(clipVertices) ~= "table" or #clipVertices ~= slot.count then
+    return false
+  end
+  local corners = slot.corners
+  for index, corner in ipairs(clipVertices) do
+    local base = (index - 1) * 6
+    if
+      corners[base + 1] ~= corner.clipX
+      or corners[base + 2] ~= corner.clipY
+      or corners[base + 3] ~= corner.clipZ
+      or corners[base + 4] ~= corner.clipW
+      or corners[base + 5] ~= (corner.u or 0)
+      or corners[base + 6] ~= (corner.v or 0)
+    then
+      return false
+    end
+  end
+  local color5 = primitive.color5
+  if (color5 ~= nil and color5.r or 31) ~= slot.colorR then
+    return false
+  end
+  if (color5 ~= nil and color5.g or 31) ~= slot.colorG then
+    return false
+  end
+  if (color5 ~= nil and color5.b or 31) ~= slot.colorB then
+    return false
+  end
+  if (primitive.alpha5 or 31) ~= slot.alpha5 then
+    return false
+  end
+  if (primitive.polygonId or 5) ~= slot.polygonId then
+    return false
+  end
+  if primitive.kind ~= slot.kind then
+    return false
+  end
+  local flags = primitive.flags or slot.noFlags
+  if (flags.cullMode or "none") ~= slot.cullMode then
+    return false
+  end
+  if (flags.fogEnabled == true) ~= slot.fogEnabled then
+    return false
+  end
+  if (primitive.image or primitive.material) ~= slot.handle then
+    return false
+  end
+  if primitive.palette ~= slot.palette then
+    return false
+  end
+  if primitive.imageKind ~= slot.imageKind then
+    return false
+  end
+  if (primitive.mosaicSize or 0) ~= slot.mosaicSize then
+    return false
+  end
+  local origin = primitive.mosaicOrigin
+  if (origin ~= nil and origin[1] or 0) ~= slot.mosaicOX or (origin ~= nil and origin[2] or 0) ~= slot.mosaicOY then
+    return false
+  end
+  local size = primitive.imageSize
+  if (size ~= nil and size[1] or 1) ~= slot.sizeW or (size ~= nil and size[2] or 1) ~= slot.sizeH then
+    return false
+  end
+  if primitive.alphaUsage ~= slot.alphaUsage then
+    return false
+  end
+  if primitive.sampler ~= slot.sampler then
+    return false
+  end
+  local fade = primitive.paletteFade
+  local applied = type(fade) == "table" and fade.applied == true
+  if applied ~= slot.fadeApplied then
+    return false
+  end
+  if applied and (fade.targetColor ~= slot.fadeTarget or fade.intensity ~= slot.fadeAmount) then
+    return false
+  end
+  return true
+end
+
+-- Records the compared inputs behind one slot after its mesh updates.
+---@param slot table<string, unknown> retained primitive slot under update
+---@param primitive table<string, unknown> native polygon primitive
+local function slotRemember(slot, primitive)
+  local clipVertices = assert(primitive.vertices, "composition primitive carries its clip vertices")
+  local corners = {}
+  for _, corner in ipairs(clipVertices) do
+    corners[#corners + 1] = corner.clipX
+    corners[#corners + 1] = corner.clipY
+    corners[#corners + 1] = corner.clipZ
+    corners[#corners + 1] = corner.clipW
+    corners[#corners + 1] = corner.u or 0
+    corners[#corners + 1] = corner.v or 0
+  end
+  slot.corners = corners
+  slot.count = #clipVertices
+  local color5 = primitive.color5
+  slot.colorR = (color5 ~= nil and color5.r or 31)
+  slot.colorG = (color5 ~= nil and color5.g or 31)
+  slot.colorB = (color5 ~= nil and color5.b or 31)
+  slot.alpha5 = primitive.alpha5 or 31
+  slot.polygonId = primitive.polygonId or 5
+  slot.kind = primitive.kind
+  local flags = primitive.flags
+  slot.cullMode = (flags ~= nil and flags.cullMode or "none")
+  slot.fogEnabled = (flags ~= nil and flags.fogEnabled == true)
+  slot.handle = primitive.image or primitive.material
+  slot.palette = primitive.palette
+  slot.imageKind = primitive.imageKind
+  slot.mosaicSize = primitive.mosaicSize or 0
+  local origin = primitive.mosaicOrigin
+  slot.mosaicOX = (origin ~= nil and origin[1] or 0)
+  slot.mosaicOY = (origin ~= nil and origin[2] or 0)
+  local size = primitive.imageSize
+  slot.sizeW = (size ~= nil and size[1] or 1)
+  slot.sizeH = (size ~= nil and size[2] or 1)
+  slot.alphaUsage = primitive.alphaUsage
+  slot.sampler = primitive.sampler
+  local fade = primitive.paletteFade
+  slot.fadeApplied = type(fade) == "table" and fade.applied == true
+  slot.fadeTarget = slot.fadeApplied and (fade --[[@as table<string, unknown>]]).targetColor or 0
+  slot.fadeAmount = slot.fadeApplied and (fade --[[@as table<string, unknown>]]).intensity or 0
+end
+
+-- Computes the conservative normalized coverage behind one queue item
+-- from all its clip corners: finite positive-W corners map through the
+-- native target convention, anything else falls back to full coverage.
+---@param primitive table<string, unknown> native polygon primitive
+---@return table<string, number>? normalized top-left coverage, nil for full-target fallback
+local function primitiveCoverage(primitive)
+  local minX, maxX, minY, maxY = nil, nil, nil, nil
+  for _, corner in ipairs(primitive.vertices or {}) do
+    if type(corner.clipW) ~= "number" or type(corner.clipX) ~= "number" or type(corner.clipY) ~= "number" then
+      return nil
+    end
+    if corner.clipW <= 0 then
+      return nil
+    end
+    local ndcX, ndcY = corner.clipX / corner.clipW, corner.clipY / corner.clipW
+    if ndcX ~= ndcX or ndcY ~= ndcY or ndcX == math.huge or ndcY == math.huge then
+      return nil
+    end
+    if ndcX == -math.huge or ndcY == -math.huge then
+      return nil
+    end
+    local x, y = (ndcX + 1) / 2, (1 - ndcY) / 2
+    if minX == nil then
+      minX, maxX, minY, maxY = x, x, y, y
+    else
+      minX = math.min(minX, x)
+      maxX = math.max(maxX --[[@as number]], x)
+      minY = math.min(minY --[[@as number]], y)
+      maxY = math.max(maxY --[[@as number]], y)
+    end
+  end
+  if minX == nil or maxX == nil or minY == nil or maxY == nil then
+    return nil
+  end
+  if maxX <= minX or maxY <= minY then
+    return nil
+  end
+  return { minX = minX, maxX = maxX, minY = minY, maxY = maxY }
+end
+
+-- Synchronizes the retained primitive slots against the submitted
+-- polygons: equal inputs reuse the slot rows, mesh and normalized
+-- records with no upload, while changed vertices rebuild rows, a
+-- changed count replaces the mesh before the old one releases, and
+-- removed tails release exactly once.
 ---@param graphics table<string, unknown> host graphics namespace
----@param self table<string, unknown> pass owning the resolve scratch
----@param frame table<string, unknown> typed composition frame
+---@param self table<string, unknown> pass owning the mesh pool
+---@param lane table<string, unknown> retained engine lane
+---@param primitives table<integer, table<string, unknown>> submitted native polygons
+---@return table<integer, table<string, unknown>> live queue items
+---@return boolean changed true when a pixel-affecting input changed
+local function syncPrimitiveSlots(graphics, self, lane, primitives)
+  local meshes = assert(self._compositionMeshes, "composition owns its mesh pool")
+  local slots = lane.slots
+  local changed = false
+  local count = 0
+  local items = {}
+  for _, primitive in ipairs(primitives) do
+    -- Alpha-zero SPL polygons append nothing; picture alpha zero keeps
+    -- the source polygon convention and still submits.
+    if primitive.alpha5 ~= 0 or primitive.kind == "picture" then
+      count = count + 1
+      local slot = slots[count]
+      if slot == nil then
+        slot = { noFlags = {} }
+        slots[count] = slot
+      end
+      if slot.item == nil or not slotMatches(slot, primitive) then
+        changed = true
+        local rows = buildCompositionRows(primitive)
+        local mesh = slot.mesh
+        if mesh == nil or slot.count ~= #assert(primitive.vertices, "slots track sized meshes") then
+          -- A changed vertex count needs a right-sized fan: build the
+          -- replacement before releasing the old mesh so a failed
+          -- allocation keeps the last good submission.
+          local fresh = graphics.newMesh(COMPOSITION_VERTEX_FORMAT, rows, "fan", "dynamic")
+          if mesh ~= nil then
+            mesh:release()
+          end
+          mesh = fresh
+          meshes[count] = mesh
+          slot.mesh = mesh
+        else
+          mesh:setVertices(rows)
+        end
+        local material = compositionMaterial(primitive)
+        if slot.image ~= material.image then
+          mesh:setTexture(material.image)
+        end
+        slot.image = material.image
+        slotRemember(slot, primitive)
+        local alpha5 = primitive.alpha5 or 31
+        local topY, bottomY = compositionProjectedBounds(primitive)
+        slot.topY, slot.bottomY = topY, bottomY
+        local item = slot.item
+        if item == nil then
+          item = {
+            transform = IDENTITY_MODEL,
+            modelNormal = IDENTITY_NORMAL,
+            polygonMode = "modulation",
+            lightMask = 0,
+            center = { 0, 0, 0 },
+            sortBounds = nil,
+            projectedBounds = { topY = topY, bottomY = bottomY },
+          }
+          slot.item = item
+        else
+          local bounds = assert(item.projectedBounds, "slots keep their sort bounds")
+          bounds.topY = topY
+          bounds.bottomY = bottomY
+        end
+        item.alphaClass = AlphaClassifier.classify(alpha5, "modulation", nil, material.alphaUsage)
+        item.mesh = mesh
+        item.material = material
+        item.polygonAlpha = alpha5 / 31
+        item.cullMode = (primitive.flags or {}).cullMode or "none"
+        item.polygonId = primitive.polygonId or 5
+        item.fogEnabled = (primitive.flags or {}).fogEnabled == true
+        item.exactCoverageBounds = primitiveCoverage(primitive)
+      end
+      items[#items + 1] = assert(slot.item, "slots publish their live items")
+    end
+  end
+  for index = #slots, count + 1, -1 do
+    local slot = slots[index]
+    if slot ~= nil and slot.mesh ~= nil then
+      slot.mesh:release()
+    end
+    if meshes[index] ~= nil then
+      meshes[index] = nil
+    end
+    slots[index] = nil
+    changed = true
+  end
+  return items, changed
+end
+
+-- Serializes the effective row-processing inputs behind one plane
+-- stage: mosaic selection plus the complete scanline rows. The rows
+-- serialize by value because the timeline may mutate them in place.
+---@param scanlines table<integer, table<string, number>>|nil 192 scanline rows or nil
+---@return string scanline signature, "0" while the plane takes no scanlines
+local function scanlineSignature(scanlines)
+  if scanlines == nil then
+    return "0"
+  end
+  local parts = {}
+  for row = 1, HEIGHT do
+    local entry = scanlines[row]
+    if type(entry) == "table" then
+      parts[#parts + 1] = tostring(entry.x or 0) .. "," .. tostring(entry.y or 0) .. ";"
+    else
+      parts[#parts + 1] = "0,0;"
+    end
+  end
+  return table.concat(parts)
+end
+
+-- Synchronizes one retained plane stage: equal content and row-effect
+-- inputs reuse the lane pixels, while any change clears the stage
+-- before repainting so a failed callback never claims valid output.
+-- Keyless callbacks stay volatile and always rerun.
+---@param graphics table<string, unknown> host graphics namespace
+---@param self table<string, unknown> pass owning the retained targets
+---@param lane table<string, unknown> retained engine lane
+---@param role string 2D role behind the stage
+---@param entry table<string, unknown>|nil plane content entry
+---@param mosaicSize integer active mosaic block size
+---@param mosaicOn boolean true while this role takes mosaic sampling
+---@param scanlines table<integer, table<string, number>>|nil scanline rows for this role or nil
+---@param doubleMosaic boolean true while the menu role repeats mosaic after scanlines
+---@return boolean changed true when the lane pixels were repainted
+local function syncPlaneStage(graphics, self, lane, role, entry, mosaicSize, mosaicOn, scanlines, doubleMosaic)
+  local kind, key, red, green, blue = "nil", nil, nil, nil, nil
+  if entry ~= nil then
+    assert(type(entry) == "table", "plane entries are content records")
+    if entry.color ~= nil then
+      kind = "color"
+      red, green, blue = compositionColor(entry.color)
+    else
+      local draw = entry.draw
+      if type(entry) == "table" and draw == nil and type(entry[1]) == "function" then
+        draw = entry[1]
+      end
+      assert(type(draw) == "function", "plane entries without color draw their content")
+      if entry.contentKey == nil then
+        local target = lanePlaneTarget(self, lane, role)
+        rasterizePlaneContent(
+          graphics,
+          target,
+          entry --[[@as { color: { [integer]: number|nil, r: number|nil, g: number|nil, b: number|nil }|nil, draw: fun(graphics: table<string, unknown>)|nil, [integer]: fun(graphics: table<string, unknown>)|nil }|nil]]
+        )
+        if scanlines ~= nil or mosaicOn then
+          processPlaneRows(graphics, self, target, scanlines, mosaicOn and mosaicSize or 1)
+        end
+        if doubleMosaic then
+          processPlaneRows(graphics, self, target, nil, mosaicSize)
+        end
+        -- The volatile repaint leaves no valid snapshot behind: the
+        -- lane pixels no longer match any keyed record.
+        local volatile = lane.planes[role]
+        if volatile == nil then
+          volatile = { valid = false }
+          lane.planes[role] = volatile
+        end
+        volatile.kind = nil
+        volatile.key = nil
+        volatile.red = nil
+        volatile.green = nil
+        volatile.blue = nil
+        volatile.effect = nil
+        volatile.valid = false
+        return true
+      end
+      kind = "key"
+      key = entry.contentKey
+    end
+  end
+  local effect = (mosaicOn and "1" or "0")
+    .. ":"
+    .. tostring(mosaicSize)
+    .. ":"
+    .. scanlineSignature(scanlines)
+    .. ":"
+    .. (doubleMosaic and "2" or "1")
+  local cached = lane.planes[role]
+  if cached == nil then
+    cached = { valid = false }
+    lane.planes[role] = cached
+  end
+  if
+    cached.valid == true
+    and cached.kind == kind
+    and cached.key == key
+    and cached.red == red
+    and cached.green == green
+    and cached.blue == blue
+    and cached.effect == effect
+  then
+    return false
+  end
+  -- Clear the stage before writing: a failed callback below leaves no
+  -- claim behind, and changed row effects always repaint from the
+  -- content callback instead of reprocessing old pixels.
+  cached.valid = false
+  local target = lanePlaneTarget(self, lane, role)
+  rasterizePlaneContent(
+    graphics,
+    target,
+    entry --[[@as { color: { [integer]: number|nil, r: number|nil, g: number|nil, b: number|nil }|nil, draw: fun(graphics: table<string, unknown>)|nil, [integer]: fun(graphics: table<string, unknown>)|nil }|nil]]
+  )
+  if scanlines ~= nil or mosaicOn then
+    processPlaneRows(graphics, self, target, scanlines, mosaicOn and mosaicSize or 1)
+  end
+  if doubleMosaic then
+    processPlaneRows(graphics, self, target, nil, mosaicSize)
+  end
+  cached.kind = kind
+  cached.key = key
+  cached.red = red
+  cached.green = green
+  cached.blue = blue
+  cached.effect = effect
+  cached.valid = true
+  return true
+end
+
+-- Builds the ordered OBJ signature behind one fragment list: priority,
+-- submission order, display mode, mosaic and the trusted content key
+-- per fragment. Keyless fragments keep the whole stage volatile.
+---@param sorted table<integer, table<string, unknown>> ordered fragment copies
+---@param mosaicSize integer active mosaic block size
+---@return string? ordered signature, nil while a fragment is still volatile
+local function objStageSignature(sorted, mosaicSize)
+  local parts = { "obj:", tostring(mosaicSize), ":", tostring(#sorted), ":" }
+  for _, fragment in ipairs(sorted) do
+    if fragment.contentKey == nil then
+      return nil
+    end
+    parts[#parts + 1] = tostring(fragment.priority)
+    parts[#parts + 1] = ","
+    parts[#parts + 1] = tostring(fragment.order)
+    parts[#parts + 1] = ","
+    parts[#parts + 1] = fragment.mode
+    parts[#parts + 1] = ","
+    parts[#parts + 1] = fragment.mosaic and "1" or "0"
+    parts[#parts + 1] = ","
+    parts[#parts + 1] = tostring(fragment.contentKey)
+    parts[#parts + 1] = ";"
+  end
+  return table.concat(parts)
+end
+
+-- Normalizes the effective native resolve inputs behind one frame:
+-- visibility, priorities, blend targets, brightness, backdrop,
+-- windows, masks, effects, OBJ flags and battlefield/capture fades.
+-- The snapshot compares values, never mutable table identities.
+---@param animation table<string, unknown> engine compositor state
 ---@param worldRole string engine world role name
-local function driveComposite(graphics, self, frame, worldRole)
-  local animation = frame.animation or {}
-  local resolved = assert(self._compositionResolved, "composition owns its resolve canvas")
-  local shader = assert(self._compositeShader, "composition owns its composite shader")
+---@return table<string, unknown> normalized resolve parameters
+local function resolveCompositeParams(animation, worldRole)
   local visible = animation.visible or {}
   local priority = animation.priority or {}
   local first = animation.firstTarget or {}
@@ -1059,87 +1611,19 @@ local function driveComposite(graphics, self, frame, worldRole)
     objVisible = 0
   end
   local objTargets = animation.objTargets or {}
-  graphics.setCanvas(resolved)
-  graphics.setShader(shader)
-  graphics.setBlendMode("replace", "premultiplied")
-  graphics.setScissor()
-  graphics.setColor(1, 1, 1, 1)
-  shader:send("u_planeWorld", worldRole == "menu" and self._planeMenu or self._planeWorld)
-  shader:send("u_planeWindow", self._planeWindow)
-  shader:send("u_planeTransition", self._planeTransition)
-  shader:send("u_planeBattlefield", self._planeBattlefield)
-  shader:send("u_objColor", self._objColor)
-  shader:send("u_objMeta", self._objMeta)
-  shader:send("u_objWindowCoverage", self._objCoverage)
-  shader:send("u_size", { WIDTH, HEIGHT })
-  shader:send("u_backdrop", { backdrop[1], backdrop[2], backdrop[3], 1 })
-  shader:send("u_visibility", {
-    roleVisible(worldRole),
-    roleVisible("window"),
-    roleVisible("transition"),
-    roleVisible("battlefield"),
-  })
-  shader:send("u_objVisible", objVisible)
-  shader:send("u_priorityA", {
-    rolePriority(worldRole),
-    rolePriority("window"),
-    rolePriority("transition"),
-    rolePriority("battlefield"),
-  })
-  shader:send("u_firstTargets", {
-    roleFlag(first, worldRole),
-    roleFlag(first, "window"),
-    roleFlag(first, "transition"),
-    roleFlag(first, "battlefield"),
-  })
-  shader:send("u_secondTargets", {
-    roleFlag(second, worldRole),
-    roleFlag(second, "window"),
-    roleFlag(second, "transition"),
-    roleFlag(second, "battlefield"),
-  })
-  shader:send("u_objTargets", { roleFlag(objTargets, "first"), roleFlag(objTargets, "second") })
-  shader:send("u_worldIs3D", worldRole == "menu" and 0 or 1)
-  shader:send("u_win0Rect", { win0x, win0y, win0w, win0h })
-  shader:send("u_win1Rect", { win1x, win1y, win1w, win1h })
-  shader:send("u_win0Mask", { win0m1, win0m2, win0m3, win0m4 })
-  shader:send("u_win1Mask", { win1m1, win1m2, win1m3, win1m4 })
-  shader:send("u_objWinMask", { objWinm1, objWinm2, objWinm3, objWinm4 })
-  shader:send("u_outsideMask", { outm1, outm2, outm3, outm4 })
-  shader:send("u_winObj", { win0Obj, win1Obj, objWinObj, outsideObj })
-  shader:send("u_winFx", { win0Fx, win1Fx, objWinFx, outsideFx })
-  shader:send("u_blendCoefficients", { blend.eva or 0, blend.evb or 0, blend.evy or 0, 0 })
-  shader:send("u_blendMode", {
-    blendMode == "alpha" and 1 or 0,
-    blendMode == "brighten" and 1 or 0,
-    blendMode == "darken" and 1 or 0,
-    0,
-  })
-  local grayscale = animation.grayscaleBattlefield == true and 1 or 0
-  shader:send("u_grayscaleBattlefield", grayscale)
   local fade = animation.battlefieldFade
+  local fadeColor = { 0, 0, 0 }
+  local fadeAmount = 0
   if type(fade) == "table" then
-    shader:send("u_battlefieldFadeColor", {
-      (fade.colorR or 0) / 31,
-      (fade.colorG or 0) / 31,
-      (fade.colorB or 0) / 31,
-    })
-    shader:send("u_battlefieldFadeAmount", fade.amount or 0)
-  else
-    shader:send("u_battlefieldFadeColor", { 0, 0, 0 })
-    shader:send("u_battlefieldFadeAmount", 0)
+    fadeColor = { (fade.colorR or 0) / 31, (fade.colorG or 0) / 31, (fade.colorB or 0) / 31 }
+    fadeAmount = fade.amount or 0
   end
   local capture = animation.captureFade
+  local captureColor = { 0, 0, 0 }
+  local captureAmount = 0
   if type(capture) == "table" then
-    shader:send("u_captureFadeColor", {
-      (capture.colorR or 0) / 31,
-      (capture.colorG or 0) / 31,
-      (capture.colorB or 0) / 31,
-    })
-    shader:send("u_captureFadeAmount", capture.amount or 0)
-  else
-    shader:send("u_captureFadeColor", { 0, 0, 0 })
-    shader:send("u_captureFadeAmount", 0)
+    captureColor = { (capture.colorR or 0) / 31, (capture.colorG or 0) / 31, (capture.colorB or 0) / 31 }
+    captureAmount = capture.amount or 0
   end
   local direction = 0
   if brightnessMode == "up" then
@@ -1147,9 +1631,157 @@ local function driveComposite(graphics, self, frame, worldRole)
   elseif brightnessMode == "down" then
     direction = -1
   end
-  shader:send("u_brightness", { coefficient, direction })
-  local worldCanvas = worldRole == "menu" and self._planeMenu or self._planeWorld
-  graphics.draw(worldCanvas, 0, 0)
+  return {
+    worldRole = worldRole,
+    visibility = {
+      roleVisible(worldRole),
+      roleVisible("window"),
+      roleVisible("transition"),
+      roleVisible("battlefield"),
+    },
+    objVisible = objVisible,
+    priorities = {
+      rolePriority(worldRole),
+      rolePriority("window"),
+      rolePriority("transition"),
+      rolePriority("battlefield"),
+    },
+    firstTargets = {
+      roleFlag(first, worldRole),
+      roleFlag(first, "window"),
+      roleFlag(first, "transition"),
+      roleFlag(first, "battlefield"),
+    },
+    secondTargets = {
+      roleFlag(second, worldRole),
+      roleFlag(second, "window"),
+      roleFlag(second, "transition"),
+      roleFlag(second, "battlefield"),
+    },
+    objTargets = { roleFlag(objTargets, "first"), roleFlag(objTargets, "second") },
+    worldIs3D = worldRole == "menu" and 0 or 1,
+    win0Rect = { win0x, win0y, win0w, win0h },
+    win1Rect = { win1x, win1y, win1w, win1h },
+    win0Mask = { win0m1, win0m2, win0m3, win0m4 },
+    win1Mask = { win1m1, win1m2, win1m3, win1m4 },
+    objWinMask = { objWinm1, objWinm2, objWinm3, objWinm4 },
+    outsideMask = { outm1, outm2, outm3, outm4 },
+    winObj = { win0Obj, win1Obj, objWinObj, outsideObj },
+    winFx = { win0Fx, win1Fx, objWinFx, outsideFx },
+    blendCoefficients = { blend.eva or 0, blend.evb or 0, blend.evy or 0 },
+    blendMode = blendMode,
+    grayscale = animation.grayscaleBattlefield == true and 1 or 0,
+    fadeColor = fadeColor,
+    fadeAmount = fadeAmount,
+    captureColor = captureColor,
+    captureAmount = captureAmount,
+    brightness = { coefficient, direction },
+    backdrop = backdrop,
+  }
+end
+
+-- Serializes normalized resolve parameters into a comparable snapshot.
+---@param params table<string, unknown> normalized resolve parameters
+---@return string comparable snapshot
+local function resolveSnapshot(params)
+  local parts = { params.worldRole, ";" }
+  local function append(values)
+    for _, value in ipairs(values) do
+      parts[#parts + 1] = tostring(value)
+      parts[#parts + 1] = ","
+    end
+    parts[#parts + 1] = ";"
+  end
+  append(params.visibility)
+  append({ params.objVisible })
+  append(params.priorities)
+  append(params.firstTargets)
+  append(params.secondTargets)
+  append(params.objTargets)
+  append({ params.worldIs3D })
+  append(params.win0Rect)
+  append(params.win1Rect)
+  append(params.win0Mask)
+  append(params.win1Mask)
+  append(params.objWinMask)
+  append(params.outsideMask)
+  append(params.winObj)
+  append(params.winFx)
+  append(params.blendCoefficients)
+  append({ params.blendMode })
+  append({ params.grayscale })
+  append(params.fadeColor)
+  append({ params.fadeAmount })
+  append(params.captureColor)
+  append({ params.captureAmount })
+  append(params.brightness)
+  append(params.backdrop)
+  return table.concat(parts)
+end
+
+-- Applies normalized resolve parameters through the private six-plane
+-- shader into the lane resolve canvas.
+---@param graphics table<string, unknown> host graphics namespace
+---@param self table<string, unknown> pass owning the resolve scratch
+---@param params table<string, unknown> normalized resolve parameters
+---@param targets table<string, unknown> lane canvases behind the resolve
+local function applyComposite(graphics, self, params, targets)
+  local resolved = assert(targets.resolve, "resolve targets its lane canvas")
+  local shader = assert(self._compositeShader, "composition owns its composite shader")
+  local visibility = params.visibility
+  local priorities = params.priorities
+  local firstTargets = params.firstTargets
+  local secondTargets = params.secondTargets
+  local objTargets = params.objTargets
+  local backdrop = params.backdrop
+  graphics.setCanvas(resolved)
+  graphics.setShader(shader)
+  graphics.setBlendMode("replace", "premultiplied")
+  graphics.setScissor()
+  graphics.setColor(1, 1, 1, 1)
+  shader:send("u_planeWorld", targets.world)
+  shader:send("u_planeWindow", targets.window)
+  shader:send("u_planeTransition", targets.transition)
+  shader:send("u_planeBattlefield", targets.battlefield)
+  shader:send("u_objColor", targets.objColor)
+  shader:send("u_objMeta", targets.objMeta)
+  shader:send("u_objWindowCoverage", targets.objCoverage)
+  shader:send("u_size", { WIDTH, HEIGHT })
+  shader:send("u_backdrop", { backdrop[1], backdrop[2], backdrop[3], 1 })
+  shader:send("u_visibility", { visibility[1], visibility[2], visibility[3], visibility[4] })
+  shader:send("u_objVisible", params.objVisible)
+  shader:send("u_priorityA", { priorities[1], priorities[2], priorities[3], priorities[4] })
+  shader:send("u_firstTargets", { firstTargets[1], firstTargets[2], firstTargets[3], firstTargets[4] })
+  shader:send("u_secondTargets", { secondTargets[1], secondTargets[2], secondTargets[3], secondTargets[4] })
+  shader:send("u_objTargets", { objTargets[1], objTargets[2] })
+  shader:send("u_worldIs3D", params.worldIs3D)
+  shader:send("u_win0Rect", params.win0Rect)
+  shader:send("u_win1Rect", params.win1Rect)
+  shader:send("u_win0Mask", params.win0Mask)
+  shader:send("u_win1Mask", params.win1Mask)
+  shader:send("u_objWinMask", params.objWinMask)
+  shader:send("u_outsideMask", params.outsideMask)
+  shader:send("u_winObj", params.winObj)
+  shader:send("u_winFx", params.winFx)
+  local blendCoefficients = params.blendCoefficients
+  shader:send("u_blendCoefficients", { blendCoefficients[1], blendCoefficients[2], blendCoefficients[3], 0 })
+  local blendMode = params.blendMode
+  shader:send("u_blendMode", {
+    blendMode == "alpha" and 1 or 0,
+    blendMode == "brighten" and 1 or 0,
+    blendMode == "darken" and 1 or 0,
+    0,
+  })
+  shader:send("u_grayscaleBattlefield", params.grayscale)
+  local fadeColor = params.fadeColor
+  shader:send("u_battlefieldFadeColor", fadeColor)
+  shader:send("u_battlefieldFadeAmount", params.fadeAmount)
+  local captureColor = params.captureColor
+  shader:send("u_captureFadeColor", captureColor)
+  shader:send("u_captureFadeAmount", params.captureAmount)
+  local brightness = params.brightness
+  shader:send("u_brightness", { brightness[1], brightness[2] })
+  graphics.draw(targets.world, 0, 0)
   graphics.setShader()
 end
 function BattlePicturePass:renderComposition(graphics, frame)
@@ -1175,62 +1807,83 @@ function BattlePicturePass:renderComposition(graphics, frame)
     graphics.origin()
     local engine = frame.engine or "main"
     local worldRole = compositionWorldRole(engine)
-    -- Shared 3D target: native primitives in submission order through the
-    -- exact Gx MANUAL/Z path with no field postprocessing. The raw world
-    -- layer stages into the pass-owned canvas before any 2D resolve.
-    local primitives = frame.primitives or {}
-    local items = {}
-    for _, primitive in ipairs(primitives) do
-      -- Alpha-zero SPL polygons append nothing; picture alpha zero keeps
-      -- the source polygon convention and still submits.
-      if primitive.alpha5 ~= 0 or primitive.kind == "picture" then
-        items[#items + 1] = adaptCompositionPrimitive(graphics, self._compositionMeshes, #items + 1, primitive)
+    local lane = battleLane(self, engine)
+    -- Shared 3D target (main engine only): native primitives in
+    -- submission order through the exact Gx MANUAL/Z path with no field
+    -- postprocessing. The sub engine never prepares, queues or stages
+    -- 3D: its world lattice arrives through the menu plane below.
+    local worldChanged = false
+    if worldRole == "menu" then
+      assert(frame.primitives == nil or #frame.primitives == 0, "the sub engine stages no discarded 3D polygons")
+    else
+      ensureWorldResources(self)
+      local primitives = frame.primitives or {}
+      local items, primChanged = syncPrimitiveSlots(graphics, self, lane, primitives)
+      local sigParts = { tostring(#items), ":" }
+      for _, item in ipairs(items) do
+        local bounds = assert(item.projectedBounds, "queue items carry their sort bounds")
+        sigParts[#sigParts + 1] = tostring(item.polygonId)
+          .. ","
+          .. tostring(item.alphaClass)
+          .. ","
+          .. tostring(bounds.topY)
+          .. ","
+          .. tostring(bounds.bottomY)
+          .. ";"
+      end
+      local queueSig = table.concat(sigParts)
+      local queue = lane.queue
+      if queue == nil or lane.queueSig ~= queueSig then
+        local scratch = assert(self._compositionScratch, "composition owns its manual queue scratch")
+        queue = RenderQueue.buildInto({ items }, IDENTITY_VIEW, IDENTITY_PROJECTION, IDENTITY_PROJECTION, scratch)
+        lane.queue = queue
+        lane.queueSig = queueSig
+      end
+      worldChanged = primChanged or lane.worldValid ~= true
+      if worldChanged then
+        -- Mint a fresh caller-owned token: its equality names the exact
+        -- staged inputs, and callers never mutate a published token.
+        lane.worldToken = {}
+        lane.worldValid = false
+        local staging = assert(self._compositionStaging, "composition owns its world staging canvas")
+        graphics.setCanvas(staging)
+        graphics.setShader()
+        graphics.setBlendMode("replace", "premultiplied")
+        graphics.setScissor()
+        graphics.clear(0, 0, 0, 0)
+        if #items > 0 then
+          local gx = assert(self._compositionGx, "composition owns its exact Gx target")
+          gx:draw({
+            queue = queue,
+            viewMatrix = IDENTITY_VIEW,
+            worldProjection = IDENTITY_PROJECTION,
+            billboardProjection = IDENTITY_PROJECTION,
+            viewport = { worldViewport = { x = 0, y = 0, width = WIDTH, height = HEIGHT } },
+            clearColor = { 0, 0, 0, 0 },
+            postprocess = false,
+            retention = { geometryKey = lane.worldToken },
+          })
+        end
+        -- The raw world layer copies into its plane only while the
+        -- staging changed; retained staging keeps the previous copy.
+        local worldTarget = assert(self._planeWorld, "composition owns its world plane")
+        graphics.setCanvas(worldTarget)
+        graphics.setShader()
+        graphics.setBlendMode("replace", "premultiplied")
+        graphics.setScissor()
+        graphics.setColor(1, 1, 1, 1)
+        graphics.draw(staging, 0, 0)
+        lane.worldValid = true
       end
     end
-    local gx = assert(self._compositionGx, "composition owns its exact Gx target")
-    local scratch = assert(self._compositionScratch, "composition owns its manual queue scratch")
-    local staging = assert(self._compositionStaging, "composition owns its world staging canvas")
-    local queue = RenderQueue.buildInto({ items }, IDENTITY_VIEW, IDENTITY_PROJECTION, IDENTITY_PROJECTION, scratch)
-    graphics.setCanvas(staging)
-    graphics.setShader()
-    graphics.setBlendMode("replace", "premultiplied")
-    graphics.setScissor()
-    graphics.clear(0, 0, 0, 0)
-    gx:draw({
-      queue = queue,
-      viewMatrix = IDENTITY_VIEW,
-      worldProjection = IDENTITY_PROJECTION,
-      billboardProjection = IDENTITY_PROJECTION,
-      viewport = { worldViewport = { x = 0, y = 0, width = WIDTH, height = HEIGHT } },
-      clearColor = { 0, 0, 0, 0 },
-      postprocess = false,
-      captureLayers = true,
-    })
-    -- 2D planes: the world lattice copies the staged 3D layer, every
-    -- other role rasterizes its content entry, then the designated
-    -- scanline/mosaic roles resolve per-row sampling through the swap.
+    -- 2D planes: every role rasterizes its content entry, then the
+    -- designated scanline/mosaic roles resolve per-row sampling through
+    -- the swap. Retained stages repaint only while their content or
+    -- row-effect inputs change.
     local planes = frame.planes or {}
     assert(planes.world3d == nil, "the 3D world plane arrives from the shared target")
     if worldRole == "main" then
       assert(planes.menu == nil, "the menu plane belongs to the sub engine")
-    end
-    local planeTargets = {
-      world3d = self._planeWorld,
-      menu = self._planeMenu,
-      window = self._planeWindow,
-      transition = self._planeTransition,
-      battlefield = self._planeBattlefield,
-    }
-    local worldTarget = worldRole == "menu" and self._planeMenu or self._planeWorld
-    graphics.setCanvas(worldTarget)
-    graphics.setShader()
-    graphics.setBlendMode("replace", "premultiplied")
-    graphics.setScissor()
-    graphics.setColor(1, 1, 1, 1)
-    if worldRole == "menu" then
-      graphics.clear(0, 0, 0, 0)
-    else
-      graphics.draw(staging, 0, 0)
     end
     local mosaic = frame.mosaic or {}
     local mosaicSize = mosaic.size or 1
@@ -1257,33 +1910,74 @@ function BattlePicturePass:renderComposition(graphics, frame)
         end
       end
     end
+    local planesChanged = worldChanged
     for _, role in ipairs({ "menu", "window", "transition", "battlefield" }) do
       if not (worldRole ~= "menu" and role == "menu") then
-        rasterizePlaneContent(graphics, planeTargets[role], planes[role])
         local wantsMosaic = mosaicSize > 1 and mosaicLayers[role] == true
         local wantsScan = scanlinesActive and scanlineLayer == role
-        if wantsMosaic or wantsScan then
-          processPlaneRows(
+        -- A second menu-only mosaic after combined scanlines keeps the
+        -- existing two-step sampling; an identical mosaic-only repeat
+        -- collapses into the grouped in-loop resolve above.
+        local doubleMosaic = worldRole == "menu" and role == "menu" and wantsMosaic and wantsScan
+        if
+          syncPlaneStage(
             graphics,
             self,
-            planeTargets[role],
+            lane,
+            role,
+            planes[role],
+            mosaicSize,
+            wantsMosaic,
             wantsScan and scanlines or nil,
-            wantsMosaic and mosaicSize or 1
+            doubleMosaic
           )
+        then
+          planesChanged = true
         end
       end
     end
-    if worldRole == "menu" and (mosaicLayers.menu == true and mosaicSize > 1) then
-      processPlaneRows(graphics, self, planeTargets.menu, nil, mosaicSize)
-    end
     -- OBJ: winning fragments resolve per pixel before plane selection;
-    -- window-mode fragments feed coverage only.
+    -- window-mode fragments feed coverage only. Retained accumulation
+    -- reuses while the ordered trusted content still matches; keyless
+    -- fragments always rerun and force the resolve below to follow.
     local sorted = compositionSortedObjects(frame.objects)
-    rasterizeObjects(graphics, self, sorted, mosaicSize)
-    -- Six-plane resolve into the scratch canvas; only the final
-    -- presentation below touches the borrowed canvas, so a failed frame
-    -- keeps the last good pixels.
-    driveComposite(graphics, self, frame, worldRole)
+    local objSig = objStageSignature(sorted, mosaicSize)
+    local colorAcc, metaAcc, coverageAcc = laneObjTargets(self, lane)
+    local objChanged = false
+    if objSig == nil or lane.objValid ~= true or lane.objSig ~= objSig then
+      lane.objValid = false
+      lane.objSig = false
+      rasterizeObjects(graphics, self, sorted, mosaicSize, colorAcc, metaAcc, coverageAcc)
+      if objSig ~= nil then
+        lane.objSig = objSig
+        lane.objValid = true
+      end
+      objChanged = true
+    end
+    -- Native final resolve into the lane canvas: only an actual plane,
+    -- OBJ or resolve-state change reruns the six-plane shader. The
+    -- layout and backdrop below always present the current result, so
+    -- a skipped resolve still reaches the borrowed canvas; a failed
+    -- frame keeps the last good pixels.
+    local params = resolveCompositeParams(frame.animation or {}, worldRole)
+    local resolveSig = resolveSnapshot(params)
+    if lane.resolveValid ~= true or lane.resolveSig ~= resolveSig or planesChanged or objChanged then
+      lane.resolveValid = false
+      lane.resolveSig = false
+      applyComposite(graphics, self, params, {
+        resolve = laneResolveTarget(self, lane),
+        world = worldRole == "menu" and lanePlaneTarget(self, lane, "menu")
+          or assert(self._planeWorld, "composition owns its world plane"),
+        window = lanePlaneTarget(self, lane, "window"),
+        transition = lanePlaneTarget(self, lane, "transition"),
+        battlefield = lanePlaneTarget(self, lane, "battlefield"),
+        objColor = colorAcc,
+        objMeta = metaAcc,
+        objCoverage = coverageAcc,
+      })
+      lane.resolveSig = resolveSig
+      lane.resolveValid = true
+    end
     -- Final host presentation: the native lattice maps onto the layout
     -- rectangle by the one uniform scale and offset, so every settled
     -- position lands on its fitted coordinate. Integer-snapping the
@@ -1299,7 +1993,7 @@ function BattlePicturePass:renderComposition(graphics, frame)
       local red, green, blue = compositionColor(animation.backdrop)
       backdrop = { red, green, blue }
     end
-    local resolved = assert(self._compositionResolved, "composition owns its resolve canvas")
+    local resolved = laneResolveTarget(self, lane)
     graphics.setCanvas(self.color)
     graphics.setShader()
     graphics.setBlendMode("replace", "premultiplied")

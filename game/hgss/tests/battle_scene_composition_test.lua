@@ -1393,4 +1393,99 @@ function T.interaction_slide_windows_reach_the_sub_engine_frame()
   Assert.isTrue(graphics ~= nil, "slide content still paints")
 end
 
+function T.detail_frame_planes_and_fragments_carry_stable_content_keys()
+  local view = snapshot()
+  local first = {}
+  drawnDetail(view, first)
+  local frame = assert(first.compositionFrame, "detail draws through one typed composition frame")
+  local bgKey = assert(frame.planes.battlefield.contentKey, "the battlefield plane names its paint inputs")
+  local winKey = assert(frame.planes.window.contentKey, "the narration plane names its paint inputs")
+  Assert.equal(#frame.objects, 2, "detail carries the ball and HUD fragments")
+  local ballKey = assert(frame.objects[1].contentKey, "the thrown-ball fragment names its paint inputs")
+  local hudKey = assert(frame.objects[2].contentKey, "the HUD fragment names its paint inputs")
+  local second = {}
+  drawnDetail(view, second)
+  local again = assert(second.compositionFrame, "the stable view draws again")
+  Assert.equal(again.planes.battlefield.contentKey, bgKey, "the stable battlefield keeps its key")
+  Assert.equal(again.planes.window.contentKey, winKey, "the stable narration keeps its key")
+  Assert.equal(again.objects[1].contentKey, ballKey, "the stable ball fragment keeps its key")
+  Assert.equal(again.objects[2].contentKey, hudKey, "the stable HUD fragment keeps its key")
+  view.message = "A wild foe appeared!"
+  local narrated = {}
+  drawnDetail(view, narrated)
+  local spoken = assert(narrated.compositionFrame, "the narrated view draws")
+  Assert.isTrue(spoken.planes.window.contentKey ~= winKey, "the narration key follows its message")
+  Assert.equal(spoken.planes.battlefield.contentKey, bgKey, "the narration leaves the battlefield key alone")
+  view.bgScroll = { x = 4, y = 0 }
+  local scrolled = {}
+  drawnDetail(view, scrolled)
+  Assert.isTrue(
+    scrolled.compositionFrame.planes.battlefield.contentKey ~= bgKey,
+    "the battlefield key follows its scroll"
+  )
+  view.battlers[1].hp = 10
+  local hurt = {}
+  drawnDetail(view, hurt)
+  Assert.isTrue(hurt.compositionFrame.objects[2].contentKey ~= hudKey, "the HUD key follows its printed facts")
+  Assert.equal(
+    hurt.compositionFrame.planes.battlefield.contentKey,
+    scrolled.compositionFrame.planes.battlefield.contentKey,
+    "the HUD change leaves the battlefield key alone"
+  )
+end
+
+function T.sub_menu_slide_keys_follow_offsets()
+  local view = snapshot({
+    mode = "command",
+    commands = {
+      { id = "fight", enabled = true, label = "FIGHT" },
+      { id = "bag", enabled = true, label = "BAG" },
+      { id = "pokemon", enabled = true, label = "POKEMON" },
+      { id = "run", enabled = true, label = "RUN" },
+    },
+  })
+  view.menuLayers = {
+    command = { { plane = 0 }, { plane = 1 } },
+    moves = { { plane = 0 }, { plane = 1 } },
+    target = { { plane = 0 }, { plane = 1 } },
+  }
+  view.menuWindows = {
+    edge = 174,
+    outsideTop = { x = 1, y = 0, width = 63, height = 144 },
+    outsideBottom = { x = 0, y = 174, width = 256, height = 18 },
+    scroll = {
+      [0] = { x = 64, topY = 0, bottomY = -30 },
+      [1] = { x = 64, topY = 0, bottomY = -30 },
+    },
+  }
+  local first = {}
+  drawnInteraction(view, "command", first)
+  local frame = assert(first.compositionFrame, "interaction draws through one typed sub frame")
+  local menuKey = assert(frame.planes.menu.contentKey, "the sliding menu plane names its paint inputs")
+  local overlay, gauges = nil, nil
+  for _, fragment in ipairs(frame.objects) do
+    if fragment.submissionOrder == 1 then
+      overlay = fragment
+    elseif fragment.submissionOrder == 2 then
+      gauges = fragment
+    end
+  end
+  Assert.notNil(overlay, "the control overlay rides its own fragment")
+  Assert.isTrue(overlay.contentKey == nil, "the animated overlay stays volatile")
+  Assert.notNil(gauges, "the gauges ride their own fragment")
+  local gaugeKey = assert(gauges.contentKey, "the gauge fragment names its paint inputs")
+  local second = {}
+  drawnInteraction(view, "command", second)
+  Assert.equal(second.compositionFrame.planes.menu.contentKey, menuKey, "the stable slide keeps its key")
+  Assert.equal(second.compositionFrame.objects[2].contentKey, gaugeKey, "the stable gauges keep their key")
+  view.menuWindows.scroll[0].x = 72
+  local shifted = {}
+  drawnInteraction(view, "command", shifted)
+  Assert.isTrue(shifted.compositionFrame.planes.menu.contentKey ~= menuKey, "the menu key follows its slide offset")
+  view.ownBalls = { 1, 0, 0, 0, 0, 0 }
+  local gauged = {}
+  drawnInteraction(view, "command", gauged)
+  Assert.isTrue(gauged.compositionFrame.objects[2].contentKey ~= gaugeKey, "the gauge key follows its ball states")
+end
+
 return { tests = T }
