@@ -1,5 +1,6 @@
 // Actual-host checks for LÖVE-owned I/O, cancellation and destination settlement.
 #include "runtime/src/bridge/host_io.hpp"
+#include "runtime/src/bridge/lua_producer.hpp"
 #include "runtime/src/bridge/lua_value.hpp"
 #include "runtime/src/bridge/runtime_data.hpp"
 #include "runtime/src/producer/host.hpp"
@@ -91,6 +92,19 @@ void lua_value_tests() {
 
     PORTEMON_CHECK(load_result(state, "return function() end"));
     PORTEMON_CHECK(!bridge::LuaReader::read(state, -1));
+    constexpr std::uint64_t largest_exact_counter = (std::uint64_t{1} << 53) - 1;
+    auto exact = bridge::checked_lua_counter(largest_exact_counter);
+    PORTEMON_CHECK(exact);
+    if (exact) {
+        lua_pushnumber(state, exact.value());
+        PORTEMON_CHECK(static_cast<std::uint64_t>(lua_tonumber(state, -1)) ==
+                       largest_exact_counter);
+        lua_pop(state, 1);
+    }
+    const auto inexact = bridge::checked_lua_counter(largest_exact_counter + 1);
+    PORTEMON_CHECK(!inexact);
+    if (!inexact)
+        PORTEMON_CHECK(inexact.error().code == ErrorCode::overflow);
     lua_close(state);
 }
 

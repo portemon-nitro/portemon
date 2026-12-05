@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -233,6 +234,7 @@ class HostIo {
     virtual ~HostIo() = default;
     [[nodiscard]] virtual Result<IoToken> submit(IoRequest request) = 0;
     [[nodiscard]] virtual std::vector<IoCompletion> drain(std::size_t maximum_completions) = 0;
+    virtual void set_completion_notifier(std::function<void()> notifier) = 0;
     virtual void cancel(IoToken token) = 0;
     [[nodiscard]] virtual Result<std::monostate> close() = 0;
 };

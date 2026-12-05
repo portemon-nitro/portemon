@@ -1,0 +1,65 @@
+// Typed immutable profile and generation identity records.
+#pragma once
+
+#include "runtime/src/producer/job.hpp"
+
+#include <cstdint>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace portemon::runtime::producer {
+
+struct AssetContract final {
+    std::uint64_t revision = 0;
+    std::uint64_t script_api = 0;
+    std::string source_digest;
+    LiteralValue definitions;
+};
+
+struct Family final {
+    std::string name;
+    Operation operation;
+    JobSize size = JobSize::normal;
+};
+
+struct Profile final {
+    std::string version_id;
+    std::string rom_sha1;
+    std::string lua_digest;
+    AssetContract asset_contract;
+    std::vector<Family> families;
+};
+
+struct GenerationIdentity final {
+    std::uint32_t schema = 3;
+    std::string version_id;
+    std::string rom_sha1;
+    std::string asset_revision;
+    std::string script_api;
+    std::string producer_id;
+    std::string generation_id;
+};
+
+struct ManagedArchiveBinding final {
+    std::string relative_path;
+    std::string rom_sha1;
+    std::string zip_entry;
+};
+
+struct ExternalPathBinding final {
+    std::string path;
+    std::variant<bool, std::string> zip_entry;
+};
+
+using SourceBinding = std::variant<ManagedArchiveBinding, ExternalPathBinding>;
+
+enum class Mode : std::uint8_t { interactive, batch };
+
+struct Restore final {
+    std::vector<JobRef> omit;
+};
+
+[[nodiscard]] Result<GenerationIdentity> validate_profile(const Profile& profile);
+
+} // namespace portemon::runtime::producer

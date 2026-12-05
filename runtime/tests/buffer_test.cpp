@@ -12,6 +12,28 @@ namespace portemon::runtime::tests {
 
 void buffer_tests() {
     using storage::BufferBuilder;
+    auto accounting = std::make_shared<storage::ByteAccounting>();
+    auto charged = BufferBuilder::create(3, accounting, storage::ByteCategory::prepared);
+    PORTEMON_CHECK(charged);
+    if (charged) {
+        BufferBuilder charged_builder = std::move(charged).value();
+        PORTEMON_CHECK(accounting->get(storage::ByteCategory::prepared) == 3);
+        PORTEMON_CHECK(charged_builder.append(
+            std::array{std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}}));
+        const std::uint64_t charged_capacity = charged_builder.capacity();
+        PORTEMON_CHECK(accounting->get(storage::ByteCategory::prepared) == charged_capacity);
+        auto charged_sealed = std::move(charged_builder).seal();
+        PORTEMON_CHECK(charged_sealed);
+        if (charged_sealed) {
+            auto retained = std::move(charged_sealed).value();
+            PORTEMON_CHECK(retained->transfer_charge(storage::ByteCategory::resident_packed));
+            PORTEMON_CHECK(accounting->get(storage::ByteCategory::prepared) == 0);
+            PORTEMON_CHECK(accounting->get(storage::ByteCategory::resident_packed) ==
+                           retained->capacity());
+            retained.reset();
+            PORTEMON_CHECK(accounting->get(storage::ByteCategory::resident_packed) == 0);
+        }
+    }
     const std::array source = {std::byte{0x11}, std::byte{0x22}, std::byte{0x33}};
     auto created = BufferBuilder::create(1);
     PORTEMON_CHECK(created);

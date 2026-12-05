@@ -1,0 +1,222 @@
+// Immutable job identities and the values handed between production stages.
+#pragma once
+
+#include "runtime/src/error.hpp"
+#include "runtime/src/producer/operation.hpp"
+#include "runtime/src/rom/source.hpp"
+#include "runtime/src/storage/blob.hpp"
+
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <variant>
+#include <vector>
+
+namespace portemon::runtime::producer {
+
+struct JobExecutorTestAccess;
+
+struct JobRef final {
+    std::string family;
+    std::string selector;
+    friend bool operator==(const JobRef&, const JobRef&) = default;
+    friend bool operator<(const JobRef& left, const JobRef& right) noexcept {
+        return left.family < right.family ||
+               (left.family == right.family && left.selector < right.selector);
+    }
+};
+
+struct BundleRecord final {
+    std::string role;
+    bool bytes_kind = false;
+    LiteralValue literal;
+    storage::ImmutableBuffer bytes;
+};
+
+// Late-bound finalizer payload carried by one emit.bundle job definition.
+struct BundleFinalize final {
+    std::vector<BundleRecord> records;
+    std::vector<std::string> references;
+};
+
+struct JobDefinition final {
+    JobRef ref;
+    std::vector<JobRef> depends;
+    std::optional<BundleFinalize> finalize = std::nullopt;
+};
+
+// Typed reference from one operation input to a committed dependency file.
+struct AssetRef final {
+    JobRef job;
+    std::string path;
+};
+
+enum class JobSize : std::uint8_t { normal, heavy, jumbo };
+
+struct PreparedOutput final {
+    std::string path;
+    storage::StoredBlob blob;
+};
+
+struct DependencyOutput final {
+    std::string path;
+    storage::StoredBlob blob;
+};
+
+struct DependencyArtifact final {
+    JobRef job;
+    std::shared_ptr<const OperationResult> result;
+    std::vector<DependencyOutput> outputs;
+};
+
+[[nodiscard]] Result<const DependencyArtifact*>
+find_dependency_artifact(const std::vector<DependencyArtifact>& dependencies, const JobRef& ref);
+[[nodiscard]] Result<std::monostate>
+validate_dependency_artifacts(const std::vector<JobRef>& declared,
+                              const std::vector<DependencyArtifact>& dependencies);
+[[nodiscard]] Result<AssetRef> decode_asset_ref(const class InputValue& value);
+[[nodiscard]] Result<std::monostate> validate_asset_refs(const std::vector<AssetRef>& refs,
+                                                         const std::vector<JobRef>& depends);
+void collect_asset_refs(const Operation& operation, std::vector<AssetRef>& refs);
+[[nodiscard]] Result<storage::ImmutableBuffer>
+resolve_asset_ref(const std::vector<DependencyArtifact>& dependencies, const AssetRef& ref);
+[[nodiscard]] std::string bundle_definition_digest(const std::vector<JobRef>& depends,
+                                                   const BundleFinalize& finalize);
+
+struct PreparedArtifact final {
+    JobRef job;
+    std::vector<JobRef> depends;
+    std::vector<PreparedOutput> outputs;
+    OperationResult result;
+};
+
+[[nodiscard]] Result<PreparedArtifact>
+execute_operation(const Operation& operation, const JobRef& job, std::vector<JobRef> depends,
+                  const rom::SourceOwner& source,
+                  std::vector<DependencyArtifact> dependency_artifacts = {},
+                  const std::shared_ptr<storage::ByteAccounting>& accounting = nullptr,
+                  OperationSelector selector = {}, std::string_view producer_fingerprint = {},
+                  std::string_view version_id = {}, const BundleFinalize* finalize = nullptr);
+
+struct RequestPlan final {
+    std::vector<JobRef> roots;
+    std::vector<JobDefinition> jobs;
+};
+
+class JobExecutor final {
+  public:
+    using Completion = std::function<void(JobRef, Result<PreparedArtifact>)>;
+
+    JobExecutor(std::size_t worker_count, std::size_t queue_capacity);
+    JobExecutor(const JobExecutor&) = delete;
+    JobExecutor& operator=(const JobExecutor&) = delete;
+    JobExecutor(JobExecutor&&) = delete;
+    JobExecutor& operator=(JobExecutor&&) = delete;
+    ~JobExecutor();
+
+    [[nodiscard]] Result<std::monostate>
+    submit(JobRef job, Operation operation, std::vector<JobRef> depends, rom::SourceOwner source,
+           std::vector<DependencyArtifact> dependency_artifacts,
+           std::shared_ptr<storage::ByteAccounting> accounting, Completion completion,
+           OperationSelector selector = {},
+           std::shared_ptr<const std::string> producer_fingerprint = {},
+           std::shared_ptr<const std::string> version_id = {},
+           std::optional<BundleFinalize> finalize = {});
+    [[nodiscard]] Result<std::monostate> submit_source_admission(
+        std::shared_ptr<rom::SourceAdmissionState> state, storage::ImmutableBuffer bytes,
+        std::vector<rom::CartridgeVersion> catalog, std::optional<std::string> expected_version_id,
+        std::string display_name, std::string format, std::optional<std::string> zip_entry,
+        std::optional<std::string> descriptor_path,
+        std::shared_ptr<storage::ByteAccounting> accounting);
+    [[nodiscard]] Result<std::monostate>
+    submit_source_inspection(std::shared_ptr<rom::SourceInspectionState> state,
+                             rom::SourceOwner source, rom::SourceInspectionQuery query,
+                             std::shared_ptr<storage::ByteAccounting> accounting);
+    [[nodiscard]] bool
+    cancel_source_inspection(const std::shared_ptr<rom::SourceInspectionState>& state);
+    [[nodiscard]] Result<std::monostate> post(std::function<void()> task);
+    void shutdown() noexcept;
+    [[nodiscard]] std::size_t worker_count() const noexcept;
+
+  private:
+    friend struct JobExecutorTestAccess;
+    struct JobTask final {
+        JobRef job;
+        Operation operation;
+        OperationSelector selector;
+        std::vector<JobRef> depends;
+        rom::SourceOwner source;
+        std::vector<DependencyArtifact> dependency_artifacts;
+        std::shared_ptr<storage::ByteAccounting> accounting;
+        std::shared_ptr<const std::string> producer_fingerprint;
+        std::shared_ptr<const std::string> version_id;
+        std::optional<BundleFinalize> finalize;
+        Completion completion;
+    };
+    struct SourceAdmissionTask final {
+        std::shared_ptr<rom::SourceAdmissionState> state;
+        storage::ImmutableBuffer bytes;
+        std::vector<rom::CartridgeVersion> catalog;
+        std::optional<std::string> expected_version_id;
+        std::string display_name;
+        std::string format;
+        std::optional<std::string> zip_entry;
+        std::optional<std::string> descriptor_path;
+        std::shared_ptr<storage::ByteAccounting> accounting;
+    };
+    struct SourceInspectionTask final {
+        std::shared_ptr<rom::SourceInspectionState> state;
+        rom::SourceOwner source;
+        rom::SourceInspectionQuery query;
+        std::shared_ptr<storage::ByteAccounting> accounting;
+    };
+    using Task = std::variant<JobTask, SourceAdmissionTask, SourceInspectionTask>;
+    struct JobFinished final {
+        JobRef job;
+        Result<PreparedArtifact> result;
+        Completion completion;
+    };
+    struct SourceAdmissionFinished final {
+        std::shared_ptr<rom::SourceAdmissionState> state;
+        Result<rom::VerifiedCartridge> result;
+    };
+    struct SourceInspectionFinished final {
+        std::shared_ptr<rom::SourceInspectionState> state;
+        Result<rom::SourceInspectionResult> result;
+    };
+    using Finished = std::variant<JobFinished, SourceAdmissionFinished, SourceInspectionFinished>;
+
+    void worker_loop() noexcept;
+    void coordinator_loop() noexcept;
+    void publish_finished(Finished finished) noexcept;
+    [[nodiscard]] std::optional<SourceInspectionTask>
+    cancel_source_inspection_locked(const std::shared_ptr<rom::SourceInspectionState>& state);
+
+    const std::size_t worker_count_;
+    const std::size_t queue_capacity_;
+    mutable std::mutex mutex_;
+    std::condition_variable work_ready_;
+    std::condition_variable completion_ready_;
+    std::condition_variable completion_space_;
+    std::deque<Task> tasks_;
+    std::deque<std::function<void()>> coordinator_tasks_;
+    std::vector<std::optional<Finished>> completion_slots_;
+    std::size_t completion_head_ = 0;
+    std::size_t completion_tail_ = 0;
+    std::size_t completion_count_ = 0;
+    std::vector<std::thread> workers_;
+    std::thread coordinator_;
+    bool accepting_ = true;
+    bool stop_workers_ = false;
+    bool stop_coordinator_ = false;
+};
+
+} // namespace portemon::runtime::producer

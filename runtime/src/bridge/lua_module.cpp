@@ -1,5 +1,6 @@
 #include "runtime/src/bridge/lua_module.hpp"
 
+#include "runtime/src/bridge/lua_producer.hpp"
 #include "runtime/src/bridge/runtime_data.hpp"
 
 #include "common/runtime.h"
@@ -65,5 +66,6 @@ extern "C" int luaopen_portemon_runtime(lua_State* state) {
     portemon::runtime::bridge::register_runtime_data(state);
     lua_newtable(state);
     luaL_register(state, nullptr, runtime_functions);
+    portemon::runtime::bridge::register_producer_binding(state, -1);
     return 1;
 }

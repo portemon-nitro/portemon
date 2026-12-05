@@ -1,0 +1,1853 @@
+#include "runtime/src/producer/session.hpp"
+
+#include "runtime/src/producer/input_value.hpp"
+#include "runtime/src/producer/operation.hpp"
+#include "runtime/src/storage/snapshot.hpp"
+
+#include <algorithm>
+#include <limits>
+#include <map>
+#include <new>
+#include <set>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+
+namespace portemon::runtime::producer {
+namespace {
+
+constexpr std::size_t source_read_chunk_size = 256U * 1024U;
+
+Error copy_error_or_allocation_failure(const Error& error) noexcept {
+    try {
+        return error;
+    } catch (const std::bad_alloc&) {
+        return Error{ErrorCode::allocation_failed, {}};
+    }
+}
+
+std::shared_ptr<const Error> own_snapshot_error(std::optional<Error> error) noexcept {
+    if (!error)
+        return nullptr;
+    try {
+        return std::make_shared<const Error>(std::move(*error));
+    } catch (const std::bad_alloc&) {
+        return nullptr;
+    }
+}
+
+} // namespace
+
+Session::Session(rom::SourceOwner source)
+    : source_(std::move(source)), accounting_(std::make_shared<storage::ByteAccounting>()) {
+    if (source_ != nullptr && source_->bytes() != nullptr)
+        static_cast<void>(
+            source_->bytes()->ensure_charge(accounting_, storage::ByteCategory::source));
+}
+
+Session::Session(GenerationIdentity identity)
+    : accounting_(std::make_shared<storage::ByteAccounting>()), identity_(std::move(identity)) {}
+
+Session::Session(std::shared_ptr<HostIo> host, Profile profile, GenerationIdentity identity,
+                 std::optional<SourceBinding> binding,
+                 std::shared_ptr<storage::ByteAccounting> accounting,
+                 std::shared_ptr<JobExecutor> executor, Mode mode, Restore restore,
+                 std::uint64_t epoch)
+    : host_(std::move(host)),
+      accounting_(accounting != nullptr ? std::move(accounting)
+                                        : std::make_shared<storage::ByteAccounting>()),
+      executor_(std::move(executor)), mode_(mode), families_(std::move(profile.families)),
+      binding_(binding ? std::make_shared<const SourceBinding>(std::move(*binding)) : nullptr),
+      restore_(std::move(restore)), epoch_{epoch}, identity_(std::move(identity)) {}
+
+Session::~Session() = default;
+
+void Session::start_hydration() {
+    std::unique_lock control_lock(control_mutex_);
+    const std::string path = identity_.version_id + "/cache.zip";
+    {
+        std::lock_guard lock(mutex_);
+        if (retired_ || hydration_pending_ || hydration_token_)
+            return;
+        hydration_pending_ = true;
+        ++active_hydration_tasks_;
+    }
+    control_lock.unlock();
+    auto read = host_->submit(ReadOwned{epoch_, path});
+    control_lock.lock();
+    std::optional<Error> read_error;
+    if (!read)
+        read_error = std::move(read.error());
+    auto read_error_owner = own_snapshot_error(std::move(read_error));
+    std::optional<IoCompletion> early;
+    bool cancel = false;
+    {
+        std::lock_guard lock(mutex_);
+        if (!read) {
+            hydration_pending_ = false;
+            if (active_hydration_tasks_ != 0)
+                --active_hydration_tasks_;
+            snapshot_.state = SnapshotState::failed;
+            snapshot_error_owner_ = std::move(read_error_owner);
+        } else if (retired_) {
+            hydration_pending_ = false;
+            if (active_hydration_tasks_ != 0)
+                --active_hydration_tasks_;
+            cancel = true;
+        } else {
+            hydration_token_ = read.value();
+            if (early_hydration_completion_) {
+                early = std::move(early_hydration_completion_);
+                early_hydration_completion_.reset();
+            }
+        }
+    }
+    control_lock.unlock();
+    if (cancel)
+        host_->cancel(read.value());
+    if (early)
+        process_completion(std::move(*early));
+}
+
+void Session::process_completion(IoCompletion completion) noexcept {
+    if (std::holds_alternative<OpenReadCompletion>(completion) ||
+        std::holds_alternative<ReadRangeCompletion>(completion) ||
+        std::holds_alternative<CloseReadCompletion>(completion)) {
+        {
+            std::unique_lock lock(mutex_);
+            const bool missing_token = (std::holds_alternative<OpenReadCompletion>(completion) ||
+                                        std::holds_alternative<ReadRangeCompletion>(completion))
+                                           ? !source_token_
+                                           : !close_token_;
+            if (missing_token && active_source_tasks_ != 0) {
+                early_source_completion_ = std::move(completion);
+                return;
+            }
+        }
+        if (auto* opened = std::get_if<OpenReadCompletion>(&completion))
+            process_open_read(std::move(*opened));
+        else if (auto* range = std::get_if<ReadRangeCompletion>(&completion))
+            process_read_range(std::move(*range));
+        else if (auto* closed = std::get_if<CloseReadCompletion>(&completion))
+            process_close_read(*closed);
+        launch_source_check();
+        return;
+    }
+    if (auto* read = std::get_if<ReadOwnedCompletion>(&completion)) {
+        std::unique_lock control_lock(control_mutex_);
+        {
+            std::unique_lock lock(mutex_);
+            if (!hydration_token_) {
+                if (hydration_pending_)
+                    early_hydration_completion_ = std::move(completion);
+                return;
+            }
+            if (read->token != *hydration_token_)
+                return;
+        }
+        std::optional<storage::HydratedCandidate> candidate;
+        std::optional<Error> failure;
+        bool omitted_facts = false;
+        if (read->result) {
+            auto archive = read->result.value();
+            if (!archive->ensure_charge(accounting_, storage::ByteCategory::snapshot_extra)) {
+                failure = Error{ErrorCode::overflow, "snapshot accounting overflow"};
+            } else {
+                auto hydrated =
+                    storage::hydrate_candidate(std::move(archive), identity_, accounting_);
+                if (!hydrated) {
+                    failure = hydrated.error();
+                } else {
+                    auto omitted = hydrated.value().store.omit(restore_.omit);
+                    if (!omitted) {
+                        failure = omitted.error();
+                    } else {
+                        omitted_facts = omitted.value();
+                        candidate = std::move(hydrated).value();
+                    }
+                }
+            }
+        }
+        std::vector<ScopeRoots> prepared_milestones;
+        std::vector<MilestoneStatus> prepared_statuses;
+        std::shared_ptr<const ScopePlan> prepared_scopes;
+        std::shared_ptr<const std::string> prepared_first_play;
+        if (candidate && candidate->scopes) {
+            ScopePlan scopes;
+            prepared_milestones.reserve(candidate->scopes->milestones.size());
+            prepared_statuses.reserve(candidate->scopes->milestones.size());
+            for (auto& [name, roots] : candidate->scopes->milestones) {
+                prepared_milestones.push_back(ScopeRoots{name, roots});
+                prepared_statuses.push_back(MilestoneStatus{name, "pending", std::nullopt});
+            }
+            scopes.milestones = std::move(prepared_milestones);
+            scopes.complete = std::move(candidate->scopes->complete);
+            prepared_scopes = std::make_shared<const ScopePlan>(std::move(scopes));
+            if (candidate->first_play_scope)
+                prepared_first_play =
+                    std::make_shared<const std::string>(*candidate->first_play_scope);
+        }
+        rom::SourceOwner pending_source;
+        {
+            std::lock_guard lock(mutex_);
+            if (pending_offered_source_)
+                pending_source = *pending_offered_source_;
+        }
+        const bool pending_source_charged =
+            pending_source == nullptr ||
+            pending_source->bytes()->ensure_charge(accounting_, storage::ByteCategory::source);
+        SourceStatus pending_not_needed{"not_needed", std::nullopt};
+        SourceStatus pending_failed{"failed",
+                                    Error{ErrorCode::overflow, "source accounting overflow"}};
+        SourceStatus pending_ready{"ready", std::nullopt};
+        SourceStatus missing_binding{"failed",
+                                     Error{ErrorCode::source_required, "boot source is not bound"}};
+        const bool has_hydration_failure = failure.has_value();
+        auto failure_owner = own_snapshot_error(std::move(failure));
+        {
+            std::unique_lock lock(mutex_);
+            if (!hydration_token_ || read->token != *hydration_token_)
+                return;
+            hydration_token_.reset();
+            hydration_pending_ = false;
+            if (active_hydration_tasks_ != 0)
+                --active_hydration_tasks_;
+            if (retired_) {
+                snapshot_.state = SnapshotState::closed;
+                return;
+            } else if (candidate) {
+                store_ = std::move(candidate->store);
+                snapshot_.revision = candidate->revision;
+                snapshot_.durable_revision =
+                    omitted_facts ? std::nullopt
+                                  : std::optional<std::uint64_t>(candidate->revision);
+                snapshot_.state = SnapshotState::clean;
+                snapshot_error_owner_.reset();
+                if (candidate->scopes) {
+                    scope_status_.sealed = true;
+                    scopes_owner_ = std::move(prepared_scopes);
+                    scope_status_.milestones = std::move(prepared_statuses);
+                    first_play_owner_ = std::move(prepared_first_play);
+                    update_scope_status(lock);
+                    if (first_play_owner_ != nullptr) {
+                        const auto recorded = std::find_if(
+                            scope_status_.milestones.begin(), scope_status_.milestones.end(),
+                            [this](const MilestoneStatus& milestone) {
+                                return milestone.name == *first_play_owner_;
+                            });
+                        if (recorded == scope_status_.milestones.end() ||
+                            recorded->state != "ready")
+                            first_play_owner_.reset();
+                    }
+                }
+            } else if (has_hydration_failure) {
+                snapshot_.state = SnapshotState::failed;
+                snapshot_error_owner_ = std::move(failure_owner);
+            }
+            if (omitted_facts)
+                snapshot_.durable_revision.reset();
+            if (pending_offered_source_) {
+                if (scope_status_.sealed && scope_status_.complete == "ready") {
+                    pending_offered_source_.reset();
+                    if (source_check_requested_)
+                        source_status_ = std::move(pending_not_needed);
+                } else if (!pending_source_charged) {
+                    pending_offered_source_.reset();
+                    source_status_ = std::move(pending_failed);
+                } else {
+                    source_ = std::move(*pending_offered_source_);
+                    pending_offered_source_.reset();
+                    source_status_ = std::move(pending_ready);
+                }
+            }
+            if (source_check_requested_) {
+                source_check_requested_ = false;
+                source_status_ = SourceStatus{};
+                begin_source_check_locked(std::move(missing_binding));
+            }
+            update_scope_status(lock);
+            update_ticket_states(lock);
+        }
+        control_lock.unlock();
+        launch_source_check();
+        return;
+    }
+    if (std::holds_alternative<WriteOwnedCompletion>(completion)) {
+        std::lock_guard lock(mutex_);
+        if (!write_token_ && snapshot_capture_pending_) {
+            early_write_completion_ = std::move(completion);
+            return;
+        }
+    }
+    if (auto* written = std::get_if<WriteOwnedCompletion>(&completion)) {
+        std::optional<Error> write_error;
+        if (!written->result)
+            write_error = copy_error_or_allocation_failure(written->result.error());
+        auto write_error_owner = own_snapshot_error(std::move(write_error));
+        EpochPermit permit;
+        {
+            std::lock_guard lock(mutex_);
+            if (!write_token_ || written->token != *write_token_)
+                return;
+            write_token_.reset();
+            if (!written->result) {
+                snapshot_.state = SnapshotState::failed;
+                snapshot_error_owner_ = std::move(write_error_owner);
+                snapshot_.writing_revision.reset();
+                return;
+            }
+            if (retired_) {
+                snapshot_.state = SnapshotState::closed;
+                snapshot_.writing_revision.reset();
+                return;
+            }
+            permit = snapshot_permit_;
+            rotation_submit_pending_ = true;
+        }
+        const std::string base = identity_.version_id + "/cache.zip";
+        auto rotation = host_->submit(
+            RotateOwned{written->owner, base, base + ".new", base + ".bak", std::move(permit)});
+        std::optional<Error> rotation_error;
+        if (!rotation)
+            rotation_error = std::move(rotation.error());
+        auto rotation_error_owner = own_snapshot_error(std::move(rotation_error));
+        std::optional<IoCompletion> early;
+        bool cancel = false;
+        {
+            std::lock_guard lock(mutex_);
+            rotation_submit_pending_ = false;
+            if (!rotation) {
+                snapshot_.state = SnapshotState::failed;
+                snapshot_error_owner_ = std::move(rotation_error_owner);
+                snapshot_.writing_revision.reset();
+            } else {
+                rotate_token_ = rotation.value();
+                cancel = retired_;
+                if (early_rotate_completion_) {
+                    early = std::move(early_rotate_completion_);
+                    early_rotate_completion_.reset();
+                }
+            }
+        }
+        if (cancel)
+            host_->cancel(rotation.value());
+        if (early)
+            process_completion(std::move(*early));
+        return;
+    }
+    if (std::holds_alternative<RotateOwnedCompletion>(completion)) {
+        std::lock_guard lock(mutex_);
+        if (!rotate_token_ && rotation_submit_pending_) {
+            early_rotate_completion_ = std::move(completion);
+            return;
+        }
+    }
+    auto* rotated = std::get_if<RotateOwnedCompletion>(&completion);
+    std::optional<Error> rotation_error;
+    if (rotated && (!rotated->result || !rotated->result.value().published)) {
+        if (rotated->result)
+            rotation_error.emplace(Error{ErrorCode::persistence, "snapshot rotation failed"});
+        else
+            rotation_error = copy_error_or_allocation_failure(rotated->result.error());
+    }
+    auto rotation_error_owner = own_snapshot_error(std::move(rotation_error));
+    if (rotated == nullptr)
+        return;
+    {
+        std::lock_guard lock(mutex_);
+        if (!rotate_token_ || rotated->token != *rotate_token_)
+            return;
+        rotate_token_.reset();
+        if (!rotated->result || !rotated->result.value().published) {
+            snapshot_.state = SnapshotState::failed;
+            snapshot_error_owner_ = std::move(rotation_error_owner);
+        } else if (!retired_) {
+            snapshot_.durable_revision = snapshot_.writing_revision;
+            snapshot_.state = snapshot_.revision > snapshot_.durable_revision.value_or(0)
+                                  ? SnapshotState::dirty
+                                  : SnapshotState::clean;
+            snapshot_error_owner_.reset();
+        } else {
+            snapshot_.state = SnapshotState::closed;
+        }
+        snapshot_.writing_revision.reset();
+    }
+    launch_source_check();
+}
+
+void Session::process_open_read(OpenReadCompletion completion) noexcept {
+    ReadLease lease;
+    OperationOwner owner;
+    bool retired = false;
+    std::optional<SourceStatus> completion_failure;
+    if (!completion.result)
+        completion_failure.emplace(SourceStatus{"failed", std::move(completion.result.error())});
+    {
+        std::lock_guard control_lock(control_mutex_);
+        std::lock_guard lock(mutex_);
+        if (!source_token_ || completion.token != *source_token_)
+            return;
+        source_token_.reset();
+        if (!completion.result) {
+            if (active_source_tasks_ != 0)
+                --active_source_tasks_;
+            source_status_ = std::move(*completion_failure);
+            return;
+        }
+        lease = completion.result.value();
+        owner = completion.owner;
+        source_lease_ = lease;
+        source_owner_ = owner;
+        retired = retired_;
+    }
+    if (retired) {
+        close_source();
+        return;
+    }
+    if (lease.size > std::numeric_limits<std::size_t>::max()) {
+        SourceStatus failure{"failed",
+                             Error{ErrorCode::overflow, "source size exceeds address space"}};
+        {
+            std::lock_guard control_lock(control_mutex_);
+            std::lock_guard lock(mutex_);
+            source_status_ = std::move(failure);
+        }
+        close_source();
+        return;
+    }
+    auto created = storage::BufferBuilder::create(static_cast<std::size_t>(lease.size), accounting_,
+                                                  storage::ByteCategory::source);
+    if (!created) {
+        SourceStatus failure{"failed", std::move(created.error())};
+        {
+            std::lock_guard control_lock(control_mutex_);
+            std::lock_guard lock(mutex_);
+            source_status_ = std::move(failure);
+        }
+        close_source();
+        return;
+    }
+    auto builder = std::move(created).value();
+    auto resized = builder.resize(static_cast<std::size_t>(lease.size));
+    if (!resized) {
+        SourceStatus failure{"failed", copy_error_or_allocation_failure(resized.error())};
+        {
+            std::lock_guard control_lock(control_mutex_);
+            std::lock_guard lock(mutex_);
+            source_status_ = std::move(failure);
+        }
+        close_source();
+        return;
+    }
+    if (lease.size == 0) {
+        auto sealed = std::move(builder).seal();
+        if (sealed) {
+            std::optional<std::string> zip_entry;
+            {
+                std::lock_guard control_lock(control_mutex_);
+                std::lock_guard lock(mutex_);
+                zip_entry = std::move(source_zip_entry_);
+            }
+            try {
+                auto verified = rom::verify_source(std::move(sealed).value(), identity_.rom_sha1,
+                                                   std::move(zip_entry), accounting_);
+                SourceStatus failure;
+                if (!verified)
+                    failure = SourceStatus{"failed", std::move(verified.error())};
+                std::lock_guard control_lock(control_mutex_);
+                std::lock_guard lock(mutex_);
+                if (verified)
+                    pending_verified_source_ = rom::SourceOwner(
+                        new rom::VerifiedSource(std::move(verified).value(), identity_.rom_sha1));
+                else
+                    source_status_ = std::move(failure);
+            } catch (...) {
+                SourceStatus failure{
+                    "failed", Error{ErrorCode::allocation_failed, "could not verify boot source"}};
+                std::lock_guard control_lock(control_mutex_);
+                std::lock_guard lock(mutex_);
+                source_status_ = std::move(failure);
+            }
+        } else {
+            SourceStatus failure{"failed", std::move(sealed.error())};
+            std::lock_guard control_lock(control_mutex_);
+            std::lock_guard lock(mutex_);
+            source_status_ = std::move(failure);
+        }
+        close_source();
+        return;
+    }
+    const std::size_t length =
+        static_cast<std::size_t>(std::min<std::uint64_t>(lease.size, source_read_chunk_size));
+    auto submitted = host_->submit(ReadRange{owner, lease.id, 0, length});
+    std::optional<SourceStatus> submission_failure;
+    if (!submitted)
+        submission_failure.emplace(SourceStatus{"failed", std::move(submitted.error())});
+    std::optional<IoCompletion> early;
+    bool cancel = false;
+    {
+        std::lock_guard control_lock(control_mutex_);
+        std::lock_guard lock(mutex_);
+        if (!submitted) {
+            source_status_ = std::move(*submission_failure);
+        } else {
+            source_builder_ = std::move(builder);
+            source_read_offset_ = 0;
+            source_read_length_ = length;
+            source_token_ = submitted.value();
+            cancel = retired_;
+            if (early_source_completion_) {
+                early = std::move(early_source_completion_);
+                early_source_completion_.reset();
+            }
+        }
+    }
+    if (!submitted)
+        close_source();
+    else {
+        if (cancel)
+            host_->cancel(submitted.value());
+        if (early)
+            process_completion(std::move(*early));
+    }
+}
+
+void Session::process_read_range(ReadRangeCompletion completion) noexcept {
+    std::optional<storage::BufferBuilder> builder;
+    ReadLease lease;
+    OperationOwner owner;
+    std::size_t offset = 0;
+    std::size_t length = 0;
+    bool retired = false;
+    {
+        std::lock_guard control_lock(control_mutex_);
+        std::lock_guard lock(mutex_);
+        if (!source_token_ || completion.token != *source_token_)
+            return;
+        source_token_.reset();
+        if (source_lease_ && source_owner_) {
+            lease = *source_lease_;
+            owner = *source_owner_;
+        }
+        builder = std::move(source_builder_);
+        source_builder_.reset();
+        offset = source_read_offset_;
+        length = source_read_length_;
+        retired = retired_;
+    }
+    if (!completion.result || retired || !builder || completion.result.value()->size() != length) {
+        if (!completion.result) {
+            SourceStatus failure{"failed", std::move(completion.result.error())};
+            std::lock_guard control_lock(control_mutex_);
+            std::lock_guard lock(mutex_);
+            source_status_ = std::move(failure);
+        } else if (!retired) {
+            SourceStatus failure{"failed",
+                                 Error{ErrorCode::io, "source range completion has wrong size"}};
+            std::lock_guard control_lock(control_mutex_);
+            std::lock_guard lock(mutex_);
+            source_status_ = std::move(failure);
+        }
+        close_source();
+        return;
+    }
+    auto destination = builder->writable_range(offset, length);
+    if (!destination) {
+        SourceStatus failure{"failed", std::move(destination.error())};
+        {
+            std::lock_guard control_lock(control_mutex_);
+            std::lock_guard lock(mutex_);
+            source_status_ = std::move(failure);
+        }
+        close_source();
+        return;
+    }
+    std::copy(completion.result.value()->bytes().begin(), completion.result.value()->bytes().end(),
+              destination.value().begin());
+    const std::size_t next_offset = offset + length;
+    if (next_offset < lease.size) {
+        const std::size_t next_length = static_cast<std::size_t>(
+            std::min<std::uint64_t>(lease.size - next_offset, source_read_chunk_size));
+        auto submitted = host_->submit(
+            ReadRange{owner, lease.id, static_cast<std::uint64_t>(next_offset), next_length});
+        std::optional<SourceStatus> submission_failure;
+        if (!submitted)
+            submission_failure.emplace(SourceStatus{"failed", std::move(submitted.error())});
+        std::optional<IoCompletion> early;
+        bool cancel = false;
+        {
+            std::lock_guard control_lock(control_mutex_);
+            std::lock_guard lock(mutex_);
+            if (!submitted) {
+                source_status_ = std::move(*submission_failure);
+            } else {
+                source_builder_ = std::move(builder);
+                source_read_offset_ = next_offset;
+                source_read_length_ = next_length;
+                source_token_ = submitted.value();
+                cancel = retired_;
+                if (early_source_completion_) {
+                    early = std::move(early_source_completion_);
+                    early_source_completion_.reset();
+                }
+            }
+        }
+        if (!submitted)
+            close_source();
+        else {
+            if (cancel)
+                host_->cancel(submitted.value());
+            if (early)
+                process_completion(std::move(*early));
+        }
+        return;
+    }
+
+    auto sealed = std::move(*builder).seal();
+    if (!sealed) {
+        SourceStatus failure{"failed", std::move(sealed.error())};
+        {
+            std::lock_guard control_lock(control_mutex_);
+            std::lock_guard lock(mutex_);
+            source_status_ = std::move(failure);
+        }
+        close_source();
+        return;
+    }
+    std::optional<std::string> zip_entry;
+    {
+        std::lock_guard control_lock(control_mutex_);
+        std::lock_guard lock(mutex_);
+        zip_entry = std::move(source_zip_entry_);
+    }
+    try {
+        auto verified = rom::verify_source(std::move(sealed).value(), identity_.rom_sha1,
+                                           std::move(zip_entry), accounting_);
+        if (!verified) {
+            SourceStatus failure{"failed", std::move(verified.error())};
+            std::lock_guard control_lock(control_mutex_);
+            std::lock_guard lock(mutex_);
+            source_status_ = std::move(failure);
+        } else {
+            auto source = rom::SourceOwner(
+                new rom::VerifiedSource(std::move(verified).value(), identity_.rom_sha1));
+            std::lock_guard control_lock(control_mutex_);
+            std::lock_guard lock(mutex_);
+            pending_verified_source_ = std::move(source);
+        }
+    } catch (const std::bad_alloc&) {
+        SourceStatus failure{"failed",
+                             Error{ErrorCode::allocation_failed, "could not verify boot source"}};
+        std::lock_guard control_lock(control_mutex_);
+        std::lock_guard lock(mutex_);
+        source_status_ = std::move(failure);
+    } catch (...) {
+        SourceStatus failure{"failed", Error{ErrorCode::terminal, "source verification failed"}};
+        std::lock_guard control_lock(control_mutex_);
+        std::lock_guard lock(mutex_);
+        source_status_ = std::move(failure);
+    }
+    close_source();
+}
+
+void Session::process_close_read(const CloseReadCompletion& completion) noexcept {
+    std::optional<SourceStatus> failure;
+    if (!completion.result)
+        failure.emplace(
+            SourceStatus{"failed", copy_error_or_allocation_failure(completion.result.error())});
+    std::lock_guard control_lock(control_mutex_);
+    std::unique_lock lock(mutex_);
+    if (!close_token_ || completion.token != *close_token_)
+        return;
+    close_token_.reset();
+    source_lease_.reset();
+    source_owner_.reset();
+    if (active_source_tasks_ != 0)
+        --active_source_tasks_;
+    if (!completion.result) {
+        source_status_ = std::move(*failure);
+        pending_verified_source_.reset();
+    } else if (retired_) {
+        pending_verified_source_.reset();
+    } else if (pending_verified_source_) {
+        source_ = std::move(*pending_verified_source_);
+        pending_verified_source_.reset();
+        source_status_ = SourceStatus{"ready", std::nullopt};
+    }
+}
+
+void Session::close_source() noexcept {
+    ReadLease lease;
+    OperationOwner owner;
+    std::optional<storage::BufferBuilder> builder;
+    {
+        std::lock_guard control_lock(control_mutex_);
+        std::lock_guard lock(mutex_);
+        if (!source_lease_ || !source_owner_ || close_token_ || source_close_pending_)
+            return;
+        lease = *source_lease_;
+        owner = *source_owner_;
+        builder = std::move(source_builder_);
+        source_builder_.reset();
+        source_close_pending_ = true;
+    }
+    builder.reset();
+    auto submitted = host_->submit(CloseRead{owner, lease.id});
+    std::optional<SourceStatus> failure;
+    if (!submitted)
+        failure.emplace(SourceStatus{"failed", std::move(submitted.error())});
+    std::optional<IoCompletion> early;
+    {
+        std::lock_guard control_lock(control_mutex_);
+        std::lock_guard lock(mutex_);
+        source_close_pending_ = false;
+        if (!submitted) {
+            source_lease_.reset();
+            source_owner_.reset();
+            pending_verified_source_.reset();
+            if (active_source_tasks_ != 0)
+                --active_source_tasks_;
+            source_status_ = std::move(*failure);
+        } else {
+            close_token_ = submitted.value();
+            if (early_source_completion_) {
+                early = std::move(early_source_completion_);
+                early_source_completion_.reset();
+            }
+        }
+    }
+    if (early)
+        process_completion(std::move(*early));
+}
+
+SessionStatus Session::status() const noexcept {
+    SessionStatus result;
+    std::unique_lock control_lock(control_mutex_);
+    bool retired = false;
+    bool failed = false;
+    bool hydrating = false;
+    const SourceStatus* source = nullptr;
+    const ScopeStatus* scopes = nullptr;
+    const std::optional<Error>* error = nullptr;
+    std::shared_ptr<const std::string> first_play;
+    {
+        std::lock_guard lock(mutex_);
+        retired = retired_;
+        failed = terminal_error_.has_value();
+        hydrating = hydration_pending_;
+        source = &source_status_;
+        scopes = &scope_status_;
+        error = &terminal_error_;
+        first_play = first_play_owner_;
+    }
+    result.retired = retired;
+    result.failed = failed;
+    result.state = retired ? "retired" : (failed ? "failed" : (hydrating ? "selecting" : "active"));
+    result.identity = identity_;
+    result.source = *source;
+    result.scopes = *scopes;
+    result.error = *error;
+    if (first_play != nullptr)
+        result.first_play_recorded = *first_play;
+    return result;
+}
+
+Result<Ticket> Session::request(RequestPlan plan, Urgency urgency) {
+    std::unique_lock control_lock(control_mutex_);
+    Error closed_error{ErrorCode::closed, "session is retired"};
+    Error hydration_error{ErrorCode::session_not_ready, "SESSION_NOT_READY"};
+    Error executor_error{ErrorCode::terminal, "session has no job executor"};
+    {
+        std::lock_guard lock(mutex_);
+        if (retired_)
+            return Result<Ticket>::failure(std::move(closed_error));
+        if (hydration_pending_)
+            return Result<Ticket>::failure(std::move(hydration_error));
+        if (executor_ == nullptr)
+            return Result<Ticket>::failure(std::move(executor_error));
+    }
+    if (plan.roots.empty())
+        return Result<Ticket>::failure(Error{ErrorCode::invalid_input, "request has no roots"});
+    if (next_ticket_ == 0)
+        return Result<Ticket>::failure(Error{ErrorCode::overflow, "ticket identity overflow"});
+
+    try {
+        std::map<JobRef, JobDefinition> request_definitions;
+        for (const JobDefinition& definition : plan.jobs) {
+            const auto [found, inserted] = request_definitions.emplace(definition.ref, definition);
+            if (!inserted && found->second.depends != definition.depends)
+                return Result<Ticket>::failure(
+                    Error{ErrorCode::conflict, "request definitions conflict"});
+            const auto existing = definitions_.find(definition.ref);
+            const auto* fact = store_.lookup(definition.ref);
+            if ((existing != definitions_.end() &&
+                 existing->second.depends != definition.depends) ||
+                (fact != nullptr && fact->depends != definition.depends))
+                return Result<Ticket>::failure(
+                    Error{ErrorCode::conflict, "request definition conflicts with existing job"});
+        }
+        for (const JobRef& root : plan.roots) {
+            if (!request_definitions.contains(root) && !definitions_.contains(root) &&
+                store_.lookup(root) == nullptr)
+                return Result<Ticket>::failure(
+                    Error{ErrorCode::invalid_input, "request root has no definition"});
+        }
+        for (const auto& [_, definition] : request_definitions) {
+            for (const JobRef& dependency : definition.depends) {
+                if (!request_definitions.contains(dependency) &&
+                    !definitions_.contains(dependency) && store_.lookup(dependency) == nullptr)
+                    return Result<Ticket>::failure(
+                        Error{ErrorCode::invalid_input, "request dependency has no definition"});
+            }
+            const std::string family_name = definition.ref.family;
+            const auto family = std::find_if(
+                families_.begin(), families_.end(),
+                [&family_name](const Family& value) { return value.name == family_name; });
+            if (family == families_.end())
+                return Result<Ticket>::failure(
+                    Error{ErrorCode::invalid_input, "request references an unknown family"});
+            auto empty = InputValue::table({}, {});
+            if (!empty)
+                return Result<Ticket>::failure(empty.error());
+            auto selector = validate_selector(family->operation, empty.value());
+            if (!selector)
+                return Result<Ticket>::failure(selector.error());
+        }
+
+        std::vector<JobRef> resolved;
+        resolved.reserve(request_definitions.size());
+        while (resolved.size() < request_definitions.size()) {
+            bool advanced = false;
+            for (const auto& [ref, definition] : request_definitions) {
+                if (std::find(resolved.begin(), resolved.end(), ref) != resolved.end())
+                    continue;
+                const bool dependencies_ready =
+                    std::all_of(definition.depends.begin(), definition.depends.end(),
+                                [&](const JobRef& dependency) {
+                                    return store_.lookup(dependency) != nullptr ||
+                                           definitions_.contains(dependency) ||
+                                           std::find(resolved.begin(), resolved.end(),
+                                                     dependency) != resolved.end();
+                                });
+                if (dependencies_ready) {
+                    resolved.push_back(ref);
+                    advanced = true;
+                }
+            }
+            if (!advanced)
+                return Result<Ticket>::failure(
+                    Error{ErrorCode::invalid_input, "request dependency graph contains a cycle"});
+        }
+
+        auto staged_definitions = definitions_;
+        std::vector<ScheduledJob> scheduled;
+        scheduled.reserve(request_definitions.size());
+        for (const auto& [ref, definition] : request_definitions) {
+            if (store_.lookup(ref) != nullptr || staged_definitions.contains(ref))
+                continue;
+            JobDefinition scheduler_definition = definition;
+            scheduler_definition.depends.erase(std::remove_if(scheduler_definition.depends.begin(),
+                                                              scheduler_definition.depends.end(),
+                                                              [this](const JobRef& dependency) {
+                                                                  return store_.lookup(
+                                                                             dependency) != nullptr;
+                                                              }),
+                                               scheduler_definition.depends.end());
+            const auto family =
+                std::find_if(families_.begin(), families_.end(),
+                             [&ref](const Family& value) { return value.name == ref.family; });
+            assert(family != families_.end());
+            scheduled.push_back(ScheduledJob{std::move(scheduler_definition), epoch_, urgency,
+                                             family->size, nullptr});
+            staged_definitions.emplace(ref, definition);
+        }
+        std::sort(plan.roots.begin(), plan.roots.end());
+        plan.roots.erase(std::unique(plan.roots.begin(), plan.roots.end()), plan.roots.end());
+        std::vector<JobRef> promotion;
+        std::vector<JobRef> pending_roots = plan.roots;
+        while (!pending_roots.empty()) {
+            JobRef ref = std::move(pending_roots.back());
+            pending_roots.pop_back();
+            if (store_.lookup(ref) != nullptr ||
+                std::find(promotion.begin(), promotion.end(), ref) != promotion.end())
+                continue;
+            promotion.push_back(ref);
+            const auto definition = staged_definitions.find(ref);
+            if (definition != staged_definitions.end())
+                pending_roots.insert(pending_roots.end(), definition->second.depends.begin(),
+                                     definition->second.depends.end());
+        }
+        auto staged_ticket_roots = ticket_roots_;
+        const std::uint64_t id = next_ticket_;
+        staged_ticket_roots.emplace(id, std::move(plan.roots));
+        auto staged_observations = observations_;
+        staged_observations.emplace_back(id, Observation{"pending", std::nullopt, nullptr});
+
+        const auto closure_error = [&](const auto& self, const JobRef& root) -> const Error* {
+            if (store_.lookup(root) != nullptr)
+                return nullptr;
+            const auto failure = job_failures_.find(root);
+            if (failure != job_failures_.end())
+                return &failure->second;
+            const auto definition = staged_definitions.find(root);
+            if (definition == staged_definitions.end())
+                return nullptr;
+            for (const JobRef& dependency : definition->second.depends) {
+                if (const Error* error = self(self, dependency); error != nullptr)
+                    return error;
+            }
+            return nullptr;
+        };
+        Observation& new_observation = staged_observations.back().second;
+        const std::vector<JobRef>& new_roots = staged_ticket_roots.at(id);
+        for (const JobRef& root : new_roots) {
+            if (const Error* error = closure_error(closure_error, root); error != nullptr) {
+                new_observation = Observation{"failed", *error, nullptr};
+                break;
+            }
+        }
+        if (new_observation.state == "pending" && terminal_error_)
+            new_observation = Observation{"failed", terminal_error_, nullptr};
+        if (new_observation.state == "pending" &&
+            std::all_of(new_roots.begin(), new_roots.end(),
+                        [this](const JobRef& root) { return store_.lookup(root) != nullptr; })) {
+            new_observation.state = "ready";
+            if (new_roots.size() == 1) {
+                auto fact = store_.lookup_owner(new_roots.front());
+                if (fact != nullptr && !std::holds_alternative<std::monostate>(fact->result)) {
+                    const auto* metadata = &fact->result;
+                    new_observation.metadata =
+                        std::shared_ptr<const OperationResult>(std::move(fact), metadata);
+                }
+            }
+        }
+
+        Scheduler staged_scheduler = scheduler_;
+        auto admitted = staged_scheduler.enqueue(std::move(scheduled));
+        if (!admitted)
+            return Result<Ticket>::failure(admitted.error());
+        auto promoted = staged_scheduler.promote(promotion, urgency);
+        if (!promoted)
+            return Result<Ticket>::failure(promoted.error());
+        Error publish_closed{ErrorCode::closed, "session is retired"};
+        Error publish_hydration{ErrorCode::session_not_ready, "SESSION_NOT_READY"};
+        Error publish_conflict{ErrorCode::conflict, "request authority changed during preparation"};
+        {
+            std::lock_guard lock(mutex_);
+            if (retired_)
+                return Result<Ticket>::failure(std::move(publish_closed));
+            if (hydration_pending_)
+                return Result<Ticket>::failure(std::move(publish_hydration));
+            if (next_ticket_ != id)
+                return Result<Ticket>::failure(std::move(publish_conflict));
+            definitions_.swap(staged_definitions);
+            ticket_roots_.swap(staged_ticket_roots);
+            observations_.swap(staged_observations);
+            scheduler_.swap(staged_scheduler);
+            ++next_ticket_;
+        }
+        control_lock.unlock();
+        schedule_jobs();
+        return Result<Ticket>::success(Ticket{id});
+    } catch (const std::bad_alloc&) {
+        return Result<Ticket>::failure(
+            Error{ErrorCode::allocation_failed, "could not admit production request"});
+    }
+}
+
+void Session::schedule_jobs() {
+    std::unique_lock control_lock(control_mutex_);
+    const std::size_t capacity = admission_capacity_locked();
+    for (;;) {
+        {
+            std::lock_guard lock(mutex_);
+            if (active_job_tasks_ >= capacity)
+                return;
+        }
+        auto started = scheduler_.admit(capacity);
+        if (!started)
+            return;
+        const auto definition = definitions_.find(started->ref);
+        const auto family =
+            std::find_if(families_.begin(), families_.end(),
+                         [&](const Family& item) { return item.name == started->ref.family; });
+        if (definition == definitions_.end() || family == families_.end()) {
+            const Error error{ErrorCode::terminal, "admitted job has no production definition"};
+            auto scheduler_result = Result<PreparedArtifact>::failure(error);
+            Error terminal_error = error;
+            std::unique_lock lock(mutex_);
+            static_cast<void>(scheduler_.finish(started->ref, std::move(scheduler_result)));
+            terminal_error_ = std::move(terminal_error);
+            update_ticket_states(lock);
+            continue;
+        }
+        try {
+            const JobRef ref = started->ref;
+            Operation operation = family->operation;
+            std::vector<JobRef> depends = definition->second.depends;
+            std::weak_ptr<Session> weak = weak_from_this();
+            {
+                std::lock_guard lock(mutex_);
+                ++active_job_tasks_;
+            }
+            control_lock.unlock();
+            auto queued = executor_->submit(
+                ref, std::move(operation), std::move(depends), accounting_,
+                [weak](JobRef completed_ref, Result<PreparedArtifact> result) mutable {
+                    if (auto session = weak.lock())
+                        session->complete_job(std::move(completed_ref), std::move(result));
+                });
+            control_lock.lock();
+            if (!queued) {
+                Error terminal_error = queued.error();
+                Error scheduler_error = queued.error();
+                auto scheduler_result =
+                    Result<PreparedArtifact>::failure(std::move(scheduler_error));
+                std::unique_lock lock(mutex_);
+                --active_job_tasks_;
+                static_cast<void>(scheduler_.finish(ref, std::move(scheduler_result)));
+                terminal_error_ = std::move(terminal_error);
+                update_ticket_states(lock);
+            }
+        } catch (const std::bad_alloc&) {
+            if (!control_lock.owns_lock())
+                control_lock.lock();
+            const Error error{ErrorCode::allocation_failed, "could not stage production job"};
+            auto scheduler_result = Result<PreparedArtifact>::failure(error);
+            Error terminal_error = error;
+            std::unique_lock lock(mutex_);
+            static_cast<void>(scheduler_.finish(started->ref, std::move(scheduler_result)));
+            terminal_error_ = std::move(terminal_error);
+            update_ticket_states(lock);
+        }
+    }
+}
+
+std::size_t Session::admission_capacity_locked() const noexcept {
+    if (executor_ == nullptr)
+        return 0;
+    if (mode_ == Mode::interactive && loading_)
+        return executor_->worker_count();
+    return std::min<std::size_t>(2, executor_->worker_count());
+}
+
+void Session::complete_job(JobRef job, Result<PreparedArtifact> result) {
+    std::unique_lock control_lock(control_mutex_);
+    PreparedArtifact completed;
+    if (result) {
+        try {
+            completed.job = job;
+        } catch (const std::bad_alloc&) {
+            result = Result<PreparedArtifact>::failure(Error{ErrorCode::allocation_failed, {}});
+        }
+    }
+    std::unique_lock lock(mutex_);
+    if (active_job_tasks_ != 0)
+        --active_job_tasks_;
+    if (retired_) {
+        fail_job(lock, job, nullptr, ErrorCode::cancelled,
+                 "production result belongs to a retired session");
+        update_ticket_states(lock);
+        return;
+    }
+    if (!result) {
+        fail_job(lock, job, &result.error(), ErrorCode::terminal, {});
+    } else {
+        auto artifact = std::move(result).value();
+        auto basis = store_.working_owner();
+        const bool basis_frozen = store_.state_frozen();
+        lock.unlock();
+        auto prepared = store_.prepare_commit(std::move(artifact), basis, basis_frozen);
+        lock.lock();
+        if (retired_) {
+            fail_job(lock, job, nullptr, ErrorCode::cancelled,
+                     "production result belongs to a retired session");
+            update_ticket_states(lock);
+            return;
+        }
+        if (!prepared) {
+            fail_job(lock, job, &prepared.error(), ErrorCode::terminal, {});
+        } else {
+            auto staged = std::move(prepared).value();
+            if (store_.working_owner() != basis) {
+                fail_job(lock, job, nullptr, ErrorCode::conflict,
+                         "store changed while artifact was prepared");
+                update_ticket_states(lock);
+                return;
+            }
+            if (store_.state_frozen() != staged.basis_frozen_) {
+                lock.unlock();
+                auto rebased = store_.rebase_commit(staged);
+                lock.lock();
+                if (!rebased || retired_ || store_.working_owner() != basis ||
+                    !store_.state_frozen()) {
+                    if (!rebased)
+                        fail_job(lock, job, &rebased.error(), ErrorCode::terminal, {});
+                    else
+                        fail_job(lock, job, nullptr,
+                                 retired_ ? ErrorCode::cancelled : ErrorCode::conflict,
+                                 "store changed while artifact was prepared");
+                    update_ticket_states(lock);
+                    return;
+                }
+            }
+            if (!store_.publish_commit(std::move(staged))) {
+                fail_job(lock, job, nullptr, ErrorCode::conflict,
+                         "store changed while artifact was prepared");
+                update_ticket_states(lock);
+                return;
+            }
+            const auto family =
+                std::find_if(families_.begin(), families_.end(),
+                             [&](const Family& item) { return item.name == job.family; });
+            if (family != families_.end()) {
+                if (auto* emit_bytes = std::get_if<EmitBytes>(&family->operation);
+                    emit_bytes != nullptr)
+                    emit_bytes->bytes.reset();
+            }
+            static_cast<void>(
+                scheduler_.finish(job, Result<PreparedArtifact>::success(std::move(completed))));
+            ++snapshot_.revision;
+            snapshot_.state = SnapshotState::dirty;
+            update_scope_status(lock);
+        }
+    }
+    update_scope_status(lock);
+    update_ticket_states(lock);
+    lock.unlock();
+    control_lock.unlock();
+    schedule_jobs();
+}
+
+void Session::fail_job(std::unique_lock<std::mutex>& lock, const JobRef& job, const Error* source,
+                       ErrorCode code, std::string_view context) noexcept {
+    lock.unlock();
+    try {
+        Error error = source != nullptr ? *source : Error{code, std::string(context)};
+        auto staged_failures = job_failures_;
+        staged_failures.insert_or_assign(job, error);
+        auto scheduler_result = Result<PreparedArtifact>::failure(std::move(error));
+        lock.lock();
+        job_failures_.swap(staged_failures);
+        static_cast<void>(scheduler_.finish(job, std::move(scheduler_result)));
+    } catch (const std::bad_alloc&) {
+        if (!lock.owns_lock())
+            lock.lock();
+        terminal_error_ = Error{ErrorCode::allocation_failed, {}};
+        static_cast<void>(scheduler_.finish(
+            job, Result<PreparedArtifact>::failure(Error{ErrorCode::allocation_failed, {}})));
+    }
+}
+
+void Session::update_ticket_states(std::unique_lock<std::mutex>& lock) noexcept {
+    lock.unlock();
+    try {
+        auto staged = observations_;
+        for (auto& [id, observation] : staged) {
+            if (observation.state != "pending")
+                continue;
+            const auto roots = ticket_roots_.find(id);
+            if (roots == ticket_roots_.end()) {
+                observation = Observation{
+                    "failed", Error{ErrorCode::terminal, "ticket lost its roots"}, nullptr};
+                continue;
+            }
+            const Error* closure_error = nullptr;
+            for (const JobRef& root : roots->second) {
+                closure_error = closure_failure_locked(root);
+                if (closure_error != nullptr)
+                    break;
+            }
+            if (closure_error != nullptr) {
+                observation = Observation{"failed", *closure_error, nullptr};
+                continue;
+            }
+            if (terminal_error_) {
+                observation = Observation{"failed", terminal_error_, nullptr};
+                continue;
+            }
+            const bool ready =
+                std::all_of(roots->second.begin(), roots->second.end(),
+                            [this](const JobRef& root) { return store_.lookup(root) != nullptr; });
+            if (ready) {
+                observation.state = "ready";
+                if (roots->second.size() == 1) {
+                    auto fact = store_.lookup_owner(roots->second.front());
+                    if (fact != nullptr && !std::holds_alternative<std::monostate>(fact->result)) {
+                        const auto* result = &fact->result;
+                        observation.metadata =
+                            std::shared_ptr<const OperationResult>(std::move(fact), result);
+                    }
+                }
+            }
+        }
+        lock.lock();
+        observations_.swap(staged);
+    } catch (const std::bad_alloc&) {
+        lock.lock();
+    }
+}
+
+const Error* Session::closure_failure_locked(const JobRef& root) const noexcept {
+    if (store_.lookup(root) != nullptr)
+        return nullptr;
+    const auto failure = job_failures_.find(root);
+    if (failure != job_failures_.end())
+        return &failure->second;
+    const auto definition = definitions_.find(root);
+    if (definition == definitions_.end())
+        return nullptr;
+    for (const JobRef& dependency : definition->second.depends) {
+        if (const Error* error = closure_failure_locked(dependency); error != nullptr)
+            return error;
+    }
+    return nullptr;
+}
+
+void Session::update_scope_status(std::unique_lock<std::mutex>& lock) noexcept {
+    if (!scope_status_.sealed)
+        return;
+    assert(scopes_owner_ != nullptr);
+    const auto scopes = scopes_owner_;
+    lock.unlock();
+    try {
+        const auto state_for = [this](const std::vector<JobRef>& roots) -> std::string {
+            if (terminal_error_)
+                return "failed";
+            for (const JobRef& root : roots) {
+                if (closure_failure_locked(root) != nullptr)
+                    return "failed";
+            }
+            return std::all_of(
+                       roots.begin(), roots.end(),
+                       [this](const JobRef& root) { return store_.lookup(root) != nullptr; })
+                       ? "ready"
+                       : "pending";
+        };
+        std::vector<std::string> states;
+        states.reserve(scopes->milestones.size());
+        for (const ScopeRoots& milestone : scopes->milestones)
+            states.push_back(state_for(milestone.roots));
+        std::string complete = state_for(scopes->complete);
+        lock.lock();
+        for (std::size_t index = 0; index < states.size(); ++index)
+            scope_status_.milestones[index].state.swap(states[index]);
+        scope_status_.complete.swap(complete);
+    } catch (const std::bad_alloc&) {
+        if (!lock.owns_lock())
+            lock.lock();
+    }
+}
+
+Observation Session::observe(const Ticket& ticket) const {
+    std::lock_guard control_lock(control_mutex_);
+    const Observation* observation = nullptr;
+    {
+        std::lock_guard lock(mutex_);
+        const auto found =
+            std::find_if(observations_.begin(), observations_.end(),
+                         [&](const auto& entry) { return entry.first == ticket.value(); });
+        if (found != observations_.end())
+            observation = &found->second;
+    }
+    return observation != nullptr
+               ? *observation
+               : Observation{"failed", Error{ErrorCode::invalid_input, "unknown ticket"}, nullptr};
+}
+
+Result<LookupResult> Session::lookup(const JobRef& ref) const {
+    Error hydration_error{ErrorCode::session_not_ready, "SESSION_NOT_READY"};
+    Error closed_error{ErrorCode::closed, "session is retired"};
+    Error invalid_error{ErrorCode::invalid_input, "lookup references an invalid job"};
+    std::shared_ptr<const storage::ArtifactFact> fact;
+    {
+        std::lock_guard lock(mutex_);
+        if (hydration_pending_)
+            return Result<LookupResult>::failure(std::move(hydration_error));
+        if (retired_)
+            return Result<LookupResult>::failure(std::move(closed_error));
+        const auto family =
+            std::find_if(families_.begin(), families_.end(),
+                         [&ref](const Family& value) { return value.name == ref.family; });
+        if (family == families_.end() || !ref.selector.empty())
+            return Result<LookupResult>::failure(std::move(invalid_error));
+        fact = store_.lookup_owner(ref);
+    }
+    if (fact == nullptr)
+        return Result<LookupResult>::success(LookupResult{"absent", std::nullopt, nullptr});
+    LookupResult result;
+    result.state = "ready";
+    result.fact = LookupFact{fact->depends, fact->paths};
+    if (!std::holds_alternative<std::monostate>(fact->result)) {
+        const auto* operation_result = &fact->result;
+        result.metadata = std::shared_ptr<const OperationResult>(std::move(fact), operation_result);
+    }
+    return Result<LookupResult>::success(std::move(result));
+}
+
+std::shared_ptr<storage::StoreHandle> Session::store() const {
+    std::shared_ptr<std::atomic<bool>> epoch;
+    {
+        std::lock_guard lock(mutex_);
+        if (hydration_pending_)
+            return nullptr;
+        epoch = store_epoch_;
+    }
+    return std::shared_ptr<storage::StoreHandle>(new storage::StoreHandle(
+        shared_from_this(), identity_.version_id, identity_.generation_id, std::move(epoch)));
+}
+
+Result<std::monostate> Session::seal_scopes(ScopePlan scopes) {
+    std::lock_guard control_lock(control_mutex_);
+    Error closed_error{ErrorCode::closed, "session is retired"};
+    Error hydration_error{ErrorCode::session_not_ready, "SESSION_NOT_READY"};
+    Error conflict_error{ErrorCode::conflict, "session scopes are already sealed"};
+    {
+        std::lock_guard lock(mutex_);
+        if (retired_)
+            return Result<std::monostate>::failure(std::move(closed_error));
+        if (hydration_pending_)
+            return Result<std::monostate>::failure(std::move(hydration_error));
+        if (scope_status_.sealed)
+            return Result<std::monostate>::failure(std::move(conflict_error));
+    }
+    std::shared_ptr<const ScopePlan> prepared_scopes;
+    std::vector<MilestoneStatus> statuses;
+    try {
+        std::set<std::string> names;
+        for (ScopeRoots& milestone : scopes.milestones) {
+            if (milestone.name.empty() || !names.insert(milestone.name).second)
+                return Result<std::monostate>::failure(
+                    Error{ErrorCode::invalid_input, "scope milestone name is empty or repeated"});
+            std::sort(milestone.roots.begin(), milestone.roots.end());
+            if (std::adjacent_find(milestone.roots.begin(), milestone.roots.end()) !=
+                milestone.roots.end())
+                return Result<std::monostate>::failure(
+                    Error{ErrorCode::invalid_input, "scope repeats a root"});
+        }
+        std::sort(
+            scopes.milestones.begin(), scopes.milestones.end(),
+            [](const ScopeRoots& left, const ScopeRoots& right) { return left.name < right.name; });
+        std::sort(scopes.complete.begin(), scopes.complete.end());
+        if (std::adjacent_find(scopes.complete.begin(), scopes.complete.end()) !=
+            scopes.complete.end())
+            return Result<std::monostate>::failure(
+                Error{ErrorCode::invalid_input, "complete scope repeats a root"});
+        statuses.reserve(scopes.milestones.size());
+        for (const ScopeRoots& milestone : scopes.milestones)
+            statuses.push_back(MilestoneStatus{milestone.name, "pending", std::nullopt});
+        prepared_scopes = std::make_shared<const ScopePlan>(std::move(scopes));
+    } catch (const std::bad_alloc&) {
+        return Result<std::monostate>::failure(
+            Error{ErrorCode::allocation_failed, "could not seal session scopes"});
+    }
+    std::unique_lock lock(mutex_);
+    if (retired_)
+        return Result<std::monostate>::failure(std::move(closed_error));
+    if (hydration_pending_)
+        return Result<std::monostate>::failure(std::move(hydration_error));
+    if (scope_status_.sealed)
+        return Result<std::monostate>::failure(std::move(conflict_error));
+    scopes_owner_ = std::move(prepared_scopes);
+    scope_status_.sealed = true;
+    scope_status_.milestones = std::move(statuses);
+    update_scope_status(lock);
+    ++snapshot_.revision;
+    snapshot_.state = SnapshotState::dirty;
+    return Result<std::monostate>::success();
+}
+
+SourceOfferResult Session::offer_source(rom::SourceOwner source) {
+    std::lock_guard control_lock(control_mutex_);
+    SourceOfferResult rejected_closed{"rejected", Error{ErrorCode::closed, "session is retired"}};
+    SourceOfferResult rejected_empty{"rejected",
+                                     Error{ErrorCode::invalid_input, "source offer is empty"}};
+    Error mismatch_error{ErrorCode::source_mismatch, "offered source identity does not match"};
+    SourceOfferResult rejected_mismatch{"rejected", mismatch_error};
+    SourceStatus mismatch_status{"failed", std::move(mismatch_error)};
+    SourceOfferResult rejected_active{
+        "rejected", Error{ErrorCode::conflict, "source acquisition is already active"}};
+    SourceStatus overflow_status{"failed",
+                                 Error{ErrorCode::overflow, "source accounting overflow"}};
+    SourceOfferResult rejected_overflow{"rejected", overflow_status.error};
+    SourceStatus ready_status{"ready", std::nullopt};
+    SourceOfferResult accepted{"accepted", std::nullopt};
+    SourceOfferResult unused{"unused", std::nullopt};
+    if (source == nullptr || source->bytes() == nullptr)
+        return rejected_empty;
+    if (source->sha1() != identity_.rom_sha1) {
+        std::lock_guard lock(mutex_);
+        if (retired_)
+            return rejected_closed;
+        source_status_ = std::move(mismatch_status);
+        return rejected_mismatch;
+    }
+    {
+        std::lock_guard lock(mutex_);
+        if (retired_)
+            return rejected_closed;
+        if (scope_status_.sealed && scope_status_.complete == "ready")
+            return unused;
+        if (hydration_pending_) {
+            pending_offered_source_ = std::move(source);
+            return accepted;
+        }
+        if (source_token_ || source_lease_)
+            return rejected_active;
+    }
+    if (!source->bytes()->ensure_charge(accounting_, storage::ByteCategory::source)) {
+        std::lock_guard lock(mutex_);
+        source_status_ = std::move(overflow_status);
+        return rejected_overflow;
+    }
+    std::lock_guard lock(mutex_);
+    if (retired_)
+        return rejected_closed;
+    source_ = std::move(source);
+    source_status_ = std::move(ready_status);
+    return accepted;
+}
+
+SourceStatus Session::check_boot_source() {
+    std::unique_lock control_lock(control_mutex_);
+    SourceStatus retired_status{"retired", Error{ErrorCode::closed, "session is retired"}};
+    SourceStatus missing_binding{"failed",
+                                 Error{ErrorCode::source_required, "boot source is not bound"}};
+    SourceStatus checking{"checking", std::nullopt};
+    const SourceStatus* status = nullptr;
+    bool launch = false;
+    {
+        std::lock_guard lock(mutex_);
+        if (retired_)
+            return retired_status;
+        if (source_status_.state != "unchecked") {
+            status = &source_status_;
+        } else if (hydration_pending_) {
+            source_check_requested_ = true;
+            source_status_ = std::move(checking);
+            status = &source_status_;
+        } else {
+            begin_source_check_locked(std::move(missing_binding));
+            status = &source_status_;
+            launch = source_check_pending_;
+        }
+    }
+    SourceStatus result;
+    try {
+        result = *status;
+    } catch (const std::bad_alloc&) {
+        control_lock.unlock();
+        if (launch)
+            launch_source_check();
+        throw;
+    }
+    control_lock.unlock();
+    if (launch)
+        launch_source_check();
+    return result;
+}
+
+void Session::begin_source_check_locked(SourceStatus missing_binding_status) {
+    if (source_ != nullptr) {
+        source_status_ = SourceStatus{"ready", std::nullopt};
+        return;
+    }
+    if (scope_status_.sealed && scope_status_.complete == "ready") {
+        source_status_ = SourceStatus{"not_needed", std::nullopt};
+        return;
+    }
+    if (!binding_) {
+        source_status_ = std::move(missing_binding_status);
+        return;
+    }
+    source_check_pending_ = true;
+    ++active_source_tasks_;
+    source_status_ = SourceStatus{"checking", std::nullopt};
+}
+
+void Session::launch_source_check() noexcept {
+    std::shared_ptr<const SourceBinding> binding;
+    {
+        std::lock_guard control_lock(control_mutex_);
+        std::lock_guard lock(mutex_);
+        if (!source_check_pending_ || retired_)
+            return;
+        source_check_pending_ = false;
+        binding = binding_;
+    }
+
+    SourceInput input;
+    std::optional<std::string> zip_entry;
+    if (const auto* external = std::get_if<ExternalPathBinding>(binding.get())) {
+        input = ExternalPath{external->path};
+        if (const auto* entry = std::get_if<std::string>(&external->zip_entry))
+            zip_entry = *entry;
+    } else {
+        const auto* managed = std::get_if<ManagedArchiveBinding>(binding.get());
+        assert(managed != nullptr);
+        if (managed->rom_sha1 != identity_.rom_sha1) {
+            SourceStatus failure{
+                "failed", Error{ErrorCode::source_mismatch, "managed source identity mismatch"}};
+            std::lock_guard control_lock(control_mutex_);
+            std::lock_guard lock(mutex_);
+            if (active_source_tasks_ != 0)
+                --active_source_tasks_;
+            source_status_ = std::move(failure);
+            return;
+        }
+        input = ManagedArchive{managed->relative_path};
+        zip_entry = managed->zip_entry;
+    }
+    auto submitted = host_->submit(OpenRead{epoch_, std::move(input)});
+    std::optional<SourceStatus> failure;
+    if (!submitted)
+        failure.emplace(SourceStatus{"failed", std::move(submitted.error())});
+    bool cancel = false;
+    std::optional<IoCompletion> early;
+    {
+        std::lock_guard control_lock(control_mutex_);
+        std::lock_guard lock(mutex_);
+        if (!submitted) {
+            if (active_source_tasks_ != 0)
+                --active_source_tasks_;
+            source_status_ = std::move(*failure);
+        } else if (retired_) {
+            source_token_ = submitted.value();
+            cancel = true;
+        } else {
+            source_zip_entry_ = std::move(zip_entry);
+            source_token_ = submitted.value();
+            if (early_source_completion_) {
+                early = std::move(early_source_completion_);
+                early_source_completion_.reset();
+            }
+        }
+    }
+    if (cancel)
+        host_->cancel(submitted.value());
+    if (early)
+        process_completion(std::move(*early));
+}
+
+Result<std::monostate> Session::set_loading(bool loading) {
+    std::unique_lock control_lock(control_mutex_);
+    Error closed_error{ErrorCode::closed, "session is retired"};
+    Error hydration_error{ErrorCode::invalid_input, "session snapshot hydration is pending"};
+    {
+        std::lock_guard lock(mutex_);
+        if (retired_)
+            return Result<std::monostate>::failure(std::move(closed_error));
+        if (hydration_pending_)
+            return Result<std::monostate>::failure(std::move(hydration_error));
+        loading_ = loading;
+    }
+    scheduler_.set_loading(loading);
+    control_lock.unlock();
+    schedule_jobs();
+    return Result<std::monostate>::success();
+}
+
+Result<std::monostate> Session::record_first_play(const std::string& scope_name) {
+    std::lock_guard control_lock(control_mutex_);
+    Error closed_error{ErrorCode::closed, "session is retired"};
+    Error unsealed_error{ErrorCode::invalid_input, "session scopes are not sealed"};
+    Error scope_error{ErrorCode::invalid_input, "first-play scope is unknown or not ready"};
+    std::shared_ptr<const std::string> prepared;
+    try {
+        prepared = std::make_shared<const std::string>(scope_name);
+    } catch (const std::bad_alloc&) {
+        return Result<std::monostate>::failure(
+            Error{ErrorCode::allocation_failed, "could not record first-play scope"});
+    }
+    std::lock_guard lock(mutex_);
+    if (retired_)
+        return Result<std::monostate>::failure(std::move(closed_error));
+    if (!scope_status_.sealed)
+        return Result<std::monostate>::failure(std::move(unsealed_error));
+    const auto scope = std::find_if(
+        scope_status_.milestones.begin(), scope_status_.milestones.end(),
+        [&scope_name](const MilestoneStatus& value) { return value.name == scope_name; });
+    if (scope == scope_status_.milestones.end() || scope->state != "ready")
+        return Result<std::monostate>::failure(std::move(scope_error));
+    if (first_play_owner_ != nullptr && *first_play_owner_ == scope_name)
+        return Result<std::monostate>::success();
+    first_play_owner_ = std::move(prepared);
+    ++snapshot_.revision;
+    snapshot_.state = SnapshotState::dirty;
+    return Result<std::monostate>::success();
+}
+
+Result<std::monostate> Session::request_for_test() const {
+    if (retired_) {
+        return Result<std::monostate>::failure(Error{ErrorCode::cancelled, "session is retired"});
+    }
+    return Result<std::monostate>::success();
+}
+
+Result<Barrier> Session::retire() {
+    std::unique_lock control_lock(control_mutex_);
+    Error barrier_error{ErrorCode::overflow, "session barrier identity exhausted"};
+    std::vector<std::pair<std::uint64_t, Observation>> cancelled_observations;
+    try {
+        cancelled_observations = observations_;
+        for (auto& [_, observation] : cancelled_observations) {
+            if (observation.state == "pending")
+                observation = Observation{
+                    "cancelled", Error{ErrorCode::cancelled, "session is retired"}, nullptr};
+        }
+    } catch (const std::bad_alloc&) {
+        return Result<Barrier>::failure(
+            Error{ErrorCode::allocation_failed, "could not stage session retirement"});
+    }
+    std::optional<IoToken> source_token;
+    std::optional<IoToken> hydration_token;
+    std::optional<IoToken> write_token;
+    std::optional<IoToken> rotate_token;
+    rom::SourceOwner source;
+    std::optional<rom::SourceOwner> pending_source;
+    Barrier barrier;
+    {
+        std::lock_guard lock(mutex_);
+        if (retired_)
+            return Result<Barrier>::success(Barrier(*barrier_, barrier_owner_));
+        if (next_barrier_ == 0)
+            return Result<Barrier>::failure(std::move(barrier_error));
+        barrier_ = next_barrier_++;
+        barrier = Barrier(*barrier_, barrier_owner_);
+        retired_ = true;
+        store_epoch_->store(false);
+        if (source_check_pending_) {
+            source_check_pending_ = false;
+            if (active_source_tasks_ != 0)
+                --active_source_tasks_;
+        }
+        source_token = source_token_;
+        hydration_token = hydration_token_;
+        write_token = write_token_;
+        rotate_token = rotate_token_;
+        source = std::move(source_);
+        pending_source = std::move(pending_offered_source_);
+        snapshot_permit_.revoke();
+        observations_.swap(cancelled_observations);
+        snapshot_.state = SnapshotState::closed;
+    }
+    scheduler_.cancel_epoch(epoch_.value);
+    control_lock.unlock();
+    if (source_token)
+        host_->cancel(*source_token);
+    if (hydration_token)
+        host_->cancel(*hydration_token);
+    if (write_token)
+        host_->cancel(*write_token);
+    if (rotate_token)
+        host_->cancel(*rotate_token);
+    return Result<Barrier>::success(std::move(barrier));
+}
+
+Result<std::uint64_t> Session::quiesce_for_test() {
+    std::lock_guard lock(mutex_);
+    if (!barrier_)
+        barrier_ = next_barrier_++;
+    source_.reset();
+    return Result<std::uint64_t>::success(*barrier_);
+}
+
+BarrierTestObservation Session::barrier_status_for_test(std::uint64_t token) const noexcept {
+    std::lock_guard lock(mutex_);
+    const bool known = barrier_ && *barrier_ == token;
+    return BarrierTestObservation{token, known && active_source_tasks_ == 0, active_source_tasks_};
+}
+
+Result<Barrier> Session::quiesce() {
+    Error retired_error{ErrorCode::invalid_input, "session must be retired before quiescence"};
+    Error barrier_error{ErrorCode::overflow, "session barrier identity exhausted"};
+    std::lock_guard lock(mutex_);
+    if (!retired_) {
+        return Result<Barrier>::failure(std::move(retired_error));
+    }
+    if (!barrier_) {
+        if (next_barrier_ == 0)
+            return Result<Barrier>::failure(std::move(barrier_error));
+        barrier_ = next_barrier_++;
+    }
+    return Result<Barrier>::success(Barrier(*barrier_, barrier_owner_));
+}
+
+BarrierStatus Session::barrier_status(const Barrier& barrier) const noexcept {
+    Error unknown_error{ErrorCode::invalid_input, "unknown barrier"};
+    std::lock_guard lock(mutex_);
+    if (!barrier_ || *barrier_ != barrier.value() || !barrier.belongs_to(barrier_owner_)) {
+        return BarrierStatus{"failed", std::move(unknown_error)};
+    }
+    return BarrierStatus{active_source_tasks_ == 0 ? "ready" : "pending", std::nullopt};
+}
+
+SnapshotStatus Session::snapshot_status() const {
+    SnapshotStatus result;
+    std::shared_ptr<const Error> error;
+    {
+        std::lock_guard lock(mutex_);
+        result.state = snapshot_.state;
+        result.revision = snapshot_.revision;
+        result.durable_revision = snapshot_.durable_revision;
+        result.writing_revision = snapshot_.writing_revision;
+        error = snapshot_error_owner_;
+    }
+    if (error != nullptr)
+        result.error = *error;
+    return result;
+}
+
+bool Session::hydrating() const noexcept {
+    std::lock_guard lock(mutex_);
+    return hydration_pending_;
+}
+
+SessionStatistics Session::statistics() const noexcept {
+    std::lock_guard control_lock(control_mutex_);
+    std::lock_guard lock(mutex_);
+    SessionStatistics result;
+    result.source_bytes = accounting_->get(storage::ByteCategory::source);
+    result.index_bytes = accounting_->get(storage::ByteCategory::index);
+    result.resident_packed_bytes = accounting_->get(storage::ByteCategory::resident_packed);
+    result.prepared_bytes = accounting_->get(storage::ByteCategory::prepared);
+    result.active_logical_bytes = accounting_->get(storage::ByteCategory::active_logical);
+    result.snapshot_extra_bytes = accounting_->get(storage::ByteCategory::snapshot_extra);
+    result.committed_jobs = store_.fact_count();
+    const SchedulerStatistics scheduler = scheduler_.statistics();
+    result.queued_jobs = scheduler.queued;
+    result.running_jobs = scheduler.running;
+    result.prepared_jobs = scheduler.prepared;
+    result.worker_count = executor_ == nullptr ? 0 : executor_->worker_count();
+    return result;
+}
+
+Result<std::uint64_t> Session::flush() {
+    std::unique_lock control_lock(control_mutex_);
+    Error closed_error{ErrorCode::closed, "session is retired"};
+    Error hydration_error{ErrorCode::invalid_input, "session snapshot hydration is pending"};
+    storage::SnapshotCut cut;
+    std::shared_ptr<const ScopePlan> scopes;
+    std::shared_ptr<const std::string> first_play;
+    std::uint64_t target_revision = 0;
+    {
+        std::lock_guard lock(mutex_);
+        if (retired_)
+            return Result<std::uint64_t>::failure(std::move(closed_error));
+        if (hydration_pending_)
+            return Result<std::uint64_t>::failure(std::move(hydration_error));
+        if (snapshot_capture_pending_ || write_token_ || rotation_submit_pending_ || rotate_token_)
+            return Result<std::uint64_t>::success(
+                snapshot_.writing_revision.value_or(snapshot_.revision));
+        target_revision = snapshot_.revision;
+        cut.revision = target_revision;
+        cut.store_owner = store_.freeze();
+        scopes = scopes_owner_;
+        first_play = first_play_owner_;
+        snapshot_capture_pending_ = true;
+        snapshot_permit_ = EpochPermit{};
+        snapshot_.writing_revision = target_revision;
+        snapshot_.state = SnapshotState::writing;
+        snapshot_error_owner_.reset();
+    }
+    cut.identity = identity_;
+    control_lock.unlock();
+    std::weak_ptr<Session> weak = weak_from_this();
+    auto posted = executor_->post([weak, cut = std::move(cut), scopes = std::move(scopes),
+                                   first_play = std::move(first_play)]() mutable {
+        if (auto session = weak.lock())
+            session->submit_snapshot_cut(std::move(cut), scopes, first_play);
+    });
+    if (!posted) {
+        Error response_error = copy_error_or_allocation_failure(posted.error());
+        Error state_error = copy_error_or_allocation_failure(posted.error());
+        auto state_error_owner = own_snapshot_error(std::move(state_error));
+        {
+            std::lock_guard lock(mutex_);
+            snapshot_capture_pending_ = false;
+            snapshot_.writing_revision.reset();
+            snapshot_.state = SnapshotState::failed;
+            snapshot_error_owner_ = std::move(state_error_owner);
+        }
+        return Result<std::uint64_t>::failure(std::move(response_error));
+    }
+    return Result<std::uint64_t>::success(target_revision);
+}
+
+void Session::submit_snapshot_cut(storage::SnapshotCut cut,
+                                  const std::shared_ptr<const ScopePlan>& scopes,
+                                  const std::shared_ptr<const std::string>& first_play) noexcept {
+    try {
+        if (scopes != nullptr) {
+            storage::SnapshotCut::Scopes prepared;
+            prepared.complete = scopes->complete;
+            for (const ScopeRoots& milestone : scopes->milestones)
+                prepared.milestones.emplace_back(milestone.name, milestone.roots);
+            cut.scopes = std::move(prepared);
+        }
+        if (first_play != nullptr)
+            cut.first_play_scope = *first_play;
+        auto cursor = std::make_shared<storage::SnapshotCursor>(std::move(cut), accounting_);
+        std::string base = identity_.version_id + "/cache.zip";
+        {
+            std::lock_guard lock(mutex_);
+            if (retired_) {
+                snapshot_capture_pending_ = false;
+                snapshot_.writing_revision.reset();
+                snapshot_.state = SnapshotState::closed;
+                return;
+            }
+        }
+        auto submitted = host_->submit(
+            WriteOwned{epoch_, base + ".new", std::move(cursor), std::chrono::milliseconds(0)});
+        std::optional<Error> submit_error;
+        if (!submitted)
+            submit_error = std::move(submitted.error());
+        auto submit_error_owner = own_snapshot_error(std::move(submit_error));
+        std::optional<IoCompletion> early_completion;
+        bool cancel = false;
+        {
+            std::lock_guard lock(mutex_);
+            snapshot_capture_pending_ = false;
+            if (!submitted) {
+                snapshot_.state = SnapshotState::failed;
+                snapshot_error_owner_ = std::move(submit_error_owner);
+                snapshot_.writing_revision.reset();
+                return;
+            }
+            if (retired_) {
+                snapshot_.state = SnapshotState::closed;
+                snapshot_.writing_revision.reset();
+                cancel = true;
+            } else {
+                write_token_ = submitted.value();
+                if (early_write_completion_) {
+                    early_completion = std::move(early_write_completion_);
+                    early_write_completion_.reset();
+                }
+            }
+        }
+        if (cancel)
+            host_->cancel(submitted.value());
+        if (early_completion)
+            process_completion(std::move(*early_completion));
+    } catch (const std::bad_alloc&) {
+        Error failure{ErrorCode::allocation_failed, "could not build snapshot cut"};
+        auto failure_owner = own_snapshot_error(std::move(failure));
+        std::lock_guard lock(mutex_);
+        snapshot_capture_pending_ = false;
+        snapshot_.state = SnapshotState::failed;
+        snapshot_error_owner_ = std::move(failure_owner);
+        snapshot_.writing_revision.reset();
+    } catch (...) {
+        Error failure{ErrorCode::terminal, "snapshot coordinator failed"};
+        auto failure_owner = own_snapshot_error(std::move(failure));
+        std::lock_guard lock(mutex_);
+        snapshot_capture_pending_ = false;
+        snapshot_.state = SnapshotState::failed;
+        snapshot_error_owner_ = std::move(failure_owner);
+        snapshot_.writing_revision.reset();
+    }
+}
+
+} // namespace portemon::runtime::producer

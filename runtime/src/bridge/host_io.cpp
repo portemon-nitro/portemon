@@ -148,6 +148,11 @@ class HostIoImpl final : public HostIo {
         return result;
     }
 
+    void set_completion_notifier(std::function<void()> notifier) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        completion_notifier_ = std::move(notifier);
+    }
+
     void cancel(IoToken token) override {
         std::lock_guard<std::mutex> lock(mutex_);
         cancelled_.insert(token);
@@ -172,6 +177,9 @@ class HostIoImpl final : public HostIo {
         }
         std::lock_guard<std::mutex> lock(mutex_);
         closed_ = true;
+        completion_notifier_ = {};
+        filesystem_.set(nullptr);
+        image_.set(nullptr);
         return Result<std::monostate>::success();
     }
 
@@ -208,6 +216,8 @@ class HostIoImpl final : public HostIo {
         std::lock_guard<std::mutex> lock(mutex_);
         cancelled_.erase(completion.token);
         completions_.emplace_back(std::move(completion));
+        if (completion_notifier_)
+            completion_notifier_();
     }
 
     bool is_cancelled(IoToken token) {
@@ -506,8 +516,15 @@ class HostIoImpl final : public HostIo {
         }
         if (had_canonical) {
             if (std::filesystem::exists(backup.value(), error) || error) {
-                return Result<producer::RotationResult>::failure(
-                    Error{ErrorCode::conflict, "recovery backup already exists"});
+                if (error) {
+                    return Result<producer::RotationResult>::failure(
+                        io_error("recovery backup could not be inspected"));
+                }
+                std::filesystem::remove(backup.value(), error);
+                if (error) {
+                    return Result<producer::RotationResult>::failure(
+                        io_error("stale recovery backup could not be removed"));
+                }
             }
             std::filesystem::rename(canonical.value(), backup.value(), error);
             if (error) {
@@ -524,6 +541,8 @@ class HostIoImpl final : public HostIo {
             return Result<producer::RotationResult>::failure(
                 io_error("stage could not be promoted"));
         }
+        if (had_canonical)
+            std::filesystem::remove(backup.value(), error);
         return Result<producer::RotationResult>::success(producer::RotationResult{true});
     }
 
@@ -838,6 +857,7 @@ class HostIoImpl final : public HostIo {
     std::condition_variable condition_;
     std::deque<Work> work_;
     std::deque<IoCompletion> completions_;
+    std::function<void()> completion_notifier_;
     std::set<IoToken> cancelled_;
     std::map<std::uint64_t, ReadHandle> reads_;
     std::map<IoToken, WriteProgress> writes_;
@@ -867,8 +887,14 @@ Result<std::shared_ptr<producer::HostIo>> create_host_io(love::filesystem::Files
             Error{ErrorCode::io, "LÖVE save directory is unavailable"});
     }
     std::error_code error;
-    auto save_root = std::filesystem::canonical(std::filesystem::path(save_directory), error);
-    if (error || !std::filesystem::is_directory(save_root)) {
+    std::filesystem::path save_root(save_directory);
+    std::filesystem::create_directories(save_root, error);
+    if (error) {
+        return Result<std::shared_ptr<producer::HostIo>>::failure(
+            Error{ErrorCode::io, "LÖVE save directory could not be created"});
+    }
+    save_root = std::filesystem::canonical(save_root, error);
+    if (error || !std::filesystem::is_directory(save_root, error) || error) {
         return Result<std::shared_ptr<producer::HostIo>>::failure(
             Error{ErrorCode::io, "LÖVE save directory is invalid"});
     }

@@ -1,0 +1,286 @@
+// One selected generation's request and physical source lifetime.
+#pragma once
+
+#include "runtime/src/error.hpp"
+#include "runtime/src/producer/host.hpp"
+#include "runtime/src/producer/job.hpp"
+#include "runtime/src/producer/profile.hpp"
+#include "runtime/src/producer/scheduler.hpp"
+#include "runtime/src/rom/source.hpp"
+#include "runtime/src/storage/store.hpp"
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace portemon::runtime::storage {
+class StoreHandle;
+}
+
+namespace portemon::runtime::producer {
+
+class HostIo;
+class HostIoCoordinator;
+class Producer;
+enum class Urgency : std::uint8_t;
+
+struct SourceStatus final {
+    std::string state = "unchecked";
+    std::optional<Error> error;
+};
+
+struct SourceOfferResult final {
+    std::string state;
+    std::optional<Error> failure;
+    [[nodiscard]] explicit operator bool() const noexcept { return state != "rejected"; }
+    [[nodiscard]] const Error& error() const& { return failure.value(); }
+};
+
+struct MilestoneStatus final {
+    std::string name;
+    std::string state = "pending";
+    std::optional<Error> error;
+};
+
+struct ScopeStatus final {
+    bool sealed = false;
+    std::vector<MilestoneStatus> milestones;
+    std::string complete = "pending";
+};
+
+struct SessionStatus final {
+    bool retired = false;
+    bool failed = false;
+    std::string state = "selecting";
+    GenerationIdentity identity;
+    SourceStatus source;
+    ScopeStatus scopes;
+    std::optional<std::string> first_play_recorded;
+    std::optional<Error> error;
+};
+
+class Ticket final {
+  public:
+    Ticket() = default;
+    explicit Ticket(std::uint64_t value) : value_(value) {}
+    [[nodiscard]] std::uint64_t value() const noexcept { return value_; }
+
+  private:
+    std::uint64_t value_ = 0;
+};
+
+class Barrier final {
+  public:
+    Barrier() = default;
+    Barrier(std::uint64_t value, std::shared_ptr<const void> owner)
+        : value_(value), owner_(std::move(owner)) {}
+    [[nodiscard]] std::uint64_t value() const noexcept { return value_; }
+    [[nodiscard]] bool belongs_to(const std::shared_ptr<const void>& owner) const noexcept {
+        return owner_ == owner;
+    }
+    friend bool operator==(const Barrier&, const Barrier&) = default;
+
+  private:
+    std::uint64_t value_ = 0;
+    std::shared_ptr<const void> owner_;
+};
+
+struct Observation final {
+    std::string state = "pending";
+    std::optional<Error> error;
+    std::shared_ptr<const OperationResult> metadata;
+};
+
+struct LookupFact final {
+    std::vector<JobRef> depends;
+    std::vector<std::string> paths;
+};
+
+struct LookupResult final {
+    std::string state = "absent";
+    std::optional<LookupFact> fact;
+    std::shared_ptr<const OperationResult> metadata;
+};
+
+struct ScopeRoots final {
+    std::string name;
+    std::vector<JobRef> roots;
+};
+
+struct ScopePlan final {
+    std::vector<ScopeRoots> milestones;
+    std::vector<JobRef> complete;
+};
+
+struct SessionStatistics final {
+    std::uint64_t source_bytes = 0;
+    std::uint64_t index_bytes = 0;
+    std::uint64_t resident_packed_bytes = 0;
+    std::uint64_t prepared_bytes = 0;
+    std::uint64_t active_logical_bytes = 0;
+    std::uint64_t snapshot_extra_bytes = 0;
+    std::uint64_t queued_jobs = 0;
+    std::uint64_t running_jobs = 0;
+    std::uint64_t prepared_jobs = 0;
+    std::uint64_t committed_jobs = 0;
+    std::uint64_t worker_count = 0;
+};
+
+struct BarrierStatus final {
+    std::string state = "pending";
+    std::optional<Error> error;
+};
+
+struct BarrierTestObservation final {
+    std::uint64_t token = 0;
+    bool complete = false;
+    std::size_t source_tasks = 0;
+};
+
+enum class SnapshotState : std::uint8_t { clean, dirty, writing, failed, closed };
+
+struct SnapshotStatus final {
+    SnapshotState state = SnapshotState::clean;
+    std::uint64_t revision = 0;
+    std::optional<std::uint64_t> durable_revision;
+    std::optional<std::uint64_t> writing_revision;
+    std::optional<Error> error;
+};
+
+struct SessionTestAccess;
+
+class Session final : public std::enable_shared_from_this<Session> {
+  public:
+    explicit Session(rom::SourceOwner source);
+    explicit Session(GenerationIdentity identity);
+    Session(std::shared_ptr<HostIo> host, Profile profile, GenerationIdentity identity,
+            std::optional<SourceBinding> binding,
+            std::shared_ptr<storage::ByteAccounting> accounting = nullptr,
+            std::shared_ptr<JobExecutor> executor = nullptr, Mode mode = Mode::interactive,
+            Restore restore = {}, std::uint64_t epoch = 0);
+    Session(const Session&) = delete;
+    Session& operator=(const Session&) = delete;
+    Session(Session&&) = delete;
+    Session& operator=(Session&&) = delete;
+    ~Session();
+    [[nodiscard]] SessionStatus status() const noexcept;
+    [[nodiscard]] Result<Ticket> request(RequestPlan plan, Urgency urgency);
+    [[nodiscard]] Observation observe(const Ticket& ticket) const;
+    [[nodiscard]] Result<LookupResult> lookup(const JobRef& ref) const;
+    [[nodiscard]] std::shared_ptr<storage::StoreHandle> store() const;
+    [[nodiscard]] Result<std::monostate> seal_scopes(ScopePlan scopes);
+    [[nodiscard]] SourceOfferResult offer_source(rom::SourceOwner source);
+    [[nodiscard]] SourceStatus check_boot_source();
+    [[nodiscard]] Result<std::monostate> set_loading(bool loading);
+    [[nodiscard]] Result<std::monostate> record_first_play(const std::string& scope_name);
+    [[nodiscard]] Result<Barrier> retire();
+    [[nodiscard]] Result<Barrier> quiesce();
+    [[nodiscard]] BarrierStatus barrier_status(const Barrier& barrier) const noexcept;
+    [[nodiscard]] SnapshotStatus snapshot_status() const;
+    [[nodiscard]] bool hydrating() const noexcept;
+    void start_hydration();
+    [[nodiscard]] SessionStatistics statistics() const noexcept;
+    [[nodiscard]] Result<std::uint64_t> flush();
+
+  private:
+    friend class storage::StoreHandle;
+    friend class Producer;
+    friend class HostIoCoordinator;
+    friend struct SessionTestAccess;
+    void process_completion(IoCompletion completion) noexcept;
+    void schedule_jobs();
+    void complete_job(JobRef job, Result<PreparedArtifact> result);
+    void fail_job(std::unique_lock<std::mutex>& lock, const JobRef& job, const Error* error,
+                  ErrorCode code, std::string_view context) noexcept;
+    void update_ticket_states(std::unique_lock<std::mutex>& lock) noexcept;
+    void update_scope_status(std::unique_lock<std::mutex>& lock) noexcept;
+    [[nodiscard]] const Error* closure_failure_locked(const JobRef& root) const noexcept;
+    [[nodiscard]] std::size_t admission_capacity_locked() const noexcept;
+    void begin_source_check_locked(SourceStatus missing_binding_status);
+    void launch_source_check() noexcept;
+    void process_open_read(OpenReadCompletion completion) noexcept;
+    void process_read_range(ReadRangeCompletion completion) noexcept;
+    void process_close_read(const CloseReadCompletion& completion) noexcept;
+    void close_source() noexcept;
+    void submit_snapshot_cut(storage::SnapshotCut cut,
+                             const std::shared_ptr<const ScopePlan>& scopes,
+                             const std::shared_ptr<const std::string>& first_play) noexcept;
+    [[nodiscard]] Result<std::monostate> request_for_test() const;
+    [[nodiscard]] Result<std::uint64_t> quiesce_for_test();
+    [[nodiscard]] BarrierTestObservation
+    barrier_status_for_test(std::uint64_t token) const noexcept;
+    rom::SourceOwner source_;
+    std::shared_ptr<HostIo> host_;
+    std::shared_ptr<storage::ByteAccounting> accounting_;
+    std::shared_ptr<JobExecutor> executor_;
+    Mode mode_ = Mode::interactive;
+    bool loading_ = false;
+    std::vector<Family> families_;
+    std::shared_ptr<const SourceBinding> binding_;
+    Restore restore_;
+    SessionEpoch epoch_{0};
+    std::optional<IoToken> hydration_token_;
+    std::optional<IoCompletion> early_hydration_completion_;
+    bool hydration_pending_ = false;
+    bool source_check_requested_ = false;
+    bool source_check_pending_ = false;
+    bool source_close_pending_ = false;
+    storage::GenerationStore store_;
+    std::shared_ptr<std::atomic<bool>> store_epoch_ = std::make_shared<std::atomic<bool>>(true);
+    Scheduler scheduler_;
+    std::map<JobRef, JobDefinition> definitions_;
+    std::map<JobRef, Error> job_failures_;
+    std::map<std::uint64_t, std::vector<JobRef>> ticket_roots_;
+    std::uint64_t next_ticket_ = 1;
+    std::vector<std::pair<std::uint64_t, Observation>> observations_;
+    std::shared_ptr<const ScopePlan> scopes_owner_;
+    ScopeStatus scope_status_;
+    std::shared_ptr<const std::string> first_play_owner_;
+    SourceStatus source_status_;
+    std::optional<IoToken> source_token_;
+    std::optional<IoCompletion> early_source_completion_;
+    std::optional<IoToken> write_token_;
+    std::optional<IoCompletion> early_write_completion_;
+    std::optional<IoToken> rotate_token_;
+    std::optional<IoCompletion> early_rotate_completion_;
+    bool rotation_submit_pending_ = false;
+    std::optional<IoToken> close_token_;
+    std::optional<ReadLease> source_lease_;
+    std::optional<OperationOwner> source_owner_;
+    std::optional<storage::BufferBuilder> source_builder_;
+    std::optional<rom::SourceOwner> pending_verified_source_;
+    std::optional<rom::SourceOwner> pending_offered_source_;
+    std::optional<std::string> source_zip_entry_;
+    std::size_t source_read_offset_ = 0;
+    std::size_t source_read_length_ = 0;
+    EpochPermit snapshot_permit_;
+    mutable std::mutex control_mutex_;
+    mutable std::mutex mutex_;
+    GenerationIdentity identity_;
+    bool retired_ = false;
+    bool snapshot_capture_pending_ = false;
+    std::optional<std::uint64_t> barrier_;
+    std::shared_ptr<const void> barrier_owner_ = std::make_shared<const std::uint8_t>(0);
+    std::uint64_t next_barrier_ = 1;
+    std::size_t active_source_tasks_ = 0;
+    std::size_t active_job_tasks_ = 0;
+    std::size_t active_hydration_tasks_ = 0;
+    std::optional<Error> terminal_error_;
+    struct SnapshotFields final {
+        SnapshotState state = SnapshotState::clean;
+        std::uint64_t revision = 0;
+        std::optional<std::uint64_t> durable_revision;
+        std::optional<std::uint64_t> writing_revision;
+    } snapshot_;
+    std::shared_ptr<const Error> snapshot_error_owner_;
+};
+
+} // namespace portemon::runtime::producer

@@ -5,6 +5,9 @@
 
 #include <cassert>
 #include <cstddef>
+#include <new>
+#include <optional>
+#include <string>
 #include <utility>
 
 namespace portemon::runtime::bridge {
@@ -19,6 +22,43 @@ int clone_runtime_data(lua_State* state) {
     return 1;
 }
 
+int materialize_runtime_data(lua_State* state) {
+    RuntimeData* data = love::luax_checktype<RuntimeData>(state, 1);
+    const auto& stored = data->stored_blob();
+    if (!stored) {
+        return luaL_error(state, "runtime data has no stored compression metadata");
+    }
+    const bool is_store = stored->method == 0;
+    std::optional<storage::ImmutableBuffer> logical;
+    std::string error_context;
+    try {
+        auto result = stored->materialize();
+        if (result) {
+            logical = std::move(result).value();
+        } else {
+            error_context = result.error().context;
+        }
+    } catch (const std::bad_alloc&) {
+        error_context = "native materialization allocation failed";
+    }
+    if (!logical) {
+        return luaL_error(state, "%s", error_context.c_str());
+    }
+    if (is_store) {
+        lua_pushvalue(state, 1);
+        return 1;
+    }
+    RuntimeData* created = nullptr;
+    try {
+        created = new RuntimeData(*logical); // NOLINT(cppcoreguidelines-owning-memory)
+    } catch (const std::bad_alloc&) {
+        return luaL_error(state, "native materialization allocation failed");
+    }
+    love::luax_pushtype(state, created);
+    created->release();
+    return 1;
+}
+
 int equal_runtime_data(lua_State* state) {
     RuntimeData* first = love::luax_checktype<RuntimeData>(state, 1);
     RuntimeData* second = love::luax_checktype<RuntimeData>(state, 2);
@@ -28,6 +68,7 @@ int equal_runtime_data(lua_State* state) {
 
 const luaL_Reg runtime_data_functions[] = {
     {"clone", clone_runtime_data},
+    {"materialize", materialize_runtime_data},
     {nullptr, nullptr},
 };
 
@@ -41,7 +82,16 @@ RuntimeData::RuntimeData(storage::ImmutableBuffer buffer) noexcept : buffer_(std
     assert(buffer_ != nullptr);
 }
 
+RuntimeData::RuntimeData(storage::StoredBlob stored) noexcept
+    : buffer_(stored.buffer), stored_(std::move(stored)) {
+    assert(buffer_ != nullptr);
+    assert(stored_.has_value() && stored_->buffer == buffer_);
+}
+
 RuntimeData* RuntimeData::clone() const {
+    if (stored_) {
+        return new RuntimeData(*stored_); // NOLINT(cppcoreguidelines-owning-memory)
+    }
     return new RuntimeData(buffer_); // NOLINT(cppcoreguidelines-owning-memory) // LÖVE's
                                      // Data::clone transfers this raw owner to luax_pushtype.
 }
@@ -51,6 +101,10 @@ void* RuntimeData::getData() const { return const_cast<std::byte*>(buffer_->byte
 std::size_t RuntimeData::getSize() const { return buffer_->size(); }
 
 const storage::ImmutableBuffer& RuntimeData::buffer() const noexcept { return buffer_; }
+
+const std::optional<storage::StoredBlob>& RuntimeData::stored_blob() const noexcept {
+    return stored_;
+}
 
 void register_runtime_data(lua_State* state) {
     love::luax_register_type(state, &RuntimeData::type, love::data::w_Data_functions,

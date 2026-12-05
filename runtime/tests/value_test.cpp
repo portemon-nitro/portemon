@@ -1,4 +1,5 @@
 // Owned admission values preserve shape and reject malformed numeric data.
+#include "runtime/src/codec/value.hpp"
 #include "runtime/src/producer/input_value.hpp"
 #include "runtime/tests/test_support.hpp"
 
@@ -40,6 +41,37 @@ void value_tests() {
         PORTEMON_CHECK(std::holds_alternative<std::int64_t>(fields.keys[1]));
         PORTEMON_CHECK(fields.values[0].as_string() == "fixture");
         PORTEMON_CHECK(fields.values[1].as_boolean());
+    }
+
+    std::vector<InputValue> definition_values;
+    definition_values.push_back(InputValue::boolean(true));
+    definition_values.push_back(InputValue::string("integer-key"));
+    definition_values.push_back(std::move(finite).value());
+    auto definitions = InputValue::table({std::string("z"), std::int64_t{2}, std::string("a")},
+                                         std::move(definition_values));
+    PORTEMON_CHECK(definitions);
+    if (definitions) {
+        auto decoded = producer::decode_plain_literal(definitions.value());
+        PORTEMON_CHECK(decoded);
+        if (decoded) {
+            const auto* entries =
+                std::get_if<producer::LiteralValue::TableOwner>(&decoded.value().value);
+            PORTEMON_CHECK(entries != nullptr);
+            if (entries != nullptr && *entries != nullptr) {
+                PORTEMON_CHECK((*entries)->entries.size() == 3);
+                if ((*entries)->entries.size() == 3) {
+                    const auto* first_key =
+                        std::get_if<std::string>(&(*entries)->entries[0].key.value);
+                    const auto* second_key =
+                        std::get_if<std::string>(&(*entries)->entries[1].key.value);
+                    const auto* third_key =
+                        std::get_if<std::int64_t>(&(*entries)->entries[2].key.value);
+                    PORTEMON_CHECK(first_key != nullptr && *first_key == "a");
+                    PORTEMON_CHECK(second_key != nullptr && *second_key == "z");
+                    PORTEMON_CHECK(third_key != nullptr && *third_key == 2);
+                }
+            }
+        }
     }
 
     auto empty = InputValue::table({}, {});

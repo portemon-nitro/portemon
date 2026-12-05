@@ -15,11 +15,14 @@ int trampoline(lua_State* state) {
     auto* call = static_cast<ProtectedCall*>(lua_touserdata(state, 1));
     try {
         return call->entry(state, call->context);
+    } catch (const std::exception& error) {
+        call->exception = std::current_exception();
+        lua_pushstring(state, error.what());
     } catch (...) {
         call->exception = std::current_exception();
         lua_pushliteral(state, "native exception in protected runtime call");
-        return lua_error(state);
     }
+    return lua_error(state);
 }
 
 } // namespace
@@ -33,7 +36,6 @@ Result<std::monostate> invoke_protected(lua_State* state, int original_top, int 
         lua_settop(state, original_top);
         return Result<std::monostate>::success();
     }
-
     Error failure{ErrorCode::invalid_input, "protected Lua call failed"};
     if (call.exception) {
         try {

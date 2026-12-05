@@ -9,6 +9,85 @@
 
 namespace portemon::runtime::storage {
 
+bool ByteAccounting::acquire(ByteCategory category, std::uint64_t bytes) noexcept {
+    auto& counter = bytes_[static_cast<std::size_t>(category)];
+    std::uint64_t current = counter.load();
+    while (bytes <= std::numeric_limits<std::uint64_t>::max() - current) {
+        if (counter.compare_exchange_weak(current, current + bytes))
+            return true;
+    }
+    return false;
+}
+
+void ByteAccounting::release(ByteCategory category, std::uint64_t bytes) noexcept {
+    auto& counter = bytes_[static_cast<std::size_t>(category)];
+    const std::uint64_t previous = counter.fetch_sub(bytes);
+    assert(previous >= bytes);
+    static_cast<void>(previous);
+}
+
+bool ByteAccounting::transfer(ByteCategory from, ByteCategory to, std::uint64_t bytes) noexcept {
+    if (from == to || bytes == 0)
+        return true;
+    if (!acquire(to, bytes))
+        return false;
+    release(from, bytes);
+    return true;
+}
+
+std::uint64_t ByteAccounting::get(ByteCategory category) const noexcept {
+    return bytes_[static_cast<std::size_t>(category)].load();
+}
+
+AllocationCharge::AllocationCharge(std::shared_ptr<ByteAccounting> accounting,
+                                   ByteCategory category) noexcept
+    : accounting_(std::move(accounting)), category_(category) {}
+
+AllocationCharge::AllocationCharge(AllocationCharge&& other) noexcept
+    : accounting_(std::move(other.accounting_)), category_(other.category_),
+      bytes_(std::exchange(other.bytes_, 0)) {}
+
+AllocationCharge& AllocationCharge::operator=(AllocationCharge&& other) noexcept {
+    if (this != &other) {
+        reset();
+        accounting_ = std::move(other.accounting_);
+        category_ = other.category_;
+        bytes_ = std::exchange(other.bytes_, 0);
+    }
+    return *this;
+}
+
+AllocationCharge::~AllocationCharge() { reset(); }
+
+bool AllocationCharge::transfer(ByteCategory category) noexcept {
+    if (accounting_ != nullptr && !accounting_->transfer(category_, category, bytes_))
+        return false;
+    category_ = category;
+    return true;
+}
+
+bool AllocationCharge::grow(std::size_t capacity) noexcept {
+    if (capacity < bytes_ || capacity > std::numeric_limits<std::uint64_t>::max())
+        return false;
+    if (accounting_ == nullptr) {
+        bytes_ = 0;
+        return true;
+    }
+    const auto new_size = static_cast<std::uint64_t>(capacity);
+    const std::uint64_t difference = new_size - bytes_;
+    if (!accounting_->acquire(category_, difference))
+        return false;
+    bytes_ = new_size;
+    return true;
+}
+
+void AllocationCharge::reset() noexcept {
+    if (accounting_ != nullptr && bytes_ != 0)
+        accounting_->release(category_, bytes_);
+    accounting_.reset();
+    bytes_ = 0;
+}
+
 BufferAllocation::BufferAllocation(std::unique_ptr<std::byte[]> bytes, std::size_t size,
                                    std::size_t capacity) noexcept
     : bytes_(std::move(bytes)), size_(size), capacity_(capacity) {
@@ -24,16 +103,43 @@ std::span<const std::byte> BufferAllocation::bytes() const noexcept {
     return {bytes_.get(), size_};
 }
 
+bool BufferAllocation::transfer_charge(ByteCategory category) const noexcept {
+    std::lock_guard lock(charge_mutex_);
+    return charge_.transfer(category);
+}
+
+std::uint64_t BufferAllocation::charged_capacity() const noexcept {
+    std::lock_guard lock(charge_mutex_);
+    return charge_.bytes();
+}
+
+bool BufferAllocation::ensure_charge(std::shared_ptr<ByteAccounting> accounting,
+                                     ByteCategory category) const noexcept {
+    std::lock_guard lock(charge_mutex_);
+    if (charge_.bytes() != 0)
+        return true;
+    AllocationCharge charge(std::move(accounting), category);
+    if (!charge.grow(capacity_))
+        return false;
+    charge_ = std::move(charge);
+    return true;
+}
+
+void BufferAllocation::attach_charge(AllocationCharge charge) noexcept {
+    charge_ = std::move(charge);
+}
+
 BufferBuilder::BufferBuilder(std::unique_ptr<std::byte[]> bytes, std::size_t size,
-                             std::size_t capacity) noexcept
-    : bytes_(std::move(bytes)), size_(size), capacity_(capacity) {
+                             std::size_t capacity, AllocationCharge charge) noexcept
+    : bytes_(std::move(bytes)), size_(size), capacity_(capacity), charge_(std::move(charge)) {
     assert(size_ <= capacity_);
     assert(capacity_ == 0 || bytes_ != nullptr);
 }
 
 BufferBuilder::BufferBuilder(BufferBuilder&& other) noexcept
     : bytes_(std::move(other.bytes_)), size_(std::exchange(other.size_, 0)),
-      capacity_(std::exchange(other.capacity_, 0)), valid_(std::exchange(other.valid_, false)) {}
+      capacity_(std::exchange(other.capacity_, 0)), valid_(std::exchange(other.valid_, false)),
+      charge_(std::move(other.charge_)) {}
 
 BufferBuilder& BufferBuilder::operator=(BufferBuilder&& other) noexcept {
     if (this == &other) {
@@ -43,10 +149,13 @@ BufferBuilder& BufferBuilder::operator=(BufferBuilder&& other) noexcept {
     size_ = std::exchange(other.size_, 0);
     capacity_ = std::exchange(other.capacity_, 0);
     valid_ = std::exchange(other.valid_, false);
+    charge_ = std::move(other.charge_);
     return *this;
 }
 
-portemon::runtime::Result<BufferBuilder> BufferBuilder::create(std::size_t capacity) {
+portemon::runtime::Result<BufferBuilder>
+BufferBuilder::create(std::size_t capacity, std::shared_ptr<ByteAccounting> accounting,
+                      ByteCategory category) {
     if (capacity == 0) {
         return portemon::runtime::Result<BufferBuilder>::success(BufferBuilder{});
     }
@@ -60,8 +169,13 @@ portemon::runtime::Result<BufferBuilder> BufferBuilder::create(std::size_t capac
         return portemon::runtime::Result<BufferBuilder>::failure(
             {portemon::runtime::ErrorCode::allocation_failed, "could not allocate byte buffer"});
     }
+    AllocationCharge charge(std::move(accounting), category);
+    if (!charge.grow(capacity)) {
+        return portemon::runtime::Result<BufferBuilder>::failure(
+            {portemon::runtime::ErrorCode::overflow, "byte accounting capacity overflow"});
+    }
     return portemon::runtime::Result<BufferBuilder>::success(
-        BufferBuilder(std::move(bytes), 0, capacity));
+        BufferBuilder(std::move(bytes), 0, capacity, std::move(charge)));
 }
 
 std::size_t BufferBuilder::size() const noexcept { return size_; }
@@ -124,6 +238,7 @@ portemon::runtime::Result<ImmutableBuffer> BufferBuilder::seal() && {
     }
     try {
         auto allocation = std::make_shared<BufferAllocation>(std::move(bytes_), size_, capacity_);
+        allocation->attach_charge(std::move(charge_));
         size_ = 0;
         capacity_ = 0;
         valid_ = false;
@@ -165,6 +280,10 @@ portemon::runtime::Result<std::monostate> BufferBuilder::reserve(std::size_t cap
     }
     if (size_ != 0) {
         std::copy_n(bytes_.get(), size_, next.get());
+    }
+    if (!charge_.grow(next_capacity)) {
+        return portemon::runtime::Result<std::monostate>::failure(
+            {portemon::runtime::ErrorCode::overflow, "byte accounting capacity overflow"});
     }
     bytes_ = std::move(next);
     capacity_ = next_capacity;

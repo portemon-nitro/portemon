@@ -9,6 +9,14 @@ namespace portemon::runtime::tests {
 void buffer_tests();
 void host_tests();
 void value_tests();
+void codec_tests();
+void rom_source_tests();
+void producer_session_tests();
+void producer_operation_tests();
+void producer_scheduler_tests();
+void storage_store_tests();
+void storage_snapshot_tests();
+void storage_blob_tests();
 } // namespace portemon::runtime::tests
 
 int main(int argc, char** argv) {
@@ -17,6 +25,14 @@ int main(int argc, char** argv) {
         std::pair<std::string_view, void (*)()>{"buffer", buffer_tests},
         std::pair<std::string_view, void (*)()>{"host", host_tests},
         std::pair<std::string_view, void (*)()>{"value", value_tests},
+        std::pair<std::string_view, void (*)()>{"codec", codec_tests},
+        std::pair<std::string_view, void (*)()>{"rom_source", rom_source_tests},
+        std::pair<std::string_view, void (*)()>{"producer_operation", producer_operation_tests},
+        std::pair<std::string_view, void (*)()>{"producer_session", producer_session_tests},
+        std::pair<std::string_view, void (*)()>{"producer_scheduler", producer_scheduler_tests},
+        std::pair<std::string_view, void (*)()>{"storage_store", storage_store_tests},
+        std::pair<std::string_view, void (*)()>{"storage_snapshot", storage_snapshot_tests},
+        std::pair<std::string_view, void (*)()>{"storage_blob", storage_blob_tests},
     };
     const std::string_view filter = argc == 2 ? argv[1] : "";
     std::size_t selected = 0;

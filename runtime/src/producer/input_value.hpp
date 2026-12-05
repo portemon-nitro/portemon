@@ -92,6 +92,11 @@ class InputValue final {
     [[nodiscard]] bool is_string() const noexcept {
         return std::holds_alternative<std::string>(value_);
     }
+    [[nodiscard]] bool is_boolean() const noexcept { return std::holds_alternative<bool>(value_); }
+    [[nodiscard]] bool is_number() const noexcept { return std::holds_alternative<double>(value_); }
+    [[nodiscard]] bool is_bytes() const noexcept {
+        return std::holds_alternative<storage::ImmutableBuffer>(value_);
+    }
 
   private:
     explicit InputValue(Storage value) noexcept : value_(std::move(value)) {}

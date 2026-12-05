@@ -17,6 +17,7 @@ extern "C" {
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_set>
@@ -203,14 +204,17 @@ int read_entry(lua_State* state, void* opaque) {
                 fail(context, "Lua value exceeds the supported table entry count");
                 return 0;
             }
+            const int table_index = frame.stack_index;
             producer::InputKey key{std::int64_t{0}};
             if (!read_table_key(state, -2, key)) {
                 fail(context, "Lua table keys must be strings or exact integers");
                 return 0;
             }
             frame.keys.push_back(std::move(key));
-            static_cast<void>(push_value(state, -1, context));
-            if (context.frames.back().stack_index != frame.stack_index) {
+            if (!push_value(state, -1, context)) {
+                return 0;
+            }
+            if (context.frames.back().stack_index != table_index) {
                 continue;
             }
             lua_pop(state, 1);
@@ -282,10 +286,11 @@ Result<producer::InputValue> LuaReader::read(lua_State* state, int index) {
     push_protected_trampoline(state);
     try {
         ReaderContext context;
-        ProtectedCall call{read_entry_adapter, &context, {}};
-        lua_pushlightuserdata(state, &call);
+        auto call =
+            std::make_unique<ProtectedCall>(ProtectedCall{read_entry_adapter, &context, {}});
+        lua_pushlightuserdata(state, call.get());
         lua_pushvalue(state, value_index);
-        auto protected_result = invoke_protected(state, original_top, 2, call);
+        auto protected_result = invoke_protected(state, original_top, 2, *call);
         if (!protected_result) {
             return Result<producer::InputValue>::failure(protected_result.error());
         }

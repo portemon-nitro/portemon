@@ -1,0 +1,134 @@
+// Deterministic value and Lua encoding relationships.
+#include "runtime/src/codec/deflate.hpp"
+#include "runtime/src/codec/hash.hpp"
+#include "runtime/src/codec/lua.hpp"
+#include "runtime/src/codec/zip.hpp"
+#include "runtime/src/producer/input_value.hpp"
+#include "runtime/tests/test_support.hpp"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <memory>
+#include <span>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace portemon::runtime::tests {
+namespace {
+
+producer::LiteralValue table(std::vector<producer::LiteralEntry> entries) {
+    auto owner = std::make_shared<producer::LiteralValue::Table>();
+    owner->entries = std::move(entries);
+    return producer::LiteralValue{producer::LiteralValue::TableOwner(std::move(owner))};
+}
+
+void lua_order_and_escaping() {
+    const auto value = table({
+        {producer::LiteralKey{std::string("z")}, producer::LiteralValue{std::string("\0\xff", 2)}},
+        {producer::LiteralKey{std::int64_t{2}}, producer::LiteralValue{true}},
+        {producer::LiteralKey{std::string("end")}, producer::LiteralValue{std::string("line\n")}},
+        {producer::LiteralKey{std::string("alpha")}, producer::LiteralValue{1.5}},
+    });
+    const auto encoded = codec::encode_lua_data(value);
+    PORTEMON_CHECK(encoded);
+    if (!encoded)
+        return;
+    const std::string& source = encoded.value();
+    const auto number_key = source.find("[2] = true");
+    const auto alpha_key = source.find("alpha = 1.5");
+    const auto reserved_key = source.find("[\"end\"] = \"line\\n\"");
+    const auto z_key = source.find("z = \"\\000\\255\"");
+    PORTEMON_CHECK(number_key < alpha_key);
+    PORTEMON_CHECK(alpha_key < reserved_key);
+    PORTEMON_CHECK(reserved_key < z_key);
+    PORTEMON_CHECK(source.starts_with("return {\n"));
+    PORTEMON_CHECK(source.ends_with('\n'));
+}
+
+void lua_large_table_and_invalid_number() {
+    std::vector<producer::LiteralEntry> entries;
+    entries.reserve(129);
+    for (std::int64_t index = 1; index <= 129; ++index) {
+        entries.push_back({producer::LiteralKey{index}, producer::LiteralValue{index * 2.0}});
+    }
+    const auto encoded = codec::encode_lua_data(table(std::move(entries)));
+    PORTEMON_CHECK(encoded);
+    if (encoded) {
+        PORTEMON_CHECK(encoded.value().find("local chunk") != std::string::npos);
+        PORTEMON_CHECK(encoded.value().find("result[129] = chunk[129]") != std::string::npos);
+    }
+    const auto invalid =
+        codec::encode_lua_data(producer::LiteralValue{std::numeric_limits<double>::infinity()});
+    PORTEMON_CHECK(!invalid);
+    if (!invalid)
+        PORTEMON_CHECK(invalid.error().code == ErrorCode::invalid_input);
+}
+
+void raw_deflate_bounds_and_roundtrip() {
+    const std::string repeated(4096, 'a');
+    const auto input = std::as_bytes(std::span(repeated.data(), repeated.size()));
+    const auto compressed = codec::try_deflate_smaller(input, input.size());
+    PORTEMON_CHECK(compressed && compressed.value().has_value());
+    if (compressed && compressed.value()) {
+        const auto inflated = codec::inflate_exact(*compressed.value(), input.size());
+        PORTEMON_CHECK(inflated);
+        if (inflated) {
+            PORTEMON_CHECK(inflated.value().size() == input.size());
+            PORTEMON_CHECK(
+                std::equal(inflated.value().begin(), inflated.value().end(), input.begin()));
+        }
+        auto trailing = *compressed.value();
+        trailing.push_back(std::byte{0});
+        PORTEMON_CHECK(!codec::inflate_exact(trailing, input.size()));
+        PORTEMON_CHECK(!codec::inflate_exact(*compressed.value(), input.size() - 1));
+    }
+    const std::string incompressible("xyz");
+    const auto not_smaller = codec::try_deflate_smaller(
+        std::as_bytes(std::span(incompressible.data(), incompressible.size())),
+        incompressible.size());
+    PORTEMON_CHECK(not_smaller && !not_smaller.value());
+}
+
+void known_hash_and_crc_vectors() {
+    const std::string source("123456789");
+    const auto bytes = std::as_bytes(std::span(source.data(), source.size()));
+    PORTEMON_CHECK(codec::crc32(bytes) == 0xcbf43926U);
+    PORTEMON_CHECK(codec::sha1_hex(bytes) == "f7c3bc1d808e04732adf679965ccc34ca7ae3441");
+    PORTEMON_CHECK(codec::sha256_hex(bytes) ==
+                   "15e2b0d3c33891ebb0f1ef609ec419420c20e320ce94c65fbc8c3312448eb225");
+}
+
+void zip32_records_use_little_endian_fields() {
+    const codec::ZipMember member{"fixture.bin", 12, 8, 8, 0x12345678U};
+    std::vector<std::byte> local;
+    codec::append_zip_local_header(local, member);
+    PORTEMON_CHECK(codec::read_zip_u32(local, 0) == 0x04034b50U);
+    PORTEMON_CHECK(codec::read_zip_u32(local, 14) == member.crc32);
+    PORTEMON_CHECK(codec::read_zip_u32(local, 18) == member.packed_size);
+    PORTEMON_CHECK(codec::read_zip_u32(local, 22) == member.logical_size);
+
+    std::vector<std::byte> central;
+    codec::append_zip_central_header(central, member, 42);
+    PORTEMON_CHECK(codec::read_zip_u32(central, 0) == 0x02014b50U);
+    PORTEMON_CHECK(codec::read_zip_u32(central, 42) == 42);
+    std::vector<std::byte> end;
+    codec::append_zip_end_record(end, 2, 80, 24);
+    PORTEMON_CHECK(codec::read_zip_u32(end, 0) == 0x06054b50U);
+    PORTEMON_CHECK(codec::read_zip_u16(end, 8) == 2);
+    PORTEMON_CHECK(codec::read_zip_u32(end, 12) == 80);
+    PORTEMON_CHECK(codec::read_zip_u32(end, 16) == 24);
+}
+
+} // namespace
+
+void codec_tests() {
+    lua_order_and_escaping();
+    lua_large_table_and_invalid_number();
+    raw_deflate_bounds_and_roundtrip();
+    known_hash_and_crc_vectors();
+    zip32_records_use_little_endian_fields();
+}
+} // namespace portemon::runtime::tests

@@ -1,0 +1,76 @@
+// Bounded admission and physical occupancy for registered jobs.
+#pragma once
+
+#include "runtime/src/error.hpp"
+#include "runtime/src/producer/host.hpp"
+#include "runtime/src/producer/job.hpp"
+#include "runtime/src/rom/source.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <map>
+#include <optional>
+#include <vector>
+
+namespace portemon::runtime::producer {
+
+enum class Urgency : std::uint8_t { sweep, near, required };
+
+struct ScheduledJob final {
+    JobDefinition definition;
+    SessionEpoch epoch{0};
+    Urgency urgency = Urgency::sweep;
+    JobSize size = JobSize::normal;
+    rom::SourceOwner source;
+};
+
+struct StartedJob final {
+    JobRef ref;
+    std::uint64_t sequence = 0;
+};
+
+struct SchedulerStatistics final {
+    std::size_t queued = 0;
+    std::size_t running = 0;
+    std::size_t prepared = 0;
+    std::size_t occupied = 0;
+};
+
+class Scheduler final {
+  public:
+    Scheduler() = default;
+    Scheduler(const Scheduler&) = default;
+    Scheduler& operator=(const Scheduler&) = default;
+    Scheduler(Scheduler&&) noexcept = default;
+    Scheduler& operator=(Scheduler&&) noexcept = default;
+    ~Scheduler() = default;
+    void swap(Scheduler& other) noexcept;
+
+    [[nodiscard]] Result<std::monostate> enqueue(std::vector<ScheduledJob> jobs);
+    [[nodiscard]] Result<std::monostate> promote(const std::vector<JobRef>& roots, Urgency urgency);
+    [[nodiscard]] std::optional<StartedJob> admit(std::size_t capacity);
+    [[nodiscard]] Result<std::monostate> finish(const JobRef& ref, Result<PreparedArtifact> result);
+    void set_loading(bool loading) noexcept;
+    void cancel_epoch(std::uint64_t epoch) noexcept;
+    [[nodiscard]] Result<std::monostate> shutdown();
+    [[nodiscard]] SchedulerStatistics statistics() const noexcept;
+
+  private:
+    enum class State : std::uint8_t { queued, running, prepared, succeeded, failed };
+    struct Record final {
+        ScheduledJob job;
+        std::uint64_t sequence = 0;
+        State state = State::queued;
+    };
+    std::map<JobRef, Record> jobs_;
+    std::deque<JobRef> required_;
+    std::deque<JobRef> near_;
+    std::deque<JobRef> sweep_;
+    std::uint64_t next_sequence_ = 1;
+    std::uint64_t next_attempt_ = 1;
+    bool loading_ = false;
+    bool stopped_ = false;
+};
+
+} // namespace portemon::runtime::producer

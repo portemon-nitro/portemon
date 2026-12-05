@@ -20,8 +20,11 @@ enum class ErrorCode : std::uint8_t {
     codec,
     conflict,
     cancelled,
+    session_not_ready,
     persistence,
     terminal,
+    source_required,
+    source_mismatch,
 };
 
 struct Error final {
@@ -38,29 +41,39 @@ template <typename T> class [[nodiscard]] Result final {
 
     [[nodiscard]] explicit operator bool() const noexcept { return has_value(); }
 
-    [[nodiscard]] T& value() & {
+    [[nodiscard]] T& value() & noexcept {
         assert(has_value());
-        return std::get<T>(value_);
+        T* result = std::get_if<T>(&value_);
+        assert(result != nullptr);
+        return *result;
     }
 
-    [[nodiscard]] const T& value() const& {
+    [[nodiscard]] const T& value() const& noexcept {
         assert(has_value());
-        return std::get<T>(value_);
+        const T* result = std::get_if<T>(&value_);
+        assert(result != nullptr);
+        return *result;
     }
 
-    [[nodiscard]] T&& value() && {
+    [[nodiscard]] T&& value() && noexcept {
         assert(has_value());
-        return std::get<T>(std::move(value_));
+        T* result = std::get_if<T>(&value_);
+        assert(result != nullptr);
+        return std::move(*result);
     }
 
-    [[nodiscard]] Error& error() & {
+    [[nodiscard]] Error& error() & noexcept {
         assert(!has_value());
-        return std::get<Error>(value_);
+        Error* result = std::get_if<Error>(&value_);
+        assert(result != nullptr);
+        return *result;
     }
 
-    [[nodiscard]] const Error& error() const& {
+    [[nodiscard]] const Error& error() const& noexcept {
         assert(!has_value());
-        return std::get<Error>(value_);
+        const Error* result = std::get_if<Error>(&value_);
+        assert(result != nullptr);
+        return *result;
     }
 
   private:
@@ -81,9 +94,11 @@ template <> class [[nodiscard]] Result<std::monostate> final {
 
     [[nodiscard]] explicit operator bool() const noexcept { return has_value(); }
 
-    [[nodiscard]] const Error& error() const& {
+    [[nodiscard]] const Error& error() const& noexcept {
         assert(!has_value());
-        return std::get<Error>(value_);
+        const Error* result = std::get_if<Error>(&value_);
+        assert(result != nullptr);
+        return *result;
     }
 
   private:
