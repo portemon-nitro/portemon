@@ -1822,8 +1822,12 @@ function T.draw_reuses_frame_storage_and_configures_edges_at_change_boundaries()
 
   render(renderer, scene.runtime, scene.camera, nil, nil, viewport, 0)
   Assert.equal(renderer.stats, stats, "later draws retain stats identity")
-  Assert.equal(shaderSendCount(edgeShader, "u_renderState"), 2, "each final resolve binds its current state texture")
-  Assert.equal(shaderSendCount(edgeShader, "u_stateSize"), 2, "each final resolve sends its current state size")
+  Assert.equal(
+    shaderSendCount(edgeShader, "u_renderState"),
+    1,
+    "an unchanged resolve skips rebinding its state texture"
+  )
+  Assert.equal(shaderSendCount(edgeShader, "u_stateSize"), 1, "an unchanged resolve skips resending state size")
   Assert.equal(
     recordedEdgeShader.uniforms.u_renderState,
     renderer.renderState,
@@ -1833,8 +1837,8 @@ function T.draw_reuses_frame_storage_and_configures_edges_at_change_boundaries()
 
   viewport:resize(1280, 800)
   render(renderer, scene.runtime, scene.camera, nil, nil, viewport, 0)
-  Assert.equal(shaderSendCount(edgeShader, "u_renderState"), 3)
-  Assert.equal(shaderSendCount(edgeShader, "u_stateSize"), 3)
+  Assert.equal(shaderSendCount(edgeShader, "u_renderState"), 2, "new targets rebind the state texture")
+  Assert.equal(shaderSendCount(edgeShader, "u_stateSize"), 2, "new targets resend the state size")
   Assert.equal(
     recordedEdgeShader.uniforms.u_renderState,
     renderer.renderState,
@@ -3050,11 +3054,16 @@ function T.field_effects_share_the_depth_biased_projection_with_billboards()
   end
 
   local worldProjections = projectionsSentBy(lg.shaders[3])
+  -- Identical consecutive projections send once: the billboard projection
+  -- reaches the shader for the billboard item, and the field effect reuses
+  -- it without a redundant send. Submission order and coverage are
+  -- unchanged; only the duplicate bind is gone.
   Assert.deepEqual(
     worldProjections,
-    { worldProjection, billboardProjection, billboardProjection },
-    "MRT world pass: ordinary, billboard, then field effect"
+    { worldProjection, billboardProjection },
+    "MRT world pass: ordinary, then the shared billboard projection"
   )
+  Assert.equal(renderer.stats.geometrySubmissions, 3, "every item still submits its geometry")
   renderer:release()
 end
 
@@ -3447,6 +3456,499 @@ function T.integrated_default_cost_shape_stays_bounded_at_1080p()
     65,
     "one opaque, one direct translucent color, and one stencil-ownership submission per blended item"
   )
+  renderer:release()
+end
+
+-- ---- retained GX submission: state binding, stage reuse and exact grouping ----
+-- The frame record the retained submission path consumes: the production
+-- queue plus the optional caller-owned stage tokens. A nil token forces
+-- that stage to redraw; capture always runs fresh.
+---@param renderer GxRenderer
+---@param runtime table
+---@param camera table
+---@param worldParts table[]|nil
+---@param spriteItems table[]|nil
+---@param viewport table
+---@param opts table|nil
+local function retentionDraw(renderer, runtime, camera, worldParts, spriteItems, viewport, opts)
+  opts = opts or {}
+  local viewMatrix = camera:view(0)
+  local worldProjection = opts.worldProjection or camera:projection()
+  local billboardProjection = camera:billboardProjection()
+  local queue =
+    RenderQueue.buildInto(worldParts or {}, viewMatrix, worldProjection, billboardProjection, RenderQueue.newScratch())
+  return renderer:draw({
+    lighting = runtime.lighting,
+    edgeColors = runtime.edgeColors,
+    fog = runtime.fog,
+    viewMatrix = viewMatrix,
+    cameraZoom = camera.zoom,
+    worldProjection = worldProjection,
+    billboardProjection = billboardProjection,
+    queue = queue,
+    spriteItems = spriteItems,
+    viewport = viewport,
+    clearColor = opts.clearColor,
+    retention = opts.retention,
+    postprocess = opts.postprocess,
+    captureLayers = opts.captureLayers,
+  })
+end
+
+-- A mesh recording every texture bind: shared by two items below so the
+-- texture-bind tracker can prove it skips the redundant second bind while
+-- still binding once per distinct mesh/image pair.
+local function recordMesh()
+  local mesh = { textureCalls = 0, lastTexture = false }
+  function mesh:setTexture(image)
+    self.textureCalls = self.textureCalls + 1
+    self.lastTexture = image
+  end
+  return mesh
+end
+
+-- Two items with equal rendered values but no shared mutable state: equal
+-- contents in separate tables prove the binding cache compares values,
+-- never table identity.
+local function identicalWorldPair()
+  local mesh = recordMesh()
+  local function item()
+    return {
+      mesh = mesh,
+      material = { texMatrix = Matrix4.identity() },
+      transform = Matrix4.identity(),
+      modelNormal = Matrix3.identity(),
+      alphaClass = "opaque",
+      cullMode = "back",
+      polygonAlpha = 1.0,
+      polygonMode = "modulation",
+      polygonId = 0,
+      lightMask = 0,
+      center = { 0, 0, 0 },
+    }
+  end
+  return mesh, item(), item()
+end
+
+-- Identical uniforms and mesh texture binds are omitted; changed values are
+-- submitted, including a projection change and a straddle reset.
+function T.state_binding_skips_identical_uniforms_and_texture_binds()
+  local lg = fakeGraphics()
+  local renderer = GxRenderer.new({ graphics = lg })
+  local scene = emptySceneCamera()
+  local viewport = FieldViewport.new(640, 480, { mode = "strict" })
+  local mesh, first, second = identicalWorldPair()
+  local world = renderer.worldShader
+
+  retentionDraw(renderer, scene.runtime, scene.camera, { { first, second } }, nil, viewport, {})
+  Assert.equal(shaderSendCount(world, "u_matDiffuse"), 1, "equal material colors send once")
+  Assert.equal(shaderSendCount(world, "u_texMatrix"), 1, "equal texture matrices send once")
+  Assert.equal(shaderSendCount(world, "u_proj"), 1, "equal projections send once")
+  Assert.equal(shaderSendCount(world, "u_model"), 1, "equal models send once")
+  Assert.equal(shaderSendCount(world, "u_view"), 1, "the pass view sends once")
+  Assert.equal(shaderSendCount(world, "u_lightMask"), 1, "equal light masks send once")
+  Assert.equal(shaderSendCount(world, "u_polygonAlpha"), 1, "equal polygon alpha sends once")
+  Assert.equal(shaderSendCount(world, "u_fragmentPass"), 1, "equal fragment passes send once")
+  Assert.equal(shaderSendCount(world, "u_usePalette"), 1, "equal sampling state sends once")
+  Assert.equal(shaderSendCount(world, "u_straddleCount"), 1, "the straddle reset sends once")
+  Assert.equal(mesh.textureCalls, 1, "the shared mesh binds its texture once per frame")
+
+  second.polygonAlpha = 0.5
+  retentionDraw(renderer, scene.runtime, scene.camera, { { first, second } }, nil, viewport, {})
+  Assert.equal(shaderSendCount(world, "u_polygonAlpha"), 2, "changed alpha resends")
+  Assert.equal(shaderSendCount(world, "u_matDiffuse"), 1, "unchanged material colors still send once")
+  Assert.equal(shaderSendCount(world, "u_view"), 1, "unchanged pass view still sends once")
+  -- A shared mesh never stays bound across draws: the first use per draw
+  -- re-establishes the binding, while the second identical use still skips.
+  Assert.equal(mesh.textureCalls, 2, "the first use per draw re-establishes the binding")
+
+  second.material.image = {}
+  retentionDraw(renderer, scene.runtime, scene.camera, { { first, second } }, nil, viewport, {})
+  Assert.equal(mesh.textureCalls, 4, "a changed image rebinds")
+  Assert.equal(shaderSendCount(world, "u_useTexture"), 2, "the texture flag resends on change")
+
+  local zoomed = Matrix4.scale(2, 2, 2)
+  retentionDraw(renderer, scene.runtime, scene.camera, { { first, second } }, nil, viewport, {
+    worldProjection = zoomed,
+  })
+  Assert.equal(shaderSendCount(world, "u_proj"), 2, "a changed projection resends once for both items")
+
+  first.straddle = { count = 1, bends = { Matrix4.identity() } }
+  retentionDraw(renderer, scene.runtime, scene.camera, { { first, second } }, nil, viewport, {})
+  Assert.equal(shaderSendCount(world, "u_straddleCount"), 3, "straddle set and reset resend")
+  Assert.equal(shaderSendCount(world, "u_straddleBend"), 1, "only the straddled draw sends bends")
+  renderer:release()
+end
+
+-- Retained stages are independent: an unchanged frame skips world, resolve
+-- and sprite raster but still presents to the current caller canvas with
+-- the published pick facts; each changed key reruns only its own stage;
+-- resize, capture and raw/normal switches run fresh.
+function T.retained_stages_skip_reraster_but_repeat_host_presentation()
+  local lg = fakeGraphics()
+  local renderer = GxRenderer.new({ graphics = lg })
+  local scene = emptySceneCamera()
+  local viewport = FieldViewport.new(640, 480, { mode = "strict" })
+  local parts = { { passItem("opaque", 0) } }
+  local sprites = { boundedSpriteItem(0, 0) }
+  local firstCanvas, secondCanvas = {}, {}
+  lg.setCanvas(firstCanvas)
+  local geometryKey, resolveKey, spriteKey = {}, {}, {}
+
+  local function retention()
+    return { geometryKey = geometryKey, resolveKey = resolveKey, spriteKey = spriteKey }
+  end
+
+  retentionDraw(renderer, scene.runtime, scene.camera, parts, sprites, viewport, { retention = retention() })
+  Assert.equal(renderer.stats.geometrySubmissions, 2, "the first frame submits world plus sprite geometry")
+  Assert.equal(renderer.stats.worldFullSurfaceDraws, 1, "the first frame resolves")
+  Assert.equal(renderer.stats.presentationWorldBlits, 1, "the first frame presents")
+  local facts = renderer:presentedSpriteFacts()
+  Assert.equal(#facts, 1, "the first frame publishes one sprite fact")
+
+  lg.setCanvas(secondCanvas)
+  retentionDraw(renderer, scene.runtime, scene.camera, parts, sprites, viewport, { retention = retention() })
+  Assert.equal(renderer.stats.geometrySubmissions, 0, "an unchanged frame submits no geometry")
+  Assert.equal(renderer.stats.worldFullSurfaceDraws, 0, "an unchanged frame skips resolve")
+  Assert.equal(renderer.stats.worldFullSurfaceClears, 0, "an unchanged frame skips clears")
+  Assert.equal(renderer.stats.spriteClearPixels, 0, "an unchanged frame skips sprite raster")
+  Assert.equal(renderer.stats.presentationWorldBlits, 1, "every ordinary draw still presents")
+  Assert.isTrue(renderer.stats.spriteCompositeArea > 0, "every ordinary draw still composites sprites")
+  Assert.equal(renderer:presentedSpriteFacts(), facts, "an unchanged frame reuses the published facts")
+  local presented
+  for index = #lg.calls.draw, 1, -1 do
+    local call = lg.calls.draw[index]
+    if call.shader == nil and call.mesh == renderer._resolvedColor then
+      presented = call
+      break
+    end
+  end
+  Assert.notNil(presented, "the unchanged frame still blits the resolved world")
+  Assert.equal(presented.canvas, secondCanvas, "the blit reaches the current caller canvas")
+
+  local nextResolveKey = {}
+  resolveKey = nextResolveKey
+  retentionDraw(renderer, scene.runtime, scene.camera, parts, sprites, viewport, { retention = retention() })
+  Assert.equal(renderer.stats.geometrySubmissions, 0, "a resolve-only change skips geometry")
+  Assert.equal(renderer.stats.worldFullSurfaceDraws, 1, "a resolve-only change reruns resolve")
+  Assert.equal(renderer:presentedSpriteFacts(), facts, "a resolve-only change keeps sprite facts")
+
+  local nextSpriteKey = {}
+  spriteKey = nextSpriteKey
+  retentionDraw(renderer, scene.runtime, scene.camera, parts, sprites, viewport, { retention = retention() })
+  -- Only the sprite re-rasters: one mesh submission, no world work.
+  Assert.equal(renderer.stats.geometrySubmissions, 1, "a sprite-only change resubmits only the sprite")
+  Assert.equal(renderer.stats.worldFullSurfaceDraws, 0, "a sprite-only change skips resolve")
+  Assert.equal(renderer.stats.worldFullSurfaceClears, 0, "a sprite-only change skips world clears")
+  Assert.isTrue(renderer.stats.spriteClearPixels > 0, "a sprite-only change rerasters sprites")
+  local spriteFacts = renderer:presentedSpriteFacts()
+  Assert.isTrue(spriteFacts ~= facts, "a sprite-only change republishes facts")
+  Assert.equal(#spriteFacts, 1, "republished facts still cover the visible sprite")
+  facts = spriteFacts
+
+  local nextGeometryKey = {}
+  geometryKey = nextGeometryKey
+  retentionDraw(renderer, scene.runtime, scene.camera, parts, sprites, viewport, { retention = retention() })
+  Assert.equal(renderer.stats.geometrySubmissions, 2, "a geometry change resubmits world plus sprite")
+  Assert.equal(renderer.stats.worldFullSurfaceDraws, 1, "a geometry change reruns resolve")
+  Assert.isTrue(renderer.stats.spriteClearPixels > 0, "a geometry change rerasters sprites")
+
+  retentionDraw(renderer, scene.runtime, scene.camera, parts, nil, viewport, {
+    retention = { geometryKey = geometryKey, resolveKey = resolveKey },
+  })
+  Assert.equal(renderer.stats.geometrySubmissions, 0, "sprite disappearance still hits geometry")
+  Assert.equal(#renderer:presentedSpriteFacts(), 0, "no sprites publish no facts, never stale coverage")
+
+  local rawKey = {}
+  retentionDraw(renderer, scene.runtime, scene.camera, parts, nil, viewport, {
+    retention = { geometryKey = rawKey },
+    postprocess = false,
+  })
+  Assert.equal(renderer.stats.geometrySubmissions, 1, "the raw/normal switch runs fresh")
+  local rawBlit
+  for index = #lg.calls.draw, 1, -1 do
+    local call = lg.calls.draw[index]
+    if call.shader == nil then
+      rawBlit = call
+      break
+    end
+  end
+  Assert.notNil(rawBlit, "the raw frame still presents")
+  Assert.equal(rawBlit.mesh, renderer.sceneColor, "the raw result stays the active color pair")
+  retentionDraw(renderer, scene.runtime, scene.camera, parts, nil, viewport, {
+    retention = { geometryKey = rawKey },
+    postprocess = false,
+  })
+  Assert.equal(renderer.stats.geometrySubmissions, 0, "an unchanged raw frame skips geometry")
+
+  retentionDraw(renderer, scene.runtime, scene.camera, parts, sprites, viewport, {
+    retention = retention(),
+    captureLayers = true,
+  })
+  Assert.isTrue(renderer.stats.geometrySubmissions > 0, "capture always runs fresh")
+  local capturedFacts = renderer:presentedSpriteFacts()
+  Assert.equal(#capturedFacts, 0, "capture never publishes normal pick facts")
+  retentionDraw(renderer, scene.runtime, scene.camera, parts, sprites, viewport, { retention = retention() })
+  Assert.equal(renderer.stats.geometrySubmissions, 2, "capture invalidates retained stage keys")
+  Assert.equal(#renderer:presentedSpriteFacts(), 1, "returning to normal republishes facts")
+
+  local wideViewport = FieldViewport.new(800, 600, { mode = "strict" })
+  local wideKey = { geometryKey = {}, resolveKey = {}, spriteKey = {} }
+  retentionDraw(renderer, scene.runtime, scene.camera, parts, sprites, wideViewport, { retention = wideKey })
+  Assert.isTrue(renderer.stats.geometrySubmissions > 0, "a resize runs fresh")
+  retentionDraw(renderer, scene.runtime, scene.camera, parts, sprites, wideViewport, { retention = wideKey })
+  Assert.equal(renderer.stats.geometrySubmissions, 0, "identical keys hit again after a resize")
+  renderer:release()
+end
+
+-- Consecutive translucent entries with pairwise disjoint proved coverage
+-- share one source clear and one composite; the overlapping same-ID pair
+-- keeps its own passes, order matches the full-coverage fallback, and the
+-- first group composites fullscreen while later groups repair regionally.
+function T.disjoint_exact_entries_share_one_source_clear_and_composite()
+  local function boundedExactItem(polygonId, bounds)
+    local item = passItem("translucent", 0)
+    item.polygonId = polygonId
+    item.center = { 0, 0, 0 }
+    item.exactCoverageBounds = bounds
+    return item
+  end
+  local leftTop = { minX = 0.02, maxX = 0.30, minY = 0.02, maxY = 0.30 }
+  local midTop = { minX = 0.35, maxX = 0.63, minY = 0.02, maxY = 0.30 }
+  local rightTop = { minX = 0.68, maxX = 0.96, minY = 0.02, maxY = 0.30 }
+  local items = {
+    boundedExactItem(1, leftTop),
+    boundedExactItem(2, midTop),
+    boundedExactItem(3, rightTop),
+    boundedExactItem(7, rightTop),
+    boundedExactItem(7, rightTop),
+  }
+  -- A rigid box with no trusted bound: its projected corners land near the
+  -- target center, disjoint from every trusted rect, so it joins the last
+  -- group only when the 8-corner derivation runs.
+  local rigid = passItem("translucent", 0)
+  rigid.polygonId = 5
+  rigid.center = { 0, 0, 0 }
+  rigid.sortBounds = { minX = -0.1, maxX = 0.1, minY = -0.1, maxY = 0.1, minZ = -0.1, maxZ = 0.1 }
+  -- A proved-conclusively-outside bound submits nothing.
+  local outside = boundedExactItem(4, { minX = 1.5, maxX = 1.8, minY = 0.1, maxY = 0.4 })
+  local wireframe = passItem("wireframe", 0)
+  wireframe.center = { 0, 0, 0 }
+  local opaque = passItem("opaque", 0)
+  opaque.center = { 0, 0, 0 }
+
+  local function run(grouped)
+    local drawItems = {}
+    if grouped then
+      for _, item in ipairs(items) do
+        drawItems[#drawItems + 1] = item
+      end
+      drawItems[#drawItems + 1] = rigid
+      drawItems[#drawItems + 1] = outside
+    else
+      for _, item in ipairs(items) do
+        local plain = passItem("translucent", 0)
+        plain.polygonId = item.polygonId
+        plain.center = { 0, 0, 0 }
+        drawItems[#drawItems + 1] = plain
+      end
+    end
+    local graphics = fakeGraphics()
+    local renderer = GxRenderer.new({ graphics = graphics, translucencyMode = GxRenderer.TRANSLUCENCY_EXACT })
+    local scene = emptySceneCamera()
+    retentionDraw(
+      renderer,
+      scene.runtime,
+      scene.camera,
+      { { opaque, wireframe }, drawItems },
+      nil,
+      FieldViewport.new(640, 480, { mode = "strict" }),
+      {}
+    )
+    local result = { graphics = graphics, renderer = renderer }
+    result.metaClears = 0
+    for _, clear in ipairs(graphics.calls.clear) do
+      if clear.canvas == renderer._sourceMetaTargets then
+        result.metaClears = result.metaClears + 1
+      end
+    end
+    result.composites = {}
+    result.meshOrder = {}
+    for _, draw in ipairs(graphics.calls.draw) do
+      if draw.shader == renderer.compositeShader then
+        result.composites[#result.composites + 1] = draw
+      end
+      for _, entry in ipairs(drawItems) do
+        if draw.mesh == entry.mesh then
+          result.meshOrder[#result.meshOrder + 1] = entry.polygonId
+        end
+      end
+    end
+    result.wireframeDraws = 0
+    for _, draw in ipairs(graphics.calls.draw) do
+      if draw.mesh == wireframe.mesh then
+        result.wireframeDraws = result.wireframeDraws + 1
+        Assert.isTrue(draw.wireframe, "wireframe rasterization stays enabled")
+      end
+    end
+    return result
+  end
+
+  local grouped = run(true)
+  local fallback = run(false)
+  Assert.equal(grouped.metaClears, 3, "disjoint entries share one source clear per group")
+  Assert.equal(fallback.metaClears, 5, "the fallback clears per entry")
+  Assert.equal(#grouped.composites, 3, "disjoint entries share one composite per group")
+  Assert.equal(#fallback.composites, 5, "the fallback composites per entry")
+  Assert.isNil(grouped.composites[1].scissor, "the first group composites fullscreen")
+  Assert.notNil(grouped.composites[2].scissor, "later groups repair regionally")
+  Assert.notNil(grouped.composites[3].scissor, "later groups repair regionally")
+  Assert.deepEqual(
+    grouped.meshOrder,
+    { 1, 2, 3, 7, 7, 5 },
+    "grouping submits every entry once, in order, skipping only the outside one"
+  )
+  Assert.deepEqual(fallback.meshOrder, { 1, 2, 3, 7, 7 }, "the fallback draws every entry")
+  Assert.equal(grouped.wireframeDraws, 1, "wireframe still submits once after exact work")
+  grouped.renderer:release()
+  fallback.renderer:release()
+end
+
+-- Unsafe exact coverage never groups and never discards: billboard,
+-- straddle, near-plane-crossing and unknown-box entries each stay full
+-- singletons while safe disjoint entries still group; order and the
+-- fog/polygon contract match the conservative fallback.
+function T.unsafe_exact_bounds_fall_back_to_full_singletons()
+  local viewport = FieldViewport.new(640, 480, { mode = "strict" })
+  -- Row 4 holds w = 0.5 - z: the crossing box below straddles the plane
+  -- while every center (z = 0) stays projectable, so queue order is stable.
+  local crossingProjection = Matrix4.identity()
+  crossingProjection[12] = -1
+  crossingProjection[16] = 0.5
+  local function safeItem(polygonId, bounds, fogged)
+    local item = passItem("translucent", 0)
+    item.polygonId = polygonId
+    item.center = { 0, 0, 0 }
+    item.exactCoverageBounds = bounds
+    if fogged then
+      item.fogEnabled = true
+    end
+    return item
+  end
+  local safeA = safeItem(1, { minX = 0.02, maxX = 0.30, minY = 0.02, maxY = 0.30 })
+  local safeB = safeItem(2, { minX = 0.68, maxX = 0.96, minY = 0.68, maxY = 0.96 })
+  local billboard = passItem("translucent", 0)
+  billboard.center = { 0, 0, 0 }
+  billboard.billboardCenter = { 0, 0, 0 }
+  billboard.billboardScale = { 1, 1, 1 }
+  local straddled = passItem("translucent", 0)
+  straddled.center = { 0, 0, 0 }
+  straddled.straddle = { count = 1, bends = { Matrix4.identity() } }
+  local crossing = passItem("translucent", 0)
+  crossing.center = { 0, 0, 0 }
+  crossing.sortBounds = { minX = -0.1, maxX = 0.1, minY = -0.1, maxY = 0.1, minZ = -1, maxZ = 1 }
+  local unknown = passItem("translucent", 0)
+  unknown.center = { 0, 0, 0 }
+  local overlapA = safeItem(9, { minX = 0.35, maxX = 0.63, minY = 0.35, maxY = 0.63 }, true)
+  local overlapB = safeItem(9, { minX = 0.35, maxX = 0.63, minY = 0.35, maxY = 0.63 })
+  local ordered = { safeA, safeB, billboard, straddled, crossing, unknown, overlapA, overlapB }
+
+  local function run()
+    local graphics = fakeGraphics()
+    local renderer = GxRenderer.new({ graphics = graphics, translucencyMode = GxRenderer.TRANSLUCENCY_EXACT })
+    local scene = emptySceneCamera()
+    retentionDraw(renderer, scene.runtime, scene.camera, { ordered }, nil, viewport, {
+      worldProjection = crossingProjection,
+    })
+    local composites = {}
+    local meshOrder = {}
+    local lastSends = {}
+    for _, draw in ipairs(graphics.calls.draw) do
+      if draw.shader == renderer.compositeShader then
+        composites[#composites + 1] = draw
+      end
+      for _, entry in ipairs(ordered) do
+        if draw.mesh == entry.mesh then
+          meshOrder[#meshOrder + 1] = draw.mesh
+        end
+      end
+    end
+    for _, send in ipairs(renderer.exactSourceShader.sends) do
+      lastSends[send.name] = send.values[1]
+    end
+    local result =
+      { graphics = graphics, renderer = renderer, composites = composites, meshOrder = meshOrder, last = lastSends }
+    result.metaClears = 0
+    for _, clear in ipairs(graphics.calls.clear) do
+      if clear.canvas == renderer._sourceMetaTargets then
+        result.metaClears = result.metaClears + 1
+      end
+    end
+    return result
+  end
+
+  local grouped = run()
+  -- One shared group for the safe disjoint pair, one singleton per unsafe
+  -- or overlapping entry: the overlapping same-ID pair stays split.
+  Assert.equal(grouped.metaClears, 7, "unsafe and overlapping entries never share a source clear")
+  Assert.equal(#grouped.composites, 7, "unsafe and overlapping entries never share a composite")
+  local full, regional = 0, 0
+  for _, composite in ipairs(grouped.composites) do
+    if composite.scissor == nil then
+      full = full + 1
+    else
+      regional = regional + 1
+    end
+  end
+  -- The first group and every unknown-bound group composite fullscreen;
+  -- only the known overlapping pair after a known group repairs regionally.
+  Assert.equal(full, 6, "the first group plus every unknown-bound singleton composites fullscreen")
+  Assert.equal(regional, 1, "known overlapping groups repair regionally")
+  Assert.equal(#grouped.meshOrder, 8, "every entry still submits its geometry")
+  for index, entry in ipairs(ordered) do
+    Assert.equal(grouped.meshOrder[index], entry.mesh, "unsafe entries never reorder submissions")
+  end
+  Assert.equal(grouped.last.u_polygonFogEnabled, false, "fog gating still reaches the source pass")
+  grouped.renderer:release()
+end
+
+-- A failed retained draw publishes no stage keys and no pick facts: the
+-- next identical frame runs fresh and then retains again. The exact-mode
+-- per-group composite sends always run (ping-pong roles alternate), so the
+-- injected failure fires mid-frame even though identical per-item uniforms
+-- correctly skip.
+function T.failed_retained_draw_publishes_no_keys_or_facts()
+  local lg = fakeGraphics()
+  local renderer = GxRenderer.new({ graphics = lg, translucencyMode = GxRenderer.TRANSLUCENCY_EXACT })
+  local scene = emptySceneCamera()
+  local viewport = FieldViewport.new(640, 480, { mode = "strict" })
+  local blended = passItem("translucent", 0)
+  blended.center = { 0, 0, 0 }
+  local parts = { { blended } }
+  local sprites = { boundedSpriteItem(0, 0) }
+  local retention = { geometryKey = {}, resolveKey = {}, spriteKey = {} }
+
+  retentionDraw(renderer, scene.runtime, scene.camera, parts, sprites, viewport, { retention = retention })
+  Assert.equal(renderer.stats.geometrySubmissions, 2, "the first frame submits world plus sprite geometry")
+  local facts = renderer:presentedSpriteFacts()
+  Assert.equal(#facts, 1, "the first frame publishes facts")
+
+  lg.setFailOnSend({ shader = renderer.compositeShader, name = "u_activeColor" })
+  local nextRetention = { geometryKey = {}, resolveKey = {}, spriteKey = {} }
+  local err = Assert.throws(function()
+    retentionDraw(renderer, scene.runtime, scene.camera, parts, sprites, viewport, { retention = nextRetention })
+  end)
+  Assert.isTrue(tostring(err):find("injected shader send failure", 1, true) ~= nil, "the failure propagates")
+  Assert.equal(renderer:presentedSpriteFacts(), facts, "a failed draw leaves prior facts unchanged")
+  -- A terminal draw failure restores nothing: re-establish the caller
+  -- canvas before the next frame, like any production caller must.
+  lg.setCanvas(nil)
+
+  retentionDraw(renderer, scene.runtime, scene.camera, parts, sprites, viewport, { retention = nextRetention })
+  Assert.equal(renderer.stats.geometrySubmissions, 2, "a failed draw publishes no stage keys")
+  retentionDraw(renderer, scene.runtime, scene.camera, parts, sprites, viewport, { retention = nextRetention })
+  Assert.equal(renderer.stats.geometrySubmissions, 0, "recovery retains again")
+  Assert.equal(#renderer:presentedSpriteFacts(), 1, "recovery republishes facts")
   renderer:release()
 end
 

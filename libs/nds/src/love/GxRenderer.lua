@@ -50,6 +50,412 @@ local IDENTITY_TEXTURE_MATRIX = { 1, 0, 0, 0, 1, 0, 0, 0, 1 }
 -- The most leading vertices one segment can bend (map.glsl u_straddleBend).
 local MAX_STRADDLE_VERTICES = 3
 
+-- Hoisted immutable submission defaults: the shared no-effect values for
+-- fade, mosaic and texture dimensions, so warmed draws allocate nothing
+-- per item. Snapshot comparisons copy on change, so these are never
+-- mutated or aliased by the cache.
+local FADE_COLOR_NONE = { 0, 0, 0 }
+local MOSAIC_ORIGIN_NONE = { 0, 0 }
+local TEXTURE_SIZE_UNIT = { 1, 1 }
+
+local function isFiniteNumber(v)
+  return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
+end
+
+-- Deep value equality for uniform contents: scalars compare directly,
+-- vectors and matrices compare element-wise through one nesting level
+-- (enough for bend lists). Opaque handles (canvases, images, palettes)
+-- carry no array part and compare by identity only: two distinct handles
+-- are never equal, even when their contents cannot be read back.
+-- Never a table-identity shortcut for arrays: in-place caller mutation
+-- must still compare unequal.
+local function uniformEqual(a, b)
+  if a == b then
+    return true
+  end
+  if type(a) ~= "table" or type(b) ~= "table" then
+    return false
+  end
+  if #a == 0 or #b == 0 then
+    return false
+  end
+  if #a ~= #b then
+    return false
+  end
+  for i = 1, #a do
+    local av, bv = a[i], b[i]
+    if av ~= bv then
+      if type(av) ~= "table" or type(bv) ~= "table" then
+        return false
+      end
+      if #av ~= #bv then
+        return false
+      end
+      for j = 1, #av do
+        if av[j] ~= bv[j] then
+          return false
+        end
+      end
+    end
+  end
+  return true
+end
+
+-- Copy-on-store for snapshot values, so later caller mutation of the
+-- source table cannot corrupt the cache. Scalars and opaque handles
+-- (identity is their rule) pass through by value.
+local function copyUniformValue(v)
+  if type(v) ~= "table" or #v == 0 then
+    return v
+  end
+  local out = {}
+  for i = 1, #v do
+    local e = v[i]
+    if type(e) == "table" then
+      local inner = {}
+      for j = 1, #e do
+        inner[j] = e[j]
+      end
+      out[i] = inner
+    else
+      out[i] = e
+    end
+  end
+  return out
+end
+
+-- Bind one shader uniform only when its contents changed for that shader:
+-- per-shader last-sent snapshots keyed by uniform name, copied on change.
+-- Every per-item and per-pass uniform send in this module routes through
+-- here, so each snapshot always matches the driver's state; a shader
+-- switch resends through its own snapshot, which also resets variant-gated
+-- state (straddle count, palette enable) on transition. Returns true when
+-- a send ran. A hit allocates nothing.
+local function sendUniform(self, shader, name, ...)
+  local snapshots = self._bindSnapshots
+  local snap = snapshots[shader]
+  if snap == nil then
+    snap = {}
+    snapshots[shader] = snap
+  end
+  local n = select("#", ...)
+  local stored = snap[name]
+  local same = stored ~= nil and stored.n == n
+  if same then
+    for i = 1, n do
+      if not uniformEqual(stored[i], select(i, ...)) then
+        same = false
+        break
+      end
+    end
+  end
+  if same then
+    return false
+  end
+  local fresh = { n = n }
+  for i = 1, n do
+    fresh[i] = copyUniformValue(select(i, ...))
+  end
+  snap[name] = fresh
+  shader:send(name, ...)
+  return true
+end
+
+-- Deliver indexed/straight sampling state through the shared sampler, but
+-- only when the effective sampling inputs changed for that shader.
+-- Identity on the image/palette handles is the equality rule: palettes
+-- travel as immutable staged GPU objects (drifts ride uniforms), so a
+-- changed handle is a changed payload and an unchanged handle is an
+-- unchanged payload.
+local function sendSamplingState(self, shader, material)
+  local indexed = type(material) == "table" and material.indexed == true and material.image ~= nil
+  local image, palette, offset = nil, nil, nil
+  if indexed then
+    image = material.image
+    palette = material.palette
+    if type(shader.hasUniform) == "function" and shader:hasUniform("u_paletteOffset") then
+      offset = material.offset or 0
+    end
+  end
+  local snapshots = self._bindSnapshots
+  local snap = snapshots[shader]
+  if snap == nil then
+    snap = {}
+    snapshots[shader] = snap
+  end
+  local prev = snap._sampling
+  if
+    prev ~= nil
+    and prev.indexed == indexed
+    and prev.image == image
+    and prev.palette == palette
+    and prev.offset == offset
+  then
+    return false
+  end
+  snap._sampling = { indexed = indexed, image = image, palette = palette, offset = offset }
+  ImageSampling.sendMaterialSampling(shader, material)
+  return true
+end
+
+local function rectsOverlap(ax0, ay0, ax1, ay1, bx0, by0, bx1, by1)
+  return ax0 < bx1 and bx0 < ax1 and ay0 < by1 and by0 < ay1
+end
+
+local function clampRect(x0, y0, x1, y1, colorW, colorH)
+  if x0 < 0 then
+    x0 = 0
+  end
+  if y0 < 0 then
+    y0 = 0
+  end
+  if x1 > colorW then
+    x1 = colorW
+  end
+  if y1 > colorH then
+    y1 = colorH
+  end
+  return x0, y0, x1, y1
+end
+
+-- Normalized trusted producer coverage in top-left target space, converted
+-- to target-local pixels expanded by one pixel and clamped. Only a rect
+-- conclusively outside the target reports empty (false); non-finite or
+-- degenerate bounds report full (nil) rather than trusting them.
+local function trustedExactRect(bounds, colorW, colorH)
+  local minX, maxX, minY, maxY = bounds.minX, bounds.maxX, bounds.minY, bounds.maxY
+  if not (isFiniteNumber(minX) and isFiniteNumber(maxX) and isFiniteNumber(minY) and isFiniteNumber(maxY)) then
+    return nil
+  end
+  if maxX <= 0 or minX >= 1 or maxY <= 0 or minY >= 1 then
+    return false
+  end
+  if maxX <= minX or maxY <= minY then
+    return nil
+  end
+  local x0, y0, x1, y1 = clampRect(
+    math.floor(minX * colorW) - 1,
+    math.floor(minY * colorH) - 1,
+    math.ceil(maxX * colorW) + 1,
+    math.ceil(maxY * colorH) + 1,
+    colorW,
+    colorH
+  )
+  if x1 <= x0 or y1 <= y0 then
+    return nil
+  end
+  return x0, y0, x1, y1
+end
+
+local function isMatrix(m)
+  if type(m) ~= "table" then
+    return false
+  end
+  for i = 1, 16 do
+    if not isFiniteNumber(m[i]) then
+      return false
+    end
+  end
+  return true
+end
+
+-- Conservative target-local coverage from a rigid model box: all 8 corners
+-- through the item's actual draw transform, view and projection. Only
+-- finite corners with safe positive W are accepted (near-plane crossing,
+-- billboards, straddles and missing boxes fall back to full coverage);
+-- the host canvas flips clip Y exactly like the vertex shader, and the
+-- result is expanded by one pixel and clamped. Conclusively outside
+-- reports empty (false).
+local function rigidExactRect(item, projection, viewMatrix, colorW, colorH)
+  if item.billboardCenter ~= nil or item.straddle ~= nil then
+    return nil
+  end
+  local bounds = item.sortBounds
+  if type(bounds) ~= "table" then
+    return nil
+  end
+  local minX, maxX = bounds.minX, bounds.maxX
+  local minY, maxY = bounds.minY, bounds.maxY
+  local minZ, maxZ = bounds.minZ, bounds.maxZ
+  if
+    not (
+      isFiniteNumber(minX)
+      and isFiniteNumber(maxX)
+      and isFiniteNumber(minY)
+      and isFiniteNumber(maxY)
+      and isFiniteNumber(minZ)
+      and isFiniteNumber(maxZ)
+    )
+  then
+    return nil
+  end
+  if maxX < minX or maxY < minY or maxZ < minZ then
+    return nil
+  end
+  local transform = item.transform
+  if not (isMatrix(transform) and isMatrix(viewMatrix) and isMatrix(projection)) then
+    return nil
+  end
+  -- Rows 1, 2 and 4 of projection * viewMatrix (column-major), then folded
+  -- with the item transform: the only rows an XY+W bound ever reads.
+  local m11 = projection[1] * viewMatrix[1]
+    + projection[5] * viewMatrix[2]
+    + projection[9] * viewMatrix[3]
+    + projection[13] * viewMatrix[4]
+  local m12 = projection[1] * viewMatrix[5]
+    + projection[5] * viewMatrix[6]
+    + projection[9] * viewMatrix[7]
+    + projection[13] * viewMatrix[8]
+  local m13 = projection[1] * viewMatrix[9]
+    + projection[5] * viewMatrix[10]
+    + projection[9] * viewMatrix[11]
+    + projection[13] * viewMatrix[12]
+  local m14 = projection[1] * viewMatrix[13]
+    + projection[5] * viewMatrix[14]
+    + projection[9] * viewMatrix[15]
+    + projection[13] * viewMatrix[16]
+  local m21 = projection[2] * viewMatrix[1]
+    + projection[6] * viewMatrix[2]
+    + projection[10] * viewMatrix[3]
+    + projection[14] * viewMatrix[4]
+  local m22 = projection[2] * viewMatrix[5]
+    + projection[6] * viewMatrix[6]
+    + projection[10] * viewMatrix[7]
+    + projection[14] * viewMatrix[8]
+  local m23 = projection[2] * viewMatrix[9]
+    + projection[6] * viewMatrix[10]
+    + projection[10] * viewMatrix[11]
+    + projection[14] * viewMatrix[12]
+  local m24 = projection[2] * viewMatrix[13]
+    + projection[6] * viewMatrix[14]
+    + projection[10] * viewMatrix[15]
+    + projection[14] * viewMatrix[16]
+  local m41 = projection[4] * viewMatrix[1]
+    + projection[8] * viewMatrix[2]
+    + projection[12] * viewMatrix[3]
+    + projection[16] * viewMatrix[4]
+  local m42 = projection[4] * viewMatrix[5]
+    + projection[8] * viewMatrix[6]
+    + projection[12] * viewMatrix[7]
+    + projection[16] * viewMatrix[8]
+  local m43 = projection[4] * viewMatrix[9]
+    + projection[8] * viewMatrix[10]
+    + projection[12] * viewMatrix[11]
+    + projection[16] * viewMatrix[12]
+  local m44 = projection[4] * viewMatrix[13]
+    + projection[8] * viewMatrix[14]
+    + projection[12] * viewMatrix[15]
+    + projection[16] * viewMatrix[16]
+  local n11 = m11 * transform[1] + m12 * transform[2] + m13 * transform[3] + m14 * transform[4]
+  local n12 = m11 * transform[5] + m12 * transform[6] + m13 * transform[7] + m14 * transform[8]
+  local n13 = m11 * transform[9] + m12 * transform[10] + m13 * transform[11] + m14 * transform[12]
+  local n14 = m11 * transform[13] + m12 * transform[14] + m13 * transform[15] + m14 * transform[16]
+  local n21 = m21 * transform[1] + m22 * transform[2] + m23 * transform[3] + m24 * transform[4]
+  local n22 = m21 * transform[5] + m22 * transform[6] + m23 * transform[7] + m24 * transform[8]
+  local n23 = m21 * transform[9] + m22 * transform[10] + m23 * transform[11] + m24 * transform[12]
+  local n24 = m21 * transform[13] + m22 * transform[14] + m23 * transform[15] + m24 * transform[16]
+  local n41 = m41 * transform[1] + m42 * transform[2] + m43 * transform[3] + m44 * transform[4]
+  local n42 = m41 * transform[5] + m42 * transform[6] + m43 * transform[7] + m44 * transform[8]
+  local n43 = m41 * transform[9] + m42 * transform[10] + m43 * transform[11] + m44 * transform[12]
+  local n44 = m41 * transform[13] + m42 * transform[14] + m43 * transform[15] + m44 * transform[16]
+  local minPX, minPY, maxPX, maxPY = math.huge, math.huge, -math.huge, -math.huge
+  for ix = 0, 1 do
+    local cx = ix == 0 and minX or maxX
+    for iy = 0, 1 do
+      local cy = iy == 0 and minY or maxY
+      for iz = 0, 1 do
+        local cz = iz == 0 and minZ or maxZ
+        local clipX = n11 * cx + n12 * cy + n13 * cz + n14
+        local clipY = n21 * cx + n22 * cy + n23 * cz + n24
+        local clipW = n41 * cx + n42 * cy + n43 * cz + n44
+        -- Mirror screenY's near-plane rule: on or behind the plane never
+        -- contributes mirrored garbage, only a full fallback.
+        if not (clipW > 0) or clipW == math.huge then
+          return nil
+        end
+        if not (isFiniteNumber(clipX) and isFiniteNumber(clipY)) then
+          return nil
+        end
+        local ndcX = clipX / clipW
+        -- The host canvas negates clip Y exactly like the vertex shader.
+        local ndcY = -(clipY / clipW)
+        if not (isFiniteNumber(ndcX) and isFiniteNumber(ndcY)) then
+          return nil
+        end
+        local px = (ndcX * 0.5 + 0.5) * colorW
+        local py = (ndcY * 0.5 + 0.5) * colorH
+        if px < minPX then
+          minPX = px
+        end
+        if py < minPY then
+          minPY = py
+        end
+        if px > maxPX then
+          maxPX = px
+        end
+        if py > maxPY then
+          maxPY = py
+        end
+      end
+    end
+  end
+  if maxPX <= 0 or minPX >= colorW or maxPY <= 0 or minPY >= colorH then
+    return false
+  end
+  local x0, y0, x1, y1 =
+    clampRect(math.floor(minPX) - 1, math.floor(minPY) - 1, math.ceil(maxPX) + 1, math.ceil(maxPY) + 1, colorW, colorH)
+  if x1 <= x0 or y1 <= y0 then
+    return nil
+  end
+  return x0, y0, x1, y1
+end
+
+-- Conservative target-local coverage for one exact entry: an explicitly
+-- trusted producer rect wins; otherwise a rigid model box projects through
+-- the entry's actual draw inputs. Returns x0, y0, x1, y1, false when
+-- conclusively empty, or nil for the full-target fallback.
+local function exactEntryRect(item, projection, viewMatrix, colorW, colorH)
+  local trusted = item.exactCoverageBounds
+  if type(trusted) == "table" then
+    return trustedExactRect(trusted, colorW, colorH)
+  end
+  return rigidExactRect(item, projection, viewMatrix, colorW, colorH)
+end
+
+-- Translate a sprite-target dirty rectangle into presentation clipping for
+-- the current viewport and caller scissor. Returns nil when nothing is
+-- visible.
+local function spriteCompositeClip(
+  rectangle,
+  visibleW,
+  visibleH,
+  x0,
+  y0,
+  x1,
+  y1,
+  callerScissorX,
+  callerScissorY,
+  callerScissorW,
+  callerScissorH
+)
+  local clipX, clipY = rectangle.x + x0, rectangle.y + y0
+  local clipRight, clipBottom = rectangle.x + x1, rectangle.y + y1
+  clipX = math.max(clipX, rectangle.x)
+  clipY = math.max(clipY, rectangle.y)
+  clipRight = math.min(clipRight, rectangle.x + visibleW)
+  clipBottom = math.min(clipBottom, rectangle.y + visibleH)
+  if callerScissorX ~= nil then
+    clipX = math.max(clipX, callerScissorX)
+    clipY = math.max(clipY, callerScissorY)
+    clipRight = math.min(clipRight, callerScissorX + callerScissorW)
+    clipBottom = math.min(clipBottom, callerScissorY + callerScissorH)
+  end
+  if clipRight <= clipX or clipBottom <= clipY then
+    return nil
+  end
+  return clipX, clipY, clipRight, clipBottom
+end
+
 ---@class GxRenderer.Canvas : love.Canvas
 ---@field setFilter fun(self: GxRenderer.Canvas, min: string, mag: string)
 ---@field release fun(self: GxRenderer.Canvas)
@@ -148,6 +554,9 @@ local MAX_STRADDLE_VERTICES = 3
 ---@field _stateSize integer[]
 ---@field worldRasterScale number?
 ---@field translucencyMode "approximate"|"exact"
+---@field _bindSnapshots table<GxRenderer.Shader, table<string, unknown>> per-shader last-sent uniform snapshots and sampling state
+---@field _textureBinds table<table<string, unknown>, unknown> bound texture image per mesh, or false when unbound
+---@field _exactMemberRects number[] flat reused scratch holding x0, y0, x1, y1 per exact group member
 local GxRenderer = {}
 GxRenderer.__index = GxRenderer
 
@@ -523,6 +932,29 @@ function GxRenderer.new(opts)
     _stencilPass = nil,
     _spriteFactSink = {},
     _presentedSpriteFacts = {},
+    -- Private per-shader last-sent uniform snapshots (sendUniform) and
+    -- the current synchronous draw's mesh texture bindings: warmed frames
+    -- with unchanged values send nothing and allocate nothing on a hit.
+    _bindSnapshots = {},
+    _textureBinds = {},
+    -- Renderer-known host cull mode, or false when unknown (other code may
+    -- have changed it between draws, so every draw re-establishes).
+    _knownCull = false,
+    -- Retained raster-stage keys: caller-owned opaque tokens, equal only
+    -- when every pixel-affecting input of that stage is unchanged. Nil
+    -- forces that stage to redraw. Cleared on resize, release, raw/normal
+    -- switches, capture, or before the stage's targets are rewritten.
+    _stageGeometryKey = nil,
+    _stageResolveKey = nil,
+    _stageSpriteKey = nil,
+    _stageIsRaw = nil,
+    -- Retained sprite dirty rectangle in sprite-target pixels, or nil when
+    -- the sprite stage holds nothing reusable.
+    _retainedSpriteDirty = nil,
+    -- Flat reused scratch for exact group member rects (x0, y0, x1, y1
+    -- per member), sized by the current queue; entries are overwritten in
+    -- place and guarded by count, never reallocated per frame.
+    _exactMemberRects = {},
   }, GxRenderer)
   -- Shader construction is transactional: a failure while creating a later
   -- shader (or reading its source) releases every one already created before
@@ -633,6 +1065,87 @@ function GxRenderer:_releaseTargets()
   self._sourceTargets = nil
 end
 
+-- Drop every retained raster-stage claim without touching published pick
+-- facts: the next frame reruns each stage fresh.
+function GxRenderer:_clearStageKeys()
+  self._stageGeometryKey = nil
+  self._stageResolveKey = nil
+  self._stageSpriteKey = nil
+  self._stageIsRaw = nil
+  self._retainedSpriteDirty = nil
+end
+
+-- Drop only the sprite stage claim (geometry and resolve stay valid).
+function GxRenderer:_clearSpriteKey()
+  self._stageSpriteKey = nil
+  self._retainedSpriteDirty = nil
+end
+
+-- Track the host cull mode the renderer itself installed, so repeated
+-- binds skip the driver call. The tracker resets every draw because other
+-- code may change cull state between draws.
+function GxRenderer:_setCullMode(mode)
+  if self._knownCull ~= mode then
+    self._knownCull = mode
+    assert(self._graphics).setMeshCullMode(mode)
+  end
+end
+
+-- Composite one exact group, then swap the active/spare roles. The first
+-- group composites fullscreen (the spare pair may hold unrelated pixels);
+-- later known groups composite only the union of the previous group's
+-- changed rectangle and the current one, where cleared source metadata
+-- makes the shader copy active pixels and repair the stale spare. Full
+-- groups (unknown bounds) composite fullscreen. Only fullscreen composites
+-- count toward the full-surface diagnostic.
+function GxRenderer:_compositeExactGroup(
+  first,
+  groupFull,
+  gux0,
+  guy0,
+  gux1,
+  guy1,
+  prevFull,
+  prevX0,
+  prevY0,
+  prevX1,
+  prevY1,
+  activeColor,
+  activeTranslucentState,
+  inactiveColor,
+  inactiveTranslucentState
+)
+  local lg = assert(self._graphics)
+  local stats = self.stats
+  -- Full when this is the first group (the spare pair may hold unrelated
+  -- pixels) or when either the current or the previous group has unknown
+  -- bounds; otherwise the union of the two changed rectangles suffices.
+  local full = first or groupFull or prevFull
+  if not full then
+    local regionX0 = math.min(prevX0, gux0)
+    local regionY0 = math.min(prevY0, guy0)
+    local regionX1 = math.max(prevX1, gux1)
+    local regionY1 = math.max(prevY1, guy1)
+    lg.setScissor(regionX0, regionY0, regionX1 - regionX0, regionY1 - regionY0)
+  end
+  lg.setCanvas(inactiveColor, inactiveTranslucentState)
+  lg.setDepthMode()
+  lg.setBlendMode("replace", "premultiplied")
+  lg.setColor(1, 1, 1, 1)
+  lg.setShader(self.compositeShader)
+  self.compositeShader:send("u_activeColor", activeColor)
+  self.compositeShader:send("u_activeTranslucentState", activeTranslucentState)
+  lg.draw(self._sourceColor, 0, 0)
+  if full then
+    stats.worldFullSurfaceDraws = stats.worldFullSurfaceDraws + 1
+  end
+  lg.setShader()
+  if not full then
+    lg.setScissor()
+  end
+  return inactiveColor, inactiveTranslucentState, activeColor, activeTranslucentState
+end
+
 function GxRenderer:_releaseSpriteTargets()
   if self._spriteColor then
     self._spriteColor:release()
@@ -679,11 +1192,13 @@ function GxRenderer:_ensureSpriteTargets(spriteW, spriteH)
   self:_releaseSpriteTargets()
   self._spriteColor, self._spriteCoverage, self._spriteDepth = spriteColor, spriteCoverage, spriteDepth
   self._spriteTargets, self._spriteW, self._spriteH = spriteTargets, spriteW, spriteH
+  -- A new sprite generation invalidates the retained sprite stage.
+  self:_clearSpriteKey()
 end
 
-local function sendStateUniforms(shader, renderState, stateSize)
-  shader:send("u_renderState", renderState)
-  shader:send("u_stateSize", stateSize)
+local function sendStateUniforms(self, shader, renderState, stateSize)
+  sendUniform(self, shader, "u_renderState", renderState)
+  sendUniform(self, shader, "u_stateSize", stateSize)
 end
 
 -- Recreate every render target at new dimensions. All canvases are allocated
@@ -781,6 +1296,9 @@ function GxRenderer:_ensureTargets(colorW, colorH)
   self._colorClearTargets = colorClearTargets
   self._sourceMetaTargets = sourceMetaTargets
   self._sourceTargets = sourceTargets
+  -- A new target generation invalidates every retained stage key: the
+  -- first world and sprite pass on the new targets runs fresh.
+  self:_clearStageKeys()
 end
 
 -- Decode every polygon 4-bit light mask (GBATEK POLYGON_ATTR bits 0-3) once.
@@ -990,6 +1508,7 @@ end
 -- model matrix; every other draw resets the count so no bend leaks between
 -- draws.
 local function sendTransformUniforms(
+  self,
   shader,
   projection,
   modelMatrix,
@@ -998,31 +1517,31 @@ local function sendTransformUniforms(
   billboardScale,
   straddle
 )
-  shader:send("u_proj", "column", projection)
+  sendUniform(self, shader, "u_proj", "column", projection)
   local isBillboard = billboardCenter ~= nil
-  shader:send("u_billboard", isBillboard)
+  sendUniform(self, shader, "u_billboard", isBillboard)
   if isBillboard then
     assert(billboardScale, "billboard draw requires billboardScale")
     assert(straddle == nil, "billboard draws are fully baked and cannot straddle")
-    shader:send("u_billboardCenter", billboardCenter)
-    shader:send("u_billboardScale", billboardScale)
+    sendUniform(self, shader, "u_billboardCenter", billboardCenter)
+    sendUniform(self, shader, "u_billboardScale", billboardScale)
   else
-    shader:send("u_model", "column", modelMatrix)
-    shader:send("u_modelNormal", "column", modelNormal)
+    sendUniform(self, shader, "u_model", "column", modelMatrix)
+    sendUniform(self, shader, "u_modelNormal", "column", modelNormal)
   end
   if straddle == nil then
-    shader:send("u_straddleCount", 0)
+    sendUniform(self, shader, "u_straddleCount", 0)
     return
   end
   local count, bends = straddle.count, straddle.bends
   assert(count >= 1 and count <= MAX_STRADDLE_VERTICES, "straddle bends one to three leading vertices")
-  shader:send("u_straddleCount", count)
+  sendUniform(self, shader, "u_straddleCount", count)
   if count == 1 then
-    shader:send("u_straddleBend", "column", bends[1])
+    sendUniform(self, shader, "u_straddleBend", "column", bends[1])
   elseif count == 2 then
-    shader:send("u_straddleBend", "column", bends[1], bends[2])
+    sendUniform(self, shader, "u_straddleBend", "column", bends[1], bends[2])
   else
-    shader:send("u_straddleBend", "column", bends[1], bends[2], bends[3])
+    sendUniform(self, shader, "u_straddleBend", "column", bends[1], bends[2], bends[3])
   end
 end
 
@@ -1063,22 +1582,28 @@ function GxRenderer:_drawMesh(
   local mat = item.material
   local shader = self._activeShader or self.shader
 
-  sendTransformUniforms(shader, projection, modelMatrix, modelNormal, billboardCenter, billboardScale, straddle)
+  sendTransformUniforms(self, shader, projection, modelMatrix, modelNormal, billboardCenter, billboardScale, straddle)
 
   -- The effective DS material registers: the field profile's colors, with
   -- any playing NSBMA color clip's sampled colors replacing them (see
   -- effectiveMaterialColor). Static items (no material colors) always get
   -- the profile.
   local profileColors = self._lightMaterialColors
-  shader:send(
+  sendUniform(
+    self,
+    shader,
     "u_matDiffuse",
     effectiveMaterialColor(mat and mat.matDiffuse, mat and mat.colorsAnimated, profileColors and profileColors.diffuse)
   )
-  shader:send(
+  sendUniform(
+    self,
+    shader,
     "u_matAmbient",
     effectiveMaterialColor(mat and mat.matAmbient, mat and mat.colorsAnimated, profileColors and profileColors.ambient)
   )
-  shader:send(
+  sendUniform(
+    self,
+    shader,
     "u_matSpecular",
     effectiveMaterialColor(
       mat and mat.matSpecular,
@@ -1086,7 +1611,9 @@ function GxRenderer:_drawMesh(
       profileColors and profileColors.specular
     )
   )
-  shader:send(
+  sendUniform(
+    self,
+    shader,
     "u_matEmission",
     effectiveMaterialColor(
       mat and mat.matEmission,
@@ -1094,49 +1621,55 @@ function GxRenderer:_drawMesh(
       profileColors and profileColors.emission
     )
   )
-  shader:send("u_texMatrix", "column", mat.texMatrix)
+  sendUniform(self, shader, "u_texMatrix", "column", mat.texMatrix)
 
-  if mat and mat.image then
-    shader:send("u_useTexture", true)
-    mesh:setTexture(mat.image)
-  else
-    shader:send("u_useTexture", false)
-    mesh:setTexture()
+  local image = mat.image
+  sendUniform(self, shader, "u_useTexture", image ~= nil)
+  -- Texture binds are per mesh, never shared across meshes and never
+  -- assumed to survive unrelated draws: the first use per draw always
+  -- establishes the binding.
+  local boundImage = image or false
+  if self._textureBinds[mesh] ~= boundImage then
+    self._textureBinds[mesh] = boundImage
+    if image ~= nil then
+      mesh:setTexture(image)
+    else
+      mesh:setTexture()
+    end
   end
   -- Shared exact sampling state travels with the texture bind: indexed
   -- materials resolve through their palette, everything else samples
   -- straight RGBA with no stale palette left behind.
-  ImageSampling.sendMaterialSampling(shader, mat)
+  sendSamplingState(self, shader, mat)
 
   -- Picture-local RGB555 palette pulses ride every map variant: the
   -- battle compositor forwards the per-polygon fade strength while
   -- field geometry carries none, so the defaults keep it a no-op.
-  local fadeColor, fadeAmount = { 0, 0, 0 }, 0
-  if mat ~= nil and type(mat.paletteFadeAmount) == "number" and mat.paletteFadeAmount > 0 then
+  local fadeAmount = 0
+  if type(mat.paletteFadeAmount) == "number" and mat.paletteFadeAmount > 0 then
     fadeAmount = mat.paletteFadeAmount
-    if type(mat.paletteFadeColor) == "table" then
-      fadeColor = mat.paletteFadeColor
-    end
   end
-  shader:send("u_paletteFadeColor", fadeColor)
-  shader:send("u_paletteFadeAmount", fadeAmount)
+  sendUniform(
+    self,
+    shader,
+    "u_paletteFadeColor",
+    (fadeAmount > 0 and type(mat.paletteFadeColor) == "table") and mat.paletteFadeColor or FADE_COLOR_NONE
+  )
+  sendUniform(self, shader, "u_paletteFadeAmount", fadeAmount)
 
-  local mosaicSize = mat and mat.textureMosaicSize or 0
-  local mosaicOrigin = mat and mat.textureMosaicOrigin or { 0, 0 }
-  local textureSize = mat and mat.textureSize or { 1, 1 }
-  shader:send("u_textureMosaicSize", mosaicSize)
-  shader:send("u_textureMosaicOrigin", mosaicOrigin)
-  shader:send("u_textureSize", textureSize)
+  sendUniform(self, shader, "u_textureMosaicSize", mat.textureMosaicSize or 0)
+  sendUniform(self, shader, "u_textureMosaicOrigin", mat.textureMosaicOrigin or MOSAIC_ORIGIN_NONE)
+  sendUniform(self, shader, "u_textureSize", mat.textureSize or TEXTURE_SIZE_UNIT)
 
-  shader:send("u_fragmentPass", fragmentPass)
-  shader:send("u_polygonAlpha", item.polygonAlpha)
-  shader:send("u_polygonMode", item.polygonMode == "decal" and 1 or 0)
-  shader:send("u_lightMask", LIGHT_MASK_UNIFORMS[item.lightMask])
+  sendUniform(self, shader, "u_fragmentPass", fragmentPass)
+  sendUniform(self, shader, "u_polygonAlpha", item.polygonAlpha)
+  sendUniform(self, shader, "u_polygonMode", item.polygonMode == "decal" and 1 or 0)
+  sendUniform(self, shader, "u_lightMask", LIGHT_MASK_UNIFORMS[item.lightMask])
   if shader == self.worldShader or shader == self.wireframeResetShader or shader == self.exactSourceShader then
-    shader:send("u_polygonId", item.polygonId / GxRenderer.CLEAR_POLYGON_ID)
-    shader:send("u_polygonFogEnabled", item.fogEnabled == true)
+    sendUniform(self, shader, "u_polygonId", item.polygonId / GxRenderer.CLEAR_POLYGON_ID)
+    sendUniform(self, shader, "u_polygonFogEnabled", item.fogEnabled == true)
   end
-  lg.setMeshCullMode(item.cullMode)
+  self:_setCullMode(item.cullMode)
   lg.draw(mesh)
   self.stats.geometrySubmissions = self.stats.geometrySubmissions + 1
 end
@@ -1175,27 +1708,30 @@ function GxRenderer:_drawWireframeMesh(
   local lg = assert(self._graphics)
   local shader = self._activeShader or self.shader
 
-  sendTransformUniforms(shader, projection, modelMatrix, modelNormal, billboardCenter, billboardScale, straddle)
+  sendTransformUniforms(self, shader, projection, modelMatrix, modelNormal, billboardCenter, billboardScale, straddle)
   -- Wireframe polygons are static field geometry: the effective registers
   -- are the field profile's.
   local profileColors = self._lightMaterialColors
-  shader:send("u_matDiffuse", profileColors and profileColors.diffuse or ZERO_COLOR)
-  shader:send("u_matAmbient", profileColors and profileColors.ambient or ZERO_COLOR)
-  shader:send("u_matSpecular", profileColors and profileColors.specular or ZERO_COLOR)
-  shader:send("u_matEmission", profileColors and profileColors.emission or ZERO_COLOR)
-  shader:send("u_texMatrix", "column", IDENTITY_TEXTURE_MATRIX)
-  shader:send("u_useTexture", false)
-  ImageSampling.sendMaterialSampling(shader, nil)
-  shader:send("u_fragmentPass", FRAGMENT_PASS_OPAQUE)
-  shader:send("u_polygonAlpha", 1.0)
-  shader:send("u_polygonMode", 0)
-  shader:send("u_lightMask", LIGHT_MASK_UNIFORMS[item.lightMask])
+  sendUniform(self, shader, "u_matDiffuse", profileColors and profileColors.diffuse or ZERO_COLOR)
+  sendUniform(self, shader, "u_matAmbient", profileColors and profileColors.ambient or ZERO_COLOR)
+  sendUniform(self, shader, "u_matSpecular", profileColors and profileColors.specular or ZERO_COLOR)
+  sendUniform(self, shader, "u_matEmission", profileColors and profileColors.emission or ZERO_COLOR)
+  sendUniform(self, shader, "u_texMatrix", "column", IDENTITY_TEXTURE_MATRIX)
+  sendUniform(self, shader, "u_useTexture", false)
+  sendSamplingState(self, shader, nil)
+  sendUniform(self, shader, "u_fragmentPass", FRAGMENT_PASS_OPAQUE)
+  sendUniform(self, shader, "u_polygonAlpha", 1.0)
+  sendUniform(self, shader, "u_polygonMode", 0)
+  sendUniform(self, shader, "u_lightMask", LIGHT_MASK_UNIFORMS[item.lightMask])
   if shader == self.worldShader or shader == self.wireframeResetShader or shader == self.exactSourceShader then
-    shader:send("u_polygonId", item.polygonId / GxRenderer.CLEAR_POLYGON_ID)
-    shader:send("u_polygonFogEnabled", item.fogEnabled == true)
+    sendUniform(self, shader, "u_polygonId", item.polygonId / GxRenderer.CLEAR_POLYGON_ID)
+    sendUniform(self, shader, "u_polygonFogEnabled", item.fogEnabled == true)
   end
-  mesh:setTexture()
-  lg.setMeshCullMode(item.cullMode)
+  if self._textureBinds[mesh] ~= false then
+    self._textureBinds[mesh] = false
+    mesh:setTexture()
+  end
+  self:_setCullMode(item.cullMode)
   lg.draw(mesh)
   self.stats.geometrySubmissions = self.stats.geometrySubmissions + 1
 end
@@ -1206,17 +1742,16 @@ end
 -- one mesh submission.
 function GxRenderer:_drawSourceItem(item, projection, fragmentPass, viewMatrix, activeTranslucentState)
   local lg = assert(self._graphics)
-  lg.setCanvas(assert(self._sourceMetaTargets))
-  lg.clear(0, 0, 0, 0, false, false)
-  self.stats.worldFullSurfaceClears = self.stats.worldFullSurfaceClears + 1
+  -- Source metadata clears once per exact group at the group boundary, not
+  -- per entry: disjoint entries in one group share the cleared state.
   local sourceShader = assert(self.exactSourceShader)
   lg.setCanvas(assert(self._sourceTargets))
   lg.setShader(sourceShader)
   lg.setDepthMode("less", false)
   lg.setBlendMode("replace", "premultiplied")
-  sourceShader:send("u_view", "column", viewMatrix)
-  sourceShader:send("u_activeTranslucentState", activeTranslucentState)
-  sourceShader:send("u_stateSize", self._stateSize)
+  sendUniform(self, sourceShader, "u_view", "column", viewMatrix)
+  sendUniform(self, sourceShader, "u_activeTranslucentState", activeTranslucentState)
+  sendUniform(self, sourceShader, "u_stateSize", self._stateSize)
   self._activeShader = sourceShader
   self:_drawItem(item, projection, fragmentPass)
   self._activeShader = nil
@@ -1302,185 +1837,345 @@ local function drawFrame(
   -- The HGSS presentation owner builds the render queue exactly once per frame.
   local queue = assert(frame.queue, "GxRenderer requires a normalized render queue")
 
-  -- ---- world MRT pass: color and polygon state ----
-  -- The stencil ownership record shares the world depth canvas: clearing it
-  -- to zero here (no previously accepted translucent polygon) costs no
-  -- additional fullscreen draw, and the color clear below preserves it.
-  local stateClearTargets = assert(self._stateClearTargets)
-  lg.setCanvas(stateClearTargets)
-  lg.clear(self._renderStateFormat == "rgba8" and DS_STATE_CLEAR_RGBA8 or DS_STATE_CLEAR, 0, true)
-  stats.worldFullSurfaceClears = stats.worldFullSurfaceClears + 1
-  local colorClearTargets = assert(self._colorClearTargets)
-  lg.setCanvas(colorClearTargets)
-  local clearColor = frame.clearColor or self.clearColor
-  lg.clear(clearColor, false, false)
-  stats.worldFullSurfaceClears = stats.worldFullSurfaceClears + 1
-  lg.setCanvas(assert(self._colorTargets))
-  lg.setShader(self.worldShader)
-  lg.setDepthMode("less", true)
-  lg.setBlendMode("replace", "premultiplied")
-  self._activeShader = self.worldShader
-  self.worldShader:send("u_view", "column", viewMatrix)
-  self:_sendLighting(frame, self.worldShader)
-
-  -- Battle MANUAL/Z consumes the single ordered opaque sequence the manual
-  -- queue scratch publishes: opaque, cutout and wireframe entries sorted by
-  -- native bottom/top extents with submission order as the tie breaker.
-  -- Mixed-opaque fragments keep their existing prepass. The field default
-  -- traverses the current passes exactly.
-  local manualOpaque = queue.sortMode == "manual" and queue.opaqueOrder ~= nil
-  if manualOpaque then
-    for _, entry in ipairs(queue.opaqueOrder) do
-      local item = entry.item
-      if entry.fragmentPass == AlphaClassifier.WIREFRAME then
-        self:_drawWireframe(item, projectionFor(item, frame))
-      elseif entry.fragmentPass == AlphaClassifier.CUTOUT then
-        self:_drawItem(item, projectionFor(item, frame), FRAGMENT_PASS_CUTOUT)
-      else
-        self:_drawItem(item, projectionFor(item, frame), FRAGMENT_PASS_OPAQUE)
-      end
-    end
-    for _, d in ipairs(queue.mixedOpaque) do
-      self:_drawItem(d, projectionFor(d, frame), FRAGMENT_PASS_MIXED_OPAQUE)
-    end
-  else
-    for _, d in ipairs(queue.opaque) do
-      self:_drawItem(d, projectionFor(d, frame), FRAGMENT_PASS_OPAQUE)
-    end
-    for _, d in ipairs(queue.cutout) do
-      self:_drawItem(d, projectionFor(d, frame), FRAGMENT_PASS_CUTOUT)
-    end
-    for _, d in ipairs(queue.mixedOpaque) do
-      self:_drawItem(d, projectionFor(d, frame), FRAGMENT_PASS_MIXED_OPAQUE)
-    end
-  end
-  self._activeShader = nil
-
-  -- ---- translucent compositor ----
-  -- The DS translucent path needs per-pixel state that fixed-function host
-  -- blending cannot express: same-ID rejection against the pixel's last
-  -- translucent ID, max destination alpha, fog-gate AND, and
-  -- last-translucent-ID state mutation. Exact mode rasterizes each item
-  -- once into source MRTs, then ping-pongs color and compact translucent
-  -- state through the full-world integer compositor. Opaque renderState
-  -- remains fixed throughout this sequence.
-  --
-  -- Opaque color/state are the initial destination. The compact state is
-  -- cleared only when an exact blended entry needs its first source pass.
-  local activeColor, opaqueState = assert(self.sceneColor), assert(self.renderState)
+  -- Retained stage ingress: a geometry hit reuses the published roles, so
+  -- every world submission below is skipped. A miss clears the affected
+  -- keys before any target is rewritten, keeping a failed draw from
+  -- claiming valid output.
+  local retention = frame.retention
+  local isCapture = frame.captureLayers == true
+  local isRaw = frame.postprocess == false
+  local geometryHit = not isCapture
+    and retention ~= nil
+    and retention.geometryKey ~= nil
+    and retention.geometryKey == self._stageGeometryKey
+  local activeColor = assert(self.sceneColor)
+  local opaqueState = assert(self.renderState)
   local activeTranslucentState = self._translucentState or opaqueState
-  if self.translucencyMode == GxRenderer.TRANSLUCENCY_APPROXIMATE then
-    if #queue.blended > 0 then
-      self:_sendLighting(frame, self.shader)
-      local approximateClearTargets = assert(self._colorClearTargets)
-      lg.setCanvas(approximateClearTargets)
-      lg.setShader(self.shader)
-      lg.setDepthMode("less", false)
-      lg.setBlendMode("alpha", "alphamultiply")
-      self.shader:send("u_view", "column", viewMatrix)
-      -- Per-pixel last-translucent-ID suppression (the DS polygon-ID rule)
-      -- through the world depth canvas's stencil attachment, which the
-      -- frame-start clear above owns at zero (no previously accepted
-      -- translucent polygon). Stencil values 1-64 encode source IDs 0-63.
-      -- Each entry draws twice with identical depth, discard, transform,
-      -- and coverage state: first the visible color where the recorded last
-      -- ID differs, then a color-free stamp of this entry's ID on the same
-      -- accepted coverage. Alpha-zero and depth-rejected fragments discard
-      -- or fail depth in both submissions, so they never update the record;
-      -- a repeated ID at a pixel blends once, while a different ID blends
-      -- and becomes the new last ID. Stencil testing stays disabled across
-      -- the stamp, and across entries nothing clears the record.
-      for _, entry in ipairs(queue.blended) do
-        local item = entry.item
-        local fragmentPass = entry.fragmentPass == AlphaClassifier.MIXED and FRAGMENT_PASS_MIXED_TRANSLUCENT
-          or FRAGMENT_PASS_TRANSLUCENT
-        local projection = projectionFor(item, frame)
-        local stencilId = assert(item.polygonId, "translucent draw item requires a polygon ID") + 1
-        lg.setStencilTest("notequal", stencilId)
-        self:_drawItem(item, projection, fragmentPass)
-        lg.setStencilTest()
-        -- The stamp reuses the renderer-lifetime callback through transient
-        -- working state: no per-item closure allocation on warmed frames.
-        self._stencilItem, self._stencilProjection, self._stencilPass = item, projection, fragmentPass
-        lg.stencil(self._stencilFn, "replace", stencilId, true)
-      end
-      lg.setStencilTest()
-    end
-  elseif #queue.blended > 0 then
-    local exactSourceShader = assert(self.exactSourceShader)
-    self:_sendLighting(frame, exactSourceShader)
-    activeTranslucentState = assert(self._translucentState)
-    lg.setCanvas(activeTranslucentState)
-    lg.clear(0, 0, 0, 0)
+  local geometryRan, spriteRan = false, false
+  if not geometryHit then
+    self:_clearStageKeys()
+
+    -- ---- world MRT pass: color and polygon state ----
+    -- The stencil ownership record shares the world depth canvas: clearing it
+    -- to zero here (no previously accepted translucent polygon) costs no
+    -- additional fullscreen draw, and the color clear below preserves it.
+    local stateClearTargets = assert(self._stateClearTargets)
+    lg.setCanvas(stateClearTargets)
+    lg.clear(self._renderStateFormat == "rgba8" and DS_STATE_CLEAR_RGBA8 or DS_STATE_CLEAR, 0, true)
     stats.worldFullSurfaceClears = stats.worldFullSurfaceClears + 1
-    local inactiveColor, inactiveTranslucentState = assert(self._spareColor), assert(self._spareTranslucentState)
-    self.compositeShader:send("u_sourceColor", self._sourceColor)
-    self.compositeShader:send("u_sourceMeta", self._sourceMeta)
-    self.compositeShader:send("u_size", self._stateSize)
-    self.compositeShader:send("u_opaqueState", opaqueState)
-    for _, entry in ipairs(queue.blended) do
-      local d = entry.item
-      -- Depth-equal is a corpus-provable-absent DS state (see
-      -- PolygonState.validate's POLYGON_STATE_DEPTH_EQUAL_UNSUPPORTED
-      -- rejection): the renderer never branches on d.depthEqual and always
-      -- compares "less", even if a defensively-constructed item still
-      -- carries the field. Host `lequal` is retired, not merely unused.
-      local fragmentPass = entry.fragmentPass == AlphaClassifier.MIXED and FRAGMENT_PASS_MIXED_TRANSLUCENT
-        or FRAGMENT_PASS_TRANSLUCENT
-      self:_drawSourceItem(d, projectionFor(d, frame), fragmentPass, viewMatrix, activeTranslucentState)
-
-      -- Full-screen composite from the source buffers + active pair into
-      -- the inactive pair, with replace semantics (no second host blend).
-      lg.setCanvas(inactiveColor, inactiveTranslucentState)
-      lg.setDepthMode()
-      lg.setBlendMode("replace", "premultiplied")
-      lg.setColor(1, 1, 1, 1)
-      lg.setShader(self.compositeShader)
-      self.compositeShader:send("u_activeColor", activeColor)
-      self.compositeShader:send("u_activeTranslucentState", activeTranslucentState)
-      lg.draw(self._sourceColor, 0, 0)
-      stats.worldFullSurfaceDraws = stats.worldFullSurfaceDraws + 1
-      lg.setShader()
-      activeColor, activeTranslucentState, inactiveColor, inactiveTranslucentState =
-        inactiveColor, inactiveTranslucentState, activeColor, activeTranslucentState
-    end
-    -- Publish color and compact state roles. Opaque renderState remains the
-    -- owner of edge ID and depth throughout exact translucency.
-    self.sceneColor = activeColor
-    self._translucentState, self._spareTranslucentState = activeTranslucentState, inactiveTranslucentState
-    local publishedTargets = assert(self._colorTargets)
-    publishedTargets[1], publishedTargets[2], publishedTargets[3] = activeColor, opaqueState, activeTranslucentState
-    assert(self._colorClearTargets)[1] = activeColor
-    self._spareColor, self._spareTranslucentState = inactiveColor, inactiveTranslucentState
-  end
-
-  -- Wireframe edges (polygon alpha zero): these count as opaque for edge
-  -- marking; the color pass draws them for their own visible RGB. They
-  -- target the ACTIVE color/state pair so the final resolve sees them
-  -- composited with any translucent overlays. Manual battle traversal
-  -- already drew wireframe entries inside the ordered opaque sequence
-  -- above, so the legacy final wireframe loop must not draw them again.
-  if #queue.wireframe > 0 and not manualOpaque then
-    local wireframeTargets = assert(self._colorTargets)
-    local wireframeShader = self.worldShader
-    if self.translucencyMode == GxRenderer.TRANSLUCENCY_EXACT and #queue.blended > 0 then
-      wireframeShader = assert(self.wireframeResetShader)
-    end
-    lg.setCanvas(wireframeTargets)
-    lg.setShader(wireframeShader)
-    self._activeShader = wireframeShader
-    if wireframeShader ~= self.worldShader then
-      wireframeShader:send("u_view", "column", viewMatrix)
-      self:_sendLighting(frame, wireframeShader)
-    end
+    local colorClearTargets = assert(self._colorClearTargets)
+    lg.setCanvas(colorClearTargets)
+    local clearColor = frame.clearColor or self.clearColor
+    lg.clear(clearColor, false, false)
+    stats.worldFullSurfaceClears = stats.worldFullSurfaceClears + 1
+    lg.setCanvas(assert(self._colorTargets))
+    lg.setShader(self.worldShader)
     lg.setDepthMode("less", true)
     lg.setBlendMode("replace", "premultiplied")
-    lg.setWireframe(true)
-    for _, d in ipairs(queue.wireframe) do
-      self:_drawWireframe(d, projectionFor(d, frame))
+    self._activeShader = self.worldShader
+    sendUniform(self, self.worldShader, "u_view", "column", viewMatrix)
+    self:_sendLighting(frame, self.worldShader)
+
+    -- Battle MANUAL/Z consumes the single ordered opaque sequence the manual
+    -- queue scratch publishes: opaque, cutout and wireframe entries sorted by
+    -- native bottom/top extents with submission order as the tie breaker.
+    -- Mixed-opaque fragments keep their existing prepass. The field default
+    -- traverses the current passes exactly.
+    local manualOpaque = queue.sortMode == "manual" and queue.opaqueOrder ~= nil
+    if manualOpaque then
+      for _, entry in ipairs(queue.opaqueOrder) do
+        local item = entry.item
+        if entry.fragmentPass == AlphaClassifier.WIREFRAME then
+          self:_drawWireframe(item, projectionFor(item, frame))
+        elseif entry.fragmentPass == AlphaClassifier.CUTOUT then
+          self:_drawItem(item, projectionFor(item, frame), FRAGMENT_PASS_CUTOUT)
+        else
+          self:_drawItem(item, projectionFor(item, frame), FRAGMENT_PASS_OPAQUE)
+        end
+      end
+      for _, d in ipairs(queue.mixedOpaque) do
+        self:_drawItem(d, projectionFor(d, frame), FRAGMENT_PASS_MIXED_OPAQUE)
+      end
+    else
+      for _, d in ipairs(queue.opaque) do
+        self:_drawItem(d, projectionFor(d, frame), FRAGMENT_PASS_OPAQUE)
+      end
+      for _, d in ipairs(queue.cutout) do
+        self:_drawItem(d, projectionFor(d, frame), FRAGMENT_PASS_CUTOUT)
+      end
+      for _, d in ipairs(queue.mixedOpaque) do
+        self:_drawItem(d, projectionFor(d, frame), FRAGMENT_PASS_MIXED_OPAQUE)
+      end
     end
     self._activeShader = nil
-    lg.setWireframe(false)
+
+    -- ---- translucent compositor ----
+    -- The DS translucent path needs per-pixel state that fixed-function host
+    -- blending cannot express: same-ID rejection against the pixel's last
+    -- translucent ID, max destination alpha, fog-gate AND, and
+    -- last-translucent-ID state mutation. Exact mode rasterizes each item
+    -- once into source MRTs, then ping-pongs color and compact translucent
+    -- state through the full-world integer compositor. Opaque renderState
+    -- remains fixed throughout this sequence.
+    --
+    -- Opaque color/state are the initial destination. The compact state is
+    -- cleared lazily before the first exact source pass of the frame.
+    -- (activeColor, opaqueState and activeTranslucentState are declared with
+    -- the geometry hit/miss branch above.)
+    if self.translucencyMode == GxRenderer.TRANSLUCENCY_APPROXIMATE then
+      if #queue.blended > 0 then
+        self:_sendLighting(frame, self.shader)
+        local approximateClearTargets = assert(self._colorClearTargets)
+        lg.setCanvas(approximateClearTargets)
+        lg.setShader(self.shader)
+        lg.setDepthMode("less", false)
+        lg.setBlendMode("alpha", "alphamultiply")
+        sendUniform(self, self.shader, "u_view", "column", viewMatrix)
+        -- Per-pixel last-translucent-ID suppression (the DS polygon-ID rule)
+        -- through the world depth canvas's stencil attachment, which the
+        -- frame-start clear above owns at zero (no previously accepted
+        -- translucent polygon). Stencil values 1-64 encode source IDs 0-63.
+        -- Each entry draws twice with identical depth, discard, transform,
+        -- and coverage state: first the visible color where the recorded last
+        -- ID differs, then a color-free stamp of this entry's ID on the same
+        -- accepted coverage. Alpha-zero and depth-rejected fragments discard
+        -- or fail depth in both submissions, so they never update the record;
+        -- a repeated ID at a pixel blends once, while a different ID blends
+        -- and becomes the new last ID. Stencil testing stays disabled across
+        -- the stamp, and across entries nothing clears the record.
+        for _, entry in ipairs(queue.blended) do
+          local item = entry.item
+          local fragmentPass = entry.fragmentPass == AlphaClassifier.MIXED and FRAGMENT_PASS_MIXED_TRANSLUCENT
+            or FRAGMENT_PASS_TRANSLUCENT
+          local projection = projectionFor(item, frame)
+          local stencilId = assert(item.polygonId, "translucent draw item requires a polygon ID") + 1
+          lg.setStencilTest("notequal", stencilId)
+          self:_drawItem(item, projection, fragmentPass)
+          lg.setStencilTest()
+          -- The stamp reuses the renderer-lifetime callback through transient
+          -- working state: no per-item closure allocation on warmed frames.
+          self._stencilItem, self._stencilProjection, self._stencilPass = item, projection, fragmentPass
+          lg.stencil(self._stencilFn, "replace", stencilId, true)
+        end
+        lg.setStencilTest()
+      end
+    elseif #queue.blended > 0 then
+      local exactSourceShader = assert(self.exactSourceShader)
+      self:_sendLighting(frame, exactSourceShader)
+      activeTranslucentState = assert(self._translucentState)
+      -- The compact state clears lazily before the first exact source pass:
+      -- a frame whose blended entries all prove empty submits nothing.
+      local clearedCompact = false
+      local inactiveColor, inactiveTranslucentState = assert(self._spareColor), assert(self._spareTranslucentState)
+      self.compositeShader:send("u_sourceColor", self._sourceColor)
+      self.compositeShader:send("u_sourceMeta", self._sourceMeta)
+      self.compositeShader:send("u_size", self._stateSize)
+      self.compositeShader:send("u_opaqueState", opaqueState)
+      -- Group consecutive entries with pairwise disjoint conservative
+      -- coverage: one source pass per entry but a single metadata clear and
+      -- composite per group. Unknown bounds close the group and stand alone;
+      -- conclusively empty entries submit nothing and join nothing. Member
+      -- rects accumulate in reused flat scratch, guarded by count.
+      local memberRects = self._exactMemberRects
+      local memberCount = 0
+      local hasGroup, groupFull, groupStart = false, false, 1
+      local gux0, guy0, gux1, guy1 = 0, 0, 0, 0
+      local prevFull, prevX0, prevY0, prevX1, prevY1 = false, 0, 0, 0, 0
+      local isFirst = true
+      for _, entry in ipairs(queue.blended) do
+        local d = entry.item
+        -- Depth-equal is a corpus-provable-absent DS state (see
+        -- PolygonState.validate's POLYGON_STATE_DEPTH_EQUAL_UNSUPPORTED
+        -- rejection): the renderer never branches on d.depthEqual and always
+        -- compares "less", even if a defensively-constructed item still
+        -- carries the field. Host `lequal` is retired, not merely unused.
+        local fragmentPass = entry.fragmentPass == AlphaClassifier.MIXED and FRAGMENT_PASS_MIXED_TRANSLUCENT
+          or FRAGMENT_PASS_TRANSLUCENT
+        local projection = projectionFor(d, frame)
+        local rx0, ry0, rx1, ry1 = exactEntryRect(d, projection, viewMatrix, colorW, colorH)
+        if rx0 ~= false then
+          local full = rx0 == nil
+          local overlaps = false
+          if hasGroup and not full and not groupFull then
+            for m = groupStart, memberCount do
+              local b = (m - 1) * 4
+              if
+                rectsOverlap(
+                  rx0,
+                  ry0,
+                  rx1,
+                  ry1,
+                  memberRects[b + 1],
+                  memberRects[b + 2],
+                  memberRects[b + 3],
+                  memberRects[b + 4]
+                )
+              then
+                overlaps = true
+                break
+              end
+            end
+          end
+          if hasGroup and (full or groupFull or overlaps) then
+            activeColor, activeTranslucentState, inactiveColor, inactiveTranslucentState = self:_compositeExactGroup(
+              isFirst,
+              groupFull,
+              gux0,
+              guy0,
+              gux1,
+              guy1,
+              prevFull,
+              prevX0,
+              prevY0,
+              prevX1,
+              prevY1,
+              activeColor,
+              activeTranslucentState,
+              inactiveColor,
+              inactiveTranslucentState
+            )
+            prevFull, prevX0, prevY0, prevX1, prevY1 = groupFull, gux0, guy0, gux1, guy1
+            isFirst = false
+            hasGroup = false
+          end
+          if not hasGroup then
+            -- Open a group with one full metadata clear; the clear below
+            -- runs with scissor disabled, never a clipped partial clear.
+            lg.setCanvas(assert(self._sourceMetaTargets))
+            lg.clear(0, 0, 0, 0, false, false)
+            stats.worldFullSurfaceClears = stats.worldFullSurfaceClears + 1
+            hasGroup = true
+            groupFull = full
+            groupStart = memberCount + 1
+            if not full then
+              -- A non-nil first bound means a known rect: all four bounds
+              -- are numbers (conclusively empty is false, full is nil).
+              ---@cast rx0 integer
+              ---@cast ry0 integer
+              ---@cast rx1 integer
+              ---@cast ry1 integer
+              gux0, guy0, gux1, guy1 = rx0, ry0, rx1, ry1
+            end
+          elseif rx0 ~= nil then
+            ---@cast ry0 integer
+            ---@cast rx1 integer
+            ---@cast ry1 integer
+            if rx0 < gux0 then
+              gux0 = rx0
+            end
+            if ry0 < guy0 then
+              guy0 = ry0
+            end
+            if rx1 > gux1 then
+              gux1 = rx1
+            end
+            if ry1 > guy1 then
+              guy1 = ry1
+            end
+          end
+          if not full then
+            ---@cast rx0 integer
+            ---@cast ry0 integer
+            ---@cast rx1 integer
+            ---@cast ry1 integer
+            memberCount = memberCount + 1
+            local b = (memberCount - 1) * 4
+            memberRects[b + 1], memberRects[b + 2], memberRects[b + 3], memberRects[b + 4] = rx0, ry0, rx1, ry1
+          end
+          if not clearedCompact then
+            lg.setCanvas(activeTranslucentState)
+            lg.clear(0, 0, 0, 0)
+            stats.worldFullSurfaceClears = stats.worldFullSurfaceClears + 1
+            clearedCompact = true
+          end
+          self:_drawSourceItem(d, projection, fragmentPass, viewMatrix, activeTranslucentState)
+          if full then
+            -- Unknown-bound singletons close immediately: no other entry
+            -- may share their unclearable extent.
+            activeColor, activeTranslucentState, inactiveColor, inactiveTranslucentState = self:_compositeExactGroup(
+              isFirst,
+              groupFull,
+              gux0,
+              guy0,
+              gux1,
+              guy1,
+              prevFull,
+              prevX0,
+              prevY0,
+              prevX1,
+              prevY1,
+              activeColor,
+              activeTranslucentState,
+              inactiveColor,
+              inactiveTranslucentState
+            )
+            prevFull, prevX0, prevY0, prevX1, prevY1 = groupFull, gux0, guy0, gux1, guy1
+            isFirst = false
+            hasGroup = false
+          end
+        end
+      end
+      if hasGroup then
+        activeColor, activeTranslucentState, inactiveColor, inactiveTranslucentState = self:_compositeExactGroup(
+          isFirst,
+          groupFull,
+          gux0,
+          guy0,
+          gux1,
+          guy1,
+          prevFull,
+          prevX0,
+          prevY0,
+          prevX1,
+          prevY1,
+          activeColor,
+          activeTranslucentState,
+          inactiveColor,
+          inactiveTranslucentState
+        )
+        isFirst = false
+        hasGroup = false
+      end
+      -- Publish color and compact state roles. Opaque renderState remains the
+      -- owner of edge ID and depth throughout exact translucency.
+      self.sceneColor = activeColor
+      self._translucentState, self._spareTranslucentState = activeTranslucentState, inactiveTranslucentState
+      local publishedTargets = assert(self._colorTargets)
+      publishedTargets[1], publishedTargets[2], publishedTargets[3] = activeColor, opaqueState, activeTranslucentState
+      assert(self._colorClearTargets)[1] = activeColor
+      self._spareColor, self._spareTranslucentState = inactiveColor, inactiveTranslucentState
+    end
+
+    -- Wireframe edges (polygon alpha zero): these count as opaque for edge
+    -- marking; the color pass draws them for their own visible RGB. They
+    -- target the ACTIVE color/state pair so the final resolve sees them
+    -- composited with any translucent overlays. Manual battle traversal
+    -- already drew wireframe entries inside the ordered opaque sequence
+    -- above, so the legacy final wireframe loop must not draw them again.
+    if #queue.wireframe > 0 and not manualOpaque then
+      local wireframeTargets = assert(self._colorTargets)
+      local wireframeShader = self.worldShader
+      if self.translucencyMode == GxRenderer.TRANSLUCENCY_EXACT and #queue.blended > 0 then
+        wireframeShader = assert(self.wireframeResetShader)
+      end
+      lg.setCanvas(wireframeTargets)
+      lg.setShader(wireframeShader)
+      self._activeShader = wireframeShader
+      if wireframeShader ~= self.worldShader then
+        sendUniform(self, wireframeShader, "u_view", "column", viewMatrix)
+        self:_sendLighting(frame, wireframeShader)
+      end
+      lg.setDepthMode("less", true)
+      lg.setBlendMode("replace", "premultiplied")
+      lg.setWireframe(true)
+      for _, d in ipairs(queue.wireframe) do
+        self:_drawWireframe(d, projectionFor(d, frame))
+      end
+      self._activeShader = nil
+      lg.setWireframe(false)
+    end
+
+    geometryRan = true
   end
 
   -- ---- final resolve: edge marking, fog, then the current AA approximation ----
@@ -1489,6 +2184,16 @@ local function drawFrame(
   -- pass, bypassing field edge/fog/AA resolve. Absence preserves the
   -- existing field path byte-for-byte.
   local rawResolve = frame.postprocess == false
+  -- A resolve hit requires valid geometry: a geometry miss forces the
+  -- resolve to rerun (its inputs changed), and clearing the resolve key
+  -- before the rewrite keeps a failed resolve from claiming valid output.
+  local geometryValid = geometryHit or geometryRan
+  local resolveHit = not isCapture
+    and not rawResolve
+    and geometryValid
+    and retention ~= nil
+    and retention.resolveKey ~= nil
+    and retention.resolveKey == self._stageResolveKey
   local resolvedWorld = assert(self._resolvedColor)
   if rawResolve then
     lg.setDepthMode()
@@ -1505,24 +2210,36 @@ local function drawFrame(
     stats.presentationWorldBlits = stats.presentationWorldBlits + 1
     resolvedWorld = activeColor
   else
-    self:_sendEdgeColors(frame)
-    self:_sendFog(frame)
-    self.edgeShader:send("u_antialiasEnabled", true)
-    self.edgeShader:send("u_edgeRadiusPx", edgeRadiusPx)
-    lg.setDepthMode()
-    lg.setBlendMode("replace", "premultiplied")
-    lg.setColor(1, 1, 1, 1)
-    lg.setCanvas(assert(self._resolvedColor))
-    lg.setShader(self.edgeShader)
-    sendStateUniforms(self.edgeShader, opaqueState, self._stateSize)
-    if self.translucencyMode == GxRenderer.TRANSLUCENCY_EXACT then
-      self.edgeShader:send("u_translucentState", #queue.blended > 0 and activeTranslucentState or opaqueState)
+    if resolveHit then
+      resolvedWorld = assert(self._resolvedColor)
+    else
+      self._stageResolveKey = nil
+      self:_sendEdgeColors(frame)
+      self:_sendFog(frame)
+      sendUniform(self, self.edgeShader, "u_antialiasEnabled", true)
+      sendUniform(self, self.edgeShader, "u_edgeRadiusPx", edgeRadiusPx)
+      lg.setDepthMode()
+      lg.setBlendMode("replace", "premultiplied")
+      lg.setColor(1, 1, 1, 1)
+      lg.setCanvas(assert(self._resolvedColor))
+      lg.setShader(self.edgeShader)
+      sendStateUniforms(self, self.edgeShader, opaqueState, self._stateSize)
+      if self.translucencyMode == GxRenderer.TRANSLUCENCY_EXACT then
+        sendUniform(
+          self,
+          self.edgeShader,
+          "u_translucentState",
+          #queue.blended > 0 and activeTranslucentState or opaqueState
+        )
+      end
+      lg.draw(activeColor, 0, 0)
+      stats.worldFullSurfaceDraws = stats.worldFullSurfaceDraws + 1
     end
-    lg.draw(activeColor, 0, 0)
-    stats.worldFullSurfaceDraws = stats.worldFullSurfaceDraws + 1
 
     -- Edge, fog, and the current AA approximation have finished at world
     -- resolution. Presentation is only a nearest-filtered scale of that result.
+    -- Every ordinary draw re-presents the current valid world, even on a
+    -- full stage hit.
     lg.setCanvas(presentationCanvas)
     if callerScissorX == nil then
       lg.setScissor()
@@ -1548,6 +2265,7 @@ local function drawFrame(
   -- rasterize into one presentation-resolution color/coverage/depth layer,
   -- so host depth is never borrowed for sprite ordering or cleared as part
   -- of this path.
+  local spriteHit = false
   if hasPresentationSprites then
     -- The sprite raster target is physical/presentation resolution: the
     -- camera projection determines every billboard vertex, so this
@@ -1567,74 +2285,102 @@ local function drawFrame(
     scale[2] = visibleH / spriteH
     offset[1] = scale[1] - 1
     offset[2] = scale[2] - 1
-    local dirtyX0, dirtyY0, dirtyX1, dirtyY1 = collectSpriteWork(
-      self._spriteWorkItems,
-      spriteItems,
-      viewMatrix,
-      frame.billboardProjection,
-      self.stateW,
-      self.stateH,
-      spriteW,
-      spriteH,
-      scale,
-      offset,
-      spriteFactSink
-    )
-    if frame.captureLayers ~= true then
-      pendingFacts = pendingHostFacts(self._spriteFactSink, rectangle, visibleW, visibleH, spriteW, spriteH)
+    -- A sprite hit requires valid geometry and reusable sprite targets of
+    -- the current size: collection and raster are skipped, but the
+    -- composite below still repeats clipped to the current viewport and
+    -- caller scissor.
+    spriteHit = not isCapture
+      and not isRaw
+      and geometryValid
+      and retention ~= nil
+      and retention.spriteKey ~= nil
+      and retention.spriteKey == self._stageSpriteKey
+      and self._retainedSpriteDirty ~= nil
+      and self._spriteColor ~= nil
+      and self._spriteW == spriteW
+      and self._spriteH == spriteH
+    local dirtyX0, dirtyY0, dirtyX1, dirtyY1
+    if spriteHit then
+      local dirty = assert(self._retainedSpriteDirty)
+      dirtyX0, dirtyY0, dirtyX1, dirtyY1 = dirty[1], dirty[2], dirty[3], dirty[4]
+      spriteRan = true
+    else
+      self:_clearSpriteKey()
+      dirtyX0, dirtyY0, dirtyX1, dirtyY1 = collectSpriteWork(
+        self._spriteWorkItems,
+        spriteItems,
+        viewMatrix,
+        frame.billboardProjection,
+        self.stateW,
+        self.stateH,
+        spriteW,
+        spriteH,
+        scale,
+        offset,
+        spriteFactSink
+      )
+      if frame.captureLayers ~= true then
+        pendingFacts = pendingHostFacts(self._spriteFactSink, rectangle, visibleW, visibleH, spriteW, spriteH)
+      end
+      if dirtyX0 ~= nil then
+        self._activeShader = self:_ensureSpriteShader()
+        local spriteShader = assert(self._activeShader)
+        sendUniform(self, spriteShader, "u_presentationSprite", true)
+        self:_ensureSpriteTargets(spriteW, spriteH)
+        local spriteTargets = assert(self._spriteTargets)
+        -- Scissor rectangles are target-local: clear any presentation scissor
+        -- before crossing onto the sprite target, then clip to the dirty union.
+        lg.setScissor()
+        lg.setCanvas(spriteTargets)
+        lg.setScissor(dirtyX0, dirtyY0, dirtyX1 - dirtyX0, dirtyY1 - dirtyY0)
+        lg.clear(0, 0, 0, 0, false, true)
+        stats.spriteClearPixels = stats.spriteClearPixels + (dirtyX1 - dirtyX0) * (dirtyY1 - dirtyY0)
+        lg.setDepthMode("less", true)
+        lg.setBlendMode("replace", "premultiplied")
+        sendUniform(self, spriteShader, "u_presentationScale", scale)
+        sendUniform(self, spriteShader, "u_presentationOffset", offset)
+        sendUniform(self, spriteShader, "u_view", "column", viewMatrix)
+        sendUniform(self, spriteShader, "u_renderState", opaqueState)
+        sendUniform(self, spriteShader, "u_stateSize", self._stateSize)
+        self:_sendSpriteFog(frame)
+        self:_sendLighting(frame, spriteShader)
+        lg.setShader(spriteShader)
+        lg.setBlendMode("replace", "premultiplied")
+
+        for _, item in ipairs(self._spriteWorkItems) do
+          local fragmentPass
+          if item.alphaClass == AlphaClassifier.OPAQUE then
+            fragmentPass = FRAGMENT_PASS_OPAQUE
+          elseif item.alphaClass == AlphaClassifier.CUTOUT then
+            fragmentPass = FRAGMENT_PASS_CUTOUT
+          else
+            error("ordinary billboard has unsupported alpha class: " .. tostring(item.alphaClass))
+          end
+          sendUniform(self, spriteShader, "u_spriteFogEnabled", item.fogEnabled == true)
+          self:_drawItem(item, frame.billboardProjection, fragmentPass)
+        end
+        self._activeShader = nil
+        local dirty = self._retainedSpriteDirty or {}
+        dirty[1], dirty[2], dirty[3], dirty[4] = dirtyX0, dirtyY0, dirtyX1, dirtyY1
+        self._retainedSpriteDirty = dirty
+        spriteRan = true
+      end
     end
     if dirtyX0 ~= nil then
-      self._activeShader = self:_ensureSpriteShader()
-      local spriteShader = assert(self._activeShader)
-      spriteShader:send("u_presentationSprite", true)
-      self:_ensureSpriteTargets(spriteW, spriteH)
-      local spriteTargets = assert(self._spriteTargets)
-      -- Scissor rectangles are target-local: clear any presentation scissor
-      -- before crossing onto the sprite target, then clip to the dirty union.
-      lg.setScissor()
-      lg.setCanvas(spriteTargets)
-      lg.setScissor(dirtyX0, dirtyY0, dirtyX1 - dirtyX0, dirtyY1 - dirtyY0)
-      lg.clear(0, 0, 0, 0, false, true)
-      stats.spriteClearPixels = stats.spriteClearPixels + (dirtyX1 - dirtyX0) * (dirtyY1 - dirtyY0)
-      lg.setDepthMode("less", true)
-      lg.setBlendMode("replace", "premultiplied")
-      spriteShader:send("u_presentationScale", scale)
-      spriteShader:send("u_presentationOffset", offset)
-      spriteShader:send("u_view", "column", viewMatrix)
-      spriteShader:send("u_renderState", opaqueState)
-      spriteShader:send("u_stateSize", self._stateSize)
-      self:_sendSpriteFog(frame)
-      self:_sendLighting(frame, spriteShader)
-      lg.setShader(spriteShader)
-      lg.setBlendMode("replace", "premultiplied")
-
-      for _, item in ipairs(self._spriteWorkItems) do
-        local fragmentPass
-        if item.alphaClass == AlphaClassifier.OPAQUE then
-          fragmentPass = FRAGMENT_PASS_OPAQUE
-        elseif item.alphaClass == AlphaClassifier.CUTOUT then
-          fragmentPass = FRAGMENT_PASS_CUTOUT
-        else
-          error("ordinary billboard has unsupported alpha class: " .. tostring(item.alphaClass))
-        end
-        spriteShader:send("u_spriteFogEnabled", item.fogEnabled == true)
-        self:_drawItem(item, frame.billboardProjection, fragmentPass)
-      end
-      self._activeShader = nil
-
-      local clipX, clipY = rectangle.x + dirtyX0, rectangle.y + dirtyY0
-      local clipRight, clipBottom = rectangle.x + dirtyX1, rectangle.y + dirtyY1
-      clipX = math.max(clipX, rectangle.x)
-      clipY = math.max(clipY, rectangle.y)
-      clipRight = math.min(clipRight, rectangle.x + visibleW)
-      clipBottom = math.min(clipBottom, rectangle.y + visibleH)
-      if callerScissorX ~= nil then
-        clipX = math.max(clipX, callerScissorX)
-        clipY = math.max(clipY, callerScissorY)
-        clipRight = math.min(clipRight, callerScissorX + callerScissorW)
-        clipBottom = math.min(clipBottom, callerScissorY + callerScissorH)
-      end
-      if clipRight > clipX and clipBottom > clipY then
+      local clipX, clipY, clipRight, clipBottom = spriteCompositeClip(
+        rectangle,
+        visibleW,
+        visibleH,
+        dirtyX0,
+        dirtyY0,
+        dirtyX1,
+        dirtyY1,
+        callerScissorX,
+        callerScissorY,
+        callerScissorW,
+        callerScissorH
+      )
+      if clipX ~= nil then
         -- The dirty clip belongs to the sprite target: drop it before
         -- returning to the presentation target, then clip the composite there.
         lg.setScissor()
@@ -1644,7 +2390,7 @@ local function drawFrame(
         lg.setBlendMode("replace", "premultiplied")
         lg.setColor(1, 1, 1, 1)
         local compositeShader = self:_ensureSpriteCompositeShader()
-        compositeShader:send("u_coverage", self._spriteCoverage)
+        sendUniform(self, compositeShader, "u_coverage", self._spriteCoverage)
         lg.setShader(compositeShader)
         -- The sprite canvas is already physical/presentation resolution, so
         -- the final composite is 1:1 -- no more magnification by N.
@@ -1653,6 +2399,10 @@ local function drawFrame(
         lg.setShader()
       end
     end
+  else
+    -- No sprites publish no facts and retain no sprite coverage: a later
+    -- frame with sprites never reuses previous coverage.
+    self:_clearSpriteKey()
   end
 
   if frame.captureLayers == true then
@@ -1662,9 +2412,29 @@ local function drawFrame(
       objectCoverage = self._spriteCoverage,
     }
   end
-  -- A successful normal frame replaces the facts; capture draws return
-  -- above and failed draws propagate before reaching this assignment.
-  self._presentedSpriteFacts = pendingFacts or {}
+  -- A sprite hit reuses the published facts; otherwise a successful normal
+  -- frame replaces them. Capture draws return above and failed draws
+  -- propagate before reaching this assignment.
+  if not spriteHit then
+    self._presentedSpriteFacts = pendingFacts or {}
+  end
+  -- Retain only successfully completed stages: capture never stores (it
+  -- cleared every key at ingress), raw stores geometry only, and the
+  -- sprite key stores only when the sprite stage actually ran or hit.
+  self._stageGeometryKey = retention and retention.geometryKey or nil
+  if isRaw then
+    self._stageResolveKey = nil
+    self._stageSpriteKey = nil
+    self._stageIsRaw = true
+  else
+    self._stageResolveKey = retention and retention.resolveKey or nil
+    if spriteRan then
+      self._stageSpriteKey = retention and retention.spriteKey or nil
+    else
+      self:_clearSpriteKey()
+    end
+    self._stageIsRaw = false
+  end
 end
 
 ---@param frame table<string, unknown> DS frame
@@ -1677,6 +2447,26 @@ function GxRenderer:draw(frame)
   stats.presentationWorldBlits = 0
   stats.spriteClearPixels = 0
   stats.spriteCompositeArea = 0
+
+  -- Transient per-draw binding assumptions: texture binds and the known
+  -- cull mode are valid only within one synchronous draw. The next draw
+  -- re-establishes the cull mode because other code may change host state
+  -- between draws; wiping the binds covers failed draws too.
+  for mesh in pairs(self._textureBinds) do
+    self._textureBinds[mesh] = nil
+  end
+  self._knownCull = false
+
+  -- Stage retention ingress: capture always runs fresh and invalidates;
+  -- legacy frames without tokens overwrite every stage, so their stale
+  -- keys clear; a raw/normal mode switch invalidates before anything is
+  -- read. Target reallocations clear separately inside ensure.
+  local retention = frame.retention
+  if frame.captureLayers == true or retention == nil then
+    self:_clearStageKeys()
+  elseif self._stageGeometryKey ~= nil and (frame.postprocess == false) ~= self._stageIsRaw then
+    self:_clearStageKeys()
+  end
 
   -- Trusted steady-path inputs: the frame, viewport, matrices, and
   -- presentation scale come from the field producers that own them, so no
@@ -1754,7 +2544,7 @@ function GxRenderer:draw(frame)
     lg.setStencilTest(stencilMode, stencilValue)
   end
   lg.setWireframe(wireframe)
-  lg.setMeshCullMode(cullMode)
+  self:_setCullMode(cullMode)
   lg.setColor(colorRed, colorGreen, colorBlue, colorAlpha)
   if scissorX == nil then
     lg.setScissor()
@@ -1777,6 +2567,17 @@ function GxRenderer:release()
   self._presentedSpriteFacts = {}
   for i = #self._spriteFactSink, 1, -1 do
     self._spriteFactSink[i] = nil
+  end
+  self:_clearStageKeys()
+  for shader in pairs(self._bindSnapshots) do
+    self._bindSnapshots[shader] = nil
+  end
+  for mesh in pairs(self._textureBinds) do
+    self._textureBinds[mesh] = nil
+  end
+  self._knownCull = false
+  for i = #self._exactMemberRects, 1, -1 do
+    self._exactMemberRects[i] = nil
   end
   if self.shader then
     self.shader:release()
