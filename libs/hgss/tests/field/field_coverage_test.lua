@@ -2561,4 +2561,677 @@ function T.cross_cell_gym_door_prefers_the_neighbor_animated_placement()
   coverage:release()
 end
 
+-- Retained translated draw state: the committed window keeps translated
+-- slots and cell-local groups alive across unchanged ticks and refreshes
+-- only what actually changed from the live sources.
+
+local function retainedDraw(transform, options)
+  options = options or {}
+  local bounds = nil
+  if not options.unknownBounds then
+    bounds = { minX = -1, maxX = 1, minY = 0, maxY = 2, minZ = -1, maxZ = 1 }
+  end
+  return {
+    transform = transform,
+    material = options.material or { alphaClass = options.alphaClass or "opaque" },
+    alphaClass = options.alphaClass or "opaque",
+    mesh = options.mesh or {},
+    modelNormal = options.modelNormal or { 1, 0, 0, 0, 1, 0, 0, 0, 1 },
+    center = options.center or { 0, 1, 0 },
+    sortBounds = bounds,
+    billboardBase = options.billboardBase,
+    straddle = options.straddle,
+    renderRevision = options.revision,
+  }
+end
+
+local function retainedPresentation(staticDraws, dynamicDraws, tracked)
+  local presentation = {
+    mapDraws = staticDraws,
+    animatedBuildingDraws = dynamicDraws,
+    updateAnimated = function() end,
+  }
+  if tracked ~= false then
+    presentation.renderRevision = 1
+    presentation.membershipRevision = 1
+  end
+  return presentation
+end
+
+-- A 3x3 window around (2,2) serving the given per-cell draw specs, keeping
+-- live handles to every presentation for revision-accurate mutation.
+-- specs[cellKey] = { static = {...}, dynamic = {...}, tracked = bool }.
+local function retainedCoverage(specs, handles)
+  return FieldCoverage.new({
+    matrixMemberId = 1,
+    index = makeIndex(5, 5),
+    anchorX = 2,
+    anchorZ = 2,
+    loadCell = function(descriptor)
+      local cellKey = string.format("%d:%d", descriptor.x, descriptor.z)
+      local spec = specs[cellKey] or {}
+      local runtime = runtimeFactory({})(descriptor)
+      runtime.presentation = retainedPresentation(spec.static or {}, spec.dynamic or {}, spec.tracked)
+      if handles ~= nil then
+        handles[cellKey] = { presentation = runtime.presentation, spec = spec }
+      end
+      return runtime
+    end,
+  })
+end
+
+local function flattenedGroups(coverage)
+  local flat = {}
+  for _, group in ipairs(coverage:renderGroups()) do
+    for _, item in ipairs(group.items) do
+      flat[#flat + 1] = item
+    end
+  end
+  return flat
+end
+
+local function assertExactTranslation(slotTransform, source, ox, oy, oz, message)
+  local expected = Matrix4.multiply(Matrix4.translate(ox, oy, oz), source)
+  Assert.equal(#slotTransform, 16, message .. ": translated transform keeps 16 entries")
+  for index = 1, 16 do
+    Assert.near(slotTransform[index], expected[index], 1e-9, message .. ": entry " .. index)
+  end
+end
+
+local function assertBoundsEnclose(group, message)
+  local bounds = assert(group.bounds, message .. ": a bounded run must carry bounds, got nil")
+  for _, item in ipairs(group.items) do
+    local model = assert(item.sortBounds, message .. ": a bounded run must only hold bounded items")
+    for _, cx in ipairs({ model.minX, model.maxX }) do
+      for _, cy in ipairs({ model.minY, model.maxY }) do
+        for _, cz in ipairs({ model.minZ, model.maxZ }) do
+          local wx, wy, wz = Matrix4.transformPoint(assert(item.transform), cx, cy, cz)
+          Assert.isTrue(
+            wx >= bounds.minX
+              and wx <= bounds.maxX
+              and wy >= bounds.minY
+              and wy <= bounds.maxY
+              and wz >= bounds.minZ
+              and wz <= bounds.maxZ,
+            message .. ": bounds must enclose every transformed corner"
+          )
+        end
+      end
+    end
+  end
+end
+
+-- Unchanged ticks keep every slot and group alive: identities persist, the
+-- group view exactly reproduces the flat draw list in cell order, rigid
+-- runs carry enclosing bounds while billboard and unbounded geometry stays
+-- in nil-bound runs.
+function T.retained_dynamic_slots_preserve_identity_and_order_across_unchanged_ticks()
+  local specs = {
+    ["1:1"] = {
+      static = { retainedDraw(Matrix4.translate(10, 0, 0), { revision = 1 }) },
+      dynamic = {
+        retainedDraw(Matrix4.translate(0, 0, 0), {
+          revision = 1,
+          billboardBase = Matrix4.translate(1, 2, 3),
+        }),
+      },
+    },
+    ["2:2"] = {
+      static = {
+        retainedDraw(Matrix4.translate(1, 0, 0), { revision = 1 }),
+        retainedDraw(Matrix4.translate(-2, 0, 1), {
+          revision = 1,
+          billboardBase = Matrix4.translate(0, 3, 0),
+        }),
+      },
+      dynamic = {
+        retainedDraw(Matrix4.translate(0, 1, 0), { revision = 1 }),
+        retainedDraw(Matrix4.translate(0, 0, 4), { revision = 1, unknownBounds = true }),
+      },
+    },
+  }
+  local coverage = retainedCoverage(specs)
+  local groups = coverage:renderGroups()
+  Assert.equal(#groups, 6, "each lane splits into contiguous bounded and unbounded runs")
+  local beforeParts = coverage:worldParts()
+  Assert.equal(#beforeParts, 6, "two anchor-neighbor draws plus four center draws")
+  local flat = flattenedGroups(coverage)
+  Assert.equal(#flat, #beforeParts, "group concatenation reproduces the flat draw list")
+  for index, part in ipairs(beforeParts) do
+    Assert.isTrue(flat[index] == part, "group order matches the flat draw order at index " .. index)
+  end
+  local seenKeys = {}
+  for _, part in ipairs(beforeParts) do
+    seenKeys[#seenKeys + 1] = part.cellKey
+    Assert.notNil(part.translation, "every retained slot carries its cell translation")
+  end
+  local sorted = {}
+  for _, key in ipairs(seenKeys) do
+    sorted[#sorted + 1] = key
+  end
+  table.sort(sorted)
+  Assert.deepEqual(seenKeys, sorted, "committed draws stay grouped by sorted cell, static first")
+  Assert.equal(beforeParts[1].cellKey, "1:1", "the anchor-neighbor cell draws first")
+  Assert.equal(beforeParts[2].cellKey, "1:1", "the neighbor dynamic follows its static")
+  Assert.equal(beforeParts[3].cellKey, "2:2", "static center draws precede dynamic center draws")
+  Assert.equal(beforeParts[5].cellKey, "2:2")
+  -- Per-cell static-first order: neighbor static, neighbor dynamic,
+  -- center statics, center dynamics.
+  Assert.equal(beforeParts[1].transform[13], -22, "the neighbor static carries its cell offset")
+  Assert.equal(groups[1].membershipRevision, 1, "fresh groups start at the first revision")
+  Assert.equal(groups[1].renderRevision, 1)
+  assertBoundsEnclose(groups[1], "neighbor static run")
+  Assert.isNil(groups[2].bounds, "the neighbor billboard run carries no bounds")
+  assertBoundsEnclose(groups[3], "center static run")
+  Assert.isNil(groups[4].bounds, "the center billboard run carries no bounds")
+  assertBoundsEnclose(groups[5], "center dynamic run")
+  Assert.isNil(groups[6].bounds, "the unbounded dynamic run carries no bounds")
+  -- The billboard center rides the translated base, including the cell offset.
+  Assert.deepEqual(
+    { beforeParts[2].billboardCenter[1], beforeParts[2].billboardCenter[2], beforeParts[2].billboardCenter[3] },
+    { -31, 2, -29 },
+    "the neighbor billboard center adds the cell offset"
+  )
+  Assert.deepEqual(
+    { beforeParts[4].billboardCenter[1], beforeParts[4].billboardCenter[2], beforeParts[4].billboardCenter[3] },
+    { 0, 3, 0 },
+    "the center billboard center matches its translated base"
+  )
+  local groupIdentities = {}
+  for index, group in ipairs(groups) do
+    groupIdentities[index] = group
+  end
+  coverage:updateAnimated()
+  coverage:updateAnimated()
+  local afterParts = coverage:worldParts()
+  Assert.equal(afterParts, beforeParts, "unchanged ticks keep the flat draw array")
+  for index, part in ipairs(beforeParts) do
+    Assert.isTrue(afterParts[index] == part, "unchanged slot keeps its identity at index " .. index)
+  end
+  local afterGroups = coverage:renderGroups()
+  Assert.equal(afterGroups, groups, "unchanged ticks keep the group view")
+  for index, group in ipairs(groups) do
+    Assert.isTrue(afterGroups[index] == groupIdentities[index], "unchanged group keeps its identity")
+    Assert.equal(group.renderRevision, 1, "unchanged group keeps its content revision")
+    Assert.equal(group.membershipRevision, 1, "unchanged group keeps its membership revision")
+  end
+  coverage:release()
+end
+
+-- Source-accurate mutation updates slots in place with exact matrix products
+-- and bumps only affected group revisions; a same-count member swap and a
+-- recenter replace exactly the groups they must.
+function T.changed_sources_update_in_place_and_bump_only_affected_groups()
+  local material = { alphaClass = "opaque" }
+  local dynamic = { retainedDraw(Matrix4.translate(0, 1, 0), { revision = 1, material = material }) }
+  local handles = {}
+  local specs = {
+    ["1:1"] = { static = { retainedDraw(Matrix4.translate(0, 0, 0), { revision = 1 }) } },
+    ["2:2"] = {
+      static = { retainedDraw(Matrix4.translate(1, 0, 0), { revision = 1 }) },
+      dynamic = dynamic,
+    },
+  }
+  local coverage = retainedCoverage(specs, handles)
+  local presentation = handles["2:2"].presentation
+  local parts = coverage:worldParts()
+  Assert.equal(#parts, 3, "neighbor static plus center static and dynamic")
+  local staticSlot, dynamicSlot = parts[2], parts[3]
+  local neighborGroups = {}
+  for _, group in ipairs(coverage:renderGroups()) do
+    if group.items[1] ~= nil and group.items[1].cellKey == "1:1" then
+      neighborGroups[#neighborGroups + 1] = group
+    end
+  end
+  Assert.equal(#neighborGroups, 1, "the neighbor cell owns one static group")
+  local neighborGroup = neighborGroups[1]
+  -- A pose-only change updates the slot in place with the exact product.
+  dynamic[1].transform = Matrix4.translate(5, 0.5, -3)
+  dynamic[1].renderRevision = 2
+  presentation.renderRevision = 2
+  coverage:updateAnimated()
+  parts = coverage:worldParts()
+  Assert.isTrue(parts[3] == dynamicSlot, "the changed slot updates in place")
+  Assert.isTrue(parts[2] == staticSlot, "the static slot is untouched")
+  assertExactTranslation(parts[3].transform, dynamic[1].transform, 0, 0, 0, "changed pose")
+  local centerGroups = {}
+  for _, group in ipairs(coverage:renderGroups()) do
+    if group.items[1] ~= nil and group.items[1].cellKey == "2:2" then
+      centerGroups[#centerGroups + 1] = group
+    end
+  end
+  Assert.equal(#centerGroups, 2, "the center cell keeps one static and one dynamic group")
+  Assert.equal(centerGroups[2].renderRevision, 2, "the dynamic group observes the pose change")
+  Assert.equal(centerGroups[2].membershipRevision, 1, "a pose change is not a membership change")
+  Assert.isTrue(neighborGroup == coverage:renderGroups()[1], "the neighbor group is untouched")
+  Assert.equal(neighborGroup.renderRevision, 1, "untouched cells keep their revisions")
+  -- An alpha-class change is a membership change in the same slot.
+  dynamic[1].alphaClass = "translucent"
+  dynamic[1].material.alphaClass = "translucent"
+  dynamic[1].renderRevision = 3
+  presentation.renderRevision = 3
+  presentation.membershipRevision = 2
+  coverage:updateAnimated()
+  parts = coverage:worldParts()
+  Assert.isTrue(parts[3] == dynamicSlot, "the reclassified slot keeps its storage")
+  Assert.equal(parts[3].alphaClass, "translucent", "the reclassified value is published")
+  local regrouped = nil
+  for _, group in ipairs(coverage:renderGroups()) do
+    for _, item in ipairs(group.items) do
+      if item == dynamicSlot then
+        regrouped = group
+      end
+    end
+  end
+  Assert.notNil(regrouped, "the reclassified slot stays grouped")
+  Assert.isTrue(regrouped ~= centerGroups[2], "membership changes rebuild the affected run")
+  Assert.equal(
+    assert(regrouped, "the reclassified slot stays grouped").membershipRevision,
+    1,
+    "rebuilt runs start at the first revision"
+  )
+  Assert.equal(
+    assert(regrouped, "the reclassified slot stays grouped").renderRevision,
+    1,
+    "the new run identity already signals the change"
+  )
+  -- A same-count member swap retires exactly the replaced slot.
+  local replacement = retainedDraw(Matrix4.translate(9, 9, 9), { revision = 1 })
+  dynamic[1] = replacement
+  presentation.renderRevision = 4
+  presentation.membershipRevision = 3
+  coverage:updateAnimated()
+  parts = coverage:worldParts()
+  Assert.equal(#parts, 3, "the swap keeps the draw count")
+  Assert.isTrue(parts[3] ~= dynamicSlot, "the swapped slot is newly constructed")
+  assertExactTranslation(parts[3].transform, replacement.transform, 0, 0, 0, "swapped pose")
+  for _, part in ipairs(parts) do
+    Assert.isTrue(part ~= dynamicSlot, "no stale source survives the swap")
+  end
+  for _, group in ipairs(coverage:renderGroups()) do
+    for _, item in ipairs(group.items) do
+      Assert.isTrue(item ~= dynamicSlot, "no stale group retains the swap")
+    end
+  end
+  Assert.isTrue(neighborGroup == coverage:renderGroups()[1], "the neighbor group survives the swap")
+  -- A recenter replaces every group and translates against the new origin.
+  coverage:recenter(3, 2)
+  parts = coverage:worldParts()
+  local recenteredGroups = coverage:renderGroups()
+  Assert.isTrue(recenteredGroups[1] ~= neighborGroup, "recentered groups are newly built")
+  for _, part in ipairs(parts) do
+    Assert.isTrue(part ~= staticSlot and part ~= dynamicSlot, "no pre-recenter slot survives")
+  end
+  local movedStatic = nil
+  for _, part in ipairs(parts) do
+    if part.cellKey == "2:2" then
+      movedStatic = movedStatic or part
+    end
+  end
+  Assert.notNil(movedStatic, "the carried cell still draws after recenter")
+  Assert.near(
+    assert(movedStatic, "the carried cell still draws after recenter").transform[13],
+    -31,
+    1e-9,
+    "the carried static uses the new origin"
+  )
+  Assert.near(
+    assert(movedStatic, "the carried cell still draws after recenter").transform[14],
+    -0.5,
+    1e-9,
+    "the carried static uses the nonzero Y origin"
+  )
+  coverage:release()
+end
+
+-- A staged destination stays stale-free: the crossing frame refreshes live
+-- values without advancing animation clocks again, and untouched committed
+-- groups survive until the commit.
+function T.staged_candidates_publish_live_values_without_advancing_clocks_twice()
+  local animated = { updates = 0, pose = 0 }
+  local coverage = FieldCoverage.new({
+    matrixMemberId = 1,
+    index = makeIndex(5, 5),
+    anchorX = 2,
+    anchorZ = 2,
+    loadCell = function(descriptor)
+      local runtime = runtimeFactory({})(descriptor)
+      runtime.presentation = {
+        mapDraws = { retainedDraw(Matrix4.translate(0, 0, 0), { revision = 1 }) },
+      }
+      if runtime.key == "2:2" then
+        runtime.presentation.animatedBuildingDraws = { retainedDraw(Matrix4.translate(0, 0, 0), { revision = 0 }) }
+        runtime.presentation.renderRevision = 1
+        runtime.presentation.membershipRevision = 1
+        runtime.presentation.updateAnimated = function(self)
+          animated.updates = animated.updates + 1
+          animated.pose = animated.pose + 1
+          self.animatedBuildingDraws[1] = retainedDraw(Matrix4.translate(0, animated.pose, 0), {
+            revision = animated.pose,
+          })
+          self.renderRevision = self.renderRevision + 1
+          self.membershipRevision = self.membershipRevision + 1
+        end
+      end
+      return runtime
+    end,
+  })
+  coverage:setPrefetchFocus(2 * 32 + 16, 2 * 32 + 16)
+  coverage:queuePrefetch(2, 2)
+  for _ = 1, 200 do
+    if not coverage:hasPrefetchWork() then
+      break
+    end
+    coverage:updatePrefetch(2)
+  end
+  coverage:setPrefetchFocus(2 * 32 + 30, 2 * 32 + 16, "east")
+  for _ = 1, 200 do
+    if coverage._stagedAggregate ~= nil then
+      break
+    end
+    coverage:updatePrefetch(2)
+  end
+  Assert.notNil(coverage._stagedAggregate, "the destination window is prepared before the crossing")
+  local farGroup = nil
+  for _, group in ipairs(coverage:renderGroups()) do
+    if group.items[1] ~= nil and group.items[1].cellKey == "1:1" then
+      farGroup = group
+    end
+  end
+  Assert.notNil(farGroup, "the far cell draws before the crossing")
+  local farRevision = assert(farGroup, "the far cell draws before the crossing").renderRevision
+  coverage:updateAnimated()
+  Assert.equal(animated.updates, 1, "the old committed window advances animation once")
+  local survivor = nil
+  for _, group in ipairs(coverage:renderGroups()) do
+    if group == farGroup then
+      survivor = group
+    end
+  end
+  Assert.notNil(survivor, "the far group is untouched until commit")
+  Assert.equal(
+    assert(survivor, "the far group is untouched until commit").renderRevision,
+    farRevision,
+    "the far group revision is untouched"
+  )
+  coverage:recenter(3, 2)
+  Assert.equal(animated.updates, 1, "publication refreshes poses without ticking animation again")
+  local centerParts = {}
+  for _, part in ipairs(coverage:worldParts()) do
+    if part.cellKey == "2:2" then
+      centerParts[#centerParts + 1] = part
+    end
+  end
+  Assert.equal(#centerParts, 2, "the carried cell keeps its static and live dynamic")
+  Assert.near(centerParts[1].transform[14], -0.5, 1e-9, "the carried static uses the new origin")
+  Assert.near(centerParts[2].transform[14], 0.5, 1e-9, "the committed draw carries the live pose")
+  coverage:release()
+end
+
+-- A superseded stage never publishes: the reversal window commits while the
+-- abandoned destination leaves no group behind and every owner releases once.
+function T.cancelled_stages_never_publish_while_replacements_commit_cleanly()
+  local releases = {}
+  local coverage = FieldCoverage.new({
+    matrixMemberId = 1,
+    index = makeIndex(5, 5),
+    anchorX = 2,
+    anchorZ = 2,
+    loadCell = function(descriptor)
+      local runtime = runtimeFactory(releases)(descriptor)
+      runtime.presentation = retainedPresentation({
+        retainedDraw(Matrix4.translate(0, 0, 0), { revision = 1 }),
+      }, {})
+      return runtime
+    end,
+  })
+  for _ = 1, 200 do
+    if not coverage:hasPrefetchWork() then
+      break
+    end
+    coverage:updatePrefetch(2)
+  end
+  coverage:setPrefetchFocus(2 * 32 + 30, 2 * 32 + 16, "east")
+  local stagedEast = nil
+  for _ = 1, 400 do
+    coverage:updatePrefetch(1)
+    local candidate = coverage._stagedAggregate
+    if candidate ~= nil and candidate.anchorX == 3 then
+      stagedEast = candidate
+      break
+    end
+  end
+  Assert.notNil(stagedEast, "the east destination stages before the reversal")
+  local eastGroups = {}
+  for _, group in ipairs(assert(stagedEast, "the east destination stages before the reversal").renderGroups or {}) do
+    eastGroups[#eastGroups + 1] = group
+  end
+  Assert.isTrue(#eastGroups > 0, "the staged destination owns its groups before commit")
+  coverage:setPrefetchFocus(2 * 32 + 1, 2 * 32 + 16, "west")
+  coverage:recenter(1, 2)
+  local committedKeys = {}
+  for _, part in ipairs(coverage:worldParts()) do
+    committedKeys[part.cellKey] = true
+  end
+  for x = 0, 2 do
+    for z = 1, 3 do
+      Assert.isTrue(committedKeys[x .. ":" .. z] == true, "the west window commits cell " .. x .. ":" .. z)
+    end
+  end
+  Assert.isNil(committedKeys["4:2"], "the abandoned east frontier never commits")
+  for _, group in ipairs(coverage:renderGroups()) do
+    for _, eastGroup in ipairs(eastGroups) do
+      Assert.isTrue(group ~= eastGroup, "no abandoned staged group is published")
+    end
+  end
+  for cellKey, count in pairs(releases) do
+    Assert.isTrue(count <= 1, "departed cell " .. cellKey .. " releases at most once")
+  end
+  coverage:release()
+end
+
+-- Translation is exact in both modes: the affine fast path copies the linear
+-- part and offsets the translation, while supported non-affine inputs use
+-- the full matrix product; billboard centers and scales ride the base.
+function T.translation_matches_exact_matrix_products_including_non_affine_and_billboards()
+  local affine = retainedDraw(Matrix4.translate(1, 2, 3), { revision = 1 })
+  local generalSource = { 2, 0, 0, 0.5, 0, 3, 0, 0, 0, 0, 4, 0, 7, 8, 9, 1 }
+  local general = retainedDraw(generalSource, { revision = 1 })
+  local billboard = retainedDraw(Matrix4.translate(0, 0, 0), {
+    revision = 1,
+    billboardBase = Matrix4.multiply(Matrix4.translate(4, 5, 6), Matrix4.scale(2, 3, 4)),
+  })
+  local specs = {
+    ["1:2"] = { dynamic = { affine, general, billboard } },
+  }
+  local coverage = retainedCoverage(specs)
+  local parts = coverage:worldParts()
+  Assert.equal(#parts, 3, "the offsets cell draws its three dynamic items")
+  -- Cell (1,2) against anchor (2,2): offset {-32, 0.5, 0}.
+  assertExactTranslation(parts[1].transform, affine.transform, -32, 0.5, 0, "affine draw")
+  assertExactTranslation(parts[2].transform, generalSource, -32, 0.5, 0, "non-affine draw")
+  assertExactTranslation(parts[3].billboardBase, billboard.billboardBase, -32, 0.5, 0, "billboard base")
+  Assert.deepEqual(
+    { parts[3].billboardCenter[1], parts[3].billboardCenter[2], parts[3].billboardCenter[3] },
+    { -28, 5.5, 6 },
+    "the billboard center adds the cell offset"
+  )
+  Assert.deepEqual(
+    { parts[3].billboardScale[1], parts[3].billboardScale[2], parts[3].billboardScale[3] },
+    { 2, 3, 4 },
+    "the billboard scale survives translation"
+  )
+  local groups = coverage:renderGroups()
+  Assert.equal(#groups, 2, "one bounded run plus one shared unbounded run")
+  Assert.equal(#groups[1].items, 1, "the affine draw stands alone")
+  assertBoundsEnclose(groups[1], "affine run")
+  Assert.equal(#groups[2].items, 2, "non-affine and billboard geometry shares the unbounded run")
+  Assert.isNil(groups[2].bounds, "non-affine and billboard geometry stays unbounded")
+  coverage:release()
+end
+
+-- Temporarily hidden sources keep their slots while owned, and a
+-- terrain-only scene change bumps group content without recopying slots.
+function T.hidden_sources_keep_slots_and_terrain_only_changes_skip_recopy()
+  local sharedMaterial = { alphaClass = "opaque", image = "step0" }
+  local dynamic = {
+    retainedDraw(Matrix4.translate(0, 0, 0), { revision = 1, material = sharedMaterial }),
+    retainedDraw(Matrix4.translate(0, 0, 1), { revision = 1, material = sharedMaterial }),
+  }
+  local handles = {}
+  local specs = {
+    ["2:2"] = {
+      static = { retainedDraw(Matrix4.translate(1, 0, 0), { revision = 1 }) },
+      dynamic = dynamic,
+    },
+  }
+  local coverage = retainedCoverage(specs, handles)
+  local presentation = handles["2:2"].presentation
+  local parts = coverage:worldParts()
+  Assert.equal(#parts, 3, "static plus two dynamic draws")
+  local firstSlot, secondSlot = parts[2], parts[3]
+  local transformSnapshot = {}
+  for index = 1, 16 do
+    transformSnapshot[index] = firstSlot.transform[index]
+  end
+  -- Hide the second draw for one tick; its slot stays owned but unpublished.
+  local hidden = table.remove(dynamic, 2)
+  presentation.renderRevision = presentation.renderRevision + 1
+  presentation.membershipRevision = presentation.membershipRevision + 1
+  coverage:updateAnimated()
+  parts = coverage:worldParts()
+  Assert.equal(#parts, 2, "the hidden draw leaves the flat list")
+  Assert.isTrue(parts[2] == firstSlot, "the visible slot survives hiding")
+  for _, part in ipairs(parts) do
+    Assert.isTrue(part ~= secondSlot, "the hidden slot is unpublished")
+  end
+  -- Showing the same source record restores its retained slot.
+  dynamic[2] = hidden
+  presentation.renderRevision = presentation.renderRevision + 1
+  presentation.membershipRevision = presentation.membershipRevision + 1
+  coverage:updateAnimated()
+  parts = coverage:worldParts()
+  Assert.equal(#parts, 3, "the shown draw returns to the flat list")
+  Assert.isTrue(parts[3] == secondSlot, "the shown source reuses its retained slot")
+  local dynamicGroup = nil
+  for _, group in ipairs(coverage:renderGroups()) do
+    for _, item in ipairs(group.items) do
+      if item == secondSlot then
+        dynamicGroup = group
+      end
+    end
+  end
+  Assert.notNil(dynamicGroup, "the restored slot is grouped")
+  local contentRevision = assert(dynamicGroup, "the restored slot is grouped").renderRevision
+  -- A terrain-only scene change borrows the swapped material in place.
+  sharedMaterial.image = "step1"
+  presentation.renderRevision = presentation.renderRevision + 1
+  coverage:updateAnimated()
+  parts = coverage:worldParts()
+  Assert.isTrue(parts[2] == firstSlot and parts[3] == secondSlot, "terrain-only changes keep every slot")
+  Assert.equal(#parts[2].transform, 16, "terrain-only changes keep the matrix storage")
+  for index = 1, 16 do
+    Assert.equal(parts[2].transform[index], transformSnapshot[index], "terrain-only changes copy no matrix")
+  end
+  Assert.equal(parts[2].material.image, "step1", "the borrowed material shows the swap")
+  local regrouped = nil
+  for _, group in ipairs(coverage:renderGroups()) do
+    for _, item in ipairs(group.items) do
+      if item == secondSlot then
+        regrouped = group
+      end
+    end
+  end
+  Assert.isTrue(regrouped == dynamicGroup, "terrain-only changes keep group identities")
+  Assert.equal(
+    assert(regrouped, "terrain-only changes keep group identities").renderRevision,
+    contentRevision + 1,
+    "terrain-only changes still invalidate group content"
+  )
+  coverage:release()
+end
+
+-- Presentations without source revisions stay supported: every refresh is
+-- dirty but reuses slots, and a failed live refresh keeps the last good
+-- window before healing on the next tick.
+function T.unknown_presentations_refresh_dirty_and_failed_refreshes_heal()
+  local dynamic = {
+    retainedDraw(Matrix4.translate(0, 0, 0)),
+    retainedDraw(Matrix4.translate(1, 0, 0)),
+  }
+  local specs = {
+    ["2:2"] = {
+      static = { retainedDraw(Matrix4.translate(1, 0, 0)) },
+      dynamic = dynamic,
+    },
+  }
+  for _, spec in pairs(specs) do
+    spec.tracked = false
+  end
+  local coverage = retainedCoverage(specs)
+  local parts = coverage:worldParts()
+  Assert.equal(#parts, 3, "static plus two dynamic draws")
+  local staticSlot, firstSlot, secondSlot = parts[1], parts[2], parts[3]
+  local dynamicGroup = nil
+  for _, group in ipairs(coverage:renderGroups()) do
+    for _, item in ipairs(group.items) do
+      if item == firstSlot then
+        dynamicGroup = group
+      end
+    end
+  end
+  Assert.notNil(dynamicGroup, "the dynamic run is grouped")
+  local contentRevision = assert(dynamicGroup, "the dynamic run is grouped").renderRevision
+  coverage:updateAnimated()
+  parts = coverage:worldParts()
+  Assert.isTrue(parts[1] == staticSlot and parts[2] == firstSlot and parts[3] == secondSlot, "slots are reused")
+  local regrouped = nil
+  for _, group in ipairs(coverage:renderGroups()) do
+    for _, item in ipairs(group.items) do
+      if item == firstSlot then
+        regrouped = group
+      end
+    end
+  end
+  Assert.isTrue(regrouped == dynamicGroup, "dirty refresh keeps group identities")
+  Assert.equal(
+    assert(regrouped, "dirty refresh keeps group identities").renderRevision,
+    contentRevision + 1,
+    "unknown sources are treated as dirty on each refresh"
+  )
+  -- A mutated source still translates exactly through the dirty path.
+  dynamic[1] = retainedDraw(Matrix4.translate(3, 1, -2))
+  coverage:updateAnimated()
+  parts = coverage:worldParts()
+  assertExactTranslation(parts[2].transform, dynamic[1].transform, 0, 0, 0, "dirty-path pose")
+  -- A malformed live source fails the tick without publishing damage.
+  local beforeParts = coverage:worldParts()
+  local beforeGroups = coverage:renderGroups()
+  local groupEntries = {}
+  for index, group in ipairs(beforeGroups) do
+    groupEntries[index] = group
+  end
+  dynamic[2].transform = {}
+  local err = Assert.throws(function()
+    coverage:updateAnimated()
+  end)
+  Assert.notNil(err, "malformed live source data fails the refresh")
+  Assert.equal(coverage:worldParts(), beforeParts, "the failed refresh keeps the flat array")
+  for index, part in ipairs(beforeParts) do
+    Assert.isTrue(coverage:worldParts()[index] == part, "the failed refresh keeps every slot")
+  end
+  local afterGroups = coverage:renderGroups()
+  Assert.equal(afterGroups, beforeGroups, "the failed refresh keeps the group view")
+  for index, group in ipairs(groupEntries) do
+    Assert.isTrue(afterGroups[index] == group, "the failed refresh keeps every group")
+  end
+  -- Repairing the source heals the window on the next tick.
+  dynamic[2].transform = Matrix4.translate(1, 0, 0)
+  coverage:updateAnimated()
+  parts = coverage:worldParts()
+  Assert.isTrue(parts[3] == secondSlot, "the healed source reuses its slot")
+  assertExactTranslation(parts[3].transform, dynamic[2].transform, 0, 0, 0, "healed pose")
+  coverage:release()
+end
+
 return { metadata = { capabilities = {} }, tests = T }

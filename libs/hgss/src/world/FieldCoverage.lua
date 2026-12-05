@@ -70,8 +70,9 @@ local TILES_PER_CELL = 32
 ---@field _clock fun(): number measured-time source bounding one assembly slice
 ---@field _cellKeys string[]
 ---@field _worldParts table[]
----@field _cellPresentation { staticParts: table[], dynamicCount: integer, stagedDynamicCount: integer }[]
----@field _dynamicPartScratch table[]
+---@field _cellPresentation FieldCoverage.CellRecord[]
+---@field _renderGroups FieldCoverage.DrawGroup[] committed spatial groups, flat and ordered
+---@field _refreshScratch FieldCoverage.RefreshScratch reusable per-cell source collection
 ---@field _prefetchDescriptors table[]
 local FieldCoverage = {}
 FieldCoverage.__index = FieldCoverage
@@ -595,59 +596,521 @@ local function presentationDraws(presentation, static)
   return result
 end
 
-local function translatedPart(part, cell, origin)
-  local result = {}
-  for field, value in pairs(part) do
-    result[field] = value
+-- Coverage-owned translated slot keys, computed from the source and never
+-- bulk-copied: the cell identity, the cached aggregate translation, and every
+-- world-space matrix derived from it. Scene and instance revision facts are
+-- ownership metadata, not draw values, so they never ride the slot; the
+-- group revisions below carry their meaning instead.
+local OWNED_SLOT_KEY = {
+  cellKey = true,
+  translation = true,
+  transform = true,
+  billboardBase = true,
+  billboardCenter = true,
+  billboardScale = true,
+}
+
+local REVISION_SLOT_KEY = {
+  renderRevision = true,
+  membershipRevision = true,
+}
+
+-- Left-multiply a pure translation into an owned 16-number matrix. The
+-- affine fast path copies the linear part and offsets the translation
+-- column; any other last row uses the exact general Matrix4 product.
+---@param out number[] owned 16-number destination
+---@param source number[] untranslated 16-number source matrix
+---@param ox number
+---@param oy number
+---@param oz number
+local function translateMatrixInto(out, source, ox, oy, oz)
+  if source[4] == 0 and source[8] == 0 and source[12] == 0 and source[16] == 1 then
+    for index = 1, 12 do
+      out[index] = source[index]
+    end
+    out[13] = source[13] + ox
+    out[14] = source[14] + oy
+    out[15] = source[15] + oz
+    out[16] = 1
+  else
+    local translated = Matrix4.multiply(Matrix4.translate(ox, oy, oz), source)
+    for index = 1, 16 do
+      out[index] = translated[index]
+    end
   end
-  result.cellKey = cell.key
-  result.translation = {
-    x = cell.origin.x - origin.x,
-    y = cell.origin.y - origin.y,
-    z = cell.origin.z - origin.z,
-  }
-  if part.transform then
-    result.transform = Matrix4.multiply(
-      Matrix4.translate(result.translation.x, result.translation.y, result.translation.z),
-      part.transform
-    )
-  end
-  if part.billboardBase then
-    result.billboardBase = Matrix4.multiply(
-      Matrix4.translate(result.translation.x, result.translation.y, result.translation.z),
-      part.billboardBase
-    )
-    result.billboardCenter, result.billboardScale = BillboardTransform.components(result.billboardBase)
-  end
-  return result
 end
 
-local function appendDynamicParts(presentation, cell, origin, out)
-  if not presentation then
-    return
+-- Ensure an owned 3-number vector exists on the slot under the given key.
+---@param slot table<string, unknown> coverage-owned translated record
+---@param fieldName string
+---@return number[] vector the same owned 3-number table
+local function slotVector3(slot, fieldName)
+  local vector = slot[fieldName]
+  if type(vector) ~= "table" then
+    vector = { 0, 0, 0 }
+    slot[fieldName] = vector
+  end
+  ---@cast vector number[]
+  return vector
+end
+
+-- Ensure an owned 16-number matrix exists on the slot under the given key.
+---@param slot table<string, unknown> coverage-owned translated record
+---@param fieldName string
+---@return number[] matrix the same owned 16-number table
+local function slotMatrix16(slot, fieldName)
+  local matrix = slot[fieldName]
+  if type(matrix) ~= "table" then
+    matrix = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 }
+    slot[fieldName] = matrix
+  end
+  ---@cast matrix number[]
+  return matrix
+end
+
+-- Update a retained translated slot from its live source without mutating
+-- the source. Borrowed references (mesh, material, normals, model-space
+-- bounds, straddle) ride by reference under the source lease; owned
+-- matrices are recomputed from the cached cell offset. Stale optional
+-- metadata is cleared, never kept.
+---@param slot table<string, unknown> coverage-owned translated record
+---@param source table<string, unknown> live source draw record
+---@param cellKey string owning cell key
+---@param offset { x: number, y: number, z: number } cached aggregate translation
+local function updateTranslatedSlot(slot, source, cellKey, offset)
+  for fieldName in pairs(slot) do
+    if not OWNED_SLOT_KEY[fieldName] and source[fieldName] == nil then
+      slot[fieldName] = nil
+    end
+  end
+  for fieldName, value in pairs(source) do
+    if not OWNED_SLOT_KEY[fieldName] and not REVISION_SLOT_KEY[fieldName] then
+      slot[fieldName] = value
+    end
+  end
+  slot.cellKey = cellKey
+  local translation = slot.translation
+  if type(translation) ~= "table" or translation.y == nil then
+    translation = { x = 0, y = 0, z = 0 }
+    slot.translation = translation
+  end
+  ---@cast translation { x: number, y: number, z: number }
+  translation.x, translation.y, translation.z = offset.x, offset.y, offset.z
+  local sourceTransform = source.transform
+  if sourceTransform == nil then
+    slot.transform = nil
+  else
+    ---@cast sourceTransform number[]
+    translateMatrixInto(slotMatrix16(slot, "transform"), sourceTransform, offset.x, offset.y, offset.z)
+  end
+  local sourceBase = source.billboardBase
+  if sourceBase == nil then
+    slot.billboardBase = nil
+    slot.billboardCenter = nil
+    slot.billboardScale = nil
+  else
+    ---@cast sourceBase number[]
+    local base = slotMatrix16(slot, "billboardBase")
+    translateMatrixInto(base, sourceBase, offset.x, offset.y, offset.z)
+    BillboardTransform.componentsInto(slotVector3(slot, "billboardCenter"), slotVector3(slot, "billboardScale"), base)
+  end
+end
+
+-- Construct one retained translated slot for a newly admitted source.
+---@param source table<string, unknown> live source draw record
+---@param cellKey string owning cell key
+---@param offset { x: number, y: number, z: number } cached aggregate translation
+---@return table<string, unknown> slot coverage-owned translated record
+local function constructTranslatedSlot(source, cellKey, offset)
+  local slot = {}
+  updateTranslatedSlot(slot, source, cellKey, offset)
+  return slot
+end
+
+-- Collect the live dynamic source records of one presentation in draw
+-- order. This mirrors the staged builder's lane selection (parts, then the
+-- named animated lanes, then the lone presentation shape) without
+-- translating, so selection can never diverge from the staged builder.
+---@param presentation table<string, unknown>? resident cell presentation
+---@param out table[] reusable collection, cleared by the caller
+---@return table[] collected the same out array holding live source records
+local function collectDynamicSourcesInto(presentation, out)
+  if presentation == nil then
+    return out
   end
   local parts = presentation.parts
   if type(parts) == "table" then
     for _, part in ipairs(parts) do
-      out[#out + 1] = translatedPart(part, cell, origin)
+      out[#out + 1] = part
     end
-    return
+    return out
   end
   local count = #out
   local draws = presentation.animatedBuildingDraws
   if type(draws) == "table" then
     for _, part in ipairs(draws) do
-      out[#out + 1] = translatedPart(part, cell, origin)
+      out[#out + 1] = part
     end
   end
   draws = presentation.draws
   if type(draws) == "table" then
     for _, part in ipairs(draws) do
-      out[#out + 1] = translatedPart(part, cell, origin)
+      out[#out + 1] = part
     end
   end
   if #out == count and presentation.cellKey then
-    out[#out + 1] = translatedPart(presentation, cell, origin)
+    out[#out + 1] = presentation
+  end
+  return out
+end
+
+-- Observe the scene revision pair of one presentation: the resident scene
+-- contract's integers, or nil when the source carries no revision facts.
+---@param presentation table<string, unknown>? resident cell presentation
+---@return integer? renderRevision observed content revision
+---@return integer? membershipRevision observed membership revision
+local function sceneRevisionPair(presentation)
+  if type(presentation) ~= "table" then
+    return nil, nil
+  end
+  local renderRevision = presentation.renderRevision
+  local membershipRevision = presentation.membershipRevision
+  if type(renderRevision) == "number" and type(membershipRevision) == "number" then
+    return renderRevision, membershipRevision
+  end
+  return nil, nil
+end
+
+-- Whether one translated slot admits a conservative rigid world-space
+-- bound: a valid model-space box under an affine translation, with no
+-- billboard, straddle, or projective content. Anything else stays in a
+-- nil-bound run, always visible, never culled.
+---@param slot table<string, unknown> translated slot
+---@return boolean boundable
+local function boundableSlot(slot)
+  if slot.billboardBase ~= nil or slot.straddle ~= nil then
+    return false
+  end
+  local model = slot.sortBounds
+  if type(model) ~= "table" then
+    return false
+  end
+  if
+    not finiteNumber(model.minX)
+    or not finiteNumber(model.maxX)
+    or not finiteNumber(model.minY)
+    or not finiteNumber(model.maxY)
+    or not finiteNumber(model.minZ)
+    or not finiteNumber(model.maxZ)
+  then
+    return false
+  end
+  local transform = slot.transform
+  if type(transform) ~= "table" or #transform ~= 16 then
+    return false
+  end
+  return transform[4] == 0 and transform[8] == 0 and transform[12] == 0 and transform[16] == 1
+end
+
+-- Reset one bounds record to the empty envelope before enclosing geometry.
+---@param bounds { minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number }
+local function resetBounds(bounds)
+  bounds.minX, bounds.maxX = math.huge, -math.huge
+  bounds.minY, bounds.maxY = math.huge, -math.huge
+  bounds.minZ, bounds.maxZ = math.huge, -math.huge
+end
+
+-- Enclose one translated slot's geometry into the given bounds record. The
+-- caller proves boundability; all eight model-space corners travel through
+-- the actual world projection with no clipping at cell borders.
+---@param bounds { minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number }
+---@param slot table<string, unknown> translated slot
+local function encloseSlotBounds(bounds, slot)
+  local model = assert(slot.sortBounds, "a bounded slot needs model-space bounds")
+  local transform = assert(slot.transform, "a bounded slot needs its world transform")
+  ---@cast model { minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number }
+  ---@cast transform number[]
+  local corners = {
+    { model.minX, model.minY, model.minZ },
+    { model.minX, model.minY, model.maxZ },
+    { model.minX, model.maxY, model.minZ },
+    { model.minX, model.maxY, model.maxZ },
+    { model.maxX, model.minY, model.minZ },
+    { model.maxX, model.minY, model.maxZ },
+    { model.maxX, model.maxY, model.minZ },
+    { model.maxX, model.maxY, model.maxZ },
+  }
+  for _, corner in ipairs(corners) do
+    local wx, wy, wz = Matrix4.transformPoint(transform, corner[1], corner[2], corner[3])
+    bounds.minX = math.min(bounds.minX, wx)
+    bounds.maxX = math.max(bounds.maxX, wx)
+    bounds.minY = math.min(bounds.minY, wy)
+    bounds.maxY = math.max(bounds.maxY, wy)
+    bounds.minZ = math.min(bounds.minZ, wz)
+    bounds.maxZ = math.max(bounds.maxZ, wz)
+  end
+end
+
+-- Split one lane's retained slots into contiguous bounded/unbounded runs,
+-- preserving order. Static and dynamic lanes never merge; empty lanes own
+-- no group. Fresh groups start at the first revision of both counters.
+---@param slots table[] retained translated slots in draw order
+---@return FieldCoverage.DrawGroup[] groups ordered lane groups
+local function buildLaneGroups(slots)
+  local groups = {}
+  local runStart = nil
+  local uncertain = nil
+  local function flushBounded(runEnd)
+    local start = assert(runStart, "a bounded run needs its start")
+    local items = {}
+    for index = start, runEnd do
+      items[#items + 1] = slots[index]
+    end
+    local bounds = { minX = 0, maxX = 0, minY = 0, maxY = 0, minZ = 0, maxZ = 0 }
+    resetBounds(bounds)
+    for _, item in ipairs(items) do
+      encloseSlotBounds(bounds, item)
+    end
+    groups[#groups + 1] = { items = items, bounds = bounds, renderRevision = 1, membershipRevision = 1 }
+    runStart = nil
+  end
+  for index, slot in ipairs(slots) do
+    if boundableSlot(slot) then
+      if uncertain ~= nil then
+        groups[#groups + 1] = { items = uncertain, bounds = nil, renderRevision = 1, membershipRevision = 1 }
+        uncertain = nil
+      end
+      if runStart == nil then
+        runStart = index
+      end
+    else
+      if runStart ~= nil then
+        flushBounded(index - 1)
+      end
+      if uncertain == nil then
+        uncertain = {}
+      end
+      uncertain[#uncertain + 1] = slot
+    end
+  end
+  if runStart ~= nil then
+    flushBounded(#slots)
+  end
+  if uncertain ~= nil then
+    groups[#groups + 1] = { items = uncertain, bounds = nil, renderRevision = 1, membershipRevision = 1 }
+  end
+  return groups
+end
+
+-- Recompute one group's bounds in place from its current slots without
+-- restructuring runs: members that stay boundable keep enclosing their
+-- geometry, anything uncertain keeps nil bounds. The caller advances the
+-- group content revision.
+---@param group FieldCoverage.DrawGroup
+local function refreshGroupBounds(group)
+  if #group.items == 0 then
+    group.bounds = nil
+    return
+  end
+  for _, item in ipairs(group.items) do
+    if not boundableSlot(item) then
+      group.bounds = nil
+      return
+    end
+  end
+  local bounds = group.bounds
+  if bounds == nil then
+    bounds = { minX = 0, maxX = 0, minY = 0, maxY = 0, minZ = 0, maxZ = 0 }
+    group.bounds = bounds
+  end
+  resetBounds(bounds)
+  for _, item in ipairs(group.items) do
+    encloseSlotBounds(bounds, item)
+  end
+end
+
+-- Rebuild exactly one cell record's dynamic runs after a membership change,
+-- keeping its static runs untouched. Fresh dynamic runs start at the first
+-- revision; a shared scene content change still invalidates static content.
+---@param record FieldCoverage.CellRecord
+---@param bumpStatic boolean whether shared scene content changed as well
+local function rebuildCellDynamicGroups(record, bumpStatic)
+  local groups = record.groups
+  for index = #groups, record.staticGroupCount + 1, -1 do
+    groups[index] = nil
+  end
+  for _, group in ipairs(buildLaneGroups(record.dynamicSlots)) do
+    groups[#groups + 1] = group
+  end
+  if bumpStatic then
+    for index = 1, record.staticGroupCount do
+      local group = groups[index]
+      group.renderRevision = group.renderRevision + 1
+    end
+  end
+end
+
+-- Refresh one cell record from its live sources. Static slots are immutable
+-- after admission; only the observed scene revision follows shared
+-- material swaps. Dynamics reconcile by ordered source identity and alpha
+-- class, never by count alone: unchanged content skips every slot, changed
+-- slots update in place, and replaced membership rebuilds exactly this
+-- cell's dynamic runs. Sources without revision facts refresh dirty every
+-- time without ever claiming an unchanged revision.
+---@param record FieldCoverage.CellRecord
+---@param cell table<string, unknown>
+---@param scratch FieldCoverage.RefreshScratch reusable collection
+---@return boolean membershipChanged
+---@return boolean contentChanged
+local function refreshCellRecord(record, cell, scratch)
+  local presentation = cell.presentation
+  local sceneRender, sceneMembership = sceneRevisionPair(presentation)
+  local knownScene = sceneRender ~= nil
+  local sources = scratch.sources
+  local classes = scratch.classes
+  local revs = scratch.revs
+  for index = #sources, 1, -1 do
+    sources[index] = nil
+  end
+  for index = #classes, 1, -1 do
+    classes[index] = nil
+  end
+  for index = #revs, 1, -1 do
+    revs[index] = nil
+  end
+  collectDynamicSourcesInto(presentation, sources)
+  for index, source in ipairs(sources) do
+    classes[index] = source.alphaClass
+    local revision = source.renderRevision
+    if type(revision) == "number" then
+      revs[index] = revision
+    else
+      revs[index] = false
+    end
+  end
+  local membershipChanged = presentation ~= record.scene
+  if not membershipChanged then
+    if #sources ~= #record.dynamicSources then
+      membershipChanged = true
+    else
+      for index, source in ipairs(sources) do
+        if source ~= record.dynamicSources[index] or classes[index] ~= record.dynamicClasses[index] then
+          membershipChanged = true
+          break
+        end
+      end
+    end
+  end
+  local sceneContentChanged = not knownScene
+    or sceneRender ~= record.sceneRender
+    or sceneMembership ~= record.sceneMembership
+  local itemsChanged = false
+  if not membershipChanged then
+    for index, revision in ipairs(revs) do
+      if revision ~= record.dynamicRevs[index] then
+        itemsChanged = true
+        break
+      end
+    end
+  end
+  local contentChanged = membershipChanged or sceneContentChanged or itemsChanged
+  if not contentChanged then
+    return false, false
+  end
+  -- A first observation adopts live state without invalidating anything:
+  -- the fresh groups already start at the first revision.
+  local wasObserved = record.scene ~= nil
+  local offset = record.offset
+  local pool = record.slotPool
+  if membershipChanged then
+    local slots = {}
+    local observedSources = {}
+    local observedClasses = {}
+    local observedRevs = {}
+    for index, source in ipairs(sources) do
+      local slot = pool[source]
+      if slot == nil then
+        slot = constructTranslatedSlot(source, record.key, offset)
+        pool[source] = slot
+      else
+        updateTranslatedSlot(slot, source, record.key, offset)
+      end
+      slots[index] = slot
+      observedSources[index] = source
+      observedClasses[index] = classes[index]
+      observedRevs[index] = revs[index]
+    end
+    record.dynamicSlots = slots
+    record.dynamicSources = observedSources
+    record.dynamicClasses = observedClasses
+    record.dynamicRevs = observedRevs
+    record.scene = presentation
+    record.sceneRender = sceneRender
+    record.sceneMembership = sceneMembership
+    rebuildCellDynamicGroups(record, wasObserved and knownScene and sceneContentChanged)
+    return true, true
+  end
+  local placementChanged = not knownScene
+  if not knownScene then
+    for index, source in ipairs(sources) do
+      updateTranslatedSlot(record.dynamicSlots[index], source, record.key, offset)
+    end
+  else
+    for index, source in ipairs(sources) do
+      if revs[index] ~= record.dynamicRevs[index] then
+        updateTranslatedSlot(record.dynamicSlots[index], source, record.key, offset)
+        record.dynamicRevs[index] = revs[index]
+        placementChanged = true
+      end
+    end
+  end
+  record.scene = presentation
+  record.sceneRender = sceneRender
+  record.sceneMembership = sceneMembership
+  for index, group in ipairs(record.groups) do
+    if index > record.staticGroupCount then
+      group.renderRevision = group.renderRevision + 1
+    elseif knownScene and sceneContentChanged then
+      group.renderRevision = group.renderRevision + 1
+    end
+  end
+  if placementChanged then
+    for index, group in ipairs(record.groups) do
+      if index > record.staticGroupCount then
+        refreshGroupBounds(group)
+      end
+    end
+  end
+  return false, true
+end
+
+-- Flatten one aggregate from its retained cell records: the flat draw list
+-- and the group view share the same slot references in the same order.
+---@param cellPresentation FieldCoverage.CellRecord[]
+---@param worldParts table[]
+---@param renderGroups FieldCoverage.DrawGroup[]
+local function flattenAggregate(cellPresentation, worldParts, renderGroups)
+  local slot = 1
+  for _, record in ipairs(cellPresentation) do
+    for _, group in ipairs(record.groups) do
+      for _, item in ipairs(group.items) do
+        worldParts[slot] = item
+        slot = slot + 1
+      end
+    end
+  end
+  for index = slot, #worldParts do
+    worldParts[index] = nil
+  end
+  local cursor = 1
+  for _, record in ipairs(cellPresentation) do
+    for _, group in ipairs(record.groups) do
+      renderGroups[cursor] = group
+      cursor = cursor + 1
+    end
+  end
+  for index = cursor, #renderGroups do
+    renderGroups[index] = nil
   end
 end
 
@@ -664,29 +1127,51 @@ local function appendCellWorldParts(task, cellKey, maxParts)
   if task.cellStaticParts == nil then
     task.cellStaticParts = presentationDraws(cell.presentation, true)
     task.cellDynamicParts = presentationDraws(cell.presentation, false)
+    local originOfCell = assert(cell.origin)
+    local aggregateOrigin = assert(origin)
+    task.cellOffset = {
+      x = originOfCell.x - aggregateOrigin.x,
+      y = originOfCell.y - aggregateOrigin.y,
+      z = originOfCell.z - aggregateOrigin.z,
+    }
     task.nextPartIndex = 1
   end
   local staticParts = task.cellStaticParts
   local dynamicParts = task.cellDynamicParts
   local worldParts = task.worldParts
+  local offset = assert(task.cellOffset)
   local consumed = 0
   while consumed < maxParts do
     local partIndex = task.nextPartIndex
     if partIndex <= #staticParts then
-      local part = translatedPart(staticParts[partIndex], cell, origin)
+      local part = constructTranslatedSlot(staticParts[partIndex], cell.key, offset)
       staticParts[partIndex] = part
       worldParts[#worldParts + 1] = part
     elseif partIndex <= #staticParts + #dynamicParts then
       local dynamicIndex = partIndex - #staticParts
-      worldParts[#worldParts + 1] = translatedPart(dynamicParts[dynamicIndex], cell, origin)
+      worldParts[#worldParts + 1] = constructTranslatedSlot(dynamicParts[dynamicIndex], cell.key, offset)
     else
+      local staticGroups = buildLaneGroups(staticParts)
       task.cellPresentation[#task.cellPresentation + 1] = {
         staticParts = staticParts,
         dynamicCount = #dynamicParts,
         stagedDynamicCount = #dynamicParts,
+        key = cellKey,
+        offset = offset,
+        scene = nil,
+        sceneRender = nil,
+        sceneMembership = nil,
+        dynamicSlots = {},
+        dynamicSources = {},
+        dynamicClasses = {},
+        dynamicRevs = {},
+        slotPool = {},
+        groups = staticGroups,
+        staticGroupCount = #staticGroups,
       }
       task.cellStaticParts = nil
       task.cellDynamicParts = nil
+      task.cellOffset = nil
       task.nextPartIndex = nil
       return consumed, true
     end
@@ -700,52 +1185,51 @@ end
 -- Presentation and semantic timers are deliberately not advanced here: normal
 -- ticks call this after updateAnimated/updateFixed, while candidate publication
 -- calls it to replace stale staged snapshots at the same boundary.
+-- Refresh every cell record of one aggregate from its live sources, then
+-- re-flatten the flat draw list and the group view only when membership
+-- changed. Presentation and semantic timers are deliberately not advanced
+-- here: normal ticks call this after updateAnimated/updateFixed, while
+-- candidate publication calls it to replace stale staged snapshots at the
+-- same boundary. A failed live refresh propagates without publishing: the
+-- flat views are rewritten only after every record reconciled, and
+-- observations advance only on success, so the next tick heals from stale
+-- observations instead of trusting partially updated claims.
 ---@param cellKeys string[]
 ---@param cells table<string, table<string, unknown>>
----@param origin { x: number, y: number, z: number }
 ---@param worldParts table[]
----@param cellPresentation table[]
----@param dynamicParts table[]
-local function refreshDynamicParts(cellKeys, cells, origin, worldParts, cellPresentation, dynamicParts)
-  for index = #dynamicParts, 1, -1 do
-    dynamicParts[index] = nil
-  end
+---@param cellPresentation FieldCoverage.CellRecord[]
+---@param scratch FieldCoverage.RefreshScratch reusable collection
+---@param renderGroups FieldCoverage.DrawGroup[]
+local function refreshDynamicParts(cellKeys, cells, worldParts, cellPresentation, scratch, renderGroups)
+  local membershipChanged = false
   for index, cellKey in ipairs(cellKeys) do
     local cell = assert(cells[cellKey])
-    local firstDynamic = #dynamicParts + 1
-    appendDynamicParts(cell.presentation, cell, origin, dynamicParts)
-    cellPresentation[index].stagedDynamicCount = #dynamicParts - firstDynamic + 1
+    local record = cellPresentation[index]
+    local cellMembership = refreshCellRecord(record, cell, scratch)
+    membershipChanged = membershipChanged or cellMembership
   end
-  local countChanged = false
-  for _, presentation in ipairs(cellPresentation) do
-    if presentation.stagedDynamicCount ~= presentation.dynamicCount then
-      countChanged = true
-      break
-    end
+  for _, record in ipairs(cellPresentation) do
+    record.stagedDynamicCount = #record.dynamicSlots
+    record.dynamicCount = #record.dynamicSlots
   end
-  local previousLength = #worldParts
-  local slot = 1
-  local dynamicIndex = 1
-  for _, presentation in ipairs(cellPresentation) do
-    for _, part in ipairs(presentation.staticParts) do
-      if countChanged then
-        worldParts[slot] = part
-      end
-      slot = slot + 1
-    end
-    for _ = 1, presentation.stagedDynamicCount do
-      worldParts[slot] = dynamicParts[dynamicIndex]
-      dynamicIndex = dynamicIndex + 1
-      slot = slot + 1
-    end
-    presentation.dynamicCount = presentation.stagedDynamicCount
+  if membershipChanged then
+    flattenAggregate(cellPresentation, worldParts, renderGroups)
   end
-  for index = slot, previousLength do
-    worldParts[index] = nil
-  end
-  for index = #dynamicParts, 1, -1 do
-    dynamicParts[index] = nil
-  end
+end
+
+-- Finalize one assembled aggregate into retained records: publish every
+-- cell's static groups from its translated slots, reconcile every dynamic
+-- lane from the live sources, then flatten both views from the slots.
+---@param cellKeys string[]
+---@param cells table<string, table<string, unknown>>
+---@param worldParts table[]
+---@param cellPresentation FieldCoverage.CellRecord[]
+---@param scratch FieldCoverage.RefreshScratch reusable collection
+---@return FieldCoverage.DrawGroup[] renderGroups ordered flat group view
+local function finalizeAggregate(cellKeys, cells, worldParts, cellPresentation, scratch)
+  local renderGroups = {}
+  refreshDynamicParts(cellKeys, cells, worldParts, cellPresentation, scratch, renderGroups)
+  return renderGroups
 end
 
 ---@param cells table<string, table<string, unknown>>
@@ -759,13 +1243,16 @@ local function sortedCellKeys(cells)
   return keys
 end
 
-local function buildWorldParts(cells, origin)
+local function buildWorldParts(cells, origin, scratch)
   local task = { cells = cells, origin = origin, worldParts = {}, cellPresentation = {} }
   local keys = sortedCellKeys(cells)
   for _, cellKey in ipairs(keys) do
     appendCellWorldParts(task, cellKey, math.huge)
   end
-  return keys, task.worldParts, task.cellPresentation
+  return keys,
+    task.worldParts,
+    task.cellPresentation,
+    finalizeAggregate(keys, cells, task.worldParts, task.cellPresentation, scratch)
 end
 
 local function descriptorsAtAnchor(self, anchorX, anchorZ)
@@ -805,11 +1292,51 @@ local function blankCoverage(options, index)
     _cellKeys = {},
     _worldParts = {},
     _cellPresentation = {},
-    _dynamicPartScratch = {},
+    _renderGroups = {},
+    _refreshScratch = { sources = {}, classes = {}, revs = {} },
     _prefetchDescriptors = {},
     released = false,
   }, FieldCoverage)
 end
+
+-- One committed flat spatial group: a contiguous ordered slice of the flat
+-- draw list with a conservative world-space envelope. Groups are
+-- cell-local, static runs before dynamic runs, following the sorted cell
+-- order of the flat list. Revisions are owner-relative and carry the
+-- resident scene contract's meaning: the content revision advances on any
+-- potentially pixel-affecting change of the run, the membership revision
+-- on any ordered membership or alpha-class change of the run.
+---@class FieldCoverage.DrawGroup
+---@field items table[] contiguous ordered slice of the flat draw list, owned by this group
+---@field bounds { minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number }|nil conservative world-space envelope, nil when not safely bounded
+---@field renderRevision integer owner-relative content revision
+---@field membershipRevision integer owner-relative membership revision
+
+---@class FieldCoverage.RefreshScratch
+---@field sources table[] reusable per-cell source collection
+---@field classes table[] reusable per-cell alpha-class snapshot
+---@field revs (number|false)[] reusable per-cell observed source revisions (number or false)
+
+-- One cell's retained aggregation: translated static slots built once per
+-- aggregate, translated dynamic slots reconciled from live sources, and
+-- the cell-local groups partitioning them. Observations pair every
+-- revision with the scene identity that published it.
+---@class FieldCoverage.CellRecord
+---@field staticParts table[] retained translated static slots, source order
+---@field dynamicCount integer published dynamic slot count
+---@field stagedDynamicCount integer scratch dynamic count during refresh
+---@field key string owning cell key
+---@field offset { x: number, y: number, z: number } cached aggregate translation for this cell
+---@field scene table<string, unknown>? observed presentation identity
+---@field sceneRender integer? observed scene content revision
+---@field sceneMembership integer? observed scene membership revision
+---@field dynamicSlots table[] retained translated dynamic slots, source order
+---@field dynamicSources table<string, unknown>[] observed dynamic source identities
+---@field dynamicClasses table[] observed dynamic alpha classes
+---@field dynamicRevs (number|false)[] observed dynamic source revisions (number or false)
+---@field slotPool table<table<string, unknown>, table<string, unknown>> source identity to retained slot, including hidden sources
+---@field groups FieldCoverage.DrawGroup[] cell-local groups, static runs then dynamic runs
+---@field staticGroupCount integer leading static runs within groups
 
 ---@class FieldCoverage.InitialTask
 ---@field _coverage FieldCoverage blank owner populated atomically on publication
@@ -928,6 +1455,13 @@ end
 ---@return table<string, unknown>
 local function finishAggregateStage(self, stage)
   advanceAggregateStage(stage, math.huge, self._clock)
+  local renderGroups = finalizeAggregate(
+    stage.keys,
+    stage.cells,
+    stage.worldParts,
+    stage.cellPresentation,
+    { sources = {}, classes = {}, revs = {} }
+  )
   return {
     anchorX = stage.anchorX,
     anchorZ = stage.anchorZ,
@@ -938,6 +1472,7 @@ local function finishAggregateStage(self, stage)
     cellKeys = stage.keys,
     worldParts = stage.worldParts,
     cellPresentation = stage.cellPresentation,
+    renderGroups = renderGroups,
     prefetchDescriptors = stage.prefetchDescriptors,
   }
 end
@@ -988,6 +1523,7 @@ local function publishInitial(task, finished)
   coverage._cellKeys = finished.cellKeys
   coverage._worldParts = finished.worldParts
   coverage._cellPresentation = finished.cellPresentation
+  coverage._renderGroups = finished.renderGroups
   coverage._prefetchDescriptors = finished.prefetchDescriptors
   coverage:queuePrefetch(anchorX, anchorZ)
   task._candidate = {}
@@ -1302,7 +1838,8 @@ function FieldCoverage:recenter(anchorX, anchorZ)
       origin = assert(staged[key(anchorX, anchorZ)].origin),
       terrainDependencyHash = dependencyIdentity(staged, self.matrixMemberId, anchorX, anchorZ),
     }
-    candidate.cellKeys, candidate.worldParts, candidate.cellPresentation = buildWorldParts(staged, candidate.origin)
+    candidate.cellKeys, candidate.worldParts, candidate.cellPresentation, candidate.renderGroups =
+      buildWorldParts(staged, candidate.origin, { sources = {}, classes = {}, revs = {} })
     candidate.prefetchDescriptors = descriptorsAtAnchor(self, anchorX, anchorZ)
   end)
   if not ok then
@@ -1549,10 +2086,10 @@ function FieldCoverage:_commitCandidate(candidate, targetFootprint)
   refreshDynamicParts(
     candidate.cellKeys,
     candidate.cells,
-    candidate.origin,
     candidate.worldParts,
     candidate.cellPresentation,
-    {}
+    { sources = {}, classes = {}, revs = {} },
+    candidate.renderGroups
   )
   local old = {}
   for cellKey, cell in pairs(self.cells) do
@@ -1570,6 +2107,7 @@ function FieldCoverage:_commitCandidate(candidate, targetFootprint)
   self._cellKeys = candidate.cellKeys
   self._worldParts = candidate.worldParts
   self._cellPresentation = candidate.cellPresentation
+  self._renderGroups = candidate.renderGroups
   self._prefetchDescriptors = candidate.prefetchDescriptors
   self._stagedAggregate = nil
   self._aggregateStage = nil
@@ -2111,6 +2649,16 @@ function FieldCoverage:worldParts()
   return self._worldParts
 end
 
+-- The committed spatial group view: an ordered live array of cell-local
+-- static-then-dynamic runs whose concatenation exactly reproduces
+-- worldParts. Borrowed only while the coverage is committed and live;
+-- never mutated or retained across a recenter, and never aliased by a
+-- staged candidate. A nil bound means the run is kept, not empty.
+---@return FieldCoverage.DrawGroup[]
+function FieldCoverage:renderGroups()
+  return self._renderGroups
+end
+
 function FieldCoverage:updateAnimated()
   assert(not self.released, "coverage is released")
   for _, cellKey in ipairs(self._cellKeys) do
@@ -2130,10 +2678,10 @@ function FieldCoverage:updateAnimated()
   refreshDynamicParts(
     self._cellKeys,
     self.cells,
-    self.origin,
     self._worldParts,
     self._cellPresentation,
-    self._dynamicPartScratch
+    self._refreshScratch,
+    self._renderGroups
   )
 end
 
@@ -2327,7 +2875,12 @@ function FieldCoverage:release()
   self._cellKeys = {}
   self._worldParts = {}
   self._cellPresentation = {}
-  self._dynamicPartScratch = {}
+  self._renderGroups = {}
+  for _, scratch in ipairs({ self._refreshScratch.sources, self._refreshScratch.classes, self._refreshScratch.revs }) do
+    for index = #scratch, 1, -1 do
+      scratch[index] = nil
+    end
+  end
   self._prefetchDescriptors = {}
 end
 
