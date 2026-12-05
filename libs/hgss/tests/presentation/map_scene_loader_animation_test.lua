@@ -1854,7 +1854,7 @@ function T.terrain_frame_and_matrix_mutate_in_place_without_rebuilding_draws()
   Assert.isFalse(flower.image == flowerImage0, "the switched image is a different shared image")
   Assert.equal(flower.texMatrix, flowerMatrix0, "an untargeted matrix keeps its table identity")
   Assert.near(water.texMatrix[7], -3, 1e-9, "the SRT sample advanced to frame 3 (0x3000 scroll)")
-  Assert.isFalse(water.texMatrix == waterMatrix0, "a targeted matrix is replaced per tick")
+  Assert.isTrue(water.texMatrix == waterMatrix0, "a targeted matrix mutates in place")
   runtime:release()
 end
 
@@ -2083,6 +2083,53 @@ function T.animated_aggregation_reuses_one_outer_list()
     end
   end
   Assert.isTrue(moved, "the reused list carries the current pose")
+  runtime:release()
+end
+
+-- A settled once-clip holds its exact terminal without further work: extra
+-- ticks publish no new scene revision and keep the same draw records, while
+-- a direct player seek and a stop are observed at the next refresh.
+function T.settled_terminal_ticks_keep_scene_revisions_stable()
+  local desc = doorDescriptor()
+  local cache = sceneWith({
+    {
+      placementIndex = 0,
+      modelKey = "outdoor:26:door",
+      transform = doorTransform(),
+    },
+  }, { [desc.key] = desc }, { { x = 4, z = 14 } })
+  local runtime =
+    loadScene(cache, assert(cache:loadLua(MapAssetCache.mapDir(61) .. "/scene.lua")), { meshBuilder = fakeMeshBuilder })
+  Assert.notNil(runtime.renderRevision, "the admitted scene publishes a content revision")
+  Assert.notNil(runtime.membershipRevision, "the admitted scene publishes a membership revision")
+  local instance = runtime.animatedInstances[1]
+  local handle = instance:play("door.open", { loopMode = "once" })
+  for _ = 1, 8 do
+    runtime:updateAnimated()
+  end
+  Assert.isTrue(handle.player:isComplete(), "the once clip settles at its terminal")
+  local terminalItem = runtime.animatedBuildingDraws[1]
+  local renderAtTerminal = runtime.renderRevision
+  local memberAtTerminal = runtime.membershipRevision
+  runtime:updateAnimated()
+  runtime:updateAnimated()
+  Assert.equal(runtime.renderRevision, renderAtTerminal, "settled terminal ticks publish no new content revision")
+  Assert.equal(
+    runtime.membershipRevision,
+    memberAtTerminal,
+    "settled terminal ticks publish no new membership revision"
+  )
+  Assert.isTrue(runtime.animatedBuildingDraws[1] == terminalItem, "settled terminal ticks keep the same draw records")
+  handle.player.frameFx = 2 * 4096
+  runtime:updateAnimated()
+  Assert.isFalse(runtime.renderRevision == renderAtTerminal, "a direct player seek publishes a new content revision")
+  Assert.isTrue(
+    runtime.membershipRevision == memberAtTerminal,
+    "a direct player seek without membership change keeps the membership revision"
+  )
+  instance:stop(handle)
+  runtime:updateAnimated()
+  Assert.isFalse(runtime.animatedBuildingDraws[1] == nil, "stopping the clip still publishes the bind-pose draw")
   runtime:release()
 end
 

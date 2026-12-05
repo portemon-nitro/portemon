@@ -639,6 +639,65 @@ function T.construction_admits_mesh_backend_records_and_centers()
   Assert.deepEqual(items[1].center, { 1, 0, 1 }, "the admitted center reaches the item")
 end
 
+-- Joint and material evaluation are independent channels: a joint-only
+-- advance moves the pose while the material record keeps its identity and
+-- values, and a material-only advance recolors while the pose holds still.
+-- Each draw record carries a content revision that advances exactly when
+-- that draw's rendered values can change.
+function T.joint_and_material_channels_stay_independent()
+  local clips = { NitroModelFixture.doorOpenClip(), fadeClip(8) }
+  local jointOnly = ModelInstance.new(mixedStaticBillboardDefinition(clips))
+  local renders = { stat = {}, bb = {} }
+  jointOnly:play("DoorOpen")
+  jointOnly:evaluatePose()
+  local items = jointOnly:drawItems(renders)
+  local material = items[1].material
+  Assert.notNil(items[1].renderRevision, "each draw record carries a content revision")
+  local revision = items[1].renderRevision
+  local diffuse = { material.matDiffuse[1], material.matDiffuse[2], material.matDiffuse[3] }
+  local transformBefore = {}
+  for i = 1, 16 do
+    transformBefore[i] = items[1].transform[i]
+  end
+  jointOnly:updateFixed()
+  jointOnly:evaluatePose()
+  local moved = jointOnly:drawItems(renders)
+  Assert.isTrue(moved[1] == items[1], "the joint advance reuses the stable draw slot")
+  Assert.isTrue(moved[1].material == material, "the joint advance reuses the stable material record")
+  Assert.deepEqual(
+    { material.matDiffuse[1], material.matDiffuse[2], material.matDiffuse[3] },
+    diffuse,
+    "a joint-only advance leaves the material colors untouched"
+  )
+  local poseChanged = false
+  for i = 1, 16 do
+    if math.abs(moved[1].transform[i] - transformBefore[i]) > 1e-9 then
+      poseChanged = true
+    end
+  end
+  Assert.isTrue(poseChanged, "the joint advance moves the pose")
+  Assert.isFalse(moved[1].renderRevision == revision, "the moved draw advances its content revision")
+
+  local materialOnly = ModelInstance.new(mixedStaticBillboardDefinition(clips))
+  local renders2 = { stat = {}, bb = {} }
+  materialOnly:play("fade")
+  materialOnly:evaluatePose()
+  local still = materialOnly:drawItems(renders2)
+  local stillRevision = still[1].renderRevision
+  local stillTransform = {}
+  for i = 1, 16 do
+    stillTransform[i] = still[1].transform[i]
+  end
+  materialOnly:updateFixed()
+  materialOnly:evaluatePose()
+  local recolored = materialOnly:drawItems(renders2)
+  for i = 1, 16 do
+    Assert.near(recolored[1].transform[i], stillTransform[i], 1e-9, "a material-only advance holds the pose")
+  end
+  Assert.isTrue(recolored[1].material.colorsAnimated, "the color clip drives the shared material")
+  Assert.isFalse(recolored[1].renderRevision == stillRevision, "the recolored draw advances its content revision")
+end
+
 -- Animated draws keep reference normals over successive frames: the static
 -- draw tracks its composed transform while the billboard draw keeps the
 -- identity normal, and hidden-geometry policy is unchanged.

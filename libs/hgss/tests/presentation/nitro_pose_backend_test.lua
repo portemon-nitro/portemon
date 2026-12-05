@@ -1201,4 +1201,103 @@ function T.uncompiled_later_joint_attachment_still_raises()
   Assert.equal(err.code, "POSE_NITRO_JOINT_CLIP_NOT_COMPILED")
 end
 
+-- Repeated integral phases reuse the retained evaluation instead of
+-- replaying the backend: an unchanged pose performs no backend work, a
+-- revisited frame restores the exact evaluator output (matching the
+-- detached snapshot path), live pose storage stays per-instance, and
+-- exceeding the sample bound changes no values.
+function T.repeated_integral_phases_restore_the_exact_evaluator_output()
+  local def = singleMeshDefinition()
+  local a = newInstance(def)
+  local shifted = {
+    1,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+    5,
+    0,
+    2,
+    1,
+  }
+  local b = ModelInstance.new(def, { transform = shifted })
+  a:play("trans")
+  b:play("trans")
+  local calls = 0
+  local realEvaluateInto = NitroPoseBackend.evaluateInto
+  NitroPoseBackend.evaluateInto = function(instance, scratch)
+    calls = calls + 1
+    return realEvaluateInto(instance, scratch)
+  end
+  local ok, failure = pcall(function()
+    a:updateFixed() -- frame 1
+    a:evaluatePose()
+    local frame1 = snapshotNumbers(a.poseState.drawMatrices["draw0.seg0"].position)
+    a:updateFixed() -- frame 2
+    a:evaluatePose()
+    Assert.equal(calls, 2, "each changed frame evaluates once")
+    a:evaluatePose() -- no advance: the retained evaluation covers it
+    Assert.equal(calls, 2, "an unchanged pose performs no backend work")
+    -- Revisit frame 1 through a direct seek: the restored pose matches
+    -- the detached evaluator output exactly.
+    a.animationState:attachments("joint")[1].player.frameFx = 1 * 0x1000
+    a:evaluatePose()
+    local revived = snapshotNumbers(a.poseState.drawMatrices["draw0.seg0"].position)
+    Assert.deepEqual(revived, frame1, "the revisited frame restores its exact pose")
+    local expected = NitroPoseBackend.evaluate(a)
+    Assert.deepEqual(
+      revived,
+      snapshotNumbers(expected.drawMatrices["draw0.seg0"].position),
+      "the retained pose matches the detached snapshot path"
+    )
+    -- Live pose storage stays per-instance: mutating one instance never
+    -- leaks into the other's retained state, and a changed input restores
+    -- the retained pose over the mutated live storage.
+    a.poseState.drawMatrices["draw0.seg0"].position[13] = 12345
+    b:updateFixed()
+    b:evaluatePose()
+    Assert.equal(b.poseState.drawMatrices["draw0.seg0"].position[13], 10 / 16)
+    a:updateFixed() -- frame 2: a changed input re-evaluates live
+    a:evaluatePose()
+    Assert.isFalse(
+      a.poseState.drawMatrices["draw0.seg0"].position[13] == 12345,
+      "a changed input re-evaluates over mutated live storage"
+    )
+    a.animationState:attachments("joint")[1].player.frameFx = 1 * 0x1000
+    a:evaluatePose()
+    Assert.deepEqual(
+      snapshotNumbers(a.poseState.drawMatrices["draw0.seg0"].position),
+      revived,
+      "revisiting restores the retained pose over mutated live storage"
+    )
+    -- Placement stays independent across the shared definition.
+    local bItems = b:drawItems({ ["draw0.seg0"] = {} })
+    Assert.equal(bItems[1].transform[13], 10 / 16 + 5, "the second instance keeps its own placement")
+    -- Exceed the sample bound with distinct direct seeks, then revisit:
+    -- eviction changes no values.
+    for frame = 9, 30 do
+      a.animationState:attachments("joint")[1].player.frameFx = frame * 0x1000
+      a:evaluatePose()
+    end
+    a.animationState:attachments("joint")[1].player.frameFx = 1 * 0x1000
+    a:evaluatePose()
+    Assert.deepEqual(
+      snapshotNumbers(a.poseState.drawMatrices["draw0.seg0"].position),
+      frame1,
+      "values stay exact after eviction"
+    )
+  end)
+  NitroPoseBackend.evaluateInto = realEvaluateInto
+  if not ok then
+    error(failure, 0)
+  end
+end
+
 return { tests = T }

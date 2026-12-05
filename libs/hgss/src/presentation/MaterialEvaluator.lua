@@ -256,108 +256,139 @@ local function currentTexture(material, patternAttachment, patternTrack)
 end
 
 -- Evaluate every material of `definition` under the material attachments
--- into `materialState` (per material index). `materialState` entries are
--- replaced wholesale; the caller's table is updated in place so the
--- instance keeps its identity.
+-- into `materialState` (per material index). Entries and their color/UV
+-- arrays are updated in place; a material whose entry already reflects the
+-- current inputs is left untouched. `dirty` optionally restricts the
+-- refresh to a set of material indices (`{[index] = true}`); nil refreshes
+-- every material, which is a valid full refresh of all inputs.
 ---@param definition MaterialEvaluator.Definition
 ---@param attachments MaterialEvaluator.Attachment[]
 ---@param materialState table<integer, table<string, unknown>>
+---@param dirty table<integer, boolean>? set of material indices to refresh
 ---@return table<integer, table<string, unknown>>
-function MaterialEvaluator.evaluate(definition, attachments, materialState)
+function MaterialEvaluator.evaluate(definition, attachments, materialState, dirty)
   assert(type(definition) == "table" and definition.materials ~= nil, "MaterialEvaluator requires a model definition")
   assert(
     type(attachments) == "table" and type(materialState) == "table",
     "MaterialEvaluator requires the attachment list and the material state"
   )
 
+  local pattern = attachmentOfKind(attachments, AnimationClip.KINDS.PATTERN)
+  local texsrt = attachmentOfKind(attachments, AnimationClip.KINDS.TEXSRT)
+  local color = attachmentOfKind(attachments, AnimationClip.KINDS.COLOR)
+
   for materialIndex = 0, #definition.materials - 1 do
-    local pattern = attachmentOfKind(attachments, AnimationClip.KINDS.PATTERN)
-    local texsrt = attachmentOfKind(attachments, AnimationClip.KINDS.TEXSRT)
-    local color = attachmentOfKind(attachments, AnimationClip.KINDS.COLOR)
+    if dirty ~= nil and not dirty[materialIndex] then
+      -- This material's inputs are unchanged: its retained state stays.
+    else
+      local baseState = baseMaterialState(definition, materialIndex)
+      local material = baseState.record
 
-    local baseState = baseMaterialState(definition, materialIndex)
-    local material = baseState.record
+      local patternTrack = pattern and trackForMaterial(pattern, materialIndex)
+      local tex = currentTexture(material, pattern, patternTrack)
 
-    local patternTrack = pattern and trackForMaterial(pattern, materialIndex)
-    local tex = currentTexture(material, pattern, patternTrack)
-
-    -- NSBMA: the playing color attachment overrides the sampled channels;
-    -- channels it does not animate keep the base material colors. A playing
-    -- clip drives the whole register set (compiled clips always carry all
-    -- four color channels), so `colorAnimated` marks the material for the
-    -- renderer: its colors replace the field profile at the register.
-    local colors = baseState.colors
-    local colorAnimated = false
-    if color then
-      local track = trackForMaterial(color, materialIndex)
-      if track then
-        local clip = color.clip
-        ---@cast clip CompiledNsbmaClip
-        local sampled = CompiledNsbmaSampler.sample(clip, track.targetIndex, color.player.frameFx)
-        colorAnimated = true
-        for _, name in ipairs({ "diffuse", "ambient", "specular", "emission" }) do
-          local value = sampled[name]
-          if value ~= nil then
-            local rgb = rgb555To8(value)
-            local target = colors[name]
-            target.r, target.g, target.b = rgb.r, rgb.g, rgb.b
+      -- NSBMA: the playing color attachment overrides the sampled channels;
+      -- channels it does not animate keep the base material colors. A playing
+      -- clip drives the whole register set (compiled clips always carry all
+      -- four color channels), so `colorAnimated` marks the material for the
+      -- renderer: its colors replace the field profile at the register.
+      -- The evaluated colors always start from the base reconstruction, never
+      -- from previously animated values; the retained entry tables are reused.
+      local entry = materialState[materialIndex]
+      if entry == nil then
+        entry = {}
+        materialState[materialIndex] = entry
+      end
+      local colors = entry.colors
+      if colors == nil then
+        colors = {
+          diffuse = {},
+          ambient = {},
+          specular = {},
+          emission = {},
+        }
+        entry.colors = colors
+      end
+      local baseColors = baseState.colors
+      for _, name in ipairs({ "diffuse", "ambient", "specular", "emission" }) do
+        local source = baseColors[name]
+        local target = colors[name]
+        target.r, target.g, target.b = source.r, source.g, source.b
+      end
+      local colorAnimated = false
+      if color then
+        local track = trackForMaterial(color, materialIndex)
+        if track then
+          local clip = color.clip
+          ---@cast clip CompiledNsbmaClip
+          local sampled = CompiledNsbmaSampler.sample(clip, track.targetIndex, color.player.frameFx)
+          colorAnimated = true
+          for _, name in ipairs({ "diffuse", "ambient", "specular", "emission" }) do
+            local value = sampled[name]
+            if value ~= nil then
+              local rgb = rgb555To8(value)
+              local target = colors[name]
+              target.r, target.g, target.b = rgb.r, rgb.g, rgb.b
+            end
+          end
+          if sampled.alpha ~= nil then
+            baseState.polygonAlpha = sampled.alpha
           end
         end
-        if sampled.alpha ~= nil then
-          baseState.polygonAlpha = sampled.alpha
+      end
+
+      -- NSBTA: the playing texture-SRT attachment drives the matrix for its
+      -- target materials; others keep the static SRT (a nil sample). The
+      -- matrix is built against the current texture dimensions.
+      local srt
+      if texsrt then
+        local track = trackForMaterial(texsrt, materialIndex)
+        if track then
+          srt = CompiledNsbtaSampler.sample(texsrt.clip, track.targetIndex, texsrt.player.frameFx)
         end
       end
-    end
-
-    -- NSBTA: the playing texture-SRT attachment drives the matrix for its
-    -- target materials; others keep the static SRT (a nil sample). The
-    -- matrix is built against the current texture dimensions.
-    local srt
-    if texsrt then
-      local track = trackForMaterial(texsrt, materialIndex)
-      if track then
-        srt = CompiledNsbtaSampler.sample(texsrt.clip, track.targetIndex, texsrt.player.frameFx)
+      local texMatrix = TextureSrtEvaluator.matrix(material, srt, tex.width, tex.height)
+      local retainedMatrix = entry.texMatrix
+      if retainedMatrix == nil then
+        entry.texMatrix = texMatrix
+      else
+        for i = 1, 9 do
+          retainedMatrix[i] = texMatrix[i]
+        end
       end
-    end
-    local texMatrix = TextureSrtEvaluator.matrix(material, srt, tex.width, tex.height)
 
-    local curW = tex.width
-    local curH = tex.height
-    if material.texWidth == 0 or material.texHeight == 0 or curW == 0 or curH == 0 then
-      -- Untextured materials carry no texture matrix; their class follows
-      -- the model contract's alphaMode unless the record carries texture
-      -- metadata (then the classifier rules apply with the material's own
-      -- format, not a fabricated zero).
-      local alphaClass
-      if material.textureFormat ~= nil then
-        alphaClass = AlphaClassifier.classify(
-          baseState.polygonAlpha,
-          material.polygonMode,
-          material.textureFormat,
-          material.alphaUsage
-        )
+      local curW = tex.width
+      local curH = tex.height
+      if material.texWidth == 0 or material.texHeight == 0 or curW == 0 or curH == 0 then
+        -- Untextured materials carry no texture matrix; their class follows
+        -- the model contract's alphaMode unless the record carries texture
+        -- metadata (then the classifier rules apply with the material's own
+        -- format, not a fabricated zero). Optional fields reset explicitly so
+        -- a previously textured state leaves no stale values behind.
+        local alphaClass
+        if material.textureFormat ~= nil then
+          alphaClass = AlphaClassifier.classify(
+            baseState.polygonAlpha,
+            material.polygonMode,
+            material.textureFormat,
+            material.alphaUsage
+          )
+        end
+        entry.texture = nil
+        entry.texWidth = nil
+        entry.texHeight = nil
+        entry.colorAnimated = colorAnimated
+        entry.polygonAlpha = baseState.polygonAlpha
+        entry.alphaClass = alphaClass
+      else
+        entry.texture = tex.texture
+        entry.texWidth = curW
+        entry.texHeight = curH
+        entry.colorAnimated = colorAnimated
+        entry.polygonAlpha = baseState.polygonAlpha
+        entry.alphaClass =
+          AlphaClassifier.classify(baseState.polygonAlpha, material.polygonMode, tex.format, tex.alphaUsage)
       end
-      materialState[materialIndex] = {
-        texture = nil,
-        texWidth = nil,
-        texHeight = nil,
-        colors = colors,
-        colorAnimated = colorAnimated,
-        polygonAlpha = baseState.polygonAlpha,
-        texMatrix = texMatrix,
-        alphaClass = alphaClass,
-      }
-    else
-      materialState[materialIndex] = {
-        texture = tex.texture,
-        texWidth = curW,
-        texHeight = curH,
-        colors = colors,
-        colorAnimated = colorAnimated,
-        polygonAlpha = baseState.polygonAlpha,
-        texMatrix = texMatrix,
-        alphaClass = AlphaClassifier.classify(baseState.polygonAlpha, material.polygonMode, tex.format, tex.alphaUsage),
-      }
     end
   end
   return materialState

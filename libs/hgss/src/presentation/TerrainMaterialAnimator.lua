@@ -35,11 +35,22 @@ local AnimationPlayer = require("libs.hgss.src.presentation.AnimationPlayer")
 local CompiledNsbtaSampler = require("libs.nds.src.nitro.g3d.CompiledNsbtaSampler")
 local TextureSrtEvaluator = require("libs.hgss.src.presentation.TextureSrtEvaluator")
 
+-- Bounded animator-local SRT sample storage: one matrix per recurring
+-- (record, target, integral frame) sample, FIFO-capped with the shared
+-- scalar budget. Samples hold CPU numbers only; runtime records are never
+-- aliased into them.
+local SAMPLE_ENTRY_LIMIT = 16
+local SAMPLE_SCALAR_LIMIT = 16384
+local SAMPLE_CELLS = 9
+
 ---@class TerrainMaterialAnimator
 ---@field groups { steps: table<string, unknown>, scheduleIndex: integer, ticksInScheduleEntry: integer, members: table[] }[]
 ---@field srtBindings { record: table<string, unknown>, runtime: table<string, unknown>, targetIndex: integer }[]
 ---@field clip table<string, unknown>|false
 ---@field player table<string, unknown>|nil
+---@field _samples table<integer, table<string, unknown>> -- retained SRT sample records, FIFO-capped
+---@field _sampleScalars integer -- live scalar count held by the retained samples
+---@field _lastSrtFrame integer|nil -- player frame the runtime matrices were last refreshed for
 local TerrainMaterialAnimator = {}
 TerrainMaterialAnimator.__index = TerrainMaterialAnimator
 
@@ -122,7 +133,111 @@ function TerrainMaterialAnimator.new(bindings, clip, resolveImage, checkpoint)
     srtBindings = srtBindings,
     clip = clip,
     player = player,
+    _samples = {},
+    _sampleScalars = 0,
+    _lastSrtFrame = player and player.frameFx or nil,
   }, TerrainMaterialAnimator)
+end
+
+---@param a number[]
+---@param b number[]
+---@return boolean
+local function matrix9Equal(a, b)
+  for i = 1, 9 do
+    if a[i] ~= b[i] then
+      return false
+    end
+  end
+  return true
+end
+
+-- The retained sample matrix for a (record, target, frame) sample, or nil.
+---@param self TerrainMaterialAnimator
+---@param record table<string, unknown>
+---@param targetIndex integer
+---@param frameFx integer
+---@return number[]?
+local function findSrtSample(self, record, targetIndex, frameFx)
+  for _, entry in ipairs(self._samples) do
+    if entry.record == record and entry.targetIndex == targetIndex and entry.frameFx == frameFx then
+      return entry.matrix
+    end
+  end
+  return nil
+end
+
+-- Remember one sampled matrix under the FIFO budget.
+---@param self TerrainMaterialAnimator
+---@param record table<string, unknown>
+---@param targetIndex integer
+---@param frameFx integer
+---@param matrix number[]
+local function rememberSrtSample(self, record, targetIndex, frameFx, matrix)
+  while #self._samples >= SAMPLE_ENTRY_LIMIT or self._sampleScalars + SAMPLE_CELLS > SAMPLE_SCALAR_LIMIT do
+    table.remove(self._samples, 1)
+    self._sampleScalars = self._sampleScalars - SAMPLE_CELLS
+  end
+  self._samples[#self._samples + 1] = {
+    record = record,
+    targetIndex = targetIndex,
+    frameFx = frameFx,
+    matrix = {
+      matrix[1],
+      matrix[2],
+      matrix[3],
+      matrix[4],
+      matrix[5],
+      matrix[6],
+      matrix[7],
+      matrix[8],
+      matrix[9],
+    },
+  }
+  self._sampleScalars = self._sampleScalars + SAMPLE_CELLS
+end
+
+-- Refresh every targeted runtime matrix for the current player frame.
+-- A changed SRT publishes a fresh matrix table (baseline publication
+-- identity); an unchanged SRT keeps its table. Eligible samples are reused.
+-- Returns whether any rendered value changed.
+---@param self TerrainMaterialAnimator
+---@return boolean
+local function refreshSrt(self)
+  if self.player == nil then
+    return false
+  end
+  local frameFx = self.player.frameFx
+  if frameFx == self._lastSrtFrame then
+    return false
+  end
+  local clip = assert(self.clip)
+  local changed = false
+  for _, binding in ipairs(self.srtBindings) do
+    local cached = findSrtSample(self, binding.record, binding.targetIndex, frameFx)
+    local matrix = cached
+    if matrix == nil then
+      local sampled = CompiledNsbtaSampler.sample(clip, binding.targetIndex, frameFx)
+      ---@cast sampled SampledTexSrtState
+      matrix = TextureSrtEvaluator.matrix(binding.record, sampled)
+      rememberSrtSample(self, binding.record, binding.targetIndex, frameFx, matrix)
+    end
+    if not matrix9Equal(binding.runtime.texMatrix, matrix) then
+      binding.runtime.texMatrix = {
+        matrix[1],
+        matrix[2],
+        matrix[3],
+        matrix[4],
+        matrix[5],
+        matrix[6],
+        matrix[7],
+        matrix[8],
+        matrix[9],
+      }
+      changed = true
+    end
+  end
+  self._lastSrtFrame = frameFx
+  return changed
 end
 
 -- Bind one preloaded swap entry to its member material: the handle's
@@ -147,8 +262,11 @@ end
 -- an intuitive implementation: the base image shows for the first entry's
 -- full duration, and only a crossing swaps to the first alternate. Sampling
 -- assignment happens only inside the crossing branch. No acquisition,
--- filesystem access, or record mutation here.
+-- filesystem access, or record mutation here. Returns whether any rendered
+-- value (swap image or UV matrix) changed.
+---@return boolean
 function TerrainMaterialAnimator:updateFixed()
+  local changed = false
   for _, group in ipairs(self.groups) do
     local entry = group.steps[group.scheduleIndex]
     if entry.durationTicks > group.ticksInScheduleEntry then
@@ -157,21 +275,26 @@ function TerrainMaterialAnimator:updateFixed()
       group.ticksInScheduleEntry = 1
       group.scheduleIndex = group.scheduleIndex % #group.steps + 1
       for _, member in ipairs(group.members) do
-        bindSwapImage(member.runtime, member.images[group.scheduleIndex])
+        local handle = assert(member.images[group.scheduleIndex], "terrain swap step borrowed no sampling handle")
+        if
+          member.runtime.image ~= handle.image
+          or member.runtime.palette ~= handle.palette
+          or member.runtime.indexed ~= handle.indexed
+        then
+          bindSwapImage(member.runtime, handle)
+          changed = true
+        end
       end
     end
   end
 
   if self.player then
     self.player:updateFixed()
-    local frameFx = self.player.frameFx
-    local clip = assert(self.clip)
-    for _, binding in ipairs(self.srtBindings) do
-      local sampled = CompiledNsbtaSampler.sample(clip, binding.targetIndex, frameFx)
-      ---@cast sampled SampledTexSrtState
-      binding.runtime.texMatrix = TextureSrtEvaluator.matrix(binding.record, sampled)
+    if refreshSrt(self) then
+      changed = true
     end
   end
+  return changed
 end
 
 -- Seek playback to the shared field clock without replaying historical ticks.
@@ -182,6 +305,7 @@ function TerrainMaterialAnimator:seekFixedTick(fieldTick)
     type(fieldTick) == "number" and fieldTick >= 0 and fieldTick % 1 == 0,
     "field tick must be a non-negative integer"
   )
+  local changed = false
   for _, group in ipairs(self.groups) do
     local cycle = 0
     for _, step in ipairs(group.steps) do
@@ -200,19 +324,26 @@ function TerrainMaterialAnimator:seekFixedTick(fieldTick)
     end
     group.ticksInScheduleEntry = remaining
     for _, member in ipairs(group.members) do
-      bindSwapImage(member.runtime, member.images[group.scheduleIndex])
+      local handle = assert(member.images[group.scheduleIndex], "terrain swap step borrowed no sampling handle")
+      if
+        member.runtime.image ~= handle.image
+        or member.runtime.palette ~= handle.palette
+        or member.runtime.indexed ~= handle.indexed
+      then
+        bindSwapImage(member.runtime, handle)
+        changed = true
+      end
     end
   end
   if self.player then
     local clip = self.clip
     assert(type(clip) == "table", "terrain animation clip required")
     self.player.frameFx = (fieldTick * AnimationPlayer.FRAME_UNIT) % (clip.frameCount * AnimationPlayer.FRAME_UNIT)
-    for _, binding in ipairs(self.srtBindings) do
-      local sampled = CompiledNsbtaSampler.sample(clip, binding.targetIndex, self.player.frameFx)
-      ---@cast sampled SampledTexSrtState
-      binding.runtime.texMatrix = TextureSrtEvaluator.matrix(binding.record, sampled)
+    if refreshSrt(self) then
+      changed = true
     end
   end
+  return changed
 end
 
 return TerrainMaterialAnimator

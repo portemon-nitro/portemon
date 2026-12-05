@@ -669,9 +669,25 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
   local runtime = {}
 
   runtime.animatedBuildingDraws = {}
+  -- Resident scene draw revisions: renderRevision advances on any
+  -- potentially pixel-affecting mutation of the resident lanes (animated
+  -- draws, terrain materials, runtime prop replacement); membershipRevision
+  -- advances on any ordered draw membership or alpha-class change. A
+  -- membership change always advances both. Both start at 1 on completed
+  -- admission; consumers pair them with the scene identity and borrow the
+  -- published lists only while the scene is live.
+  runtime.renderRevision = 0
+  runtime.membershipRevision = 0
   -- Per-refresh scratch holding each instance's evaluated draw list until
   -- publication. Reused across ticks; cleared after every refresh.
   local pendingDraws = {}
+  -- Per-instance prior observations for revision comparison: [index] holds
+  -- the last published per-draw { item, class, rev } sequence. Compared
+  -- without allocation on steady ticks; rebuilt only when the ordered
+  -- membership changes. observationsValid is cleared by a failed refresh so
+  -- a failed in-place update can never be hit by a later comparison.
+  local observations = {}
+  local observationsValid = true
 
   -- The per-instance refresh pass shared by the tick update and the initial
   -- build: it re-evaluates each pose from the current attachment frames. The
@@ -681,34 +697,98 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
   --
   -- The aggregation reuses one outer array: ticks overwrite its entries
   -- with the instances' current live draw records and truncate the surplus,
-  -- so the list keeps its identity. Evaluation runs to completion before
-  -- publication, so a resolver failure raises without publishing a
-  -- partially-updated list: the scene keeps its last good aggregation.
-  local function refreshAnimatedItems(constructionCheckpoint)
-    for index, instance in ipairs(animatedInstances) do
-      instance:evaluatePose()
-      pendingDraws[index] = instance:drawItems(instance.renderMeshesById)
-      for _, item in ipairs(pendingDraws[index]) do
-        item.modelKey = animatedModelKeys[index]
+  -- so the list keeps its identity -- but only when the ordered membership
+  -- changed; steady ticks keep the published array untouched because its
+  -- live references already carry the current values. Evaluation runs to
+  -- completion before publication, so a resolver failure raises without
+  -- publishing a partially-updated list: the scene keeps its last good
+  -- aggregation, and the failed refresh invalidates pending observations.
+  local function refreshAnimatedItems(constructionCheckpoint, terrainChanged)
+    local function evaluateInstances()
+      for index, instance in ipairs(animatedInstances) do
+        instance:evaluatePose()
+        pendingDraws[index] = instance:drawItems(instance.renderMeshesById)
+        local modelKey = animatedModelKeys[index]
+        for _, item in ipairs(pendingDraws[index]) do
+          if item.modelKey ~= modelKey then
+            item.modelKey = modelKey
+          end
+        end
+        if constructionCheckpoint ~= nil then
+          constructionCheckpoint()
+        end
       end
-      if constructionCheckpoint ~= nil then
-        constructionCheckpoint()
+      for index = #animatedInstances + 1, #pendingDraws do
+        pendingDraws[index] = nil
       end
     end
-    for index = #animatedInstances + 1, #pendingDraws do
-      pendingDraws[index] = nil
+    local ok, err = pcall(evaluateInstances)
+    if not ok then
+      observationsValid = false
+      for index = 1, #pendingDraws do
+        pendingDraws[index] = nil
+      end
+      error(err, 0)
     end
-    local items = runtime.animatedBuildingDraws
-    local count = 0
-    for _, drawn in ipairs(pendingDraws) do
-      for _, item in ipairs(drawn) do
-        count = count + 1
-        items[count] = item
+    local membershipChanged = false
+    local contentChanged = terrainChanged == true or not observationsValid
+    for index, drawn in ipairs(pendingDraws) do
+      local prior = observations[index]
+      if prior == nil or #prior ~= #drawn then
+        membershipChanged = true
+        break
+      end
+      for i, item in ipairs(drawn) do
+        local remembered = prior[i]
+        if remembered.item ~= item or remembered.class ~= item.alphaClass then
+          membershipChanged = true
+          break
+        end
+        if remembered.rev ~= item.renderRevision then
+          contentChanged = true
+        end
+      end
+      if membershipChanged then
+        break
       end
     end
-    for i = count + 1, #items do
-      items[i] = nil
+    if membershipChanged then
+      local items = runtime.animatedBuildingDraws
+      local count = 0
+      for index, drawn in ipairs(pendingDraws) do
+        local prior = {}
+        observations[index] = prior
+        for i, item in ipairs(drawn) do
+          prior[i] = { item = item, class = item.alphaClass, rev = item.renderRevision }
+          count = count + 1
+          items[count] = item
+        end
+        for i = #drawn + 1, #prior do
+          prior[i] = nil
+        end
+      end
+      for index = #pendingDraws + 1, #observations do
+        observations[index] = nil
+      end
+      for i = count + 1, #items do
+        items[i] = nil
+      end
+      runtime.membershipRevision = runtime.membershipRevision + 1
+      runtime.renderRevision = runtime.renderRevision + 1
+    elseif contentChanged then
+      for index, drawn in ipairs(pendingDraws) do
+        local prior = observations[index]
+        if prior ~= nil then
+          for i, item in ipairs(drawn) do
+            if prior[i] ~= nil then
+              prior[i].rev = item.renderRevision
+            end
+          end
+        end
+      end
+      runtime.renderRevision = runtime.renderRevision + 1
     end
+    observationsValid = true
     for index = 1, #pendingDraws do
       pendingDraws[index] = nil
     end
@@ -718,16 +798,16 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
   -- authoritative animation-clock entry point of the scene. The terrain
   -- animator takes its one tick first (texture-swap step images and the
   -- area SRT sample), mutating the shared runtime material tables in place;
-  -- the refresh is unconditional -- every tick rebuilds all animated items,
-  -- so control ops never need to mark anything dirty. Terrain draws are
-  -- never rebuilt: they reference the same material tables, so the swapped
-  -- image and matrix show up on the next render.
+  -- shared terrain material changes advance the scene content revision even
+  -- when no draw list changed. Terrain draws are never rebuilt: they
+  -- reference the same material tables, so the swapped image and matrix
+  -- show up on the next render.
   local function updateAnimated()
-    terrainAnimator:updateFixed()
+    local terrainChanged = terrainAnimator:updateFixed()
     for _, instance in ipairs(animatedInstances) do
       instance:updateFixed()
     end
-    refreshAnimatedItems()
+    refreshAnimatedItems(nil, terrainChanged)
   end
 
   -- Switch the time-of-day band of every banded prop:
@@ -811,10 +891,25 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
     runtime.runtimePropDraws = draws
   end
 
+  -- One 16-number placement transform compared by value.
+  ---@param a number[]
+  ---@param b number[]
+  ---@return boolean
+  local function transformsEqual(a, b)
+    for i = 1, 16 do
+      if a[i] ~= b[i] then
+        return false
+      end
+    end
+    return true
+  end
+
   -- Runtime-owned static props replace one semantic owner lane atomically:
   -- all new GPU-backed draw records are assembled before the old lane is
   -- published. The descriptor and model resources remain owned by the scene
-  -- pool, while the immutable authored building list is never rebuilt.
+  -- pool, while the immutable authored building list is never rebuilt. An
+  -- actually unchanged lane keeps its published records and publishes no
+  -- new revision; an ordered change advances both scene revisions.
   function runtime:replaceRuntimeStaticProps(ownerKey, placements)
     assert(type(ownerKey) == "string" and #ownerKey > 0, "runtime prop owner key is required")
     assert(type(placements) == "table", "runtime prop placements are required")
@@ -835,13 +930,41 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
         nextDraws[#nextDraws + 1] = drawItem(batch, desc.materials, placement.transform, false)
       end
     end
+    local current = runtimePropDrawsByOwner[ownerKey]
+    local unchanged = current ~= nil and #current == #nextDraws
+    if unchanged then
+      for i, draw in ipairs(nextDraws) do
+        local old = current[i]
+        if
+          old.mesh ~= draw.mesh
+          or old.material ~= draw.material
+          or old.alphaClass ~= draw.alphaClass
+          or not transformsEqual(old.transform, draw.transform)
+        then
+          unchanged = false
+          break
+        end
+      end
+    end
+    if unchanged then
+      return
+    end
     runtimePropDrawsByOwner[ownerKey] = nextDraws
     refreshRuntimePropDraws()
+    runtime.membershipRevision = runtime.membershipRevision + 1
+    runtime.renderRevision = runtime.renderRevision + 1
   end
   -- Build the frame-0 animated items inside the load build: the scene
   -- is renderable immediately after load, and the animation clocks never
-  -- advanced (the first tick's updateAnimated starts them).
+  -- advanced (the first tick's updateAnimated starts them). Frame zero is
+  -- the first completed admission, so both revisions start at 1 here.
   refreshAnimatedItems(checkpoint)
+  if runtime.renderRevision == 0 then
+    runtime.renderRevision = 1
+  end
+  if runtime.membershipRevision == 0 then
+    runtime.membershipRevision = 1
+  end
   runtime.lighting = scene.lighting
   -- The compiled area's real HGSS edge-color table, forwarded as
   -- opaque scene state -- the concrete GX renderer decodes and sends it, with no ROM

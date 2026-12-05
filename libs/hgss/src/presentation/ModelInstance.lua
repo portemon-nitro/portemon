@@ -78,6 +78,13 @@ local BillboardTransform = require("libs.hgss.src.presentation.BillboardTransfor
 ---@field _center number[]
 ---@field _scale number[]
 ---@field verified boolean true once the slot's assembled draw mapping passed its first-draw check
+---@field _poseV integer? content revision of the pose the slot last assembled
+---@field _xformV integer? content revision of the instance transform the slot last assembled
+---@field _matV integer? content revision of the slot's material the slot last assembled
+---@field _meshHandle unknown|nil render mesh handle the slot last assembled
+---@field _meshState table<string, unknown>|nil backend mesh record the slot last assembled
+---@field _meshCenter number[]|nil model-space center the slot last assembled
+---@field _meshBounds { minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number }|nil cached model-space bounds the slot last assembled
 
 ---@class ModelInstance
 ---@field definition table<string, unknown>
@@ -94,6 +101,21 @@ local BillboardTransform = require("libs.hgss.src.presentation.BillboardTransfor
 ---@field _materials table<integer, ModelInstance.EffectiveMaterial> -- one stable material record per material index
 ---@field _instanceBuffer Matrix4.Buffer -- reusable instance-transform matrix storage
 ---@field _poseBuffer Matrix4.Buffer -- reusable pose-matrix matrix storage
+---@field _jointSig table<string, unknown> -- remembered joint input tuple ({ n: integer, [i]: { attachment, frameFx } })
+---@field _jointScratch table<integer, unknown> -- caller-owned joint attachment scratch, reused across evaluations
+---@field _programSig table<string, unknown> -- remembered program routing fingerprint ({ n: integer, [i]: { field: value } })
+---@field _poseVersion integer -- content revision of the retained pose, advanced per successful evaluation
+---@field _materialSig table<integer, table<string, unknown>> -- remembered per-material input tuple by material index
+---@field _materialProbe table<string, unknown> -- caller-owned per-material input scratch
+---@field _materialVersion table<integer, integer> -- content revision per material index, advanced per successful refresh
+---@field _effectiveVersion table<integer, integer> -- last baked revision per material index
+---@field _materialScratch table<integer, unknown> -- caller-owned material attachment scratch, reused across evaluations
+---@field _dirtySet table<integer, boolean> -- materials whose inputs changed in the current evaluation
+---@field _dirtyList integer[] -- retained scratch list parallel to the dirty set
+---@field _needSet table<integer, boolean> -- materials awaiting re-evaluation in the current evaluation
+---@field _resolved table<integer, table<string, unknown>> -- remembered image binding per material index
+---@field _transformSnapshot number[] -- last observed placement transform, compared as 16 scalars
+---@field _transformVersion integer -- content revision of the placement transform
 ---@field play fun(self: ModelInstance, nameOrSemantic: string, opts: table<string, unknown>?): table<string, unknown>
 ---@field stop fun(self: ModelInstance, nameOrHandle: string|table<string, unknown>): integer
 local ModelInstance = {}
@@ -125,6 +147,405 @@ local ALPHA_CLASS = {
   mask = AlphaClassifier.CUTOUT,
   blend = AlphaClassifier.TRANSLUCENT,
 }
+
+-- Bounded definition-local sample storage shared by the pose and material
+-- channels of every instance of one immutable definition. Weak keys: the
+-- store disappears with the definition. Values never reference instances,
+-- GPU handles, resolvers, or definition tables, so release is natural and
+-- no reference cycle can pin rendering resources. One FIFO budget covers
+-- both sample kinds: 16 entries and 16,384 numeric scalars total; a single
+-- over-budget sample is evaluated live and never stored.
+local SAMPLE_ENTRY_LIMIT = 16
+local SAMPLE_SCALAR_LIMIT = 16384
+
+local definitionSamples = setmetatable({}, { __mode = "k" })
+
+---@param definition table<string, unknown>
+---@return table<string, unknown>
+local function sampleStore(definition)
+  local store = definitionSamples[definition]
+  if not store then
+    store = { entries = {}, scalars = 0 }
+    definitionSamples[definition] = store
+  end
+  return store
+end
+
+---@param store table<string, unknown>
+---@param cells integer
+local function evictFor(store, cells)
+  while #store.entries >= SAMPLE_ENTRY_LIMIT or store.scalars + cells > SAMPLE_SCALAR_LIMIT do
+    local evicted = table.remove(store.entries, 1)
+    store.scalars = store.scalars - evicted.cells
+  end
+end
+
+---@param store table<string, unknown>
+---@param entry table<string, unknown>
+local function rememberSample(store, entry)
+  if entry.cells > SAMPLE_SCALAR_LIMIT then
+    return
+  end
+  evictFor(store, entry.cells)
+  store.entries[#store.entries + 1] = entry
+  store.scalars = store.scalars + entry.cells
+end
+
+-- The exact joint input tuple: ordered live-attachment identity plus each
+-- player's current frame. Attachment identity carries clip and binding;
+-- player identity alone is insufficient because players mutate in place,
+-- and completion alone is insufficient because the terminal frame differs
+-- from a wrapped zero.
+---@param remembered table<string, unknown> committed tuple ({ n, [i] = { attachment, frameFx } })
+---@param attachments table<integer, unknown>
+---@return boolean
+local function jointInputsEqual(remembered, attachments)
+  if remembered.n ~= #attachments then
+    return false
+  end
+  for i, attachment in ipairs(attachments) do
+    local slot = remembered[i]
+    if slot.attachment ~= attachment or slot.frameFx ~= attachment.player.frameFx then
+      return false
+    end
+  end
+  return true
+end
+
+---@param remembered table<string, unknown>
+---@param attachments table<integer, unknown>
+local function commitJointInputs(remembered, attachments)
+  remembered.n = #attachments
+  for i, attachment in ipairs(attachments) do
+    local slot = remembered[i]
+    if not slot then
+      slot = {}
+      remembered[i] = slot
+    end
+    slot.attachment = attachment
+    slot.frameFx = attachment.player.frameFx
+  end
+  for i = #attachments + 1, #remembered do
+    remembered[i] = nil
+  end
+end
+
+-- A pose sample is eligible only for the bind state or a single joint
+-- attachment at an integral source frame (the terminal included): no
+-- combinatorial joint mixtures are ever stored. Fractional seeks and
+-- multi-attachment combinations evaluate live every time.
+---@param attachments table<integer, unknown>
+---@return boolean
+local function poseCacheEligible(attachments)
+  if #attachments == 0 then
+    return true
+  end
+  if #attachments > 1 then
+    return false
+  end
+  return attachments[1].player.frameFx % AnimationPlayer.FRAME_UNIT == 0
+end
+
+---@param store table<string, unknown>
+---@param attachments table<integer, unknown>
+---@return PoseState?
+local function findPoseSample(store, attachments)
+  for _, entry in ipairs(store.entries) do
+    if entry.kind == "pose" and #entry.attachments == #attachments then
+      local match = true
+      for i, attachment in ipairs(attachments) do
+        local key = entry.attachments[i]
+        if key.attachment ~= attachment or key.frameFx ~= attachment.player.frameFx then
+          match = false
+          break
+        end
+      end
+      if match then
+        return entry.pose
+      end
+    end
+  end
+  return nil
+end
+
+---@param attachments table<integer, unknown>
+---@return table<integer, table<string, unknown>>
+local function copyJointKey(attachments)
+  local key = {}
+  for i, attachment in ipairs(attachments) do
+    key[i] = { attachment = attachment, frameFx = attachment.player.frameFx }
+  end
+  return key
+end
+
+---@param pose PoseState
+---@return integer
+local function countPoseScalars(pose)
+  local n = 0
+  for _, _ in pairs(pose.nodeMatrices) do
+    n = n + 16
+  end
+  for _, _ in pairs(pose.matrixSlots) do
+    n = n + 16
+  end
+  for _, record in pairs(pose.drawMatrices) do
+    n = n + 32
+    if record.baseTransform then
+      n = n + 16
+    end
+    if record.straddle then
+      n = n + 16 * record.straddle.count
+    end
+  end
+  return n
+end
+
+-- The exact program routing surface the pose replay consumes per command.
+-- Commands are compiler-produced and immutable; only the NODE visibility
+-- flag is ever mutated behind the instance (existing hide/show coverage
+-- flips it directly), but every routing field is compared so a changed
+-- program can never hit a stale pose.
+local PROGRAM_COMMAND_FIELDS = {
+  "opcode",
+  "nodeIndex",
+  "parentIndex",
+  "visible",
+  "matrixSlot",
+  "materialIndex",
+  "shapeIndex",
+  "option",
+  "optionBits",
+  "flags",
+}
+
+---@param remembered table<string, unknown> committed fingerprints ({ n, [i] = { field = value } })
+---@param commands table<integer, table<string, unknown>>?
+---@return boolean
+local function programInputsEqual(remembered, commands)
+  local count = commands and #commands or 0
+  if remembered.n ~= count then
+    return false
+  end
+  if commands then
+    for i, command in ipairs(commands) do
+      local slot = remembered[i]
+      for _, field in ipairs(PROGRAM_COMMAND_FIELDS) do
+        if slot[field] ~= command[field] then
+          return false
+        end
+      end
+    end
+  end
+  return true
+end
+
+---@param remembered table<string, unknown>
+---@param commands table<integer, table<string, unknown>>?
+local function commitProgramInputs(remembered, commands)
+  local count = commands and #commands or 0
+  remembered.n = count
+  if commands then
+    for i, command in ipairs(commands) do
+      local slot = remembered[i]
+      if not slot then
+        slot = {}
+        remembered[i] = slot
+      end
+      for _, field in ipairs(PROGRAM_COMMAND_FIELDS) do
+        slot[field] = command[field]
+      end
+    end
+  end
+  for i = count + 1, #remembered do
+    remembered[i] = nil
+  end
+end
+
+-- The per-material input tuple: the immutable base record plus, per
+-- material kind, the bound attachment identity, track, and current frame.
+-- Kinds without a bound track leave their triple nil.
+---@param probe table<string, unknown> caller-owned scratch record
+---@param definition table<string, unknown>
+---@param materialIndex integer
+---@param attachments table<integer, unknown>
+local function probeMaterialSig(probe, definition, materialIndex, attachments)
+  probe.base = definition.materials[materialIndex + 1]
+  probe.patA, probe.patF, probe.patT = nil, nil, nil
+  probe.srtA, probe.srtF, probe.srtT = nil, nil, nil
+  probe.colA, probe.colF, probe.colT = nil, nil, nil
+  for _, attachment in ipairs(attachments) do
+    local trackIndex = attachment.binding.trackByMaterial[materialIndex]
+    if trackIndex ~= nil then
+      local kind = attachment.clip.kind
+      local frameFx = attachment.player.frameFx
+      if kind == AnimationClip.KINDS.PATTERN then
+        probe.patA, probe.patF, probe.patT = attachment, frameFx, trackIndex
+      elseif kind == AnimationClip.KINDS.TEXSRT then
+        probe.srtA, probe.srtF, probe.srtT = attachment, frameFx, trackIndex
+      elseif kind == AnimationClip.KINDS.COLOR then
+        probe.colA, probe.colF, probe.colT = attachment, frameFx, trackIndex
+      end
+    end
+  end
+end
+
+---@param committed table<string, unknown>?
+---@param probe table<string, unknown>
+---@return boolean
+local function materialSigEqual(committed, probe)
+  return committed ~= nil
+    and committed.base == probe.base
+    and committed.patA == probe.patA
+    and committed.patF == probe.patF
+    and committed.patT == probe.patT
+    and committed.srtA == probe.srtA
+    and committed.srtF == probe.srtF
+    and committed.srtT == probe.srtT
+    and committed.colA == probe.colA
+    and committed.colF == probe.colF
+    and committed.colT == probe.colT
+end
+
+---@param committed table<string, unknown> caller-owned record
+---@param probe table<string, unknown>
+local function commitMaterialSig(committed, probe)
+  committed.base = probe.base
+  committed.patA, committed.patF, committed.patT = probe.patA, probe.patF, probe.patT
+  committed.srtA, committed.srtF, committed.srtT = probe.srtA, probe.srtF, probe.srtT
+  committed.colA, committed.colF, committed.colT = probe.colA, probe.colF, probe.colT
+end
+
+-- A material sample is eligible only for the base state or a single bound
+-- channel at an integral frame; multi-channel combinations evaluate live.
+---@param probe table<string, unknown>
+---@return boolean
+local function materialSampleEligible(probe)
+  local count = 0
+  for _, frameFx in ipairs({ probe.patF, probe.srtF, probe.colF }) do
+    if frameFx ~= nil then
+      if frameFx % AnimationPlayer.FRAME_UNIT ~= 0 then
+        return false
+      end
+      count = count + 1
+    end
+  end
+  return count <= 1
+end
+
+---@param store table<string, unknown>
+---@param materialIndex integer
+---@param probe table<string, unknown>
+---@return table<string, unknown>?
+local function findMaterialSample(store, materialIndex, probe)
+  for _, entry in ipairs(store.entries) do
+    if entry.kind == "material" and entry.materialIndex == materialIndex then
+      local key = entry.key
+      if
+        key.base == probe.base
+        and key.patA == probe.patA
+        and key.patF == probe.patF
+        and key.patT == probe.patT
+        and key.srtA == probe.srtA
+        and key.srtF == probe.srtF
+        and key.srtT == probe.srtT
+        and key.colA == probe.colA
+        and key.colF == probe.colF
+        and key.colT == probe.colT
+      then
+        return entry.state
+      end
+    end
+  end
+  return nil
+end
+
+---@param probe table<string, unknown>
+---@return table<string, unknown>
+local function copyMaterialKey(probe)
+  return {
+    base = probe.base,
+    patA = probe.patA,
+    patF = probe.patF,
+    patT = probe.patT,
+    srtA = probe.srtA,
+    srtF = probe.srtF,
+    srtT = probe.srtT,
+    colA = probe.colA,
+    colF = probe.colF,
+    colT = probe.colT,
+  }
+end
+
+---@param color table<string, integer>?
+---@return table<string, integer>
+local function copyColor(color)
+  if color then
+    return { r = color.r, g = color.g, b = color.b }
+  end
+  return {}
+end
+
+-- Copy sampled CPU material values into the instance-owned entry, reusing
+-- its color and matrix arrays. GPU handles never ride samples; the texture
+-- key resolves through the instance resolver on refresh.
+---@param entry table<string, unknown> instance-owned material state
+---@param sample table<string, unknown> immutable sample state
+local function copyMaterialStateInto(entry, sample)
+  entry.texture = sample.texture
+  entry.texWidth = sample.texWidth
+  entry.texHeight = sample.texHeight
+  local colors = entry.colors
+  if colors == nil then
+    colors = { diffuse = {}, ambient = {}, specular = {}, emission = {} }
+    entry.colors = colors
+  end
+  for _, name in ipairs({ "diffuse", "ambient", "specular", "emission" }) do
+    local source = sample.colors[name]
+    local target = colors[name]
+    target.r, target.g, target.b = source.r, source.g, source.b
+  end
+  entry.colorAnimated = sample.colorAnimated
+  entry.polygonAlpha = sample.polygonAlpha
+  local matrix = entry.texMatrix
+  if matrix == nil then
+    entry.texMatrix = {
+      sample.texMatrix[1],
+      sample.texMatrix[2],
+      sample.texMatrix[3],
+      sample.texMatrix[4],
+      sample.texMatrix[5],
+      sample.texMatrix[6],
+      sample.texMatrix[7],
+      sample.texMatrix[8],
+      sample.texMatrix[9],
+    }
+  else
+    for i = 1, 9 do
+      matrix[i] = sample.texMatrix[i]
+    end
+  end
+  entry.alphaClass = sample.alphaClass
+end
+
+---@param entry table<string, unknown> instance-owned material state
+---@return table<string, unknown> immutable sample state
+local function snapshotMaterialState(entry)
+  local colors = {}
+  for _, name in ipairs({ "diffuse", "ambient", "specular", "emission" }) do
+    colors[name] = copyColor(entry.colors[name])
+  end
+  local matrix = entry.texMatrix or { 1, 0, 0, 0, 1, 0, 0, 0, 1 }
+  return {
+    texture = entry.texture,
+    texWidth = entry.texWidth,
+    texHeight = entry.texHeight,
+    colors = colors,
+    colorAnimated = entry.colorAnimated,
+    polygonAlpha = entry.polygonAlpha,
+    texMatrix = { matrix[1], matrix[2], matrix[3], matrix[4], matrix[5], matrix[6], matrix[7], matrix[8], matrix[9] },
+    alphaClass = entry.alphaClass,
+  }
+end
 
 local function identityMatrix()
   return Matrix4.identity()
@@ -215,6 +636,9 @@ local function newDrawSlot()
     alphaClass = "opaque",
     polygonAlpha = 1.0,
     center = nil,
+    -- The per-draw content revision: 0 before the first assembly, advanced
+    -- exactly when this draw's rendered values can change.
+    renderRevision = 0,
   }
   return {
     item = item,
@@ -222,6 +646,13 @@ local function newDrawSlot()
     _center = { 0, 0, 0 },
     _scale = { 1, 1, 1 },
     verified = false,
+    _poseV = nil,
+    _matV = nil,
+    _xformV = nil,
+    _meshHandle = nil,
+    _meshState = nil,
+    _meshCenter = nil,
+    _meshBounds = nil,
   }
 end
 
@@ -298,6 +729,21 @@ function ModelInstance.new(definition, opts)
     materials[materialIndex - 1] = newEffectiveMaterial()
   end
 
+  -- Channel dependency tracking: remembered joint inputs, program routing
+  -- fingerprints, per-material input tuples, and content versions. Versions
+  -- advance only at successful evaluation boundaries; scratch buffers are
+  -- caller-owned and reused so steady-state checks allocate nothing.
+  local materialVersions = {}
+  local effectiveVersions = {}
+  local materialSig = {}
+  for materialIndex = 0, #definition.materials - 1 do
+    materialVersions[materialIndex] = 0
+    materialSig[materialIndex] = {}
+  end
+  local transformSnapshot = {}
+  for i = 1, 16 do
+    transformSnapshot[i] = transform[i]
+  end
   return setmetatable({
     definition = definition,
     transform = transform,
@@ -311,6 +757,21 @@ function ModelInstance.new(definition, opts)
     _materials = materials,
     _instanceBuffer = Matrix4.newBuffer(),
     _poseBuffer = Matrix4.newBuffer(),
+    _jointSig = { n = 0 },
+    _jointScratch = {},
+    _programSig = { n = 0 },
+    _poseVersion = 0,
+    _materialSig = materialSig,
+    _materialProbe = {},
+    _materialVersion = materialVersions,
+    _effectiveVersion = effectiveVersions,
+    _materialScratch = {},
+    _dirtySet = {},
+    _dirtyList = {},
+    _needSet = {},
+    _resolved = {},
+    _transformSnapshot = transformSnapshot,
+    _transformVersion = 0,
   }, ModelInstance)
 end
 
@@ -324,12 +785,57 @@ end
 -- Returns the live PoseState: repeated evaluations mutate the same pose
 -- containers. Raises a structured error when the backend cannot evaluate
 -- (no silent fallback).
+--
+-- Joint and program inputs are compared exactly at this boundary: an
+-- unchanged tuple returns the retained pose without backend work. Eligible
+-- phases (the bind state or one joint clip at an integral frame) restore a
+-- bounded immutable definition sample; anything else evaluates live and
+-- retains only the current result. The remembered key is invalidated before
+-- evaluation and committed only on success, so a failed refresh can never
+-- be hit by a later call.
 ---@return PoseState
 function ModelInstance:evaluatePose()
   if not self._poseScratch then
     self._poseScratch = NitroPoseBackend.newScratch(self.definition)
   end
-  self.poseState = NitroPoseBackend.evaluateInto(self, self._poseScratch)
+  local attachments = self.animationState:attachmentsInto(AnimationClip.CATEGORIES.joint, self._jointScratch)
+  local program = self.definition.backend and self.definition.backend.program
+  local commands = program and program.commands or nil
+  if
+    self.poseState ~= nil
+    and jointInputsEqual(self._jointSig, attachments)
+    and programInputsEqual(self._programSig, commands)
+  then
+    return self.poseState
+  end
+  local eligible = poseCacheEligible(attachments)
+  local store
+  if eligible then
+    store = sampleStore(self.definition)
+    local snapshot = findPoseSample(store, attachments)
+    if snapshot ~= nil and programInputsEqual(self._programSig, commands) then
+      self.poseState = NitroPoseBackend.restoreInto(self._poseScratch, snapshot)
+      commitJointInputs(self._jointSig, attachments)
+      commitProgramInputs(self._programSig, commands)
+      self._poseVersion = self._poseVersion + 1
+      return self.poseState
+    end
+  end
+  self._jointSig.n = -1
+  local pose = NitroPoseBackend.evaluateInto(self, self._poseScratch)
+  self.poseState = pose
+  commitJointInputs(self._jointSig, attachments)
+  commitProgramInputs(self._programSig, commands)
+  self._poseVersion = self._poseVersion + 1
+  if eligible then
+    local snapshot = NitroPoseBackend.snapshot(pose)
+    rememberSample(store or sampleStore(self.definition), {
+      kind = "pose",
+      attachments = copyJointKey(attachments),
+      pose = snapshot,
+      cells = countPoseScalars(snapshot),
+    })
+  end
   return self.poseState
 end
 
@@ -394,61 +900,220 @@ function ModelInstance:stop(nameOrHandle)
   return removed
 end
 
+-- Refresh one material index against the current attachments without
+-- advancing any clock: on a sample hit the retained CPU values are copied
+-- in, otherwise exactly that index is re-evaluated. The remembered tuple is
+-- committed only on success.
+---@param materialIndex integer
+function ModelInstance:refreshMaterialIndex(materialIndex)
+  local attachments = self.animationState:attachmentsInto(AnimationClip.CATEGORIES.material, self._materialScratch)
+  local probe = self._materialProbe
+  probeMaterialSig(probe, self.definition, materialIndex, attachments)
+  if materialSigEqual(self._materialSig[materialIndex], probe) then
+    return
+  end
+  if materialSampleEligible(probe) then
+    local sample = findMaterialSample(sampleStore(self.definition), materialIndex, probe)
+    if sample ~= nil then
+      local entry = self.materialState[materialIndex]
+      if entry == nil then
+        -- Fresh entries start in the full state shape; the sample copy below overwrites every field.
+        entry = {
+          texture = nil,
+          texWidth = nil,
+          texHeight = nil,
+          colors = {
+            diffuse = { r = 0, g = 0, b = 0 },
+            ambient = { r = 0, g = 0, b = 0 },
+            specular = { r = 0, g = 0, b = 0 },
+            emission = { r = 0, g = 0, b = 0 },
+          },
+          colorAnimated = false,
+          polygonAlpha = 0,
+          texMatrix = { 1, 0, 0, 0, 1, 0, 0, 0, 1 },
+          alphaClass = nil,
+        }
+        self.materialState[materialIndex] = entry
+      end
+      copyMaterialStateInto(entry, sample)
+      local committed = self._materialSig[materialIndex]
+      if committed == nil then
+        committed = {}
+        self._materialSig[materialIndex] = committed
+      end
+      commitMaterialSig(committed, probe)
+      self._materialVersion[materialIndex] = self._materialVersion[materialIndex] + 1
+      return
+    end
+  end
+  local single = self._needSet
+  for key in pairs(single) do
+    single[key] = nil
+  end
+  single[materialIndex] = true
+  local definition = self.definition
+  ---@cast definition MaterialEvaluator.Definition
+  MaterialEvaluator.evaluate(definition, attachments, self.materialState, single)
+  local committed = self._materialSig[materialIndex]
+  if committed == nil then
+    committed = {}
+    self._materialSig[materialIndex] = committed
+  end
+  commitMaterialSig(committed, probe)
+  self._materialVersion[materialIndex] = self._materialVersion[materialIndex] + 1
+  if materialSampleEligible(probe) then
+    local state = snapshotMaterialState(self.materialState[materialIndex])
+    rememberSample(sampleStore(self.definition), {
+      kind = "material",
+      materialIndex = materialIndex,
+      key = copyMaterialKey(probe),
+      state = state,
+      cells = 22,
+    })
+  end
+end
+
 -- Recompute the effective material state from the material attachments.
 -- Runs inside drawItems; call it directly to inspect the state without
 -- drawing. With no attachments the evaluator still runs: the static SRT
 -- matrix and the base texture's alpha classification are part of the
--- effective state.
+-- effective state. Only materials whose inputs changed are re-evaluated;
+-- unchanged materials keep their retained state untouched.
 function ModelInstance:evaluateMaterials()
-  local definition = self.definition
-  ---@cast definition MaterialEvaluator.Definition
-  MaterialEvaluator.evaluate(
-    definition,
-    self.animationState:attachments(AnimationClip.CATEGORIES.material),
-    self.materialState
-  )
+  local attachments = self.animationState:attachmentsInto(AnimationClip.CATEGORIES.material, self._materialScratch)
+  local dirtySet = self._dirtySet
+  for key in pairs(dirtySet) do
+    dirtySet[key] = nil
+  end
+  local needSet = self._needSet
+  for key in pairs(needSet) do
+    needSet[key] = nil
+  end
+  local probe = self._materialProbe
+  local store = nil
+  for materialIndex = 0, #self.definition.materials - 1 do
+    probeMaterialSig(probe, self.definition, materialIndex, attachments)
+    if not materialSigEqual(self._materialSig[materialIndex], probe) then
+      dirtySet[materialIndex] = true
+      local hit = false
+      if materialSampleEligible(probe) then
+        store = store or sampleStore(self.definition)
+        local sample = findMaterialSample(store, materialIndex, probe)
+        if sample ~= nil then
+          local entry = self.materialState[materialIndex]
+          if entry == nil then
+            -- Fresh entries start in the full state shape; the sample copy below overwrites every field.
+            entry = {
+              texture = nil,
+              texWidth = nil,
+              texHeight = nil,
+              colors = {
+                diffuse = { r = 0, g = 0, b = 0 },
+                ambient = { r = 0, g = 0, b = 0 },
+                specular = { r = 0, g = 0, b = 0 },
+                emission = { r = 0, g = 0, b = 0 },
+              },
+              colorAnimated = false,
+              polygonAlpha = 0,
+              texMatrix = { 1, 0, 0, 0, 1, 0, 0, 0, 1 },
+              alphaClass = nil,
+            }
+            self.materialState[materialIndex] = entry
+          end
+          copyMaterialStateInto(entry, sample)
+          hit = true
+        end
+      end
+      if hit then
+        local committed = self._materialSig[materialIndex]
+        if committed == nil then
+          committed = {}
+          self._materialSig[materialIndex] = committed
+        end
+        commitMaterialSig(committed, probe)
+        self._materialVersion[materialIndex] = self._materialVersion[materialIndex] + 1
+        dirtySet[materialIndex] = nil
+      else
+        needSet[materialIndex] = true
+      end
+    end
+  end
+  if next(needSet) ~= nil then
+    local definition = self.definition
+    ---@cast definition MaterialEvaluator.Definition
+    MaterialEvaluator.evaluate(definition, attachments, self.materialState, needSet)
+    store = store or sampleStore(self.definition)
+    for materialIndex in pairs(needSet) do
+      probeMaterialSig(probe, self.definition, materialIndex, attachments)
+      local committed = self._materialSig[materialIndex]
+      if committed == nil then
+        committed = {}
+        self._materialSig[materialIndex] = committed
+      end
+      commitMaterialSig(committed, probe)
+      self._materialVersion[materialIndex] = self._materialVersion[materialIndex] + 1
+      if materialSampleEligible(probe) then
+        local state = snapshotMaterialState(self.materialState[materialIndex])
+        rememberSample(store, {
+          kind = "material",
+          materialIndex = materialIndex,
+          key = copyMaterialKey(probe),
+          state = state,
+          cells = 22,
+        })
+      end
+    end
+  end
 end
 
--- The effective render material record for a material index: definition
--- properties plus this instance's evaluated state. Never mutates the
--- definition. The returned record is a live view owned by the instance:
--- repeated calls overwrite the same record and its color arrays, so callers
--- must not retain it as historical state. The texture image is resolved
--- through the instance's resolveImage callback (nil without one); the UV
--- transform matrix is the evaluator's normalized 3x3. The polygon draw state
--- (cull mode, polygon mode/id, depth flags) is per draw segment and lives on
--- the mesh records, not here.
+-- Bake one material index from its current evaluated state into the stable
+-- effective record. The image resolves only when the texture key or the
+-- resolver identity changed; a repeat refresh reuses the bound handle and
+-- clears no palette it did not set. The polygon draw state (cull mode,
+-- polygon mode/id, depth flags) is per draw segment and lives on the mesh
+-- records, not here.
 ---@param materialIndex integer
----@return ModelInstance.EffectiveMaterial
-function ModelInstance:effectiveMaterial(materialIndex)
-  local material = assert(
-    self.definition.materials[materialIndex + 1],
-    "material index " .. tostring(materialIndex) .. " out of range"
-  )
+function ModelInstance:refreshEffectiveMaterial(materialIndex)
+  local material = self.definition.materials[materialIndex + 1]
   local state = self.materialState[materialIndex]
-  local record =
-    assert(self._materials[materialIndex], "material index " .. tostring(materialIndex) .. " has no stable record")
+  local record = self._materials[materialIndex]
   local colors = state and state.colors
   writeColor(record.matDiffuse, colors, "diffuse", material.baseColor)
   writeColor(record.matAmbient, colors, "ambient", material.baseColor)
   writeColor(record.matSpecular, colors, "specular", material.baseColor)
   writeColor(record.matEmission, colors, "emission", material.baseColor)
-  local resolved
-  if state and state.texture and self.resolveImage then
-    resolved = self.resolveImage(state.texture, materialIndex)
-  end
-  -- The resolver answers a sampling handle (image + palette + indexed) or a
-  -- bare image: handles unpack onto the record so indexed materials bind
-  -- their palette, while bare images sample straight with no stale palette.
-  if type(resolved) == "table" and resolved.image ~= nil then
-    record.image = resolved.image
-    record.palette = resolved.palette
-    record.indexed = resolved.indexed
+  local texture = state and state.texture
+  local resolver = self.resolveImage
+  local remembered = self._resolved[materialIndex]
+  local image, palette, indexed
+  if remembered and remembered.texture == texture and remembered.resolver == resolver then
+    image, palette, indexed = remembered.image, remembered.palette, remembered.indexed
   else
-    record.image = resolved
-    record.palette = nil
-    record.indexed = nil
+    local resolved
+    if texture and resolver then
+      resolved = resolver(texture, materialIndex)
+    end
+    -- The resolver answers a sampling handle (image + palette + indexed) or a
+    -- bare image: handles unpack onto the record so indexed materials bind
+    -- their palette, while bare images sample straight with no stale palette.
+    if type(resolved) == "table" and resolved.image ~= nil then
+      image, palette, indexed = resolved.image, resolved.palette, resolved.indexed
+    else
+      image, palette, indexed = resolved, nil, nil
+    end
+    if not remembered then
+      remembered = {}
+      self._resolved[materialIndex] = remembered
+    end
+    remembered.texture = texture
+    remembered.resolver = resolver
+    remembered.image = image
+    remembered.palette = palette
+    remembered.indexed = indexed
   end
+  record.image = image
+  record.palette = palette
+  record.indexed = indexed
   local texMatrix = state and state.texMatrix or IDENTITY_TEX_MATRIX
   for i = 1, 9 do
     record.texMatrix[i] = texMatrix[i]
@@ -460,7 +1125,17 @@ function ModelInstance:effectiveMaterial(materialIndex)
   record.colorsAnimated = state and state.colorAnimated or false
   record.alphaClass = state and state.alphaClass or ALPHA_CLASS[material.alphaMode]
   record.polygonAlpha = state.polygonAlpha / FixedPoint.RGB5_MAX
-  return record
+end
+
+---@param materialIndex integer
+---@return ModelInstance.EffectiveMaterial
+function ModelInstance:effectiveMaterial(materialIndex)
+  assert(self.definition.materials[materialIndex + 1], "material index " .. tostring(materialIndex) .. " out of range")
+  assert(self._materials[materialIndex], "material index " .. tostring(materialIndex) .. " has no stable record")
+  self:refreshMaterialIndex(materialIndex)
+  self:refreshEffectiveMaterial(materialIndex)
+  self._effectiveVersion[materialIndex] = self._materialVersion[materialIndex]
+  return self._materials[materialIndex]
 end
 
 -- A draw item in the field renderer item shape (the contract the field renderer
@@ -484,6 +1159,7 @@ end
 ---@field billboardCenter number[]|nil
 ---@field billboardScale number[]|nil
 ---@field straddle PoseDrawMatrix.Straddle|nil -- bends of the mesh's leading vertices (the pose's own storage)
+---@field renderRevision integer -- per-draw content revision, advanced when this draw's rendered values can change
 
 -- Draw items in the field renderer item shape, one per visible definition
 -- mesh, with the current pose. `renderMeshesById` maps mesh id -> built
@@ -512,9 +1188,34 @@ end
 function ModelInstance:drawItems(renderMeshesById)
   assert(type(renderMeshesById) == "table", "drawItems requires a mesh render table")
   self:evaluateMaterials()
+  -- The placement transform is compared as 16 scalars: in-place mutation
+  -- and table replacement are both observed without hashing the array.
+  local transformChanged = false
+  for i = 1, 16 do
+    if self.transform[i] ~= self._transformSnapshot[i] then
+      transformChanged = true
+      break
+    end
+  end
+  if transformChanged then
+    for i = 1, 16 do
+      self._transformSnapshot[i] = self.transform[i]
+    end
+    self._transformVersion = self._transformVersion + 1
+  end
+  -- Effective records bake once per material whose inputs changed, never
+  -- once per mesh sharing it.
+  for materialIndex = 0, #self.definition.materials - 1 do
+    if self._effectiveVersion[materialIndex] ~= self._materialVersion[materialIndex] then
+      self:refreshEffectiveMaterial(materialIndex)
+      self._effectiveVersion[materialIndex] = self._materialVersion[materialIndex]
+    end
+  end
   local items = self._drawItems
   local activeCount = 0
   local pose = self.poseState
+  local poseVersion = self._poseVersion
+  local transformVersion = self._transformVersion
   local backendMeshes = self.definition.backend and self.definition.backend.meshes or {}
   loadBuffer(self._instanceBuffer, self.transform)
   for meshIndex, mesh in ipairs(self.definition.meshes) do
@@ -531,6 +1232,19 @@ function ModelInstance:drawItems(renderMeshesById)
         slot.verified = true
       end
       local item = slot.item
+      local meshState = backendMeshes[mesh.id]
+      local meshHandle = renderMeshesById[mesh.id]
+      local matVersion = self._materialVersion[mesh.materialIndex]
+      -- The live pose arrays are always reread into the stable slot, so a
+      -- directly scrubbed retained pose stays exact; the content revision
+      -- advances only when one of the draw's rendered inputs changed.
+      local changed = slot._poseV ~= poseVersion
+        or slot._xformV ~= transformVersion
+        or slot._matV ~= matVersion
+        or slot._meshHandle ~= meshHandle
+        or slot._meshState ~= meshState
+        or slot._meshCenter ~= mesh.center
+        or slot._meshBounds ~= mesh.sortBounds
       if draw then
         if draw.transformMode == PoseContract.BILLBOARD then
           loadBuffer(self._poseBuffer, assert(draw.baseTransform, "billboard draw carries no captured base transform"))
@@ -564,9 +1278,8 @@ function ModelInstance:drawItems(renderMeshesById)
         writeNormalInto(item.modelNormal, slot.transformBuffer)
       end
       item.straddle = draw and draw.straddle or nil
-      local meshState = backendMeshes[mesh.id]
-      local material = self:effectiveMaterial(mesh.materialIndex)
-      item.mesh = renderMeshesById[mesh.id]
+      local material = self._materials[mesh.materialIndex]
+      item.mesh = meshHandle
       item.material = material
       item.alphaClass = material.alphaClass
       item.polygonAlpha = material.polygonAlpha
@@ -581,6 +1294,16 @@ function ModelInstance:drawItems(renderMeshesById)
       -- every batch, and fromNitroDescriptor copies the batch records).
       for _, field in ipairs(DRAW_STATE_FIELDS) do
         item[field] = meshState[field]
+      end
+      if changed then
+        slot._poseV = poseVersion
+        slot._xformV = transformVersion
+        slot._matV = matVersion
+        slot._meshHandle = meshHandle
+        slot._meshState = meshState
+        slot._meshCenter = mesh.center
+        slot._meshBounds = mesh.sortBounds
+        item.renderRevision = item.renderRevision + 1
       end
       -- Polygon alpha zero is the animations' hidden state; the GX renderer
       -- would outline it as wireframe edges.

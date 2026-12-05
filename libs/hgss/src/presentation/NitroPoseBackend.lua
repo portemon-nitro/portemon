@@ -458,22 +458,34 @@ function NitroPoseBackend.evaluateInto(instance, scratch)
   return pose
 end
 
--- Evaluate `instance` into an independent PoseState snapshot: later
--- evaluations never mutate it. See evaluateInto for the reused-storage path.
--- The definition is nitro by construction (there is no sourceBackend abstraction;
--- this backend IS the direct pose path).
----@param instance table<string, unknown>
----@return PoseState
-function NitroPoseBackend.evaluate(instance)
-  local scratch = NitroPoseBackend.newScratch(instance.definition)
-  local live = NitroPoseBackend.evaluateInto(instance, scratch)
-  local function snapshotMatrix(m)
-    local out = {}
-    for i = 1, 16 do
-      out[i] = m[i]
-    end
-    return out
+-- Copy one 16-number matrix into a fresh independent table.
+---@param m number[]
+---@return number[]
+local function snapshotMatrix(m)
+  local out = {}
+  for i = 1, 16 do
+    out[i] = m[i]
   end
+  return out
+end
+
+-- Copy one 16-number matrix into existing storage, returning it.
+---@param out number[]
+---@param m number[]
+---@return number[]
+local function copyMatrixInto(out, m)
+  for i = 1, 16 do
+    out[i] = m[i]
+  end
+  return out
+end
+
+-- An independent PoseState snapshot of a live pose: later evaluations never
+-- mutate it. The snapshot carries only CPU numbers (no scratch aliases),
+-- so it can be retained and restored without pinning instance storage.
+---@param live PoseState
+---@return PoseState
+local function snapshotPose(live)
   local nodeVisible = {}
   for nodeIndex, visible in pairs(live.nodeVisible) do
     nodeVisible[nodeIndex] = visible
@@ -510,6 +522,96 @@ function NitroPoseBackend.evaluate(instance)
     drawMatrices = drawMatrices,
     matrixSlots = matrixSlots,
   }
+end
+
+-- Evaluate `instance` into an independent PoseState snapshot: later
+-- evaluations never mutate it. See evaluateInto for the reused-storage path.
+-- The definition is nitro by construction (there is no sourceBackend abstraction;
+-- this backend IS the direct pose path).
+---@param instance table<string, unknown>
+---@return PoseState
+function NitroPoseBackend.evaluate(instance)
+  local scratch = NitroPoseBackend.newScratch(instance.definition)
+  local live = NitroPoseBackend.evaluateInto(instance, scratch)
+  return snapshotPose(live)
+end
+
+-- A detached snapshot of a live pose, independent of every scratch pool.
+-- ModelInstance retains these for eligible phases; restoreInto puts one back.
+---@param live PoseState
+---@return PoseState
+function NitroPoseBackend.snapshot(live)
+  return snapshotPose(live)
+end
+
+-- Restore a snapshot into existing scratch-owned pose storage: every live
+-- container is overwritten or cleared, so no previous frame contribution
+-- survives. The snapshot itself is only read, never aliased, and stays
+-- immutable and shareable. Draw records the snapshot does not carry reset
+-- to the identity placeholder.
+---@param scratch NitroPoseBackend.Scratch
+---@param snapshot PoseState
+---@return PoseState
+function NitroPoseBackend.restoreInto(scratch, snapshot)
+  local pose = scratch.pose
+  for key in pairs(pose.nodeVisible) do
+    pose.nodeVisible[key] = nil
+  end
+  for nodeIndex, visible in pairs(snapshot.nodeVisible) do
+    pose.nodeVisible[nodeIndex] = visible
+  end
+  for key in pairs(pose.nodeMatrices) do
+    pose.nodeMatrices[key] = nil
+  end
+  for nodeIndex, m in pairs(snapshot.nodeMatrices) do
+    copyMatrixInto(reusablePooled(scratch._nodePool, pose.nodeMatrices, nodeIndex), m)
+  end
+  for meshId, record in pairs(pose.drawMatrices) do
+    local saved = snapshot.drawMatrices[meshId]
+    if saved then
+      copyMatrixInto(record.position, saved.position)
+      copyMatrixInto(record.direction, saved.direction)
+      record.transformMode = saved.transformMode
+      if saved.baseTransform then
+        local base = scratch._bases[meshId]
+        if not base then
+          base = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 }
+          scratch._bases[meshId] = base
+        end
+        record.baseTransform = copyMatrixInto(base, saved.baseTransform)
+      else
+        record.baseTransform = nil
+      end
+      if saved.straddle then
+        local live = record.straddle
+        if not live or live.count ~= saved.straddle.count then
+          local bends = {}
+          for i = 1, saved.straddle.count do
+            bends[i] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 }
+          end
+          live = { count = saved.straddle.count, bends = bends }
+          record.straddle = live
+        end
+        for i = 1, saved.straddle.count do
+          copyMatrixInto(live.bends[i], saved.straddle.bends[i])
+        end
+      else
+        record.straddle = nil
+      end
+    else
+      toTilesInto(record.position, IDENTITY_MATRIX, scratch.tileScale)
+      linearInto(record.direction, record.position)
+      record.baseTransform = nil
+      record.straddle = nil
+    end
+  end
+  for key in pairs(pose.matrixSlots) do
+    pose.matrixSlots[key] = nil
+  end
+  for slot, m in pairs(snapshot.matrixSlots) do
+    copyMatrixInto(reusablePooled(scratch._slotPool, pose.matrixSlots, slot), m)
+  end
+  return pose
 end
 
 return NitroPoseBackend

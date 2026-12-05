@@ -382,4 +382,48 @@ function T.no_image_resolver_call_during_update_fixed()
   Assert.equal(#calls, callsAtConstruction, "no resolver call during updateFixed")
 end
 
+-- Unchanged ticks reuse the retained texture state: the update reports
+-- whether any rendered value changed, untargeted matrices keep their table
+-- identity, a schedule crossing swaps the image, and a seek reproduces the
+-- exact stepped-clock state with no duplicated advance.
+function T.unchanged_ticks_reuse_the_retained_texture_state()
+  local clip = scrollClip(4, { 0x0, 0x1000, 0x2000, 0x3000 })
+  local swap = swapRecord(0, "flower", "base.png", flowerSteps())
+  local water = staticRecord(1, "water", { texture = "water.png" })
+  local resolve, _, images = fakeImageResolver()
+  local list = bindings({ swap, water }, resolve)
+  local animator = TerrainMaterialAnimator.new(list, clip, resolve)
+  Assert.equal(
+    list[1].runtime.image,
+    images["base.png@repeat|repeat"].image,
+    "the swap member keeps its base image before the first crossing"
+  )
+  local changed = animator:updateFixed()
+  Assert.isTrue(changed, "the first SRT frame advance changes the retained state")
+  local scrolled = {}
+  for i = 1, 9 do
+    scrolled[i] = list[2].runtime.texMatrix[i]
+  end
+  Assert.near(scrolled[7], -1, 1e-9, "frame 1 scrolls one full texture width")
+  animator:seekFixedTick(0)
+  Assert.near(list[2].runtime.texMatrix[7], 0, 1e-9, "seeking to tick 0 restores the frame-0 sample")
+  local seekChanged = animator:seekFixedTick(1)
+  Assert.isTrue(seekChanged, "seeking to tick 1 changes the retained state")
+  assertMatrixEqual(list[2].runtime.texMatrix, scrolled, "seeking reproduces the exact stepped state")
+  local steady = animator:seekFixedTick(1)
+  Assert.isFalse(steady, "re-seeking the same tick changes nothing")
+  animator:seekFixedTick(0)
+  for _ = 1, 19 do
+    animator:updateFixed()
+  end
+  Assert.equal(
+    list[1].runtime.image,
+    images["r1.png@repeat|repeat"].image,
+    "the schedule crossing swaps to the next entry"
+  )
+  local swapMatrix = list[1].runtime.texMatrix
+  animator:updateFixed()
+  Assert.isTrue(list[1].runtime.texMatrix == swapMatrix, "a swap-only tick reuses the untargeted matrix table")
+end
+
 return { tests = T }

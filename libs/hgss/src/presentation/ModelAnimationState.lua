@@ -143,11 +143,16 @@ function ModelAnimationState:attachmentsInto(category, out)
   return out
 end
 
--- Advance every player of every group by one fixed step.
+-- Advance every player of every group by one fixed step. Players that
+-- already report completion are left attached (their terminal sample stays
+-- effective) and are not stepped again; direct player mutation stays
+-- observable because nothing here detaches or moves frame state.
 function ModelAnimationState:updateFixed()
   for _, group in pairs(self.groups) do
     for _, attachment in ipairs(group) do
-      attachment.player:updateFixed()
+      if not attachment.player:isComplete() then
+        attachment.player:updateFixed()
+      end
     end
   end
 end

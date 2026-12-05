@@ -209,6 +209,34 @@ function T.unknown_owner_fails_without_touching_existing_draws()
   runtime:release()
 end
 
+-- A runtime prop lane replacement publishes lane revisions: an ordered
+-- change advances both the content and membership revisions, while an
+-- identical replacement keeps the published records and publishes nothing.
+function T.runtime_prop_replacement_publishes_lane_revisions()
+  local descA = staticDescriptor("indoor:1:propA", 1, "propA-")
+  local runtime = loadRuntime({ descA }, {
+    fountain_coin = { model = descA.key, placements = {} },
+  })
+  Assert.equal(runtime.renderRevision, 1, "frame zero admits the first content revision")
+  Assert.equal(runtime.membershipRevision, 1, "frame zero admits the first membership revision")
+  runtime:replaceRuntimeStaticProps("fountain_coin", { placement(1, 1) })
+  Assert.equal(runtime.renderRevision, 2, "the lane replacement advances the content revision")
+  Assert.equal(runtime.membershipRevision, 2, "the lane replacement advances the membership revision")
+  local lane = runtime.runtimePropDrawsByOwner.fountain_coin
+  runtime:replaceRuntimeStaticProps("fountain_coin", { placement(1, 1) })
+  Assert.equal(runtime.renderRevision, 2, "an identical lane publishes no new content revision")
+  Assert.equal(runtime.membershipRevision, 2, "an identical lane publishes no new membership revision")
+  Assert.isTrue(runtime.runtimePropDrawsByOwner.fountain_coin == lane, "an identical lane keeps its published records")
+  runtime:replaceRuntimeStaticProps("fountain_coin", { placement(3, 4) })
+  Assert.equal(runtime.renderRevision, 3, "a moved lane at the same count advances the content revision")
+  Assert.equal(runtime.membershipRevision, 3, "a moved lane at the same count advances the membership revision")
+  runtime:replaceRuntimeStaticProps("fountain_coin", {})
+  Assert.equal(#runtime.runtimePropDrawsByOwner.fountain_coin, 0, "clearing the lane empties it")
+  Assert.equal(runtime.renderRevision, 4, "clearing the lane advances the content revision")
+  Assert.equal(runtime.membershipRevision, 4, "clearing the lane advances the membership revision")
+  runtime:release()
+end
+
 -- A stub graphics namespace for the pool's mesh seam: each created mesh
 -- records its own release, so the suite can prove shared ownership without
 -- a real GPU context.
