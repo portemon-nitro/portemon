@@ -14,6 +14,7 @@ local FieldErrors = require("libs.hgss.src.field.FieldErrors")
 local FieldActorCache = require("libs.assets.src.field.FieldActorCache")
 local FieldActorMesh = require("libs.hgss.src.presentation.FieldActorMesh")
 local BillboardTransform = require("libs.hgss.src.presentation.BillboardTransform")
+local FieldActorDraw = require("libs.hgss.src.presentation.FieldActorDraw")
 
 ---@class FieldActorAssetProvider: FieldActorAssets
 ---@field private _cacheFs CacheFs
@@ -177,6 +178,11 @@ function FieldActorAssetProvider:cancelPreparation(spriteId)
   return assert(self._imageAssets):cancel(prep.token)
 end
 
+-- Resident render bindings borrow the entry's GPU handles; per-actor slots
+-- own their transform, center, scale, fog and fade. Built once at admission
+-- inside the existing acquisition rollback so a template failure releases
+-- the lease.
+
 local function removeIdle(self, spriteId)
   for i, id in ipairs(self._idle) do
     if id == spriteId then
@@ -194,7 +200,7 @@ local function disposeEntry(self, entry)
     entry.image:release()
   end
   FieldActorMesh.release(entry.meshes)
-  entry.image, entry.meshes = nil, nil
+  entry.image, entry.meshes, entry.templates = nil, nil, nil
   self._entries[entry.spriteId] = nil
   self._stats.disposals = self._stats.disposals + 1
 end
@@ -280,10 +286,11 @@ local function load(self, spriteId)
     local ok, err = pcall(function()
       entry.quads = buildQuads(self, visual, entry.image:getWidth(), entry.image:getHeight())
       entry.meshes = FieldActorMesh.build(self._graphics, visual)
+      FieldActorDraw.prepareEntryTemplates(entry)
     end)
     if not ok then
       images:release(lease)
-      entry.imageLease, entry.image = nil, nil
+      entry.imageLease, entry.image, entry.templates = nil, nil, nil
       FieldActorMesh.release(entry.meshes)
       error(err, 0)
     end
@@ -320,10 +327,11 @@ local function load(self, spriteId)
     local ok, err = pcall(function()
       entry.quads = buildQuads(self, visual, entry.image:getWidth(), entry.image:getHeight())
       entry.meshes = FieldActorMesh.build(self._graphics, visual)
+      FieldActorDraw.prepareEntryTemplates(entry)
     end)
     if not ok then
       self._imageAssets:release(lease)
-      entry.imageLease, entry.image = nil, nil
+      entry.imageLease, entry.image, entry.templates = nil, nil, nil
       FieldActorMesh.release(entry.meshes)
       error(err, 0)
     end
@@ -336,12 +344,14 @@ local function load(self, spriteId)
     entry.image:setFilter("nearest", "nearest")
     entry.quads = buildQuads(self, visual, entry.image:getWidth(), entry.image:getHeight())
     entry.meshes = FieldActorMesh.build(self._graphics, visual)
+    FieldActorDraw.prepareEntryTemplates(entry)
   end)
   if not ok then
     if entry.image and entry.image.release then
       entry.image:release()
     end
     FieldActorMesh.release(entry.meshes)
+    entry.image, entry.meshes, entry.templates = nil, nil, nil
     error(err, 0)
   end
   self._stats.loads = self._stats.loads + 1
@@ -428,6 +438,7 @@ function FieldActorAssetProvider:dispose()
       entry.image:release()
     end
     FieldActorMesh.release(entry.meshes)
+    entry.templates = nil
     self._stats.disposals = self._stats.disposals + 1
   end
   self._entries = {}

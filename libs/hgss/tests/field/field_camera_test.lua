@@ -532,6 +532,93 @@ function T.new_bark_profile_uses_full_vertical_fov_and_exact_eye_orbit()
   Assert.isTrue(approx(camera:canonicalProjection()[6], 1 / math.tan(halfFov)))
 end
 
+function T.view_reuses_effective_values_and_invalidates_on_real_change()
+  local Matrix4 = require("libs.math.src.Matrix4")
+  local camera = FieldCamera.new(profile({ targetOffsetTiles = { x = 0, y = 0, z = 0 } }), {
+    initialTarget = { x = 0, y = 0, z = 0 },
+  })
+  local calls = 0
+  local original = Matrix4.lookAtInto
+  Matrix4.lookAtInto = function(...)
+    calls = calls + 1
+    return original(...)
+  end
+  local ok, err = pcall(function()
+    camera:updateFixed({ x = 0, y = 0, z = 10 })
+    camera:collapseRenderInterpolation()
+    calls = 0
+    local first = camera:view(1)
+    Assert.equal(calls, 1, "the first view computes its matrix")
+    local second = camera:view(1)
+    Assert.equal(second, first, "equal effective inputs reuse the live view array")
+    Assert.equal(calls, 1, "equal effective inputs skip matrix recomputation")
+    local otherAlpha = camera:view(0.5)
+    Assert.equal(otherAlpha, first, "a settled camera reuses its view at every alpha")
+    Assert.equal(calls, 1, "interpolation over identical endpoints skips recomputation")
+    camera:updateFixed({ x = 0, y = 0, z = 10 })
+    Assert.equal(calls, 1, "a fixed update alone recomputes nothing")
+    camera:view(1)
+    Assert.equal(calls, 1, "identical endpoints reuse the cached view")
+    camera:updateFixed({ x = 0, y = 0, z = 20 })
+    camera:view(1)
+    Assert.equal(calls, 2, "moved endpoints invalidate the cached view")
+    camera:view(1)
+    Assert.equal(calls, 2, "the moved view is then reused")
+    camera:startShake({ amplitudeX = 16, amplitudeY = 8, intervalTicks = 4, count = 1 })
+    camera:updateFixed({ x = 0, y = 0, z = 10 })
+    camera:view(1)
+    Assert.equal(calls, 3, "an active shake invalidates the cached view")
+    camera:startHeadbuttStrike({ x = 0.5, y = 0, z = 0 })
+    camera:advanceHeadbuttStrike()
+    camera:view(1)
+    Assert.equal(calls, 4, "an active strike invalidates the cached view")
+    camera:endHeadbuttStrike()
+    camera:rebase(1, 0, 0)
+    camera:view(1)
+    Assert.equal(calls, 5, "a rebase invalidates the cached view")
+    local fresh = FieldCamera.new(profile({ targetOffsetTiles = { x = 0, y = 0, z = 0 } }), {
+      initialTarget = { x = 0, y = 0, z = 0 },
+    })
+    fresh:updateFixed({ x = 0, y = 0, z = 10 })
+    fresh:collapseRenderInterpolation()
+    fresh:view(1)
+    local settledCalls = calls
+    local beforeZero = {}
+    for index, value in ipairs(fresh:view(1)) do
+      beforeZero[index] = value
+    end
+    Assert.equal(calls, settledCalls, "a settled fresh camera reuses its view")
+    fresh:setDistanceTiles(0)
+    local zeroView = fresh:view(1)
+    Assert.deepEqual({ zeroView[1], zeroView[2] }, { beforeZero[1], beforeZero[2] }, "degenerate keeps last valid")
+    Assert.equal(calls, settledCalls, "a degenerate frame performs no matrix computation")
+  end)
+  Matrix4.lookAtInto = original
+  if not ok then
+    error(err, 0)
+  end
+end
+
+function T.repeated_custom_offsets_reuse_one_array_until_projection_changes()
+  local camera = FieldCamera.new(profile(), { initialTarget = { x = 0, y = 0, z = 0 } })
+  local first = camera:billboardProjection(0.0625)
+  local snapshot = {}
+  for index = 1, 16 do
+    snapshot[index] = first[index]
+  end
+  local second = camera:billboardProjection(0.0625)
+  Assert.equal(second, first, "a repeated custom offset reuses its own array")
+  for index = 1, 16 do
+    Assert.equal(second[index], snapshot[index])
+  end
+  local fallback = camera:billboardProjection()
+  Assert.isFalse(fallback == first, "the default projection never aliases the custom array")
+  camera:setZoom(0.75)
+  local afterZoom = camera:billboardProjection(0.0625)
+  Assert.equal(afterZoom, first, "zoom refreshes the custom array in place")
+  Assert.isFalse(afterZoom[1] == snapshot[1], "zoom invalidation recomputes the custom offset")
+end
+
 function T.transition_adjustment_reanchors_real_camera_pairs()
   local camera = FieldCamera.new(profile(), { initialTarget = { x = 0, y = 0, z = 0 } })
   camera:setTransitionPlayer({

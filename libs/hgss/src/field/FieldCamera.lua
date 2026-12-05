@@ -211,6 +211,18 @@ function FieldCamera.new(profile, options)
     _viewArray = viewArray,
     _projectionArray = projectionArray,
     _billboardProjectionArray = billboardProjectionArray,
+    _hasValidView = false,
+    _lastViewEyeX = 0,
+    _lastViewEyeY = 0,
+    _lastViewEyeZ = 0,
+    _lastViewTargetX = 0,
+    _lastViewTargetY = 0,
+    _lastViewTargetZ = 0,
+    _lastViewUpX = 0,
+    _lastViewUpY = 1,
+    _lastViewUpZ = 0,
+    _offsetCacheOffset = nil,
+    _offsetCacheValid = false,
   }, FieldCamera)
 end
 
@@ -666,8 +678,26 @@ function FieldCamera:view(alpha)
   if eyeX == targetX and eyeY == targetY and eyeZ == targetZ then
     return self._viewArray
   end
+  if
+    self._hasValidView
+    and eyeX == self._lastViewEyeX
+    and eyeY == self._lastViewEyeY
+    and eyeZ == self._lastViewEyeZ
+    and targetX == self._lastViewTargetX
+    and targetY == self._lastViewTargetY
+    and targetZ == self._lastViewTargetZ
+    and up.x == self._lastViewUpX
+    and up.y == self._lastViewUpY
+    and up.z == self._lastViewUpZ
+  then
+    return self._viewArray
+  end
   Matrix4.lookAtInto(self._viewBuffer, eyeX, eyeY, eyeZ, targetX, targetY, targetZ, up.x, up.y, up.z)
   Matrix4.toArrayBufferInto(self._viewArray, self._viewBuffer)
+  self._lastViewEyeX, self._lastViewEyeY, self._lastViewEyeZ = eyeX, eyeY, eyeZ
+  self._lastViewTargetX, self._lastViewTargetY, self._lastViewTargetZ = targetX, targetY, targetZ
+  self._lastViewUpX, self._lastViewUpY, self._lastViewUpZ = up.x, up.y, up.z
+  self._hasValidView = true
   return self._viewArray
 end
 
@@ -704,6 +734,8 @@ function FieldCamera:_refreshProjectionCache()
   self._projectionCache = self._projectionArray
   self._billboardProjectionCache = self._billboardProjectionArray
   self._projectionDirty = false
+  self._offsetCacheValid = false
+  self._offsetCacheOffset = nil
 end
 
 -- The returned matrix is persistent camera-owned state. Callers must treat it
@@ -729,11 +761,16 @@ function FieldCamera:billboardProjection(offsetTiles)
     return self._billboardProjectionCache
   end
   assert(type(offsetTiles) == "number" and offsetTiles >= 0, "billboard projection offset must be non-negative")
+  if self._offsetCacheValid and self._offsetCacheOffset == offsetTiles then
+    return self._offsetBillboardProjectionArray
+  end
   Matrix4.copyInto(self._offsetBillboardProjectionBuffer, self._projectionBuffer)
   local projection = self._offsetBillboardProjectionBuffer.m
   local depthOffset = self._billboardDepthOffset * (offsetTiles / FIELD_BILLBOARD_DEPTH_OFFSET_TILES)
   projection[14] = projection[14] + projection[10] * depthOffset
   Matrix4.toArrayBufferInto(self._offsetBillboardProjectionArray, self._offsetBillboardProjectionBuffer)
+  self._offsetCacheOffset = offsetTiles
+  self._offsetCacheValid = true
   return self._offsetBillboardProjectionArray
 end
 

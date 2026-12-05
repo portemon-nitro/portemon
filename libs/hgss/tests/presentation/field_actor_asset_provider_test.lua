@@ -16,11 +16,7 @@ local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
 local T = {}
 
 local function atlasBytes(frameCount)
-  return RasterEncoder.encode(
-    frameCount * 32,
-    32,
-    string.rep(string.char(20, 40, 160, 255), frameCount * 32 * 32)
-  )
+  return RasterEncoder.encode(frameCount * 32, 32, string.rep(string.char(20, 40, 160, 255), frameCount * 32 * 32))
 end
 
 -- Records every image it creates so a test can assert on releases.
@@ -254,6 +250,30 @@ function T.missing_artifacts_are_fatal()
   throwsCode("FIELD_ACTOR_VISUAL_UNAVAILABLE", function()
     q:acquire(0)
   end)
+end
+
+function T.resident_entries_carry_immutable_render_templates()
+  local p = provider({ 0 })
+  local live = p:acquire(0)
+  Assert.notNil(live.templates, "admission resolves resident render templates")
+  Assert.notNil(live.templates.prepared, "templates carry the resident timeline lookup")
+  Assert.notNil(live.templates.frames, "templates carry per-frame bindings")
+  Assert.equal(#live.templates.frames, live.visual.render.frameCount)
+  Assert.equal(live.templates.frames[1].mesh, live.meshes[1])
+  Assert.equal(live.templates.material.image, live.image)
+  local pooled = provider(
+    { 0 },
+    {
+      imageAssets = (function()
+        local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
+        local pool = SharedImagePoolFake.new()
+        return pool
+      end)(),
+    }
+  )
+  Assert.notNil(pooled, "pooled provider constructs")
+  p:release(0)
+  p:dispose()
 end
 
 function T.rejects_a_cache_without_an_index()

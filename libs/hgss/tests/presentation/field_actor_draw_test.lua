@@ -498,6 +498,68 @@ function T.non_finite_record_scale_is_fatal()
   end
 end
 
+function T.retained_slots_share_immutable_templates_but_keep_mutable_values_separate()
+  local asset = reflectingEntry(99)
+  local storage = { items = {}, actorSlots = {}, generation = 0 } --[[@as FieldActorDrawStorage]]
+  local records = {
+    record({ actorId = "map:61:object:0", spriteId = 99 }),
+    record({ actorId = "map:61:object:1", spriteId = 99, world = { x = 8, y = 1.5, z = -4 } }),
+  }
+  local items = FieldActorDraw.itemsInto(records, function()
+    return asset
+  end, storage)
+  Assert.equal(#items, 2)
+  Assert.notNil(items[1].renderRevision, "draw items carry a retained revision")
+  Assert.equal(items[1].renderRevision, items[2].renderRevision, "fresh siblings start at one revision")
+  local firstRevision = items[1].renderRevision
+  local unchanged = FieldActorDraw.itemsInto(records, function()
+    return asset
+  end, storage)
+  Assert.isTrue(unchanged[1] == items[1])
+  Assert.equal(unchanged[1].renderRevision, firstRevision, "an unchanged draw keeps its revision")
+  Assert.equal(unchanged[2].renderRevision, firstRevision)
+  records[1].world.x = 9
+  records[1].presentationScale = 0.5
+  local moved = FieldActorDraw.itemsInto(records, function()
+    return asset
+  end, storage)
+  Assert.isTrue(moved[1] == items[1])
+  local movedRevision = moved[1].renderRevision
+  Assert.isTrue(movedRevision ~= firstRevision, "a changed actor advances only its own revision")
+  Assert.equal(moved[2].renderRevision, firstRevision, "the untouched sibling keeps its revision")
+  Assert.equal(moved[2].billboardCenter[1], 8)
+  records[1].presentationPaletteFade = 8
+  local faded = FieldActorDraw.itemsInto(records, function()
+    return asset
+  end, storage)
+  local fadedRevision = faded[1].renderRevision
+  Assert.isTrue(fadedRevision ~= movedRevision, "a fade change advances the revision")
+  local replacement = {
+    spriteId = 99,
+    visual = asset.visual,
+    image = asset.image,
+    imageLease = asset.imageLease,
+    meshes = asset.meshes,
+    billboardScales = asset.billboardScales,
+  }
+  local replaced = FieldActorDraw.itemsInto(records, function()
+    return replacement
+  end, storage)
+  Assert.isTrue(replaced[1].renderRevision ~= fadedRevision, "a replaced entry advances the revision")
+  Assert.equal(replaced[1].mesh, replacement.meshes[replaced[1].frameIndex])
+  records[1].visible = false
+  local hidden = FieldActorDraw.itemsInto(records, function()
+    return replacement
+  end, storage)
+  Assert.equal(#hidden, 1, "a hidden actor leaves no submission but keeps its slot")
+  records[1].visible = true
+  local shown = FieldActorDraw.itemsInto(records, function()
+    return replacement
+  end, storage)
+  Assert.equal(#shown, 2)
+  Assert.isTrue(shown[1] == replaced[1], "a hidden live actor keeps its item skeleton")
+end
+
 function T.missing_gesture_clip_in_draw_is_fatal_and_warp_needs_no_clip()
   local visual = FieldActorFixture.visual(99, { frameCount = 8 })
   visual.gestures = {}

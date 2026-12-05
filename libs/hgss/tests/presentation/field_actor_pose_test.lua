@@ -193,4 +193,63 @@ function T.missing_gesture_clip_raises_structured_error_without_fallback()
   Assert.equal(err.code, "ACTOR_POSE_MISSING")
 end
 
+function T.prepared_lookup_matches_linear_sampling_on_every_boundary()
+  local pose = unevenPose(true)
+  local visual = FieldActorFixture.visual(29)
+  visual.directions.south.walk = pose
+  visual.gestures = { give = { pose = unevenPose(false), displayOffset = { x = 0, y = 0, z = 0 } } }
+  local prepared = assert(FieldActorPose.prepare(visual), "resident timeline lookup is available")
+  for tick = 0, 12 do
+    Assert.equal(FieldActorPose.frameIndexAt(pose, tick, prepared), FieldActorPose.frameIndexAt(pose, tick))
+  end
+  Assert.equal(FieldActorPose.frameIndexAt(pose, 5, prepared), 7)
+  local oneShot = visual.gestures.give.pose
+  Assert.equal(FieldActorPose.frameIndexAt(oneShot, 100, prepared), 9)
+  Assert.equal(FieldActorPose.frameIndex(visual, "south", "walk", 2, prepared), 9)
+  Assert.equal(FieldActorPose.gestureFrameIndex(visual, "give", 2, prepared), 9)
+end
+
+function T.prepared_lookup_keeps_long_timelines_compact_and_exact()
+  local pose = {
+    frames = { { frameIndex = 3, ticks = 60000 }, { frameIndex = 4, ticks = 60000 } },
+    loop = true,
+    durationTicks = 120000,
+  }
+  local visual = FieldActorFixture.visual(29)
+  visual.directions.south.walk = pose
+  local prepared = assert(FieldActorPose.prepare(visual))
+  local lookup = prepared[pose]
+  Assert.notNil(lookup, "every distinct pose table has a lookup")
+  for _, tick in ipairs({ 0, 59999, 60000, 119999, 120000, 180000 }) do
+    Assert.equal(FieldActorPose.frameIndexAt(pose, tick, prepared), FieldActorPose.frameIndexAt(pose, tick))
+  end
+  local oneShot = {
+    frames = { { frameIndex = 3, ticks = 60000 }, { frameIndex = 4, ticks = 60000 } },
+    loop = false,
+    durationTicks = 120000,
+  }
+  visual.directions.north.walk = oneShot
+  local preparedOnce = assert(FieldActorPose.prepare(visual))
+  for _, tick in ipairs({ 0, 59999, 60000, 119999, 120000, 400000 }) do
+    Assert.equal(FieldActorPose.frameIndexAt(oneShot, tick, preparedOnce), FieldActorPose.frameIndexAt(oneShot, tick))
+  end
+end
+
+function T.prepared_lookup_preserves_fractional_and_negative_tick_choice()
+  local pose = unevenPose(true)
+  local visual = FieldActorFixture.visual(29)
+  visual.directions.south.walk = pose
+  local prepared = assert(FieldActorPose.prepare(visual))
+  for _, tick in ipairs({ 0.5, 1.7, 2.2, 4.9 }) do
+    Assert.equal(FieldActorPose.frameIndexAt(pose, tick, prepared), FieldActorPose.frameIndexAt(pose, tick))
+  end
+  for _, tick in ipairs({ -1, -5, -6 }) do
+    Assert.equal(FieldActorPose.frameIndexAt(pose, tick, prepared), FieldActorPose.frameIndexAt(pose, tick))
+  end
+  local before = FieldActorPose.sampleAt(pose, 2)
+  FieldActorPose.sampleAt(pose, 2, prepared)
+  Assert.deepEqual(pose.frames[2], { frameIndex = 9, ticks = 3 })
+  Assert.equal(before.frameIndex, 9)
+end
+
 return { tests = T }

@@ -12,10 +12,21 @@ local FieldErrors = require("libs.hgss.src.field.FieldErrors")
 
 local FieldActorPose = {}
 
+-- Bounded per-pose timeline lookup built by prepare(): a dense frame-per-tick
+-- table for short timelines, a compact cumulative-end array for longer ones,
+-- or an invalid marker when the compiled pose cannot be indexed.
+---@class FieldActorPose.Lookup
+---@field total integer? tick count the timeline wraps or clamps against
+---@field loop boolean? true when the timeline wraps on its total duration
+---@field dense FieldActorCache.PoseSegment[]? frame per tick position for short timelines
+---@field ends integer[]? cumulative end ticks per frame for longer timelines
+---@field records FieldActorCache.PoseSegment[]? frames indexed by the cumulative ends
+---@field invalid boolean? true when the compiled pose cannot be indexed
+
 -- Walk the pose's per-frame durations. A looping pose wraps on its total
 -- duration; a one-shot pose holds its last frame. Poses arrive compiled:
 -- the frame list, durations, and total are trusted and read directly.
-function FieldActorPose.sampleAt(pose, tick)
+local function linearSampleAt(pose, tick)
   local total = pose.durationTicks
   local position = pose.loop and (tick % total) or math.min(tick, total - 1)
   for _, frame in ipairs(pose.frames) do
@@ -27,8 +38,146 @@ function FieldActorPose.sampleAt(pose, tick)
   return pose.frames[#pose.frames]
 end
 
-function FieldActorPose.frameIndexAt(pose, tick)
-  return FieldActorPose.sampleAt(pose, tick).frameIndex
+---@param pose FieldActorCache.Pose compiled pose with `frames`, `durationTicks` and `loop`
+---@return FieldActorPose.Lookup the bounded index for the pose, or an invalid marker
+local function buildPoseLookup(pose)
+  if type(pose.frames) ~= "table" or type(pose.durationTicks) ~= "number" then
+    return { invalid = true }
+  end
+  local total = pose.durationTicks
+  if total ~= total or total == math.huge or total == math.huge * -1 or total <= 0 or total ~= math.floor(total) then
+    return { invalid = true }
+  end
+  for _, frame in ipairs(pose.frames) do
+    if type(frame) ~= "table" or type(frame.ticks) ~= "number" then
+      return { invalid = true }
+    end
+  end
+  if total > 65536 then
+    local ends, cumulative = {}, 0
+    for index, frame in ipairs(pose.frames) do
+      cumulative = cumulative + frame.ticks
+      ends[index] = cumulative
+    end
+    return { total = total, loop = pose.loop, ends = ends, records = pose.frames }
+  end
+  local dense = {}
+  for _, frame in ipairs(pose.frames) do
+    local ticks = frame.ticks
+    if ticks ~= math.floor(ticks) or ticks < 0 then
+      local ends, cumulative = {}, 0
+      for index, other in ipairs(pose.frames) do
+        cumulative = cumulative + other.ticks
+        ends[index] = cumulative
+      end
+      return { total = total, loop = pose.loop, ends = ends, records = pose.frames }
+    end
+    for _ = 1, ticks do
+      dense[#dense + 1] = frame
+    end
+  end
+  if #dense ~= total then
+    local ends, cumulative = {}, 0
+    for index, frame in ipairs(pose.frames) do
+      cumulative = cumulative + frame.ticks
+      ends[index] = cumulative
+    end
+    return { total = total, loop = pose.loop, ends = ends, records = pose.frames }
+  end
+  return { total = total, loop = pose.loop, dense = dense }
+end
+
+-- Resident timeline index for one visual definition. Maps each distinct pose
+-- table to a bounded lookup; the source definition is only read, never
+-- mutated. Dense position tables stay within 65536 entries per pose while
+-- longer timelines use a compact cumulative-end array with binary search.
+---@param visualDef FieldActorCache.Visual compiled actor visual with `directions` and `gestures`
+---@return table<FieldActorCache.Pose, FieldActorPose.Lookup> map from pose table to its lookup
+function FieldActorPose.prepare(visualDef)
+  assert(type(visualDef) == "table", "pose preparation needs a visual definition")
+  local map = {}
+  local function addPose(pose)
+    if type(pose) ~= "table" or map[pose] ~= nil then
+      return
+    end
+    map[pose] = buildPoseLookup(pose)
+  end
+  if type(visualDef.directions) == "table" then
+    for _, set in pairs(visualDef.directions) do
+      if type(set) == "table" then
+        for _, pose in pairs(set) do
+          if type(pose) == "table" and pose.frames ~= nil then
+            addPose(pose)
+          end
+        end
+      end
+    end
+  end
+  if type(visualDef.gestures) == "table" then
+    for _, record in pairs(visualDef.gestures) do
+      if type(record) == "table" and type(record.pose) == "table" then
+        addPose(record.pose)
+      end
+    end
+  end
+  return map
+end
+
+---@param pose FieldActorCache.Pose
+---@param prepared FieldActorPose.Lookup? resolved per-pose lookup; whole-map inputs normalize through the pose index
+---@return unknown the matching lookup, or nil when the input carries none
+local function resolveLookup(pose, prepared)
+  if type(prepared) ~= "table" then
+    return nil
+  end
+  local byPose = prepared[pose]
+  if byPose ~= nil then
+    return byPose
+  end
+  if prepared.dense ~= nil or prepared.ends ~= nil or prepared.invalid ~= nil then
+    return prepared
+  end
+  return nil
+end
+
+function FieldActorPose.sampleAt(pose, tick, prepared)
+  local lookup = resolveLookup(pose, prepared)
+  if lookup == nil or lookup.invalid then
+    return linearSampleAt(pose, tick)
+  end
+  if type(tick) ~= "number" or tick ~= tick or tick == math.huge or tick == -math.huge then
+    return linearSampleAt(pose, tick)
+  end
+  if tick < 0 or tick ~= math.floor(tick) then
+    return linearSampleAt(pose, tick)
+  end
+  local total = lookup.total
+  local position
+  if lookup.loop then
+    position = tick % total
+  elseif tick >= total then
+    position = total - 1
+  else
+    position = tick
+  end
+  if lookup.dense ~= nil then
+    return lookup.dense[position + 1] or pose.frames[#pose.frames]
+  end
+  local ends, records = lookup.ends, lookup.records
+  local low, high = 1, #ends
+  while low < high do
+    local mid = math.floor((low + high) / 2)
+    if position < ends[mid] then
+      high = mid
+    else
+      low = mid + 1
+    end
+  end
+  return records[low] or records[#records]
+end
+
+function FieldActorPose.frameIndexAt(pose, tick, prepared)
+  return FieldActorPose.sampleAt(pose, tick, prepared).frameIndex
 end
 
 -- Resolve the pose set for a facing. `poseName` is "idle", "walk", or
@@ -66,12 +215,12 @@ end
 
 -- The frame a facing/pose/tick triple displays, plus whether idle was
 -- substituted for a missing clip.
-function FieldActorPose.frameIndex(visualDef, facing, poseName, tick)
+function FieldActorPose.frameIndex(visualDef, facing, poseName, tick, prepared)
   local pose, fellBack = FieldActorPose.select(visualDef, facing, poseName)
-  return FieldActorPose.frameIndexAt(pose, tick), fellBack
+  return FieldActorPose.frameIndexAt(pose, tick, prepared), fellBack
 end
 
-function FieldActorPose.gestureFrameIndex(visualDef, gestureName, tick)
+function FieldActorPose.gestureFrameIndex(visualDef, gestureName, tick, prepared)
   local record = visualDef.gestures[gestureName]
   if not record or type(record.pose) ~= "table" then
     Errors.raise(
@@ -80,7 +229,7 @@ function FieldActorPose.gestureFrameIndex(visualDef, gestureName, tick)
       { spriteId = visualDef.spriteId, gesture = gestureName, pose = gestureName }
     )
   end
-  return FieldActorPose.frameIndexAt(record.pose, tick)
+  return FieldActorPose.frameIndexAt(record.pose, tick, prepared)
 end
 
 return FieldActorPose

@@ -71,6 +71,12 @@ function FieldActorPresentation.new(runtime, options)
     _reflectionRecords = {},
     _actorDrawStorage = { items = {}, actorSlots = {}, generation = 0 },
   }, FieldActorPresentation)
+  -- A single owner-local lookup for the draw path; drawing never builds a
+  -- fresh closure per call.
+  local function boundAssetLookup(spriteId)
+    return self:_assetLookup(spriteId)
+  end
+  self._boundAssetLookup = boundAssetLookup
   return self
 end
 
@@ -196,6 +202,17 @@ function FieldActorPresentation:sync(continuesWorld)
     -- A newly bound world instance never inherits the prior map's committed
     -- readiness: the enrolled stage reconciles first and publishes on a
     -- later sync, even when every desired sprite is already installed.
+    -- Retained draw skeletons belong to the previous world, so they are
+    -- discarded with the replaced map's references while the item array
+    -- itself stays reusable for the reconciled set.
+    if self._actorDrawStorage ~= nil then
+      for index = #self._actorDrawStorage.items, 1, -1 do
+        self._actorDrawStorage.items[index] = nil
+      end
+      self._actorDrawStorage.actorSlots = {}
+      self._actorDrawStorage.generation = 0
+    end
+    self._reflectionRecords = {}
     return false
   end
 
@@ -312,9 +329,12 @@ function FieldActorPresentation:drawItems(alpha)
   if environment ~= nil and environment.actorFogEnabled ~= nil then
     options = { fogEnabled = environment.actorFogEnabled }
   end
-  return FieldActorDraw.itemsInto(self:_withReflections(records, alpha), function(spriteId)
-    return self:_assetLookup(spriteId)
-  end, storage, options)
+  return FieldActorDraw.itemsInto(
+    self:_withReflections(records, alpha),
+    assert(self._boundAssetLookup, "field actor lookup is unavailable"),
+    storage,
+    options
+  )
 end
 
 -- The drawn records followed by the reflection of every drawn actor whose
@@ -380,6 +400,8 @@ function FieldActorPresentation:dispose()
   self._actorRecords = nil
   self._drawRecords = nil
   self._actorDrawStorage = nil
+  self._reflectionRecords = {}
+  self._boundAssetLookup = nil
   self._lastActorManager = nil
   self._lastRuntimeMap = nil
   for spriteId in pairs(self._presentationSpriteRefs) do
