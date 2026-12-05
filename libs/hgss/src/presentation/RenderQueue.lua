@@ -321,6 +321,9 @@ end
 ---@field _sortOrder number[]
 ---@field _sortCompare fun(leftIndex: number, rightIndex: number): boolean
 ---@field _sortCapacity integer
+---@field _auto RenderQueue.RetainedAuto? private retained automatic partition, visibility, and camera state
+---@field _retainedFresh boolean? the last retained build reused the passes and order untouched
+---@field _retainedStable boolean? the last retained build proved every nonempty lane
 
 -- The only supported scratch constructor. Allocates the five pass arrays,
 -- unsorted wrapper storage, the initial key buffer, the reusable order array,
@@ -394,171 +397,350 @@ local function ensureSortCapacity(scratch, needed)
   scratch._sortCapacity = grown
 end
 
--- Build into renderer-owned scratch storage. Parts are traversed in source
--- order and share one submission position sequence, including across part
--- boundaries. The scratch arrays retain their identities across calls.
--- Mixed items appear in both mixedOpaque and blended. Blended contains
--- queue-owned wrapper records referencing the original items. The caller
--- supplies the live camera matrices: the view plus the world and
--- field-billboard projections the renderer draws through, so blended keys
--- measure the projected screen-Y extents the DS auto-sort rule orders by.
----@param parts table[][]
----@param viewMatrix number[]
----@param worldProjection number[]
----@param billboardProjection number[]
----@param scratch RenderQueueScratch
----@return RenderQueueScratch
-function RenderQueue.buildInto(parts, viewMatrix, worldProjection, billboardProjection, scratch)
-  local opaque = scratch.opaque
-  local cutout = scratch.cutout
-  local mixedOpaque = scratch.mixedOpaque
-  local wireframe = scratch.wireframe
-  local blended = scratch.blended
-  assert(opaque and cutout and mixedOpaque and wireframe and blended, "render queue scratch is incomplete")
-  local unsorted = scratch._blendedEntries
-  local order = scratch._sortOrder
-  local compare = scratch._sortCompare
-  assert(
-    unsorted and scratch._sortKeys and order and compare and scratch._sortCapacity,
-    "render queue scratch is incomplete"
-  )
-  local manual = scratch.sortMode == "manual"
-  local opaqueOrder = scratch.opaqueOrder
-  local opaqueUnsorted = scratch._opaqueEntries
-  local opaqueKeys = scratch._opaqueKeys
-  assert(opaqueOrder and opaqueUnsorted and opaqueKeys, "render queue scratch is incomplete")
+-- Finite-number guard shared by the conservative bounds below: a
+-- non-finite extent can never prove an item out of the frustum.
+---@param value unknown
+---@return boolean
+local function finiteNumber(value)
+  return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge
+end
 
-  clear(opaque)
-  clear(cutout)
-  clear(mixedOpaque)
-  clear(wireframe)
-
-  local position = 0
-  local blendedCount = 0
-  local opaqueCount = 0
-  local capacity = scratch._sortCapacity
-  -- Records one opaque/cutout/wireframe item for the shared manual
-  -- sequence with its native bottom/top extents and submission position.
-  -- Exact clipped native extents win; otherwise the unprojected model box
-  -- carries the native Y order (never a projected screen-Y resort); items
-  -- without any box fall back to the projected center like the auto path.
-  local function noteOpaque(item, fragmentPass)
-    opaqueCount = opaqueCount + 1
-    local entry = opaqueUnsorted[opaqueCount]
-    if entry == nil then
-      entry = {}
-      opaqueUnsorted[opaqueCount] = entry
-    end
-    entry.item = item
-    entry.fragmentPass = fragmentPass
-    local bottomY, topY
-    local projected = item.projectedBounds
-    if
-      type(projected) == "table"
-      and type(projected.topY) == "number"
-      and type(projected.bottomY) == "number"
-      and projected.topY == projected.topY
-      and projected.bottomY == projected.bottomY
-    then
-      bottomY, topY = projected.bottomY, projected.topY
-    elseif type(item.sortBounds) == "table" then
-      bottomY, topY = item.sortBounds.minY, item.sortBounds.maxY
-    else
-      bottomY, topY = sortScreenBounds(item, viewMatrix, worldProjection, billboardProjection)
-    end
-    local key = opaqueKeys[opaqueCount]
-    if key == nil then
-      key = {}
-      opaqueKeys[opaqueCount] = key
-    end
-    key.bottomY, key.topY, key.position, key.entryIndex = bottomY, topY, position, opaqueCount
+-- Whether the queue may conservatively bound this item in world space:
+-- rigid affine placement plus a finite model-space box, and never a
+-- billboard, field effect, or otherwise camera-facing record whose
+-- projection the world frustum cannot enclose. Mirrors the coverage
+-- owner's boundable-slot rule at this seam without borrowing its module.
+---@param item table<string, unknown>
+---@return boolean
+local function boundableItem(item)
+  if item.billboardCenter ~= nil or item.billboardProjection == true or item.fieldEffect ~= nil then
+    return false
   end
-  for _, part in ipairs(parts) do
-    for _, item in ipairs(part) do
-      position = position + 1
-      -- One branch chain on the item's renderer-facing class: no separate
-      -- membership lookup precedes the pass selection. Only the five known
-      -- classes land in a pass; anything else fails loudly here.
-      local mode = item.alphaClass
+  local model = item.sortBounds
+  if type(model) ~= "table" then
+    return false
+  end
+  ---@cast model { minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number }
+  if
+    not finiteNumber(model.minX)
+    or not finiteNumber(model.maxX)
+    or not finiteNumber(model.minY)
+    or not finiteNumber(model.maxY)
+    or not finiteNumber(model.minZ)
+    or not finiteNumber(model.maxZ)
+  then
+    return false
+  end
+  local transform = item.transform
+  if type(transform) ~= "table" or #transform ~= 16 then
+    return false
+  end
+  ---@cast transform number[]
+  for _, value in ipairs(transform) do
+    if not finiteNumber(value) then
+      return false
+    end
+  end
+  return transform[4] == 0 and transform[8] == 0 and transform[12] == 0 and transform[16] == 1
+end
 
-      if mode == AlphaClassifier.OPAQUE then
-        opaque[#opaque + 1] = item
-        if manual then
-          noteOpaque(item, AlphaClassifier.OPAQUE)
+-- Expands a world-space envelope over an item's transformed model box.
+-- Allocates nothing: every corner flows through scalar locals.
+---@param item table<string, unknown>
+---@param bounds { minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number }
+local function expandItemWorldBounds(item, bounds)
+  local model = assert(item.sortBounds, "a bounded item carries its model-space box")
+  local transform = assert(item.transform, "a bounded item carries its world transform")
+  ---@cast model { minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number }
+  ---@cast transform number[]
+  for ix = 0, 1 do
+    local cornerX = ix == 0 and model.minX or model.maxX
+    for iy = 0, 1 do
+      local cornerY = iy == 0 and model.minY or model.maxY
+      for iz = 0, 1 do
+        local cornerZ = iz == 0 and model.minZ or model.maxZ
+        local wx, wy, wz = Matrix4.transformPoint(transform, cornerX, cornerY, cornerZ)
+        if wx < bounds.minX then
+          bounds.minX = wx
         end
-      elseif mode == AlphaClassifier.CUTOUT then
-        cutout[#cutout + 1] = item
-        if manual then
-          noteOpaque(item, AlphaClassifier.CUTOUT)
+        if wx > bounds.maxX then
+          bounds.maxX = wx
         end
-      elseif mode == AlphaClassifier.MIXED then
-        mixedOpaque[#mixedOpaque + 1] = item
-
-        blendedCount = blendedCount + 1
-        if blendedCount > capacity then
-          ensureSortCapacity(scratch, blendedCount)
-          capacity = scratch._sortCapacity
+        if wy < bounds.minY then
+          bounds.minY = wy
         end
-        local entry = unsorted[blendedCount]
-        if entry == nil then
-          entry = {}
-          unsorted[blendedCount] = entry
+        if wy > bounds.maxY then
+          bounds.maxY = wy
         end
-        entry.item = item
-        entry.fragmentPass = AlphaClassifier.MIXED
-        local bottomY, topY = sortScreenBounds(item, viewMatrix, worldProjection, billboardProjection)
-        local key = scratch._sortKeys[blendedCount - 1]
-        key.bottomY = bottomY
-        key.topY = topY
-        key.position = position
-        key.entryIndex = blendedCount
-      elseif mode == AlphaClassifier.TRANSLUCENT then
-        blendedCount = blendedCount + 1
-        if blendedCount > capacity then
-          ensureSortCapacity(scratch, blendedCount)
-          capacity = scratch._sortCapacity
+        if wz < bounds.minZ then
+          bounds.minZ = wz
         end
-        local entry = unsorted[blendedCount]
-        if entry == nil then
-          entry = {}
-          unsorted[blendedCount] = entry
+        if wz > bounds.maxZ then
+          bounds.maxZ = wz
         end
-        entry.item = item
-        entry.fragmentPass = AlphaClassifier.TRANSLUCENT
-        local bottomY, topY = sortScreenBounds(item, viewMatrix, worldProjection, billboardProjection)
-        local key = scratch._sortKeys[blendedCount - 1]
-        key.bottomY = bottomY
-        key.topY = topY
-        key.position = position
-        key.entryIndex = blendedCount
-      elseif mode == AlphaClassifier.WIREFRAME then
-        wireframe[#wireframe + 1] = item
-        if manual then
-          noteOpaque(item, AlphaClassifier.WIREFRAME)
-        end
-      else
-        Errors.raise(
-          RENDER_QUEUE_UNKNOWN_ALPHA_CLASS,
-          "render item has unknown alpha class " .. tostring(mode),
-          { alphaClass = mode }
-        )
       end
     end
   end
+end
 
+-- Projects one world-space point into clip coordinates under the actual
+-- camera. Returns nil when any quotient is non-finite: callers keep the
+-- enclosing geometry instead of culling on garbage.
+---@param viewMatrix number[]
+---@param projection number[]
+---@param x number
+---@param y number
+---@param z number
+---@return number? clipX
+---@return number? clipY
+---@return number? clipZ
+---@return number? clipW
+local function clipCoords(viewMatrix, projection, x, y, z)
+  local viewX, viewY, viewZ = Matrix4.transformPoint(viewMatrix, x, y, z)
+  local clipX = projection[1] * viewX + projection[5] * viewY + projection[9] * viewZ + projection[13]
+  local clipY = projection[2] * viewX + projection[6] * viewY + projection[10] * viewZ + projection[14]
+  local clipZ = projection[3] * viewX + projection[7] * viewY + projection[11] * viewZ + projection[15]
+  local clipW = projection[4] * viewX + projection[8] * viewY + projection[12] * viewZ + projection[16]
+  if not finiteNumber(clipX) or not finiteNumber(clipY) or not finiteNumber(clipZ) or not finiteNumber(clipW) then
+    return nil
+  end
+  return clipX, clipY, clipZ, clipW
+end
+
+-- Edge-resolve padding as a fraction of clip W: culling only claims a
+-- plane when every corner clears it by this margin, so wireframe and edge
+-- pixels near the viewport fringe survive.
+local CULL_OUTSIDE_PAD = 0.02
+
+-- Conservative hierarchical rejection: true only when all eight box
+-- corners lie strictly outside one identical homogeneous clip plane.
+-- Any corner on or behind the near plane, any non-finite quotient, any
+-- straddle, and any intersecting box returns false (keep).
+---@param bounds { minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number }
+---@param viewMatrix number[]
+---@param projection number[]
+---@return boolean
+local function boxOutsideFrustum(bounds, viewMatrix, projection)
+  local outsideLeft, outsideRight = true, true
+  local outsideBottom, outsideTop = true, true
+  local outsideNear, outsideFar = true, true
+  for ix = 0, 1 do
+    local cornerX = ix == 0 and bounds.minX or bounds.maxX
+    for iy = 0, 1 do
+      local cornerY = iy == 0 and bounds.minY or bounds.maxY
+      for iz = 0, 1 do
+        local cornerZ = iz == 0 and bounds.minZ or bounds.maxZ
+        local clipX, clipY, clipZ, clipW = clipCoords(viewMatrix, projection, cornerX, cornerY, cornerZ)
+        if clipX == nil or clipY == nil or clipZ == nil or clipW == nil then
+          return false
+        end
+        ---@cast clipX number
+        ---@cast clipY number
+        ---@cast clipZ number
+        ---@cast clipW number
+        if not (clipW > 0) then
+          return false
+        end
+        local pad = CULL_OUTSIDE_PAD * clipW
+        if clipX >= -clipW - pad then
+          outsideLeft = false
+        end
+        if clipX <= clipW + pad then
+          outsideRight = false
+        end
+        if clipY >= -clipW - pad then
+          outsideBottom = false
+        end
+        if clipY <= clipW + pad then
+          outsideTop = false
+        end
+        if clipZ >= -clipW - pad then
+          outsideNear = false
+        end
+        if clipZ <= clipW + pad then
+          outsideFar = false
+        end
+        if
+          not outsideLeft
+          and not outsideRight
+          and not outsideBottom
+          and not outsideTop
+          and not outsideNear
+          and not outsideFar
+        then
+          return false
+        end
+      end
+    end
+  end
+  return outsideLeft or outsideRight or outsideBottom or outsideTop or outsideNear or outsideFar
+end
+
+-- Per-build classification state shared by the fresh and retained paths,
+-- so both select passes through one branch chain.
+---@class RenderQueue.ClassifyState
+---@field scratch RenderQueueScratch
+---@field viewMatrix number[]
+---@field worldProjection number[]
+---@field billboardProjection number[]
+---@field manual boolean
+---@field blendedCount integer
+---@field opaqueCount integer
+---@field capacity integer
+
+---@param scratch RenderQueueScratch
+---@param viewMatrix number[]
+---@param worldProjection number[]
+---@param billboardProjection number[]
+---@return RenderQueue.ClassifyState
+local function newClassifyState(scratch, viewMatrix, worldProjection, billboardProjection)
+  return {
+    scratch = scratch,
+    viewMatrix = viewMatrix,
+    worldProjection = worldProjection,
+    billboardProjection = billboardProjection,
+    manual = scratch.sortMode == "manual",
+    blendedCount = 0,
+    opaqueCount = 0,
+    capacity = scratch._sortCapacity,
+  }
+end
+
+-- Records one opaque/cutout/wireframe item for the shared manual
+-- sequence with its native bottom/top extents and submission position.
+-- Exact clipped native extents win; otherwise the unprojected model box
+-- carries the native Y order (never a projected screen-Y resort); items
+-- without any box fall back to the projected center like the auto path.
+---@param state RenderQueue.ClassifyState
+---@param item table<string, unknown>
+---@param fragmentPass string
+---@param position integer
+local function noteOpaque(state, item, fragmentPass, position)
+  local scratch = state.scratch
+  local opaqueUnsorted = scratch._opaqueEntries
+  local opaqueKeys = scratch._opaqueKeys
+  state.opaqueCount = state.opaqueCount + 1
+  local entry = opaqueUnsorted[state.opaqueCount]
+  if entry == nil then
+    entry = {}
+    opaqueUnsorted[state.opaqueCount] = entry
+  end
+  entry.item = item
+  entry.fragmentPass = fragmentPass
+  local bottomY, topY
+  local projected = item.projectedBounds
+  if
+    type(projected) == "table"
+    and type(projected.topY) == "number"
+    and type(projected.bottomY) == "number"
+    and projected.topY == projected.topY
+    and projected.bottomY == projected.bottomY
+  then
+    bottomY, topY = projected.bottomY, projected.topY
+  elseif type(item.sortBounds) == "table" then
+    bottomY, topY = item.sortBounds.minY, item.sortBounds.maxY
+  else
+    bottomY, topY = sortScreenBounds(item, state.viewMatrix, state.worldProjection, state.billboardProjection)
+  end
+  local key = opaqueKeys[state.opaqueCount]
+  if key == nil then
+    key = {}
+    opaqueKeys[state.opaqueCount] = key
+  end
+  key.bottomY, key.topY, key.position, key.entryIndex = bottomY, topY, position, state.opaqueCount
+end
+
+-- One branch chain on the item's renderer-facing class: no separate
+-- membership lookup precedes the pass selection. Only the five known
+-- classes land in a pass; anything else fails loudly here.
+---@param state RenderQueue.ClassifyState
+---@param item table<string, unknown>
+---@param position integer
+local function classifyOne(state, item, position)
+  local scratch = state.scratch
+  local mode = item.alphaClass
+  if mode == AlphaClassifier.OPAQUE then
+    scratch.opaque[#scratch.opaque + 1] = item
+    if state.manual then
+      noteOpaque(state, item, AlphaClassifier.OPAQUE, position)
+    end
+  elseif mode == AlphaClassifier.CUTOUT then
+    scratch.cutout[#scratch.cutout + 1] = item
+    if state.manual then
+      noteOpaque(state, item, AlphaClassifier.CUTOUT, position)
+    end
+  elseif mode == AlphaClassifier.MIXED then
+    scratch.mixedOpaque[#scratch.mixedOpaque + 1] = item
+    state.blendedCount = state.blendedCount + 1
+    if state.blendedCount > state.capacity then
+      ensureSortCapacity(scratch, state.blendedCount)
+      state.capacity = scratch._sortCapacity
+    end
+    local entry = scratch._blendedEntries[state.blendedCount]
+    if entry == nil then
+      entry = {}
+      scratch._blendedEntries[state.blendedCount] = entry
+    end
+    entry.item = item
+    entry.fragmentPass = AlphaClassifier.MIXED
+    local bottomY, topY = sortScreenBounds(item, state.viewMatrix, state.worldProjection, state.billboardProjection)
+    local key = scratch._sortKeys[state.blendedCount - 1]
+    key.bottomY = bottomY
+    key.topY = topY
+    key.position = position
+    key.entryIndex = state.blendedCount
+  elseif mode == AlphaClassifier.TRANSLUCENT then
+    state.blendedCount = state.blendedCount + 1
+    if state.blendedCount > state.capacity then
+      ensureSortCapacity(scratch, state.blendedCount)
+      state.capacity = scratch._sortCapacity
+    end
+    local entry = scratch._blendedEntries[state.blendedCount]
+    if entry == nil then
+      entry = {}
+      scratch._blendedEntries[state.blendedCount] = entry
+    end
+    entry.item = item
+    entry.fragmentPass = AlphaClassifier.TRANSLUCENT
+    local bottomY, topY = sortScreenBounds(item, state.viewMatrix, state.worldProjection, state.billboardProjection)
+    local key = scratch._sortKeys[state.blendedCount - 1]
+    key.bottomY = bottomY
+    key.topY = topY
+    key.position = position
+    key.entryIndex = state.blendedCount
+  elseif mode == AlphaClassifier.WIREFRAME then
+    scratch.wireframe[#scratch.wireframe + 1] = item
+    if state.manual then
+      noteOpaque(state, item, AlphaClassifier.WIREFRAME, position)
+    end
+  else
+    Errors.raise(
+      RENDER_QUEUE_UNKNOWN_ALPHA_CLASS,
+      "render item has unknown alpha class " .. tostring(mode),
+      { alphaClass = mode }
+    )
+  end
+end
+
+-- Sorts the blended wrappers accumulated in the scratch by the automatic
+-- screen-Y rule and publishes them; manual scratches preserve native
+-- submission order instead.
+---@param state RenderQueue.ClassifyState
+local function publishSorted(state)
+  local scratch = state.scratch
+  local blended = scratch.blended
+  local unsorted = scratch._blendedEntries
+  local order = scratch._sortOrder
+  local blendedCount = state.blendedCount
   for index = 1, blendedCount do
     order[index] = index
   end
   for index = #order, blendedCount + 1, -1 do
     order[index] = nil
   end
-
-  -- Manual mode preserves native submission order for translucent
-  -- polygons; the automatic screen-Y rule applies only by default.
-  if blendedCount > 1 and not manual then
-    table.sort(order, compare)
+  if blendedCount > 1 and not state.manual then
+    table.sort(order, scratch._sortCompare)
   end
-
   -- Order indexes double as unsorted-entry indexes: key slot i always
   -- describes entry i, so the sorted order maps directly to wrappers.
   for rank = 1, blendedCount do
@@ -567,12 +749,20 @@ function RenderQueue.buildInto(parts, viewMatrix, worldProjection, billboardProj
   for index = #blended, blendedCount + 1, -1 do
     blended[index] = nil
   end
+end
 
-  -- The shared opaque sequence orders native opaque geometry by ascending
-  -- bottom/top screen-Y extents with source submission as the tie breaker;
-  -- mixed opaque fragments stay in their existing prepass. The default
-  -- mode publishes no sequence and traverses the current passes exactly.
-  if manual then
+-- Publishes the shared manual opaque sequence ordered by ascending
+-- bottom/top native extents with source submission as the tie breaker;
+-- the default mode publishes no sequence and traverses the current
+-- passes exactly.
+---@param state RenderQueue.ClassifyState
+local function publishManualSequence(state)
+  local scratch = state.scratch
+  local opaqueOrder = scratch.opaqueOrder
+  local opaqueUnsorted = scratch._opaqueEntries
+  local opaqueKeys = scratch._opaqueKeys
+  local opaqueCount = state.opaqueCount
+  if state.manual then
     local sequence = {}
     for index = 1, opaqueCount do
       sequence[index] = index
@@ -604,8 +794,644 @@ function RenderQueue.buildInto(parts, viewMatrix, worldProjection, billboardProj
       opaqueOrder[index] = nil
     end
   end
+end
 
+-- Recomputes the automatic blended order from the retained wrapper
+-- entries after a camera move that left membership and visibility
+-- unchanged. Positions ride in the retained sort keys, so no
+-- classification reruns.
+---@param scratch RenderQueueScratch
+---@param viewMatrix number[]
+---@param worldProjection number[]
+---@param billboardProjection number[]
+local function resortRetained(scratch, viewMatrix, worldProjection, billboardProjection)
+  local blended = scratch.blended
+  local unsorted = scratch._blendedEntries
+  local count = #blended
+  local keys = scratch._sortKeys
+  for entryIndex = 1, count do
+    local entry = unsorted[entryIndex]
+    local bottomY, topY = sortScreenBounds(entry.item, viewMatrix, worldProjection, billboardProjection)
+    local key = keys[entryIndex - 1]
+    key.bottomY = bottomY
+    key.topY = topY
+    key.entryIndex = entryIndex
+  end
+  local order = scratch._sortOrder
+  for index = 1, count do
+    order[index] = index
+  end
+  for index = #order, count + 1, -1 do
+    order[index] = nil
+  end
+  if count > 1 then
+    table.sort(order, scratch._sortCompare)
+  end
+  for rank = 1, count do
+    blended[rank] = unsorted[order[rank]]
+  end
+end
+
+-- One retained lane's derived state: ordered membership snapshots plus
+-- the current partition and its surviving visible sequence.
+---@class RenderQueue.RetainedLane
+---@field identity unknown owning producer identity of the last partition
+---@field renderRevision number|boolean last observed content revision
+---@field membershipRevision number|boolean last observed membership revision
+---@field perItem boolean last observed per-item revision mode
+---@field ids table[] ordered item identities of the last partition
+---@field classes unknown[] ordered alpha classes of the last partition
+---@field revs (number|boolean)[] ordered per-item revisions of the last partition
+---@field groups table[] partition groups { items: table[], bounds: { minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number }|nil, visible: boolean }
+---@field groupOwners table[] borrowed group identities for owner-supplied partitions
+---@field groupRevs table[] borrowed group content revisions for owner-supplied partitions
+---@field groupMemberships table[] borrowed group membership revisions for owner-supplied partitions
+---@field visItems table[] surviving visible items in lane order
+---@field visPositions integer[] lane-relative positions of the surviving items
+---@field hasPartition boolean
+
+-- Private retained automatic state: one lane record per ordered lane
+-- plus the last camera the visibility and sort were computed under.
+---@class RenderQueue.RetainedAuto
+---@field lanes RenderQueue.RetainedLane[]
+---@field view number[] last camera view values
+---@field worldProjection number[] last world projection values
+---@field billboardProjection number[] last billboard projection values
+---@field haveCamera boolean
+---@field passesValid boolean current passes match the cached partition and visibility
+---@field stable boolean last build proved every nonempty lane
+
+---@param scratch RenderQueueScratch
+---@return RenderQueue.RetainedAuto
+local function retainedAuto(scratch)
+  local auto = scratch._auto
+  if auto == nil then
+    auto = {
+      lanes = {},
+      view = {},
+      worldProjection = {},
+      billboardProjection = {},
+      haveCamera = false,
+      passesValid = false,
+      stable = false,
+    }
+    scratch._auto = auto
+  end
+  return auto
+end
+
+---@param lane RenderQueue.RetainedLane
+local function clearLaneSnapshots(lane)
+  clear(lane.ids)
+  clear(lane.classes)
+  clear(lane.revs)
+  clear(lane.groups)
+  clear(lane.groupOwners)
+  clear(lane.groupRevs)
+  clear(lane.groupMemberships)
+  clear(lane.visItems)
+  clear(lane.visPositions)
+  lane.hasPartition = false
+end
+
+---@param auto RenderQueue.RetainedAuto
+---@param index integer
+---@return RenderQueue.RetainedLane
+local function retainedLane(auto, index)
+  local lane = auto.lanes[index]
+  if lane == nil then
+    lane = {
+      identity = nil,
+      renderRevision = false,
+      membershipRevision = false,
+      perItem = false,
+      ids = {},
+      classes = {},
+      revs = {},
+      groups = {},
+      groupOwners = {},
+      groupRevs = {},
+      groupMemberships = {},
+      visItems = {},
+      visPositions = {},
+      hasPartition = false,
+    }
+    auto.lanes[index] = lane
+  end
+  return lane
+end
+
+-- Compares two 16-element matrices by value, never by array identity.
+---@param cached number[]
+---@param live number[]
+---@return boolean
+local function matrixValuesEqual(cached, live)
+  for index = 1, 16 do
+    if cached[index] ~= live[index] then
+      return false
+    end
+  end
+  return true
+end
+
+---@param cached number[]
+---@param live number[]
+local function copyMatrixValues(cached, live)
+  for index = 1, 16 do
+    cached[index] = live[index]
+  end
+end
+
+---@param lane RenderQueue.RetainedLane
+local function clearLaneGroupOwners(lane)
+  clear(lane.groupOwners)
+  clear(lane.groupRevs)
+  clear(lane.groupMemberships)
+end
+
+-- Rebuilds a derived partition from the current lane items: contiguous
+-- boundable runs form bounded groups with cached transformed envelopes,
+-- everything else forms unbounded groups that always stay visible.
+---@param lane RenderQueue.RetainedLane
+---@param items table[]
+local function rebuildDerivedPartition(lane, items)
+  clear(lane.groups)
+  clearLaneGroupOwners(lane)
+  local runStart = nil
+  local uncertain = nil
+  local function pushBounded(runEnd)
+    local groupItems = {}
+    for index = assert(runStart), runEnd do
+      groupItems[#groupItems + 1] = items[index]
+    end
+    local bounds = {
+      minX = math.huge,
+      maxX = -math.huge,
+      minY = math.huge,
+      maxY = -math.huge,
+      minZ = math.huge,
+      maxZ = -math.huge,
+    }
+    for _, item in ipairs(groupItems) do
+      expandItemWorldBounds(item, bounds)
+    end
+    lane.groups[#lane.groups + 1] = { items = groupItems, bounds = bounds, visible = true }
+    runStart = nil
+  end
+  for index, item in ipairs(items) do
+    if boundableItem(item) then
+      if uncertain ~= nil then
+        lane.groups[#lane.groups + 1] = { items = uncertain, bounds = nil, visible = true }
+        uncertain = nil
+      end
+      if runStart == nil then
+        runStart = index
+      end
+    else
+      if runStart ~= nil then
+        pushBounded(index - 1)
+      end
+      if uncertain == nil then
+        uncertain = {}
+      end
+      uncertain[#uncertain + 1] = item
+    end
+  end
+  if runStart ~= nil then
+    pushBounded(#items)
+  end
+  if uncertain ~= nil then
+    lane.groups[#lane.groups + 1] = { items = uncertain, bounds = nil, visible = true }
+  end
+end
+
+---@param lane RenderQueue.RetainedLane
+---@param items table[]
+local function fillAllVisible(lane, items)
+  clearLaneSnapshots(lane)
+  for index, item in ipairs(items) do
+    lane.visItems[index] = item
+    lane.visPositions[index] = index
+  end
+end
+
+-- Adopts an owner-supplied group partition only when its concatenation
+-- exactly reproduces the flat lane items in order; otherwise the caller
+-- falls back to one unbounded group so nothing is culled on a mismatch.
+---@param lane RenderQueue.RetainedLane
+---@param items table[]
+---@param groups table[]
+---@return boolean adopted
+local function adoptBorrowedGroups(lane, items, groups)
+  clear(lane.groups)
+  clearLaneGroupOwners(lane)
+  local cursor = 0
+  for _, group in ipairs(groups) do
+    if type(group) ~= "table" or type(group.items) ~= "table" then
+      return false
+    end
+    for _, item in ipairs(group.items) do
+      cursor = cursor + 1
+      if items[cursor] ~= item then
+        return false
+      end
+    end
+    lane.groups[#lane.groups + 1] = { items = group.items, bounds = group.bounds, visible = true }
+    lane.groupOwners[#lane.groupOwners + 1] = group
+    lane.groupRevs[#lane.groupRevs + 1] = group.renderRevision
+    lane.groupMemberships[#lane.groupMemberships + 1] = group.membershipRevision
+  end
+  if cursor ~= #items then
+    return false
+  end
+  return true
+end
+
+-- Records the partition the next build compares against: owner
+-- identity/revisions, ordered item identities/classes (plus per-item
+-- revisions in per-item mode), and the borrowed group observations.
+---@param lane RenderQueue.RetainedLane
+---@param items table[]
+---@param meta table<string, unknown>
+---@param perItem boolean
+local function snapshotLane(lane, items, meta, perItem)
+  lane.identity = meta.identity
+  lane.renderRevision = meta.renderRevision
+  lane.membershipRevision = meta.membershipRevision
+  lane.perItem = perItem
+  clear(lane.ids)
+  clear(lane.classes)
+  clear(lane.revs)
+  for _, item in ipairs(items) do
+    lane.ids[#lane.ids + 1] = item
+    lane.classes[#lane.classes + 1] = item.alphaClass
+    lane.revs[#lane.revs + 1] = perItem and item.renderRevision or false
+  end
+  lane.hasPartition = true
+end
+
+-- Whether the cached partition still describes the current lane inputs:
+-- same mode, same owner revisions, same ordered identities/classes (and
+-- per-item revisions), same borrowed group observations.
+---@param lane RenderQueue.RetainedLane
+---@param items table[]
+---@param meta table<string, unknown>
+---@param perItem boolean
+---@return boolean
+local function snapshotsMatch(lane, items, meta, perItem)
+  if not lane.hasPartition then
+    return false
+  end
+  if lane.perItem ~= perItem then
+    return false
+  end
+  if not perItem then
+    if lane.identity ~= meta.identity then
+      return false
+    end
+    if lane.renderRevision ~= meta.renderRevision then
+      return false
+    end
+    if lane.membershipRevision ~= meta.membershipRevision then
+      return false
+    end
+  end
+  if #lane.ids ~= #items then
+    return false
+  end
+  for index, item in ipairs(items) do
+    if lane.ids[index] ~= item then
+      return false
+    end
+    if lane.classes[index] ~= item.alphaClass then
+      return false
+    end
+    if perItem and lane.revs[index] ~= item.renderRevision then
+      return false
+    end
+  end
+  local groups = meta.groups
+  if groups ~= nil then
+    if #lane.groupOwners ~= #groups then
+      return false
+    end
+    for groupIndex, group in ipairs(groups) do
+      if lane.groupOwners[groupIndex] ~= group then
+        return false
+      end
+      if lane.groupRevs[groupIndex] ~= group.renderRevision then
+        return false
+      end
+      if lane.groupMemberships[groupIndex] ~= group.membershipRevision then
+        return false
+      end
+    end
+  elseif #lane.groupOwners ~= 0 then
+    return false
+  end
+  return true
+end
+
+-- Re-evaluates every bounded group's frustum membership under the live
+-- camera; unbounded groups always stay visible. Returns true when any
+-- group's visibility flipped.
+---@param lane RenderQueue.RetainedLane
+---@param viewMatrix number[]
+---@param worldProjection number[]
+---@return boolean flipped
+local function refreshGroupVisibility(lane, viewMatrix, worldProjection)
+  local flipped = false
+  for _, group in ipairs(lane.groups) do
+    local visible = true
+    if group.bounds ~= nil then
+      visible = not boxOutsideFrustum(group.bounds, viewMatrix, worldProjection)
+    end
+    if group.visible ~= visible then
+      group.visible = visible
+      flipped = true
+    end
+  end
+  return flipped
+end
+
+-- Rebuilds the flat surviving visible sequence with lane-relative
+-- positions, so culled items keep consuming their original traversal
+-- slots for the blended tie break.
+---@param lane RenderQueue.RetainedLane
+local function rebuildVisibleItems(lane)
+  clear(lane.visItems)
+  clear(lane.visPositions)
+  local cursor = 0
+  for _, group in ipairs(lane.groups) do
+    for _, item in ipairs(group.items) do
+      cursor = cursor + 1
+      if group.visible then
+        lane.visItems[#lane.visItems + 1] = item
+        lane.visPositions[#lane.visPositions + 1] = cursor
+      end
+    end
+  end
+end
+
+-- Refreshes one retained lane against its current items and metadata.
+-- Returns dirty when the lane inputs are unprovable (volatile nonempty
+-- content or items without a trustworthy revision) and changed when the
+-- pass arrays must be rebuilt for this lane.
+---@param lane RenderQueue.RetainedLane
+---@param items table[]
+---@param meta table<string, unknown>|nil
+---@param viewMatrix number[]
+---@param worldProjection number[]
+---@return boolean dirty
+---@return boolean changed
+local function refreshRetainedLane(lane, items, meta, viewMatrix, worldProjection)
+  local volatile = meta == nil or meta.volatile == true
+  local perItem = meta ~= nil and meta.perItem == true
+  -- An owner lane is provable through its own revisions, or through the
+  -- borrowed group revisions when it carries a group partition (the flat
+  -- lane revisions are then redundant with the per-group observations).
+  local ownerComplete = meta ~= nil
+    and meta.identity ~= nil
+    and (meta.groups ~= nil or (type(meta.renderRevision) == "number" and type(meta.membershipRevision) == "number"))
+  if not volatile and not perItem and not ownerComplete then
+    volatile = true
+  end
+  if volatile then
+    if #items == 0 then
+      local hadVisible = #lane.visItems ~= 0
+      clearLaneSnapshots(lane)
+      return false, hadVisible
+    end
+    fillAllVisible(lane, items)
+    return true, true
+  end
+  if perItem then
+    for _, item in ipairs(items) do
+      if type(item.renderRevision) ~= "number" then
+        fillAllVisible(lane, items)
+        return true, true
+      end
+    end
+  end
+  ---@cast meta table<string, unknown>
+  if #items == 0 then
+    local hadVisible = #lane.visItems ~= 0
+    clearLaneSnapshots(lane)
+    snapshotLane(lane, items, meta, perItem)
+    return false, hadVisible
+  end
+  if snapshotsMatch(lane, items, meta, perItem) then
+    local flipped = refreshGroupVisibility(lane, viewMatrix, worldProjection)
+    if flipped then
+      rebuildVisibleItems(lane)
+    end
+    return false, flipped
+  end
+  if meta.groups ~= nil then
+    if not adoptBorrowedGroups(lane, items, meta.groups) then
+      clear(lane.groups)
+      clearLaneGroupOwners(lane)
+      lane.groups[1] = { items = items, bounds = nil, visible = true }
+    end
+  else
+    rebuildDerivedPartition(lane, items)
+  end
+  snapshotLane(lane, items, meta, perItem)
+  refreshGroupVisibility(lane, viewMatrix, worldProjection)
+  rebuildVisibleItems(lane)
+  return false, true
+end
+
+-- Shared empty lane for missing parts entries: never mutated.
+local EMPTY_LANE = {}
+
+-- Retained automatic build: partitions the trusted ordered lanes,
+-- conservatively culls proven-out-of-frustum groups, and retains the
+-- ordered pass arrays and blended order until relevant membership,
+-- class, visibility, or camera-geometry inputs change.
+---@param parts table[][]
+---@param viewMatrix number[]
+---@param worldProjection number[]
+---@param billboardProjection number[]
+---@param scratch RenderQueueScratch
+---@param retained table<string, unknown>
+---@return RenderQueueScratch
+local function buildRetained(parts, viewMatrix, worldProjection, billboardProjection, scratch, retained)
+  local auto = retainedAuto(scratch)
+  local cameraChanged = not auto.haveCamera
+    or not matrixValuesEqual(auto.view, viewMatrix)
+    or not matrixValuesEqual(auto.worldProjection, worldProjection)
+    or not matrixValuesEqual(auto.billboardProjection, billboardProjection)
+  local lanes = {}
+  if type(retained) == "table" and type(retained.lanes) == "table" then
+    lanes = retained.lanes
+  end
+  local laneCount = #parts
+  if #lanes > laneCount then
+    laneCount = #lanes
+  end
+  local stable = true
+  local reclassify = false
+  for index = 1, laneCount do
+    local items = parts[index]
+    if items == nil then
+      items = EMPTY_LANE
+    end
+    local lane = retainedLane(auto, index)
+    local meta = lanes[index]
+    if meta ~= nil and type(meta) ~= "table" then
+      meta = nil
+    end
+    ---@cast meta table<string, unknown>|nil
+    local dirty, changed = refreshRetainedLane(lane, items, meta, viewMatrix, worldProjection)
+    if dirty then
+      stable = false
+    end
+    if changed then
+      reclassify = true
+    end
+  end
+  for index = #auto.lanes, laneCount + 1, -1 do
+    auto.lanes[index] = nil
+  end
+  auto.stable = stable
+  if cameraChanged then
+    copyMatrixValues(auto.view, viewMatrix)
+    copyMatrixValues(auto.worldProjection, worldProjection)
+    copyMatrixValues(auto.billboardProjection, billboardProjection)
+    auto.haveCamera = true
+  end
+  if not reclassify and auto.passesValid then
+    if not cameraChanged then
+      scratch._retainedFresh = true
+      scratch._retainedStable = stable
+      return scratch
+    end
+    resortRetained(scratch, viewMatrix, worldProjection, billboardProjection)
+    scratch._retainedFresh = false
+    scratch._retainedStable = stable
+    return scratch
+  end
+  local state = newClassifyState(scratch, viewMatrix, worldProjection, billboardProjection)
+  clear(scratch.opaque)
+  clear(scratch.cutout)
+  clear(scratch.mixedOpaque)
+  clear(scratch.wireframe)
+  local position = 0
+  for index = 1, laneCount do
+    local lane = auto.lanes[index]
+    local items = parts[index]
+    if items == nil then
+      items = EMPTY_LANE
+    end
+    local base = position
+    for visibleIndex = 1, #lane.visItems do
+      classifyOne(state, lane.visItems[visibleIndex], base + lane.visPositions[visibleIndex])
+    end
+    position = base + #items
+  end
+  publishSorted(state)
+  publishManualSequence(state)
+  auto.passesValid = true
+  scratch._retainedFresh = false
+  scratch._retainedStable = stable
   return scratch
+end
+
+-- One retained lane's trusted input descriptor: the ordered world lane's
+-- owner identity and revisions (or per-item revisions for actor lanes),
+-- the borrowed group partition when one exists, and an explicit volatile
+-- mark for lanes without a trustworthy current revision.
+---@class RenderQueue.RetainedLaneInput
+---@field identity unknown|nil owning producer identity
+---@field renderRevision number|nil owner content revision
+---@field membershipRevision number|nil owner membership revision
+---@field groups table[]|nil borrowed ordered groups { items: table[], bounds: { minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number }|nil, renderRevision: number, membershipRevision: number }
+---@field perItem boolean|nil compare per-item revisions instead of owner revisions
+---@field volatile boolean|nil nonempty content is unprovable
+
+-- Build into renderer-owned scratch storage. Parts are traversed in source
+-- order and share one submission position sequence, including across part
+-- boundaries. The scratch arrays retain their identities across calls.
+-- Mixed items appear in both mixedOpaque and blended. Blended contains
+-- queue-owned wrapper records referencing the original items. The caller
+-- supplies the live camera matrices: the view plus the world and
+-- field-billboard projections the renderer draws through, so blended keys
+-- measure the projected screen-Y extents the DS auto-sort rule orders by.
+-- The optional retained descriptor carries one trusted lane record per
+-- ordered part; the retained path then partitions those lanes,
+-- conservatively culls proven-out-of-frustum groups, and reuses the
+-- ordered pass arrays and blended order until relevant membership, class,
+-- visibility, or camera-geometry inputs change. Manual scratches always
+-- take the fresh path, preserving native submission order and culling
+-- nothing.
+---@param parts table[][]
+---@param viewMatrix number[]
+---@param worldProjection number[]
+---@param billboardProjection number[]
+---@param scratch RenderQueueScratch
+---@param retained table<string, unknown>|nil optional retained automatic descriptor with a `lanes` array
+---@return RenderQueueScratch
+function RenderQueue.buildInto(parts, viewMatrix, worldProjection, billboardProjection, scratch, retained)
+  if retained ~= nil and scratch.sortMode ~= "manual" then
+    return buildRetained(parts, viewMatrix, worldProjection, billboardProjection, scratch, retained)
+  end
+  local opaque = scratch.opaque
+  local cutout = scratch.cutout
+  local mixedOpaque = scratch.mixedOpaque
+  local wireframe = scratch.wireframe
+  assert(opaque and cutout and mixedOpaque and wireframe and scratch.blended, "render queue scratch is incomplete")
+  assert(
+    scratch._blendedEntries
+      and scratch._sortKeys
+      and scratch._sortOrder
+      and scratch._sortCompare
+      and scratch._sortCapacity,
+    "render queue scratch is incomplete"
+  )
+  assert(scratch.opaqueOrder and scratch._opaqueEntries and scratch._opaqueKeys, "render queue scratch is incomplete")
+  local state = newClassifyState(scratch, viewMatrix, worldProjection, billboardProjection)
+
+  clear(opaque)
+  clear(cutout)
+  clear(mixedOpaque)
+  clear(wireframe)
+
+  local position = 0
+  for _, part in ipairs(parts) do
+    for _, item in ipairs(part) do
+      position = position + 1
+      classifyOne(state, item, position)
+    end
+  end
+
+  publishSorted(state)
+  publishManualSequence(state)
+  if scratch._auto ~= nil then
+    scratch._auto.passesValid = false
+  end
+  scratch._retainedFresh = false
+  scratch._retainedStable = false
+  return scratch
+end
+
+-- Borrowed read of the last retained automatic build: whether the pass
+-- arrays and blended order were reused untouched, and whether every
+-- nonempty lane carried provable inputs.
+---@param scratch RenderQueueScratch
+---@return boolean fresh
+---@return boolean stable
+function RenderQueue.retainedStatus(scratch)
+  return scratch._retainedFresh == true, scratch._retainedStable == true
+end
+
+-- Drops retained automatic state and its borrowed owner references, so a
+-- disposed renderer never pins coverage or scene records.
+---@param scratch RenderQueueScratch
+function RenderQueue.clearRetained(scratch)
+  scratch._auto = nil
+  scratch._retainedFresh = false
+  scratch._retainedStable = false
 end
 
 return RenderQueue

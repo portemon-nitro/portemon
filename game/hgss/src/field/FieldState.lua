@@ -2626,6 +2626,127 @@ local function hudTopologyIsSingle(topology)
   return count == 1
 end
 
+---@param lanes table[] retained per-lane metadata tables
+---@param index integer
+---@return table<string, unknown> lane metadata reused across draws
+local function retentionLane(lanes, index)
+  local meta = lanes[index]
+  if meta == nil then
+    meta = {}
+    lanes[index] = meta
+  end
+  return meta
+end
+
+-- Marks a lane whose nonempty content no trustworthy current revision
+-- covers: empty lanes stay stable instead of disabling all retention.
+---@param meta table<string, unknown>
+---@param items table[]
+local function markLaneVolatile(meta, items)
+  meta.identity = nil
+  meta.renderRevision = nil
+  meta.membershipRevision = nil
+  meta.groups = nil
+  meta.perItem = nil
+  meta.volatile = #items > 0 or nil
+end
+
+-- Marks a lane owned by a scene runtime carrying content and membership
+-- revisions. Lanes whose owner has no numeric revisions stay provable
+-- only while empty; the queue treats a nonempty revision-less lane as
+-- volatile.
+---@param meta table<string, unknown>
+---@param owner table<string, unknown>
+local function markLaneOwner(meta, owner)
+  meta.identity = owner
+  meta.renderRevision = owner.renderRevision
+  meta.membershipRevision = owner.membershipRevision
+  meta.groups = nil
+  meta.perItem = nil
+  meta.volatile = nil
+end
+
+-- Reuses one lane-metadata table per ordered world lane, describing the
+-- trusted normal-field input behind the flat world parts for the frame
+-- renderer: outdoor lane 1 borrows the committed coverage groups, indoor
+-- lanes carry their scene runtime identity and revisions, actor lanes
+-- carry per-item revisions, and every nonempty lane without a
+-- trustworthy current revision is marked volatile. Empty lanes stay
+-- stable. The tables borrow live owners only until the next draw or
+-- state disposal.
+---@param worldParts table[][] current field world planes
+---@return table<string, unknown> retained descriptor borrowed for this draw
+function FieldState:_retentionInputForFrame(worldParts)
+  local runtimeMap = assert(self.runtime.runtimeMap, "field retention input requires its runtime map")
+  local input = self._retentionInput
+  if input == nil then
+    input = { lanes = {} }
+    self._retentionInput = input
+  end
+  local lanes = assert(input.lanes, "field retention input owns its lane metadata")
+  local sceneRuntime = runtimeMap.sceneRuntime
+  local coverage = runtimeMap.coverage
+  local outdoor = coverage ~= nil
+  local first = retentionLane(lanes, 1)
+  if outdoor then
+    local activeCoverage = assert(coverage, "outdoor lane requires its committed coverage")
+    local groups = type(activeCoverage.renderGroups) == "function" and activeCoverage:renderGroups() or nil
+    if type(groups) == "table" then
+      first.identity = activeCoverage
+      first.renderRevision = nil
+      first.membershipRevision = nil
+      first.groups = groups
+      first.perItem = nil
+      first.volatile = nil
+    else
+      markLaneVolatile(first, worldParts[1] or {})
+    end
+  elseif sceneRuntime ~= nil then
+    markLaneOwner(first, sceneRuntime)
+  else
+    markLaneVolatile(first, worldParts[1] or {})
+  end
+  for laneIndex = 2, 3 do
+    local meta = retentionLane(lanes, laneIndex)
+    if not outdoor and sceneRuntime ~= nil then
+      markLaneOwner(meta, sceneRuntime)
+    else
+      markLaneVolatile(meta, worldParts[laneIndex] or {})
+    end
+  end
+  markLaneVolatile(retentionLane(lanes, 4), worldParts[4] or {})
+  markLaneVolatile(retentionLane(lanes, 5), worldParts[5] or {})
+  local actorMeta = retentionLane(lanes, 6)
+  local actorItems = worldParts[6] or {}
+  local allRevised = true
+  for _, item in ipairs(actorItems) do
+    if type(item.renderRevision) ~= "number" then
+      allRevised = false
+      break
+    end
+  end
+  if allRevised then
+    actorMeta.identity = nil
+    actorMeta.renderRevision = nil
+    actorMeta.membershipRevision = nil
+    actorMeta.groups = nil
+    actorMeta.perItem = true
+    actorMeta.volatile = nil
+  else
+    markLaneVolatile(actorMeta, actorItems)
+  end
+  local propsMeta = retentionLane(lanes, 10)
+  if sceneRuntime ~= nil then
+    markLaneOwner(propsMeta, sceneRuntime)
+  else
+    markLaneVolatile(propsMeta, worldParts[10] or {})
+  end
+  for _, laneIndex in ipairs({ 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 }) do
+    markLaneVolatile(retentionLane(lanes, laneIndex), worldParts[laneIndex] or {})
+  end
+  return input
+end
+
 function FieldState:draw()
   local lg = love.graphics
   local resources = assert(self.presentationResources, "field presentation resources are unavailable")
@@ -2762,14 +2883,19 @@ function FieldState:draw()
         error(err, 0)
       end
     elseif not suppressWorldDraw then
+      local worldParts = self:_worldParts(alpha)
       fieldRenderer:draw(
         self.runtime.runtimeMap.renderEnvironment,
         self.runtime.camera,
-        self:_worldParts(alpha),
+        worldParts,
         self.spriteItems,
         self.runtime.viewport,
         alpha,
-        self.runtime.fieldPixelScale:resolvedScale()
+        self.runtime.fieldPixelScale:resolvedScale(),
+        nil,
+        nil,
+        nil,
+        self:_retentionInputForFrame(worldParts)
       )
       -- Only the actually presented ordinary world becomes selectable:
       -- transition captures, poison planes, and suppressed draws never
@@ -4995,6 +5121,10 @@ function FieldState:dispose()
   self._entryFade = nil
   self._entryAccumulator = 0
   self._incomingCallStartTick = nil
+  -- The retained lane descriptor only borrows live scene and coverage
+  -- owners for the last ordinary draw; dropping it releases those
+  -- references with the state instead of pinning a replaced map.
+  self._retentionInput = nil
   -- Borrowers release before their owner: the envelope drops its live
   -- screen and removes only its own factory binding while the runtime
   -- binding is still installed; the runtime teardown follows.

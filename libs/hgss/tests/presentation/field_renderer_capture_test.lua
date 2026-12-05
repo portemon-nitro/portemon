@@ -596,4 +596,149 @@ function T.motion_blur_swaps_feedback_roles_instead_of_copying_back()
   Assert.equal(composite._releaseCount, 1, "composite disposal stays exactly once")
 end
 
+-- A repeated normal draw with unchanged camera and sprites publishes a fresh
+-- fact record holding equal values while the frame identity advances:
+-- each record is an immutable snapshot; later draws never mutate history.
+function T.repeated_normal_draws_reuse_immutable_fact_records()
+  local actorFacts = {
+    { actorId = "actor:1", x0 = 0, y0 = 0, x1 = 8, y1 = 16, ndcZ = 0, viewDepth = 1 },
+  }
+  local gxRenderer = {
+    stats = {},
+    draw = function() end,
+    presentedSpriteFacts = function()
+      return actorFacts
+    end,
+    release = function() end,
+  }
+  local renderer = FieldRenderer.new({ gxRenderer = gxRenderer })
+  local camera = stubCamera()
+  local viewport = { worldViewport = { x = 0, y = 0, width = 64, height = 48 } }
+  local sceneRuntime = { edgeColors = { [0] = 0 }, fog = { enabled = false } }
+  renderer:draw(sceneRuntime, camera, {}, nil, viewport, 0)
+  local first = assert(renderer:presentedFrameFacts(), "the first normal draw publishes pick facts")
+  renderer:draw(sceneRuntime, camera, {}, nil, viewport, 0)
+  local second = assert(renderer:presentedFrameFacts(), "the second normal draw publishes pick facts")
+  Assert.equal(second.frameId, first.frameId + 1, "every successful normal draw advances the frame identity")
+  Assert.isTrue(second ~= first, "each normal draw replaces the facts record")
+  Assert.isTrue(second.view ~= first.view, "matrix copies are never retained live views")
+  Assert.equal(second.view[1], first.view[1], "a stable camera republishes stable values")
+  Assert.equal(second.projection[1], first.projection[1], "a stable camera republishes stable values")
+  Assert.equal(
+    second.worldViewport.width,
+    first.worldViewport.width,
+    "an unchanged viewport republishes stable values"
+  )
+  Assert.isTrue(second.actors == actorFacts, "fully identified actor facts are reused without recopying")
+  Assert.isTrue(second.actors == first.actors, "unchanged sprites keep the identical actor fact records")
+end
+
+-- Capture draws never publish pick facts: the last normal record survives
+-- the transition capture untouched, and the resumed normal draw advances
+-- from it with fresh stage keys.
+function T.capture_draws_never_publish_pick_facts()
+  local ledger = {}
+  local draws = 0
+  local actorFacts = {
+    { actorId = "actor:1", x0 = 0, y0 = 0, x1 = 8, y1 = 16, ndcZ = 0, viewDepth = 1 },
+  }
+  local seen = {}
+  local seenCount = 0
+  local gxRenderer = {
+    stats = {},
+    draw = function(_, frame)
+      draws = draws + 1
+      seenCount = seenCount + 1
+      seen[seenCount] = frame.retention
+      if frame.captureLayers == true then
+        local world = fakeCanvas(64, 48)
+        return { world = world }
+      end
+      return nil
+    end,
+    presentedSpriteFacts = function()
+      return actorFacts
+    end,
+    release = function() end,
+  }
+  local renderer = FieldRenderer.new({ gxRenderer = gxRenderer, graphics = fakeGraphics(ledger) })
+  local camera = stubCamera()
+  local viewport = { worldViewport = { x = 0, y = 0, width = 64, height = 48 } }
+  local sceneRuntime = { edgeColors = { [0] = 0 }, fog = { enabled = false } }
+  local wall = { alphaClass = "opaque", center = { 0, 0, 0 }, transform = Matrix4.identity() }
+  local lane = { identity = {}, renderRevision = 1, membershipRevision = 1 }
+  local retentionInput = { lanes = { lane } }
+  local function normalDraw()
+    return renderer:draw(
+      sceneRuntime,
+      camera,
+      { { wall } },
+      nil,
+      viewport,
+      0,
+      nil,
+      nil,
+      nil,
+      nil,
+      retentionInput
+    )
+  end
+  normalDraw()
+  local facts = assert(renderer:presentedFrameFacts(), "the normal draw publishes pick facts")
+  local firstKeys = assert(seen[1], "the trusted normal draw publishes stage keys")
+  local capture = renderer:captureTransitionLayers(sceneRuntime, camera, { { wall } }, nil, viewport, 0)
+  Assert.notNil(capture, "the transition capture publishes its planes")
+  capture:dispose()
+  Assert.isTrue(
+    renderer:presentedFrameFacts() == facts,
+    "the capture never replaces the last normal pick facts"
+  )
+  normalDraw()
+  local resumed = assert(renderer:presentedFrameFacts(), "the resumed normal draw publishes pick facts")
+  Assert.equal(resumed.frameId, facts.frameId + 1, "the resumed draw advances from the held normal record")
+  Assert.equal(draws, 3, "capture plus both normal draws each reach the backend")
+  local resumedKeys = assert(seen[3], "the resumed normal draw publishes stage keys")
+  Assert.isTrue(
+    resumedKeys.geometryKey ~= firstKeys.geometryKey,
+    "the capture invalidates retained stage keys instead of reusing them"
+  )
+end
+
+-- An ordinary terminal draw failure propagates the original failure
+-- without publishing: last-good facts survive and capture resources are
+-- still released through the existing capture cleanup.
+function T.failed_normal_draw_propagates_without_publishing()
+  local marker = "injected ordinary raster failure"
+  local calls = 0
+  local actorFacts = {
+    { actorId = "actor:1", x0 = 0, y0 = 0, x1 = 8, y1 = 16, ndcZ = 0, viewDepth = 1 },
+  }
+  local gxRenderer = {
+    stats = {},
+    draw = function()
+      calls = calls + 1
+      if calls > 1 then
+        error(marker, 0)
+      end
+    end,
+    presentedSpriteFacts = function()
+      return actorFacts
+    end,
+    release = function() end,
+  }
+  local renderer = FieldRenderer.new({ gxRenderer = gxRenderer })
+  local camera = stubCamera()
+  local viewport = { worldViewport = { x = 0, y = 0, width = 64, height = 48 } }
+  local sceneRuntime = { edgeColors = { [0] = 0 }, fog = { enabled = false } }
+  renderer:draw(sceneRuntime, camera, {}, nil, viewport, 0)
+  local facts = assert(renderer:presentedFrameFacts(), "the first normal draw publishes pick facts")
+  local ok, err = pcall(renderer.draw, renderer, sceneRuntime, camera, {}, nil, viewport, 0)
+  Assert.isFalse(ok, "the ordinary terminal failure propagates instead of publishing")
+  Assert.equal(err, marker, "the propagated failure is the original backend failure")
+  Assert.isTrue(
+    renderer:presentedFrameFacts() == facts,
+    "the failed ordinary draw never replaces the last successful facts"
+  )
+end
+
 return { tests = T }

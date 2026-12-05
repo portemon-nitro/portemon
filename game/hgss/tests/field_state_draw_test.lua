@@ -3736,4 +3736,278 @@ function T.pending_new_map_revision_draws_no_old_map_records_or_emotes()
   Assert.equal(released, acquired, "disposal leaves zero outstanding references")
 end
 
+-- An ordinary outdoor draw hands the renderer the trusted coverage
+-- groups behind its world lane: the descriptor borrows the committed
+-- groups without replacing the flat world parts the queue traverses.
+function T.ordinary_outdoor_draw_supplies_committed_coverage_groups()
+  local coverageParts = { { kind = "coverage" } }
+  local coverageGroups = { { items = coverageParts, bounds = nil, renderRevision = 1, membershipRevision = 1 } }
+  local coverage = {
+    worldParts = function()
+      return coverageParts
+    end,
+    renderGroups = function()
+      return coverageGroups
+    end,
+  }
+  local renderEnvironment = {
+    lighting = { records = {} },
+    edgeColors = { [0] = 0 },
+    baseWeatherId = 0,
+    baseFog = { enabled = false },
+    fog = { enabled = false },
+  }
+  local receivedParts
+  local receivedInput
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
+    runtime = {
+      pcApplicationHost = idlePcApplicationHost(),
+      runtimeMap = {
+        mapId = 60,
+        mapSymbol = "MAP_NEW_BARK",
+        sceneRuntime = nil,
+        renderEnvironment = renderEnvironment,
+        coverage = coverage,
+      },
+      player = { fieldX = 3, fieldZ = 7, worldY = 1.5, surfaceId = 0, facing = "east", motion = "idle" },
+      fieldReflections = FieldReflections.new(),
+      playerVisual = {
+        drawRecord = function()
+          return { visible = false }
+        end,
+      },
+      fishingHost = { updateFixed = function() end, notice = function() end },
+      fieldEntranceIndicator = {
+        status = function()
+          return { visible = false }
+        end,
+      },
+      actors = {
+        drawRecords = function()
+          return {}
+        end,
+      },
+      session = {
+        renderAlpha = function()
+          return 0.5
+        end,
+      },
+      overworld = {
+        isPresent = function()
+          return true
+        end,
+      },
+      destinationWorldPresentable = function()
+        return true
+      end,
+      acknowledgeDestinationPresentation = function() end,
+      viewport = FieldViewport.new(640, 480, { mode = "expanded" }),
+      camera = { zoom = 1 },
+      transition = { fadeAlpha = 0 },
+      fieldPixelScale = {
+        resolvedScale = function()
+          return 3
+        end,
+      },
+      dialogue = {
+        isModal = function()
+          return false
+        end,
+      },
+      scripts = { dialogueHost = {
+        yesNoPresentation = function()
+          return nil
+        end,
+      } },
+      contextChoiceProvider = {
+        status = function()
+          return nil
+        end,
+      },
+      contextChoicePresentation = function()
+        return nil
+      end,
+      signpost = {
+        isModal = function()
+          return false
+        end,
+      },
+      applicationHost = {
+        isActive = function()
+          return false
+        end,
+        status = function()
+          return { phase = "closed", fadeAlpha = 0 }
+        end,
+      },
+      menuHost = {
+        presentation = function()
+          return nil
+        end,
+      },
+      yesNoHost = idleChoiceHost(),
+      resizePresentation = function() end,
+    },
+    _pollPresentationTopology = false,
+    presentationResources = presentationResourcesStub({
+      draw = function(_, _, _, worldParts, _, _, _, _, _, _, _, retentionInput)
+        receivedParts = worldParts
+        receivedInput = retentionInput
+      end,
+    }),
+    worldParts = {},
+    worldActorItems = {},
+    spriteItems = {},
+    actorPresentation = actorPresentationStub(),
+    _actorDesiredReady = true,
+  }, FieldState))
+  state:draw()
+  Assert.notNil(receivedParts, "the outdoor draw reaches the renderer")
+  Assert.isTrue(receivedParts[1] == coverageParts, "the flat coverage parts stay the traversed world lane")
+  local input = assert(receivedInput, "the ordinary draw supplies its trusted retention descriptor")
+  Assert.notNil(input.lanes, "the descriptor describes every ordered world lane")
+  local lane = assert(input.lanes[1], "the outdoor world lane carries its coverage groups")
+  Assert.isTrue(lane.groups == coverageGroups, "the descriptor borrows the committed coverage groups")
+  Assert.isTrue(lane.identity == coverage, "the lane pairs its groups with the owning coverage")
+end
+
+-- An ordinary indoor draw trusts scene lanes carrying owner revisions and
+-- distrusts the neighbor lane without one: only provable lanes participate
+-- in reuse, while empty lanes stay stable.
+function T.ordinary_indoor_draw_trusts_only_revisioned_scene_lanes()
+  local sceneRuntime = {
+    mapDraws = { { kind = "map" } },
+    staticBuildingDraws = { { kind = "static-building" } },
+    animatedBuildingDraws = {},
+    runtimePropDraws = {},
+    renderRevision = 5,
+    membershipRevision = 7,
+  }
+  local neighborDraws = { { kind = "neighbor" } }
+  local receivedInput
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
+    runtime = {
+      pcApplicationHost = idlePcApplicationHost(),
+      runtimeMap = {
+        mapId = 61,
+        mapSymbol = "MAP_NEW_BARK",
+        sceneRuntime = sceneRuntime,
+        neighborRuntime = { draws = neighborDraws },
+        renderEnvironment = {
+          lighting = { records = {} },
+          edgeColors = { [0] = 0 },
+          baseWeatherId = 0,
+          baseFog = { enabled = false },
+          fog = { enabled = false },
+        },
+      },
+      player = { fieldX = 3, fieldZ = 7, worldY = 1.5, surfaceId = 0, facing = "east", motion = "idle" },
+      fieldReflections = FieldReflections.new(),
+      playerVisual = {
+        drawRecord = function()
+          return { visible = false }
+        end,
+      },
+      fishingHost = { updateFixed = function() end, notice = function() end },
+      fieldEntranceIndicator = {
+        status = function()
+          return { visible = false }
+        end,
+      },
+      actors = {
+        drawRecords = function()
+          return {}
+        end,
+      },
+      session = {
+        renderAlpha = function()
+          return 0.5
+        end,
+      },
+      overworld = {
+        isPresent = function()
+          return true
+        end,
+      },
+      destinationWorldPresentable = function()
+        return true
+      end,
+      acknowledgeDestinationPresentation = function() end,
+      viewport = FieldViewport.new(640, 480, { mode = "expanded" }),
+      camera = { zoom = 1 },
+      transition = { fadeAlpha = 0 },
+      fieldPixelScale = {
+        resolvedScale = function()
+          return 3
+        end,
+      },
+      dialogue = {
+        isModal = function()
+          return false
+        end,
+      },
+      scripts = { dialogueHost = {
+        yesNoPresentation = function()
+          return nil
+        end,
+      } },
+      contextChoiceProvider = {
+        status = function()
+          return nil
+        end,
+      },
+      contextChoicePresentation = function()
+        return nil
+      end,
+      signpost = {
+        isModal = function()
+          return false
+        end,
+      },
+      applicationHost = {
+        isActive = function()
+          return false
+        end,
+        status = function()
+          return { phase = "closed", fadeAlpha = 0 }
+        end,
+      },
+      menuHost = {
+        presentation = function()
+          return nil
+        end,
+      },
+      yesNoHost = idleChoiceHost(),
+      resizePresentation = function() end,
+    },
+    _pollPresentationTopology = false,
+    presentationResources = presentationResourcesStub({
+      draw = function(_, _, _, _, _, _, _, _, _, _, _, retentionInput)
+        receivedInput = retentionInput
+      end,
+    }),
+    worldParts = {},
+    worldActorItems = {},
+    spriteItems = {},
+    actorPresentation = actorPresentationStub(),
+    _actorDesiredReady = true,
+  }, FieldState))
+  state:draw()
+  local input = assert(receivedInput, "the ordinary draw supplies its trusted retention descriptor")
+  local first = assert(input.lanes[1], "the indoor map lane is described")
+  Assert.isTrue(first.identity == sceneRuntime, "the scene lane pairs revisions with its owning runtime")
+  Assert.equal(first.renderRevision, 5, "the scene lane carries the owner content revision")
+  Assert.equal(first.membershipRevision, 7, "the scene lane carries the owner membership revision")
+  local neighbor = assert(input.lanes[4], "the neighbor lane is described")
+  Assert.isTrue(
+    neighbor.volatile == true,
+    "the neighbor lane without an owner revision is distrusted while nonempty"
+  )
+  local emptyAnimated = assert(input.lanes[3], "the empty animated lane is described")
+  Assert.isTrue(
+    emptyAnimated.volatile ~= true,
+    "an empty lane stays stable instead of disabling all retention"
+  )
+end
+
 return { tests = T }

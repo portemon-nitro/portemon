@@ -1802,11 +1802,10 @@ function T.terrain_swap_replacement_images_share_the_resolved_mirrored_repeat_wr
   runtime:release()
 end
 
--- A terrain-only tick mutates the runtime draw materials in place: the
--- texture-swap step image switches and the targeted material's texMatrix
--- advances, while the draw array, its items, their meshes, and the
--- untargeted matrix keep their identities -- no draw-list rebuild and no
--- geometry re-acquisition on a terrain-only update.
+-- A terrain-only tick keeps the draw list, items, meshes and untargeted
+-- matrices identical: the texture-swap step image switches and the
+-- targeted material's texMatrix advances to a fresh table with the new
+-- sample, with no draw-list rebuild and no geometry re-acquisition.
 function T.terrain_frame_and_matrix_mutate_in_place_without_rebuilding_draws()
   local clip = terrainSrtClip(4, { 0x0, 0x1000, 0x2000, 0x3000 })
   local materials = {
@@ -1854,7 +1853,7 @@ function T.terrain_frame_and_matrix_mutate_in_place_without_rebuilding_draws()
   Assert.isFalse(flower.image == flowerImage0, "the switched image is a different shared image")
   Assert.equal(flower.texMatrix, flowerMatrix0, "an untargeted matrix keeps its table identity")
   Assert.near(water.texMatrix[7], -3, 1e-9, "the SRT sample advanced to frame 3 (0x3000 scroll)")
-  Assert.isTrue(water.texMatrix == waterMatrix0, "a targeted matrix mutates in place")
+  Assert.isFalse(water.texMatrix == waterMatrix0, "a targeted matrix is replaced per tick")
   runtime:release()
 end
 

@@ -53,6 +53,20 @@ end
 ---@field textures table<integer, love.Image> repeat-wrapped drawable by source texture id
 ---@field aboveSprites boolean true when the layer outranks the sprite plane
 
+---@class FieldRenderer.EdgeColorSnapshot observed edge colors by slot plus a presence marker
+---@field [integer] integer? observed edge color by slot
+---@field _hasEdgeColors boolean? presence marker
+
+---@class FieldRenderer.FogSnapshot observed fog values plus a presence marker
+---@field _hasFog boolean? presence marker
+---@field enabled boolean? fog switch
+---@field blendMode unknown? fog blend mode
+---@field color integer? fog color
+---@field alpha number? fog alpha
+---@field offset number? fog offset
+---@field slope number? fog slope
+---@field table number[]? fog density values
+
 ---@class FieldRenderer.MotionBlur
 ---@field previous GxRenderer.Canvas
 ---@field current GxRenderer.Canvas
@@ -72,8 +86,137 @@ end
 ---@field _lightingBucket integer? effective half-second bucket of the cached lighting selection
 ---@field _lightingRecord table<string, unknown>? cached lighting selection
 ---@field clearColor number[]?
+---@field _geometryToken table<string, unknown>? opaque reuse token for the world geometry stage
+---@field _resolveToken table<string, unknown>? opaque reuse token for the world resolve stage
+---@field _spriteToken table<string, unknown>? opaque reuse token for the sprite stage
+---@field _haveStageSnapshots boolean whether camera and environment snapshots are initialized
+---@field _cameraView number[] last observed camera view values
+---@field _cameraWorldProjection number[] last observed world projection values
+---@field _cameraBillboardProjection number[] last observed billboard projection values
+---@field _edgeColors FieldRenderer.EdgeColorSnapshot last observed edge colors by index
+---@field _fogSnapshot FieldRenderer.FogSnapshot last observed fog values
+---@field _stageClearColor number[]? last observed clear color values
+---@field _stageLighting table<string, unknown>? last observed lighting selection identity
+---@field _stageCameraZoom unknown last observed camera zoom
+---@field _stagePixelScale unknown last observed presentation pixel scale
+---@field _stageViewport table<string, number> last observed world viewport rectangle
+---@field _stageTranslucencyMode unknown last observed backend translucency mode
+---@field _stageSprites table[] last observed ordered sprite identities
+---@field _stageSpriteRevs (number|boolean)[] last observed ordered sprite revisions
 local FieldRenderer = {}
 FieldRenderer.__index = FieldRenderer
+
+---@param cached number[]
+---@param live number[]|nil
+---@return boolean changed whether some value differed (copies the live values when they do)
+local function syncMatrixSnapshot(cached, live)
+  if type(live) ~= "table" then
+    return true
+  end
+  local changed = false
+  for index = 1, 16 do
+    if cached[index] ~= live[index] then
+      changed = true
+    end
+  end
+  if changed then
+    for index = 1, 16 do
+      cached[index] = live[index]
+    end
+  end
+  return changed
+end
+
+---@param snapshot number[]
+---@param live number[]
+local function copyMatrixSnapshot(snapshot, live)
+  for index = 1, 16 do
+    snapshot[index] = live[index]
+  end
+end
+
+-- Compares the eight edge colors by value and adopts the live values on
+-- change. Missing indexes compare as nil on both sides.
+---@param snapshot FieldRenderer.EdgeColorSnapshot
+---@param live table<integer, integer>|nil
+---@return boolean changed
+local function syncEdgeColors(snapshot, live)
+  if type(live) ~= "table" then
+    if snapshot._hasEdgeColors then
+      snapshot._hasEdgeColors = nil
+      for index = 0, 7 do
+        snapshot[index] = nil
+      end
+      return true
+    end
+    return false
+  end
+  local changed = snapshot._hasEdgeColors ~= true
+  snapshot._hasEdgeColors = true
+  for index = 0, 7 do
+    if snapshot[index] ~= live[index] then
+      changed = true
+      snapshot[index] = live[index]
+    end
+  end
+  return changed
+end
+
+-- Compares a fog record by value (scalar fields plus the full density
+-- table) and adopts the live values on change.
+---@param snapshot FieldRenderer.FogSnapshot
+---@param live table<string, unknown>|nil
+---@return boolean changed
+local function syncFogSnapshot(snapshot, live)
+  if type(live) ~= "table" then
+    if snapshot._hasFog then
+      snapshot._hasFog = nil
+      for key, _ in pairs(snapshot) do
+        if key ~= "_hasFog" and key ~= "table" then
+          snapshot[key] = nil
+        end
+      end
+      snapshot.table = nil
+      return true
+    end
+    return false
+  end
+  local changed = snapshot._hasFog ~= true
+  snapshot._hasFog = true
+  for _, key in ipairs({ "enabled", "blendMode", "color", "alpha", "offset", "slope" }) do
+    if snapshot[key] ~= live[key] then
+      changed = true
+      snapshot[key] = live[key]
+    end
+  end
+  local liveTable = type(live.table) == "table" and live.table or nil
+  local cachedTable = snapshot.table
+  if liveTable == nil then
+    if cachedTable ~= nil then
+      snapshot.table = nil
+      changed = true
+    end
+  else
+    if type(cachedTable) ~= "table" then
+      cachedTable = {}
+      snapshot.table = cachedTable
+      changed = true
+    end
+    if #cachedTable ~= #liveTable then
+      changed = true
+    end
+    for index = 1, #liveTable do
+      if cachedTable[index] ~= liveTable[index] then
+        changed = true
+      end
+      cachedTable[index] = liveTable[index]
+    end
+    for index = #cachedTable, #liveTable + 1, -1 do
+      cachedTable[index] = nil
+    end
+  end
+  return changed
+end
 
 -- Selects the active time-of-day lighting record from a runtime render
 -- environment: the normalized lighting profile plus the optional
@@ -123,6 +266,29 @@ function FieldRenderer.new(opts)
     _lightingProfile = nil,
     _lightingBucket = nil,
     _lightingRecord = nil,
+    -- Opaque stage tokens and the dependency snapshots they were minted
+    -- from: a token survives only while every pixel-affecting input of
+    -- its stage compares equal to these snapshots. Tokens are replaced
+    -- (never mutated) on change and dropped on capture or untrusted
+    -- draws, so the backend can never hit a stage the field no longer
+    -- proves unchanged.
+    _geometryToken = nil,
+    _resolveToken = nil,
+    _spriteToken = nil,
+    _haveStageSnapshots = false,
+    _cameraView = {},
+    _cameraWorldProjection = {},
+    _cameraBillboardProjection = {},
+    _edgeColors = {},
+    _fogSnapshot = {},
+    _stageClearColor = nil,
+    _stageLighting = nil,
+    _stageCameraZoom = nil,
+    _stagePixelScale = nil,
+    _stageViewport = {},
+    _stageTranslucencyMode = nil,
+    _stageSprites = {},
+    _stageSpriteRevs = {},
     -- Last successful normal world draw's pick facts: copied matrices and
     -- viewport plus host-space actor rects, replaced (never mutated) per
     -- frame. Capture/transition draws never replace these facts.
@@ -141,6 +307,7 @@ end
 ---@param captureLayers boolean? return the world's resolved color and object surfaces
 ---@param captureOnly boolean? omit presentation output and return only the requested planes
 ---@param captureSlot FieldRenderer.Capture? reusable launch-owned record; compatible ticks reuse its surfaces in place
+---@param retentionInput table<string, unknown>? optional trusted normal-field descriptor with a `lanes` array; only the ordinary world draw supplies it
 ---@return FieldRenderer.CaptureLayers?
 function FieldRenderer:draw(
   renderEnvironment,
@@ -152,14 +319,28 @@ function FieldRenderer:draw(
   presentationPixelScale,
   captureLayers,
   captureOnly,
-  captureSlot
+  captureSlot,
+  retentionInput
 )
   assert(captureOnly ~= true or captureLayers == true, "capture-only field draws request planes")
+  local trustedRetention = retentionInput ~= nil and captureLayers ~= true and captureOnly ~= true
   local viewMatrix = camera:view(alpha)
   local worldProjection = camera:projection()
   local billboardProjection = camera:billboardProjection(renderEnvironment.billboardDepthOffsetTiles)
-  local queue =
-    RenderQueue.buildInto(worldParts or {}, viewMatrix, worldProjection, billboardProjection, self._queueScratch)
+  local queue
+  if trustedRetention then
+    queue = RenderQueue.buildInto(
+      worldParts or {},
+      viewMatrix,
+      worldProjection,
+      billboardProjection,
+      self._queueScratch,
+      retentionInput
+    )
+  else
+    queue =
+      RenderQueue.buildInto(worldParts or {}, viewMatrix, worldProjection, billboardProjection, self._queueScratch)
+  end
   -- The retained Gx frame record is overwritten every draw: no per-frame
   -- frame allocation remains on the steady 3D path. Assigning nil clears
   -- the optional presentation scale on sprite-less frames.
@@ -180,6 +361,21 @@ function FieldRenderer:draw(
   frame.spriteItems = spriteItems
   frame.viewport = viewport
   frame.captureLayers = captureLayers
+  if trustedRetention then
+    frame.retention = self:_retentionForFrame(
+      renderEnvironment,
+      camera,
+      spriteItems,
+      viewport,
+      presentationPixelScale,
+      viewMatrix,
+      worldProjection,
+      billboardProjection
+    )
+  else
+    self:_invalidateStageTokens()
+    frame.retention = nil
+  end
   local capture
   if captureLayers then
     local graphics = assert(self._graphics, "field plane capture requires the LÖVE graphics boundary")
@@ -252,12 +448,16 @@ function FieldRenderer:draw(
   end
   frame.captureLayers = nil
   if not captureOnly then
-    local drawOk, drawError = pcall(self.gxRenderer.draw, self.gxRenderer, frame)
-    if not drawOk then
-      if capture ~= nil then
+    if capture == nil then
+      -- The ordinary path owns no acquired capture planes, so a terminal
+      -- raster failure propagates directly with no cleanup to unwind.
+      self.gxRenderer:draw(frame)
+    else
+      local drawOk, drawError = pcall(self.gxRenderer.draw, self.gxRenderer, frame)
+      if not drawOk then
         capture:dispose()
+        error(drawError, 0)
       end
-      error(drawError, 0)
     end
     if captureLayers ~= true then
       self:_publishPresentedFacts(viewMatrix, worldProjection, viewport)
@@ -304,8 +504,8 @@ end
 
 -- Borrowed read of the last successfully presented normal world frame's
 -- pick facts, or nil when no normal frame has presented yet. The returned
--- record is renderer-owned and replaced (never mutated) by the next normal
--- draw: consumers needing stability across frames must hold the record
+-- record is immutable by contract and replaced (never mutated) by the next
+-- normal draw: consumers needing stability across frames hold the record
 -- itself, which no later draw mutates. View/projection are copied values in
 -- column-major order; the viewport is a host-logical copy; actors carry
 -- stable actor identity with host-space exact rects and depth.
@@ -314,10 +514,193 @@ function FieldRenderer:presentedFrameFacts()
   return self._presentedFacts
 end
 
--- Copies the just-drawn normal frame's matrices, viewport, and actor rects
--- out of every mutable owner buffer before the next calculation overwrites
--- them. Runs only on the successful normal path; capture/transition draws
--- and failed draws never reach it.
+---@param items table[]
+local function clear(items)
+  for index = #items, 1, -1 do
+    items[index] = nil
+  end
+end
+
+-- Drops every retained stage token. Capture, transition, and untrusted
+-- draws never claim reuse, and the next trusted draw mints fresh tokens
+-- after its own full comparison.
+function FieldRenderer:_invalidateStageTokens()
+  self._geometryToken = nil
+  self._resolveToken = nil
+  self._spriteToken = nil
+end
+
+-- Compares the ordered sprite lane by item identity plus per-item
+-- revision. Items without a numeric revision make the lane unknown:
+-- only sprite reuse is disabled, never world geometry or resolve.
+---@param spriteItems table[]?
+---@return boolean unknown
+---@return boolean changed
+function FieldRenderer:_syncSpriteLane(spriteItems)
+  local count = spriteItems ~= nil and #spriteItems or 0
+  if count > 0 then
+    for _, item in ipairs(assert(spriteItems)) do
+      if type(item.renderRevision) ~= "number" then
+        clear(self._stageSprites)
+        clear(self._stageSpriteRevs)
+        return true, false
+      end
+    end
+  end
+  local changed = #self._stageSprites ~= count
+  if not changed then
+    for index = 1, count do
+      local item = assert(spriteItems)[index]
+      if self._stageSprites[index] ~= item or self._stageSpriteRevs[index] ~= item.renderRevision then
+        changed = true
+        break
+      end
+    end
+  end
+  clear(self._stageSprites)
+  clear(self._stageSpriteRevs)
+  if spriteItems ~= nil then
+    for index, item in ipairs(spriteItems) do
+      self._stageSprites[index] = item
+      self._stageSpriteRevs[index] = item.renderRevision
+    end
+  end
+  return false, changed
+end
+
+-- Compares the world viewport rectangle and adopts the live values.
+-- Dimensions feed the geometry stage (they size the raster targets);
+-- the origin additionally feeds sprite picking.
+---@param viewport table<string, unknown>
+---@return boolean dimsChanged
+---@return boolean anyChanged
+function FieldRenderer:_syncViewport(viewport)
+  local rectangle = viewport.worldViewport or viewport
+  assert(
+    type(rectangle.x) == "number"
+      and type(rectangle.y) == "number"
+      and type(rectangle.width) == "number"
+      and type(rectangle.height) == "number",
+    "stage snapshots need a host-logical world viewport"
+  )
+  local snapshot = self._stageViewport
+  local dimsChanged = snapshot.width ~= rectangle.width or snapshot.height ~= rectangle.height
+  local anyChanged = dimsChanged or snapshot.x ~= rectangle.x or snapshot.y ~= rectangle.y
+  snapshot.x = rectangle.x
+  snapshot.y = rectangle.y
+  snapshot.width = rectangle.width
+  snapshot.height = rectangle.height
+  return dimsChanged, anyChanged
+end
+
+-- Compares the clear color by value and adopts the live values.
+---@return boolean changed
+function FieldRenderer:_syncClearColor()
+  local live = self.clearColor
+  local snapshot = self._stageClearColor
+  if live == nil then
+    if snapshot ~= nil then
+      self._stageClearColor = nil
+      return true
+    end
+    return false
+  end
+  if type(snapshot) ~= "table" then
+    self._stageClearColor = { live[1], live[2], live[3], live[4] }
+    return true
+  end
+  if snapshot[1] ~= live[1] or snapshot[2] ~= live[2] or snapshot[3] ~= live[3] or snapshot[4] ~= live[4] then
+    snapshot[1], snapshot[2], snapshot[3], snapshot[4] = live[1], live[2], live[3], live[4]
+    return true
+  end
+  return false
+end
+
+-- Builds the opaque stage tokens for one trusted normal draw from the
+-- actual producer identities, revisions, and effective camera and
+-- environment values. A new token object is minted only when that
+-- stage's inputs changed; unknown lanes publish no keys at all.
+---@param renderEnvironment table<string, unknown>
+---@param camera table<string, unknown>
+---@param spriteItems table[]?
+---@param viewport table<string, unknown>
+---@param presentationPixelScale integer?
+---@param viewMatrix number[]
+---@param worldProjection number[]
+---@param billboardProjection number[]
+---@return table<string, unknown>? retention
+function FieldRenderer:_retentionForFrame(
+  renderEnvironment,
+  camera,
+  spriteItems,
+  viewport,
+  presentationPixelScale,
+  viewMatrix,
+  worldProjection,
+  billboardProjection
+)
+  local queueFresh, queueStable = RenderQueue.retainedStatus(self._queueScratch)
+  local viewChanged = syncMatrixSnapshot(self._cameraView, viewMatrix)
+  local worldChanged = syncMatrixSnapshot(self._cameraWorldProjection, worldProjection)
+  local billboardChanged = syncMatrixSnapshot(self._cameraBillboardProjection, billboardProjection)
+  local cameraChanged = viewChanged or worldChanged or billboardChanged
+  local dimsChanged, viewportChanged = self:_syncViewport(viewport)
+  local clearChanged = self:_syncClearColor()
+  local lighting = self:_selectedLighting(renderEnvironment)
+  local lightingChanged = self._stageLighting ~= lighting
+  self._stageLighting = lighting
+  local translucencyChanged = self._stageTranslucencyMode ~= self.gxRenderer.translucencyMode
+  self._stageTranslucencyMode = self.gxRenderer.translucencyMode
+  local edgeChanged = syncEdgeColors(self._edgeColors, renderEnvironment.edgeColors)
+  local fogChanged = syncFogSnapshot(self._fogSnapshot, renderEnvironment.fog)
+  local zoomChanged = self._stageCameraZoom ~= camera.zoom
+  self._stageCameraZoom = camera.zoom
+  local scaleChanged = self._stagePixelScale ~= presentationPixelScale
+  self._stagePixelScale = presentationPixelScale
+  local spriteUnknown, spriteLaneChanged = self:_syncSpriteLane(spriteItems)
+  local firstObservation = not self._haveStageSnapshots
+  self._haveStageSnapshots = true
+  if not queueStable then
+    return nil
+  end
+  local worldStageChanged = firstObservation
+    or not queueFresh
+    or cameraChanged
+    or dimsChanged
+    or clearChanged
+    or lightingChanged
+    or translucencyChanged
+  local resolveChanged = worldStageChanged or edgeChanged or fogChanged or zoomChanged
+  local spriteChanged = worldStageChanged
+    or spriteLaneChanged
+    or fogChanged
+    or lightingChanged
+    or scaleChanged
+    or viewportChanged
+  if worldStageChanged or self._geometryToken == nil then
+    self._geometryToken = {}
+  end
+  if resolveChanged or self._resolveToken == nil then
+    self._resolveToken = {}
+  end
+  local spriteCount = spriteItems ~= nil and #spriteItems or 0
+  if spriteUnknown or spriteCount == 0 then
+    self._spriteToken = nil
+  elseif spriteChanged or self._spriteToken == nil then
+    self._spriteToken = {}
+  end
+  return {
+    geometryKey = self._geometryToken,
+    resolveKey = self._resolveToken,
+    spriteKey = self._spriteToken,
+  }
+end
+
+-- Publishes one fresh immutable record per successful normal presentation:
+-- camera, projection and viewport scalars are always copied into new
+-- subrecords (baseline-exact publication identity), while fully identified
+-- backend actor facts are reused by reference instead of being recopied.
+-- Capture, suppressed, and failed draws never reach it.
 ---@param viewMatrix number[] camera-owned live view array
 ---@param worldProjection number[] camera-owned persistent projection array
 ---@param viewport table<string, unknown> live field viewport
@@ -331,38 +714,34 @@ function FieldRenderer:_publishPresentedFacts(viewMatrix, worldProjection, viewp
     "presented frame facts need a host-logical world viewport"
   )
   local view = {}
-  for index = 1, 16 do
-    view[index] = viewMatrix[index]
-  end
+  copyMatrixSnapshot(view, viewMatrix)
   local projection = {}
-  for index = 1, 16 do
-    projection[index] = worldProjection[index]
-  end
-  local actors = {}
-  for _, fact in ipairs(self.gxRenderer:presentedSpriteFacts()) do
-    if fact.actorId ~= nil then
-      actors[#actors + 1] = {
-        actorId = fact.actorId,
-        x0 = fact.x0,
-        y0 = fact.y0,
-        x1 = fact.x1,
-        y1 = fact.y1,
-        ndcZ = fact.ndcZ,
-        viewDepth = fact.viewDepth,
-      }
+  copyMatrixSnapshot(projection, worldProjection)
+  local worldViewport = {
+    x = rectangle.x,
+    y = rectangle.y,
+    width = rectangle.width,
+    height = rectangle.height,
+  }
+  local facts = self.gxRenderer:presentedSpriteFacts()
+  local actors = facts
+  for _, fact in ipairs(facts) do
+    if fact.actorId == nil then
+      actors = {}
+      for _, entry in ipairs(facts) do
+        if entry.actorId ~= nil then
+          actors[#actors + 1] = entry
+        end
+      end
+      break
     end
   end
   self._presentedFrameId = self._presentedFrameId + 1
   self._presentedFacts = {
     frameId = self._presentedFrameId,
-    view = view,
-    projection = projection,
-    worldViewport = {
-      x = rectangle.x,
-      y = rectangle.y,
-      width = rectangle.width,
-      height = rectangle.height,
-    },
+    view = assert(view),
+    projection = assert(projection),
+    worldViewport = assert(worldViewport),
     actors = actors,
   }
 end
@@ -928,6 +1307,9 @@ end
 
 function FieldRenderer:release()
   self._presentedFacts = nil
+  self:_invalidateStageTokens()
+  self._haveStageSnapshots = false
+  RenderQueue.clearRetained(self._queueScratch)
   if self._ownsRenderer then
     self.gxRenderer:release()
     self._ownsRenderer = false

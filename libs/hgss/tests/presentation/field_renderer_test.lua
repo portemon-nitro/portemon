@@ -494,4 +494,206 @@ function T.lighting_selection_rescans_only_on_effective_time_or_profile_change()
   end
 end
 
+-- A trusted descriptor lets repeated draws reuse their opaque stage keys:
+-- unchanged world, camera, and environment keep every key, an actor
+-- revision change invalidates only the sprite stage, and a fog change
+-- invalidates resolve and sprite while the world key survives.
+function T.trusted_descriptor_reuses_stage_keys_until_inputs_change()
+  local frames = {}
+  local fakeRenderer = {
+    stats = {},
+    draw = function(_, frame)
+      frames[#frames + 1] = frame
+    end,
+    presentedSpriteFacts = function()
+      return {}
+    end,
+    release = function() end,
+  }
+  local fieldRenderer = FieldRenderer.new({ gxRenderer = fakeRenderer })
+  local view = Matrix4.identity()
+  local worldProjection = Matrix4.identity()
+  local billboardProjection = Matrix4.identity()
+  local camera = {
+    zoom = 1,
+    view = function()
+      return view
+    end,
+    projection = function()
+      return worldProjection
+    end,
+    billboardProjection = function()
+      return billboardProjection
+    end,
+  }
+  local wall = {
+    alphaClass = "opaque",
+    center = { 0, 0, 0 },
+    transform = view,
+  }
+  local sprite = {
+    alphaClass = "opaque",
+    center = { 0, 0, 0 },
+    transform = view,
+    renderRevision = 1,
+  }
+  local sceneToken = {}
+  local lane = { identity = sceneToken, renderRevision = 1, membershipRevision = 1 }
+  local retentionInput = { lanes = { lane } }
+  local function lightingRecord(endHalfSeconds, diffuseRgb555)
+    return {
+      endHalfSeconds = endHalfSeconds,
+      lights = {
+        { enabled = true, colorRgb555 = diffuseRgb555, vectorFx12 = { 0, 0, -4096 } },
+        { enabled = false, colorRgb555 = 0, vectorFx12 = { 0, 0, 0 } },
+        { enabled = false, colorRgb555 = 0, vectorFx12 = { 0, 0, 0 } },
+        { enabled = false, colorRgb555 = 0, vectorFx12 = { 0, 0, 0 } },
+      },
+      diffuseRgb555 = diffuseRgb555,
+      ambientRgb555 = 0,
+      specularRgb555 = 0,
+      emissionRgb555 = 0,
+    }
+  end
+  local morning = lightingRecord(10, 1)
+  local evening = lightingRecord(43200, 2)
+  local fog = { enabled = false, color = 0, offset = 0, slope = 0, alpha = 0, table = {} }
+  local sceneRuntime = {
+    lighting = { records = { morning, evening } },
+    fieldTimeSeconds = 20,
+    edgeColors = { [0] = 0 },
+    fog = fog,
+  }
+  local viewport = { worldViewport = { x = 0, y = 0, width = 1, height = 1 } }
+  local function drawWorld()
+    fieldRenderer:draw(
+      sceneRuntime,
+      camera,
+      { { wall } },
+      { sprite },
+      viewport,
+      0,
+      3,
+      nil,
+      nil,
+      nil,
+      retentionInput
+    )
+  end
+  drawWorld()
+  local first = assert(frames[1].retention, "a trusted descriptor publishes stage keys")
+  local firstGeometry, firstResolve, firstSprite = first.geometryKey, first.resolveKey, first.spriteKey
+  Assert.notNil(firstGeometry, "a trusted world publishes its geometry key")
+  Assert.notNil(firstResolve, "a trusted world publishes its resolve key")
+  Assert.notNil(firstSprite, "trusted sprites publish their sprite key")
+  drawWorld()
+  local second = assert(frames[2].retention, "the repeated draw still publishes stage keys")
+  Assert.isTrue(second.geometryKey == firstGeometry, "unchanged world inputs reuse the geometry key")
+  Assert.isTrue(second.resolveKey == firstResolve, "unchanged environment reuses the resolve key")
+  Assert.isTrue(second.spriteKey == firstSprite, "unchanged sprites reuse the sprite key")
+  sprite.renderRevision = 2
+  drawWorld()
+  local moved = assert(frames[3].retention, "the actor move still publishes stage keys")
+  Assert.isTrue(moved.geometryKey == firstGeometry, "an actor move never redraws world geometry")
+  Assert.isTrue(moved.resolveKey == firstResolve, "an actor move never re-resolves the world")
+  Assert.isTrue(
+    moved.spriteKey ~= firstSprite,
+    "an actor revision change invalidates only the sprite stage"
+  )
+  sceneRuntime.fog = { enabled = true, color = 1, offset = 0, slope = 0, alpha = 0, table = {} }
+  drawWorld()
+  local fogged = assert(frames[4].retention, "the fog change still publishes stage keys")
+  Assert.isTrue(fogged.geometryKey == firstGeometry, "a fog change never redraws world geometry")
+  Assert.isTrue(fogged.resolveKey ~= firstResolve, "a fog change re-resolves the world")
+  Assert.isTrue(fogged.spriteKey ~= moved.spriteKey, "a fog change invalidates the sprite stage")
+  sceneRuntime.fieldTimeSeconds = 18
+  drawWorld()
+  local relit = assert(frames[5].retention, "the lighting change still publishes stage keys")
+  Assert.isTrue(relit.geometryKey ~= firstGeometry, "a lighting change redraws world geometry")
+  Assert.isTrue(relit.resolveKey ~= fogged.resolveKey, "a lighting change re-resolves the world")
+  Assert.isTrue(relit.spriteKey ~= fogged.spriteKey, "a lighting change invalidates the sprite stage")
+end
+
+-- A nonempty lane without a trustworthy revision disables every stage key
+-- instead of claiming reuse, while an empty volatile lane stays stable.
+function T.volatile_world_lane_disables_stage_reuse()
+  local frames = {}
+  local fakeRenderer = {
+    stats = {},
+    draw = function(_, frame)
+      frames[#frames + 1] = frame
+    end,
+    presentedSpriteFacts = function()
+      return {}
+    end,
+    release = function() end,
+  }
+  local fieldRenderer = FieldRenderer.new({ gxRenderer = fakeRenderer })
+  local view = Matrix4.identity()
+  local camera = {
+    zoom = 1,
+    view = function()
+      return view
+    end,
+    projection = function()
+      return view
+    end,
+    billboardProjection = function()
+      return view
+    end,
+  }
+  local sceneRuntime = {
+    edgeColors = { [0] = 0 },
+    fog = { enabled = false },
+  }
+  local viewport = { worldViewport = { x = 0, y = 0, width = 1, height = 1 } }
+  local volatile = { alphaClass = "opaque", center = { 0, 0, 0 }, transform = view }
+  fieldRenderer:draw(
+    sceneRuntime,
+    camera,
+    { { volatile } },
+    nil,
+    viewport,
+    0,
+    nil,
+    nil,
+    nil,
+    nil,
+    { lanes = { { volatile = true } } }
+  )
+  local retention = frames[1].retention
+  Assert.isTrue(
+    retention == nil
+      or (retention.geometryKey == nil and retention.resolveKey == nil and retention.spriteKey == nil),
+    "an unknown world lane publishes no reusable stage key"
+  )
+end
+
+-- Draws without a descriptor keep the legacy contract: no stage keys are
+-- published and the backend still receives every frame.
+function T.draw_without_a_descriptor_publishes_no_stage_keys()
+  local frames = {}
+  local fakeRenderer = {
+    stats = {},
+    draw = function(_, frame)
+      frames[#frames + 1] = frame
+    end,
+    presentedSpriteFacts = function()
+      return {}
+    end,
+    release = function() end,
+  }
+  local fixture = fixtureDraw(fakeRenderer)
+  fixture.fieldRenderer:draw(
+    fixture.sceneRuntime,
+    fixture.camera,
+    { { fixture.ordinaryItem } },
+    { fixture.spriteItem },
+    { worldViewport = { x = 0, y = 0, width = 1, height = 1 } },
+    0,
+    3
+  )
+  Assert.isNil(frames[2].retention, "standalone draws stay conservative and publish no stage keys")
+end
+
 return { tests = T }

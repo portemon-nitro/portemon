@@ -805,4 +805,166 @@ function T.manual_queue_prefers_clipped_projected_bounds_over_model_boxes()
   )
 end
 
+function T.retained_build_omits_offscreen_groups_but_keeps_unknown_and_straddling_items()
+  local view = Matrix4.lookAt({ 0, 0, 5 }, { 0, 0, 0 }, { 0, 1, 0 })
+  local projection = Matrix4.perspective(math.rad(60), 1, 0.1, 100)
+  local nearWall = item("near-wall", "opaque", { 0, 0, 0 }, Matrix4.identity(), {
+    sortBounds = bounds(-1, 1, -1, 1, -1, 1),
+  })
+  local farWall = item("far-wall", "opaque", { 0, 0, 0 }, Matrix4.translate(50, 0, 0), {
+    sortBounds = bounds(-1, 1, -1, 1, -1, 1),
+  })
+  local straddling = item("straddling", "cutout", { 0, 0, 5 }, Matrix4.identity(), {
+    sortBounds = bounds(-1, 1, -1, 1, -1, 1),
+  })
+  local effect = item("effect", "translucent", { 0, 0, 0 })
+  local parts = { { nearWall, farWall, straddling, effect } }
+  local retained = {
+    lanes = {
+      {
+        identity = {},
+        renderRevision = 1,
+        membershipRevision = 1,
+        groups = {
+          {
+            items = { nearWall },
+            bounds = { minX = -1, maxX = 1, minY = -1, maxY = 1, minZ = -1, maxZ = 1 },
+          },
+          {
+            items = { farWall },
+            bounds = { minX = 49, maxX = 51, minY = -1, maxY = 1, minZ = -1, maxZ = 1 },
+          },
+          {
+            items = { straddling },
+            bounds = { minX = -1, maxX = 1, minY = -1, maxY = 1, minZ = 4, maxZ = 6 },
+          },
+          { items = { effect }, bounds = nil },
+        },
+      },
+    },
+  }
+  local storage = scratch()
+  local queue = RenderQueue.buildInto(parts, view, projection, projection, storage, retained)
+  Assert.deepEqual(ids(queue, "opaque"), { "near-wall" }, "the offscreen group never reaches a pass")
+  Assert.deepEqual(
+    ids(queue, "cutout"),
+    { "straddling" },
+    "near-plane straddling geometry stays visible instead of being culled"
+  )
+  Assert.deepEqual(
+    ids(queue, "blended"),
+    { "effect" },
+    "unbounded items stay visible instead of being culled"
+  )
+end
+
+function T.retained_build_holds_passes_until_the_membership_revision_advances()
+  local storage = scratch()
+  local wall = item("wall", "opaque", { 0, 0, 0 })
+  local parts = { { wall } }
+  local lane = { identity = {}, renderRevision = 1, membershipRevision = 1 }
+  local retained = { lanes = { lane } }
+  RenderQueue.buildInto(parts, Matrix4.identity(), IDENTITY, IDENTITY, storage, retained)
+  local fresh, stable = RenderQueue.retainedStatus(storage)
+  Assert.isTrue(stable, "a provable lane marks the retained build stable")
+  RenderQueue.buildInto(parts, Matrix4.identity(), IDENTITY, IDENTITY, storage, retained)
+  fresh, stable = RenderQueue.retainedStatus(storage)
+  Assert.isTrue(
+    fresh,
+    "an unchanged partition is reused instead of reconstructed"
+  )
+  Assert.isTrue(stable, "the reused build stays provable")
+  wall.alphaClass = "cutout"
+  local held = RenderQueue.buildInto(parts, Matrix4.identity(), IDENTITY, IDENTITY, storage, retained)
+  Assert.deepEqual(ids(held, "opaque"), {}, "the count-preserving class change rebuilds the passes")
+  Assert.deepEqual(ids(held, "cutout"), { "wall" })
+  fresh, _ = RenderQueue.retainedStatus(storage)
+  Assert.isFalse(fresh, "the rebuilt partition reports itself as rebuilt")
+  lane.membershipRevision = 2
+  lane.renderRevision = 2
+  local moved = RenderQueue.buildInto(parts, Matrix4.identity(), IDENTITY, IDENTITY, storage, retained)
+  Assert.deepEqual(ids(moved, "opaque"), {})
+  Assert.deepEqual(ids(moved, "cutout"), { "wall" }, "the declared membership change rebuilds the passes")
+end
+
+function T.retained_build_recomputes_visibility_when_the_camera_moves()
+  local nearWall = item("near-wall", "opaque", { 0, 0, 0 }, Matrix4.identity(), {
+    sortBounds = bounds(-1, 1, -1, 1, -1, 1),
+  })
+  local farWall = item("far-wall", "opaque", { 0, 0, 0 }, Matrix4.translate(50, 0, 0), {
+    sortBounds = bounds(-1, 1, -1, 1, -1, 1),
+  })
+  local parts = { { nearWall, farWall } }
+  local retained = {
+    lanes = {
+      {
+        identity = {},
+        renderRevision = 1,
+        membershipRevision = 1,
+        groups = {
+          {
+            items = { nearWall },
+            bounds = { minX = -1, maxX = 1, minY = -1, maxY = 1, minZ = -1, maxZ = 1 },
+          },
+          {
+            items = { farWall },
+            bounds = { minX = 49, maxX = 51, minY = -1, maxY = 1, minZ = -1, maxZ = 1 },
+          },
+        },
+      },
+    },
+  }
+  local storage = scratch()
+  local firstView = Matrix4.lookAt({ 0, 0, 5 }, { 0, 0, 0 }, { 0, 1, 0 })
+  local projection = Matrix4.perspective(math.rad(60), 1, 0.1, 100)
+  local first = RenderQueue.buildInto(parts, firstView, projection, projection, storage, retained)
+  Assert.deepEqual(ids(first, "opaque"), { "near-wall" })
+  local secondView = Matrix4.lookAt({ 50, 0, 5 }, { 50, 0, 0 }, { 0, 1, 0 })
+  local second = RenderQueue.buildInto(parts, secondView, projection, projection, storage, retained)
+  Assert.deepEqual(
+    ids(second, "opaque"),
+    { "far-wall" },
+    "a moved camera re-evaluates group visibility without a revision change"
+  )
+end
+
+function T.manual_scratch_with_a_retention_descriptor_keeps_native_behavior()
+  local view = Matrix4.lookAt({ 0, 0, 5 }, { 0, 0, 0 }, { 0, 1, 0 })
+  local projection = Matrix4.perspective(math.rad(60), 1, 0.1, 100)
+  local nearWall = item("near-wall", "opaque", { 0, 0, 0 }, Matrix4.identity(), {
+    sortBounds = bounds(-1, 1, -1, 1, -1, 1),
+  })
+  local farWall = item("far-wall", "opaque", { 0, 0, 0 }, Matrix4.translate(50, 0, 0), {
+    sortBounds = bounds(-1, 1, -1, 1, -1, 1),
+  })
+  local parts = { { nearWall, farWall } }
+  local retained = {
+    lanes = {
+      {
+        identity = {},
+        renderRevision = 1,
+        membershipRevision = 1,
+        groups = {
+          {
+            items = { nearWall },
+            bounds = { minX = -1, maxX = 1, minY = -1, maxY = 1, minZ = -1, maxZ = 1 },
+          },
+          {
+            items = { farWall },
+            bounds = { minX = 49, maxX = 51, minY = -1, maxY = 1, minZ = -1, maxZ = 1 },
+          },
+        },
+      },
+    },
+  }
+  local manual = RenderQueue.newScratch({ sortMode = "manual" })
+  local queue = RenderQueue.buildInto(parts, view, projection, projection, manual, retained)
+  Assert.deepEqual(
+    ids(queue, "opaque"),
+    { "near-wall", "far-wall" },
+    "the manual path never culls, even with a retention descriptor"
+  )
+  Assert.notNil(queue.opaqueOrder, "the manual path still publishes its ordered opaque sequence")
+end
+
 return { tests = T }

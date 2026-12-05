@@ -392,4 +392,21 @@ function T.marker_draws_only_on_an_eligible_frame()
   Assert.equal(hidden, 0, "a replaced map never shows a stale marker")
 end
 
+-- A resumed normal presentation replaces the pick record without ever
+-- mutating the held historical facts: taps captured before the resume
+-- keep resolving against the record they captured.
+function T.resumed_presentation_replaces_facts_without_mutating_history()
+  local state, _, _, map = gestureState()
+  local first = fixtureFacts()
+  presentFrame(state, map, first)
+  local held = assert(state._pickFrame, "the first presentation publishes its pick record")
+  local heldActors = held.facts.actors
+  local second = fixtureFacts()
+  second.frameId = 4
+  presentFrame(state, map, second)
+  Assert.isTrue(state._pickFrame.facts == second, "the resumed presentation publishes its own facts")
+  Assert.isTrue(held.facts == first, "the held historical record is never mutated by later draws")
+  Assert.isTrue(held.facts.actors == heldActors, "the held actor facts keep their identity across the resume")
+end
+
 return { tests = T }
