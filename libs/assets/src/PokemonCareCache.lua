@@ -69,8 +69,8 @@ function PokemonCareCache.tradeGeometryPath(sha1)
   return TRADE_DIR .. "/geometry/" .. sha1 .. ".g4gx"
 end
 
--- One trade layer's palette-index plane (one byte per pixel), staged beside
--- the resolved surface it belongs to.
+-- One trade link layer's palette-index plane (one byte per pixel, row-major
+-- at the layer's own width).
 ---@param role string layer role
 ---@return string
 function PokemonCareCache.tradeIndexPath(role)
@@ -141,18 +141,19 @@ function PokemonCareCache.referencedTradePaths(manifest)
     for _, layer in
       ipairs(assert(scene.layers, "the trade scene carries its layers") --[[@as table[] ]])
     do
+      -- A link layer stages only its index plane (see tradeStagedPaths).
       if layer.variants ~= nil then
         for _, key in ipairs({ "day", "evening", "night" }) do
           local variant = assert(layer.variants[key], "the layered surface carries its " .. key .. " bank") --[[@as table]]
           add(assert(variant.image) --[[@as string]])
         end
-      else
+      elseif layer.link ~= true then
         add(assert(layer.image) --[[@as string]])
       end
     end
   end
   local sprites = assert(manifest.sprites, "the trade manifest carries its sprite sheets") --[[@as table]]
-  for _, sheetKey in ipairs({ "effect" }) do
+  for _, sheetKey in ipairs({ "effect", "streak" }) do
     local sheet = assert(sprites[sheetKey], "the trade manifest carries its " .. sheetKey .. " sheet") --[[@as table]]
     for _, sequence in
       ipairs(assert(sheet.sequences, "the trade sprite sheet carries its sequences") --[[@as table[] ]])

@@ -63,9 +63,9 @@ local function tradeManifest()
       night = { image = image, width = 256, height = 512 },
     },
   }
+  local link = { link = true, indices = "data/generated/pokemon-care/trade/depart-2.indices.r8", width = 256, height = 256 }
   local affine = {
     affine = true,
-    indices = "data/generated/pokemon-care/trade/depart-1.indices.r8",
     variants = {
       day = { image = image, width = 1024, height = 1024 },
       evening = { image = image, width = 1024, height = 1024 },
@@ -77,11 +77,11 @@ local function tradeManifest()
     window = { x = 16, y = 152, width = 216, height = 32 },
     scenes = {
       send = { layers = { surface } },
-      depart = { layers = { affine, surface } },
+      depart = { layers = { affine, link } },
       recede = { layers = { banked } },
       exchange = { layers = { surface } },
       approach = { layers = { banked } },
-      arrive = { layers = { affine, surface } },
+      arrive = { layers = { affine, link } },
       receive = { layers = { surface } },
     },
     balloon = {
@@ -142,6 +142,7 @@ local function tradeManifest()
           },
         },
       },
+      materialColors = { diffuseRgb555 = 0x6739, ambientRgb555 = 0x6739, specularRgb555 = 0, emissionRgb555 = 0 },
     },
     pictures = {
       baseY = 80,
@@ -151,6 +152,23 @@ local function tradeManifest()
         ["BELLSPROUT/f0/male/plain"] = 0,
         ["BELLSPROUT/f0/female/plain"] = 2,
       },
+      animations = {
+        BELLSPROUT = {
+          cryDelay = 4,
+          steps = {
+            { next = 1, duration = 6, xOffset = 0 },
+            { next = 0, duration = 4, xOffset = -2 },
+            { next = -2, duration = 2, xOffset = 0 },
+            { next = -1, duration = 0, xOffset = 0 },
+            { next = -1, duration = 0, xOffset = 0 },
+            { next = -1, duration = 0, xOffset = 0 },
+            { next = -1, duration = 0, xOffset = 0 },
+            { next = -1, duration = 0, xOffset = 0 },
+            { next = -1, duration = 0, xOffset = 0 },
+            { next = -1, duration = 0, xOffset = 0 },
+          },
+        },
+      },
     },
     sprites = {
       effect = {
@@ -159,6 +177,12 @@ local function tradeManifest()
           { sequence = 1, frames = { { image = image, width = 8, height = 8, durationTicks = 2 } } },
           { sequence = 2, frames = { { image = image, width = 8, height = 8, durationTicks = 1 } } },
           { sequence = 3, frames = { { image = image, width = 8, height = 8, durationTicks = 1 } } },
+        },
+      },
+      streak = {
+        sequences = {
+          { sequence = 0, frames = { { image = image, width = 8, height = 16, durationTicks = 2 } } },
+          { sequence = 1, frames = { { image = image, width = 8, height = 16, durationTicks = 2 } } },
         },
       },
     },
@@ -423,17 +447,58 @@ function T.trade_manifest_validation_rejects_unknown_fields_and_stale_schemas()
   Assert.isFalse(PokemonCareAssetSchema.isValidTradeManifest(missingLine), "the four source lines are required")
 
   local unindexed = tradeManifest()
-  unindexed.scenes.depart.layers[1].indices = nil
+  unindexed.scenes.depart.layers[2].indices = nil
   Assert.isFalse(
     PokemonCareAssetSchema.isValidTradeManifest(unindexed),
-    "the affine layer publishes its palette-index plane"
+    "the link layer publishes its palette-index plane"
   )
 
   local indexedText = tradeManifest()
   indexedText.scenes.send.layers[1].indices = "data/generated/pokemon-care/trade/send-1.indices.r8"
   Assert.isFalse(
     PokemonCareAssetSchema.isValidTradeManifest(indexedText),
-    "only the affine layer carries an index plane"
+    "only the link layer carries an index plane"
+  )
+
+  local surfacedLink = tradeManifest()
+  surfacedLink.scenes.depart.layers[2] = {
+    link = true,
+    indices = "data/generated/pokemon-care/trade/depart-2.indices.r8",
+    width = 256,
+    height = 256,
+    image = "data/generated/pokemon-care/trade/depart-2.g4im",
+  }
+  Assert.isFalse(
+    PokemonCareAssetSchema.isValidTradeManifest(surfacedLink),
+    "the link layer carries no surface: the source never loads its palette"
+  )
+
+  local unlit = tradeManifest()
+  unlit.balloon.materialColors = nil
+  Assert.isFalse(
+    PokemonCareAssetSchema.isValidTradeManifest(unlit),
+    "the balloon carries its material color registers"
+  )
+
+  local unanimated = tradeManifest()
+  unanimated.pictures.animations = nil
+  Assert.isFalse(
+    PokemonCareAssetSchema.isValidTradeManifest(unanimated),
+    "the pictures carry each species' front animation"
+  )
+
+  local shortScript = tradeManifest()
+  shortScript.pictures.animations.BELLSPROUT.steps[10] = nil
+  Assert.isFalse(
+    PokemonCareAssetSchema.isValidTradeManifest(shortScript),
+    "a front animation carries its ten script entries"
+  )
+
+  local farJump = tradeManifest()
+  farJump.pictures.animations.BELLSPROUT.steps[3].next = -12
+  Assert.isFalse(
+    PokemonCareAssetSchema.isValidTradeManifest(farJump),
+    "a loop entry jumps back inside its own script"
   )
 
   local missingSheet = tradeManifest()

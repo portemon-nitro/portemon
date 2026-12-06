@@ -25,7 +25,7 @@
 -- so drawing consumes one snapshot; cry and sound cues are collected for
 -- the owner to play exactly once.
 
-local PokepicAnim = require("game.hgss.src.ending.PokepicAnim")
+local PokepicAnim = require("libs.hgss.src.presentation.PokepicAnim")
 
 ---@class RegistrationSceneMember resolved per-member reveal facts
 ---@field species string

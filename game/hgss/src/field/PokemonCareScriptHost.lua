@@ -11,6 +11,7 @@
 local EggHatchState = require("game.hgss.src.field.EggHatchState")
 local MoveRelearnerState = require("game.hgss.src.field.MoveRelearnerState")
 local NpcTradeState = require("game.hgss.src.field.NpcTradeState")
+local PokemonCareCache = require("libs.assets.src.PokemonCareCache")
 local PokemonCareInterface = require("libs.hgss.src.ui.PokemonCareInterface")
 local SummaryCache = require("libs.assets.src.SummaryCache")
 local SummaryScreenState = require("game.hgss.src.field.SummaryScreenState")
@@ -44,6 +45,25 @@ function PokemonCareScriptHost.new(args)
     _summaryManifest = nil,
     _disposed = false,
   }, PokemonCareScriptHost)
+end
+
+-- Each trade subject's front picture animation from the generated trade
+-- pictures, keyed by the subject's catalog species. The sequence steps the
+-- animation and the cry delay itself, so it reads them at open even when no
+-- renderer is bound.
+---@param request PokemonCareTradeRequest
+---@return table<string, table<string, unknown>>
+function PokemonCareScriptHost:_tradeAnimations(request)
+  local manifest =
+    PokemonCareCache.loadTradeManifest(assert(self._runtime.cacheFs, "the trade sequence needs the version cache"))
+  local animations = assert(assert(manifest.pictures, "the trade manifest carries its pictures").animations)
+  local selected = {}
+  for _, subject in ipairs({ "outgoing", "incoming" }) do
+    local speciesKey = request[subject].speciesKey
+    selected[subject] =
+      assert(animations[speciesKey], "the trade pictures carry the front animation of " .. tostring(speciesKey))
+  end
+  return selected
 end
 
 -- The script Summary children draw the field's own summary family. The
@@ -305,7 +325,7 @@ function PokemonCareScriptHost:open(request)
   local typed, state
   if request.kind == PokemonCareInterface.KINDS.trade then
     typed = PokemonCareInterface.assertTradeRequest(request)
-    state = NpcTradeState.new({ request = typed, audio = audio })
+    state = NpcTradeState.new({ request = typed, audio = audio, animations = self:_tradeAnimations(typed) })
   elseif request.kind == PokemonCareInterface.KINDS.move_relearner then
     typed = PokemonCareInterface.assertRelearnerRequest(request)
     local tutor = assert(runtime.moveTutor, "the reminder lesson needs the move tutor owner")

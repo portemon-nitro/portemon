@@ -30,8 +30,8 @@ end
 local function request(overrides)
   local typed = {
     kind = PokemonCareInterface.KINDS.trade,
-    outgoing = { species = 95, form = 0, nickname = "Bellsprout", speciesKey = "BELLSPROUT", gender = "male", shiny = false },
-    incoming = { species = 95, form = 0, nickname = "Rocky", speciesKey = "ONIX", gender = "female", shiny = false },
+    outgoing = { species = 95, form = 0, nickname = "Bellsprout", speciesKey = "BELLSPROUT", gender = "male", shiny = false, flip = false },
+    incoming = { species = 95, form = 0, nickname = "Rocky", speciesKey = "ONIX", gender = "female", shiny = false, flip = false },
     playerName = "Rudy",
     backdrop = PokemonCareInterface.TRADE_BACKDROPS.day,
   }
@@ -41,9 +41,26 @@ local function request(overrides)
   return typed
 end
 
+---@param entries integer[][] leading {next, duration, xOffset} entries
+---@param cryDelay integer
+---@return table animation
+local function animation(entries, cryDelay)
+  local steps = {}
+  for index = 1, 10 do
+    local entry = entries[index] or { -1, 0, 0 }
+    steps[index] = { next = entry[1], duration = entry[2], xOffset = entry[3] }
+  end
+  return { cryDelay = cryDelay, steps = steps }
+end
+
+local ANIMATIONS = {
+  outgoing = animation({ { 1, 2, 3 }, { 0, 1, -2 } }, 3),
+  incoming = animation({ { 1, 1, 0 }, { 0, 2, 4 } }, 0),
+}
+
 local function newState(overrides)
   local audio, record = recordingAudio()
-  local state = NpcTradeState.new({ request = request(overrides), audio = audio })
+  local state = NpcTradeState.new({ request = request(overrides), audio = audio, animations = ANIMATIONS })
   return state, record
 end
 
@@ -229,15 +246,17 @@ function T.the_scene_draws_its_source_effect_sprites()
 
   local send = assert(seen.send, "the send scene draws its effect sprites")
   Assert.equal(send.frame, 16, "the send effect appears when the source fade-in finishes")
+  -- The send effect keeps the sprite header's priority 2, behind the scene's
+  -- 3D layer (G2_SetBG0Priority(1)).
   Assert.deepEqual(send.sprites, {
-    { sequence = 1, x = 128, y = 100, tick = 0 },
+    { sequence = 1, x = 128, y = 100, tick = 0, priority = 2 },
   }, "the send scene draws its sequence 1 sprite at the source origin")
 
   local receive = assert(seen.receive, "the receive scene draws its effect sprites")
   Assert.equal(receive.sprites[1].sequence, 1, "the receive scene starts with its sequence 1 sprite")
   local recede = assert(seen.recede, "the recede scene draws its effect sprite")
   Assert.deepEqual(recede.sprites, {
-    { sequence = 3, x = 128, y = 96, tick = 0 },
+    { sequence = 3, x = 128, y = 96, tick = 0, priority = 0 },
   }, "the recede scene draws its sequence 3 sprite once the ball has flown")
   local approach = assert(seen.approach, "the approach scene draws its effect sprite")
   Assert.equal(approach.frame, 8, "the approach sprite appears with the source eight-frame fade")
@@ -376,6 +395,57 @@ function T.the_mon_pictures_follow_their_scene_reveals()
   Assert.equal(receiveShown.subject, "incoming", "the receive picture shows the received record")
 end
 
+-- The send and receive pictures play their species' front animation when the
+-- record cries (Pokepic_StartAnim, then one step per drawn frame from that
+-- same frame), and the cry waits for the species' own delay
+-- (PlayCryDelayed).
+function T.the_send_and_receive_pictures_animate_with_their_delayed_cry()
+  local audio = {}
+  local tick = 0
+  local cryTicks = {}
+  function audio:playCry(species, _, form)
+    cryTicks[#cryTicks + 1] = { tick = tick, species = species, form = form }
+  end
+  local state = NpcTradeState.new({ request = request(), audio = audio, animations = ANIMATIONS })
+  local poses = { outgoing = {}, incoming = {} }
+  local started = {}
+  for _ = 1, 4000 do
+    tick = tick + 1
+    state:updateFixed({})
+    local snapshot = state:snapshot()
+    if snapshot.done then
+      break
+    end
+    for _, picture in ipairs(snapshot.pictures) do
+      local phase = snapshot.phase
+      local animated = phase == PokemonCareInterface.TRADE_PHASES.SEND
+        or phase == PokemonCareInterface.TRADE_PHASES.RECEIVE
+      if animated and picture.visible then
+        local seen = poses[picture.subject]
+        if started[picture.subject] == nil and (picture.frame ~= 0 or picture.xOffset ~= 0) then
+          started[picture.subject] = tick
+        end
+        if started[picture.subject] ~= nil and #seen < 6 then
+          seen[#seen + 1] = { picture.frame, picture.xOffset }
+        end
+      end
+    end
+  end
+  Assert.deepEqual(
+    poses.outgoing,
+    { { 1, 3 }, { 1, 3 }, { 0, -2 }, { 0, -2 }, { 0, 0 }, { 0, 0 } },
+    "the sent picture plays its script and rests on frame 0"
+  )
+  Assert.deepEqual(
+    poses.incoming,
+    { { 1, 0 }, { 0, 4 }, { 0, 4 }, { 0, 4 }, { 0, 0 }, { 0, 0 } },
+    "the received picture plays its own script"
+  )
+  Assert.equal(#cryTicks, 2, "each record cries once")
+  Assert.equal(cryTicks[1].tick, started.outgoing + 3 + 1, "the sent cry waits for its species' delay")
+  Assert.equal(cryTicks[2].tick, started.incoming + 0 + 1, "the received cry plays on the next frame")
+end
+
 -- The exchange scene slides its two pictures along the source's background y
 -- offsets: the sent picture rises from the bottom of the 512-pixel map to the
 -- source's final row and the received one follows it.
@@ -436,8 +506,8 @@ function T.the_link_pulses_walk_the_source_palette()
 end
 
 -- The walk holds one white colour per pulse for two frames at a time, and the
--- depart scene drains its pulses before the scroll starts: no pulse survives
--- into the rest of the sequence.
+-- depart scene's screen swap turns the main screen's link layer off: no pulse
+-- shows after it, and none survives into the rest of the sequence.
 function T.the_link_pulses_step_every_two_frames_and_drain()
   local state = newState()
   local previous = nil
@@ -451,7 +521,7 @@ function T.the_link_pulses_step_every_two_frames_and_drain()
       if key == previous then
         heldFrames = heldFrames + 1
       else
-        if previous ~= nil then
+        if previous ~= nil and key ~= "" then
           Assert.isTrue(heldFrames >= 1, "a pulse colour is held for more than one frame")
         end
         previous = key
@@ -477,6 +547,204 @@ function T.the_link_pulses_step_every_two_frames_and_drain()
   Assert.notNil(drainedAt, "the depart scene drains its pulses")
   Assert.equal(heldFrames > 0, true, "the walk was still holding a colour when the scene ended")
   Assert.equal(latePulses, 0, "no pulse survives the depart scene")
+end
+
+-- Every scene opens and closes through the source's master-brightness fade
+-- (BeginNormalPaletteFade): it starts from the colour the previous scene
+-- faded to, settles at neutral, and ends fading toward its own colour, which
+-- the next scene opens on.
+function T.every_scene_fades_through_its_source_brightness()
+  local state = newState()
+  local first, last, neutral = {}, {}, {}
+  for _ = 1, 4000 do
+    local snapshot = state:snapshot()
+    if snapshot.done then
+      break
+    end
+    first[snapshot.phase] = first[snapshot.phase] or snapshot.masterBrightness
+    last[snapshot.phase] = snapshot.masterBrightness
+    if snapshot.masterBrightness == 0 then
+      neutral[snapshot.phase] = true
+    end
+    state:updateFixed({})
+  end
+  local phases = PokemonCareInterface.TRADE_PHASES
+  local expected = {
+    { phase = phases.SEND, from = -16, to = -16 },
+    { phase = phases.DEPART, from = -16, to = 16 },
+    { phase = phases.RECEDE, from = 16, to = 16 },
+    { phase = phases.EXCHANGE, from = 16, to = 16 },
+    { phase = phases.APPROACH, from = 16, to = 16 },
+    { phase = phases.ARRIVE, from = 16, to = -16 },
+    { phase = phases.RECEIVE, from = -16, to = -16 },
+  }
+  for _, case in ipairs(expected) do
+    Assert.equal(first[case.phase], case.from, case.phase .. " opens from its source fade colour")
+    Assert.isTrue(neutral[case.phase] == true, case.phase .. " settles at neutral brightness")
+    Assert.isTrue(
+      last[case.phase] * case.to > 0 and math.abs(last[case.phase]) >= 12,
+      case.phase .. " ends fading toward its own colour"
+    )
+  end
+end
+
+-- The send flash whitens the 3D layer (the picture with it), the burst hides
+-- the picture, and the ball appears fully white and fades back to its colours;
+-- the ball starts at the source's placement.
+function T.the_send_flash_whitens_the_three_d_layer()
+  local state = newState()
+  local peak = 0
+  local appeared = nil
+  local settled = nil
+  for _ = 1, 4000 do
+    local snapshot = state:snapshot()
+    if snapshot.phase ~= PokemonCareInterface.TRADE_PHASES.SEND then
+      break
+    end
+    peak = math.max(peak, snapshot.bg0Brightness)
+    if appeared == nil and snapshot.balloon ~= nil then
+      appeared = snapshot
+    end
+    if appeared ~= nil and snapshot.bg0Brightness == 0 then
+      settled = settled or snapshot
+    end
+    state:updateFixed({})
+  end
+  Assert.equal(peak, 16, "the flash reaches full white")
+  local ball = assert(appeared, "the send scene shows its ball")
+  Assert.equal(ball.bg0Brightness, 16, "the ball appears fully white")
+  Assert.equal(ball.balloon.z, 115.5, "the ball starts at the source depth")
+  Assert.equal(ball.balloon.rotY, 0xF000, "the ball starts at the source yaw")
+  Assert.isTrue(ball.balloon.y > 20, "the ball starts above its bounce floor")
+  Assert.equal(ball.bg0Priority, 1, "the send 3D layer sits behind the window, in front of the backdrop")
+  Assert.notNil(settled, "the ball fades back to its own colours")
+end
+
+-- The scrolled backgrounds follow the source's per-screen offsets: the depart
+-- map shows the DS link (offset 0) until the swap moves it to -256, the recede
+-- map moves from 256 to 0 at its swap, and the approach map from 0 to 256.
+function T.the_scene_backgrounds_follow_their_source_offsets()
+  local state = newState()
+  local offsets = {}
+  for _ = 1, 4000 do
+    local snapshot = state:snapshot()
+    if snapshot.done then
+      break
+    end
+    local seen = offsets[snapshot.phase] or {}
+    offsets[snapshot.phase] = seen
+    if seen[#seen] ~= snapshot.bgScrollY then
+      seen[#seen + 1] = snapshot.bgScrollY
+    end
+    state:updateFixed({})
+  end
+  local phases = PokemonCareInterface.TRADE_PHASES
+  Assert.equal(offsets[phases.DEPART][1], 0, "the depart map opens on the link")
+  Assert.equal(offsets[phases.DEPART][2], -256, "the depart swap moves the map to -256")
+  Assert.deepEqual(offsets[phases.RECEDE], { 256, 0 }, "the recede map moves to 0 at its swap")
+  Assert.deepEqual(offsets[phases.APPROACH], { 0, 256 }, "the approach map moves to 256 at its swap")
+  Assert.equal(offsets[phases.ARRIVE][1], -384, "the arrive map opens at -384")
+  Assert.equal(offsets[phases.ARRIVE][#offsets[phases.ARRIVE]], 0, "the arrive map settles at 0")
+end
+
+-- The main engine drives the screen the source selects (GX_SetDispSelect) and
+-- the sub engine shows the other half of the same map: the screen swaps hand
+-- the ball's layer from one screen to the other while both maps stay
+-- continuous, the link layer moves to the sub engine at the depart swap, the
+-- exchange draws the sent picture on both screens, and the receive scene
+-- leaves the sub planes off.
+function T.the_two_screens_follow_the_source_display_selection()
+  local state = newState()
+  local screens = {}
+  local subOffsets = {}
+  local subLink = {}
+  local subHidden = {}
+  local exchangePair = nil
+  for _ = 1, 4000 do
+    local snapshot = state:snapshot()
+    if snapshot.done then
+      break
+    end
+    local phase = snapshot.phase
+    local seen = screens[phase] or {}
+    screens[phase] = seen
+    if seen[#seen] ~= snapshot.mainScreen then
+      seen[#seen + 1] = snapshot.mainScreen
+    end
+    local offsets = subOffsets[phase] or {}
+    subOffsets[phase] = offsets
+    if offsets[#offsets] ~= snapshot.sub.bgScrollY then
+      offsets[#offsets + 1] = snapshot.sub.bgScrollY
+    end
+    subLink[phase] = subLink[phase] or snapshot.sub.linkVisible
+    subHidden[phase] = subHidden[phase] or not snapshot.sub.visible
+    if phase == PokemonCareInterface.TRADE_PHASES.EXCHANGE and exchangePair == nil then
+      for _, picture in ipairs(snapshot.pictures) do
+        if picture.subject == "outgoing" then
+          exchangePair = { main = picture.y, sub = snapshot.sub.pictures[1].y }
+        end
+      end
+    end
+    state:updateFixed({})
+  end
+  local phases = PokemonCareInterface.TRADE_PHASES
+  Assert.deepEqual(screens[phases.SEND], { "lower" }, "the send scene runs on the lower screen")
+  Assert.deepEqual(screens[phases.DEPART], { "lower", "upper" }, "the depart swap lifts the main engine")
+  Assert.deepEqual(screens[phases.RECEDE], { "lower", "upper" }, "the recede swap lifts the main engine")
+  Assert.deepEqual(screens[phases.EXCHANGE], { "upper" }, "the exchange runs on the upper screen")
+  Assert.deepEqual(screens[phases.APPROACH], { "upper", "lower" }, "the approach swap lowers the main engine")
+  Assert.deepEqual(screens[phases.ARRIVE], { "upper" }, "the arrive scene runs on the upper screen")
+  Assert.deepEqual(screens[phases.RECEIVE], { "upper" }, "the receive scene runs on the upper screen")
+  Assert.equal(subOffsets[phases.DEPART][1], -256, "the depart sub map opens above the link")
+  Assert.equal(subOffsets[phases.DEPART][2], 0, "the depart swap moves the sub map onto the link")
+  Assert.isTrue(subOffsets[phases.DEPART][#subOffsets[phases.DEPART]] < -256, "the sub map scrolls with the main one")
+  Assert.isTrue(subLink[phases.DEPART], "the depart swap shows the link layer on the sub screen")
+  Assert.isFalse(subLink[phases.ARRIVE], "the arrive sub screen never shows the link layer")
+  Assert.deepEqual(subOffsets[phases.RECEDE], { 0, 256 }, "the recede sub map moves to 256 at its swap")
+  Assert.deepEqual(subOffsets[phases.APPROACH], { 256, 0 }, "the approach sub map moves to 0 at its swap")
+  Assert.equal(subOffsets[phases.ARRIVE][1], -192, "the arrive sub map opens at -192")
+  Assert.equal(
+    subOffsets[phases.ARRIVE][#subOffsets[phases.ARRIVE]],
+    192,
+    "the arrive sub map settles at 192"
+  )
+  Assert.isTrue(subHidden[phases.RECEIVE], "the receive scene leaves the sub planes off")
+  Assert.isFalse(subHidden[phases.SEND], "the send scene shows its sub backdrop")
+  Assert.deepEqual(exchangePair, { main = 384, sub = 192 }, "the sub copy of the sent picture sits 192 pixels lower")
+end
+
+-- The exchange scene mirrors the received picture exactly when its species'
+-- BASE_FLIP flag is clear (TradeSequence_LoadMonPicTilemap's 0x10B member).
+function T.the_exchange_mirrors_the_received_picture_by_its_flip_flag()
+  ---@param flip boolean
+  ---@return table<string, boolean>
+  local function exchangeMirrors(flip)
+    local state = newState({
+      incoming = {
+        species = 95,
+        form = 0,
+        nickname = "Rocky",
+        speciesKey = "ONIX",
+        gender = "female",
+        shiny = false,
+        flip = flip,
+      },
+    })
+    for _ = 1, 4000 do
+      local snapshot = state:snapshot()
+      if snapshot.phase == PokemonCareInterface.TRADE_PHASES.EXCHANGE then
+        local mirrored = {}
+        for _, picture in ipairs(snapshot.pictures) do
+          mirrored[picture.subject] = picture.mirrored
+        end
+        return mirrored
+      end
+      state:updateFixed({})
+    end
+    error("the sequence reaches its exchange scene", 0)
+  end
+  Assert.deepEqual(exchangeMirrors(false), { incoming = true, outgoing = false }, "a clear flag mirrors")
+  Assert.deepEqual(exchangeMirrors(true), { incoming = false, outgoing = false }, "a set flag keeps the picture")
 end
 
 function T.a_failed_presentation_is_reported_without_stopping_the_scene()

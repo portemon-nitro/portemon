@@ -20,7 +20,7 @@ local REMINDER_SURFACE = PokemonCareCache.reminderDir() .. "/main.png"
 ---@param selector string
 ---@return integer pageId, table frame
 local function portraitEntry(pageId)
-  return pageId, { x = 0, y = 0, width = 64, height = 64 }
+  return pageId, { x = 0, y = 0, width = 64, height = 64 }, { x = 64, y = 0, width = 64, height = 64 }
 end
 
 -- The generated families a scripted lease reads: the summary family the child
@@ -41,10 +41,10 @@ local function scriptedCache(subjects)
   })
   local entries = {}
   for _, subject in ipairs(subjects) do
-    local pageId, frame = portraitEntry(0)
+    local pageId, frame, second = portraitEntry(0)
     entries[MonCache.portraitSelector(subject.speciesKey, subject.form, subject.gender, subject.shiny)] = {
       pageId = pageId,
-      frames = { frame },
+      frames = { frame, second },
     }
   end
   cacheFs:writeLua(MonCache.portraitManifestPath(), { entries = entries })
@@ -58,7 +58,12 @@ local function resources(cacheFs)
   local pool = SharedImagePoolFake.new()
   return PokemonCarePresentationResources.new({
     cacheFs = cacheFs,
-    graphics = { draw = function() end },
+    graphics = {
+      draw = function() end,
+      newShader = function()
+        return { send = function() end, release = function() end }
+      end,
+    },
     imagePool = pool,
     text = {
       windowBackgroundColor = function()
@@ -77,7 +82,7 @@ local function resources(cacheFs)
 end
 
 -- The trade family's staged surfaces: every source phase carries one layer
--- and the effect sheet one frame, so the lease requests the whole set.
+-- and each sprite sheet one frame, so the lease requests the whole set.
 ---@return table
 local function tradeManifest(heights)
   local path = PokemonCareCache.tradeDir() .. "/surface.png"
@@ -89,7 +94,10 @@ local function tradeManifest(heights)
     schema = PokemonCareCache.TRADE_SCHEMA,
     pictures = { heights = heights },
     scenes = scenes,
-    sprites = { effect = { sequences = { { frames = { { image = path } } } } } },
+    sprites = {
+      effect = { sequences = { { frames = { { image = path } } } } },
+      streak = { sequences = { { frames = { { image = path } } } } },
+    },
   }
 end
 
@@ -158,6 +166,8 @@ function T.tests.a_trade_lease_resolves_both_subject_pictures()
   Assert.equal(pictures.outgoing.page, MonCache.portraitPagePath(0), "the outgoing picture names its portrait page")
   Assert.equal(pictures.outgoing.height, 32, "the outgoing picture carries the manifest's front height")
   Assert.equal(pictures.incoming.height, 40, "a shiny subject shares its plain entry's front height")
+  Assert.equal(#pictures.outgoing.frames, 2, "the picture carries both frames its animation swaps between")
+  Assert.equal(pictures.outgoing.frames[2].x, 64, "the second frame keeps its own rectangle")
   lease:release()
 end
 

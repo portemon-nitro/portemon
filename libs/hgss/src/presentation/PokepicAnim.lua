@@ -1,13 +1,17 @@
--- The source picture animation stepper (pokepic.c runPokepicAnim): a small
--- state machine over ten {next, duration} script entries. Loop entries
--- (next < -1) count down their own duration before jumping back; next == -1
--- or running past the script ends the animation on frame 0. The caller
--- advances exactly one step per fixed tick and draws the returned charbuf
--- frame while non-negative. Pure module: no love, no I/O.
+-- The source picture animation stepper (pokepic.c runPokepicAnim and
+-- Pokepic_RunAnimInternal): a small state machine over ten
+-- {next, duration, xOffset} script entries. Loop entries (next < -1) count
+-- down their own duration before jumping back; next == -1 or running past the
+-- script ends the animation on frame 0. A standalone animation
+-- (PokepicAnim_Init) draws the frame update returns; a picture's own
+-- animation (Pokepic_StartAnim) also moves the picture by the entry's x offset
+-- and drops it at the end. The caller advances exactly one step per fixed
+-- tick. Pure module: no love, no I/O.
 
 ---@class PokepicAnim
 ---@field active boolean
 ---@field step integer current charbuf frame
+---@field xOffset integer the current entry's horizontal picture offset
 ---@field id integer current script index (1-based)
 ---@field delay integer ticks left on the current entry
 ---@field loops integer[] per-entry loop counters
@@ -29,11 +33,27 @@ function PokepicAnim.new(script)
   return setmetatable({
     active = true,
     step = head.next,
+    xOffset = head.xOffset,
     id = 1,
     delay = head.duration,
     loops = loops,
     script = script,
   }, PokepicAnim)
+end
+
+-- Starts a picture's own animation, exactly like Pokepic_StartAnim: a script
+-- whose head entry is the terminal never runs and leaves the picture on
+-- frame 0 at its rest position.
+---@param script table[] ten {next, duration, xOffset} entries
+---@return PokepicAnim
+function PokepicAnim.start(script)
+  local anim = PokepicAnim.new(script)
+  if anim.step == -1 then
+    anim.active = false
+    anim.step = 0
+    anim.xOffset = 0
+  end
+  return anim
 end
 
 -- Advances exactly one step, exactly like PokepicAnim_Exec: returns the
@@ -58,10 +78,12 @@ function PokepicAnim:update()
     end
     if self.id > 10 or script[self.id] == nil or script[self.id].next == -1 then
       self.step = 0
+      self.xOffset = 0
       self.active = false
     else
       self.step = script[self.id].next
       self.delay = script[self.id].duration
+      self.xOffset = script[self.id].xOffset
     end
   else
     self.delay = self.delay - 1

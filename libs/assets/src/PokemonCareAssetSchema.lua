@@ -412,11 +412,12 @@ local TRADE_LAYER_FIELDS = {
   height = true,
   affine = true,
   variants = true,
+  link = true,
   indices = true,
 }
 local TRADE_VARIANT_FIELDS = { day = true, evening = true, night = true }
 local TRADE_MESSAGE_KEYS = { "send", "farewell", "received", "takeCare" }
-local TRADE_SPRITE_FIELDS = { effect = true }
+local TRADE_SPRITE_FIELDS = { effect = true, streak = true }
 local TRADE_SPRITE_SEQUENCE_FIELDS = { sequence = true, frames = true }
 local TRADE_SPRITE_FRAME_FIELDS = { image = true, width = true, height = true, durationTicks = true, blank = true }
 
@@ -455,33 +456,84 @@ local function requireTradeSpriteSequence(value, what)
   return record
 end
 
+local TRADE_MATERIAL_COLOR_FIELDS = {
+  diffuseRgb555 = true,
+  ambientRgb555 = true,
+  specularRgb555 = true,
+  emissionRgb555 = true,
+}
+
 -- The trade scene's Poke Ball model is a compiled static model descriptor, so
--- the shared model-asset validator owns its whole shape.
+-- the shared model-asset validator owns its whole shape. Its material color
+-- registers ride beside it: the trade scene lights the model with its own
+-- material colors rather than a field light profile.
 ---@param value unknown
 local function requireTradeBalloon(value)
   local record = requireRecord(value, "balloon")
   assert(type(record) == "table")
-  SchemaCheck.checkKeys(record, { model = true }, {}, TRADE_ERROR, "balloon")
+  SchemaCheck.checkKeys(record, { model = true, materialColors = true }, {}, TRADE_ERROR, "balloon")
   local ok, failure = pcall(ModelAsset.validate, record.model)
   if not ok then
     fail(TRADE_ERROR, "balloon.model is not a valid model descriptor: " .. tostring(failure), {})
   end
+  local colors = requireRecord(record.materialColors, "balloon.materialColors")
+  assert(type(colors) == "table")
+  SchemaCheck.checkKeys(colors, TRADE_MATERIAL_COLOR_FIELDS, {}, TRADE_ERROR, "balloon.materialColors")
+  for key in pairs(TRADE_MATERIAL_COLOR_FIELDS) do
+    local color = colors[key]
+    if type(color) ~= "number" or color % 1 ~= 0 or color < 0 or color > 0x7FFF then
+      fail(TRADE_ERROR, "balloon.materialColors." .. key .. " is an RGB555 register", {})
+    end
+  end
+end
+
+-- One species' front picture animation: the cry delay and the ten
+-- `{ next, duration, xOffset }` script entries Pokepic_StartAnim plays. A
+-- non-negative `next` shows one of the picture's two frames; -1 ends the
+-- script; a smaller value is a counted loop back to entry `-2 - next`.
+---@param value unknown
+---@param what string
+local function requireTradeAnimation(value, what)
+  local record = requireRecord(value, what)
+  assert(type(record) == "table")
+  SchemaCheck.checkKeys(record, { cryDelay = true, steps = true }, {}, TRADE_ERROR, what)
+  requireIntegerField(record.cryDelay, what .. ".cryDelay", 0, 255)
+  local steps = requireArray(record.steps, what .. ".steps", 10)
+  for index, step in ipairs(steps) do
+    local stepWhat = what .. ".steps[" .. index .. "]"
+    local typed = requireRecord(step, stepWhat)
+    assert(type(typed) == "table")
+    SchemaCheck.checkKeys(typed, { next = true, duration = true, xOffset = true }, {}, TRADE_ERROR, stepWhat)
+    requireIntegerField(typed.next, stepWhat .. ".next", -11, 1)
+    requireIntegerField(typed.duration, stepWhat .. ".duration", 0, 255)
+    requireIntegerField(typed.xOffset, stepWhat .. ".xOffset", -128, 127)
+  end
 end
 
 -- The mon pictures the send, receive and exchange scenes draw: the source
--- bottom anchor, the exchange layer tile columns, and the front picture height
--- of every portrait selector the mon family publishes.
+-- bottom anchor, the exchange layer tile columns, the front picture height
+-- of every portrait selector the mon family publishes, and every species'
+-- front animation keyed by its catalog species key.
 ---@param value unknown
 local function requireTradePictures(value)
   local record = requireRecord(value, "pictures")
   assert(type(record) == "table")
   SchemaCheck.checkKeys(
     record,
-    { baseY = true, sentTileX = true, receivedTileX = true, heights = true },
+    { baseY = true, sentTileX = true, receivedTileX = true, heights = true, animations = true },
     {},
     TRADE_ERROR,
     "pictures"
   )
+  local animations = requireRecord(record.animations, "pictures.animations")
+  assert(type(animations) == "table")
+  if next(animations) == nil then
+    fail(TRADE_ERROR, "the trade pictures carry their front animations", {})
+  end
+  for speciesKey, animation in pairs(animations) do
+    SchemaCheck.checkNonEmptyString(speciesKey, {}, TRADE_ERROR, "pictures.animations species")
+    requireTradeAnimation(animation, "pictures.animations." .. tostring(speciesKey))
+  end
   requireInteger(record.baseY, "pictures.baseY")
   requireInteger(record.sentTileX, "pictures.sentTileX")
   requireInteger(record.receivedTileX, "pictures.receivedTileX")
@@ -670,17 +722,23 @@ function PokemonCareAssetSchema.assertTradeManifest(manifest)
       requireRecord(layer, layerWhere)
       assert(type(layer) == "table")
       SchemaCheck.checkKeys(layer, TRADE_LAYER_FIELDS, context, TRADE_ERROR, layerWhere)
-      if layer.affine ~= nil and type(layer.affine) ~= "boolean" then
-        fail(TRADE_ERROR, layerWhere .. ".affine must be a boolean", {})
+      if layer.affine ~= nil and layer.affine ~= true then
+        fail(TRADE_ERROR, layerWhere .. ".affine must be true when present", {})
       end
-      if layer.affine == true then
-        -- The source's link pulses recolor this layer's own palette slots, so
-        -- an affine layer publishes the index plane those slots resolve to.
+      if layer.link ~= nil then
+        -- The link layer publishes only the pixel indices its pulses walk.
+        if layer.link ~= true then
+          fail(TRADE_ERROR, layerWhere .. ".link must be true when present", {})
+        end
+        if layer.affine ~= nil or layer.image ~= nil or layer.variants ~= nil then
+          fail(TRADE_ERROR, layerWhere .. " is a link layer and carries no surface", {})
+        end
         SchemaCheck.checkNonEmptyString(layer.indices, {}, TRADE_ERROR, layerWhere .. ".indices")
+        requireInteger(layer.width, layerWhere .. ".width")
+        requireInteger(layer.height, layerWhere .. ".height")
       elseif layer.indices ~= nil then
-        fail(TRADE_ERROR, layerWhere .. " carries an index plane only for affine layers", {})
-      end
-      if layer.variants ~= nil then
+        fail(TRADE_ERROR, layerWhere .. " carries an index plane only as a link layer", {})
+      elseif layer.variants ~= nil then
         if layer.image ~= nil or layer.width ~= nil or layer.height ~= nil then
           fail(TRADE_ERROR, layerWhere .. " carries either one surface or its time-of-day banks", {})
         end

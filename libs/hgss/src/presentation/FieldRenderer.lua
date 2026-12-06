@@ -131,7 +131,7 @@ function FieldRenderer.new(opts)
   }, FieldRenderer)
 end
 
----@param renderEnvironment table<string, unknown> runtime lighting, edge-color, and fog state; a full scene runtime stays structurally valid here
+---@param renderEnvironment table<string, unknown> runtime lighting, edge-color, and fog state, plus `postprocess = false` for a scene with edge marking off; a full scene runtime stays structurally valid here
 ---@param camera table<string, unknown>
 ---@param worldParts table[][]?
 ---@param spriteItems table[]?
@@ -167,6 +167,9 @@ function FieldRenderer:draw(
   frame.lighting = self:_selectedLighting(renderEnvironment)
   frame.edgeColors = renderEnvironment.edgeColors
   frame.fog = renderEnvironment.fog
+  -- A scene that turns edge marking off (the trade sequence's send and
+  -- receive scenes, or any translucent model) skips the edge/fog/AA resolve.
+  frame.postprocess = renderEnvironment.postprocess
   frame.viewMatrix = viewMatrix
   frame.cameraZoom = camera.zoom
   frame.presentationPixelScale = presentationPixelScale

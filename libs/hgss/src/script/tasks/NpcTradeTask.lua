@@ -23,6 +23,7 @@ local ScriptErrors = require("libs.script.src.errors")
 ---@field speciesKey string
 ---@field gender "male"|"female"
 ---@field shiny boolean
+---@field flip boolean
 
 local NpcTradeTask = {}
 NpcTradeTask.type = "npc_trade"
@@ -82,6 +83,9 @@ local function subject(catalog, mon)
       assert(mon.origin.trainerId, "a trade subject carries its trainer identity"),
       mon.personality
     ),
+    -- BASE_FLIP picks the exchange scene's received-picture tilemap
+    -- (TradeSequence_LoadMonPicTilemap).
+    flip = species.flip,
   }
 end
 

@@ -25,6 +25,7 @@ local PokemonCareAssetSchema = require("libs.assets.src.PokemonCareAssetSchema")
 local PokemonCareCache = require("libs.assets.src.PokemonCareCache")
 local PokemonCareSources = require("romdump.src.config.PokemonCareSources")
 local SplEmitterCompiler = require("romdump.src.digest.particle.SplEmitterCompiler")
+local SummaryPictureCompiler = require("romdump.src.digest.ui.SummaryPictureCompiler")
 local UiAssetHelpers = require("romdump.src.digest.ui.UiAssetHelpers")
 
 ---@class PokemonCareAssetCompiler
@@ -473,7 +474,8 @@ end
 -- approach,arrive,receive}.c) under that scene's own palette-load rules: the
 -- depart/arrive map layer is the 256-colour affine surface whose palette takes
 -- its second block from the time-of-day offset, the outdoor layer shifts one
--- colour bank per time of day, and the 256x16 layer loads one 256-colour bank.
+-- colour bank per time of day, and the 256x16 link layer publishes only the
+-- pixel indices its pulses walk.
 -- Pure module: no love dependency, no runtime import.
 
 -- One layer's 256-colour palette under the source's partial loads. Each load
@@ -534,11 +536,6 @@ local function compileTradeLayer(archive, layerSource, role, dependencies, asset
     readMember(archive, assert(layerSource.char --[[@as integer]]), role .. "-char", dependencies, archiveLabel),
     role .. "-char"
   )
-  local paletteData = decode(
-    "decodePalette",
-    readMember(archive, assert(layerSource.palette --[[@as integer]]), role .. "-palette", dependencies, archiveLabel),
-    role .. "-palette"
-  )
   -- An affine layer is the source's 256-colour background, whose map stores
   -- one tile-index byte per entry; every text layer stores two.
   local screenData = decode(
@@ -547,17 +544,28 @@ local function compileTradeLayer(archive, layerSource, role, dependencies, asset
     role .. "-screen",
     layerSource.affine == true and { entryBytes = 1 } or nil
   )
-  local paletteColors = assert(paletteData.colors) --[[@as table[] ]]
-  local affine = layerSource.affine == true
-  -- The affine layers publish their palette indices too: the source's link
-  -- pulses walk the layer's own palette slots, and only an index plane lets a
-  -- consumer resolve a slot back to its pixels.
-  local indexPath = nil
-  if affine then
+  if layerSource.link == true then
+    -- The link layer publishes only its pixel indices: its palette is the
+    -- cleared extended slot the pulses walk white through, and every entry
+    -- reads bank 0 (the only bank the pulses write).
+    for _, entry in
+      ipairs(screenData.entries --[[@as table[] ]])
+    do
+      if entry.palette ~= 0 then
+        sourceError("trade link layer reads a palette bank the pulses never write", { role = role })
+      end
+    end
     local plane = G2dRasterizer.renderScreenIndices(charData, screenData, { role = role .. "-indices" })
-    indexPath = PokemonCareCache.tradeIndexPath(role)
+    local indexPath = PokemonCareCache.tradeIndexPath(role)
     assets[indexPath] = plane.indices
+    return { link = true, indices = indexPath, width = plane.width, height = plane.height }
   end
+  local paletteData = decode(
+    "decodePalette",
+    readMember(archive, assert(layerSource.palette --[[@as integer]]), role .. "-palette", dependencies, archiveLabel),
+    role .. "-palette"
+  )
+  local paletteColors = assert(paletteData.colors) --[[@as table[] ]]
 
   ---@param variant string?
   ---@return table<string, unknown>
@@ -607,9 +615,8 @@ local function compileTradeLayer(archive, layerSource, role, dependencies, asset
     record.width = image.width
     record.height = image.height
   end
-  if affine then
+  if layerSource.affine == true then
     record.affine = true
-    record.indices = assert(indexPath, "an affine layer publishes its index plane")
   end
   return record
 end
@@ -671,11 +678,14 @@ end
 -- into normalized batches/materials whose geometry and textures are staged
 -- under the trade family's own content-addressed paths. The runtime realizes
 -- it through the shared model stack (GpuAssetPool, ModelDefinition,
--- ModelInstance), exactly like every other generated model.
+-- ModelInstance), exactly like every other generated model. The model's one
+-- material also publishes its own color registers: the trade scene lights the
+-- ball with them under the NNS default lights (TradeSequence_LoadModel never
+-- sets a light profile).
 ---@param archive table<string, unknown>
 ---@param dependencies table<string, unknown>[]
 ---@param assets table<string, string>
----@return table<string, unknown> model descriptor
+---@return table<string, unknown> balloon record { model, materialColors }
 local function compileTradeBalloon(archive, dependencies, assets)
   local memberId = assert(PokemonCareSources.tradeArt.balloonMember --[[@as integer]])
   local bytes = readMember(archive, memberId, "balloon-model", dependencies, "trade-art")
@@ -727,7 +737,19 @@ local function compileTradeBalloon(archive, dependencies, assets)
     end
   end
   ModelAsset.validate(descriptor)
-  return descriptor
+  if #model.materials ~= 1 then
+    sourceError("the trade balloon model carries one material", { memberId = memberId, materials = #model.materials })
+  end
+  local material = model.materials[1]
+  return {
+    model = descriptor,
+    materialColors = {
+      diffuseRgb555 = material.diffuseRgb555,
+      ambientRgb555 = material.ambientRgb555,
+      specularRgb555 = material.specularRgb555,
+      emissionRgb555 = material.emissionRgb555,
+    },
+  }
 end
 
 -- The front picture height of every portrait the mon family publishes, keyed
@@ -797,6 +819,44 @@ local function compileTradePictureHeights(romFs, dependencies)
     end
   end
   return heights
+end
+
+-- Every species' front picture animation, keyed by catalog species key: the
+-- picture metadata archive's member 0 carries one record per species, whose
+-- front entry holds the cry delay and the ten script entries the send and
+-- receive scenes play (NARC_ReadPokepicAnimScript / NARC_ReadPokepicCryDelay
+-- with isFrontpic 1, then Pokepic_StartAnim).
+---@param romFs table<string, unknown>
+---@param dependencies table<string, unknown>[]
+---@return table<string, { cryDelay: integer, steps: { next: integer, duration: integer, xOffset: integer }[] }>
+local function compileTradePictureAnimations(romFs, dependencies)
+  local symbol = assert(PokemonCareSources.tradePicture.animationArchive --[[@as string]])
+  local archive, archiveErr = romFs:openNarc(symbol)
+  if archive == nil then
+    sourceError("the picture animation archive is unavailable", { archive = symbol, cause = archiveErr })
+  end
+  assert(archive ~= nil, "a missing animation archive fails above")
+  local bytes, readErr = archive:readMember(0)
+  if bytes == nil then
+    sourceError("the picture animation records are unreadable", { archive = symbol, cause = tostring(readErr) })
+  end
+  assert(bytes ~= nil, "unreadable animation records fail above")
+  dependencies[#dependencies + 1] = {
+    name = symbol .. ":member:0",
+    role = "picture-animation",
+    sha1 = Hashing.sha1hex(bytes),
+  }
+  local animations = {}
+  for speciesId = 1, MonSources.MAX_SPECIES do
+    local speciesKey = assert(MonSources.speciesKeys[speciesId], "every species carries its key")
+    local record = SummaryPictureCompiler.decodeBattleRecord(bytes, speciesId, 0)
+    local steps = {}
+    for index, step in ipairs(record.script) do
+      steps[index] = { next = step.next, duration = step.duration, xOffset = step.xOffset }
+    end
+    animations[speciesKey] = { cryDelay = record.cryDelay, steps = steps }
+  end
+  return animations
 end
 
 -- Lowers one trade-sequence line: literal text with the three source
@@ -1121,13 +1181,15 @@ function PokemonCareAssetCompiler.compileTrade(romFs)
       scenes = compileTradeScenes(archive, dependencies, assets),
       sprites = {
         effect = compileTradeSpriteSheet(archive, sprites.effect, "effect", dependencies, assets),
+        streak = compileTradeSpriteSheet(archive, sprites.streak, "streak", dependencies, assets),
       },
-      balloon = { model = compileTradeBalloon(archive, dependencies, assets) },
+      balloon = compileTradeBalloon(archive, dependencies, assets),
       pictures = {
         baseY = assert(PokemonCareSources.tradePicture.baseY --[[@as integer]]),
         sentTileX = assert(PokemonCareSources.tradePicture.sentTileX --[[@as integer]]),
         receivedTileX = assert(PokemonCareSources.tradePicture.receivedTileX --[[@as integer]]),
         heights = compileTradePictureHeights(romFs, dependencies),
+        animations = compileTradePictureAnimations(romFs, dependencies),
       },
       messages = {
         send = compileTradeMessage(bank, messagesSource.memberId, lines.send, "send"),

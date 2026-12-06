@@ -720,7 +720,7 @@ DerivedAssetContract.pokemonCare = {
   cacheFormat = "pokemon-care-cache-v6",
   catalogSchema = "g4-pokemon-care-catalog-v2",
   hatchSchema = "g4-pokemon-care-hatch-v1",
-  tradeSchema = "g4-pokemon-care-trade-v2",
+  tradeSchema = "g4-pokemon-care-trade-v3",
   reminderSchema = "g4-pokemon-care-reminder-v1",
 }
 

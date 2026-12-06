@@ -212,21 +212,28 @@ PokemonCareInterface.HATCH_PHASES = {
 ---@field done boolean
 
 -- One depart light streak on screen: its source x, the head and tail y the
--- fall holds, and the animation tick the streak sheet runs at.
+-- fall holds, the animation tick the streak sheet runs at, and its OAM
+-- background priority.
 ---@class PokemonCareTradeStreak
 ---@field x integer
 ---@field headY integer
 ---@field tailY integer
 ---@field tick integer
+---@field priority integer
 
--- One mon picture on screen: which detached subject it shows and the picture's
--- source centre. The send/receive scenes anchor it at the source's pokepic
--- centre; the exchange scene slides its two pictures.
+-- One mon picture on screen: which detached subject it shows, the picture's
+-- source centre, whether its tilemap mirrors it, and the portrait frame and
+-- horizontal offset its front animation shows. The send/receive scenes anchor
+-- it at the source's pokepic centre; the exchange scene slides its two
+-- pictures.
 ---@class PokemonCareTradePicture
 ---@field subject "outgoing"|"incoming"
 ---@field visible boolean
 ---@field x integer
 ---@field y integer
+---@field mirrored boolean
+---@field frame integer the portrait frame, 0 or 1
+---@field xOffset integer the animation's horizontal offset
 
 -- The Poke Ball model's live placement: model units, binary angle indices and
 -- the source's 5-bit polygon alpha.
@@ -252,12 +259,14 @@ PokemonCareInterface.HATCH_PHASES = {
 ---@field far number
 
 -- One effect-sheet sprite on screen: the source animation sequence it runs,
--- its source origin and the tick its animation is at.
+-- its source origin, the tick its animation is at, and its OAM background
+-- priority.
 ---@class PokemonCareTradeSprite
 ---@field sequence integer
 ---@field x integer
 ---@field y integer
 ---@field tick integer
+---@field priority integer
 
 ---@class PokemonCareTradeSubject
 ---@field species integer native species identity the scene draws and cries
@@ -266,6 +275,7 @@ PokemonCareInterface.HATCH_PHASES = {
 ---@field speciesKey string the subject's generated-asset species identity
 ---@field gender "male"|"female" the gender its front portrait reads
 ---@field shiny boolean whether its portrait reads the shiny palette
+---@field flip boolean the species' BASE_FLIP flag
 
 ---@class PokemonCareTradeRequest
 ---@field kind "trade"
@@ -282,7 +292,15 @@ PokemonCareInterface.HATCH_PHASES = {
 ---@field messageId integer? the bank-179 line currently printed
 ---@field bgZoom number the scene's background zoom scale (1 when the scene has none)
 ---@field bgZoomCenterY integer the zoom's source reference point on the screen
----@field bgScrollY integer the scene's vertical background scroll in pixels
+---@field bgScrollY integer the source vertical offset of the scene's scrolled background
+---@field linkVisible boolean whether the main screen shows the link layer under the map
+---@field linkScrollY integer the source vertical offset of the link layer under the map
+---@field mainScreen "upper"|"lower" the physical screen the main engine drives
+---@field sub PokemonCareTradeSubScreen the other screen's sub-engine layers
+---@field bg0Priority integer the 3D layer's background priority
+---@field bg0Brightness integer the 3D layer's brightness-up coefficient, 0..16
+---@field masterBrightness integer the screen's master brightness, -16 (black) .. 16 (white)
+---@field edgeMarking boolean whether the scene's 3D layer marks opaque edges
 ---@field sprites PokemonCareTradeSprite[] the scene's effect-sheet sprites on screen this frame
 ---@field streaks PokemonCareTradeStreak[] the depart light streaks on screen this frame
 ---@field pictures PokemonCareTradePicture[] the mon pictures on screen this frame
@@ -294,6 +312,15 @@ PokemonCareInterface.HATCH_PHASES = {
 ---@field done boolean whether the sequence finished
 ---@field presentationReady boolean whether the renderer has its generated bundle
 ---@field preparationError string? why the generated bundle is unusable
+
+-- The sub engine's screen: the same scene layers as the main screen at its own
+-- map offset, its own link layer (at offset 0), and its picture layer. An
+-- invisible sub screen has its planes off and stays black.
+---@class PokemonCareTradeSubScreen
+---@field visible boolean
+---@field bgScrollY integer the sub map's source vertical offset
+---@field linkVisible boolean whether the sub screen shows the link layer
+---@field pictures PokemonCareTradePicture[] the sub engine's mon pictures
 
 ---@class PokemonCareTradeResult
 ---@field kind "trade"
@@ -313,7 +340,13 @@ local function assertTradeSubject(value, what)
   local typed = value --[[@as table<string, unknown>]]
   for key in pairs(typed) do
     assert(
-      key == "species" or key == "form" or key == "nickname" or key == "speciesKey" or key == "gender" or key == "shiny",
+      key == "species"
+        or key == "form"
+        or key == "nickname"
+        or key == "speciesKey"
+        or key == "gender"
+        or key == "shiny"
+        or key == "flip",
       "a care trade " .. what .. " carries " .. tostring(key)
     )
   end
@@ -335,6 +368,7 @@ local function assertTradeSubject(value, what)
     "a care trade " .. what .. " carries the gender its portrait reads"
   )
   assert(type(typed.shiny) == "boolean", "a care trade " .. what .. " carries its portrait palette flag")
+  assert(type(typed.flip) == "boolean", "a care trade " .. what .. " carries its species flip flag")
   return typed --[[@as PokemonCareTradeSubject]]
 end
 
@@ -363,6 +397,37 @@ function PokemonCareInterface.assertTradeRequest(request)
   return typed --[[@as PokemonCareTradeRequest]]
 end
 
+-- Validates one list of on-screen mon pictures.
+---@param pictures unknown
+---@param what string
+local function checkTradePictures(pictures, what)
+  assert(type(pictures) == "table", what .. "s are a list")
+  for index, picture in ipairs(pictures) do
+    local where = what .. " " .. index
+    assert(type(picture) == "table", where .. " is a record")
+    local record = picture --[[@as table<string, unknown>]]
+    for key in pairs(record) do
+      assert(
+        key == "subject"
+          or key == "visible"
+          or key == "x"
+          or key == "y"
+          or key == "mirrored"
+          or key == "frame"
+          or key == "xOffset",
+        where .. " carries " .. tostring(key)
+      )
+    end
+    assert(record.subject == "outgoing" or record.subject == "incoming", where .. " names its subject")
+    assert(type(record.visible) == "boolean", where .. " carries its visible flag")
+    assert(type(record.mirrored) == "boolean", where .. " carries its mirrored flag")
+    assert(record.frame == 0 or record.frame == 1, where .. " shows one of its two portrait frames")
+    for _, key in ipairs({ "x", "y", "xOffset" }) do
+      assert(type(record[key]) == "number" and record[key] % 1 == 0, where .. " carries an integer " .. key)
+    end
+  end
+end
+
 -- Validates one live trade status snapshot. The renderer consumes this record
 -- as an immutable value.
 ---@param status unknown
@@ -378,9 +443,22 @@ function PokemonCareInterface.assertTradeStatus(status)
     type(typed.bgZoom) == "number" and typed.bgZoom > 0,
     "care trade status carries a positive background zoom scale"
   )
+  for _, key in ipairs({ "bgScrollY", "linkScrollY", "bg0Priority" }) do
+    assert(type(typed[key]) == "number" and typed[key] % 1 == 0, "care trade status carries an integer " .. key)
+  end
   assert(
-    type(typed.bgScrollY) == "number" and typed.bgScrollY % 1 == 0,
-    "care trade status carries its integer background scroll"
+    type(typed.bg0Brightness) == "number"
+      and typed.bg0Brightness % 1 == 0
+      and typed.bg0Brightness >= 0
+      and typed.bg0Brightness <= 16,
+    "care trade status carries the 3D layer's brightness coefficient"
+  )
+  assert(
+    type(typed.masterBrightness) == "number"
+      and typed.masterBrightness % 1 == 0
+      and typed.masterBrightness >= -16
+      and typed.masterBrightness <= 16,
+    "care trade status carries the screen's master brightness"
   )
   assert(
     type(typed.bgZoomCenterY) == "number" and typed.bgZoomCenterY % 1 == 0 and typed.bgZoomCenterY >= 0,
@@ -394,9 +472,12 @@ function PokemonCareInterface.assertTradeStatus(status)
     assert(type(sprite) == "table", where .. " is a record")
     local record = sprite --[[@as table<string, unknown>]]
     for key in pairs(record) do
-      assert(key == "sequence" or key == "x" or key == "y" or key == "tick", where .. " carries " .. tostring(key))
+      assert(
+        key == "sequence" or key == "x" or key == "y" or key == "tick" or key == "priority",
+        where .. " carries " .. tostring(key)
+      )
     end
-    for _, key in ipairs({ "sequence", "x", "y", "tick" }) do
+    for _, key in ipairs({ "sequence", "x", "y", "tick", "priority" }) do
       assert(type(record[key]) == "number" and record[key] % 1 == 0, where .. " carries an integer " .. key)
     end
     assert(assert(record.sequence) --[[@as integer]] >= 0, where .. " names a source animation sequence")
@@ -408,27 +489,28 @@ function PokemonCareInterface.assertTradeStatus(status)
     assert(type(streak) == "table", where .. " is a record")
     local record = streak --[[@as table<string, unknown>]]
     for key in pairs(record) do
-      assert(key == "x" or key == "headY" or key == "tailY" or key == "tick", where .. " carries " .. tostring(key))
+      assert(
+        key == "x" or key == "headY" or key == "tailY" or key == "tick" or key == "priority",
+        where .. " carries " .. tostring(key)
+      )
     end
-    for _, key in ipairs({ "x", "headY", "tailY", "tick" }) do
+    for _, key in ipairs({ "x", "headY", "tailY", "tick", "priority" }) do
       assert(type(record[key]) == "number" and record[key] % 1 == 0, where .. " carries an integer " .. key)
     end
     assert(assert(record.tick) --[[@as integer]] >= 0, where .. " runs from its first tick")
   end
-  assert(type(typed.pictures) == "table", "care trade status carries its mon pictures")
-  for index, picture in ipairs(typed.pictures) do
-    local where = "care trade status picture " .. index
-    assert(type(picture) == "table", where .. " is a record")
-    local record = picture --[[@as table<string, unknown>]]
-    for key in pairs(record) do
-      assert(key == "subject" or key == "visible" or key == "x" or key == "y", where .. " carries " .. tostring(key))
-    end
-    assert(record.subject == "outgoing" or record.subject == "incoming", where .. " names its subject")
-    assert(type(record.visible) == "boolean", where .. " carries its visible flag")
-    for _, key in ipairs({ "x", "y" }) do
-      assert(type(record[key]) == "number" and record[key] % 1 == 0, where .. " carries an integer " .. key)
-    end
-  end
+  checkTradePictures(typed.pictures, "care trade status picture")
+  assert(type(typed.linkVisible) == "boolean", "care trade status carries its link layer visibility")
+  assert(typed.mainScreen == "upper" or typed.mainScreen == "lower", "care trade status names the main engine's screen")
+  local sub = typed.sub
+  assert(type(sub) == "table", "care trade status carries its sub screen")
+  assert(type(sub.visible) == "boolean", "care trade sub screen carries its visibility")
+  assert(type(sub.linkVisible) == "boolean", "care trade sub screen carries its link layer visibility")
+  assert(
+    type(sub.bgScrollY) == "number" and sub.bgScrollY % 1 == 0,
+    "care trade sub screen carries its integer map offset"
+  )
+  checkTradePictures(sub.pictures, "care trade sub screen picture")
   assert(type(typed.pulses) == "table", "care trade status carries its link pulses")
   local seen = {}
   for _, index in ipairs(typed.pulses) do
@@ -507,7 +589,7 @@ function PokemonCareInterface.assertTradeStatus(status)
       "care trade camera clips outside in"
     )
   end
-  for _, key in ipairs({ "done", "presentationReady" }) do
+  for _, key in ipairs({ "done", "presentationReady", "edgeMarking" }) do
     assert(type(typed[key]) == "boolean", "care trade status carries a boolean " .. key)
   end
   return typed --[[@as PokemonCareTradeStatus]]

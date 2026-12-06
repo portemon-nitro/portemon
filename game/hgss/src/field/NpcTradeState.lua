@@ -23,6 +23,7 @@
 -- trade_sequence.c and the seven scene modules.
 
 local PokemonCareInterface = require("libs.hgss.src.ui.PokemonCareInterface")
+local PokepicAnim = require("libs.hgss.src.presentation.PokepicAnim")
 
 local bit = require("bit")
 
@@ -44,8 +45,8 @@ local ZOOM_CENTER_Y = { 144, 56 }
 local EFFECT_SEQUENCE_TICKS = 21
 
 -- TradeSequence_CreatePulses: eight slots, one white colour walking a fifteen
--- colour stretch of the layer palette at one colour every two frames, with a
--- new pulse starting every thirty frames.
+-- colour stretch of the link layer's palette at one colour every two frames,
+-- with a new pulse starting every thirty frames.
 local PULSE_SLOTS = 8
 local PULSE_STEP_FRAMES = 2
 local PULSE_SPAWN_FRAMES = 30
@@ -68,6 +69,9 @@ local STREAK_WRAP_AT = 424
 local STREAK_WRAP_SPAN = 452
 local STREAK_REVEAL_FRAMES = 12
 local STREAK_FALL_DISTANCE = 128
+-- TradeSequence_InitSpriteHeader(..., 1): the streaks sit behind the depart
+-- scene's 3D layer (G2_SetBG0Priority(0)).
+local STREAK_PRIORITY = 1
 
 -- The source's MT19937 (src/math_util.c): SetMTRNGSeed then MTRandom, used for
 -- the streak layout only. Products are split into 16-bit halves so 32-bit
@@ -155,6 +159,15 @@ end
 ---@return number
 local function sinDegFixed(degrees)
   return round(math.sin(math.rad(degrees % 360)) * FX32_ONE)
+end
+
+-- C integer division, truncating toward zero.
+---@param a integer
+---@param b integer
+---@return integer
+local function truncDiv(a, b)
+  local q = a / b
+  return q >= 0 and math.floor(q) or math.ceil(q)
 end
 
 -- The source's fx32 multiply: (a * b) >> 12 with the +0x800 rounding the model
@@ -258,11 +271,13 @@ local function newBalloon()
 end
 
 -- One sprite the active scene draws from the shared effect sheet, in draw
--- order (the source's OAM priority, front-most last).
+-- order (front-most last), with its OAM background priority (the sprite
+-- header's priority, or Sprite_SetPriority's override).
 ---@class NpcTradeSpriteSlot
 ---@field sequence integer
 ---@field x integer
 ---@field y integer
+---@field priority integer
 
 -- The depart scene's falling light streaks.
 ---@class NpcTradeStreakFall
@@ -270,6 +285,12 @@ end
 ---@field visible boolean[]
 ---@field delay integer
 ---@field revealed integer
+
+-- One subject's front picture animation (the generated trade pictures'
+-- per-species record): the cry delay and the ten script entries.
+---@class NpcTradePictureAnimation
+---@field cryDelay integer
+---@field steps { next: integer, duration: integer, xOffset: integer }[]
 
 ---@class NpcTradeState
 ---@field private _request PokemonCareTradeRequest
@@ -284,8 +305,22 @@ end
 ---@field private _camera NpcTradeCamera
 ---@field private _spriteTicks table<integer, integer>
 ---@field private _streakFall NpcTradeStreakFall?
----@field private _pictures { subject: string, visible: boolean, x: number, y: number }[]
----@field private _pulses { running: boolean, stopping: boolean?, direction: integer, timer: integer, nextSlot: integer, slots: table<integer, { index: integer?, frames: integer }> }
+---@field private _pictures { subject: string, visible: boolean, x: number, y: number, mirrored: boolean? }[]
+---@field private _animations table<string, NpcTradePictureAnimation> each subject's front animation
+---@field private _pictureAnims table<string, PokepicAnim> the started picture animations by subject
+---@field private _pendingCries { remaining: integer, subject: string }[] queued delayed cries
+---@field private _pulses { running: boolean, stopping: boolean?, direction: integer, timer: integer, nextSlot: integer, slots: table<integer, { colorIndex: integer, white: integer?, frames: integer }> }
+---@field private _mainScreen "upper"|"lower" the physical screen the main engine drives (GX_SetDispSelect)
+---@field private _subVisible boolean whether the sub engine shows its layers
+---@field private _subScrollY number the sub engine's map y position in pixels
+---@field private _subLinkVisible boolean whether the sub screen shows the link layer
+---@field private _subPictures { subject: string, visible: boolean, x: number, y: number, mirrored: boolean? }[] the sub engine's picture layer
+---@field private _linkVisible boolean whether the main screen shows the link layer
+---@field private _linkScrollY integer the link layer's source vertical offset
+---@field private _bg0Priority integer the 3D layer's background priority
+---@field private _bg0Brightness integer the 3D layer's brightness-up coefficient
+---@field private _masterBrightness integer the screen's master brightness
+---@field private _screenFade table<string, unknown>? the running BeginNormalPaletteFade
 ---@field private _zoomScale number
 ---@field private _zoomSpeed number
 ---@field private _zoomCenterY integer
@@ -310,12 +345,26 @@ NpcTradeState.EFFECT_SEQUENCE_TICKS = EFFECT_SEQUENCE_TICKS
 NpcTradeState.STREAK_COUNT = STREAK_COUNT
 NpcTradeState.PULSE_SLOTS = PULSE_SLOTS
 
----@param opts { request: PokemonCareTradeRequest, audio: table<string, unknown> }
+---@param opts { request: PokemonCareTradeRequest, audio: table<string, unknown>, animations: table<string, NpcTradePictureAnimation> }
 ---@return NpcTradeState
 function NpcTradeState.new(opts)
   assert(type(opts) == "table", "the trade sequence requires its options")
   local request = PokemonCareInterface.assertTradeRequest(opts.request)
   assert(type(opts.audio) == "table", "the trade sequence requires the source audio host")
+  local animations = opts.animations
+  assert(type(animations) == "table", "the trade sequence requires its subjects' picture animations")
+  for _, subject in ipairs({ "outgoing", "incoming" }) do
+    local animation = animations[subject]
+    assert(type(animation) == "table", "the " .. subject .. " subject carries its picture animation")
+    assert(
+      type(animation.cryDelay) == "number" and animation.cryDelay % 1 == 0 and animation.cryDelay >= 0,
+      "a picture animation carries its cry delay"
+    )
+    assert(
+      type(animation.steps) == "table" and #animation.steps == 10,
+      "a picture animation carries its ten script entries"
+    )
+  end
   local state = setmetatable({
     _request = request,
     _audio = opts.audio,
@@ -330,7 +379,21 @@ function NpcTradeState.new(opts)
     _spriteTicks = {},
     _streakFall = nil,
     _pictures = {},
+    _animations = animations,
+    _pictureAnims = {},
+    _pendingCries = {},
     _pulses = { running = false, direction = 1, timer = 0, nextSlot = 0, slots = {} },
+    _mainScreen = "lower",
+    _subVisible = true,
+    _subScrollY = 0,
+    _subLinkVisible = false,
+    _subPictures = {},
+    _linkVisible = false,
+    _linkScrollY = 0,
+    _bg0Priority = 0,
+    _bg0Brightness = 0,
+    _masterBrightness = 0,
+    _screenFade = nil,
     _zoomScale = 1,
     _zoomSpeed = 0,
     _zoomCenterY = ZOOM_CENTER_Y[1],
@@ -380,11 +443,39 @@ function NpcTradeState:_sound(sound)
   end
 end
 
+-- Pokepic_StartAnim on the subject's picture with PlayCryDelayed: the
+-- picture steps from this same frame, and the cry plays once the species' own
+-- delay has counted down.
 ---@param which string "outgoing" or "incoming"
-function NpcTradeState:_cry(which)
-  local subject = which == "outgoing" and self._request.outgoing or self._request.incoming
-  if type(self._audio.playCry) == "function" then
-    self._audio:playCry(subject.species, 0, subject.form)
+function NpcTradeState:_startPicture(which)
+  local animation = assert(self._animations[which], "every subject carries its picture animation")
+  self._pictureAnims[which] = PokepicAnim.start(animation.steps)
+  self._pendingCries[#self._pendingCries + 1] = { remaining = animation.cryDelay + 1, subject = which }
+end
+
+-- Counts the queued cries down by one frame and plays the ones that are due.
+function NpcTradeState:_stepCries()
+  local pending = self._pendingCries
+  local index = 1
+  while index <= #pending do
+    local cry = pending[index]
+    cry.remaining = cry.remaining - 1
+    if cry.remaining == 0 then
+      table.remove(pending, index)
+      local subject = cry.subject == "outgoing" and self._request.outgoing or self._request.incoming
+      if type(self._audio.playCry) == "function" then
+        self._audio:playCry(subject.species, 0, subject.form)
+      end
+    else
+      index = index + 1
+    end
+  end
+end
+
+-- PokepicManager_DrawAll runs every started picture animation once per frame.
+function NpcTradeState:_stepPictures()
+  for _, anim in pairs(self._pictureAnims) do
+    anim:update()
   end
 end
 
@@ -395,13 +486,15 @@ function NpcTradeState:_fanfare(sound)
   end
 end
 
--- Renders the white palette indices the pulse walk currently holds.
+-- The link-layer palette indices the pulse walk currently holds white. The
+-- pulses rewrite both engines' extended palettes, so they light whichever
+-- screen shows its link layer.
 ---@return integer[]
 function NpcTradeState:_whiteIndices()
   local indices = {}
   for _, slot in pairs(self._pulses.slots) do
-    if type(slot.index) == "number" and slot.index >= 0 then
-      indices[#indices + 1] = slot.index
+    if slot.white ~= nil then
+      indices[#indices + 1] = slot.white
     end
   end
   table.sort(indices)
@@ -417,7 +510,8 @@ function NpcTradeState:_visibleSprites()
   for index, sprite in ipairs(slots) do
     local tick = self._spriteTicks[index]
     if tick ~= nil then
-      drawn[#drawn + 1] = { sequence = sprite.sequence, x = sprite.x, y = sprite.y, tick = tick }
+      drawn[#drawn + 1] =
+        { sequence = sprite.sequence, x = sprite.x, y = sprite.y, tick = tick, priority = sprite.priority }
     end
   end
   return drawn
@@ -439,18 +533,34 @@ function NpcTradeState:_visibleStreaks()
         headY = math.floor(position.y),
         tailY = math.floor(position.y) + STREAK_TAIL_OFFSET,
         tick = self._frame,
+        priority = STREAK_PRIORITY,
       }
     end
   end
   return drawn
 end
 
+---@param list { subject: string, visible: boolean, x: number, y: number, mirrored: boolean? }[]
+---@return table[]
+function NpcTradeState:_snapshotPictures(list)
+  local pictures = {}
+  for index, picture in ipairs(list) do
+    local anim = self._pictureAnims[picture.subject]
+    pictures[index] = {
+      subject = picture.subject,
+      visible = picture.visible,
+      x = picture.x,
+      y = picture.y,
+      mirrored = picture.mirrored == true,
+      frame = anim ~= nil and anim.step or 0,
+      xOffset = anim ~= nil and anim.xOffset or 0,
+    }
+  end
+  return pictures
+end
+
 ---@return table<string, unknown>
 function NpcTradeState:snapshot()
-  local pictures = {}
-  for index, picture in ipairs(self._pictures) do
-    pictures[index] = { subject = picture.subject, visible = picture.visible, x = picture.x, y = picture.y }
-  end
   return PokemonCareInterface.assertTradeStatus({
     kind = PokemonCareInterface.KINDS.trade,
     phase = self._phase,
@@ -460,9 +570,22 @@ function NpcTradeState:snapshot()
     bgZoom = self._zoomScale,
     bgZoomCenterY = self._zoomCenterY,
     bgScrollY = math.floor(self._scrollY),
+    linkVisible = self._linkVisible,
+    linkScrollY = self._linkScrollY,
+    mainScreen = self._mainScreen,
+    sub = {
+      visible = self._subVisible,
+      bgScrollY = math.floor(self._subScrollY),
+      linkVisible = self._subLinkVisible,
+      pictures = self:_snapshotPictures(self._subPictures),
+    },
+    bg0Priority = self._bg0Priority,
+    bg0Brightness = self._bg0Brightness,
+    masterBrightness = self._masterBrightness,
+    edgeMarking = NpcTradeState.SCENES[self._sceneIndex].edgeMarking == true,
     sprites = self:_visibleSprites(),
     streaks = self:_visibleStreaks(),
-    pictures = pictures,
+    pictures = self:_snapshotPictures(self._pictures),
     pulses = self:_whiteIndices(),
     balloon = self._balloon.visible and {
       x = self._balloon.x,
@@ -582,9 +705,10 @@ end
 -- TradeSequenceDepart_StartScroll + ScrollTask: an accelerating scroll
 -- distance subtracted from the map's resting y, which starts the streak fall
 -- once it passes 128 pixels.
----@param base number the map's resting y in pixels
-function NpcTradeState:_startDepartScroll(base)
-  self._scroll = { base = base, distance = 0, speed = 0 }
+---@param base number the main map's resting y in pixels
+---@param subBase number the sub map's resting y in pixels
+function NpcTradeState:_startDepartScroll(base, subBase)
+  self._scroll = { base = base, subBase = subBase, distance = 0, speed = 0 }
 end
 
 function NpcTradeState:_stepDepartScroll()
@@ -601,6 +725,7 @@ function NpcTradeState:_stepDepartScroll()
   scroll.speed = speed
   scroll.distance = distance
   self._scrollY = assert(scroll.base --[[@as number]]) - distance / FX32_ONE
+  self._subScrollY = assert(scroll.subBase --[[@as number]]) - distance / FX32_ONE
   if distance >= STREAK_FALL_DISTANCE * FX32_ONE and self._streakFall == nil then
     self:_startStreakFall()
   end
@@ -608,9 +733,10 @@ end
 
 -- TradeSequenceArrive_StartScroll + ScrollTask: a fixed speed for forty
 -- frames, then the source's own snap into place.
----@param base number the map's resting y in pixels
-function NpcTradeState:_startArriveScroll(base)
-  self._scroll = { mainY = base * FX32_ONE, speed = 0x9999, frames = 40 }
+---@param base number the main map's resting y in pixels
+---@param subBase number the sub map's resting y in pixels
+function NpcTradeState:_startArriveScroll(base, subBase)
+  self._scroll = { mainY = base * FX32_ONE, subY = subBase * FX32_ONE, speed = 0x9999, frames = 40 }
 end
 
 function NpcTradeState:_stepArriveScroll()
@@ -621,11 +747,14 @@ function NpcTradeState:_stepArriveScroll()
   local frames = assert(scroll.frames --[[@as integer]])
   if frames > 0 then
     scroll.mainY = assert(scroll.mainY --[[@as number]]) + assert(scroll.speed --[[@as number]])
+    scroll.subY = assert(scroll.subY --[[@as number]]) + assert(scroll.speed --[[@as number]])
     scroll.frames = frames - 1
     self._scrollY = assert(scroll.mainY --[[@as number]]) / FX32_ONE
+    self._subScrollY = assert(scroll.subY --[[@as number]]) / FX32_ONE
     return
   end
   self._scrollY = 0
+  self._subScrollY = 192
   self._scroll = nil
 end
 
@@ -687,24 +816,28 @@ function NpcTradeState:_stepPulses()
       self:_startPulse()
     end
   end
+  -- TradeSequence_PulseTask: walking up, the colour after colorIndex turns
+  -- white; walking down, colorIndex itself does. The colour it leaves clears.
   local finished = {}
   for slotIndex, slot in pairs(pulses.slots) do
     slot.frames = slot.frames + 1
     if slot.frames >= PULSE_STEP_FRAMES then
       slot.frames = 0
       if pulses.direction == 1 then
-        if slot.index + 1 >= PULSE_COLOR_END then
-          slot.index = nil
+        if slot.colorIndex + 1 >= PULSE_COLOR_END then
+          slot.white = nil
           finished[#finished + 1] = slotIndex
         else
-          slot.index = slot.index + 1
+          slot.white = slot.colorIndex + 1
+          slot.colorIndex = slot.colorIndex + 1
         end
       else
-        if slot.index < 0 then
-          slot.index = nil
+        if slot.colorIndex < 0 then
+          slot.white = nil
           finished[#finished + 1] = slotIndex
         else
-          slot.index = slot.index - 1
+          slot.white = slot.colorIndex
+          slot.colorIndex = slot.colorIndex - 1
         end
       end
     end
@@ -725,7 +858,8 @@ function NpcTradeState:_startPulse()
     return
   end
   pulses.slots[slotIndex] = {
-    index = pulses.direction == 1 and PULSE_COLOR_START or PULSE_COLOR_END,
+    colorIndex = pulses.direction == 1 and PULSE_COLOR_START or PULSE_COLOR_END,
+    white = nil,
     frames = 0,
   }
   pulses.nextSlot = (pulses.nextSlot + 1) % PULSE_SLOTS
@@ -780,12 +914,20 @@ function NpcTradeState:_stepAlphaFade()
   self._fade = nil
 end
 
--- The scene background brightness flashes (G2_SetBlendBrightness) have no
--- screen blend in this port; their timers still gate the scene states exactly
--- like the source's brightness task.
+-- The send/receive brightness task: G2_SetBlendBrightness on the 3D layer
+-- (BG0), walking the coefficient from start to target over the frames. The
+-- coefficient holds once the task ends.
+---@param start integer
+---@param target integer
 ---@param frames integer
-function NpcTradeState:_startBrightness(frames)
-  self._brightness = { frames = frames }
+function NpcTradeState:_startBrightness(start, target, frames)
+  self._brightness = {
+    value = start * FX32_ONE,
+    target = target * FX32_ONE,
+    step = truncDiv((target - start) * FX32_ONE, frames),
+    frames = frames,
+  }
+  self._bg0Brightness = start
 end
 
 function NpcTradeState:_stepBrightness()
@@ -794,8 +936,46 @@ function NpcTradeState:_stepBrightness()
     return
   end
   brightness.frames = assert(brightness.frames --[[@as integer]]) - 1
-  if brightness.frames <= 0 then
+  if brightness.frames > 0 then
+    brightness.value = assert(brightness.value --[[@as integer]]) + assert(brightness.step --[[@as integer]])
+    self._bg0Brightness = bit.arshift(brightness.value --[[@as integer]], 12)
+  else
+    self._bg0Brightness = bit.arshift(assert(brightness.target --[[@as integer]]), 12)
     self._brightness = nil
+  end
+end
+
+-- BeginNormalPaletteFade's brightness transition (BrightnessTransition_Start
+-- and _Step): the master brightness starts at 0 or +-16 and reaches its target
+-- in `steps` frames; it holds there until the next fade.
+---@param fadeOut boolean
+---@param white boolean
+---@param steps integer
+function NpcTradeState:_startScreenFade(fadeOut, white, steps)
+  local full = white and 16 or -16
+  local start = fadeOut and 0 or full
+  local target = fadeOut and full or 0
+  self._screenFade = {
+    brightness = start * 128,
+    target = target * 128,
+    delta = truncDiv((target - start) * 128, steps),
+    stepsLeft = steps,
+  }
+  self._masterBrightness = start
+end
+
+function NpcTradeState:_stepScreenFade()
+  local fade = self._screenFade
+  if fade == nil then
+    return
+  end
+  if fade.stepsLeft - 1 > 0 then
+    fade.stepsLeft = fade.stepsLeft - 1
+    fade.brightness = fade.brightness + fade.delta
+    self._masterBrightness = truncDiv(fade.brightness, 128)
+  else
+    self._masterBrightness = truncDiv(fade.target, 128)
+    self._screenFade = nil
   end
 end
 
@@ -817,6 +997,7 @@ function NpcTradeState:_enterScene(index)
   self._messageId = nil
   self._spriteTicks = {}
   self._pictures = {}
+  self._pictureAnims = {}
   self._streakFall = nil
   self._scroll = nil
   self._scrollY = 0
@@ -833,6 +1014,15 @@ function NpcTradeState:_enterScene(index)
   self._slide = nil
   self._pulses.running = false
   self._pulses.slots = {}
+  self._linkVisible = scene.link ~= nil
+  self._linkScrollY = scene.link or 0
+  self._mainScreen = scene.mainScreen
+  self._subVisible = scene.subScrollY ~= nil
+  self._subScrollY = scene.subScrollY or 0
+  self._subLinkVisible = false
+  self._subPictures = {}
+  self._bg0Priority = scene.bg0Priority
+  self._bg0Brightness = 0
   scene.enter(self)
 end
 
@@ -861,6 +1051,7 @@ function NpcTradeState:updateFixed(_)
   end
   local scene = assert(NpcTradeState.SCENES[self._sceneIndex], "the trade sequence plays a known scene")
   self._frame = self._frame + 1
+  self:_stepCries()
   self:_advanceSprites()
   self:_stepZoom()
   if scene.scroll == "depart" then
@@ -872,7 +1063,10 @@ function NpcTradeState:updateFixed(_)
   self:_stepPulses()
   self:_stepAlphaFade()
   self:_stepBrightness()
-  if scene.step(self) then
+  self:_stepScreenFade()
+  local finished = scene.step(self)
+  self:_stepPictures()
+  if finished then
     local nextIndex = self._sceneIndex + 1
     if NpcTradeState.SCENES[nextIndex] == nil then
       self._phase = PokemonCareInterface.TRADE_PHASES.DONE
@@ -894,7 +1088,14 @@ end
 -- The scenes, in sTradeSequenceScenes order.
 -- ---------------------------------------------------------------------------
 
----@type { phase: string, scroll: string?, sprites: NpcTradeSpriteSlot[]?, enter: fun(self: NpcTradeState), step: fun(self: NpcTradeState): boolean }[]
+-- `bg0Priority` is the scene's G2_SetBG0Priority (sprites whose OAM priority
+-- is lower-ranked draw behind the 3D layer); `link` is the link layer's main
+-- screen vertical offset in the two scenes that show it; `edgeMarking` is the
+-- scene's G3X_EdgeMarking. `mainScreen` is the physical screen the main engine
+-- opens on (GX_SetDispSelect) and `subScrollY` the sub engine's opening map
+-- offset; the sub engine loads the same layers as the main one, and a scene
+-- without `subScrollY` leaves the sub planes off.
+---@type { phase: string, scroll: string?, link: integer?, bg0Priority: integer, edgeMarking: boolean?, mainScreen: "upper"|"lower", subScrollY: integer?, sprites: NpcTradeSpriteSlot[]?, enter: fun(self: NpcTradeState), step: fun(self: NpcTradeState): boolean }[]
 NpcTradeState.SCENES = {}
 
 -- The send scene's bounce task (TradeSequenceSend_BounceTask): the ball model
@@ -1149,7 +1350,7 @@ function NpcTradeState:_stepReceiveBounce()
     if balloon.y < -11 then
       self:_sound("SEQ_SE_DP_KON")
       bounce.speed = -bounce.speed
-      self:_startBrightness(8)
+      self:_startBrightness(0, 16, 8)
       bounce.stage = "rise"
     end
   elseif stage == "rise" then
@@ -1190,7 +1391,12 @@ function NpcTradeState:_stepRecedeFlight()
     end
   elseif stage == "leaveView" then
     if not pointInView(self._camera, self._balloon.x, self._balloon.y, self._balloon.z) then
+      -- TradeSequenceRecede_ScreenSwapTask: the main map moves to 0 and the
+      -- camera tilts.
       self._camera.angleX = self._camera.angleX + 0x1150
+      self._scrollY = 0
+      self._subScrollY = 256
+      self._mainScreen = "upper"
       flight.stage = "fly"
       return
     end
@@ -1262,7 +1468,12 @@ function NpcTradeState:_stepApproachFlight()
     end
   elseif stage == "leaveView" then
     if not pointInView(self._camera, self._balloon.x, self._balloon.y, self._balloon.z) then
+      -- TradeSequenceApproach_ScreenSwapTask: the main map moves to 256 and
+      -- the camera tilts back.
       self._camera.angleX = self._camera.angleX + 0xEEB0
+      self._scrollY = 256
+      self._subScrollY = 0
+      self._mainScreen = "lower"
       flight.stage = "fly"
     else
       center.y = center.y + flight.centerStepY
@@ -1337,6 +1548,12 @@ local scenes = NpcTradeState.SCENES
 -- lines, then a brightness flash, the burst sprite and the bouncing ball.
 local function enterSendScene(self)
   self._pictures = { { subject = "outgoing", visible = true, x = 128, y = 80 } }
+  -- TradeSequence_LoadModel(..., 0, 26.5, 115.5) with
+  -- sTradeSequenceSendModelRotation.
+  self._balloon.y = 26.5
+  self._balloon.z = 115.5
+  self._balloon.rotation.y = -0x1000
+  self:_startScreenFade(false, false, 16)
 end
 
 local function stepSendScene(self)
@@ -1358,7 +1575,7 @@ local function stepSendScene(self)
     -- PRINT_BYE_BYE (timer > 60) with the sent record's cry.
     if self._timer > 60 then
       self._messageId = 1
-      self:_cry("outgoing")
+      self:_startPicture("outgoing")
       self._state, self._timer = 3, 0
     end
   elseif state == 3 then
@@ -1373,9 +1590,10 @@ local function stepSendScene(self)
       self._state, self._timer = 5, 0
     end
   elseif state == 5 then
-    -- ReplaceMonWithModel / START_FLASH.
+    -- ReplaceMonWithModel / START_FLASH: the 3D layer (picture and model)
+    -- brightens to white.
     self:_sound("SEQ_SE_DP_KOUKAN01")
-    self:_startBrightness(12)
+    self:_startBrightness(0, 16, 12)
     self._state, self._timer = 6, 0
   elseif state == 6 then
     -- WAIT_FLASH: the picture goes, the burst replaces it.
@@ -1390,7 +1608,7 @@ local function stepSendScene(self)
     -- WAIT_BALL_ANIM: the burst animation ends, the model appears.
     if self._timer >= EFFECT_SEQUENCE_TICKS then
       self._balloon.visible = true
-      self:_startBrightness(16)
+      self:_startBrightness(16, 0, 16)
       self._bounce = { speed = 0x2F60, bounces = 0, spin = 0, landed = false, frames = 0 }
       self._state, self._timer = 8, 0
     end
@@ -1398,6 +1616,7 @@ local function stepSendScene(self)
     self:_stepSendBounce()
     -- WAIT_BOUNCES: two bounces (or a landed model) start the fade-out.
     if self._bounce == nil or self._bounce.bounces >= 2 then
+      self:_startScreenFade(true, false, 24)
       self._state, self._timer = 9, 0
     end
   elseif state == 9 then
@@ -1410,11 +1629,16 @@ local function stepSendScene(self)
   return false
 end
 
+-- The send effect (sprites[0]) keeps the header's priority 2, behind the 3D
+-- layer; the ball burst (sprites[1]) is raised to priority 1, in front of it.
 scenes[1] = {
   phase = PokemonCareInterface.TRADE_PHASES.SEND,
+  mainScreen = "lower",
+  subScrollY = 0,
+  bg0Priority = 1,
   sprites = {
-    { sequence = 0, x = 128, y = 90 },
-    { sequence = 1, x = 128, y = 100 },
+    { sequence = 0, x = 128, y = 90, priority = 1 },
+    { sequence = 1, x = 128, y = 100, priority = 2 },
   },
   enter = enterSendScene,
   step = stepSendScene,
@@ -1429,9 +1653,9 @@ local function enterDepartScene(self)
   self._balloon.y = -55.5
   self._balloon.z = 0
   self._balloon.scale = 1.75
-  self._scrollY = -256
   self:_startZoom(0x480, FX32_ONE, 0, 1, 0x128)
   self:_startPulses(1)
+  self:_startScreenFade(false, false, 8)
 end
 
 local function stepDepartScene(self)
@@ -1493,8 +1717,14 @@ local function stepDepartScene(self)
       self._state = 4
     end
   elseif state == 4 then
-    -- SWAP_SCREENS: the bottom screen's map becomes the top screen's.
+    -- SWAP_SCREENS (TradeSequenceDepart_ScreenSwapTask): the main map moves
+    -- to -256 and the sub map to 0, the link layer moves from the main
+    -- engine to the sub one, and the main engine takes the upper screen.
     self._scrollY = -256
+    self._linkVisible = false
+    self._subScrollY = 0
+    self._subLinkVisible = true
+    self._mainScreen = "upper"
     self._state, self._timer = 5, 0
   elseif state == 5 then
     -- FlyThroughBottomScreen / RESTART_FLIGHT: the ball rises from below
@@ -1527,7 +1757,7 @@ local function stepDepartScene(self)
     self:_stepDepartFlight()
     -- WAIT_PULSES: the scroll starts once the pulses drained.
     if not self._pulses.running then
-      self:_startDepartScroll(-256)
+      self:_startDepartScroll(-256, 0)
       self._state, self._timer = 8, 0
     end
   elseif state == 8 then
@@ -1537,6 +1767,7 @@ local function stepDepartScene(self)
       self:_sound("SEQ_SE_DP_KOUKAN10")
     end
     if self._flight == nil or self._flight.outOfView == true then
+      self:_startScreenFade(true, true, 4)
       self._state, self._timer = 9, 0
     end
   elseif state == 9 then
@@ -1550,7 +1781,12 @@ end
 
 scenes[2] = {
   phase = PokemonCareInterface.TRADE_PHASES.DEPART,
+  mainScreen = "lower",
+  subScrollY = -256,
+  edgeMarking = true,
   scroll = "depart",
+  link = 0,
+  bg0Priority = 0,
   enter = enterDepartScene,
   step = stepDepartScene,
 }
@@ -1560,6 +1796,8 @@ scenes[2] = {
 local function enterRecedeScene(self)
   self._camera.angleX = 0x18E3
   self._camera.fov = 0x7D2
+  self._scrollY = 256
+  self:_startScreenFade(false, true, 3)
 end
 
 local function stepRecedeScene(self)
@@ -1603,6 +1841,7 @@ local function stepRecedeScene(self)
   elseif state == 2 then
     -- WAIT_SPRITE_ANIM.
     if self._timer >= EFFECT_SEQUENCE_TICKS then
+      self:_startScreenFade(true, true, 16)
       self._state, self._timer = 3, 0
     end
   elseif state == 3 then
@@ -1616,8 +1855,12 @@ end
 
 scenes[3] = {
   phase = PokemonCareInterface.TRADE_PHASES.RECEDE,
+  mainScreen = "lower",
+  subScrollY = 0,
+  edgeMarking = true,
+  bg0Priority = 0,
   sprites = {
-    { sequence = 3, x = 128, y = 96 },
+    { sequence = 3, x = 128, y = 96, priority = 0 },
   },
   enter = enterRecedeScene,
   step = stepRecedeScene,
@@ -1633,10 +1876,15 @@ scenes[3] = {
 -- y=384 to y=48 over the sixty slide frames and the received one from y=432,
 -- and the source's own final SetMonPicPositions(-48, -48) lands both at y=48.
 local function enterExchangeScene(self)
+  -- TradeSequence_LoadMonPicTilemap: the received picture reads the mirrored
+  -- tilemap (member 0x10B) when its species' BASE_FLIP is clear.
   self._pictures = {
-    { subject = "incoming", visible = true, x = 56, y = 432 },
-    { subject = "outgoing", visible = true, x = 200, y = 384 },
+    { subject = "incoming", visible = true, x = 56, y = 432, mirrored = not self._request.incoming.flip },
+    { subject = "outgoing", visible = true, x = 200, y = 384, mirrored = false },
   }
+  -- The sent picture is also on the sub engine, 192 pixels further down.
+  self._subPictures = { { subject = "outgoing", visible = true, x = 200, y = 192, mirrored = false } }
+  self:_startScreenFade(false, true, 8)
 end
 
 local function stepExchangeScene(self)
@@ -1659,6 +1907,7 @@ local function stepExchangeScene(self)
     else
       self:_placeExchangePictures(-48 * FX32_ONE, -48 * FX32_ONE)
       self:_sound("SEQ_SE_DP_KOUKAN03")
+      self:_startScreenFade(true, true, 16)
       self._state, self._timer = 2, 0
     end
   elseif state == 2 then
@@ -1672,6 +1921,9 @@ end
 
 scenes[4] = {
   phase = PokemonCareInterface.TRADE_PHASES.EXCHANGE,
+  mainScreen = "upper",
+  subScrollY = 0,
+  bg0Priority = 0,
   enter = enterExchangeScene,
   step = stepExchangeScene,
 }
@@ -1692,6 +1944,9 @@ function NpcTradeState:_placeExchangePictures(sentY, receivedY)
       picture.y = screenY(receivedY)
     end
   end
+  for _, picture in ipairs(self._subPictures) do
+    picture.y = screenY(sentY + 192 * FX32_ONE)
+  end
 end
 
 -- Scene 4 (trade_sequence_approach.c): the effect sprite plays, then the ball
@@ -1699,6 +1954,7 @@ end
 local function enterApproachScene(self)
   self._camera.angleX = 0x18E3 + 0x1150
   self._camera.fov = 0x7D2
+  self:_startScreenFade(false, true, 8)
 end
 
 local function stepApproachScene(self)
@@ -1744,6 +2000,7 @@ local function stepApproachScene(self)
     self:_stepApproachFlight()
     -- WAIT_FLIGHT.
     if self._flight == nil then
+      self:_startScreenFade(true, true, 16)
       self._state, self._timer = 3, 0
     end
   elseif state == 3 then
@@ -1757,8 +2014,12 @@ end
 
 scenes[5] = {
   phase = PokemonCareInterface.TRADE_PHASES.APPROACH,
+  mainScreen = "upper",
+  subScrollY = 256,
+  edgeMarking = true,
+  bg0Priority = 0,
   sprites = {
-    { sequence = 3, x = 128, y = 96 },
+    { sequence = 3, x = 128, y = 96, priority = 0 },
   },
   enter = enterApproachScene,
   step = stepApproachScene,
@@ -1774,6 +2035,7 @@ local function enterArriveScene(self)
   self._balloon.scale = 2
   self._balloon.visible = true
   self._scrollY = -384
+  self:_startScreenFade(false, true, 8)
 end
 
 local function stepArriveScene(self)
@@ -1794,7 +2056,7 @@ local function stepArriveScene(self)
     self:_stepArriveLower()
     -- DELAY (timer > 8): the map scrolls into place.
     if self._timer > 8 then
-      self:_startArriveScroll(-384)
+      self:_startArriveScroll(-384, -192)
       self._state, self._timer = 2, 0
     end
   elseif state == 2 then
@@ -1831,6 +2093,7 @@ local function stepArriveScene(self)
   elseif state == 8 then
     -- ZOOM_DELAY (timer > 13) then the eight-frame fade to black.
     if self._timer > 13 then
+      self:_startScreenFade(true, false, 8)
       self._state, self._timer = 9, 0
     end
   elseif state == 9 then
@@ -1845,7 +2108,12 @@ end
 
 scenes[6] = {
   phase = PokemonCareInterface.TRADE_PHASES.ARRIVE,
+  mainScreen = "upper",
+  subScrollY = -192,
+  edgeMarking = true,
   scroll = "arrive",
+  link = 67,
+  bg0Priority = 0,
   enter = enterArriveScene,
   step = stepArriveScene,
 }
@@ -1858,6 +2126,7 @@ local function enterReceiveScene(self)
   self._balloon.rotation.y = -0x1000
   self._balloon.alpha = 0
   self._pictures = { { subject = "incoming", visible = false, x = 128, y = 80 } }
+  self:_startScreenFade(false, false, 16)
 end
 
 local function stepReceiveScene(self)
@@ -1899,13 +2168,13 @@ local function stepReceiveScene(self)
       for _, picture in ipairs(self._pictures) do
         picture.visible = true
       end
-      self:_startBrightness(12)
+      self:_startBrightness(16, 0, 12)
       self._state, self._timer = 4, 0
     end
   elseif state == 4 then
     -- WAIT_BRIGHTNESS: the received record's cry.
     if self:_brightnessDone() then
-      self:_cry("incoming")
+      self:_startPicture("incoming")
       self._state, self._timer = 5, 0
     end
   elseif state == 5 then
@@ -1935,6 +2204,7 @@ local function stepReceiveScene(self)
   elseif state == 9 then
     -- FADE_OUT (timer > 10).
     if self._timer > 10 then
+      self:_startScreenFade(true, false, 16)
       self._state, self._timer = 10, 0
     end
   elseif state == 10 then
@@ -1948,9 +2218,11 @@ end
 
 scenes[7] = {
   phase = PokemonCareInterface.TRADE_PHASES.RECEIVE,
+  mainScreen = "upper",
+  bg0Priority = 1,
   sprites = {
-    { sequence = 2, x = 128, y = 90 },
-    { sequence = 1, x = 128, y = 100 },
+    { sequence = 2, x = 128, y = 90, priority = 1 },
+    { sequence = 1, x = 128, y = 100, priority = 2 },
   },
   enter = enterReceiveScene,
   step = stepReceiveScene,

@@ -289,21 +289,27 @@ PokemonCareSources.tradePicture = {
   -- on a 256x512 text background (TradeSequence_LoadMonPicTilemap).
   sentTileX = 20,
   receivedTileX = 2,
+  -- The picture metadata archive the send and receive scenes read their front
+  -- animation script and cry delay from (NARC_a_1_8_0).
+  animationArchive = "NARC_a_1_8_0",
 }
 
 -- The member ids each trade scene loads from the trade NARC, in the source's
 -- own layer order. Read from the seven scene modules:
 --   send/receive  trade_sequence_send.c / _receive.c: screen 21, char 22, palette 23
 --   depart        trade_sequence_depart.c: layer 2 (affine, 256 colours) screen 0,
---                 char 2, palette 3; layer 3 (256x16 PLTT) screen 4, char 5, palette 6
+--                 char 2, palette 3; layer 3 (256x16 PLTT) screen 4, char 5
 --   arrive        trade_sequence_arrive.c: layer 2 screen 1, char 2, palette 3;
---                 layer 3 screen 4, char 5, palette 6
+--                 layer 3 screen 4, char 5
 --   recede        trade_sequence_recede.c: screen 15, char 16, palette 17
 --   approach      trade_sequence_approach.c: screen 15, char 16, palette 17
 --   exchange      trade_sequence_exchange.c: screen 18, char 19, palette 20
 -- `affine` marks the 256-colour NNS affine map whose entries are one tile-index
--- byte; `paletteColors` names the colour blocks the scene loads per time of
--- day, in source load order.
+-- byte; `paletteLoads` names the colour blocks the scene loads per time of
+-- day, in source load order. `link` marks the 256x16 link layer under the
+-- map: the source never loads a palette into it (TradeSequence_CreatePulses
+-- clears the extended palette slot instead of copying member 6), so only its
+-- pixel indices matter -- the pulses walk white through them.
 PokemonCareSources.tradeScenes = {
   send = { layers = { { screen = 21, char = 22, palette = 23 } } },
   receive = { layers = { { screen = 21, char = 22, palette = 23 } } },
@@ -321,14 +327,7 @@ PokemonCareSources.tradeScenes = {
         -- time-of-day code (0 morning/day, 1 evening, 2 night).
         paletteOffsets = { day = 0x20, evening = 0x60, night = 0xA0 },
       },
-      {
-        screen = 4,
-        char = 5,
-        palette = 6,
-        -- GF_BG_TYPE_256x16PLTT: every entry has a 256-colour bank index, and
-        -- the scene loads one bank at slot 0.
-        paletteLoads = { { source = 0, colors = 256 } },
-      },
+      { screen = 4, char = 5, link = true },
     },
   },
   arrive = {
@@ -343,7 +342,7 @@ PokemonCareSources.tradeScenes = {
         -- time-of-day code (0 morning/day, 1 evening, 2 night).
         paletteOffsets = { day = 0x20, evening = 0x60, night = 0xA0 },
       },
-      { screen = 4, char = 5, palette = 6, paletteLoads = { { source = 0, colors = 256 } } },
+      { screen = 4, char = 5, link = true },
     },
   },
   recede = {
@@ -380,8 +379,14 @@ PokemonCareSources.tradeScenes = {
 --   receive  sprite 0 sequence 1, sprite 1 sequence 2
 --   recede   sprite 0 sequence 3
 --   approach sprite 0 sequence 3
+--
+-- The depart scene's light streaks are their own sheet
+-- (TradeSequenceDepart_CreateStreaks: TradeSequence_LoadCellAnim 11/12 plus
+-- GfGfxLoader_LoadImageMapping 13 and PartiallyLoadPalette 14): each head runs
+-- sequence 0 and its tail sequence 1.
 PokemonCareSources.tradeSprites = {
   effect = { char = 9, palette = 10, cell = 7, anim = 8, paletteBank = 0, sequences = { 0, 1, 2, 3 } },
+  streak = { char = 13, palette = 14, cell = 11, anim = 12, paletteBank = 0, sequences = { 0, 1 } },
 }
 
 -- TradeSequenceBackdrop: morning and day share the first outdoor backdrop,

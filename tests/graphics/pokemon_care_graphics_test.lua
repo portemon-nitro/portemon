@@ -17,6 +17,7 @@ local NpcTradeRenderer = require("libs.hgss.src.ui.NpcTradeRenderer")
 local PokemonCareCache = require("libs.assets.src.PokemonCareCache")
 local PokemonCareInterface = require("libs.hgss.src.ui.PokemonCareInterface")
 local RomImporter = require("romdump.src.source.RomImporter")
+local ScreenTopology = require("libs.ui.src.ScreenTopology")
 
 local T = {}
 
@@ -65,7 +66,10 @@ end
 local function realizedImage(scope, cacheFs, path)
   local bytes = assert(cacheFs:read(path), "cache carries " .. path)
   local data = assert(ImageDerivative.imageDataFromBytes(bytes, path), "image data wraps " .. path)
-  return scope:own(love.graphics.newImage(data))
+  local image = scope:own(love.graphics.newImage(data))
+  -- The care presentation's pooled sampler (nearest, clamp).
+  image:setFilter("nearest", "nearest")
+  return image
 end
 
 ---@param scope table graphics ownership scope
@@ -360,18 +364,36 @@ local function openTradeScene(scope)
   for _, subjectKey in ipairs({ "outgoing", "incoming" }) do
     local selector = MonCache.portraitSelector("BELLSPROUT", 0, "male", false)
     local entry = assert(portraits.entries[selector], "the portrait family carries the test selector")
-    local frame = assert(entry.frames[1], "a portrait entry carries its first frame")
+    local frames = {}
+    for index = 1, 2 do
+      local frame = assert(entry.frames[index], "a portrait entry carries both frames")
+      frames[index] = { x = frame.x, y = frame.y, width = frame.width, height = frame.height }
+    end
     local page = MonCache.portraitPagePath(assert(entry.pageId))
     if images[page] == nil then
       images[page] = realizedImage(scope, cacheFs, page)
     end
     pictures[subjectKey] = {
       page = page,
-      frame = { x = frame.x, y = frame.y, width = frame.width, height = frame.height },
+      frames = frames,
       height = assert(manifest.pictures.heights[selector], "the trade manifest carries the picture height"),
     }
   end
   local window, text, recorded = recordingCollaborators()
+  local scene = {}
+  -- One native screen by default: the host shows the main engine alone.
+  scene.measurement = {
+    width = 256,
+    height = 192,
+    topology = ScreenTopology.oneDisplay({
+      id = "main",
+      rect = { x = 0, y = 0, width = 256, height = 192 },
+      touch = true,
+      role = "world",
+    }),
+    pixelRatio = 1,
+    signature = "care-graphics:trade-native",
+  }
   local renderer = scope:own(NpcTradeRenderer.new({
     graphics = love.graphics,
     cacheFs = cacheFs,
@@ -384,16 +406,18 @@ local function openTradeScene(scope)
     text = text,
     window = window,
     frameIndex = 0,
+    measureDisplay = function()
+      return scene.measurement
+    end,
   }))
-  return {
-    manifest = manifest,
-    images = images,
-    pictures = pictures,
-    portraits = portraits,
-    cacheFs = cacheFs,
-    renderer = renderer,
-    recorded = recorded,
-  }
+  scene.manifest = manifest
+  scene.images = images
+  scene.pictures = pictures
+  scene.portraits = portraits
+  scene.cacheFs = cacheFs
+  scene.renderer = renderer
+  scene.recorded = recorded
+  return scene
 end
 
 ---@param phase string source scene
@@ -410,12 +434,20 @@ local function tradeSnapshot(phase, backdrop, fields)
     bgZoom = 1,
     bgZoomCenterY = 144,
     bgScrollY = 0,
+    linkVisible = false,
+    linkScrollY = 0,
+    mainScreen = "lower",
+    sub = { visible = true, bgScrollY = 0, linkVisible = false, pictures = {} },
+    bg0Priority = 0,
+    bg0Brightness = 0,
+    masterBrightness = 0,
+    edgeMarking = false,
     sprites = {},
     streaks = {},
     pictures = {},
     pulses = {},
-    outgoing = { species = 95, form = 0, nickname = "Bellsprout", speciesKey = "BELLSPROUT", gender = "male", shiny = false },
-    incoming = { species = 95, form = 0, nickname = "Rocky", speciesKey = "BELLSPROUT", gender = "male", shiny = false },
+    outgoing = { species = 95, form = 0, nickname = "Bellsprout", speciesKey = "BELLSPROUT", gender = "male", shiny = false, flip = false },
+    incoming = { species = 95, form = 0, nickname = "Rocky", speciesKey = "BELLSPROUT", gender = "male", shiny = false, flip = false },
     done = false,
     presentationReady = true,
     preparationError = nil,
@@ -510,34 +542,47 @@ function T.the_trade_scenes_draw_their_own_source_layers(scope)
   )
 end
 
--- The affine map layer is drawn under the scene's own background zoom: the
--- source reference point stays fixed and the visible window changes as the
--- scale grows, always inside the source's 256x192 frame.
-function T.the_affine_layer_follows_the_scene_zoom(scope)
+---@param scene table trade scene
+---@param path string staged surface path
+---@return love.ImageData the surface's own pixels
+local function surfacePixels(scene, path)
+  local bytes = assert(scene.cacheFs:read(path), "cache carries " .. path)
+  return assert(ImageDerivative.imageDataFromBytes(bytes, path), "image data wraps " .. path)
+end
+
+-- The affine map layer follows the hardware transform: its matrix maps the
+-- screen to the texture around the source reference point (a scale of 0.25
+-- magnifies four times), the source vertical offset is added to the screen
+-- row before the matrix, and the 1024x1024 map repeats past its edge.
+function T.the_affine_layer_follows_the_hardware_transform(scope)
   local scene = openTradeScene(scope)
-  local near = drawTradeScene(
-    scope,
-    scene,
-    tradeSnapshot(PokemonCareInterface.TRADE_PHASES.DEPART, "day", { bgZoom = 0.28125 })
-  )
-  local full = drawTradeScene(
-    scope,
-    scene,
-    tradeSnapshot(PokemonCareInterface.TRADE_PHASES.DEPART, "day", { bgZoom = 1 })
-  )
-  Assert.isTrue(changedPixels(near, full, 0, 191) > 0, "the map layer grows with the scene's zoom scale")
-  local scrolled = drawTradeScene(
-    scope,
-    scene,
-    tradeSnapshot(PokemonCareInterface.TRADE_PHASES.DEPART, "day", { bgZoom = 1, bgScrollY = 24 })
-  )
-  Assert.isTrue(changedPixels(full, scrolled, 0, 191) > 0, "the map layer follows the scene's vertical scroll")
-  local shrunk = drawTradeScene(
-    scope,
-    scene,
-    tradeSnapshot(PokemonCareInterface.TRADE_PHASES.ARRIVE, "day", { bgZoom = 0.25, bgZoomCenterY = 56 })
-  )
-  Assert.isTrue(litPixels(shrunk) > 1000, "the arrive scene draws its shrinking affine layer")
+  local layer = assert(scene.manifest.scenes.arrive.layers[1], "the arrive map layer exists")
+  Assert.isTrue(layer.affine == true, "the arrive map layer is the affine one")
+  local source = surfacePixels(scene, layer.variants.day.image)
+  local size = source:getWidth()
+  local function expectTransform(fields, what)
+    local drawn = drawTradeScene(scope, scene, tradeSnapshot(PokemonCareInterface.TRADE_PHASES.ARRIVE, "day", fields))
+    local scale, centerY, offset = fields.bgZoom, fields.bgZoomCenterY, fields.bgScrollY
+    local mismatched, checked = 0, 0
+    for y = 1, 190, 7 do
+      for x = 1, 254, 7 do
+        local u = math.floor(scale * (x + 0.5 - 128) + 128) % size
+        local v = math.floor(scale * (y + 0.5 + offset - centerY) + centerY) % size
+        local er, eg, eb = source:getPixel(u, v)
+        local r, g, b = drawn:getPixel(x, y)
+        if math.abs(r - er) > 0.01 or math.abs(g - eg) > 0.01 or math.abs(b - eb) > 0.01 then
+          mismatched = mismatched + 1
+        end
+        checked = checked + 1
+      end
+    end
+    -- Texel-boundary samples may round to a neighbour; the transform is right
+    -- when nearly every sample reads its own texel.
+    Assert.isTrue(mismatched <= checked / 20, what)
+  end
+  expectTransform({ bgZoom = 0.25, bgZoomCenterY = 56, bgScrollY = 0 }, "a scale under one magnifies the map")
+  expectTransform({ bgZoom = 1.125, bgZoomCenterY = 144, bgScrollY = 0 }, "a scale over one shows more of the map")
+  expectTransform({ bgZoom = 1, bgZoomCenterY = 56, bgScrollY = -384 }, "the offset scrolls the repeating map")
 end
 
 ---@param left love.ImageData
@@ -589,7 +634,7 @@ function T.the_trade_scene_draws_its_source_effect_sprites(scope)
     tradeSnapshot(
       PokemonCareInterface.TRADE_PHASES.SEND,
       "day",
-      { sprites = { { sequence = 1, x = 128, y = 100, tick = 0 } } }
+      { sprites = { { sequence = 1, x = 128, y = 100, tick = 0, priority = 0 } } }
     )
   )
   Assert.isTrue(changedPixels(without, first, 0, 191) > 0, "the effect sprite reaches the frame")
@@ -626,7 +671,7 @@ function T.the_trade_scene_draws_its_source_effect_sprites(scope)
     tradeSnapshot(
       PokemonCareInterface.TRADE_PHASES.SEND,
       "day",
-      { sprites = { { sequence = 0, x = 128, y = 90, tick = assert(blankTick) } } }
+      { sprites = { { sequence = 0, x = 128, y = 90, tick = assert(blankTick), priority = 0 } } }
     )
   )
   Assert.equal(changedPixels(without, blank, 0, 191), 0, "a blank source frame paints nothing")
@@ -636,7 +681,7 @@ function T.the_trade_scene_draws_its_source_effect_sprites(scope)
     tradeSnapshot(
       PokemonCareInterface.TRADE_PHASES.SEND,
       "day",
-      { sprites = { { sequence = 0, x = 128, y = 90, tick = 0 } } }
+      { sprites = { { sequence = 0, x = 128, y = 90, tick = 0, priority = 0 } } }
     )
   )
   Assert.isTrue(changedPixels(without, burstFrame, 0, 191) > 0, "the burst's first frame paints its own art")
@@ -657,7 +702,7 @@ function T.the_trade_scenes_select_their_own_source_sequences(scope)
       tradeSnapshot(
         phase,
         "day",
-        { sprites = { { sequence = sequenceNo, x = 128, y = y, tick = 0 } } }
+        { sprites = { { sequence = sequenceNo, x = 128, y = y, tick = 0, priority = 0 } } }
       )
     )
   end
@@ -726,6 +771,40 @@ function T.the_poke_ball_model_draws_in_its_scene_camera(scope)
     )
   )
   Assert.isTrue(changedPixels(without, drawn, 0, 191) > 0, "the Poke Ball model reaches the frame")
+  -- Edge marking outlines the opaque model only in the scenes that enable it.
+  local marked = drawTradeScene(
+    scope,
+    scene,
+    tradeSnapshot(
+      PokemonCareInterface.TRADE_PHASES.SEND,
+      "day",
+      { balloon = placement(0, 26.5, 115.5), camera = camera, edgeMarking = true }
+    )
+  )
+  Assert.isTrue(changedPixels(drawn, marked, 0, 191) > 0, "an edge-marking scene outlines the model")
+  local translucentMarked = drawTradeScene(
+    scope,
+    scene,
+    tradeSnapshot(
+      PokemonCareInterface.TRADE_PHASES.SEND,
+      "day",
+      { balloon = placement(0, 26.5, 115.5, 16), camera = camera, edgeMarking = true }
+    )
+  )
+  local translucentPlain = drawTradeScene(
+    scope,
+    scene,
+    tradeSnapshot(
+      PokemonCareInterface.TRADE_PHASES.SEND,
+      "day",
+      { balloon = placement(0, 26.5, 115.5, 16), camera = camera }
+    )
+  )
+  Assert.equal(
+    changedPixels(translucentPlain, translucentMarked, 0, 191),
+    0,
+    "a translucent model is never edge-marked"
+  )
   local moved = drawTradeScene(
     scope,
     scene,
@@ -772,45 +851,177 @@ end
 -- The mon picture draws the subject's own portrait entry: the pixels of the
 -- drawn picture recompose exactly from the published index frame and that
 -- entry's palette bank, so a picture can never stand in palette-0 art of a
--- different entry.
+-- different entry. Its front animation selects the portrait frame and moves
+-- the picture by the script's x offset.
 function T.the_mon_picture_draws_its_own_portrait_palette(scope)
   local scene = openTradeScene(scope)
   local Rgb555 = require("libs.codec.src.Rgb555")
   local selector = MonCache.portraitSelector("BELLSPROUT", 0, "male", false)
   local source = assert(MonCache.loadPortraitSource(scene.cacheFs, scene.portraits, selector))
   local record = assert(scene.pictures.outgoing, "the outgoing picture is realized")
-  local status = tradeSnapshot(PokemonCareInterface.TRADE_PHASES.SEND, "day", {
-    pictures = { { subject = "outgoing", visible = true, x = 128, y = 80 } },
-  })
-  local drawn = drawTradeScene(scope, scene, status)
-  local frame = assert(record.frame, "the realized picture carries its frame")
-  local height = assert(record.height, "the realized picture carries its source height")
-  local originX = 128 - frame.width / 2
-  local originY = 80 - frame.height / 2 + height
-  local indices = assert(source.indexFrames[1], "the portrait source carries its first index frame")
   local palette = assert(source.basePaletteRgb555, "the portrait source carries its palette")
-  local checked = 0
-  local nonZero = 0
-  for position = 1, #indices do
-    if indices:byte(position) ~= 0 then
-      nonZero = nonZero + 1
+  local height = assert(record.height, "the realized picture carries its source height")
+  ---@param frameIndex integer
+  ---@param xOffset integer
+  local function check(frameIndex, xOffset)
+    local status = tradeSnapshot(PokemonCareInterface.TRADE_PHASES.SEND, "day", {
+      pictures = {
+        { subject = "outgoing", visible = true, x = 128, y = 80, mirrored = false, frame = frameIndex, xOffset = xOffset },
+      },
+    })
+    local drawn = drawTradeScene(scope, scene, status)
+    local frame = assert(record.frames[frameIndex + 1], "the realized picture carries the animated frame")
+    local originX = 128 + xOffset - frame.width / 2
+    local originY = 80 - frame.height / 2 + height
+    local indices = assert(source.indexFrames[frameIndex + 1], "the portrait source carries the index frame")
+    local checked = 0
+    for row = 2, frame.height - 3, 4 do
+      for column = 2, frame.width - 3, 4 do
+        local index = indices:byte(row * frame.width + column + 1) or 0
+        if index ~= 0 then
+          local expected = Rgb555.decode(assert(palette[index + 1], "the palette covers the index frame"))
+          local r, g, b, a = drawn:getPixel(originX + column, originY + row)
+          local where = " (frame " .. frameIndex .. ")"
+          Assert.isTrue(a > 0.5, "the picture pixel is opaque" .. where)
+          Assert.equal(math.floor(r * 255 + 0.5), expected.r, "the picture pixel reads its own palette red" .. where)
+          Assert.equal(math.floor(g * 255 + 0.5), expected.g, "the picture pixel reads its own palette green" .. where)
+          Assert.equal(math.floor(b * 255 + 0.5), expected.b, "the picture pixel reads its own palette blue" .. where)
+          checked = checked + 1
+        end
+      end
     end
+    Assert.isTrue(checked > 30, "the picture draws visible pixels to compare")
   end
-  for row = 2, frame.height - 3, 4 do
-    for column = 2, frame.width - 3, 4 do
-      local index = indices:byte(row * frame.width + column + 1) or 0
-      if index ~= 0 then
-        local expected = Rgb555.decode(assert(palette[index + 1], "the palette covers the index frame"))
-        local r, g, b, a = drawn:getPixel(originX + column, originY + row)
-        Assert.isTrue(a > 0.5, "the picture pixel is opaque")
-        Assert.equal(math.floor(r * 255 + 0.5), expected.r, "the picture pixel reads its own palette red")
-        Assert.equal(math.floor(g * 255 + 0.5), expected.g, "the picture pixel reads its own palette green")
-        Assert.equal(math.floor(b * 255 + 0.5), expected.b, "the picture pixel reads its own palette blue")
-        checked = checked + 1
+  check(0, 0)
+  check(1, 4)
+end
+
+-- On a two-screen host the main engine draws on the screen the snapshot names
+-- and the sub engine on the other one: the send scene's picture follows the
+-- main engine between the screens, the sub screen shows the scene's map at its
+-- own offset, the sub copy of the exchange picture draws there, and a sub
+-- screen whose planes are off stays black. A native-like host keeps the main
+-- engine alone.
+function T.the_two_screens_compose_the_main_and_sub_engines(scope)
+  local scene = openTradeScene(scope)
+  scene.measurement = {
+    width = 256,
+    height = 384,
+    topology = ScreenTopology.dualDisplay(
+      { id = "world", rect = { x = 0, y = 0, width = 256, height = 192 }, touch = false, role = "world" },
+      { id = "aux", rect = { x = 0, y = 192, width = 256, height = 192 }, touch = true, role = "auxiliary" }
+    ),
+    pixelRatio = 1,
+    signature = "care-graphics:trade-dual",
+  }
+  ---@param status table
+  ---@return love.ImageData
+  local function drawBoth(status)
+    local canvas = scope:own(love.graphics.newCanvas(256, 384))
+    love.graphics.setCanvas(canvas)
+    love.graphics.clear(1, 0, 1, 1)
+    scene.renderer:draw(status, "Rudy")
+    love.graphics.setCanvas()
+    return canvas:newImageData()
+  end
+  ---@param data love.ImageData
+  ---@param top integer
+  ---@param x integer
+  ---@param y integer
+  ---@return number[]
+  local function pixel(data, top, x, y)
+    local r, g, b, a = data:getPixel(x, top + y)
+    return { r, g, b, a }
+  end
+  local record = assert(scene.pictures.outgoing)
+  local frame = assert(record.frames[1])
+  local pictureX = 128
+  local pictureY = 80 + assert(record.height --[[@as integer]])
+  local picture = { subject = "outgoing", visible = true, x = 128, y = 80, mirrored = false, frame = 0, xOffset = 0 }
+  local phases = PokemonCareInterface.TRADE_PHASES
+  local function sendWith(mainScreen)
+    return tradeSnapshot(phases.SEND, "day", { mainScreen = mainScreen, pictures = { picture } })
+  end
+  -- The send backdrop without the picture is what the sub screen shows.
+  local bare = drawBoth(tradeSnapshot(phases.SEND, "day", { mainScreen = "lower" }))
+  local lowerMain = drawBoth(sendWith("lower"))
+  local upperMain = drawBoth(sendWith("upper"))
+  local pictureOnLower, pictureOnUpper, subKeepsBackdrop = 0, 0, 0
+  for y = pictureY - frame.height / 2 + 4, pictureY + frame.height / 2 - 4, 3 do
+    for x = pictureX - frame.width / 2 + 4, pictureX + frame.width / 2 - 4, 3 do
+      local base = pixel(bare, 192, x, y)
+      if pixel(lowerMain, 192, x, y)[1] ~= base[1] or pixel(lowerMain, 192, x, y)[3] ~= base[3] then
+        pictureOnLower = pictureOnLower + 1
+      end
+      if pixel(upperMain, 0, x, y)[1] ~= pixel(bare, 0, x, y)[1] then
+        pictureOnUpper = pictureOnUpper + 1
+      end
+      if pixel(lowerMain, 0, x, y)[1] == pixel(bare, 0, x, y)[1] then
+        subKeepsBackdrop = subKeepsBackdrop + 1
       end
     end
   end
-  Assert.isTrue(checked > 30, "the picture draws visible pixels to compare")
+  Assert.isTrue(pictureOnLower > 20, "the main engine draws the picture on the lower screen")
+  Assert.isTrue(pictureOnUpper > 20, "the main engine follows the display selection to the upper screen")
+  Assert.isTrue(subKeepsBackdrop > 100, "the sub screen shows the backdrop without the main engine's picture")
+  -- Above the message window both screens show the same backdrop at offset 0.
+  for y = 0, 143, 7 do
+    for x = 0, 255, 7 do
+      local sub = pixel(bare, 0, x, y)
+      local main = pixel(bare, 192, x, y)
+      Assert.isFalse(sub[1] == 1 and sub[2] == 0 and sub[3] == 1, "the sub screen covers its whole pane")
+      Assert.deepEqual(sub, main, "the sub screen draws the scene's own layers")
+    end
+  end
+
+  -- The sub map follows its own offset: the recede sub screen at 256 shows
+  -- the main screen's map at 256.
+  local mainAt256 = drawBoth(tradeSnapshot(phases.RECEDE, "day", { mainScreen = "upper", bgScrollY = 256 }))
+  local subAt256 = drawBoth(tradeSnapshot(phases.RECEDE, "day", {
+    mainScreen = "lower",
+    sub = { visible = true, bgScrollY = 256, linkVisible = false, pictures = {} },
+  }))
+  local matched, compared = 0, 0
+  for y = 0, 191, 5 do
+    for x = 0, 255, 5 do
+      compared = compared + 1
+      local a = pixel(mainAt256, 0, x, y)
+      local b = pixel(subAt256, 0, x, y)
+      if a[1] == b[1] and a[2] == b[2] and a[3] == b[3] then
+        matched = matched + 1
+      end
+    end
+  end
+  Assert.equal(matched, compared, "the sub screen shows the same map at its own offset")
+
+  -- The exchange draws the sub engine's copy of the sent picture.
+  local subPicture = { subject = "outgoing", visible = true, x = 200, y = 96, mirrored = false, frame = 0, xOffset = 0 }
+  local withSubPicture = drawBoth(tradeSnapshot(phases.EXCHANGE, "day", {
+    mainScreen = "upper",
+    sub = { visible = true, bgScrollY = 0, linkVisible = false, pictures = { subPicture } },
+  }))
+  local withoutSubPicture = drawBoth(tradeSnapshot(phases.EXCHANGE, "day", { mainScreen = "upper" }))
+  local changed = 0
+  for y = 96 - 36, 96 + 36, 3 do
+    for x = 200 - 36, 200 + 36, 3 do
+      if pixel(withSubPicture, 192, x, y)[1] ~= pixel(withoutSubPicture, 192, x, y)[1] then
+        changed = changed + 1
+      end
+    end
+  end
+  Assert.isTrue(changed > 20, "the sub screen draws its copy of the sent picture")
+
+  -- The receive scene's sub planes are off: the other screen stays black.
+  local dark = drawBoth(tradeSnapshot(phases.RECEIVE, "day", {
+    mainScreen = "upper",
+    sub = { visible = false, bgScrollY = 0, linkVisible = false, pictures = {} },
+  }))
+  for y = 0, 191, 9 do
+    for x = 0, 255, 9 do
+      local value = pixel(dark, 192, x, y)
+      Assert.isTrue(value[1] == 0 and value[2] == 0 and value[3] == 0, "the unlit sub screen is black")
+    end
+  end
 end
 
 -- The exchange pictures ride their own source rows: a later slide position
@@ -822,7 +1033,7 @@ function T.the_exchange_pictures_slide_and_paint_their_own_frame(scope)
       scope,
       scene,
       tradeSnapshot(PokemonCareInterface.TRADE_PHASES.EXCHANGE, "day", {
-        pictures = { { subject = "outgoing", visible = true, x = 200, y = y } },
+        pictures = { { subject = "outgoing", visible = true, x = 200, y = y, mirrored = false, frame = 0, xOffset = 0 } },
       })
     )
   end
@@ -839,15 +1050,16 @@ end
 -- follow the fall.
 function T.the_depart_streaks_fall_at_their_source_positions(scope)
   local scene = openTradeScene(scope)
-  local sheet = assert(scene.manifest.sprites.effect, "the trade manifest carries the effect sheet")
+  local sheet = assert(scene.manifest.sprites.streak, "the trade manifest carries the depart streak sheet")
   local streakHead = effectSequence(sheet, 0)
-  Assert.isTrue(#streakHead.frames > 1, "the streak sheet realizes its falling frames")
+  Assert.notNil(effectSequence(sheet, 1), "the streak sheet realizes its tail sequence")
+  Assert.isTrue(#streakHead.frames > 0, "the streak sheet realizes its falling frames")
   local function departWith(headY)
     return drawTradeScene(
       scope,
       scene,
       tradeSnapshot(PokemonCareInterface.TRADE_PHASES.DEPART, "day", {
-        streaks = { { x = 100, headY = headY, tailY = headY + 56, tick = 0 } },
+        streaks = { { x = 100, headY = headY, tailY = headY + 56, tick = 0, priority = 1 } },
       })
     )
   end
@@ -858,70 +1070,162 @@ function T.the_depart_streaks_fall_at_their_source_positions(scope)
   Assert.isTrue(changedPixels(falling, lower, 0, 191) > 0, "a falling streak moves with its source rows")
 end
 
--- The link pulses paint the affine layer's own palette slots: every changed
--- pixel sits on an index the walk holds, slot 0 (the source's transparency
--- slot) paints nothing, the walk's next step moves the painted set, and a
--- drained walk paints nothing at all.
-function T.the_link_pulses_paint_the_source_palette_slots(scope)
+-- The link pulses brighten the map through the link layer under it: the map
+-- blends over the link layer at 16/8, so every pixel where the link layer
+-- shows a palette index the walk holds white gains half of white, slot 0 (the
+-- transparency slot) paints nothing, the link layer's source offset moves the
+-- painted set, and a drained walk paints nothing at all.
+function T.the_link_pulses_brighten_the_map_through_the_link_layer(scope)
   local scene = openTradeScene(scope)
-  local mapLayer = assert(scene.manifest.scenes.depart.layers[1], "the depart map layer exists")
-  Assert.isTrue(mapLayer.affine == true, "the depart map layer is the affine one")
-  local planePath = assert(mapLayer.indices, "the affine layer publishes its index plane")
-  local surface = assert(mapLayer.variants.day, "the depart map carries its day bank")
-  local plane = assert(scene.cacheFs:read(planePath), "the staged index plane is present")
-  Assert.equal(#plane, surface.width * surface.height, "the index plane matches its surface")
-  local function departWith(pulses)
+  local link = assert(scene.manifest.scenes.depart.layers[2], "the depart link layer exists")
+  Assert.isTrue(link.link == true, "the depart link layer publishes only its indices")
+  local plane = assert(scene.cacheFs:read(link.indices), "the staged index plane is present")
+  Assert.equal(#plane, link.width * link.height, "the index plane matches its layer")
+  local function departWith(pulses, linkScrollY)
     return drawTradeScene(
       scope,
       scene,
-      tradeSnapshot(PokemonCareInterface.TRADE_PHASES.DEPART, "day", { pulses = pulses })
+      tradeSnapshot(
+        PokemonCareInterface.TRADE_PHASES.DEPART,
+        "day",
+        { pulses = pulses, linkVisible = true, linkScrollY = linkScrollY or 0 }
+      )
     )
   end
   local plain = departWith({})
-  -- Palette slot 0 is the source's transparency slot: a pulse on it draws
-  -- nothing, exactly like the hardware (the walk still visits it).
-  local slotZero = departWith({ 0 })
-  Assert.equal(changedPixels(plain, slotZero, 0, 191), 0, "the transparency slot paints nothing")
+  Assert.equal(changedPixels(plain, departWith({ 0 }), 0, 191), 0, "the transparency slot paints nothing")
 
-  -- The visible window of this map uses palette slots 1 and 15 (the sky and
-  -- the ground blocks), so those are the two slots the walk can light here.
-  local first = departWith({ 1 })
-  local second = departWith({ 15 })
-  local painted = changedPixels(plain, first, 0, 191)
-  Assert.isTrue(painted > 0, "a pulse slot paints the layer's own pixels")
-  Assert.isTrue(changedPixels(first, second, 0, 191) > 0, "the walk's next slot paints another set")
-
-  -- Every pixel the pulse paints sits on the pulsing index and is white, and
-  -- nothing else changes: the overlay is derived from the index plane (zoom 1,
-  -- no scroll => screen and plane coordinates agree). Pixels the scene's later
-  -- overlay layer covers keep their own colour, exactly like the source's
-  -- layer order.
-  local wrong = 0
-  local changedCount = 0
-  local changedNotWhite = 0
+  local lit = departWith({ 15 })
+  local changedCount, wrong, wrongLevel = 0, 0, 0
   for y = 0, 191 do
     for x = 0, 255 do
-      local index = string.byte(plane, y * surface.width + x + 1) or 0
-      local pr, pg, pb, pa = plain:getPixel(x, y)
-      local fr, fg, fb, fa = first:getPixel(x, y)
-      local changed = pr ~= fr or pg ~= fg or pb ~= fb or pa ~= fa
-      if changed then
+      local index = plane:byte(y * link.width + x + 1)
+      local pr, pg, pb = plain:getPixel(x, y)
+      local fr, fg, fb = lit:getPixel(x, y)
+      if pr ~= fr or pg ~= fg or pb ~= fb then
         changedCount = changedCount + 1
-        if index ~= 1 then
+        if index ~= 15 then
           wrong = wrong + 1
         end
-        if math.abs(fr - 1) > 0.01 or math.abs(fg - 1) > 0.01 or math.abs(fb - 1) > 0.01 or fa < 0.5 then
-          changedNotWhite = changedNotWhite + 1
+        local function brightened(before, after)
+          return math.abs(after - math.min(1, before + 0.5)) <= 0.01
+        end
+        if not (brightened(pr, fr) and brightened(pg, fg) and brightened(pb, fb)) then
+          wrongLevel = wrongLevel + 1
         end
       end
     end
   end
-  Assert.isTrue(changedCount > 100, "the walk's slot paints a visible part of the layer")
-  Assert.equal(wrong, 0, "the pulse paints only the pixels of its own palette index")
-  Assert.equal(changedNotWhite, 0, "every painted pixel turns white")
-
+  Assert.isTrue(changedCount > 100, "the walk's slot brightens a visible ring")
+  Assert.equal(wrong, 0, "the pulse brightens only where the link layer shows its index")
+  Assert.equal(wrongLevel, 0, "the map gains half of white over a pulsing link pixel")
+  Assert.isTrue(changedPixels(lit, departWith({ 14 }), 0, 191) > 0, "the walk's next slot lights another ring")
+  Assert.isTrue(
+    changedPixels(lit, departWith({ 15 }, 67), 0, 191) > 0,
+    "the link layer's source offset moves the lit ring"
+  )
   Assert.equal(changedPixels(plain, departWith({}), 0, 191), 0, "a drained walk paints nothing")
-  Assert.isTrue(changedPixels(plain, second, 0, 191) > 0, "the ground slot paints its own pixels")
+end
+
+-- The screen's master brightness covers everything the scene draws: +16 is
+-- pure white, -16 pure black, and a partial level moves every pixel toward
+-- its colour.
+function T.the_master_brightness_fades_the_whole_scene(scope)
+  local scene = openTradeScene(scope)
+  local function sendWith(level)
+    return drawTradeScene(
+      scope,
+      scene,
+      tradeSnapshot(PokemonCareInterface.TRADE_PHASES.SEND, "day", { masterBrightness = level })
+    )
+  end
+  local plain = sendWith(0)
+  local white = sendWith(16)
+  local black = sendWith(-16)
+  local half = sendWith(-8)
+  for _, point in ipairs({ { 10, 10 }, { 128, 96 }, { 250, 180 } }) do
+    local x, y = point[1], point[2]
+    local r, g, b = white:getPixel(x, y)
+    Assert.isTrue(r > 0.99 and g > 0.99 and b > 0.99, "full white brightness paints white")
+    r, g, b = black:getPixel(x, y)
+    Assert.isTrue(r < 0.01 and g < 0.01 and b < 0.01, "full black brightness paints black")
+    local pr = plain:getPixel(x, y)
+    local hr = half:getPixel(x, y)
+    Assert.isTrue(math.abs(hr - pr / 2) <= 0.01, "half brightness halves the colour")
+  end
+end
+
+-- The 3D layer: the send pokepic is part of it, so the layer's brightness
+-- whitens the picture; a sprite whose OAM priority ranks behind the layer is
+-- covered by the picture while a front-ranked one covers it; and the exchange
+-- scene's mirrored tilemap flips the received picture.
+function T.the_three_d_layer_composes_with_its_sprites_and_brightness(scope)
+  local scene = openTradeScene(scope)
+  local picture = { subject = "outgoing", visible = true, x = 128, y = 80, mirrored = false, frame = 0, xOffset = 0 }
+  local function sendWith(fields)
+    fields.pictures = fields.pictures or { picture }
+    fields.bg0Priority = 1
+    return drawTradeScene(scope, scene, tradeSnapshot(PokemonCareInterface.TRADE_PHASES.SEND, "day", fields))
+  end
+  local plain = sendWith({})
+  local whitened = sendWith({ bg0Brightness = 16 })
+  local record = assert(scene.pictures.outgoing)
+  local originX = 128 - record.frames[1].width / 2
+  local originY = 80 - record.frames[1].height / 2 + record.height
+  local whiteCount, opaque = 0, 0
+  for y = originY, originY + record.frames[1].height - 1, 3 do
+    for x = originX, originX + record.frames[1].width - 1, 3 do
+      local pr, pg, pb = plain:getPixel(x, y)
+      local wr, wg, wb = whitened:getPixel(x, y)
+      if pr ~= wr or pg ~= wg or pb ~= wb then
+        opaque = opaque + 1
+        if wr > 0.99 and wg > 0.99 and wb > 0.99 then
+          whiteCount = whiteCount + 1
+        end
+      end
+    end
+  end
+  Assert.isTrue(opaque > 30, "the 3D layer brightness reaches the picture")
+  Assert.equal(whiteCount, opaque, "full brightness whitens every picture pixel")
+
+  local behind = sendWith({ sprites = { { sequence = 1, x = 128, y = 100, tick = 0, priority = 2 } } })
+  local front = sendWith({ sprites = { { sequence = 1, x = 128, y = 100, tick = 0, priority = 1 } } })
+  Assert.isTrue(changedPixels(behind, front, 0, 191) > 0, "the sprite priority picks its side of the 3D layer")
+  local covered = changedPixelsIn(plain, behind, originX, originY, originX + 79, originY + 79)
+  local uncovered = changedPixelsIn(plain, front, originX, originY, originX + 79, originY + 79)
+  Assert.isTrue(covered < uncovered, "the picture covers a sprite ranked behind the 3D layer")
+
+  local function exchangeWith(mirrored)
+    return drawTradeScene(
+      scope,
+      scene,
+      tradeSnapshot(PokemonCareInterface.TRADE_PHASES.EXCHANGE, "day", {
+        pictures = { { subject = "outgoing", visible = true, x = 128, y = 96, mirrored = mirrored, frame = 0, xOffset = 0 } },
+      })
+    )
+  end
+  local empty = drawTradeScene(scope, scene, tradeSnapshot(PokemonCareInterface.TRADE_PHASES.EXCHANGE, "day"))
+  local upright = exchangeWith(false)
+  local mirrored = exchangeWith(true)
+  -- The 80x80 picture spans columns 88..167, so column x mirrors to 255 - x;
+  -- only the picture's own opaque pixels are compared.
+  local mismatched, checked = 0, 0
+  for y = 56, 135, 2 do
+    for x = 88, 167, 2 do
+      local r, g, b = upright:getPixel(x, y)
+      local er, eg, eb = empty:getPixel(x, y)
+      if r ~= er or g ~= eg or b ~= eb then
+        local mr, mg, mb = mirrored:getPixel(255 - x, y)
+        if r ~= mr or g ~= mg or b ~= mb then
+          mismatched = mismatched + 1
+        end
+        checked = checked + 1
+      end
+    end
+  end
+  Assert.isTrue(checked > 30, "the exchange picture paints pixels to compare")
+  Assert.isTrue(changedPixels(upright, mirrored, 0, 191) > 0, "the mirrored tilemap flips the picture")
+  Assert.equal(mismatched, 0, "the mirrored picture is the upright one flipped about its centre")
 end
 
 -- The trade window and its compiled bank-179 line: the message layer sits at the
@@ -969,7 +1273,6 @@ local function openReminderScene(scope)
   local frame = assert(assert(entry.frames)[1], "a portrait entry carries its first frame")
   local page = MonCache.portraitPagePath(assert(entry.pageId, "a portrait entry names its page"))
   images[page] = realizedImage(scope, cacheFs, page)
-  local ScreenTopology = require("libs.ui.src.ScreenTopology")
   local measurement = {
     width = 512,
     height = 384,

@@ -7,24 +7,45 @@
 -- so the renderer never loads an asset, advances a timer, or draws random
 -- state.
 --
--- Draw order follows the source scenes (trade_sequence_*.c): the scene's
--- background layers, then its pictures, then the 3D model, then the effect
--- sprites and streaks, then the message window. The depart/arrive map layer is
--- the source's 256-colour affine background, so it draws under its own affine
--- transform: the source reference point stays fixed and the scene's zoom scale
--- grows it (TradeSequence_StartBgZoom / TradeSequence_ApplyBgZoom), offset by
--- the scene's vertical scroll.
+-- Composition follows the main engine's priorities (trade_sequence_*.c):
+-- the scene's background layers, the sprites whose OAM priority ranks behind
+-- the 3D layer, the 3D layer itself (the send/receive pokepic, which the source
+-- draws as a 3D sprite, then the model), the remaining sprites, the message
+-- window, and finally the screen's master brightness (BeginNormalPaletteFade).
+-- The 3D layer's brightness-up coefficient (G2_SetBlendBrightness on BG0)
+-- whitens the pokepic and the model together.
+--
+-- Background transforms are the hardware's: an affine layer's matrix maps
+-- screen to texture around the source reference point
+-- (TradeSequence_ApplyBgZoom), so a scale above one shows more of the map;
+-- the source vertical offset is subtracted from the screen row; and every map
+-- repeats past its edge (GX_BG_AREAOVER_REPEAT, and text maps always wrap).
+--
+-- The depart/arrive link layer sits under the opaque map, which blends over it
+-- at 16/8 (G2_SetBlendAlpha in TradeSequence_CreatePulses). Its extended
+-- palette is cleared, so it adds nothing except where a pulse holds a palette
+-- index white: there the map brightens by half of white. The renderer composes
+-- that brightening from the layer's published index plane.
 --
 -- Two source facts the state cannot own live here: the send/receive pokepic is
 -- anchored at the source's (height + 80) bottom-line convention, so this file
--- adds the generated per-selector picture height to the scene anchor; and the
--- link pulses recolor the affine layer's own palette slots white, so the
--- renderer composes a screen-space overlay from that layer's published palette
--- index plane whenever the walk holds a slot.
+-- adds the generated per-selector picture height to the scene anchor; and a
+-- mirrored exchange picture reads its tilemap flipped horizontally.
+--
+-- The source drives both screens: the main engine (everything above) on the
+-- screen GX_SetDispSelect names, and the sub engine on the other one, showing
+-- the scene's same layers at its own map offset, its own link layer, and the
+-- exchange's sub copy of the sent picture. Every scene fades both screens
+-- except the receive scene, whose sub planes stay off and black. A host with
+-- two panes draws both screens; a single native-like pane follows the main
+-- engine.
 --
 -- Retail sources (tmp/refs/pokeheartgold): src/application/trade_sequence/
 -- trade_sequence_{send,depart,recede,exchange,approach,arrive,receive}.c.
 
+local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
+local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
+local LogicalSurface = require("libs.ui.src.LogicalSurface")
 local PokemonCareInterface = require("libs.hgss.src.ui.PokemonCareInterface")
 local TradeBalloonModel = require("libs.hgss.src.presentation.TradeBalloonModel")
 
@@ -39,10 +60,14 @@ local TradeBalloonModel = require("libs.hgss.src.presentation.TradeBalloonModel"
 ---@field private _pictures table<string, table<string, unknown>>? per-subject portrait records
 ---@field private _balloon table<string, unknown>? the realized Poke Ball model
 ---@field private _quads table<string, table<string, unknown>> per-page picture quads
+---@field private _layerQuad table<string, unknown>? the reused background viewport quad
+---@field private _brightnessShader table<string, unknown>? the 3D layer's brightness-up shader
 ---@field private _indexPlanes table<string, string> staged palette-index planes by path
 ---@field private _pulseOverlayImage table<string, unknown>? screen-space pulse overlay
 ---@field private _pulseOverlayData table<string, unknown>? its reusable pixel buffer
----@field private _pulseOverlayKey string? the walk and transform the overlay holds
+---@field private _pulseOverlayKey string? the walk and offset the overlay holds
+---@field private _measureDisplay fun(): table<string, unknown> live display facts
+---@field private _session ApplicationPresentation? the pane placement session
 local NpcTradeRenderer = {}
 NpcTradeRenderer.__index = NpcTradeRenderer
 
@@ -53,6 +78,20 @@ NpcTradeRenderer.REFERENCE_HEIGHT = 192
 -- sTradeSequenceBgZoomCenterY, which each scene names.
 NpcTradeRenderer.AFFINE_CENTER_X = 128
 
+-- The map's 16/8 blend over a white link pixel adds eight sixteenths of white.
+local PULSE_ADD = 8 / 16
+-- The brightness coefficients' full scale (G2_SetBlendBrightness and the
+-- master brightness both reach white or black at 16).
+local BRIGHTNESS_FULL = 16
+
+-- The two physical screens, and the single pane a native-like host shows the
+-- main engine in.
+local UPPER = { id = "upper", width = 256, height = 192 }
+local LOWER = { id = "lower", width = 256, height = 192 }
+local MAIN = { id = "main", width = 256, height = 192 }
+local ZERO_CROP = { left = 0, right = 0, top = 0, bottom = 0 }
+local INPUT_KEY = "npc-trade"
+
 -- The trade window prints its lines with the field's default ink on the
 -- generated window fill; the sequence sets one text colour for the whole scene.
 local TRADE_TEXT_PALETTE = {
@@ -61,7 +100,75 @@ local TRADE_TEXT_PALETTE = {
   background = { r = 0, g = 0, b = 0, a = 255 },
 }
 
----@param opts { graphics: table<string, unknown>, cacheFs: table<string, unknown>?, imageAssets: table<string, unknown>?, manifest: table<string, unknown>, images: table<string, table<string, unknown>>, pictures: table<string, table<string, unknown>>?, text: table<string, unknown>, window: table<string, unknown>?, frameIndex: integer? }
+-- Brightness up (BLDY with the brightness-increase effect): every opaque
+-- pixel moves toward white by the coefficient, transparent pixels stay clear.
+local BRIGHTNESS_SHADER = [[
+uniform float u_coefficient;
+vec4 effect(vec4 color, Image tex, vec2 uv, vec2 screen)
+{
+  vec4 texel = Texel(tex, uv) * color;
+  return vec4(mix(texel.rgb, vec3(1.0), u_coefficient), texel.a);
+}
+]]
+
+local function noopRender(_, _, _) end
+
+---@return nil
+local function noopMap(_, _, _)
+  return nil
+end
+
+---@param geometry ApplicationLayout.Geometry?
+---@param ids string[]
+---@return ApplicationPlan
+local function plan(geometry, ids)
+  local panes = {}
+  if geometry ~= nil then
+    for _, id in ipairs(ids) do
+      local placement = geometry.placements[id]
+      if placement ~= nil then
+        panes[#panes + 1] = { id = id, placement = placement, interactive = false }
+      end
+    end
+  end
+  return {
+    panes = panes,
+    frames = geometry ~= nil and geometry.frames or {},
+    content = {},
+    inputKey = INPUT_KEY,
+    render = noopRender,
+    mapInput = noopMap,
+  }
+end
+
+-- The sequence's host placements: a dual display or a composed pair shows
+-- both source screens; a native-like host shows the main engine alone.
+---@return table<string, fun(context: ApplicationLayout.Context, view: table<string, unknown>): ApplicationPlan>
+local function interface()
+  local function nativeLike(context, _)
+    return plan(ApplicationLayout.coverOrFrame(context, MAIN, { maxOverdraw = ZERO_CROP }), { MAIN.id })
+  end
+  local function dualDisplay(context, _)
+    return plan(ApplicationLayout.nativeDual(context, UPPER, LOWER, {}), { UPPER.id, LOWER.id })
+  end
+  local function paired(context, view, horizontal)
+    local geometry = horizontal and ApplicationLayout.sideBySide(context, UPPER, LOWER)
+      or ApplicationLayout.stacked(context, UPPER, LOWER)
+    if geometry == nil then
+      return nativeLike(context, view)
+    end
+    return plan(geometry, { UPPER.id, LOWER.id })
+  end
+  local function wide(context, view)
+    return paired(context, view, true)
+  end
+  local function tall(context, view)
+    return paired(context, view, false)
+  end
+  return { nativeLike = nativeLike, dualDisplay = dualDisplay, wide = wide, tall = tall }
+end
+
+---@param opts { graphics: table<string, unknown>, cacheFs: table<string, unknown>?, imageAssets: table<string, unknown>?, manifest: table<string, unknown>, images: table<string, table<string, unknown>>, pictures: table<string, table<string, unknown>>?, text: table<string, unknown>, window: table<string, unknown>?, frameIndex: integer?, measureDisplay: fun(): table<string, unknown> }
 ---@return NpcTradeRenderer
 function NpcTradeRenderer.new(opts)
   assert(type(opts) == "table", "the trade renderer requires its options")
@@ -69,21 +176,29 @@ function NpcTradeRenderer.new(opts)
   assert(type(graphics.draw) == "function", "the trade renderer draws through the graphics namespace")
   local manifest = assert(opts.manifest, "the trade renderer requires the generated manifest")
   local images = assert(opts.images, "the trade renderer requires its realized images")
+  assert(type(opts.measureDisplay) == "function", "the trade renderer requires the display facts")
   local text = assert(opts.text, "the trade renderer borrows the field text renderer")
   assert(type(text.drawTextWithPalette) == "function", "the trade renderer requires the shared field text renderer")
   local window = opts.window
   if window ~= nil then
     assert(type(window.drawWindow) == "function", "the trade renderer borrows a framed window renderer")
   end
+  local brightnessShader = graphics.newShader(BRIGHTNESS_SHADER)
   local balloon = nil
   if opts.cacheFs ~= nil then
-    local model = assert(assert(manifest.balloon, "the trade manifest carries its balloon") --[[@as table]]).model
-    balloon = TradeBalloonModel.new({
+    local record = assert(manifest.balloon, "the trade manifest carries its balloon") --[[@as table]]
+    local built, model = pcall(TradeBalloonModel.new, {
       graphics = graphics,
       cacheFs = opts.cacheFs,
       imageAssets = assert(opts.imageAssets, "the trade balloon model borrows the session image owner"),
-      model = assert(model --[[@as table<string, unknown>]]),
+      model = assert(record.model --[[@as table<string, unknown>]]),
+      materialColors = assert(record.materialColors --[[@as table<string, integer>]]),
     })
+    if not built then
+      brightnessShader:release()
+      error(model, 0)
+    end
+    balloon = model
   end
   return setmetatable({
     _graphics = graphics,
@@ -93,6 +208,8 @@ function NpcTradeRenderer.new(opts)
     _pictures = opts.pictures,
     _balloon = balloon,
     _quads = {},
+    _layerQuad = nil,
+    _brightnessShader = brightnessShader,
     _indexPlanes = {},
     _pulseOverlayImage = nil,
     _pulseOverlayData = nil,
@@ -100,6 +217,8 @@ function NpcTradeRenderer.new(opts)
     _text = text,
     _window = window,
     _frameIndex = opts.frameIndex,
+    _measureDisplay = opts.measureDisplay,
+    _session = ApplicationPresentation.new(interface()),
   }, NpcTradeRenderer)
 end
 
@@ -133,26 +252,50 @@ local function surfaceFor(layer, status)
   return assert(variants[key], "the layered surface carries its " .. key .. " bank") --[[@as table]]
 end
 
--- Draws one layer. The affine map layer keeps the source reference point fixed
--- and scales around it; every text layer draws at its own origin.
+-- The texture-space window one surface layer shows: an affine layer maps the
+-- screen through its scale around the reference point; a text layer only
+-- offsets it. Returns the window's top-left texel and its texel-per-pixel
+-- scale.
+---@param layer table<string, unknown>
+---@param scrollY integer the engine's source map offset
+---@param zoom number the engine's affine scale (1 without a zoom)
+---@param centerY integer the zoom's reference point
+---@return number u0
+---@return number v0
+---@return number scale
+local function layerWindow(layer, scrollY, zoom, centerY)
+  if layer.affine ~= true then
+    return 0, scrollY, 1
+  end
+  local centerX = NpcTradeRenderer.AFFINE_CENTER_X
+  -- G2_SetBG2Affine: texel = M * (screen + offset - centre) + centre.
+  return centerX - zoom * centerX, centerY + zoom * (scrollY - centerY), zoom
+end
+
+-- Draws one surface layer through its repeating texture-space window.
 ---@param layer table<string, unknown>
 ---@param status PokemonCareTradeStatus
-function NpcTradeRenderer:_drawLayer(layer, status)
+---@param scrollY integer the engine's source map offset
+---@param zoom number the engine's affine scale
+function NpcTradeRenderer:_drawLayer(layer, status, scrollY, zoom)
   local lg = assert(self._graphics)
-  local surface = surfaceFor(layer, status)
-  local image = self:_image(assert(surface.image --[[@as string]]))
-  lg.setColor(1, 1, 1, 1)
-  if layer.affine ~= true then
-    lg.draw(image, 0, 0)
-    return
+  local image = self:_image(assert(surfaceFor(layer, status).image --[[@as string]]))
+  local u0, v0, scale = layerWindow(layer, scrollY, zoom, status.bgZoomCenterY)
+  local width = NpcTradeRenderer.REFERENCE_WIDTH
+  local height = NpcTradeRenderer.REFERENCE_HEIGHT
+  local quad = self._layerQuad
+  if quad == nil then
+    quad = lg.newQuad(u0, v0, width * scale, height * scale, image:getWidth(), image:getHeight())
+    self._layerQuad = quad
+  else
+    quad:setViewport(u0, v0, width * scale, height * scale, image:getWidth(), image:getHeight())
   end
-  local zoom = assert(status.bgZoom, "the affine layer reads the scene's zoom scale")
-  local centerX = NpcTradeRenderer.AFFINE_CENTER_X
-  local centerY = assert(status.bgZoomCenterY, "the affine layer reads the scene's reference point")
-  lg.push("all")
-  lg.setScissor(0, 0, NpcTradeRenderer.REFERENCE_WIDTH, NpcTradeRenderer.REFERENCE_HEIGHT)
-  lg.draw(image, centerX - centerX * zoom, centerY - centerY * zoom + status.bgScrollY, 0, zoom, zoom)
-  lg.pop()
+  -- The pooled surface's own sampler state is restored after the draw.
+  local wrapX, wrapY = image:getWrap()
+  image:setWrap("repeat", "repeat")
+  lg.setColor(1, 1, 1, 1)
+  lg.draw(image, quad, 0, 0, 0, 1 / scale, 1 / scale)
+  image:setWrap(wrapX, wrapY)
 end
 
 -- One compiled frame of a sheet sequence at the snapshot's tick. The source
@@ -180,11 +323,12 @@ local function frameAt(sequence, tick)
   return assert(frames[#frames], "a looping sequence lands on a frame")
 end
 
--- The effect sheet's sequences by source sequence index.
+-- One sheet's sequences by source sequence index.
+---@param sheetKey string "effect" or "streak"
 ---@return table<integer, table<string, unknown>>
-function NpcTradeRenderer:_sequences()
+function NpcTradeRenderer:_sequences(sheetKey)
   local sprites = assert(self._manifest.sprites, "the trade manifest carries its sprite sheets") --[[@as table]]
-  local sheet = assert(sprites.effect, "the trade manifest carries its effect sheet") --[[@as table]]
+  local sheet = assert(sprites[sheetKey], "the trade manifest carries its " .. sheetKey .. " sheet") --[[@as table]]
   local bySequence = {}
   for _, sequence in
     ipairs(assert(sheet.sequences, "the effect sheet carries its sequences") --[[@as table[] ]])
@@ -196,24 +340,48 @@ function NpcTradeRenderer:_sequences()
   return bySequence
 end
 
--- Draws the scene's effect sprites in the snapshot's own draw order.
----@param status PokemonCareTradeStatus
-function NpcTradeRenderer:_drawSprites(status)
-  if #status.sprites == 0 then
+-- Draws one sheet frame centred on its source origin (the source positions a
+-- sprite by its cell centre).
+---@param sequence table<string, unknown>
+---@param tick integer
+---@param x number
+---@param y number
+function NpcTradeRenderer:_drawSheetFrame(sequence, tick, x, y)
+  local frame = frameAt(sequence, tick)
+  if frame.blank == true then
     return
   end
-  local lg = assert(self._graphics)
-  local sequences = self:_sequences()
-  lg.setColor(1, 1, 1, 1)
+  local image = self:_image(assert(frame.image --[[@as string]]))
+  assert(self._graphics).draw(image, x - image:getWidth() / 2, y - image:getHeight() / 2)
+end
+
+-- Draws the scene's effect sprites and depart streaks on one side of the 3D
+-- layer: behind it when their OAM priority ranks after the 3D layer's, in
+-- front otherwise (a sprite wins a priority tie with a background).
+---@param status PokemonCareTradeStatus
+---@param behind3d boolean
+function NpcTradeRenderer:_drawObjects(status, behind3d)
+  if #status.sprites == 0 and #status.streaks == 0 then
+    return
+  end
+  local sequences = self:_sequences("effect")
+  assert(self._graphics).setColor(1, 1, 1, 1)
   for _, sprite in ipairs(status.sprites) do
-    local sequence = sequences[sprite.sequence]
-    assert(sequence ~= nil, "the effect sheet carries sequence " .. tostring(sprite.sequence))
-    local frame = frameAt(assert(sequence --[[@as table<string, unknown>]]), sprite.tick)
-    if frame.blank ~= true then
-      local image = self:_image(assert(frame.image --[[@as string]]))
-      -- The source positions a sprite by its cell centre, so the rasterized
-      -- frame is drawn centred on the origin the scene created it with.
-      lg.draw(image, sprite.x - image:getWidth() / 2, sprite.y - image:getHeight() / 2)
+    if (sprite.priority > status.bg0Priority) == behind3d then
+      local sequence = sequences[sprite.sequence]
+      assert(sequence ~= nil, "the effect sheet carries sequence " .. tostring(sprite.sequence))
+      self:_drawSheetFrame(assert(sequence --[[@as table<string, unknown>]]), sprite.tick, sprite.x, sprite.y)
+    end
+  end
+  -- The depart streaks run their own sheet: the head sequence 0, the tail 1.
+  local streakSequences = #status.streaks > 0 and self:_sequences("streak") or nil
+  for _, streak in ipairs(status.streaks) do
+    if (streak.priority > status.bg0Priority) == behind3d then
+      local streaks = assert(streakSequences)
+      local head = assert(streaks[0], "the streak sheet carries the streak head")
+      local tail = assert(streaks[1], "the streak sheet carries the streak tail")
+      self:_drawSheetFrame(head, streak.tick, streak.x, streak.headY)
+      self:_drawSheetFrame(tail, streak.tick, streak.x, streak.tailY)
     end
   end
 end
@@ -225,8 +393,9 @@ end
 -- no height offset.
 ---@param subject string "outgoing" or "incoming"
 ---@param phase string the snapshot's scene
+---@param frameIndex integer the portrait frame the picture shows, 0 or 1
 ---@return table<string, unknown>? record { image, quad, height }
-function NpcTradeRenderer:_pictureRecord(subject, phase)
+function NpcTradeRenderer:_pictureRecord(subject, phase, frameIndex)
   local records = self._pictures
   if records == nil then
     return nil
@@ -237,7 +406,8 @@ function NpcTradeRenderer:_pictureRecord(subject, phase)
   end
   local pagePath = assert(record.page --[[@as string]])
   local image = self:_image(pagePath)
-  local frame = assert(record.frame, "a trade picture record carries its frame") --[[@as table]]
+  local frames = assert(record.frames, "a trade picture record carries its frames") --[[@as table]]
+  local frame = assert(frames[frameIndex + 1], "a trade picture record carries both portrait frames") --[[@as table]]
   local key = pagePath .. "#" .. tostring(frame.x) .. ":" .. tostring(frame.y)
   local quad = self._quads[key]
   if quad == nil then
@@ -250,65 +420,34 @@ function NpcTradeRenderer:_pictureRecord(subject, phase)
   return { image = image, quad = quad, height = height, width = frame.width, heightPixels = frame.height }
 end
 
--- Draws the scene's mon pictures in the snapshot's own order.
----@param status PokemonCareTradeStatus
-function NpcTradeRenderer:_drawPictures(status)
-  if #status.pictures == 0 then
-    return
-  end
+-- Draws one engine's mon pictures in the snapshot's own order, each on its
+-- animation's portrait frame and horizontal offset.
+---@param pictures PokemonCareTradePicture[]
+---@param phase string the snapshot's scene
+function NpcTradeRenderer:_drawPictures(pictures, phase)
   local lg = assert(self._graphics)
   lg.setColor(1, 1, 1, 1)
-  for _, picture in ipairs(status.pictures) do
+  for _, picture in ipairs(pictures) do
     if picture.visible then
-      local record = self:_pictureRecord(picture.subject, status.phase)
+      local record = self:_pictureRecord(picture.subject, phase, picture.frame)
       if record ~= nil then
         -- The picture's source anchor is its centre (NNS_G2dDrawSpriteFast
-        -- with xCenter - 40), so the frame draws around it.
+        -- with xCenter - 40 + xOffset), so the frame draws around it.
         local width = assert(record.width --[[@as integer]])
         local height = assert(record.heightPixels --[[@as integer]])
-        local x = picture.x - width / 2
+        local x = picture.x + picture.xOffset - width / 2
         local y = picture.y - height / 2 + record.height --[[@as integer]]
-        lg.draw(record.image --[[@as table]], record.quad --[[@as table]], x, y)
+        if picture.mirrored then
+          lg.draw(record.image --[[@as table]], record.quad --[[@as table]], x + width, y, 0, -1, 1)
+        else
+          lg.draw(record.image --[[@as table]], record.quad --[[@as table]], x, y)
+        end
       end
     end
   end
 end
 
--- Draws the depart scene's falling light streaks from the shared sheet: the
--- head runs sequence 0 and its tail sequence 1, both at the source's own
--- positions.
----@param status PokemonCareTradeStatus
-function NpcTradeRenderer:_drawStreaks(status)
-  local streaks = status.streaks
-  if #streaks == 0 then
-    return
-  end
-  local lg = assert(self._graphics)
-  local sequences = self:_sequences()
-  local head = sequences[0]
-  local tail = sequences[1]
-  assert(head ~= nil and tail ~= nil, "the effect sheet carries the streak sequences")
-  lg.setColor(1, 1, 1, 1)
-  for _, streak in ipairs(streaks) do
-    local headFrame = frameAt(assert(head --[[@as table<string, unknown>]]), streak.tick)
-    if headFrame.blank ~= true then
-      local image = self:_image(assert(headFrame.image --[[@as string]]))
-      lg.draw(image, streak.x - image:getWidth() / 2, streak.headY - image:getHeight() / 2)
-    end
-    local tailFrame = frameAt(assert(tail --[[@as table<string, unknown>]]), streak.tick)
-    if tailFrame.blank ~= true then
-      local image = self:_image(assert(tailFrame.image --[[@as string]]))
-      lg.draw(image, streak.x - image:getWidth() / 2, streak.tailY - image:getHeight() / 2)
-    end
-  end
-end
-
--- The pulse overlay palette is white, and the source's slot 0 is the
--- transparency slot a background never draws, so a pulse on slot 0 paints
--- nothing (the state still publishes it: the walk is the source's).
-local PULSE_WHITE = { 1, 1, 1, 1 }
-
--- One affine layer's staged palette-index plane, read once and kept as bytes.
+-- One link layer's staged palette-index plane, read once and kept as bytes.
 ---@param path string staged index-plane path
 ---@return string
 function NpcTradeRenderer:_indexPlane(path)
@@ -323,44 +462,30 @@ function NpcTradeRenderer:_indexPlane(path)
   return bytes
 end
 
--- Composes the pulse overlay for one snapshot: a screen-space RGBA image where
--- only the affine layer's pixels whose palette index the walk currently holds
--- white are opaque white, derived from the published index plane and the
--- snapshot's walk under the layer's own zoom/scroll transform. The image is
--- rebuilt only when the walk or the transform changes.
+-- Composes the pulse mask for one snapshot: a screen-space image, opaque
+-- white exactly where the link layer (at its source offset, repeating) shows a
+-- palette index a pulse holds white. Index 0 is the transparent colour, which
+-- never draws. Rebuilt only when the walk or the offset changes.
 ---@param layer table<string, unknown>
----@param surface table<string, unknown>
 ---@param status PokemonCareTradeStatus
+---@param linkScrollY integer the engine's link layer offset
 ---@return table<string, unknown> overlay image
-function NpcTradeRenderer:_pulseOverlay(layer, surface, status)
-  local path = assert(layer.indices --[[@as string]], "an affine layer carries its index plane")
-  local zoom = assert(status.bgZoom, "the affine layer reads the scene's zoom scale")
-  local centerX = NpcTradeRenderer.AFFINE_CENTER_X
-  local centerY = assert(status.bgZoomCenterY, "the affine layer reads the scene's reference point")
-  local scrollY = status.bgScrollY
-  local key = table.concat(status.pulses, ",")
-    .. "|"
-    .. tostring(zoom)
-    .. "|"
-    .. tostring(scrollY)
-    .. "|"
-    .. tostring(centerY)
-    .. "|"
-    .. path
+function NpcTradeRenderer:_pulseOverlay(layer, status, linkScrollY)
+  local path = assert(layer.indices --[[@as string]], "a link layer carries its index plane")
+  local key = table.concat(status.pulses, ",") .. "|" .. tostring(linkScrollY) .. "|" .. path
   if self._pulseOverlayImage ~= nil and self._pulseOverlayKey == key then
     return self._pulseOverlayImage
   end
-  local graphics = assert(self._graphics)
   local white = {}
-  for _, slot in ipairs(status.pulses) do
-    if slot ~= 0 then
-      white[slot] = true
+  for _, index in ipairs(status.pulses) do
+    if index ~= 0 then
+      white[index] = true
     end
   end
   local plane = self:_indexPlane(path)
-  local planeWidth = assert(surface.width --[[@as integer]])
-  local planeHeight = assert(surface.height --[[@as integer]])
-  assert(#plane == planeWidth * planeHeight, "a trade index plane matches its surface dimensions")
+  local planeWidth = assert(layer.width --[[@as integer]])
+  local planeHeight = assert(layer.height --[[@as integer]])
+  assert(#plane == planeWidth * planeHeight, "a trade index plane matches its layer dimensions")
   local width = NpcTradeRenderer.REFERENCE_WIDTH
   local height = NpcTradeRenderer.REFERENCE_HEIGHT
   local data = self._pulseOverlayData
@@ -368,28 +493,19 @@ function NpcTradeRenderer:_pulseOverlay(layer, surface, status)
     data = love.image.newImageData(width, height, "rgba8")
     self._pulseOverlayData = data
   end
-  local offsetX = centerX - centerX * zoom
-  local offsetY = centerY - centerY * zoom + scrollY
   for screenY = 0, height - 1 do
-    local sourceY = math.floor((screenY - offsetY) / zoom + 0.5)
-    local rowBase = sourceY * planeWidth
-    local inRow = sourceY >= 0 and sourceY < planeHeight
+    local rowBase = ((screenY + linkScrollY) % planeHeight) * planeWidth
     for screenX = 0, width - 1 do
-      local sourceX = math.floor((screenX - offsetX) / zoom + 0.5)
-      local opaque = false
-      if inRow and sourceX >= 0 and sourceX < planeWidth then
-        local index = string.byte(plane, rowBase + sourceX + 1) or 0
-        opaque = white[index] == true
-      end
-      if opaque then
-        data:setPixel(screenX, screenY, PULSE_WHITE[1], PULSE_WHITE[2], PULSE_WHITE[3], PULSE_WHITE[4])
+      local index = string.byte(plane, rowBase + screenX % planeWidth + 1)
+      if white[index] then
+        data:setPixel(screenX, screenY, 1, 1, 1, 1)
       else
         data:setPixel(screenX, screenY, 0, 0, 0, 0)
       end
     end
   end
   if self._pulseOverlayImage == nil then
-    self._pulseOverlayImage = graphics.newImage(data)
+    self._pulseOverlayImage = assert(self._graphics).newImage(data)
     self._pulseOverlayImage:setFilter("nearest", "nearest")
   else
     self._pulseOverlayImage:replacePixels(data)
@@ -398,31 +514,47 @@ function NpcTradeRenderer:_pulseOverlay(layer, surface, status)
   return self._pulseOverlayImage
 end
 
--- Draws the source's link pulses over the affine layer they walk.
+-- Brightens the map where the link layer's pulses hold a colour white.
 ---@param layer table<string, unknown>
 ---@param status PokemonCareTradeStatus
-function NpcTradeRenderer:_drawPulses(layer, status)
-  if layer.affine ~= true or #status.pulses == 0 then
+---@param linkScrollY integer the engine's link layer offset
+function NpcTradeRenderer:_drawPulses(layer, status, linkScrollY)
+  if #status.pulses == 0 then
     return
   end
-  local overlay = self:_pulseOverlay(layer, surfaceFor(layer, status), status)
+  local overlay = self:_pulseOverlay(layer, status, linkScrollY)
   local lg = assert(self._graphics)
   lg.push("all")
-  lg.setScissor(0, 0, NpcTradeRenderer.REFERENCE_WIDTH, NpcTradeRenderer.REFERENCE_HEIGHT)
-  lg.setColor(1, 1, 1, 1)
+  lg.setBlendMode("add", "alphamultiply")
+  lg.setColor(PULSE_ADD, PULSE_ADD, PULSE_ADD, 1)
   lg.draw(overlay, 0, 0)
   lg.pop()
 end
 
--- Draws the Poke Ball model for the snapshot's placement and scene camera.
+-- Draws the 3D layer: the send/receive pokepic and the Poke Ball model, both
+-- under the layer's brightness-up coefficient.
 ---@param status PokemonCareTradeStatus
-function NpcTradeRenderer:_drawBalloon(status)
-  local balloon = status.balloon
-  if balloon == nil then
-    return
+function NpcTradeRenderer:_draw3dLayer(status)
+  local lg = assert(self._graphics)
+  local shader = nil
+  if status.bg0Brightness > 0 then
+    shader = assert(self._brightnessShader, "the trade renderer is released")
+    shader:send("u_coefficient", status.bg0Brightness / BRIGHTNESS_FULL)
   end
-  local camera = assert(status.camera, "a drawn model carries its scene camera")
-  assert(self._balloon, "the trade renderer realized its Poke Ball model"):draw(balloon, camera)
+  lg.push("all")
+  lg.setShader(shader)
+  self:_drawPictures(status.pictures, status.phase)
+  lg.pop()
+  local balloon = status.balloon
+  if balloon ~= nil then
+    local camera = assert(status.camera, "a drawn model carries its scene camera")
+    assert(self._balloon, "the trade renderer realized its Poke Ball model"):draw(
+      balloon,
+      camera,
+      status.edgeMarking,
+      shader
+    )
+  end
 end
 
 -- The compiled line for one bank-179 index, with the source message-format
@@ -445,21 +577,89 @@ function NpcTradeRenderer:lineText(messageId, status, playerName)
   return nil
 end
 
--- Draws one immutable snapshot of the trade sequence at native 256x192
--- reference coordinates. The caller owns the pane transform and the graphics
--- state.
+-- Fades one screen through the master brightness (BeginNormalPaletteFade).
+---@param master integer -16 (black) .. 16 (white)
+function NpcTradeRenderer:_drawMasterBrightness(master)
+  if master == 0 then
+    return
+  end
+  local lg = assert(self._graphics)
+  local level = master > 0 and 1 or 0
+  lg.setShader()
+  lg.setBlendMode("alpha", "alphamultiply")
+  lg.setColor(level, level, level, math.abs(master) / BRIGHTNESS_FULL)
+  lg.rectangle("fill", 0, 0, NpcTradeRenderer.REFERENCE_WIDTH, NpcTradeRenderer.REFERENCE_HEIGHT)
+end
+
+-- Draws the sub engine's screen at native coordinates: the scene's layers at
+-- the sub map offset with no zoom, its own link layer, and its pictures. A
+-- screen whose planes are off stays black.
+---@param status PokemonCareTradeStatus
+function NpcTradeRenderer:_drawSubScreen(status)
+  local lg = assert(self._graphics)
+  local sub = status.sub
+  lg.push("all")
+  if not sub.visible then
+    lg.setColor(0, 0, 0, 1)
+    lg.rectangle("fill", 0, 0, NpcTradeRenderer.REFERENCE_WIDTH, NpcTradeRenderer.REFERENCE_HEIGHT)
+    lg.pop()
+    return
+  end
+  for _, layer in ipairs(self:_layers(status)) do
+    if layer.link == true then
+      if sub.linkVisible then
+        self:_drawPulses(layer, status, 0)
+      end
+    else
+      self:_drawLayer(layer, status, sub.bgScrollY, 1)
+    end
+  end
+  self:_drawPictures(sub.pictures, status.phase)
+  self:_drawMasterBrightness(status.masterBrightness)
+  lg.pop()
+  lg.setColor(1, 1, 1, 1)
+end
+
+-- Draws one immutable snapshot of the trade sequence on the host's panes: the
+-- main engine on the screen the snapshot names and the sub engine on the
+-- other, or the main engine alone on a native-like host.
 ---@param status PokemonCareTradeStatus
 ---@param playerName string the trade OT the source buffers by name
 function NpcTradeRenderer:draw(status, playerName)
+  local session = assert(self._session, "the trade renderer is released")
+  session:resolve(self._measureDisplay(), status)
   local lg = assert(self._graphics)
-  for _, layer in ipairs(self:_layers(status)) do
-    self:_drawLayer(layer, status)
-    self:_drawPulses(layer, status)
+  for _, pane in ipairs(session:plan().panes) do
+    local renderer = self
+    LogicalSurface.draw(lg --[[@as love.graphics]], pane.placement, function()
+      if pane.id == MAIN.id or pane.id == status.mainScreen then
+        renderer:_drawMainScreen(status, playerName)
+      else
+        renderer:_drawSubScreen(status)
+      end
+    end)
   end
-  self:_drawPictures(status)
-  self:_drawBalloon(status)
-  self:_drawSprites(status)
-  self:_drawStreaks(status)
+  lg.setColor(1, 1, 1, 1)
+end
+
+-- Draws the main engine's screen at native 256x192 coordinates.
+---@param status PokemonCareTradeStatus
+---@param playerName string the trade OT the source buffers by name
+function NpcTradeRenderer:_drawMainScreen(status, playerName)
+  local lg = assert(self._graphics)
+  lg.push("all")
+  for _, layer in ipairs(self:_layers(status)) do
+    if layer.link == true then
+      if status.linkVisible then
+        self:_drawPulses(layer, status, status.linkScrollY)
+      end
+    else
+      self:_drawLayer(layer, status, status.bgScrollY, status.bgZoom)
+    end
+  end
+  self:_drawObjects(status, true)
+  self:_draw3dLayer(status)
+  self:_drawObjects(status, false)
 
   local window = self._window
   if window ~= nil then
@@ -479,11 +679,14 @@ function NpcTradeRenderer:draw(status, playerName)
       end
     end
   end
+
+  self:_drawMasterBrightness(status.masterBrightness)
+  lg.pop()
   lg.setColor(1, 1, 1, 1)
 end
 
--- Releases the Poke Ball model's own GPU resources; the realized images, the
--- field text renderer and the framed window renderer belong to the field
+-- Releases the renderer's own GPU resources; the realized images, the field
+-- text renderer and the framed window renderer belong to the field
 -- presentation that created them.
 function NpcTradeRenderer:release()
   if self._balloon ~= nil then
@@ -495,6 +698,18 @@ function NpcTradeRenderer:release()
     self._pulseOverlayImage = nil
     self._pulseOverlayData = nil
     self._pulseOverlayKey = nil
+  end
+  if self._layerQuad ~= nil then
+    self._layerQuad:release()
+    self._layerQuad = nil
+  end
+  if self._brightnessShader ~= nil then
+    self._brightnessShader:release()
+    self._brightnessShader = nil
+  end
+  if self._session ~= nil then
+    self._session:dispose()
+    self._session = nil
   end
   self._indexPlanes = {}
   self._quads = {}

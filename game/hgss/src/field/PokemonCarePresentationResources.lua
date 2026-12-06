@@ -97,8 +97,9 @@ function PokemonCarePresentationResources:_releaseLeaseInterests(lease)
 end
 
 -- The mon portraits a trade scene draws, per detached subject: the generated
--- page that carries the subject's own selector, its first frame rectangle, and
--- the source's front picture height for that selector. The height only depends
+-- page that carries the subject's own selector, its two frame rectangles (the
+-- front animation swaps between them), and the source's front picture height
+-- for that selector. The height only depends
 -- on species, form and gender, so shiny selectors share the plain entry.
 ---@param manifest table<string, unknown> trade manifest
 ---@param request table<string, unknown> trade request
@@ -115,13 +116,17 @@ function PokemonCarePresentationResources:_tradePictures(manifest, request)
     local subject = assert(request[subjectKey], "the trade request carries both subjects") --[[@as table]]
     local selector = MonCache.portraitSelector(subject.speciesKey, subject.form, subject.gender, subject.shiny)
     local entry = assert(entries[selector], "the mon portrait family carries the trade picture " .. tostring(selector)) --[[@as table]]
-    local frame = assert(assert(entry.frames)[1], "a portrait entry carries its first frame") --[[@as table]]
+    local frames = {}
+    for index = 1, 2 do
+      local frame = assert(assert(entry.frames)[index], "a portrait entry carries both frames") --[[@as table]]
+      frames[index] = { x = frame.x, y = frame.y, width = frame.width, height = frame.height }
+    end
     local plain = MonCache.portraitSelector(subject.speciesKey, subject.form, subject.gender, false)
     local height = assert(heights[plain], "the trade manifest carries the picture height for " .. tostring(plain)) --[[@as integer]]
     local page = MonCache.portraitPagePath(assert(entry.pageId, "a portrait entry names its page") --[[@as integer]])
     pictures[subjectKey] = {
       page = page,
-      frame = { x = frame.x, y = frame.y, width = frame.width, height = frame.height },
+      frames = frames,
       height = height,
     }
     pages[#pages + 1] = page
@@ -303,6 +308,7 @@ function PokemonCarePresentationResources:_prepareLease(lease, request)
     window = self._window,
     fontDef = self._fontDef,
     frameIndex = self._frameIndex,
+    measureDisplay = trade and assert(self._measureDisplay, "the trade renders its two source screens") or nil,
   }
   local rendererOk, renderer = pcall(trade and NpcTradeRenderer.new or EggHatchRenderer.new, rendererOptions)
   if not rendererOk then
