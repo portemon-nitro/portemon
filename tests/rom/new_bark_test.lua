@@ -160,69 +160,63 @@ function T.geometry_inventory(romFs)
   Assert.equal(labo.modelName, "wk_labo")
 end
 
--- New Bark's outdoor texture pack exercises both alpha-class branches in
--- one compile: A3I5/A5I3 polygons ride the hardware translucent list even
--- at full polygon alpha (melonDS GPU3D puts every format-1/6 polygon on
--- that list, e.g. the `sea_line02` A5I3 material), while binary
--- zero-alpha masks on other formats stay cutout with full polygon alpha
--- and keep depth writes.
-function T.alpha_classes_split_hardware_translucent_from_cutout(romFs)
+-- New Bark's outdoor texture pack includes A3I5/A5I3 partial-alpha textures.
+-- Texture storage format alone no longer decides the alpha class:
+-- `AlphaClassifier` v2 is final-alpha-aware (a DECAL material ignores texture
+-- alpha entirely; a MODULATE material at polygon alpha 31 whose decoded
+-- texture mixes fully opaque and partially transparent texels is `mixed`,
+-- not blanket `translucent`). This locks the real corpus regression: New
+-- Bark's `sea_line02` material (format 6/A5I3,
+-- MODULATE, polygon alpha 31) has both fully-opaque and partial texels and
+-- must classify `mixed`, so its opaque texels still contribute semantic
+-- state instead of silently losing edge/depth participation the way the old
+-- format-forces-translucent rule made them.
+function T.mixed_alpha_materials_split_by_exact_final_alpha_not_format_alone(romFs)
   local bundle = assert(MapAssetCompiler.compile(romFs, "MAP_NEW_BARK"))
   local scene = bundle.scene
   Assert.equal(scene.schema, MapAssetCache.SCENE_SCHEMA)
 
-  local foundTranslucentFormat = false
-  local function checkTranslucent(materials, batches)
+  local VALID_CLASSES = {
+    [AlphaClassifier.OPAQUE] = true,
+    [AlphaClassifier.CUTOUT] = true,
+    [AlphaClassifier.TRANSLUCENT] = true,
+    [AlphaClassifier.WIREFRAME] = true,
+    [AlphaClassifier.MIXED] = true,
+  }
+
+  local found = false
+  local foundMixed = false
+  local function checkBatches(materials, batches)
     local fmtById = {}
     for _, m in ipairs(materials or {}) do
       if m.textureFormat == 1 or m.textureFormat == 6 then
         fmtById[m.id] = m.textureFormat
-        foundTranslucentFormat = true
+        found = true
       end
     end
     for _, b in ipairs(batches or {}) do
       if fmtById[b.material] then
-        Assert.equal(
-          b.alphaClass,
-          AlphaClassifier.TRANSLUCENT,
-          "format " .. fmtById[b.material] .. " batch rides the hardware translucent list even at full alpha"
+        Assert.isTrue(
+          VALID_CLASSES[b.alphaClass] == true,
+          "format " .. fmtById[b.material] .. " batch has a real classifier alpha class, never a defaulted value"
         )
-      end
-    end
-  end
-
-  local function assertTextureBank(texture)
-    local file = ModelAsset.textureFile(texture)
-    local key = assert(file:match("([^/]+)%.g4tx$"), "material texture names a native texture bank: " .. tostring(file))
-    Assert.notNil(bundle.textures[key], "the compiled bundle carries the referenced texture bank: " .. file)
-  end
-
-  local function checkCutout(materials, batches)
-    local cutoutById = {}
-    for _, m in ipairs(materials or {}) do
-      if m.texture then
-        assertTextureBank(m.texture)
-        local alphaUsage = assert(m.alphaUsage, "a bound material carries its decoded alpha usage: " .. m.name)
-        if alphaUsage.hasZero and m.textureFormat ~= 1 and m.textureFormat ~= 6 then
-          cutoutById[m.id] = true
+        if b.alphaClass == AlphaClassifier.MIXED then
+          foundMixed = true
         end
       end
     end
-    for _, b in ipairs(batches or {}) do
-      if cutoutById[b.material] then
-        Assert.equal(b.alphaClass, "cutout", "binary zero-alpha batch is cutout, not translucent")
-        Assert.isTrue(b.polygonAlpha == 31, "cutout keeps full polygon alpha")
-      end
-    end
   end
 
-  checkTranslucent(scene.materials, scene.mapBatches)
-  checkCutout(scene.materials, scene.mapBatches)
+  checkBatches(scene.materials, scene.mapBatches)
   for _, desc in pairs(bundle.models) do
-    checkTranslucent(desc.materials, desc.batches)
-    checkCutout(desc.materials, desc.batches)
+    checkBatches(desc.materials, desc.batches)
   end
-  Assert.isTrue(foundTranslucentFormat, "test found A3I5/A5I3 materials")
+  Assert.isTrue(found, "test found A3I5/A5I3 materials")
+  Assert.isTrue(
+    foundMixed,
+    "New Bark's real corpus must contain at least one MODULATE alpha-31 A3I5/A5I3 material with mixed "
+      .. "opaque/translucent texels (sea_line02) -- the exact mechanism the mixed-alpha split fixes"
+  )
 end
 
 -- Flower quads tile: their UVs run outside [0,1], so they only render if the
@@ -250,6 +244,43 @@ function T.flowers_tile_via_material_wrap(romFs)
   Assert.notNil(flowerMat, "scene carries a flower material")
   Assert.equal(flowerMat.wrap.x, "repeat")
   Assert.equal(flowerMat.wrap.y, "repeat")
+end
+
+-- Binary zero-alpha textures (e.g. fence/vegetation masks) are classified as
+-- cutout, not translucent, and keep depth writes.
+function T.binary_zero_alpha_is_cutout(romFs)
+  local bundle = assert(MapAssetCompiler.compile(romFs, "MAP_NEW_BARK"))
+  local scene = bundle.scene
+
+  local function assertTextureBank(texture)
+    local file = ModelAsset.textureFile(texture)
+    local key = assert(file:match("([^/]+)%.g4tx$"), "material texture names a native texture bank: " .. tostring(file))
+    Assert.notNil(bundle.textures[key], "the compiled bundle carries the referenced texture bank: " .. file)
+  end
+
+  local function assertCutout(materials, batches)
+    local cutoutById = {}
+    for _, m in ipairs(materials or {}) do
+      if m.texture then
+        assertTextureBank(m.texture)
+        local alphaUsage = assert(m.alphaUsage, "a bound material carries its decoded alpha usage: " .. m.name)
+        if alphaUsage.hasZero and m.textureFormat ~= 1 and m.textureFormat ~= 6 then
+          cutoutById[m.id] = true
+        end
+      end
+    end
+    for _, b in ipairs(batches or {}) do
+      if cutoutById[b.material] then
+        Assert.equal(b.alphaClass, "cutout", "binary zero-alpha batch is cutout, not translucent")
+        Assert.isTrue(b.polygonAlpha == 31, "cutout keeps full polygon alpha")
+      end
+    end
+  end
+
+  assertCutout(scene.materials, scene.mapBatches)
+  for _, desc in pairs(bundle.models) do
+    assertCutout(desc.materials, desc.batches)
+  end
 end
 
 -- Exterior building models resolve through the outdoor archive and compile

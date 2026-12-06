@@ -347,7 +347,7 @@ local function fullManifest()
     evolutionEmitters[#evolutionEmitters + 1] = emitter
   end
   local old = {
-    schema = "g4-battle-presentation-v19",
+    schema = "g4-battle-presentation-v20",
     version = { id = "soulsilver", language = "en" },
     scenes = {
       { key = "general/grass/day", background = "general", terrain = "grass", time = "day" },
@@ -2590,7 +2590,7 @@ local function ballRecord(selector)
     openingFrames[index] = restage(frame, "-open-" .. (index - 1))
   end
   return {
-    schema = "g4-battle-ball-v5",
+    schema = "g4-battle-ball-v6",
     selector = selector,
     catalogIdentity = "synthetic-catalog",
     entry = {
@@ -2637,7 +2637,7 @@ end
 local function evolutionRecord()
   local full = fullManifest()
   return {
-    schema = "g4-battle-evolution-v2",
+    schema = "g4-battle-evolution-v3",
     kind = "evolution",
     catalogIdentity = "synthetic-catalog",
     particles = full.evolutionParticles,

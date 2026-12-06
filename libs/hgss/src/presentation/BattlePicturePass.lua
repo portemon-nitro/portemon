@@ -422,6 +422,12 @@ local function releaseCompositionResources(self)
     end
     self._compositionMeshes = nil
   end
+  if self._particleMeshes ~= nil then
+    for _, mesh in ipairs(self._particleMeshes) do
+      mesh:release()
+    end
+    self._particleMeshes = nil
+  end
   for _, field in ipairs({
     "_planeWorld",
     "_planeMenu",
@@ -474,6 +480,20 @@ local function newNativeCanvas(graphics)
   return target
 end
 
+-- Binds the graphics namespace shared by the world target and the
+-- six-plane resolve: a changed namespace releases the whole set and
+-- rebuilds on next use. The world-only particle raster and the full
+-- battle composition both bind through here, so neither path keeps
+-- canvases from a stale namespace.
+---@param self table<string, unknown> pass owning the resolve scratch
+---@param graphics table<string, unknown> host graphics namespace
+local function bindCompositionGraphics(self, graphics)
+  if self._compositionGraphics ~= nil and self._compositionGraphics ~= graphics then
+    releaseCompositionResources(self)
+  end
+  self._compositionGraphics = graphics
+end
+
 -- Lazily owns the shared native 3D target plus the private six-plane 2D
 -- resolve: one exact GxRenderer, one manual queue scratch, one native-size
 -- world staging canvas, one canvas per 2D plane, OBJ color/metadata/
@@ -485,13 +505,10 @@ end
 ---@param self table<string, unknown> pass owning the resolve scratch
 ---@param graphics table<string, unknown> host graphics namespace
 local function ensureCompositionResources(self, graphics)
-  if self._compositionGraphics ~= nil and self._compositionGraphics ~= graphics then
-    releaseCompositionResources(self)
-  end
+  bindCompositionGraphics(self, graphics)
   if self._planeSwap ~= nil then
     return
   end
-  self._compositionGraphics = graphics
   local swap = newNativeCanvas(graphics)
   swap:setWrap("repeat", "repeat")
   self._planeWorld = newNativeCanvas(graphics)
@@ -515,18 +532,23 @@ end
 
 -- Lazily owns the main-engine 3D staging alone: the exact Gx target, one
 -- manual queue scratch, the world staging canvas and the reusable mesh
--- pool. Sub-first flows never touch this set; the first main draw
--- builds it, and the namespace guard above releases it on change.
+-- pools. The particle-only raster binds through here without touching the
+-- six-plane 2D resolve above, so opening movies, field transitions,
+-- hatching and evolution never allocate the 13 unused RGBA8 composition
+-- canvases or compile their shaders. Sub-first flows never touch this set;
+-- the first main draw builds it, and the namespace binding above releases
+-- it on change.
 ---@param self table<string, unknown> pass owning the resolve scratch
 local function ensureWorldResources(self)
+  local graphics = assert(self._compositionGraphics, "composition binds its graphics namespace first")
   if self._compositionGx ~= nil then
     return
   end
-  local graphics = assert(self._compositionGraphics, "composition binds its graphics namespace first")
   self._compositionGx = GxRenderer.new({ graphics = graphics, translucencyMode = GxRenderer.TRANSLUCENCY_EXACT })
   self._compositionScratch = RenderQueue.newScratch({ sortMode = "manual" })
   self._compositionStaging = newNativeCanvas(graphics)
   self._compositionMeshes = {}
+  self._particleMeshes = {}
 end
 
 -- Lazily owns the sub-engine retained copies: the window, transition and
@@ -673,10 +695,17 @@ local function buildCompositionRows(primitive)
   return rows, red, green, blue
 end
 
+-- Forward conservative coverage behind one particle polygon: defined
+-- below beside the retained path, declared here so the particle-only
+-- adapter shares the exact implementation instead of duplicating bounds.
+local primitiveCoverage
+
 -- Adapts one native polygon primitive to a manual-queue Gx item behind
 -- the particles-only raster: rows come from the shared builder above,
--- then the mesh pool, texture binding, projected bounds, and exact
--- classification wrap them exactly like the retained battle path.
+-- then the mesh pool, texture binding, projected bounds, trusted coverage,
+-- and exact classification wrap them exactly like the retained battle path.
+-- The trusted coverage lets consecutive disjoint particles share one
+-- composite instead of forcing a full-surface composite per polygon.
 ---@param graphics table<string, unknown> host graphics namespace
 ---@param meshes table<integer, unknown> reusable mesh pool
 ---@param index integer 1-based primitive position in native submission order
@@ -715,6 +744,7 @@ local function adaptCompositionPrimitive(graphics, meshes, index, primitive)
     center = { 0, 0, 0 },
     sortBounds = nil,
     projectedBounds = { topY = topY, bottomY = bottomY },
+    exactCoverageBounds = assert(primitiveCoverage, "particle adapter shares the retained coverage")(primitive),
   }
 end
 
@@ -733,7 +763,7 @@ end
 ---@param primitives table<integer, table<string, unknown>> native polygons in submission order
 ---@return table<string, unknown> borrowed transparent 256x192 raster
 function BattlePicturePass:renderParticles(graphics, primitives)
-  ensureCompositionResources(self, graphics)
+  bindCompositionGraphics(self, graphics)
   ensureWorldResources(self)
   local staging = assert(self._compositionStaging, "composition owns its world staging canvas")
   local saved = {
@@ -756,9 +786,10 @@ function BattlePicturePass:renderParticles(graphics, primitives)
     graphics.setColor(1, 1, 1, 1)
     graphics.clear(0, 0, 0, 0)
     if #primitives > 0 then
+      local meshes = assert(self._particleMeshes, "composition owns its particle mesh pool")
       local items = {}
       for _, primitive in ipairs(primitives) do
-        items[#items + 1] = adaptCompositionPrimitive(graphics, self._compositionMeshes, #items + 1, primitive)
+        items[#items + 1] = adaptCompositionPrimitive(graphics, meshes, #items + 1, primitive)
       end
       local gx = assert(self._compositionGx, "composition owns its exact Gx target")
       local scratch = assert(self._compositionScratch, "composition owns its manual queue scratch")
@@ -1417,7 +1448,7 @@ end
 -- native target convention, anything else falls back to full coverage.
 ---@param primitive table<string, unknown> native polygon primitive
 ---@return table<string, number>? normalized top-left coverage, nil for full-target fallback
-local function primitiveCoverage(primitive)
+function primitiveCoverage(primitive)
   local minX, maxX, minY, maxY = nil, nil, nil, nil
   for _, corner in ipairs(primitive.vertices or {}) do
     if type(corner.clipW) ~= "number" or type(corner.clipX) ~= "number" or type(corner.clipY) ~= "number" then
@@ -1564,9 +1595,10 @@ local function syncPrimitiveSlots(graphics, self, lane, primitives)
           bounds.bottomY = bottomY
           item.exactCoverageBounds = primitiveCoverage(primitive)
         end
-        -- The hardware translucent list takes A3I5/A5I3 textures even at
-        -- full alpha, so the raw format rides into classification exactly
-        -- like the particles-only raster above.
+        -- Final-alpha-aware classification shared with the particle-only
+        -- raster above: the raw format rides along for API compatibility
+        -- but never forces a translucent-only treatment on its own, so
+        -- alpha-31 texels keep the opaque subpass and their depth/ID.
         item.alphaClass = AlphaClassifier.classify(
           alpha5,
           "modulation",

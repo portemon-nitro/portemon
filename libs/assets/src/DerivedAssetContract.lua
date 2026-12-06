@@ -7,6 +7,12 @@
 -- constant; compiler implementation versions are deliberately absent (producer
 -- freshness belongs to the romdump source fingerprint).
 --
+-- battlePresentation schema 20/cache v12: particle texture records carry
+-- their required raw NSBTX format, and the pic-orbit task replaces the
+-- retired double-sprite scale-settle kind. Stale v19 manifests without the
+-- format field or with the removed kind must fail readiness; only the
+-- identities change.
+--
 -- battlePresentation schema 19/cache v11: the trainer-victory payout
 -- carries msg 1275 ("Sent some to Mom!") beside msg 33. Stale v18 manifests
 -- without that narration record must fail readiness; only the identities
@@ -289,10 +295,17 @@
 -- resolver-normalized world origin alongside its source identities.
 --
 -- battle data v5: move battle flags include source flinch eligibility.
+--
+-- revision 24: battle presentation particle texture records carry their
+-- required raw format and the pic-orbit task replaces the retired
+-- double-sprite scale-settle kind; AlphaClassifier returns to
+-- final-alpha-aware v4 rules. Stale release caches without the format
+-- field, with the removed kind, or with v3-translucent classifications
+-- must rebuild; only the identities change.
 
 local DerivedAssetContract = {}
 
-DerivedAssetContract.revision = 23
+DerivedAssetContract.revision = 24
 
 DerivedAssetContract.map = {
   cacheFormat = "map-cache-v8",
@@ -663,13 +676,13 @@ DerivedAssetContract.trainerCatalog = {
 -- voices name shared audio sequence symbols instead of staging private
 -- sound payloads).
 DerivedAssetContract.battlePresentation = {
-  cacheFormat = "battle-presentation-cache-v11",
-  schema = "g4-battle-presentation-v19",
+  cacheFormat = "battle-presentation-cache-v12",
+  schema = "g4-battle-presentation-v20",
   trainerPictureSchema = "g4-battle-trainer-picture-v1",
-  ballSchema = "g4-battle-ball-v5",
-  evolutionSchema = "g4-battle-evolution-v2",
-  sceneSchema = "g4-battle-scene-v7",
-  effectSchema = "g4-battle-effect-v6",
+  ballSchema = "g4-battle-ball-v6",
+  evolutionSchema = "g4-battle-evolution-v3",
+  sceneSchema = "g4-battle-scene-v8",
+  effectSchema = "g4-battle-effect-v7",
 }
 
 DerivedAssetContract.encounterCatalog = {

@@ -369,7 +369,7 @@ local function stageBattle(cache, manifest, sceneKey)
     end
   end
   local record = {
-    schema = "g4-battle-scene-v7",
+    schema = "g4-battle-scene-v8",
     key = sceneKey,
     background = "general",
     terrain = "grass",
@@ -653,12 +653,12 @@ function T.battle_ball_generic_burst_is_part_of_the_exact_readiness_closure()
   local Contract = require("libs.assets.src.DerivedAssetContract")
   Assert.equal(
     Contract.battlePresentation.ballSchema,
-    "g4-battle-ball-v5",
+    "g4-battle-ball-v6",
     "the ball schema identity covers the mandatory generic set"
   )
   Assert.equal(
     BattlePresentationSchema.BALL_SCHEMA,
-    "g4-battle-ball-v5",
+    "g4-battle-ball-v6",
     "the ball validator follows the contract identity"
   )
   local cache = staging()
@@ -1200,7 +1200,7 @@ function T.selective_leaf_records_stage_and_read_by_exact_selector()
   -- stays on disk.
   local replacementImage = "assets/generated/battle/balls/POKE_BALL-1.g4im"
   local replacement = {
-    schema = "g4-battle-ball-v5",
+    schema = "g4-battle-ball-v6",
     selector = "ball:POKE_BALL",
     catalogIdentity = core.catalogIdentity,
     entry = {

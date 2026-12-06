@@ -2777,6 +2777,10 @@ end
 -- Publishes a source battler picture copy into its managed sprite slot.
 -- The renderer resolves the copied pixels from the selected live battler;
 -- scene owns only source identity, follow mode, and slot lifetime.
+-- Callers that tolerate pre-staged script slots must query
+-- hasBattlerSpriteSlot first instead of suppressing creation errors:
+-- a duplicate slot is an expected adoption, any other creation failure
+-- must propagate instead of leaving the task to run without its sprite.
 ---@param ownerKey string source animation occurrence identity
 ---@param spriteSlot integer source managed-sprite slot
 ---@param battlerActivation { combatant: integer, activation: integer } selected source picture
@@ -2822,6 +2826,22 @@ function BattleScene:setBattlerSpriteSlot(ownerKey, spriteSlot, battlerActivatio
     record.picture.frozenSelector = appearance.portraitSelector
   end
   slots[spriteSlot] = record.id
+end
+
+-- Reports whether one occurrence sprite slot already exists: script opcodes
+-- stage slots before some effect tasks run, while probes and unit rigs
+-- construct tasks without that setup. Tasks adopt an existing slot and
+-- create only the missing ones, tracking ownership per slot so teardown
+-- releases exactly what the task staged.
+---@param ownerKey string source animation occurrence identity
+---@param spriteSlot integer source managed-sprite slot
+---@return boolean exists true while the occurrence already owns the slot
+function BattleScene:hasBattlerSpriteSlot(ownerKey, spriteSlot)
+  assert(not self._released, "released scenes query no battler sprites")
+  assert(type(ownerKey) == "string" and ownerKey ~= "", "battler sprites belong to a source occurrence")
+  assert(type(spriteSlot) == "number" and spriteSlot % 1 == 0 and spriteSlot >= 0, "battler sprites name a source slot")
+  local slots = self._battlerSpriteSlots[ownerKey]
+  return slots ~= nil and slots[spriteSlot] ~= nil
 end
 
 -- Deletes one source sprite slot, or every remaining slot when its

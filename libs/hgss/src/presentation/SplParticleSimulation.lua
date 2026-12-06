@@ -374,6 +374,21 @@ local function liveParticleCount(sim)
   return count
 end
 
+-- Reports whether one placement kind needs the emitter circle frame:
+-- circle, disc, cylinder, and hemisphere kinds build orthonormal vectors
+-- across the emitter axis; point, sphere, box, and retained kinds do not.
+---@param initPosType integer retail placement kind
+---@return boolean needsFrame true while the burst must build the frame once
+local function needsCircleFrame(initPosType)
+  return initPosType == 2
+    or initPosType == 3
+    or initPosType == 5
+    or initPosType == 6
+    or initPosType == 7
+    or initPosType == 8
+    or initPosType == 9
+end
+
 -- Places a particle by the retail placement kind (spl_gen_ptcl), returning
 -- its emitter-relative position and, for cylinder walls, its outward
 -- direction. Draw counts per kind follow the retail stream order.
@@ -384,26 +399,29 @@ end
 ---@param node table<string, unknown> pooled particle node under initialization
 ---@param index integer zero-based index of this particle within its generation burst
 ---@param count integer particles the burst generates
+---@param frame table<string, unknown>? burst-shared circle frame, nil for kinds that need none
 ---@return number px, number py, number pz, number? dirX, number? dirY, number? dirZ
-local function placeParticle(sim, runtime, node, index, count)
+local function placeParticle(sim, runtime, node, index, count, frame)
   local record = runtime.record --[[@as table<string, unknown>]]
   local initPosType = record.initPosType --[[@as integer]]
   local radius = record.radius --[[@as number]]
-  -- spl_gen_ptcl rebuilds the cross frame from the emitter's current
-  -- axis on every burst, so a callback-set axis orients the placement.
-  local frame = circleFrame({ circleAxis = record.circleAxis, initPosType = initPosType, axis = runtime.axis }) --[[@as table<string, unknown>]]
+  -- The burst owner builds the cross frame once from the emitter's current
+  -- axis (spl_gen_ptcl rebuilds it per burst), so a callback-set axis
+  -- orients the whole burst while particles of one burst share the frame.
   local lengthFx = math.floor(record.length --[[@as number]] * 4096 + 0.5)
   if initPosType == 1 then
     local nx, ny, nz = arbVecXyz(sim)
     return nx * radius, ny * radius, nz * radius
   elseif initPosType == 2 then
     local nx, ny = arbVecXy(sim)
-    return circleMap(frame, nx * radius, ny * radius, 0)
+    local liveFrame = assert(frame, "circle placement carries its burst frame")
+    return circleMap(liveFrame, nx * radius, ny * radius, 0)
   elseif initPosType == 3 then
     -- Evenly spaced on the circle: the burst index maps to a 4096-step angle.
     local step = math.floor(math.floor(index * 65536 / count) / 16)
     local angle = step / 4096 * 2 * math.pi
-    return circleMap(frame, math.sin(angle) * radius, math.cos(angle) * radius, 0)
+    local liveFrame = assert(frame, "circle placement carries its burst frame")
+    return circleMap(liveFrame, math.sin(angle) * radius, math.cos(angle) * radius, 0)
   elseif initPosType == 4 then
     local nx, ny, nz = arbVecXyz(sim)
     local fx = randomSignedOneFx(sim)
@@ -414,13 +432,15 @@ local function placeParticle(sim, runtime, node, index, count)
     local vx, vy = arbVecXy(sim)
     local lx = vx * radius * randomSignedOneFx(sim) / 4096
     local ly = vy * radius * randomSignedOneFx(sim) / 4096
-    return circleMap(frame, lx, ly, 0)
+    local liveFrame = assert(frame, "circle placement carries its burst frame")
+    return circleMap(liveFrame, lx, ly, 0)
   elseif initPosType == 8 or initPosType == 9 then
     local nx, ny, nz = arbVecXyz(sim)
+    local liveFrame = assert(frame, "circle placement carries its burst frame")
     local axisX, axisY, axisZ =
-      frame.nx, --[[@as number]]
-      frame.ny, --[[@as number]]
-      frame.nz --[[@as number]]
+      liveFrame.nx, --[[@as number]]
+      liveFrame.ny, --[[@as number]]
+      liveFrame.nz --[[@as number]]
     local dot = nx * axisX + ny * axisY + nz * axisZ
     -- The surface keeps the axis-side hemisphere; a zero dot flips the
     -- surface kind but not the volume kind.
@@ -436,6 +456,7 @@ local function placeParticle(sim, runtime, node, index, count)
     return nx * radius * fx / 4096, ny * radius * fy / 4096, nz * radius * fz / 4096
   elseif initPosType == 6 or initPosType == 7 then
     local vx, vy = arbVecXy(sim)
+    local liveFrame = assert(frame, "circle placement carries its burst frame")
     local lx, ly = vx * radius, vy * radius
     if initPosType == 7 then
       lx = lx * randomSignedOneFx(sim) / 4096
@@ -443,16 +464,16 @@ local function placeParticle(sim, runtime, node, index, count)
     end
     local draw = math.floor(rngNext(sim) / 8388608)
     local lz = math.floor(s32wrap(lengthFx * draw - s32wrap(lengthFx * 256)) / 256) / 4096
-    local px, py, pz = circleMap(frame, lx, ly, lz)
+    local px, py, pz = circleMap(liveFrame, lx, ly, lz)
     if initPosType == 6 then
       -- Cylinder walls orient along the disc velocity mapped through the
       -- frame directly, without the normal term.
       return px,
         py,
         pz,
-        vx * frame.c1x --[[@as number]] + vy * frame.c2x, --[[@as number]]
-        vx * frame.c1y --[[@as number]] + vy * frame.c2y, --[[@as number]]
-        vx * frame.c1z --[[@as number]] + vy * frame.c2z --[[@as number]]
+        vx * liveFrame.c1x --[[@as number]] + vy * liveFrame.c2x, --[[@as number]]
+        vx * liveFrame.c1y --[[@as number]] + vy * liveFrame.c2y, --[[@as number]]
+        vx * liveFrame.c1z --[[@as number]] + vy * liveFrame.c2z --[[@as number]]
     end
     return px, py, pz
   elseif initPosType >= 10 and initPosType <= 15 then
@@ -468,13 +489,14 @@ end
 ---@param node table<string, unknown> pooled particle node under initialization
 ---@param index integer zero-based index of this particle within its generation burst
 ---@param count integer particles the burst generates
+---@param frame table<string, unknown>? burst-shared circle frame, nil for kinds that need none
 ---@return table<string, unknown> initialized particle node
-local function spawnParticle(sim, runtime, node, index, count)
+local function spawnParticle(sim, runtime, node, index, count, frame)
   -- The caller allocates the pooled node before any placement draw, so a
   -- missing node never reaches this path and failed allocation consumes
   -- no random values.
   local record = runtime.record --[[@as table<string, unknown>]]
-  local px, py, pz, dirX, dirY, dirZ = placeParticle(sim, runtime, node, index, count)
+  local px, py, pz, dirX, dirY, dirZ = placeParticle(sim, runtime, node, index, count, frame)
   local velocityFx = record.velocityFx --[[@as { pos: integer, axis: integer }]]
   local velRandom = record.velRandom --[[@as integer]]
   local velPos = randomizeFx(velocityFx.pos, velRandom, sim)
@@ -1196,11 +1218,25 @@ function M.advance(sim, group)
           local total = generation.countFx + runtime.carry --[[@as integer]]
           local due = math.floor(total / 4096)
           runtime.carry = total - due * 4096
+          -- One burst shares one circle frame: the axis is fixed for the
+          -- burst, so rebuilding per particle repeats identical math and
+          -- allocation. Kinds without a frame keep nil without building
+          -- the temporary argument record.
+          local burstFrame = nil
+          if
+            due > 0 and needsCircleFrame(record.initPosType --[[@as integer]])
+          then
+            burstFrame = circleFrame({
+              circleAxis = record.circleAxis,
+              initPosType = record.initPosType,
+              axis = runtime.axis,
+            })
+          end
           for burstIndex = 0, due - 1 do
             if #sim._freeParticles > 0 then
               local node = table.remove(sim._freeParticles, 1)
               assert(node ~= nil, "particle pool exhaustion matches its live count")
-              if spawnParticle(sim, runtime, node, burstIndex, due) ~= nil then
+              if spawnParticle(sim, runtime, node, burstIndex, due, burstFrame) ~= nil then
                 runtime.particles[#runtime.particles + 1] = node
               else
                 table.insert(sim._freeParticles, 1, node)

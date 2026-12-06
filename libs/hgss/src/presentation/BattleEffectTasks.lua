@@ -924,6 +924,8 @@ end
 ---@field _ticks integer source ticks advanced behind the run boundary
 ---@field _state string pending, running, complete, or cancelled
 ---@field _disposed boolean release has run
+---@field _ownedSlots table<integer, boolean> per-slot creation ownership behind scoped teardown
+---@field _tornDown boolean teardown has run
 ---@field _windowOpened boolean sprite draw window is open
 ---@field _blendApplied boolean battle-bg blend is published
 local BattlePicOrbitTask = {}
@@ -939,6 +941,8 @@ local function newPicOrbitTask(context, services)
     "applyTaskPicturePatch",
     "removeTaskPicturePatch",
     "setBattlerSpriteSlot",
+    "hasBattlerSpriteSlot",
+    "releaseBattlerSpriteSlots",
     "applyBattlerSpriteOffset",
     "setBattlerSpriteOamMode",
     "setAnimationSpriteDrawFlag",
@@ -973,12 +977,31 @@ local function newPicOrbitTask(context, services)
   end
   local ownerKey = launchId .. ":" .. tostring(packetId) .. ":" .. tostring(occurrenceId)
   local activation = { combatant = attacker.combatant, activation = attacker.activation }
+  -- Adopt script-staged slots, create only the missing ones: an existing
+  -- slot is an expected adoption, while any other creation failure
+  -- propagates instead of leaving the task to run without its sprite.
+  -- Per-slot ownership below scopes teardown to exactly what this task
+  -- staged; the production occurrence settle releases adopted slots.
+  local ownedSlots = {}
+  for slot = 0, 1 do
+    if scene.hasBattlerSpriteSlot(scene, ownerKey, slot) then
+      ownedSlots[slot] = false
+    else
+      scene.setBattlerSpriteSlot(scene, ownerKey, slot, activation, false)
+      ownedSlots[slot] = true
+    end
+    scene.setBattlerSpriteOamMode(scene, ownerKey, slot, "translucent")
+    scene.setAnimationSpritePriority(scene, slot, 1)
+    scene.setAnimationSpriteDrawFlag(scene, slot, false)
+  end
   local self = setmetatable({
     _scene = scene,
     _kind = kind,
     _activation = activation,
     _sign = sideType % 2 == 0 and 1 or -1,
     _ownerKey = ownerKey,
+    _ownedSlots = ownedSlots,
+    _tornDown = false,
     _pokepicTicks = 0,
     _seqTimer = 0,
     _seqStarted = 0,
@@ -990,42 +1013,35 @@ local function newPicOrbitTask(context, services)
     _windowOpened = false,
     _blendApplied = false,
   }, BattlePicOrbitTask)
-  -- Sprite slots 0-1 reuse the occurrence battler-sprite slots the
-  -- script opcodes stage: create when absent so probes and unit rigs
-  -- without script setup still trail, reuse when present so production
-  -- never duplicates the manager copies. Copies sit absolute via
-  -- per-tick offsets (follow=false) from their settled base.
-  for slot = 0, 1 do
-    local ok, _ = pcall(scene.setBattlerSpriteSlot, scene, ownerKey, slot, activation, false)
-    local _ = ok
-    pcall(scene.setBattlerSpriteOamMode, scene, ownerKey, slot, "translucent")
-    pcall(scene.setAnimationSpritePriority, scene, slot, 1)
-    pcall(scene.setAnimationSpriteDrawFlag, scene, slot, false)
-  end
   return self
 end
 
 -- Tears down one PicOrbit run exactly once: drops the pokepic patch,
--- clears sprite offsets, hides both sprites, and closes the draw window
--- and blend the run opened.
+-- clears sprite offsets, hides both sprites, releases only the slots this
+-- task created, and closes the draw window and blend the run opened.
+-- Adopted script-staged slots stay for the production occurrence settle.
 ---@param self BattlePicOrbitTask run under teardown
 local function teardownPicOrbit(self)
-  local scene = self._scene
-  pcall(scene.removeTaskPicturePatch, scene, self, self._activation)
-  for slot = 0, 1 do
-    pcall(scene.applyBattlerSpriteOffset, scene, self._ownerKey, slot, 0, 0)
-    pcall(scene.setAnimationSpriteDrawFlag, scene, slot, false)
+  if self._tornDown then
+    return
   end
-  -- Release the occurrence slots this run staged (see above); the
-  -- production occurrence settle releases again idempotently.
-  pcall(scene.releaseBattlerSpriteSlots, scene, self._ownerKey)
+  self._tornDown = true
+  local scene = self._scene
+  scene.removeTaskPicturePatch(scene, self, self._activation)
+  for slot = 0, 1 do
+    scene.applyBattlerSpriteOffset(scene, self._ownerKey, slot, 0, 0)
+    scene.setAnimationSpriteDrawFlag(scene, slot, false)
+    if self._ownedSlots ~= nil and self._ownedSlots[slot] then
+      scene.releaseBattlerSpriteSlots(scene, self._ownerKey, slot)
+    end
+  end
   if self._blendApplied then
     self._blendApplied = false
-    pcall(scene.restoreAnimationCompositor, scene, self, "main")
+    scene.restoreAnimationCompositor(scene, self, "main")
   end
   if self._windowOpened then
     self._windowOpened = false
-    pcall(scene.closeAnimationSpriteDrawWindow, scene, self)
+    scene.closeAnimationSpriteDrawWindow(scene, self)
   end
 end
 
@@ -1040,11 +1056,11 @@ function BattlePicOrbitTask:stepSourceTick(tick)
   local scene = self._scene
   if not self._windowOpened then
     self._windowOpened = true
-    pcall(scene.openAnimationSpriteDrawWindow, scene, self)
+    scene.openAnimationSpriteDrawWindow(scene, self)
   end
   if not self._blendApplied then
     self._blendApplied = true
-    pcall(scene.writeAnimationCompositor, scene, self, "main", {
+    scene.writeAnimationCompositor(scene, self, "main", {
       blend = { mode = "alpha", eva = 26, evb = 5, evy = 0 },
       secondTarget = { world3d = true, battlefield = true },
     })
@@ -1071,7 +1087,7 @@ function BattlePicOrbitTask:stepSourceTick(tick)
     if 2 <= self._seqTimer then
       if self._seqStarted < 2 then
         self._seqStarted = self._seqStarted + 1
-        pcall(scene.setAnimationSpriteDrawFlag, scene, self._seqStarted - 1, true)
+        scene.setAnimationSpriteDrawFlag(scene, self._seqStarted - 1, true)
       end
       self._seqTimer = 0
     end
@@ -1088,10 +1104,10 @@ function BattlePicOrbitTask:stepSourceTick(tick)
         -- Offsets ride from the settled base: desired origin is
         -- (x, y+8-shadowHeight), base is (settledX, settledY-shadowHeight),
         -- so the delta is (motionX, 8+motionY) with shadowHeight cancelled.
-        pcall(scene.applyBattlerSpriteOffset, scene, self._ownerKey, index - 1, motionX, 8 + motionY)
+        scene.applyBattlerSpriteOffset(scene, self._ownerKey, index - 1, motionX, 8 + motionY)
         if self._spriteTicks[index] >= 10 then
           self._spriteDone[index] = true
-          pcall(scene.setAnimationSpriteDrawFlag, scene, index - 1, false)
+          scene.setAnimationSpriteDrawFlag(scene, index - 1, false)
         end
       end
     end
@@ -1151,6 +1167,8 @@ end
 ---@field _ticks integer source ticks advanced
 ---@field _state string pending, running, complete, or cancelled
 ---@field _disposed boolean release has run
+---@field _ownedSlots table<integer, boolean> per-slot creation ownership behind scoped teardown
+---@field _tornDown boolean teardown has run
 ---@field _windowOpened boolean sprite draw window is open
 ---@field _blendApplied boolean battle-bg blend is published
 local BattleAttackerAfterimagesTask = {}
@@ -1171,6 +1189,8 @@ local function newAttackerAfterimagesTask(context, services)
   local scene = checkScene(services, kind)
   for _, name in ipairs({
     "setBattlerSpriteSlot",
+    "hasBattlerSpriteSlot",
+    "releaseBattlerSpriteSlots",
     "applyBattlerSpriteOffset",
     "setBattlerSpriteOamMode",
     "setAnimationSpriteDrawFlag",
@@ -1201,10 +1221,26 @@ local function newAttackerAfterimagesTask(context, services)
   end
   local ownerKey = launchId .. ":" .. tostring(packetId) .. ":" .. tostring(occurrenceId)
   local activation = { combatant = attacker.combatant, activation = attacker.activation }
+  -- Adopt script-staged slots, create only the missing ones; per-slot
+  -- ownership scopes teardown to exactly what this task staged.
+  local ownedSlots = {}
+  for slot = 0, 3 do
+    if scene.hasBattlerSpriteSlot(scene, ownerKey, slot) then
+      ownedSlots[slot] = false
+    else
+      scene.setBattlerSpriteSlot(scene, ownerKey, slot, activation, false)
+      ownedSlots[slot] = true
+    end
+    scene.setBattlerSpriteOamMode(scene, ownerKey, slot, "translucent")
+    scene.setAnimationSpritePriority(scene, slot, 1)
+    scene.setAnimationSpriteDrawFlag(scene, slot, true)
+  end
   local self = setmetatable({
     _scene = scene,
     _kind = kind,
     _ownerKey = ownerKey,
+    _ownedSlots = ownedSlots,
+    _tornDown = false,
     _motions = {},
     _count = 0,
     _statePass = 0,
@@ -1216,33 +1252,30 @@ local function newAttackerAfterimagesTask(context, services)
     _windowOpened = false,
     _blendApplied = false,
   }, BattleAttackerAfterimagesTask)
-  for slot = 0, 3 do
-    local ok, _ = pcall(scene.setBattlerSpriteSlot, scene, ownerKey, slot, activation, false)
-    local _ = ok
-    pcall(scene.setBattlerSpriteOamMode, scene, ownerKey, slot, "translucent")
-    pcall(scene.setAnimationSpritePriority, scene, slot, 1)
-    pcall(scene.setAnimationSpriteDrawFlag, scene, slot, true)
-  end
   return self
 end
 
 ---@param self BattleAttackerAfterimagesTask run under teardown
 local function teardownAfterimages(self)
+  if self._tornDown then
+    return
+  end
+  self._tornDown = true
   local scene = self._scene
   for slot = 0, 3 do
-    pcall(scene.applyBattlerSpriteOffset, scene, self._ownerKey, slot, 0, 0)
+    scene.applyBattlerSpriteOffset(scene, self._ownerKey, slot, 0, 0)
+    scene.setAnimationSpriteDrawFlag(scene, slot, false)
+    if self._ownedSlots ~= nil and self._ownedSlots[slot] then
+      scene.releaseBattlerSpriteSlots(scene, self._ownerKey, slot)
+    end
   end
-  -- The task stages its own occurrence slots when the script opcodes
-  -- did not (probes and unit rigs), so teardown releases exactly those
-  -- records; production occurrence settle releases again idempotently.
-  pcall(scene.releaseBattlerSpriteSlots, scene, self._ownerKey)
   if self._blendApplied then
     self._blendApplied = false
-    pcall(scene.restoreAnimationCompositor, scene, self, "main")
+    scene.restoreAnimationCompositor(scene, self, "main")
   end
   if self._windowOpened then
     self._windowOpened = false
-    pcall(scene.closeAnimationSpriteDrawWindow, scene, self)
+    scene.closeAnimationSpriteDrawWindow(scene, self)
   end
 end
 
@@ -1257,10 +1290,10 @@ function BattleAttackerAfterimagesTask:stepSourceTick(tick)
   local scene = self._scene
   if not self._windowOpened then
     self._windowOpened = true
-    pcall(scene.openAnimationSpriteDrawWindow, scene, self)
+    scene.openAnimationSpriteDrawWindow(scene, self)
   end
   local function publishBlend()
-    pcall(scene.writeAnimationCompositor, scene, self, "main", {
+    scene.writeAnimationCompositor(scene, self, "main", {
       blend = { mode = "alpha", eva = self._eva, evb = self._evb, evy = 0 },
       secondTarget = { world3d = true, battlefield = true },
     })
@@ -1307,7 +1340,7 @@ function BattleAttackerAfterimagesTask:stepSourceTick(tick)
         local x = motion.fromX + (motion.toX - motion.fromX) * progress
         motion.x = x
         motion.remaining = motion.remaining - 1
-        pcall(scene.applyBattlerSpriteOffset, scene, self._ownerKey, index - 1, math.floor(x + 0.5), 0)
+        scene.applyBattlerSpriteOffset(scene, self._ownerKey, index - 1, math.floor(x + 0.5), 0)
         if motion.remaining <= 0 then
           done = done + 1
         end

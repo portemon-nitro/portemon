@@ -81,7 +81,7 @@ function T.previous_asset_revision_release_identity_never_matches()
     romSha1 = romSha1,
     mode = "release",
     producerId = producerId,
-    assetRevision = 22,
+    assetRevision = 23,
     scriptApi = Schema.API_VERSION,
   })
   local current = DerivedCacheState.currentForSelection({
@@ -89,11 +89,11 @@ function T.previous_asset_revision_release_identity_never_matches()
     romSha1 = romSha1,
     producerId = producerId,
   })
-  Assert.equal(DerivedAssetContract.revision, 23, "the current shared asset revision is 23")
-  Assert.equal(current.assetRevision, 23)
-  Assert.equal(previous.assetRevision, 22)
+  Assert.equal(DerivedAssetContract.revision, 24, "the current shared asset revision is 24")
+  Assert.equal(current.assetRevision, 24)
+  Assert.equal(previous.assetRevision, 23)
   Assert.isTrue(previous.generationId ~= current.generationId, "the revision alone changes the generation")
-  Assert.isFalse(DerivedCacheState.matches(previous, current), "a revision-22 identity must read as stale")
+  Assert.isFalse(DerivedCacheState.matches(previous, current), "a revision-23 identity must read as stale")
   Assert.isTrue(DerivedCacheState.matches(current, current), "the current identity still matches itself")
 end
 
