@@ -2676,12 +2676,12 @@ local function sampleNativeFacts()
   local function sample()
     local width, height = graphics.getDimensions()
     local ratio = graphics.getDPIScale()
-    local safe
+    local safe = { x = 0, y = 0, width = width, height = height }
     if type(love.window.getSafeArea) == "function" then
       local x, y, safeWidth, safeHeight = love.window.getSafeArea()
-      safe = { x = x, y = y, width = safeWidth, height = safeHeight }
-    elseif love.system.getOS() ~= "Android" and love.system.getOS() ~= "iOS" then
-      safe = { x = 0, y = 0, width = width, height = height }
+      if finite(x) and finite(y) and finite(safeWidth) and finite(safeHeight) and safeWidth > 0 and safeHeight > 0 then
+        safe = { x = x, y = y, width = safeWidth, height = safeHeight }
+      end
     end
     local widthAfter, heightAfter = graphics.getDimensions()
     local ratioAfter = graphics.getDPIScale()

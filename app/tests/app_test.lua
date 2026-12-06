@@ -920,6 +920,24 @@ function T.ios_menu_entry_creates_the_existing_virtual_controller()
   end)
 end
 
+function T.android_without_safe_area_api_uses_full_drawable()
+  withAppHarness({ dev = false }, function()
+    return false
+  end, function(result)
+    result.osName = "Android"
+    result.hostWidth, result.hostHeight = 360, 800
+    love.window.getSafeArea = nil
+    App._touchGamepadSuspended = false
+    App._syncDrawableSize()
+    Assert.isFalse(App._touchGamepadSuspended, "missing safe-area API keeps geometry presentable")
+    Assert.deepEqual(
+      App._safeRect,
+      { x = 0, y = 0, width = 360, height = 800 },
+      "missing safe-area API falls back to the full drawable"
+    )
+  end)
+end
+
 function T.android_safe_area_only_change_cancels_once_before_one_resize()
   withAppHarness({ dev = false }, function()
     return false

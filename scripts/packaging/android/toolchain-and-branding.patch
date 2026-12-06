@@ -239,7 +239,7 @@
      }
 
      @Keep
-@@ -514,21 +533,114 @@
+@@ -514,21 +533,86 @@
          }
      }
 
@@ -268,49 +268,21 @@
 +        if (insets == null || mSurface == null || mSurface.getWidth() <= 0 || mSurface.getHeight() <= 0) {
 +            return;
 +        }
++        // The game draws edge-to-edge behind the transient system bars, so
++        // only the camera cutout insets the safe area. Unioning systemBars
++        // or systemGestures here would inset every edge (status and
++        // navigation bars plus gesture rails) even when the cutout sits on
++        // a single side. DisplayCutout insets are already zero on sides
++        // without a cutout.
 +        int top = 0, left = 0, bottom = 0, right = 0;
-+        int sdk = android.os.Build.VERSION.SDK_INT;
-+        if (sdk >= 30) {
-+            android.graphics.Insets safe = insets.getInsets(WindowInsets.Type.systemBars()
-+                    | WindowInsets.Type.displayCutout() | WindowInsets.Type.systemGestures());
-+            top = safe.top;
-+            left = safe.left;
-+            bottom = safe.bottom;
-+            right = safe.right;
-+        } else if (sdk >= 29) {
-+            top = insets.getSystemWindowInsetTop();
-+            left = insets.getSystemWindowInsetLeft();
-+            bottom = insets.getSystemWindowInsetBottom();
-+            right = insets.getSystemWindowInsetRight();
++        if (android.os.Build.VERSION.SDK_INT >= 28) {
 +            android.view.DisplayCutout cutout = insets.getDisplayCutout();
 +            if (cutout != null) {
-+                top = Math.max(top, cutout.getSafeInsetTop());
-+                left = Math.max(left, cutout.getSafeInsetLeft());
-+                bottom = Math.max(bottom, cutout.getSafeInsetBottom());
-+                right = Math.max(right, cutout.getSafeInsetRight());
++                top = cutout.getSafeInsetTop();
++                left = cutout.getSafeInsetLeft();
++                bottom = cutout.getSafeInsetBottom();
++                right = cutout.getSafeInsetRight();
 +            }
-+            android.graphics.Insets gestures = insets.getSystemGestureInsets();
-+            top = Math.max(top, gestures.top);
-+            left = Math.max(left, gestures.left);
-+            bottom = Math.max(bottom, gestures.bottom);
-+            right = Math.max(right, gestures.right);
-+        } else if (sdk >= 28) {
-+            top = insets.getSystemWindowInsetTop();
-+            left = insets.getSystemWindowInsetLeft();
-+            bottom = insets.getSystemWindowInsetBottom();
-+            right = insets.getSystemWindowInsetRight();
-+            android.view.DisplayCutout cutout = insets.getDisplayCutout();
-+            if (cutout != null) {
-+                top = Math.max(top, cutout.getSafeInsetTop());
-+                left = Math.max(left, cutout.getSafeInsetLeft());
-+                bottom = Math.max(bottom, cutout.getSafeInsetBottom());
-+                right = Math.max(right, cutout.getSafeInsetRight());
-+            }
-+        } else {
-+            top = insets.getSystemWindowInsetTop();
-+            left = insets.getSystemWindowInsetLeft();
-+            bottom = insets.getSystemWindowInsetBottom();
-+            right = insets.getSystemWindowInsetRight();
 +        }
 +
 +        int[] decorLocation = new int[2];
