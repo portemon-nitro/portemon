@@ -17,6 +17,7 @@ local BattlePresentationCache = require("libs.assets.src.battle.BattlePresentati
 ---@field prepareEvolution (fun(): table<string, unknown>?, string?)? late evolution leaf demand, nil while pending
 ---@field sceneLayer? fun(): table<string, unknown>?, string?
 ---@field background? fun(raster: table<string, unknown>): table<string, unknown>?, string?
+---@field stripeBackground? fun(raster: table<string, unknown>): table<string, unknown>?, string? independent panel-slide stripe upload slot, BG3-preserving
 ---@field fadedIntro? fun(source: table<string, unknown>, palette: string): table<string, unknown>?, string?
 ---@field paletteImage? fun(key: string, source: table<string, unknown>, palette: string): table<string, unknown>|userdata|nil, string?
 ---@field requestEffect? fun(key: string): boolean?, string?
@@ -1237,6 +1238,23 @@ end
 ---@return table<string, unknown>? image handle, nil when this host has no mutable layer adapter
 ---@return string? terminal image failure
 function BattlePresentationAssets:stripeBackground(raster)
+  -- The stripe owns its own launch-local upload slot behind the
+  -- preparation services, independent of the BG3 slot: the battlefield
+  -- painter may already hold the BG3 image when the transition painter
+  -- uploads the stripe in the same composition. Services without a
+  -- dedicated stripe slot keep the legacy shared upload path.
+  if type(self._assets.stripeBackground) == "function" then
+    local image, failure = self._assets.stripeBackground(raster)
+    if failure ~= nil then
+      self._state = "failed"
+      self._error = "battle stripe image failed for launch " .. self._launchId .. ": " .. tostring(failure)
+      return nil, self._error
+    end
+    if image ~= nil then
+      self._owned["battle-stripes"] = true
+    end
+    return image
+  end
   if type(self._assets.background) ~= "function" then
     return nil
   end

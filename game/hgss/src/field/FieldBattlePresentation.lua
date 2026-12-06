@@ -2390,6 +2390,12 @@ function FieldBattlePresentation:_preparationServices()
   local stagedSourceMeta = nil
   local backgroundPixels = nil
   local backgroundImage = nil
+  -- The panel-slide stripe's own upload slot: the transition painter and
+  -- the battlefield painter run in the same composition with independently
+  -- repainting planes, so the stripe raster must never replace the BG3
+  -- image the battlefield painter already captured.
+  local stripePixels = nil
+  local stripeImage = nil
   local fadedIntroSource = nil
   local fadedIntroPalette = nil
   local fadedIntroImage = nil
@@ -3095,6 +3101,36 @@ function FieldBattlePresentation:_preparationServices()
     backgroundImage = uploadedOrError
     images["battle-background"] = backgroundImage
     return backgroundImage
+  end
+  -- Uploads one composed panel-slide stripe raster through the bulk pixel
+  -- path: the stripe keeps its own launch-local slot with its own raster
+  -- identity and drawable lifetime, mirroring the BG3 upload. A stripe
+  -- replacement releases only the previous stripe image, never the BG3
+  -- image a prepared battlefield painter may already hold.
+  function services.stripeBackground(raster)
+    assert(graphics ~= nil, "stripe image upload requires host graphics")
+    assert(type(raster) == "table" and type(raster.pixels) == "string", "stripe upload takes a composed raster")
+    if raster == stripePixels then
+      return stripeImage
+    end
+    local ok, uploadedOrError = pcall(function()
+      local imageData = love.image.newImageData(raster.width, raster.height, "rgba8", raster.pixels)
+      local uploaded = graphics.newImage(imageData)
+      assert(uploaded ~= nil, "the graphics driver handed out no stripe image")
+      uploaded:setFilter("nearest", "nearest")
+      return uploaded
+    end)
+    if not ok or uploadedOrError == nil then
+      local cause = ok and "empty stripe image handle" or tostring(uploadedOrError)
+      return nil, "battle stripe upload failed for " .. tostring(stagedSceneKey) .. ": " .. cause
+    end
+    if stripeImage ~= nil and type(stripeImage.release) == "function" then
+      stripeImage:release()
+    end
+    stripePixels = raster
+    stripeImage = uploadedOrError
+    images["battle-stripes"] = stripeImage
+    return stripeImage
   end
   -- Uploads one source-indexed faded intro generation through the
   -- battle-local sampler owner: the immutable source indices stay
@@ -3804,6 +3840,11 @@ function FieldBattlePresentation:_preparationServices()
       backgroundImage:release()
       backgroundImage = nil
       backgroundPixels = nil
+    end
+    if key == "battle-stripes" and stripeImage ~= nil and type(stripeImage.release) == "function" then
+      stripeImage:release()
+      stripeImage = nil
+      stripePixels = nil
     end
     if key == "battle-faded-intro" and fadedIntroImage ~= nil and type(fadedIntroImage.release) == "function" then
       fadedIntroImage:release()

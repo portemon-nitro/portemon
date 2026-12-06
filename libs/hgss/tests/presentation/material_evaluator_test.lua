@@ -714,4 +714,137 @@ function T.untextured_material_has_no_matrix()
   Assert.equal(instance:effectiveMaterial(0).alphaClass, "opaque")
 end
 
+-- ---- multi-material matrix independence (F01) ----
+
+-- A two-material definition: "wall" scrolls under the scroll clip, "trim"
+-- keeps a static non-identity SRT (transS = 0x100, a sixteenth of a 64px
+-- texture). Both materials evaluate dirty on the first pass, so a shared
+-- matrix store would let the second write clobber the first.
+local function twoMaterialDefinition()
+  local def = texturedDefinition()
+  def.materials[2] = {
+    id = 1,
+    name = "trim",
+    baseColor = { r = 255, g = 255, b = 255, a = 255 },
+    alphaMode = "opaque",
+    polygonMode = "modulation",
+    doubleSided = false,
+    texture = "trim.png",
+    texWidth = 64,
+    texHeight = 64,
+    textureFormat = 3,
+    alphaUsage = { hasZero = true },
+    polygonAlpha = 31,
+    texMtxMode = 0,
+    srt = {
+      scaleS = 0x1000,
+      scaleT = 0x1000,
+      transS = 0x100,
+      transT = 0,
+      scaleOne = true,
+      rotOne = true,
+      transOne = false,
+    },
+  }
+  def.meshes[2] = { id = "trim", nodeIndex = 0, materialIndex = 1, geometry = "fixtures/trim.g4mesh" }
+  return def
+end
+
+-- Two distinct textured materials evaluated dirty in one pass keep
+-- independent matrices: the scrolled wall carries its own translation
+-- while the static trim keeps its own, in both the evaluated state and
+-- the GPU-facing effective records. The two stores must be distinct
+-- tables, not two views of one shared array.
+function T.two_materials_keep_independent_texture_matrices()
+  local def = twoMaterialDefinition()
+  local instance = instanceWith(def, { scrollClip(2, { 0x0, 0x40 }) })
+  Assert.near(instance.materialState[0].texMatrix[7], 0, 1e-9)
+  Assert.near(instance.materialState[1].texMatrix[7], -1 / 16, 1e-9)
+  Assert.isFalse(
+    instance.materialState[0].texMatrix == instance.materialState[1].texMatrix,
+    "each material state owns its matrix storage"
+  )
+  instance:updateFixed()
+  instance:evaluateMaterials()
+  Assert.near(instance.materialState[0].texMatrix[7], -1 / 64, 1e-9)
+  Assert.near(instance.materialState[1].texMatrix[7], -1 / 16, 1e-9)
+  Assert.near(instance:effectiveMaterial(0).texMatrix[7], -1 / 64, 1e-9)
+  Assert.near(instance:effectiveMaterial(1).texMatrix[7], -1 / 16, 1e-9)
+end
+
+-- Definition-local material samples restore into the hitting instance's
+-- own storage: a second instance evaluating the same clip at an already
+-- sampled frame must neither inherit the first instance's live phase nor
+-- disturb it, and both instances stay independent after advancing,
+-- wrapping, and returning to the base state.
+function T.material_samples_restore_into_independent_instance_storage()
+  local clip = scrollClip(4, { 0x0, 0x40, 0x80, 0xC0 })
+  local first = newInstance(definitionWith(twoMaterialDefinition(), { clip }))
+  first:play("scroll")
+  first:evaluateMaterials()
+  first:updateFixed()
+  first:evaluateMaterials()
+  Assert.near(first.materialState[0].texMatrix[7], -1 / 64, 1e-9)
+  -- A second instance of the same definition at frame 0 hits the stored
+  -- sample instead of evaluating live.
+  local second = newInstance(first.definition)
+  second:play("scroll")
+  second:evaluateMaterials()
+  Assert.near(second.materialState[0].texMatrix[7], 0, 1e-9)
+  Assert.near(second.materialState[1].texMatrix[7], -1 / 16, 1e-9)
+  Assert.isFalse(
+    first.materialState[0].texMatrix == second.materialState[0].texMatrix,
+    "a sample hit copies values, never the store"
+  )
+  -- The hit leaves the first instance's phase untouched.
+  Assert.near(first.materialState[0].texMatrix[7], -1 / 64, 1e-9)
+  Assert.near(first.materialState[1].texMatrix[7], -1 / 16, 1e-9)
+  -- Both instances advance independently through the same cached phase.
+  second:updateFixed()
+  second:evaluateMaterials()
+  Assert.near(second.materialState[0].texMatrix[7], -1 / 64, 1e-9)
+  Assert.isFalse(
+    first.materialState[0].texMatrix == second.materialState[0].texMatrix,
+    "converged phases share values, never storage"
+  )
+  -- A full loop wraps the scroller back to its bind translation while
+  -- the static material never moves.
+  for _ = 1, 3 do
+    first:updateFixed()
+  end
+  first:evaluateMaterials()
+  Assert.near(first.materialState[0].texMatrix[7], 0, 1e-9)
+  Assert.near(first.materialState[1].texMatrix[7], -1 / 16, 1e-9)
+  -- Stopping the clip returns the wall to the base identity; the trim
+  -- keeps its static matrix.
+  first:stop("scroll")
+  first:evaluateMaterials()
+  local identity = { 1, 0, 0, 0, 1, 0, 0, 0, 1 }
+  for i = 1, 9 do
+    Assert.near(first.materialState[0].texMatrix[i], identity[i], 1e-9)
+  end
+  Assert.near(first.materialState[1].texMatrix[7], -1 / 16, 1e-9)
+end
+
+-- Combined channels on different materials stay local: a texture-SRT
+-- clip scrolling the wall and a color clip fading the trim evaluate
+-- together, and neither channel leaks into the other's material.
+function T.combined_texture_and_color_channels_stay_material_local()
+  local def = twoMaterialDefinition()
+  local scroll = scrollClip(2, { 0x0, 0x40 })
+  local fade = fadeClip(4)
+  fade.tracks = { { target = "trim", targetIndex = 0 } }
+  local instance = instanceWith(def, { scroll, fade })
+  Assert.near(instance.materialState[0].texMatrix[7], 0, 1e-9)
+  Assert.near(instance.materialState[1].texMatrix[7], -1 / 16, 1e-9)
+  Assert.isFalse(instance.materialState[0].colorAnimated, "the unscrolled wall owns no color animation")
+  Assert.isTrue(instance.materialState[1].colorAnimated, "the faded trim marks its color animation")
+  instance:updateFixed()
+  instance:evaluateMaterials()
+  Assert.near(instance.materialState[0].texMatrix[7], -1 / 64, 1e-9)
+  Assert.near(instance.materialState[1].texMatrix[7], -1 / 16, 1e-9)
+  Assert.isFalse(instance.materialState[0].colorAnimated)
+  Assert.isTrue(instance.materialState[1].colorAnimated)
+end
+
 return { tests = T }

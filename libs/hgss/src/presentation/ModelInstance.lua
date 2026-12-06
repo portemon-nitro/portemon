@@ -716,7 +716,10 @@ end
 -- the per-register base colors (MaterialEvaluator.baseColors), the static
 -- SRT matrix (the evaluator builds it), and the alpha class from the
 -- texture's alpha usage when the record carries texture metadata, else the
--- model contract's alphaMode.
+-- model contract's alphaMode. The texture matrix is a fresh per-material
+-- array: the evaluator writes the composed cells into the retained entry
+-- in place, so sharing one module-level table would let one material's
+-- refresh overwrite every other material's matrix.
 local function baseMaterialState(material)
   local state = {
     texture = material.texture,
@@ -724,7 +727,7 @@ local function baseMaterialState(material)
     texHeight = material.texHeight,
     colors = MaterialEvaluator.baseColors(material),
     polygonAlpha = material.polygonAlpha,
-    texMatrix = IDENTITY_TEX_MATRIX,
+    texMatrix = { 1, 0, 0, 0, 1, 0, 0, 0, 1 },
   }
   if material.textureFormat ~= nil then
     state.alphaClass =
