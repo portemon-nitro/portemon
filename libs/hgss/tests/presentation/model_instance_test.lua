@@ -115,6 +115,44 @@ function T.two_instances_animate_independently()
   Assert.isFalse(ma == mb, "per-instance playback state")
 end
 
+-- Two placements of one definition playing the same clip at the same
+-- exact frame share one definition-local sample: the second evaluation
+-- reuses the first sample's values, and mutating one restored pose never
+-- changes the other's arrays.
+function T.shared_clip_at_same_frame_reuses_definition_sample()
+  local NitroPoseBackend = require("libs.hgss.src.presentation.NitroPoseBackend")
+  local definition = NitroModelFixture.doorDefinition()
+  local a, b = ModelInstance.new(definition), ModelInstance.new(definition)
+  a:play("door.open")
+  b:play("door.open")
+  for _ = 1, 3 do
+    a:updateFixed()
+    b:updateFixed()
+  end
+  local calls = 0
+  local original = NitroPoseBackend.evaluateInto
+  NitroPoseBackend.evaluateInto = function(...)
+    calls = calls + 1
+    return original(...)
+  end
+  local ok, err = pcall(function()
+    a:evaluatePose()
+    local afterFirst = calls
+    b:evaluatePose()
+    Assert.equal(calls, afterFirst, "the same clip/frame/binding hits the shared sample")
+    Assert.near(swingCell(a), swingCell(b), 1e-9, "the shared sample restores identical values")
+    a.poseState.drawMatrices["draw0.seg0"].position[1] = 12345
+    Assert.isFalse(
+      b.poseState.drawMatrices["draw0.seg0"].position[1] == 12345,
+      "restored samples are independent copies"
+    )
+  end)
+  NitroPoseBackend.evaluateInto = original
+  if not ok then
+    error(err, 0)
+  end
+end
+
 function T.stop_by_handle()
   local instance = newInstance()
   local handle = instance:play("door.open")
@@ -302,6 +340,30 @@ function T.sampling_handle_unpacks_onto_the_effective_material()
   Assert.equal(material.image, handle.image, "the handle's image binds")
   Assert.equal(material.palette, handle.palette, "the handle's palette binds")
   Assert.isTrue(material.indexed, "the handle's indexed flag binds")
+end
+
+-- Replacing only the resolver (same texture name) refreshes the
+-- effective material and advances the draw revision: retained field pixels
+-- must present the new lease, never the stale image/palette.
+function T.resolver_swap_refreshes_effective_material_and_draw_revision()
+  local imageA, imageB = { id = "A" }, { id = "B" }
+  local instance = ModelInstance.new(texturedDoorDefinition(), {
+    resolveImage = function()
+      return imageA
+    end,
+  })
+  instance:evaluatePose()
+  local renders = rendersFor(instance.definition)
+  local first = instance:drawItems(renders)
+  Assert.equal(first[1].material.image, imageA, "the first lease binds")
+  local revision = first[1].renderRevision
+  instance.resolveImage = function()
+    return imageB
+  end
+  local second = instance:drawItems(renders)
+  Assert.isTrue(second[1] == first[1], "the draw record stays stable")
+  Assert.equal(second[1].material.image, imageB, "the swapped resolver binds")
+  Assert.isTrue(second[1].renderRevision ~= revision, "the resolver swap advances the draw revision")
 end
 
 -- ---- nitro backend contract ----

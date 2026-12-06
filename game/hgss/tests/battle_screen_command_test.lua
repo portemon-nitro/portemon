@@ -3442,9 +3442,17 @@ function T.main_battler_plane_clear_blanks_the_battlefield_plane()
   -- Native ClearBattlerBg fills the main-engine battler plane: the
   -- composition consumer drops the battlefield plane for the same
   -- quantum while narration keeps its own plane.
-  local function detailFrame(sceneAnimation)
+  local function detailFrame(sceneAnimation, message)
     local observer = {}
-    drawNativePane("detail", nativeView({ sceneAnimation = sceneAnimation }), nil, {}, nil, nil, observer)
+    drawNativePane(
+      "detail",
+      nativeView({ sceneAnimation = sceneAnimation, message = message or "A wild FOE appeared!" }),
+      nil,
+      {},
+      nil,
+      nil,
+      observer
+    )
     local frame = assert(observer.compositionFrame, "detail draws through one typed main frame")
     Assert.equal(frame.engine, "main", "detail composes on the main engine")
     return frame
@@ -3454,6 +3462,12 @@ function T.main_battler_plane_clear_blanks_the_battlefield_plane()
   Assert.notNil(cleared.planes.window, "narration still rides its own plane past the clear")
   local settled = detailFrame({ main = { planes = {}, compositor = {} } })
   Assert.notNil(settled.planes.battlefield, "the settled scene keeps its battlefield plane")
+  -- Absent narration omits the window plane instead of submitting an
+  -- empty painter: a cleared battler plane with no message draws no
+  -- window, and a warm nonempty-to-nil transition must clear old pixels.
+  local emptyCleared =
+    detailFrame({ main = { planes = { bg2 = { cleared = true } }, compositor = {} } }, "")
+  Assert.isNil(emptyCleared.planes.window, "absent narration omits the window plane")
 end
 
 function T.scripted_background_scroll_and_grayscale_reach_the_main_frame()

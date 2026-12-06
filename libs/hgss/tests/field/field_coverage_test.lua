@@ -3234,4 +3234,172 @@ function T.unknown_presentations_refresh_dirty_and_failed_refreshes_heal()
   coverage:release()
 end
 
+
+-- Staged assembly never exceeds its caller budget, even with a nontrivial
+-- dynamic lane: every advance(1) returns zero or one, final order and
+-- translations match synchronous construction, and later source/membership
+-- changes reconcile at commit.
+function T.staged_assembly_honors_unit_budget_with_dynamic_draws()
+  local dynamicSources = {}
+  for index = 1, 5 do
+    dynamicSources[index] = retainedDraw(Matrix4.translate(index, 0, 0), { revision = 1 })
+  end
+  local staticSource = retainedDraw(Matrix4.translate(0, 0, 0), { revision = 1 })
+  local task = FieldCoverage.begin({
+    matrixMemberId = 1,
+    index = makeIndex(3, 3),
+    anchorX = 1,
+    anchorZ = 1,
+    loadCell = function(descriptor)
+      local runtime = runtimeFactory({})(descriptor)
+      if descriptor.x == 1 and descriptor.z == 1 then
+        runtime.presentation = retainedPresentation({ staticSource }, dynamicSources, true)
+      else
+        runtime.presentation = retainedPresentation({}, {}, true)
+      end
+      return runtime
+    end,
+  })
+  local guard = 0
+  while not task:isReady() do
+    local step = task:advance(1)
+    Assert.isTrue(step >= 0 and step <= 1 and step % 1 == 0, "every staged advance stays within one unit")
+    guard = guard + 1
+    Assert.isTrue(guard <= 512, "a dynamic cell still completes under unit budgets")
+  end
+  local coverage = task:takeResult()
+  local synchronous = FieldCoverage.new({
+    matrixMemberId = 1,
+    index = makeIndex(3, 3),
+    anchorX = 1,
+    anchorZ = 1,
+    loadCell = function(descriptor)
+      local runtime = runtimeFactory({})(descriptor)
+      if descriptor.x == 1 and descriptor.z == 1 then
+        runtime.presentation = retainedPresentation({ staticSource }, dynamicSources, true)
+      else
+        runtime.presentation = retainedPresentation({}, {}, true)
+      end
+      return runtime
+    end,
+  })
+  Assert.equal(#coverage:worldParts(), #synchronous:worldParts(), "staged and synchronous parts agree")
+  for index, part in ipairs(coverage:worldParts()) do
+    local expected = synchronous:worldParts()[index]
+    Assert.isTrue(part.cellKey == expected.cellKey, "staged order matches synchronous order")
+    for entry = 1, 16 do
+      Assert.near(part.transform[entry], expected.transform[entry], 1e-9, "staged translation matches synchronous")
+    end
+  end
+  -- Mutate one dynamic source and change membership before the next commit:
+  -- the commit-time refresh reconciles without exceeding budgets.
+  dynamicSources[2].transform = Matrix4.translate(99, 0, 0)
+  dynamicSources[2].renderRevision = 2
+  coverage:updateAnimated()
+  local found = false
+  for _, part in ipairs(coverage:worldParts()) do
+    if part.cellKey == "1:1" and part.transform[13] == 99 then
+      found = true
+    end
+  end
+  Assert.isTrue(found, "a mutated dynamic source retranslates at commit")
+  coverage:release()
+  synchronous:release()
+end
+
+function T.staged_alternating_runs_stay_bounded_and_match_synchronous()
+  -- Alternating boundable/unboundable draws stress the incremental run
+  -- admission: every other draw closes a run, so a naive completion
+  -- concatenation would walk one group per draw. Budget-1 staging must
+  -- still progress boundedly while final membership/order match sync.
+  local staticSources = {}
+  for index = 1, 12 do
+    staticSources[index] = retainedDraw(Matrix4.translate(index, 0, 0), {
+      revision = 1,
+      unknownBounds = index % 2 == 0,
+    })
+  end
+  local dynamicSources = {}
+  for index = 1, 12 do
+    dynamicSources[index] = retainedDraw(Matrix4.translate(100 + index, 0, 0), {
+      revision = 1,
+      unknownBounds = index % 2 == 0,
+    })
+  end
+  local function buildTask()
+    return FieldCoverage.begin({
+      matrixMemberId = 1,
+      index = makeIndex(3, 3),
+      anchorX = 1,
+      anchorZ = 1,
+      loadCell = function(descriptor)
+        local runtime = runtimeFactory({})(descriptor)
+        if descriptor.x == 1 and descriptor.z == 1 then
+          runtime.presentation = retainedPresentation(staticSources, dynamicSources, true)
+        else
+          runtime.presentation = retainedPresentation({}, {}, true)
+        end
+        return runtime
+      end,
+    })
+  end
+  local task = buildTask()
+  local guard = 0
+  while not task:isReady() do
+    local step = task:advance(1)
+    Assert.isTrue(step >= 0 and step <= 1 and step % 1 == 0, "alternating runs still advance within one unit")
+    guard = guard + 1
+    Assert.isTrue(guard <= 1024, "alternating bounded/unbounded draws still complete under unit budgets")
+  end
+  local coverage = task:takeResult()
+  local synchronous = FieldCoverage.new({
+    matrixMemberId = 1,
+    index = makeIndex(3, 3),
+    anchorX = 1,
+    anchorZ = 1,
+    loadCell = function(descriptor)
+      local runtime = runtimeFactory({})(descriptor)
+      if descriptor.x == 1 and descriptor.z == 1 then
+        runtime.presentation = retainedPresentation(staticSources, dynamicSources, true)
+      else
+        runtime.presentation = retainedPresentation({}, {}, true)
+      end
+      return runtime
+    end,
+  })
+  Assert.equal(#coverage:worldParts(), #synchronous:worldParts(), "alternating staged and sync parts agree")
+  local stagedGroups = coverage:renderGroups()
+  local syncGroups = synchronous:renderGroups()
+  Assert.equal(#stagedGroups, #syncGroups, "alternating staged and sync group counts agree")
+  local stagedFlat = flattenedGroups(coverage)
+  local syncFlat = flattenedGroups(synchronous)
+  Assert.equal(#stagedFlat, #syncFlat, "alternating staged and sync flat membership agree")
+  for index, item in ipairs(stagedFlat) do
+    local expected = syncFlat[index]
+    Assert.isTrue(item.cellKey == expected.cellKey, "alternating group order matches synchronous at " .. index)
+    for entry = 1, 16 do
+      Assert.near(
+        item.transform[entry],
+        expected.transform[entry],
+        1e-9,
+        "alternating staged translation matches synchronous at " .. index
+      )
+    end
+  end
+  for _, group in ipairs(stagedGroups) do
+    if group.bounds == nil then
+      for _, item in ipairs(group.items) do
+        Assert.isTrue(
+          item.sortBounds == nil or item.billboardBase ~= nil or item.straddle ~= nil,
+          "unbounded staged groups hold only unboundable draws"
+        )
+      end
+    else
+      assertBoundsEnclose(group, "alternating staged bounded run")
+    end
+  end
+  coverage:release()
+  synchronous:release()
+end
+
 return { metadata = { capabilities = {} }, tests = T }

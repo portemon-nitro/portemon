@@ -252,4 +252,40 @@ function T.prepared_lookup_preserves_fractional_and_negative_tick_choice()
   Assert.equal(before.frameIndex, 9)
 end
 
+-- F11: at most 65536 dense positions are retained per visual across all
+-- distinct poses: individually small timelines that together exceed the
+-- budget fall back to the cumulative-end representation, with exact
+-- sampling at every boundary.
+function T.prepared_lookup_bounds_dense_positions_per_visual()
+  local function bigPose(start)
+    local frames = {}
+    for i = 1, 10 do
+      frames[i] = { frameIndex = start + i, ticks = 4000 }
+    end
+    return { frames = frames, loop = true, durationTicks = 40000 }
+  end
+  local first, second = bigPose(0), bigPose(100)
+  local visual = FieldActorFixture.visual(29)
+  visual.directions = { south = { walk = first }, north = { walk = second } }
+  visual.gestures = {}
+  local prepared = assert(FieldActorPose.prepare(visual))
+  local firstLookup, secondLookup = prepared[first], prepared[second]
+  Assert.notNil(firstLookup, "the first pose has a lookup")
+  Assert.notNil(secondLookup, "the second pose has a lookup")
+  -- Admission order over `pairs` is not stable, so exactly one of the two
+  -- 40000-position timelines fits the 65536 per-visual budget while the
+  -- other falls back to cumulative ends; both must sample exactly.
+  local denseCount = (firstLookup.dense ~= nil and 1 or 0) + (secondLookup.dense ~= nil and 1 or 0)
+  Assert.equal(denseCount, 1, "exactly one over-budget pose keeps dense positions")
+  for _, lookup in ipairs({ firstLookup, secondLookup }) do
+    if lookup.dense == nil then
+      Assert.notNil(lookup.ends, "the over-budget pose keeps an ends index")
+    end
+  end
+  for _, tick in ipairs({ 0, 3999, 4000, 39999, 40000, 79999 }) do
+    Assert.equal(FieldActorPose.frameIndexAt(first, tick, prepared), FieldActorPose.frameIndexAt(first, tick))
+    Assert.equal(FieldActorPose.frameIndexAt(second, tick, prepared), FieldActorPose.frameIndexAt(second, tick))
+  end
+end
+
 return { tests = T }

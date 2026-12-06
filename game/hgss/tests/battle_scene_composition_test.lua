@@ -22,7 +22,12 @@ local function isBarOrigin(x)
   return x == (COMPONENT_BASE + 15) * 8 or x == (COMPONENT_BASE + 19) * 8
 end
 
+local stagedDrawableCache = {}
+
 local function stagedDrawable(key)
+  if stagedDrawableCache[key] ~= nil then
+    return stagedDrawableCache[key]
+  end
   local hud = key:match("^hud:") ~= nil
   local image = { handle = key, width = hud and 1648 or 80, height = hud and 8 or 80 }
   function image:getWidth()
@@ -35,6 +40,7 @@ local function stagedDrawable(key)
     return self.width, self.height
   end
   function image:setFilter() end
+  stagedDrawableCache[key] = image
   return image
 end
 
@@ -220,6 +226,7 @@ end
 ---@return table graphics behind one detail draw
 local function drawnDetail(view, opts)
   opts = opts or {}
+  opts._drawables = opts._drawables or {}
   local graphics = FakeGraphics.new({})
   local text = recordingText()
   opts.text = text
@@ -243,11 +250,17 @@ local function drawnDetail(view, opts)
         if key == "shadow" and opts.indexedShadow == true then
           return { image = stagedDrawable(key), palette = opts.shadowPalette, kind = "r8" }
         end
-        return stagedDrawable(key)
+        if opts._drawables[key] == nil then
+          opts._drawables[key] = stagedDrawable(key)
+        end
+        return opts._drawables[key]
       end,
       background = function(_, raster)
         opts.backgroundRasterUsed = raster
-        return { handle = "composed-bg3" }
+        if stagedDrawableCache["__background__"] == nil then
+          stagedDrawableCache["__background__"] = { handle = "composed-bg3" }
+        end
+        return stagedDrawableCache["__background__"]
       end,
       shadowRegion = function(_, size)
         return { size = size, x = 0, y = size * 16, width = 64, height = 16 }
@@ -1394,47 +1407,35 @@ function T.interaction_slide_windows_reach_the_sub_engine_frame()
 end
 
 function T.detail_frame_planes_and_fragments_carry_stable_content_keys()
+  -- The stationary battlefield resolves its admitted background art and
+  -- effective scroll once, sharing that resolved input between the painter
+  -- and the retention key. Genuinely absent ball and narration content
+  -- omits its fragment/plane instead of holding retained stages volatile.
+  -- The detail HUD stays volatile by scope decision (live HP/EXP/patches
+  -- and ordering cannot be proved equal), while the stationary
+  -- battlefield keeps its narrow proven key.
   local view = snapshot()
   local first = {}
   drawnDetail(view, first)
   local frame = assert(first.compositionFrame, "detail draws through one typed composition frame")
-  local bgKey = assert(frame.planes.battlefield.contentKey, "the battlefield plane names its paint inputs")
-  local winKey = assert(frame.planes.window.contentKey, "the narration plane names its paint inputs")
-  Assert.equal(#frame.objects, 2, "detail carries the ball and HUD fragments")
-  local ballKey = assert(frame.objects[1].contentKey, "the thrown-ball fragment names its paint inputs")
-  local hudKey = assert(frame.objects[2].contentKey, "the HUD fragment names its paint inputs")
+  local battlefieldKey = assert(frame.planes.battlefield.contentKey, "the stationary battlefield retains")
+  Assert.isTrue(frame.planes.window == nil, "absent narration omits the window plane")
+  Assert.equal(#frame.objects, 1, "absent ball omits its fragment, leaving the HUD fragment")
+  Assert.isNil(frame.objects[1].contentKey, "the dynamic HUD stays volatile instead of risking stale pixels")
   local second = {}
   drawnDetail(view, second)
   local again = assert(second.compositionFrame, "the stable view draws again")
-  Assert.equal(again.planes.battlefield.contentKey, bgKey, "the stable battlefield keeps its key")
-  Assert.equal(again.planes.window.contentKey, winKey, "the stable narration keeps its key")
-  Assert.equal(again.objects[1].contentKey, ballKey, "the stable ball fragment keeps its key")
-  Assert.equal(again.objects[2].contentKey, hudKey, "the stable HUD fragment keeps its key")
-  view.message = "A wild foe appeared!"
-  local narrated = {}
-  drawnDetail(view, narrated)
-  local spoken = assert(narrated.compositionFrame, "the narrated view draws")
-  Assert.isTrue(spoken.planes.window.contentKey ~= winKey, "the narration key follows its message")
-  Assert.equal(spoken.planes.battlefield.contentKey, bgKey, "the narration leaves the battlefield key alone")
-  view.bgScroll = { x = 4, y = 0 }
-  local scrolled = {}
-  drawnDetail(view, scrolled)
-  Assert.isTrue(
-    scrolled.compositionFrame.planes.battlefield.contentKey ~= bgKey,
-    "the battlefield key follows its scroll"
-  )
-  view.battlers[1].hp = 10
-  local hurt = {}
-  drawnDetail(view, hurt)
-  Assert.isTrue(hurt.compositionFrame.objects[2].contentKey ~= hudKey, "the HUD key follows its printed facts")
-  Assert.equal(
-    hurt.compositionFrame.planes.battlefield.contentKey,
-    scrolled.compositionFrame.planes.battlefield.contentKey,
-    "the HUD change leaves the battlefield key alone"
-  )
+  Assert.equal(again.planes.battlefield.contentKey, battlefieldKey, "the stable battlefield keeps its key")
+  Assert.isTrue(again.planes.window == nil, "absent narration still omits the window plane")
+  Assert.equal(#again.objects, 1, "absent ball still omits its fragment")
+  Assert.isNil(again.objects[1].contentKey, "the stable HUD stays volatile")
 end
 
 function T.sub_menu_slide_keys_follow_offsets()
+  -- Menu planes and the interaction overlay stay volatile by scope
+  -- decision (live icons, PP, targets, control art and feedback cannot be
+  -- proved equal), while the gauges keep their narrow proven key behind
+  -- shared resolved strip art.
   local view = snapshot({
     mode = "command",
     commands = {
@@ -1461,7 +1462,10 @@ function T.sub_menu_slide_keys_follow_offsets()
   local first = {}
   drawnInteraction(view, "command", first)
   local frame = assert(first.compositionFrame, "interaction draws through one typed sub frame")
-  local menuKey = assert(frame.planes.menu.contentKey, "the sliding menu plane names its paint inputs")
+  Assert.isNil(
+    frame.planes.menu.contentKey,
+    "the dynamic menu plane stays volatile instead of risking stale pixels"
+  )
   local overlay, gauges = nil, nil
   for _, fragment in ipairs(frame.objects) do
     if fragment.submissionOrder == 1 then
@@ -1471,21 +1475,185 @@ function T.sub_menu_slide_keys_follow_offsets()
     end
   end
   Assert.notNil(overlay, "the control overlay rides its own fragment")
-  Assert.isTrue(overlay.contentKey == nil, "the animated overlay stays volatile")
+  Assert.isNil(overlay.contentKey, "the interaction overlay stays volatile (live icons/PP/targets)")
   Assert.notNil(gauges, "the gauges ride their own fragment")
   local gaugeKey = assert(gauges.contentKey, "the gauge fragment names its paint inputs")
   local second = {}
   drawnInteraction(view, "command", second)
-  Assert.equal(second.compositionFrame.planes.menu.contentKey, menuKey, "the stable slide keeps its key")
+  Assert.isNil(
+    second.compositionFrame.planes.menu.contentKey,
+    "the stable menu plane stays volatile"
+  )
+  Assert.isNil(second.compositionFrame.objects[1].contentKey, "the stable overlay stays volatile")
   Assert.equal(second.compositionFrame.objects[2].contentKey, gaugeKey, "the stable gauges keep their key")
   view.menuWindows.scroll[0].x = 72
   local shifted = {}
   drawnInteraction(view, "command", shifted)
-  Assert.isTrue(shifted.compositionFrame.planes.menu.contentKey ~= menuKey, "the menu key follows its slide offset")
+  Assert.isNil(
+    shifted.compositionFrame.planes.menu.contentKey,
+    "the shifted slide stays volatile (repaints with its offsets)"
+  )
   view.ownBalls = { 1, 0, 0, 0, 0, 0 }
   local gauged = {}
   drawnInteraction(view, "command", gauged)
   Assert.isTrue(gauged.compositionFrame.objects[2].contentKey ~= gaugeKey, "the gauge key follows its ball states")
+end
+
+-- F01: the touch command overlay stays volatile across live icon and PP
+-- changes. A hidden cursor (cursorTick 0) cannot incidentally dirty the
+-- overlay, so a key omitting the icon frame/PP would freeze or hide the
+-- command icon. The overlay carries no content key; every icon
+-- pending-to-ready and frame advance repaints through the painter.
+function T.interaction_overlay_repaints_live_icons_and_pp_without_a_key()
+  local iconFrame = nil ---@type integer? nil while the icon asset is pending
+  local function drawTouch(touchView, out, layout)
+    out = out or {}
+    out._drawables = out._drawables or {}
+    local graphics = FakeGraphics.new({})
+    local text = recordingText()
+    out.text = text
+    local resources = {
+      graphics = graphics,
+      text = text,
+      windows = {
+        background = { 0, 0, 0, 1 },
+        drawWindow = function() end,
+        drawApplicationFrame = function() end,
+      },
+      assets = {
+        drawable = function(_, key)
+          if key:match("^battle:icon:") ~= nil then
+            if iconFrame == nil then
+              return nil
+            end
+            if out._drawables[key] == nil then
+              local icon = stagedDrawable(key)
+              -- Production icons are native 32-pixel sprites; the shared
+              -- staged stand-in is 80 pixels, so shrink the test handle
+              -- to the asserted extent without touching production art.
+              icon.width, icon.height = 32, 32
+              out._drawables[key] = icon
+            end
+            return out._drawables[key]
+          end
+          if key:match("^gauges:") ~= nil then
+            return nil
+          end
+          if out._drawables[key] == nil then
+            out._drawables[key] = stagedDrawable(key)
+          end
+          return out._drawables[key]
+        end,
+        background = function()
+          return { handle = "composed-bg3" }
+        end,
+        shadowRegion = function(_, size)
+          return { size = size, x = 0, y = size * 16, width = 64, height = 16 }
+        end,
+        release = function(_, _) end,
+      },
+      frameKey = "composition-frame",
+      sceneImageKey = "scene:test",
+    }
+    resources.assets.renderPictures = pictureRenderer(graphics, out)
+    local onePlane = { { plane = 2 } }
+    touchView.menuLayers = touchView.menuLayers or { command = onePlane, moves = onePlane, target = onePlane }
+    touchView.gaugeFamilies = touchView.gaugeFamilies
+      or {
+        player = { cells = { { objs = {} }, { objs = {} }, { objs = {} } } },
+        enemy = { cells = { { objs = {} }, { objs = {} }, { objs = {} } } },
+      }
+    BattleRenderer.drawPane(resources, touchView, "interaction", { layout = layout or "command" }, {})
+    out.graphics = graphics
+    return out
+  end
+  local function touchView(overrides)
+    local base = snapshot({
+      mode = "command",
+      selection = "fight",
+      cursorVisible = false,
+      cursorTick = 0,
+      commands = {
+        { id = "fight", enabled = true, label = "FIGHT" },
+        { id = "bag", enabled = true, label = "BAG" },
+        { id = "pokemon", enabled = true, label = "POKEMON" },
+        { id = "run", enabled = true, label = "RUN" },
+      },
+      moves = {
+        { slot = 0, name = "TACKLE", pp = 35, maxPp = 35, moveType = "NORMAL", enabled = true },
+      },
+      commandIcon = { key = "lead", frameIndex = 1, rightOfLabel = false },
+    })
+    if overrides ~= nil then
+      for key, value in pairs(overrides) do
+        base[key] = value
+      end
+    end
+    return base
+  end
+  local function iconHandles(graphics)
+    local found = {}
+    for _, entry in ipairs(graphics.draws) do
+      local image = entry.image
+      if type(image) == "table" and type(image.handle) == "string" and image.handle:match("^battle:icon:") then
+        found[#found + 1] = image.handle
+      end
+    end
+    return found
+  end
+  local function ppTexts(text)
+    local found = {}
+    for _, draw in ipairs(text.draws) do
+      if draw.content == "35/35" or draw.content == "30/35" then
+        found[#found + 1] = draw.content
+      end
+    end
+    return found
+  end
+  -- Pending icon: no command icon paints, and the overlay stays volatile.
+  local view = touchView()
+  local pending = drawTouch(view, {})
+  Assert.deepEqual(iconHandles(pending.graphics), {}, "a pending icon paints no command icon")
+  local overlayKeyless = false
+  for _, fragment in ipairs(assert(pending.compositionFrame, "interaction frames").objects) do
+    if fragment.submissionOrder == 1 then
+      Assert.isNil(fragment.contentKey, "the touch overlay carries no content key")
+      overlayKeyless = true
+    end
+  end
+  Assert.isTrue(overlayKeyless, "the overlay fragment rides its own volatile slot")
+  -- Adopt the first frame with all other OBJ inputs unchanged: the icon
+  -- appears and matches a fresh pass.
+  iconFrame = 1
+  local framed = drawTouch(touchView(), {})
+  Assert.deepEqual(
+    iconHandles(framed.graphics),
+    { "battle:icon:lead:frame:1" },
+    "the adopted first icon frame paints"
+  )
+  -- Advance to the second frame with settled labels, hidden cursor and
+  -- stable gauges: the new frame must repaint, never reuse old pixels.
+  iconFrame = 2
+  local advanced = drawTouch(touchView({ commandIcon = { key = "lead", frameIndex = 2, rightOfLabel = false } }), {})
+  Assert.deepEqual(
+    iconHandles(advanced.graphics),
+    { "battle:icon:lead:frame:2" },
+    "the second icon frame replaces the first with identical surrounding inputs"
+  )
+  -- PP changes repaint through the same volatile overlay (moves layout
+  -- owns the PP slots; command layout owns the icon above).
+  iconFrame = 1
+  local fullMoves = touchView({ mode = "moves" })
+  fullMoves.menuLayers = nil
+  local full = drawTouch(fullMoves, {}, "moves")
+  Assert.deepEqual(ppTexts(full.text), { "35/35" }, "full PP prints its current/maximum pair")
+  local spentMoves = {
+    { slot = 0, name = "TACKLE", pp = 30, maxPp = 35, moveType = "NORMAL", enabled = true },
+  }
+  local spentView = touchView({ mode = "moves", moves = spentMoves })
+  spentView.menuLayers = nil
+  local spent = drawTouch(spentView, {}, "moves")
+  Assert.deepEqual(ppTexts(spent.text), { "30/35" }, "spent PP repaints its current/maximum pair")
 end
 
 return { tests = T }

@@ -24,6 +24,12 @@ local BattleMenuRegions = require("game.hgss.src.battle.BattleMenuRegions")
 local BattleViewRoster = require("game.hgss.src.battle.BattleViewRoster")
 local NamingScreenLayout = require("libs.hgss.src.ui.NamingScreenLayout")
 
+-- Fixed picture sampling and alpha facts shared by every ordinary battle
+-- picture: identical values reuse one immutable record so the retained
+-- primitive cache compares consumed values instead of per-frame identities.
+local FIXED_PICTURE_SAMPLER = { minFilter = "nearest", magFilter = "nearest", wrapX = "clamp", wrapY = "clamp" }
+local FIXED_PICTURE_ALPHA_USAGE = { hasZero = true, hasOpaque = true }
+
 -- Interim battler anchors on the native canvas: retained for layout
 -- compatibility while native picture geometry lives in the visual
 -- scene owner. The foe picture center is one row above this anchor;
@@ -1113,12 +1119,12 @@ local function pictureToPrimitive(picture, ordinal)
     mosaicSize = picture.mosaicSize,
     mosaicOrigin = { picture.frameX or 0, picture.frameY or 0 },
     imageSize = { imageWidth, imageHeight },
-    sampler = { minFilter = "nearest", magFilter = "nearest", wrapX = "clamp", wrapY = "clamp" },
+    sampler = FIXED_PICTURE_SAMPLER,
     -- Every staged picture texture carries transparent texels (portrait
     -- corners, shadow ellipses, effect cutouts): alpha-zero texels must
     -- discard in the cutout pass instead of writing depth on the
     -- opaque path and occluding the pictures behind their corners.
-    alphaUsage = { hasZero = true, hasOpaque = true },
+    alphaUsage = FIXED_PICTURE_ALPHA_USAGE,
     submissionOrdinal = ordinal,
     flags = { cullMode = "none", fogEnabled = false, translucentDepthWrite = false, depthEqual = false },
     centerX = picture.centerX,
@@ -1795,235 +1801,73 @@ local function battlefieldSceneKind(view)
   return "image"
 end
 
--- Describes the visible terrain slides behind the battlefield plane:
--- side, placement and the staged sprite art identity per slide.
+-- Whether any trainer picture is currently visible behind the battlefield:
+-- slide cues or the static back/front visibility gates.
 ---@param view table<string, unknown> internal semantic snapshot
----@return string ordered terrain slide descriptors
-local function terrainSlideDescriptors(view)
-  local opening = view.openingPresentation --[[@as table<string, unknown>?]]
-  local slides = type(opening) == "table" and opening.terrainSlides or nil
-  if type(slides) ~= "table" then
-    return ""
-  end
-  local sprites = view.terrainSprites --[[@as table<string, table<string, unknown>>?]]
-  local parts = {}
-  for _, slide in
-    ipairs(slides --[[@as table[] ]])
-  do
-    if type(slide) == "table" and slide.visible == true then
-      local sprite = type(sprites) == "table" and sprites[
-        slide.role --[[@as string]]
-      ] or nil
-      local drawable = type(sprite) == "table" and sprite.drawable or nil
-      local origin = type(sprite) == "table" and sprite.origin or nil
-      parts[#parts + 1] = keyScalar(slide.role)
-        .. ","
-        .. keyScalar(slide.x)
-        .. ","
-        .. keyScalar(slide.y)
-        .. ","
-        .. tostring(drawable)
-        .. ","
-        .. keyScalar(type(origin) == "table" and origin.x or nil)
-        .. ","
-        .. keyScalar(type(origin) == "table" and origin.y or nil)
-        .. ";"
-    end
-  end
-  return table.concat(parts)
-end
-
--- Describes the trainer pictures behind the battlefield plane: the
--- slide cues with their selected source frames, or the static
--- visibility gates with the trainer class keys.
----@param view table<string, unknown> internal semantic snapshot
----@return string ordered trainer picture descriptors
-local function trainerDescriptors(view)
+---@return boolean
+local function battlefieldHasTrainers(view)
   local opening = view.openingPresentation --[[@as table<string, unknown>?]]
   if type(opening) ~= "table" then
-    return ""
+    return false
   end
-  local parts = {}
   local slides = opening.trainerSlides
   if type(slides) == "table" then
     for _, slide in
       ipairs(slides --[[@as table[] ]])
     do
       if type(slide) == "table" and slide.visible == true then
-        parts[#parts + 1] = keyScalar(slide.role)
-          .. ","
-          .. keyScalar(slide.selector)
-          .. ","
-          .. keyScalar(slide.x)
-          .. ","
-          .. keyScalar(slide.y)
-          .. ","
-          .. keyScalar(slide.frame)
-          .. ","
-          .. keyScalar(slide.phase)
-          .. ","
-          .. keyScalar(slide.paletteDrawableKey)
-          .. ","
-          .. keyScalar(slide.drawableKey)
-          .. ";"
+        return true
       end
     end
-    return table.concat(parts)
+    return false
   end
-  parts[#parts + 1] = "player:" .. keyScalar(opening.playerTrainerVisible) .. ";"
-  parts[#parts + 1] = "foe:" .. keyScalar(opening.foeTrainerVisible) .. ";"
-  local player = view.playerTrainer --[[@as table<string, unknown>?]]
-  parts[#parts + 1] = "back:" .. keyScalar(type(player) == "table" and player.classKey or nil) .. ";"
-  local trainers = view.foeTrainers --[[@as table<integer, table<string, unknown>>?]]
-  if type(trainers) == "table" then
-    for _, trainer in ipairs(trainers) do
-      parts[#parts + 1] = "front:" .. keyScalar(type(trainer) == "table" and trainer.classKey or nil) .. ";"
-    end
-  end
-  return table.concat(parts)
+  return opening.playerTrainerVisible == true or opening.foeTrainerVisible == true
 end
 
--- Names the complete battlefield plane inputs: the resolved scene
--- branch with its scrolled origin plus the terrain and trainer
--- descriptors. The scroll applies everywhere except the unscrolled
--- intro scene, exactly like the painter.
+-- Names the proven battlefield plane inputs: the scene branch with its
+-- resolved art handle identity and effective scroll. Terrain and trainer
+-- pictures stay volatile: while any slide or trainer is visible the
+-- plane keeps no key and repaints. The scroll applies everywhere except
+-- the unscrolled intro scene, exactly like the painter, and the resolved
+-- scene handle is shared with the painter so pending-to-ready art and
+-- palette replacement invalidate together with the pixels.
 ---@param view table<string, unknown> internal semantic snapshot
----@param resources table<string, unknown> borrowed application collaborators
----@return string opaque battlefield content key
-local function battlefieldContentKey(view, resources)
-  local kind = battlefieldSceneKind(view)
-  local scenePart = ""
-  if kind == "intro" then
-    scenePart = "intro:" .. tostring(view.introScene)
-  elseif kind == "raster" then
-    local raster = view.backgroundRaster --[[@as table<string, unknown>]]
-    scenePart = "raster:" .. tostring(raster) .. ":" .. keyScalar(raster.width) .. "x" .. keyScalar(raster.height)
-  else
-    scenePart = "image:" .. keyScalar(resources.sceneImageKey)
+---@param kind string scene branch behind the plane
+---@param scene table<string, unknown>|nil resolved scene drawable shared with the painter
+---@param scrollX number effective horizontal scroll shared with the painter
+---@param scrollY number effective vertical scroll shared with the painter
+---@return string? opaque battlefield content key, nil while trainers or terrain paint
+local function battlefieldContentKey(view, kind, scene, scrollX, scrollY)
+  if kind == "intro" or battlefieldHasTrainers(view) then
+    return nil
   end
-  local scrollX, scrollY = 0, 0
-  if kind ~= "intro" then
-    scrollX, scrollY = bgScrollOf(view)
-  end
-  return paintKey({
-    "bg3",
-    scenePart,
-    keyScalar(scrollX) .. "," .. keyScalar(scrollY),
-    terrainSlideDescriptors(view),
-    trainerDescriptors(view),
-  })
+  return paintKey({ "battlefield", kind, tostring(scene), keyScalar(scrollX), keyScalar(scrollY) })
 end
 
--- Serializes one staged text palette behind narration and HUD keys.
----@param palettes table<string, unknown>? staged text palettes behind the view
----@param role string palette role behind the key
----@return string palette color descriptors
-local function paletteSignature(palettes, role)
-  local entry = type(palettes) == "table" and palettes[role] or nil
-  local colors = type(entry) == "table" and entry.colors or nil
-  if type(colors) ~= "table" then
-    return ""
-  end
-  local parts = {}
-  for index = 1, #colors do
-    local color = colors[index]
-    if type(color) == "table" then
-      parts[#parts + 1] = keyScalar(color.r) .. "," .. keyScalar(color.g) .. "," .. keyScalar(color.b) .. ";"
-    end
-  end
-  return table.concat(parts)
-end
-
--- Names the complete narration window inputs: the message with its
--- scroll, the level-up rows, the frame key and the narration palette.
+-- Whether a thrown-ball actor is present behind the detail OBJ stage.
 ---@param view table<string, unknown> internal semantic snapshot
----@param resources table<string, unknown> borrowed application collaborators
----@return string opaque narration content key
-local function narrationContentKey(view, resources)
-  local stats = view.levelUpStats --[[@as table<string, unknown>?]]
-  local rows = ""
-  if type(stats) == "table" and type(stats.rows) == "table" then
-    local parts = {}
-    for _, row in
-      ipairs(stats.rows --[[@as table[] ]])
-    do
-      if type(row) == "table" then
-        parts[#parts + 1] = keyScalar(row.label) .. "=" .. keyScalar(row.value) .. ";"
-      end
-    end
-    rows = table.concat(parts)
-  end
-  return paintKey({
-    "window",
-    keyScalar(type(view.message) == "string" and view.message or ""),
-    keyScalar(view.messageScrollY),
-    rows,
-    keyScalar(resources.frameKey),
-    paletteSignature(view.textPalettes --[[@as table<string, unknown>?]], "narration"),
-  })
-end
-
--- Describes one ball actor behind the thrown-ball fragment.
----@param ball table<string, unknown>? ball throw cue under keying
----@return string ball actor descriptors, empty while absent
-local function ballDescriptor(ball)
-  if type(ball) ~= "table" then
-    return ""
-  end
-  local flash = ball.paletteFlashColor --[[@as table<string, unknown>?]]
-  return keyScalar(ball.selector)
-    .. ","
-    .. keyScalar(ball.x)
-    .. ","
-    .. keyScalar(ball.y)
-    .. ","
-    .. keyScalar(ball.drawableKey)
-    .. ","
-    .. keyScalar(ball.paletteDrawableKey)
-    .. ","
-    .. keyScalar(ball.rotation)
-    .. ","
-    .. keyScalar(ball.visible)
-    .. ","
-    .. keyScalar(ball.fadeAlpha)
-    .. ","
-    .. keyScalar(ball.paletteFlash)
-    .. ","
-    .. keyScalar(type(flash) == "table" and flash.r or nil)
-    .. ","
-    .. keyScalar(type(flash) == "table" and flash.g or nil)
-    .. ","
-    .. keyScalar(type(flash) == "table" and flash.b or nil)
-    .. ";"
-end
-
--- Names the complete thrown-ball OBJ inputs: the old, current and
--- recall actors in submission order. Absent actors contribute nothing.
----@param view table<string, unknown> internal semantic snapshot
----@return string opaque ball content key
-local function ballContentKey(view)
+---@return boolean
+local function detailBallPresent(view)
   local opening = view.openingPresentation --[[@as table<string, unknown>?]]
   if type(opening) ~= "table" then
-    return paintKey({ "ball", "" })
+    return false
   end
-  local recalls = {}
-  local recallBalls = opening.recallBalls --[[@as table<string, table<string, unknown>>?]]
-  if type(recallBalls) == "table" then
-    local combatants = {}
-    for combatant in pairs(recallBalls) do
-      combatants[#combatants + 1] = combatant
-    end
-    table.sort(combatants)
-    for _, combatant in ipairs(combatants) do
-      recalls[#recalls + 1] = keyScalar(combatant) .. ":" .. ballDescriptor(recallBalls[combatant])
-    end
+  if type(opening.ballThrowOld) == "table" or type(opening.ballThrow) == "table" then
+    return true
   end
-  return paintKey({
-    "ball",
-    ballDescriptor(opening.ballThrowOld),
-    ballDescriptor(opening.ballThrow),
-    table.concat(recalls),
-  })
+  return type(opening.recallBalls) == "table" and next(opening.recallBalls --[[@as table]]) ~= nil
+end
+
+-- Whether the detail window plane carries any content: narration text or
+-- the level-up stat box. Genuinely absent content omits the plane instead
+-- of submitting an always-running empty closure.
+---@param view table<string, unknown> internal semantic snapshot
+---@return boolean
+local function detailWindowPresent(view)
+  if type(view.message) == "string" and view.message ~= "" then
+    return true
+  end
+  return view.levelUpStats ~= nil
 end
 
 -- Names the silhouette coverage inputs behind a panel run: the
@@ -2069,178 +1913,11 @@ local function silhouetteContentKey(view, submissions)
   return nil
 end
 
--- Serializes the HUD-relevant facts behind one displayed battler.
----@param battler table<string, unknown>? displayed battler facts under keying
----@return string battler HUD descriptors
-local function battlerHudSignature(battler)
-  if type(battler) ~= "table" then
-    return ""
-  end
-  return keyScalar(battler.combatant)
-    .. ","
-    .. keyScalar(battler.side)
-    .. ","
-    .. keyScalar(battler.position)
-    .. ","
-    .. keyScalar(battler.hp)
-    .. ","
-    .. keyScalar(battler.maxHp)
-    .. ","
-    .. keyScalar(battler.level)
-    .. ","
-    .. keyScalar(battler.name)
-    .. ","
-    .. keyScalar(battler.condition)
-    .. ","
-    .. keyScalar(battler.gender)
-    .. ","
-    .. keyScalar(battler.caught)
-    .. ","
-    .. keyScalar(battler.expInto)
-    .. ","
-    .. keyScalar(battler.expSpan)
-    .. ","
-    .. keyScalar(battler.healthBoxMode)
-    .. ","
-    .. keyScalar(battler.visible)
-    .. ","
-    .. keyScalar(battler.hudVisible)
-    .. ","
-    .. keyScalar(battler.hudOffsetX)
-    .. ","
-    .. keyScalar(battler.hudOffsetY)
-    .. ";"
-end
-
--- Serializes the source gauge patch tiles behind one health or
--- experience span: staged patch selections with their fill levels.
----@param patches table<string, unknown>? task patch tiles behind the key
----@return string patch tile descriptors
-local function gaugePatchSignature(patches)
-  if type(patches) ~= "table" then
-    return ""
-  end
-  local parts = {}
-  for _, span in ipairs({ patches.health, patches.experience }) do
-    if type(span) == "table" then
-      for _, tile in
-        ipairs(span --[[@as table[] ]])
-      do
-        if type(tile) == "table" then
-          parts[#parts + 1] = keyScalar(tile.tile)
-            .. ","
-            .. keyScalar(tile.sourceTile)
-            .. ","
-            .. keyScalar(tile.fill)
-            .. ";"
-        end
-      end
-    end
-    parts[#parts + 1] = "|"
-  end
-  return table.concat(parts)
-end
-
--- Names the complete HUD OBJ inputs: the singles/doubles selection,
--- every live battler's printed facts, the slot anchors, the staged
--- section identities, the patch selections and the HUD palette.
----@param view table<string, unknown> internal semantic snapshot
----@param players table<integer, table<string, unknown>> live player-side battlers
----@param enemies table<integer, table<string, unknown>> live enemy-side battlers
----@param doublesHud table<string, unknown>? staged doubles sections behind the view
----@return string opaque HUD content key
-local function hudFragmentKey(view, players, enemies, doublesHud)
-  local parts = { "hud", doublesFormat(view, players, enemies) and "double" or "single" }
-  for _, battler in ipairs(players) do
-    parts[#parts + 1] = battlerHudSignature(battler)
-  end
-  parts[#parts + 1] = "#"
-  for _, battler in ipairs(enemies) do
-    parts[#parts + 1] = battlerHudSignature(battler)
-  end
-  parts[#parts + 1] = "#"
-  local slots = view.slotGeometry --[[@as table<integer, table<string, unknown>>?]]
-  if type(slots) == "table" then
-    for _, row in ipairs(slots) do
-      if type(row) == "table" then
-        parts[#parts + 1] = keyScalar(row.sideType)
-          .. ","
-          .. keyScalar(row.hudX)
-          .. ","
-          .. keyScalar(row.hudY)
-          .. ","
-          .. keyScalar(row.hudPriority)
-          .. ","
-          .. keyScalar(row.hudBgPriority)
-          .. ";"
-      end
-    end
-  end
-  parts[#parts + 1] = "#"
-  local sections = view.hudSections --[[@as table<string, unknown>?]]
-  parts[#parts + 1] = tostring(type(sections) == "table" and sections.player or nil)
-  parts[#parts + 1] = tostring(type(sections) == "table" and sections.enemy or nil)
-  parts[#parts + 1] = tostring(doublesHud)
-  parts[#parts + 1] = tostring(view.hudPatchSpans)
-  local patches = view.gaugePatchTiles --[[@as table<string, unknown>?]]
-  if type(patches) == "table" then
-    local sides = {}
-    for side in pairs(patches) do
-      sides[#sides + 1] = side
-    end
-    table.sort(sides)
-    for _, side in ipairs(sides) do
-      parts[#parts + 1] = keyScalar(side) .. ":" .. gaugePatchSignature(patches[side])
-    end
-  end
-  parts[#parts + 1] = paletteSignature(view.textPalettes --[[@as table<string, unknown>?]], "hud")
-  parts[#parts + 1] = keyScalar(view.battleKind)
-  return paintKey(parts)
-end
-
--- Serializes one staged gauge family behind the ball-state rows: the
--- per-state source cells with their object placements.
----@param family table<string, unknown>? staged gauge family under keying
----@return string gauge family descriptors
-local function gaugeFamilySignature(family)
-  if type(family) ~= "table" then
-    return ""
-  end
-  local animations = family.animations --[[@as table[]?]]
-  local cells = family.cells --[[@as table[]?]]
-  if type(animations) ~= "table" or type(cells) ~= "table" then
-    return ""
-  end
-  local parts = {}
-  for index = 1, #animations do
-    local animation = animations[index]
-    local frames = type(animation) == "table" and animation.frames or nil
-    local first = type(frames) == "table" and frames[1] or nil
-    local cellIndex = type(first) == "table" and first.cell or nil
-    parts[#parts + 1] = keyScalar(cellIndex) .. ":"
-    local cell = type(cellIndex) == "number" and cells[cellIndex + 1] or nil
-    if type(cell) == "table" and type(cell.objs) == "table" then
-      for _, object in
-        ipairs(cell.objs --[[@as table[] ]])
-      do
-        if type(object) == "table" then
-          parts[#parts + 1] = keyScalar(object.tile)
-            .. ","
-            .. keyScalar(object.x)
-            .. ","
-            .. keyScalar(object.y)
-            .. ","
-            .. keyScalar(object.width)
-            .. ","
-            .. keyScalar(object.height)
-            .. ";"
-        end
-      end
-    end
-    parts[#parts + 1] = "|"
-  end
-  return table.concat(parts)
-end
+-- Gauge families are immutable borrowed manifest records for the retained
+-- pass lifetime: their identity (not a per-frame structural serialization)
+-- plus the committed ball states and the shared resolved strip art name
+-- the retained inputs. Ball states and visibility ride as scalars; the
+-- painter consumes the same pre-resolved art handles.
 
 -- Names the complete gauge OBJ inputs: the row visibility, the staged
 -- family cells, the committed ball states and the resolved art
@@ -2269,8 +1946,8 @@ local function gaugeContentKey(view, arts)
     keyScalar(opening == nil or opening.playerGaugeVisible == true),
     keyScalar(opening ~= nil and opening.enemyGaugeVisible == true),
     keyScalar(view.battleKind),
-    gaugeFamilySignature(type(families) == "table" and families.player or nil),
-    gaugeFamilySignature(type(families) == "table" and families.enemy or nil),
+    tostring(type(families) == "table" and families.player or nil),
+    tostring(type(families) == "table" and families.enemy or nil),
     table.concat(ownBalls, ","),
     table.concat(foeBalls, ","),
     tostring(arts.playerArt),
@@ -2297,113 +1974,6 @@ local function stripeContentKey(stripe)
   })
 end
 
--- Describes the menu slide regions behind wrapped sub-engine planes:
--- the outside clips with the per-plane scroll offsets.
----@param menuWindows table<string, unknown>? native slide regions
----@return string slide window descriptors, empty while static
-local function slideWindowSignature(menuWindows)
-  if type(menuWindows) ~= "table" then
-    return ""
-  end
-  local parts = {}
-  for _, name in ipairs({ "outsideTop", "outsideBottom" }) do
-    local region = menuWindows[name] --[[@as table<string, unknown>?]]
-    if type(region) == "table" then
-      parts[#parts + 1] = keyScalar(region.x)
-        .. ","
-        .. keyScalar(region.y)
-        .. ","
-        .. keyScalar(region.width)
-        .. ","
-        .. keyScalar(region.height)
-        .. ";"
-    else
-      parts[#parts + 1] = ";"
-    end
-  end
-  local scroll = menuWindows.scroll --[[@as table<string, unknown>?]]
-  local planes = {}
-  if type(scroll) == "table" then
-    for plane in pairs(scroll) do
-      planes[#planes + 1] = plane
-    end
-    table.sort(planes)
-    for _, plane in ipairs(planes) do
-      local offset = scroll[plane] --[[@as table<string, unknown>?]]
-      parts[#parts + 1] = keyScalar(plane)
-        .. ":"
-        .. keyScalar(type(offset) == "table" and offset.x or nil)
-        .. ","
-        .. keyScalar(type(offset) == "table" and offset.topY or nil)
-        .. ","
-        .. keyScalar(type(offset) == "table" and offset.bottomY or nil)
-        .. ";"
-    end
-  end
-  return table.concat(parts)
-end
-
--- Names one interaction menu plane behind the sub engine: the layout
--- and mode, the armed selection, the layer screens with their button
--- states, and the slide offsets when the role scrolls.
----@param layout string active menu layout
----@param view table<string, unknown> semantic snapshot behind the content
----@param role string sub-engine role behind the plane
----@param entries table<integer, table<string, unknown>> grouped layer entries behind the role
----@param slide string slide descriptors, empty while the role stays static
----@return string opaque menu plane key
-local function menuPlaneContentKey(layout, view, role, entries, slide)
-  local parts = { "menu", layout, keyScalar(view.mode), role, slide }
-  local armed = view.armed --[[@as table<string, unknown>?]]
-  parts[#parts + 1] = keyScalar(type(armed) == "table" and armed.scope or nil)
-  parts[#parts + 1] = keyScalar(type(armed) == "table" and armed.id or nil)
-  parts[#parts + 1] = keyScalar(view.touchFeedback)
-  parts[#parts + 1] = keyScalar(view.menuPulse)
-  local moves = {}
-  if type(view.moves) == "table" then
-    for _, move in
-      ipairs(view.moves --[[@as table[] ]])
-    do
-      if type(move) == "table" then
-        moves[#moves + 1] = keyScalar(move.slot) .. ":" .. keyScalar(move.name) .. ":" .. keyScalar(move.moveType)
-      end
-    end
-  end
-  parts[#parts + 1] = table.concat(moves, ";")
-  for _, entry in ipairs(entries) do
-    local layer = entry.layer --[[@as table<string, unknown>?]]
-    parts[#parts + 1] = keyScalar(entry.index)
-      .. ","
-      .. keyScalar(type(layer) == "table" and layer.plane or nil)
-      .. ","
-      .. keyScalar(type(layer) == "table" and layer.priority or nil)
-      .. ","
-      .. keyScalar(type(layer) == "table" and layer.pulse or nil)
-    local buttons = type(layer) == "table" and layer.moveButtons or nil
-    if type(buttons) == "table" then
-      for slotIndex, button in
-        ipairs(buttons --[[@as table[] ]])
-      do
-        parts[#parts + 1] = ":"
-          .. keyScalar(slotIndex)
-          .. ","
-          .. keyScalar(type(button) == "table" and button.x or nil)
-          .. ","
-          .. keyScalar(type(button) == "table" and button.y or nil)
-      end
-    end
-    local feedback = type(layer) == "table" and layer.feedback or nil
-    if type(feedback) == "table" and type(armed) == "table" and type(armed.id) == "string" then
-      local control = feedback[armed.id] --[[@as table<string, unknown>?]]
-      local pressed = type(control) == "table" and control.pressed or nil
-      if type(pressed) == "table" then
-        parts[#parts + 1] = ":" .. keyScalar(armed.id) .. "," .. keyScalar(pressed.x) .. "," .. keyScalar(pressed.y)
-      end
-    end
-    parts[#parts + 1] = ";"
-  end
-  return paintKey(parts)
-end
 -- Presents one main-engine frame through the screen compositor.
 ---@param resources table<string, unknown> borrowed application collaborators
 ---@param view table<string, unknown> internal semantic snapshot under drawing
@@ -3228,17 +2798,71 @@ end
 
 -- Single-battle health boxes in draw order: the foe box first, then the
 -- player box with its numerals and experience row.
+-- Dynamic HUD/menu/overlay content stays volatile by project scope decision:
+-- the interaction overlay consumes live icon frames, PP/maxPP, target
+-- candidates/groups, two-option wording, control art, palettes and feedback
+-- offsets that a parallel key cannot prove equal. The battlefield, window,
+-- gauge, stripe and silhouette planes keep their narrow proven keys; the
+-- HUD boxes, menu planes and interaction overlay repaint every frame
+-- instead of risking stale pixels. See F01/F03.
+
+-- Names the narration/level-up window plane: message text, scroll, frame
+-- selection and palette plus level-up rows. Uses the same palette
+-- resolution as the painter so replacement invalidates with the pixels.
+-- Message and row text ride length-prefixed (not delimiter-joined) so a
+-- message containing the key separator can never collide with another key.
+---@param resources table<string, unknown> borrowed collaborators
+---@param view table<string, unknown> internal semantic snapshot
+---@return string opaque window content key
+local function detailWindowContentKey(resources, view)
+  local message = view.message --[[@as string?]]
+  if type(message) ~= "string" then
+    message = ""
+  end
+  local scrollY = numberOr(view.messageScrollY, 0)
+  local frameKey = resources.frameKey
+  local palette = sourcePalette(view, "narration", 0, 1, 2, 15)
+  local foreground = palette.foreground --[[@as table<string, number>]]
+  local shadow = palette.shadow --[[@as table<string, number>]]
+  local background = palette.background --[[@as table<string, number>]]
+  local statsParts = { "no-stats" }
+  local stats = view.levelUpStats --[[@as table<string, unknown>?]]
+  if type(stats) == "table" and type(stats.rows) == "table" then
+    statsParts = {}
+    for _, row in
+      ipairs(stats.rows --[[@as table[] ]])
+    do
+      if type(row) == "table" then
+        local labelText = type(row.label) == "string" and row.label or keyScalar(row.label)
+        local valueText = type(row.value) == "string" and row.value or keyScalar(row.value)
+        statsParts[#statsParts + 1] = #labelText .. ":" .. labelText .. "=" .. #valueText .. ":" .. valueText .. ";"
+      end
+    end
+  end
+  return paintKey({
+    "window",
+    #message .. ":" .. message,
+    keyScalar(scrollY),
+    tostring(frameKey),
+    keyScalar(foreground.r) .. "," .. keyScalar(foreground.g) .. "," .. keyScalar(foreground.b),
+    keyScalar(shadow.r) .. "," .. keyScalar(shadow.g) .. "," .. keyScalar(shadow.b),
+    keyScalar(background.r) .. "," .. keyScalar(background.g) .. "," .. keyScalar(background.b),
+    table.concat(statsParts),
+  })
+end
+
+-- (HUD/menu/overlay serializers removed: see the scope note above. The
+-- previous hudBoxSignature/detailHudContentKey/menuPlaneContentKey and
+-- interactionOverlayContentKey duplicated painter dependencies, re-resolved
+-- assets per frame, and still omitted live icon/PP/target/palette inputs.)
+
+-- Singles HUD roster: foe then player. The painter owns the order; the
+-- volatile HUD fragment repaints it every frame without a parallel key.
 local SINGLE_HUDS = {
   { sideType = 1, art = "hud:enemy", section = "enemy", playerBox = false },
   { sideType = 0, art = "hud:player", section = "player", playerBox = true },
 }
 
----@param graphics table<string, unknown> injected host graphics
----@param text table<string, unknown> borrowed text services
----@param assets table<string, unknown> injected asset holder
----@param view table<string, unknown> internal semantic snapshot
----@param players table<integer, table<string, unknown>> live player-side battler facts in slot order
----@param enemies table<integer, table<string, unknown>> live enemy-side battler facts in slot order
 local function drawSinglesDetail(graphics, text, assets, view, players, enemies)
   local sections = view.hudSections --[[@as table<string, table<string, unknown>>]]
   local battlers = { [0] = players[1], [1] = enemies[1] }
@@ -3565,31 +3189,6 @@ local function drawThrownBall(graphics, assets, view)
   end
 end
 
--- Draws the shared source main-screen 2D intro pass in native 256x192
--- coordinates: the selected background, the terrain base slides and the
--- trainer pictures. Detail and compact both evaluate this same source state;
--- callers clip it to their own viewport without moving emitter origins.
----@param resources table<string, unknown> borrowed application collaborators
----@param view table<string, unknown> internal semantic snapshot
-local function drawSourceMainScene(resources, view)
-  local graphics = assert(resources.graphics, "the battle render borrows its host graphics")
-  local assets = assert(resources.assets, "the battle render borrows its asset holder")
-  -- The background layer honors the viewport scroll on its own decoded
-  -- layer; portraits and health boxes stay layer-independent. The
-  -- nickname specimen scene draws the restored BG3 behind its single
-  -- centered portrait (terrain, trainers, and HUD retire separately).
-  local scene = sceneLayer(resources, assets, view)
-  if scene ~= nil then
-    local scrollX, scrollY = 0, 0
-    if scene ~= view.introScene then
-      scrollX, scrollY = bgScrollOf(view)
-    end
-    drawSceneLayer(graphics, scene, scrollX, scrollY)
-  end
-  drawTerrainSlides(graphics, view)
-  drawTrainerPictures(graphics, assets, view)
-end
-
 -- Draws one panel stripe layer on the transition plane with wrapping:
 -- the scrolled tilemap tiles across the pane so the object window can
 -- reveal it through the silhouette while the battlefield stays put.
@@ -3634,8 +3233,28 @@ local function drawStripes(graphics, assets, stripe)
   end
 end
 
+-- Shared battlefield selection: the scene branch already proves terrain
+-- visibility (kind == "intro"), so callers never maintain a parallel
+-- terrain predicate. Returns kind, resolved scene, effective scroll and
+-- retention key sharing the painter's inputs.
 ---@param resources table<string, unknown> borrowed application collaborators
+---@param assets table<string, unknown> borrowed asset holder
 ---@param view table<string, unknown> internal semantic snapshot
+---@return string kind
+---@return table<string, unknown>|nil scene
+---@return number scrollX
+---@return number scrollY
+---@return string? contentKey
+local function preparedBattlefield(resources, assets, view)
+  local kind = battlefieldSceneKind(view)
+  local scene = sceneLayer(resources, assets, view)
+  local scrollX, scrollY = 0, 0
+  if scene ~= view.introScene then
+    scrollX, scrollY = bgScrollOf(view)
+  end
+  return kind, scene, scrollX, scrollY, battlefieldContentKey(view, kind, scene, scrollX, scrollY)
+end
+
 local function drawDetail(resources, view)
   local graphics = assert(resources.graphics, "the battle render borrows its host graphics")
   local text = assert(resources.text, "the battle render borrows its text services")
@@ -3649,31 +3268,47 @@ local function drawDetail(resources, view)
   graphics.setColor(1, 1, 1, 1)
   -- Detail composes one main-engine typed frame: the scene plane,
   -- thrown ball and HUD/narration enter their semantic roles while
-  -- pictures and particles ride the shared 3D target once. Retained
-  -- stages reuse the frame keys below while unknown content repaints.
+  -- pictures and particles ride the shared 3D target once. The
+  -- stationary battlefield resolves its admitted background art and
+  -- effective scroll once, sharing that same resolved input between
+  -- the painter and the retention key so pending-to-ready art and
+  -- palette replacement invalidate together with the pixels. Trainer
+  -- and terrain slides stay volatile. Genuinely absent ball and window
+  -- content omits its fragment/plane instead of submitting an
+  -- always-running empty closure, so retained stages are not forced
+  -- volatile by empty painters.
   local players, enemies = BattleViewRoster.liveSides(view)
   local singles = not doublesFormat(view, players, enemies)
-  local battlefieldKey = battlefieldContentKey(view, resources)
-  local windowKey = narrationContentKey(view, resources)
-  local ballKey = ballContentKey(view)
-  local hudKey = hudFragmentKey(view, players, enemies, doublesHud)
+  local _, battlefieldScene, battlefieldScrollX, battlefieldScrollY, battlefieldKey =
+    preparedBattlefield(resources, assets, view)
   local function drawDetailBattlefield()
-    drawSourceMainScene(resources, view)
+    if battlefieldScene ~= nil then
+      drawSceneLayer(graphics, battlefieldScene, battlefieldScrollX, battlefieldScrollY)
+    end
+    drawTerrainSlides(graphics, view)
+    drawTrainerPictures(graphics, assets, view)
   end
   local function drawDetailWindow()
     drawNarration(resources, view)
     drawLevelUpStats(resources, view)
   end
-  local planes = {
-    battlefield = {
+  local planes = {}
+  if battlefieldKey ~= nil then
+    planes.battlefield = {
       draw = drawDetailBattlefield,
       contentKey = battlefieldKey,
-    },
-    window = {
+    }
+  else
+    planes.battlefield = {
+      draw = drawDetailBattlefield,
+    }
+  end
+  if detailWindowPresent(view) then
+    planes.window = {
       draw = drawDetailWindow,
-      contentKey = windowKey,
-    },
-  }
+      contentKey = detailWindowContentKey(resources, view),
+    }
+  end
   local stripe = view.sceneAnimation ~= nil and view.sceneAnimation.stripe or nil
   if type(stripe) == "table" and stripe.raster ~= nil then
     local stripeSnapshot = stripe
@@ -3707,7 +3342,8 @@ local function drawDetail(resources, view)
   end
   -- The thrown ball rides its own OBJ fragment so the capture fade can
   -- run it as translucent with the published EVA/EVB pair while HUD
-  -- fragments stay normal.
+  -- fragments stay normal. An absent ball omits its fragment entirely
+  -- instead of holding the whole OBJ stage volatile with empty pixels.
   local ballThrow = type(view.openingPresentation) == "table" and view.openingPresentation.ballThrow or nil
   local ballMode = type(ballThrow) == "table" and type(ballThrow.oamMode) == "string" and ballThrow.oamMode or "normal"
   if ballMode ~= "normal" and ballMode ~= "translucent" and ballMode ~= "semitransparent" then
@@ -3715,21 +3351,24 @@ local function drawDetail(resources, view)
   end
   -- While the level-up stat window is open, the source drops every HP
   -- box to OAM priority 1 so the window plane covers them.
-  local objects = {
-    {
+  local objects = {}
+  if detailBallPresent(view) then
+    objects[#objects + 1] = {
       objPriority = 0,
       submissionOrder = 1,
       oamMode = ballMode,
       draw = drawDetailBall,
-      contentKey = ballKey,
-    },
-    {
-      objPriority = view.levelUpStats ~= nil and 1 or 0,
-      submissionOrder = 2,
-      oamMode = "normal",
-      draw = drawDetailObjects,
-      contentKey = hudKey,
-    },
+    }
+  end
+  -- The detail HUD stays volatile: its painter consumes live HP/EXP/mode
+  -- patches, text spans, palettes, strip art and doubles ordering that a
+  -- parallel key cannot prove equal. The battlefield, window and gauge
+  -- fragments keep their narrow proven keys.
+  objects[#objects + 1] = {
+    objPriority = view.levelUpStats ~= nil and 1 or 0,
+    submissionOrder = 2,
+    oamMode = "normal",
+    draw = drawDetailObjects,
   }
   restoreColor(graphics, r, g, b, a)
   presentMainFrame(resources, view, NATIVE_LAYOUT, planes, objects)
@@ -5495,19 +5134,18 @@ local function drawInteraction(resources, view, content, placement)
   local planeDraws = {}
   for role, entries in pairs(grouped) do
     local roleEntries = entries
-    -- Slide-wrapped roles carry their offsets in the key; static roles
-    -- never pass an adjusted key through.
-    local slide = ""
-    if menuWindows ~= nil and (role == "menu" or role == "window") then
-      slide = slideWindowSignature(menuWindows)
-    end
-    local planeKey = menuPlaneContentKey(layout, menuView, role, roleEntries, slide)
     local function drawInteractionPlane(planeGraphics)
       for _, entry in ipairs(roleEntries) do
         BattleMenuPresenter.drawPlane(planeGraphics, assets, layout, menuView, entry)
       end
     end
-    planeDraws[role] = { draw = drawInteractionPlane, contentKey = planeKey }
+    -- Menu planes stay volatile: the painter resolves screen art, pulse
+    -- masks, move-button variants and feedback art per entry, and a
+    -- parallel key cannot prove that resolution equal. The overlay below
+    -- stays volatile for the same reason (live icons, PP, targets).
+    planeDraws[role] = {
+      draw = drawInteractionPlane,
+    }
   end
   local objects = {}
   if inputMode then
@@ -5547,7 +5185,18 @@ local function drawInteraction(resources, view, content, placement)
         overlay = drawRevealOverlay
       end
     end
-    objects[#objects + 1] = { objPriority = 0, submissionOrder = 1, oamMode = "normal", draw = overlay }
+    -- The interaction overlay stays volatile (no content key): it paints
+    -- live command/target icons (animated frames, pending-to-ready art),
+    -- current/max PP, target candidates/groups, two-option wording,
+    -- control art, palettes and feedback offsets. Retaining it behind an
+    -- incomplete key froze or hid icons; repainting every frame is the
+    -- correct scope until a single prepared painter input proves equality.
+    objects[#objects + 1] = {
+      objPriority = 0,
+      submissionOrder = 1,
+      oamMode = "normal",
+      draw = overlay,
+    }
   end
   -- The gauges share one art resolution between their key and
   -- their painter, so retained stages never outlive their strips.
@@ -5599,15 +5248,28 @@ local function drawCompactScene(resources, view, content, compactUI)
     }
   end
   local ui = compactUI or {}
+  local compactGraphics = assert(resources.graphics, "the compact scene borrows its host graphics")
+  local compactAssets = assert(resources.assets, "the compact scene borrows its asset holder")
+  local _, compactScene, compactScrollX, compactScrollY, compactKey =
+    preparedBattlefield(resources, compactAssets, view)
   local function drawCompactBattlefield()
-    drawSourceMainScene(resources, view)
+    if compactScene ~= nil then
+      drawSceneLayer(compactGraphics, compactScene, compactScrollX, compactScrollY)
+    end
+    drawTerrainSlides(compactGraphics, view)
+    drawTrainerPictures(compactGraphics, compactAssets, view)
   end
-  local planes = {
-    battlefield = {
+  local planes = {}
+  if compactKey ~= nil then
+    planes.battlefield = {
       draw = drawCompactBattlefield,
-      contentKey = battlefieldContentKey(view, resources),
-    },
-  }
+      contentKey = compactKey,
+    }
+  else
+    planes.battlefield = {
+      draw = drawCompactBattlefield,
+    }
+  end
   if type(ui.window) == "function" then
     local windowDraw = ui.window --[[@as fun()]]
     -- External compact window callbacks stay volatile: the renderer
@@ -5621,13 +5283,13 @@ local function drawCompactScene(resources, view, content, compactUI)
   -- the native sprite coordinates land on the fitted battlers.
   local objects = {}
   local opening = type(view.openingPresentation) == "table" and view.openingPresentation or nil
-  if type(opening) == "table" and (type(opening.ballThrow) == "table" or opening.recallBalls ~= nil) then
+  if detailBallPresent(view) then
     local graphics = assert(resources.graphics, "the compact scene borrows its host graphics")
     local assets = assert(resources.assets, "the compact scene borrows its asset holder")
     local function drawCompactBall()
       drawThrownBall(graphics, assets, view)
     end
-    local ballThrow = opening.ballThrow --[[@as table<string, unknown>?]]
+    local ballThrow = type(opening) == "table" and opening.ballThrow or nil --[[@as table<string, unknown>?]]
     local ballMode = type(ballThrow) == "table" and type(ballThrow.oamMode) == "string" and ballThrow.oamMode
       or "normal"
     if ballMode ~= "normal" and ballMode ~= "translucent" and ballMode ~= "semitransparent" then
@@ -5638,7 +5300,6 @@ local function drawCompactScene(resources, view, content, compactUI)
       submissionOrder = 1,
       oamMode = ballMode,
       draw = drawCompactBall,
-      contentKey = ballContentKey(view),
     }
   end
   -- Compact HUD rides at its planned target coordinates after the
@@ -5729,12 +5390,6 @@ function BattleRenderer.drawTwoOptionPane(resources, view, overlay)
   local draws = {}
   for role, roleLayers in pairs(planeDraws) do
     local entries = roleLayers
-    -- External label overlays keep the menu role volatile; resolved
-    -- layer screens carry keys naming their selected content.
-    local roleKey = nil
-    if not (role == "menu" and overlay ~= nil) then
-      roleKey = menuPlaneContentKey("two-option", subView, role, entries, "")
-    end
     local function drawTwoOptionRole(graphics)
       for _, entry in ipairs(entries) do
         BattleMenuPresenter.drawPlane(
@@ -5749,11 +5404,9 @@ function BattleRenderer.drawTwoOptionPane(resources, view, overlay)
         overlay(pressed)
       end
     end
-    if roleKey ~= nil then
-      draws[role] = { draw = drawTwoOptionRole, contentKey = roleKey }
-    else
-      draws[role] = { draw = drawTwoOptionRole }
-    end
+    -- Two-option roles resolve art through the asset holder; keep
+    -- volatile (external label overlays already were).
+    draws[role] = { draw = drawTwoOptionRole }
   end
   presentSubFrame(resources, subView, draws, { priority = subPriorities(layers) })
   return pressed

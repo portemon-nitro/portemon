@@ -858,6 +858,28 @@ function T.retained_build_omits_offscreen_groups_but_keeps_unknown_and_straddlin
   )
 end
 
+function T.derived_partition_keeps_straddled_items_without_supplied_groups()
+  -- F03: the indoor derived partition must reject straddles even when the
+  -- rigid bind-space box lies entirely off-frustum: the shader bends leading
+  -- vertices outside that envelope, so straddled items stay in unbounded
+  -- runs. No owner-supplied groups here, so rebuildDerivedPartition runs.
+  local view = Matrix4.lookAt({ 0, 0, 5 }, { 0, 0, 0 }, { 0, 1, 0 })
+  local projection = Matrix4.perspective(math.rad(60), 1, 0.1, 100)
+  local rigid = item("rigid-far", "opaque", { 0, 0, 0 }, Matrix4.translate(50, 0, 0), {
+    sortBounds = bounds(-1, 1, -1, 1, -1, 1),
+  })
+  local bent = item("bent-far", "opaque", { 0, 0, 0 }, Matrix4.translate(50, 0, 0), {
+    sortBounds = bounds(-1, 1, -1, 1, -1, 1),
+  })
+  bent.straddle = { count = 1 }
+  local parts = { { rigid, bent } }
+  local lane = { identity = {}, renderRevision = 1, membershipRevision = 1 }
+  local retained = { lanes = { lane } }
+  local storage = scratch()
+  local queue = RenderQueue.buildInto(parts, view, projection, projection, storage, retained)
+  Assert.deepEqual(ids(queue, "opaque"), { "bent-far" }, "a straddled off-frustum box stays visible")
+end
+
 function T.retained_build_holds_passes_until_the_membership_revision_advances()
   local storage = scratch()
   local wall = item("wall", "opaque", { 0, 0, 0 })
@@ -885,6 +907,61 @@ function T.retained_build_holds_passes_until_the_membership_revision_advances()
   local moved = RenderQueue.buildInto(parts, Matrix4.identity(), IDENTITY, IDENTITY, storage, retained)
   Assert.deepEqual(ids(moved, "opaque"), {})
   Assert.deepEqual(ids(moved, "cutout"), { "wall" }, "the declared membership change rebuilds the passes")
+end
+
+function T.content_only_revision_retains_partition_but_rerasters()
+  local staticItem = item("static", "opaque", { 0, 0, 0 }, Matrix4.identity(), {
+    sortBounds = bounds(-1, 1, -1, 1, -1, 1),
+  })
+  local mutableItem = item("mutable", "opaque", { 0, 0, 0 }, Matrix4.identity(), {
+    sortBounds = bounds(-1, 1, -1, 1, -1, 1),
+  })
+  local staticGroup = {
+    items = { staticItem },
+    bounds = { minX = -1, maxX = 1, minY = -1, maxY = 1, minZ = -1, maxZ = 1 },
+    renderRevision = 1,
+    membershipRevision = 1,
+  }
+  local mutableGroup = {
+    items = { mutableItem },
+    bounds = { minX = -1, maxX = 1, minY = -1, maxY = 1, minZ = -1, maxZ = 1 },
+    renderRevision = 1,
+    membershipRevision = 1,
+  }
+  local parts = { { staticItem, mutableItem } }
+  local laneMeta = {
+    identity = {},
+    renderRevision = 1,
+    membershipRevision = 1,
+    groups = { staticGroup, mutableGroup },
+  }
+  local retained = { lanes = { laneMeta } }
+  local storage = scratch()
+  local view = Matrix4.identity()
+  local first = RenderQueue.buildInto(parts, view, IDENTITY, IDENTITY, storage, retained)
+  Assert.deepEqual(ids(first, "opaque"), { "static", "mutable" })
+  local fresh, stable = RenderQueue.retainedStatus(storage)
+  Assert.isFalse(fresh, "the first build constructs the passes")
+  -- Steady hit: no revision change reuses everything.
+  local second = RenderQueue.buildInto(parts, view, IDENTITY, IDENTITY, storage, retained)
+  fresh, stable = RenderQueue.retainedStatus(storage)
+  Assert.isTrue(fresh, "an unchanged partition is reused")
+  -- Content-only change: bump only the mutable group's content revision.
+  mutableGroup.renderRevision = 2
+  laneMeta.renderRevision = 2
+  local third = RenderQueue.buildInto(parts, view, IDENTITY, IDENTITY, storage, retained)
+  fresh, stable = RenderQueue.retainedStatus(storage)
+  Assert.isFalse(fresh, "a content-only change still rerasters")
+  Assert.deepEqual(ids(third, "opaque"), { "static", "mutable" }, "classification is retained")
+  -- Membership/class change rebuilds: swap order and change class.
+  mutableItem.alphaClass = "translucent"
+  mutableGroup.membershipRevision = 2
+  laneMeta.membershipRevision = 2
+  laneMeta.renderRevision = 3
+  mutableGroup.renderRevision = 3
+  local fourth = RenderQueue.buildInto(parts, view, IDENTITY, IDENTITY, storage, retained)
+  Assert.deepEqual(ids(fourth, "opaque"), { "static" })
+  Assert.deepEqual(ids(fourth, "blended"), { "mutable" }, "a class change rebuilds the passes")
 end
 
 function T.retained_build_recomputes_visibility_when_the_camera_moves()
@@ -926,6 +1003,128 @@ function T.retained_build_recomputes_visibility_when_the_camera_moves()
     { "far-wall" },
     "a moved camera re-evaluates group visibility without a revision change"
   )
+end
+
+function T.content_change_plus_camera_move_reprojects_every_borrowed_group()
+  -- A content revision on one borrowed group must not suppress the
+  -- camera invalidation for unrelated groups: the two inputs are a
+  -- union, not alternatives.
+  local nearWall = item("near-wall", "opaque", { 0, 0, 0 }, Matrix4.identity(), {
+    sortBounds = bounds(-1, 1, -1, 1, -1, 1),
+  })
+  local farWall = item("far-wall", "opaque", { 0, 0, 0 }, Matrix4.translate(50, 0, 0), {
+    sortBounds = bounds(-1, 1, -1, 1, -1, 1),
+  })
+  local nearGroup = {
+    items = { nearWall },
+    bounds = { minX = -1, maxX = 1, minY = -1, maxY = 1, minZ = -1, maxZ = 1 },
+    renderRevision = 1,
+    membershipRevision = 1,
+  }
+  local farGroup = {
+    items = { farWall },
+    bounds = { minX = 49, maxX = 51, minY = -1, maxY = 1, minZ = -1, maxZ = 1 },
+    renderRevision = 1,
+    membershipRevision = 1,
+  }
+  local parts = { { nearWall, farWall } }
+  local laneMeta = { identity = {}, renderRevision = 1, membershipRevision = 1, groups = { nearGroup, farGroup } }
+  local retained = { lanes = { laneMeta } }
+  local storage = scratch()
+  local firstView = Matrix4.lookAt({ 0, 0, 5 }, { 0, 0, 0 }, { 0, 1, 0 })
+  local projection = Matrix4.perspective(math.rad(60), 1, 0.1, 100)
+  local first = RenderQueue.buildInto(parts, firstView, projection, projection, storage, retained)
+  Assert.deepEqual(ids(first, "opaque"), { "near-wall" })
+  -- Move the camera to the far wall in the same frame that the near
+  -- group's content revision advances. The static far group must enter
+  -- even though only the near group changed content.
+  nearGroup.renderRevision = 2
+  laneMeta.renderRevision = 2
+  local secondView = Matrix4.lookAt({ 50, 0, 5 }, { 50, 0, 0 }, { 0, 1, 0 })
+  local second = RenderQueue.buildInto(parts, secondView, projection, projection, storage, retained)
+  Assert.deepEqual(ids(second, "opaque"), { "far-wall" }, "camera invalidation applies alongside content changes")
+  local third = RenderQueue.buildInto(parts, secondView, projection, projection, storage, retained)
+  Assert.deepEqual(
+    ids(third, "opaque"),
+    { "far-wall" },
+    "a second identical frame keeps the reprojected visibility"
+  )
+end
+
+function T.derived_content_change_rebuilds_bounds_and_boundability()
+  -- Derived lanes carry no per-group revisions: any content change
+  -- rebuilds the partition so moved geometry and boundability flips
+  -- never reuse stale boxes.
+  local projection = Matrix4.perspective(math.rad(60), 1, 0.1, 100)
+  local view = Matrix4.lookAt({ 0, 0, 5 }, { 0, 0, 0 }, { 0, 1, 0 })
+  local drifter = item("drifter", "opaque", { 0, 0, 0 }, Matrix4.translate(50, 0, 0), {
+    sortBounds = bounds(-1, 1, -1, 1, -1, 1),
+  })
+  local parts = { { drifter } }
+  local laneMeta = { identity = {}, renderRevision = 1, membershipRevision = 1 }
+  local retained = { lanes = { laneMeta } }
+  local storage = scratch()
+  local first = RenderQueue.buildInto(parts, view, projection, projection, storage, retained)
+  Assert.deepEqual(ids(first, "opaque"), {}, "the drifter starts outside the frustum")
+  -- Move the same item (same identity/class) into view with a content
+  -- revision bump. The old far box must not keep it culled.
+  drifter.transform = Matrix4.identity()
+  laneMeta.renderRevision = 2
+  local second = RenderQueue.buildInto(parts, view, projection, projection, storage, retained)
+  Assert.deepEqual(ids(second, "opaque"), { "drifter" }, "moved geometry re-enters after a content change")
+  local third = RenderQueue.buildInto(parts, view, projection, projection, storage, retained)
+  Assert.deepEqual(ids(third, "opaque"), { "drifter" }, "a second identical frame keeps the rebuilt visibility")
+  -- Flip the now-visible item to an unboundable straddle outside the
+  -- frustum: unbounded runs stay visible even where the old rigid box
+  -- would cull.
+  drifter.transform = Matrix4.translate(50, 0, 0)
+  drifter.straddle = {}
+  laneMeta.renderRevision = 3
+  local fourth = RenderQueue.buildInto(parts, view, projection, projection, storage, retained)
+  Assert.deepEqual(
+    ids(fourth, "opaque"),
+    { "drifter" },
+    "an unboundable mode flip stays visible despite the stale rigid box"
+  )
+  local fifth = RenderQueue.buildInto(parts, view, projection, projection, storage, retained)
+  Assert.deepEqual(ids(fifth, "opaque"), { "drifter" }, "a second identical frame keeps the unboundable group")
+end
+
+function T.borrowed_bounds_replacement_is_adopted_on_content_change()
+  -- The owner may replace a group's bounds table (finite to nil) while
+  -- keeping group identity and membership: the content path must adopt
+  -- the new reference instead of culling through the obsolete box.
+  local wall = item("wall", "opaque", { 0, 0, 0 }, Matrix4.translate(50, 0, 0), {
+    sortBounds = bounds(-1, 1, -1, 1, -1, 1),
+  })
+  local group = {
+    items = { wall },
+    bounds = { minX = 49, maxX = 51, minY = -1, maxY = 1, minZ = -1, maxZ = 1 },
+    renderRevision = 1,
+    membershipRevision = 1,
+  }
+  local parts = { { wall } }
+  local laneMeta = { identity = {}, renderRevision = 1, membershipRevision = 1, groups = { group } }
+  local retained = { lanes = { laneMeta } }
+  local storage = scratch()
+  local view = Matrix4.lookAt({ 50, 0, 5 }, { 50, 0, 0 }, { 0, 1, 0 })
+  local projection = Matrix4.perspective(math.rad(60), 1, 0.1, 100)
+  local first = RenderQueue.buildInto(parts, view, projection, projection, storage, retained)
+  Assert.deepEqual(ids(first, "opaque"), { "wall" })
+  -- The owner declares the group unbounded (nil bounds) with a content
+  -- revision bump and no membership change.
+  group.bounds = nil
+  group.renderRevision = 2
+  laneMeta.renderRevision = 2
+  local movedView = Matrix4.lookAt({ 0, 0, 5 }, { 0, 0, 0 }, { 0, 1, 0 })
+  local second = RenderQueue.buildInto(parts, movedView, projection, projection, storage, retained)
+  Assert.deepEqual(
+    ids(second, "opaque"),
+    { "wall" },
+    "an adopted nil bounds keeps the group visible after the camera moves away"
+  )
+  local third = RenderQueue.buildInto(parts, movedView, projection, projection, storage, retained)
+  Assert.deepEqual(ids(third, "opaque"), { "wall" }, "a second identical frame keeps the adopted bounds")
 end
 
 function T.manual_scratch_with_a_retention_descriptor_keeps_native_behavior()

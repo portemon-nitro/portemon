@@ -248,6 +248,59 @@ function T.stable_primitives_skip_identical_staging(scope)
     Assert.equal(staged, 1, "the first world stages through the shared target")
     pass:render(graphics, frame)
     Assert.equal(staged, 1, "identical rows never restage the shared target")
+    -- Rebuilt equal inputs with fresh table identities must also hit: the
+    -- cache compares consumed values, never allocation identities. Sampler
+    -- identity is not a rasterization input and is ignored.
+    local rebuilt = compositionFrame({
+      primitives = {
+        {
+          kind = "picture",
+          vertices = {
+            { clipX = -1024, clipY = 1024, clipZ = 0, clipW = 4096, u = 0, v = 0 },
+            { clipX = 1024, clipY = 1024, clipZ = 0, clipW = 4096, u = 1, v = 0 },
+            { clipX = 1024, clipY = -1024, clipZ = 0, clipW = 4096, u = 1, v = 1 },
+            { clipX = -1024, clipY = -1024, clipZ = 0, clipW = 4096, u = 0, v = 1 },
+          },
+          color5 = { r = 31, g = 0, b = 0 },
+          alpha5 = 31,
+          polygonId = 5,
+          image = redImage,
+          sampler = { minFilter = "nearest", magFilter = "nearest", wrapX = "clamp", wrapY = "clamp" },
+          flags = { cullMode = "none", fogEnabled = false },
+        },
+      },
+      planes = { battlefield = { color = { 0, 0, 1 } } },
+    })
+    pass:render(graphics, rebuilt)
+    Assert.equal(staged, 1, "rebuilt equal pictures reuse the world staging")
+    -- Separately allocated equal alpha facts also hit by value.
+    local function alphaQuad(usage)
+      return {
+        kind = "picture",
+        vertices = {
+          { clipX = -1024, clipY = 1024, clipZ = 0, clipW = 4096, u = 0, v = 0 },
+          { clipX = 1024, clipY = 1024, clipZ = 0, clipW = 4096, u = 1, v = 0 },
+          { clipX = 1024, clipY = -1024, clipZ = 0, clipW = 4096, u = 1, v = 1 },
+          { clipX = -1024, clipY = -1024, clipZ = 0, clipW = 4096, u = 0, v = 1 },
+        },
+        color5 = { r = 31, g = 0, b = 0 },
+        alpha5 = 31,
+        polygonId = 5,
+        image = redImage,
+        alphaUsage = usage,
+        flags = { cullMode = "none", fogEnabled = false },
+      }
+    end
+    pass:render(graphics, compositionFrame({
+      primitives = { alphaQuad({ hasZero = true, hasOpaque = true }) },
+      planes = { battlefield = { color = { 0, 0, 1 } } },
+    }))
+    local beforeAlpha = staged
+    pass:render(graphics, compositionFrame({
+      primitives = { alphaQuad({ hasZero = true, hasOpaque = true }) },
+      planes = { battlefield = { color = { 0, 0, 1 } } },
+    }))
+    Assert.equal(staged, beforeAlpha, "equal alpha facts reuse the world staging by value")
   end)
   GxRenderer.draw = originalDraw
   if not ok then
@@ -477,6 +530,45 @@ function T.retained_stages_invalidate_on_failure_and_release_cleanly(scope)
   checkSolid(red, green, blue, alpha, 0, 1, 0, "a rebuilt pass renders after release")
 end
 
+-- F06: a keyed plane that fails while replaced by a volatile painter must
+-- not keep its old valid claim behind corrupted pixels. After catching the
+-- volatile failure, rendering the original key (with a changed resolve)
+-- repaints from the keyed painter and matches a fresh renderer.
+function T.keyed_to_volatile_failure_invalidates_before_retry(scope)
+  local graphics = love.graphics
+  local pass = scope:own(BattlePicturePass.new(graphics))
+  local paints = 0
+  local function keyed(lg)
+    paints = paints + 1
+    lg.setColor(1, 0, 0, 1)
+    lg.rectangle("fill", 0, 0, WIDTH, HEIGHT)
+  end
+  local function frame(entry)
+    return compositionFrame({ primitives = {}, planes = { battlefield = entry } })
+  end
+  pass:render(graphics, frame({ draw = keyed, contentKey = "bg-key" }))
+  Assert.equal(paints, 1, "the keyed plane paints once")
+  pass:render(graphics, frame({ draw = keyed, contentKey = "bg-key" }))
+  Assert.equal(paints, 1, "the stable keyed plane reuses")
+  local volatileThrows = false
+  local function volatile(lg)
+    lg.setColor(0, 1, 0, 1)
+    lg.rectangle("fill", 0, 0, WIDTH, HEIGHT)
+    if volatileThrows then
+      error("volatile paint failed", 0)
+    end
+  end
+  volatileThrows = true
+  local failure = Assert.throws(function()
+    pass:render(graphics, frame({ draw = volatile }))
+  end, "a failing volatile repaint propagates")
+  Assert.isTrue(string.find(tostring(failure), "volatile paint failed") ~= nil)
+  local canvas = pass:render(graphics, frame({ draw = keyed, contentKey = "bg-key" }))
+  Assert.isTrue(paints >= 2, "the keyed painter repaints after the volatile failure")
+  local red, green, blue, alpha = pixelOf(canvas, 10, 10)
+  checkSolid(red, green, blue, alpha, 1, 0, 0, "the retried keyed plane restores its pixels")
+end
+
 function T.indexed_picture_uses_palette_alpha_and_color(scope, context)
   local graphics = love.graphics
   if not graphics.getImageFormats().r8 then
@@ -523,6 +615,94 @@ function T.indexed_picture_uses_palette_alpha_and_color(scope, context)
   Assert.near(green, 0.5, 1 / 255, "opaque indexed pixels resolve the palette green")
   Assert.near(blue, 0.75, 1 / 255, "opaque indexed pixels resolve the palette blue")
   Assert.equal(opaqueAlpha, 1, "opaque indexed pixels keep their palette alpha")
+end
+
+-- A failed primitive sync must discard the retained slots through
+-- their owner so the next synchronization rebuilds instead of reusing a
+-- signature from a partially applied update. Warm a valid quad, fail a
+-- changed same-size quad with an indexed image but no palette (material
+-- validation throws), retry the original, and compare against a fresh
+-- pass. Repeat with a resized fan to cover the replacement/release path.
+function T.failed_primitive_sync_discards_slots_and_rebuilds(scope)
+  local graphics = love.graphics
+  local redImage = solidImage(graphics, scope, 1, 0, 0)
+  local pass = scope:own(BattlePicturePass.new(graphics))
+  local function frameFor(primitives)
+    return compositionFrame({
+      primitives = primitives,
+      planes = { battlefield = { color = { 0, 0, 1 } } },
+    })
+  end
+  local quadA = fullQuad(redImage, { r = 31, g = 0, b = 0 })
+  local first = pass:render(graphics, frameFor({ quadA }))
+  local fr, fg, fb, fa = pixelOf(first, 128, 96)
+  checkSolid(fr, fg, fb, fa, 1, 0, 0, "the warmed quad renders red")
+  -- Same-size failure: changed UVs with an indexed image but no palette.
+  local badSame = fullQuad(redImage, { r = 0, g = 31, b = 0 })
+  badSame.vertices = {
+    { clipX = -4096, clipY = 4096, clipZ = 0, clipW = 4096, u = 0.25, v = 0 },
+    { clipX = 4096, clipY = 4096, clipZ = 0, clipW = 4096, u = 1, v = 0 },
+    { clipX = 4096, clipY = -4096, clipZ = 0, clipW = 4096, u = 1, v = 1 },
+    { clipX = -4096, clipY = -4096, clipZ = 0, clipW = 4096, u = 0, v = 1 },
+  }
+  badSame.imageKind = "r8"
+  badSame.palette = nil
+  local failure = Assert.throws(function()
+    pass:render(graphics, frameFor({ badSame }))
+  end, "indexed composition without a palette fails")
+  Assert.isTrue(string.find(tostring(failure), "palette") ~= nil, "the palette assertion reaches the caller")
+  local retried = pass:render(graphics, frameFor({ quadA }))
+  local rr, rg, rb, ra = pixelOf(retried, 128, 96)
+  checkSolid(rr, rg, rb, ra, 1, 0, 0, "retrying the original quad restores red")
+  local fresh = scope:own(BattlePicturePass.new(graphics))
+  local expected = fresh:render(graphics, frameFor({ quadA }))
+  local er, eg, eb, ea = pixelOf(expected, 128, 96)
+  Assert.near(rr, er, 0.02, "retried red matches a fresh pass")
+  Assert.near(rg, eg, 0.02, "retried green matches a fresh pass")
+  Assert.near(rb, eb, 0.02, "retried blue matches a fresh pass")
+  -- Resized failure: a five-vertex fan with the same palette violation.
+  local badSized = fullQuad(redImage, { r = 0, g = 0, b = 31 })
+  badSized.vertices = {
+    { clipX = -4096, clipY = 4096, clipZ = 0, clipW = 4096, u = 0, v = 0 },
+    { clipX = 0, clipY = 4096, clipZ = 0, clipW = 4096, u = 0.5, v = 0 },
+    { clipX = 4096, clipY = 4096, clipZ = 0, clipW = 4096, u = 1, v = 0 },
+    { clipX = 4096, clipY = -4096, clipZ = 0, clipW = 4096, u = 1, v = 1 },
+    { clipX = -4096, clipY = -4096, clipZ = 0, clipW = 4096, u = 0, v = 1 },
+  }
+  badSized.imageKind = "r8"
+  badSized.palette = nil
+  local sizedFailure = Assert.throws(function()
+    pass:render(graphics, frameFor({ badSized }))
+  end, "a resized indexed primitive without a palette fails")
+  Assert.isTrue(string.find(tostring(sizedFailure), "palette") ~= nil)
+  local retriedAgain = pass:render(graphics, frameFor({ quadA }))
+  local sr, sg, sb, sa = pixelOf(retriedAgain, 128, 96)
+  checkSolid(sr, sg, sb, sa, 1, 0, 0, "retry after a resized failure restores red")
+  -- Two-primitive failure: a first valid mutation followed by an invalid
+  -- second primitive must still discard the earlier mutation.
+  local mutated = fullQuad(redImage, { r = 0, g = 31, b = 0 })
+  mutated.vertices = {
+    { clipX = -4096, clipY = 4096, clipZ = 0, clipW = 4096, u = 0.25, v = 0 },
+    { clipX = 4096, clipY = 4096, clipZ = 0, clipW = 4096, u = 1, v = 0 },
+    { clipX = 4096, clipY = -4096, clipZ = 0, clipW = 4096, u = 1, v = 1 },
+    { clipX = -4096, clipY = -4096, clipZ = 0, clipW = 4096, u = 0, v = 1 },
+  }
+  local badSecond = fullQuad(redImage, { r = 0, g = 0, b = 31 })
+  badSecond.imageKind = "r8"
+  badSecond.palette = nil
+  local twoFailure = Assert.throws(function()
+    pass:render(graphics, frameFor({ mutated, badSecond }))
+  end, "a second invalid primitive fails after a first mutation")
+  Assert.isTrue(string.find(tostring(twoFailure), "palette") ~= nil)
+  local retriedTwo = pass:render(graphics, frameFor({ quadA }))
+  local tr, tg, tb, ta = pixelOf(retriedTwo, 128, 96)
+  checkSolid(tr, tg, tb, ta, 1, 0, 0, "retry after a two-primitive failure restores red")
+  local freshTwo = scope:own(BattlePicturePass.new(graphics))
+  local expectedTwo = freshTwo:render(graphics, frameFor({ quadA }))
+  local xr, xg, xb, _ = pixelOf(expectedTwo, 128, 96)
+  Assert.near(tr, xr, 0.02, "two-primitive retry matches a fresh pass")
+  Assert.near(tg, xg, 0.02, "two-primitive retry green matches")
+  Assert.near(tb, xb, 0.02, "two-primitive retry blue matches")
 end
 
 return GraphicsSmoke.suite(T)

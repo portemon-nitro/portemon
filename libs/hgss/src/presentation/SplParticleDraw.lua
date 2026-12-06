@@ -11,6 +11,10 @@ local FxMath = require("libs.hgss.src.presentation.PresentationFxMath")
 
 local M = {}
 
+-- Shared blanket alpha facts for systems without a compiled usage table:
+-- one immutable record so equal pictures compare by consumed value.
+local FALLBACK_PARTICLE_ALPHA_USAGE = { hasZero = true, hasOpaque = true }
+
 -- Repeat quads keyed by stable resolved handle, then source dimensions
 -- and repeat powers; they hold no image, so the entries release with
 -- the handle. Dimensions ride the key so a recycled handle never
@@ -563,7 +567,7 @@ function M.collectSystemsPrimitives(systems, out)
           -- rigs) keep the picture blanket, which already discards
           -- alpha-zero corners instead of writing depth on the
           -- opaque path.
-          primitive.alphaUsage = { hasZero = true, hasOpaque = true }
+          primitive.alphaUsage = FALLBACK_PARTICLE_ALPHA_USAGE
         else
           -- Staged textures carry their exact decoder coverage flags:
           -- a missing entry fails loudly instead of hardening

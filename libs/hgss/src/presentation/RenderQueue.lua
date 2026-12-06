@@ -416,6 +416,12 @@ local function boundableItem(item)
   if item.billboardCenter ~= nil or item.billboardProjection == true or item.fieldEffect ~= nil then
     return false
   end
+  -- Straddle bend transforms displace leading vertices outside the rigid
+  -- model-space envelope, so straddled items stay in unbounded runs even
+  -- when their bind-space box looks cullable (outdoor/GX predicates agree).
+  if item.straddle ~= nil then
+    return false
+  end
   local model = item.sortBounds
   if type(model) ~= "table" then
     return false
@@ -1071,8 +1077,11 @@ local function snapshotLane(lane, items, meta, perItem)
 end
 
 -- Whether the cached partition still describes the current lane inputs:
--- same mode, same owner revisions, same ordered identities/classes (and
--- per-item revisions), same borrowed group observations.
+-- same mode, same owner revisions, same borrowed group observations, then
+-- same ordered identities/classes (and per-item revisions). Trusted group
+-- partitions validate through owner/group revisions first: the flat walk
+-- is skipped when the borrowed groups already prove membership and
+-- content, since adoption verified the ordered partition.
 ---@param lane RenderQueue.RetainedLane
 ---@param items table[]
 ---@param meta table<string, unknown>
@@ -1096,20 +1105,6 @@ local function snapshotsMatch(lane, items, meta, perItem)
       return false
     end
   end
-  if #lane.ids ~= #items then
-    return false
-  end
-  for index, item in ipairs(items) do
-    if lane.ids[index] ~= item then
-      return false
-    end
-    if lane.classes[index] ~= item.alphaClass then
-      return false
-    end
-    if perItem and lane.revs[index] ~= item.renderRevision then
-      return false
-    end
-  end
   local groups = meta.groups
   if groups ~= nil then
     if #lane.groupOwners ~= #groups then
@@ -1126,8 +1121,106 @@ local function snapshotsMatch(lane, items, meta, perItem)
         return false
       end
     end
+    -- Adoption verified the ordered partition behind these owner/group
+    -- revisions; the flat identity walk below is redundant for trusted
+    -- group owners and is skipped to keep steady frames cheap.
+    if not perItem then
+      return #lane.ids == #items
+    end
   elseif #lane.groupOwners ~= 0 then
     return false
+  end
+  if #lane.ids ~= #items then
+    return false
+  end
+  for index, item in ipairs(items) do
+    if lane.ids[index] ~= item then
+      return false
+    end
+    if lane.classes[index] ~= item.alphaClass then
+      return false
+    end
+    if perItem and lane.revs[index] ~= item.renderRevision then
+      return false
+    end
+  end
+  return true
+end
+
+-- Whether the cached partition still describes current membership and
+-- classification, ignoring content-only render revisions: same mode, same
+-- owner identity/membership, same borrowed group owners/memberships and
+-- same ordered identities/classes. Used to retain the ordered partition
+-- when only pixel-affecting content changed.
+---@param lane RenderQueue.RetainedLane
+---@param items table[]
+---@param meta table<string, unknown>
+---@param perItem boolean
+---@return boolean membershipMatches
+local function membershipMatches(lane, items, meta, perItem)
+  if not lane.hasPartition then
+    return false
+  end
+  if lane.perItem ~= perItem then
+    return false
+  end
+  if not perItem then
+    if lane.identity ~= meta.identity then
+      return false
+    end
+    if lane.membershipRevision ~= meta.membershipRevision then
+      return false
+    end
+  else
+    for _, item in ipairs(items) do
+      if type(item.renderRevision) ~= "number" then
+        return false
+      end
+    end
+  end
+  local groups = meta.groups
+  if groups ~= nil then
+    if #lane.groupOwners ~= #groups then
+      return false
+    end
+    for groupIndex, group in ipairs(groups) do
+      if lane.groupOwners[groupIndex] ~= group then
+        return false
+      end
+      if lane.groupMemberships[groupIndex] ~= group.membershipRevision then
+        return false
+      end
+    end
+    -- Membership needs the ordered flat identities/classes: same group
+    -- owners alone do not prove the concatenation still matches after
+    -- in-place owner edits. This walk retains the partition without
+    -- rebuilding it; it is cheaper than reclassification.
+    if #lane.ids ~= #items then
+      return false
+    end
+    for index, item in ipairs(items) do
+      if lane.ids[index] ~= item then
+        return false
+      end
+      if lane.classes[index] ~= item.alphaClass then
+        return false
+      end
+    end
+    return true
+  end
+  if #lane.groupOwners ~= 0 then
+    return false
+  end
+  if #lane.ids ~= #items then
+    return false
+  end
+  for index, item in ipairs(items) do
+    if lane.ids[index] ~= item then
+      return false
+    end
+    if lane.classes[index] ~= item.alphaClass then
+      return false
+    end
   end
   return true
 end
@@ -1175,16 +1268,20 @@ end
 
 -- Refreshes one retained lane against its current items and metadata.
 -- Returns dirty when the lane inputs are unprovable (volatile nonempty
--- content or items without a trustworthy revision) and changed when the
--- pass arrays must be rebuilt for this lane.
+-- content or items without a trustworthy revision), changed when the
+-- pass arrays must be rebuilt for this lane, and contentChanged when only
+-- pixel-affecting content changed while the ordered partition and
+-- classification stayed valid (the caller still rerasters and re-sorts).
 ---@param lane RenderQueue.RetainedLane
 ---@param items table[]
 ---@param meta table<string, unknown>|nil
 ---@param viewMatrix number[]
 ---@param worldProjection number[]
+---@param cameraChanged boolean true when the camera geometry moved since the last build
 ---@return boolean dirty
 ---@return boolean changed
-local function refreshRetainedLane(lane, items, meta, viewMatrix, worldProjection)
+---@return boolean contentChanged
+local function refreshRetainedLane(lane, items, meta, viewMatrix, worldProjection, cameraChanged)
   local volatile = meta == nil or meta.volatile == true
   local perItem = meta ~= nil and meta.perItem == true
   -- An owner lane is provable through its own revisions, or through the
@@ -1200,16 +1297,16 @@ local function refreshRetainedLane(lane, items, meta, viewMatrix, worldProjectio
     if #items == 0 then
       local hadVisible = #lane.visItems ~= 0
       clearLaneSnapshots(lane)
-      return false, hadVisible
+      return false, hadVisible, false
     end
     fillAllVisible(lane, items)
-    return true, true
+    return true, true, false
   end
   if perItem then
     for _, item in ipairs(items) do
       if type(item.renderRevision) ~= "number" then
         fillAllVisible(lane, items)
-        return true, true
+        return true, true, false
       end
     end
   end
@@ -1218,14 +1315,89 @@ local function refreshRetainedLane(lane, items, meta, viewMatrix, worldProjectio
     local hadVisible = #lane.visItems ~= 0
     clearLaneSnapshots(lane)
     snapshotLane(lane, items, meta, perItem)
-    return false, hadVisible
+    return false, hadVisible, false
   end
   if snapshotsMatch(lane, items, meta, perItem) then
+    -- When neither group membership/bounds nor the camera moved, the
+    -- retained visibility result stays valid with no projection work.
+    if cameraChanged == false then
+      return false, false, false
+    end
     local flipped = refreshGroupVisibility(lane, viewMatrix, worldProjection)
     if flipped then
       rebuildVisibleItems(lane)
     end
-    return false, flipped
+    return false, flipped, false
+  end
+  -- Content-only change: ordered membership and alpha classes still match,
+  -- only render revisions moved. Borrowed lanes retain their partition but
+  -- adopt the owner's current bounds and re-evaluate visibility on the
+  -- union of camera and content changes. Derived lanes carry no per-group
+  -- content revisions and no owner bounds, so any content change rebuilds
+  -- the partition conservatively (geometry may have moved or flipped
+  -- boundability) instead of reusing stale boxes.
+  if membershipMatches(lane, items, meta, perItem) then
+    local groups = meta.groups
+    if groups == nil then
+      rebuildDerivedPartition(lane, items)
+      snapshotLane(lane, items, meta, perItem)
+      refreshGroupVisibility(lane, viewMatrix, worldProjection)
+      rebuildVisibleItems(lane)
+      return false, true, false
+    end
+    local changedGroups = {}
+    for groupIndex, group in ipairs(groups) do
+      if lane.groupRevs[groupIndex] ~= group.renderRevision then
+        changedGroups[groupIndex] = true
+      end
+    end
+    -- Adopt the new content revisions and the owner's current bounds
+    -- references: the owner may replace a bounds table or set nil
+    -- without a membership change, and retaining the obsolete box
+    -- would cull through the wrong volume.
+    lane.renderRevision = meta.renderRevision
+    lane.membershipRevision = meta.membershipRevision
+    for groupIndex, group in ipairs(groups) do
+      lane.groupRevs[groupIndex] = group.renderRevision
+      lane.groupMemberships[groupIndex] = group.membershipRevision
+      lane.groups[groupIndex].bounds = group.bounds
+    end
+    if perItem then
+      clear(lane.revs)
+      for _, item in ipairs(items) do
+        lane.revs[#lane.revs + 1] = item.renderRevision
+      end
+    end
+    -- Camera and content invalidation are independent inputs, not
+    -- alternatives: a moved camera re-projects every bounded group even
+    -- when unrelated content changed in the same frame.
+    local flipped = false
+    if cameraChanged then
+      flipped = refreshGroupVisibility(lane, viewMatrix, worldProjection)
+      if flipped then
+        rebuildVisibleItems(lane)
+      end
+    else
+      for groupIndex, group in ipairs(lane.groups) do
+        if changedGroups[groupIndex] then
+          local visible = true
+          if group.bounds ~= nil then
+            visible = not boxOutsideFrustum(group.bounds, viewMatrix, worldProjection)
+          end
+          if group.visible ~= visible then
+            group.visible = visible
+            flipped = true
+          end
+        end
+      end
+      if flipped then
+        rebuildVisibleItems(lane)
+      end
+    end
+    if flipped then
+      return false, true, false
+    end
+    return false, false, true
   end
   if meta.groups ~= nil then
     if not adoptBorrowedGroups(lane, items, meta.groups) then
@@ -1239,7 +1411,7 @@ local function refreshRetainedLane(lane, items, meta, viewMatrix, worldProjectio
   snapshotLane(lane, items, meta, perItem)
   refreshGroupVisibility(lane, viewMatrix, worldProjection)
   rebuildVisibleItems(lane)
-  return false, true
+  return false, true, false
 end
 
 -- Shared empty lane for missing parts entries: never mutated.
@@ -1272,6 +1444,7 @@ local function buildRetained(parts, viewMatrix, worldProjection, billboardProjec
   end
   local stable = true
   local reclassify = false
+  local contentChanged = false
   for index = 1, laneCount do
     local items = parts[index]
     if items == nil then
@@ -1283,12 +1456,15 @@ local function buildRetained(parts, viewMatrix, worldProjection, billboardProjec
       meta = nil
     end
     ---@cast meta table<string, unknown>|nil
-    local dirty, changed = refreshRetainedLane(lane, items, meta, viewMatrix, worldProjection)
+    local dirty, changed, content = refreshRetainedLane(lane, items, meta, viewMatrix, worldProjection, cameraChanged)
     if dirty then
       stable = false
     end
     if changed then
       reclassify = true
+    end
+    if content then
+      contentChanged = true
     end
   end
   for index = #auto.lanes, laneCount + 1, -1 do
@@ -1302,11 +1478,14 @@ local function buildRetained(parts, viewMatrix, worldProjection, billboardProjec
     auto.haveCamera = true
   end
   if not reclassify and auto.passesValid then
-    if not cameraChanged then
+    if not cameraChanged and not contentChanged then
       scratch._retainedFresh = true
       scratch._retainedStable = stable
       return scratch
     end
+    -- Content-only changes reuse the pass arrays but still need a fresh
+    -- blended sort (geometry may have moved) and a reraster, exactly like
+    -- a camera move without reclassification.
     resortRetained(scratch, viewMatrix, worldProjection, billboardProjection)
     scratch._retainedFresh = false
     scratch._retainedStable = stable

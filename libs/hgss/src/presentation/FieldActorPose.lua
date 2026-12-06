@@ -39,8 +39,21 @@ local function linearSampleAt(pose, tick)
 end
 
 ---@param pose FieldActorCache.Pose compiled pose with `frames`, `durationTicks` and `loop`
+---@param total integer validated total tick count
+---@return FieldActorPose.Lookup compact cumulative-end lookup sharing the pose frames
+local function buildEndsLookup(pose, total)
+  local ends, cumulative = {}, 0
+  for index, frame in ipairs(pose.frames) do
+    cumulative = cumulative + frame.ticks
+    ends[index] = cumulative
+  end
+  return { total = total, loop = pose.loop, ends = ends, records = pose.frames }
+end
+
+---@param pose FieldActorCache.Pose compiled pose with `frames`, `durationTicks` and `loop`
+---@param denseBudget integer remaining dense positions for the visual
 ---@return FieldActorPose.Lookup the bounded index for the pose, or an invalid marker
-local function buildPoseLookup(pose)
+local function buildPoseLookup(pose, denseBudget)
   if type(pose.frames) ~= "table" or type(pose.durationTicks) ~= "number" then
     return { invalid = true }
   end
@@ -53,59 +66,69 @@ local function buildPoseLookup(pose)
       return { invalid = true }
     end
   end
-  if total > 65536 then
-    local ends, cumulative = {}, 0
-    for index, frame in ipairs(pose.frames) do
-      cumulative = cumulative + frame.ticks
-      ends[index] = cumulative
-    end
-    return { total = total, loop = pose.loop, ends = ends, records = pose.frames }
+  -- Over-budget poses never construct the dense array: the admitted
+  -- duration and remaining budget already determine the representation.
+  if total > 65536 or total > denseBudget then
+    return buildEndsLookup(pose, total)
   end
   local dense = {}
   for _, frame in ipairs(pose.frames) do
     local ticks = frame.ticks
     if ticks ~= math.floor(ticks) or ticks < 0 then
-      local ends, cumulative = {}, 0
-      for index, other in ipairs(pose.frames) do
-        cumulative = cumulative + other.ticks
-        ends[index] = cumulative
-      end
-      return { total = total, loop = pose.loop, ends = ends, records = pose.frames }
+      return buildEndsLookup(pose, total)
     end
     for _ = 1, ticks do
       dense[#dense + 1] = frame
     end
   end
   if #dense ~= total then
-    local ends, cumulative = {}, 0
-    for index, frame in ipairs(pose.frames) do
-      cumulative = cumulative + frame.ticks
-      ends[index] = cumulative
-    end
-    return { total = total, loop = pose.loop, ends = ends, records = pose.frames }
+    return buildEndsLookup(pose, total)
   end
   return { total = total, loop = pose.loop, dense = dense }
 end
 
 -- Resident timeline index for one visual definition. Maps each distinct pose
 -- table to a bounded lookup; the source definition is only read, never
--- mutated. Dense position tables stay within 65536 entries per pose while
--- longer timelines use a compact cumulative-end array with binary search.
+-- mutated. At most 65536 dense positions are retained per visual across all
+-- distinct poses; a pose that does not fit the remaining budget (or is
+-- longer than the limit on its own) uses a compact cumulative-end array
+-- with binary search. Identical pose tables share one prepared lookup.
 ---@param visualDef FieldActorCache.Visual compiled actor visual with `directions` and `gestures`
 ---@return table<FieldActorCache.Pose, FieldActorPose.Lookup> map from pose table to its lookup
 function FieldActorPose.prepare(visualDef)
   assert(type(visualDef) == "table", "pose preparation needs a visual definition")
   local map = {}
+  local denseBudget = 65536
   local function addPose(pose)
     if type(pose) ~= "table" or map[pose] ~= nil then
       return
     end
-    map[pose] = buildPoseLookup(pose)
+    local lookup = buildPoseLookup(pose, denseBudget)
+    if lookup.dense ~= nil then
+      denseBudget = denseBudget - #lookup.dense
+    end
+    map[pose] = lookup
   end
   if type(visualDef.directions) == "table" then
-    for _, set in pairs(visualDef.directions) do
+    local dirKeys = {}
+    for key in pairs(visualDef.directions) do
+      dirKeys[#dirKeys + 1] = key
+    end
+    table.sort(dirKeys, function(a, b)
+      return tostring(a) < tostring(b)
+    end)
+    for _, dirKey in ipairs(dirKeys) do
+      local set = visualDef.directions[dirKey]
       if type(set) == "table" then
-        for _, pose in pairs(set) do
+        local poseKeys = {}
+        for key in pairs(set) do
+          poseKeys[#poseKeys + 1] = key
+        end
+        table.sort(poseKeys, function(a, b)
+          return tostring(a) < tostring(b)
+        end)
+        for _, poseKey in ipairs(poseKeys) do
+          local pose = set[poseKey]
           if type(pose) == "table" and pose.frames ~= nil then
             addPose(pose)
           end
@@ -114,7 +137,15 @@ function FieldActorPose.prepare(visualDef)
     end
   end
   if type(visualDef.gestures) == "table" then
-    for _, record in pairs(visualDef.gestures) do
+    local gestureKeys = {}
+    for key in pairs(visualDef.gestures) do
+      gestureKeys[#gestureKeys + 1] = key
+    end
+    table.sort(gestureKeys, function(a, b)
+      return tostring(a) < tostring(b)
+    end)
+    for _, gestureKey in ipairs(gestureKeys) do
+      local record = visualDef.gestures[gestureKey]
       if type(record) == "table" and type(record.pose) == "table" then
         addPose(record.pose)
       end

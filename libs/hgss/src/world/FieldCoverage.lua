@@ -1007,7 +1007,11 @@ local function refreshCellRecord(record, cell, scratch)
   local itemsChanged = false
   if not membershipChanged then
     for index, revision in ipairs(revs) do
-      if revision ~= record.dynamicRevs[index] then
+      -- A revision-less source carries no trustworthy per-item identity:
+      -- two `false` values must not compare as unchanged, or a dynamic
+      -- adapter could retain stale placement when the scene announces a
+      -- content change. Unknown sources are always dirty on this path.
+      if revision ~= record.dynamicRevs[index] or revision == false then
         itemsChanged = true
         break
       end
@@ -1027,19 +1031,35 @@ local function refreshCellRecord(record, cell, scratch)
     local observedSources = {}
     local observedClasses = {}
     local observedRevs = {}
+    -- Weak source keys: the owner (presentation/adapter) proves residency.
+    if getmetatable(pool) == nil then
+      setmetatable(pool, { __mode = "k" })
+    end
     for index, source in ipairs(sources) do
       local slot = pool[source]
       if slot == nil then
         slot = constructTranslatedSlot(source, record.key, offset)
         pool[source] = slot
       else
-        updateTranslatedSlot(slot, source, record.key, offset)
+        -- Reuse the retained staged translation unless its identity or
+        -- revision moved: unchanged pooled slots keep their placement
+        -- with no recomputation.
+        local currentRev = revs[index]
+        local sameIdentity = record.dynamicSources[index] == source
+        if not sameIdentity or currentRev ~= record.dynamicRevs[index] or currentRev == false then
+          updateTranslatedSlot(slot, source, record.key, offset)
+        end
       end
       slots[index] = slot
       observedSources[index] = source
       observedClasses[index] = classes[index]
       observedRevs[index] = revs[index]
     end
+    -- The pool is weak-keyed (proven owning set): hidden sources held by
+    -- the presentation/adapter stay reusable, while replaced identities
+    -- the owner has forgotten collect instead of pinning borrowed draws.
+    -- No explicit pruning of live hidden keys here: hiding then reshowing
+    -- the same source table must reuse its retained slot.
     record.dynamicSlots = slots
     record.dynamicSources = observedSources
     record.dynamicClasses = observedClasses
@@ -1057,7 +1077,7 @@ local function refreshCellRecord(record, cell, scratch)
     end
   else
     for index, source in ipairs(sources) do
-      if revs[index] ~= record.dynamicRevs[index] then
+      if revs[index] ~= record.dynamicRevs[index] or revs[index] == false then
         updateTranslatedSlot(record.dynamicSlots[index], source, record.key, offset)
         record.dynamicRevs[index] = revs[index]
         placementChanged = true
@@ -1125,8 +1145,22 @@ local function appendCellWorldParts(task, cellKey, maxParts)
   local cell = assert(task.cells[cellKey])
   local origin = assert(task.origin)
   if task.cellStaticParts == nil then
+    -- Freeze only the lane that can alias live state. The normal map and
+    -- animated lanes arrive as freshly built arrays, so they are reused
+    -- directly; only the live `parts` adapter aliases its mutable source
+    -- and needs a frozen membership copy for the dynamic lane. The static
+    -- adapter lane is already a fresh empty table.
+    local liveParts = type(cell.presentation) == "table" and type(cell.presentation.parts) == "table"
+    local frozenDynamic = presentationDraws(cell.presentation, false)
+    local dynamicCopy = frozenDynamic
+    if liveParts then
+      dynamicCopy = {}
+      for index, part in ipairs(frozenDynamic) do
+        dynamicCopy[index] = part
+      end
+    end
     task.cellStaticParts = presentationDraws(cell.presentation, true)
-    task.cellDynamicParts = presentationDraws(cell.presentation, false)
+    task.cellDynamicParts = dynamicCopy
     local originOfCell = assert(cell.origin)
     local aggregateOrigin = assert(origin)
     task.cellOffset = {
@@ -1135,6 +1169,22 @@ local function appendCellWorldParts(task, cellKey, maxParts)
       z = originOfCell.z - aggregateOrigin.z,
     }
     task.nextPartIndex = 1
+    -- Incremental static group state: the ordered groups completed so far,
+    -- the open bounded run (items + enclosing bounds), and the open
+    -- unbounded run. Bounds extend as each part is admitted under the work
+    -- budget; completion only flushes the open runs, never rescans.
+    task.cellGroups = {}
+    task.cellStaticGroupCount = nil
+    task.cellRunItems = nil
+    task.cellRunBounds = nil
+    task.cellUncertain = nil
+    task.cellStagedDynamicSlots = {}
+    task.cellStagedDynamicRevs = {}
+    task.cellStagedDynamicClasses = {}
+    task.cellDynRunItems = nil
+    task.cellDynRunBounds = nil
+    task.cellDynUncertain = nil
+    task.cellSlotPool = setmetatable({}, { __mode = "k" })
   end
   local staticParts = task.cellStaticParts
   local dynamicParts = task.cellDynamicParts
@@ -1144,35 +1194,218 @@ local function appendCellWorldParts(task, cellKey, maxParts)
   while consumed < maxParts do
     local partIndex = task.nextPartIndex
     if partIndex <= #staticParts then
-      local part = constructTranslatedSlot(staticParts[partIndex], cell.key, offset)
+      local source = staticParts[partIndex]
+      local part = constructTranslatedSlot(source, cell.key, offset)
       staticParts[partIndex] = part
       worldParts[#worldParts + 1] = part
+      -- Admit the translated slot into the incremental static partition
+      -- under the same work unit: extend the open bound or close the run
+      -- at the membership/class boundary without rescanning members.
+      if boundableSlot(part) then
+        if task.cellUncertain ~= nil then
+          task.cellGroups[#task.cellGroups + 1] = {
+            items = task.cellUncertain,
+            bounds = nil,
+            renderRevision = 1,
+            membershipRevision = 1,
+          }
+          task.cellUncertain = nil
+        end
+        if task.cellRunItems == nil then
+          task.cellRunItems = {}
+          local bounds = { minX = 0, maxX = 0, minY = 0, maxY = 0, minZ = 0, maxZ = 0 }
+          resetBounds(bounds)
+          task.cellRunBounds = bounds
+        end
+        task.cellRunItems[#task.cellRunItems + 1] = part
+        encloseSlotBounds(task.cellRunBounds, part)
+      else
+        if task.cellRunItems ~= nil then
+          task.cellGroups[#task.cellGroups + 1] = {
+            items = task.cellRunItems,
+            bounds = task.cellRunBounds,
+            renderRevision = 1,
+            membershipRevision = 1,
+          }
+          task.cellRunItems = nil
+          task.cellRunBounds = nil
+        end
+        if task.cellUncertain == nil then
+          task.cellUncertain = {}
+        end
+        task.cellUncertain[#task.cellUncertain + 1] = part
+      end
     elseif partIndex <= #staticParts + #dynamicParts then
       local dynamicIndex = partIndex - #staticParts
-      worldParts[#worldParts + 1] = constructTranslatedSlot(dynamicParts[dynamicIndex], cell.key, offset)
+      local source = dynamicParts[dynamicIndex]
+      -- The static-to-dynamic boundary closes the static runs once and
+      -- records the static prefix length: dynamic groups append directly
+      -- into the owned cell groups, so completion never concatenates a
+      -- second list. Static and dynamic lanes never merge.
+      if task.cellStaticGroupCount == nil then
+        if task.cellRunItems ~= nil then
+          task.cellGroups[#task.cellGroups + 1] = {
+            items = task.cellRunItems,
+            bounds = task.cellRunBounds,
+            renderRevision = 1,
+            membershipRevision = 1,
+          }
+          task.cellRunItems = nil
+          task.cellRunBounds = nil
+        end
+        if task.cellUncertain ~= nil then
+          task.cellGroups[#task.cellGroups + 1] = {
+            items = task.cellUncertain,
+            bounds = nil,
+            renderRevision = 1,
+            membershipRevision = 1,
+          }
+          task.cellUncertain = nil
+        end
+        task.cellStaticGroupCount = #task.cellGroups
+      end
+      -- Retain the staged dynamic translation: publication reuses these
+      -- slots and the commit-time refresh reconciles only changed inputs
+      -- instead of discarding staged work. Grouping is incremental under
+      -- the same work unit so completion never rescans admitted members.
+      local staged = constructTranslatedSlot(source, cell.key, offset)
+      task.cellStagedDynamicSlots[dynamicIndex] = staged
+      local stagedRev = type(source) == "table" and type(source.renderRevision) == "number" and source.renderRevision
+        or false
+      task.cellStagedDynamicRevs[dynamicIndex] = stagedRev
+      local stagedClass = type(source) == "table" and source.alphaClass or nil
+      task.cellStagedDynamicClasses[dynamicIndex] = stagedClass
+      if type(source) == "table" then
+        task.cellSlotPool[source] = staged
+      end
+      if boundableSlot(staged) then
+        if task.cellDynUncertain ~= nil then
+          task.cellGroups[#task.cellGroups + 1] = {
+            items = task.cellDynUncertain,
+            bounds = nil,
+            renderRevision = 1,
+            membershipRevision = 1,
+          }
+          task.cellDynUncertain = nil
+        end
+        if task.cellDynRunItems == nil then
+          task.cellDynRunItems = {}
+          local bounds = { minX = 0, maxX = 0, minY = 0, maxY = 0, minZ = 0, maxZ = 0 }
+          resetBounds(bounds)
+          task.cellDynRunBounds = bounds
+        end
+        task.cellDynRunItems[#task.cellDynRunItems + 1] = staged
+        encloseSlotBounds(task.cellDynRunBounds, staged)
+      else
+        if task.cellDynRunItems ~= nil then
+          task.cellGroups[#task.cellGroups + 1] = {
+            items = task.cellDynRunItems,
+            bounds = task.cellDynRunBounds,
+            renderRevision = 1,
+            membershipRevision = 1,
+          }
+          task.cellDynRunItems = nil
+          task.cellDynRunBounds = nil
+        end
+        if task.cellDynUncertain == nil then
+          task.cellDynUncertain = {}
+        end
+        task.cellDynUncertain[#task.cellDynUncertain + 1] = staged
+      end
+      worldParts[#worldParts + 1] = staged
     else
-      local staticGroups = buildLaneGroups(staticParts)
+      -- Flush the open incremental runs: no rescan of admitted members.
+      -- Both static and dynamic runs append directly into the owned cell
+      -- groups during admission, so completion only closes at most one
+      -- open bounded run and one open unbounded run per lane. Live
+      -- membership/content reconciliation stays with the commit-time
+      -- refresh, which is the unsliced obligation. This branch costs one
+      -- unit so advance() can never exceed its caller budget.
+      if task.cellStaticGroupCount == nil then
+        if task.cellRunItems ~= nil then
+          task.cellGroups[#task.cellGroups + 1] = {
+            items = task.cellRunItems,
+            bounds = task.cellRunBounds,
+            renderRevision = 1,
+            membershipRevision = 1,
+          }
+          task.cellRunItems = nil
+          task.cellRunBounds = nil
+        end
+        if task.cellUncertain ~= nil then
+          task.cellGroups[#task.cellGroups + 1] = {
+            items = task.cellUncertain,
+            bounds = nil,
+            renderRevision = 1,
+            membershipRevision = 1,
+          }
+          task.cellUncertain = nil
+        end
+        task.cellStaticGroupCount = #task.cellGroups
+      end
+      if task.cellDynRunItems ~= nil then
+        task.cellGroups[#task.cellGroups + 1] = {
+          items = task.cellDynRunItems,
+          bounds = task.cellDynRunBounds,
+          renderRevision = 1,
+          membershipRevision = 1,
+        }
+        task.cellDynRunItems = nil
+        task.cellDynRunBounds = nil
+      end
+      if task.cellDynUncertain ~= nil then
+        task.cellGroups[#task.cellGroups + 1] = {
+          items = task.cellDynUncertain,
+          bounds = nil,
+          renderRevision = 1,
+          membershipRevision = 1,
+        }
+        task.cellDynUncertain = nil
+      end
+      local staticGroups = assert(task.cellGroups, "incremental static groups")
+      local stagedSlots = assert(task.cellStagedDynamicSlots, "staged dynamic slots")
+      local stagedRevs = assert(task.cellStagedDynamicRevs, "staged dynamic revisions")
+      local stagedClasses = assert(task.cellStagedDynamicClasses, "staged dynamic classes")
+      local slotPool = assert(task.cellSlotPool, "staged slot pool")
+      -- Observe the live presentation identity without scanning its
+      -- sources: commit-time refresh reconciles membership/content.
+      local livePresentation = cell.presentation
+      local sceneRender, sceneMembership = sceneRevisionPair(livePresentation)
+      local staticGroupCount = assert(task.cellStaticGroupCount, "static prefix is closed before completion")
       task.cellPresentation[#task.cellPresentation + 1] = {
         staticParts = staticParts,
-        dynamicCount = #dynamicParts,
-        stagedDynamicCount = #dynamicParts,
+        dynamicCount = #stagedSlots,
+        stagedDynamicCount = #stagedSlots,
         key = cellKey,
         offset = offset,
-        scene = nil,
-        sceneRender = nil,
-        sceneMembership = nil,
-        dynamicSlots = {},
-        dynamicSources = {},
-        dynamicClasses = {},
-        dynamicRevs = {},
-        slotPool = {},
+        scene = livePresentation,
+        sceneRender = sceneRender,
+        sceneMembership = sceneMembership,
+        dynamicSlots = stagedSlots,
+        dynamicSources = dynamicParts,
+        dynamicClasses = stagedClasses,
+        dynamicRevs = stagedRevs,
+        slotPool = slotPool,
         groups = staticGroups,
-        staticGroupCount = #staticGroups,
+        staticGroupCount = staticGroupCount,
       }
       task.cellStaticParts = nil
       task.cellDynamicParts = nil
       task.cellOffset = nil
+      task.cellGroups = nil
+      task.cellStaticGroupCount = nil
+      task.cellRunItems = nil
+      task.cellRunBounds = nil
+      task.cellUncertain = nil
+      task.cellStagedDynamicSlots = nil
+      task.cellStagedDynamicRevs = nil
+      task.cellStagedDynamicClasses = nil
+      task.cellDynRunItems = nil
+      task.cellDynRunBounds = nil
+      task.cellDynUncertain = nil
+      task.cellSlotPool = nil
       task.nextPartIndex = nil
+      consumed = consumed + 1
       return consumed, true
     end
     task.nextPartIndex = partIndex + 1
@@ -1217,9 +1450,11 @@ local function refreshDynamicParts(cellKeys, cells, worldParts, cellPresentation
   end
 end
 
--- Finalize one assembled aggregate into retained records: publish every
--- cell's static groups from its translated slots, reconcile every dynamic
--- lane from the live sources, then flatten both views from the slots.
+-- Finalize one assembled aggregate into retained records: reconcile every
+-- dynamic lane from the live sources only where inputs changed, then
+-- flatten both views from the slots. Staged records already carry live
+-- scene facts and complete groups, so the unchanged case flattens without
+-- retranslating any dynamic slot.
 ---@param cellKeys string[]
 ---@param cells table<string, table<string, unknown>>
 ---@param worldParts table[]
@@ -1229,6 +1464,9 @@ end
 local function finalizeAggregate(cellKeys, cells, worldParts, cellPresentation, scratch)
   local renderGroups = {}
   refreshDynamicParts(cellKeys, cells, worldParts, cellPresentation, scratch, renderGroups)
+  if #renderGroups == 0 and #cellPresentation > 0 then
+    flattenAggregate(cellPresentation, worldParts, renderGroups)
+  end
   return renderGroups
 end
 

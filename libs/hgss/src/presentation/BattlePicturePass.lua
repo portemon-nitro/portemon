@@ -629,7 +629,6 @@ local function compositionMaterial(primitive)
     textureSize = primitive.imageSize or { 1, 1 },
     texMatrix = IDENTITY_TEXMATRIX,
     alphaUsage = primitive.alphaUsage,
-    sampler = primitive.sampler,
     paletteFadeColor = fadeColor,
     paletteFadeAmount = fadeAmount,
   }
@@ -1052,7 +1051,6 @@ local function battleLane(self, engine)
       slots = {},
       queueSig = false,
       queue = nil,
-      worldToken = nil,
       worldValid = false,
       planes = {},
       objSig = false,
@@ -1134,7 +1132,7 @@ end
 ---@param slot table<string, unknown> retained primitive slot
 ---@param primitive table<string, unknown> native polygon primitive
 ---@return boolean matches true when the slot still describes the primitive
-local function slotMatches(slot, primitive)
+local function slotVertexMatches(slot, primitive)
   local clipVertices = primitive.vertices
   if type(clipVertices) ~= "table" or #clipVertices ~= slot.count then
     return false
@@ -1163,6 +1161,23 @@ local function slotMatches(slot, primitive)
   if (color5 ~= nil and color5.b or 31) ~= slot.colorB then
     return false
   end
+  return true
+end
+
+-- Compares consumed alpha-coverage facts by value, never by table identity.
+---@param primitiveUsage table<string, unknown>? submitted alpha facts
+---@param slot table<string, unknown> retained slot
+---@return boolean equal
+local function alphaUsageEqual(primitiveUsage, slot)
+  local hasZero = type(primitiveUsage) == "table" and primitiveUsage.hasZero == true
+  local hasOpaque = type(primitiveUsage) == "table" and primitiveUsage.hasOpaque == true
+  local hasPartial = type(primitiveUsage) == "table" and primitiveUsage.hasPartial == true
+  return hasZero == (slot.alphaHasZero == true)
+    and hasOpaque == (slot.alphaHasOpaque == true)
+    and hasPartial == (slot.alphaHasPartial == true)
+end
+
+local function slotMaterialMatches(slot, primitive)
   if (primitive.alpha5 or 31) ~= slot.alpha5 then
     return false
   end
@@ -1199,12 +1214,10 @@ local function slotMatches(slot, primitive)
   if (size ~= nil and size[1] or 1) ~= slot.sizeW or (size ~= nil and size[2] or 1) ~= slot.sizeH then
     return false
   end
-  if primitive.alphaUsage ~= slot.alphaUsage then
+  if not alphaUsageEqual(primitive.alphaUsage, slot) then
     return false
   end
-  if primitive.sampler ~= slot.sampler then
-    return false
-  end
+  -- Sampler identity is not a rasterization input and is not compared.
   local fade = primitive.paletteFade
   local applied = type(fade) == "table" and fade.applied == true
   if applied ~= slot.fadeApplied then
@@ -1216,26 +1229,36 @@ local function slotMatches(slot, primitive)
   return true
 end
 
+local function slotMatches(slot, primitive)
+  return slotVertexMatches(slot, primitive) and slotMaterialMatches(slot, primitive)
+end
+
 -- Records the compared inputs behind one slot after its mesh updates.
+-- Vertex inputs (corners, count, colors) refresh only when the caller
+-- proves them changed; material inputs always refresh without aliasing
+-- mutable producer tables.
 ---@param slot table<string, unknown> retained primitive slot under update
 ---@param primitive table<string, unknown> native polygon primitive
-local function slotRemember(slot, primitive)
-  local clipVertices = assert(primitive.vertices, "composition primitive carries its clip vertices")
-  local corners = {}
-  for _, corner in ipairs(clipVertices) do
-    corners[#corners + 1] = corner.clipX
-    corners[#corners + 1] = corner.clipY
-    corners[#corners + 1] = corner.clipZ
-    corners[#corners + 1] = corner.clipW
-    corners[#corners + 1] = corner.u or 0
-    corners[#corners + 1] = corner.v or 0
+---@param vertexSame boolean true while corners/count/colors are unchanged
+local function slotRemember(slot, primitive, vertexSame)
+  if not vertexSame then
+    local clipVertices = assert(primitive.vertices, "composition primitive carries its clip vertices")
+    local corners = {}
+    for _, corner in ipairs(clipVertices) do
+      corners[#corners + 1] = corner.clipX
+      corners[#corners + 1] = corner.clipY
+      corners[#corners + 1] = corner.clipZ
+      corners[#corners + 1] = corner.clipW
+      corners[#corners + 1] = corner.u or 0
+      corners[#corners + 1] = corner.v or 0
+    end
+    slot.corners = corners
+    slot.count = #clipVertices
+    local color5 = primitive.color5
+    slot.colorR = (color5 ~= nil and color5.r or 31)
+    slot.colorG = (color5 ~= nil and color5.g or 31)
+    slot.colorB = (color5 ~= nil and color5.b or 31)
   end
-  slot.corners = corners
-  slot.count = #clipVertices
-  local color5 = primitive.color5
-  slot.colorR = (color5 ~= nil and color5.r or 31)
-  slot.colorG = (color5 ~= nil and color5.g or 31)
-  slot.colorB = (color5 ~= nil and color5.b or 31)
   slot.alpha5 = primitive.alpha5 or 31
   slot.polygonId = primitive.polygonId or 5
   slot.kind = primitive.kind
@@ -1252,8 +1275,11 @@ local function slotRemember(slot, primitive)
   local size = primitive.imageSize
   slot.sizeW = (size ~= nil and size[1] or 1)
   slot.sizeH = (size ~= nil and size[2] or 1)
-  slot.alphaUsage = primitive.alphaUsage
-  slot.sampler = primitive.sampler
+  local usage = primitive.alphaUsage
+  slot.alphaHasZero = type(usage) == "table" and usage.hasZero == true
+  slot.alphaHasOpaque = type(usage) == "table" and usage.hasOpaque == true
+  slot.alphaHasPartial = type(usage) == "table" and usage.hasPartial == true
+  -- Sampler identity is not a rasterization input and is never retained.
   local fade = primitive.paletteFade
   slot.fadeApplied = type(fade) == "table" and fade.applied == true
   slot.fadeTarget = slot.fadeApplied and (fade --[[@as table<string, unknown>]]).targetColor or 0
@@ -1300,6 +1326,30 @@ local function primitiveCoverage(primitive)
   return { minX = minX, maxX = maxX, minY = minY, maxY = maxY }
 end
 
+-- Discards every retained primitive slot through its actual owner: each
+-- currently owned mesh releases exactly once, and both the slot and the
+-- mesh-pool reference disappear so the next synchronization rebuilds
+-- from scratch instead of reusing a signature from a failed update.
+---@param self table<string, unknown> pass owning the mesh pool
+---@param lane table<string, unknown> retained engine lane under discard
+local function discardPrimitiveSlots(self, lane)
+  local meshes = self._compositionMeshes
+  local slots = lane.slots
+  for index = #slots, 1, -1 do
+    local slot = slots[index]
+    if slot ~= nil and slot.mesh ~= nil then
+      slot.mesh:release()
+    end
+    if meshes ~= nil then
+      meshes[index] = nil
+    end
+    slots[index] = nil
+  end
+  lane.queue = nil
+  lane.queueSig = false
+  lane.worldValid = false
+end
+
 -- Synchronizes the retained primitive slots against the submitted
 -- polygons: equal inputs reuse the slot rows, mesh and normalized
 -- records with no upload, while changed vertices rebuild rows, a
@@ -1329,33 +1379,47 @@ local function syncPrimitiveSlots(graphics, self, lane, primitives)
       end
       if slot.item == nil or not slotMatches(slot, primitive) then
         changed = true
-        local rows = buildCompositionRows(primitive)
-        local mesh = slot.mesh
-        if mesh == nil or slot.count ~= #assert(primitive.vertices, "slots track sized meshes") then
-          -- A changed vertex count needs a right-sized fan: build the
-          -- replacement before releasing the old mesh so a failed
-          -- allocation keeps the last good submission.
-          local fresh = graphics.newMesh(COMPOSITION_VERTEX_FORMAT, rows, "fan", "dynamic")
-          if mesh ~= nil then
-            mesh:release()
-          end
-          mesh = fresh
-          meshes[count] = mesh
-          slot.mesh = mesh
-        else
-          mesh:setVertices(rows)
-        end
+        -- Validate before mutating: material resolution (indexed palette
+        -- presence) must succeed before any live mesh is touched, so a
+        -- failed update leaves the previous slot contents and signatures
+        -- intact for the discard path below to drop atomically. Vertex
+        -- rows build only when vertex inputs actually changed.
+        local vertexSame = slot.item ~= nil and slotVertexMatches(slot, primitive)
         local material = compositionMaterial(primitive)
+        local rows = nil
+        if not vertexSame then
+          rows = buildCompositionRows(primitive)
+        end
+        -- Vertex-affecting inputs (positions, UVs, vertex colors,
+        -- topology) regenerate/upload rows; material/submission-only
+        -- changes reuse the existing vertices and update only sampling
+        -- and queue state.
+        local mesh = slot.mesh
+        if not vertexSame then
+          if mesh == nil or slot.count ~= #assert(primitive.vertices, "slots track sized meshes") then
+            -- A changed vertex count needs a right-sized fan: build the
+            -- replacement before releasing the old mesh so a failed
+            -- allocation keeps the last good submission.
+            local fresh = graphics.newMesh(COMPOSITION_VERTEX_FORMAT, assert(rows), "fan", "dynamic")
+            if mesh ~= nil then
+              mesh:release()
+            end
+            mesh = fresh
+            meshes[count] = mesh
+            slot.mesh = mesh
+          else
+            mesh:setVertices(assert(rows))
+          end
+        end
         if slot.image ~= material.image then
           mesh:setTexture(material.image)
         end
         slot.image = material.image
-        slotRemember(slot, primitive)
+        slotRemember(slot, primitive, vertexSame)
         local alpha5 = primitive.alpha5 or 31
-        local topY, bottomY = compositionProjectedBounds(primitive)
-        slot.topY, slot.bottomY = topY, bottomY
         local item = slot.item
         if item == nil then
+          local topY, bottomY = compositionProjectedBounds(primitive)
           item = {
             transform = IDENTITY_MODEL,
             modelNormal = IDENTITY_NORMAL,
@@ -1366,10 +1430,13 @@ local function syncPrimitiveSlots(graphics, self, lane, primitives)
             projectedBounds = { topY = topY, bottomY = bottomY },
           }
           slot.item = item
-        else
+          item.exactCoverageBounds = primitiveCoverage(primitive)
+        elseif not vertexSame then
+          local topY, bottomY = compositionProjectedBounds(primitive)
           local bounds = assert(item.projectedBounds, "slots keep their sort bounds")
           bounds.topY = topY
           bounds.bottomY = bottomY
+          item.exactCoverageBounds = primitiveCoverage(primitive)
         end
         item.alphaClass = AlphaClassifier.classify(alpha5, "modulation", nil, material.alphaUsage)
         item.mesh = mesh
@@ -1378,7 +1445,6 @@ local function syncPrimitiveSlots(graphics, self, lane, primitives)
         item.cullMode = (primitive.flags or {}).cullMode or "none"
         item.polygonId = primitive.polygonId or 5
         item.fogEnabled = (primitive.flags or {}).fogEnabled == true
-        item.exactCoverageBounds = primitiveCoverage(primitive)
       end
       items[#items + 1] = assert(slot.item, "slots publish their live items")
     end
@@ -1434,6 +1500,7 @@ end
 ---@return boolean changed true when the lane pixels were repainted
 local function syncPlaneStage(graphics, self, lane, role, entry, mosaicSize, mosaicOn, scanlines, doubleMosaic)
   local kind, key, red, green, blue = "nil", nil, nil, nil, nil
+  local trusted = true
   if entry ~= nil then
     assert(type(entry) == "table", "plane entries are content records")
     if entry.color ~= nil then
@@ -1446,36 +1513,12 @@ local function syncPlaneStage(graphics, self, lane, role, entry, mosaicSize, mos
       end
       assert(type(draw) == "function", "plane entries without color draw their content")
       if entry.contentKey == nil then
-        local target = lanePlaneTarget(self, lane, role)
-        rasterizePlaneContent(
-          graphics,
-          target,
-          entry --[[@as { color: { [integer]: number|nil, r: number|nil, g: number|nil, b: number|nil }|nil, draw: fun(graphics: table<string, unknown>)|nil, [integer]: fun(graphics: table<string, unknown>)|nil }|nil]]
-        )
-        if scanlines ~= nil or mosaicOn then
-          processPlaneRows(graphics, self, target, scanlines, mosaicOn and mosaicSize or 1)
-        end
-        if doubleMosaic then
-          processPlaneRows(graphics, self, target, nil, mosaicSize)
-        end
-        -- The volatile repaint leaves no valid snapshot behind: the
-        -- lane pixels no longer match any keyed record.
-        local volatile = lane.planes[role]
-        if volatile == nil then
-          volatile = { valid = false }
-          lane.planes[role] = volatile
-        end
-        volatile.kind = nil
-        volatile.key = nil
-        volatile.red = nil
-        volatile.green = nil
-        volatile.blue = nil
-        volatile.effect = nil
-        volatile.valid = false
-        return true
+        kind = "volatile"
+        trusted = false
+      else
+        kind = "key"
+        key = entry.contentKey
       end
-      kind = "key"
-      key = entry.contentKey
     end
   end
   local effect = (mosaicOn and "1" or "0")
@@ -1491,7 +1534,8 @@ local function syncPlaneStage(graphics, self, lane, role, entry, mosaicSize, mos
     lane.planes[role] = cached
   end
   if
-    cached.valid == true
+    trusted
+    and cached.valid == true
     and cached.kind == kind
     and cached.key == key
     and cached.red == red
@@ -1501,10 +1545,16 @@ local function syncPlaneStage(graphics, self, lane, role, entry, mosaicSize, mos
   then
     return false
   end
-  -- Clear the stage before writing: a failed callback below leaves no
-  -- claim behind, and changed row effects always repaint from the
-  -- content callback instead of reprocessing old pixels.
+  -- Invalidate before writing: a callback that throws after clearing
+  -- or partially writing the canvas must not leave the previous keyed
+  -- snapshot marked valid behind corrupted pixels.
   cached.valid = false
+  cached.kind = nil
+  cached.key = nil
+  cached.red = nil
+  cached.green = nil
+  cached.blue = nil
+  cached.effect = nil
   local target = lanePlaneTarget(self, lane, role)
   rasterizePlaneContent(
     graphics,
@@ -1516,6 +1566,11 @@ local function syncPlaneStage(graphics, self, lane, role, entry, mosaicSize, mos
   end
   if doubleMosaic then
     processPlaneRows(graphics, self, target, nil, mosaicSize)
+  end
+  if not trusted then
+    -- Volatile repaints leave no valid snapshot behind: the lane
+    -- pixels no longer match any keyed record.
+    return true
   end
   cached.kind = kind
   cached.key = key
@@ -1803,11 +1858,16 @@ function BattlePicturePass:renderComposition(graphics, frame)
   -- plane, resolve and present out of bounds. The push pairs with the
   -- pop below on every path, including a failed frame.
   graphics.push("all")
+  -- Any failed frame conservatively invalidates the engine lane's derived
+  -- claims: planes that repainted before the throw keep valid pixels, but
+  -- the resolve/world composite never ran for them.
+  local failedLane = nil
   local ok, err = pcall(function()
     graphics.origin()
     local engine = frame.engine or "main"
     local worldRole = compositionWorldRole(engine)
     local lane = battleLane(self, engine)
+    failedLane = lane
     -- Shared 3D target (main engine only): native primitives in
     -- submission order through the exact Gx MANUAL/Z path with no field
     -- postprocessing. The sub engine never prepares, queues or stages
@@ -1818,7 +1878,14 @@ function BattlePicturePass:renderComposition(graphics, frame)
     else
       ensureWorldResources(self)
       local primitives = frame.primitives or {}
-      local items, primChanged = syncPrimitiveSlots(graphics, self, lane, primitives)
+      -- A failed sync discards the primitive cache through its owner:
+      -- no slot may keep a signature from a partially applied update,
+      -- and no queue wrapper may claim the failed synchronization.
+      local syncOk, items, primChanged = pcall(syncPrimitiveSlots, graphics, self, lane, primitives)
+      if not syncOk then
+        discardPrimitiveSlots(self, lane)
+        error(items, 0)
+      end
       local sigParts = { tostring(#items), ":" }
       for _, item in ipairs(items) do
         local bounds = assert(item.projectedBounds, "queue items carry their sort bounds")
@@ -1841,10 +1908,12 @@ function BattlePicturePass:renderComposition(graphics, frame)
       end
       worldChanged = primChanged or lane.worldValid ~= true
       if worldChanged then
-        -- Mint a fresh caller-owned token: its equality names the exact
-        -- staged inputs, and callers never mutate a published token.
-        lane.worldToken = {}
+        -- Invalidate before staging: a failed GX draw below must not leave
+        -- a valid claim behind a partially written stage.
         lane.worldValid = false
+        -- The pass owns its native stage validity: a changed stage redraws
+        -- through the fresh GX path. No caller-owned token is minted here;
+        -- GX retention stays with the field callers that actually hit it.
         local staging = assert(self._compositionStaging, "composition owns its world staging canvas")
         graphics.setCanvas(staging)
         graphics.setShader()
@@ -1861,7 +1930,6 @@ function BattlePicturePass:renderComposition(graphics, frame)
             viewport = { worldViewport = { x = 0, y = 0, width = WIDTH, height = HEIGHT } },
             clearColor = { 0, 0, 0, 0 },
             postprocess = false,
-            retention = { geometryKey = lane.worldToken },
           })
         end
         -- The raw world layer copies into its plane only while the
@@ -2013,6 +2081,11 @@ function BattlePicturePass:renderComposition(graphics, frame)
   graphics.setWireframe(saved.wireframe)
   graphics.setMeshCullMode(saved.cullMode)
   if not ok then
+    if failedLane ~= nil then
+      failedLane.resolveValid = false
+      failedLane.resolveSig = false
+      failedLane.worldValid = false
+    end
     error(err, 0)
   end
   return self.color

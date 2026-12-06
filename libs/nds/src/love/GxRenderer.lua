@@ -101,16 +101,43 @@ local function uniformEqual(a, b)
   return true
 end
 
--- Copy-on-store for snapshot values, so later caller mutation of the
--- source table cannot corrupt the cache. Scalars and opaque handles
--- (identity is their rule) pass through by value.
-local function copyUniformValue(v)
-  if type(v) ~= "table" or #v == 0 then
-    return v
+-- Overwrite reusable snapshot storage with one incoming uniform value:
+-- scalars and opaque handles pass through by value, while vectors and
+-- bend lists reuse fixed-shape numeric cells and only reallocate when
+-- the shape actually changed. The caller commits only after a
+-- successful driver send, so failed sends never leave a false claim.
+---@param stored unknown previously committed snapshot slot or nil
+---@param incoming unknown incoming uniform argument value
+---@return unknown committed slot reusing storage when shapes match
+local function storeUniformValue(stored, incoming)
+  if type(incoming) ~= "table" or #incoming == 0 then
+    return incoming
+  end
+  if type(stored) == "table" and #stored == #incoming then
+    for i = 1, #incoming do
+      local e = incoming[i]
+      if type(e) == "table" then
+        local dst = stored[i]
+        if type(dst) == "table" and #dst == #e then
+          for j = 1, #e do
+            dst[j] = e[j]
+          end
+        else
+          local inner = {}
+          for j = 1, #e do
+            inner[j] = e[j]
+          end
+          stored[i] = inner
+        end
+      else
+        stored[i] = e
+      end
+    end
+    return stored
   end
   local out = {}
-  for i = 1, #v do
-    local e = v[i]
+  for i = 1, #incoming do
+    local e = incoming[i]
     if type(e) == "table" then
       local inner = {}
       for j = 1, #e do
@@ -125,12 +152,12 @@ local function copyUniformValue(v)
 end
 
 -- Bind one shader uniform only when its contents changed for that shader:
--- per-shader last-sent snapshots keyed by uniform name, copied on change.
+-- per-shader last-sent snapshots keyed by uniform name, reused on change.
 -- Every per-item and per-pass uniform send in this module routes through
 -- here, so each snapshot always matches the driver's state; a shader
 -- switch resends through its own snapshot, which also resets variant-gated
 -- state (straddle count, palette enable) on transition. Returns true when
--- a send ran. A hit allocates nothing.
+-- a send ran. A hit allocates nothing; a change reuses fixed-shape cells.
 local function sendUniform(self, shader, name, ...)
   local snapshots = self._bindSnapshots
   local snap = snapshots[shader]
@@ -152,12 +179,26 @@ local function sendUniform(self, shader, name, ...)
   if same then
     return false
   end
-  local fresh = { n = n }
-  for i = 1, n do
-    fresh[i] = copyUniformValue(select(i, ...))
-  end
-  snap[name] = fresh
+  -- Invalidate before sending: a thrown send leaves no valid claim so
+  -- the retry path resends, and the saved snapshot is republished only
+  -- after success with no per-send protected call on the hot path.
+  local entry = stored
+  snap[name] = nil
   shader:send(name, ...)
+  if type(entry) ~= "table" then
+    entry = { n = n }
+  else
+    entry.n = n
+  end
+  for i = 1, n do
+    entry[i] = storeUniformValue(entry[i], select(i, ...))
+  end
+  if entry.n ~= nil then
+    for i = n + 1, #entry do
+      entry[i] = nil
+    end
+  end
+  snap[name] = entry
   return true
 end
 
@@ -193,8 +234,18 @@ local function sendSamplingState(self, shader, material)
   then
     return false
   end
-  snap._sampling = { indexed = indexed, image = image, palette = palette, offset = offset }
+  -- Invalidate before sending so a throw leaves no valid claim; the
+  -- retry resends through the direct sampler with no per-send guard.
+  snap._sampling = nil
   ImageSampling.sendMaterialSampling(shader, material)
+  if type(prev) ~= "table" then
+    prev = {}
+  end
+  prev.indexed = indexed
+  prev.image = image
+  prev.palette = palette
+  prev.offset = offset
+  snap._sampling = prev
   return true
 end
 
@@ -1963,9 +2014,14 @@ local function drawFrame(
       local exactSourceShader = assert(self.exactSourceShader)
       self:_sendLighting(frame, exactSourceShader)
       activeTranslucentState = assert(self._translucentState)
-      -- The compact state clears lazily before the first exact source pass:
-      -- a frame whose blended entries all prove empty submits nothing.
-      local clearedCompact = false
+      -- A nonempty exact queue always starts from a cleared compact state,
+      -- even when every entry later proves empty/off-target: otherwise the
+      -- previous frame's translucent IDs/fog gate would survive where the
+      -- new opaque result must control fog. An all-culled queue is thus
+      -- equivalent to one with no translucent entries.
+      lg.setCanvas(activeTranslucentState)
+      lg.clear(0, 0, 0, 0)
+      stats.worldFullSurfaceClears = stats.worldFullSurfaceClears + 1
       local inactiveColor, inactiveTranslucentState = assert(self._spareColor), assert(self._spareTranslucentState)
       self.compositeShader:send("u_sourceColor", self._sourceColor)
       self.compositeShader:send("u_sourceMeta", self._sourceMeta)
@@ -2081,12 +2137,6 @@ local function drawFrame(
             memberCount = memberCount + 1
             local b = (memberCount - 1) * 4
             memberRects[b + 1], memberRects[b + 2], memberRects[b + 3], memberRects[b + 4] = rx0, ry0, rx1, ry1
-          end
-          if not clearedCompact then
-            lg.setCanvas(activeTranslucentState)
-            lg.clear(0, 0, 0, 0)
-            stats.worldFullSurfaceClears = stats.worldFullSurfaceClears + 1
-            clearedCompact = true
           end
           self:_drawSourceItem(d, projection, fragmentPass, viewMatrix, activeTranslucentState)
           if full then
