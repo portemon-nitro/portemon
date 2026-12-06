@@ -11,6 +11,7 @@ local SplParticleSimulation = require("libs.hgss.src.presentation.SplParticleSim
 ---@field simulation SplParticleSimulation live emitter and particle state
 ---@field textures table<integer, table<string, unknown>> drawable handles by source texture id
 ---@field textureAlphaUsage table<integer, table<string, unknown>>? compiled transparency classification by source texture id
+---@field textureFormats table<integer, integer>? raw NSBTX texture formats by source texture id
 ---@field sceneId unknown? scene manager slot identity, nil while unallocated
 
 ---@class BattleBallParticleResolver
@@ -172,9 +173,11 @@ end
 ---@param set table<string, unknown> staged particle set
 ---@return table<integer, table<string, unknown>>|nil textures by id, nil while a texture is staging
 ---@return table<integer, table<string, unknown>>? transparency classification by id
+---@return table<integer, integer>? raw NSBTX texture formats by id
 local function resolveTextures(resolver, ballKey, kind, set)
   local textures = {}
   local textureAlphaUsage = {}
+  local textureFormats = {}
   for _, texture in
     ipairs(set.textures --[[@as table<string, unknown>[] ]])
   do
@@ -189,8 +192,10 @@ local function resolveTextures(resolver, ballKey, kind, set)
     -- classification downstream. The manifest contract requires them on
     -- every staged particle texture.
     textureAlphaUsage[id] = assert(texture.alphaUsage, "ball particle textures stage their alpha usage")
+    textureFormats[id] =
+      assert(type(texture.format) == "number" and texture.format, "ball particle textures stage their format")
   end
-  return textures, textureAlphaUsage
+  return textures, textureAlphaUsage, textureFormats
 end
 
 ---@param start table<string, unknown> timeline start
@@ -198,9 +203,10 @@ end
 ---@param included fun(emitterId: integer): boolean
 ---@param textures table<integer, table<string, unknown>>
 ---@param textureAlphaUsage table<integer, table<string, unknown>>? transparency classification by id
+---@param textureFormats table<integer, integer>? raw NSBTX texture formats by id
 ---@param splRandomState table<string, integer> borrowed boot stream record shared by one boot
 ---@return BattleBallParticleSystem
-local function startSystem(start, set, included, textures, textureAlphaUsage, splRandomState)
+local function startSystem(start, set, included, textures, textureAlphaUsage, textureFormats, splRandomState)
   local x, y, z = origin(start)
   local randomState = assert(splRandomState, "ball particles borrow their boot stream record")
   local simulation = SplParticleSimulation.new(randomState, 0, set.emitters)
@@ -225,7 +231,12 @@ local function startSystem(start, set, included, textures, textureAlphaUsage, sp
       end
     end
   end
-  return { simulation = simulation, textures = textures, textureAlphaUsage = textureAlphaUsage }
+  return {
+    simulation = simulation,
+    textures = textures,
+    textureAlphaUsage = textureAlphaUsage,
+    textureFormats = textureFormats,
+  }
 end
 
 -- Advances one source tick: queued balls warm their textures, new starts
@@ -288,9 +299,10 @@ function BattleBallParticles:step(starts, queuedBalls, resolver)
         else
           assert(type(included) == "function", "planned effects name their emitters")
           local set = particles[kind] --[[@as table<string, unknown>]]
-          local textures, textureAlphaUsage = resolveTextures(resolver, ballKey, kind, set)
+          local textures, textureAlphaUsage, textureFormats = resolveTextures(resolver, ballKey, kind, set)
           if textures ~= nil then
-            local system = startSystem(start, set, included, textures, textureAlphaUsage, self._splRandomState)
+            local system =
+              startSystem(start, set, included, textures, textureAlphaUsage, textureFormats, self._splRandomState)
             if self._scene ~= nil and type(self._scene.allocParticleSystem) == "function" then
               system.sceneId = self._scene:allocParticleSystem(system)
             end
@@ -320,6 +332,7 @@ function BattleBallParticles:step(starts, queuedBalls, resolver)
       simulation = SplParticleSimulation.copyForDraw(system.simulation),
       textures = system.textures,
       textureAlphaUsage = system.textureAlphaUsage,
+      textureFormats = system.textureFormats,
       sceneId = system.sceneId,
     }
   end

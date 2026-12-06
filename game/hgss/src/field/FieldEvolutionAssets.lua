@@ -27,6 +27,7 @@
 ---@field _state "pending"|"ready"|"failed"
 ---@field _error string?
 ---@field _owned table<string, boolean> drawable keys acquired through this holder
+---@field _particlePass table<string, unknown>? lazily owned exact particle rasterizer
 ---@field _disposed boolean
 local FieldEvolutionAssets = {}
 FieldEvolutionAssets.__index = FieldEvolutionAssets
@@ -58,6 +59,7 @@ function FieldEvolutionAssets.new(opts)
     _state = "pending",
     _error = nil,
     _owned = {},
+    _particlePass = nil,
     _disposed = false,
   }, FieldEvolutionAssets)
 end
@@ -211,6 +213,27 @@ function FieldEvolutionAssets:dispose()
     self._services.release(key)
   end
   self._owned = {}
+  if self._particlePass ~= nil then
+    self._particlePass:release()
+    self._particlePass = nil
+  end
+end
+
+-- Exact particle raster behind the evolution overlay: the shared MANUAL/Z
+-- Gx target without the six-plane resolve. The holder owns its pass;
+-- callers borrow the returned transparent canvas until the next render
+-- and never retain or release it.
+---@param graphics table<string, unknown> borrowed graphics namespace
+---@param primitives table<integer, table<string, unknown>> native polygons in submission order
+---@return table<string, unknown> borrowed transparent 256x192 raster
+function FieldEvolutionAssets:renderParticles(graphics, primitives)
+  assert(not self._disposed, "disposed evolution assets render no particles")
+  assert(type(primitives) == "table", "particle overlays rasterize their primitive list")
+  if self._particlePass == nil then
+    local BattlePicturePass = require("libs.hgss.src.presentation.BattlePicturePass")
+    self._particlePass = BattlePicturePass.new(graphics)
+  end
+  return self._particlePass:renderParticles(graphics, primitives)
 end
 
 return FieldEvolutionAssets

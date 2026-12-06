@@ -939,8 +939,9 @@ end
 ---@return table<string, unknown>? copy picture for the picture pass
 local function battlerCopyPicture(assets, picture, source)
   local frozenSelector = picture.frozenSelector
+  local copy = nil
   if type(frozenSelector) ~= "string" or frozenSelector == "" then
-    local copy = {}
+    copy = {}
     for field, value in pairs(source.picture) do
       copy[field] = value
     end
@@ -950,28 +951,40 @@ local function battlerCopyPicture(assets, picture, source)
       copy.centerX = source.row.settledX
       copy.centerY = followSettledY - numberOr(source.battler.shadowHeight, 0)
     end
-    return copy
-  end
-  local frozen = battlerPicture(assets, {
-    portraitSelector = frozenSelector,
-    pictureFrame = 0,
-    position = source.battler.position,
-    side = source.battler.side,
-    sourceHeight = source.battler.sourceHeight,
-  }, source.row)
-  if frozen == nil then
-    return nil
-  end
-  frozen.centerY = frozen.centerY - numberOr(source.battler.shadowHeight, 0)
-  if picture.follow ~= true then
-    local _, followSettledY = settledPictureCenter(source.battler, source.row)
-    frozen.centerX = source.row.settledX
-    frozen.centerY = followSettledY - numberOr(source.battler.shadowHeight, 0)
   else
-    frozen.centerX = source.picture.centerX
-    frozen.centerY = source.picture.centerY - numberOr(source.battler.shadowHeight, 0)
+    local frozen = battlerPicture(assets, {
+      portraitSelector = frozenSelector,
+      pictureFrame = 0,
+      position = source.battler.position,
+      side = source.battler.side,
+      sourceHeight = source.battler.sourceHeight,
+    }, source.row)
+    if frozen == nil then
+      return nil
+    end
+    frozen.centerY = frozen.centerY - numberOr(source.battler.shadowHeight, 0)
+    if picture.follow ~= true then
+      local _, followSettledY = settledPictureCenter(source.battler, source.row)
+      frozen.centerX = source.row.settledX
+      frozen.centerY = followSettledY - numberOr(source.battler.shadowHeight, 0)
+    else
+      frozen.centerX = source.picture.centerX
+      frozen.centerY = source.picture.centerY - numberOr(source.battler.shadowHeight, 0)
+    end
+    copy = frozen
   end
-  return frozen
+  -- Per-tick sprite trails (PicOrbit, AttackerAfterimages) ride the copy
+  -- center without a parallel sprite owner.
+  if type(picture.spriteOffsetX) == "number" then
+    copy.centerX = copy.centerX + picture.spriteOffsetX
+  end
+  if type(picture.spriteOffsetY) == "number" then
+    copy.centerY = copy.centerY + picture.spriteOffsetY
+  end
+  if type(picture.oamMode) == "string" then
+    copy.oamMode = picture.oamMode
+  end
+  return copy
 end
 
 -- Collects every depth-ordered battler shadow, picture and transient
@@ -1156,15 +1169,18 @@ local function pictureToPrimitive(picture, ordinal)
   }
 end
 
--- Appends native particle polygons in source submission order: move
--- systems, then encounter, then ball. The capture already ran at the
--- native graphics phase; drawing never advances simulation or RNG.
+-- Appends native particle polygons in manager allocation-slot order
+-- (ParticleSystem_DrawAll draws slots ascending): the persistent
+-- encounter and ball managers allocate before per-move systems, so they
+-- submit first and transient move polygons draw on top when translucent
+-- systems overlap. The capture already ran at the native graphics phase;
+-- drawing never advances simulation or RNG.
 -- Collection rides the shared SplParticleDraw producer so the battle
 -- compositor and the evolution pane classify identical primitives.
 ---@param view table<string, unknown> internal semantic snapshot under drawing
 ---@param out table<integer, table<string, unknown>> caller-owned ordered primitive array
 local function collectParticlePrimitives(view, out)
-  for _, key in ipairs({ "moveParticleSystems", "encounterParticleSystems", "ballParticleSystems" }) do
+  for _, key in ipairs({ "encounterParticleSystems", "ballParticleSystems", "moveParticleSystems" }) do
     local systems = view[key] --[[@as table<integer, table<string, unknown>>?]]
     if systems ~= nil then
       SplParticleDraw.collectSystemsPrimitives(systems, out)
@@ -1726,10 +1742,14 @@ local function copyFragment(picture)
   elseif priority > 3 then
     priority = 3
   end
+  local oamMode = "normal"
+  if picture.oamMode == "translucent" or picture.oamMode == "semitransparent" or picture.oamMode == "object-window" then
+    oamMode = picture.oamMode
+  end
   return {
     objPriority = priority,
     submissionOrder = 0,
-    oamMode = "normal",
+    oamMode = oamMode,
     draw = draw,
   }
 end
@@ -5502,17 +5522,17 @@ local function blinkRemappedPaletteColors(colors)
 end
 
 -- Draws live SPL particle systems over the evolution pane through the
--- shared collector and the shared two-pass projection: opaque and cutout
--- primitives paint first, then translucent primitives paint far-first over
--- them, so the evolution pane classifies identical primitives to the
--- battle compositor instead of a parallel path.
+-- shared collector and the shared exact GxRasterizer target behind the
+-- asset holder, so the evolution pane classifies identical primitives to
+-- the battle compositor instead of a parallel path.
 ---@param graphics table<string, unknown> injected host graphics
----@param systems table<integer, { simulation: SplParticleSimulation, textures: table<integer, table<string, unknown>>, textureAlphaUsage: table<integer, table<string, unknown>>? }>|nil live systems in creation order
-local function drawParticleSystems(graphics, systems)
+---@param assets table<string, unknown> battle asset holder owning the exact particle rasterizer
+---@param systems table<integer, { simulation: SplParticleSimulation, textures: table<integer, table<string, unknown>>, textureAlphaUsage: table<integer, table<string, unknown>>?, textureFormats: table<integer, integer>? }>|nil live systems in creation order
+local function drawParticleSystems(graphics, assets, systems)
   if systems == nil then
     return
   end
-  SplParticleDraw.drawSystems(graphics, systems, 128, 96)
+  SplParticleDraw.drawSystems(graphics, assets, systems, 128, 96)
 end
 
 -- Draws one evolution Pokepic under the active picture fade: a live
@@ -5641,7 +5661,11 @@ local function drawEvolutionMain(resources, evolution, textPalette)
   end
   if bottom > top then
     LogicalSurface.clip(graphics, { x = 0, y = top, width = 256, height = bottom - top }, function()
-      drawParticleSystems(graphics, presentation.particleSystems --[[@as table<integer, table<string, unknown>>?]])
+      drawParticleSystems(
+        graphics,
+        assets,
+        presentation.particleSystems --[[@as table<integer, table<string, unknown>>?]]
+      )
     end)
   end
   local windows = assert(resources.windows, "the evolution render borrows its window services")

@@ -1620,17 +1620,17 @@ local function refreshLabels(self)
   local wide1 = {}
   pushCell(wide1, "FPS", formatRate(fps))
   pushGap(wide1)
-  pushCell(wide1, "AVG 60s" .. star, formatRate(avg))
+  pushCell(wide1, "AVG" .. star, formatRate(avg))
   pushGap(wide1)
-  pushCell(wide1, "1% LOW 60s", lowText)
+  pushCell(wide1, "1% LOW", lowText)
   self._lineWide = wide1
   local narrow1 = {}
   pushCell(narrow1, "FPS", formatRate(fps))
   pushGap(narrow1)
-  pushCell(narrow1, "AVG 60s" .. star, formatRate(avg))
+  pushCell(narrow1, "AVG" .. star, formatRate(avg))
   self._lineNarrow1 = narrow1
   local narrow2 = {}
-  pushCell(narrow2, "1% LOW 60s", lowText)
+  pushCell(narrow2, "1% LOW", lowText)
   self._lineNarrow2 = narrow2
   if self._mode == "full" then
     local wide2 = {}

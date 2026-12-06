@@ -35,6 +35,11 @@ local MAX_PARTICLE_COUNT = 200
 
 -- Default manager camera behind battle drawing (spl camera defaults with
 -- the battle-requested perspective applied at each emitter creation).
+-- Near 4096 (1.0) matches the retail battle particle systems, which
+-- override the generic Camera_InitInternal near 150 via
+-- BattleParticleSystem_New (overlay_06.c) with FX32_ONE; far 900 matches.
+-- Off-battle particle scenes (evolution, encounter, hatch) also clamp to
+-- 1.0/900, so the shared default stays correct without per-scene forks.
 local CAMERA_DEFAULTS = {
   x = 0,
   y = 0,
@@ -384,7 +389,9 @@ local function placeParticle(sim, runtime, node, index, count)
   local record = runtime.record --[[@as table<string, unknown>]]
   local initPosType = record.initPosType --[[@as integer]]
   local radius = record.radius --[[@as number]]
-  local frame = runtime.frame --[[@as table<string, unknown>]]
+  -- spl_gen_ptcl rebuilds the cross frame from the emitter's current
+  -- axis on every burst, so a callback-set axis orients the placement.
+  local frame = circleFrame({ circleAxis = record.circleAxis, initPosType = initPosType, axis = runtime.axis }) --[[@as table<string, unknown>]]
   local lengthFx = math.floor(record.length --[[@as number]] * 4096 + 0.5)
   if initPosType == 1 then
     local nx, ny, nz = arbVecXyz(sim)
@@ -1114,7 +1121,6 @@ function M.addEmitter(sim, resourceOrdinal, group)
     x = position.x,
     y = position.y,
     z = position.z + sim.emitterZOffset,
-    frame = circleFrame(shaped),
     particles = {},
     children = {},
     quad = nil,
@@ -1336,7 +1342,6 @@ function M.copyForDraw(sim)
       x = runtime.x,
       y = runtime.y,
       z = runtime.z,
-      frame = runtime.frame,
       particles = particles,
       children = children,
       quad = runtime.quad,

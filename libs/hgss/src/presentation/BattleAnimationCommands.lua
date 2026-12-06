@@ -1490,6 +1490,72 @@ local function attackerActivation(exec)
   return identity
 end
 
+-- Native opposing battler type (BattleAnimUtil_GetOpposingBattlerType):
+-- the battler directly across from the attacker, not the first event
+-- target. In doubles a diagonal target differs from this slot.
+---@param sideType integer attacker battler type 0..5
+---@return integer opposing battler type 0..5
+local function opposingBattlerType(sideType)
+  if sideType == 0 then
+    return 1
+  end
+  if sideType == 1 then
+    return 0
+  end
+  if sideType == 2 then
+    return 3
+  end
+  if sideType == 3 then
+    return 2
+  end
+  if sideType == 4 then
+    return 5
+  end
+  return 4
+end
+
+-- Resolves the opposing battler activation behind one occurrence: the
+-- sourceBattlers entry (or topology target) carrying the opposing type.
+-- Falls back to the first event target only when no typed battler is
+-- addressable, so singles without sourceBattlers keep working.
+---@param exec BattleAnimationExec player capability facade behind one occurrence
+---@return table<string, unknown>? opposing activation, nil when unaddressed
+local function opposingActivationFor(exec)
+  local topology = nil
+  if type(exec.topology) == "function" then
+    local ok, resolved = pcall(exec.topology)
+    if ok and type(resolved) == "table" then
+      topology = resolved
+    end
+  end
+  if type(topology) ~= "table" then
+    return nil
+  end
+  local attacker = topology.attacker
+  local sideType = type(attacker) == "table" and attacker.sideType or nil
+  if type(sideType) ~= "number" or sideType % 1 ~= 0 or sideType < 0 or sideType > 5 then
+    return nil
+  end
+  local wanted = opposingBattlerType(sideType --[[@as integer]])
+  local source = topology.sourceBattlers
+  if type(source) == "table" then
+    for _, candidate in ipairs(source) do
+      if type(candidate) == "table" and candidate.sideType == wanted and type(candidate.combatant) == "number" then
+        return { combatant = candidate.combatant, activation = candidate.activation }
+      end
+    end
+  end
+  local targets = topology.targets
+  if type(targets) == "table" then
+    for _, target in ipairs(targets) do
+      if type(target) == "table" and target.sideType == wanted and type(target.combatant) == "number" then
+        return { combatant = target.combatant, activation = target.activation }
+      end
+    end
+  end
+  return exec.activationFor(1)
+end
+
 -- Collects the activations behind one vanished picture write: active
 -- sets name the attacker, opposing/other sets name the event targets,
 -- and the all-positions set names every battler. An unresolvable named
@@ -1534,7 +1600,8 @@ local function vanishActivations(exec, pictureSets)
         return nil
       end
     elseif set == "opposing-battler" then
-      if targetCount < 1 or not add(exec.activationFor(1)) then
+      local opposing = opposingActivationFor(exec)
+      if opposing == nil or not add(opposing) then
         exec.fail("vanished pictures need an event target the packet does not carry")
         return nil
       end

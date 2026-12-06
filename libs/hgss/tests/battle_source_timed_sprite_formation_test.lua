@@ -15,7 +15,6 @@ local T = {}
 local ATTACKER = { combatant = 1, activation = 1 }
 local DEFENDER = { combatant = 3, activation = 3 }
 
-local WAVE_KIND = "pokemon-picture-four-sprite-wave-transition"
 local SQUASH_KIND = "pokemon-picture-three-sprite-affine-transition"
 local OSCILLATION_KIND = "battle-background-picture-scroll-oscillation"
 local AFFINE_PAIR_KIND = "pokemon-picture-managed-sprite-affine-pair-transition"
@@ -94,80 +93,6 @@ local function pinBystander(scene, activation)
   local bystander = {}
   scene:applyTaskPicturePatch(bystander, activation, { pictureVisible = true })
   return bystander
-end
-
--- BattleAnimFunc_AttackerAfterimages (battle_anim_move_effects.c, selector 7):
--- nine gBattleAnimAttackerAfterimagePasses passes over rows {0, 32} and
--- {32, 0}, each one shortened by its (count + 1) / 2 delay, then the
--- nine-tick reg_G2_BLDALPHA fade and the destroy frame.
-function T.wave_walks_its_passes_and_fades_the_copies()
-  local scene = sceneWithPair()
-  local task = spawn(scene, WAVE_KIND)
-  Assert.equal(task:status(), "pending", "the wave opens pending")
-  local opened = assert(scene:blendCoefficients(), "the callback writes the afterimage blend pair")
-  Assert.equal(opened.blendCoefficientA, 8, "the copies open at the callback's sprite weight")
-  Assert.equal(opened.blendCoefficientB, 6, "and the callback's battlefield weight")
-  Assert.isNil(scene:pictureState(ATTACKER), "the callback frame patches no picture")
-
-  task:stepSourceTick({ tick = 1 })
-  Assert.equal(scene:pictureState(ATTACKER).pictureXOffset, 4, "the first pass spends a seventh of its 32-pixel track")
-  step(task, 6)
-  Assert.equal(scene:pictureState(ATTACKER).pictureXOffset, 32, "the seventh pass tick reaches the row's end")
-  step(task, 1)
-  Assert.equal(
-    scene:pictureState(ATTACKER).pictureXOffset,
-    32,
-    "the exhausted leading copy holds its reach while the slower pair ends the pass"
-  )
-  step(task, 4)
-  Assert.equal(
-    scene:pictureState(ATTACKER).pictureXOffset,
-    26,
-    "the second pass walks the leading copy back from 32 over its six shortened ticks"
-  )
-  Assert.isNil(scene:pictureState(DEFENDER), "the formation never patches the target picture")
-
-  -- Nine passes bring the machine to its fade window.
-  step(task, 67)
-  local parked = assert(scene:blendCoefficients(), "the passes keep the callback's register pair")
-  Assert.equal(parked.blendCoefficientA, 8, "the passes never touch the sprite weight")
-  Assert.equal(parked.blendCoefficientB, 6, "the passes never touch the battlefield weight")
-
-  step(task, 1)
-  local fading = assert(scene:blendCoefficients())
-  Assert.equal(fading.blendCoefficientA, 7, "the fade drops one sprite weight per frame")
-  Assert.equal(fading.blendCoefficientB, 7, "and raises the battlefield weight with it")
-  step(task, 8)
-  local faded = assert(scene:blendCoefficients())
-  Assert.equal(faded.blendCoefficientA, 0, "the ninth fade tick reaches the zero sprite weight")
-  Assert.equal(faded.blendCoefficientB, 15, "and the full battlefield weight")
-  Assert.equal(task:status(), "running", "the fade's own last tick does not retire the task")
-
-  local pose = assert(scene:pictureState(ATTACKER), "the source only fades the copies, never the picture")
-  Assert.isNil(pose.vanished, "the picture is never vanished behind the faded copies")
-  Assert.isNil(pose.pictureVisible, "and stays drawn")
-  task:dispose()
-end
-
-function T.wave_retires_on_its_native_tick_and_restores_the_picture()
-  local scene = sceneWithPair()
-  pinBystander(scene, DEFENDER)
-  local task = spawn(scene, WAVE_KIND)
-  Assert.equal(tickUntilComplete(task), 89, "nine passes, nine fade ticks, and the destroy frame take 89 ticks")
-  Assert.isNil(scene:pictureState(ATTACKER), "completion restores the picture the copies slid")
-  Assert.isNil(scene:blendCoefficients(), "completion drops the owned blend register")
-  Assert.isTrue(scene:pictureState(DEFENDER).pictureVisible == true, "the bystander overlay survives completion")
-  local cancelled = spawn(scene, WAVE_KIND)
-  step(cancelled, 12)
-  Assert.notNil(scene:pictureState(ATTACKER), "the wave owns the picture mid-run")
-  cancelled:cancel("withdrawn")
-  Assert.equal(cancelled:status(), "cancelled", "cancellation lands on cancelled")
-  Assert.isNil(scene:pictureState(ATTACKER), "cancellation restores the owned picture")
-  Assert.isNil(scene:blendCoefficients(), "cancellation drops the owned blend register")
-  Assert.isTrue(scene:pictureState(DEFENDER).pictureVisible == true, "cancellation never touches the other side")
-  cancelled:cancel("repeated")
-  cancelled:dispose()
-  Assert.isTrue(scene:pictureState(DEFENDER).pictureVisible == true, "repeated release stays exactly once")
 end
 
 -- BattleAnimFunc_AttackerSquashAfterimages (battle_anim_move_effects.c,

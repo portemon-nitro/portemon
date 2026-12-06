@@ -40,6 +40,7 @@ local StartupAssetCache = require("libs.assets.src.StartupAssetCache")
 ---@field disposed boolean
 ---@field current OpeningMovieSlot|nil active scene slot
 ---@field nextSlot OpeningMovieSlot|nil prefetched scene slot
+---@field _particlePass table<string, unknown>? lazily owned exact particle rasterizer
 ---@field nextNextSlot OpeningMovieSlot|nil second prefetched scene slot, staging the town scene from construction
 ---@field mainCanvas love.Canvas? fixed main-engine source target (256x192)
 ---@field subCanvas love.Canvas? fixed sub-engine source target (256x192)
@@ -154,6 +155,8 @@ end
 ---@field sceneNumber integer
 ---@field images table[]
 ---@field imageByPath table<string, love.Image>
+---@field usageByTexNo table<integer, table<string, unknown>> compiled per-texture alpha coverage by texture id
+---@field formatByTexNo table<integer, integer> raw NSBTX texture formats by texture id
 ---@field applied table<integer, boolean>
 ---@field released boolean
 ---@field sceneTick integer
@@ -656,6 +659,8 @@ local function acquireSlot(self, manifest)
     sceneNumber = manifest.sceneNumber,
     images = {},
     imageByPath = {},
+    usageByTexNo = {},
+    formatByTexNo = {},
     applied = {},
     released = false,
     sceneTick = 0,
@@ -763,6 +768,14 @@ local function acquireSlot(self, manifest)
     local particles = manifest.particles
     if type(particles) == "table" and type(particles.textures) == "table" then
       for _, texture in ipairs(particles.textures) do
+        if type(texture.id) == "number" then
+          if type(texture.alphaUsage) == "table" then
+            slot.usageByTexNo[texture.id] = texture.alphaUsage
+          end
+          if type(texture.format) == "number" then
+            slot.formatByTexNo[texture.id] = texture.format
+          end
+        end
         if slot.imageByPath[texture.image] == nil then
           local staged = acquireImage(slot, self, texture.image)
           local sampler = texture.sampler --[[@as table<string, unknown>?]]
@@ -3075,10 +3088,16 @@ local function drawParticles(self, slot)
     assert(image ~= nil, "opening scene staged particle art is missing: " .. tostring(path))
     return image
   end
-  SplParticleDraw.draw(self.graphics, slot.sim, {
+  if self._particlePass == nil then
+    local BattlePicturePass = require("libs.hgss.src.presentation.BattlePicturePass")
+    self._particlePass = BattlePicturePass.new(self.graphics)
+  end
+  SplParticleDraw.draw(self.graphics, self._particlePass, slot.sim, {
     centerX = STAGE_CENTER_X,
     centerY = STAGE_CENTER_Y,
     resolveTexture = resolveTexture,
+    textureAlphaUsage = slot.usageByTexNo,
+    textureFormats = slot.formatByTexNo,
   })
 end
 
@@ -4090,7 +4109,7 @@ function HgssOpeningMovie:dispose()
     return
   end
   self.disposed = true
-  local current, nextSlot, nextNextSlot, mainCanvas, subCanvas, townHi, planeCanvas, rawA, rawB, colorA, colorB, rawShader, colorShader =
+  local current, nextSlot, nextNextSlot, mainCanvas, subCanvas, townHi, planeCanvas, rawA, rawB, colorA, colorB, rawShader, colorShader, particlePass =
     self.current,
     self.nextSlot,
     self.nextNextSlot,
@@ -4103,11 +4122,13 @@ function HgssOpeningMovie:dispose()
     self.colorA,
     self.colorB,
     self.rawShader,
-    self.colorShader
+    self.colorShader,
+    self._particlePass
   self.current, self.nextSlot, self.nextNextSlot, self.mainCanvas, self.subCanvas, self.townHi =
     nil, nil, nil, nil, nil, nil
   self.planeCanvas, self.rawA, self.rawB, self.colorA, self.colorB = nil, nil, nil, nil, nil
   self.rawShader, self.colorShader = nil, nil
+  self._particlePass = nil
   if current ~= nil then
     releaseSlot(current)
   end
@@ -4150,6 +4171,9 @@ function HgssOpeningMovie:dispose()
   end
   if colorShader ~= nil then
     colorShader:release()
+  end
+  if particlePass ~= nil then
+    particlePass:release()
   end
 end
 

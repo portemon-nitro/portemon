@@ -288,6 +288,17 @@ function T.tests.emitter_axis_circle_axis_orients_the_circle_across_the_emitter_
     local along = (particle.x * tilt.x + particle.y * tilt.y + particle.z * tilt.z) / length
     Assert.isTrue(math.abs(along) < 1e-6, "a tilted-axis ring stays perpendicular to its axis")
   end
+  -- SPL_SetEmitterAxis after creation (battle emitter callbacks) orients
+  -- the next burst: spl_gen_ptcl rebuilds the frame from the live axis.
+  local overrides = { initPosType = 3, circleAxis = 3, axis = { x = 0, y = 0, z = 1 } }
+  overrides.generation = { countFx = 8 * 4096, interval = 1 }
+  local sim = SplParticleSimulation.new({ state = 0 }, 0, { record(overrides) })
+  local runtime = SplParticleSimulation.addEmitter(sim, 0, nil)
+  runtime.axis = { x = 1, y = 0, z = 0 }
+  SplParticleSimulation.advance(sim)
+  for _, particle in ipairs(sim.emitters[1].particles) do
+    Assert.isTrue(math.abs(particle.x) < EPSILON, "a callback-set x axis puts the ring in the y/z plane")
+  end
 end
 
 function T.tests.convergence_field_pulls_the_position_toward_its_target_by_the_ratio()

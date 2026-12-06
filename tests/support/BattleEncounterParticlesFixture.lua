@@ -7,11 +7,13 @@
 local Fixture = {}
 
 -- Sampler and transparency metadata every staged particle texture
--- carries: nearest sampling with the texture header's clamp wrap, and
--- the decoder's exact coverage flags for these opaque RGBA fixtures.
+-- carries: nearest sampling with the texture header's clamp wrap, the
+-- decoder's exact coverage flags for these opaque RGBA fixtures, and the
+-- direct-color NSBTX format behind the hardware translucent list.
 local function textureRecord(id, width, height, image)
   return {
     id = id,
+    format = 7,
     width = width,
     height = height,
     image = image,

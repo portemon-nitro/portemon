@@ -187,6 +187,7 @@ local function stagedEncounterLayer(firstLife, secondLife, withholdSet)
         height = texture.height,
         drawable = drawable,
         alphaUsage = texture.alphaUsage,
+        format = texture.format,
       }
     end
     layer.encounterParticles[setIndex] = { startTick = set.startTick, emitters = set.emitters, textures = textures }
@@ -574,6 +575,9 @@ function T.screen_draws_live_particle_owners_in_detail_and_compact_layouts()
         height = texture.height,
         image = texture.image,
         alphaUsage = { hasZero = false, hasPartial = false, hasOpaque = true },
+        -- The fake staged seal set carries direct-color textures, as the
+        -- opaque RGBA coverage above assumes.
+        format = 7,
       }
     end
     rig.screen._ballParticles:step({ { effect = "seal", ballKey = "POKE_BALL", battlerType = 0 } }, {}, {
@@ -642,6 +646,23 @@ function T.screen_draws_live_particle_owners_in_detail_and_compact_layouts()
       end
     end
     Assert.isTrue(encounterVisible, "detail submits the encounter particle once it leaves its fade-in")
+    -- BattleAnimEmitterManager_New writes BattleAnimSystem_InitBlend, so the
+    -- 3D layer blends its per-pixel alpha over the battlefield instead of
+    -- resolving translucent particles opaque.
+    local function blendsWorldOverBattlefield(frames)
+      local main = nil
+      for _, frame in ipairs(frames) do
+        if frame.engine == "main" then
+          main = frame
+        end
+      end
+      local animation = main ~= nil and main.animation or {}
+      return type(animation.secondTarget) == "table" and animation.secondTarget.battlefield == true
+    end
+    Assert.isTrue(
+      blendsWorldOverBattlefield(detailFrames),
+      "the encounter emitters draw under the animation system's default blend"
+    )
     Assert.isTrue(before ~= nil, "the visibility loop publishes at least one frame")
     Assert.equal(#before.encounterParticleSystems, 1, "the encounter owner has a live emitter")
     Assert.equal(#before.moveParticleSystems, 1, "the scene owner has a live move emitter")
@@ -685,6 +706,24 @@ function T.screen_draws_live_particle_owners_in_detail_and_compact_layouts()
     )
     Assert.equal(#after.moveParticleSystems, #before.moveParticleSystems, "draws do not step move emitters")
     Assert.equal(#after.ballParticleSystems, #before.ballParticleSystems, "draws do not step ball emitters")
+    -- BallThrow_New and BallSealEffect_Start rewrite the same default blend
+    -- after a teardown reset, before the ball particles draw.
+    rig.screen._scene:setDefaultAnimationBlend()
+    local timeline = rig.screen._timeline
+    local takeStarts = timeline.takeBallParticleStarts
+    function timeline.takeBallParticleStarts(owner)
+      timeline.takeBallParticleStarts = takeStarts
+      takeStarts(owner)
+      return { { effect = "seal", ballKey = "POKE_BALL", battlerType = 0 } }
+    end
+    rig.pump(1)
+    local sealSeen = #rig.frames
+    rig.screen:draw({ graphics = FakeGraphics.new({}) })
+    local sealFrames = {}
+    for index = sealSeen + 1, #rig.frames do
+      sealFrames[#sealFrames + 1] = rig.frames[index]
+    end
+    Assert.isTrue(blendsWorldOverBattlefield(sealFrames), "a ball particle start installs the default blend")
     rig.screen._scene:releaseParticleSystem(moveSystemId)
   end)
   rig.screen:dispose()
@@ -817,38 +856,31 @@ function T.screen_draws_source_sampled_terrain_under_untinted_encounter_particle
       end
     end
     Assert.isTrue(sourceParticle ~= nil, "the encounter particle retains its native live simulation")
-    local nativeParticleGraphics = FakeGraphics.new({})
-    SplParticleDraw.draw(nativeParticleGraphics, sourceParticle.simulation, {
-      centerX = 128,
-      centerY = 96,
-      resolveTexture = function(_, particle, child)
-        local textureId = child ~= nil and child.texNo or particle.texNo
-        return assert(sourceParticle.textures[textureId])
-      end,
-    })
-    local nativeParticleDraw = drawsOf(nativeParticleGraphics.draws, sourceParticleImage.handle)[1]
-    Assert.isTrue(nativeParticleDraw ~= nil, "the source simulation draws its own native particle tint")
-    -- The shared target carries the same five-bit color and alpha the
-    -- native overlay sampled: sampling never recolors the particle.
-    Assert.equal(
-      particlePrimitive.color5.r / 31,
-      nativeParticleDraw.color[1],
-      "native 2D sampling leaves the particle red unchanged"
+    -- The overlay collects through the same shared producer the battle
+    -- compositor used, so the collected primitive carries the submitted
+    -- tint and material unchanged; pixels resolve through the exact Gx
+    -- target instead of a 2D sampling draw (see the particle exact
+    -- overlay graphics suite).
+    local overlayPrimitives = SplParticleDraw.collectSystemsPrimitives({ sourceParticle })
+    local overlayPrimitive = nil
+    for _, primitive in ipairs(overlayPrimitives) do
+      local material = primitive.material
+      local staged = type(material) == "table" and (material.image or material) or material
+      if type(staged) == "table" and staged.handle == sourceParticleImage.handle then
+        overlayPrimitive = primitive
+        break
+      end
+    end
+    Assert.isTrue(overlayPrimitive ~= nil, "the overlay collects the source simulation tint")
+    Assert.deepEqual(
+      overlayPrimitive.color5,
+      particlePrimitive.color5,
+      "the overlay keeps the submitted five-bit color"
     )
     Assert.equal(
-      particlePrimitive.color5.g / 31,
-      nativeParticleDraw.color[2],
-      "native 2D sampling leaves the particle green unchanged"
-    )
-    Assert.equal(
-      particlePrimitive.color5.b / 31,
-      nativeParticleDraw.color[3],
-      "native 2D sampling leaves the particle blue unchanged"
-    )
-    Assert.equal(
-      particlePrimitive.alpha5 / 31,
-      nativeParticleDraw.color[4],
-      "native 2D sampling leaves the particle alpha unchanged"
+      overlayPrimitive.alpha5,
+      particlePrimitive.alpha5,
+      "the overlay keeps the submitted five-bit alpha"
     )
 
     rig.compact()

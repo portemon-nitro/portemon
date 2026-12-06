@@ -1055,6 +1055,7 @@ local function fullManifest()
       textures = {
         {
           id = 0,
+          format = 7,
           width = 32,
           height = 32,
           image = evolutionTexture,

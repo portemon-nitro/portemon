@@ -629,6 +629,8 @@ local function compositionMaterial(primitive)
     textureSize = primitive.imageSize or { 1, 1 },
     texMatrix = IDENTITY_TEXMATRIX,
     alphaUsage = primitive.alphaUsage,
+    textureFormat = primitive.textureFormat,
+    sampler = primitive.sampler,
     paletteFadeColor = fadeColor,
     paletteFadeAmount = fadeAmount,
   }
@@ -669,6 +671,123 @@ local function buildCompositionRows(primitive)
     }
   end
   return rows, red, green, blue
+end
+
+-- Adapts one native polygon primitive to a manual-queue Gx item behind
+-- the particles-only raster: rows come from the shared builder above,
+-- then the mesh pool, texture binding, projected bounds, and exact
+-- classification wrap them exactly like the retained battle path.
+---@param graphics table<string, unknown> host graphics namespace
+---@param meshes table<integer, unknown> reusable mesh pool
+---@param index integer 1-based primitive position in native submission order
+---@param primitive table<string, unknown> native polygon primitive
+---@return table<string, unknown> queue item
+local function adaptCompositionPrimitive(graphics, meshes, index, primitive)
+  local rows = buildCompositionRows(primitive)
+  local alpha5 = primitive.alpha5 or 31
+  local mesh = meshes[index]
+  if mesh == nil then
+    mesh = graphics.newMesh(COMPOSITION_VERTEX_FORMAT, rows, "fan", "dynamic")
+    meshes[index] = mesh
+  else
+    mesh:setVertices(rows)
+  end
+  local material = compositionMaterial(primitive)
+  mesh:setTexture(material.image)
+  local topY, bottomY = compositionProjectedBounds(primitive)
+  return {
+    alphaClass = AlphaClassifier.classify(
+      alpha5,
+      "modulation",
+      primitive.textureFormat or material.textureFormat,
+      material.alphaUsage
+    ),
+    transform = IDENTITY_MODEL,
+    modelNormal = IDENTITY_NORMAL,
+    mesh = mesh,
+    material = material,
+    polygonAlpha = alpha5 / 31,
+    polygonMode = "modulation",
+    lightMask = 0,
+    cullMode = (primitive.flags or {}).cullMode or "none",
+    polygonId = primitive.polygonId or 5,
+    fogEnabled = (primitive.flags or {}).fogEnabled == true,
+    center = { 0, 0, 0 },
+    sortBounds = nil,
+    projectedBounds = { topY = topY, bottomY = bottomY },
+  }
+end
+
+-- Particles-only exact raster for the off-battle overlays (evolution
+-- pane, field transitions, opening movie, egg hatch): the same MANUAL/Z
+-- exact Gx target the battle composition uses, without the six-plane
+-- resolve. Native submission order, per-pixel translucent ID rejection,
+-- the (alpha5 + 1) / 32 blend weight, and general affine quads arrive
+-- through the shared adapter above, so fixed-ID overlaps no longer pile
+-- up and tilted rings no longer collapse to upright rectangles. The
+-- returned canvas is pass-owned: callers blit it synchronously and never
+-- retain or release it, exactly like the legacy color target. An empty
+-- primitive list clears the raster transparent and issues no Gx work, so
+-- idle panes stay free of GPU state changes.
+---@param graphics table<string, unknown> host graphics namespace
+---@param primitives table<integer, table<string, unknown>> native polygons in submission order
+---@return table<string, unknown> borrowed transparent 256x192 raster
+function BattlePicturePass:renderParticles(graphics, primitives)
+  ensureCompositionResources(self, graphics)
+  ensureWorldResources(self)
+  local staging = assert(self._compositionStaging, "composition owns its world staging canvas")
+  local saved = {
+    canvas = { graphics.getCanvas() },
+    shader = graphics.getShader(),
+    blend = { graphics.getBlendMode() },
+    depth = { graphics.getDepthMode() },
+    color = { graphics.getColor() },
+    scissor = { graphics.getScissor() },
+    wireframe = graphics.isWireframe(),
+    cullMode = graphics.getMeshCullMode(),
+  }
+  graphics.push("all")
+  local ok, err = pcall(function()
+    graphics.origin()
+    graphics.setCanvas(staging)
+    graphics.setShader()
+    graphics.setBlendMode("replace", "premultiplied")
+    graphics.setScissor()
+    graphics.setColor(1, 1, 1, 1)
+    graphics.clear(0, 0, 0, 0)
+    if #primitives > 0 then
+      local items = {}
+      for _, primitive in ipairs(primitives) do
+        items[#items + 1] = adaptCompositionPrimitive(graphics, self._compositionMeshes, #items + 1, primitive)
+      end
+      local gx = assert(self._compositionGx, "composition owns its exact Gx target")
+      local scratch = assert(self._compositionScratch, "composition owns its manual queue scratch")
+      local queue = RenderQueue.buildInto({ items }, IDENTITY_VIEW, IDENTITY_PROJECTION, IDENTITY_PROJECTION, scratch)
+      gx:draw({
+        queue = queue,
+        viewMatrix = IDENTITY_VIEW,
+        worldProjection = IDENTITY_PROJECTION,
+        billboardProjection = IDENTITY_PROJECTION,
+        viewport = { worldViewport = { x = 0, y = 0, width = WIDTH, height = HEIGHT } },
+        clearColor = { 0, 0, 0, 0 },
+        postprocess = false,
+        captureLayers = true,
+      })
+    end
+  end)
+  graphics.pop()
+  graphics.setCanvas(unpack(saved.canvas))
+  graphics.setShader(saved.shader)
+  graphics.setBlendMode(unpack(saved.blend))
+  graphics.setDepthMode(unpack(saved.depth))
+  graphics.setColor(unpack(saved.color))
+  graphics.setScissor(unpack(saved.scissor))
+  graphics.setWireframe(saved.wireframe)
+  graphics.setMeshCullMode(saved.cullMode)
+  if not ok then
+    error(err, 0)
+  end
+  return staging
 end
 
 -- Typed composition frame contract (this entry owns the frame delegation
@@ -1217,6 +1336,12 @@ local function slotMaterialMatches(slot, primitive)
   if not alphaUsageEqual(primitive.alphaUsage, slot) then
     return false
   end
+  -- The retained classification consumes the raw texture format, so a
+  -- changed format must invalidate the slot even when every other
+  -- material input matches.
+  if (primitive.textureFormat or 0) ~= (slot.textureFormat or 0) then
+    return false
+  end
   -- Sampler identity is not a rasterization input and is not compared.
   local fade = primitive.paletteFade
   local applied = type(fade) == "table" and fade.applied == true
@@ -1279,6 +1404,7 @@ local function slotRemember(slot, primitive, vertexSame)
   slot.alphaHasZero = type(usage) == "table" and usage.hasZero == true
   slot.alphaHasOpaque = type(usage) == "table" and usage.hasOpaque == true
   slot.alphaHasPartial = type(usage) == "table" and usage.hasPartial == true
+  slot.textureFormat = primitive.textureFormat
   -- Sampler identity is not a rasterization input and is never retained.
   local fade = primitive.paletteFade
   slot.fadeApplied = type(fade) == "table" and fade.applied == true
@@ -1438,7 +1564,15 @@ local function syncPrimitiveSlots(graphics, self, lane, primitives)
           bounds.bottomY = bottomY
           item.exactCoverageBounds = primitiveCoverage(primitive)
         end
-        item.alphaClass = AlphaClassifier.classify(alpha5, "modulation", nil, material.alphaUsage)
+        -- The hardware translucent list takes A3I5/A5I3 textures even at
+        -- full alpha, so the raw format rides into classification exactly
+        -- like the particles-only raster above.
+        item.alphaClass = AlphaClassifier.classify(
+          alpha5,
+          "modulation",
+          primitive.textureFormat or material.textureFormat,
+          material.alphaUsage
+        )
         item.mesh = mesh
         item.material = material
         item.polygonAlpha = alpha5 / 31

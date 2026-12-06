@@ -233,6 +233,13 @@ function T.independent_blend_coefficients_resolve_without_double_multiply(scope)
     local data = snapshot(canvas)
     checkPixel(data, 128, 96, 32, 0, 32, "the 3D layer blends its own alpha against the second target")
     data:release()
+    -- The 3D alpha blend ignores the window color-effect enable, which
+    -- gates only the configured normal effect.
+    frame.animation.windows = { outside = { effect = false } }
+    local inside = pass:render(graphics, frame)
+    local insideData = snapshot(inside)
+    checkPixel(insideData, 128, 96, 32, 0, 32, "an effect-disabled window still blends 3D alpha")
+    insideData:release()
   end
   -- Semitransparent OBJ over an eligible second plane uses EVA/EVB once:
   -- red floor((63 * 8 + 8) / 16) = 32, blue floor((63 * 8 + 8) / 16) = 32.

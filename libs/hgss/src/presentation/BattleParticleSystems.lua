@@ -160,6 +160,26 @@ local function placementOf(payload, position, perspective, kind, emitterKind)
   return vector --[[@as table<string, number>]]
 end
 
+-- SPL_SetEmitterPosition and its per-axis forms: a position written in
+-- setter-argument space lands on the emitter resource's immutable base
+-- position. Omitted axes keep their stored value.
+---@param runtime table<string, unknown> live emitter runtime under placement
+---@param x number? setter-argument x
+---@param y number? setter-argument y
+---@param z number? setter-argument z
+local function setEmitterPosition(runtime, x, y, z)
+  local base = (runtime.resource --[[@as table<string, unknown>]]).position --[[@as table<string, number>]]
+  if x ~= nil then
+    runtime.x = x + base.x
+  end
+  if y ~= nil then
+    runtime.y = y + base.y
+  end
+  if z ~= nil then
+    runtime.z = z + base.z
+  end
+end
+
 -- The retail IsEmitterActive: true unless the oldest live particle is on its
 -- last tick. An emitter with no particle reports inactive.
 ---@param runtime table<string, unknown> live emitter runtime
@@ -231,6 +251,7 @@ function BattleParticleSystems.newSystemTask(args, context, services, lease)
   local ok, built = pcall(function()
     local textures = {}
     local textureAlphaUsage = {}
+    local textureFormats = {}
     for _, texture in ipairs(payload.textures) do
       lease.stage(kind, texture.image, services, staged)
       local textureLease = (staged[#staged] --[[@as table<string, unknown>]]).lease --[[@as table<string, unknown>]]
@@ -255,9 +276,14 @@ function BattleParticleSystems.newSystemTask(args, context, services, lease)
       -- The staged image handle carries no alpha metadata, so the
       -- compiled per-texture alpha usage rides alongside for the
       -- shared Gx classification: transparent texels must discard
-      -- instead of writing depth on the opaque path.
+      -- instead of writing depth on the opaque path. The raw NSBTX
+      -- format rides with it so A3I5/A5I3 textures stay on the
+      -- hardware translucent list even at alpha 31.
       if type(texture.alphaUsage) == "table" then
         textureAlphaUsage[texture.id] = texture.alphaUsage
+      end
+      if type(texture.format) == "number" then
+        textureFormats[texture.id] = texture.format
       end
     end
     -- Every manager borrows the one boot stream the whole boot shares;
@@ -271,7 +297,12 @@ function BattleParticleSystems.newSystemTask(args, context, services, lease)
       error(malformedMessage(kind, "borrows its boot stream record through services"), 0)
     end
     local simulation = SplParticleSimulation.new(randomState, 0, payload.emitters)
-    local view = { simulation = simulation, textures = textures, textureAlphaUsage = textureAlphaUsage }
+    local view = {
+      simulation = simulation,
+      textures = textures,
+      textureAlphaUsage = textureAlphaUsage,
+      textureFormats = textureFormats,
+    }
     return { simulation = simulation, sceneId = scene.allocParticleSystem(scene, view) }
   end)
   if not ok then
@@ -632,12 +663,14 @@ local function createManagedEmitter(simulation, ordinal, kind)
   return runtime
 end
 
--- Creates one relative-offset emitter: the immutable resource base plus
--- the source pixel offsets (172 raw fx32 per pixel) on X and Y, with
--- resource Z preserved. The placement consumes no random values. The
--- production profile carries its offsets in an emitterOffset block once
--- the compiler stages the per-pair source tables; the direct pixel
--- offsets serve the same handler.
+-- Creates one relative-offset emitter (source callback 18,
+-- BattleAnimEmitterCb_SetPositionByBattlerTypes): the immutable resource
+-- base plus the ordered battler-type pixel offsets (172 raw fx32 per
+-- pixel) on X and Y, with resource Z preserved. The placement consumes
+-- no random values. The staged per-pair source tables (emitterTables
+-- offsetX/Y, 36 entries row-major attacker-major) supply the production
+-- offsets; the direct pixel-offset block serves the test alias
+-- (particle-emitter-relative-offset) which stages explicit offsets.
 ---@param args table<string, unknown> instruction arguments carrying the pixel offsets
 ---@param context table<string, unknown> occurrence-bound playback context
 ---@param kind string task kind under diagnosis
@@ -646,8 +679,7 @@ end
 ---@param ordinal integer zero-based emitter ordinal into the loaded manager
 ---@return table<string, unknown> runnable relative-offset emitter task
 local function newRelativeOffsetEmitter(args, context, kind, registry, system, ordinal)
-  local offsetX = args.offsetX or 0
-  local offsetY = args.offsetY or 0
+  local offsetX, offsetY = nil, nil
   local block = args.emitterOffset
   if type(block) == "table" then
     if type(block.x) == "number" then
@@ -655,6 +687,36 @@ local function newRelativeOffsetEmitter(args, context, kind, registry, system, o
     end
     if type(block.y) == "number" then
       offsetY = block.y
+    end
+  end
+  if offsetX == nil and type(args.offsetX) == "number" then
+    offsetX = args.offsetX
+  end
+  if offsetY == nil and type(args.offsetY) == "number" then
+    offsetY = args.offsetY
+  end
+  if offsetX == nil or offsetY == nil then
+    -- Production callback 18: look up the ordered battler-type pair in
+    -- the staged 6x6 tables, exactly like the native
+    -- offsetsX[attackerType][defenderType] * 172 + p_base->pos.xy.
+    local attacker, defender = configuredBattlers(context, kind)
+    local typeA = CONFIGURED_BATTLER_TYPES[attacker.slot]
+    local typeB = CONFIGURED_BATTLER_TYPES[defender.slot]
+    if type(typeA) ~= "number" or type(typeB) ~= "number" then
+      error(malformedMessage(kind, "resolves configured battlers at known occurrence slots"), 0)
+    end
+    local tables = system.payload.emitterTables
+    if type(tables) ~= "table" then
+      error(malformedMessage(kind, "reads staged configured emitter tables"), 0)
+    end
+    local listX, listY = tables.offsetX, tables.offsetY
+    if type(listX) ~= "table" or type(listY) ~= "table" then
+      error(malformedMessage(kind, "reads staged battler-type offset tables"), 0)
+    end
+    local index = typeA * 6 + typeB + 1
+    offsetX, offsetY = listX[index], listY[index]
+    if type(offsetX) ~= "number" or type(offsetY) ~= "number" then
+      error(malformedMessage(kind, "reads a staged battler-type offset pair"), 0)
     end
   end
   if type(offsetX) ~= "number" or type(offsetY) ~= "number" then
@@ -665,14 +727,10 @@ local function newRelativeOffsetEmitter(args, context, kind, registry, system, o
   applyCreationCamera(system.simulation, registry, args.systemIndex)
   local runtime = createManagedEmitter(system.simulation, ordinal, kind)
   local record = runtime.record --[[@as table<string, unknown>]]
-  local base = record.position or { x = 0, y = 0, z = 0 }
-  runtime.x = (base.x or 0) + offsetX * EMITTER_PIXEL_RAW / FX_ONE
-  runtime.y = (base.y or 0) + offsetY * EMITTER_PIXEL_RAW / FX_ONE
-  runtime.z = base.z or 0
+  setEmitterPosition(runtime, offsetX * EMITTER_PIXEL_RAW / FX_ONE, offsetY * EMITTER_PIXEL_RAW / FX_ONE, 0)
   if record.persistent then
     registry.emitters[slot] = { runtime = runtime, system = system, slot = slot, perspective = perspective }
   end
-  local _ = context
   return setmetatable({ _system = system, _runtime = runtime, _state = "running" }, EmitterTask)
 end
 
@@ -1351,7 +1409,7 @@ local function newConfiguredEmitter(args, context, kind, registry, system, ordin
     record.axis = axis
   end
   if position ~= nil then
-    runtime.x, runtime.y, runtime.z = position.x, position.y, position.z
+    setEmitterPosition(runtime, position.x, position.y, position.z)
   end
   -- Z modes 1 and 2 pass their selector through the argument-space
   -- setter, which adds the immutable resource base Z once.
@@ -1639,7 +1697,7 @@ local function newPairTransformEmitter(args, context, kind, registry, system, or
   local record = runtime.record --[[@as table<string, unknown>]]
   runtime.axis = axis
   record.axis = axis
-  runtime.x, runtime.y, runtime.z = position.x, position.y, position.z
+  setEmitterPosition(runtime, position.x, position.y, position.z)
   if record.persistent then
     registry.emitters[slot] = { runtime = runtime, system = system, slot = slot, perspective = perspective }
   end
@@ -1665,7 +1723,7 @@ local function newFirstOpponentEmitter(args, context, kind, registry, system, or
   local vector = placementOf(system.payload, positionSlot, perspective, kind, 0)
   applyCreationCamera(system.simulation, registry, args.systemIndex)
   local runtime = createManagedEmitter(system.simulation, ordinal, kind)
-  runtime.x, runtime.y, runtime.z = vector.x, vector.y, vector.z
+  setEmitterPosition(runtime, vector.x, vector.y, vector.z)
   local camera = system.simulation.camera
   if type(camera) == "table" then
     local FxMath = require("libs.hgss.src.presentation.PresentationFxMath")
@@ -1699,7 +1757,7 @@ local function newBattlerZeroEmitter(args, context, kind, registry, system, ordi
   end
   applyCreationCamera(system.simulation, registry, args.systemIndex)
   local runtime = createManagedEmitter(system.simulation, ordinal, kind)
-  runtime.x, runtime.y, runtime.z = vector.x, vector.y, vector.z
+  setEmitterPosition(runtime, vector.x, vector.y, vector.z)
   local camera = system.simulation.camera
   if type(camera) == "table" then
     camera.upX, camera.upZ = 0, 0
@@ -1727,7 +1785,7 @@ local function newAttackerSideEmitter(args, context, kind, registry, system, ord
   local vector = placementOf(system.payload, sideSlot, perspective, kind, 0)
   applyCreationCamera(system.simulation, registry, args.systemIndex)
   local runtime = createManagedEmitter(system.simulation, ordinal, kind)
-  runtime.x, runtime.y, runtime.z = vector.x, vector.y, vector.z
+  setEmitterPosition(runtime, vector.x, vector.y, vector.z)
   if runtime.record.persistent then
     registry.emitters[slot] = { runtime = runtime, system = system, slot = slot, perspective = perspective }
   end
@@ -1950,7 +2008,7 @@ function BattleParticleSystems.newEmitterTask(args, context)
   end
   local runtime = createManagedEmitter(system.simulation, ordinal, kind)
   if x ~= nil then
-    runtime.x, runtime.y, runtime.z = x, y, z
+    setEmitterPosition(runtime, x, y, z)
   end
   -- A self-destroying emitter is never handed to the script, so no path
   -- callback can target it.
@@ -2049,13 +2107,12 @@ end
 local function placeEmitter(self)
   local runtime = self._handle.runtime --[[@as table<string, unknown>]]
   local linear = self._linear
-  runtime.x = linear.x * EMITTER_PIXEL_RAW / FX_ONE
   local y = linear.y * EMITTER_PIXEL_RAW
   if self._wave then
     self._angle = self._angle + self._waveStep
     y = y + math.floor(math.sin(math.rad(self._angle)) * FX_ONE)
   end
-  runtime.y = y / FX_ONE
+  setEmitterPosition(runtime, linear.x * EMITTER_PIXEL_RAW / FX_ONE, y / FX_ONE, nil)
 end
 
 -- BattleAnimFunc_MoveEmitter: moves a persistent emitter between the attacker
@@ -2128,8 +2185,7 @@ function BattleParticleSystems.newPathTask(args, context)
   }, PathTask)
   -- The retail setup writes the position before the first task tick.
   local runtime = handle.runtime --[[@as table<string, unknown>]]
-  runtime.x = linear.x * EMITTER_PIXEL_RAW / FX_ONE
-  runtime.y = linear.y * EMITTER_PIXEL_RAW / FX_ONE
+  setEmitterPosition(runtime, linear.x * EMITTER_PIXEL_RAW / FX_ONE, linear.y * EMITTER_PIXEL_RAW / FX_ONE, nil)
   return self
 end
 
@@ -2331,8 +2387,7 @@ function BattleParticleSystems.newCurveTask(args, context)
   }, CurveTask)
   -- The retail setup writes the position before the first task tick.
   local runtime = handle.runtime --[[@as table<string, unknown>]]
-  runtime.x = linear.x * EMITTER_PIXEL_RAW / FX_ONE
-  runtime.y = linear.y * EMITTER_PIXEL_RAW / FX_ONE
+  setEmitterPosition(runtime, linear.x * EMITTER_PIXEL_RAW / FX_ONE, linear.y * EMITTER_PIXEL_RAW / FX_ONE, nil)
   return self
 end
 
@@ -2359,8 +2414,12 @@ function CurveTask:stepSourceTick(tick)
     return
   end
   local runtime = handle.runtime --[[@as table<string, unknown>]]
-  runtime.x = self._linear.x * EMITTER_PIXEL_RAW / FX_ONE
-  runtime.y = self._linear.y * EMITTER_PIXEL_RAW / FX_ONE
+  setEmitterPosition(
+    runtime,
+    self._linear.x * EMITTER_PIXEL_RAW / FX_ONE,
+    self._linear.y * EMITTER_PIXEL_RAW / FX_ONE,
+    nil
+  )
 end
 
 ---@param self BattleParticleCurveTask

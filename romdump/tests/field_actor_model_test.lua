@@ -84,14 +84,14 @@ function T.an_opaque_texture_stays_opaque()
   Assert.equal(result.alphaClass, "opaque")
 end
 
-function T.a3i5_with_mixed_alpha_classifies_as_cutout()
-  -- Format 1 is A3I5 (raw NSBTX format). With the final-alpha-aware
-  -- classifier (v2), the classification depends on the texture's actual alpha
-  -- distribution, not the format alone. A3I5 with binary alpha (hasZero only)
-  -- is cutout, not translucent.
+function T.a3i5_with_mixed_alpha_classifies_as_translucent()
+  -- Format 1 is A3I5 (raw NSBTX format). The hardware translucent list
+  -- (melonDS GPU3D.cpp) takes any polygon with an A3I5 or A5I3 texture,
+  -- even at alpha 31, so classification follows the format alone here
+  -- instead of the texture's alpha distribution.
   local result =
     compile(NsbmdFixture.buildBillboardQuad(), { textureFormat = 1, alphaUsage = { hasZero = true, hasOpaque = true } })
-  Assert.equal(result.alphaClass, "cutout")
+  Assert.equal(result.alphaClass, "translucent")
 end
 
 function T.rejects_a_non_billboard_draw()

@@ -1618,8 +1618,8 @@ function BattleAnimationSources.resolveBattleAnimationCallback(operands)
     }
   elseif selector == 8 then
     return {
-      callback = "pokemon-picture-double-sprite-scale-settle",
-      taskKind = "pokemon-picture-double-sprite-scale-settle",
+      callback = "pokemon-picture-pic-orbit",
+      taskKind = "pokemon-picture-pic-orbit",
       context = "pokemon-picture",
       parameters = {},
     }
@@ -1636,8 +1636,11 @@ function BattleAnimationSources.resolveBattleAnimationCallback(operands)
     local pivotMode = mode == 1 and "explicit-pivot" or "derived-pivot"
     local callback = "pokemon-picture-z-rotation-" .. battlerTarget .. "-" .. pivotMode
     local parameters = {
-      startAngle = (operands[3] or 0) % 0x10000,
-      targetAngle = (operands[4] or 0) % 0x10000,
+      -- RotateBattler steps between the raw s32 script arguments and
+      -- wraps only the written angle, so an end past 0xFFFF keeps its
+      -- direction (Skull Bash turns 65535 -> 68265, not backwards).
+      startAngle = signed32(operands[3] or 0),
+      targetAngle = signed32(operands[4] or 0),
       durationTicks = operands[5] or 0,
       reverseDirection = mode == 2,
     }

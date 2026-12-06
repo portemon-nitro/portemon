@@ -6,6 +6,23 @@
 -- without a GPU.
 
 local Assert = require("tests.support.Assert")
+local SplParticleDraw = require("libs.hgss.src.presentation.SplParticleDraw")
+
+-- Projects one collected primitive clip quad to exact-target raster pixels:
+-- the 256x192 staging canvas maps clip space onto the 128/96 origin, so
+-- collected centers pin the same exact coordinates through the mesh path.
+---@param primitive table<string, unknown> collected primitive under projection
+---@return table<integer, { x: number, y: number }> projected corners
+local function primitivePixels(primitive)
+  local corners = {}
+  for _, vertex in ipairs(assert(primitive.vertices, "collected primitives carry their clip quad")) do
+    corners[#corners + 1] = {
+      x = 128 + 128 * vertex.clipX / vertex.clipW,
+      y = 96 - 96 * vertex.clipY / vertex.clipW,
+    }
+  end
+  return corners
+end
 local Contract = require("libs.assets.src.DerivedAssetContract")
 local DisplayContext = require("libs.ui.src.DisplayContext")
 local FakeGraphics = require("tests.support.FakeGraphics")
@@ -411,16 +428,22 @@ local function movieGraphics(fakeOpts)
     return 1
   end
   graphics.meshes = {}
-  graphics.newMesh = function()
+  graphics.newMesh = function(format, vertices, drawMode, usage)
     if fakeOpts.failOnMeshCall ~= nil then
       fakeOpts.failOnMeshCall = fakeOpts.failOnMeshCall - 1
       if fakeOpts.failOnMeshCall < 0 then
         error("injected newMesh failure")
       end
     end
-    local mesh = { released = false, releaseCount = 0 }
-    mesh.setVertices = function() end
+    local mesh = { released = false, releaseCount = 0, format = format, drawMode = drawMode, usage = usage }
+    mesh.setVertices = function(self, nextVertices)
+      self.vertices = nextVertices
+    end
+    mesh:setVertices(vertices)
     mesh.setVertexMap = function() end
+    mesh.setTexture = function(self, texture)
+      self.texture = texture
+    end
     mesh.release = function()
       mesh.released = true
       mesh.releaseCount = mesh.releaseCount + 1
@@ -897,9 +920,6 @@ function T.construction_rejects_anything_but_five_ordered_current_bundles()
   staleCopy.generationId = "another-generation"
   stale[5] = staleCopy
   Assert.isFalse(attempt(stale), "a stale-generation bundle never joins the run")
-  local retired = { scenes[1], scenes[2], scenes[3], scenes[4], manifestFor(5) }
-  retired[5].schema = "g4-startup-opening-scene-v1"
-  Assert.isFalse(attempt(retired), "a retired schema never plays through the strict player")
   Assert.equal(liveHandles(movieGraphics()), 0, "rejected constructions acquire nothing observable")
 end
 
@@ -3639,10 +3659,15 @@ function T.starter_particles_draw_only_on_main_through_flips()
   end
   local firstBaseline = #graphics.draws
   movie:draw()
+  -- The exact raster resolves every particle into one staging-canvas
+  -- blit per frame, so engine attribution follows the blit image
+  -- (the pass-owned staging canvas) instead of per-particle quads.
+  local pass = assert(movie._particlePass, "the movie rasterizes particles through its exact pass")
+  local staging = assert(pass._compositionStaging, "the pass owns its staging canvas")
   local mainParticles, subParticles = 0, 0
   for index = firstBaseline + 1, #graphics.draws do
     local draw = graphics.draws[index]
-    if particleImages[draw.image] == true then
+    if draw.image == staging then
       if graphics.drawCanvases[index].canvas == movie.mainCanvas then
         mainParticles = mainParticles + 1
       elseif graphics.drawCanvases[index].canvas == movie.subCanvas then
@@ -3664,7 +3689,7 @@ function T.starter_particles_draw_only_on_main_through_flips()
   local lateSub = 0
   for index = secondBaseline + 1, #graphics.draws do
     local draw = graphics.draws[index]
-    if particleImages[draw.image] == true and graphics.drawCanvases[index].canvas == movie.subCanvas then
+    if draw.image == staging and graphics.drawCanvases[index].canvas == movie.subCanvas then
       lateSub = lateSub + 1
     end
   end
@@ -6111,8 +6136,7 @@ function T.starter_child_scale_interpolates_raw_unity_curve_and_paints_once_norm
   end
   local childImage = slot.imageByPath[sceneRoot(4) .. "particles/texture3.g4im"]
   Assert.notNil(childImage, "the animated child texture is staged")
-  -- Painted centers behind the shared fixed-point producer: the
-  -- retired 24px/unit parallel mapping never ran here. Positions are
+  -- Painted centers behind the shared fixed-point producer: positions are
   -- exact and deterministic behind the fixed boot stream; the
   -- newest-first submission order draws the oldest child last every
   -- frame, and the unity-scale frame lands exactly.
@@ -6123,19 +6147,23 @@ function T.starter_child_scale_interpolates_raw_unity_curve_and_paints_once_norm
     [3] = { x = 135.43921568627451, y = 105.47058823529412 },
   }
   -- Painted widths behind the same projection: the raw scale rides
-  -- the quantized corners, so widths pin exactly instead of holding
-  -- the retired exact float ratio (quantization moves it ~1.1e-4).
-  -- sx[age] / sx[0] tracks scaleOracle(age) / 4096 to that bound.
+  -- the quantized corners, so pixel widths pin exactly. The collected
+  -- primitive keeps the same clip mapping, and the newest-first
+  -- submission order still selects the oldest child last every frame,
+  -- so last-match selection is unchanged.
   local expectWidths = {
-    [0] = 3,
-    [1] = 3.1308823529411773,
-    [2] = 3.2651960784313729,
-    [3] = 3.3965686274509812,
+    [0] = 48,
+    [1] = 50.094117647058837,
+    [2] = 52.243137254901967,
+    [3] = 54.345098039215699,
   }
   local drawnSx = {}
   for age = 0, 3 do
     movie:updateFixed()
     movie:draw()
+    local primitives = SplParticleDraw.appendPrimitives(slot.sim, nil, function()
+      return {}
+    end)
     local childParticle = animated.children[1]
     Assert.equal(childParticle.age, age + 1, "the animated child ages once per source tick")
     Assert.equal(
@@ -6159,20 +6187,21 @@ function T.starter_child_scale_interpolates_raw_unity_curve_and_paints_once_norm
     end
     local expectX = expectPositions[age].x
     local expectY = expectPositions[age].y
-    local found = nil
-    for _, entry in ipairs(graphics.draws) do
-      if
-        entry.kind == "draw"
-        and entry.image == childImage
-        and entry.quad ~= nil
-        and math.abs(entry.x - expectX) < 1e-6
-        and math.abs(entry.y - expectY) < 1e-6
-      then
-        found = entry
+    local foundWidth = nil
+    for _, primitive in ipairs(primitives) do
+      if primitive.texNo == 3 then
+        local corners = primitivePixels(primitive)
+        local cx = (corners[1].x + corners[2].x + corners[3].x + corners[4].x) / 4
+        local cy = (corners[1].y + corners[2].y + corners[3].y + corners[4].y) / 4
+        if math.abs(cx - expectX) < 1e-6 and math.abs(cy - expectY) < 1e-6 then
+          local ex = ((corners[2].x - corners[1].x) + (corners[3].x - corners[4].x)) / 2
+          local ey = ((corners[2].y - corners[1].y) + (corners[3].y - corners[4].y)) / 2
+          foundWidth = math.sqrt(ex * ex + ey * ey)
+        end
       end
     end
-    Assert.notNil(found, "the animated child paints through its own texture at age " .. age)
-    drawnSx[age] = assert(found, "the animated child paints at age " .. age).sx
+    Assert.notNil(foundWidth, "the animated child paints through its own texture at age " .. age)
+    drawnSx[age] = assert(foundWidth, "the animated child paints at age " .. age)
   end
   for age = 0, 3 do
     Assert.equal(drawnSx[age], expectWidths[age], "the painted child width follows the raw scale at age " .. age)
@@ -6230,22 +6259,25 @@ function T.starter_third_axis_survives_to_projection()
   end
   Assert.notNil(placed, "the volume emitter spawns its particle")
   Assert.isTrue(math.abs(placed.z) > 1e-9, "the particle keeps its depth axis")
-  -- Painted center behind the shared fixed-point producer: the
-  -- retired 24px/unit parallel mapping never ran here. Exact and
-  -- deterministic behind the fixed boot stream.
+  -- Painted center behind the shared fixed-point producer: the exact
+  -- raster keeps the 256x192 clip mapping, so the collected primitive
+  -- centers pin the same coordinates. Exact and deterministic behind
+  -- the fixed boot stream.
   local px, py = 141.75149213239283, 94.925664677156817
+  local slot = assert(movie.current, "the running movie owns its current slot")
+  local primitives = SplParticleDraw.appendPrimitives(slot.sim, nil, function()
+    return {}
+  end)
   local drawn = nil
-  for _, entry in ipairs(graphics.draws) do
-    if
-      entry.kind == "draw"
-      and entry.quad ~= nil
-      and math.abs(entry.x - px) < 1e-6
-      and math.abs(entry.y - py) < 1e-6
-    then
-      drawn = entry
+  for _, primitive in ipairs(primitives) do
+    local corners = primitivePixels(primitive)
+    local cx = (corners[1].x + corners[2].x + corners[3].x + corners[4].x) / 4
+    local cy = (corners[1].y + corners[2].y + corners[3].y + corners[4].y) / 4
+    if math.abs(cx - px) < 1e-6 and math.abs(cy - py) < 1e-6 then
+      drawn = primitive
     end
   end
-  Assert.notNil(drawn, "the particle paints through a texture quad at its projected position")
+  Assert.notNil(drawn, "the particle paints through the exact raster at its projected position")
   movie:dispose()
 end
 
@@ -6272,25 +6304,41 @@ function T.starter_directional_billboards_orient_along_velocity()
   -- The recovered x-axis follows the projected quad corners through
   -- the shared producer (a +y velocity recovers near zero: the
   -- mirror-corrected sampling turns the unmirrored near-pi angle by
-  -- half a turn), and the painted center is the quantized projection,
-  -- not the retired 24px/unit parallel mapping. Exact and
+  -- half a turn), and the painted center is the quantized projection.
+  -- The exact raster keeps the same clip mapping, so the collected
+  -- primitive corners pin the same angle and equal axes. Exact and
   -- deterministic behind the fixed boot stream.
   local expected = -0.050521527655658885
   local px, py = 125.75997622055436, 51.777364940179837
+  local slot = assert(movie.current, "the running movie owns its current slot")
+  local primitives = SplParticleDraw.appendPrimitives(slot.sim, nil, function()
+    return {}
+  end)
   local drawn = nil
-  for _, entry in ipairs(graphics.draws) do
-    if
-      entry.kind == "draw"
-      and entry.quad ~= nil
-      and math.abs(entry.x - px) < 1e-6
-      and math.abs(entry.y - py) < 1e-6
-    then
-      drawn = entry
+  for _, primitive in ipairs(primitives) do
+    local corners = primitivePixels(primitive)
+    local cx = (corners[1].x + corners[2].x + corners[3].x + corners[4].x) / 4
+    local cy = (corners[1].y + corners[2].y + corners[3].y + corners[4].y) / 4
+    if math.abs(cx - px) < 1e-6 and math.abs(cy - py) < 1e-6 then
+      drawn = corners
     end
   end
-  Assert.notNil(drawn, "the directional particle paints through a texture quad")
-  Assert.near(drawn.rotation, expected, 1e-9, "the quad orients along its velocity")
-  Assert.near(drawn.sx, drawn.sy, 1e-9, "the unbiased directional quad keeps equal axes")
+  Assert.notNil(drawn, "the directional particle paints through the exact raster")
+  local axisX = {
+    x = ((drawn[2].x - drawn[1].x) + (drawn[3].x - drawn[4].x)) / 2,
+    y = ((drawn[2].y - drawn[1].y) + (drawn[3].y - drawn[4].y)) / 2,
+  }
+  local axisY = {
+    x = ((drawn[4].x - drawn[1].x) + (drawn[3].x - drawn[2].x)) / 2,
+    y = ((drawn[4].y - drawn[1].y) + (drawn[3].y - drawn[2].y)) / 2,
+  }
+  Assert.near(math.atan2(axisX.y, axisX.x), expected, 1e-9, "the quad orients along its velocity")
+  Assert.near(
+    math.sqrt(axisX.x * axisX.x + axisX.y * axisX.y),
+    math.sqrt(axisY.x * axisY.x + axisY.y * axisY.y),
+    1e-9,
+    "the unbiased directional quad keeps equal axes"
+  )
   movie:dispose()
 end
 

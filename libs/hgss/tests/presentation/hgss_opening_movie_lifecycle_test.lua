@@ -466,10 +466,14 @@ local function movieGraphics(fakeOpts)
     return 1
   end
   graphics.meshes = {}
-  graphics.newMesh = function()
-    local mesh = { released = false, releaseCount = 0 }
-    mesh.setVertices = function() end
+  graphics.newMesh = function(format, vertices, drawMode, usage)
+    local mesh = { released = false, releaseCount = 0, format = format, drawMode = drawMode, usage = usage }
+    mesh.setVertices = function(self, nextVertices)
+      self.vertices = nextVertices
+    end
+    mesh:setVertices(vertices)
     mesh.setVertexMap = function() end
+    mesh.setTexture = function() end
     mesh.release = function()
       mesh.released = true
       mesh.releaseCount = mesh.releaseCount + 1

@@ -582,6 +582,8 @@ local PICTURE_STATE_FIELDS = {
   polygonAlpha = true,
   paletteFade = true,
   shadowVisible = true,
+  pivotX = true,
+  pivotY = true,
 }
 
 local function copyPictureState(state)
@@ -805,6 +807,8 @@ local FIELD_CHECKS = {
   rotationZ = checkAngleIndex,
   pictureXOffset = checkPixelOffset,
   pictureYOffset = checkPixelOffset,
+  pivotX = checkPixelOffset,
+  pivotY = checkPixelOffset,
   shadowHeight = checkPixelOffset,
   shadowX = checkPixelOffset,
   shadowY = checkPixelOffset,
@@ -2845,6 +2849,64 @@ function BattleScene:releaseBattlerSpriteSlots(ownerKey, spriteSlot)
     self:releaseEffect(effectId)
   end
   self._battlerSpriteSlots[ownerKey] = nil
+end
+
+-- Writes one per-tick battler-sprite copy offset behind an effect task:
+-- the renderer adds (x, y) to the copy's settled/live center, so circle
+-- and linear sprite trails (PicOrbit, AttackerAfterimages) move without
+-- a parallel sprite owner. Offsets clear when the slot releases.
+---@param ownerKey string source animation occurrence identity behind the slot
+---@param spriteSlot integer source managed-sprite slot under offsetting
+---@param x integer native pixel X offset behind the copy
+---@param y integer native pixel Y offset behind the copy
+function BattleScene:applyBattlerSpriteOffset(ownerKey, spriteSlot, x, y)
+  assert(not self._released, "released scenes offset no battler sprites")
+  assert(type(ownerKey) == "string" and ownerKey ~= "", "sprite offsets belong to a source occurrence")
+  assert(type(spriteSlot) == "number" and spriteSlot % 1 == 0 and spriteSlot >= 0, "sprite offsets name a source slot")
+  assert(type(x) == "number" and type(y) == "number", "sprite offsets carry numeric pixels")
+  local slots = self._battlerSpriteSlots[ownerKey]
+  if slots == nil then
+    return
+  end
+  local effectId = slots[spriteSlot]
+  if effectId == nil then
+    return
+  end
+  local record = self._effects[effectId]
+  if record == nil or type(record.picture) ~= "table" then
+    return
+  end
+  record.picture.spriteOffsetX = x
+  record.picture.spriteOffsetY = y
+end
+
+-- Writes one per-copy OAM mode behind an effect task (PicOrbit XLU
+-- afterimages): the renderer draws the copy through that OBJ mode
+-- instead of the default normal path.
+---@param ownerKey string source animation occurrence identity behind the slot
+---@param spriteSlot integer source managed-sprite slot under mode
+---@param mode string native OAM mode ("normal", "translucent", "semitransparent", "object-window")
+function BattleScene:setBattlerSpriteOamMode(ownerKey, spriteSlot, mode)
+  assert(not self._released, "released scenes mode no battler sprites")
+  assert(type(ownerKey) == "string" and ownerKey ~= "", "sprite modes belong to a source occurrence")
+  assert(type(spriteSlot) == "number" and spriteSlot % 1 == 0 and spriteSlot >= 0, "sprite modes name a source slot")
+  assert(
+    mode == "normal" or mode == "translucent" or mode == "semitransparent" or mode == "object-window",
+    "sprite modes name a native OAM mode"
+  )
+  local slots = self._battlerSpriteSlots[ownerKey]
+  if slots == nil then
+    return
+  end
+  local effectId = slots[spriteSlot]
+  if effectId == nil then
+    return
+  end
+  local record = self._effects[effectId]
+  if record == nil or type(record.picture) ~= "table" then
+    return
+  end
+  record.picture.oamMode = mode
 end
 
 -- Records one source battler-sprite draw flag in the system-global slot

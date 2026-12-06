@@ -1343,6 +1343,23 @@ function BattlePresentationAssets:renderPictures(graphics, frame)
   return self._picturePass:render(graphics, frame)
 end
 
+-- Exact particle raster behind the evolution overlay: the shared MANUAL/Z
+-- Gx target without the six-plane resolve. The pass owns its targets;
+-- callers borrow the returned transparent canvas until the next render
+-- and never retain or release it.
+---@param graphics table<string, unknown> borrowed graphics namespace
+---@param primitives table<integer, table<string, unknown>> native polygons in submission order
+---@return table<string, unknown> borrowed transparent 256x192 raster
+function BattlePresentationAssets:renderParticles(graphics, primitives)
+  assert(not self._released, "released battle assets render no particles")
+  assert(type(primitives) == "table", "particle overlays rasterize their primitive list")
+  if self._picturePass == nil then
+    local BattlePicturePass = require("libs.hgss.src.presentation.BattlePicturePass")
+    self._picturePass = BattlePicturePass.new(graphics)
+  end
+  return self._picturePass:renderParticles(graphics, primitives)
+end
+
 ---@param size integer native Pokepic shadow-size selector
 ---@return table<string, unknown> normalized image rectangle for the selected size
 function BattlePresentationAssets:shadowRegion(size)

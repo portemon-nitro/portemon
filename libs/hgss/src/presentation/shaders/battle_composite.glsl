@@ -16,6 +16,8 @@
 //    channel min(63, floor((top * a + bottom * b + 16) / 32)); alpha 31
 //    replaces directly. Distinct from 3D polygon-to-polygon blending and
 //    from EVA/EVB.
+//    Rules 1 and 2 ignore the window color-effect enable; only rule 3
+//    honors it.
 // 3. Otherwise, when the top plane is a first target and the selected
 //    window allows effects, apply the configured normal color effect:
 //    alpha needs an eligible second plane and uses
@@ -301,12 +303,12 @@ vec4 effect(vec4 color, Image image, vec2 texture_coords, vec2 screen_coords)
   // for a later eligible plane.
   float secondEligible = (haveSecond > 0.5 && secondSecond > 0.5) ? 1.0 : 0.0;
   vec3 b6 = floor(secondRgb * 63.0 + 0.5);
-  if (resolved < 0.5 && topIsObj > 0.5 && topObjSemi > 0.5 && fxAllow > 0.5 && secondEligible > 0.5) {
+  if (resolved < 0.5 && topIsObj > 0.5 && topObjSemi > 0.5 && secondEligible > 0.5) {
     vec3 t6 = floor(topRgb * 63.0 + 0.5);
     c6 = min(floor((t6 * eva + b6 * evb + 8.0) / 16.0), vec3(63.0));
     resolved = 1.0;
   }
-  if (resolved < 0.5 && topIs3D > 0.5 && fxAllow > 0.5 && secondEligible > 0.5) {
+  if (resolved < 0.5 && topIs3D > 0.5 && secondEligible > 0.5) {
     float alpha5 = floor(topAlpha * 31.0 + 0.5);
     vec3 t6 = floor(topRgb * 63.0 + 0.5);
     if (alpha5 >= 31.0) {

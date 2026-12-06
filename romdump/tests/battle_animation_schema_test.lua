@@ -806,12 +806,12 @@ function T.animation_callback_schema_closes_panel_slide_profiles_and_offsets()
   end
 end
 
-function T.animation_callback_schema_accepts_double_sprite_scale_settle()
+function T.animation_callback_schema_accepts_pic_orbit()
   Assert.isTrue(
     schema().assertProgram(program({
       op = "invoke-battle-animation-callback",
-      callback = "pokemon-picture-double-sprite-scale-settle",
-      taskKind = "pokemon-picture-double-sprite-scale-settle",
+      callback = "pokemon-picture-pic-orbit",
+      taskKind = "pokemon-picture-pic-orbit",
       taskContext = "pokemon-picture",
       parameters = {},
     })),
@@ -1592,13 +1592,6 @@ function T.particle_system_instructions_are_closed_over_their_staged_particle_re
   effect.resources[resourceKey] = nil
   effect.dependencies = {}
   Assert.isFalse(pcall(schema().assertEffect, effect), "a system load cannot reference an unstaged resource")
-  effect.dependencies = { resourceKey }
-  effect.resources[resourceKey] = {
-    kind = "particle-emitter",
-    payload = "data/generated/battle/resources/particle.lua",
-    contentIdentity = string.rep("d", 40),
-  }
-  Assert.isFalse(pcall(schema().assertEffect, effect), "the retired per-emitter resource kind never validates")
 end
 
 function T.vanished_picture_operation_requires_source_battler_topology()

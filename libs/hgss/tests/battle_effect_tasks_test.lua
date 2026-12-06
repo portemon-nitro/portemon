@@ -755,9 +755,11 @@ function T.battle_animation_position_path_runs_source_sine_and_restores_picture_
   task:stepSourceTick({ tick = 1 })
   task:stepSourceTick({ tick = 2 })
   Assert.equal(task:status(), "running", "the source multiplier extends the base circle duration")
-  Assert.equal(scene:pictureState(attacker).pictureXOffset, -1, "the source sine reaches its native negative pixel")
-  Assert.equal(scene:pictureState(attacker).pictureYOffset, 8, "the source task keeps its eight-pixel baseline")
-  Assert.equal(scene:pictureState(target).pictureXOffset, -1, "the source role mask moves every selected picture")
+  -- Tick 2 of a 3-tick circle sits at index 43690 (240 degrees): the halved
+  -- fx32 amplitudes give floor(16 * sin) = -14 and 8 + (-4 * cos) = 10.
+  Assert.equal(scene:pictureState(attacker).pictureXOffset, -14, "the source sine sways sixteen pixels")
+  Assert.equal(scene:pictureState(attacker).pictureYOffset, 10, "the source cosine bobs around the baseline")
+  Assert.equal(scene:pictureState(target).pictureXOffset, -14, "the source role mask moves every selected picture")
 
   for tick = 3, 6 do
     task:stepSourceTick({ tick = tick })
@@ -767,6 +769,109 @@ function T.battle_animation_position_path_runs_source_sine_and_restores_picture_
   Assert.isNil(scene:pictureState(target), "completion restores the target's picture")
   task:dispose()
   Assert.equal(#journal.released, #journal.acquired, "the source picture task stages no resources")
+end
+
+function T.pic_orbit_circles_the_attacker_once_and_mirrors_enemy_side()
+  -- Source behavior: battle_anim_move_effects.c::BattleAnimFunc_PicOrbit, an
+  -- 8-tick InitCircleMotion at full fx32 amplitude (32, -8) around the
+  -- picture's eight-pixel baseline, X mirrored by the attacker side,
+  -- plus two XLU afterimages on a 10-tick circle (delay 2, stride 2).
+  local function orbit(context)
+    local scene = sceneWithPair()
+    local services = journalServices(scene)
+    local task = assert(BattleEffectTasks.create("pokemon-picture-pic-orbit", {
+      parameters = {},
+    }, context, services))
+    local attacker = { combatant = 1, activation = 1 }
+    task:stepSourceTick({ tick = 1 })
+    task:stepSourceTick({ tick = 2 })
+    local quarter = assert(scene:pictureState(attacker), "the orbit owns the attacker picture while running")
+    local reach = { x = quarter.pictureXOffset, y = quarter.pictureYOffset }
+    for tick = 3, 8 do
+      task:stepSourceTick({ tick = tick })
+    end
+    Assert.isNil(scene:pictureState(attacker), "the pokepic circle retires after 8 ticks")
+    Assert.isTrue(task:status() ~= "complete", "the sprite sequence outlives the pokepic circle")
+    -- Afterimages trail the attacker: slot 0 started first, slot 1 delayed.
+    local ownerKey = context.launchId .. ":" .. tostring(context.packetId) .. ":" .. tostring(context.programKey)
+    local slots = scene._battlerSpriteSlots[ownerKey]
+    Assert.notNil(slots, "the orbit stages both afterimage slots")
+    Assert.notNil(slots[0], "afterimage 0 exists")
+    Assert.notNil(slots[1], "afterimage 1 exists")
+    for tick = 9, 20 do
+      task:stepSourceTick({ tick = tick })
+      if task:status() == "complete" then
+        break
+      end
+    end
+    Assert.equal(task:status(), "complete", "the orbit retires once motion and sequence finish")
+    Assert.isNil(scene:pictureState(attacker), "the orbit lands the attacker back on its position")
+    task:dispose()
+    return reach
+  end
+  Assert.deepEqual(orbit(occurrenceContext()), { x = 32, y = 7 }, "a player-side attacker swings right first")
+  local enemy = occurrenceContext()
+  enemy.topology.attacker.sideType = 1
+  enemy.topology.attacker.slot = "solo-enemy"
+  Assert.deepEqual(orbit(enemy), { x = -32, y = 7 }, "an enemy-side attacker mirrors the swing")
+end
+
+function T.attacker_afterimages_sweep_four_copies_in_nine_passes_then_fade()
+  -- Source behavior: battle_anim_move_effects.c::BattleAnimFunc_AttackerAfterimages
+  -- (selector 7): four XLU copies sweep horizontally in nine alternating
+  -- passes, then the 8/6 blend fades to 0/15.
+  local scene = sceneWithPair()
+  local services, journal = journalServices(scene)
+  local context = occurrenceContext()
+  local task = assert(BattleEffectTasks.create("pokemon-picture-four-sprite-wave-transition", {
+    parameters = {},
+  }, context, services))
+  Assert.equal(task:status(), "pending", "afterimages open pending")
+  local ownerKey = context.launchId .. ":" .. tostring(context.packetId) .. ":" .. tostring(context.programKey)
+  for _ = 1, 5 do
+    task:stepSourceTick({ tick = 1 })
+  end
+  local slots = assert(scene._battlerSpriteSlots[ownerKey], "afterimages stage four slots")
+  Assert.notNil(slots[0], "copy 0 exists")
+  Assert.notNil(slots[3], "copy 3 exists")
+  for _ = 1, 200 do
+    task:stepSourceTick({ tick = 1 })
+    if task:status() == "complete" then
+      break
+    end
+  end
+  Assert.equal(task:status(), "complete", "nine passes plus fade retire the task")
+  task:dispose()
+  Assert.equal(#journal.released, #journal.acquired, "afterimages stage no leases")
+end
+
+function T.rotate_battler_tilts_about_its_side_pivot_and_eases_back()
+  -- Source behavior: battle_anim_funcs.c::BattleAnimFunc_RotateBattler as
+  -- Peck plays it (65535 -> 63714 over 2 ticks on the defender): the
+  -- outbound step mirrors with the enemy side, the derived pivot sits 40
+  -- pixels down toward the side sign, the return leg eases back unsigned,
+  -- and teardown drops rotation and pivot.
+  local scene = sceneWithPair()
+  local services = journalServices(scene)
+  local task = assert(BattleEffectTasks.create("pokemon-picture-z-rotation-transition", {
+    battlerTarget = "target",
+    parameters = { startAngle = 65535, targetAngle = 63714, durationTicks = 2, reverseDirection = false },
+  }, occurrenceContext(), services))
+  local defender = { combatant = 3, activation = 3 }
+  local angles = {}
+  for tick = 1, 6 do
+    task:stepSourceTick({ tick = tick })
+    local state = scene:pictureState(defender)
+    angles[tick] = state ~= nil and state.rotationZ or false
+  end
+  Assert.deepEqual(angles, { 910, 1821, 1821, 910, 65535, 65535 }, "the tilt turns out and eases back")
+  local held = assert(scene:pictureState(defender), "the tilt owns the defender picture until teardown")
+  Assert.equal(held.pivotX, -40, "an enemy-side defender pivots toward its side sign")
+  Assert.equal(held.pivotY, 40, "the derived pivot sits forty pixels down")
+  task:stepSourceTick({ tick = 7 })
+  Assert.equal(task:status(), "complete", "teardown completes after both legs")
+  Assert.isNil(scene:pictureState(defender), "teardown drops the rotation and pivot")
+  task:dispose()
 end
 
 function T.battle_animation_battler_sprite_slot_persists_until_source_delete()
@@ -2220,6 +2325,22 @@ function T.move_battler_lunge_persists_chains_and_mirrors()
   Assert.equal(mirrored.pictureXOffset, -14, "the foe lunge mirrors X away from the player")
   Assert.equal(mirrored.pictureYOffset, 8, "the foe lunge mirrors Y away from the player")
   foeLunge:dispose()
+  -- Vine Whip and Sand Attack slide with SlideBattler2 (selector 52): the
+  -- same absolute, side-mirrored, persisting write on X alone.
+  local slideScene = sceneWithPair()
+  local slideServices, _ = journalServices(slideScene)
+  local slide = assert(BattleEffectTasks.create("pokemon-picture-selected-position-offset-transition", {
+    callback = "pokemon-picture-selected-position-offset-transition",
+    taskContext = "pokemon-picture",
+    parameters = { pictureTarget = "active-battler", durationTicks = 2, signedOffset = 24 },
+  }, enemyAttackerContext(), slideServices))
+  slide:stepSourceTick({ tick = 1 })
+  slide:stepSourceTick({ tick = 1 })
+  Assert.equal(slide:status(), "complete", "the slide completes on its compiled duration")
+  local slid = assert(slideScene:pictureState(foeActivation), "the slide endpoint persists for its return leg")
+  Assert.equal(slid.pictureXOffset, -24, "the foe slide mirrors X through the rigid geometry offset")
+  Assert.isNil(slid.pictureXOffset2, "the slide never shifts the sampled crop")
+  slide:dispose()
 end
 
 local ZIGZAG_SLASH_KIND = "pokemon-picture-zigzag-slash"
@@ -2396,6 +2517,40 @@ local function shakeTargetsArgs()
       backgroundPositionEnabled = false,
     },
   }
+end
+
+function T.shake_targets_shakes_the_opposing_battler_not_the_diagonal_target()
+  -- Doubles diagonal: the attacker in player slot 1 (type 2) hits the
+  -- diagonal foe in enemy slot 2 (type 5), but the native opposing
+  -- slot is enemy slot 1 (type 3) directly across. The shake must own
+  -- the opposing picture, leaving the diagonal target undisplaced.
+  local scene = BattleScene.new()
+  scene:observe({
+    { combatant = 1, activation = 1, visible = true },
+    { combatant = 3, activation = 3, visible = true },
+    { combatant = 4, activation = 4, visible = true },
+  })
+  local services, journal = journalServices(scene)
+  local context = occurrenceContext()
+  context.topology = {
+    attacker = { combatant = 1, activation = 1, slot = "player-side-slot-1", sideType = 2 },
+    targets = { { combatant = 4, activation = 4, slot = "enemy-side-slot-2", sideType = 5 } },
+  }
+  context.sourceBattlers = {
+    { combatant = 1, activation = 1, slot = "player-side-slot-1", sideType = 2 },
+    { combatant = 2, activation = 2, slot = "player-side-slot-2", sideType = 4 },
+    { combatant = 3, activation = 3, slot = "enemy-side-slot-1", sideType = 3 },
+    { combatant = 4, activation = 4, slot = "enemy-side-slot-2", sideType = 5 },
+  }
+  local task = assert(BattleEffectTasks.create(SHAKE_TARGETS_KIND, shakeTargetsArgs(), context, services))
+  task:stepSourceTick({ tick = 1 })
+  task:stepSourceTick({ tick = 1 })
+  local opposing = { combatant = 3, activation = 3 }
+  local diagonal = { combatant = 4, activation = 4 }
+  Assert.notNil(scene:pictureState(opposing), "the shake owns the directly-across picture")
+  Assert.isNil(scene:pictureState(diagonal), "the diagonal target stays undisplaced")
+  task:dispose()
+  Assert.equal(#journal.released, #journal.acquired, "the opposing shake stages no leases")
 end
 
 function T.shake_targets_shakes_the_named_pictures_around_their_base()

@@ -131,7 +131,7 @@ local TASK_KINDS = {
   ["pokemon-picture-two-phase-entry-motion"] = true,
   ["pokemon-picture-paired-position-interpolation"] = true,
   ["battle-sprite-panel-slide"] = true,
-  ["pokemon-picture-double-sprite-scale-settle"] = true,
+  ["pokemon-picture-pic-orbit"] = true,
   ["pokemon-picture-battler-pair-scale-transition"] = true,
   ["battle-background-pokepic-slide"] = true,
   ["pokemon-picture-palette-pulse-position-transition"] = true,
@@ -372,8 +372,8 @@ local PAIRED_POSITION_PARAMETERS = {
 }
 
 local Z_ROTATION_PARAMETERS = {
-  startAngle = { min = 0, max = 0xFFFF },
-  targetAngle = { min = 0, max = 0xFFFF },
+  startAngle = { min = -0x80000000, max = 0x7FFFFFFF },
+  targetAngle = { min = -0x80000000, max = 0x7FFFFFFF },
   durationTicks = { min = 0, max = 0xFFFFFFFF },
   reverseDirection = { type = "boolean" },
 }
@@ -746,8 +746,8 @@ local ANIMATION_CALLBACKS = {
     battlerTarget = "target",
     parameters = PAIRED_POSITION_PARAMETERS,
   },
-  ["pokemon-picture-double-sprite-scale-settle"] = {
-    taskKind = "pokemon-picture-double-sprite-scale-settle",
+  ["pokemon-picture-pic-orbit"] = {
+    taskKind = "pokemon-picture-pic-orbit",
     taskContext = "pokemon-picture",
     parameters = {},
   },

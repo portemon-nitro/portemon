@@ -78,14 +78,17 @@ end
 function T.particle_layer_scales_with_the_viewport_and_priority_decides_sprite_cover(scope)
   local above = drawLayer(scope, true, { x = 0, y = 0, width = 512, height = 384 })
   -- At double scale the ~48 pixel particle spans ~96 pixels around (256, 192).
+  -- White lands at 30/31: the shared producer tints by the retail emitter
+  -- color (31,31,31) >> 5 exactly like the battle path.
+  local tinted = 30 / 31
   local red, green = above:getPixel(256 + 40, 192)
-  Assert.near(red, 1, 0.02, "the layer covers pixels inside the scaled particle")
-  Assert.near(green, 1, 0.02, "the particle keeps its white texture")
+  Assert.near(red, tinted, 0.02, "the layer covers pixels inside the scaled particle")
+  Assert.near(green, tinted, 0.02, "the particle keeps its white texture")
   red, green = above:getPixel(256 + 60, 192)
   Assert.near(red, 1, 0.02, "the field stays visible outside the particle")
   Assert.near(green, 0, 0.02, "the particle does not extend past its scaled extent")
   local _, coveredGreen = above:getPixel(256, 192)
-  Assert.near(coveredGreen, 1, 0.02, "an outranking layer draws white over the blue sprite")
+  Assert.near(coveredGreen, tinted, 0.02, "an outranking layer draws white over the blue sprite")
 
   local below = drawLayer(scope, false, { x = 0, y = 0, width = 512, height = 384 })
   local belowRed, belowGreen, belowBlue = below:getPixel(256, 192)

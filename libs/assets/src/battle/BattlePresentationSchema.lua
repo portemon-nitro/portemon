@@ -4298,7 +4298,7 @@ local function checkBallParticleSet(set, itemKey, kind, context, field)
     local textureField = field .. ".textures[" .. index .. "]"
     SchemaCheck.checkRecord(
       texture,
-      { id = true, width = true, height = true, image = true, sampler = true, alphaUsage = true },
+      { id = true, format = true, width = true, height = true, image = true, sampler = true, alphaUsage = true },
       context,
       CODE_MANIFEST,
       textureField
@@ -4307,6 +4307,7 @@ local function checkBallParticleSet(set, itemKey, kind, context, field)
     if byId[texture.id] ~= nil then
       fail(CODE_MANIFEST, textureField .. ".id repeats a texture of its set", context)
     end
+    checkInt(texture.format, 0, 7, context, CODE_MANIFEST, textureField .. ".format")
     checkInt(texture.width, 1, 1024, context, CODE_MANIFEST, textureField .. ".width")
     checkInt(texture.height, 1, 1024, context, CODE_MANIFEST, textureField .. ".height")
     local expected = "assets/generated/battle/battle-ball-particles-"
@@ -4466,7 +4467,7 @@ local function checkEvolutionParticles(particles, context, field)
     local at = field .. ".textures[" .. index .. "]"
     SchemaCheck.checkRecord(
       texture,
-      { id = true, width = true, height = true, image = true, sampler = true, alphaUsage = true },
+      { id = true, format = true, width = true, height = true, image = true, sampler = true, alphaUsage = true },
       context,
       CODE_MANIFEST,
       at
@@ -4475,6 +4476,7 @@ local function checkEvolutionParticles(particles, context, field)
     if byId[texture.id] ~= nil then
       fail(CODE_MANIFEST, at .. ".id repeats a texture", context)
     end
+    checkInt(texture.format, 0, 7, context, CODE_MANIFEST, at .. ".format")
     checkInt(texture.width, 1, 1024, context, CODE_MANIFEST, at .. ".width")
     checkInt(texture.height, 1, 1024, context, CODE_MANIFEST, at .. ".height")
     if texture.image ~= ("assets/generated/battle/evolution-particles-" .. texture.id .. ".g4im") then

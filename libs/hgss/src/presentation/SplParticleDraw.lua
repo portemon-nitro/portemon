@@ -1,8 +1,11 @@
--- Projects SplParticleSimulation particles into a 2D destination pane
+-- Projects SplParticleSimulation particles into a destination pane
 -- through the single shared primitive producer (spl_draw.c,
--- spl_draw_ptcl.c): draw consumes appendPrimitives clip-space output and
--- maps it onto the pane the host centers at its origin, far-first.
--- Hardware depth testing is approximated by far-first painter ordering.
+-- spl_draw_ptcl.c) and the same exact GxRenderer MANUAL/Z target the
+-- battle composition uses: draw consumes appendPrimitives clip-space
+-- output and presents it through a caller-supplied exact rasterizer, so
+-- every draw type keeps its general affine quad and translucent
+-- polygons compose in native submission order with per-pixel ID
+-- rejection instead of far-first painter ordering and rebuilt quads.
 -- Every draw type the producer emits draws; children draw with their own
 -- texture and the emitter's scale parameters; an emitter's hideParent
 -- flag draws only its children.
@@ -15,87 +18,13 @@ local M = {}
 -- one immutable record so equal pictures compare by consumed value.
 local FALLBACK_PARTICLE_ALPHA_USAGE = { hasZero = true, hasOpaque = true }
 
--- Repeat quads keyed by stable resolved handle, then source dimensions
--- and repeat powers; they hold no image, so the entries release with
--- the handle. Dimensions ride the key so a recycled handle never
--- serves a stale viewport.
-local quadsByImage = setmetatable({}, { __mode = "k" })
-
--- Measures one resolved texture handle: pool leases carry their source
--- dimensions directly, raw images answer through their getters. Anything
--- else fails naming the expected handle shapes instead of drawing garbage.
----@param drawable table<string, unknown>|userdata resolved texture handle
----@return number width source width in pixels
----@return number height source height in pixels
-local function textureDimensions(drawable)
-  local drawableType = type(drawable)
-  assert(
-    drawableType == "table" or drawableType == "userdata",
-    "particle textures resolve to a pool lease or a raw image"
-  )
-  if type(drawable.drawQuad) == "function" then
-    local width, height = drawable.width, drawable.height
-    assert(type(width) == "number" and type(height) == "number", "pooled particle leases carry their source dimensions")
-    return width, --[[@as number]]
-      height --[[@as number]]
-  end
-  local getWidth, getHeight = drawable.getWidth, drawable.getHeight
-  assert(
-    type(getWidth) == "function" and type(getHeight) == "function",
-    "particle textures resolve to a pool lease or a raw image"
-  )
-  return getWidth(drawable), getHeight(drawable)
-end
-
--- Draws one resolved texture handle with a caller viewport: pool leases
--- draw through their palette-exact sampler (a raw draw of indexed pixels
--- would show palette indices as color), raw images draw directly. The
--- transform arguments are identical on both routes.
----@param graphics table<string, function> love-like graphics namespace
----@param drawable table<string, unknown>|userdata resolved texture handle
----@param quad love.Quad caller-owned viewport
----@param x number
----@param y number
----@param rotation number|nil
----@param sx number
----@param sy number
----@param ox number
----@param oy number
-local function drawTextureQuad(graphics, drawable, quad, x, y, rotation, sx, sy, ox, oy)
-  if type(drawable.drawQuad) == "function" then
-    drawable:drawQuad(graphics, quad, x, y, rotation, sx, sy, ox, oy)
-    return
-  end
-  graphics.draw(drawable, quad, x, y, rotation, sx, sy, ox, oy)
-end
-
----@param graphics table<string, function> love-like graphics namespace
----@param drawable table<string, unknown>|userdata resolved texture handle
----@param repS integer horizontal repeat power
----@param repT integer vertical repeat power
----@return love.Quad, number, number
-local function repeatQuad(graphics, drawable, repS, repT)
-  local width, height = textureDimensions(drawable)
-  local quads = quadsByImage[drawable]
-  if quads == nil then
-    quads = {}
-    quadsByImage[drawable] = quads
-  end
-  local key = width .. "x" .. height .. ":" .. repS .. ":" .. repT
-  local entry = quads[key]
-  if entry == nil then
-    local quadWidth, quadHeight = width * (2 ^ repS), height * (2 ^ repT)
-    entry = { graphics.newQuad(0, 0, quadWidth, quadHeight, width, height), quadWidth, quadHeight }
-    quads[key] = entry
-  end
-  return entry[1], entry[2], entry[3]
-end
-
 ---@class SplParticleDrawOptions
 ---@field centerX number pane pixel x of the world origin
 ---@field centerY number pane pixel y of the world origin
 ---@field resolveTexture fun(runtime: table<string, unknown>, particle: table<string, unknown>, child: table<string, unknown>|nil): table<string, unknown>|userdata|nil
 ---   texture handle the particle shows: a pool lease or a raw image; child is the emitter's child record for child particles. A nil handle skips the particle.
+---@field textureAlphaUsage table<integer, table<string, unknown>>? compiled per-texture alpha coverage keyed by particle texNo
+---@field textureFormats table<integer, integer>? raw NSBTX texture formats keyed by particle texNo
 
 -- Draws every live particle of the simulation in far-to-near order and
 -- restores the draw color. Texture repeat comes from the emitter (or child)
@@ -118,8 +47,10 @@ end
 ---@field polygonId integer fixed or cycling polygon identity
 ---@field material table<string, unknown>|userdata|nil texture handle and sampler metadata
 ---@field submissionOrdinal integer native submission order
+---@field texNo integer? source texture id behind alpha/format lookups
 ---@field flags table<string, unknown> source polygon flags
 ---@field alphaUsage table<string, unknown>? compiled per-texture alpha coverage
+---@field textureFormat integer? raw NSBTX texture format behind the translucent-list rule
 
 -- Repeat span for one primitive: the source texRepeat powers tile the
 -- quad (2^s by 2^t), independent from the texture-header sampler; the
@@ -353,7 +284,8 @@ function M.particleClipQuad(runtime, particle, child, view, proj)
     else
       local vel =
         { x = toRawWorld(particle.vx or 0), y = toRawWorld(particle.vy or 0), z = toRawWorld(particle.vz or 0) }
-      local camZ = { x = view[3], y = view[6], z = view[9] }
+      -- cmr->_02/_12/_22: the camera z axis, the third row of our view.
+      local camZ = { x = view[7], y = view[8], z = view[9] }
       local cross = FxMath.vecCross32({ x = vel.x, y = vel.y, z = vel.z }, camZ)
       if cross.x == 0 and cross.y == 0 and cross.z == 0 then
         return nil
@@ -459,6 +391,14 @@ function M.particleClipQuad(runtime, particle, child, view, proj)
   return quad
 end
 
+-- The draw functions write (particle * emitter color) >> 5 per channel; the
+-- emitter color is always GX_RGB(31, 31, 31) (spl_init), so white lands on 30.
+---@param channel integer five-bit particle color channel
+---@return integer five-bit vertex color channel
+local function emitterTint(channel)
+  return math.floor(channel * 31 / 32)
+end
+
 ---@param simulation SplParticleSimulation captured simulation state, never advanced here
 ---@param camera table<string, unknown>? current system camera (kept for the full camera-aware geometry)
 ---@param resolveTexture fun(runtime: table<string, unknown>, particle: table<string, unknown>, child: table<string, unknown>|nil): table<string, unknown>|userdata|nil texture handle per particle
@@ -487,9 +427,10 @@ function M.appendPrimitives(simulation, camera, resolveTexture, out)
         { clipX = quad[3].x, clipY = quad[3].y, clipZ = quad[3].z, clipW = quad[3].w, u = s, v = t },
         { clipX = quad[4].x, clipY = quad[4].y, clipZ = quad[4].z, clipW = quad[4].w, u = 0, v = t },
       },
-      color5 = { r = color.r, g = color.g, b = color.b },
+      color5 = { r = emitterTint(color.r), g = emitterTint(color.g), b = emitterTint(color.b) },
       alpha5 = effective,
       polygonId = particle.pid or 5,
+      texNo = child ~= nil and child.texNo or particle.texNo,
       material = resolveTexture ~= nil and resolveTexture(runtime, particle, child) or nil,
       submissionOrdinal = ordinal,
       flags = { cullMode = "none", fogEnabled = false, translucentDepthWrite = false, depthEqual = false },
@@ -521,15 +462,16 @@ function M.appendPrimitives(simulation, camera, resolveTexture, out)
 end
 
 -- Collects native particle polygons from every live draw system in
--- source submission order: move systems, encounter systems, ball systems,
+-- caller-given manager allocation order (battle: encounter, ball, move),
 -- and evolution scenes all stage { simulation, textures, textureAlphaUsage }
 -- records, so one shared producer feeds the battle compositor and the
 -- evolution pane instead of parallel collection paths drifting apart.
--- Compiled per-texture alpha usage rides each primitive into the shared
--- Gx classification so transparent texels discard instead of writing
--- depth on the opaque path; textures without compiled usage keep the
--- picture blanket, which already discards alpha-zero corners.
----@param systems table<integer, { simulation: table<string, unknown>, textures: table<integer, table<string, unknown>>, textureAlphaUsage: table<integer, table<string, unknown>>? }> live draw systems in submission order
+-- Compiled per-texture alpha usage and raw NSBTX format ride each
+-- primitive into the shared Gx classification so transparent texels
+-- discard instead of writing depth on the opaque path and A3I5/A5I3
+-- textures stay translucent even at alpha 31; textures without compiled
+-- usage keep the picture blanket, which already discards alpha-zero corners.
+---@param systems table<integer, table<string, unknown>> live draw systems in caller-given order
 ---@param out SplParticlePrimitive[]? caller-owned storage the records append to
 ---@return SplParticlePrimitive[] ordered primitive array
 function M.collectSystemsPrimitives(systems, out)
@@ -539,13 +481,30 @@ function M.collectSystemsPrimitives(systems, out)
     local textures = system.textures --[[@as table<integer, table<string, unknown>>?]]
     if simulation ~= nil and textures ~= nil then
       local usageByTexture = system.textureAlphaUsage --[[@as table<integer, table<string, unknown>>?]]
+      if usageByTexture ~= nil and next(usageByTexture) == nil then
+        usageByTexture = nil
+      end
+      local formatsByTexture = system.textureFormats --[[@as table<integer, integer>?]]
+      if formatsByTexture ~= nil and next(formatsByTexture) == nil then
+        formatsByTexture = nil
+      end
       local usageByMaterial = nil
+      local formatByMaterial = nil
       if type(usageByTexture) == "table" then
         usageByMaterial = {}
         for texNo, usage in pairs(usageByTexture) do
           local handle = textures[texNo]
           if handle ~= nil then
             usageByMaterial[handle] = usage
+          end
+        end
+      end
+      if type(formatsByTexture) == "table" then
+        formatByMaterial = {}
+        for texNo, format in pairs(formatsByTexture) do
+          local handle = textures[texNo]
+          if handle ~= nil then
+            formatByMaterial[handle] = format
           end
         end
       end
@@ -562,6 +521,9 @@ function M.collectSystemsPrimitives(systems, out)
       M.appendPrimitives(simulation, nil, resolveTexture, primitives)
       for index = first, #primitives do
         local primitive = primitives[index]
+        if formatByMaterial ~= nil then
+          primitive.textureFormat = formatByMaterial[primitive.material]
+        end
         if usageByMaterial == nil then
           -- Systems without a compiled usage table (legacy synthetic
           -- rigs) keep the picture blanket, which already discards
@@ -581,177 +543,120 @@ function M.collectSystemsPrimitives(systems, out)
   return primitives
 end
 
--- Repeat power behind one primitive UV span: the source repeat powers
--- tile the quad by exact powers of two, so the span magnitude recovers
--- them; the sign only mirrors sampling and never changes the viewport.
----@param span number|nil primitive UV span along one axis
----@return integer repeat power tiling the sampled viewport
-local function repeatPower(span)
-  local magnitude = math.abs(span or 1)
-  if magnitude < 1 then
-    return 0
-  end
-  return math.floor(math.log(magnitude) / math.log(2) + 0.5)
-end
-
--- Projects collected primitives into destination-pane pixel quads with
--- mean clip depth, dropping primitives behind the camera or without a
--- resolved texture. The pane spans twice the center on each axis with
--- the host Y flip, matching the battle composition's normalized mapping.
--- Ordering is far-first with native submission order breaking depth ties.
----@param primitives SplParticlePrimitive[] collected primitive array
+-- Presents one primitive list through a caller-supplied exact rasterizer
+-- and blits the 256x192 result onto the destination pane: the clip-space
+-- origin lands on the pane center, so the blit offset is the center minus
+-- the lattice half extents. Blend state is set explicitly instead of
+-- inherited. Primitives behind the camera or with no resolved texture
+-- draw nothing: an empty list returns before touching graphics at all.
+---@param graphics table<string, function> host graphics namespace
+---@param rasterize fun(graphics: table<string, unknown>, primitives: SplParticlePrimitive[]): table<string, unknown> exact 256x192 raster behind the primitives
+---@param primitives SplParticlePrimitive[] collected primitive array in native submission order
 ---@param centerX number pane pixel x of the world origin
 ---@param centerY number pane pixel y of the world origin
----@return table<integer, { primitive: SplParticlePrimitive, corners: table<integer, { x: number, y: number }>, depth: number }> ordered drawable entries
-local function projectPrimitives(primitives, centerX, centerY)
-  local ordered = {}
-  for _, primitive in ipairs(primitives) do
-    if primitive.material ~= nil then
-      local corners = {}
-      local depth = 0
-      local usable = true
-      for _, vertex in ipairs(primitive.vertices) do
-        local w = vertex.clipW
-        if type(w) ~= "number" or w <= 0 then
-          usable = false
-          break
-        end
-        local px = centerX + (vertex.clipX / w) * centerX
-        local py = centerY - (vertex.clipY / w) * centerY
-        if px ~= px or py ~= py then
-          usable = false
-          break
-        end
-        corners[#corners + 1] = { x = px, y = py }
-        depth = depth + vertex.clipZ / w
-      end
-      if usable then
-        ordered[#ordered + 1] = { primitive = primitive, corners = corners, depth = depth / #corners }
-      end
-    end
+local function presentPrimitives(graphics, rasterize, primitives, centerX, centerY)
+  if #primitives == 0 then
+    return
   end
-  table.sort(ordered, function(a, b)
-    if a.depth ~= b.depth then
-      return a.depth > b.depth
-    end
-    return a.primitive.submissionOrdinal < b.primitive.submissionOrdinal
-  end)
-  return ordered
-end
-
--- Draws one projected entry with its primitive color and alpha through
--- the resolved texture viewport.
----@param graphics table<string, function> love-like graphics namespace
----@param entry { primitive: SplParticlePrimitive, corners: table<integer, { x: number, y: number }> } projected entry under drawing
-local function drawProjectedEntry(graphics, entry)
-  local primitive = entry.primitive
-  local corners = entry.corners
-  local image = assert(primitive.material, "projected primitives carry a resolved texture")
-  local quad, quadWidth, quadHeight =
-    repeatQuad(graphics, image, repeatPower(primitive.vertices[2].u), repeatPower(primitive.vertices[3].v))
-  local axisX = {
-    x = ((corners[2].x - corners[1].x) + (corners[3].x - corners[4].x)) / 2,
-    y = ((corners[2].y - corners[1].y) + (corners[3].y - corners[4].y)) / 2,
-  }
-  local axisY = {
-    x = ((corners[4].x - corners[1].x) + (corners[3].x - corners[2].x)) / 2,
-    y = ((corners[4].y - corners[1].y) + (corners[3].y - corners[2].y)) / 2,
-  }
-  local color = primitive.color5
-  graphics.setColor(color.r / 31, color.g / 31, color.b / 31, primitive.alpha5 / 31)
-  -- The signed UV spans mirror sampling on their axis (the retail
-  -- negative tex_s/tex_t): a negative span flips the sampled image
-  -- along that quad axis while the viewport keeps its positive size.
-  local mirrorS = (primitive.vertices[2].u or 1) < 0 and -1 or 1
-  local mirrorT = (primitive.vertices[3].v or 1) < 0 and -1 or 1
-  drawTextureQuad(
-    graphics,
-    image,
-    quad,
-    (corners[1].x + corners[2].x + corners[3].x + corners[4].x) / 4,
-    (corners[1].y + corners[2].y + corners[3].y + corners[4].y) / 4,
-    math.atan2(axisX.y, axisX.x),
-    mirrorS * math.sqrt(axisX.x * axisX.x + axisX.y * axisX.y) / quadWidth,
-    mirrorT * math.sqrt(axisY.x * axisY.x + axisY.y * axisY.y) / quadHeight,
-    quadWidth / 2,
-    quadHeight / 2
-  )
-end
-
--- Draws every primitive the shared producer emits, mapped into the
--- destination pane and restored to the draw color. The pane spans twice
--- the center on each axis with the host Y flip, matching the battle
--- composition's normalized mapping. Primitives behind the camera or with
--- no resolved texture draw nothing; the rest paint far-first with native
--- submission order breaking depth ties. The quad transform is recovered
--- from the projected corners, so billboard rotation, directional
--- stretch, polygon orientation, and texture offsets arrive through the
--- producer instead of a parallel geometry path.
----@param graphics table<string, function> love-like graphics namespace
----@param simulation SplParticleSimulation captured simulation state, never advanced here
----@param options SplParticleDrawOptions
-function M.draw(graphics, simulation, options)
-  local centerX, centerY = options.centerX, options.centerY
-  assert(type(centerX) == "number" and type(centerY) == "number", "particle panes center their destination rect")
-  local primitives = M.appendPrimitives(simulation, nil, options.resolveTexture)
-  local ordered = projectPrimitives(primitives, centerX, centerY)
-  for _, entry in ipairs(ordered) do
-    drawProjectedEntry(graphics, entry)
-  end
+  local raster = rasterize(graphics, primitives)
+  graphics.push("all")
+  graphics.setColor(1, 1, 1, 1)
+  graphics.setBlendMode("alpha", "alphamultiply")
+  graphics.draw(raster, centerX - 128, centerY - 96)
+  graphics.pop()
   graphics.setColor(1, 1, 1, 1)
 end
 
--- Whether one collected primitive blends like translucent glass instead
--- of punching an opaque/cutout pixel: any effective polygon alpha below
--- 31 can never compose opaque (the shared Gx classification), and at
--- full polygon alpha only a texture with partial texels splits into the
--- translucent subpass.
----@param primitive SplParticlePrimitive collected primitive under classification
----@return boolean translucent true while the primitive needs the translucent pass
-local function isTranslucentPrimitive(primitive)
-  if primitive.alpha5 < 31 then
-    return true
+-- Attaches caller-staged per-texture alpha coverage and NSBTX formats to
+-- one simulation's primitives by texNo, mirroring the systems path. A
+-- missing map keeps the legacy synthetic blanket (which already discards
+-- alpha-zero corners instead of writing depth on the opaque path); a
+-- present map must name every staged texture or the classification would
+-- harden translucent texels into the cutout/opaque pass.
+---@param primitives SplParticlePrimitive[] collected primitive array under classification
+---@param options SplParticleDrawOptions caller-staged per-texture maps
+local function attachSingleUsage(primitives, options)
+  local usageByTexNo = options.textureAlphaUsage
+  if usageByTexNo ~= nil and next(usageByTexNo) == nil then
+    usageByTexNo = nil
   end
-  local usage = primitive.alphaUsage
-  return type(usage) == "table" and usage.hasPartial == true
+  local formatsByTexNo = options.textureFormats
+  if formatsByTexNo ~= nil and next(formatsByTexNo) == nil then
+    formatsByTexNo = nil
+  end
+  for _, primitive in ipairs(primitives) do
+    if formatsByTexNo ~= nil then
+      primitive.textureFormat = assert(
+        formatsByTexNo[
+          primitive.texNo --[[@as integer]]
+        ],
+        "particle texture is staged with its format"
+      )
+    end
+    if usageByTexNo == nil then
+      primitive.alphaUsage = FALLBACK_PARTICLE_ALPHA_USAGE
+    else
+      primitive.alphaUsage = assert(
+        usageByTexNo[
+          primitive.texNo --[[@as integer]]
+        ],
+        "particle texture is staged with its alpha usage"
+      )
+    end
+  end
+end
+
+-- Draws every live particle of the simulation through the exact raster:
+-- the shared producer emits native clip-space polygons (billboard
+-- rotation, directional stretch, polygon orientation, and texture offsets
+-- arrive through the producer instead of a parallel geometry path) and
+-- the rasterizer resolves them with native submission order, per-pixel
+-- translucent ID rejection, and the hardware blend weight. Texture
+-- repeat comes from the emitter (or child) record; the handle already
+-- carries its repeat sampler from acquisition, so drawing never mutates
+-- it.
+-- A record `textureOffset` shifts the quad center within the particle's local
+-- space by (x, y) half-extents, as the retail quad is drawn around that point.
+---@param graphics table<string, function> host graphics namespace
+---@param pass table<string, unknown> exact rasterizer behind the primitives
+---@param simulation SplParticleSimulation captured simulation state, never advanced here
+---@param options SplParticleDrawOptions
+function M.draw(graphics, pass, simulation, options)
+  local centerX, centerY = options.centerX, options.centerY
+  assert(type(centerX) == "number" and type(centerY) == "number", "particle panes center their destination rect")
+  assert(
+    type(pass) == "table" and type(pass.renderParticles) == "function",
+    "particle panes rasterize through their exact pass"
+  )
+  local primitives = M.appendPrimitives(simulation, nil, options.resolveTexture)
+  attachSingleUsage(primitives, options)
+  presentPrimitives(graphics, function(graphicsNamespace, primitivesToRaster)
+    return pass:renderParticles(graphicsNamespace, primitivesToRaster)
+  end, primitives, centerX, centerY)
 end
 
 -- Draws every live system of one particle scene through the shared
--- collector and the shared projection, so the evolution pane classifies
+-- collector and the exact rasterizer, so the evolution pane classifies
 -- identical primitives to the battle compositor instead of a parallel
--- path. Opaque and cutout primitives paint first, then translucent
--- primitives paint far-first over them, matching the hardware
--- opaque-then-translucent ordering that a single far-first pass cannot
--- express. Blend state is set explicitly per pass instead of inherited.
----@param graphics table<string, function> love-like graphics namespace
----@param systems table<integer, { simulation: table<string, unknown>, textures: table<integer, table<string, unknown>>, textureAlphaUsage: table<integer, table<string, unknown>>? }> live draw systems in submission order
+-- path. Blend state is set explicitly instead of inherited.
+---@param graphics table<string, function> host graphics namespace
+---@param pass table<string, unknown> exact rasterizer behind the primitives
+---@param systems table<integer, table<string, unknown>> live draw systems in caller-given order
 ---@param centerX number pane pixel x of the world origin
 ---@param centerY number pane pixel y of the world origin
-function M.drawSystems(graphics, systems, centerX, centerY)
+function M.drawSystems(graphics, pass, systems, centerX, centerY)
   assert(type(centerX) == "number" and type(centerY) == "number", "particle panes center their destination rect")
+  assert(
+    type(pass) == "table" and type(pass.renderParticles) == "function",
+    "particle panes rasterize through their exact pass"
+  )
   if systems == nil then
     return
   end
   local primitives = M.collectSystemsPrimitives(systems)
-  local ordered = projectPrimitives(primitives, centerX, centerY)
-  local opaque, translucent = {}, {} ---@type table[], table[]
-  for _, entry in ipairs(ordered) do
-    if isTranslucentPrimitive(entry.primitive) then
-      translucent[#translucent + 1] = entry
-    else
-      opaque[#opaque + 1] = entry
-    end
-  end
-  graphics.push("all")
-  graphics.setBlendMode("alpha", "alphamultiply")
-  for _, entry in ipairs(opaque) do
-    drawProjectedEntry(graphics, entry)
-  end
-  for _, entry in ipairs(translucent) do
-    drawProjectedEntry(graphics, entry)
-  end
-  graphics.pop()
-  graphics.setColor(1, 1, 1, 1)
+  presentPrimitives(graphics, function(graphicsNamespace, primitivesToRaster)
+    return pass:renderParticles(graphicsNamespace, primitivesToRaster)
+  end, primitives, centerX, centerY)
 end
 
 return M

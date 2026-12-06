@@ -723,6 +723,9 @@ function T.climb_runs_selected_cut_in_then_owns_attachment_and_debris_until_term
         recalled = recalled + 1
         return {}
       end,
+      canHideUntilNextStep = function()
+        return true
+      end,
       hideUntilNextStep = function()
         error("the nonperforming follower is recalled", 2)
       end,
@@ -851,6 +854,9 @@ function T.surf_performer_staggers_cry_and_parks_hidden_on_the_player()
       parked[#parked + 1] = directionRaw
       return true
     end,
+    canHideUntilNextStep = function()
+      return true
+    end,
     hideUntilNextStep = function()
       hides = hides + 1
       return lease
@@ -873,6 +879,66 @@ function T.surf_performer_staggers_cry_and_parks_hidden_on_the_player()
   Assert.deepEqual(parked, { 1 }, "the follower parks on the south-facing player first")
   Assert.equal(hides, 1, "the parked follower hides until the surf hop commits")
   Assert.isFalse(jumpCancelled, "an unfinished jump keeps running behind the hide")
+end
+
+-- A follower-less mount still completes its prelude: without an installed,
+-- permitted follower there is no hide lease to stage, and cancellation
+-- stays a no-op instead of restoring a placement that never moved.
+function T.surf_performer_without_hideable_follower_skips_the_hide_lease()
+  local rig = shoreRig()
+  local jumpDoneValue, cryDoneValue = false, false
+  local parked, hides = {}, 0
+  rig.world._cutin = {
+    startCutIn = function()
+      error("the performer takes no cut-in", 2)
+    end,
+    cutInDone = function()
+      return true
+    end,
+    cancelCutIn = function() end,
+    startFollowerJump = function() end,
+    followerJumpDone = function()
+      return jumpDoneValue
+    end,
+    cancelFollowerJump = function() end,
+  }
+  rig.world._cry = {
+    start = function() end,
+    done = function()
+      return cryDoneValue
+    end,
+  }
+  rig.world._party = {
+    leadHasType = function()
+      return true
+    end,
+    cheerFollower = function() end,
+  }
+  rig.world._followingMon = {
+    moveToPlayer = function(_, directionRaw)
+      parked[#parked + 1] = directionRaw
+      return true
+    end,
+    canHideUntilNextStep = function()
+      return false
+    end,
+    hideUntilNextStep = function()
+      hides = hides + 1
+      error("a follower-less mount stages no hide", 2)
+    end,
+  }
+  local plan = {
+    kind = "surf_enter",
+    slot = 0,
+    withFollowMon = true,
+    segments = { { direction = "south", fieldX = 2, fieldZ = 4 } },
+  }
+  Assert.isFalse(rig.world:advanceSurfPrelude(plan), "the jump opens the performer prelude")
+  Assert.isFalse(rig.world:advanceSurfPrelude(plan), "the cry follows the jump")
+  cryDoneValue = true
+  Assert.isTrue(rig.world:advanceSurfPrelude(plan), "the finished cry completes without a follower")
+  Assert.isNil(plan.followerHideLease, "no hideable follower stages no hide lease")
+  Assert.equal(hides, 0, "a follower-less mount hides nothing")
 end
 
 -- Source Task_RockClimb with the party lead ends its cry wait the same way:
@@ -928,6 +994,9 @@ function T.rock_climb_performer_parks_hidden_on_the_player()
     followingMon = {
       moveToPlayer = function(_, directionRaw)
         parked[#parked + 1] = directionRaw
+        return true
+      end,
+      canHideUntilNextStep = function()
         return true
       end,
       hideUntilNextStep = function()

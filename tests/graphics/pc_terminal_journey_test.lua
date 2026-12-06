@@ -317,6 +317,7 @@ function T.pending_wallpaper_replacement_repaints_the_admitted_pixels(scope)
     },
     itemIconProvider = {},
     storageRenderer = renderer,
+    summaryRenderer = {},
     mailboxRenderer = {},
     photoAlbumRenderer = {},
     partyScreenRenderer = {},

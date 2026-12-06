@@ -675,6 +675,7 @@ function T.battle_ball_generic_burst_is_part_of_the_exact_readiness_closure()
     for _, texture in ipairs(template.textures) do
       local staged = {
         id = texture.id,
+        format = texture.format,
         width = texture.width,
         height = texture.height,
         image = "assets/generated/battle/battle-ball-particles-"

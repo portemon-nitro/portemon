@@ -332,6 +332,14 @@ local function sessionSpeciesFacts(bundle, seeds)
       if type(formResolved.levelUpMoves) ~= "table" then
         error("species " .. tostring(species) .. " carries no learnset", 0)
       end
+      -- Native ability slots travel for the trainer AI imperfect-
+      -- information guess; the normalized list is the pre-v7 fallback.
+      if type(formResolved.abilitySlots) ~= "table" then
+        error("species " .. tostring(species) .. " carries no native ability slots", 0)
+      end
+      if type(formResolved.abilities) ~= "table" then
+        error("species " .. tostring(species) .. " carries no normalized abilities", 0)
+      end
       if type(resolved.growthCurve) ~= "string" then
         error("species " .. tostring(species) .. " names no growth curve", 0)
       end
@@ -373,6 +381,8 @@ local function sessionSpeciesFacts(bundle, seeds)
         growthCurve = copyValue(curve),
         types = types,
         levelUpMoves = copyValue(formResolved.levelUpMoves),
+        abilitySlots = copyValue(formResolved.abilitySlots),
+        abilities = copyValue(formResolved.abilities),
         baseExpYield = resolved.baseExpYield,
         evYield = copyValue(resolved.evYield),
         genderRatio = resolved.genderRatio,
@@ -1138,10 +1148,15 @@ function T.carried_trainer_items_execute_from_session_stock(romFs, versionId)
   Assert.isTrue(#keys > 0, "the generated trainers must carry at least one item")
   -- Every carried identity is probed even when an earlier one already
   -- failed, so one run records the complete executable-behavior gap list;
-  -- nothing here exempts an identity, the run still fails on any gap.
+  -- the run still fails on any gap. Dire Hit is the one documented
+  -- exception: retail TrainerAI_ShouldUseItem has no critical-boost
+  -- branch, so it falls through to the unrecognized-item case and is
+  -- never selected -- there is no eligible state to probe.
+  local NEVER_SELECTED = { DIRE_HIT = true }
   local failures = {}
   for _, itemKey in ipairs(keys) do
-    local probeOk, probeErr = pcall(function()
+    if NEVER_SELECTED[itemKey] ~= true then
+      local probeOk, probeErr = pcall(function()
       local trainerIndex = representative[itemKey]
       local built = builtParty(bundle, versionId, trainerIndex)
       local party = built.mons --[[@as table<integer, unknown>]]
@@ -1305,6 +1320,7 @@ function T.carried_trainer_items_execute_from_session_stock(romFs, versionId)
     end)
     if not probeOk then
       failures[#failures + 1] = tostring(probeErr)
+    end
     end
   end
   if #failures > 0 then

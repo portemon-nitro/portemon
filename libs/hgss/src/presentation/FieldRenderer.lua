@@ -51,6 +51,8 @@ end
 ---@class FieldRenderer.TransitionParticles the 3D particle layer of a source task
 ---@field simulation SplParticleSimulation live emitters and particles
 ---@field textures table<integer, love.Image> repeat-wrapped drawable by source texture id
+---@field textureAlphaUsage table<integer, table<string, unknown>>? compiled per-texture alpha coverage by source texture id
+---@field textureFormats table<integer, integer>? raw NSBTX texture formats by source texture id
 ---@field aboveSprites boolean true when the layer outranks the sprite plane
 
 ---@class FieldRenderer.EdgeColorSnapshot observed edge colors by slot plus a presence marker
@@ -103,6 +105,7 @@ end
 ---@field _stageTranslucencyMode unknown last observed backend translucency mode
 ---@field _stageSprites table[] last observed ordered sprite identities
 ---@field _stageSpriteRevs (number|boolean)[] last observed ordered sprite revisions
+---@field _particlePass table<string, unknown>? lazily owned exact particle rasterizer
 local FieldRenderer = {}
 FieldRenderer.__index = FieldRenderer
 
@@ -746,20 +749,27 @@ function FieldRenderer:_publishPresentedFacts(viewMatrix, worldProjection, viewp
   }
 end
 -- scaled from the native 256x192 screen to the destination viewport.
+---@param self FieldRenderer renderer owning the exact particle rasterizer
 ---@param graphics table<string, function> host graphics namespace
 ---@param particles FieldRenderer.TransitionParticles
 ---@param native { x: number, y: number, scale: number } native screen placement
-local function drawTransitionParticles(graphics, particles, native)
+local function drawTransitionParticles(self, graphics, particles, native)
   local function resolveTexture(_, particle, child)
     return assert(particles.textures[child ~= nil and child.texNo or particle.texNo], "particle texture is uploaded")
+  end
+  if self._particlePass == nil then
+    local BattlePicturePass = require("libs.hgss.src.presentation.BattlePicturePass")
+    self._particlePass = BattlePicturePass.new(self._graphics or graphics)
   end
   graphics.push()
   graphics.translate(native.x, native.y)
   graphics.scale(native.scale, native.scale)
-  SplParticleDraw.draw(graphics, particles.simulation, {
+  SplParticleDraw.draw(graphics, self._particlePass, particles.simulation, {
     centerX = NativeDisplay.WIDTH / 2,
     centerY = NativeDisplay.HEIGHT / 2,
     resolveTexture = resolveTexture,
+    textureAlphaUsage = particles.textureAlphaUsage,
+    textureFormats = particles.textureFormats,
   })
   graphics.pop()
 end
@@ -954,7 +964,7 @@ function FieldRenderer:drawTransition(capture, transitionFrame, destination, tex
     end
     local particles = transitionFrame.particleSystem and transitionFrame.particleSystem.draw
     if particles ~= nil and not particles.aboveSprites then
-      drawTransitionParticles(graphics, particles, native)
+      drawTransitionParticles(self, graphics, particles, native)
     end
     for _, sprite in ipairs(transitionFrame.sprites or {}) do
       if sprite.visible then
@@ -994,7 +1004,7 @@ function FieldRenderer:drawTransition(capture, transitionFrame, destination, tex
       end
     end
     if particles ~= nil and particles.aboveSprites then
-      drawTransitionParticles(graphics, particles, native)
+      drawTransitionParticles(self, graphics, particles, native)
     end
     local window = transitionFrame.window
     if window ~= nil and window.visible and window.text ~= nil then
@@ -1313,6 +1323,10 @@ function FieldRenderer:release()
   if self._ownsRenderer then
     self.gxRenderer:release()
     self._ownsRenderer = false
+  end
+  if self._particlePass ~= nil then
+    self._particlePass:release()
+    self._particlePass = nil
   end
 end
 

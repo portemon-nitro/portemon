@@ -1644,6 +1644,14 @@ function FollowingMonController:isPartnerVisible()
   return self._actors:isVisible(partnerId)
 end
 
+-- Whether hideUntilNextStep can run: an installed, map-permitted
+-- follower. Traversal preludes (Surf/Rock Climb entry) skip the hide
+-- lease when the party moves without one instead of failing the mount.
+---@return boolean
+function FollowingMonController:canHideUntilNextStep()
+  return self:partnerActorId() ~= nil and self:isVisible()
+end
+
 -- Hide the installed follower in place while reusing the ordinary next-step
 -- reveal latch. The returned lease is valid only for the captured actor id.
 function FollowingMonController:hideUntilNextStep()

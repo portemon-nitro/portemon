@@ -64,7 +64,7 @@ local MAX_PENDING_INPUT = 8
 ---@field poses BattleScene Pokepic pose port; uses picturePose and remove, and its owner steps stepAnimationPictures once per source tick
 ---@field audio BattleAudio voice port; uses startMusic, stopVoice, playEffect, playFanfare, and voiceComplete
 ---@field playCry fun(cue: { kind: "cry", species: string, form: integer?, waitForVoice: boolean }): table<string, unknown>? voices one cry and returns its handle when voiced
----@field assets BattlePresentationAssets|FieldEvolutionAssets asset port; uses ensureEvolution, drawable, addSelectors, and state
+---@field assets BattlePresentationAssets|FieldEvolutionAssets asset port; uses ensureEvolution, drawable, addSelectors, renderParticles, and state
 
 ---@param opts EvolutionScenePresenter.Options all ports and scene facts; every field is required
 ---@return EvolutionScenePresenter

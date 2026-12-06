@@ -16,6 +16,7 @@ local SplParticleSimulation = require("libs.hgss.src.presentation.SplParticleSim
 ---@field simulation SplParticleSimulation live emitter and particle state
 ---@field textures table<integer, table<string, unknown>> drawable handles by source texture id
 ---@field textureAlphaUsage table<integer, table<string, unknown>>? compiled transparency classification by source texture id
+---@field textureFormats table<integer, integer>? raw NSBTX texture formats by source texture id
 ---@field setIndex integer staged set order behind second-system status
 ---@field sceneId unknown? scene manager slot identity, nil while unallocated
 
@@ -69,6 +70,7 @@ local function startSystem(set, setIndex, splRandomState)
   end
   local textures = {}
   local textureAlphaUsage = {}
+  local textureFormats = {}
   for _, texture in
     ipairs(set.textures --[[@as table<string, unknown>[] ]])
   do
@@ -83,8 +85,18 @@ local function startSystem(set, setIndex, splRandomState)
       texture.id --[[@as integer]]
     ] =
       assert(texture.alphaUsage, "encounter particle textures stage their alpha usage")
+    textureFormats[
+      texture.id --[[@as integer]]
+    ] =
+      assert(type(texture.format) == "number" and texture.format, "encounter particle textures stage their format")
   end
-  return { simulation = simulation, textures = textures, textureAlphaUsage = textureAlphaUsage, setIndex = setIndex }
+  return {
+    simulation = simulation,
+    textures = textures,
+    textureAlphaUsage = textureAlphaUsage,
+    textureFormats = textureFormats,
+    setIndex = setIndex,
+  }
 end
 
 -- A set that reaches its start tick must arrive with its compiled emitters
@@ -156,6 +168,7 @@ function BattleEncounterParticles:step(frame, sets)
       simulation = SplParticleSimulation.copyForDraw(system.simulation),
       textures = system.textures,
       textureAlphaUsage = system.textureAlphaUsage,
+      textureFormats = system.textureFormats,
       setIndex = system.setIndex,
       sceneId = system.sceneId,
     }

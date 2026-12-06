@@ -374,7 +374,11 @@ function FieldMoveWorld:advanceSurfPrelude(plan)
         "Surf directions are cardinal"
       )
     )
-    plan.followerHideLease = followingMon:hideUntilNextStep()
+    -- A follower-less mount (or an unpermitted follower) skips the hide
+    -- lease; cancellation already tolerates a nil lease.
+    if followingMon:canHideUntilNextStep() then
+      plan.followerHideLease = followingMon:hideUntilNextStep()
+    end
     plan.surfPresentationPhase = "done"
   end
   assert(plan.surfPresentationPhase == "done", "Surf presenter entered an unknown phase")
@@ -427,7 +431,10 @@ function FieldMoveWorld:advanceTraversalPrelude(plan)
           "climb directions are cardinal"
         )
       )
-      plan.followerHideLease = followingMon:hideUntilNextStep()
+      -- Like Surf, a follower-less climb skips the hide lease.
+      if followingMon:canHideUntilNextStep() then
+        plan.followerHideLease = followingMon:hideUntilNextStep()
+      end
     elseif plan.presentationPhase ~= "effects" then
       error("Rock Climb entered an unknown presentation phase " .. tostring(plan.presentationPhase), 0)
     end
@@ -2363,7 +2370,7 @@ function FieldMoveWorld:commitTraversalMode(plan)
     local direction = assert(plan.segments[#plan.segments], "traversal retains its terminal direction").direction
     local repositioned =
       self._followingMon:moveToPlayer(assert(DIRECTION_RAW[direction], "traversal direction is cardinal"))
-    if plan.kind == DISEMBARK and repositioned then
+    if plan.kind == DISEMBARK and repositioned and self._followingMon:canHideUntilNextStep() then
       self._followingMon:hideUntilNextStep()
       self._followingMon:faceDirection(DIRECTION_RAW.south)
     end

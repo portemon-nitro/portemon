@@ -482,7 +482,7 @@ local function checkEncounterParticles(sets, sceneKey, context)
       local textureField = at .. ".textures[" .. index .. "]"
       SchemaCheck.checkRecord(
         texture,
-        { id = true, width = true, height = true, image = true, sampler = true, alphaUsage = true },
+        { id = true, format = true, width = true, height = true, image = true, sampler = true, alphaUsage = true },
         context,
         CODE_SCENE,
         textureField
@@ -491,6 +491,7 @@ local function checkEncounterParticles(sets, sceneKey, context)
       if byId[texture.id] ~= nil then
         fail(CODE_SCENE, textureField .. ".id repeats a texture of its set", context)
       end
+      checkInt(texture.format, 0, 7, context, CODE_SCENE, textureField .. ".format")
       checkInt(texture.width, 1, 1024, context, CODE_SCENE, textureField .. ".width")
       checkInt(texture.height, 1, 1024, context, CODE_SCENE, textureField .. ".height")
       checkString(texture.image, context, CODE_SCENE, textureField .. ".image")
@@ -555,7 +556,7 @@ function BattlePresentationParticles.assertParticleSystem(system)
     local at = field .. ".textures[" .. index .. "]"
     SchemaCheck.checkRecord(
       texture,
-      { id = true, width = true, height = true, image = true, sampler = true, alphaUsage = true },
+      { id = true, format = true, width = true, height = true, image = true, sampler = true, alphaUsage = true },
       context,
       CODE_SCENE,
       at
@@ -564,6 +565,7 @@ function BattlePresentationParticles.assertParticleSystem(system)
     if byId[texture.id] ~= nil then
       fail(CODE_SCENE, at .. ".id repeats a texture of its system", context)
     end
+    checkInt(texture.format, 0, 7, context, CODE_SCENE, at .. ".format")
     checkInt(texture.width, 1, 1024, context, CODE_SCENE, at .. ".width")
     checkInt(texture.height, 1, 1024, context, CODE_SCENE, at .. ".height")
     checkString(texture.image, context, CODE_SCENE, at .. ".image")

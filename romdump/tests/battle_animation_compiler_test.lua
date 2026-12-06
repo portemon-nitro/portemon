@@ -880,8 +880,10 @@ function T.picture_rotation_callback_normalizes_target_and_rotation_fields()
     taskKind = "pokemon-picture-z-rotation-transition",
     context = "pokemon-picture",
     battlerTarget = "attacker",
+    -- RotateBattler steps between the raw script arguments: an angle past
+    -- 0xFFFF keeps its magnitude so the turn keeps its direction.
     parameters = {
-      startAngle = 2,
+      startAngle = 0x10002,
       targetAngle = 3,
       durationTicks = 1,
       reverseDirection = false,
@@ -1096,11 +1098,11 @@ function T.battle_sprite_panel_callbacks_lower_to_typed_offsets()
   Assert.isNil(program.instructions[1].selector, "callback selectors stay producer-only")
 end
 
-function T.double_sprite_picture_scale_callback_has_a_named_task()
+function T.pic_orbit_callback_has_a_named_task()
   local Sources = require("romdump.src.config.BattleAnimationSources")
   local plan = Sources.resolveSourceSelection("battle-animation-callback", { 8, 0 })
-  Assert.equal(plan.callback, "pokemon-picture-double-sprite-scale-settle")
-  Assert.equal(plan.taskKind, "pokemon-picture-double-sprite-scale-settle")
+  Assert.equal(plan.callback, "pokemon-picture-pic-orbit")
+  Assert.equal(plan.taskKind, "pokemon-picture-pic-orbit")
   Assert.equal(plan.context, "pokemon-picture")
   Assert.deepEqual(plan.parameters, {})
 
@@ -1111,7 +1113,7 @@ function T.double_sprite_picture_scale_callback_has_a_named_task()
       return Sources.resolveSourceSelection(role, operands)
     end,
   })
-  Assert.equal(program.instructions[1].taskKind, "pokemon-picture-double-sprite-scale-settle")
+  Assert.equal(program.instructions[1].taskKind, "pokemon-picture-pic-orbit")
   Assert.isNil(program.instructions[1].selector, "callback selector remains producer-only")
 end
 

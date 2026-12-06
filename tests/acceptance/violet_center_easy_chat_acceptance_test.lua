@@ -720,7 +720,7 @@ local function focusField(game, host, field)
     game:step()
   end
   local last = "none"
-  for _ = 1, 8 do
+  for _ = 1, 12 do
     local status = hostStatus(game, host)
     Assert.equal(status.view.mode, 1, "the password prompt opens the two-word editor")
     local here = order[status.view.focus]
@@ -751,8 +751,15 @@ local function focusField(game, host, field)
         0
       )
     end
-    local direction = here < target and "down" or "up"
-    Drive.send(game, { { type = "navigate", direction = direction } })
+    if target <= 2 and here <= 2 then
+      -- Both ends are word fields: the pair slot toggles with Left/Right
+      -- (retail WordMenuHandleKeys wordSlot ^= 1); Up/Down would leave
+      -- the slot for the CONFIRM/CANCEL buttons instead.
+      Drive.send(game, { { type = "navigate", direction = "left" } })
+    else
+      local direction = here < target and "down" or "up"
+      Drive.send(game, { { type = "navigate", direction = direction } })
+    end
   end
   error("the word editor never focuses " .. field .. " (" .. last .. ")", 0)
 end

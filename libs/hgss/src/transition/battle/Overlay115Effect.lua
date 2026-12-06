@@ -919,16 +919,33 @@ end
 -- The 3D layer the compositor draws: the loaded system once BG0 is shown, and
 -- whether it sits above the sprites (a BG wins only with a strictly smaller
 -- priority value; ties go to the sprite plane).
----@return { simulation: SplParticleSimulation, textures: table<integer, love.Image>, aboveSprites: boolean }|nil
+---@return { simulation: SplParticleSimulation, textures: table<integer, love.Image>, textureAlphaUsage: table<integer, table<string, unknown>>, textureFormats: table<integer, integer>, aboveSprites: boolean }|nil
 function Overlay115Effect:_particleDraw()
   local particles = self._particles
   if particles.simulation == nil or self._particleImages == nil or not (self.planes and self.planes.bg0) then
     return nil
   end
   local priority = self.priority and self.priority.bg0 or 0
+  -- The compiled set already stages per-texture alpha coverage and raw
+  -- NSBTX formats; the exact rasterizer needs both to classify
+  -- translucent polygons like the hardware list instead of blending
+  -- every texel through host alpha.
+  local textureAlphaUsage, textureFormats = {}, {}
+  for _, texture in ipairs((particles.set and particles.set.textures) or {}) do
+    if type(texture.id) == "number" then
+      if type(texture.alphaUsage) == "table" then
+        textureAlphaUsage[texture.id] = texture.alphaUsage
+      end
+      if type(texture.format) == "number" then
+        textureFormats[texture.id] = texture.format
+      end
+    end
+  end
   return {
     simulation = particles.simulation,
     textures = self._particleImages[particles.resource],
+    textureAlphaUsage = textureAlphaUsage,
+    textureFormats = textureFormats,
     aboveSprites = priority < ELITE_SPRITE_PRIORITY,
   }
 end

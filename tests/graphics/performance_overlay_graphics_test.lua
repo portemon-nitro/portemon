@@ -593,7 +593,6 @@ function T.observed_waits_form_single_episodes_with_measured_work_marks(scope)
   Assert.isTrue(hasToken(full, "Loading stalls"), "the full strip carries its observed wait section")
   local waits = lineWith(full, "Loading stalls")
   Assert.notNil(waits, "the wait section publishes its headline")
-  Assert.isTrue(hasToken(waits, "60s"), "wait labels carry their trailing window, never a cause")
   Assert.isTrue(
     lineHasNumberNear(waits, 2, 0.3),
     "one contiguous two-second blockage accumulates its exact clipped span: " .. tostring(waits)

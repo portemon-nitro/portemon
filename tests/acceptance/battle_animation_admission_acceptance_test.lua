@@ -26,6 +26,9 @@ local T = {
     capabilities = { "rom_dump" },
     derivedAssets = {
       "field-runtime",
+      -- Elm's lab field music (SEQ_GS_UTSUGI_RABO, sequence 1066) voices
+      -- from its bank at entry; every sibling boot of this map stages it.
+      "audio-bank:702",
       "battle-presentation:global",
       "battle-trainer-picture:back-PKMN_TRAINER_ETHAN",
       "battle-ball:POKE_BALL",

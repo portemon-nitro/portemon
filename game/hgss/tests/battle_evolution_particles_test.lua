@@ -11,7 +11,7 @@ local function particleSet()
   assert(result ~= nil, tostring(err))
   local textures = {}
   for _, texture in ipairs(result.particles.textures) do
-    textures[#textures + 1] = { id = texture.id, drawable = { id = texture.id } }
+    textures[#textures + 1] = { id = texture.id, drawable = { id = texture.id }, format = texture.format }
   end
   return {
     emitters = result.particles.emitters,
@@ -20,8 +20,10 @@ local function particleSet()
 end
 
 function T.evolution_scene_creates_requested_emitters_in_one_live_system()
+  local set = particleSet()
+  set.emitters[1].position = { x = 0.25, y = -0.5, z = 1 }
   local particles = BattleEvolutionParticles.new({
-    set = particleSet(),
+    set = set,
     emitterPosition = { x = 0, y = 0x560 / 4096, z = 0 },
     splRandomState = { state = 0 },
   })
@@ -30,7 +32,12 @@ function T.evolution_scene_creates_requested_emitters_in_one_live_system()
   local systems = particles:systems()
   Assert.equal(#systems, 1, "the retail ParticleScene owns one SPL system")
   Assert.equal(#systems[1].simulation.emitters, 2, "created emitters share that system")
-  Assert.equal(systems[1].simulation.emitters[1].y, 0x560 / 4096, "emitters use ParticleScene_SetEmitterPosition")
+  local placed = systems[1].simulation.emitters[1]
+  Assert.deepEqual(
+    { x = placed.x, y = placed.y, z = placed.z },
+    { x = 0.25, y = 0x560 / 4096 - 0.5, z = 1 },
+    "ParticleScene_SetEmitterPosition lands the scene placement on the resource base"
+  )
   Assert.isNil(systems[1].textureAlphaUsage, "sets without staged coverage fall back to the picture blanket")
   local emitterAge = systems[1].simulation.emitters[1].age
   particles:advance()
@@ -61,6 +68,11 @@ function T.staged_coverage_rides_the_draw_system_for_the_shared_classifier()
     systems[1].textureAlphaUsage[0],
     set.textures[1].alphaUsage,
     "the staged decoder flags ride the draw system into the shared collector"
+  )
+  Assert.equal(
+    systems[1].textureFormats[0],
+    set.textures[1].format,
+    "the staged texture format rides the draw system into the shared collector"
   )
 end
 

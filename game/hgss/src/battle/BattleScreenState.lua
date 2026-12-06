@@ -9497,6 +9497,11 @@ function BattleScreenState:_stepEncounterParticles()
       return
     end
   end
+  -- Task_PlayEncounterAnimation's BattleAnimEmitterManager_New writes the
+  -- animation system's default blend before its first emitter draws.
+  if frame == 1 then
+    self._scene:initAnimationBlend()
+  end
   local stepped, stepError = pcall(function()
     self._encounterParticles:step(frame, sets)
   end)
@@ -9560,6 +9565,13 @@ function BattleScreenState:_stepBallParticles()
   ---@return table<string, unknown>|userdata|nil
   local function textureOf(ballKey, kind, textureId)
     return (self._assets:drawable("battle-ball-particle:" .. ballKey .. ":" .. kind .. ":" .. textureId))
+  end
+  -- BallThrow_New and BallSealEffect_Start write the animation system's
+  -- default blend (BattleAnimSystem_InitBlend) before any ball particle
+  -- draws, so the 3D layer blends its per-pixel alpha over the planes
+  -- beneath instead of resolving translucent particles opaque.
+  if next(starts) ~= nil then
+    self._scene:initAnimationBlend()
   end
   self._ballParticles:step(starts, queued, { particles = particlesOf, has = hasParticles, texture = textureOf })
   local failures = self._ballParticles:failures()

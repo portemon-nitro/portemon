@@ -25,6 +25,8 @@ local FieldInput = require("libs.hgss.src.field.FieldInput")
 ---@field private _frameIndex integer? the player's selected window frame
 ---@field private _fontDef table<string, unknown> borrowed field font definition
 ---@field private _ordinals table<string, table<integer, integer>> source emitter id -> manager ordinal per variant
+---@field private _particleMeta table<string, { usage: table<integer, table<string, unknown>>, formats: table<integer, integer> }> per-texture alpha coverage and NSBTX formats per variant
+---@field private _particlePass table<string, unknown>? lazily owned exact particle rasterizer
 ---@field private _sims table<string, table<string, unknown>> live particle simulations per variant
 ---@field private _variant string? variant whose simulation is live
 ---@field private _pointerCapture { id: unknown, target: string, x: number, y: number, dragged: boolean }? captured nickname answer
@@ -82,6 +84,7 @@ function EggHatchRenderer.new(opts)
     assert(type(window.drawWindow) == "function", "the hatch renderer borrows a framed window renderer")
   end
   local ordinals = {}
+  local particleMeta = {}
   for _, variant in ipairs(VARIANTS) do
     local set = assert(manifest.particles, "the hatch manifest carries particles") --[[@as table]]
     local records = assert(set[variant], "the hatch manifest carries both particle sets") --[[@as table]]
@@ -91,6 +94,18 @@ function EggHatchRenderer.new(opts)
       byId[emitter.id] = ordinal - 1
     end
     ordinals[variant] = byId
+    local usage, formats = {}, {}
+    for _, texture in ipairs(records.textures) do
+      if type(texture.id) == "number" then
+        if type(texture.alphaUsage) == "table" then
+          usage[texture.id] = texture.alphaUsage
+        end
+        if type(texture.format) == "number" then
+          formats[texture.id] = texture.format
+        end
+      end
+    end
+    particleMeta[variant] = { usage = usage, formats = formats }
   end
   return setmetatable({
     _graphics = graphics,
@@ -101,6 +116,8 @@ function EggHatchRenderer.new(opts)
     _frameIndex = opts.frameIndex,
     _fontDef = fontDef,
     _ordinals = ordinals,
+    _particleMeta = particleMeta,
+    _particlePass = nil,
     _sims = {},
     _variant = nil,
     _pointerCapture = nil,
@@ -359,10 +376,17 @@ function EggHatchRenderer:draw(status, name)
       assert(image ~= nil, "the hatch particle texture is not realized: " .. tostring(path))
       return image
     end
-    SplParticleDraw.draw(lg, self._sims[variant], {
+    if self._particlePass == nil then
+      local BattlePicturePass = require("libs.hgss.src.presentation.BattlePicturePass")
+      self._particlePass = BattlePicturePass.new(self._graphics)
+    end
+    local meta = assert(self._particleMeta[variant], "the hatch variant stages its particle metadata")
+    SplParticleDraw.draw(lg, self._particlePass, self._sims[variant], {
       centerX = EGG_X,
       centerY = EGG_Y,
       resolveTexture = resolveParticleTexture,
+      textureAlphaUsage = meta.usage,
+      textureFormats = meta.formats,
     })
   end
 
@@ -378,10 +402,15 @@ end
 
 -- Releases nothing borrowed: the realized images, the field text renderer and
 -- the framed window renderer belong to the field presentation that created
--- them. Only the owned particle simulations are dropped.
+-- them. Only the owned particle simulations and the owned exact rasterizer
+-- are dropped.
 function EggHatchRenderer:release()
   self._sims = {}
   self._variant = nil
+  if self._particlePass ~= nil then
+    self._particlePass:release()
+    self._particlePass = nil
+  end
 end
 
 return EggHatchRenderer

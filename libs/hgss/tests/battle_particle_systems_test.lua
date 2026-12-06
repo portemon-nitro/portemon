@@ -356,14 +356,25 @@ function T.configured_offset_modes_apply_their_signed_script_block()
   system:dispose()
 end
 
+-- SPL_SetEmitterPosition lands the callback placement on the emitter
+-- resource's own base position.
 function T.emitters_take_the_callback_placement_and_complete_when_they_leave()
   local scene = BattleScene.new()
   local ctx = context()
-  local system = loadSystem(scene, payload({ emitterRecord() }), ctx)
+  local system = loadSystem(scene, payload({ emitterRecord({ position = { x = 0.5, y = 1.25, z = -0.75 } }) }), ctx)
   local target = createEmitter(ctx)
-  Assert.equal(system.simulation.emitters[1].x, -2, "the defender callback places the emitter at the enemy placement")
+  local placed = system.simulation.emitters[1]
+  Assert.deepEqual(
+    { x = placed.x, y = placed.y, z = placed.z },
+    { x = -1.5, y = 0.25, z = -0.75 },
+    "the defender callback places the emitter at the enemy placement plus the resource base"
+  )
   local attacker = createEmitter(ctx, { actionProfile = "particle-emitter-active-battler-relative" })
-  Assert.equal(system.simulation.emitters[2].x, -4, "the attacker callback places the emitter at the player placement")
+  Assert.equal(
+    system.simulation.emitters[2].x,
+    -3.5,
+    "the attacker callback places the emitter at the player placement plus the resource base"
+  )
   Assert.equal(target:status(), "running", "a live emitter holds its task")
   for tick = 1, 60 do
     system:stepSourceTick({ tick = tick })
@@ -473,11 +484,15 @@ end
 function T.path_task_moves_the_emitter_between_battlers_and_removes_it_when_done()
   local scene = BattleScene.new()
   local ctx = context()
-  local system = loadSystem(scene, payload({ emitterRecord({ persistent = true, particleLife = 3 }) }), ctx)
+  local system = loadSystem(
+    scene,
+    payload({ emitterRecord({ persistent = true, particleLife = 3, position = { x = 0.5, y = 0, z = 0 } }) }),
+    ctx
+  )
   local emitter = createEmitter(ctx, { actionProfile = "particle-emitter-active-battler-relative" })
   local path = BattleEffectTasks.create(BattleEffectTasks.EMITTER_BATTLER_PATH_KIND, pathArgs(), ctx, {})
   local runtime = system.simulation.emitters[1]
-  Assert.near(runtime.x, -4, 0.05, "the path starts at the attacker placement")
+  Assert.near(runtime.x, -3.5, 0.05, "the path starts at the attacker placement plus the resource base")
   local last = runtime.x
   for tick = 1, 7 do
     system:stepSourceTick({ tick = tick })
@@ -489,7 +504,7 @@ function T.path_task_moves_the_emitter_between_battlers_and_removes_it_when_done
     system:stepSourceTick({ tick = tick })
     path:stepSourceTick({ tick = tick })
   end
-  Assert.near(runtime.x, -2, 0.05, "the 14-tick motion ends on the defender placement")
+  Assert.near(runtime.x, -1.5, 0.05, "the 14-tick motion ends on the defender placement plus the resource base")
   for tick = 15, 30 do
     system:stepSourceTick({ tick = tick })
     path:stepSourceTick({ tick = tick })
@@ -767,6 +782,38 @@ function T.configured_camera_modes_drive_the_manager_camera()
   Assert.equal(camera.angleX, 100, "camera mode 2 carries its angle triple")
   angled:cancel("test")
   angled:dispose()
+  system:dispose()
+end
+
+-- The production callback-18 profile reads the ordered battler-type
+-- pair from the staged 6x6 tables (Water Gun doubles: player slot 1
+-- vs enemy slot 1 is -16/+16): no explicit offsets ride the
+-- instruction, so the runtime looks the pair up exactly like the
+-- native offsetsX[attackerType][defenderType] * 172 + base.
+function T.production_randomized_position_profile_reads_battler_type_offsets()
+  local scene = BattleScene.new()
+  local ctx = context()
+  ctx.topology = {
+    attacker = { slot = "player-side-slot-1" },
+    targets = { { slot = "enemy-side-slot-1" } },
+  }
+  local staged = payload({ emitterRecord({ persistent = true }) })
+  -- Row-major attacker-major: type 2 vs type 3 lands at index 16.
+  staged.emitterTables.offsetX[16] = -16
+  staged.emitterTables.offsetY[16] = 16
+  local system = loadSystem(scene, staged, ctx)
+  local before = system.simulation.randomState.state
+  local emitter = BattleEffectTasks.create(BattleEffectTasks.PARTICLE_CONTINUATION_KIND, {
+    systemIndex = 0,
+    emitter = 0,
+    actionProfile = "particle-emitter-randomized-position",
+  }, ctx, {})
+  local runtime = system.simulation.emitters[1]
+  Assert.near(runtime.x, -16 * 172 / 4096, 1e-9, "the attacker/defender pair selects its X step")
+  Assert.near(runtime.y, 16 * 172 / 4096, 1e-9, "the attacker/defender pair selects its Y step")
+  Assert.equal(system.simulation.randomState.state, before, "the placement consumes no random values")
+  emitter:cancel("test")
+  emitter:dispose()
   system:dispose()
 end
 

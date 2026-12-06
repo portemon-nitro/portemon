@@ -12,6 +12,7 @@ local SplParticleSimulation = require("libs.hgss.src.presentation.SplParticleSim
 ---@field _simulation SplParticleSimulation one source EvolutionScene particle system
 ---@field _textures table<integer, table<string, unknown>> staged texture images by source id
 ---@field _textureAlphaUsage table<integer, table<string, unknown>>? compiled transparency classification by source id, nil while a texture stages without one
+---@field _textureFormats table<integer, integer>? raw NSBTX texture formats by source id, nil while a texture stages without one
 ---@field _emitters table<integer, boolean> emitter resources already created
 ---@field _records table<integer, table<string, unknown>> compiled emitter records
 ---@field _position { x: number, y: number, z: number } retail scene emitter position
@@ -32,8 +33,10 @@ function BattleEvolutionParticles.new(opts)
   local position = assert(opts.emitterPosition, "evolution SPL needs its retail emitter placement")
   local textures = {}
   local textureAlphaUsage = {}
+  local textureFormats = {}
   local alphaComplete = true
-  for _, texture in ipairs(assert(set.textures, "evolution SPL carries staged textures")) do
+  for _, entry in ipairs(assert(set.textures, "evolution SPL carries staged textures")) do
+    local texture = entry --[[@as table<string, unknown>]]
     local id = assert(texture.id, "evolution texture carries its source id")
     local drawable = assert(texture.drawable, "evolution texture is uploaded before scene creation")
     assert(textures[id] == nil, "evolution SPL texture ids are unique")
@@ -41,15 +44,19 @@ function BattleEvolutionParticles.new(opts)
     -- The compiled set carries the decoder's exact coverage flags so the
     -- shared collector classifies transparent texels instead of hardening
     -- them into the cutout/opaque path; legacy sets without any usage
-    -- fall back to the picture blanket downstream.
-    if type(texture.alphaUsage) == "table" then
+    -- fall back to the picture blanket downstream. The raw NSBTX format
+    -- rides alongside so A3I5/A5I3 textures stay on the hardware
+    -- translucent list even at alpha 31.
+    if type(texture.alphaUsage) == "table" and type(texture.format) == "number" then
       textureAlphaUsage[id] = texture.alphaUsage
+      textureFormats[id] = texture.format
     else
       alphaComplete = false
     end
   end
   if not alphaComplete then
     textureAlphaUsage = nil
+    textureFormats = nil
   end
   local randomState = assert(opts.splRandomState, "evolution particles borrow their boot stream record")
   local simulation = SplParticleSimulation.new(randomState, 0, set.emitters)
@@ -60,6 +67,7 @@ function BattleEvolutionParticles.new(opts)
     _simulation = simulation,
     _textures = textures,
     _textureAlphaUsage = textureAlphaUsage,
+    _textureFormats = textureFormats,
     _emitters = {},
     _records = set.emitters,
     _splRandomState = opts.splRandomState,
@@ -75,11 +83,14 @@ function BattleEvolutionParticles:createEmitter(emitterId)
   )
   assert(self._emitters[emitterId] ~= true, "EvolutionScene creates each emitter resource once")
   assert(self._records[emitterId + 1], "evolution resource carries every requested emitter")
-  -- The scene placement rides the runtime position; the shared resource
-  -- clone keeps its immutable base for the camera-offset drawing path.
+  -- ParticleScene_SetEmitterPosition: the scene placement lands on the
+  -- resource's immutable base position (SPL_SetEmitterPosition).
   local runtime = SplParticleSimulation.addEmitter(self._simulation, emitterId, nil)
   assert(runtime ~= nil, "EvolutionScene creates its emitter while manager nodes are free")
-  runtime.x, runtime.y, runtime.z = self._position.x, self._position.y, self._position.z
+  local base = runtime.resource.position
+  runtime.x = self._position.x + base.x
+  runtime.y = self._position.y + base.y
+  runtime.z = self._position.z + base.z
   self._emitters[emitterId] = true
 end
 
@@ -92,12 +103,19 @@ function BattleEvolutionParticles:isActive()
   return #self._simulation.emitters > 0
 end
 
----@return { simulation: SplParticleSimulation, textures: table<integer, table<string, unknown>>, textureAlphaUsage: table<integer, table<string, unknown>>? }[] live draw systems
+---@return { simulation: SplParticleSimulation, textures: table<integer, table<string, unknown>>, textureAlphaUsage: table<integer, table<string, unknown>>?, textureFormats: table<integer, integer>? }[] live draw systems
 function BattleEvolutionParticles:systems()
   if not self:isActive() then
     return {}
   end
-  return { { simulation = self._simulation, textures = self._textures, textureAlphaUsage = self._textureAlphaUsage } }
+  return {
+    {
+      simulation = self._simulation,
+      textures = self._textures,
+      textureAlphaUsage = self._textureAlphaUsage,
+      textureFormats = self._textureFormats,
+    },
+  }
 end
 
 function BattleEvolutionParticles:clear()

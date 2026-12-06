@@ -2933,8 +2933,11 @@ function FieldBattlePresentation:_preparationServices()
               drawable = particleDrawables[index],
               -- The staged descriptor's exact coverage flags ride into
               -- the scene layer: the particle owners preserve them for
-              -- the shared depth/blend classification.
+              -- the shared depth/blend classification. The raw NSBTX
+              -- format rides alongside so A3I5/A5I3 textures stay on the
+              -- hardware translucent list even at alpha 31.
               alphaUsage = entry.texture.alphaUsage,
+              format = entry.texture.format,
             }
           end
           -- Publish only the complete candidate: the predecessor layer

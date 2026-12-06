@@ -227,12 +227,18 @@ function T.evolution_panes_draw_staged_layers_pictures_window_and_live_particles
   }
   local requested, windows, menuText, summaryPanes = {}, {}, {}, {}
   local graphics = FakeGraphics.new()
+  local rastered = {}
+  local raster = { stub = "evolution-particle-raster" }
   local resources = {
     graphics = graphics,
     assets = {
       drawable = function(_, key)
         requested[#requested + 1] = key
         return art[key]
+      end,
+      renderParticles = function(_, graphicsNamespace, primitives)
+        rastered[#rastered + 1] = { graphics = graphicsNamespace, primitives = primitives }
+        return raster
       end,
     },
     windows = {
@@ -291,14 +297,16 @@ function T.evolution_panes_draw_staged_layers_pictures_window_and_live_particles
     "the source BG2 gradient spans the main display outside the moving OBJ window"
   )
   local pictures = {}
-  local particleDrawn = false
+  local particleBlit = nil
   for _, draw in ipairs(graphics.draws) do
     if draw.image == oldFrame0 or draw.image == oldFrame1 or draw.image == newFrame then
       pictures[draw.image] = draw
-    elseif draw.image == particleTexture then
-      particleDrawn = true
+    elseif draw.image == raster then
+      particleBlit = draw
     end
   end
+  Assert.isTrue(#rastered == 1, "the live SPL system rasterizes through the exact pass")
+  Assert.isTrue(#rastered[1].primitives >= 1, "the exact raster consumes the submitted polygons")
   Assert.equal(pictures[oldFrame1].x, 132, "the old portrait uses its source animation offset")
   Assert.equal(pictures[oldFrame1].y, 80, "the old portrait uses the retail y center")
   Assert.equal(pictures[oldFrame1].sx, 0.5, "the old portrait applies its affine scale")
@@ -306,7 +314,9 @@ function T.evolution_panes_draw_staged_layers_pictures_window_and_live_particles
   Assert.equal(pictures[newFrame].y, 80, "the new portrait uses the retail y center")
   Assert.equal(pictures[newFrame].sx, 1, "the new portrait applies its affine scale")
   Assert.isTrue(pictures[oldFrame0] == nil, "the old portrait selects the live source animation frame")
-  Assert.isTrue(particleDrawn, "the live SPL system draws over the main evolution scene")
+  Assert.isTrue(particleBlit ~= nil, "the live SPL system draws over the main evolution scene")
+  Assert.equal(particleBlit.x, 0, "the particle raster blits from the lattice origin")
+  Assert.equal(particleBlit.y, 0, "the particle raster blits from the lattice middle")
   Assert.deepEqual(
     windows[1],
     { x = 16, y = 152, width = 216, height = 32 },
