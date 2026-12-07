@@ -85,11 +85,53 @@ local function validateCursorPlacement(placement)
 end
 
 ---@param bounds { x: number, y: number, width: number, height: number }
----@param options { scale?: number, maxScale?: number, allowClipping?: boolean, cursorPlacement: { x: number, y: number, width: number, height: number } }?
+---@param options { scale?: number, maxScale?: number, allowClipping?: boolean, placement?: LayoutGeometry.Placement, cursorPlacement: { x: number, y: number, width: number, height: number } }?
 ---@return DialoguePresentationLayout.Presentation
 function Layout.compute(bounds, options)
   validateBounds(bounds)
   assert(type(options) == "table", "dialogue presentation options must be a table")
+  if options.placement ~= nil then
+    local supplied = assert(options.placement, "dialogue presentation requires its resolved placement")
+    local cursorPlacement = assert(options.cursorPlacement, "dialogue presentation requires generated cursor placement")
+    validateCursorPlacement(cursorPlacement)
+    assert(
+      supplied.logicalWidth == WIDTH and supplied.logicalHeight == HEIGHT,
+      "dialogue placement must cover the full 256x48 source strip"
+    )
+    assert(
+      type(supplied.frame) == "table"
+        and math.abs(supplied.frame.width - WIDTH * supplied.scale) <= EPSILON * math.max(1, supplied.frame.width)
+        and math.abs(supplied.frame.height - HEIGHT * supplied.scale) <= EPSILON * math.max(1, supplied.frame.height),
+      "dialogue placement has inconsistent frame and scale"
+    )
+    local frame = supplied.frame
+    assert(type(supplied.origin) == "table", "dialogue placement requires its content origin")
+    local outerRect = { x = frame.x, y = frame.y, width = frame.width, height = frame.height }
+    local origin = { x = supplied.origin.x, y = supplied.origin.y }
+    local clip = supplied.clipRect or outerRect
+    local clipX = math.max(clip.x, bounds.x)
+    local clipY = math.max(clip.y, bounds.y)
+    local clipFarX = math.min(clip.x + clip.width, bounds.x + bounds.width)
+    local clipFarY = math.min(clip.y + clip.height, bounds.y + bounds.height)
+    local visible = clipFarX > clipX and clipFarY > clipY
+    return {
+      bounds = { x = bounds.x, y = bounds.y, width = bounds.width, height = bounds.height },
+      origin = origin,
+      scale = supplied.scale,
+      outerRect = outerRect,
+      box = { x = BOX.x, y = BOX.y, width = BOX.width, height = BOX.height },
+      text = { x = TEXT.x, y = TEXT.y, width = TEXT.width, height = TEXT.height },
+      cursor = {
+        x = cursorPlacement.x,
+        y = cursorPlacement.y - SOURCE_WINDOW_Y,
+        width = cursorPlacement.width,
+        height = cursorPlacement.height,
+      },
+      lineHeight = LINE_HEIGHT,
+      visible = visible,
+      placement = supplied,
+    }
+  end
   if options.scale ~= nil then
     PixelScale.assertInteger(options.scale)
   end

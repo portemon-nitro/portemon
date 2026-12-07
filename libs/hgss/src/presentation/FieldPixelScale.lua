@@ -1,18 +1,26 @@
 -- FieldPixelScale owns the integer field reference scale and its manual offset.
+-- The pitch is a physical framebuffer count per source pixel, bounded by the
+-- reference capacity: the largest whole-pixel magnification that still fits
+-- the central 4:3 frame can never magnify past the canonical presentation.
 
 ---@class FieldPixelScale
 ---@field _baseCameraZoom number
 ---@field _minCameraZoom number
----@field _maxCameraZoom number
+---@field _maxCameraZoom number presentation magnification never exceeds one
 ---@field _referenceHeight number
 ---@field _resizeCompensation number
 ---@field _height number
+---@field _ratio number
+---@field _width number
 ---@field _automaticScale integer
 ---@field _minScale integer
 ---@field _maxScale integer
 ---@field _manualOffset integer
 local FieldPixelScale = {}
 FieldPixelScale.__index = FieldPixelScale
+
+local SOURCE_WIDTH = 256
+local SOURCE_HEIGHT = 192
 
 local function isFinite(value)
   return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge
@@ -26,23 +34,25 @@ local function clamp(value, minimum, maximum)
   return math.max(minimum, math.min(maximum, value))
 end
 
-local function scaleState(self, height)
+---@param self FieldPixelScale
+---@param height number central reference height in host units
+---@param ratio number framebuffer pixels per host unit
+---@param width number central reference width in host units
+---@return integer automatic physical pitch
+---@return integer minimum physical pitch
+---@return integer maximum physical pitch
+local function scaleState(self, height, ratio, width)
+  local capPhysical = math.min(width * ratio / SOURCE_WIDTH, height * ratio / SOURCE_HEIGHT)
+  local maxZoom = math.min(self._maxCameraZoom, 1)
   local autoCameraZoom = clamp(
     self._baseCameraZoom * (self._referenceHeight / height) ^ self._resizeCompensation,
     self._minCameraZoom,
-    self._maxCameraZoom
+    math.max(self._minCameraZoom, maxZoom)
   )
-  local automaticScale = math.max(1, math.floor((height / 192) * autoCameraZoom + 0.5))
-  local minScale = math.max(1, math.ceil(self._minCameraZoom * height / 192))
-  local maxScale = math.floor(self._maxCameraZoom * height / 192)
-  if maxScale < minScale then
-    return automaticScale, minScale, maxScale, 1, 0
-  end
-  automaticScale = clamp(automaticScale, minScale, maxScale)
-  local minimumOffset = minScale - automaticScale
-  local maximumOffset = maxScale - automaticScale
-  local offset = clamp(self._manualOffset, minimumOffset, maximumOffset)
-  return automaticScale, minScale, maxScale, automaticScale + offset, offset
+  local maxScale = math.max(1, math.floor(capPhysical))
+  local minScale = math.min(maxScale, math.max(1, math.ceil(self._minCameraZoom * capPhysical)))
+  local automaticScale = clamp(math.floor(capPhysical * autoCameraZoom + 0.5), minScale, maxScale)
+  return automaticScale, minScale, maxScale
 end
 
 ---@param config table<string, unknown>?
@@ -64,7 +74,7 @@ function FieldPixelScale.new(config)
   end
   local maxCameraZoom = config.maxCameraZoom
   if maxCameraZoom == nil then
-    maxCameraZoom = 1.5
+    maxCameraZoom = 1
   end
   local referenceHeight = config.referenceHeight
   if referenceHeight == nil then
@@ -87,11 +97,15 @@ function FieldPixelScale.new(config)
 
   local self = setmetatable({
     _baseCameraZoom = baseCameraZoom,
+    -- Presentation magnification never exceeds the canonical view, even when
+    -- a caller overrides the tuning above it.
+    _maxCameraZoom = math.min(maxCameraZoom, 1),
     _minCameraZoom = minCameraZoom,
-    _maxCameraZoom = maxCameraZoom,
     _referenceHeight = referenceHeight,
     _resizeCompensation = resizeCompensation,
     _height = referenceHeight,
+    _ratio = 1,
+    _width = referenceHeight * 4 / 3,
     _automaticScale = 1,
     _minScale = 1,
     _maxScale = 1,
@@ -101,11 +115,26 @@ function FieldPixelScale.new(config)
   return self
 end
 
----@param height number
-function FieldPixelScale:resize(height)
+---@param height number central reference height in host units
+---@param ratio number? framebuffer pixels per host unit, defaults to one
+---@param width number? central reference width in host units, defaults to a 4:3 frame
+function FieldPixelScale:resize(height, ratio, width)
   positiveFinite(height, "field reference height")
-  local automaticScale, minScale, maxScale, _, offset = scaleState(self, height)
+  if ratio == nil then
+    ratio = 1
+  end
+  positiveFinite(ratio, "field pixel ratio")
+  if width == nil then
+    width = height * 4 / 3
+  end
+  positiveFinite(width, "field reference width")
+  local automaticScale, minScale, maxScale = scaleState(self, height, ratio, width)
+  local minimumOffset = minScale - automaticScale
+  local maximumOffset = maxScale - automaticScale
+  local offset = clamp(self._manualOffset, minimumOffset, maximumOffset)
   self._height = height
+  self._ratio = ratio
+  self._width = width
   self._automaticScale = math.floor(automaticScale)
   self._minScale = math.floor(minScale)
   self._maxScale = math.floor(maxScale)

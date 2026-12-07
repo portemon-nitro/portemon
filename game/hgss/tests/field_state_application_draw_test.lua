@@ -118,6 +118,8 @@ local function drawableState(options)
   local worldViewport = options.worldViewport or { x = 0, y = 0, width = 640, height = 480 }
   local viewport = FieldViewport.new(640, 480, { mode = "expanded" })
   viewport.worldViewport = worldViewport
+  local presentationDisplay = { pixelRatio = 1, menuScaleMode = "integer" }
+  local FieldRuntimeModule = require("game.hgss.src.field.FieldRuntime")
   local runtime = {
     assetNeeds = AssetNeedsRegistry.new(),
     playerData = { profile = { name = "TEST", gender = 0 } },
@@ -165,6 +167,16 @@ local function drawableState(options)
         return 3
       end,
     },
+    presentationDisplay = presentationDisplay,
+    fieldUiPlacement = function(_, bounds, authoredWidth, authoredHeight, anchor)
+      return FieldRuntimeModule.fieldUiPlacement(
+        { viewport = viewport, presentationDisplay = presentationDisplay },
+        bounds,
+        authoredWidth,
+        authoredHeight,
+        anchor
+      )
+    end,
     camera = { zoom = 1 },
     transition = { fadeAlpha = 0, phase = FieldTransition.PHASES.idle },
     fishingHost = { updateFixed = function() end, notice = function() end },
@@ -984,15 +996,24 @@ end
 function T.closed_hud_slides_out_under_dialogue_instead_of_vanishing()
   local state, sink = drawableState({ hostStatus = { phase = "closed" }, dialogueModal = true })
   local recorded = {}
-  state.presentationResources.closedHudPlan = function(_, usable, registeredCount, shoesVisible, slideOffset, _, menuVisible)
+  state.presentationResources.closedHudPlan = function(
+    _,
+    usable,
+    registeredCount,
+    shoesVisible,
+    slideOffset,
+    _,
+    menuVisible
+  )
     recorded.slideOffset = slideOffset
     recorded.menuVisible = menuVisible
     return {
       usable = usable,
       placement = {},
-      menu = menuVisible == true
-          and { hit = { x = 8, y = 144, width = 40, height = 40 }, visualLogical = { x = 0, y = 0, width = 40, height = 22 } }
-        or nil,
+      menu = menuVisible == true and {
+        hit = { x = 8, y = 144, width = 40, height = 40 },
+        visualLogical = { x = 0, y = 0, width = 40, height = 22 },
+      } or nil,
       slots = {},
     }
   end
@@ -1020,7 +1041,15 @@ function T.locked_menu_omits_the_menu_target_until_mom_grants_it()
     return false
   end
   local recorded = {}
-  state.presentationResources.closedHudPlan = function(_, usable, registeredCount, shoesVisible, slideOffset, _, menuVisible)
+  state.presentationResources.closedHudPlan = function(
+    _,
+    usable,
+    registeredCount,
+    shoesVisible,
+    slideOffset,
+    _,
+    menuVisible
+  )
     recorded.menuVisible = menuVisible
     return { usable = usable, placement = {}, menu = nil, slots = {} }
   end
@@ -1042,10 +1071,7 @@ function T.closed_hud_menu_unlock_follows_the_mom_progression_flags()
   local FieldRuntime = require("game.hgss.src.field.FieldRuntime")
   local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
   local flags = FieldScriptSymbols.flagsByName
-  Assert.isTrue(
-    FieldRuntime.closedHudMenuUnlocked({ scripts = nil }),
-    "a missing world owner cannot lock the field"
-  )
+  Assert.isTrue(FieldRuntime.closedHudMenuUnlocked({ scripts = nil }), "a missing world owner cannot lock the field")
   local function worldWith(set)
     local lookup = {}
     for _, id in ipairs(set) do
@@ -1059,9 +1085,11 @@ function T.closed_hud_menu_unlock_follows_the_mom_progression_flags()
   end
   local locked = {
     scripts = { worldState = worldWith({}) },
-    dexKnowledge = { hasPokedex = function()
-      return false
-    end },
+    dexKnowledge = {
+      hasPokedex = function()
+        return false
+      end,
+    },
   }
   Assert.isFalse(FieldRuntime.closedHudMenuUnlocked(locked), "no progression fact keeps the MENU button hidden")
   for _, name in ipairs({
@@ -1074,17 +1102,21 @@ function T.closed_hud_menu_unlock_follows_the_mom_progression_flags()
   }) do
     local self = {
       scripts = { worldState = worldWith({ flags[name] }) },
-      dexKnowledge = { hasPokedex = function()
-        return false
-      end },
+      dexKnowledge = {
+        hasPokedex = function()
+          return false
+        end,
+      },
     }
     Assert.isTrue(FieldRuntime.closedHudMenuUnlocked(self), name .. " unlocks the MENU button")
   end
   local dexOnly = {
     scripts = { worldState = worldWith({}) },
-    dexKnowledge = { hasPokedex = function()
-      return true
-    end },
+    dexKnowledge = {
+      hasPokedex = function()
+        return true
+      end,
+    },
   }
   Assert.isTrue(FieldRuntime.closedHudMenuUnlocked(dexOnly), "the Pokedex gate unlocks the MENU button")
 end

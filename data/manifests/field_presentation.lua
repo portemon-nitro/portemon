@@ -10,7 +10,7 @@ return {
   fieldScale = {
     baseCameraZoom = 1,
     minCameraZoom = 0.5,
-    maxCameraZoom = 1.5,
+    maxCameraZoom = 1,
     referenceHeight = 600,
     resizeCompensation = 0.7,
   },

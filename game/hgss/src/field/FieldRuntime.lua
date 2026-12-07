@@ -3,6 +3,7 @@
 -- exposes the field warp transition lifecycle.
 
 local DialoguePresentationLayout = require("libs.hgss.src.ui.DialoguePresentationLayout")
+local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 local PixelScale = require("libs.ui.src.PixelScale")
 local FieldActorDefinitionProvider = require("libs.hgss.src.actors.FieldActorDefinitionProvider")
 local FieldActorManager = require("libs.hgss.src.actors.FieldActorManager")
@@ -7172,25 +7173,48 @@ function FieldRuntime:acknowledgeDestinationPresentation()
   self.session:acknowledgeDestinationPresentation()
 end
 
+-- The presentation cap for the live camera: the largest magnification that
+-- still fits the complete live canonical frustum inside the central 4:3
+-- reference, derived from the actual rendered rectangle (never a rounded
+-- allocation proxy) and the live canonical aspect.
+---@param referenceFrame LayoutGeometry.Rect central 4:3 frame in host units
+---@param worldViewport LayoutGeometry.Rect actual rendered rectangle in host units
+---@return number presentation magnification cap relative to the canonical view
+local function canonicalPresentationCap(referenceFrame, worldViewport)
+  local aspect = worldViewport.width / worldViewport.height
+  return math.min(
+    referenceFrame.height / worldViewport.height,
+    (referenceFrame.width / worldViewport.width) * (aspect / (4 / 3))
+  )
+end
+
 ---@param camera FieldCamera
 function FieldRuntime:configureCameraProjection(camera)
-  local grid = assert(self.viewport.pixelGrid, "field projection requires a published pixel grid")
-  camera:setProjectionAspect(grid.allocationWidth / grid.allocationHeight)
-  camera:setZoom(192 / grid.allocationHeight)
+  local world = assert(self.viewport.worldViewport, "field projection requires the actual world rectangle")
+  local ref = assert(self.viewport.referenceFrame, "field projection requires the central reference frame")
+  local measurement = self.presentationDisplay
+  local ratio = 1
+  if measurement ~= nil then
+    ratio = assert(measurement.pixelRatio, "field presentation needs its measured pixel ratio")
+  end
+  local physical = assert(self.fieldPixelScale, "field projection requires its pixel scale"):resolvedScale()
+  local aspect = world.width / world.height
+  local capZoom = canonicalPresentationCap(ref, world)
+  local desiredZoom = 192 * physical / (world.height * ratio)
+  camera:setProjectionAspect(aspect)
+  camera:setZoom(math.min(desiredZoom, capZoom))
 end
 
 function FieldRuntime:_updateCameraProjection()
-  self.fieldPixelScale:resize(self.viewport.referenceFrame.height)
+  local ref = self.viewport.referenceFrame
   local measurement = self.presentationDisplay
   if measurement == nil then
     measurement = self.displayContext:measure(self.viewport.width, self.viewport.height)
   end
-  local nominal = self.fieldPixelScale:resolvedScale()
   local ratio = assert(measurement.pixelRatio)
-  local worldHeight = self.viewport.worldViewport.height
-  local referenceHeight = self.viewport.referenceFrame.height
-  local physicalScale = math.max(1, math.floor(nominal * ratio * worldHeight / referenceHeight + 0.5))
-  local candidateGrid = PixelScale.cover(self.viewport.worldViewport, physicalScale, ratio)
+  self.fieldPixelScale:resize(ref.height, ratio, ref.width)
+  local physical = self.fieldPixelScale:resolvedScale()
+  local candidateGrid = PixelScale.cover(self.viewport.worldViewport, physical, ratio)
   self.viewport.pixelGrid = candidateGrid
   self:configureCameraProjection(self.camera)
 end
@@ -7236,19 +7260,138 @@ function FieldRuntime:contextChoicePresentation()
   }
 end
 
--- The central 4:3 reference region and field scale that list menus anchor in.
----@return { bounds: { x: number, y: number, width: number, height: number }, preferredScale: integer }
+-- The one sizing owner for every field-attached interface surface: list
+-- menus, contextual choices, dialogue, signposts, source windows and field
+-- overlays. The geometry derives from the assigned bounds, the committed
+-- menu policy and the measured framebuffer ratio -- never from the camera
+-- magnification, so zooming the world leaves every interface surface put.
+-- Integer mode fits the largest whole-pixel scale through the integer grid;
+-- Fit mode fits the canonical reference cap inside the assigned bounds; a
+-- surface with no complete integer fit falls back to the fractional fit.
+---@param bounds LayoutGeometry.Rect the assigned host region for the surface
+---@param authoredWidth integer the source width the surface is authored at
+---@param authoredHeight integer the source height the surface is authored at
+---@param verticalAnchor "center"|"top"|"bottom"? pins the frame vertically, defaults to center
+---@return LayoutGeometry.Placement? nil while no usable region is measured
+function FieldRuntime:fieldUiPlacement(bounds, authoredWidth, authoredHeight, verticalAnchor)
+  assert(type(bounds) == "table", "field interface placement requires its assigned bounds")
+  assert(
+    type(authoredWidth) == "number" and authoredWidth > 0 and authoredWidth == math.floor(authoredWidth),
+    "field interface placement requires a positive integer authored width"
+  )
+  assert(
+    type(authoredHeight) == "number" and authoredHeight > 0 and authoredHeight == math.floor(authoredHeight),
+    "field interface placement requires a positive integer authored height"
+  )
+  local anchor = verticalAnchor or "center"
+  assert(anchor == "center" or anchor == "top" or anchor == "bottom", "unknown field interface anchor")
+  local measurement = self.presentationDisplay
+  if measurement == nil then
+    return nil
+  end
+  local ratio = assert(measurement.pixelRatio, "field interface placement needs its measured pixel ratio")
+  local mode = measurement.menuScaleMode or "integer"
+  local viewport = self.viewport
+  local ref = viewport ~= nil and viewport.referenceFrame or nil
+  if mode == "fit" then
+    local maxHostScale = math.min(bounds.width / authoredWidth, bounds.height / authoredHeight)
+    if ref ~= nil then
+      maxHostScale = math.min(ref.width / authoredWidth, ref.height / authoredHeight)
+    end
+    if not (maxHostScale > 0) then
+      return nil
+    end
+    return LayoutGeometry.centeredFit(bounds, authoredWidth, authoredHeight, {
+      pixelRatio = ratio,
+      maxScale = maxHostScale,
+      verticalAnchor = anchor,
+    })
+  end
+  ---@type ("center"|"top")?
+  local fixedAnchor = nil
+  if anchor == "center" then
+    fixedAnchor = "center"
+  elseif anchor == "top" then
+    fixedAnchor = "top"
+  end
+  local placement
+  if ref ~= nil then
+    placement = PixelScale.placeFixed(bounds, authoredWidth, authoredHeight, {
+      pixelRatio = ratio,
+      preferredScale = math.max(
+        1,
+        math.floor(math.min(ref.width * ratio / authoredWidth, ref.height * ratio / authoredHeight))
+      ),
+      verticalAnchor = fixedAnchor,
+    })
+  else
+    placement = PixelScale.placeFixed(bounds, authoredWidth, authoredHeight, {
+      pixelRatio = ratio,
+      verticalAnchor = fixedAnchor,
+    })
+  end
+  if placement == nil then
+    return LayoutGeometry.centeredFit(bounds, authoredWidth, authoredHeight, {
+      pixelRatio = ratio,
+      verticalAnchor = anchor,
+    })
+  end
+  local crop = placement.crop
+  if crop ~= nil and (crop.left ~= 0 or crop.right ~= 0 or crop.top ~= 0 or crop.bottom ~= 0) then
+    return LayoutGeometry.centeredFit(bounds, authoredWidth, authoredHeight, {
+      pixelRatio = ratio,
+      verticalAnchor = anchor,
+    })
+  end
+  if anchor == "bottom" then
+    local bottom = math.floor((bounds.y + bounds.height) * ratio) / ratio
+    placement.frame = {
+      x = placement.frame.x,
+      y = bottom - placement.frame.height,
+      width = placement.frame.width,
+      height = placement.frame.height,
+    }
+    placement.origin = { x = placement.frame.x, y = placement.frame.y }
+    placement.clipRect =
+      { x = placement.frame.x, y = placement.frame.y, width = placement.frame.width, height = placement.frame.height }
+  end
+  return placement
+end
+
+-- The central 4:3 reference region and the zoom-independent interface scale
+-- that list menus anchor in, with the measured ratio, the committed menu
+-- policy and the resolved main-surface placement that draw and hit share.
+---@return { bounds: { x: number, y: number, width: number, height: number }, preferredScale: integer, pixelRatio: number, menuScaleMode: string, mode: string, placement: LayoutGeometry.Placement? }
 function FieldRuntime:menuPresentationContext()
   local viewport = assert(self.viewport, "menu presentation requires the field viewport")
+  local bounds = assert(viewport.referenceFrame, "menu presentation requires the 4:3 reference frame")
+  local measurement = self.presentationDisplay
+  local ratio = 1
+  local mode = "integer"
+  if measurement ~= nil then
+    ratio = assert(measurement.pixelRatio, "menu presentation needs its measured pixel ratio")
+    mode = measurement.menuScaleMode or "integer"
+  end
+  local placement = self:fieldUiPlacement(bounds, 256, 192)
+  local preferredScale = 1
+  if placement ~= nil then
+    preferredScale = math.max(1, math.floor(placement.pixelScale))
+  end
   return {
-    bounds = assert(viewport.referenceFrame, "menu presentation requires the 4:3 reference frame"),
-    preferredScale = assert(self.fieldPixelScale, "menu presentation requires the field scale"):resolvedScale(),
+    bounds = bounds,
+    preferredScale = preferredScale,
+    pixelRatio = ratio,
+    menuScaleMode = mode,
+    mode = mode,
+    placement = placement,
   }
 end
 
 -- Presentation facts for the live choice host: the same bounds, dialogue
--- anchor, and preferred scale the field draw uses for its attached UI.
----@return { topology: ScreenTopology, bounds: { x: number, y: number, width: number, height: number }, dialogueBox: { x: number, y: number, width: number, height: number }?, preferredScale: integer }
+-- anchor, and zoom-independent interface scale the field draw uses for its
+-- attached UI, with the measured ratio, the committed menu policy and the
+-- resolved dialogue placement that draw and hit share.
+---@return { topology: ScreenTopology, bounds: { x: number, y: number, width: number, height: number }, dialogueBox: { x: number, y: number, width: number, height: number }?, preferredScale: integer, pixelRatio: number, menuScaleMode: string, mode: string, placement: LayoutGeometry.Placement? }
 function FieldRuntime:yesNoPresentationContext()
   local viewport = assert(self.viewport, "choice presentation requires the field viewport")
   local bounds = viewport.worldViewport
@@ -7263,24 +7406,42 @@ function FieldRuntime:yesNoPresentationContext()
       height = assert(self.viewportHeight, "choice presentation requires viewport dimensions"),
     }
   end
-  local fieldScale = assert(self.fieldPixelScale, "choice presentation requires the field scale"):resolvedScale()
+  local measurement = self.presentationDisplay
+  local ratio = 1
+  local mode = "integer"
+  if measurement ~= nil then
+    ratio = assert(measurement.pixelRatio, "choice presentation needs its measured pixel ratio")
+    mode = measurement.menuScaleMode or "integer"
+  end
   local dialogueBox
-  local preferredScale = fieldScale
+  local preferredScale = 1
+  local placement
   if assert(self.dialogue, "choice presentation requires the dialogue controller"):isModal() then
     local manifestPlacement = assert(self.uiManifest).dialogueFrames.continueCursor.placement
-    local dialogueScale = PixelScale.fitPreferred(bounds, 256, 48, assert(fieldScale))
-    dialogueBox = DialoguePresentationLayout.compute(bounds, {
-      scale = dialogueScale,
-      allowClipping = true,
-      cursorPlacement = manifestPlacement,
-    }).outerRect
-    preferredScale = dialogueScale
+    local strip = self:fieldUiPlacement(bounds, 256, 48, "bottom")
+    if strip ~= nil then
+      dialogueBox = DialoguePresentationLayout.compute(bounds, {
+        placement = strip,
+        cursorPlacement = manifestPlacement,
+      }).outerRect
+      placement = strip
+      preferredScale = math.max(1, math.floor(strip.pixelScale))
+    end
+  else
+    placement = self:fieldUiPlacement(bounds, 256, 192)
+    if placement ~= nil then
+      preferredScale = math.max(1, math.floor(placement.pixelScale))
+    end
   end
   return {
     topology = assert(self.screenTopology, "choice presentation requires the screen topology"),
     bounds = bounds,
     dialogueBox = dialogueBox,
     preferredScale = preferredScale,
+    pixelRatio = ratio,
+    menuScaleMode = mode,
+    mode = mode,
+    placement = placement,
   }
 end
 

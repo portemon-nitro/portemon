@@ -27,7 +27,6 @@ local FieldWindowRenderer = require("libs.hgss.src.ui.FieldWindowRenderer")
 local FieldYesNoRenderer = require("libs.hgss.src.ui.FieldYesNoRenderer")
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
 local Button = require("libs.ui.src.Button")
-local PixelScale = require("libs.ui.src.PixelScale")
 local NativeDisplay = require("libs.ui.src.NativeDisplay")
 local FieldMenuRenderer = require("libs.hgss.src.ui.FieldMenuRenderer")
 local FieldSignpostRenderer = require("libs.hgss.src.ui.FieldSignpostRenderer")
@@ -2411,32 +2410,21 @@ function FieldPresentationResources:shortcutAt(
   return nil
 end
 
--- The one placement every source main-display window paints through: the
--- canonical MAIN field reference frame at the resolved field pixel scale, so a
--- source tile coordinate lands on the same host pixel for both the floor box
--- and the money box whatever the viewport scale is.
----@param referenceFrame LayoutGeometry.Rect canonical MAIN field screen
----@param fieldScale integer the resolved field pixel scale
----@return LayoutGeometry.Placement
-function FieldPresentationResources.mainDisplayPlacement(referenceFrame, fieldScale)
-  local scale = PixelScale.fitPreferred(referenceFrame, NativeDisplay.WIDTH, NativeDisplay.HEIGHT, fieldScale)
-  return PixelScale.cover(referenceFrame, scale).placement
-end
-
 -- Draws an open source floor box on the MAIN field surface at its source tile
 -- placement: a framed window four tiles high with the source title on the first
 -- row and the floor label indented by its own source offset on the second. The
 -- host owns the window's lifetime; this only paints the current snapshot.
+-- The placement is the runtime-owned resolved 256x192 interface geometry,
+-- so a source tile coordinate lands on the same host pixel for both the
+-- floor box and the money box whatever the camera zoom is.
 ---@param window table<string, unknown> the floor window snapshot
----@param referenceFrame LayoutGeometry.Rect the canonical MAIN field screen
----@param fieldScale integer the resolved field pixel scale
-function FieldPresentationResources:drawFloorWindow(window, referenceFrame, fieldScale)
+---@param placement LayoutGeometry.Placement the resolved MAIN field screen
+function FieldPresentationResources:drawFloorWindow(window, placement)
   local graphics = assert(love and love.graphics, "floor window drawing requires its host graphics namespace")
   local text = assert(self.textRenderer, "floor window drawing borrows the field text renderer")
   local windowRenderer = assert(self.windowRenderer, "floor window drawing borrows the shared field-window renderer")
   local title = assert(window.title, "the source floor window carries its title text")
   local label = assert(window.label, "the source floor window carries its floor label text")
-  local placement = FieldPresentationResources.mainDisplayPlacement(referenceFrame, fieldScale)
   local inset = assert(window.labelInset, "the source floor label carries its row offset")
   local widthTiles = math.max(4, math.ceil((math.max(text:textWidth(title), inset + text:textWidth(label)) + 8) / 8))
   local box = {
@@ -2548,16 +2536,14 @@ end
 -- the field's resolved pixel scale, exactly like the other MAIN-display
 -- windows. A closed window paints nothing.
 ---@param status table<string, unknown>? the open picture window status
----@param referenceFrame LayoutGeometry.Rect canonical MAIN field screen
----@param fieldScale integer the resolved field pixel scale
-function FieldPresentationResources:drawMonPicture(status, referenceFrame, fieldScale)
+---@param placement LayoutGeometry.Placement the resolved MAIN field screen
+function FieldPresentationResources:drawMonPicture(status, placement)
   if status == nil then
     return
   end
   assert(type(status) == "table", "the picture window reports a record while open")
   local frame = assert(status.frame, "the open picture window carries its picture frame")
   local image = self:_monPictureImageFor(assert(status.pageId, "the open picture window carries its page"))
-  local placement = FieldPresentationResources.mainDisplayPlacement(referenceFrame, fieldScale)
   local placementFrame = placement.frame
   local originX = FieldMonPictureWindow.SOURCE_TILE_X * FieldMonPictureWindow.TILE_PIXELS + frame.x
   local originY = FieldMonPictureWindow.SOURCE_TILE_Y * FieldMonPictureWindow.TILE_PIXELS + frame.y
@@ -2755,10 +2741,9 @@ end
 -- 4:3 reference frame. fullFrame is the live screen rectangle and defaults
 -- to the reference frame, which keeps native-size tests pixel-identical.
 ---@param status table<string, unknown>?
----@param referenceFrame LayoutGeometry.Rect canonical MAIN field screen
----@param fieldScale integer resolved field pixel scale
+---@param placement LayoutGeometry.Placement the resolved MAIN field screen
 ---@param fullFrame LayoutGeometry.Rect? live screen rectangle behind the fill
-function FieldPresentationResources:drawFieldMoveCutIn(status, referenceFrame, fieldScale, fullFrame)
+function FieldPresentationResources:drawFieldMoveCutIn(status, placement, fullFrame)
   if status == nil then
     return
   end
@@ -2772,10 +2757,9 @@ function FieldPresentationResources:drawFieldMoveCutIn(status, referenceFrame, f
     portraitReceipt = assert(self._fieldMoveCutInPortraitReceipt, "selected mon portrait is admitted before draw")
     assert(portraitReceipt.id == status.id, "cut-in draw consumes its own admitted portrait")
   end
-  local placement = FieldPresentationResources.mainDisplayPlacement(referenceFrame, fieldScale)
   local frame = placement.frame
   local scale = placement.scale
-  local full = fullFrame or referenceFrame
+  local full = fullFrame or placement.frame
   local fullX = assert(full.x, "the cut-in fill needs its screen origin")
   local fullWidth = assert(full.width, "the cut-in fill needs its screen width")
   -- The authored banner is 256x192 source pixels. On hosts whose central
@@ -2987,14 +2971,12 @@ function FieldPresentationResources:drawFieldMoveCutIn(status, referenceFrame, f
 end
 
 ---@param status table<string, unknown>?
----@param referenceFrame LayoutGeometry.Rect canonical MAIN field screen
----@param fieldScale integer resolved field pixel scale
-function FieldPresentationResources:drawFieldMoveLanding(status, referenceFrame, fieldScale)
+---@param placement LayoutGeometry.Placement the resolved MAIN field screen
+function FieldPresentationResources:drawFieldMoveLanding(status, placement)
   if status == nil then
     return
   end
   local graphics = assert(love and love.graphics, "Fly landing drawing requires love.graphics")
-  local placement = FieldPresentationResources.mainDisplayPlacement(referenceFrame, fieldScale)
   local frame, scale = placement.frame, placement.scale
   local gender = assert(status.playerGender, "Fly landing sprites use the player profile gender")
   local trainer = assert(self._flyCutInAssets.trainers[gender], "Fly assets include both trainer genders")

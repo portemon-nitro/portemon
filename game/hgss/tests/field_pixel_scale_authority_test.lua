@@ -1,4 +1,6 @@
--- Production field composition contracts for integer scale ownership.
+-- Production field composition contracts for the canonical camera framing:
+-- the integer physical pitch never exceeds the reference capacity and the
+-- live projection fits the canonical frustum inside the central reference.
 
 local Assert = require("tests.support.Assert")
 local AcceptanceHarness = require("tests.acceptance.support.AcceptanceHarness")
@@ -10,7 +12,7 @@ local FieldViewport = require("libs.hgss.src.presentation.FieldViewport")
 local T = {
   metadata = {
     capabilities = { "rom_dump", "derived_assets" },
-    derivedAssets = { "field-runtime", "map:7" },
+    derivedAssets = { "field-runtime", "map:7", "map-data:7", "audio-bank:730" },
     tags = { "field", "presentation", "composition" },
   },
   tests = {},
@@ -57,99 +59,138 @@ local function withProductionRuntime(fn)
   end)
 end
 
-T.tests.production_projection_uses_the_resolved_scale_and_fitted_reference_height = function()
+local function canonicalCap(reference, world)
+  local aspect = world.width / world.height
+  return math.min(reference.height / world.height, (reference.width / world.width) * (aspect / (4 / 3)))
+end
+
+local function assertCameraFollowsCappedProjection(runtime, expected)
+  local viewport = assert(runtime.viewport, "the field viewport must publish its rectangles")
+  local reference = viewport.referenceFrame
+  local world = viewport.worldViewport
+  local grid = assert(viewport.pixelGrid, "the field viewport must publish one integer source grid before drawing")
+  Assert.equal(grid.allocationWidth, expected.allocW, "the published grid must allocate the ceil-covered raster width")
+  Assert.equal(
+    grid.allocationHeight,
+    expected.allocH,
+    "the published grid must allocate the ceil-covered raster height"
+  )
+  Assert.equal(
+    grid.placement.pixelScale,
+    expected.pitch,
+    "the published grid must carry the whole-physical-pixel scale"
+  )
+  Assert.equal(grid.placement.pixelRatio, expected.ratio, "the published grid must carry the measured pixel ratio")
+  Assert.near(
+    grid.placement.scale * grid.placement.pixelRatio,
+    expected.pitch,
+    1e-9,
+    "host magnification times pixel ratio must equal the integer physical scale"
+  )
+  Assert.equal(
+    runtime.fieldPixelScale:resolvedScale(),
+    expected.pitch,
+    "the resolved reference pitch is the published physical scale"
+  )
+  local aspect = world.width / world.height
+  Assert.near(aspect, expected.aspect, 1e-9, "the expected aspect must match the actual world rectangle")
+  Assert.near(
+    runtime.camera.projectionAspect,
+    aspect,
+    1e-9,
+    "the live camera must project the actual world aspect, not the rounded allocation"
+  )
+  Assert.near(runtime.camera.zoom, expected.zoom, 1e-9, "the live camera must carry the capped presentation zoom")
+  local cap = canonicalCap(reference, world)
+  Assert.isTrue(runtime.camera.zoom <= cap + 1e-9, "the live camera must stay within the canonical cap")
+  local capPhysical = math.min(reference.width * expected.ratio / 256, reference.height * expected.ratio / 192)
+  Assert.isTrue(
+    expected.pitch <= math.max(1, math.floor(capPhysical + 1e-9)) + 1e-9,
+    "the physical pitch must stay within the reference capacity"
+  )
+  Assert.keySet(FieldViewport, "__index,new,resize,worldAspect", "FieldViewport must expose geometry only")
+end
+
+T.tests.production_projection_caps_to_the_canonical_reference_frame = function()
   withProductionRuntime(function(game)
     local runtime = game.runtime
     local scale = runtime.fieldPixelScale
     Assert.notNil(scale, "FieldRuntime must own the field pixel-scale controller")
 
     resize(game, 1280, 720)
-    local expandedHeight = runtime.viewport.referenceFrame.height
-    local expandedScale = scale:resolvedScale()
-    Assert.near(
-      (expandedHeight / 192) * runtime.camera.zoom,
-      expandedScale,
-      1e-9,
-      "camera zoom must be derived from the expanded reference-frame height"
+    Assert.near(runtime.camera.projectionAspect, 1280 / 720, 1e-9, "wide projection uses the actual world aspect")
+    Assert.near(runtime.camera.zoom, 0.8, 1e-9, "wide projection minifies the triple pitch to the live height")
+    Assert.isTrue(
+      runtime.camera.zoom <= canonicalCap(runtime.viewport.referenceFrame, runtime.viewport.worldViewport) + 1e-9,
+      "wide projection must stay within its canonical cap"
     )
 
     resize(game, 900, 900)
-    Assert.equal(runtime.viewport.referenceFrame.height, 675, "narrow topology must use the fitted reference height")
-    local narrowScale = scale:resolvedScale()
-    Assert.near(
-      (runtime.viewport.referenceFrame.height / 192) * runtime.camera.zoom,
-      narrowScale,
-      1e-9,
-      "camera zoom must be derived from the fitted reference-frame height"
+    Assert.deepEqual(
+      { width = runtime.viewport.referenceFrame.width, height = runtime.viewport.referenceFrame.height },
+      { width = 900, height = 675 },
+      "narrow topology must use the fitted reference height"
     )
-
-    Assert.keySet(FieldViewport, "__index,new,resize,worldAspect", "FieldViewport must expose geometry only")
+    Assert.near(runtime.camera.projectionAspect, 1, 1e-9, "square projection uses the actual world aspect")
+    Assert.near(runtime.camera.zoom, 0.64, 1e-9, "square projection carries the capped pitch relation")
   end)
-end
-
-local function assertCameraFollowsAllocatedGrid(runtime, nominal, physical, allocW, allocH, ratio)
-  Assert.notNil(runtime.viewport.pixelGrid, "the field viewport must publish one integer source grid before drawing")
-  local grid = runtime.viewport.pixelGrid
-  Assert.equal(grid.allocationWidth, allocW, "the published grid must allocate the ceil-covered raster width")
-  Assert.equal(grid.allocationHeight, allocH, "the published grid must allocate the ceil-covered raster height")
-  Assert.equal(grid.placement.pixelScale, physical, "the published grid must carry the whole-physical-pixel scale")
-  Assert.equal(grid.placement.pixelRatio, ratio, "the published grid must carry the measured pixel ratio")
-  Assert.near(
-    grid.placement.scale * grid.placement.pixelRatio,
-    physical,
-    1e-9,
-    "host magnification times pixel ratio must equal the integer physical scale"
-  )
-  Assert.equal(
-    runtime.fieldPixelScale:resolvedScale(),
-    nominal,
-    "the nominal reference scale must stay on its existing curve"
-  )
-  Assert.near(
-    runtime.camera.projectionAspect,
-    allocW / allocH,
-    1e-9,
-    "the live camera must project the allocated source aspect, not the host rectangle"
-  )
-  Assert.near(runtime.camera.zoom, 192 / allocH, 1e-9, "the live camera must zoom to the allocated source height")
-end
-
-local function ratioDisplayContext(ratio, width, height)
-  return DisplayContext.new({
-    graphics = {
-      getDimensions = function()
-        return width, height
-      end,
-      getDPIScale = function()
-        return ratio
-      end,
-    },
-    topologyProvider = function(topologyWidth, topologyHeight)
-      return topology(topologyWidth, topologyHeight)
-    end,
-  })
 end
 
 T.tests.wide_viewport_grid_matches_camera_projection_across_zoom = function()
   withProductionRuntime(function(game)
     local runtime = game.runtime
     resize(game, 1280, 720)
-    assertCameraFollowsAllocatedGrid(runtime, 3, 3, 427, 240, 1)
+    assertCameraFollowsCappedProjection(runtime, {
+      pitch = 3,
+      allocW = 427,
+      allocH = 240,
+      ratio = 1,
+      zoom = 0.8,
+      aspect = 1280 / 720,
+    })
 
     runtime.fieldPixelScale:zoomIn()
     runtime:applyFieldPixelScaleChange()
-    assertCameraFollowsAllocatedGrid(runtime, 4, 4, 320, 180, 1)
+    assertCameraFollowsCappedProjection(runtime, {
+      pitch = 3,
+      allocW = 427,
+      allocH = 240,
+      ratio = 1,
+      zoom = 0.8,
+      aspect = 1280 / 720,
+    })
 
-    runtime.fieldPixelScale:zoomIn()
+    runtime.fieldPixelScale:zoomOut()
     runtime:applyFieldPixelScaleChange()
-    assertCameraFollowsAllocatedGrid(runtime, 5, 5, 256, 144, 1)
+    assertCameraFollowsCappedProjection(runtime, {
+      pitch = 2,
+      allocW = 640,
+      allocH = 360,
+      ratio = 1,
+      zoom = 192 * 2 / 720,
+      aspect = 1280 / 720,
+    })
 
     runtime.fieldPixelScale:reset()
     runtime:applyFieldPixelScaleChange()
-    assertCameraFollowsAllocatedGrid(runtime, 3, 3, 427, 240, 1)
+    assertCameraFollowsCappedProjection(runtime, {
+      pitch = 3,
+      allocW = 427,
+      allocH = 240,
+      ratio = 1,
+      zoom = 0.8,
+      aspect = 1280 / 720,
+    })
 
     resize(game, 1920, 1080)
-    assertCameraFollowsAllocatedGrid(runtime, 4, 4, 480, 270, 1)
+    assertCameraFollowsCappedProjection(runtime, {
+      pitch = 4,
+      allocW = 480,
+      allocH = 270,
+      ratio = 1,
+      zoom = 192 * 4 / 1080,
+      aspect = 1920 / 1080,
+    })
   end)
 end
 
@@ -157,24 +198,76 @@ T.tests.portrait_narrow_and_hidpi_viewports_share_one_integer_grid_rule = functi
   withProductionRuntime(function(game)
     local runtime = game.runtime
     resize(game, 750, 900)
-    assertCameraFollowsAllocatedGrid(runtime, 3, 5, 150, 180, 1)
+    assertCameraFollowsCappedProjection(runtime, {
+      pitch = 2,
+      allocW = 375,
+      allocH = 450,
+      ratio = 1,
+      zoom = 192 * 2 / 900,
+      aspect = 750 / 900,
+    })
 
     resize(game, 1366, 768)
-    assertCameraFollowsAllocatedGrid(runtime, 3, 3, 456, 256, 1)
+    assertCameraFollowsCappedProjection(runtime, {
+      pitch = 3,
+      allocW = 456,
+      allocH = 256,
+      ratio = 1,
+      zoom = 0.75,
+      aspect = 1366 / 768,
+    })
 
-    runtime.displayContext = ratioDisplayContext(2, 1280, 720)
+    runtime.displayContext = DisplayContext.new({
+      graphics = {
+        getDimensions = function()
+          return 1280, 720
+        end,
+        getDPIScale = function()
+          return 2
+        end,
+      },
+      topologyProvider = function(topologyWidth, topologyHeight)
+        return topology(topologyWidth, topologyHeight)
+      end,
+    })
     resize(game, 1280, 720)
-    assertCameraFollowsAllocatedGrid(runtime, 3, 6, 427, 240, 2)
+    assertCameraFollowsCappedProjection(runtime, {
+      pitch = 7,
+      allocW = 366,
+      allocH = 206,
+      ratio = 2,
+      zoom = 192 * 7 / (720 * 2),
+      aspect = 1280 / 720,
+    })
     Assert.near(
       runtime.viewport.pixelGrid.placement.scale,
-      3,
+      3.5,
       1e-9,
-      "doubled density must present three host units per source pixel"
+      "doubled density must present three and a half host units per source pixel"
     )
 
-    runtime.displayContext = ratioDisplayContext(1, 1280, 720)
+    runtime.displayContext = DisplayContext.new({
+      graphics = {
+        getDimensions = function()
+          return 1280, 720
+        end,
+        getDPIScale = function()
+          return 1
+        end,
+      },
+      topologyProvider = function(topologyWidth, topologyHeight)
+        return topology(topologyWidth, topologyHeight)
+      end,
+    })
     resize(game, 1280, 720)
-    assertCameraFollowsAllocatedGrid(runtime, 3, 3, 427, 240, 1)
+    assertCameraFollowsCappedProjection(runtime, {
+      pitch = 3,
+      allocW = 427,
+      allocH = 240,
+      ratio = 1,
+      zoom = 0.8,
+      aspect = 1280 / 720,
+    })
   end)
 end
 
@@ -186,7 +279,8 @@ T.tests.staged_map_camera_reuses_the_published_grid_projection = function()
     runtime.fieldPixelScale:zoomIn()
     runtime:applyFieldPixelScaleChange()
     local grid = runtime.viewport.pixelGrid
-    local nominal = runtime.fieldPixelScale:resolvedScale()
+    local pitch = runtime.fieldPixelScale:resolvedScale()
+    Assert.equal(pitch, 4, "the zoom step must move one integer level where the capacity admits it")
 
     local player = runtime.player
     local resolution = {
@@ -210,41 +304,28 @@ T.tests.staged_map_camera_reuses_the_published_grid_projection = function()
       local camera = assert(prepared.camera, "a staged swap must publish its replacement camera")
       Assert.near(
         camera.projectionAspect,
-        grid.allocationWidth / grid.allocationHeight,
-        1e-9,
-        "the staged camera must project the allocated source aspect"
-      )
-      Assert.near(
-        camera.zoom,
-        192 / grid.allocationHeight,
-        1e-9,
-        "the staged camera must zoom to the allocated source height"
-      )
-      Assert.near(
-        camera.projectionAspect,
         runtime.camera.projectionAspect,
         1e-12,
         "the staged and live cameras must agree exactly at one grid"
       )
       Assert.near(camera.zoom, runtime.camera.zoom, 1e-12, "the staged and live cameras must agree exactly at one grid")
+      Assert.isTrue(
+        camera.zoom <= canonicalCap(runtime.viewport.referenceFrame, runtime.viewport.worldViewport) + 1e-9,
+        "the staged camera must stay within the canonical cap"
+      )
       Assert.equal(
         runtime.fieldPixelScale:resolvedScale(),
-        nominal,
+        pitch,
         "staging a swap must not disturb the manual scale offset"
       )
+      Assert.equal(grid, runtime.viewport.pixelGrid, "staging a swap must not republish the source grid")
       coordinator:commit(resolution, "south", prepared)
       Assert.equal(runtime.camera, camera, "committing the swap must install the staged camera")
       Assert.near(
         runtime.camera.projectionAspect,
-        grid.allocationWidth / grid.allocationHeight,
+        runtime.viewport.worldViewport.width / runtime.viewport.worldViewport.height,
         1e-9,
-        "the committed camera must keep the allocated source aspect"
-      )
-      Assert.near(
-        runtime.camera.zoom,
-        192 / grid.allocationHeight,
-        1e-9,
-        "the committed camera must keep the allocated source zoom"
+        "the committed camera must keep the actual world aspect"
       )
     end)
     if not swapOk then
@@ -262,7 +343,7 @@ T.tests.field_presentation_publishes_one_scale_authority = function()
   Assert.isTrue(type(FieldPresentation.fieldScale) == "table", "field presentation must publish scale tuning")
   Assert.equal(FieldPresentation.fieldScale.baseCameraZoom, 1)
   Assert.equal(FieldPresentation.fieldScale.minCameraZoom, 0.5)
-  Assert.equal(FieldPresentation.fieldScale.maxCameraZoom, 1.5)
+  Assert.equal(FieldPresentation.fieldScale.maxCameraZoom, 1)
   Assert.equal(FieldPresentation.fieldScale.referenceHeight, 600)
   Assert.equal(FieldPresentation.fieldScale.resizeCompensation, 0.7)
 
@@ -270,13 +351,17 @@ T.tests.field_presentation_publishes_one_scale_authority = function()
     local runtime = game.runtime
     local scale = runtime.fieldPixelScale
     Assert.notNil(scale, "FieldRuntime must publish its scale authority")
+    resize(game, 1920, 1080)
     local before = scale:resolvedScale()
+    Assert.equal(before, 4, "the roomy baseline admits one manual zoom step")
     scale:zoomIn()
     Assert.equal(scale:resolvedScale(), before + 1, "the scale control must move one integer level")
     runtime:applyFieldPixelScaleChange()
+    local world = runtime.viewport.worldViewport
+    local reference = runtime.viewport.referenceFrame
     Assert.near(
-      (runtime.viewport.referenceFrame.height / 192) * runtime.camera.zoom,
-      scale:resolvedScale(),
+      runtime.camera.zoom,
+      math.min(192 * scale:resolvedScale() / world.height, canonicalCap(reference, world)),
       1e-9,
       "refreshing the scale control must refresh the derived camera projection"
     )

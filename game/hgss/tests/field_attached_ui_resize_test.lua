@@ -1,9 +1,8 @@
--- Resize coupling: UI scale follows the field pixel-scale controller, not host
--- height proportion.
+-- Resize coupling: attached interface geometry follows the committed menu
+-- policy and measured density, never the field camera pitch.
 
 local Assert = require("tests.support.Assert")
 local FieldReflections = require("libs.hgss.src.world.FieldReflections")
-local DialoguePresentationLayout = require("libs.hgss.src.ui.DialoguePresentationLayout")
 local FieldViewport = require("libs.hgss.src.presentation.FieldViewport")
 local FieldPixelScale = require("libs.hgss.src.presentation.FieldPixelScale")
 local FieldPresentation = require("data.manifests.field_presentation")
@@ -465,6 +464,7 @@ local function fieldStateWithCapturedUi(worldViewport, cameraZoom, viewportWidth
     height = worldViewport.height,
   }
   local uiManifest = FieldUiFixture.manifest()
+  local presentationDisplay = { pixelRatio = 1, menuScaleMode = "integer" }
   local topology = ScreenTopology.oneDisplay({
     id = "main",
     rect = { x = 0, y = 0, width = viewportWidth, height = viewportHeight },
@@ -479,8 +479,20 @@ local function fieldStateWithCapturedUi(worldViewport, cameraZoom, viewportWidth
   local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = {
       viewport = viewport,
+      viewportWidth = viewportWidth,
+      viewportHeight = viewportHeight,
       fieldPixelScale = scale,
       uiManifest = uiManifest,
+      presentationDisplay = presentationDisplay,
+      fieldUiPlacement = function(_, bounds, authoredWidth, authoredHeight, anchor)
+        return FieldRuntime.fieldUiPlacement(
+          { viewport = viewport, presentationDisplay = presentationDisplay },
+          bounds,
+          authoredWidth,
+          authoredHeight,
+          anchor
+        )
+      end,
       camera = { zoom = cameraZoom },
       runtimeMap = fakeRuntimeMap,
       player = { fieldX = 0, fieldZ = 0, worldY = 0, surfaceId = 0, facing = "south", motion = "idle" },
@@ -613,18 +625,7 @@ local function fieldStateWithCapturedUi(worldViewport, cameraZoom, viewportWidth
       return #text * 8
     end,
     presentation = function()
-      local dialogueScale = PixelScale.fitPreferred(viewport.worldViewport, 256, 48, fieldScale)
-      local dialogueBox = DialoguePresentationLayout.compute(viewport.worldViewport, {
-        scale = dialogueScale,
-        allowClipping = true,
-        cursorPlacement = uiManifest.dialogueFrames.continueCursor.placement,
-      }).outerRect
-      choiceContext = {
-        topology = topology,
-        bounds = viewport.worldViewport,
-        dialogueBox = dialogueBox,
-        preferredScale = dialogueScale,
-      }
+      choiceContext = FieldRuntime.yesNoPresentationContext(state.runtime)
       return choiceContext
     end,
   })
@@ -784,53 +785,62 @@ function T.roomy_dialogue_keeps_the_field_scale_bottom_centered()
   Assert.equal(signpostScales[1], PixelScale.fitPreferred(realBounds, 256, 192, fieldScale))
 end
 
-function T.undersized_dialogue_width_keeps_one_x_and_exposes_only_the_overflow()
+function T.undersized_dialogue_width_uses_fractional_fit_without_overflow()
   local bounds = { x = 0, y = 0, width = 255, height = 48 }
   local _, dialogueCalls = fieldStateWithCapturedUi(bounds, 1.25)
   Assert.equal(#dialogueCalls, 1, "field dialogue draws once at the undersized width")
 
   local presentation = dialogueCalls[1].second
-  Assert.equal(presentation.scale, 1, "the minimum presentation scale remains integer 1")
+  Assert.near(presentation.scale, 255 / 256, 1e-9, "a one-pixel shortfall fits fractionally")
+  Assert.equal(presentation.placement.pixelMode, "fit", "the shortfall carries the fractional marker")
   Assert.deepEqual(presentation.bounds, bounds, "field passes the real undersized bounds")
-  Assert.deepEqual(presentation.outerRect, { x = 0, y = 0, width = 256, height = 48 })
-  Assert.equal(presentation.origin.x, 0, "the one-pixel width overflow starts on the host pixel lattice")
+  local expectedHeight = 48 * (255 / 256)
+  Assert.near(presentation.outerRect.x, 0, 1e-9, "the fitted strip starts on the host pixel lattice")
+  Assert.near(presentation.outerRect.y, 48 - expectedHeight, 1e-9, "the fitted strip stays bottom anchored")
+  Assert.near(presentation.outerRect.width, 255, 1e-9)
+  Assert.near(presentation.outerRect.height, expectedHeight, 1e-9)
 end
 
-function T.undersized_dialogue_height_keeps_one_x_and_bottom_anchors_the_overflow()
+function T.undersized_dialogue_height_uses_fractional_fit_bottom_anchored()
   local bounds = { x = 11, y = 13, width = 256, height = 47 }
   local _, dialogueCalls = fieldStateWithCapturedUi(bounds, 1.25)
   Assert.equal(#dialogueCalls, 1, "field dialogue draws once at the undersized height")
 
   local presentation = dialogueCalls[1].second
-  Assert.equal(presentation.scale, 1, "the minimum presentation scale remains integer 1")
+  Assert.near(presentation.scale, 47 / 48, 1e-9, "a one-pixel shortfall fits fractionally")
+  Assert.equal(presentation.placement.pixelMode, "fit", "the shortfall carries the fractional marker")
   Assert.deepEqual(presentation.bounds, bounds, "field passes the real undersized bounds")
-  Assert.deepEqual(presentation.outerRect, { x = 11, y = 12, width = 256, height = 48 })
-  Assert.equal(presentation.origin.y, 12, "the one-pixel height overflow stays bottom anchored")
+  local expectedWidth = 256 * (47 / 48)
+  local expectedX = 11 + (256 - expectedWidth) / 2
+  Assert.near(presentation.outerRect.x, expectedX, 1e-9, "the fitted strip stays horizontally centered")
+  Assert.near(presentation.outerRect.y, 13, 1e-9, "the fitted strip stays bottom anchored")
+  Assert.near(presentation.outerRect.width, expectedWidth, 1e-9)
+  Assert.near(presentation.outerRect.height, 47, 1e-9)
 end
 
-function T.undersized_dialogue_on_both_axes_keeps_one_x_and_real_bounds()
+function T.undersized_dialogue_on_both_axes_uses_fractional_fit()
   local bounds = { x = 7, y = 9, width = 255, height = 47 }
   local _, dialogueCalls = fieldStateWithCapturedUi(bounds, 1.25)
   local presentation = dialogueCalls[1].second
-  Assert.equal(presentation.scale, 1)
+  Assert.near(presentation.scale, 47 / 48, 1e-9, "the tighter shortfall decides the fractional fit")
+  Assert.equal(presentation.placement.pixelMode, "fit", "the shortfall carries the fractional marker")
   Assert.deepEqual(presentation.bounds, bounds)
-  Assert.deepEqual(presentation.outerRect, { x = 7, y = 8, width = 256, height = 48 })
+  local expectedWidth = 256 * (47 / 48)
+  Assert.near(presentation.outerRect.x, 7 + (255 - expectedWidth) / 2, 1e-9)
+  Assert.near(presentation.outerRect.y, 9, 1e-9, "the fitted strip stays bottom anchored")
+  Assert.near(presentation.outerRect.width, expectedWidth, 1e-9)
+  Assert.near(presentation.outerRect.height, 47, 1e-9)
 end
 
--- Dialogue presentation geometry follows topology/scale invalidation, not the
--- frame clock: repeated draws at unchanged bounds and pixel scale resolve
--- the layout once, while a resize or pixel-scale change rebuilds it before
--- the next draw with the same placement a fresh computation produces.
-function T.dialogue_layout_resolves_once_per_topology_scale_invalidation()
-  local PixelScaleModule = require("libs.ui.src.PixelScale")
+-- Dialogue presentation geometry follows topology/density/policy invalidation,
+-- not the frame clock or the camera zoom: repeated draws at unchanged bounds
+-- resolve the layout once, while a resize or density/policy change rebuilds
+-- it before the next draw with the same placement a fresh computation
+-- produces.
+function T.dialogue_layout_resolves_once_per_topology_policy_invalidation()
   local LayoutModule = require("libs.hgss.src.ui.DialoguePresentationLayout")
-  local originalFit = PixelScaleModule.fitPreferred
   local originalCompute = LayoutModule.compute
   local fitCalls, computeCalls = 0, 0
-  PixelScaleModule.fitPreferred = function(...)
-    fitCalls = fitCalls + 1
-    return originalFit(...)
-  end
   LayoutModule.compute = function(...)
     computeCalls = computeCalls + 1
     return originalCompute(...)
@@ -841,6 +851,7 @@ function T.dialogue_layout_resolves_once_per_topology_scale_invalidation()
     scale:resize(viewport.referenceFrame.height)
     local uiManifest = FieldUiFixture.manifest()
     local manifestPlacement = uiManifest.dialogueFrames.continueCursor.placement
+    local presentationDisplay = { pixelRatio = 1, menuScaleMode = "integer" }
     local worldDraws = 0
     local presentations = {}
     local runtime = {
@@ -858,6 +869,17 @@ function T.dialogue_layout_resolves_once_per_topology_scale_invalidation()
       viewport = viewport,
       fieldPixelScale = scale,
       uiManifest = uiManifest,
+      presentationDisplay = presentationDisplay,
+      fieldUiPlacement = function(_, bounds, authoredWidth, authoredHeight, anchor)
+        fitCalls = fitCalls + 1
+        return FieldRuntime.fieldUiPlacement(
+          { viewport = viewport, presentationDisplay = presentationDisplay },
+          bounds,
+          authoredWidth,
+          authoredHeight,
+          anchor
+        )
+      end,
       applicationHost = {
         isActive = function()
           return false
@@ -950,10 +972,15 @@ function T.dialogue_layout_resolves_once_per_topology_scale_invalidation()
     }, FieldState))
     local function referencePlacement()
       local bounds = viewport.worldViewport
-      local fitted = originalFit(bounds, 256, 48, scale:resolvedScale())
+      local strip = FieldRuntime.fieldUiPlacement(
+        { viewport = viewport, presentationDisplay = presentationDisplay },
+        bounds,
+        256,
+        48,
+        "bottom"
+      )
       return originalCompute(bounds, {
-        scale = fitted,
-        allowClipping = true,
+        placement = strip,
         cursorPlacement = manifestPlacement,
       })
     end
@@ -961,8 +988,8 @@ function T.dialogue_layout_resolves_once_per_topology_scale_invalidation()
     state:draw()
     state:draw()
     Assert.equal(worldDraws, 3, "every frame still renders the world")
-    Assert.equal(computeCalls, 1, "unchanged topology and scale resolve the dialogue layout once")
-    Assert.equal(fitCalls, 1, "unchanged topology and scale fit the dialogue scale once")
+    Assert.equal(computeCalls, 1, "unchanged topology and policy resolve the dialogue layout once")
+    Assert.equal(fitCalls, 1, "unchanged topology and policy fit the dialogue strip once")
     Assert.equal(#presentations, 3, "every frame still presents the dialogue")
     Assert.deepEqual(presentations[2].outerRect, presentations[1].outerRect)
     Assert.deepEqual(presentations[3].outerRect, presentations[1].outerRect)
@@ -970,7 +997,7 @@ function T.dialogue_layout_resolves_once_per_topology_scale_invalidation()
     state:resize(800, 600)
     state:draw()
     Assert.equal(computeCalls, 2, "a resize rebuilds the dialogue layout exactly once")
-    Assert.equal(fitCalls, 2, "a resize refits the dialogue scale exactly once")
+    Assert.equal(fitCalls, 2, "a resize refits the dialogue strip exactly once")
     Assert.deepEqual(
       presentations[#presentations].outerRect,
       referencePlacement().outerRect,
@@ -979,24 +1006,32 @@ function T.dialogue_layout_resolves_once_per_topology_scale_invalidation()
     state:draw()
     Assert.equal(computeCalls, 2, "the rebuilt layout is reused until the next invalidation")
 
-    local scaleBeforeZoom = scale:resolvedScale()
     scale:zoomIn()
-    if scale:resolvedScale() == scaleBeforeZoom then
-      scale:zoomOut()
-    end
-    Assert.isTrue(scale:resolvedScale() ~= scaleBeforeZoom, "the fixture pixel-scale change takes effect")
+    scale:zoomOut()
+    scale:reset()
     state:draw()
-    Assert.equal(computeCalls, 3, "a pixel-scale change rebuilds the dialogue layout exactly once")
+    Assert.equal(computeCalls, 2, "camera zoom never rebuilds the attached dialogue")
+    Assert.equal(fitCalls, 2, "camera zoom never refits the attached dialogue")
     Assert.deepEqual(
       presentations[#presentations].outerRect,
       referencePlacement().outerRect,
-      "the rescaled dialogue keeps the freshly computed placement"
+      "the zoomed dialogue keeps its interface placement"
     )
     state:draw()
     state:draw()
-    Assert.equal(computeCalls, 3, "the rescaled layout is reused until the next invalidation")
+    Assert.equal(computeCalls, 2, "the zoomed layout is reused until the next invalidation")
+
+    presentationDisplay.menuScaleMode = "fit"
+    state:draw()
+    Assert.equal(computeCalls, 3, "a policy change rebuilds the dialogue layout exactly once")
+    Assert.equal(
+      presentations[#presentations].placement.pixelMode,
+      "fit",
+      "the rebuilt dialogue carries the committed fit policy"
+    )
+    state:draw()
+    Assert.equal(computeCalls, 3, "the policy layout is reused until the next invalidation")
   end)
-  PixelScaleModule.fitPreferred = originalFit
   LayoutModule.compute = originalCompute
   if not ok then
     error(err, 0)
@@ -1261,40 +1296,116 @@ function T.active_celebi_presenters_survive_covered_return()
   end
 end
 
-function T.attached_menus_follow_the_resolved_reference_scale_across_zoom_and_resize()
-  local viewport = FieldViewport.new(1280, 720, { mode = "expanded" })
-  local scale = FieldPixelScale.new(FieldPresentation.fieldScale)
-  scale:resize(viewport.referenceFrame.height)
-  Assert.equal(scale:resolvedScale(), 3, "the wide baseline stays on its nominal level")
-
-  local function menuContext()
-    return {
-      bounds = viewport.referenceFrame,
-      preferredScale = scale:resolvedScale(),
-    }
+function T.attached_menus_ignore_camera_zoom_and_track_reference_and_policy()
+  local mode = "integer"
+  local function worldTopology(width, height)
+    return ScreenTopology.oneDisplay({
+      id = "main",
+      rect = { x = 0, y = 0, width = width, height = height },
+      touch = false,
+      role = "world",
+    })
   end
+  local currentTopology = worldTopology(1280, 720)
+  local originalLoad = FieldRuntime._load
+  FieldRuntime._load = function() end
+  local runtime = nil
+  local ok, bootErr = pcall(function()
+    runtime = FieldRuntime.new({ versionId = "heartgold", saveId = "save-00000001" }, {
+      presentation = false,
+      displayContext = DisplayContext.new({
+        graphics = {
+          getDimensions = function()
+            return 1280, 720
+          end,
+          getDPIScale = function()
+            return 1
+          end,
+        },
+        topologyProvider = function()
+          return currentTopology
+        end,
+        menuScaleModeProvider = function()
+          return mode
+        end,
+      }),
+    })
+  end)
+  FieldRuntime._load = originalLoad
+  Assert.isTrue(ok, "field runtime builds for menu measurement: " .. tostring(bootErr))
+  runtime.viewport = FieldViewport.new(1280, 720, { mode = "expanded" })
+  runtime.fieldPixelScale = FieldPixelScale.new(FieldPresentation.fieldScale)
+  runtime.camera = {
+    setProjectionAspect = function() end,
+    setZoom = function() end,
+  }
+  runtime.menuHost = {
+    resize = function() end,
+    setScreenTopology = function() end,
+  }
+  runtime.yesNoHost = {
+    resize = function() end,
+    setScreenTopology = function() end,
+  }
+  runtime.martHost = {
+    refreshPresentation = function() end,
+  }
+  local function dispose()
+    pcall(function()
+      runtime:dispose()
+    end)
+  end
+  local okRun, runErr = pcall(function()
+    runtime:resizePresentation(1280, 720, worldTopology(1280, 720))
+    local baseline = runtime:menuPresentationContext()
+    Assert.deepEqual(baseline.bounds, runtime.viewport.referenceFrame, "menus anchor to the fitted reference frame")
+    Assert.equal(baseline.preferredScale, 3, "the wide reference admits a triple interface scale")
+    Assert.equal(baseline.pixelRatio, 1, "the menu context carries the measured ratio")
+    Assert.equal(baseline.mode, "integer", "the menu context carries the committed policy")
+    Assert.notNil(baseline.placement, "menus resolve one shared draw and hit placement")
 
-  local baseline = menuContext()
-  Assert.deepEqual(baseline.bounds, viewport.referenceFrame, "menus anchor to the fitted reference frame")
-  Assert.equal(baseline.preferredScale, 3, "menus prefer the nominal scale, not a physical count")
+    local function snapshotMenu()
+      local context = runtime:menuPresentationContext()
+      return {
+        bounds = context.bounds,
+        preferredScale = context.preferredScale,
+        pixelRatio = context.pixelRatio,
+        mode = context.mode,
+        placement = context.placement,
+      }
+    end
+    local before = snapshotMenu()
+    runtime.fieldPixelScale:zoomIn()
+    runtime:applyFieldPixelScaleChange()
+    Assert.deepEqual(snapshotMenu(), before, "zooming in never moves the attached menu")
+    runtime.fieldPixelScale:zoomOut()
+    runtime:applyFieldPixelScaleChange()
+    runtime.fieldPixelScale:zoomOut()
+    runtime:applyFieldPixelScaleChange()
+    Assert.deepEqual(snapshotMenu(), before, "zooming out never moves the attached menu")
+    runtime.fieldPixelScale:reset()
+    runtime:applyFieldPixelScaleChange()
+    Assert.deepEqual(snapshotMenu(), before, "reset never moves the attached menu")
 
-  scale:zoomIn()
-  local zoomed = menuContext()
-  Assert.equal(zoomed.preferredScale, 4, "a manual zoom step moves the preferred menu scale by one")
-  Assert.deepEqual(zoomed.bounds, baseline.bounds, "zooming never moves the reference anchor")
+    currentTopology = worldTopology(750, 900)
+    runtime:resizePresentation(750, 900, currentTopology)
+    local portrait = runtime:menuPresentationContext()
+    Assert.deepEqual(portrait.bounds, runtime.viewport.referenceFrame, "menus track the refitted reference frame")
+    Assert.equal(portrait.preferredScale, 2, "a portrait resize refits the interface scale to its capacity")
+    Assert.equal(runtime.viewport.worldViewport.width, 750, "the world rectangle keeps its own width")
+    Assert.equal(runtime.viewport.worldViewport.height, 900, "the world rectangle keeps its own height")
 
-  viewport:resize(750, 900)
-  scale:resize(viewport.referenceFrame.height)
-  local portrait = menuContext()
-  Assert.equal(portrait.preferredScale, 4, "a portrait resize preserves the manual offset on its own nominal baseline")
-  Assert.deepEqual(portrait.bounds, viewport.referenceFrame, "menus track the refitted reference frame")
-  Assert.equal(viewport.worldViewport.width, 750, "the world rectangle keeps its own width")
-  Assert.equal(viewport.worldViewport.height, 900, "the world rectangle keeps its own height")
-
-  scale:reset()
-  local settled = menuContext()
-  Assert.equal(settled.preferredScale, 3, "reset restores the portrait nominal baseline")
-  Assert.deepEqual(settled.bounds, viewport.referenceFrame, "reset never moves the reference anchor")
+    mode = "fit"
+    runtime:resizePresentation(750, 900, currentTopology)
+    local fitted = runtime:menuPresentationContext()
+    Assert.equal(fitted.mode, "fit", "the menu context follows the committed fit policy")
+    Assert.deepEqual(fitted.bounds, portrait.bounds, "a policy change never moves the reference anchor")
+    Assert.equal(fitted.placement.pixelMode, "fit", "the fit policy resolves the fractional interface placement")
+  end)
+  dispose()
+  if not okRun then
+    error(runErr, 0)
+  end
 end
 
 function T.field_yes_no_layout_receives_the_resolved_dialogue_outer_rect()

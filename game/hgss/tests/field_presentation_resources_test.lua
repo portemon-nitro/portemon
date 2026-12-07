@@ -2,6 +2,7 @@
 local Assert = require("tests.support.Assert")
 local FieldPresentationResources = require("game.hgss.src.field.FieldPresentationResources")
 local MonCache = require("libs.assets.src.MonCache")
+local PixelScale = require("libs.ui.src.PixelScale")
 local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 
 local T = { tests = {} }
@@ -122,7 +123,7 @@ local function drawCutInTrainerAtTick(sequence, tick)
       monX = 192,
       mon = {},
       phase = "wait_before_exit",
-    }, { x = 0, y = 0, width = 256, height = 192 }, 1)
+    }, PixelScale.cover({ x = 0, y = 0, width = 256, height = 192 }, 1).placement)
   end, debug.traceback)
   love.graphics = originalGraphics
   if not ok then
@@ -196,8 +197,7 @@ local function cutInPortraitFixture(hostBehavior, staged)
   end
   local pageBytes = nil
   if staged then
-    pageBytes =
-      RasterImageFormat.encode(2, 2, string.rep(string.char(32, 64, 96, 255), 4))
+    pageBytes = RasterImageFormat.encode(2, 2, string.rep(string.char(32, 64, 96, 255), 4))
   end
   local quads = 0
   local quadArgs = nil
@@ -267,8 +267,7 @@ local function cutInPortraitFixture(hostBehavior, staged)
 end
 
 function T.tests.field_move_cutin_waits_for_its_cold_portrait_page()
-  local resources, status, host, reads, demands, quads, _, originalGraphics =
-    cutInPortraitFixture("pending", false)
+  local resources, status, host, reads, demands, quads, _, originalGraphics = cutInPortraitFixture("pending", false)
   local ok, receipt = pcall(function()
     return resources:prepareFieldMoveCutIn(status, host)
   end)
@@ -306,11 +305,7 @@ function T.tests.field_move_cutin_admits_its_portrait_once_the_page_is_ready()
   Assert.equal(demands[1].urgency, "required", "the cut-in demand runs at foreground urgency")
   Assert.deepEqual(reads, { MonCache.portraitPagePath(CUT_IN_PAGE_ID) }, "the ready page is read exactly once")
   Assert.equal(quads(), 1, "the ready page admits its portrait quad")
-  Assert.deepEqual(
-    lastQuadArgs(),
-    { 0, 0, 80, 80, 256, 256 },
-    "the ready page admits the selected frame on its page"
-  )
+  Assert.deepEqual(lastQuadArgs(), { 0, 0, 80, 80, 256, 256 }, "the ready page admits the selected frame on its page")
   Assert.notNil(resources._fieldMoveCutInPortraitReceipt, "the ready page publishes its portrait receipt")
   Assert.equal(resources._fieldMoveCutInPortraitReceipt.id, 7, "the portrait receipt is bound to its cut-in")
 end
@@ -322,8 +317,7 @@ function T.tests.field_move_cutin_portrait_demand_failure_names_its_page()
   end, "a terminal portrait demand must raise")
   love.graphics = originalGraphics
   Assert.isTrue(
-    tostring(err):find("demand failed", 1, true) ~= nil
-      and tostring(err):find(tostring(CUT_IN_PAGE_ID), 1, true) ~= nil,
+    tostring(err):find("demand failed", 1, true) ~= nil and tostring(err):find(tostring(CUT_IN_PAGE_ID), 1, true) ~= nil,
     "the demand failure names its page, got: " .. tostring(err)
   )
 end
@@ -431,8 +425,7 @@ local function storagePortraitFixture(hostBehavior, opts)
 end
 
 function T.tests.storage_preparation_demands_its_cold_portrait_page_before_enrolling_visuals()
-  local resources, status, runtime, demands, prepares, _, originalGraphics =
-    storagePortraitFixture("pending", {})
+  local resources, status, runtime, demands, prepares, _, originalGraphics = storagePortraitFixture("pending", {})
   local ready, failure = resources:preparePcApplication(status, runtime)
   love.graphics = originalGraphics
   Assert.isFalse(ready, "a cold portrait page keeps the host unready")
@@ -444,8 +437,7 @@ function T.tests.storage_preparation_demands_its_cold_portrait_page_before_enrol
 end
 
 function T.tests.storage_preparation_admits_visuals_once_the_portrait_page_is_ready()
-  local resources, status, runtime, demands, prepares, commits, originalGraphics =
-    storagePortraitFixture("pending", {})
+  local resources, status, runtime, demands, prepares, commits, originalGraphics = storagePortraitFixture("pending", {})
   local ready, failure = resources:preparePcApplication(status, runtime)
   Assert.isFalse(ready, "a cold portrait page keeps the host unready")
   runtime.derivedAssets.requestMonPortraitPage = function(pageId, urgency)
@@ -463,8 +455,7 @@ function T.tests.storage_preparation_admits_visuals_once_the_portrait_page_is_re
 end
 
 function T.tests.storage_preparation_reports_a_terminal_portrait_demand_failure()
-  local resources, status, runtime, demands, prepares, _, originalGraphics =
-    storagePortraitFixture("failed", {})
+  local resources, status, runtime, demands, prepares, _, originalGraphics = storagePortraitFixture("failed", {})
   local ready, failure = resources:preparePcApplication(status, runtime)
   love.graphics = originalGraphics
   Assert.isFalse(ready, "a failed portrait demand keeps the host unready")

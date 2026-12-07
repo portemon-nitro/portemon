@@ -95,7 +95,7 @@ local POKEGEAR_SAMPLER = { wrapX = "clamp", wrapY = "clamp", minFilter = "linear
 ---@field _terrainItems table[] reusable terrain-effect draw storage refilled every frame
 ---@field _emoteRecordScratch table[] reusable actor-emote draw records
 ---@field _transitionItems table[] reusable follower-transition draw storage refilled every frame
----@field _dialogueGeometry { boundsX: number, boundsY: number, boundsWidth: number, boundsHeight: number, fieldScale: integer, placement: table<string, unknown>, presentation: table<string, unknown> }? retained dialogue presentation geometry, rebuilt only when bounds/scale/placement changes
+---@field _dialogueGeometry { boundsX: number, boundsY: number, boundsWidth: number, boundsHeight: number, pixelRatio: number, menuScaleMode: string, placement: table<string, unknown>, presentation: table<string, unknown> }? retained dialogue presentation geometry, rebuilt only when bounds/density/policy/cursor changes
 ---@field _fadeCover { topology: ScreenTopology, main: { x: number, y: number, width: number, height: number }[], both: { x: number, y: number, width: number, height: number }[] }? retained screen-fade cover rectangles, rebuilt only when the topology changes
 ---@field _entryFade StandardFade? one-shot covered-entry reveal, nil when inactive or complete
 ---@field _entryAccumulator number source-frame time held for the covered-entry reveal
@@ -2011,7 +2011,6 @@ function FieldState:_drawFieldAttachedUi(resources, hostStatus, alpha)
   then
     return
   end
-  local fieldScale = self.runtime.fieldPixelScale:resolvedScale()
   local bounds = self.runtime.viewport.worldViewport
   if type(bounds) ~= "table" or type(bounds.width) ~= "number" or type(bounds.height) ~= "number" then
     bounds = self.runtime.viewport.referenceFrame
@@ -2040,13 +2039,17 @@ function FieldState:_drawFieldAttachedUi(resources, hostStatus, alpha)
   if blackoutMessage and blackoutStatus ~= nil then
     FieldBlackoutRenderer.draw(blackoutStatus, assert(resources.windowRenderer), assert(resources.textRenderer), bounds)
   elseif dialogueModal then
-    resources.dialogueRenderer:draw(self.runtime.dialogue, self:_dialoguePresentation(bounds, fieldScale))
+    resources.dialogueRenderer:draw(self.runtime.dialogue, self:_dialoguePresentation(bounds))
   end
   if yesNo then
     resources.yesNoRenderer:draw(yesNo, yesNoLayout)
   end
   if signpostModal then
-    local signpostScale = PixelScale.fitPreferred(bounds, NativeDisplay.WIDTH, NativeDisplay.HEIGHT, fieldScale)
+    local signpostPlacement = assert(
+      self.runtime:fieldUiPlacement(bounds, NativeDisplay.WIDTH, NativeDisplay.HEIGHT),
+      "signpost needs its resolved interface placement"
+    )
+    local signpostScale = math.max(1, math.floor(signpostPlacement.pixelScale))
     resources.signpostRenderer:draw(self.runtime.signpost, self.runtime.viewport, alpha, signpostScale)
   end
 end
@@ -2078,9 +2081,13 @@ function FieldState:_drawMoneyBox(resources)
   local viewport = assert(runtime.viewport, "field presentation needs its viewport")
   -- The money box shares the floor window's main-display placement, so its
   -- source tile coordinates land on the source field tiles at any scale.
-  local placement = FieldPresentationResources.mainDisplayPlacement(
-    assert(viewport.referenceFrame, "the money box draws in the canonical field frame"),
-    runtime.fieldPixelScale:resolvedScale()
+  local placement = assert(
+    runtime:fieldUiPlacement(
+      assert(viewport.referenceFrame, "the money box draws in the canonical field frame"),
+      NativeDisplay.WIDTH,
+      NativeDisplay.HEIGHT
+    ),
+    "the money box needs its resolved interface placement"
   )
   local frameIndex = assert(resources.applicationFrameIndex, "field presentation owns no application frame index")
   local box = { x = tileX * 8, y = tileY * 8, width = FieldMoneyBox.WIDTH, height = FieldMoneyBox.HEIGHT }
@@ -2120,9 +2127,13 @@ function FieldState:_drawPointsBox(resources)
   local viewport = assert(runtime.viewport, "field presentation needs its viewport")
   -- The points window shares the floor window's main-display placement, so its
   -- source tile coordinates land on the source field tiles at any scale.
-  local placement = FieldPresentationResources.mainDisplayPlacement(
-    assert(viewport.referenceFrame, "the points window draws in the canonical field frame"),
-    runtime.fieldPixelScale:resolvedScale()
+  local placement = assert(
+    runtime:fieldUiPlacement(
+      assert(viewport.referenceFrame, "the points window draws in the canonical field frame"),
+      NativeDisplay.WIDTH,
+      NativeDisplay.HEIGHT
+    ),
+    "the points window needs its resolved interface placement"
   )
   local frameIndex = assert(resources.applicationFrameIndex, "field presentation owns no application frame index")
   local box = { x = tileX * 8, y = tileY * 8, width = FieldPointsBox.WIDTH, height = FieldPointsBox.HEIGHT }
@@ -2159,9 +2170,13 @@ function FieldState:_drawSavingsBox(resources)
   local tileY = assert(snapshot.tileY, "an open savings window carries its source row")
   local rows = assert(snapshot.rows, "an open savings window carries its two rows")
   local viewport = assert(runtime.viewport, "field presentation needs its viewport")
-  local placement = FieldPresentationResources.mainDisplayPlacement(
-    assert(viewport.referenceFrame, "the savings window draws in the canonical field frame"),
-    runtime.fieldPixelScale:resolvedScale()
+  local placement = assert(
+    runtime:fieldUiPlacement(
+      assert(viewport.referenceFrame, "the savings window draws in the canonical field frame"),
+      NativeDisplay.WIDTH,
+      NativeDisplay.HEIGHT
+    ),
+    "the savings window needs its resolved interface placement"
   )
   local frameIndex = assert(resources.applicationFrameIndex, "field presentation owns no application frame index")
   local FieldSavingsBox = require("game.hgss.src.field.FieldSavingsBox")
@@ -2527,10 +2542,13 @@ end
 -- the cache. The returned presentation is ephemeral to the next
 -- invalidation.
 ---@param bounds { x: number, y: number, width: number, height: number }
----@param fieldScale integer
 ---@return table<string, unknown>
-function FieldState:_dialoguePresentation(bounds, fieldScale)
-  local placement = self.runtime.uiManifest.dialogueFrames.continueCursor.placement
+function FieldState:_dialoguePresentation(bounds)
+  local runtime = assert(self.runtime, "field presentation needs its runtime")
+  local cursor = runtime.uiManifest.dialogueFrames.continueCursor.placement
+  local measurement = runtime.presentationDisplay
+  local ratio = measurement ~= nil and measurement.pixelRatio or 1
+  local mode = (measurement ~= nil and measurement.menuScaleMode) or "integer"
   local cached = self._dialogueGeometry
   if
     cached ~= nil
@@ -2538,24 +2556,28 @@ function FieldState:_dialoguePresentation(bounds, fieldScale)
     and cached.boundsY == bounds.y
     and cached.boundsWidth == bounds.width
     and cached.boundsHeight == bounds.height
-    and cached.fieldScale == fieldScale
-    and cached.placement == placement
+    and cached.pixelRatio == ratio
+    and cached.menuScaleMode == mode
+    and cached.placement == cursor
   then
     return cached.presentation
   end
-  local dialogueScale = PixelScale.fitPreferred(bounds, NativeDisplay.WIDTH, 48, fieldScale)
+  local strip = assert(
+    runtime:fieldUiPlacement(bounds, NativeDisplay.WIDTH, 48, "bottom"),
+    "dialogue needs its resolved interface strip"
+  )
   local presentation = DialoguePresentationLayout.compute(bounds, {
-    scale = dialogueScale,
-    allowClipping = true,
-    cursorPlacement = placement,
+    placement = strip,
+    cursorPlacement = cursor,
   })
   self._dialogueGeometry = {
     boundsX = bounds.x,
     boundsY = bounds.y,
     boundsWidth = bounds.width,
     boundsHeight = bounds.height,
-    fieldScale = fieldScale,
-    placement = placement,
+    pixelRatio = ratio,
+    menuScaleMode = mode,
+    placement = cursor,
     presentation = presentation,
   }
   return presentation
@@ -2833,21 +2855,31 @@ function FieldState:draw()
         and assert(self._lugiaAppearanceRenderer, "Lugia scene renderer is ready before drawing its layers")
       or assert(self._hoOhAppearanceRenderer, "Ho-Oh scene renderer is ready before drawing its layers")
     local environment = renderer:cinematicEnvironment(self.runtime.runtimeMap.renderEnvironment)
-    -- The cinematic is framed by the source projection (zoom 1), not the
-    -- field camera zoom. The field zoom returns after the draw.
+    -- The cinematic keeps the source camera distance and angles but frames
+    -- the expanded viewport with the same canonical cap as the live view,
+    -- not a full-height unit zoom. The field zoom returns after the draw,
+    -- even when the draw raises.
     local camera = self.runtime.camera
     local fieldZoom = camera.zoom
-    camera:setZoom(1)
-    resources.renderer:draw(
-      environment,
-      camera,
-      { worldParts[lugiaShot and 15 or 13] },
-      nil,
-      self.runtime.viewport,
-      alpha,
-      self.runtime.fieldPixelScale:resolvedScale()
-    )
+    local ref = self.runtime.viewport.referenceFrame
+    local world = self.runtime.viewport.worldViewport
+    local worldAspect = world.width / world.height
+    camera:setZoom(math.min(ref.height / world.height, (ref.width / world.width) * (worldAspect / (4 / 3))))
+    local drawn, drawErr = pcall(function()
+      resources.renderer:draw(
+        environment,
+        camera,
+        { worldParts[lugiaShot and 15 or 13] },
+        nil,
+        self.runtime.viewport,
+        alpha,
+        self.runtime.fieldPixelScale:resolvedScale()
+      )
+    end)
     camera:setZoom(fieldZoom)
+    if not drawn then
+      error(drawErr, 0)
+    end
     return status
   end
   local function drawFieldWorld()
@@ -3005,8 +3037,10 @@ function FieldState:draw()
     cutIn.playerGender = self.runtime.playerData.profile.gender == 1 and "female" or "male"
     resources:drawFieldMoveCutIn(
       cutIn,
-      self.runtime.viewport.referenceFrame,
-      self.runtime.fieldPixelScale:resolvedScale(),
+      assert(
+        self.runtime:fieldUiPlacement(self.runtime.viewport.referenceFrame, NativeDisplay.WIDTH, NativeDisplay.HEIGHT),
+        "the cut-in needs its resolved interface placement"
+      ),
       self.runtime.viewport.worldViewport
     )
   end
@@ -3015,8 +3049,10 @@ function FieldState:draw()
     landing.playerGender = self.runtime.playerData.profile.gender == 1 and "female" or "male"
     resources:drawFieldMoveLanding(
       landing,
-      self.runtime.viewport.referenceFrame,
-      self.runtime.fieldPixelScale:resolvedScale()
+      assert(
+        self.runtime:fieldUiPlacement(self.runtime.viewport.referenceFrame, NativeDisplay.WIDTH, NativeDisplay.HEIGHT),
+        "the landing needs its resolved interface placement"
+      )
     )
   end
   -- Resolve one closed-HUD plan for this presented frame; rendering and the
@@ -3060,8 +3096,10 @@ function FieldState:draw()
   if monPicture ~= nil then
     resources:drawMonPicture(
       monPicture:status(),
-      self.runtime.viewport.referenceFrame,
-      self.runtime.fieldPixelScale:resolvedScale()
+      assert(
+        self.runtime:fieldUiPlacement(self.runtime.viewport.referenceFrame, NativeDisplay.WIDTH, NativeDisplay.HEIGHT),
+        "the picture window needs its resolved interface placement"
+      )
     )
   end
   -- The source floor box is a non-modal main-display window that outlives the
@@ -3073,12 +3111,13 @@ function FieldState:draw()
   if floorWindow ~= nil then
     resources:drawFloorWindow(
       floorWindow,
-      self.runtime.viewport.referenceFrame,
-      self.runtime.fieldPixelScale:resolvedScale()
+      assert(
+        self.runtime:fieldUiPlacement(self.runtime.viewport.referenceFrame, NativeDisplay.WIDTH, NativeDisplay.HEIGHT),
+        "the floor window needs its resolved interface placement"
+      )
     )
   end
-  -- Attached dialogue and signposts share the field scale and yield to modal
-  -- application surfaces.
+  -- Attached dialogue and signposts yield to modal application surfaces.
   local blackoutStatus = self.runtime.blackoutFlow and self.runtime.blackoutFlow:status() or nil
   local blackoutMessageActive = blackoutStatus ~= nil
     and (
@@ -3555,16 +3594,21 @@ function FieldState:keypressed(key, _, _)
   if key == "-" or key == "kp-" then
     self.runtime.fieldPixelScale:zoomOut()
     self.runtime:applyFieldPixelScaleChange()
+    -- A zoom reflow retires the pending world gesture: the release belongs
+    -- to the new projection, never to the captured frame.
+    self:_clearWorldPointer()
     return
   end
   if key == "=" or key == "+" or key == "kp+" then
     self.runtime.fieldPixelScale:zoomIn()
     self.runtime:applyFieldPixelScaleChange()
+    self:_clearWorldPointer()
     return
   end
   if key == "0" or key == "kp0" then
     self.runtime.fieldPixelScale:reset()
     self.runtime:applyFieldPixelScaleChange()
+    self:_clearWorldPointer()
     return
   end
   if self:_starterPresentationHolding() then

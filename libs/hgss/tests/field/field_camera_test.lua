@@ -936,4 +936,73 @@ function T.transition_distance_targets_pass_through_zero_without_faulting()
   Assert.near(camera:distanceTiles(), -100 / 65536, 1e-12, "a computed camera pose lands past zero")
 end
 
+-- The live projection decomposes against the canonical one: the vertical
+-- ratio is exactly the presentation zoom, and the horizontal ratio carries
+-- the same zoom times the canonical-to-live aspect quotient, for both
+-- projection families. Presentation framing relies on this decomposition,
+-- never on a guessed world tile count.
+function T.live_projection_decomposes_into_zoom_and_aspect_against_canonical()
+  local cases = {
+    { projectionType = "perspective" },
+    { projectionType = "orthographic", distanceTiles = 20, halfFovRadians = math.rad(30) },
+  }
+  for _, case in ipairs(cases) do
+    local camera = FieldCamera.new(profile(case), { initialTarget = { x = 0, y = 0, z = 0 } })
+    local label = case.projectionType
+    for _, aspect in ipairs({ 720 / 1600, 1, 1280 / 720 }) do
+      for _, zoom in ipairs({ 0.24, 0.8, 1 }) do
+        camera:setProjectionAspect(aspect)
+        camera:setZoom(zoom)
+        local live = camera:projection()
+        local canonical = camera:canonicalProjection()
+        Assert.near(
+          live[6] / canonical[6],
+          zoom,
+          1e-9,
+          label .. ": vertical presentation scale equals the zoom at aspect " .. aspect
+        )
+        Assert.near(
+          live[1] / canonical[1],
+          zoom * (4 / 3) / aspect,
+          1e-9,
+          label .. ": horizontal presentation scale carries the aspect quotient at aspect " .. aspect
+        )
+      end
+    end
+  end
+end
+
+-- True canonical containment, proved at the camera owner: every canonical
+-- NDC corner maps through the capped tall-portrait presentation into the
+-- central 4:3 reference rectangle, for both projection families.
+function T.canonical_frustum_corners_map_inside_a_tall_reference()
+  local cases = {
+    { projectionType = "perspective" },
+    { projectionType = "orthographic", distanceTiles = 20, halfFovRadians = math.rad(30) },
+  }
+  for _, case in ipairs(cases) do
+    local camera = FieldCamera.new(profile(case), { initialTarget = { x = 0, y = 0, z = 0 } })
+    camera:setProjectionAspect(720 / 1600)
+    camera:setZoom(0.24)
+    local live = camera:projection()
+    local canonical = camera:canonicalProjection()
+    local scaleX = live[1] / canonical[1]
+    local scaleY = live[6] / canonical[6]
+    for _, cornerX in ipairs({ -1, 1 }) do
+      for _, cornerY in ipairs({ -1, 1 }) do
+        local hostX = (cornerX * scaleX * 0.5 + 0.5) * 720
+        local hostY = (1 - cornerY * scaleY) * 0.5 * 1600
+        Assert.isTrue(
+          hostX >= 0 and hostX <= 720,
+          case.projectionType .. ": canonical horizontal edge stays inside the reference"
+        )
+        Assert.isTrue(
+          hostY >= 530 and hostY <= 1070,
+          case.projectionType .. ": canonical vertical edge stays inside the reference"
+        )
+      end
+    end
+  end
+end
+
 return { tests = T }
