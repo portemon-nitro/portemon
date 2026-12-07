@@ -168,11 +168,22 @@ T.selection_layout_stays_stable_across_hosts_resize_and_confirm = function(scope
   state:resize(390, 844)
   local tall = state:view()
   Assert.equal(tall.phase, "gender_select")
-  Assert.isNil(tall.layout.subject)
+  -- Tall hosts dock prompts below dialogue and keep Oak visible above it.
+  local tallSubject = assert(tall.layout.subject, "tall select must keep Oak visible")
+  local tallDialogue = assert(tall.layout.dialogue).outerRect
+  Assert.isTrue(
+    tallSubject.y + tallSubject.height <= tallDialogue.y,
+    "tall Oak must stay above dialogue after resize"
+  )
   local tallRegion = assert(tall.layout.selectorRegion)
+  Assert.isTrue(
+    tallRegion.y >= tallDialogue.y + tallDialogue.height,
+    "tall prompts must dock below dialogue after resize"
+  )
   for gender = 0, 1 do
     local entry = assert(tall.layout.genderButtons[gender])
     Assert.isTrue(inside(entry.rect, tallRegion), "resized cards must stay inside the selector region")
+    Assert.isTrue(inside(entry.rect, tall.layout.viewport), "resized cards must stay on screen")
   end
 
   state:keypressed("return")
@@ -739,6 +750,77 @@ T.covered_handoff_keeps_black_between_intro_and_field = function(scope)
     )
   end
   Assert.isTrue(math.abs(alphas[1] - 1) < 1e-9, "intro black and field black meet with no visible cut")
+end
+
+
+-- Tall name editing keeps Oak on screen: production composition drives
+-- through selection into the editor on a 390x844 host, and the forced
+-- subject paints pixels the subject-free frame lacks.
+T.tall_name_editing_paints_oak_behind_the_naming_screen = function(scope)
+  local state = compose(scope, AcceptanceHarness.defaultVersion(), 390, 844)
+  for _ = 1, 30000 do
+    local view = state:view()
+    if view.phase == "name_edit" then
+      break
+    end
+    if view.phase == "complete" then
+      error("Oak completed before reaching the name editor", 0)
+    end
+    if state.dialogueController:isModal() then
+      local status = state.dialogueController:status()
+      if status.state == "WAITING_BOUNDARY" or status.state == "WAITING_CLOSE" then
+        state:keypressed("return")
+      else
+        state:tick(1)
+      end
+    else
+      state:keypressed("return")
+      state:tick(1)
+    end
+  end
+  local view = state:view()
+  Assert.equal(view.phase, "name_edit")
+  local subject = assert(view.layout.subject, "tall editor keeps Oak")
+  Assert.equal(view.layout.subjectId, "oak")
+  local function renderSnapshot(snapshot)
+    local canvas = scope:own(love.graphics.newCanvas(390, 844))
+    love.graphics.setCanvas(canvas)
+    love.graphics.clear(0, 0, 0, 0)
+    state.renderer:draw(snapshot)
+    love.graphics.setCanvas()
+    return scope:own(canvas:newImageData())
+  end
+  local withOak = renderSnapshot(view)
+  local suppressed = {}
+  for key, value in pairs(view) do
+    suppressed[key] = value
+  end
+  suppressed.layout = {}
+  for key, value in pairs(view.layout) do
+    suppressed.layout[key] = value
+  end
+  suppressed.layout.subject = nil
+  suppressed.layout.subjectId = nil
+  local withoutOak = renderSnapshot(suppressed)
+  local placement = assert(view.pixelSurface).placement
+  local x0 = math.max(0, math.floor(placement.origin.x + subject.x * placement.scale))
+  local y0 = math.max(0, math.floor(placement.origin.y + subject.y * placement.scale))
+  local x1 =
+    math.min(389, math.ceil(placement.origin.x + (subject.x + subject.width) * placement.scale) - 1)
+  local y1 =
+    math.min(843, math.ceil(placement.origin.y + (subject.y + subject.height) * placement.scale) - 1)
+  Assert.isTrue(x1 >= x0 and y1 >= y0, "the kept subject covers host pixels")
+  local changed = 0
+  for y = y0, y1 do
+    for x = x0, x1 do
+      local r1, g1, b1 = withOak:getPixel(x, y)
+      local r2, g2, b2 = withoutOak:getPixel(x, y)
+      if r1 ~= r2 or g1 ~= g2 or b1 ~= b2 then
+        changed = changed + 1
+      end
+    end
+  end
+  Assert.isTrue(changed > 0, "the kept Oak paints the name editor scene")
 end
 
 local suite = GraphicsSmoke.suite(T)

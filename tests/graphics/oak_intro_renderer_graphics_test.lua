@@ -142,6 +142,7 @@ local function view()
     layout = {
       viewport = { x = 0, y = 0, width = 160, height = 120 },
       subject = { x = 20, y = 10, width = 80, height = 80, scale = 1 },
+      subjectId = "oak",
       message = { x = 0, y = 0, width = 1, height = 1 },
     },
     pixelSurface = PixelScale.cover({ x = 0, y = 0, width = 160, height = 120 }, 1),
@@ -334,6 +335,9 @@ T.background_only_view_draws_the_gradient_once_without_a_subject = function()
   local controller = backgroundOnlyController()
   local background = controller:view() --[[@as table]]
   background.layout = view().layout
+  -- A background visual lays out no subject outside the tall name editor.
+  background.layout.subject = nil
+  background.layout.subjectId = nil
   background.pixelSurface = view().pixelSurface
 
   renderer:draw(background)

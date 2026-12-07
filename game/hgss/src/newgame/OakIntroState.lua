@@ -65,6 +65,7 @@ local DIALOGUE_TAP_DRAG_THRESHOLD = 10
 ---@field selectedProfileButton OakGenderCardEntry?
 ---@field genderFocus integer
 ---@field subject OakIntroStateSubjectRectangle?
+---@field subjectId string? laid-out subject widget id backing the subject rectangle
 ---@field safeFrame OakIntroStateRectangle
 ---@field scene OakIntroStateRectangle
 ---@field oakRegion OakIntroStateRectangle?
@@ -246,6 +247,12 @@ end
 ---@return boolean
 local function retainsCompletedQuestion(view)
   if view.phase == "gender_select" then
+    return true
+  end
+  -- The name question stays held from its launch wait through the editor:
+  -- on tall hosts the editor keeps Oak and the middle dialogue on screen,
+  -- so the held question still has a box to draw into.
+  if view.phase == "name_launch_wait" or view.phase == "name_edit" then
     return true
   end
   local choice = view.confirmationChoice
@@ -546,7 +553,13 @@ function OakIntroState:_ensureNamingSession()
   if self._namingSession ~= nil then
     return self._namingSession
   end
-  local session = ApplicationPresentation.new(NamingInterface.defaults(), self._namingOverrides)
+  -- The Oak tall default centers naming on the lower part of the screen,
+  -- below Oak and his dialogue instead of over them. An explicitly
+  -- injected tall resolver still wins: overrides replace the composed
+  -- default per case.
+  local interfaces = NamingInterface.defaults()
+  interfaces.tall = NamingInterface.lowerCentered
+  local session = ApplicationPresentation.new(interfaces, self._namingOverrides)
   self._namingSession = session
   return session
 end

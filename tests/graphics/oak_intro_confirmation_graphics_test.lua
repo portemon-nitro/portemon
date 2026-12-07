@@ -312,10 +312,16 @@ function T.vertical_name_confirmation_is_centered_with_complete_safe_chrome(scop
     for _, selected in ipairs({ 0, 1 }) do
       local view = confirmationView("name", selected)
       local image = renderProductionRoot(scope, renderer, view, entry.manifest, width, height)
+      local profile = assert(view.layout.selectedProfileButton, "tall name confirm must answer with a profile")
       local yes = assert(view.layout.confirmationButtons[0])
       local no = assert(view.layout.confirmationButtons[1])
       local stackCenter = yes.rect.x + yes.rect.width / 2
-      local regionCenter = choiceRegion.x + choiceRegion.width / 2
+      -- The tall name answer matches the gender answer: YES/NO center in
+      -- the opposite card slot, mirrored from the chosen profile card
+      -- around the dock center.
+      local profileCenter = profile.rect.x + profile.rect.width / 2
+      local dockCenter = choiceRegion.x + choiceRegion.width / 2
+      local regionCenter = 2 * dockCenter - profileCenter
       local minX, minY, maxX, maxY
       for y = 0, height - 1 do
         for x = 0, width - 1 do
@@ -328,8 +334,12 @@ function T.vertical_name_confirmation_is_centered_with_complete_safe_chrome(scop
         end
       end
       local label = string.format("%s vertical host focus %d", entry.versionId, selected)
-      Assert.near(stackCenter, regionCenter, 1, label .. " choices must remain centered")
-      Assert.notNil(minX, label .. " choices must produce rendered pixels")
+      Assert.near(stackCenter, regionCenter, 1, label .. " choices must answer in the opposite slot")
+      Assert.isTrue(
+        profile.rect.x + profile.rect.width <= yes.rect.x,
+        label .. " chosen card must sit left of YES/NO"
+      )
+      Assert.notNil(minX, label .. " answer and choices must produce rendered pixels")
       Assert.isTrue(minX > safeLeft, label .. " rendered chrome must clear the left safe edge")
       Assert.isTrue(minY > safeTop, label .. " rendered chrome must clear the top safe edge")
       Assert.isTrue(maxX < safeRight - 1, label .. " rendered chrome must clear the right safe edge")

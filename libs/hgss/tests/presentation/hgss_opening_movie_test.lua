@@ -3428,6 +3428,51 @@ function T.paired_beats_stack_the_hero_bands_and_show_only_the_panorama_bottom_s
   movie:dispose()
 end
 
+-- A very tall and skinny stage (e.g. a portrait phone) fits the stacked
+-- pair as one inseparable unit: a single fractional scale fills the stage
+-- width, the two screens sit contiguously, and the leftover bars sit
+-- above and below the whole movie instead of cropping the sides or
+-- ringing each screen with bars.
+function T.tall_portrait_stage_fits_horizontally_with_letterboxing_instead_of_cropping()
+  local scenes, cacheFs = validPack()
+  local stageWidth, stageHeight = 400, 800
+  local graphics = movieGraphics()
+  local movie = openMovieSized(scenes, cacheFs, graphics, stageWidth, stageHeight)
+  movie:draw()
+  local blits = roleBlits(graphics, movie)
+  Assert.equal(#blits, 2, "the tall stage blits both role targets")
+  local upper, lower = blits[1], blits[2]
+  local expectedScale = stageWidth / 256
+  for index, blit in ipairs(blits) do
+    Assert.near(blit.sx, expectedScale, 1e-9, "tall blit " .. index .. " uses the fractional width fit")
+    Assert.near(blit.sy or blit.sx, expectedScale, 1e-9, "tall blit " .. index .. " scales uniformly")
+    Assert.near(blit.x, 0, 1e-6, "tall blit " .. index .. " fills the stage width")
+  end
+  local drawnHeight = 192 * expectedScale
+  Assert.near(lower.y, upper.y + drawnHeight, 1e-6, "the tall pair stacks contiguously with no middle gap")
+  Assert.near(upper.y, stageHeight - (lower.y + drawnHeight), 1e-6, "the leftover bars sit above and below the unit")
+  Assert.isTrue(upper.y > 1e-6, "the tall unit letterboxes instead of filling the stage height")
+  -- The scene-4 hero bands keep their shared-band overlap on the tall
+  -- stage too: the lower band rises one black-surroundings height so the
+  -- two black bands coincide instead of doubling the gap.
+  enterScene(movie, 4)
+  local before = #graphics.draws
+  movie:draw()
+  local heroBlits = {}
+  for index = before + 1, #graphics.draws do
+    local draw = graphics.draws[index]
+    if draw.image == movie.mainCanvas or draw.image == movie.subCanvas then
+      heroBlits[#heroBlits + 1] = draw
+    end
+  end
+  Assert.equal(#heroBlits, 2, "the tall hero scene blits both role targets")
+  local heroUpper, heroLower = heroBlits[1], heroBlits[2]
+  Assert.near(heroUpper.sx, expectedScale, 1e-9, "the tall hero bands keep the fractional unit scale")
+  local heroOverlap = (heroUpper.y + 192 * heroUpper.sx) - heroLower.y
+  Assert.near(heroOverlap, 52 * heroUpper.sx, 1e-6, "the tall hero stack overlaps by one band height")
+  movie:dispose()
+end
+
 function T.independent_engine_windows_mask_planes_through_flips()
   local root = sceneRoot(1)
   local mainBg1 = root .. "layers/main-bg1.g4im"

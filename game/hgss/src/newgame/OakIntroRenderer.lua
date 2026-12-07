@@ -403,10 +403,15 @@ function OakIntroRenderer:_draw(view)
   local layout = view.layout
   graphics.clear(0.04, 0.05, 0.09, 1)
   drawBackground(self, layout.viewport)
-  if view.primaryWidget ~= nil and layout.subject ~= nil then
-    drawAsset(self, view.primaryWidget, view.visualFrameIndex, layout.subject)
-  elseif view.primaryWidget == nil and view.visual ~= "background" and layout.subject ~= nil then
-    drawAsset(self, view.visual, view.visualFrameIndex, layout.subject)
+  -- The layout owns which subject shows (the tall name editor keeps Oak
+  -- against a background visual); the controller owns the animation frame
+  -- only while it also owns the subject.
+  if layout.subject ~= nil and layout.subjectId ~= nil then
+    local frameIndex = 1
+    if layout.subjectId == view.primaryWidget or layout.subjectId == view.visual then
+      frameIndex = view.visualFrameIndex
+    end
+    drawAsset(self, layout.subjectId, frameIndex, layout.subject)
   end
   if view.revealWidget ~= nil and layout.reveal ~= nil then
     drawAsset(self, view.revealWidget, view.revealFrameIndex, layout.reveal, view.revealOpacity, view.revealBrightness)
@@ -421,7 +426,7 @@ function OakIntroRenderer:_draw(view)
     graphics.setColor(0, 0, 0, finalFadeAlpha)
     graphics.rectangle("fill", layout.viewport.x, layout.viewport.y, layout.viewport.width, layout.viewport.height)
   end
-  if view.phase == "gender_select" or view.phase == "gender_confirm" then
+  if view.phase == "gender_select" or view.phase == "gender_confirm" or view.phase == "name_confirm" then
     if view.phase == "gender_select" then
       for gender = 0, 1 do
         local entry = assert(layout.genderButtons and layout.genderButtons[gender])

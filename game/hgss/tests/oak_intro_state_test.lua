@@ -2079,4 +2079,206 @@ function T.black_handoff_failure_raises_instead_of_waiting()
   state:dispose()
 end
 
+-- On tall hosts the Naming Screen centers on the lower part of the screen
+-- below Oak and his dialogue instead of centering over them: the canonical
+-- 256x192 surface keeps its logical size, centers at three-quarters of the
+-- usable height, and leaves the upper half clear for the scene art.
+function T.tall_name_edit_centers_naming_on_the_lower_screen()
+  local state, controller = stateHarness()
+  state:resize(390, 844)
+  controller.phase = "name_edit"
+  local view = state:view()
+  local plan = assert(view.namingPresentation, "tall name editing publishes its parent-owned naming plan")
+  local pane = assert(plan.panes[1], "the naming plan carries its content pane")
+  local placement = assert(pane.placement, "the naming pane carries its host placement")
+  Assert.equal(placement.logicalWidth, 256, "the lowered naming pane stays canonically 256 logical wide")
+  Assert.equal(placement.logicalHeight, 192, "the lowered naming pane stays canonically 192 logical tall")
+  local measurement = DisplayContext.new({}):measure(390, 844)
+  local selected = ApplicationLayout.selectSurfaces(measurement)
+  local usable = assert(selected.primary.usableBounds, "tall measurement needs drawable space")
+  local frame = placement.frame
+  Assert.near(
+    frame.y + frame.height / 2,
+    usable.y + usable.height * 0.75,
+    1,
+    "tall naming centers on the lower part of the screen"
+  )
+  Assert.isTrue(
+    frame.y > usable.y + usable.height / 2,
+    "tall naming leaves the upper half clear for Oak and his dialogue"
+  )
+  local naming = assert(view.layout.namingScreen, "name editing publishes the canonical Naming Screen")
+  local key = naming.cells[2][1]
+  local x, y = LayoutGeometry.logicalToHost(placement, key.x + 1, key.y + 1)
+  state:mousepressed(x, y, 1)
+  Assert.deepEqual(controller.activated, { { row = 2, column = 1 } }, "the lowered pane still activates cells")
+  state:mousereleased(x, y, 1)
+  state:dispose()
+end
+
+-- A tall host too small for the 1x naming surface publishes no pane: the
+-- lowered fallback keeps the editor inactive instead of fitting a
+-- clipped child.
+function T.tall_tiny_host_keeps_naming_inactive_through_the_dock_fallback()
+  local state, controller = stateHarness()
+  state:resize(200, 400)
+  controller.phase = "name_edit"
+  local view = state:view()
+  local plan = assert(view.namingPresentation, "a tiny tall host still resolves a naming plan")
+  Assert.equal(#plan.panes, 0, "a tall host without a 1x naming fit stays inactive")
+  Assert.isNil(view.layout.namingScreen, "an inactive naming plan publishes no child layout")
+  state:dispose()
+end
+
+-- An explicitly injected tall naming resolver still wins over the Oak
+-- lower-center default: caller precedence survives the new default.
+function T.injected_tall_naming_override_replaces_the_oak_default()
+  local state, controller = stateHarness({
+    tall = function()
+      error("custom tall used")
+    end,
+  })
+  state:resize(390, 844)
+  controller.phase = "name_edit"
+  Assert.throws(function()
+    state:view()
+  end, "the injected tall resolver replaces the Oak lower-center default")
+  state:dispose()
+end
+
+-- On tall hosts the name question stays held from its launch wait through
+-- the editor: Oak and the middle dialogue stay on screen above the
+-- lowered Naming Screen instead of being hidden by it.
+function T.tall_name_question_stays_held_through_the_name_editor()
+  local helloTokens = { { kind = "glyph", text = "HELLO", code = 1, raw = { 1 } } }
+  local cursor = { cycle = { 0, 1, 2, 1 }, framePrinterTicks = 9, placement = DIALOGUE_CURSOR_PLACEMENT }
+  local dialogue = FieldDialogueController.new({
+    audio = { play = function() end },
+    layout = function(message)
+      return {
+        pages = { { lines = { { tokens = message.tokens, width = 0 } }, breakKind = "eos" } },
+        warnings = {},
+        lineHeight = 16,
+        lineSpacing = 2,
+        textOriginX = 0,
+        textOriginY = 0,
+        contentWidth = 216,
+        syntheticBreaks = 0,
+      }
+    end,
+    policy = { interGlyphDelay = 1, glyphBudget = 2, abAcceleration = true },
+    continueCursor = cursor,
+  })
+  local liveActive = true
+  local semantic = fakeController()
+  semantic.phase = "name_prompt"
+  semantic.compositionProgress = 1
+  semantic.view = function(self)
+    return {
+      phase = self.phase,
+      messageKey = liveActive and "profile.name_prompt" or nil,
+      message = liveActive and { tokens = helloTokens } or nil,
+      confirmationChoice = nil,
+      genderCompositionProgress = 1,
+      nameCompositionProgress = 0,
+      name = "",
+      nameInputEnabled = self.phase == "name_edit",
+      genderFocus = 0,
+      visual = "background",
+      namingScreen = {
+        page = "upper",
+        text = "",
+        cursor = { row = 1, column = 1 },
+        grid = { {}, {}, {}, {}, {}, {} },
+        subject = { kind = "player", gender = 0 },
+      },
+    }
+  end
+  semantic.messageCompleted = function(_, key)
+    Assert.equal(key, "profile.name_prompt")
+    liveActive = false
+    semantic.phase = "name_launch_wait"
+    return true
+  end
+  local renderer = {
+    draws = {},
+    draw = function(self, controllerArg, presentation)
+      self.draws[#self.draws + 1] = {
+        controller = controllerArg,
+        presentation = presentation,
+        status = controllerArg:status(),
+      }
+    end,
+  }
+  local state = OakIntroState.new({
+    controller = semantic --[[@as OakIntroController]],
+    manifest = INTRO_MANIFEST,
+    uiManifest = FieldUiFixture.namingSemanticsManifest(),
+    textRenderer = {},
+    choiceText = { release = function() end },
+    renderer = {
+      draw = function(_, _, overlay)
+        if overlay then
+          overlay()
+        end
+      end,
+      dispose = function() end,
+    },
+    textInputHost = { setTextInput = function() end },
+    dialogueController = dialogue,
+    dialogueRenderer = renderer,
+    dialogueFormatter = {
+      format = function(_, key)
+        Assert.equal(key, "profile.name_prompt")
+        return { tokens = helloTokens, text = key, hadUnresolvedSubstitutions = false }
+      end,
+      choiceLabels = function()
+        return { [0] = "YES", [1] = "NO" }
+      end,
+    },
+    glyphs = { "A" },
+    width = 640,
+    height = 480,
+    dialogueCursorPlacement = DIALOGUE_CURSOR_PLACEMENT,
+  })
+  state:resize(390, 844)
+  local function driveToWait()
+    for _ = 1, 20 do
+      if dialogue:status().state == "WAITING_CLOSE" then
+        break
+      end
+      state:tick(1)
+    end
+    Assert.equal(dialogue:status().state, "WAITING_CLOSE")
+  end
+  local function heldText()
+    renderer.draws = {}
+    state:draw()
+    Assert.equal(#renderer.draws, 1, "held question must be drawn")
+    return renderer.draws[1].status.visibleLines[1][1].text
+  end
+  driveToWait()
+  state:keypressed("return")
+  Assert.equal(dialogue:status().state, "CLOSING")
+  state:tick(1)
+  Assert.equal(dialogue:status().state, "CLOSED")
+  Assert.equal(semantic.phase, "name_launch_wait")
+  Assert.equal(heldText(), "HELLO", "the name question stays held through the launch wait")
+  semantic.phase = "name_edit"
+  state:_sync()
+  Assert.equal(heldText(), "HELLO", "the name question stays held through the name editor")
+  local view = state:view()
+  local layout = assert(view.layout)
+  local dialogueRect = assert(assert(layout.dialogue).outerRect, "tall editor keeps the question")
+  local subject = assert(layout.subject, "tall editor keeps Oak")
+  Assert.isTrue(subject.y + subject.height <= dialogueRect.y, "Oak stays above the held question")
+  local plan = assert(view.namingPresentation, "tall editor publishes its naming plan")
+  local pane = assert(plan.panes[1], "the naming plan carries its content pane")
+  local _, hostBottom =
+    LayoutGeometry.logicalToHost(view.pixelSurface.placement, 0, dialogueRect.y + dialogueRect.height)
+  local paneFrame = assert(pane.placement.frame, "the naming pane carries its host frame")
+  Assert.isTrue(paneFrame.y >= hostBottom, "lowered naming never covers the held question")
+  state:dispose()
+end
+
 return { tests = T }

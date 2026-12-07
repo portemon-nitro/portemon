@@ -27,6 +27,64 @@ function OakSceneLayout.sourceCanvas(scene, reference, preferredScale)
   return canvas
 end
 
+-- The source-space envelope of Oak plus every opening reveal asset, in the
+-- same coordinates the widget mapping consumes: Oak's source bounds plus
+-- each reveal's center-derived bounds. Opening phases measure avoidance
+-- against the whole envelope, so this box is the stable tall-fit authority.
+local REVEAL_IDS = { "ball_open", "marill_appear", "marill" }
+
+---@param manifest table<string, unknown>
+---@return { x: number, y: number, width: number, height: number }
+function OakSceneLayout.subjectGroupBox(manifest)
+  local widgets = assert(manifest.widgets, "Oak layout requires generated intro widgets")
+  local oak = assert(widgets.oak, "Oak layout requires the generated Oak widget")
+  local bounds = assert(oak.sourceBounds, "Oak widget source bounds are missing")
+  local left, top = bounds.x, bounds.y
+  local right, bottom = bounds.x + bounds.width, bounds.y + bounds.height
+  for _, id in ipairs(REVEAL_IDS) do
+    local reveal = widgets[id]
+    if reveal ~= nil then
+      local center = assert(reveal.sourceCenter, "Oak reveal source center is missing: " .. id)
+      local anchor = assert(reveal.anchor, "Oak reveal anchor is missing: " .. id)
+      left = math.min(left, center.x - anchor.x)
+      top = math.min(top, center.y - anchor.y)
+      right = math.max(right, center.x - anchor.x + reveal.width)
+      bottom = math.max(bottom, center.y - anchor.y + reveal.height)
+    end
+  end
+  assert(right > left and bottom > top, "Oak subject group box must be positive")
+  return { x = left, y = top, width = right - left, height = bottom - top }
+end
+
+-- Tall subject canvas: Oak grows into the tall height headroom beyond the
+-- width-driven dialogue/root scale, but leads the dialogue scale by at most
+-- one integer step. The whole subject group fits the region on its own
+-- widget bounds at an integer scale and centers as one unit, so relative
+-- placement, slide displacement, and the opening envelope keep their exact
+-- source proportions while thinning the window steps Oak down with the UI
+-- instead of stranding a giant Oak beside a tiny dialogue.
+---@param region { x: number, y: number, width: number, height: number }
+---@param manifest table<string, unknown>
+---@param maxScale integer Oak leads the width-driven UI scale by at most this much
+---@return { scale: number, origin: { x: number, y: number } }
+function OakSceneLayout.tallSubjectCanvas(region, manifest, maxScale)
+  assert(
+    type(maxScale) == "number" and maxScale >= 1 and maxScale == math.floor(maxScale),
+    "tall subject scale cap must be a positive integer"
+  )
+  local group = OakSceneLayout.subjectGroupBox(manifest)
+  local fit = math.min(math.floor(region.width / group.width), math.floor(region.height / group.height))
+  local scale = math.max(1, math.min(fit, maxScale))
+  assert(scale >= 1 and scale == math.floor(scale), "tall subject scale must be a positive integer")
+  return {
+    scale = scale,
+    origin = {
+      x = region.x + (region.width - group.width * scale) / 2 - group.x * scale,
+      y = region.y + (region.height - group.height * scale) / 2 - group.y * scale,
+    },
+  }
+end
+
 local function canvasPoint(canvas, sourcePoint)
   return {
     x = canvas.origin.x + sourcePoint.x * canvas.scale,
@@ -102,6 +160,24 @@ function OakSceneLayout.dialogue(safeFrame, reservesDialogue, preferredScale)
     ),
     scale = scale,
   }
+end
+
+-- Tall portrait viewports keep the single-pane presentation but dock prompts
+-- below the dialogue frame: the scene canvas centers in the space above
+-- dialogue (upper-half center, like the DS top screen) and prompt phases
+-- share one dock below dialogue. Classification mirrors the shared
+-- application tolerance: a fresh 12-logical-pixel entry band around the
+-- 4:3 native frame; anything narrower is tall, anything wider is wide.
+function OakSceneLayout.isTallViewport(width, height)
+  assert(type(width) == "number" and width > 0, "Oak viewport width is invalid")
+  assert(type(height) == "number" and height > 0, "Oak viewport height is invalid")
+  local ratio = width / height
+  local threshold = 4 / 3
+  if ratio >= threshold then
+    return false
+  end
+  local aspectError = (NativeDisplay.WIDTH / ratio - NativeDisplay.HEIGHT) / 2
+  return aspectError > 12
 end
 
 function OakSceneLayout.sceneRegions(width, safeFrame, contentWidthCap)

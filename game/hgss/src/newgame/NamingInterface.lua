@@ -135,6 +135,61 @@ local function centered(context, view)
   }
 end
 
+-- Tall Oak hosts center the canonical child on the lower part of the screen,
+-- below Oak and his middle dialogue instead of over them. The fit itself
+-- stays centered (so scale selection and the below-1x fallback are
+-- unchanged); only the placed frame slides down so its center lands at
+-- three-quarters of the usable height, on the physical grid.
+---@param context ApplicationLayout.Context
+---@param view table<string, unknown>
+---@return ApplicationPlan
+function NamingInterface.lowerCentered(context, view)
+  local geometry = ApplicationLayout.centered(context, NATIVE, {})
+  if geometry == nil then
+    return context.nativeLikeInterface(context, view)
+  end
+  local placement = geometry.placements[NATIVE.id]
+  if placement == nil then
+    return inactivePlan()
+  end
+  local primary = assert(context.primary, "lower-centered naming requires its primary surface")
+  local usable = assert(primary.usableBounds, "lower-centered naming requires drawable space")
+  local ratio = assert(context.measurement.pixelRatio, "lower-centered naming requires the context pixel ratio")
+  local frame = assert(placement.frame, "the naming pane placement needs its frame")
+  local droppedY = (usable.y + usable.height * 0.75) - (frame.y + frame.height / 2)
+  local anchoredY = math.floor((frame.y + droppedY) * ratio + 0.5) / ratio
+  local shift = anchoredY - frame.y
+  if shift ~= 0 then
+    frame = {
+      x = frame.x,
+      y = anchoredY,
+      width = frame.width,
+      height = frame.height,
+    }
+    placement = {
+      frame = frame,
+      origin = { x = placement.origin.x, y = placement.origin.y + shift },
+      scale = placement.scale,
+      logicalWidth = placement.logicalWidth,
+      logicalHeight = placement.logicalHeight,
+      clipRect = { x = frame.x, y = frame.y, width = frame.width, height = frame.height },
+      pixelScale = placement.pixelScale,
+      pixelRatio = placement.pixelRatio,
+      visibleLogicalRect = placement.visibleLogicalRect,
+      crop = placement.crop,
+    }
+  end
+  local _ = view
+  return {
+    panes = { { id = NATIVE.id, placement = placement, interactive = true } },
+    frames = {},
+    content = { layout = NamingScreenLayout.compute(CANONICAL_VIEWPORT) },
+    inputKey = INPUT_KEY,
+    render = renderNaming,
+    mapInput = mapNamingInput,
+  }
+end
+
 -- The default resolver set shares these stable functions; overrides replace
 -- entries centrally at session composition.
 ---@return table<string, fun(context: ApplicationLayout.Context, view: table<string, unknown>): ApplicationPlan>

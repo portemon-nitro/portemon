@@ -1,5 +1,6 @@
 local Assert = require("tests.support.Assert")
 local OakIntroLayout = require("game.hgss.src.newgame.OakIntroLayout")
+local OakSceneLayout = require("game.hgss.src.newgame.OakSceneLayout")
 local PixelScale = require("libs.ui.src.PixelScale")
 local TextButton = require("libs.ui.src.TextButton")
 
@@ -59,6 +60,8 @@ local function manifestWithWidth(sourceWidth)
       gender_female = widget(40, 60, { x = 20, y = 30 }, { x = 0, y = 0, width = 40, height = 60 }),
       confirmation_yes = widget(120, 56, { x = 0, y = 0 }, { x = 0, y = 0, width = 120, height = 56 }),
       confirmation_no = widget(120, 56, { x = 0, y = 0 }, { x = 0, y = 0, width = 120, height = 56 }),
+      shrink_male = widget(44, 68, { x = 22, y = 62 }, { x = 142, y = 70, width = 44, height = 68 }),
+      shrink_female = widget(40, 64, { x = 20, y = 58 }, { x = 150, y = 72, width = 40, height = 64 }),
     },
   }
   data.widgets.ball_open.sourceCenter = { x = 160, y = 80 }
@@ -307,8 +310,15 @@ function T.tests.gender_selection_maps_source_geometry_and_centers_portraits()
       oakBgScrollX = 0,
     }, {}, data)
     Assert.deepEqual(layout.viewport, { x = 0, y = 0, width = size[1], height = size[2] })
-    Assert.isNil(layout.subject, "Oak must be absent while the selector is shown")
-    Assert.isNil(layout.oakRegion, "Oak must be absent while the selector is shown")
+    -- Tall hosts dock prompts below dialogue and keep Oak visible; the
+    -- shared above-dialogue composition hides him while cards show.
+    if OakSceneLayout.isTallViewport(size[1], size[2]) then
+      Assert.notNil(layout.subject, "tall selector must keep Oak visible")
+      Assert.notNil(layout.oakRegion, "tall selector must publish an Oak region")
+    else
+      Assert.isNil(layout.subject, "Oak must be absent while the selector is shown")
+      Assert.isNil(layout.oakRegion, "Oak must be absent while the selector is shown")
+    end
     Assert.isTrue(inside(layout.selectorRegion, layout.viewport))
     for gender = 0, 1 do
       local id = gender == 0 and "gender_male" or "gender_female"
@@ -468,7 +478,9 @@ end
 
 function T.tests.name_confirmation_layout_is_oak_left_with_vertical_stack()
   local data = manifest()
-  for _, size in ipairs({ { 640, 480 }, { 800, 600 }, { 390, 844 } }) do
+  -- Tall hosts center Oak above dialogue with choices docked below (see
+  -- tall_name_confirm_centers_oak_above_with_choices_below_dialogue).
+  for _, size in ipairs({ { 640, 480 }, { 800, 600 } }) do
     local layout = compute(size[1], size[2], {
       phase = "name_confirm",
       visual = "oak",
@@ -686,8 +698,19 @@ function T.tests.name_confirmation_scale_is_independent_of_gender()
     Assert.equal(mYes.scale, fYes.scale)
     Assert.equal(mYes.rect.width, fYes.rect.width)
     Assert.equal(mYes.rect.height, fYes.rect.height)
-    Assert.equal(mYes.rect.x, fYes.rect.x)
-    Assert.equal(mNo.rect.x, fNo.rect.x)
+    local mProfile, fProfile = male.selectedProfileButton, female.selectedProfileButton
+    if mProfile == nil then
+      Assert.isNil(fProfile, "wide name confirm shows no player portrait")
+      Assert.equal(mYes.rect.x, fYes.rect.x)
+      Assert.equal(mNo.rect.x, fNo.rect.x)
+    else
+      -- Tall answers mirror like the gender confirmation: identical scales
+      -- and sizes, mirrored positions around the dock center.
+      Assert.notNil(fProfile)
+      local dock = assert(male.selectorRegion)
+      Assert.near(mYes.rect.x + fYes.rect.x + mYes.rect.width, dock.x * 2 + dock.width, 1)
+      Assert.near(mNo.rect.x + fNo.rect.x + mNo.rect.width, dock.x * 2 + dock.width, 1)
+    end
     Assert.deepEqual(male.oakRegion, female.oakRegion)
     Assert.deepEqual(male.selectorRegion, female.selectorRegion)
   end
@@ -756,8 +779,21 @@ function T.tests.gender_answer_phases_reserve_dialogue_and_keep_controls_above_i
     Assert.notNil(selectLayout.dialogue, "gender_select must reserve dialogue at " .. w .. "x" .. h)
     local dialogueRect = assert(selectLayout.dialogue).outerRect
     Assert.isTrue(inside(dialogueRect, selectLayout.viewport))
-    Assert.isNil(selectLayout.subject, "Oak must be absent while the selector is shown")
-    Assert.isNil(selectLayout.oakRegion, "Oak must be absent while the selector is shown")
+    -- Tall hosts dock prompts below dialogue and keep Oak visible; the
+    -- shared above-dialogue composition hides him while cards show.
+    if OakSceneLayout.isTallViewport(w, h) then
+      local subject = assert(selectLayout.subject, "tall select must keep Oak visible at " .. w .. "x" .. h)
+      Assert.notNil(selectLayout.oakRegion, "tall select must publish an Oak region")
+      Assert.isTrue(subject.y + subject.height <= dialogueRect.y, "tall Oak must stay above dialogue")
+      local promptRegion = assert(selectLayout.selectorRegion)
+      Assert.isTrue(
+        promptRegion.y >= dialogueRect.y + dialogueRect.height,
+        "tall prompts must dock below dialogue at " .. w .. "x" .. h
+      )
+    else
+      Assert.isNil(selectLayout.subject, "Oak must be absent while the selector is shown")
+      Assert.isNil(selectLayout.oakRegion, "Oak must be absent while the selector is shown")
+    end
     Assert.isTrue(disjoint(assert(selectLayout.selectorRegion), dialogueRect))
     for gender = 0, 1 do
       local card = assert(selectLayout.genderButtons[gender])
@@ -1463,6 +1499,353 @@ function T.tests.short_wide_hosts_keep_gender_cards_clear_of_dialogue()
         )
       end
     end
+  end
+end
+
+-- Tall portrait hosts keep Oak visible while prompts dock below the
+-- dialogue frame: the scene canvas centers in the space above dialogue
+-- (upper-half center, like the DS top screen) and every prompt phase
+-- shares one dialogue position with its prompt dock below.
+function T.tests.tall_gender_selection_keeps_oak_visible_with_prompts_below_dialogue()
+  local data = manifest()
+  for _, size in ipairs({ { 390, 844 } }) do
+    local label = size[1] .. "x" .. size[2]
+    local layout = compute(size[1], size[2], {
+      phase = "gender_select",
+      visual = "oak",
+      primaryWidget = "oak",
+      genderFocus = 0,
+      genderCompositionProgress = 1,
+      oakBgScrollX = 0,
+    }, {}, data)
+    local dialogueRect = assert(assert(layout.dialogue).outerRect, "tall select must reserve dialogue at " .. label)
+    local subject = assert(layout.subject, "tall select must keep Oak visible at " .. label)
+    local oakRegion = assert(layout.oakRegion, "tall select must publish an Oak region at " .. label)
+    local promptRegion = assert(layout.selectorRegion, "tall select must publish a prompt region at " .. label)
+    Assert.isTrue(subject.y + subject.height <= dialogueRect.y, "Oak must stay above dialogue at " .. label)
+    Assert.isTrue(inside(subject, oakRegion), "Oak must stay inside its region at " .. label)
+    Assert.isTrue(
+      promptRegion.y >= dialogueRect.y + dialogueRect.height,
+      "tall prompts must dock below dialogue at " .. label
+    )
+    Assert.isTrue(disjoint(oakRegion, dialogueRect), "Oak region must clear dialogue at " .. label)
+    Assert.isTrue(disjoint(promptRegion, dialogueRect), "prompt dock must clear dialogue at " .. label)
+    Assert.isTrue(disjoint(subject, dialogueRect), "Oak must clear dialogue at " .. label)
+    for gender = 0, 1 do
+      local card = assert(layout.genderButtons[gender]).rect
+      Assert.isTrue(inside(card, promptRegion), "gender card must stay inside the tall prompt dock at " .. label)
+      Assert.isTrue(inside(card, layout.viewport), "gender card must stay on screen at " .. label)
+      Assert.isTrue(disjoint(card, dialogueRect), "gender card must clear dialogue at " .. label)
+      Assert.isTrue(disjoint(card, subject), "gender card must clear Oak at " .. label)
+    end
+    Assert.isTrue(disjoint(layout.genderButtons[0].rect, layout.genderButtons[1].rect))
+  end
+end
+
+function T.tests.tall_gender_confirm_keeps_oak_visible_with_choices_below_dialogue()
+  local data = manifest()
+  local layout = compute(390, 844, {
+    phase = "gender_confirm",
+    visual = "oak",
+    primaryWidget = "oak",
+    genderFocus = 0,
+    genderCompositionProgress = 1,
+    confirmationChoice = { kind = "gender", selected = 0 },
+    oakBgScrollX = 0,
+  }, {}, data)
+  local dialogueRect = assert(assert(layout.dialogue).outerRect, "tall confirm must reserve dialogue")
+  local subject = assert(layout.subject, "tall confirm must keep Oak visible")
+  Assert.isTrue(subject.y + subject.height <= dialogueRect.y, "Oak must stay above dialogue")
+  local promptRegion = assert(layout.selectorRegion, "tall confirm must publish a prompt region")
+  Assert.isTrue(
+    promptRegion.y >= dialogueRect.y + dialogueRect.height,
+    "tall confirm prompts must dock below dialogue"
+  )
+  local profile = assert(layout.selectedProfileButton).rect
+  Assert.isTrue(inside(profile, promptRegion), "profile card must stay inside the tall prompt dock")
+  Assert.isTrue(disjoint(profile, dialogueRect), "profile card must clear dialogue")
+  Assert.isTrue(disjoint(profile, subject), "profile card must clear Oak")
+  local choices = assert(layout.confirmationButtons, "tall confirm must publish choices")
+  for choice = 0, 1 do
+    local button = assert(choices[choice]).rect
+    Assert.isTrue(inside(button, promptRegion), "confirm choice must stay inside the tall prompt dock")
+    Assert.isTrue(disjoint(button, dialogueRect), "confirm choice must clear dialogue")
+    Assert.isTrue(disjoint(button, subject), "confirm choice must clear Oak")
+  end
+  Assert.isTrue(disjoint(profile, choices[0].rect), "profile card must clear YES")
+end
+
+function T.tests.tall_name_confirm_centers_oak_above_with_choices_below_dialogue()
+  local data = manifest()
+  local layout = compute(390, 844, {
+    phase = "name_confirm",
+    visual = "oak",
+    primaryWidget = "oak",
+    genderFocus = 0,
+    confirmationChoice = { kind = "name", selected = 0 },
+    genderCompositionProgress = 1,
+    nameCompositionProgress = 1,
+    oakBgScrollX = 0,
+  }, {}, data)
+  local dialogueRect = assert(assert(layout.dialogue).outerRect, "tall name_confirm must reserve dialogue")
+  local subject = assert(layout.subject, "tall name_confirm must keep Oak visible")
+  local oakRegion = assert(layout.oakRegion, "tall name_confirm must publish an Oak region")
+  local promptRegion = assert(layout.selectorRegion, "tall name_confirm must publish a prompt region")
+  Assert.isTrue(inside(subject, oakRegion), "Oak must stay inside its region")
+  Assert.isTrue(subject.y + subject.height <= dialogueRect.y, "Oak must stay above dialogue")
+  Assert.isTrue(
+    promptRegion.y >= dialogueRect.y + dialogueRect.height,
+    "tall name choices must dock below dialogue"
+  )
+  local choices = assert(layout.confirmationButtons, "tall name_confirm must publish choices")
+  for choice = 0, 1 do
+    local button = assert(choices[choice]).rect
+    Assert.isTrue(inside(button, promptRegion), "name choice must stay inside the tall prompt dock")
+    Assert.isTrue(disjoint(button, dialogueRect), "name choice must clear dialogue")
+    Assert.isTrue(disjoint(button, subject), "name choice must clear Oak")
+  end
+end
+
+function T.tests.tall_prompt_phases_share_one_dialogue_position()
+  local data = manifest()
+  local function dialogueFor(view)
+    return assert(compute(390, 844, view, {}, data).dialogue).outerRect
+  end
+  local selectDialogue = dialogueFor({
+    phase = "gender_select",
+    visual = "oak",
+    primaryWidget = "oak",
+    genderFocus = 0,
+    genderCompositionProgress = 1,
+    oakBgScrollX = 0,
+  })
+  local confirmDialogue = dialogueFor({
+    phase = "gender_confirm",
+    visual = "oak",
+    primaryWidget = "oak",
+    genderFocus = 0,
+    genderCompositionProgress = 1,
+    confirmationChoice = { kind = "gender", selected = 0 },
+    oakBgScrollX = 0,
+  })
+  local nameDialogue = dialogueFor({
+    phase = "name_confirm",
+    visual = "oak",
+    primaryWidget = "oak",
+    genderFocus = 0,
+    genderCompositionProgress = 1,
+    nameCompositionProgress = 1,
+    confirmationChoice = { kind = "name", selected = 0 },
+    oakBgScrollX = 0,
+  })
+  Assert.deepEqual(confirmDialogue, selectDialogue, "tall dialogue must be stable into confirmation")
+  Assert.deepEqual(nameDialogue, selectDialogue, "tall dialogue must be stable into name confirmation")
+end
+
+-- As the viewport narrows the dialogue frame scales down with the host
+-- width, but Oak must not shrink with it: the tall subject group fits the
+-- space above dialogue on its own widget bounds, so Oak stays large while
+-- the dialogue keeps its width-driven scale.
+function T.tests.tall_oak_subject_scales_independently_of_the_dialogue()
+  local data = manifest()
+  local layout = compute(390, 844, ordinaryView(0), {}, data)
+  local dialogue = assert(layout.dialogue, "tall opening must reserve dialogue")
+  local subject = assert(layout.subject, "tall opening must show Oak")
+  local reveal = assert(layout.reveal, "tall opening must show the reveal")
+  Assert.isTrue(
+    subject.scale > dialogue.scale,
+    "Oak must scale independently above the width-driven dialogue"
+  )
+  Assert.equal(subject.scale, 2, "Oak must use the tall subject-group fit")
+  Assert.equal(reveal.scale, subject.scale, "the reveal must share the independent Oak scale")
+  Assert.isTrue(inside(subject, layout.viewport), "Oak must stay on screen at its independent scale")
+  Assert.isTrue(inside(reveal, layout.viewport), "the reveal must stay on screen at its independent scale")
+  Assert.isTrue(disjoint(subject, dialogue.outerRect), "Oak must clear the dialogue at its independent scale")
+  Assert.isTrue(disjoint(reveal, dialogue.outerRect), "the reveal must clear the dialogue")
+  local oakAnchorX = subject.x + data.widgets.oak.anchor.x * subject.scale
+  local revealCenterX = reveal.x + data.widgets.ball_open.anchor.x * reveal.scale
+  Assert.isTrue(revealCenterX > oakAnchorX, "the reveal must stay right of Oak at the independent scale")
+  local shifted = compute(390, 844, ordinaryView(-52), {}, data)
+  Assert.near(
+    (shifted.subject.x - subject.x) / subject.scale,
+    52,
+    1e-6,
+    "the full slide must stay exactly 52 source pixels at the independent scale"
+  )
+end
+
+-- The tall dialogue belongs near the vertical middle of the safe frame
+-- instead of riding directly on the prompt dock: the balanced composition
+-- keeps Oak above, the dialogue in the middle, and room for the naming
+-- screen at the bottom.
+function T.tests.tall_dialogue_centers_in_the_safe_frame_above_the_prompt_dock()
+  local data = manifest()
+  local layout = compute(390, 844, ordinaryView(0), {}, data)
+  local dialogueRect = assert(assert(layout.dialogue).outerRect, "tall opening must reserve dialogue")
+  local safeFrame = assert(layout.safeFrame)
+  Assert.near(
+    dialogueRect.y + dialogueRect.height / 2,
+    safeFrame.y + safeFrame.height / 2,
+    1,
+    "tall dialogue must sit near the safe-frame middle"
+  )
+  local promptRegion = assert(layout.selectorRegion, "tall opening must publish a prompt region")
+  Assert.isTrue(
+    dialogueRect.y + dialogueRect.height <= promptRegion.y,
+    "the middle dialogue must stay above the bottom prompt dock"
+  )
+  local subject = assert(layout.subject, "tall opening must show Oak")
+  Assert.isTrue(
+    subject.y + subject.height <= dialogueRect.y,
+    "Oak must stay above the middle dialogue"
+  )
+end
+
+-- On tall hosts the name editor keeps Oak and his question on screen:
+-- the question reserves the one shared middle dialogue position and Oak
+-- stays above it, so the lowered Naming Screen never hides either.
+function T.tests.tall_name_edit_keeps_oak_and_his_question_on_screen()
+  local data = manifest()
+  local layout = compute(390, 844, {
+    phase = "name_edit",
+    visual = "background",
+    primaryWidget = nil,
+    revealWidget = nil,
+    oakBgScrollX = 0,
+    genderFocus = 0,
+    genderCompositionProgress = 1,
+    nameCompositionProgress = 0,
+  }, {}, data)
+  local dialogueRect = assert(assert(layout.dialogue).outerRect, "tall name editing must reserve the question")
+  Assert.equal(layout.subjectId, "oak", "tall name editing must publish Oak as its subject")
+  local subject = assert(layout.subject, "tall name editing must keep Oak on screen")
+  Assert.isTrue(subject.y + subject.height <= dialogueRect.y, "Oak must stay above his question")
+  Assert.isTrue(disjoint(subject, dialogueRect), "Oak must clear his question")
+  local askedDialogue = assert(compute(390, 844, ordinaryView(0), {}, data).dialogue).outerRect
+  Assert.deepEqual(dialogueRect, askedDialogue, "the editor question must hold the shared dialogue position")
+  local dock = assert(layout.selectorRegion, "tall name editing must reserve the bottom dock for naming")
+  Assert.isTrue(
+    dock.y >= dialogueRect.y + dialogueRect.height,
+    "the naming dock must stay below the question"
+  )
+  Assert.isTrue(disjoint(dock, dialogueRect), "the naming dock must clear the question")
+  Assert.isTrue(disjoint(subject, dock), "Oak must clear the naming dock")
+end
+
+-- On tall hosts the name confirmation answers exactly like the gender
+-- confirmation: the chosen profile card stays on its source side of the
+-- bottom dock with YES/NO in the opposite slot, while Oak and his question
+-- stay above the middle dialogue.
+function T.tests.tall_name_confirm_matches_the_gender_confirmation_answer()
+  local data = manifest()
+  for _, focus in ipairs({ 0, 1 }) do
+    local nameLayout = compute(390, 844, {
+      phase = "name_confirm",
+      visual = "oak",
+      primaryWidget = "oak",
+      genderFocus = focus,
+      confirmationChoice = { kind = "name", selected = 0 },
+      genderCompositionProgress = 1,
+      nameCompositionProgress = 1,
+      oakBgScrollX = 0,
+    }, {}, data)
+    local genderLayout = compute(390, 844, {
+      phase = "gender_confirm",
+      visual = "oak",
+      primaryWidget = "oak",
+      genderFocus = focus,
+      genderCompositionProgress = 1,
+      confirmationChoice = { kind = "gender", selected = 0 },
+      oakBgScrollX = 0,
+    }, {}, data)
+    Assert.deepEqual(
+      nameLayout.selectedProfileButton,
+      genderLayout.selectedProfileButton,
+      "tall name confirm must answer with the chosen profile card"
+    )
+    Assert.deepEqual(
+      nameLayout.confirmationButtons,
+      genderLayout.confirmationButtons,
+      "tall name confirm must answer with YES/NO in the opposite slot"
+    )
+    local dock = assert(nameLayout.selectorRegion, "tall name confirm must publish a prompt dock")
+    local profile = assert(nameLayout.selectedProfileButton)
+    local choices = assert(nameLayout.confirmationButtons)
+    local yes, no = assert(choices[0]), assert(choices[1])
+    Assert.isTrue(inside(profile.rect, dock), "the profile card must stay inside the dock")
+    Assert.isTrue(inside(yes.rect, dock), "YES must stay inside the dock")
+    Assert.isTrue(inside(no.rect, dock), "NO must stay inside the dock")
+    Assert.isTrue(disjoint(profile.rect, yes.rect), "the profile card must clear YES")
+    Assert.isTrue(disjoint(profile.rect, no.rect), "the profile card must clear NO")
+    Assert.isTrue(disjoint(yes.rect, no.rect), "YES must clear NO")
+    local dialogueRect = assert(assert(nameLayout.dialogue).outerRect)
+    Assert.isTrue(disjoint(profile.rect, dialogueRect), "the profile card must clear the question")
+    Assert.isTrue(disjoint(yes.rect, dialogueRect), "YES must clear the question")
+    local subject = assert(nameLayout.subject, "tall name confirm must keep Oak on screen")
+    Assert.isTrue(subject.y + subject.height <= dialogueRect.y, "Oak must stay above the question")
+  end
+end
+
+-- Oak's tall scale tracks the width-driven UI scale with at most one
+-- integer step of lead: thinning the window steps the dialogue down while
+-- Oak follows instead of jumping between the full group fit and the
+-- dialogue scale independently.
+function T.tests.tall_oak_scale_tracks_the_dialogue_scale_while_thinning()
+  local data = manifest()
+  local previous
+  for _, width in ipairs({ 500, 400, 350, 320, 300, 280 }) do
+    local layout = compute(width, 844, ordinaryView(0), {}, data)
+    local dialogue = assert(layout.dialogue, "tall opening must reserve dialogue at " .. width)
+    local subject = assert(layout.subject, "tall opening must show Oak at " .. width)
+    Assert.isTrue(subject.scale >= 1 and subject.scale == math.floor(subject.scale), "Oak scale stays integral")
+    Assert.isTrue(
+      subject.scale <= dialogue.scale + 1,
+      "Oak leads the dialogue scale by at most one step at " .. width
+    )
+    Assert.isTrue(inside(subject, layout.viewport), "Oak stays on screen at " .. width)
+    Assert.isTrue(disjoint(subject, dialogue.outerRect), "Oak clears the dialogue at " .. width)
+    if previous ~= nil then
+      Assert.isTrue(subject.scale <= previous, "thinning never grows Oak")
+    end
+    previous = subject.scale
+  end
+end
+
+-- The tall prompt dock is shared by every dialogue phase, so it must
+-- reserve the naming surface too: prompts and the 256x192 naming screen
+-- both land below the middle dialogue without overlapping it.
+function T.tests.tall_prompt_dock_reserves_naming_height_below_dialogue()
+  local data = manifest()
+  local layout = compute(390, 844, {
+    phase = "gender_select",
+    visual = "oak",
+    primaryWidget = "oak",
+    genderFocus = 0,
+    genderCompositionProgress = 1,
+    oakBgScrollX = 0,
+  }, {}, data)
+  local dock = assert(layout.selectorRegion, "tall select must publish a prompt dock")
+  local cardScale = assert(layout.genderButtons[0]).scale
+  Assert.isTrue(dock.width >= 256 * cardScale, "the tall dock must fit naming width at prompt scale")
+  Assert.isTrue(dock.height >= 192 * cardScale, "the tall dock must fit naming height at prompt scale")
+end
+
+-- Widening a tall window shrinks the logical viewport while the tall chrome
+-- (prompt dock plus centered dialogue, both sized from the width-driven UI
+-- scale) keeps its size: once the dock, dialogue, and Oak group no longer
+-- fit the safe frame, the tall composition must fall back to the shared
+-- above-dialogue composition instead of clipping Oak out the top or failing
+-- the above-dialogue assertion.
+function T.tests.tall_falls_back_when_its_chrome_does_not_fit()
+  local data = manifest()
+  for _, size in ipairs({ { 525, 525 }, { 800, 844 } }) do
+    local layout = computeForHost(size[1], size[2], ordinaryView(0), {}, data)
+    local label = size[1] .. "x" .. size[2]
+    local dialogue = assert(layout.dialogue, "fallback must reserve dialogue at " .. label)
+    local subject = assert(layout.subject, "fallback must show Oak at " .. label)
+    Assert.isTrue(inside(subject, layout.viewport), "Oak must stay on screen at " .. label)
+    Assert.isTrue(disjoint(subject, dialogue.outerRect), "Oak must clear the dialogue at " .. label)
+    Assert.isNil(layout.selectorRegion, "fallback must publish no prompt dock at " .. label)
   end
 end
 

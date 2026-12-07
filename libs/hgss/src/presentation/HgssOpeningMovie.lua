@@ -3376,6 +3376,69 @@ local function blitTownHiRole(self, canvas, rect, cover, hold)
   graphics.setColor(1, 1, 1, 1)
 end
 
+-- Projects one role target stretched exactly to its pre-sized unit frame
+-- with fractional scaling and no integer placement: the tall stacked pair
+-- is sized as one unit before this call, so each half fills its frame and
+-- the leftover bars belong to the whole movie. The staged hold covers
+-- only the drawn image, never the stage bars.
+---@param self HgssOpeningMovie
+---@param canvas love.Canvas fixed role target to project
+---@param rect { x: number, y: number, width: number, height: number } exact drawn image frame
+---@param hold string|nil staged physical hold covering the frame
+local function blitPhysicalExact(self, canvas, rect, hold)
+  local graphics = self.graphics
+  graphics.push("all")
+  local ok, failure = pcall(function()
+    graphics.intersectScissor(rect.x, rect.y, rect.width, rect.height)
+    graphics.setColor(1, 1, 1, 1)
+    graphics.draw(canvas, rect.x, rect.y, 0, rect.width / SOURCE_WIDTH, rect.height / SOURCE_HEIGHT)
+  end)
+  graphics.pop()
+  if not ok then
+    error(failure, 0)
+  end
+  if hold ~= "white" and hold ~= "black" then
+    return
+  end
+  if hold == "white" then
+    graphics.setColor(1, 1, 1, 1)
+  else
+    graphics.setColor(0, 0, 0, 1)
+  end
+  graphics.rectangle("fill", rect.x, rect.y, rect.width, rect.height)
+  graphics.setColor(1, 1, 1, 1)
+end
+
+-- High-resolution town counterpart of the exact fractional projection:
+-- the bounded town target carries three times the source pixels per axis.
+---@param self HgssOpeningMovie
+---@param canvas love.Canvas high-resolution town target to project
+---@param rect { x: number, y: number, width: number, height: number } exact drawn image frame
+---@param hold string|nil staged physical hold covering the frame
+local function blitTownHiExact(self, canvas, rect, hold)
+  local graphics = self.graphics
+  graphics.push("all")
+  local ok, failure = pcall(function()
+    graphics.intersectScissor(rect.x, rect.y, rect.width, rect.height)
+    graphics.setColor(1, 1, 1, 1)
+    graphics.draw(canvas, rect.x, rect.y, 0, rect.width / TOWN_HI_WIDTH, rect.height / TOWN_HI_HEIGHT)
+  end)
+  graphics.pop()
+  if not ok then
+    error(failure, 0)
+  end
+  if hold ~= "white" and hold ~= "black" then
+    return
+  end
+  if hold == "white" then
+    graphics.setColor(1, 1, 1, 1)
+  else
+    graphics.setColor(0, 0, 0, 1)
+  end
+  graphics.rectangle("fill", rect.x, rect.y, rect.width, rect.height)
+  graphics.setColor(1, 1, 1, 1)
+end
+
 ---@param self HgssOpeningMovie
 ---@param canvas love.Canvas high-resolution town target to project
 ---@param rect { x: number, y: number, width: number, height: number } host pane receiving the role
@@ -3997,40 +4060,35 @@ function HgssOpeningMovie:_render()
     return
   end
   if configuration == "tall" then
-    local half = primary.height / 2
+    -- A very tall and skinny stage (e.g. a portrait phone) fits the
+    -- stacked pair as one inseparable unit with fractional scaling: a
+    -- single scale fills the stage width, the two screens sit
+    -- contiguously, and the leftover bars sit above and below the whole
+    -- movie. The scene-4 hero bands keep their shared-band overlap, so
+    -- the two black surroundings coincide instead of doubling the gap.
+    local pairHeight = SOURCE_HEIGHT * 2
+    if slot.sceneNumber == 4 then
+      pairHeight = SOURCE_HEIGHT * 2 - SCENE4_BAND_OVERLAP
+    end
+    local scale = math.min(primary.width / SOURCE_WIDTH, primary.height / pairHeight)
+    local paneWidth, paneHeight = SOURCE_WIDTH * scale, SOURCE_HEIGHT * scale
+    local overlap = 0
+    if slot.sceneNumber == 4 then
+      overlap = SCENE4_BAND_OVERLAP * scale
+    end
+    local x = primary.x + (primary.width - paneWidth) / 2
+    local y = primary.y + (primary.height - (paneHeight * 2 - overlap)) / 2
+    local upperRect = { x = x, y = y, width = paneWidth, height = paneHeight }
+    local lowerRect = { x = x, y = y + paneHeight - overlap, width = paneWidth, height = paneHeight }
     if upperIsHi then
-      blitTownHiRole(
-        self,
-        upperCanvas,
-        { x = primary.x, y = primary.y, width = primary.width, height = half },
-        true,
-        upperHold
-      )
+      blitTownHiExact(self, upperCanvas, upperRect, upperHold)
     else
-      blitPhysicalRole(
-        self,
-        upperCanvas,
-        { x = primary.x, y = primary.y, width = primary.width, height = half },
-        true,
-        upperHold
-      )
+      blitPhysicalExact(self, upperCanvas, upperRect, upperHold)
     end
     if lowerIsHi then
-      blitTownHiRole(
-        self,
-        lowerCanvas,
-        { x = primary.x, y = primary.y + half, width = primary.width, height = primary.height - half },
-        true,
-        lowerHold
-      )
+      blitTownHiExact(self, lowerCanvas, lowerRect, lowerHold)
     else
-      blitPhysicalRole(
-        self,
-        lowerCanvas,
-        { x = primary.x, y = primary.y + half, width = primary.width, height = primary.height - half },
-        true,
-        lowerHold
-      )
+      blitPhysicalExact(self, lowerCanvas, lowerRect, lowerHold)
     end
     return
   end

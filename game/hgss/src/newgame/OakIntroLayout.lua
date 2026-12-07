@@ -3,6 +3,7 @@
 
 local OakProfileLayout = require("game.hgss.src.newgame.OakProfileLayout")
 local OakSceneLayout = require("game.hgss.src.newgame.OakSceneLayout")
+local NativeDisplay = require("libs.ui.src.NativeDisplay")
 local PixelScale = require("libs.ui.src.PixelScale")
 local TextButton = require("libs.ui.src.TextButton")
 
@@ -186,6 +187,35 @@ local function translateSourceGroupAboveDialogue(scene, dialogue, gap, subject, 
   return translated(subject), translated(reveal)
 end
 
+-- Tall prompt dock below the dialogue frame: gender cards drive the dock
+-- height (the Yes/No stack is shorter at the same width-driven scale), so
+-- every tall dialogue phase shares one dock and one dialogue position.
+---@param safeFrame { x: number, y: number, width: number, height: number }
+---@param gap number
+---@param manifest table<string, unknown>
+---@param preferredScale integer
+---@return number dock height in logical pixels
+local function tallDockHeight(safeFrame, gap, manifest, preferredScale)
+  local widthScale = PixelScale.fitPreferred(safeFrame, 256, 192, preferredScale)
+  local selector = assert(manifest.genderSelector, "Oak tall dock requires the generated gender selector")
+  local maxCardHeight = 0
+  for _, gender in ipairs({ "male", "female" }) do
+    local card = assert(selector.buttons[gender], "Oak tall dock requires gender card bounds").bounds
+    local widgetValue = assert(manifest.widgets["gender_" .. gender])
+    local center = assert(widgetValue.sourceCenter, "Oak tall dock requires gender portrait centers")
+    local portraitBottom = center.y - widgetValue.anchor.y + widgetValue.height
+    local bottomPad = (card.y + card.height) - portraitBottom
+    assert(bottomPad >= 0, "Oak gender portrait must fit inside its card")
+    maxCardHeight = math.max(maxCardHeight, (card.height + bottomPad) * widthScale)
+  end
+  local stackHeight = (TextButton.REFERENCE_HEIGHT * 2 + 8) * widthScale
+  -- The dock is shared by every tall dialogue phase, so it also reserves
+  -- the canonical naming surface: gender prompts and the Naming Screen
+  -- both land below the middle dialogue without overlapping it.
+  local namingHeight = NativeDisplay.HEIGHT * widthScale
+  return math.max(maxCardHeight, stackHeight, namingHeight) + gap * 2
+end
+
 -- The phases that lay out the name endpoint through nameStageAndRegions:
 -- the name-stage width floor below applies exactly here, so the shared
 -- content column never widens for phases that never use the split.
@@ -197,9 +227,32 @@ local function usesNameStage(view)
     or (view.phase == "gender_question" and view.nameCompositionProgress == 1)
 end
 
-local function subjectLayout(view, scene, sceneContent, gap, dialogue, subjectId, subjectWidget, ordinarySubject)
+local function subjectLayout(
+  view,
+  scene,
+  sceneContent,
+  gap,
+  dialogue,
+  subjectId,
+  subjectWidget,
+  ordinarySubject,
+  tallDock,
+  tallSubjectRegion
+)
   validateSubjectState(view, dialogue, subjectId, subjectWidget, ordinarySubject)
   local selectorActive = view.phase == "gender_select" or view.phase == "gender_confirm"
+  -- On tall hosts prompts dock below dialogue, so Oak never overlaps them
+  -- and stays visible: the hide triggers only apply to the shared
+  -- above-dialogue composition. Phases without reserved dialogue (the
+  -- name editor) keep Oak in the full scene instead.
+  if tallSubjectRegion ~= nil then
+    local promptRegion = nil
+    if tallDock ~= nil then
+      assert(dialogue ~= nil, "Oak tall dock requires reserved dialogue")
+      promptRegion = tallDock
+    end
+    return ordinarySubject, tallSubjectRegion, promptRegion, nil, selectorActive
+  end
   local oakRegion, selectorRegion
   local nameOakRegion, nameChoiceRegion
   local selectedSubject = ordinarySubject
@@ -314,9 +367,17 @@ local function profileLayout(
   reference,
   manifest,
   nameChoiceRegion,
-  preferredScale
+  preferredScale,
+  tallDock
 )
-  if selectorActive then
+  -- The tall name confirmation answers exactly like the gender
+  -- confirmation: the chosen profile card stays on its source side of the
+  -- below-dialogue dock with YES/NO in the opposite slot.
+  local tallNameAnswer = tallDock ~= nil
+    and view.phase == "name_confirm"
+    and view.confirmationChoice ~= nil
+    and view.confirmationChoice.kind == "name"
+  if selectorActive or tallNameAnswer then
     local genderSlots = genderGroupEntries(assert(selectorRegion), reference, manifest, preferredScale)
     if view.phase == "gender_select" then
       result.genderButtons = genderSlots
@@ -331,7 +392,9 @@ local function profileLayout(
     end
   end
   if view.phase == "name_confirm" and view.confirmationChoice and view.confirmationChoice.kind == "name" then
-    result.confirmationButtons = integerConfirmationEntries(assert(nameChoiceRegion), assert(preferredScale))
+    if tallDock == nil then
+      result.confirmationButtons = integerConfirmationEntries(assert(nameChoiceRegion), assert(preferredScale))
+    end
   end
   -- The reusable Naming Screen child is placed by the parent-owned naming
   -- session, never by scene composition: OakIntroState publishes the
@@ -387,6 +450,56 @@ function OakIntroLayout.compute(width, height, view, glyphs, manifest, preferred
     contentWidthCap = math.max(contentWidthCap, math.ceil(minNameContentWidth))
   end
   local dialogue = OakSceneLayout.dialogue(safeFrame, mode.reservesDialogue, preferredScale)
+  -- On tall hosts the name editor keeps Oak and his question on screen
+  -- instead of yielding the whole scene to the Naming Screen: the question
+  -- reserves the shared middle dialogue position and Oak stays above it,
+  -- while the bottom dock below stays reserved for the naming child.
+  local shapeTall = OakSceneLayout.isTallViewport(width, height)
+  local hadDialogue = dialogue ~= nil
+  local isTallNameEdit = shapeTall and view.phase == "name_edit"
+  if isTallNameEdit and dialogue == nil then
+    dialogue = OakSceneLayout.dialogue(safeFrame, true, preferredScale)
+  end
+  -- Tall hosts reserve one prompt dock at the safe-frame bottom for every
+  -- dialogue phase and center the dialogue in the safe frame above it, so
+  -- Oak sits above, the dialogue holds the middle, and prompts (or the
+  -- Naming Screen) land below without overlapping either. The dock and
+  -- dialogue are sized from the potential width-driven UI scale, so a
+  -- widening window can leave a still-narrow viewport without room for
+  -- that chrome plus the Oak group: only commit to tall when the whole
+  -- composition fits, and otherwise stay on the shared compact
+  -- composition instead of clipping Oak out the top.
+  local isTall = shapeTall
+  local tallDock = nil
+  if isTall and dialogue ~= nil then
+    local dockHeight = tallDockHeight(safeFrame, gap, manifest, preferredScale)
+    local group = OakSceneLayout.subjectGroupBox(manifest)
+    local tallDockTop = safeFrame.y + safeFrame.height - dockHeight
+    local middleY = safeFrame.y + math.floor((safeFrame.height - dialogue.outerRect.height) / 2)
+    local highestY = tallDockTop - gap - dialogue.outerRect.height
+    local candidateY = math.max(safeFrame.y, math.min(middleY, highestY))
+    local aboveHeight = candidateY - gap - safeFrame.y
+    local tallFits = dockHeight > 0
+      and dockHeight < safeFrame.height
+      and candidateY + dialogue.outerRect.height <= tallDockTop
+      and aboveHeight >= group.height
+      and width >= group.width
+    if tallFits then
+      tallDock = rect(safeFrame.x, tallDockTop, safeFrame.width, dockHeight)
+      dialogue.outerRect.y = candidateY
+      assert(dialogue.outerRect.y >= safeFrame.y, "Oak tall dialogue must stay inside the safe frame")
+      assert(
+        dialogue.outerRect.y + dialogue.outerRect.height <= tallDock.y,
+        "Oak tall dialogue must stay above the prompt dock"
+      )
+    else
+      isTall = false
+      isTallNameEdit = false
+      if not hadDialogue then
+        dialogue = nil
+      end
+    end
+  end
   local scene, sceneContent = OakSceneLayout.sceneRegions(width, safeFrame, contentWidthCap)
   local result ---@type OakIntroStateLayout
   result = {
@@ -403,7 +516,30 @@ function OakIntroLayout.compute(width, height, view, glyphs, manifest, preferred
   if subjectId == nil and view.visual ~= "background" then
     subjectId = view.visual
   end
-  local canvas = OakSceneLayout.sourceCanvas(scene, reference, preferredScale)
+  if isTallNameEdit and subjectId == nil then
+    subjectId = "oak"
+  end
+  -- Tall scene art fits the subject group on its own widget bounds at an
+  -- integer scale independent of the width-driven dialogue scale, centered
+  -- in the space above dialogue (upper-half center, like the DS top
+  -- screen); phases without dialogue use the full scene. The
+  -- dialogue-avoidance shift below becomes a no-op.
+  local canvas
+  local tallSubjectRegion = nil
+  if isTall then
+    if dialogue ~= nil then
+      tallSubjectRegion = OakSceneLayout.aboveDialogue(scene, dialogue, gap)
+    else
+      tallSubjectRegion = scene
+    end
+    -- Oak leads the width-driven UI scale by at most one integer step, so
+    -- thinning the window steps him down with the dialogue instead of
+    -- stranding a giant Oak beside tiny chrome.
+    local uiScale = (dialogue and dialogue.scale) or preferredScale
+    canvas = OakSceneLayout.tallSubjectCanvas(tallSubjectRegion, manifest, uiScale + 1)
+  else
+    canvas = OakSceneLayout.sourceCanvas(scene, reference, preferredScale)
+  end
   result.sourceCanvas = canvas
   local subjectWidget
   local ordinarySubject
@@ -422,16 +558,40 @@ function OakIntroLayout.compute(width, height, view, glyphs, manifest, preferred
   end
   ordinarySubject, ordinaryReveal =
     translateSourceGroupAboveDialogue(scene, dialogue, gap, ordinarySubject, ordinaryReveal, envelopeBottom)
-  local selectedSubject, oakRegion, selectorRegion, nameChoiceRegion, selectorActive =
-    subjectLayout(view, scene, sceneContent, gap, dialogue, subjectId, subjectWidget, ordinarySubject)
+  local selectedSubject, oakRegion, selectorRegion, nameChoiceRegion, selectorActive = subjectLayout(
+    view,
+    scene,
+    sceneContent,
+    gap,
+    dialogue,
+    subjectId,
+    subjectWidget,
+    ordinarySubject,
+    tallDock,
+    tallSubjectRegion
+  )
   result.subject = selectedSubject
+  -- The renderer draws the laid-out subject by this id: it matches the
+  -- controller's widget everywhere except the tall name editor, which keeps
+  -- Oak against a background visual.
+  result.subjectId = selectedSubject ~= nil and subjectId or nil
   result.oakRegion = oakRegion
   result.selectorRegion = selectorRegion
   if view.revealWidget then
     result.revealCanvas = canvas
     result.reveal = ordinaryReveal
   end
-  profileLayout(result, view, selectorActive, selectorRegion, reference, manifest, nameChoiceRegion, preferredScale)
+  profileLayout(
+    result,
+    view,
+    selectorActive,
+    selectorRegion,
+    reference,
+    manifest,
+    nameChoiceRegion,
+    preferredScale,
+    tallDock
+  )
   return result
 end
 
