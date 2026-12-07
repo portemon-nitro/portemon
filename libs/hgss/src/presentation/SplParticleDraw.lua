@@ -24,7 +24,6 @@ local FALLBACK_PARTICLE_ALPHA_USAGE = { hasZero = true, hasOpaque = true }
 ---@field resolveTexture fun(runtime: table<string, unknown>, particle: table<string, unknown>, child: table<string, unknown>|nil): table<string, unknown>|userdata|nil
 ---   texture handle the particle shows: a pool lease or a raw image; child is the emitter's child record for child particles. A nil handle skips the particle.
 ---@field textureAlphaUsage table<integer, table<string, unknown>>? compiled per-texture alpha coverage keyed by particle texNo
----@field textureFormats table<integer, integer>? raw NSBTX texture formats keyed by particle texNo
 
 -- Draws every live particle of the simulation in far-to-near order and
 -- restores the draw color. Texture repeat comes from the emitter (or child)
@@ -47,10 +46,9 @@ local FALLBACK_PARTICLE_ALPHA_USAGE = { hasZero = true, hasOpaque = true }
 ---@field polygonId integer fixed or cycling polygon identity
 ---@field material table<string, unknown>|userdata|nil texture handle and sampler metadata
 ---@field submissionOrdinal integer native submission order
----@field texNo integer? source texture id behind alpha/format lookups
+---@field texNo integer? source texture id behind alpha lookups
 ---@field flags table<string, unknown> source polygon flags
 ---@field alphaUsage table<string, unknown>? compiled per-texture alpha coverage
----@field textureFormat integer? raw NSBTX texture format behind the translucent-list rule
 
 -- Repeat span for one primitive: the source texRepeat powers tile the
 -- quad (2^s by 2^t), independent from the texture-header sampler; the
@@ -466,11 +464,10 @@ end
 -- and evolution scenes all stage { simulation, textures, textureAlphaUsage }
 -- records, so one shared producer feeds the battle compositor and the
 -- evolution pane instead of parallel collection paths drifting apart.
--- Compiled per-texture alpha usage and raw NSBTX format ride each
--- primitive into the shared Gx classification so transparent texels
--- discard instead of writing depth on the opaque path and A3I5/A5I3
--- textures stay translucent even at alpha 31; textures without compiled
--- usage keep the picture blanket, which already discards alpha-zero corners.
+-- Compiled per-texture alpha usage rides each primitive into the shared
+-- Gx classification so transparent texels discard instead of writing
+-- depth on the opaque path; textures without compiled usage keep the
+-- picture blanket, which already discards alpha-zero corners.
 ---@param systems table<integer, table<string, unknown>> live draw systems in caller-given order
 ---@param out SplParticlePrimitive[]? caller-owned storage the records append to
 ---@return SplParticlePrimitive[] ordered primitive array
@@ -484,27 +481,13 @@ function M.collectSystemsPrimitives(systems, out)
       if usageByTexture ~= nil and next(usageByTexture) == nil then
         usageByTexture = nil
       end
-      local formatsByTexture = system.textureFormats --[[@as table<integer, integer>?]]
-      if formatsByTexture ~= nil and next(formatsByTexture) == nil then
-        formatsByTexture = nil
-      end
       local usageByMaterial = nil
-      local formatByMaterial = nil
       if type(usageByTexture) == "table" then
         usageByMaterial = {}
         for texNo, usage in pairs(usageByTexture) do
           local handle = textures[texNo]
           if handle ~= nil then
             usageByMaterial[handle] = usage
-          end
-        end
-      end
-      if type(formatsByTexture) == "table" then
-        formatByMaterial = {}
-        for texNo, format in pairs(formatsByTexture) do
-          local handle = textures[texNo]
-          if handle ~= nil then
-            formatByMaterial[handle] = format
           end
         end
       end
@@ -521,9 +504,6 @@ function M.collectSystemsPrimitives(systems, out)
       M.appendPrimitives(simulation, nil, resolveTexture, primitives)
       for index = first, #primitives do
         local primitive = primitives[index]
-        if formatByMaterial ~= nil then
-          primitive.textureFormat = formatByMaterial[primitive.material]
-        end
         if usageByMaterial == nil then
           -- Systems without a compiled usage table (legacy synthetic
           -- rigs) keep the picture blanket, which already discards
@@ -567,12 +547,12 @@ local function presentPrimitives(graphics, rasterize, primitives, centerX, cente
   graphics.setColor(1, 1, 1, 1)
 end
 
--- Attaches caller-staged per-texture alpha coverage and NSBTX formats to
--- one simulation's primitives by texNo, mirroring the systems path. A
--- missing map keeps the legacy synthetic blanket (which already discards
--- alpha-zero corners instead of writing depth on the opaque path); a
--- present map must name every staged texture or the classification would
--- harden translucent texels into the cutout/opaque pass.
+-- Attaches caller-staged per-texture alpha coverage to one simulation's
+-- primitives by texNo, mirroring the systems path. A missing map keeps
+-- the legacy synthetic blanket (which already discards alpha-zero corners
+-- instead of writing depth on the opaque path); a present map must name
+-- every staged texture or the classification would harden translucent
+-- texels into the cutout/opaque pass.
 ---@param primitives SplParticlePrimitive[] collected primitive array under classification
 ---@param options SplParticleDrawOptions caller-staged per-texture maps
 local function attachSingleUsage(primitives, options)
@@ -580,19 +560,7 @@ local function attachSingleUsage(primitives, options)
   if usageByTexNo ~= nil and next(usageByTexNo) == nil then
     usageByTexNo = nil
   end
-  local formatsByTexNo = options.textureFormats
-  if formatsByTexNo ~= nil and next(formatsByTexNo) == nil then
-    formatsByTexNo = nil
-  end
   for _, primitive in ipairs(primitives) do
-    if formatsByTexNo ~= nil then
-      primitive.textureFormat = assert(
-        formatsByTexNo[
-          primitive.texNo --[[@as integer]]
-        ],
-        "particle texture is staged with its format"
-      )
-    end
     if usageByTexNo == nil then
       primitive.alphaUsage = FALLBACK_PARTICLE_ALPHA_USAGE
     else

@@ -491,7 +491,11 @@ local function checkEncounterParticles(sets, sceneKey, context)
       if byId[texture.id] ~= nil then
         fail(CODE_SCENE, textureField .. ".id repeats a texture of its set", context)
       end
-      checkInt(texture.format, 0, 7, context, CODE_SCENE, textureField .. ".format")
+      -- Legacy v24 raw NSBTX format: accepted when present, ignored by the
+      -- final-alpha-aware classifier, never required on new payloads.
+      if texture.format ~= nil then
+        checkInt(texture.format, 0, 7, context, CODE_SCENE, textureField .. ".format")
+      end
       checkInt(texture.width, 1, 1024, context, CODE_SCENE, textureField .. ".width")
       checkInt(texture.height, 1, 1024, context, CODE_SCENE, textureField .. ".height")
       checkString(texture.image, context, CODE_SCENE, textureField .. ".image")
@@ -565,7 +569,11 @@ function BattlePresentationParticles.assertParticleSystem(system)
     if byId[texture.id] ~= nil then
       fail(CODE_SCENE, at .. ".id repeats a texture of its system", context)
     end
-    checkInt(texture.format, 0, 7, context, CODE_SCENE, at .. ".format")
+    -- Legacy v24 raw NSBTX format: accepted when present, ignored by the
+    -- final-alpha-aware classifier, never required on new payloads.
+    if texture.format ~= nil then
+      checkInt(texture.format, 0, 7, context, CODE_SCENE, at .. ".format")
+    end
     checkInt(texture.width, 1, 1024, context, CODE_SCENE, at .. ".width")
     checkInt(texture.height, 1, 1024, context, CODE_SCENE, at .. ".height")
     checkString(texture.image, context, CODE_SCENE, at .. ".image")

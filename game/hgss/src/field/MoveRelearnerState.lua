@@ -76,7 +76,6 @@ local SOUND = {
 ---@field private _done boolean
 ---@field private _flash string? the flashing source button
 ---@field private _presentationReady boolean
----@field private _preparationError string?
 ---@field private _summary table<string, unknown>? the open replacement Summary
 local MoveRelearnerState = {}
 MoveRelearnerState.__index = MoveRelearnerState
@@ -145,7 +144,6 @@ function MoveRelearnerState.new(opts)
     _done = false,
     _flash = nil,
     _presentationReady = false,
-    _preparationError = nil,
     _summary = nil,
   }, MoveRelearnerState)
 end
@@ -543,10 +541,6 @@ function MoveRelearnerState:updateFixed(input)
     self:_runSummary(input)
     return
   end
-  if phase ~= PHASE.FADE_OUT and phase ~= PHASE.EXIT and self._preparationError ~= nil then
-    self:_beginExit(true)
-    return
-  end
   if phase == PHASE.INPUT then
     self._frame = self._frame + 1
     self:_handleListInput(input)
@@ -560,14 +554,9 @@ function MoveRelearnerState:updateFixed(input)
   self:_advanceWait()
 end
 
--- Reports the generated presentation's readiness. A lesson never claims a
--- learned move while its source screen cannot be drawn.
----@param ready boolean
----@param failure string?
----@param _ table<string, unknown>? the committed presentation bundle
-function MoveRelearnerState:setPresentation(ready, failure, _)
-  self._presentationReady = ready == true
-  self._preparationError = failure
+-- Reports the generated presentation's readiness.
+function MoveRelearnerState:setPresentationReady()
+  self._presentationReady = true
 end
 
 ---@return boolean
@@ -621,7 +610,6 @@ function MoveRelearnerState:snapshot()
     message = message,
     done = self._done,
     presentationReady = self._presentationReady,
-    preparationError = self._preparationError,
   }
 end
 

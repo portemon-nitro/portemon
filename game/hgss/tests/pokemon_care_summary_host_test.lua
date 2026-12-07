@@ -197,19 +197,40 @@ function T.pending_holds_without_cancelling_then_ready_enters_and_cancels()
   host:close(handle)
 end
 
-function T.failure_settles_instead_of_hanging()
+-- A failed preparation (answered or raised) is the child's terminal
+-- presentation failure: the host publishes its cause for the field runtime to
+-- raise, never answers the script request as if the player cancelled, and
+-- never prepares or advances the child again.
+function T.a_failed_preparation_publishes_its_cause_instead_of_settling()
   local catalog = CatalogFixture.makeCatalog()
   local service = openService(catalog, 0x22222222)
   gift(service, "TOTODILE")
   local family = SummaryPresentationFixture.manifest()
-  local lease = careLeaseScript({ { kind = "failed", error = "boom" } })
-  local runtime = runtimeWith(service, family, lease)
-  local host = PokemonCareScriptHost.new({ runtime = runtime })
-  local handle = openSummary(host)
-  host:step(handle, {})
-  local result = assert(host:result(handle), "a failed lease settles the Summary request")
-  Assert.equal(result.cancelled, true, "the failure cancels the script request")
-  host:close(handle)
+  for _, failing in ipairs({
+    function()
+      return { kind = "failed", error = "boom" }
+    end,
+    function()
+      error("raised boom", 0)
+    end,
+  }) do
+    local lease = careLeaseScript({})
+    local prepared = 0
+    function lease:prepare()
+      prepared = prepared + 1
+      return failing()
+    end
+    local host = PokemonCareScriptHost.new({ runtime = runtimeWith(service, family, lease) })
+    local handle = openSummary(host)
+    host:step(handle, {})
+    host:step(handle, {})
+    local failure = host:presentationFailure()
+    Assert.isTrue(failure ~= nil and failure:find("boom", 1, true) ~= nil, "the failure publishes its cause")
+    Assert.equal(prepared, 1, "a failed preparation is never retried")
+    Assert.isNil(host:result(handle), "a failed preparation never answers the script request")
+    host:cancel(failure)
+    Assert.isNil(host:presentationFailure(), "the released child retires its failure")
+  end
 end
 
 -- F01: a reminder that opened its nested replacement Summary must present the

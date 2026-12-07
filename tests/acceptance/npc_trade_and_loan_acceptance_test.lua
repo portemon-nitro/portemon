@@ -582,13 +582,12 @@ end
 
 ---@class TradeJourney
 ---@field phases string[] distinct trade phases in the order they were drawn
----@field preparationErrors string[] presentation failures reported by the scene
 ---@field capsulePrompts string[] every capsule-answer row the picker offered
 ---@field committed { species: string, score: integer, caught: boolean }? state at the first trade frame
 
 ---@return TradeJourney
 local function newJourney()
-  return { phases = {}, preparationErrors = {}, capsulePrompts = {}, committed = nil }
+  return { phases = {}, capsulePrompts = {}, committed = nil }
 end
 
 -- Reads the live care child and records the trade scene's own progress. The
@@ -607,9 +606,6 @@ local function observeTradeChild(game, journey)
   end
   if snapshot.phase ~= nil and journey.phases[#journey.phases] ~= snapshot.phase then
     journey.phases[#journey.phases + 1] = snapshot.phase
-  end
-  if snapshot.preparationError ~= nil then
-    journey.preparationErrors[#journey.preparationErrors + 1] = tostring(snapshot.preparationError)
   end
   if journey.committed == nil then
     local service = mons(game)
@@ -1357,11 +1353,12 @@ function T.tests.a_declined_capsule_confirmation_leaves_the_trade_undone()
   end
 end
 
--- A presentation failure after the committed exchange keeps exactly one
--- receipt: the record, its Dex entry and its score publish once, the scene
--- reports the failure instead of replaying the exchange, and the child plus
--- its presentation lease are released exactly once.
-function T.tests.a_failed_trade_presentation_keeps_one_receipt_and_releases_the_application()
+-- A presentation failure after the committed exchange fails loudly with its
+-- cause instead of silently skipping the scene: the field publishes the
+-- terminal error, the record, its Dex entry and its score were committed
+-- exactly once before the fade, and the child plus its presentation lease are
+-- released exactly once.
+function T.tests.a_failed_trade_presentation_fails_loudly_after_one_receipt()
   local game = bootField({ map = ONIX_MAP, tile = ONIX_TILE })
   local ok, err = xpcall(function()
     giftParty(game, { STARTER_SPECIES }, OUTGOING_LEVEL)
@@ -1383,44 +1380,25 @@ function T.tests.a_failed_trade_presentation_keeps_one_receipt_and_releases_the_
 
     local journey = newJourney()
     game:pressAction()
-    runSourceScript(
-      game,
-      ONIX_SCRIPT,
-      "the failed presentation",
-      {
-        function(active)
-          confirmTradeSlot(active, 0, "no", journey)
-        end,
-      },
-      function()
-        return scriptEnds(game, ONIX_SCRIPT) > 0 and not game:snapshot().fieldLocked
+    local raised, failure = pcall(runSourceScript, game, ONIX_SCRIPT, "the failed presentation", {
+      function(active)
+        confirmTradeSlot(active, 0, "no", journey)
       end,
-      journey
+    }, function()
+      return false
+    end, journey)
+    Assert.isFalse(raised, "the failed presentation stops the field")
+    Assert.isTrue(
+      tostring(failure):find("acceptance presentation failure", 1, true) ~= nil,
+      "the terminal error names the presentation's own cause"
     )
-
-    Assert.isTrue(#journey.preparationErrors > 0, "the trade scene reports its unusable presentation")
-    Assert.equal(#scriptFaults(game, ONIX_SCRIPT), 0, "a presentation failure does not fault the source script")
-    Assert.equal(mons(game):partyCount(), 1, "the failed presentation keeps one exchanged record")
-    local received = 0
-    for index = 0, mons(game):partyCount() - 1 do
-      if mons(game):partyMon(index).species == "ONIX" then
-        received = received + 1
-      end
-    end
-    Assert.equal(received, 1, "the failed presentation never duplicates the received record")
-    Assert.equal(liveScore(game) - scoreBefore, REGISTER_SCORE, "the failed presentation scores the receipt once")
+    Assert.equal(lease.prepared, 1, "the failed preparation is never retried")
     Assert.equal(lease.released, 1, "the presentation lease is released exactly once")
-    Assert.isFalse(
-      assert(game.runtime.pokemonCareHost, "the field owns its care host"):isActive(),
-      "the failed presentation releases the care child"
-    )
-    Assert.isNil(
-      assert(game.runtime.pokemonCareHost, "the field owns its care host"):snapshot(),
-      "no trade scene survives the released child"
-    )
-    local settled = settledCapture(game, "the failed presentation")
-    Assert.equal(settled.gameStats.score - scoreBefore, REGISTER_SCORE, "the settled save keeps one score")
-    Assert.equal(#allFaults(game), 0, "the failed presentation publishes no unrelated script fault")
+    local careHost = assert(game.runtime.pokemonCareHost, "the field owns its care host")
+    Assert.isFalse(careHost:isActive(), "the failed presentation releases the care child")
+    Assert.equal(mons(game):partyCount(), 1, "the failed presentation keeps one exchanged record")
+    Assert.equal(mons(game):partyMon(0).species, "ONIX", "the exchange committed before the fade")
+    Assert.equal(liveScore(game) - scoreBefore, REGISTER_SCORE, "the receipt scored once")
   end, debug.traceback)
   game:close()
   if not ok then

@@ -374,21 +374,6 @@ local function liveParticleCount(sim)
   return count
 end
 
--- Reports whether one placement kind needs the emitter circle frame:
--- circle, disc, cylinder, and hemisphere kinds build orthonormal vectors
--- across the emitter axis; point, sphere, box, and retained kinds do not.
----@param initPosType integer retail placement kind
----@return boolean needsFrame true while the burst must build the frame once
-local function needsCircleFrame(initPosType)
-  return initPosType == 2
-    or initPosType == 3
-    or initPosType == 5
-    or initPosType == 6
-    or initPosType == 7
-    or initPosType == 8
-    or initPosType == 9
-end
-
 -- Places a particle by the retail placement kind (spl_gen_ptcl), returning
 -- its emitter-relative position and, for cylinder walls, its outward
 -- direction. Draw counts per kind follow the retail stream order.
@@ -1220,20 +1205,21 @@ function M.advance(sim, group)
           runtime.carry = total - due * 4096
           -- One burst shares one circle frame: the axis is fixed for the
           -- burst, so rebuilding per particle repeats identical math and
-          -- allocation. Kinds without a frame keep nil without building
-          -- the temporary argument record.
+          -- allocation. The frame builds lazily on the first pooled node
+          -- so an empty pool allocates nothing; kinds without a frame
+          -- keep nil via circleFrame itself.
           local burstFrame = nil
-          if
-            due > 0 and needsCircleFrame(record.initPosType --[[@as integer]])
-          then
-            burstFrame = circleFrame({
-              circleAxis = record.circleAxis,
-              initPosType = record.initPosType,
-              axis = runtime.axis,
-            })
-          end
+          local burstFrameBuilt = false
           for burstIndex = 0, due - 1 do
             if #sim._freeParticles > 0 then
+              if not burstFrameBuilt then
+                burstFrameBuilt = true
+                burstFrame = circleFrame({
+                  circleAxis = record.circleAxis,
+                  initPosType = record.initPosType,
+                  axis = runtime.axis,
+                })
+              end
               local node = table.remove(sim._freeParticles, 1)
               assert(node ~= nil, "particle pool exhaustion matches its live count")
               if spawnParticle(sim, runtime, node, burstIndex, due, burstFrame) ~= nil then

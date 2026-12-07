@@ -112,10 +112,11 @@ local function modelTransform(balloon)
   local cx, sx = cosIdx(balloon.rotX --[[@as integer]]), sinIdx(balloon.rotX --[[@as integer]])
   local cy, sy = cosIdx(balloon.rotY --[[@as integer]]), sinIdx(balloon.rotY --[[@as integer]])
   local cz, sz = cosIdx(balloon.rotZ --[[@as integer]]), sinIdx(balloon.rotZ --[[@as integer]])
-  -- Rz * Ry * Rx in row-major order.
-  local r11, r12, r13 = cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx
-  local r21, r22, r23 = sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx
-  local r31, r32, r33 = -sy, cy * sx, cy * cx
+  -- The source concatenates Rz * Ry * Rx for row vectors (Z applies first),
+  -- which is Rx * Ry * Rz for this column-vector matrix; rows listed here.
+  local r11, r12, r13 = cy * cz, -cy * sz, sy
+  local r21, r22, r23 = cx * sz + sx * sy * cz, cx * cz - sx * sy * sz, -sx * cy
+  local r31, r32, r33 = sx * sz - cx * sy * cz, sx * cz + cx * sy * sz, cx * cy
   local scale = balloon.scale --[[@as number]] * MODEL_UNITS_PER_TILE
   local linear = {
     r11 * scale,
@@ -150,12 +151,13 @@ local function cameraMatrices(camera)
   local angleY = camera.angleY --[[@as integer]]
   local distance = camera.distance --[[@as number]]
   local cosX = cosIdx(angleX)
+  local target = camera.target --[[@as { x: number, y: number, z: number }]]
   local eye = {
-    sinIdx(angleY) * distance * cosX,
-    -sinIdx(angleX) * distance,
-    cosIdx(angleY) * distance * cosX,
+    target.x + sinIdx(angleY) * distance * cosX,
+    target.y - sinIdx(angleX) * distance,
+    target.z + cosIdx(angleY) * distance * cosX,
   }
-  local view = Matrix4.lookAt(eye, { 0, 0, 0 }, { 0, 1, 0 })
+  local view = Matrix4.lookAt(eye, { target.x, target.y, target.z }, { 0, 1, 0 })
   local halfFov = camera.fov --[[@as integer]] * ANGLE_UNIT
   local aspect = REFERENCE_WIDTH / REFERENCE_HEIGHT
   local near = math.max(camera.near --[[@as number]], MIN_NEAR)

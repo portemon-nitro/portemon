@@ -3138,6 +3138,14 @@ function FieldRuntime:update(dt)
         self:failEasyChatPresentation("word editor preparation failed: " .. tostring(childStatus.preparationError))
       end
     end
+    -- The care child's host records its terminal preparation failure
+    -- instead of raising inside the task poll, where the scheduler would
+    -- turn it into a quiet script fault.
+    local careHost = self.pokemonCareHost
+    local careFailure = careHost ~= nil and careHost:presentationFailure() or nil
+    if careFailure ~= nil then
+      self:_failApplicationPresentation(careFailure, careHost)
+    end
     local FieldTransition = require("libs.hgss.src.transition.FieldTransition")
     local preview = self.transition.preview
     local pausePreviewHold = self.transition.phase == FieldTransition.PHASES.preview
@@ -3795,37 +3803,32 @@ function FieldRuntime:captureGameSave()
   return self:_captureGameSave(false)
 end
 
--- A PC presentation failure freezes the field, so release the foreground
--- script environment that owns its task before publishing the terminal error.
+-- A script-owned application's presentation failure freezes the field, so
+-- release the foreground script environment that owns its task (or the
+-- application host itself when no environment does) before publishing the
+-- terminal error.
 ---@param reason string
-function FieldRuntime:failPcApplicationPresentation(reason)
-  assert(type(reason) == "string" and reason ~= "", "PC presentation failure needs a diagnostic")
+---@param host PcApplicationHost|EasyChatScriptHost|PokemonCareScriptHost|nil
+function FieldRuntime:_failApplicationPresentation(reason, host)
+  assert(type(reason) == "string" and reason ~= "", "application presentation failure needs a diagnostic")
   local scheduler = assert(self.session.scriptScheduler, "field session owns its script scheduler")
   local environmentId = scheduler:foregroundEnvironmentId()
   if environmentId ~= nil then
     scheduler:cancelEnvironment(environmentId, reason)
-  elseif self.pcApplicationHost ~= nil then
-    local host = self.pcApplicationHost
+  elseif host ~= nil then
     host:cancel(reason)
   end
   error(reason, 0)
 end
 
--- A word editor presentation failure freezes the field, so release the
--- foreground script environment that owns its task before publishing the
--- terminal error.
+---@param reason string
+function FieldRuntime:failPcApplicationPresentation(reason)
+  self:_failApplicationPresentation(reason, self.pcApplicationHost)
+end
+
 ---@param reason string
 function FieldRuntime:failEasyChatPresentation(reason)
-  assert(type(reason) == "string" and reason ~= "", "word editor presentation failure needs a diagnostic")
-  local scheduler = assert(self.session.scriptScheduler, "field session owns its script scheduler")
-  local environmentId = scheduler:foregroundEnvironmentId()
-  if environmentId ~= nil then
-    scheduler:cancelEnvironment(environmentId, reason)
-  elseif self.easyChatScriptHost ~= nil then
-    local host = self.easyChatScriptHost
-    host:cancel(reason)
-  end
-  error(reason, 0)
+  self:_failApplicationPresentation(reason, self.easyChatScriptHost)
 end
 
 function FieldRuntime:_captureManualSaveFromMenu()

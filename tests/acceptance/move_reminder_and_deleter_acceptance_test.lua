@@ -908,10 +908,10 @@ function T.tests.the_reminder_cancel_teaches_nothing_and_keeps_the_scale()
   end)
 end
 
--- A care presentation that cannot be prepared never reports a learned move: the
--- application closes, the mon keeps its moves and the Heart Scale stays spent on
--- nothing.
-function T.tests.the_reminder_fails_closed_without_its_source_presentation()
+-- A care presentation that cannot be prepared fails loudly with its cause and
+-- never reports a learned move: the mon keeps its moves, the Heart Scale stays
+-- in the bag, and every lease the application took is released.
+function T.tests.the_reminder_fails_loudly_without_its_source_presentation()
   withHouse(REMINDER_TILE, function(game)
     game:setWorldState({ flag = FieldScriptSymbols.flagsByName.FLAG_MET_MOVE_MANIAC })
     Assert.isTrue(mons(game):giveMon({ species = "PIDGEY", level = 22 }), "the failure scenario needs one party mon")
@@ -924,19 +924,19 @@ function T.tests.the_reminder_fails_closed_without_its_source_presentation()
     local movesBefore = copy(service:partyMon(0).moves)
     local presentation = bindFailingCarePresentation(game)
     talk(game, REMINDER_SCRIPT, "the unprepared lesson")
-    local printed = runScript(game, REMINDER_SCRIPT, {
+    local finished, failure = pcall(runScript, game, REMINDER_SCRIPT, {
       { kind = "pick", slot = 0 },
       { kind = "care", mode = "teach" },
     }, "the unprepared lesson has finished")
-    Assert.isFalse(
-      printedLine(printed, MSG_REMINDER_HANDED_SCALE),
-      "an application without its source presentation reports no learned move"
+    Assert.isFalse(finished, "the unprepared lesson stops the field")
+    Assert.isTrue(
+      tostring(failure):find("no source relearner art", 1, true) ~= nil,
+      "the terminal error names the presentation's own cause"
     )
     Assert.deepEqual(service:partyMon(0).moves, movesBefore, "the unprepared lesson teaches nothing")
     Assert.equal(bag(game):quantity("HEART_SCALE"), 1, "the unprepared lesson spends no Heart Scale")
     Assert.isTrue(presentation.leases >= 1, "the application asked for its source presentation")
     Assert.equal(presentation.released, presentation.leases, "the failed application releases every lease it took")
-    Assert.equal(game:snapshot().fieldLocked, false, "the failed application releases the field")
   end)
 end
 

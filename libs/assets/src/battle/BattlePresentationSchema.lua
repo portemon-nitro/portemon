@@ -4307,7 +4307,11 @@ local function checkBallParticleSet(set, itemKey, kind, context, field)
     if byId[texture.id] ~= nil then
       fail(CODE_MANIFEST, textureField .. ".id repeats a texture of its set", context)
     end
-    checkInt(texture.format, 0, 7, context, CODE_MANIFEST, textureField .. ".format")
+    -- Legacy v24 raw NSBTX format: accepted when present, ignored by the
+    -- final-alpha-aware classifier, never required on new payloads.
+    if texture.format ~= nil then
+      checkInt(texture.format, 0, 7, context, CODE_MANIFEST, textureField .. ".format")
+    end
     checkInt(texture.width, 1, 1024, context, CODE_MANIFEST, textureField .. ".width")
     checkInt(texture.height, 1, 1024, context, CODE_MANIFEST, textureField .. ".height")
     local expected = "assets/generated/battle/battle-ball-particles-"
@@ -4476,7 +4480,11 @@ local function checkEvolutionParticles(particles, context, field)
     if byId[texture.id] ~= nil then
       fail(CODE_MANIFEST, at .. ".id repeats a texture", context)
     end
-    checkInt(texture.format, 0, 7, context, CODE_MANIFEST, at .. ".format")
+    -- Legacy v24 raw NSBTX format: accepted when present, ignored by the
+    -- final-alpha-aware classifier, never required on new payloads.
+    if texture.format ~= nil then
+      checkInt(texture.format, 0, 7, context, CODE_MANIFEST, at .. ".format")
+    end
     checkInt(texture.width, 1, 1024, context, CODE_MANIFEST, at .. ".width")
     checkInt(texture.height, 1, 1024, context, CODE_MANIFEST, at .. ".height")
     if texture.image ~= ("assets/generated/battle/evolution-particles-" .. texture.id .. ".g4im") then

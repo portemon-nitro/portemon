@@ -29,6 +29,7 @@ local POOLED_SAMPLER = { wrapX = "clamp", wrapY = "clamp", minFilter = "nearest"
 ---@field private _fontDef table<string, unknown> borrowed field font definition
 ---@field private _frameIndex integer? the player's selected window frame
 ---@field private _measureDisplay (fun(): table<string, unknown>)? live display facts for dual-screen scenes
+---@field private _derivedAssets table<string, unknown>? semantic derived-asset host demanding portrait pages
 ---@field private _lease table<string, unknown>? the one active per-open lease
 ---@field private _released boolean
 local PokemonCarePresentationResources = {}
@@ -43,6 +44,7 @@ PokemonCarePresentationResources.__index = PokemonCarePresentationResources
 ---@field fontDef table<string, unknown>
 ---@field frameIndex integer?
 ---@field measureDisplay (fun(): table<string, unknown>)?
+---@field derivedAssets table<string, unknown>? semantic derived-asset host demanding portrait pages
 
 ---@param opts PokemonCarePresentationResources.Options
 ---@return PokemonCarePresentationResources
@@ -67,9 +69,42 @@ function PokemonCarePresentationResources.new(opts)
     _fontDef = opts.fontDef,
     _frameIndex = opts.frameIndex,
     _measureDisplay = opts.measureDisplay,
+    _derivedAssets = opts.derivedAssets,
     _lease = nil,
     _released = false,
   }, PokemonCarePresentationResources)
+end
+
+-- Demands portrait pages through the semantic provisioner before any image
+-- request reads them: a cold page (an incoming trade species the party
+-- prefetch never warmed) waits instead of failing on its missing file.
+-- Without a compilation seam (headless tests) pages read as staged.
+---@param pageIds integer[]
+---@return boolean ready true once every page receipt is ready
+---@return string? failure terminal demand cause, nil while pending/ready
+function PokemonCarePresentationResources:_demandPortraitPages(pageIds)
+  local derived = self._derivedAssets
+  local request = type(derived) == "table" and derived.requestMonPortraitPage or nil
+  if type(request) ~= "function" then
+    return true, nil
+  end
+  local allReady = true
+  for _, pageId in ipairs(pageIds) do
+    local ok, ready, failure = pcall(request, pageId, "required")
+    if not ok then
+      return false, "care portrait demand failed for page " .. tostring(pageId) .. ": " .. tostring(ready)
+    end
+    if failure ~= nil then
+      return false, "care portrait demand failed for page " .. tostring(pageId) .. ": " .. tostring(failure)
+    end
+    if ready ~= true then
+      allReady = false
+    end
+  end
+  if not allReady then
+    return false, nil
+  end
+  return true, nil
 end
 
 ---@param lease table<string, unknown>
@@ -94,6 +129,9 @@ function PokemonCarePresentationResources:_releaseLeaseInterests(lease)
   lease._reminderManifest = nil
   lease._picture = nil
   lease._assets = nil
+  lease._portraitPageIds = nil
+  lease._portraitPagePaths = nil
+  lease._tokensEnrolled = nil
 end
 
 -- The mon portraits a trade scene draws, per detached subject: the generated
@@ -105,6 +143,7 @@ end
 ---@param request table<string, unknown> trade request
 ---@return table<string, table<string, unknown>> pictures
 ---@return string[] pagePaths
+---@return integer[] pageIds portrait pages behind both subjects in subject order
 function PokemonCarePresentationResources:_tradePictures(manifest, request)
   local portraits = self._cacheFs:loadLua(MonCache.portraitManifestPath())
   assert(type(portraits) == "table" and type(portraits.entries) == "table", "the mon portrait family is published")
@@ -131,7 +170,14 @@ function PokemonCarePresentationResources:_tradePictures(manifest, request)
     }
     pages[#pages + 1] = page
   end
-  return pictures, pages
+  local pageIds = {}
+  for _, subjectKey in ipairs({ "outgoing", "incoming" }) do
+    local subject = assert(request[subjectKey], "the trade request carries both subjects")
+    local selector = MonCache.portraitSelector(subject.speciesKey, subject.form, subject.gender, subject.shiny)
+    local entry = assert(entries[selector], "the mon portrait family carries the trade picture " .. tostring(selector))
+    pageIds[#pageIds + 1] = assert(entry.pageId, "a portrait entry names its page")
+  end
+  return pictures, pages, pageIds
 end
 
 -- The reminder's main-screen picture: the generated portrait page carrying the
@@ -140,6 +186,7 @@ end
 ---@param request table<string, unknown>
 ---@return { page: string, frame: { x: integer, y: integer, width: integer, height: integer } }
 ---@return string page path
+---@return integer pageId portrait page behind the subject
 function PokemonCarePresentationResources:_reminderPicture(request)
   local subject = assert(request.subject, "the reminder request carries its subject") --[[@as table]]
   local portraits = self._cacheFs:loadLua(MonCache.portraitManifestPath())
@@ -148,12 +195,14 @@ function PokemonCarePresentationResources:_reminderPicture(request)
   local selector = MonCache.portraitSelector(subject.speciesKey, subject.form, subject.gender, subject.shiny)
   local entry = assert(entries[selector], "the mon portrait family carries the reminder picture " .. tostring(selector))
   local frame = assert(assert(entry.frames)[1], "a portrait entry carries its first frame") --[[@as table]]
-  local page = MonCache.portraitPagePath(assert(entry.pageId, "a portrait entry names its page") --[[@as integer]])
+  local pageId = assert(entry.pageId, "a portrait entry names its page") --[[@as integer]]
+  local page = MonCache.portraitPagePath(pageId)
   return {
     page = page,
     frame = { x = frame.x, y = frame.y, width = frame.width, height = frame.height },
   },
-    page
+    page,
+    pageId
 end
 
 -- The scripted Summary kinds commit the summary family beside the reminder's
@@ -161,25 +210,35 @@ end
 -- family the field already publishes, never from a second definition.
 ---@param lease table<string, unknown>
 ---@param request table<string, unknown>
----@return boolean, string?
+---@return boolean prepared true once image requests are enrolled
+---@return string? failure terminal cause, nil while pending/enrolled
+---@return boolean? pending true while portrait pages still compile
 function PokemonCarePresentationResources:_prepareScriptedManifests(lease, request)
   if lease._assets ~= nil then
-    return true, nil
+    return true, nil, nil
   end
   local ok, manifest = pcall(SummaryCache.loadManifest, self._cacheFs)
   if not ok or type(manifest) ~= "table" then
-    return false, "the summary family is unavailable: " .. tostring(manifest)
+    return false, "the summary family is unavailable: " .. tostring(manifest), nil
   end
   local assets = { manifest = manifest }
   local paths = {}
   if request.kind == PokemonCareInterface.KINDS.move_relearner then
     local reminderOk, reminder = pcall(PokemonCareCache.loadReminderManifest, self._cacheFs)
     if not reminderOk or type(reminder) ~= "table" then
-      return false, "the reminder presentation manifest is unavailable: " .. tostring(reminder)
+      return false, "the reminder presentation manifest is unavailable: " .. tostring(reminder), nil
+    end
+    local picture, page, pageId = self:_reminderPicture(request)
+    local ready, demandFailure = self:_demandPortraitPages({ pageId })
+    if demandFailure ~= nil then
+      return false, demandFailure, nil
+    end
+    if not ready then
+      lease._picture = picture
+      return false, nil, true
     end
     assets.reminder = reminder
     lease._reminderManifest = reminder
-    local picture, page = self:_reminderPicture(request)
     lease._picture = picture
     paths[#paths + 1] = page
     for _, path in ipairs(PokemonCareCache.referencedReminderPaths(reminder)) do
@@ -191,12 +250,12 @@ function PokemonCarePresentationResources:_prepareScriptedManifests(lease, reque
   for _, path in ipairs(paths) do
     local requested, token = pcall(pool.request, pool, path, POOLED_SAMPLER, "demand")
     if not requested then
-      return false, "care image request failed: " .. tostring(token)
+      return false, "care image request failed: " .. tostring(token), nil
     end
     lease._tokens[path] = token
     lease._pendingTokens[#lease._pendingTokens + 1] = token
   end
-  return true, nil
+  return true, nil, nil
 end
 
 ---@param lease table<string, unknown>
@@ -210,38 +269,62 @@ function PokemonCarePresentationResources:_prepareLease(lease, request)
   local scripted = request.kind == PokemonCareInterface.KINDS.move_relearner
     or request.kind == PokemonCareInterface.KINDS.summary_application
   if scripted then
-    local prepared, failure = self:_prepareScriptedManifests(lease, request)
+    local prepared, failure, pending = self:_prepareScriptedManifests(lease, request)
+    if pending then
+      return { kind = "pending" }
+    end
     if not prepared then
       self:_releaseLeaseInterests(lease)
       return { kind = "failed", error = failure }
     end
-  elseif lease._manifest == nil then
-    local loader = trade and PokemonCareCache.loadTradeManifest or PokemonCareCache.loadHatchManifest
-    local ok, manifest = pcall(loader, self._cacheFs)
-    if not ok or type(manifest) ~= "table" then
-      self:_releaseLeaseInterests(lease)
-      return { kind = "failed", error = "the care presentation manifest is unavailable: " .. tostring(manifest) }
+  elseif lease._tokensEnrolled ~= true then
+    if lease._manifest == nil then
+      local loader = trade and PokemonCareCache.loadTradeManifest or PokemonCareCache.loadHatchManifest
+      local ok, manifest = pcall(loader, self._cacheFs)
+      if not ok or type(manifest) ~= "table" then
+        self:_releaseLeaseInterests(lease)
+        return { kind = "failed", error = "the care presentation manifest is unavailable: " .. tostring(manifest) }
+      end
+      lease._manifest = manifest
+      if trade then
+        local pictures, pages, pageIds = self:_tradePictures(manifest, request)
+        lease._pictures = pictures
+        lease._portraitPagePaths = pages
+        lease._portraitPageIds = pageIds
+      end
     end
-    lease._manifest = manifest
+    if trade then
+      local ready, demandFailure =
+        self:_demandPortraitPages(assert(lease._portraitPageIds, "trade leases carry portrait pages"))
+      if demandFailure ~= nil then
+        self:_releaseLeaseInterests(lease)
+        return { kind = "failed", error = demandFailure }
+      end
+      if not ready then
+        return { kind = "pending" }
+      end
+    end
+    local manifest = assert(lease._manifest, "prepared leases resolve their manifest before enrollment")
     local paths = trade and PokemonCareCache.referencedTradePaths(manifest)
       or PokemonCareCache.referencedHatchPaths(manifest)
     if trade then
-      local pictures, pages = self:_tradePictures(manifest, request)
-      lease._pictures = pictures
-      for _, page in ipairs(pages) do
+      for _, page in ipairs(assert(lease._portraitPagePaths, "trade leases resolve portrait pages before enrollment")) do
         paths[#paths + 1] = page
       end
     end
     local pool = self._imagePool
     for _, path in ipairs(paths) do
-      local requested, token = pcall(pool.request, pool, path, POOLED_SAMPLER, "demand")
-      if not requested then
-        self:_releaseLeaseInterests(lease)
-        return { kind = "failed", error = "care image request failed: " .. tostring(token) }
+      if lease._tokens[path] == nil then
+        local requested, token = pcall(pool.request, pool, path, POOLED_SAMPLER, "demand")
+        if not requested then
+          self:_releaseLeaseInterests(lease)
+          return { kind = "failed", error = "care image request failed: " .. tostring(token) }
+        end
+        lease._tokens[path] = token
+        lease._pendingTokens[#lease._pendingTokens + 1] = token
       end
-      lease._tokens[path] = token
-      lease._pendingTokens[#lease._pendingTokens + 1] = token
     end
+    lease._tokensEnrolled = true
   end
   local pool = self._imagePool
   local images = {}
@@ -268,8 +351,9 @@ function PokemonCarePresentationResources:_prepareLease(lease, request)
         end
       end
     end
-    local acquired = lease._acquired[path]
-    images[path] = (type(acquired) == "table" and acquired.image) or acquired
+    -- The renderers draw the borrows themselves: an indexed pool image only
+    -- shows its colours through its own palette.
+    images[path] = lease._acquired[path]
   end
   if scripted then
     local assets = assert(lease._assets, "scripted leases commit their family bundle")
@@ -341,6 +425,9 @@ function PokemonCarePresentationResources:acquire(request)
     _reminderManifest = nil,
     _assets = nil,
     _pictures = nil,
+    _portraitPageIds = nil,
+    _portraitPagePaths = nil,
+    _tokensEnrolled = nil,
     _tokens = {},
     _pendingTokens = {},
     _acquired = {},

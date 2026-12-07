@@ -5527,7 +5527,7 @@ end
 -- the battle compositor instead of a parallel path.
 ---@param graphics table<string, unknown> injected host graphics
 ---@param assets table<string, unknown> battle asset holder owning the exact particle rasterizer
----@param systems table<integer, { simulation: SplParticleSimulation, textures: table<integer, table<string, unknown>>, textureAlphaUsage: table<integer, table<string, unknown>>?, textureFormats: table<integer, integer>? }>|nil live systems in creation order
+---@param systems table<integer, { simulation: SplParticleSimulation, textures: table<integer, table<string, unknown>>, textureAlphaUsage: table<integer, table<string, unknown>>? }>|nil live systems in creation order
 local function drawParticleSystems(graphics, assets, systems)
   if systems == nil then
     return

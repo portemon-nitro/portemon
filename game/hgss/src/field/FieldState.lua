@@ -2953,24 +2953,6 @@ function FieldState:draw()
       lg.pop()
     end
   end
-  -- The hatch application is the field's own screen takeover: the source
-  -- leaves the overworld for it, so its generated scene paints over the
-  -- cleared screen and under nothing else. A pending bundle paints nothing;
-  -- the scene's gameplay path never waits for the renderer.
-  -- The script Summary child and the reminder both ride this takeover: a care
-  -- scene draws through its own renderer, a Summary child through the field's
-  -- summary presentation, and a pending bundle draws nothing.
-  local careHost = self.runtime.pokemonCareHost
-  if careHost ~= nil and careHost:isActive() then
-    local careStatus = careHost:snapshot()
-    if careStatus ~= nil then
-      if careStatus.presentationReady then
-        resources:drawPokemonCare(careStatus)
-      elseif careStatus.presentation ~= nil then
-        resources:drawCareSummary(careStatus)
-      end
-    end
-  end
   -- The League ending is the field's own screen takeover like the hatch
   -- application: its prepared registration, save-status, credit roll and
   -- The End surfaces paint over the cleared screen. A pending bundle draws
@@ -3176,6 +3158,25 @@ function FieldState:draw()
   local partySelection = self.runtime.partySelection
   if partySelection ~= nil and partySelection:isActive() then
     resources:drawScriptParty(partySelection)
+  end
+  -- The care application is the same faded-field takeover: the trade task
+  -- runs its sequence under the opaque fade-out, so the generated scene
+  -- paints after the screen fade like the party picker. The fadeless hatch
+  -- is unaffected (a clear fade draws nothing). A pending bundle paints
+  -- nothing; the scene's gameplay path never waits for the renderer.
+  -- The script Summary child and the reminder both ride this takeover: a care
+  -- scene draws through its own renderer, a Summary child through the field's
+  -- summary presentation, and a pending bundle draws nothing.
+  local careHost = self.runtime.pokemonCareHost
+  if careHost ~= nil and careHost:isActive() then
+    local careStatus = careHost:snapshot()
+    if careStatus ~= nil then
+      if careStatus.presentationReady then
+        resources:drawPokemonCare(careStatus)
+      elseif careStatus.presentation ~= nil then
+        resources:drawCareSummary(careStatus)
+      end
+    end
   end
   -- The script-owned companion child draws through the shared companion
   -- pipeline above the field's own covers: an accepted incoming call or a

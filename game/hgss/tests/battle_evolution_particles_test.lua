@@ -11,7 +11,7 @@ local function particleSet()
   assert(result ~= nil, tostring(err))
   local textures = {}
   for _, texture in ipairs(result.particles.textures) do
-    textures[#textures + 1] = { id = texture.id, drawable = { id = texture.id }, format = texture.format }
+    textures[#textures + 1] = { id = texture.id, drawable = { id = texture.id } }
   end
   return {
     emitters = result.particles.emitters,
@@ -68,11 +68,6 @@ function T.staged_coverage_rides_the_draw_system_for_the_shared_classifier()
     systems[1].textureAlphaUsage[0],
     set.textures[1].alphaUsage,
     "the staged decoder flags ride the draw system into the shared collector"
-  )
-  Assert.equal(
-    systems[1].textureFormats[0],
-    set.textures[1].format,
-    "the staged texture format rides the draw system into the shared collector"
   )
 end
 

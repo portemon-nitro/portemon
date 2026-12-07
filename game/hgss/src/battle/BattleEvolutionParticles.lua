@@ -12,7 +12,6 @@ local SplParticleSimulation = require("libs.hgss.src.presentation.SplParticleSim
 ---@field _simulation SplParticleSimulation one source EvolutionScene particle system
 ---@field _textures table<integer, table<string, unknown>> staged texture images by source id
 ---@field _textureAlphaUsage table<integer, table<string, unknown>>? compiled transparency classification by source id, nil while a texture stages without one
----@field _textureFormats table<integer, integer>? raw NSBTX texture formats by source id, nil while a texture stages without one
 ---@field _emitters table<integer, boolean> emitter resources already created
 ---@field _records table<integer, table<string, unknown>> compiled emitter records
 ---@field _position { x: number, y: number, z: number } retail scene emitter position
@@ -33,7 +32,6 @@ function BattleEvolutionParticles.new(opts)
   local position = assert(opts.emitterPosition, "evolution SPL needs its retail emitter placement")
   local textures = {}
   local textureAlphaUsage = {}
-  local textureFormats = {}
   local alphaComplete = true
   for _, entry in ipairs(assert(set.textures, "evolution SPL carries staged textures")) do
     local texture = entry --[[@as table<string, unknown>]]
@@ -44,19 +42,15 @@ function BattleEvolutionParticles.new(opts)
     -- The compiled set carries the decoder's exact coverage flags so the
     -- shared collector classifies transparent texels instead of hardening
     -- them into the cutout/opaque path; legacy sets without any usage
-    -- fall back to the picture blanket downstream. The raw NSBTX format
-    -- rides alongside so A3I5/A5I3 textures stay on the hardware
-    -- translucent list even at alpha 31.
-    if type(texture.alphaUsage) == "table" and type(texture.format) == "number" then
+    -- fall back to the picture blanket downstream.
+    if type(texture.alphaUsage) == "table" then
       textureAlphaUsage[id] = texture.alphaUsage
-      textureFormats[id] = texture.format
     else
       alphaComplete = false
     end
   end
   if not alphaComplete then
     textureAlphaUsage = nil
-    textureFormats = nil
   end
   local randomState = assert(opts.splRandomState, "evolution particles borrow their boot stream record")
   local simulation = SplParticleSimulation.new(randomState, 0, set.emitters)
@@ -67,7 +61,6 @@ function BattleEvolutionParticles.new(opts)
     _simulation = simulation,
     _textures = textures,
     _textureAlphaUsage = textureAlphaUsage,
-    _textureFormats = textureFormats,
     _emitters = {},
     _records = set.emitters,
     _splRandomState = opts.splRandomState,
@@ -103,7 +96,7 @@ function BattleEvolutionParticles:isActive()
   return #self._simulation.emitters > 0
 end
 
----@return { simulation: SplParticleSimulation, textures: table<integer, table<string, unknown>>, textureAlphaUsage: table<integer, table<string, unknown>>?, textureFormats: table<integer, integer>? }[] live draw systems
+---@return { simulation: SplParticleSimulation, textures: table<integer, table<string, unknown>>, textureAlphaUsage: table<integer, table<string, unknown>>? }[] live draw systems
 function BattleEvolutionParticles:systems()
   if not self:isActive() then
     return {}
@@ -113,7 +106,6 @@ function BattleEvolutionParticles:systems()
       simulation = self._simulation,
       textures = self._textures,
       textureAlphaUsage = self._textureAlphaUsage,
-      textureFormats = self._textureFormats,
     },
   }
 end

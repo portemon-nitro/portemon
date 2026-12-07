@@ -35,8 +35,8 @@ local function recordingCollaborators()
     windowBackgroundColor = function()
       return { 0, 0, 0 }
     end,
-    drawTextWithPalette = function(_, value, x, y)
-      recorded.texts[#recorded.texts + 1] = { text = value, x = x, y = y }
+    drawTextWithPalette = function(_, value, x, y, palette)
+      recorded.texts[#recorded.texts + 1] = { text = value, x = x, y = y, palette = palette }
     end,
     drawFocusIndicator = function(_, field, x, y)
       recorded.focus[#recorded.focus + 1] = { field = field, x = x, y = y }
@@ -59,17 +59,99 @@ local function readyVersion()
   return nil
 end
 
+-- The care presentation's pooled sampler (nearest, clamp).
+local POOLED_SAMPLER = { wrapX = "clamp", wrapY = "clamp", minFilter = "nearest", magFilter = "nearest" }
+
+-- The session image owner the care scenes borrow from: a real preparation
+-- queue and decoded budget over a resident view of the given published
+-- assets, owned by the graphics scope. Production realizes every care image
+-- through this shared pool, so the scenes draw the same borrows (indexed
+-- where the device samples palettes) a player sees.
 ---@param scope table graphics ownership scope
 ---@param cacheFs table version cache reader
----@param path string staged image path
----@return table love image
-local function realizedImage(scope, cacheFs, path)
-  local bytes = assert(cacheFs:read(path), "cache carries " .. path)
-  local data = assert(ImageDerivative.imageDataFromBytes(bytes, path), "image data wraps " .. path)
-  local image = scope:own(love.graphics.newImage(data))
-  -- The care presentation's pooled sampler (nearest, clamp).
-  image:setFilter("nearest", "nearest")
-  return image
+---@param paths string[] published asset paths the resident view serves
+---@return table owner { pool, lease(path) }
+local function careImageOwner(scope, cacheFs, paths)
+  local AssetPreparationQueue = require("libs.hgss.src.presentation.AssetPreparationQueue")
+  local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
+  local ResidentAssetCache = require("libs.hgss.src.field.ResidentAssetCache")
+  local ResidentCache = require("libs.storage.src.ResidentCache")
+  local store = ResidentCache.new(cacheFs.versionId, "base:care-graphics")
+  local entries = {}
+  local seen = {}
+  for _, path in ipairs(paths) do
+    if not seen[path] then
+      seen[path] = true
+      local bytes = assert(cacheFs:read(path), "the published care asset is readable: " .. path)
+      local packed = ResidentCache.pack(assert(love.data.newByteData(bytes)), path)
+      entries[#entries + 1] = {
+        path = path,
+        body = packed.body,
+        size = packed.size,
+        method = packed.method,
+        unsignedCrc32 = packed.unsignedCrc32,
+        compressedSha256 = packed.compressedSha256,
+        sourceId = "base:care-graphics",
+        contentId = cacheFs.versionId .. " " .. path,
+      }
+    end
+  end
+  store:commit(store:prepare(entries))
+  local decoded = ResidentAssetCache.new({
+    idleByteLimit = 64 * 1024 * 1024,
+    release = function(value)
+      if type(value) == "table" and type(value.release) == "function" then
+        value:release()
+      end
+    end,
+  })
+  local residentCache = CacheFs.fromStore(store)
+  local queue = AssetPreparationQueue.new(residentCache, { decoded = decoded })
+  local pool = ImageAssetPool.new(residentCache, { graphics = love.graphics, queue = queue, decoded = decoded })
+  local leases = {}
+  -- The graphics scope releases every owned resource, so the session-shaped
+  -- owners hand it one release path that returns the borrows, then retires
+  -- the pool before its queue.
+  local owner = scope:own({
+    pool = pool,
+    release = function()
+      for _, lease in ipairs(leases) do
+        pool:release(lease)
+      end
+      pool:dispose()
+      queue:release()
+    end,
+  })
+  -- Borrows one published image through the pool's demand path.
+  function owner.lease(path)
+    local token = pool:request(path, POOLED_SAMPLER, "demand")
+    for _ = 1, 500 do
+      local status, failure = pool:poll(token)
+      if status == "ready" then
+        local lease = pool:acquire(token)
+        leases[#leases + 1] = lease
+        return lease
+      end
+      Assert.isTrue(status ~= "failed", "the care image prepares: " .. tostring(failure))
+      love.timer.sleep(0.005)
+    end
+    error("the care image never prepared: " .. path, 0)
+  end
+  return owner
+end
+
+-- Borrows every listed image from one care image owner, keyed by path.
+---@param scope table graphics ownership scope
+---@param cacheFs table version cache reader
+---@param paths string[] staged image paths
+---@return table<string, table> leases by staged path
+local function pooledImages(scope, cacheFs, paths)
+  local owner = careImageOwner(scope, cacheFs, paths)
+  local images = {}
+  for _, path in ipairs(paths) do
+    images[path] = images[path] or owner.lease(path)
+  end
+  return images
 end
 
 ---@param scope table graphics ownership scope
@@ -77,17 +159,43 @@ end
 ---@param manifest table hatch manifest
 ---@return table<string, table> images by staged path
 local function realizeFamily(scope, cacheFs, manifest)
-  local images = {}
-  for _, path in ipairs(PokemonCareCache.referencedHatchPaths(manifest)) do
-    images[path] = realizedImage(scope, cacheFs, path)
-  end
-  return images
+  return pooledImages(scope, cacheFs, PokemonCareCache.referencedHatchPaths(manifest))
 end
 
 ---@param images table resolved images
 ---@return table narrow resolution for identifying one drawn frame
 local function frameImage(images, frame)
   return images[assert(frame.image)]
+end
+
+-- Every opaque source texel of one staged image, placed at (x0, y0), reads
+-- its own decoded colour on the drawn frame: an indexed borrow drawn without
+-- its palette shows its slot numbers instead.
+---@param drawn love.ImageData the drawn frame
+---@param cacheFs table version cache reader
+---@param path string staged image path
+---@param x0 integer screen column of the image's left edge
+---@param y0 integer screen row of the image's top edge
+---@param what string
+local function assertDrawsSourceColors(drawn, cacheFs, path, x0, y0, what)
+  local bytes = assert(cacheFs:read(path), "cache carries " .. path)
+  local source = assert(ImageDerivative.imageDataFromBytes(bytes, path), "image data wraps " .. path)
+  local checked, mismatched = 0, 0
+  for y = 0, source:getHeight() - 1 do
+    for x = 0, source:getWidth() - 1 do
+      local sx, sy = x0 + x, y0 + y
+      local er, eg, eb, ea = source:getPixel(x, y)
+      if ea == 1 and sx >= 0 and sy >= 0 and sx < drawn:getWidth() and sy < drawn:getHeight() then
+        local r, g, b = drawn:getPixel(sx, sy)
+        checked = checked + 1
+        if math.abs(r - er) > 0.01 or math.abs(g - eg) > 0.01 or math.abs(b - eb) > 0.01 then
+          mismatched = mismatched + 1
+        end
+      end
+    end
+  end
+  Assert.isTrue(checked > 0, what .. ": the image covers the frame")
+  Assert.equal(mismatched, 0, what)
 end
 
 ---@param manifest table hatch manifest
@@ -200,8 +308,8 @@ function T.the_egg_scene_draws_the_generated_source_art(scope)
   local image = drawScene(scope, scene.renderer, snapshot(manifest, "egg", { eggFrame = 1 }))
   Assert.isTrue(litPixels(image) > 1000, "the hatch scene draws the staged background and egg")
   local background = frameImage(scene.images, manifest.background)
-  Assert.equal(background:getWidth(), manifest.background.width, "the realized background keeps its source width")
-  Assert.equal(background:getHeight(), manifest.background.height, "the realized background keeps its source height")
+  Assert.equal(background.width, manifest.background.width, "the realized background keeps its source width")
+  Assert.equal(background.height, manifest.background.height, "the realized background keeps its source height")
   Assert.equal(#scene.recorded.windows, 1, "the scene draws its message window")
   Assert.equal(
     scene.recorded.windows[1].box.width,
@@ -290,60 +398,6 @@ function T.the_nickname_question_draws_its_answers(scope)
   Assert.equal(#scene.recorded.focus, 1, "the selected answer carries the field focus indicator")
 end
 
--- The session image owner the trade balloon model borrows: a real preparation
--- queue and decoded budget over a resident view of the model's own published
--- assets, owned by the graphics scope. The preparation queue only serves the
--- selected resident view, while this suite's other surfaces read the cache
--- directly.
----@param scope table graphics ownership scope
----@param cacheFs table version cache reader
----@param model table balloon model descriptor
----@return table image owner
-local function tradeImageOwner(scope, cacheFs, model)
-  local AssetPreparationQueue = require("libs.hgss.src.presentation.AssetPreparationQueue")
-  local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
-  local ModelAsset = require("libs.assets.src.model.ModelAsset")
-  local ResidentAssetCache = require("libs.hgss.src.field.ResidentAssetCache")
-  local ResidentCache = require("libs.storage.src.ResidentCache")
-  local store = ResidentCache.new(cacheFs.versionId, "base:trade-graphics")
-  local entries = {}
-  for _, path in ipairs(ModelAsset.referencedPaths(model)) do
-    local bytes = assert(cacheFs:read(path), "the published trade asset is readable: " .. path)
-    local packed = ResidentCache.pack(assert(love.data.newByteData(bytes)), path)
-    entries[#entries + 1] = {
-      path = path,
-      body = packed.body,
-      size = packed.size,
-      method = packed.method,
-      unsignedCrc32 = packed.unsignedCrc32,
-      compressedSha256 = packed.compressedSha256,
-      sourceId = "base:trade-graphics",
-      contentId = cacheFs.versionId .. " " .. path,
-    }
-  end
-  store:commit(store:prepare(entries))
-  local decoded = ResidentAssetCache.new({
-    idleByteLimit = 32 * 1024 * 1024,
-    release = function(value)
-      if type(value) == "table" and type(value.release) == "function" then
-        value:release()
-      end
-    end,
-  })
-  local residentCache = CacheFs.fromStore(store)
-  local queue = AssetPreparationQueue.new(residentCache, { decoded = decoded })
-  local owner = ImageAssetPool.new(residentCache, { graphics = love.graphics, queue = queue, decoded = decoded })
-  -- The graphics scope releases every owned resource, so the session-shaped
-  -- owners hand it one release path that retires the pool before its queue.
-  return scope:own({
-    pool = owner,
-    release = function(self)
-      self.pool:dispose()
-      queue:release()
-    end,
-  })
-end
-
 -- One prepared trade sequence: the real trade manifest, every staged surface it
 -- references, and the production renderer over recording window/text
 -- collaborators.
@@ -355,10 +409,8 @@ local function openTradeScene(scope)
   assert(versionId ~= nil)
   local cacheFs = GeneratedCacheFixture.reader(versionId)
   local manifest = PokemonCareCache.loadTradeManifest(cacheFs)
-  local images = {}
-  for _, path in ipairs(PokemonCareCache.referencedTradePaths(manifest)) do
-    images[path] = realizedImage(scope, cacheFs, path)
-  end
+  local ModelAsset = require("libs.assets.src.model.ModelAsset")
+  local imagePaths = PokemonCareCache.referencedTradePaths(manifest)
   local portraits = assert(cacheFs:loadLua(MonCache.portraitManifestPath()), "the portraits are published")
   local pictures = {}
   for _, subjectKey in ipairs({ "outgoing", "incoming" }) do
@@ -370,14 +422,26 @@ local function openTradeScene(scope)
       frames[index] = { x = frame.x, y = frame.y, width = frame.width, height = frame.height }
     end
     local page = MonCache.portraitPagePath(assert(entry.pageId))
-    if images[page] == nil then
-      images[page] = realizedImage(scope, cacheFs, page)
-    end
+    imagePaths[#imagePaths + 1] = page
     pictures[subjectKey] = {
       page = page,
       frames = frames,
       height = assert(manifest.pictures.heights[selector], "the trade manifest carries the picture height"),
     }
+  end
+  -- The balloon model's textures and every 2D image realize through one real
+  -- session image owner, exactly like the field's care presentation.
+  local ownedPaths = {}
+  for _, path in ipairs(imagePaths) do
+    ownedPaths[#ownedPaths + 1] = path
+  end
+  for _, path in ipairs(ModelAsset.referencedPaths(assert(manifest.balloon).model)) do
+    ownedPaths[#ownedPaths + 1] = path
+  end
+  local owner = careImageOwner(scope, cacheFs, ownedPaths)
+  local images = {}
+  for _, path in ipairs(imagePaths) do
+    images[path] = images[path] or owner.lease(path)
   end
   local window, text, recorded = recordingCollaborators()
   local scene = {}
@@ -399,7 +463,7 @@ local function openTradeScene(scope)
     cacheFs = cacheFs,
     -- The balloon model's textures realize through a real session image owner:
     -- the preparation queue and decoded budget are the simulated session's.
-    imageAssets = tradeImageOwner(scope, cacheFs, assert(manifest.balloon).model).pool,
+    imageAssets = owner.pool,
     manifest = manifest,
     images = images,
     pictures = pictures,
@@ -446,8 +510,24 @@ local function tradeSnapshot(phase, backdrop, fields)
     streaks = {},
     pictures = {},
     pulses = {},
-    outgoing = { species = 95, form = 0, nickname = "Bellsprout", speciesKey = "BELLSPROUT", gender = "male", shiny = false, flip = false },
-    incoming = { species = 95, form = 0, nickname = "Rocky", speciesKey = "BELLSPROUT", gender = "male", shiny = false, flip = false },
+    outgoing = {
+      species = 95,
+      form = 0,
+      nickname = "Bellsprout",
+      speciesKey = "BELLSPROUT",
+      gender = "male",
+      shiny = false,
+      flip = false,
+    },
+    incoming = {
+      species = 95,
+      form = 0,
+      nickname = "Rocky",
+      speciesKey = "BELLSPROUT",
+      gender = "male",
+      shiny = false,
+      flip = false,
+    },
     done = false,
     presentationReady = true,
     preparationError = nil,
@@ -490,9 +570,17 @@ function T.the_trade_scenes_draw_their_own_source_layers(scope)
   local manifest = scene.manifest
   local send = drawTradeScene(scope, scene, tradeSnapshot(PokemonCareInterface.TRADE_PHASES.SEND, "day"))
   Assert.isTrue(litPixels(send) > 1000, "the send scene draws its staged backdrop")
+  assertDrawsSourceColors(
+    drawTradeScene(scope, scene, tradeSnapshot(PokemonCareInterface.TRADE_PHASES.EXCHANGE, "day")),
+    scene.cacheFs,
+    assert(manifest.scenes.exchange.layers[1].image),
+    0,
+    0,
+    "the exchange backdrop draws its decoded source colours"
+  )
   local sendSurface = tradeSurface(manifest.scenes.send.layers[1])
   Assert.equal(
-    frameImage(scene.images, sendSurface):getWidth(),
+    frameImage(scene.images, sendSurface).width,
     sendSurface.width,
     "the realized send backdrop keeps its source width"
   )
@@ -517,11 +605,8 @@ function T.the_trade_scenes_draw_their_own_source_layers(scope)
     1024,
     "the depart map is the source's 1024x1024 256-colour surface"
   )
-  local depart = drawTradeScene(
-    scope,
-    scene,
-    tradeSnapshot(PokemonCareInterface.TRADE_PHASES.DEPART, "day", { bgZoom = 1 })
-  )
+  local depart =
+    drawTradeScene(scope, scene, tradeSnapshot(PokemonCareInterface.TRADE_PHASES.DEPART, "day", { bgZoom = 1 }))
   Assert.isTrue(changedPixels(depart, send, 0, 191) > 0, "the depart scene draws its own source layers")
   -- The map layer's colour block changes with the time of day: the staged
   -- surfaces are distinct and their pixels differ. The visible 256x192 window
@@ -533,11 +618,11 @@ function T.the_trade_scenes_draw_their_own_source_layers(scope)
   local dayImage = frameImage(scene.images, daySurface)
   local eveningImage = frameImage(scene.images, eveningSurface)
   Assert.isTrue(
-    dayImage:getWidth() == eveningImage:getWidth() and dayImage:getHeight() == eveningImage:getHeight(),
+    dayImage.width == eveningImage.width and dayImage.height == eveningImage.height,
     "both colour blocks keep the source map geometry"
   )
   Assert.isTrue(
-    dayImage:getWidth() == daySurface.width and dayImage:getHeight() == daySurface.height,
+    dayImage.width == daySurface.width and dayImage.height == daySurface.height,
     "the realized map keeps the source 1024x1024 geometry"
   )
 end
@@ -640,12 +725,20 @@ function T.the_trade_scene_draws_its_source_effect_sprites(scope)
   Assert.isTrue(changedPixels(without, first, 0, 191) > 0, "the effect sprite reaches the frame")
   local frame = static.frames[1]
   local image = frameImage(scene.images, frame)
-  Assert.equal(image:getWidth(), frame.width, "the compiled effect frame keeps its source width")
-  Assert.equal(image:getHeight(), frame.height, "the compiled effect frame keeps its source height")
-  local x0 = 128 - math.floor(image:getWidth() / 2)
-  local y0 = 100 - math.floor(image:getHeight() / 2)
-  local inside = changedPixelsIn(without, first, x0, y0, x0 + image:getWidth() - 1, y0 + image:getHeight() - 1)
+  Assert.equal(image.width, frame.width, "the compiled effect frame keeps its source width")
+  Assert.equal(image.height, frame.height, "the compiled effect frame keeps its source height")
+  local x0 = 128 - math.floor(image.width / 2)
+  local y0 = 100 - math.floor(image.height / 2)
+  local inside = changedPixelsIn(without, first, x0, y0, x0 + image.width - 1, y0 + image.height - 1)
   Assert.isTrue(inside > 0, "the effect frame draws at the source origin the scene creates it with")
+  assertDrawsSourceColors(
+    first,
+    scene.cacheFs,
+    assert(frame.image),
+    x0,
+    y0,
+    "the effect frame draws its decoded source colours"
+  )
   Assert.equal(
     changedPixels(without, first, 0, 191) - inside,
     0,
@@ -685,7 +778,35 @@ function T.the_trade_scene_draws_its_source_effect_sprites(scope)
     )
   )
   Assert.isTrue(changedPixels(without, burstFrame, 0, 191) > 0, "the burst's first frame paints its own art")
-  Assert.isTrue(changedPixels(blank, burstFrame, 0, 191) > 0, "the burst advances from its first frame to its blank frame")
+  Assert.isTrue(
+    changedPixels(blank, burstFrame, 0, 191) > 0,
+    "the burst advances from its first frame to its blank frame"
+  )
+  -- The burst plays once (its source play mode is forward): long after its
+  -- run it holds the blank end frame instead of replaying its art.
+  Assert.isNil(burst.loopStart, "the burst sequence plays once")
+  local played = drawTradeScene(
+    scope,
+    scene,
+    tradeSnapshot(
+      PokemonCareInterface.TRADE_PHASES.SEND,
+      "day",
+      { sprites = { { sequence = 0, x = 128, y = 90, tick = tick * 3, priority = 0 } } }
+    )
+  )
+  Assert.equal(changedPixels(without, played, 0, 191), 0, "a played-out burst holds its blank end frame")
+end
+
+-- The message window is the send/receive scenes' own: it frames only while a
+-- line is printed and no other scene draws one.
+function T.the_trade_window_frames_only_a_printed_line(scope)
+  local scene = openTradeScene(scope)
+  drawTradeScene(scope, scene, tradeSnapshot(PokemonCareInterface.TRADE_PHASES.SEND, "day"))
+  drawTradeScene(scope, scene, tradeSnapshot(PokemonCareInterface.TRADE_PHASES.DEPART, "day"))
+  Assert.equal(#scene.recorded.windows, 0, "no window frames without a printed line")
+  drawTradeScene(scope, scene, tradeSnapshot(PokemonCareInterface.TRADE_PHASES.SEND, "day", { messageId = 0 }))
+  Assert.equal(#scene.recorded.windows, 1, "a printed line frames the window")
+  Assert.isTrue(#scene.recorded.texts >= 1, "the printed line draws in the window")
 end
 
 -- Each scene draws the sheet sequence its own module sets: the recede and
@@ -699,11 +820,7 @@ function T.the_trade_scenes_select_their_own_source_sequences(scope)
     return drawTradeScene(
       scope,
       scene,
-      tradeSnapshot(
-        phase,
-        "day",
-        { sprites = { { sequence = sequenceNo, x = 128, y = y, tick = 0, priority = 0 } } }
-      )
+      tradeSnapshot(phase, "day", { sprites = { { sequence = sequenceNo, x = 128, y = y, tick = 0, priority = 0 } } })
     )
   end
   local recedePlain = drawTradeScene(scope, scene, tradeSnapshot(PokemonCareInterface.TRADE_PHASES.RECEDE, "day"))
@@ -747,6 +864,7 @@ function T.the_poke_ball_model_draws_in_its_scene_camera(scope)
     perspectiveType = 0,
     near = 0,
     far = 1000,
+    target = { x = 0, y = 0, z = 0 },
   }
   local function placement(x, y, z, alpha)
     return {
@@ -808,11 +926,7 @@ function T.the_poke_ball_model_draws_in_its_scene_camera(scope)
   local moved = drawTradeScene(
     scope,
     scene,
-    tradeSnapshot(
-      PokemonCareInterface.TRADE_PHASES.SEND,
-      "day",
-      { balloon = placement(0, -55.5, 0), camera = camera }
-    )
+    tradeSnapshot(PokemonCareInterface.TRADE_PHASES.SEND, "day", { balloon = placement(0, -55.5, 0), camera = camera })
   )
   Assert.isTrue(changedPixels(drawn, moved, 0, 191) > 0, "the model follows its snapshot placement")
   local invisible = drawTradeScene(
@@ -838,6 +952,7 @@ function T.the_poke_ball_model_draws_in_its_scene_camera(scope)
         perspectiveType = 1,
         near = 0,
         far = 1000,
+        target = { x = 0, y = 0, z = 0 },
       },
     })
   )
@@ -866,7 +981,15 @@ function T.the_mon_picture_draws_its_own_portrait_palette(scope)
   local function check(frameIndex, xOffset)
     local status = tradeSnapshot(PokemonCareInterface.TRADE_PHASES.SEND, "day", {
       pictures = {
-        { subject = "outgoing", visible = true, x = 128, y = 80, mirrored = false, frame = frameIndex, xOffset = xOffset },
+        {
+          subject = "outgoing",
+          visible = true,
+          x = 128,
+          y = 80,
+          mirrored = false,
+          frame = frameIndex,
+          xOffset = xOffset,
+        },
       },
     })
     local drawn = drawTradeScene(scope, scene, status)
@@ -1033,7 +1156,9 @@ function T.the_exchange_pictures_slide_and_paint_their_own_frame(scope)
       scope,
       scene,
       tradeSnapshot(PokemonCareInterface.TRADE_PHASES.EXCHANGE, "day", {
-        pictures = { { subject = "outgoing", visible = true, x = 200, y = y, mirrored = false, frame = 0, xOffset = 0 } },
+        pictures = {
+          { subject = "outgoing", visible = true, x = 200, y = y, mirrored = false, frame = 0, xOffset = 0 },
+        },
       })
     )
   end
@@ -1200,7 +1325,9 @@ function T.the_three_d_layer_composes_with_its_sprites_and_brightness(scope)
       scope,
       scene,
       tradeSnapshot(PokemonCareInterface.TRADE_PHASES.EXCHANGE, "day", {
-        pictures = { { subject = "outgoing", visible = true, x = 128, y = 96, mirrored = mirrored, frame = 0, xOffset = 0 } },
+        pictures = {
+          { subject = "outgoing", visible = true, x = 128, y = 96, mirrored = mirrored, frame = 0, xOffset = 0 },
+        },
       })
     )
   end
@@ -1243,10 +1370,46 @@ function T.the_trade_message_layer_prints_the_source_lines(scope)
     manifest.window.width,
     "the trade window keeps the source content width"
   )
-  Assert.equal(#scene.recorded.texts, 1, "the scene prints its one source line")
-  local printed = scene.recorded.texts[1].text
+  -- The compiled bank-179 line carries the source line break, so the text
+  -- mode prints one row per line at the 16px row height instead of printing
+  -- the break as a missing glyph.
+  Assert.isTrue(#scene.recorded.texts >= 1, "the scene prints its source line rows")
+  local rows = scene.recorded.texts
+  local first = assert(rows[1], "the scene prints its first row")
+  for index = 2, #rows do
+    local row = rows[index]
+    Assert.equal(row.x, first.x, "every message row starts at the window text x")
+    Assert.equal(row.y, first.y + 16 * (index - 1), "every message row stacks at the 16px row height")
+  end
+  local printed = table.concat(
+    (function()
+      local parts = {}
+      for _, row in ipairs(rows) do
+        parts[#parts + 1] = row.text
+      end
+      return parts
+    end)(),
+    "\n"
+  )
   Assert.isTrue(printed:find("Bellsprout", 1, true) ~= nil, "the line names the sent record")
   Assert.isTrue(printed:find("Rudy", 1, true) ~= nil, "the line names the trade profile")
+  for _, row in ipairs(rows) do
+    Assert.isTrue(row.text:find("\n", 1, true) == nil, "a printed row carries no raw line break")
+  end
+  for _, row in ipairs(rows) do
+    local palette = assert(row.palette, "a printed row carries its text palette")
+    Assert.deepEqual(
+      { r = palette.foreground.r, g = palette.foreground.g, b = palette.foreground.b },
+      { r = 90, g = 90, b = 82 },
+      "the trade ink is the font slot-1 copy"
+    )
+    Assert.deepEqual(
+      { r = palette.shadow.r, g = palette.shadow.g, b = palette.shadow.b },
+      { r = 173, g = 189, b = 189 },
+      "the trade shadow is the font slot-2 copy"
+    )
+    Assert.equal(palette.background.a, 0, "the trade glyph background stays transparent")
+  end
   Assert.isNil(scene.renderer:lineText(99, status, "Rudy"), "an unknown source line prints nothing")
 end
 
@@ -1262,17 +1425,15 @@ local function openReminderScene(scope)
   assert(versionId ~= nil)
   local cacheFs = GeneratedCacheFixture.reader(versionId)
   local manifest = PokemonCareCache.loadReminderManifest(cacheFs)
-  local images = {}
-  for _, path in ipairs(PokemonCareCache.referencedReminderPaths(manifest)) do
-    images[path] = realizedImage(scope, cacheFs, path)
-  end
+  local imagePaths = PokemonCareCache.referencedReminderPaths(manifest)
   local portraits = cacheFs:loadLua(MonCache.portraitManifestPath())
   local entries = assert(type(portraits) == "table" and portraits.entries, "the portrait family is published")
   local selector = MonCache.portraitSelector("PIDGEY", 0, "male", false)
   local entry = assert(entries[selector], "the portrait family carries the reminder subject")
   local frame = assert(assert(entry.frames)[1], "a portrait entry carries its first frame")
   local page = MonCache.portraitPagePath(assert(entry.pageId, "a portrait entry names its page"))
-  images[page] = realizedImage(scope, cacheFs, page)
+  imagePaths[#imagePaths + 1] = page
+  local images = pooledImages(scope, cacheFs, imagePaths)
   local measurement = {
     width = 512,
     height = 384,
@@ -1377,23 +1538,20 @@ function T.the_reminder_draws_both_source_screens(scope)
   local manifest = scene.manifest
   local image = drawReminder(scope, scene.renderer, reminderSnapshot(), 512, 384)
   Assert.isTrue(litPixels(image) > 2000, "the reminder draws its source screens")
-  local main = scene.images[assert(manifest.main.image) --[[@as string]]]
-  local sub = scene.images[assert(manifest.sub.image) --[[@as string]]]
-  Assert.equal(main:getWidth(), manifest.main.width, "the main screen keeps its compiled source width")
-  Assert.equal(main:getHeight(), manifest.main.height, "the main screen keeps its compiled source height")
-  Assert.equal(sub:getWidth(), manifest.sub.width, "the bottom screen keeps its compiled source width")
+  local main = scene.images[
+    assert(manifest.main.image) --[[@as string]]
+  ]
+  local sub = scene.images[
+    assert(manifest.sub.image) --[[@as string]]
+  ]
+  Assert.equal(main.width, manifest.main.width, "the main screen keeps its compiled source width")
+  Assert.equal(main.height, manifest.main.height, "the main screen keeps its compiled source height")
+  Assert.equal(sub.width, manifest.sub.width, "the bottom screen keeps its compiled source width")
   local firstFocus = scene.recorded.focus[#scene.recorded.focus]
   drawReminder(scope, scene.renderer, reminderSnapshot({ cursor = 1 }), 512, 384)
   local secondFocus = scene.recorded.focus[#scene.recorded.focus]
-  Assert.isTrue(
-    firstFocus.y ~= secondFocus.y,
-    "the focused row moves the source highlight down one row"
-  )
-  Assert.equal(
-    secondFocus.y - firstFocus.y,
-    32,
-    "the source row height separates the two highlights"
-  )
+  Assert.isTrue(firstFocus.y ~= secondFocus.y, "the focused row moves the source highlight down one row")
+  Assert.equal(secondFocus.y - firstFocus.y, 32, "the source row height separates the two highlights")
   Assert.isTrue(litPixels(image) > 0, "the reminder paints its compiled surfaces")
 end
 
@@ -1411,10 +1569,7 @@ function T.the_reminder_list_and_detail_follow_the_source_windows(scope)
   Assert.isTrue(joined:find("Tackle", 1, true) ~= nil, "the list prints its first row")
   Assert.isTrue(joined:find("Gust", 1, true) ~= nil, "the list prints its second row")
   Assert.isTrue(joined:find("35", 1, true) ~= nil, "the detail pane prints the selected power and PP")
-  Assert.isTrue(
-    labels[1] ~= nil and labels[2] ~= nil,
-    "the source list prints its rows in order"
-  )
+  Assert.isTrue(labels[1] ~= nil and labels[2] ~= nil, "the source list prints its rows in order")
   local windows = scene.recorded.windows
   local messageWindow
   for _, entry in ipairs(windows) do
@@ -1444,15 +1599,57 @@ function T.the_reminder_prints_its_source_message_columns(scope)
   local reminder = reminderSnapshot({ mode = "relearn", message = 1 })
   drawReminder(scope, scene.renderer, reminder, 512, 384)
   local remembered = assert(scene.recorded.texts[#scene.recorded.texts], "the reminder line prints")
-  Assert.isTrue(
-    remembered.text:find("remember", 1, true) ~= nil,
-    "the reminder column prints its own prompt"
-  )
-  Assert.isTrue(
-    remembered.text:find("Tackle", 1, true) ~= nil,
-    "the reminder prompt names the selected move"
-  )
+  Assert.isTrue(remembered.text:find("remember", 1, true) ~= nil, "the reminder column prints its own prompt")
+  Assert.isTrue(remembered.text:find("Tackle", 1, true) ~= nil, "the reminder prompt names the selected move")
   Assert.isNil(scene.renderer:lineText(99, tutor), "an unknown source line prints nothing")
+end
+
+-- The care message inks satisfy the shared field text contract: the real
+-- field renderer normalizes byte RGB with unit-or-omitted alpha, so a
+-- byte-denominated alpha crashes the draw the trade report hit.
+function T.the_care_message_palettes_satisfy_the_field_text_contract(scope)
+  local function assertPalette(palette, what)
+    for _, band in ipairs({ "foreground", "shadow", "background" }) do
+      Assert.notNil(palette[band], what .. " carries " .. band)
+      local alpha = palette[band].a
+      Assert.isTrue(
+        alpha == nil or (type(alpha) == "number" and alpha >= 0 and alpha <= 1),
+        what .. " " .. band .. " alpha stays unit-or-omitted"
+      )
+    end
+  end
+  local trade = openTradeScene(scope)
+  drawTradeScene(
+    scope,
+    trade,
+    tradeSnapshot(PokemonCareInterface.TRADE_PHASES.SEND, "day", {
+      messageId = trade.manifest.messages.send.id,
+    })
+  )
+  Assert.isTrue(#trade.recorded.texts >= 1, "the trade scene prints its source line")
+  for _, entry in ipairs(trade.recorded.texts) do
+    assertPalette(entry.palette, "trade message")
+  end
+  local hatch = openScene(scope)
+  drawScene(
+    scope,
+    hatch.renderer,
+    snapshot(hatch.manifest, "egg", {
+      eggFrame = -1,
+      bars = false,
+      messageId = hatch.manifest.messages.hatched.id,
+    })
+  )
+  Assert.isTrue(#hatch.recorded.texts >= 1, "the hatch scene prints its source line")
+  for _, entry in ipairs(hatch.recorded.texts) do
+    assertPalette(entry.palette, "hatch message")
+  end
+  local reminder = openReminderScene(scope)
+  drawReminder(scope, reminder.renderer, reminderSnapshot({ mode = "tutor", message = 1 }), 512, 384)
+  Assert.isTrue(#reminder.recorded.texts >= 1, "the reminder prints its source line")
+  for _, entry in ipairs(reminder.recorded.texts) do
+    assertPalette(entry.palette, "reminder message")
+  end
 end
 
 -- The yes/no prompt draws the source's two answer boxes with the held answer

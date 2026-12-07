@@ -2799,33 +2799,47 @@ function BattleScene:setBattlerSpriteSlot(ownerKey, spriteSlot, battlerActivatio
     self._battlerSpriteSlots[ownerKey] = slots
   end
   assert(slots[spriteSlot] == nil, "source battler sprite slots are created once before deletion")
-  local record = self:allocEffect("battler-sprite-slot")
-  record.picture = {
-    spriteSlot = spriteSlot,
-    battlerActivation = {
-      combatant = battlerActivation.combatant,
-      activation = battlerActivation.activation,
-    },
-    follow = follow,
-  }
-  -- A bound CPU source snapshots the static first frame and fresh base
-  -- palette at creation; later live mutations cannot change the copy.
-  -- Unbound activations keep the established live-picture behavior.
+  -- Prepare every fallible snapshot before publishing: a failed copy or
+  -- appearance lookup must leave no orphan effect in `_effects`.
   local snapshot = self:materializeCopyChar(battlerActivation)
-  if snapshot ~= nil then
-    record.picture.sourceChar = snapshot.charBuffer
-    record.picture.sourcePalette = snapshot.basePaletteRgb555
-  end
-  -- The frozen portrait selector behind the immutable copy: the renderer
-  -- resolves the creation-time selector's first frame instead of the
-  -- live battler texture, so later frame, palette, form, or visibility
-  -- mutations move only the source-defined follow transform, never the
-  -- copy's pixels. Absent while the activation carries no appearance.
   local appearance = self:pictureState(battlerActivation)
-  if type(appearance) == "table" and type(appearance.portraitSelector) == "string" then
-    record.picture.frozenSelector = appearance.portraitSelector
+  local record = self:allocEffect("battler-sprite-slot")
+  local published = false
+  local ok, err = pcall(function()
+    record.picture = {
+      spriteSlot = spriteSlot,
+      battlerActivation = {
+        combatant = battlerActivation.combatant,
+        activation = battlerActivation.activation,
+      },
+      follow = follow,
+    }
+    -- A bound CPU source snapshots the static first frame and fresh base
+    -- palette at creation; later live mutations cannot change the copy.
+    -- Unbound activations keep the established live-picture behavior.
+    if snapshot ~= nil then
+      record.picture.sourceChar = snapshot.charBuffer
+      record.picture.sourcePalette = snapshot.basePaletteRgb555
+    end
+    -- The frozen portrait selector behind the immutable copy: the renderer
+    -- resolves the creation-time selector's first frame instead of the
+    -- live battler texture, so later frame, palette, form, or visibility
+    -- mutations move only the source-defined follow transform, never the
+    -- copy's pixels. Absent while the activation carries no appearance.
+    if type(appearance) == "table" and type(appearance.portraitSelector) == "string" then
+      record.picture.frozenSelector = appearance.portraitSelector
+    end
+    slots[spriteSlot] = record.id
+    published = true
+  end)
+  if not ok then
+    self:releaseEffect(record.id)
+    if slots[spriteSlot] == record.id then
+      slots[spriteSlot] = nil
+    end
+    error(err, 0)
   end
-  slots[spriteSlot] = record.id
+  assert(published, "battler sprites publish their slot")
 end
 
 -- Reports whether one occurrence sprite slot already exists: script opcodes

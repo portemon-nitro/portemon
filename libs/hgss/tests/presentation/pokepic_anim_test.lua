@@ -35,7 +35,7 @@ function T.tests.loop_entries_count_down_before_jumping_back()
   -- Entry 2 loops back to entry 1 until its duration elapses: the head
   -- frame replays in full (including its own delay) before the loop
   -- falls through.
-  local anim = PokepicAnim.new(script({ { 0, 1 }, { -3, 2 }, { -1, 0 } }))
+  local anim = PokepicAnim.new(script({ { 0, 1 }, { -2, 2 }, { -1, 0 } }))
   Assert.equal(anim:update(), 0, "the head frame shows first")
   Assert.equal(anim:update(), 0, "the loop replays the head frame")
   Assert.equal(anim:update(), 0, "the replayed head counts its own delay")
@@ -44,7 +44,7 @@ function T.tests.loop_entries_count_down_before_jumping_back()
 end
 
 function T.tests.zero_duration_loops_fall_through()
-  local anim = PokepicAnim.new(script({ { 0, 1 }, { -3, 0 }, { 1, 2 }, { -1, 0 } }))
+  local anim = PokepicAnim.new(script({ { 0, 1 }, { -2, 0 }, { 1, 2 }, { -1, 0 } }))
   Assert.equal(anim:update(), 0, "the head frame shows first")
   Assert.equal(anim:update(), 1, "a zero-duration loop never replays its head")
 end

@@ -12,6 +12,7 @@
 -- (Task_NPCTrade and its state order).
 
 local Errors = require("libs.errors.src.Errors")
+local MonsErrors = require("libs.mons.src.errors")
 local Personality = require("libs.mons.src.gen4.Personality")
 local PokemonCareInterface = require("libs.hgss.src.ui.PokemonCareInterface")
 local ScriptErrors = require("libs.script.src.errors")
@@ -139,7 +140,27 @@ function NpcTradeTask.create(spec, ctx)
       slot = slot,
     })
   end
-  service(ctx, "pokemonCare")
+  local care = service(ctx, "pokemonCare")
+  -- Fail fast before the receipt, the fade, or the overworld leave: an
+  -- unreadable manifest or unknown species faults here with the field
+  -- intact instead of stranding it black after the leave.
+  local mons = service(ctx, "mons")
+  local outgoingMon = mons:partyMon(slot)
+  if outgoingMon == nil then
+    Errors.raise(MonsErrors.RECORD_INVALID, "the trade application needs a party position", {
+      scriptId = ctx.instance and ctx.instance.scriptId,
+      slot = slot,
+    })
+  end
+  assert(type(outgoingMon) == "table", "the trade application reads the selected party slot")
+  local outgoingKey = assert(
+    mons:catalog():species(assert(outgoingMon.species, "the selected record carries its species")).name,
+    "the selected record carries its generated species identity"
+  )
+  local incomingKey =
+    assert(service(ctx, "npcTrade"):tradeIdentity(tradeId), "the trade application names a known trade").offeredSpecies
+  assert(type(incomingKey) == "string", "the trade record carries its offered species")
+  care:assertTradeAnimations(outgoingKey, incomingKey)
   -- The source commits the receipt before the fade: the created record replaces
   -- the selected slot with its Dex and score receipt here, once.
   local subjects = service(ctx, "npcTrade"):exchange(tradeId, slot)

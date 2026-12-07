@@ -982,17 +982,31 @@ local function newPicOrbitTask(context, services)
   -- propagates instead of leaving the task to run without its sprite.
   -- Per-slot ownership below scopes teardown to exactly what this task
   -- staged; the production occurrence settle releases adopted slots.
+  -- A mid-loop failure rolls back only slots this constructor created,
+  -- never adopted script slots, so direct construction leaves no orphan.
   local ownedSlots = {}
-  for slot = 0, 1 do
-    if scene.hasBattlerSpriteSlot(scene, ownerKey, slot) then
-      ownedSlots[slot] = false
-    else
-      scene.setBattlerSpriteSlot(scene, ownerKey, slot, activation, false)
-      ownedSlots[slot] = true
+  local acquired = {}
+  local ok, err = pcall(function()
+    for slot = 0, 1 do
+      if scene.hasBattlerSpriteSlot(scene, ownerKey, slot) then
+        ownedSlots[slot] = false
+      else
+        scene.setBattlerSpriteSlot(scene, ownerKey, slot, activation, false)
+        ownedSlots[slot] = true
+        acquired[#acquired + 1] = slot
+      end
+      scene.setBattlerSpriteOamMode(scene, ownerKey, slot, "translucent")
+      scene.setAnimationSpritePriority(scene, slot, 1)
+      scene.setAnimationSpriteDrawFlag(scene, slot, false)
     end
-    scene.setBattlerSpriteOamMode(scene, ownerKey, slot, "translucent")
-    scene.setAnimationSpritePriority(scene, slot, 1)
-    scene.setAnimationSpriteDrawFlag(scene, slot, false)
+  end)
+  if not ok then
+    for _, slot in ipairs(acquired) do
+      if ownedSlots[slot] then
+        pcall(scene.releaseBattlerSpriteSlots, scene, ownerKey, slot)
+      end
+    end
+    error(err, 0)
   end
   local self = setmetatable({
     _scene = scene,
@@ -1222,18 +1236,32 @@ local function newAttackerAfterimagesTask(context, services)
   local ownerKey = launchId .. ":" .. tostring(packetId) .. ":" .. tostring(occurrenceId)
   local activation = { combatant = attacker.combatant, activation = attacker.activation }
   -- Adopt script-staged slots, create only the missing ones; per-slot
-  -- ownership scopes teardown to exactly what this task staged.
+  -- ownership scopes teardown to exactly what this task staged. A
+  -- mid-loop failure rolls back only slots this constructor created,
+  -- never adopted script slots, so direct construction leaves no orphan.
   local ownedSlots = {}
-  for slot = 0, 3 do
-    if scene.hasBattlerSpriteSlot(scene, ownerKey, slot) then
-      ownedSlots[slot] = false
-    else
-      scene.setBattlerSpriteSlot(scene, ownerKey, slot, activation, false)
-      ownedSlots[slot] = true
+  local acquired = {}
+  local ok, err = pcall(function()
+    for slot = 0, 3 do
+      if scene.hasBattlerSpriteSlot(scene, ownerKey, slot) then
+        ownedSlots[slot] = false
+      else
+        scene.setBattlerSpriteSlot(scene, ownerKey, slot, activation, false)
+        ownedSlots[slot] = true
+        acquired[#acquired + 1] = slot
+      end
+      scene.setBattlerSpriteOamMode(scene, ownerKey, slot, "translucent")
+      scene.setAnimationSpritePriority(scene, slot, 1)
+      scene.setAnimationSpriteDrawFlag(scene, slot, true)
     end
-    scene.setBattlerSpriteOamMode(scene, ownerKey, slot, "translucent")
-    scene.setAnimationSpritePriority(scene, slot, 1)
-    scene.setAnimationSpriteDrawFlag(scene, slot, true)
+  end)
+  if not ok then
+    for _, slot in ipairs(acquired) do
+      if ownedSlots[slot] then
+        pcall(scene.releaseBattlerSpriteSlots, scene, ownerKey, slot)
+      end
+    end
+    error(err, 0)
   end
   local self = setmetatable({
     _scene = scene,

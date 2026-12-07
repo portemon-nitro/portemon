@@ -125,7 +125,7 @@ function PartySelectionHost:open(request)
   })
   self._nextId = self._nextId + 1
   local handle = { id = self._nextId }
-  self._active = { handle = handle, screen = screen, empty = false }
+  self._active = { handle = handle, screen = screen, empty = false, focus = focus, context = context }
   return handle
 end
 
@@ -244,6 +244,26 @@ function PartySelectionHost:focus(handle)
   end
   local screen = assert(active.screen, "the open selection owns its screen")
   local status = screen:status()
+  -- While icon preparation pends the screen publishes no cursor yet: the
+  -- task persists semantic focus every poll, so report the opening focus
+  -- instead of faulting on the absent cursor. A failed preparation names
+  -- its cause loudly instead of collapsing into the cursor assertion.
+  if status.preparationState ~= nil and status.preparationState ~= "ready" then
+    if status.preparationState == "failed" then
+      Errors.raise(
+        ScriptErrors.SCRIPT_TASK_UNSERIALIZABLE,
+        "party icon preparation failed: " .. tostring(status.preparationError),
+        { preparationError = status.preparationError }
+      )
+    end
+    local held = active.focus
+    if held == "cancel" then
+      return held
+    end
+    assert(type(held) == "number", "the script selection focuses a slot or cancel")
+    assert(held % 1 == 0 and held >= 0 and held < 6, "the script selection focuses a slot in 0..5")
+    return held
+  end
   local node = status.cursorNode
   if node == "cancel" then
     return node

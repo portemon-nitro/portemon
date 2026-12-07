@@ -52,8 +52,9 @@ local function scriptedCache(subjects)
 end
 
 ---@param cacheFs CacheFs
+---@param derivedAssets table<string, unknown>?
 ---@return table resources, table pool
-local function resources(cacheFs)
+local function resources(cacheFs, derivedAssets)
   local PokemonCarePresentationResources = require("game.hgss.src.field.PokemonCarePresentationResources")
   local pool = SharedImagePoolFake.new()
   return PokemonCarePresentationResources.new({
@@ -78,6 +79,7 @@ local function resources(cacheFs)
     measureDisplay = function()
       return { top = { width = 256, height = 192 }, bottom = { width = 256, height = 192 } }
     end,
+    derivedAssets = derivedAssets,
   }), pool
 end
 
@@ -168,6 +170,55 @@ function T.tests.a_trade_lease_resolves_both_subject_pictures()
   Assert.equal(pictures.incoming.height, 40, "a shiny subject shares its plain entry's front height")
   Assert.equal(#pictures.outgoing.frames, 2, "the picture carries both frames its animation swaps between")
   Assert.equal(pictures.outgoing.frames[2].x, 64, "the second frame keeps its own rectangle")
+  lease:release()
+end
+
+function T.tests.a_trade_lease_waits_for_cold_portrait_pages()
+  local outgoing = { speciesKey = "PICHU", form = 0, gender = "male", shiny = false }
+  local incoming = { speciesKey = "PIKACHU", form = 0, gender = "female", shiny = true }
+  local cacheFs = scriptedCache({ outgoing, incoming })
+  local plainIncoming = MonCache.portraitSelector(incoming.speciesKey, incoming.form, incoming.gender, false)
+  cacheFs:writeLua(
+    PokemonCareCache.tradeManifestPath(),
+    tradeManifest({ [MonCache.portraitSelector("PICHU", 0, "male", false)] = 32, [plainIncoming] = 40 })
+  )
+  local pending = true
+  local demanded = {}
+  local derivedAssets = {
+    requestMonPortraitPage = function(pageId, urgency)
+      Assert.equal(urgency, "required", "trade portraits demand at required urgency")
+      demanded[#demanded + 1] = pageId
+      if pending then
+        return false
+      end
+      return true
+    end,
+  }
+  local owner = resources(cacheFs, derivedAssets)
+  local lease = owner:acquire({
+    kind = PokemonCareInterface.KINDS.trade,
+    outgoing = outgoing,
+    incoming = incoming,
+    playerName = "GOLD",
+  })
+  local first = lease:prepare()
+  Assert.equal(first.kind, "pending", "a cold portrait page waits instead of failing on its missing file")
+  Assert.notNil(lease._pictures, "pictures resolve before their pages stage")
+  Assert.isTrue(#demanded > 0, "cold pages demand through the provisioner")
+  Assert.equal(next(lease._tokens), nil, "no image reads enroll before their pages stage")
+  pending = false
+  local second = lease:prepare()
+  Assert.isTrue(
+    second.kind == "pending" or second.kind == "ready" or second.kind == "failed",
+    "a staged page leaves the missing-file failure behind"
+  )
+  if second.kind == "failed" then
+    Assert.isNil(
+      tostring(second.error):find("absent from the installed view", 1, true),
+      "a staged page never fails on its missing portrait file: " .. tostring(second.error)
+    )
+  end
+  Assert.notNil(next(lease._tokens), "staged pages enroll their image reads")
   lease:release()
 end
 

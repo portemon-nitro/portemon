@@ -2694,4 +2694,67 @@ function T.zero_step_paired_interpolation_retires_synchronously_without_writes()
   Assert.equal(#journal.released, #journal.acquired, "the zero-step run stages no leases")
 end
 
+function T.battler_sprite_slot_publication_is_transactional()
+  -- F03: a failed copy snapshot must leave no orphan effect in `_effects`
+  -- and no slot entry, so direct construction consumers cannot leak a
+  -- partially published sprite.
+  local scene = sceneWithPair()
+  local ownerKey = "probe:1:probe"
+  local activation = { combatant = 1, activation = 1 }
+  local function effectCount()
+    local count = 0
+    for _ in pairs(scene._effects) do
+      count = count + 1
+    end
+    return count
+  end
+  local before = effectCount()
+  local realMaterialize = scene.materializeCopyChar
+  scene.materializeCopyChar = function()
+    error("synthetic copy failure")
+  end
+  local ok = pcall(scene.setBattlerSpriteSlot, scene, ownerKey, 5, activation, false)
+  scene.materializeCopyChar = realMaterialize
+  Assert.isTrue(not ok, "a failed snapshot fails slot publication")
+  local slots = scene._battlerSpriteSlots[ownerKey]
+  Assert.isTrue(slots == nil or slots[5] == nil, "the failed slot leaves no registry entry")
+  Assert.equal(effectCount(), before, "the failed publication leaves no orphan effect")
+end
+
+function T.pic_orbit_construction_failure_rolls_back_owned_slots_only()
+  -- F03: a mid-loop construction failure releases only the slots this
+  -- constructor created, never adopted script slots, and repeated
+  -- disposal stays silent.
+  local scene = sceneWithPair()
+  local services, _ = journalServices(scene)
+  local context = occurrenceContext()
+  local ownerKey = context.launchId .. ":" .. tostring(context.packetId) .. ":" .. tostring(context.programKey)
+  local activation = { combatant = 1, activation = 1 }
+  scene:setBattlerSpriteSlot(ownerKey, 0, activation, false)
+  local realSet = scene.setBattlerSpriteSlot
+  scene.setBattlerSpriteSlot = function(self, key, slot, act, follow)
+    if slot == 1 then
+      error("synthetic second-copy failure")
+    end
+    return realSet(self, key, slot, act, follow)
+  end
+  local ok = pcall(BattleEffectTasks.create, "pokemon-picture-pic-orbit", {
+    parameters = {},
+  }, context, services)
+  scene.setBattlerSpriteSlot = realSet
+  Assert.isTrue(not ok, "the second-slot failure fails construction")
+  local slots = assert(scene._battlerSpriteSlots[ownerKey], "the adopted slot survives")
+  Assert.notNil(slots[0], "adopted script slots survive construction failure")
+  Assert.isNil(slots[1], "the failed owned slot leaves no registry entry")
+  local task = assert(BattleEffectTasks.create("pokemon-picture-pic-orbit", {
+    parameters = {},
+  }, context, services))
+  task:dispose()
+  task:dispose()
+  local remaining = assert(scene._battlerSpriteSlots[ownerKey], "adopted slots outlive task teardown")
+  Assert.notNil(remaining[0], "adopted script slots survive task teardown")
+  Assert.isNil(remaining[1], "owned slots release exactly once")
+  scene:releaseBattlerSpriteSlots(ownerKey)
+end
+
 return { tests = T }

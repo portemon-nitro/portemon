@@ -277,6 +277,113 @@ function T.tests.empty_party_without_cancel_is_invalid(context)
   end
 end
 
+function T.tests.npc_trade_selects_a_slot_without_a_capsule(context)
+  local versions = readyVersions()
+  if #versions == 0 then
+    if context ~= nil and type(context.hasCapability) == "function" then
+      context:skip("requires rom_dump and prepared assets")
+    end
+    error("party selection needs a ready versioned cache", 0)
+  end
+  for _, versionId in ipairs(versions) do
+    local service = openService()
+    give(service, "CHIKORITA")
+    give(service, "TOTODILE")
+    local host, handle = openHost(versionId, service, { focus = 0, allowCancel = true, policy = "npc_trade" })
+    Assert.isTrue(host:status().open, "npc_trade opens the native party")
+    host:step(handle, {})
+    Assert.notNil(host:status().presentation, "npc_trade carries a visible plan")
+    settleSelection(host, handle)
+    Assert.equal(host:status().context, "npc_trade", "npc_trade status names its context")
+    Assert.equal(host:status().phase, "interactive", "npc_trade becomes interactive")
+    host:step(handle, { { type = "confirm" } })
+    local result = host:result(handle)
+    Assert.notNil(result, "confirming a capsule-free slot answers exactly once")
+    Assert.equal(result.kind, "selected")
+    Assert.equal(result.slot, 0)
+    host:close(handle)
+  end
+end
+
+function T.tests.pending_icons_keep_opening_focus(context)
+  local versions = readyVersions()
+  if #versions == 0 then
+    if context ~= nil and type(context.hasCapability) == "function" then
+      context:skip("requires rom_dump and prepared assets")
+    end
+    error("party selection needs a ready versioned cache", 0)
+  end
+  for _, versionId in ipairs(versions) do
+    local service = openService()
+    give(service, "CHIKORITA")
+    give(service, "TOTODILE")
+    local Host = requireHost()
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
+    local host = Host.new({
+      service = service,
+      manifest = PartyCache.loadManifest(cacheFs),
+      measureDisplay = function()
+        return stubMeasurement(256, 192)
+      end,
+      uiManifest = FieldUiFixture.manifest(),
+      prepareIcons = function(_)
+        return false, nil
+      end,
+      cancelIconPreparation = function() end,
+    })
+    local handle = host:open({ focus = 1, allowCancel = true, policy = "npc_trade" })
+    host:step(handle, {})
+    local status = assert(host:status(), "a pending selection stays open")
+    Assert.equal(status.preparationState, "pending", "stubbed icons hold preparation pending")
+    Assert.equal(host:focus(handle), 1, "a pending selection keeps its opening focus instead of faulting")
+    host:close(handle)
+  end
+end
+
+function T.tests.failed_icons_name_their_cause(context)
+  local versions = readyVersions()
+  if #versions == 0 then
+    if context ~= nil and type(context.hasCapability) == "function" then
+      context:skip("requires rom_dump and prepared assets")
+    end
+    error("party selection needs a ready versioned cache", 0)
+  end
+  for _, versionId in ipairs(versions) do
+    local service = openService()
+    give(service, "CHIKORITA")
+    give(service, "TOTODILE")
+    local Host = requireHost()
+    local cacheFs = GeneratedCacheFixture.reader(versionId)
+    local host = Host.new({
+      service = service,
+      manifest = PartyCache.loadManifest(cacheFs),
+      measureDisplay = function()
+        return stubMeasurement(256, 192)
+      end,
+      uiManifest = FieldUiFixture.manifest(),
+      prepareIcons = function(_)
+        return false, "boom-page"
+      end,
+      cancelIconPreparation = function() end,
+    })
+    local handle = host:open({ focus = 0, allowCancel = true, policy = "npc_trade" })
+    host:step(handle, {})
+    local status = assert(host:status(), "a failed selection stays open")
+    Assert.equal(status.preparationState, "failed", "stubbed icons hold preparation failed")
+    local ok, err = pcall(function()
+      host:focus(handle)
+    end)
+    Assert.isFalse(ok, "a failed preparation faults instead of asserting on the cursor")
+    Assert.isTrue(Errors.is(err), "the failure is typed")
+    Assert.equal((err --[[@as Errors.Error]]).code, ScriptErrors.SCRIPT_TASK_UNSERIALIZABLE)
+    Assert.isTrue(
+      tostring((err --[[@as Errors.Error]]).message):find("boom-page", 1, true) ~= nil,
+      "the cause names the page failure"
+    )
+    host:close(handle)
+  end
+end
+
 function T.tests.activity_mirrors_the_open_selection(context)
   local versions = readyVersions()
   if #versions == 0 then

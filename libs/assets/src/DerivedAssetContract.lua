@@ -296,12 +296,12 @@
 --
 -- battle data v5: move battle flags include source flinch eligibility.
 --
--- revision 24: battle presentation particle texture records carry their
--- required raw format and the pic-orbit task replaces the retired
--- double-sprite scale-settle kind; AlphaClassifier returns to
--- final-alpha-aware v4 rules. Stale release caches without the format
--- field, with the removed kind, or with v3-translucent classifications
--- must rebuild; only the identities change.
+-- revision 24: the pic-orbit task replaces the retired double-sprite
+-- scale-settle kind and AlphaClassifier returns to final-alpha-aware v4
+-- rules; battle particle texture records may carry their legacy raw
+-- format, which the runtime ignores. Stale release caches with the
+-- removed kind or with v3-translucent classifications must rebuild; only
+-- the identities change.
 
 local DerivedAssetContract = {}
 
@@ -733,7 +733,7 @@ DerivedAssetContract.pokemonCare = {
   cacheFormat = "pokemon-care-cache-v6",
   catalogSchema = "g4-pokemon-care-catalog-v2",
   hatchSchema = "g4-pokemon-care-hatch-v1",
-  tradeSchema = "g4-pokemon-care-trade-v3",
+  tradeSchema = "g4-pokemon-care-trade-v4",
   reminderSchema = "g4-pokemon-care-reminder-v1",
 }
 

@@ -134,7 +134,6 @@ PokemonCareInterface.HATCH_PHASES = {
 ---@field selection string "yes"|"no" the current answer
 ---@field done boolean whether the scene finished
 ---@field presentationReady boolean whether the renderer has its generated bundle
----@field preparationError string? why the generated bundle is unusable
 ---@field particles integer[] source emitter identities requested on this frame
 
 ---@class PokemonCareHatchResult
@@ -195,7 +194,6 @@ PokemonCareInterface.HATCH_PHASES = {
 ---@field flash string? the source button the flash animates ("teach"|"return")
 ---@field done boolean
 ---@field presentationReady boolean
----@field preparationError string?
 
 ---@class PokemonCareSummaryRequest
 ---@field kind "summary_application"
@@ -255,6 +253,7 @@ PokemonCareInterface.HATCH_PHASES = {
 ---@field distance number
 ---@field fov integer
 ---@field perspectiveType integer 0 perspective, 1 orthographic
+---@field target { x: number, y: number, z: number } the look-at target
 ---@field near number
 ---@field far number
 
@@ -311,7 +310,6 @@ PokemonCareInterface.HATCH_PHASES = {
 ---@field incoming PokemonCareTradeSubject the detached received record
 ---@field done boolean whether the sequence finished
 ---@field presentationReady boolean whether the renderer has its generated bundle
----@field preparationError string? why the generated bundle is unusable
 
 -- The sub engine's screen: the same scene layers as the main screen at its own
 -- map offset, its own link layer (at offset 0), and its picture layer. An
@@ -562,7 +560,8 @@ function PokemonCareInterface.assertTradeStatus(status)
           or key == "fov"
           or key == "perspectiveType"
           or key == "near"
-          or key == "far",
+          or key == "far"
+          or key == "target",
         "care trade camera carries " .. tostring(key)
       )
     end
@@ -583,6 +582,14 @@ function PokemonCareInterface.assertTradeStatus(status)
     for _, key in ipairs({ "distance", "near", "far" }) do
       assert(type(camera[key]) == "number", "care trade camera carries a numeric " .. key)
     end
+    local target = camera.target --[[@as table<string, unknown>]]
+    assert(
+      type(target) == "table"
+        and type(target.x) == "number"
+        and type(target.y) == "number"
+        and type(target.z) == "number",
+      "care trade camera carries its look-at target"
+    )
     assert(assert(camera.distance --[[@as number]]) > 0, "care trade camera distance is positive")
     assert(
       assert(camera.far --[[@as number]]) > assert(camera.near --[[@as number]]),

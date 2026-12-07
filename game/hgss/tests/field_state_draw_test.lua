@@ -974,6 +974,30 @@ function T.active_starter_presentation_is_drawn_after_the_script_fade()
   )
 end
 
+function T.active_care_presentation_is_drawn_after_the_script_fade()
+  local state, events = drawOrderState(false)
+  state.runtime.pokemonCareHost = {
+    isActive = function()
+      return true
+    end,
+    snapshot = function()
+      return { presentationReady = true }
+    end,
+    presentation = function()
+      return {}
+    end,
+  }
+  state.presentationResources.drawPokemonCare = function()
+    events[#events + 1] = "care"
+  end
+  state:draw()
+  Assert.deepEqual(
+    events,
+    { "script_fade", "care" },
+    "the trade scene paints over the opaque task fade like the party picker"
+  )
+end
+
 function T.inactive_starter_preserves_the_script_fade_as_the_final_cover()
   local state, events = drawOrderState(false)
   state:draw()

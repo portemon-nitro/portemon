@@ -30,7 +30,7 @@ local PokemonCareInterface = require("libs.hgss.src.ui.PokemonCareInterface")
 ---@class MoveRelearnerRenderer
 ---@field private _graphics table<string, unknown>
 ---@field private _manifest table<string, unknown>
----@field private _images table<string, table<string, unknown>>
+---@field private _images table<string, ImageAssetPoolLease> borrowed pool leases by staged path
 ---@field private _picture { page: string, frame: { x: integer, y: integer, width: integer, height: integer } }
 ---@field private _measureDisplay fun(): table<string, unknown>
 ---@field private _session ApplicationPresentation
@@ -44,9 +44,9 @@ MoveRelearnerRenderer.__index = MoveRelearnerRenderer
 -- The source text ink inside the framed windows (MoveRelearner_PrintString
 -- MAKE_TEXT_COLOR(1, 2, 0)).
 local TEXT_PALETTE = {
-  foreground = { r = 248, g = 248, b = 248, a = 255 },
-  shadow = { r = 88, g = 88, b = 88, a = 255 },
-  background = { r = 0, g = 0, b = 0, a = 255 },
+  foreground = { r = 248, g = 248, b = 248, a = 1 },
+  shadow = { r = 88, g = 88, b = 88, a = 1 },
+  background = { r = 0, g = 0, b = 0, a = 1 },
 }
 -- MOVE_RELEARNER_VISIBLE_ROWS and the source row height inside the list
 -- window's own tiles.
@@ -91,7 +91,7 @@ end
 ---@class MoveRelearnerRenderer.Options
 ---@field graphics table<string, unknown>
 ---@field manifest table<string, unknown>
----@field images table<string, table<string, unknown>>
+---@field images table<string, ImageAssetPoolLease> borrowed pool leases by staged path
 ---@field picture { page: string, frame: table<string, integer> }
 ---@field measureDisplay fun(): table<string, unknown>
 ---@field text table<string, unknown>
@@ -129,7 +129,7 @@ function MoveRelearnerRenderer.new(opts)
 end
 
 ---@param path string
----@return table<string, unknown>
+---@return ImageAssetPoolLease
 function MoveRelearnerRenderer:_image(path)
   return assert(self._images[path], "the reminder image is not realized: " .. tostring(path))
 end
@@ -247,7 +247,7 @@ function MoveRelearnerRenderer:_drawButtons(status)
   local buttons = assert(self._manifest.buttons, "the reminder manifest carries its button tiles") --[[@as table]]
   local lg = self._graphics
   lg.setColor(1, 1, 1, 1)
-  lg.draw(self:_image(assert(buttons.image) --[[@as string]]), 0, 0)
+  self:_image(assert(buttons.image) --[[@as string]]):draw(lg, 0, 0)
   local teach = self:_box("teach")
   local returnButton = self:_box("returnButton")
   local teachLine = self._lines[LABEL.teach]
@@ -304,7 +304,7 @@ function MoveRelearnerRenderer:_drawMain(status)
   local lg = self._graphics
   local main = assert(self._manifest.main, "the reminder manifest carries its top screen") --[[@as table]]
   lg.setColor(1, 1, 1, 1)
-  lg.draw(self:_image(assert(main.image) --[[@as string]]), 0, 0)
+  self:_image(assert(main.image) --[[@as string]]):draw(lg, 0, 0)
   local picture = self._picture
   local frame = picture.frame
   local image = self:_image(picture.page)
@@ -314,7 +314,7 @@ function MoveRelearnerRenderer:_drawMain(status)
   -- the screen's lower edge; the picture's own frame carries the size.
   local x = (256 - width) / 2
   local y = 192 - height
-  lg.draw(image, x - frame.x, y - frame.y)
+  image:draw(lg, x - frame.x, y - frame.y)
   local monName = self:lineText(LABEL.monName, status)
   if monName ~= nil then
     drawLine(self, self:_box("monName"), monName)
@@ -334,7 +334,7 @@ function MoveRelearnerRenderer:drawPane(status, paneId)
   local lg = self._graphics
   local sub = assert(self._manifest.sub, "the reminder manifest carries its bottom screen") --[[@as table]]
   lg.setColor(1, 1, 1, 1)
-  lg.draw(self:_image(assert(sub.image) --[[@as string]]), 0, 0)
+  self:_image(assert(sub.image) --[[@as string]]):draw(lg, 0, 0)
   local title = self._lines[LABEL.title]
   if title ~= nil then
     drawLine(self, self:_box("title"), assert(title.text) --[[@as string]])

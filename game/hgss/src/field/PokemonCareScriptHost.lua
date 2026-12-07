@@ -23,7 +23,7 @@ local EMPTY_ASSETS = {}
 ---@class PokemonCareScriptHost
 ---@field private _runtime table<string, unknown> owning field runtime behind the presentation binding
 ---@field private _nextId integer handle identity counter
----@field private _active { handle: table<string, unknown>, state: table<string, unknown>, lease: table<string, unknown>?, request: table<string, unknown> }? live child
+---@field private _active { handle: table<string, unknown>, state: table<string, unknown>, lease: table<string, unknown>?, request: table<string, unknown>, presentationFailure: string? }? live child
 ---@field private _last { handle: table<string, unknown>, result: table<string, unknown>? }? retained terminal result behind the just-closed child
 ---@field private _activeAssets table<string, unknown>? the committed presentation bundle of the live child
 ---@field private _summaryManifest table<string, unknown>? the loaded summary family behind the script Summary children
@@ -47,6 +47,31 @@ function PokemonCareScriptHost.new(args)
   }, PokemonCareScriptHost)
 end
 
+-- The generated trade picture animations by catalog species key. The
+-- sequence steps the animation and the cry delay itself, so the task
+-- validates them before committing anything and the open reads them even
+-- when no renderer is bound.
+---@return table<string, table<string, unknown>>
+function PokemonCareScriptHost:_tradeAnimationTable()
+  local manifest =
+    PokemonCareCache.loadTradeManifest(assert(self._runtime.cacheFs, "the trade sequence needs the version cache"))
+  return assert(assert(manifest.pictures, "the trade manifest carries its pictures").animations)
+end
+
+-- Validates the trade picture animations for one exchange without opening
+-- anything: the task fails fast before committing its receipt, fading, or
+-- leaving the overworld, so a stale cache faults with the field intact
+-- instead of stranding it black after the leave.
+---@param outgoingKey string the outgoing subject's catalog species
+---@param incomingKey string the offered species' catalog key
+function PokemonCareScriptHost:assertTradeAnimations(outgoingKey, incomingKey)
+  assert(type(outgoingKey) == "string" and outgoingKey ~= "", "trade animation validation names its outgoing species")
+  assert(type(incomingKey) == "string" and incomingKey ~= "", "trade animation validation names its incoming species")
+  local animations = self:_tradeAnimationTable()
+  assert(animations[outgoingKey], "the trade pictures carry the front animation of " .. tostring(outgoingKey))
+  assert(animations[incomingKey], "the trade pictures carry the front animation of " .. tostring(incomingKey))
+end
+
 -- Each trade subject's front picture animation from the generated trade
 -- pictures, keyed by the subject's catalog species. The sequence steps the
 -- animation and the cry delay itself, so it reads them at open even when no
@@ -54,9 +79,7 @@ end
 ---@param request PokemonCareTradeRequest
 ---@return table<string, table<string, unknown>>
 function PokemonCareScriptHost:_tradeAnimations(request)
-  local manifest =
-    PokemonCareCache.loadTradeManifest(assert(self._runtime.cacheFs, "the trade sequence needs the version cache"))
-  local animations = assert(assert(manifest.pictures, "the trade manifest carries its pictures").animations)
+  local animations = self:_tradeAnimationTable()
   local selected = {}
   for _, subject in ipairs({ "outgoing", "incoming" }) do
     local speciesKey = request[subject].speciesKey
@@ -283,11 +306,7 @@ local function summaryScene(child, request)
     assert(answer.kind == "cancelled", "the Summary answers return, a pick or cancellation")
     result = cancelled()
   end
-  function scene:setPresentation(ready, failure)
-    if ready == false and failure ~= nil and result == nil then
-      result = cancelled()
-    end
-  end
+  function scene:setPresentationReady() end
   function scene:snapshot()
     return child:status()
   end
@@ -378,7 +397,7 @@ function PokemonCareScriptHost:activeHandle()
 end
 
 ---@param handle table<string, unknown>
----@return { handle: table<string, unknown>, state: table<string, unknown>, lease: table<string, unknown>?, request: table<string, unknown> }
+---@return { handle: table<string, unknown>, state: table<string, unknown>, lease: table<string, unknown>?, request: table<string, unknown>, presentationFailure: string? }
 local function activeFor(self, handle)
   local active = assert(self._active, "no care application is open")
   assert(handle == active.handle, "care application handle is stale or foreign")
@@ -386,8 +405,8 @@ local function activeFor(self, handle)
 end
 
 -- Steps the live child once over the scheduler input snapshot and advances the
--- generated presentation bundle. A failed bundle is reported on the scene's
--- own snapshot instead of aborting the gameplay path.
+-- generated presentation bundle. A failed bundle stops the child and is
+-- published through presentationFailure.
 ---@param handle table<string, unknown> live child identity
 ---@param input table<string, unknown>? scheduler input snapshot
 function PokemonCareScriptHost:step(handle, input)
@@ -398,46 +417,39 @@ function PokemonCareScriptHost:step(handle, input)
   -- The enclosing care lease owns readiness, not the child's renderer
   -- snapshot: pending holds the clock and discards input, ready publishes
   -- the family bundle and advances the child (which owns its independent
-  -- demand preparation and entry fade), and failure delivers an explicit
-  -- terminal cancellation without advancing interactive input. Headless
-  -- operation (no lease) advances explicitly.
+  -- demand preparation and entry fade). A failed preparation (or a raise
+  -- inside it) is a stale or corrupt generated family: the host records it
+  -- and never advances the child again, and the field runtime publishes it
+  -- as a terminal error outside the script scheduler's fault boundary.
+  -- Headless operation (no lease) advances explicitly.
+  if active.presentationFailure ~= nil then
+    return
+  end
   if lease ~= nil then
-    local ok, outcome = pcall(lease.prepare, lease)
-    local kind = nil
+    local ok, outcome = xpcall(lease.prepare, debug.traceback, lease)
     if not ok then
-      active.state:setPresentation(false, tostring(outcome))
-      kind = "failed"
-    elseif outcome ~= nil then
-      if outcome.kind == "ready" then
-        self._activeAssets = outcome.assets
-        active.state:setPresentation(true, nil, outcome.assets)
-        kind = "ready"
-      elseif outcome.kind == "failed" then
-        active.state:setPresentation(false, tostring(outcome.error))
-        kind = "failed"
-      else
-        kind = "pending"
-      end
-    end
-    if kind == "pending" then
-      -- A pending lease holds its clock and discards input so a blind
-      -- confirmation cannot land in the first presented frame; queued
-      -- pointers drain here so they never replay into that frame.
-      local fieldInput = self._runtime.input
-      if type(fieldInput) == "table" and type(fieldInput.takePointerEvents) == "function" then
-        fieldInput:takePointerEvents()
-      end
+      active.presentationFailure = "care presentation preparation raised: " .. tostring(outcome)
       return
     end
-    if kind == "failed" then
-      if isSummary then
+    if outcome ~= nil then
+      if outcome.kind == "failed" then
+        active.presentationFailure = "care presentation preparation failed: " .. tostring(outcome.error)
         return
       end
-      -- A terminal preparation failure steps once with no input so the
-      -- state's own error-exit path retires the demand without
-      -- duplicating receipts.
-      active.state:updateFixed(nil)
-      return
+      if outcome.kind == "ready" then
+        self._activeAssets = outcome.assets
+        active.state:setPresentationReady()
+      else
+        assert(outcome.kind == "pending", "care preparation answers ready, pending or failed")
+        -- A pending lease holds its clock and discards input so a blind
+        -- confirmation cannot land in the first presented frame; queued
+        -- pointers drain here so they never replay into that frame.
+        local fieldInput = self._runtime.input
+        if type(fieldInput) == "table" and type(fieldInput.takePointerEvents) == "function" then
+          fieldInput:takePointerEvents()
+        end
+        return
+      end
     end
   end
   -- The ordered host pointer batch behind the modal capture lane: one
@@ -630,6 +642,13 @@ function PokemonCareScriptHost:snapshot()
     return nil
   end
   return active.state:snapshot()
+end
+
+-- The live child's terminal presentation failure, if its preparation failed.
+---@return string?
+function PokemonCareScriptHost:presentationFailure()
+  local active = self._active
+  return active ~= nil and active.presentationFailure or nil
 end
 
 -- Releases the owned child once for the given reason. Idempotent.

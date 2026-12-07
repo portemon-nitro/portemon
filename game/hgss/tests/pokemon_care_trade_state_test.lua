@@ -30,8 +30,24 @@ end
 local function request(overrides)
   local typed = {
     kind = PokemonCareInterface.KINDS.trade,
-    outgoing = { species = 95, form = 0, nickname = "Bellsprout", speciesKey = "BELLSPROUT", gender = "male", shiny = false, flip = false },
-    incoming = { species = 95, form = 0, nickname = "Rocky", speciesKey = "ONIX", gender = "female", shiny = false, flip = false },
+    outgoing = {
+      species = 95,
+      form = 0,
+      nickname = "Bellsprout",
+      speciesKey = "BELLSPROUT",
+      gender = "male",
+      shiny = false,
+      flip = false,
+    },
+    incoming = {
+      species = 95,
+      form = 0,
+      nickname = "Rocky",
+      speciesKey = "ONIX",
+      gender = "female",
+      shiny = false,
+      flip = false,
+    },
     playerName = "Rudy",
     backdrop = PokemonCareInterface.TRADE_BACKDROPS.day,
   }
@@ -185,10 +201,7 @@ function T.the_scene_background_transforms_follow_their_source_recursion()
   Assert.equal(departZoom, 0x480 / 4096, "the depart scene starts at the source's starting scale")
   Assert.isTrue(departScroll < -256, "the depart scene scrolls its map past the source's resting y")
   Assert.equal(arriveScroll, 0, "the arrive scroll lands the map at its source resting y")
-  Assert.isTrue(
-    assert(arriveZoom) < 0.5,
-    "the arrive scene zooms its map out toward the source's quarter scale"
-  )
+  Assert.isTrue(assert(arriveZoom) < 0.5, "the arrive scene zooms its map out toward the source's quarter scale")
 end
 
 -- The depart scene runs the source's whole cascade: the fly-off, the scroll
@@ -530,11 +543,7 @@ function T.the_link_pulses_step_every_two_frames_and_drain()
       if drainedAt == nil and key == "" and previous ~= nil then
         drainedAt = snapshot.frame
       end
-    elseif
-      drainedAt ~= nil
-      and snapshot.phase ~= PokemonCareInterface.TRADE_PHASES.ARRIVE
-      and #snapshot.pulses > 0
-    then
+    elseif drainedAt ~= nil and snapshot.phase ~= PokemonCareInterface.TRADE_PHASES.ARRIVE and #snapshot.pulses > 0 then
       -- The arrive scene creates its own pulses; between the depart drain and
       -- that scene nothing may carry a pulse.
       latePulses = latePulses + 1
@@ -703,11 +712,7 @@ function T.the_two_screens_follow_the_source_display_selection()
   Assert.deepEqual(subOffsets[phases.RECEDE], { 0, 256 }, "the recede sub map moves to 256 at its swap")
   Assert.deepEqual(subOffsets[phases.APPROACH], { 256, 0 }, "the approach sub map moves to 0 at its swap")
   Assert.equal(subOffsets[phases.ARRIVE][1], -192, "the arrive sub map opens at -192")
-  Assert.equal(
-    subOffsets[phases.ARRIVE][#subOffsets[phases.ARRIVE]],
-    192,
-    "the arrive sub map settles at 192"
-  )
+  Assert.equal(subOffsets[phases.ARRIVE][#subOffsets[phases.ARRIVE]], 192, "the arrive sub map settles at 192")
   Assert.isTrue(subHidden[phases.RECEIVE], "the receive scene leaves the sub planes off")
   Assert.isFalse(subHidden[phases.SEND], "the send scene shows its sub backdrop")
   Assert.deepEqual(exchangePair, { main = 384, sub = 192 }, "the sub copy of the sent picture sits 192 pixels lower")
@@ -747,18 +752,13 @@ function T.the_exchange_mirrors_the_received_picture_by_its_flip_flag()
   Assert.deepEqual(exchangeMirrors(true), { incoming = false, outgoing = false }, "a set flag keeps the picture")
 end
 
-function T.a_failed_presentation_is_reported_without_stopping_the_scene()
+function T.presentation_readiness_is_reported_not_awaited()
   local state = newState()
-  state:setPresentation(false, "acceptance presentation failure")
-  local snapshot = state:snapshot()
-  Assert.equal(snapshot.preparationError, "acceptance presentation failure", "the scene reports its cause")
-  Assert.isFalse(snapshot.presentationReady, "an unusable bundle is not ready")
+  Assert.isFalse(state:snapshot().presentationReady, "a headless sequence reports no presentation bundle")
   advance(state, 4000)
-  Assert.isTrue(state:isDone(), "the sequence still runs to its end")
-  state:setPresentation(true, nil)
-  local ready = state:snapshot()
-  Assert.isTrue(ready.presentationReady, "a usable bundle becomes ready")
-  Assert.isNil(ready.preparationError, "a usable bundle clears the failure")
+  Assert.isTrue(state:isDone(), "gameplay frames never wait for a renderer")
+  state:setPresentationReady()
+  Assert.isTrue(state:snapshot().presentationReady, "a committed bundle reports readiness")
 end
 
 function T.a_disposed_or_repeating_tick_never_restarts_the_scene()
@@ -772,6 +772,121 @@ function T.a_disposed_or_repeating_tick_never_restarts_the_scene()
   Assert.isTrue(state:isDone(), "disposal marks the scene finished")
   state:updateFixed({})
   Assert.equal(#audio.played, played, "a disposed scene advances nothing")
+end
+
+local ANGLE_UNIT = 2 * math.pi / 65536
+
+---@param camera table snapshot camera
+---@return number x
+---@return number y
+---@return number z
+local function cameraEye(camera)
+  local cosX = math.cos(camera.angleX * ANGLE_UNIT)
+  return camera.target.x + math.sin(camera.angleY * ANGLE_UNIT) * camera.distance * cosX,
+    camera.target.y - math.sin(camera.angleX * ANGLE_UNIT) * camera.distance,
+    camera.target.z + math.cos(camera.angleY * ANGLE_UNIT) * camera.distance * cosX
+end
+
+-- The depart white-out waits for the ball to leave the orthographic frame,
+-- every revealed streak enters from the top of its fall window, the recede
+-- and approach flights place the ball before showing it, and the scene's
+-- camera tilt keeps the camera where it is while its look-at target moves
+-- (Camera_AdjustAngleTarget).
+function T.the_flights_and_streaks_follow_their_source_framing()
+  local state = newState()
+  local halfHeight = math.tan(4004 * ANGLE_UNIT) * 300
+  local whiteOutBalloonY = nil
+  local streakEntries = {}
+  local firstFlightY = {}
+  local lastCamera = nil
+  local tilts = 0
+  for _ = 1, 4000 do
+    local snapshot = state:snapshot()
+    local phase = snapshot.phase
+    if phase == PokemonCareInterface.TRADE_PHASES.DEPART then
+      if whiteOutBalloonY == nil and snapshot.masterBrightness > 0 and snapshot.balloon ~= nil then
+        whiteOutBalloonY = snapshot.balloon.y
+      end
+      for _, streak in ipairs(snapshot.streaks) do
+        if streakEntries[streak.x] == nil then
+          streakEntries[streak.x] = streak.headY
+        end
+      end
+    end
+    if phase == PokemonCareInterface.TRADE_PHASES.RECEDE or phase == PokemonCareInterface.TRADE_PHASES.APPROACH then
+      local balloon = snapshot.balloon
+      if balloon ~= nil then
+        firstFlightY[phase] = firstFlightY[phase] or balloon.y
+        local camera = snapshot.camera
+        if lastCamera ~= nil and lastCamera.phase == phase and lastCamera.angleX ~= camera.angleX then
+          tilts = tilts + 1
+          local ex, ey, ez = cameraEye(camera)
+          local lx, ly, lz = cameraEye(lastCamera)
+          Assert.isTrue(
+            math.abs(ex - lx) < 1e-6 and math.abs(ey - ly) < 1e-6 and math.abs(ez - lz) < 1e-6,
+            "the camera tilt keeps the camera position"
+          )
+          Assert.isTrue(camera.target.y ~= lastCamera.target.y, "the camera tilt moves the look-at target")
+        end
+        lastCamera = {
+          phase = phase,
+          angleX = camera.angleX,
+          angleY = camera.angleY,
+          distance = camera.distance,
+          target = camera.target,
+        }
+      end
+    end
+    if snapshot.done then
+      break
+    end
+    state:updateFixed({})
+  end
+  Assert.notNil(whiteOutBalloonY, "the depart scene whites out with the ball still placed")
+  Assert.isTrue(math.abs(assert(whiteOutBalloonY)) > halfHeight, "the white-out waits for the ball to leave the frame")
+  local entered = 0
+  for _, headY in pairs(streakEntries) do
+    entered = entered + 1
+    Assert.isTrue(headY < 5, "a revealed streak enters from the top of its fall window")
+  end
+  Assert.isTrue(entered > 1, "the fall reveals several streaks")
+  -- The recede flight starts far below its camera, the approach far above.
+  Assert.isTrue(
+    firstFlightY[PokemonCareInterface.TRADE_PHASES.RECEDE] < -150,
+    "the recede places the ball before it shows"
+  )
+  Assert.isTrue(
+    firstFlightY[PokemonCareInterface.TRADE_PHASES.APPROACH] > 500,
+    "the approach places the ball before it shows"
+  )
+  Assert.equal(tilts, 2, "the recede and approach each tilt the camera once while the ball flies")
+end
+
+-- The receive lines hold while the received fanfare still plays
+-- (TradeSequenceReceive_WaitFramesAndFanfare).
+function T.the_receive_lines_wait_for_the_fanfare()
+  local audio = recordingAudio()
+  local playing = true
+  function audio:isFanfarePlaying()
+    return playing
+  end
+  local state = NpcTradeState.new({ request = request(), audio = audio, animations = ANIMATIONS })
+  local shownAt = nil
+  for _ = 1, 4000 do
+    state:updateFixed({})
+    local snapshot = state:snapshot()
+    if snapshot.phase == PokemonCareInterface.TRADE_PHASES.RECEIVE and snapshot.messageId == 2 then
+      shownAt = shownAt or snapshot.frame
+      if snapshot.frame - shownAt > 120 then
+        break
+      end
+    end
+  end
+  Assert.notNil(shownAt, "the receive scene prints its received line")
+  Assert.equal(state:snapshot().messageId, 2, "the received line holds while the fanfare plays")
+  playing = false
+  advance(state, 1)
+  Assert.equal(state:snapshot().messageId, 3, "the next line prints once the fanfare ends")
 end
 
 return { tests = T }

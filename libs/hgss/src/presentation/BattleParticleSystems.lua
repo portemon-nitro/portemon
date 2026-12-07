@@ -251,7 +251,6 @@ function BattleParticleSystems.newSystemTask(args, context, services, lease)
   local ok, built = pcall(function()
     local textures = {}
     local textureAlphaUsage = {}
-    local textureFormats = {}
     for _, texture in ipairs(payload.textures) do
       lease.stage(kind, texture.image, services, staged)
       local textureLease = (staged[#staged] --[[@as table<string, unknown>]]).lease --[[@as table<string, unknown>]]
@@ -276,14 +275,9 @@ function BattleParticleSystems.newSystemTask(args, context, services, lease)
       -- The staged image handle carries no alpha metadata, so the
       -- compiled per-texture alpha usage rides alongside for the
       -- shared Gx classification: transparent texels must discard
-      -- instead of writing depth on the opaque path. The raw NSBTX
-      -- format rides with it so A3I5/A5I3 textures stay on the
-      -- hardware translucent list even at alpha 31.
+      -- instead of writing depth on the opaque path.
       if type(texture.alphaUsage) == "table" then
         textureAlphaUsage[texture.id] = texture.alphaUsage
-      end
-      if type(texture.format) == "number" then
-        textureFormats[texture.id] = texture.format
       end
     end
     -- Every manager borrows the one boot stream the whole boot shares;
@@ -301,7 +295,6 @@ function BattleParticleSystems.newSystemTask(args, context, services, lease)
       simulation = simulation,
       textures = textures,
       textureAlphaUsage = textureAlphaUsage,
-      textureFormats = textureFormats,
     }
     return { simulation = simulation, sceneId = scene.allocParticleSystem(scene, view) }
   end)

@@ -73,7 +73,8 @@ function PokepicAnim:update()
         self.loops[self.id] = 0
         self.id = self.id + 1
       else
-        self.id = -2 - entry.next
+        -- The source's 0-based `-2 - next` in this 1-based index.
+        self.id = -1 - entry.next
       end
     end
     if self.id > 10 or script[self.id] == nil or script[self.id].next == -1 then

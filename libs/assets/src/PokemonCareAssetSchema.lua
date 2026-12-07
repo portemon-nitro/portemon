@@ -418,12 +418,12 @@ local TRADE_LAYER_FIELDS = {
 local TRADE_VARIANT_FIELDS = { day = true, evening = true, night = true }
 local TRADE_MESSAGE_KEYS = { "send", "farewell", "received", "takeCare" }
 local TRADE_SPRITE_FIELDS = { effect = true, streak = true }
-local TRADE_SPRITE_SEQUENCE_FIELDS = { sequence = true, frames = true }
+local TRADE_SPRITE_SEQUENCE_FIELDS = { sequence = true, frames = true, loopStart = true }
 local TRADE_SPRITE_FRAME_FIELDS = { image = true, width = true, height = true, durationTicks = true, blank = true }
 
 ---@param value unknown
 ---@param what string
----@return { sequence: integer, frames: { image: string?, width: integer?, height: integer?, durationTicks: integer, blank: boolean? }[] }
+---@return { sequence: integer, frames: { image: string?, width: integer?, height: integer?, durationTicks: integer, blank: boolean? }[], loopStart: integer? }
 local function requireTradeSpriteSequence(value, what)
   local record = requireRecord(value, what)
   assert(type(record) == "table")
@@ -452,6 +452,14 @@ local function requireTradeSpriteSequence(value, what)
       requireInteger(frame.height, frameWhere .. ".height")
     end
     requireInteger(frame.durationTicks, frameWhere .. ".durationTicks")
+  end
+  -- A looping sequence names the frame it restarts at; one without it plays
+  -- once and holds its last frame.
+  if record.loopStart ~= nil then
+    requireInteger(record.loopStart, what .. ".loopStart")
+    if record.loopStart < 0 or record.loopStart >= #frames then
+      fail(TRADE_ERROR, what .. ".loopStart must name one of its frames", {})
+    end
   end
   return record
 end

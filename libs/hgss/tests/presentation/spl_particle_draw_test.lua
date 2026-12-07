@@ -198,7 +198,7 @@ function T.presenter_skips_graphics_entirely_without_primitives()
   Assert.equal(#graphics.draws, 0, "alpha-zero particles draw nothing")
 end
 
-function T.presenter_attaches_staged_coverage_and_format_by_tex_no()
+function T.presenter_attaches_staged_coverage_by_tex_no()
   local graphics = FakeGraphics.new({})
   local pass = fakePassWith(rasterStub())
   local sim = simulate({ runtime(record(), { particle({ texNo = 3 }), particle({ texNo = 0 }) }) })
@@ -212,7 +212,6 @@ function T.presenter_attaches_staged_coverage_and_format_by_tex_no()
       [3] = { hasZero = false, hasPartial = true, hasOpaque = true },
       [0] = { hasZero = false, hasPartial = false, hasOpaque = true },
     },
-    textureFormats = { [3] = 6, [0] = 3 },
   })
   local primitives = pass.rendered[1].primitives
   Assert.equal(#primitives, 2, "both particles reach the rasterizer")
@@ -225,7 +224,6 @@ function T.presenter_attaches_staged_coverage_and_format_by_tex_no()
     { hasZero = false, hasPartial = true, hasOpaque = true },
     "translucent textures keep their exact coverage"
   )
-  Assert.equal(byTexNo[3].textureFormat, 6, "A5I3 textures ride the translucent list")
   Assert.deepEqual(
     byTexNo[0].alphaUsage,
     { hasZero = false, hasPartial = false, hasOpaque = true },
@@ -265,7 +263,7 @@ function T.presenter_blanket_without_staged_maps()
     { hasZero = true, hasOpaque = true },
     "legacy rigs without compiled usage keep the picture blanket"
   )
-  Assert.isNil(primitive.textureFormat, "legacy rigs carry no texture format")
+  Assert.isNil(primitive.textureFormat, "legacy rigs carry no stale texture format")
 end
 
 function T.system_draw_collects_across_systems_and_blits_once()

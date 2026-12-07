@@ -99,7 +99,6 @@ local SHAKE_FRAMES = 10
 ---@field private _burstDone boolean whether the egg burst already finished
 ---@field private _barSliding boolean whether the reveal bars are sliding away
 ---@field private _presentationReady boolean
----@field private _preparationError string?
 ---@field private _particles integer[] emitter ids the source emits on this frame
 local EggHatchState = {}
 EggHatchState.__index = EggHatchState
@@ -140,7 +139,6 @@ function EggHatchState.new(opts)
     _burstDone = false,
     _barSliding = false,
     _presentationReady = false,
-    _preparationError = nil,
     _particles = {},
   }, EggHatchState)
 end
@@ -173,14 +171,10 @@ local function fanfareFinished(audio)
   return query:isFanfarePlaying() ~= true
 end
 
--- Marks the generated presentation bundle as ready for drawing, or records why
--- it is unusable. The scene keeps running either way: gameplay never waits for
--- a renderer.
----@param ready boolean
----@param failure string?
-function EggHatchState:setPresentation(ready, failure)
-  self._presentationReady = ready == true
-  self._preparationError = failure
+-- Marks the generated presentation bundle as ready for drawing. Gameplay
+-- never waits for a renderer.
+function EggHatchState:setPresentationReady()
+  self._presentationReady = true
 end
 
 ---@return string
@@ -212,7 +206,6 @@ function EggHatchState:snapshot()
     selection = self._selection,
     done = self._done,
     presentationReady = self._presentationReady,
-    preparationError = self._preparationError,
     particles = self._particles,
   }
 end
@@ -492,15 +485,6 @@ end
 ---@param input { pressedAction: boolean?, pressedCancel: boolean?, pressedDirection: string? }?
 function EggHatchState:updateFixed(input)
   if self._done then
-    return
-  end
-  -- Terminal presentation failure retires the demand without advancing the
-  -- scene clock, audio cues, particles or nickname decision: the task settles
-  -- the hatch receipt exactly once through its existing receipt path while
-  -- the snapshot still reports the asset error.
-  if self._preparationError ~= nil and not self._presentationReady then
-    self._wantToName = false
-    self._done = true
     return
   end
   -- The source creates its particles from the scene frame that asks for them;

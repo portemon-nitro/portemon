@@ -3491,6 +3491,7 @@ function FieldPresentationResources:pokemonCare()
     fontDef = assert(self.textRenderer.fontDef, "care preparation borrows the field font definition"),
     frameIndex = runtime.playerData and runtime.playerData.options and runtime.playerData.options.textFrame or nil,
     measureDisplay = measureDisplay,
+    derivedAssets = runtime.derivedAssets or {},
   })
   self.pokemonCareResources = created
   return created

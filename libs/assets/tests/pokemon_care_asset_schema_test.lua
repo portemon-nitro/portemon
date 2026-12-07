@@ -63,7 +63,8 @@ local function tradeManifest()
       night = { image = image, width = 256, height = 512 },
     },
   }
-  local link = { link = true, indices = "data/generated/pokemon-care/trade/depart-2.indices.r8", width = 256, height = 256 }
+  local link =
+    { link = true, indices = "data/generated/pokemon-care/trade/depart-2.indices.r8", width = 256, height = 256 }
   local affine = {
     affine = true,
     variants = {
@@ -299,10 +300,7 @@ end
 function T.catalog_validation_rejects_malformed_move_and_incense_rows()
   local repeated = catalog()
   repeated.eggMoves.PICHU = { "REVERSAL", "REVERSAL" }
-  Assert.isTrue(
-    PokemonCareAssetSchema.isValidCatalog(repeated),
-    "the source list may repeat a move inside one block"
-  )
+  Assert.isTrue(PokemonCareAssetSchema.isValidCatalog(repeated), "the source list may repeat a move inside one block")
 
   local emptyBlock = catalog()
   emptyBlock.eggMoves.PICHU = {}
@@ -317,10 +315,7 @@ function T.catalog_validation_rejects_malformed_move_and_incense_rows()
     { baby = "MUNCHLAX", item = "FULL_INCENSE", parent = "SNORLAX" },
     { baby = "MUNCHLAX", item = "LAX_INCENSE", parent = "WOBBUFFET" },
   }
-  Assert.isFalse(
-    PokemonCareAssetSchema.isValidCatalog(repeatedBaby),
-    "a repeated incense baby fails validation"
-  )
+  Assert.isFalse(PokemonCareAssetSchema.isValidCatalog(repeatedBaby), "a repeated incense baby fails validation")
 end
 
 -- The NPC trade records are part of the same strict catalog: every identity
@@ -437,10 +432,7 @@ function T.trade_manifest_validation_rejects_unknown_fields_and_stale_schemas()
 
   local emptyScene = tradeManifest()
   emptyScene.scenes.receive.layers = {}
-  Assert.isFalse(
-    PokemonCareAssetSchema.isValidTradeManifest(emptyScene),
-    "a scene draws at least one source layer"
-  )
+  Assert.isFalse(PokemonCareAssetSchema.isValidTradeManifest(emptyScene), "a scene draws at least one source layer")
 
   local missingLine = tradeManifest()
   missingLine.messages.takeCare = nil
@@ -455,10 +447,7 @@ function T.trade_manifest_validation_rejects_unknown_fields_and_stale_schemas()
 
   local indexedText = tradeManifest()
   indexedText.scenes.send.layers[1].indices = "data/generated/pokemon-care/trade/send-1.indices.r8"
-  Assert.isFalse(
-    PokemonCareAssetSchema.isValidTradeManifest(indexedText),
-    "only the link layer carries an index plane"
-  )
+  Assert.isFalse(PokemonCareAssetSchema.isValidTradeManifest(indexedText), "only the link layer carries an index plane")
 
   local surfacedLink = tradeManifest()
   surfacedLink.scenes.depart.layers[2] = {
@@ -475,10 +464,7 @@ function T.trade_manifest_validation_rejects_unknown_fields_and_stale_schemas()
 
   local unlit = tradeManifest()
   unlit.balloon.materialColors = nil
-  Assert.isFalse(
-    PokemonCareAssetSchema.isValidTradeManifest(unlit),
-    "the balloon carries its material color registers"
-  )
+  Assert.isFalse(PokemonCareAssetSchema.isValidTradeManifest(unlit), "the balloon carries its material color registers")
 
   local unanimated = tradeManifest()
   unanimated.pictures.animations = nil
@@ -496,10 +482,7 @@ function T.trade_manifest_validation_rejects_unknown_fields_and_stale_schemas()
 
   local farJump = tradeManifest()
   farJump.pictures.animations.BELLSPROUT.steps[3].next = -12
-  Assert.isFalse(
-    PokemonCareAssetSchema.isValidTradeManifest(farJump),
-    "a loop entry jumps back inside its own script"
-  )
+  Assert.isFalse(PokemonCareAssetSchema.isValidTradeManifest(farJump), "a loop entry jumps back inside its own script")
 
   local missingSheet = tradeManifest()
   missingSheet.sprites.effect = nil
@@ -528,10 +511,7 @@ function T.trade_manifest_validation_rejects_unknown_fields_and_stale_schemas()
 
   local blankWithPixels = tradeManifest()
   blankWithPixels.sprites.effect.sequences[1].frames[1].blank = true
-  Assert.isFalse(
-    PokemonCareAssetSchema.isValidTradeManifest(blankWithPixels),
-    "a blank frame carries no staged pixels"
-  )
+  Assert.isFalse(PokemonCareAssetSchema.isValidTradeManifest(blankWithPixels), "a blank frame carries no staged pixels")
 
   local blankFrame = tradeManifest()
   blankFrame.sprites.effect.sequences[4].frames[2] = { blank = true, durationTicks = 3 }
@@ -545,6 +525,16 @@ function T.trade_manifest_validation_rejects_unknown_fields_and_stale_schemas()
   Assert.isFalse(
     PokemonCareAssetSchema.isValidTradeManifest(unnamedImage),
     "a sprite frame names its staged image path"
+  )
+
+  local looping = tradeManifest()
+  looping.sprites.effect.sequences[1].loopStart = 0
+  Assert.isTrue(PokemonCareAssetSchema.isValidTradeManifest(looping), "a looping sequence names its loop start frame")
+  local strayLoop = tradeManifest()
+  strayLoop.sprites.effect.sequences[1].loopStart = 1
+  Assert.isFalse(
+    PokemonCareAssetSchema.isValidTradeManifest(strayLoop),
+    "a loop start names one of the sequence's own frames"
   )
 end
 

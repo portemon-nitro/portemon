@@ -462,6 +462,7 @@ local function releaseCompositionResources(self)
     end
   end
   self._compositionScratch = nil
+  self._particleScratch = nil
   self._compositionGraphics = nil
   -- Retained lanes borrow the canvases above, so they never outlive
   -- this release: the next use rebuilds and restages from scratch.
@@ -546,6 +547,7 @@ local function ensureWorldResources(self)
   end
   self._compositionGx = GxRenderer.new({ graphics = graphics, translucencyMode = GxRenderer.TRANSLUCENCY_EXACT })
   self._compositionScratch = RenderQueue.newScratch({ sortMode = "manual" })
+  self._particleScratch = RenderQueue.newScratch({ sortMode = "manual" })
   self._compositionStaging = newNativeCanvas(graphics)
   self._compositionMeshes = {}
   self._particleMeshes = {}
@@ -651,7 +653,6 @@ local function compositionMaterial(primitive)
     textureSize = primitive.imageSize or { 1, 1 },
     texMatrix = IDENTITY_TEXMATRIX,
     alphaUsage = primitive.alphaUsage,
-    textureFormat = primitive.textureFormat,
     sampler = primitive.sampler,
     paletteFadeColor = fadeColor,
     paletteFadeAmount = fadeAmount,
@@ -725,12 +726,7 @@ local function adaptCompositionPrimitive(graphics, meshes, index, primitive)
   mesh:setTexture(material.image)
   local topY, bottomY = compositionProjectedBounds(primitive)
   return {
-    alphaClass = AlphaClassifier.classify(
-      alpha5,
-      "modulation",
-      primitive.textureFormat or material.textureFormat,
-      material.alphaUsage
-    ),
+    alphaClass = AlphaClassifier.classify(alpha5, "modulation", nil, material.alphaUsage),
     transform = IDENTITY_MODEL,
     modelNormal = IDENTITY_NORMAL,
     mesh = mesh,
@@ -792,7 +788,7 @@ function BattlePicturePass:renderParticles(graphics, primitives)
         items[#items + 1] = adaptCompositionPrimitive(graphics, meshes, #items + 1, primitive)
       end
       local gx = assert(self._compositionGx, "composition owns its exact Gx target")
-      local scratch = assert(self._compositionScratch, "composition owns its manual queue scratch")
+      local scratch = assert(self._particleScratch, "composition owns its particle queue scratch")
       local queue = RenderQueue.buildInto({ items }, IDENTITY_VIEW, IDENTITY_PROJECTION, IDENTITY_PROJECTION, scratch)
       gx:draw({
         queue = queue,
@@ -1367,12 +1363,6 @@ local function slotMaterialMatches(slot, primitive)
   if not alphaUsageEqual(primitive.alphaUsage, slot) then
     return false
   end
-  -- The retained classification consumes the raw texture format, so a
-  -- changed format must invalidate the slot even when every other
-  -- material input matches.
-  if (primitive.textureFormat or 0) ~= (slot.textureFormat or 0) then
-    return false
-  end
   -- Sampler identity is not a rasterization input and is not compared.
   local fade = primitive.paletteFade
   local applied = type(fade) == "table" and fade.applied == true
@@ -1435,7 +1425,6 @@ local function slotRemember(slot, primitive, vertexSame)
   slot.alphaHasZero = type(usage) == "table" and usage.hasZero == true
   slot.alphaHasOpaque = type(usage) == "table" and usage.hasOpaque == true
   slot.alphaHasPartial = type(usage) == "table" and usage.hasPartial == true
-  slot.textureFormat = primitive.textureFormat
   -- Sampler identity is not a rasterization input and is never retained.
   local fade = primitive.paletteFade
   slot.fadeApplied = type(fade) == "table" and fade.applied == true
@@ -1598,13 +1587,9 @@ local function syncPrimitiveSlots(graphics, self, lane, primitives)
         -- Final-alpha-aware classification shared with the particle-only
         -- raster above: the raw format rides along for API compatibility
         -- but never forces a translucent-only treatment on its own, so
-        -- alpha-31 texels keep the opaque subpass and their depth/ID.
-        item.alphaClass = AlphaClassifier.classify(
-          alpha5,
-          "modulation",
-          primitive.textureFormat or material.textureFormat,
-          material.alphaUsage
-        )
+        -- Final-alpha-aware classification shared with the particle-only raster
+        -- above: alpha-31 texels keep the opaque subpass and their depth/ID.
+        item.alphaClass = AlphaClassifier.classify(alpha5, "modulation", nil, material.alphaUsage)
         item.mesh = mesh
         item.material = material
         item.polygonAlpha = alpha5 / 31

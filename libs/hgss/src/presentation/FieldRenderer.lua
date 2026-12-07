@@ -52,7 +52,6 @@ end
 ---@field simulation SplParticleSimulation live emitters and particles
 ---@field textures table<integer, love.Image> repeat-wrapped drawable by source texture id
 ---@field textureAlphaUsage table<integer, table<string, unknown>>? compiled per-texture alpha coverage by source texture id
----@field textureFormats table<integer, integer>? raw NSBTX texture formats by source texture id
 ---@field aboveSprites boolean true when the layer outranks the sprite plane
 
 ---@class FieldRenderer.EdgeColorSnapshot observed edge colors by slot plus a presence marker
@@ -769,7 +768,6 @@ local function drawTransitionParticles(self, graphics, particles, native)
     centerY = NativeDisplay.HEIGHT / 2,
     resolveTexture = resolveTexture,
     textureAlphaUsage = particles.textureAlphaUsage,
-    textureFormats = particles.textureFormats,
   })
   graphics.pop()
 end

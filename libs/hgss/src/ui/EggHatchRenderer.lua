@@ -19,7 +19,7 @@ local FieldInput = require("libs.hgss.src.field.FieldInput")
 ---@class EggHatchRenderer
 ---@field private _graphics table<string, unknown>
 ---@field private _manifest table<string, unknown>
----@field private _images table<string, table<string, unknown>>
+---@field private _images table<string, ImageAssetPoolLease> borrowed pool leases by staged path
 ---@field private _text table<string, unknown> borrowed field text renderer
 ---@field private _window table<string, unknown>? borrowed window frame renderer
 ---@field private _frameIndex integer? the player's selected window frame
@@ -48,9 +48,9 @@ local VARIANTS = { "egg", "manaphy" }
 -- The hatch window prints its lines with the field's default ink on the
 -- generated window fill; the source sets one text color for the whole scene.
 local HATCH_TEXT_PALETTE = {
-  foreground = { r = 248, g = 248, b = 248, a = 255 },
-  shadow = { r = 88, g = 88, b = 88, a = 255 },
-  background = { r = 0, g = 0, b = 0, a = 255 },
+  foreground = { r = 248, g = 248, b = 248, a = 1 },
+  shadow = { r = 88, g = 88, b = 88, a = 1 },
+  background = { r = 0, g = 0, b = 0, a = 1 },
 }
 
 -- The focus-indicator primitive indexes the window palette by slot, so the
@@ -94,18 +94,15 @@ function EggHatchRenderer.new(opts)
       byId[emitter.id] = ordinal - 1
     end
     ordinals[variant] = byId
-    local usage, formats = {}, {}
+    local usage = {}
     for _, texture in ipairs(records.textures) do
       if type(texture.id) == "number" then
         if type(texture.alphaUsage) == "table" then
           usage[texture.id] = texture.alphaUsage
         end
-        if type(texture.format) == "number" then
-          formats[texture.id] = texture.format
-        end
       end
     end
-    particleMeta[variant] = { usage = usage, formats = formats }
+    particleMeta[variant] = { usage = usage }
   end
   return setmetatable({
     _graphics = graphics,
@@ -125,7 +122,7 @@ function EggHatchRenderer.new(opts)
 end
 
 ---@param path string
----@return table<string, unknown>
+---@return ImageAssetPoolLease
 function EggHatchRenderer:_image(path)
   local image = self._images[path]
   assert(image ~= nil, "the hatch scene image is not realized: " .. tostring(path))
@@ -340,15 +337,15 @@ function EggHatchRenderer:draw(status, name)
   local manifest = self._manifest
   local background = assert(manifest.background, "the hatch manifest carries its background") --[[@as table]]
   lg.setColor(1, 1, 1, 1)
-  lg.draw(self:_image(assert(background.image) --[[@as string]]), 0, 0)
+  self:_image(assert(background.image) --[[@as string]]):draw(lg, 0, 0)
 
   local eggFrame = status.eggFrame
   if eggFrame >= 0 then
     local frame = assert(self:_frame("egg", eggFrame), "the egg animation carries this frame")
     local image = self:_image(assert(frame.image) --[[@as string]])
     lg.setColor(1, 1, 1, 1)
-    lg.draw(
-      image,
+    image:draw(
+      lg,
       EGG_X + status.eggOffsetX,
       EGG_Y + status.eggOffsetY,
       0,
@@ -363,8 +360,8 @@ function EggHatchRenderer:draw(status, name)
     local barFrame = assert(self:_frame("bars", 0), "the reveal bars carry their frame")
     local image = self:_image(assert(barFrame.image) --[[@as string]])
     lg.setColor(1, 1, 1, 1)
-    lg.draw(image, 0, TOP_BAR_Y - status.barsOffset)
-    lg.draw(image, 0, BOTTOM_BAR_Y + status.barsOffset)
+    image:draw(lg, 0, TOP_BAR_Y - status.barsOffset)
+    image:draw(lg, 0, BOTTOM_BAR_Y + status.barsOffset)
   end
 
   local variant = self._variant
@@ -386,7 +383,6 @@ function EggHatchRenderer:draw(status, name)
       centerY = EGG_Y,
       resolveTexture = resolveParticleTexture,
       textureAlphaUsage = meta.usage,
-      textureFormats = meta.formats,
     })
   end
 

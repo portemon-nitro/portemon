@@ -142,4 +142,48 @@ function T.translucent_blend_follows_hardware_id_and_submission(scope)
   Assert.near(r2, 17 / 63, 0.03, "red over blue blends with the hardware weight")
 end
 
+function T.disjoint_translucent_particles_share_bounded_work(scope)
+  -- G03: twelve disjoint translucent strips must not cost one fullscreen
+  -- composite per particle; consecutive disjoint bounds share one group.
+  local graphics = love.graphics
+  local pass = scope:own(BattlePicturePass.new(graphics))
+  local white = solidImage(scope, 1, 1, 1)
+  local red = { r = 31, g = 0, b = 0 }
+  local primitives = {}
+  for i = 0, 11 do
+    local x0 = -4096 + i * 682
+    local x1 = x0 + 341
+    primitives[#primitives + 1] = {
+      vertices = {
+        { clipX = x0, clipY = 1024, clipZ = 0, clipW = 4096, u = 0, v = 0 },
+        { clipX = x1, clipY = 1024, clipZ = 0, clipW = 4096, u = 1, v = 0 },
+        { clipX = x1, clipY = -1024, clipZ = 0, clipW = 4096, u = 1, v = 1 },
+        { clipX = x0, clipY = -1024, clipZ = 0, clipW = 4096, u = 0, v = 1 },
+      },
+      color5 = red,
+      alpha5 = 16,
+      polygonId = 7 + i,
+      material = white,
+      submissionOrdinal = i + 1,
+      flags = { cullMode = "none", fogEnabled = false, translucentDepthWrite = false, depthEqual = false },
+      alphaUsage = partialUsage(),
+    }
+  end
+  local data = render(scope, graphics, pass, primitives)
+  local gx = assert(pass._compositionGx, "particle draws own the shared Gx target")
+  local draws = gx.stats.worldFullSurfaceDraws or 0
+  local clears = gx.stats.worldFullSurfaceClears or 0
+  Assert.isTrue(
+    draws < #primitives,
+    "disjoint strips share groups: draws " .. tostring(draws) .. " < " .. tostring(#primitives)
+  )
+  Assert.isTrue(
+    clears < #primitives,
+    "disjoint strips share clears: clears " .. tostring(clears) .. " < " .. tostring(#primitives)
+  )
+  local r, _, _, a = pixel(data, 5, 96)
+  Assert.isTrue(r > 0.1, "the first strip paints its pixels")
+  Assert.isTrue(a > 0.1, "the first strip carries translucent alpha")
+end
+
 return GraphicsSmoke.suite(T)

@@ -669,7 +669,16 @@ local function compileTradeSpriteSheet(archive, sheet, key, dependencies, assets
       assets,
       true
     )
-    sequences[#sequences + 1] = { sequence = sequenceNo, frames = compiled.frames }
+    -- NNSG2dAnimSequenceData playMode: a forward sequence plays once and holds
+    -- its last frame; a forward loop restarts at its loop start frame.
+    local source = animation.anims[sequenceNo + 1] --[[@as table<string, unknown>]]
+    local loopStart = nil
+    if source.playMode == "forward_loop" then
+      loopStart = source.loopStartFrameIdx
+    elseif source.playMode ~= "forward" then
+      sourceError("trade sprite sequence plays in reverse", { role = key, sequence = sequenceNo })
+    end
+    sequences[#sequences + 1] = { sequence = sequenceNo, frames = compiled.frames, loopStart = loopStart }
   end
   return { sequences = sequences }
 end

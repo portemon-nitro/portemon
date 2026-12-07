@@ -156,7 +156,6 @@ end
 ---@field images table[]
 ---@field imageByPath table<string, love.Image>
 ---@field usageByTexNo table<integer, table<string, unknown>> compiled per-texture alpha coverage by texture id
----@field formatByTexNo table<integer, integer> raw NSBTX texture formats by texture id
 ---@field applied table<integer, boolean>
 ---@field released boolean
 ---@field sceneTick integer
@@ -660,7 +659,6 @@ local function acquireSlot(self, manifest)
     images = {},
     imageByPath = {},
     usageByTexNo = {},
-    formatByTexNo = {},
     applied = {},
     released = false,
     sceneTick = 0,
@@ -771,9 +769,6 @@ local function acquireSlot(self, manifest)
         if type(texture.id) == "number" then
           if type(texture.alphaUsage) == "table" then
             slot.usageByTexNo[texture.id] = texture.alphaUsage
-          end
-          if type(texture.format) == "number" then
-            slot.formatByTexNo[texture.id] = texture.format
           end
         end
         if slot.imageByPath[texture.image] == nil then
@@ -3097,7 +3092,6 @@ local function drawParticles(self, slot)
     centerY = STAGE_CENTER_Y,
     resolveTexture = resolveTexture,
     textureAlphaUsage = slot.usageByTexNo,
-    textureFormats = slot.formatByTexNo,
   })
 end
 

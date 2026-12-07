@@ -161,8 +161,9 @@ local function sinDegFixed(degrees)
   return round(math.sin(math.rad(degrees % 360)) * FX32_ONE)
 end
 
--- C integer division, truncating toward zero.
----@param a integer
+-- C integer division, truncating toward zero. The dividend may be spelled
+-- with fractional fx32 constants that are whole fx32 values.
+---@param a number
 ---@param b integer
 ---@return integer
 local function truncDiv(a, b)
@@ -191,23 +192,53 @@ end
 ---@field perspectiveType integer 0 perspective, 1 orthographic
 ---@field near number model units
 ---@field far number model units
+---@field target { x: number, y: number, z: number } the look-at target
 
 ---@return NpcTradeCamera
 local function newCamera()
-  return { angleX = 0, angleY = 0, distance = 300, fov = 4004, perspectiveType = 0, near = 0, far = 1000 }
+  return {
+    angleX = 0,
+    angleY = 0,
+    distance = 300,
+    fov = 4004,
+    perspectiveType = 0,
+    near = 0,
+    far = 1000,
+    target = { x = 0, y = 0, z = 0 },
+  }
 end
 
--- The source's look-at position for a target at the origin
--- (Camera_CalcLookAtPosFromTargetAndAngle).
+-- The camera position's offset from its look-at target for the camera's
+-- angle and distance (Camera_CalcLookAtPosFromTargetAndAngle).
+---@param camera NpcTradeCamera
+---@return number x
+---@return number y
+---@return number z
+local function cameraOffset(camera)
+  local cosX = cosIdx(camera.angleX)
+  return sinIdx(camera.angleY) * camera.distance * cosX,
+    -sinIdx(camera.angleX) * camera.distance,
+    cosIdx(camera.angleY) * camera.distance * cosX
+end
+
+-- The source's camera position: its look-at target plus the angle offset.
 ---@param camera NpcTradeCamera
 ---@return { x: number, y: number, z: number }
 local function cameraEye(camera)
-  local cosX = cosIdx(camera.angleX)
-  return {
-    x = sinIdx(camera.angleY) * camera.distance * cosX,
-    y = -sinIdx(camera.angleX) * camera.distance,
-    z = cosIdx(camera.angleY) * camera.distance * cosX,
-  }
+  local x, y, z = cameraOffset(camera)
+  local target = camera.target
+  return { x = target.x + x, y = target.y + y, z = target.z + z }
+end
+
+-- Camera_AdjustAngleTarget (TradeSequence_AdjustCameraAngle): the camera
+-- keeps its position and turns, so its look-at target moves.
+---@param camera NpcTradeCamera
+---@param deltaX integer
+local function adjustCameraAngleTarget(camera, deltaX)
+  local eye = cameraEye(camera)
+  camera.angleX = camera.angleX + deltaX
+  local x, y, z = cameraOffset(camera)
+  camera.target = { x = eye.x - x, y = eye.y - y, z = eye.z - z }
 end
 
 -- True while one model-space point projects inside the source's 256x192 frame:
@@ -221,7 +252,8 @@ end
 ---@return boolean
 local function pointInView(camera, x, y, z)
   local eye = cameraEye(camera)
-  local fx, fy, fz = -eye.x, -eye.y, -eye.z
+  local target = camera.target
+  local fx, fy, fz = target.x - eye.x, target.y - eye.y, target.z - eye.z
   local length = math.sqrt(fx * fx + fy * fy + fz * fz)
   if length == 0 then
     return true
@@ -245,7 +277,7 @@ local function pointInView(camera, x, y, z)
   if camera.perspectiveType == 1 then
     local halfHeight = tanHalf * camera.distance
     local halfWidth = halfHeight * aspect
-    return viewZ <= 0 and math.abs(viewX) <= halfWidth and math.abs(viewY) <= halfHeight
+    return viewZ >= 0 and math.abs(viewX) <= halfWidth and math.abs(viewY) <= halfHeight
   end
   if viewZ <= 0 then
     return false
@@ -285,6 +317,7 @@ end
 ---@field visible boolean[]
 ---@field delay integer
 ---@field revealed integer
+---@field drawn table<integer, boolean> the streaks whose draw flag a wrap turned on
 
 -- One subject's front picture animation (the generated trade pictures'
 -- per-species record): the cry delay and the ten script entries.
@@ -335,9 +368,8 @@ end
 ---@field private _slide table<string, unknown>?
 ---@field private _done boolean
 ---@field private _presentationReady boolean
----@field private _preparationError string?
----@field private _failureHeld boolean? whether a preparation failure already survived one result poll
 ---@field private _musicStarted boolean
+---@field private _policyHeld boolean true while this sequence holds the field-music policy
 local NpcTradeState = {}
 NpcTradeState.__index = NpcTradeState
 
@@ -408,22 +440,17 @@ function NpcTradeState.new(opts)
     _slide = nil,
     _done = false,
     _presentationReady = false,
-    _preparationError = nil,
-    _failureHeld = false,
     _musicStarted = false,
+    _policyHeld = false,
   }, NpcTradeState)
   state:_enterScene(1)
   return state
 end
 
--- Marks the generated presentation bundle as ready for drawing, or records why
--- it is unusable. The sequence keeps running either way: gameplay never waits
--- for a renderer.
----@param ready boolean
----@param failure string?
-function NpcTradeState:setPresentation(ready, failure)
-  self._presentationReady = ready == true
-  self._preparationError = failure
+-- Marks the generated presentation bundle as ready for drawing. Gameplay
+-- never waits for a renderer.
+function NpcTradeState:setPresentationReady()
+  self._presentationReady = true
 end
 
 ---@return string
@@ -486,6 +513,47 @@ function NpcTradeState:_fanfare(sound)
   end
 end
 
+-- Claims the field-music policy for the sequence lifetime: suspending stops
+-- the map music (playMusic stops the current track while held, even across
+-- the retail BGM player slots) so the trade music never plays under it.
+-- Hosts without the policy (headless tests) simply play the music.
+function NpcTradeState:_suspendMusicPolicy()
+  if self._policyHeld then
+    return
+  end
+  local audio = self._audio
+  if type(audio.suspendFieldPolicy) == "function" then
+    audio:suspendFieldPolicy(self)
+    self._policyHeld = true
+  end
+end
+
+-- Releases the field-music policy hold, restoring the map music exactly once.
+function NpcTradeState:_resumeMusicPolicy()
+  if not self._policyHeld then
+    return
+  end
+  self._policyHeld = false
+  local audio = self._audio
+  if type(audio.resumeFieldPolicy) == "function" then
+    audio:resumeFieldPolicy(self, true)
+  end
+end
+
+-- TradeSequenceReceive_WaitFramesAndFanfare: the scene timer runs to its
+-- frames, then the wait also holds while the received fanfare still plays.
+-- The step counts the timer before asking, so `frames` ticks have elapsed
+-- once the timer passes it.
+---@param frames integer
+---@return boolean
+function NpcTradeState:_waitFramesAndFanfare(frames)
+  if self._timer <= frames then
+    return false
+  end
+  local query = self._audio --[[@as { isFanfarePlaying: fun(self: table): boolean }]]
+  return type(query.isFanfarePlaying) ~= "function" or query:isFanfarePlaying() ~= true
+end
+
 -- The link-layer palette indices the pulse walk currently holds white. The
 -- pulses rewrite both engines' extended palettes, so they light whichever
 -- screen shows its link layer.
@@ -526,7 +594,7 @@ function NpcTradeState:_visibleStreaks()
   end
   local drawn = {}
   for index = 1, STREAK_COUNT do
-    if fall.visible[index] then
+    if fall.drawn[index] then
       local position = assert(fall.positions[index], "the streak fall keeps every position")
       drawn[#drawn + 1] = {
         x = position.x,
@@ -605,25 +673,18 @@ function NpcTradeState:snapshot()
       perspectiveType = self._camera.perspectiveType,
       near = self._camera.near,
       far = self._camera.far,
+      target = { x = self._camera.target.x, y = self._camera.target.y, z = self._camera.target.z },
     } or nil,
     outgoing = self._request.outgoing,
     incoming = self._request.incoming,
     done = self._done,
     presentationReady = self._presentationReady,
-    preparationError = self._preparationError,
   })
 end
 
----@return PokemonCareTradeResult?
+---@return PokemonCareTradeResult
 function NpcTradeState:result()
   assert(self._done, "the trade sequence answers after it finished")
-  if self._preparationError ~= nil and not self._failureHeld then
-    -- A failed presentation reports its cause for one observable poll before
-    -- the demand retires: the exchange is already committed, so the held poll
-    -- changes no receipt, only the error's visibility to per-tick observers.
-    self._failureHeld = true
-    return nil
-  end
   return PokemonCareInterface.assertTradeResult({ kind = PokemonCareInterface.KINDS.trade, done = true })
 end
 
@@ -770,7 +831,7 @@ function NpcTradeState:_startStreakFall()
     positions[index] = { x = x, y = y }
     visible[index] = false
   end
-  self._streakFall = { positions = positions, visible = visible, delay = 0, revealed = 0 }
+  self._streakFall = { positions = positions, visible = visible, drawn = {}, delay = 0, revealed = 0 }
 end
 
 function NpcTradeState:_stepStreakFall()
@@ -791,6 +852,10 @@ function NpcTradeState:_stepStreakFall()
     position.y = position.y + STREAK_FALL_STEP
     if position.y >= STREAK_WRAP_AT then
       position.y = position.y - STREAK_WRAP_SPAN
+      -- A revealed streak starts drawing only as it wraps back to the top.
+      if fall.visible[index] then
+        fall.drawn[index] = true
+      end
     end
   end
 end
@@ -1033,17 +1098,8 @@ function NpcTradeState:updateFixed(_)
   if self._done then
     return
   end
-  -- Terminal presentation failure retires the demand without advancing the
-  -- scene clock, audio cues or particles: the exchange was already committed
-  -- before the fade, so finishing preserves it while the snapshot still
-  -- reports the asset error.
-  if self._preparationError ~= nil and not self._presentationReady then
-    self._phase = PokemonCareInterface.TRADE_PHASES.DONE
-    self._done = true
-    self._balloon.visible = false
-    return
-  end
   if not self._musicStarted then
+    self:_suspendMusicPolicy()
     if type(self._audio.playMusic) == "function" then
       self._audio:playMusic(TRADE_MUSIC)
     end
@@ -1072,16 +1128,19 @@ function NpcTradeState:updateFixed(_)
       self._phase = PokemonCareInterface.TRADE_PHASES.DONE
       self._done = true
       self._balloon.visible = false
+      self:_resumeMusicPolicy()
       return
     end
     self:_enterScene(nextIndex)
   end
 end
 
--- Releases nothing: the scene owns no lease. The host owns the presentation
+-- Releases the field-music policy hold when still held (a cancelled sequence
+-- must not leave the map music suspended). The host owns the presentation
 -- bundle and the field owns the audio host.
 function NpcTradeState:dispose()
   self._done = true
+  self:_resumeMusicPolicy()
 end
 
 -- ---------------------------------------------------------------------------
@@ -1111,7 +1170,7 @@ function NpcTradeState:_stepSendBounce()
     bounce.speed = bounce.speed - 1920
     if bounce.speed < 0 and balloon.y <= -4 then
       balloon.y = -4
-      bounce.speed = -math.floor(bounce.speed * 44 / 100)
+      bounce.speed = -truncDiv(bounce.speed * 44, 100)
       if bounce.speed < 4000 then
         bounce.landed = true
       end
@@ -1185,7 +1244,7 @@ function NpcTradeState:_stepDepartFlight()
     self:_updateDepartFlight(flight)
     flight.frames = flight.frames + 1
     if flight.frames > 110 then
-      flight.speed = (-58.5 * FX32_ONE - flight.height) / 53
+      flight.speed = truncDiv(-58.5 * FX32_ONE - flight.height, 53)
       flight.frames = 53
       flight.stage = "sink"
     end
@@ -1223,7 +1282,7 @@ end
 ---@param frames integer
 function NpcTradeState:_setFlightAngleSpeed(flight, target, frames)
   if frames ~= 0 then
-    flight.angleSpeedStep = math.floor((target - flight.angleSpeed) / frames)
+    flight.angleSpeedStep = truncDiv(target - flight.angleSpeed, frames)
     flight.angleSpeed = flight.angleSpeed + flight.angleSpeedStep
   else
     flight.angleSpeed = target
@@ -1238,8 +1297,8 @@ end
 ---@param frames integer
 function NpcTradeState:_setFlightRadius(flight, radiusX, radiusZ, frames)
   if frames ~= 0 then
-    flight.radiusXStep = math.floor((radiusX - flight.radiusX) / frames)
-    flight.radiusZStep = math.floor((radiusZ - flight.radiusZ) / frames)
+    flight.radiusXStep = truncDiv(radiusX - flight.radiusX, frames)
+    flight.radiusZStep = truncDiv(radiusZ - flight.radiusZ, frames)
     flight.radiusX = flight.radiusX + flight.radiusXStep
     flight.radiusZ = flight.radiusZ + flight.radiusZStep
     flight.radiusXTarget = radiusX
@@ -1255,7 +1314,7 @@ end
 function NpcTradeState:_setFlightSpin(flight, axis, target, frames)
   local spins = assert(flight.spins --[[@as table[] ]])
   if frames ~= 0 then
-    spins[axis].step = math.floor((target - spins[axis].speed) / frames)
+    spins[axis].step = truncDiv(target - spins[axis].speed, frames)
   end
   spins[axis].target = target
   spins[axis].frames = frames
@@ -1334,7 +1393,7 @@ function NpcTradeState:_stepReceiveBounce()
       bounce.stage = "startSpin"
     end
   elseif stage == "startSpin" then
-    bounce.spinStep = math.floor((384 - bounce.spinSpeed) / 30)
+    bounce.spinStep = truncDiv(384 - bounce.spinSpeed, 30)
     bounce.spinFrames = 30
     bounce.timer = 0
     bounce.stage = "delay"
@@ -1393,7 +1452,7 @@ function NpcTradeState:_stepRecedeFlight()
     if not pointInView(self._camera, self._balloon.x, self._balloon.y, self._balloon.z) then
       -- TradeSequenceRecede_ScreenSwapTask: the main map moves to 0 and the
       -- camera tilts.
-      self._camera.angleX = self._camera.angleX + 0x1150
+      adjustCameraAngleTarget(self._camera, 0x1150)
       self._scrollY = 0
       self._subScrollY = 256
       self._mainScreen = "upper"
@@ -1404,9 +1463,9 @@ function NpcTradeState:_stepRecedeFlight()
   elseif stage == "fly" then
     advance()
     if flight.elapsed >= 60 then
-      flight.radiusXStep = math.floor((0.5 * FX32_ONE - flight.radiusX) / 12)
-      flight.radiusYStep = math.floor((0.5 * FX32_ONE - flight.radiusY) / 12)
-      flight.scaleStep = math.floor((0.125 * FX32_ONE - flight.scale) / 12)
+      flight.radiusXStep = truncDiv(0.5 * FX32_ONE - flight.radiusX, 12)
+      flight.radiusYStep = truncDiv(0.5 * FX32_ONE - flight.radiusY, 12)
+      flight.scaleStep = truncDiv(0.125 * FX32_ONE - flight.scale, 12)
       flight.stepFrames = 12
       flight.timer = 0
       flight.stage = "shrink"
@@ -1470,7 +1529,7 @@ function NpcTradeState:_stepApproachFlight()
     if not pointInView(self._camera, self._balloon.x, self._balloon.y, self._balloon.z) then
       -- TradeSequenceApproach_ScreenSwapTask: the main map moves to 256 and
       -- the camera tilts back.
-      self._camera.angleX = self._camera.angleX + 0xEEB0
+      adjustCameraAngleTarget(self._camera, 0xEEB0 - 0x10000)
       self._scrollY = 256
       self._subScrollY = 0
       self._mainScreen = "lower"
@@ -1677,7 +1736,7 @@ local function stepDepartScene(self)
         stage = "appear",
         center = { x = 0, y = -55.5 * FX32_ONE, z = 0 },
         height = -55.5 * FX32_ONE,
-        speed = (-8 * FX32_ONE + 55.5 * FX32_ONE) / 30,
+        speed = truncDiv(-8 * FX32_ONE + 55.5 * FX32_ONE, 30),
         acceleration = 0,
         radiusX = 0,
         radiusZ = 0,
@@ -1828,6 +1887,8 @@ local function stepRecedeScene(self)
         scaleStep = 0,
         stepFrames = 0,
       }
+      -- TradeSequenceRecede_StartFlight places the ball before it shows.
+      self:_updateRecedeFlight(self._flight)
       self._state, self._timer = 1, 0
     end
   elseif state == 1 then
@@ -1952,7 +2013,8 @@ end
 -- Scene 4 (trade_sequence_approach.c): the effect sprite plays, then the ball
 -- spirals in from below and leaves the view.
 local function enterApproachScene(self)
-  self._camera.angleX = 0x18E3 + 0x1150
+  self._camera.angleX = 0x18E3
+  adjustCameraAngleTarget(self._camera, 0x1150)
   self._camera.fov = 0x7D2
   self:_startScreenFade(false, true, 8)
 end
@@ -1986,14 +2048,16 @@ local function stepApproachScene(self)
         scale = 0.125 * FX32_ONE,
         radiusX = 0.5 * FX32_ONE,
         radiusY = 0.5 * FX32_ONE,
-        radiusXStep = (74 * 1024 - 0.5 * FX32_ONE) / 12,
-        radiusYStep = (99 * 1024 - 0.5 * FX32_ONE) / 12,
-        scaleStep = (FX32_ONE - 0.125 * FX32_ONE) / 12,
+        radiusXStep = truncDiv(74 * 1024 - 0.5 * FX32_ONE, 12),
+        radiusYStep = truncDiv(99 * 1024 - 0.5 * FX32_ONE, 12),
+        scaleStep = truncDiv(FX32_ONE - 0.125 * FX32_ONE, 12),
         radiusXTarget = 74 * 1024,
         radiusYTarget = 99 * 1024,
         scaleTarget = FX32_ONE,
         stepFrames = 12,
       }
+      -- TradeSequenceApproach_StartFlight places the ball before it shows.
+      self:_updateApproachFlight(self._flight)
       self._state, self._timer = 2, 0
     end
   elseif state == 2 then
@@ -2019,7 +2083,8 @@ scenes[5] = {
   edgeMarking = true,
   bg0Priority = 0,
   sprites = {
-    { sequence = 3, x = 128, y = 96, priority = 0 },
+    -- TradeSequence_InitSpriteHeader(..., 1): behind the 3D layer.
+    { sequence = 3, x = 128, y = 96, priority = 1 },
   },
   enter = enterApproachScene,
   step = stepApproachScene,
@@ -2190,14 +2255,14 @@ local function stepReceiveScene(self)
       self._state, self._timer = 7, 0
     end
   elseif state == 7 then
-    -- PRINT_TAKE_CARE (sixty frames).
-    if self._timer >= 60 then
+    -- PRINT_TAKE_CARE (sixty frames and the fanfare).
+    if self:_waitFramesAndFanfare(60) then
       self._messageId = 3
       self._state, self._timer = 8, 0
     end
   elseif state == 8 then
-    -- CLEAR (sixty frames).
-    if self._timer >= 60 then
+    -- CLEAR (sixty frames and the fanfare).
+    if self:_waitFramesAndFanfare(60) then
       self._messageId = nil
       self._state, self._timer = 9, 0
     end

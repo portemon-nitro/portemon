@@ -678,4 +678,61 @@ function T.picture_depth_keeps_its_native_plane_against_particles(scope)
   behind:release()
 end
 
+function T.alternating_particle_draw_keeps_retained_battle_queue(scope)
+  -- F01: a standalone particle draw must not overwrite the retained
+  -- battle queue. Frame B changes only the texture (same count, polygon
+  -- IDs, alpha classes, and Y bounds), so its queue signature matches
+  -- frame A; the world redraw must paint the new battle primitive, not
+  -- the interleaved particle.
+  local graphics = love.graphics
+  local pass = scope:own(BattlePicturePass.new(graphics))
+  local redImage = solidImage(graphics, scope, 1, 0, 0)
+  local greenImage = solidImage(graphics, scope, 0, 1, 0)
+  local blueImage = solidImage(graphics, scope, 0, 0, 1)
+  local function battleFrame(texture)
+    local frame = compositionFrame()
+    local primitive = quad(texture, { r = 31, g = 31, b = 31 }, 31, 0)
+    primitive.alphaUsage = { hasZero = false, hasOpaque = true }
+    frame.primitives = { primitive }
+    frame.planes = {}
+    return frame
+  end
+  local first = snapshot(pass:render(graphics, battleFrame(redImage)))
+  checkPixel(first, 128, 96, 63, 0, 0, "frame A paints its battle primitive")
+  first:release()
+  local particle = quad(blueImage, { r = 31, g = 31, b = 31 }, 31, 0)
+  particle.alphaUsage = { hasZero = false, hasOpaque = true }
+  pass:renderParticles(graphics, { particle })
+  local second = snapshot(pass:render(graphics, battleFrame(greenImage)))
+  checkPixel(second, 128, 96, 0, 63, 0, "frame B paints the new battle texture, not the particle")
+  second:release()
+end
+
+function T.particle_only_first_draw_skips_resolve_targets(scope)
+  -- A particle-only first draw owns only the world staging set; the
+  -- six-plane 2D resolve canvases/shaders stay absent until a real
+  -- composition needs them, and that later composition still resolves.
+  local graphics = love.graphics
+  local pass = scope:own(BattlePicturePass.new(graphics))
+  local blueImage = solidImage(graphics, scope, 0, 0, 1)
+  local particle = quad(blueImage, { r = 31, g = 31, b = 31 }, 31, 0)
+  particle.alphaUsage = { hasZero = false, hasOpaque = true }
+  pass:renderParticles(graphics, { particle })
+  Assert.isNil(pass._planeSwap, "particle-only draws allocate no plane swap canvas")
+  Assert.isNil(pass._planeWorld, "particle-only draws allocate no world plane copy")
+  Assert.isNil(pass._compositeShader, "particle-only draws compile no resolve shader")
+  Assert.notNil(pass._compositionGx, "particle-only draws own the shared Gx target")
+  Assert.notNil(pass._compositionStaging, "particle-only draws own the world staging canvas")
+  Assert.notNil(pass._particleScratch, "particle draws own a scratch separate from the battle queue")
+  local greenImage = solidImage(graphics, scope, 0, 1, 0)
+  local frame = compositionFrame()
+  local primitive = quad(greenImage, { r = 31, g = 31, b = 31 }, 31, 0)
+  primitive.alphaUsage = { hasZero = false, hasOpaque = true }
+  frame.primitives = { primitive }
+  frame.planes = {}
+  local composed = snapshot(pass:render(graphics, frame))
+  checkPixel(composed, 128, 96, 0, 63, 0, "a later composition resolves after a particle-only first draw")
+  composed:release()
+end
+
 return GraphicsSmoke.suite(T)
