@@ -60,26 +60,25 @@ end
 local function fakeDevicePort()
   local port = {
     _settings = {
-      schema = "portemon-device-preferences-v2",
+      schema = "portemon-device-preferences-v3",
       volumePercent = 80,
       touchMode = "tap",
       shortcuts = "auto",
       vibration = false,
       gamepadLayout = "auto",
       performanceOverlay = "off",
+      uiScaling = "auto",
     },
     commits = 0,
   }
   function port.current()
     return port._settings
   end
-  function port.previewVolume(_)
-  end
+  function port.previewVolume(_) end
   function port.commit(_)
     port.commits = port.commits + 1
   end
-  function port.restore()
-  end
+  function port.restore() end
   return port
 end
 
@@ -127,16 +126,13 @@ local function openMenu()
       function transaction.apply()
         applied = applied + 1
       end
-      function transaction.rollback()
-      end
+      function transaction.rollback() end
       return transaction
     end,
     audioPreferences = port,
     devicePreferences = fakeDevicePort(),
-    applyChannelMode = function(_)
-    end,
-    effect = function(_)
-    end,
+    applyChannelMode = function(_) end,
+    effect = function(_) end,
     semantic = { labels = semanticLabels() },
   })
   Assert.equal(applied, 0, "opening the menu applies nothing")
@@ -166,25 +162,20 @@ local function openPresentedMenu()
   function presentationPort.prepare()
     return true
   end
-  function presentationPort.dispose()
-  end
+  function presentationPort.dispose() end
   local state = State.new({
     playerOptions = canonicalOptions(),
     volume = port:read(),
     preparePlayerOptions = function(_)
       local transaction = {}
-      function transaction.apply()
-      end
-      function transaction.rollback()
-      end
+      function transaction.apply() end
+      function transaction.rollback() end
       return transaction
     end,
     audioPreferences = port,
     devicePreferences = fakeDevicePort(),
-    applyChannelMode = function(_)
-    end,
-    effect = function(_)
-    end,
+    applyChannelMode = function(_) end,
+    effect = function(_) end,
     semantic = { labels = semanticLabels() },
     measureDisplay = function()
       return singleMeasurement()
@@ -223,7 +214,8 @@ function T.tests.focus_walks_from_text_frame_through_every_device_row_to_confirm
     state:updateFixed({ { type = "navigate", direction = "down" } })
   end
   Assert.equal(state:status().focusId, "textFrame", "walking down reaches the closing frame")
-  local expected = { "touchMode", "shortcuts", "vibration", "gamepadLayout", "performanceOverlay", "volume", "confirm" }
+  local expected =
+    { "touchMode", "shortcuts", "vibration", "gamepadLayout", "performanceOverlay", "uiScaling", "volume", "confirm" }
   for _, rowId in ipairs(expected) do
     state:updateFixed({ { type = "navigate", direction = "down" } })
     Assert.equal(state:status().focusId, rowId, "focus walks the device group in catalogue order")
@@ -255,8 +247,8 @@ function T.tests.device_rows_hit_test_their_own_stops_inside_the_shared_list()
   local state = openPresentedMenu()
   walkDownTo(state, "volume")
   Assert.equal(state:status().focusId, "volume", "the device group scrolls into view before tapping")
-  local content = assert(state:status().presentation.content, "the plan carries its content")
-  for _, row in ipairs(assert(content.rows, "the plan carries its rows")) do
+  local tapped = assert(state:status().presentation.content, "the plan carries its content")
+  for _, row in ipairs(assert(tapped.rows, "the plan carries its rows")) do
     Assert.isTrue(row.rect.x == 0 and row.rect.width == 256, row.id .. " spans the shared list width")
   end
   local expectations = {
@@ -266,6 +258,8 @@ function T.tests.device_rows_hit_test_their_own_stops_inside_the_shared_list()
     { row = "gamepadLayout", index = 3 },
   }
   for _, expected in ipairs(expectations) do
+    walkDownTo(state, expected.row)
+    local content = assert(state:status().presentation.content, "the plan carries its content")
     local found = nil
     for y = 0, 191 do
       for x = 0, 255 do
@@ -335,10 +329,7 @@ function T.tests.focusing_the_last_rows_reveals_them_without_clipping_the_footer
   Assert.equal(state:status().focusId, "volume", "walking down reaches the closing volume row")
   local status = state:status()
   local content = assert(status.presentation.content, "the plan carries its content")
-  Assert.isTrue(
-    status.scrollOffset >= content.scrollMax,
-    "focusing the last device row settles the list at its end"
-  )
+  Assert.isTrue(status.scrollOffset >= content.scrollMax, "focusing the last device row settles the list at its end")
   local footer = assert(content.footer, "the plan carries its footer")
   Assert.isTrue(
     footer.y + footer.height <= 192,
@@ -346,8 +337,42 @@ function T.tests.focusing_the_last_rows_reveals_them_without_clipping_the_footer
   )
   local extent = assert(content.listViewport.height, "the plan carries its list height")
   local total = Interface.totalHeight()
-  Assert.equal(total, 5 * 24 + 72 + 5 * 24 + 24, "the list stacks five player rows, the frame, devices, then volume")
+  Assert.equal(
+    total,
+    5 * 24 + 72 + 6 * 24 + 24,
+    "the list stacks five player rows, the frame, six device rows, then volume"
+  )
   Assert.equal(status.scrollOffset, total - extent, "the settled offset reveals the closing rows exactly")
+end
+
+-- The leaf gap rule follows the scrolled list: a gap inside the revealed
+-- battleStyle row arms its nearer stop for a real touch, the equidistant
+-- midpoint stays a miss, the same gap answers nothing to a mouse, and a
+-- gap scrolled out of the list viewport never arms.
+function T.tests.touch_gap_assist_follows_the_scrolled_list_offset()
+  local _, Interface = modules()
+  local state = openPresentedMenu()
+  state:updateFixed({ { type = "scroll", delta = 48 } })
+  local status = state:status()
+  Assert.equal(status.scrollOffset, 48, "the wheel scroll reveals the next rows")
+  local plan = assert(status.presentation, "the presented menu publishes its plan")
+  local content = assert(plan.content, "the plan carries its content")
+  local assisted = plan.mapInput({ type = "pointer_down", pointerId = "touch:0", x = 170, y = 36 }, {}, plan)
+  local hit = assert(assisted ~= nil and assisted.hit, "a gap inside the revealed row is not a miss")
+  Assert.deepEqual(
+    { target = hit.target, control = hit.control, index = hit.index },
+    { target = "battleStyle", control = "value", index = 1 },
+    "the unique nearer stop arms through the scrolled offset"
+  )
+  local exact = plan.mapInput({ type = "pointer_down", pointerId = "touch:0", x = 130, y = 36 }, {}, plan)
+  local exactHit = assert(exact ~= nil and exact.hit, "the exact pill still answers")
+  Assert.equal(exactHit.index, 1, "an exact hit wins over any nearby gap candidate")
+  local tie = plan.mapInput({ type = "pointer_down", pointerId = "touch:0", x = 180, y = 36 }, {}, plan)
+  Assert.isTrue(tie == nil or tie.hit == nil, "the equidistant midpoint stays a miss")
+  local mouse = plan.mapInput({ type = "pointer_down", pointerId = "mouse:1", x = 170, y = 36 }, {}, plan)
+  Assert.isTrue(mouse == nil or mouse.hit == nil, "a mouse press on the same gap stays a miss")
+  local scrolledAway = plan.mapInput({ type = "pointer_down", pointerId = "touch:0", x = 154, y = -12 }, {}, plan)
+  Assert.isTrue(scrolledAway == nil or scrolledAway.hit == nil, "a gap scrolled out of the list viewport never arms")
 end
 
 return T

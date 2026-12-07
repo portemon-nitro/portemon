@@ -38,6 +38,110 @@ local function renderNaming(resources, view, plan)
   end)
 end
 
+-- Unused-gap assistance stays leaf-local and conservative: an exact authored
+-- hit always wins; only a real touch press landing in a small unused gap
+-- between authored controls may activate the unique nearer control. The gap
+-- distance measures to the control rectangle edge in host units through the
+-- published pane scale; at most 4 host units reach, and a near tie (under 1
+-- host unit apart) stays a miss so dense keys never steal from each other.
+-- Mouse presses never receive assistance.
+local GAP_REACH_HOST = 4
+local GAP_TIE_HOST = 1
+
+---@param event table<string, unknown>
+---@return boolean true for a real touch press
+local function isTouchPress(event)
+  local id = event.pointerId
+  return type(id) == "string" and id:sub(1, 6) == "touch:"
+end
+
+---@param plan ApplicationPlan the resolved plan carrying the published pane
+---@param event table<string, unknown> the session-inverted logical input
+---@return number the published pane host scale, 1 without one
+local function namingPaneScale(plan, event)
+  if type(plan) == "table" and type(plan.panes) == "table" then
+    if event.paneId ~= nil then
+      for _, pane in ipairs(plan.panes) do
+        if pane.id == event.paneId and type(pane.placement) == "table" then
+          return pane.placement.scale or 1
+        end
+      end
+    end
+    for _, pane in ipairs(plan.panes) do
+      if pane.interactive and type(pane.placement) == "table" and type(pane.placement.scale) == "number" then
+        return pane.placement.scale
+      end
+    end
+  end
+  return 1
+end
+
+---@param rect table<string, number> authored control rectangle in logical pixels
+---@param x number probe x in the same space
+---@param y number probe y in the same space
+---@return number edge distance in logical pixels
+local function gapDistance(rect, x, y)
+  local dx = 0
+  if x < rect.x then
+    dx = rect.x - x
+  elseif x > rect.x + rect.width then
+    dx = x - (rect.x + rect.width)
+  end
+  local dy = 0
+  if y < rect.y then
+    dy = rect.y - y
+  elseif y > rect.y + rect.height then
+    dy = y - (rect.y + rect.height)
+  end
+  return math.sqrt(dx * dx + dy * dy)
+end
+
+---@param layout table<string, unknown> canonical naming child layout
+---@param x number logical probe x
+---@param y number logical probe y
+---@param scale number published pane host scale
+---@return table<string, unknown>? the assisted control activation
+local function assistNamingControl(layout, x, y, scale)
+  if type(scale) ~= "number" or scale <= 0 then
+    return nil
+  end
+  local reach = GAP_REACH_HOST / scale
+  local tie = GAP_TIE_HOST / scale
+  local best = nil ---@type table<string, unknown>?
+  local bestDistance = math.huge
+  local secondDistance = nil ---@type number?
+  local function consider(distance, result)
+    if distance > reach then
+      return
+    end
+    if best == nil or distance < bestDistance then
+      secondDistance = bestDistance
+      best = result
+      bestDistance = distance
+    elseif secondDistance == nil or distance < secondDistance then
+      secondDistance = distance
+    end
+  end
+  for _, id in ipairs({ "upper", "lower", "symbols", "back", "ok" }) do
+    consider(gapDistance(layout.controls[id], x, y), { type = "name_control", id = id })
+  end
+  for row = 2, 6 do
+    for column = 1, 13 do
+      local cell = layout.cells[row][column]
+      if cell.width > 0 and cell.height > 0 then
+        consider(gapDistance(cell, x, y), { type = "name_cell", row = row, column = column })
+      end
+    end
+  end
+  if best == nil then
+    return nil
+  end
+  if secondDistance ~= nil and (secondDistance - bestDistance) < tie then
+    return nil
+  end
+  return best
+end
+
 ---@param event table<string, unknown> session-inverted logical input
 ---@param _ table<string, unknown>
 ---@param plan ApplicationPlan
@@ -67,6 +171,9 @@ local function mapNamingInput(event, _, plan)
         return { type = "name_cell", row = row, column = column }
       end
     end
+  end
+  if isTouchPress(event) then
+    return assistNamingControl(layout, x, y, namingPaneScale(plan, event))
   end
   return nil
 end
@@ -154,12 +261,27 @@ function NamingInterface.lowerCentered(context, view)
   end
   local primary = assert(context.primary, "lower-centered naming requires its primary surface")
   local usable = assert(primary.usableBounds, "lower-centered naming requires drawable space")
-  local ratio = assert(context.measurement.pixelRatio, "lower-centered naming requires the context pixel ratio")
   local frame = assert(placement.frame, "the naming pane placement needs its frame")
   local droppedY = (usable.y + usable.height * 0.75) - (frame.y + frame.height / 2)
-  local anchoredY = math.floor((frame.y + droppedY) * ratio + 0.5) / ratio
+  local anchoredY
+  if placement.pixelMode == "fit" then
+    -- Explicit fractional placements keep exact origins: no integer snap.
+    anchoredY = frame.y + droppedY
+  else
+    local ratio = assert(context.measurement.pixelRatio, "lower-centered naming requires the context pixel ratio")
+    anchoredY = math.floor((frame.y + droppedY) * ratio + 0.5) / ratio
+  end
+  -- The lowered pane never leaves its assigned region, even shifted toward
+  -- the lower anchor.
+  local lowest = usable.y + usable.height - frame.height
+  if lowest < usable.y then
+    anchoredY = usable.y + (usable.height - frame.height) / 2
+  else
+    anchoredY = math.max(usable.y, math.min(anchoredY, lowest))
+  end
   local shift = anchoredY - frame.y
   if shift ~= 0 then
+    local origin = placement.origin or frame
     frame = {
       x = frame.x,
       y = anchoredY,
@@ -168,11 +290,12 @@ function NamingInterface.lowerCentered(context, view)
     }
     placement = {
       frame = frame,
-      origin = { x = placement.origin.x, y = placement.origin.y + shift },
+      origin = { x = origin.x, y = origin.y + shift },
       scale = placement.scale,
       logicalWidth = placement.logicalWidth,
       logicalHeight = placement.logicalHeight,
       clipRect = { x = frame.x, y = frame.y, width = frame.width, height = frame.height },
+      pixelMode = placement.pixelMode,
       pixelScale = placement.pixelScale,
       pixelRatio = placement.pixelRatio,
       visibleLogicalRect = placement.visibleLogicalRect,

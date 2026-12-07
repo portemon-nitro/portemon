@@ -51,13 +51,14 @@ local function devicePort(shortcuts, touchMode)
   return {
     current = function()
       return {
-        schema = "portemon-device-preferences-v2",
+        schema = "portemon-device-preferences-v3",
         volumePercent = 80,
         touchMode = touchMode or "tap",
         shortcuts = shortcuts,
         vibration = false,
         gamepadLayout = "auto",
         performanceOverlay = "off",
+        uiScaling = "auto",
       }
     end,
   }
@@ -541,11 +542,7 @@ function T.menu_button_paints_transparent_label_with_badge_left_of_text()
   end
   Assert.equal(captured.label, "MENU")
   local palette = assert(captured.palette, "the menu label draws through a palette")
-  Assert.equal(
-    palette.background.a,
-    0,
-    "the label background stays transparent over the green face"
-  )
+  Assert.equal(palette.background.a, 0, "the label background stays transparent over the green face")
   Assert.deepEqual(
     { palette.foreground.r, palette.foreground.g, palette.foreground.b },
     { 255, 255, 255 },
@@ -576,10 +573,7 @@ function T.transition_closes_the_closed_hud_input_gate()
     },
     battleEnvelope = nil,
   }, FieldState)
-  Assert.isFalse(
-    state:_hudMenuOwnersClear(),
-    "a warp transition still closes the closed-HUD input gate"
-  )
+  Assert.isFalse(state:_hudMenuOwnersClear(), "a warp transition still closes the closed-HUD input gate")
   state.runtime.transition.phase = "idle"
   Assert.isTrue(state:_hudMenuOwnersClear(), "an idle transition reopens the input gate")
 end
@@ -788,7 +782,8 @@ function T.menu_button_uses_dark_shadow_and_mid_face_shading()
       current = { r, g, b, a }
     end,
     rectangle = function(mode, x, y, w, h)
-      rects[#rects + 1] = { mode = mode, x = x, y = y, w = w, h = h, color = { current[1], current[2], current[3], current[4] } }
+      rects[#rects + 1] =
+        { mode = mode, x = x, y = y, w = w, h = h, color = { current[1], current[2], current[3], current[4] } }
     end,
     getLineWidth = function()
       return 1

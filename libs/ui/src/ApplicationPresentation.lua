@@ -48,7 +48,9 @@ local CASE_KEYS = { "dualDisplay", "nativeLike", "wide", "tall" }
 ---@param what string
 local function assertUsablePlacement(placement, what)
   LayoutGeometry.validatePlacement(placement, what)
-  if placement.pixelScale ~= nil or placement.pixelRatio ~= nil then
+  -- Explicit fractional records prove their own consistency above and must
+  -- never pass the strict integer lane; legacy pixel records keep it.
+  if placement.pixelMode == nil and (placement.pixelScale ~= nil or placement.pixelRatio ~= nil) then
     PixelScale.assertPlacement(placement)
   end
   assert(
@@ -151,6 +153,14 @@ local function placementsEqual(a, b)
     return false
   end
   if a.scale ~= b.scale then
+    return false
+  end
+  -- The same host frame at a different policy, ratio, or physical scale
+  -- paints and inverts differently: a mode-only commit must re-resolve.
+  if a.pixelMode ~= b.pixelMode or a.pixelRatio ~= b.pixelRatio or a.pixelScale ~= b.pixelScale then
+    return false
+  end
+  if a.logicalWidth ~= b.logicalWidth or a.logicalHeight ~= b.logicalHeight then
     return false
   end
   local aClip = a.clipRect or aFrame

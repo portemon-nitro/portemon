@@ -46,6 +46,7 @@ local EXPECTED_ROWS = {
   "vibration",
   "gamepadLayout",
   "performanceOverlay",
+  "uiScaling",
   "volume",
 }
 
@@ -224,13 +225,14 @@ end
 local function installPorts(game, backing, failDeviceCommit)
   local gains = {}
   local settings = {
-    schema = "portemon-device-preferences-v1",
+    schema = "portemon-device-preferences-v3",
     volumePercent = 80,
     touchMode = "tap",
     shortcuts = "auto",
     vibration = false,
     gamepadLayout = "auto",
     performanceOverlay = "off",
+    uiScaling = "auto",
   }
   if backing.record ~= nil then
     settings = {}
@@ -254,7 +256,7 @@ local function installPorts(game, backing, failDeviceCommit)
     for key, value in pairs(candidate) do
       published[key] = value
     end
-    published.schema = "portemon-device-preferences-v1"
+    published.schema = "portemon-device-preferences-v3"
     settings = published
     backing.record = {}
     for key, value in pairs(published) do
@@ -308,7 +310,7 @@ function T.tests.device_rows_confirm_installation_wide_and_survive_save_reload()
     Assert.deepEqual(
       rowIds(view),
       EXPECTED_ROWS,
-      "the menu carries the player rows, the five installation rows, then volume"
+      "the menu carries the player rows, the six installation rows, then volume"
     )
     Assert.equal(rowById(view, "touchMode").value, "tap", "the touch row opens on its committed default")
     Assert.equal(rowById(view, "shortcuts").value, "auto", "the shortcut row opens on its committed default")
@@ -399,29 +401,22 @@ function T.tests.overlay_choice_publishes_installation_wide_and_survives_save_re
     local backing = {}
     local _, device = installPorts(game, backing)
     local view = openOptions(game, state)
-    Assert.deepEqual(
-      rowIds(view),
-      {
-        "textSpeed",
-        "battleScene",
-        "battleStyle",
-        "battleSpeed",
-        "soundMode",
-        "textFrame",
-        "touchMode",
-        "shortcuts",
-        "vibration",
-        "gamepadLayout",
-        "performanceOverlay",
-        "volume",
-      },
-      "the menu carries the player rows, the installation rows with the overlay choice, then volume"
-    )
-    Assert.equal(
-      rowById(view, "performanceOverlay").value,
-      "off",
-      "the overlay row opens on its committed default"
-    )
+    Assert.deepEqual(rowIds(view), {
+      "textSpeed",
+      "battleScene",
+      "battleStyle",
+      "battleSpeed",
+      "soundMode",
+      "textFrame",
+      "touchMode",
+      "shortcuts",
+      "vibration",
+      "gamepadLayout",
+      "performanceOverlay",
+      "uiScaling",
+      "volume",
+    }, "the menu carries the player rows, the installation rows with the overlay choice, then volume")
+    Assert.equal(rowById(view, "performanceOverlay").value, "off", "the overlay row opens on its committed default")
     -- A true touch tap on the full stop travels through the production
     -- pointer path and selects it.
     navigateDownTo(game, state, "performanceOverlay")
@@ -442,11 +437,7 @@ function T.tests.overlay_choice_publishes_installation_wide_and_survives_save_re
     game:step()
     state:touchreleased(0, hx, hy)
     game:step()
-    Assert.equal(
-      rowById(optionsView(game), "performanceOverlay").value,
-      "full",
-      "a touch tap selects the full stop"
-    )
+    Assert.equal(rowById(optionsView(game), "performanceOverlay").value, "full", "a touch tap selects the full stop")
     -- Quitting discards the tap: the committed preset stays untouched.
     navigateDownTo(game, state, "confirm")
     pressKey(game, state, "d")
@@ -460,11 +451,7 @@ function T.tests.overlay_choice_publishes_installation_wide_and_survives_save_re
     -- Keyboard reselection through the scrolling list confirms the whole
     -- installation record beside the player record.
     local reopened = openOptions(game, state)
-    Assert.equal(
-      rowById(reopened, "performanceOverlay").value,
-      "off",
-      "reopening observes the still-committed preset"
-    )
+    Assert.equal(rowById(reopened, "performanceOverlay").value, "off", "reopening observes the still-committed preset")
     navigateDownTo(game, state, "performanceOverlay")
     pressKey(game, state, "d")
     pressKey(game, state, "d")
@@ -489,11 +476,7 @@ function T.tests.overlay_choice_publishes_installation_wide_and_survives_save_re
     )
     closeStartMenu(game)
     local confirmed = openOptions(game, state)
-    Assert.equal(
-      rowById(confirmed, "performanceOverlay").value,
-      "full",
-      "reopening observes the confirmed preset"
-    )
+    Assert.equal(rowById(confirmed, "performanceOverlay").value, "full", "reopening observes the confirmed preset")
     pressKey(game, state, "w")
     Assert.equal(optionsView(game).focusId, "quit", "one up from the first row reaches quit")
     confirm(game)
@@ -512,11 +495,7 @@ function T.tests.overlay_choice_publishes_installation_wide_and_survives_save_re
     end, 240)
     local reloaded = reloadRuntime(game, backing)
     game:waitForFieldEntry()
-    Assert.equal(
-      reloaded.current().performanceOverlay,
-      "full",
-      "the overlay preset carries across the save boundary"
-    )
+    Assert.equal(reloaded.current().performanceOverlay, "full", "the overlay preset carries across the save boundary")
   end)
 end
 

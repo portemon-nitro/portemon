@@ -21,6 +21,7 @@ OptionsRows.ROW_IDS = {
   "vibration",
   "gamepadLayout",
   "performanceOverlay",
+  "uiScaling",
   "volume",
 }
 
@@ -35,6 +36,7 @@ local KINDS = {
   vibration = "choice",
   gamepadLayout = "choice",
   performanceOverlay = "choice",
+  uiScaling = "choice",
   volume = "slider",
   battleSpeed = "slider",
 }
@@ -49,6 +51,7 @@ local DISCRETE_VALUES = {
   vibration = { false, true },
   gamepadLayout = { "auto", "nds", "xbox" },
   performanceOverlay = { "off", "simple", "full" },
+  uiScaling = { "auto", "integer", "fit" },
 }
 
 local SPEED_STOPS = { 1, 2, 4 }
@@ -70,6 +73,7 @@ local CHROME = {
   vibration = "wide",
   gamepadLayout = "small",
   performanceOverlay = "small",
+  uiScaling = "small",
 }
 
 ---@param rowId string
@@ -227,6 +231,9 @@ function OptionsRows.choiceLabels(rowId, labels)
     -- source records exist for them by design.
     keys = { {}, {}, {} }
     fallbacks = { "OFF", "SIMPLE", "FULL" }
+  elseif rowId == "uiScaling" then
+    keys = { {}, {}, {} }
+    fallbacks = { "AUTO", "INTEGER", "FIT" }
   else
     assert(rowId == "soundMode", "unknown discrete options row " .. tostring(rowId))
     group = labels ~= nil and labels.soundModeValues or nil
@@ -286,6 +293,9 @@ function OptionsRows.choicePresentation(rowId, labels)
     -- source records exist for them by design.
     keys = { {}, {}, {} }
     fallbacks = { "OFF", "SIMPLE", "FULL" }
+  elseif rowId == "uiScaling" then
+    keys = { {}, {}, {} }
+    fallbacks = { "AUTO", "INTEGER", "FIT" }
   else
     assert(rowId == "soundMode", "unknown discrete options row " .. tostring(rowId))
     group = labels ~= nil and labels.soundModeValues or nil

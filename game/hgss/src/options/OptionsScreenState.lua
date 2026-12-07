@@ -108,6 +108,7 @@ OptionsScreenState.__index = OptionsScreenState
 ---@field vibration boolean
 ---@field gamepadLayout string
 ---@field performanceOverlay string
+---@field uiScaling string
 ---@class OptionsScreenState.DevicePort
 ---@field current fun(): table<string, unknown>
 ---@field previewVolume fun(percent: integer)
@@ -148,6 +149,7 @@ local function copyDevice(settings)
     vibration = settings.vibration,
     gamepadLayout = assert(settings.gamepadLayout, "device drafts carry their controller family"),
     performanceOverlay = assert(settings.performanceOverlay, "device drafts carry their performance overlay"),
+    uiScaling = assert(settings.uiScaling, "device drafts carry their menu scaling"),
   }
 end
 
@@ -160,6 +162,7 @@ local function isDeviceRow(rowId)
     or rowId == "vibration"
     or rowId == "gamepadLayout"
     or rowId == "performanceOverlay"
+    or rowId == "uiScaling"
 end
 
 ---@param rowId string
@@ -514,6 +517,7 @@ local function fallbackRowLabel(rowId)
     vibration = "VIBRATION",
     gamepadLayout = "GAMEPAD",
     performanceOverlay = "PERF. OVERLAY",
+    uiScaling = "UI SCALING",
     volume = "VOLUME",
     battleSpeed = "BATTLE SPEED",
   }
@@ -600,7 +604,15 @@ function OptionsScreenState:_draftDirty()
   end
   local deviceBaseline = self._baselineDevice
   local deviceDraft = self._deviceDraft
-  for _, key in ipairs({ "volumePercent", "touchMode", "shortcuts", "vibration", "gamepadLayout", "performanceOverlay" }) do
+  for _, key in ipairs({
+    "volumePercent",
+    "touchMode",
+    "shortcuts",
+    "vibration",
+    "gamepadLayout",
+    "performanceOverlay",
+    "uiScaling",
+  }) do
     if deviceDraft[key] ~= deviceBaseline[key] then
       return true
     end
@@ -1070,6 +1082,11 @@ function OptionsScreenState:_pointerEvent(kind, event)
   local hit = nil
   if plan ~= nil and plan.content ~= nil and event.x ~= nil and event.y ~= nil then
     hit = OptionsInterface.hitTest(plan.content, event.x, event.y)
+    if hit == nil and type(event.hit) == "table" then
+      -- The leaf mapper already applied its touch-gap rule to this same
+      -- plan: an assisted hit travels on the event, never as a recompute.
+      hit = event.hit
+    end
   elseif event.hit ~= nil then
     hit = event.hit
   end

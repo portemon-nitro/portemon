@@ -9,6 +9,7 @@
 -- to observe. It allocates no canvases, images, or fonts and retains
 -- nothing between calls.
 
+local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 local PixelScale = require("libs.ui.src.PixelScale")
 
 local LogicalSurface = {}
@@ -19,7 +20,9 @@ local LogicalSurface = {}
 ---@param placement LayoutGeometry.Placement the already-resolved placement
 ---@param draw fun()
 function LogicalSurface.draw(graphics, placement, draw)
-  if placement.pixelScale ~= nil or placement.pixelRatio ~= nil then
+  if placement.pixelMode ~= nil then
+    LayoutGeometry.validatePlacement(placement, "placement")
+  elseif placement.pixelScale ~= nil or placement.pixelRatio ~= nil then
     PixelScale.assertPlacement(placement)
   end
   local frame = placement.frame

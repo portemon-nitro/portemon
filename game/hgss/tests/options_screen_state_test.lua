@@ -1,4 +1,4 @@
--- Headless contract for the scrolling Options application: twelve ordered
+-- Headless contract for the scrolling Options application: thirteen ordered
 -- rows with deterministic focus/scroll/edit behavior, the staged legacy
 -- Slow draft, the prepare-then-commit-device-record-then-apply
 -- confirmation order, reversible previews, and exactly-once terminal
@@ -54,13 +54,14 @@ local function fakeDevicePort(device)
     vibration = device.vibration
   end
   local settings = {
-    schema = "portemon-device-preferences-v2",
+    schema = "portemon-device-preferences-v3",
     volumePercent = device.volumePercent == nil and 80 or device.volumePercent,
     touchMode = device.touchMode or "tap",
     shortcuts = device.shortcuts or "auto",
     vibration = vibration,
     gamepadLayout = device.gamepadLayout or "auto",
     performanceOverlay = device.performanceOverlay or "off",
+    uiScaling = device.uiScaling or "auto",
   }
   local port = {
     previews = 0,
@@ -88,7 +89,7 @@ local function fakeDevicePort(device)
     for key, value in pairs(candidate) do
       published[key] = value
     end
-    published.schema = "portemon-device-preferences-v2"
+    published.schema = "portemon-device-preferences-v3"
     settings = published
   end
   function port.restore()
@@ -327,10 +328,10 @@ local function findLogicalForListGap(Interface, content)
   error("no empty list gap is published", 0)
 end
 
-function T.tests.twelve_rows_publish_in_order_with_footer_actions()
+function T.tests.thirteen_rows_publish_in_order_with_footer_actions()
   local opened = openMenu()
   local status = opened.state:status()
-  Assert.equal(#status.rows, 12, "exactly twelve settings publish")
+  Assert.equal(#status.rows, 13, "exactly thirteen settings publish")
   local ids = {}
   for _, row in ipairs(status.rows) do
     ids[#ids + 1] = row.id
@@ -347,6 +348,7 @@ function T.tests.twelve_rows_publish_in_order_with_footer_actions()
     "vibration",
     "gamepadLayout",
     "performanceOverlay",
+    "uiScaling",
     "volume",
   }, "rows keep their stable order")
   Assert.isTrue(status.footer ~= nil and status.footer.confirm ~= nil, "the footer carries confirm")
@@ -398,7 +400,15 @@ function T.tests.focus_graph_reaches_footer_and_returns()
     state:updateFixed({ { type = "navigate", direction = "down" } })
   end
   Assert.equal(state:status().focusId, "textFrame", "downs from battle speed reach the frame row")
-  for _, rowId in ipairs({ "touchMode", "shortcuts", "vibration", "gamepadLayout", "performanceOverlay", "volume" }) do
+  for _, rowId in ipairs({
+    "touchMode",
+    "shortcuts",
+    "vibration",
+    "gamepadLayout",
+    "performanceOverlay",
+    "uiScaling",
+    "volume",
+  }) do
     state:updateFixed({ { type = "navigate", direction = "down" } })
     Assert.equal(state:status().focusId, rowId, "focus walks the device group in catalogue order")
   end
@@ -455,10 +465,10 @@ function T.tests.volume_spans_zero_to_one_hundred_with_one_percent_stops()
   Assert.equal(row.valueCount, 101, "volume offers one-percent stops")
   Assert.equal(row.value, 80, "the draft opens at the committed volume")
   Assert.equal(opened.state:status().focusId, "textSpeed", "edits start on the first row")
-  for _ = 1, 11 do
+  for _ = 1, 12 do
     opened.state:updateFixed({ { type = "navigate", direction = "down" } })
   end
-  Assert.equal(opened.state:status().focusId, "volume", "eleven downs reach the volume row")
+  Assert.equal(opened.state:status().focusId, "volume", "twelve downs reach the volume row")
   for _ = 1, 200 do
     opened.state:updateFixed({ { type = "navigate", direction = "right" } })
   end
@@ -549,10 +559,10 @@ end
 function T.tests.confirm_publishes_an_edited_volume_once()
   local opened = openMenu({ volume = 80 })
   local state = opened.state
-  for _ = 1, 11 do
+  for _ = 1, 12 do
     state:updateFixed({ { type = "navigate", direction = "down" } })
   end
-  Assert.equal(state:status().focusId, "volume", "eleven downs reach the volume row")
+  Assert.equal(state:status().focusId, "volume", "twelve downs reach the volume row")
   state:updateFixed({ { type = "navigate", direction = "right" } })
   state:updateFixed({ { type = "activate", id = "confirm" } })
   Assert.deepEqual(state:takeResult(), { kind = "close" }, "confirm closes once")
@@ -564,10 +574,10 @@ function T.tests.failed_volume_commit_keeps_menu_open_with_draft_and_baseline()
   local opened = openMenu({ failCommit = "SAVE_WRITE_FAILED: disk is full" })
   local state = opened.state
   state:updateFixed({ { type = "navigate", direction = "left" } })
-  for _ = 1, 11 do
+  for _ = 1, 12 do
     state:updateFixed({ { type = "navigate", direction = "down" } })
   end
-  Assert.equal(state:status().focusId, "volume", "eleven downs reach the volume row")
+  Assert.equal(state:status().focusId, "volume", "twelve downs reach the volume row")
   state:updateFixed({ { type = "navigate", direction = "right" } })
   Assert.equal(state:status().dirty, true, "the draft carries the staged edits")
   state:updateFixed({ { type = "activate", id = "confirm" } })
@@ -654,8 +664,9 @@ function T.tests.scroll_moves_list_without_editing_values_or_focus()
     "vibration",
     "gamepadLayout",
     "performanceOverlay",
+    "uiScaling",
     "volume",
-  }, "the interface row order is the twelve-setting order")
+  }, "the interface row order is the thirteen-setting order")
   local before = rowById(state:status(), "textSpeed").value
   state:updateFixed({ { type = "scroll", delta = 48 } })
   Assert.isTrue(state:status().scrollOffset > 0, "wheel input scrolls the list")
@@ -734,14 +745,14 @@ function T.tests.slider_capture_survives_wheel_while_row_presses_disarm()
   end
   Assert.equal(state:status().focusId, "textFrame", "five downs reach the frame row")
   Assert.isTrue(state:status().scrollOffset > 0, "focusing the frame row scrolls it into view")
-  for _ = 1, 6 do
+  for _ = 1, 7 do
     state:updateFixed({ { type = "navigate", direction = "down" } })
   end
   Assert.equal(state:status().focusId, "volume", "downs through the device group reach the volume row")
   local settled = state:status().scrollOffset
   Assert.isTrue(settled > 0, "focusing the volume row scrolls it into view")
   state:updateFixed({ { type = "navigate", direction = "up" } })
-  Assert.equal(state:status().focusId, "performanceOverlay", "one up returns to the overlay row")
+  Assert.equal(state:status().focusId, "uiScaling", "one up returns to the scaling row")
   Assert.equal(state:status().scrollOffset, settled, "revealing an earlier row keeps the scrolled list")
   state:updateFixed({ { type = "navigate", direction = "down" } })
   Assert.equal(state:status().focusId, "volume", "one down returns to the volume row")
@@ -835,14 +846,14 @@ function T.tests.presented_slider_list_and_capture_identity()
   end
   Assert.equal(state:status().focusId, "textFrame", "five downs reach the frame row")
   Assert.isTrue(state:status().scrollOffset > 0, "focusing the frame row scrolls it into view")
-  for _ = 1, 6 do
+  for _ = 1, 7 do
     state:updateFixed({ { type = "navigate", direction = "down" } })
   end
   Assert.equal(state:status().focusId, "volume", "downs through the device group reach the volume row")
   local settled = state:status().scrollOffset
   Assert.isTrue(settled > 0, "focusing the volume row scrolls it into view")
   state:updateFixed({ { type = "navigate", direction = "up" } })
-  Assert.equal(state:status().focusId, "performanceOverlay", "one up returns to the overlay row")
+  Assert.equal(state:status().focusId, "uiScaling", "one up returns to the scaling row")
   Assert.equal(state:status().scrollOffset, settled, "revealing an earlier row keeps the scrolled list")
   state:updateFixed({ { type = "navigate", direction = "down" } })
   Assert.equal(state:status().focusId, "volume", "one down returns to the volume row")
@@ -884,7 +895,7 @@ function T.tests.presented_slider_list_and_capture_identity()
   Assert.equal(rowById(state:status(), "volume").value, 79, "dragging the rail between stops edits the percent")
   Assert.equal(state:status().scrollOffset, settled, "a slider drag never scrolls")
   Assert.isNil(state:takeResult(), "releasing the slider closes nothing")
-  state:updateFixed({ { type = "scroll", delta = -192 } })
+  state:updateFixed({ { type = "scroll", delta = -216 } })
   Assert.equal(state:status().scrollOffset, 0, "a wheel scroll returns the list to the top")
   status = state:status()
   content = assert(status.presentation.content, "the plan carries its content")
@@ -1422,7 +1433,7 @@ function T.tests.failed_preview_construction_keeps_port_with_owner_and_allows_a_
   local ok, err = pcall(function()
     State.new({
       playerOptions = canonicalOptions(),
-        preparePlayerOptions = prepare,
+      preparePlayerOptions = prepare,
       devicePreferences = port,
       applyChannelMode = function(_) end,
       effect = effect,
@@ -1541,6 +1552,7 @@ function T.tests.frame_keeps_its_tall_item_with_co_scrolling_preview_and_full_re
     "vibration",
     "gamepadLayout",
     "performanceOverlay",
+    "uiScaling",
     "volume",
   }, "the device group follows the frame row and volume closes the list")
   local opened = openPresentedMenu({ playerOptions = { textFrame = 9 } })
@@ -1554,11 +1566,11 @@ function T.tests.frame_keeps_its_tall_item_with_co_scrolling_preview_and_full_re
   )
   Assert.equal(content.footer.y, 168, "the footer stays pinned below the list")
   Assert.isNil(content.preview, "no fixed preview rides outside the rows")
-  Assert.equal(content.scrollMax, 192, "the device group and closing volume set the scroll limit")
-  Assert.equal(content.totalHeight, 336, "the row heights sum to the list height")
-  Assert.equal(#content.rows, 12, "twelve rows publish")
-  local starts = { 0, 24, 48, 72, 96, 120, 192, 216, 240, 264, 288, 312 }
-  local heights = { 24, 24, 24, 24, 24, 72, 24, 24, 24, 24, 24, 24 }
+  Assert.equal(content.scrollMax, 216, "the device group and closing volume set the scroll limit")
+  Assert.equal(content.totalHeight, 360, "the row heights sum to the list height")
+  Assert.equal(#content.rows, 13, "thirteen rows publish")
+  local starts = { 0, 24, 48, 72, 96, 120, 192, 216, 240, 264, 288, 312, 336 }
+  local heights = { 24, 24, 24, 24, 24, 72, 24, 24, 24, 24, 24, 24, 24 }
   for position, row in ipairs(content.rows) do
     Assert.equal(row.rect.y, starts[position], "row keeps its list offset")
     Assert.equal(row.rect.height, heights[position], "row keeps its own height")
@@ -1649,7 +1661,7 @@ function T.tests.frame_preview_stays_passive_while_gestures_settle_whole()
   state:updateFixed({ { type = "pointer_down", pointerId = "touch:1", x = downHx, y = downHy } })
   state:updateFixed({ { type = "pointer_move", pointerId = "touch:1", x = movedHx, y = movedHy } })
   state:updateFixed({ { type = "pointer_up", pointerId = "touch:1", x = movedHx, y = movedHy } })
-  Assert.equal(state:status().scrollOffset, 192, "a drag toward the end settles fully revealed")
+  Assert.equal(state:status().scrollOffset, 216, "a drag toward the end settles fully revealed")
   status = state:status()
   content = assert(status.presentation.content, "the settled plan carries its list")
   pane = nil
@@ -1688,17 +1700,18 @@ function T.tests.real_wheel_events_drive_the_list_with_signed_dy()
   state:updateFixed({ { type = "pointer_scroll", pointerId = "mouse", dx = 0, dy = -1 } })
   state:updateFixed({ { type = "pointer_scroll", pointerId = "mouse", dx = 0, dy = -1 } })
   state:updateFixed({ { type = "pointer_scroll", pointerId = "mouse", dx = 0, dy = -1 } })
-  Assert.equal(state:status().scrollOffset, 192, "repeated downward steps settle fully revealed")
+  state:updateFixed({ { type = "pointer_scroll", pointerId = "mouse", dx = 0, dy = -1 } })
+  Assert.equal(state:status().scrollOffset, 216, "repeated downward steps settle fully revealed")
   Assert.equal(rowById(state:status(), "volume").value, volumeBefore, "wheel travel edits no draft value")
   state:updateFixed({ { type = "pointer_scroll", pointerId = "mouse", dx = 0, dy = 1 } })
-  Assert.equal(state:status().scrollOffset, 168, "an upward wheel step returns toward the top")
+  Assert.equal(state:status().scrollOffset, 192, "an upward wheel step returns toward the top")
   state:updateFixed({ { type = "pointer_scroll", pointerId = "mouse", dx = 0, dy = 0 } })
-  Assert.equal(state:status().scrollOffset, 168, "a zero wheel step holds the offset")
+  Assert.equal(state:status().scrollOffset, 192, "a zero wheel step holds the offset")
   state:updateFixed({ { type = "pointer_scroll", pointerId = "mouse", dx = 5, dy = 0 } })
-  Assert.equal(state:status().scrollOffset, 168, "horizontal travel alone never scrolls")
+  Assert.equal(state:status().scrollOffset, 192, "horizontal travel alone never scrolls")
   Assert.equal(rowById(state:status(), "volume").value, volumeBefore, "horizontal travel edits nothing")
   state:updateFixed({ { type = "pointer_scroll", pointerId = "mouse", dx = 0, dy = -1 } })
-  Assert.equal(state:status().scrollOffset, 192, "one more downward step returns to the revealed end")
+  Assert.equal(state:status().scrollOffset, 216, "one more downward step returns to the revealed end")
   local status = state:status()
   local content = assert(status.presentation.content, "the presented plan carries its list")
   local pane = presentationPane(status, "content")
@@ -1725,8 +1738,8 @@ function T.tests.label_taps_select_nothing_while_rail_presses_edit()
   local content = assert(status.presentation.content, "the presented plan carries its list")
   local speedLabel = Interface.hitTest(content, 12, 108)
   Assert.isNil(speedLabel, "a tap on the battle-speed label arms no slider stop")
-  state:updateFixed({ { type = "scroll", delta = 192 } })
-  Assert.equal(state:status().scrollOffset, 192, "a wheel scroll reveals the volume row")
+  state:updateFixed({ { type = "scroll", delta = 216 } })
+  Assert.equal(state:status().scrollOffset, 216, "a wheel scroll reveals the volume row")
   status = state:status()
   content = assert(status.presentation.content, "the revealed plan carries its list")
   local volumeLabel = Interface.hitTest(content, 12, 156)
@@ -1834,8 +1847,8 @@ function T.tests.slider_numeric_slot_never_edits_while_the_visible_rail_clamps()
     speedMax ~= nil and speedMax.target == "battleSpeed" and speedMax.index == 3,
     "the speed rail ends at 4x"
   )
-  state:updateFixed({ { type = "scroll", delta = 192 } })
-  Assert.equal(state:status().scrollOffset, 192, "a wheel scroll reveals the volume row")
+  state:updateFixed({ { type = "scroll", delta = 216 } })
+  Assert.equal(state:status().scrollOffset, 216, "a wheel scroll reveals the volume row")
   status = state:status()
   content = assert(status.presentation.content, "the revealed plan carries its list")
   for _, x in ipairs({ 112, 120, 140, 155, 156, 157, 158, 159 }) do
@@ -1895,7 +1908,7 @@ function T.tests.slider_numeric_slot_never_edits_while_the_visible_rail_clamps()
   content = assert(status.presentation.content, "the settled plan carries its list")
   pane = presentationPane(status, "content")
   state:updateFixed({ { type = "pointer_scroll", pointerId = "mouse", dx = 0, dy = 1 } })
-  Assert.equal(state:status().scrollOffset, 168, "an upward wheel step leaves the revealed end")
+  Assert.equal(state:status().scrollOffset, 192, "an upward wheel step leaves the revealed end")
   scrollBefore = state:status().scrollOffset
   status = state:status()
   content = assert(status.presentation.content, "the settled plan carries its list")
@@ -1913,7 +1926,7 @@ function T.tests.slider_numeric_slot_never_edits_while_the_visible_rail_clamps()
   content = assert(status.presentation.content, "the scrolled plan carries its list")
   local scrolledOffset = assert(content.scrollOffset, "the scrolled plan carries its offset")
   Assert.isTrue(scrolledOffset > 0, "the list rests scrolled")
-  local volumeTop = 24 + (312 - scrolledOffset)
+  local volumeTop = 24 + (336 - scrolledOffset)
   Assert.isNil(Interface.hitTest(content, 120, volumeTop + 12), "the scrolled value slot arms no stop")
   Assert.isNil(Interface.hitTest(content, 158, volumeTop + 12), "the scrolled gap arms no stop")
   local scrolledMin = Interface.hitTest(content, 160, volumeTop + 12)
@@ -1983,7 +1996,7 @@ function T.tests.frame_arrows_wrap_in_both_input_modes_while_sliders_clamp()
   Assert.equal(rowById(state:status(), "textFrame").value, 19, "direct selection still reaches the last frame")
   state:updateFixed({ { type = "navigate", direction = "right" } })
   Assert.equal(rowById(state:status(), "textFrame").value, 0, "keyboard right wraps instead of clamping")
-  for _ = 1, 6 do
+  for _ = 1, 7 do
     state:updateFixed({ { type = "navigate", direction = "down" } })
   end
   Assert.equal(state:status().focusId, "volume", "downs through the device group reach the volume row")
@@ -1991,10 +2004,10 @@ function T.tests.frame_arrows_wrap_in_both_input_modes_while_sliders_clamp()
   state:updateFixed({ { type = "navigate", direction = "right" } })
   Assert.equal(rowById(state:status(), "volume").value, 100, "volume right still clamps at full")
   state:updateFixed({ { type = "slider-set", row = "battleSpeed", index = 9 } })
-  for _ = 1, 8 do
+  for _ = 1, 9 do
     state:updateFixed({ { type = "navigate", direction = "up" } })
   end
-  Assert.equal(state:status().focusId, "battleSpeed", "eight ups reach the battle speed row")
+  Assert.equal(state:status().focusId, "battleSpeed", "nine ups reach the battle speed row")
   state:updateFixed({ { type = "navigate", direction = "right" } })
   Assert.equal(rowById(state:status(), "battleSpeed").value, 4, "battle speed right still clamps at 4x")
   local Interface = interfaceModule()
@@ -2119,7 +2132,7 @@ function T.tests.held_and_quick_presses_show_a_visible_source_press_without_doub
   state:updateFixed({ { type = "pointer_up", pointerId = "touch:1", x = rightHx, y = rightHy } })
   Assert.equal(rowById(state:status(), "textFrame").value, 19, "a cancelled arrow press never steps")
   Assert.isNil(state:status().pressVisual, "a cancelled arrow press clears its visual")
-  for _ = 1, 7 do
+  for _ = 1, 8 do
     state:updateFixed({ { type = "navigate", direction = "down" } })
   end
   Assert.equal(state:status().focusId, "confirm", "downs through the device group reach confirm")
@@ -2200,8 +2213,8 @@ function T.tests.touch_focuses_the_touched_row_for_keyboard_continuation()
   status = state:status()
   content = assert(status.presentation.content, "the plan carries its content")
   pane = presentationPane(status, "content")
-  state:updateFixed({ { type = "scroll", delta = 192 } })
-  Assert.equal(state:status().scrollOffset, 192, "a wheel scroll reveals the volume row for the touch")
+  state:updateFixed({ { type = "scroll", delta = 216 } })
+  Assert.equal(state:status().scrollOffset, 216, "a wheel scroll reveals the volume row for the touch")
   status = state:status()
   content = assert(status.presentation.content, "the revealed plan carries its list")
   pane = presentationPane(status, "content")
@@ -2213,7 +2226,7 @@ function T.tests.touch_focuses_the_touched_row_for_keyboard_continuation()
   Assert.equal(state:status().focusId, "volume", "touching the volume rail focuses the volume row")
   state:updateFixed({ { type = "pointer_up", pointerId = "touch:1", x = volumeHx, y = volumeHy } })
   Assert.equal(state:status().focusId, "volume", "releasing the rail keeps the volume row focused")
-  state:updateFixed({ { type = "scroll", delta = -192 } })
+  state:updateFixed({ { type = "scroll", delta = -216 } })
   Assert.equal(state:status().scrollOffset, 0, "returning to the top restores the offset")
   status = state:status()
   content = assert(status.presentation.content, "the top plan carries its list")
@@ -2331,8 +2344,8 @@ function T.tests.held_pointer_keeps_list_still_until_release_then_reveals()
   Assert.equal(rowById(state:status(), "textFrame").value, 19, "the matching release steps the frame once")
   Assert.equal(state:status().scrollOffset, 48, "the release reveals the whole frame item once settled")
   Assert.isNil(state:takeResult(), "an arrow release closes nothing")
-  state:updateFixed({ { type = "scroll", delta = 144 } })
-  Assert.equal(state:status().scrollOffset, 192, "a wheel scroll reveals the volume row")
+  state:updateFixed({ { type = "scroll", delta = 216 } })
+  Assert.equal(state:status().scrollOffset, 216, "a wheel scroll reveals the volume row")
   status = state:status()
   content = assert(status.presentation.content, "the revealed plan carries its list")
   pane = presentationPane(status, "content")
@@ -2342,12 +2355,12 @@ function T.tests.held_pointer_keeps_list_still_until_release_then_reveals()
   local railHx, railHy = hostForLogical(pane, railX, railY)
   state:updateFixed({ { type = "pointer_down", pointerId = "touch:2", x = railHx, y = railHy } })
   Assert.equal(state:status().focusId, "volume", "pressing the rail focuses the volume row")
-  Assert.equal(state:status().scrollOffset, 192, "the held slider never reflows the list")
+  Assert.equal(state:status().scrollOffset, 216, "the held slider never reflows the list")
   state:updateFixed({ { type = "scroll", delta = -72 } })
-  Assert.equal(state:status().scrollOffset, 192, "a wheel during a slider capture never scrolls")
+  Assert.equal(state:status().scrollOffset, 216, "a wheel during a slider capture never scrolls")
   state:updateFixed({ { type = "pointer_up", pointerId = "touch:2", x = railHx, y = railHy } })
   Assert.equal(state:status().focusId, "volume", "releasing the rail keeps the volume focused")
-  Assert.equal(state:status().scrollOffset, 192, "the settled slider keeps the revealed list")
+  Assert.equal(state:status().scrollOffset, 216, "the settled slider keeps the revealed list")
   Assert.isNil(state:takeResult(), "releasing the slider closes nothing")
   status = state:status()
   content = assert(status.presentation.content, "the settled plan carries its list")

@@ -20,7 +20,8 @@ local DevicePreferences = {}
 DevicePreferences.INVALID = "DEVICE_PREFERENCES_INVALID"
 
 local SCHEMA_V1 = "portemon-device-preferences-v1"
-local SCHEMA = "portemon-device-preferences-v2"
+local SCHEMA_V2 = "portemon-device-preferences-v2"
+local SCHEMA = "portemon-device-preferences-v3"
 local AUTHORITATIVE_PATH = "preferences/device.lua"
 local PENDING_PATH = "preferences/device.pending.lua"
 local LEGACY_PATH = "preferences/audio.lua"
@@ -33,12 +34,14 @@ local DEFAULTS = {
   vibration = false,
   gamepadLayout = "auto",
   performanceOverlay = "off",
+  uiScaling = "auto",
 }
 
 local TOUCH_MODES = { tap = true, pad = true }
 local SHORTCUT_MODES = { auto = true, on = true, off = true }
 local GAMEPAD_LAYOUTS = { auto = true, nds = true, xbox = true }
 local OVERLAY_MODES = { off = true, simple = true, full = true }
+local SCALING_MODES = { auto = true, integer = true, fit = true }
 
 ---@class DevicePreferencesPort
 ---@field current fun(): DevicePreferences.DeviceSettings the committed snapshot, stable identity until commit
@@ -49,13 +52,14 @@ local OVERLAY_MODES = { off = true, simple = true, full = true }
 ---@field restore fun() reapply the committed gain without disk IO
 
 ---@class DevicePreferences.DeviceSettings
----@field schema string locked "portemon-device-preferences-v2"
+---@field schema string locked "portemon-device-preferences-v3"
 ---@field volumePercent integer 0..100
 ---@field touchMode string "tap"|"pad"
 ---@field shortcuts string "auto"|"on"|"off"
 ---@field vibration boolean
 ---@field gamepadLayout string "auto"|"nds"|"xbox"
 ---@field performanceOverlay string "off"|"simple"|"full"
+---@field uiScaling string "auto"|"integer"|"fit"
 
 ---@class DevicePreferences.DeviceCandidate
 ---@field volumePercent integer 0..100
@@ -64,6 +68,7 @@ local OVERLAY_MODES = { off = true, simple = true, full = true }
 ---@field vibration boolean
 ---@field gamepadLayout string "auto"|"nds"|"xbox"
 ---@field performanceOverlay string "off"|"simple"|"full"
+---@field uiScaling string "auto"|"integer"|"fit"
 
 ---@param value unknown
 ---@return boolean
@@ -123,6 +128,25 @@ local function candidateCause(candidate)
   if not isAllowed(candidate.performanceOverlay, OVERLAY_MODES) then
     return "device overlay must be off, simple, or full"
   end
+  if not isAllowed(candidate.uiScaling, SCALING_MODES) then
+    return "device scaling must be auto, integer, or fit"
+  end
+  return nil
+end
+
+---@param record unknown
+---@return string? cause the rejection cause, nil when the stored v2 record validates
+local function v2Cause(record)
+  if type(record) ~= "table" then
+    return "device preference must be a record"
+  end
+  local cause = commonCause(record)
+  if cause ~= nil then
+    return cause
+  end
+  if not isAllowed(record.performanceOverlay, OVERLAY_MODES) then
+    return "device overlay must be off, simple, or full"
+  end
   return nil
 end
 
@@ -134,8 +158,14 @@ local function recordCause(record)
   end
   if record.schema == SCHEMA_V1 then
     -- A stored v1 record validates its five authored fields, then
-    -- normalizes the overlay to off in memory without rewriting the file.
+    -- normalizes the overlay to off and the scaling to auto in memory
+    -- without rewriting the file.
     return commonCause(record)
+  end
+  if record.schema == SCHEMA_V2 then
+    -- A stored v2 record validates its six authored fields, then
+    -- normalizes the scaling to auto in memory without rewriting the file.
+    return v2Cause(record)
   end
   if record.schema ~= SCHEMA then
     return "unsupported device preference schema"
@@ -169,10 +199,11 @@ local function settingsEqual(left, right)
     and left.vibration == right.vibration
     and left.gamepadLayout == right.gamepadLayout
     and left.performanceOverlay == right.performanceOverlay
+    and left.uiScaling == right.uiScaling
 end
 
 ---@param record table<string, unknown> validated v1 record
----@return DevicePreferences.DeviceSettings normalized in-memory v2 record
+---@return DevicePreferences.DeviceSettings normalized in-memory v3 record
 local function normalizeV1(record)
   return {
     schema = SCHEMA,
@@ -182,6 +213,22 @@ local function normalizeV1(record)
     vibration = record.vibration,
     gamepadLayout = record.gamepadLayout,
     performanceOverlay = DEFAULTS.performanceOverlay,
+    uiScaling = DEFAULTS.uiScaling,
+  }
+end
+
+---@param record table<string, unknown> validated v2 record
+---@return DevicePreferences.DeviceSettings normalized in-memory v3 record
+local function normalizeV2(record)
+  return {
+    schema = SCHEMA,
+    volumePercent = record.volumePercent,
+    touchMode = record.touchMode,
+    shortcuts = record.shortcuts,
+    vibration = record.vibration,
+    gamepadLayout = record.gamepadLayout,
+    performanceOverlay = record.performanceOverlay,
+    uiScaling = DEFAULTS.uiScaling,
   }
 end
 
@@ -235,6 +282,9 @@ local function loadCommitted(storage)
     if record.schema == SCHEMA_V1 then
       return normalizeV1(record)
     end
+    if record.schema == SCHEMA_V2 then
+      return normalizeV2(record)
+    end
     return record
   end
   local legacy = loadStored(storage, LEGACY_PATH, "audio")
@@ -247,6 +297,7 @@ local function loadCommitted(storage)
       vibration = DEFAULTS.vibration,
       gamepadLayout = DEFAULTS.gamepadLayout,
       performanceOverlay = DEFAULTS.performanceOverlay,
+      uiScaling = DEFAULTS.uiScaling,
     }
     -- The migration publishes through the same atomic path as any
     -- commit: a failed write or replace propagates the storage layer's
@@ -264,6 +315,7 @@ local function loadCommitted(storage)
     vibration = DEFAULTS.vibration,
     gamepadLayout = DEFAULTS.gamepadLayout,
     performanceOverlay = DEFAULTS.performanceOverlay,
+    uiScaling = DEFAULTS.uiScaling,
   }
 end
 
@@ -336,6 +388,7 @@ function DevicePreferences.new(opts)
       vibration = candidate.vibration,
       gamepadLayout = candidate.gamepadLayout,
       performanceOverlay = candidate.performanceOverlay,
+      uiScaling = candidate.uiScaling,
     }
     -- The audible preview always matches the selected percent first, so
     -- a later retry or cancel starts from the requested level.

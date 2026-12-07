@@ -159,6 +159,40 @@ function T.dual_display_uses_world_for_upper_and_auxiliary_for_interaction()
   uncropped(lower.placement, "dual lower pane")
 end
 
+local function fitSingle(width, height)
+  local measured = single(width, height)
+  measured.menuScaleMode = "fit"
+  measured.signature = "mart-interface-fit-test:" .. width .. "x" .. height
+  return measured
+end
+
+function T.fit_stack_shares_one_fractional_scale_and_keeps_the_fit_marker()
+  local set = interfaces()
+  local plan = resolve(set, "tall", fitSingle(360, 800))
+  local upper, lower = pane(plan, "upper"), pane(plan, "lower")
+  Assert.isFalse(upper.interactive, "the stacked upper strip stays non-interactive")
+  Assert.isTrue(lower.interactive, "the stacked lower pane stays interactive")
+  Assert.equal(upper.placement.pixelMode, "fit", "the clipped upper keeps the explicit fit marker")
+  Assert.equal(lower.placement.pixelMode, "fit", "the lower pane keeps the explicit fit marker")
+  Assert.near(
+    upper.placement.pixelScale,
+    lower.placement.pixelScale,
+    1e-9,
+    "the stacked pair shares one fractional scale"
+  )
+  Assert.deepEqual(
+    upper.placement.visibleLogicalRect,
+    { x = 0, y = 141, width = 256, height = 51 },
+    "the clipped upper keeps the opaque visible rect"
+  )
+  uncropped(upper.placement, "fit upper pane")
+  uncropped(lower.placement, "fit lower pane")
+  local logicalX, logicalY =
+    LayoutGeometry.hostToLogical(upper.placement, upper.placement.frame.x, upper.placement.frame.y)
+  Assert.equal(logicalX, 0, "the fit slot starts at the visible rect origin")
+  Assert.equal(logicalY, 141, "the fit slot top maps to the first opaque row")
+end
+
 function T.input_is_already_lower_local_and_outside_presses_are_dropped()
   local set = interfaces()
   local plan = resolve(set, "nativeLike", single(640, 480))

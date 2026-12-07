@@ -792,6 +792,45 @@ function T.tiny_native_like_keeps_integer_mapping_at_origin()
   Assert.equal(placement.logicalHeight, 192, "the tiny host still covers the whole logical height")
 end
 
+-- A fractional-fit native-like host publishes the uncropped fit instead of
+-- the integer pane: the same logical boxes resolve while the placement
+-- carries the explicit fit marker with no cropped source pixel.
+function T.fit_native_like_publishes_an_uncropped_fractional_fit()
+  require(COMPACT_MODULE)
+  local measured = {
+    width = 640,
+    height = 480,
+    topology = ScreenTopology.oneDisplay({
+      id = "main",
+      rect = { x = 0, y = 0, width = 640, height = 480 },
+      touch = true,
+      role = "world",
+    }),
+    pixelRatio = 1.25,
+    signature = "compact-plan-test:fit",
+    menuScaleMode = "fit",
+  }
+  local plan = resolve(measured, snapshot("command"))
+  local content = assert(plan.content, "the fit plan carries its content")
+  Assert.isTrue(content.compact == true, "the fit plan is the compact composition")
+  assertRect(
+    content.commands.content,
+    { x = 120, y = 144, width = 128, height = 40 },
+    "the fit host keeps the identical logical command box"
+  )
+  local placement = assert(plan.panes[1], "the fit pane resolves").placement
+  Assert.equal(placement.pixelMode, "fit", "the fit pane carries the explicit marker")
+  Assert.near(placement.scale, 640 / 256, 1e-9, "the fit pane spends the full assigned width")
+  Assert.near(placement.pixelScale, 640 / 256 * 1.25, 1e-9, "host scale times ratio is physical")
+  Assert.deepEqual(
+    placement.visibleLogicalRect,
+    { x = 0, y = 0, width = 256, height = 192 },
+    "the fit pane hides no source pixel"
+  )
+  local crop = placement.crop or { left = 0, right = 0, top = 0, bottom = 0 }
+  Assert.deepEqual(crop, { left = 0, right = 0, top = 0, bottom = 0 }, "the fit pane crops nothing")
+end
+
 -- Dock drawing establishes the shared window background, draws text,
 -- then borders both content boxes with the one selected frame; fills
 -- use the shared background, never black or hard-coded white.

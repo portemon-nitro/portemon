@@ -10,12 +10,14 @@ local ScreenTopology = require("libs.ui.src.ScreenTopology")
 ---@class DisplayContext
 ---@field _graphics table<string, unknown> the host graphics namespace behind getDimensions/getDPIScale
 ---@field _topologyProvider (fun(width: number, height: number): ScreenTopology)? injected actual-surface provider
+---@field _menuScaleModeProvider (fun(topology: ScreenTopology): string)? injected committed menu policy
 local DisplayContext = {}
 DisplayContext.__index = DisplayContext
 
 ---@class DisplayContext.Options
 ---@field graphics table<string, unknown>? must supply getDimensions/getDPIScale; defaults to love.graphics
 ---@field topologyProvider (fun(width: number, height: number): ScreenTopology)? actual host surfaces
+---@field menuScaleModeProvider (fun(topology: ScreenTopology): string)? committed menu policy behind the measurement; absent stays on the integer lane
 
 ---@class DisplayMeasurement
 ---@field width number host-unit drawable width
@@ -23,6 +25,7 @@ DisplayContext.__index = DisplayContext
 ---@field topology ScreenTopology validated caller-owned copy of the actual surfaces
 ---@field pixelRatio number framebuffer pixels per host unit
 ---@field signature string stable structural identity (never a timestamp)
+---@field menuScaleMode string "integer"|"fit" the effective menu policy behind the measurement
 ---@field auxiliary { x: number, y: number, width: number, height: number }? the attached auxiliary surface a case-placed child fits inside
 
 -- The actual host default: one main/world surface over the whole drawable
@@ -54,9 +57,10 @@ end
 ---@param height number
 ---@param pixelRatio number
 ---@param topology ScreenTopology
+---@param menuScaleMode string
 ---@return string
-local function signatureFor(width, height, pixelRatio, topology)
-  local parts = { tostring(width), tostring(height), tostring(pixelRatio) }
+local function signatureFor(width, height, pixelRatio, topology, menuScaleMode)
+  local parts = { tostring(width), tostring(height), tostring(pixelRatio), tostring(menuScaleMode) }
   for _, surface in ipairs(topology.surfaces) do
     local rect = surface.rect
     local safe = surface.safeRect or rect
@@ -99,7 +103,15 @@ function DisplayContext.new(opts)
   if provider ~= nil then
     assert(type(provider) == "function", "DisplayContext topologyProvider must be a function")
   end
-  return setmetatable({ _graphics = graphics, _topologyProvider = provider }, DisplayContext)
+  local menuScaleModeProvider = opts.menuScaleModeProvider
+  if menuScaleModeProvider ~= nil then
+    assert(type(menuScaleModeProvider) == "function", "DisplayContext menuScaleModeProvider must be a function")
+  end
+  return setmetatable({
+    _graphics = graphics,
+    _topologyProvider = provider,
+    _menuScaleModeProvider = menuScaleModeProvider,
+  }, DisplayContext)
 end
 
 -- Measures the current drawable: dimensions (explicit or from graphics),
@@ -136,12 +148,22 @@ function DisplayContext:measure(width, height)
     "the topology provider must return actual surfaces"
   )
   local topology = ScreenTopology.new({ surfaces = provided.surfaces })
+  -- The committed menu policy travels with the fresh facts: the injected
+  -- provider decides from the validated actual topology, never from draft
+  -- input or transient state. Library consumers without a provider stay on
+  -- the integer lane; an invalid provider decision fails at measurement.
+  local menuScaleMode = "integer"
+  if self._menuScaleModeProvider ~= nil then
+    menuScaleMode = self._menuScaleModeProvider(topology)
+    assert(menuScaleMode == "integer" or menuScaleMode == "fit", "the menu policy decision must be integer or fit")
+  end
   return {
     width = measuredWidth,
     height = measuredHeight,
     topology = topology,
     pixelRatio = pixelRatio,
-    signature = signatureFor(measuredWidth, measuredHeight, pixelRatio, topology),
+    signature = signatureFor(measuredWidth, measuredHeight, pixelRatio, topology, menuScaleMode),
+    menuScaleMode = menuScaleMode,
   }
 end
 

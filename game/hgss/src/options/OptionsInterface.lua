@@ -253,6 +253,10 @@ local CHOICE_GEOMETRY = {
     anchors = { 112, 160, 208 },
     hits = { { 112, 152 }, { 160, 201 }, { 208, 249 } },
   },
+  uiScaling = {
+    anchors = { 112, 160, 208 },
+    hits = { { 112, 152 }, { 160, 201 }, { 208, 249 } },
+  },
 }
 
 -- Lays one row's concrete control geometry inside the 256-wide logical
@@ -533,11 +537,142 @@ local function inactivePlan()
   }
 end
 
+-- Unused-gap assistance stays leaf-local and conservative: an exact authored
+-- hit always wins; only a real touch press landing in a small unused gap
+-- between authored stops may arm the unique nearer stop. The gap distance
+-- measures to the stop rectangle edge in host units through the published
+-- pane scale; at most 4 host units reach, and a near tie (under 1 host
+-- unit apart) stays a miss so dense pills never steal from each other.
+-- Mouse presses never receive assistance. Footer actions share the rule.
+local GAP_REACH_HOST = 4
+local GAP_TIE_HOST = 1
+
+---@param event table<string, unknown>?
+---@return boolean true for a real touch press
+local function isTouchPress(event)
+  local id = type(event) == "table" and event.pointerId or nil
+  return type(id) == "string" and id:sub(1, 6) == "touch:"
+end
+
+---@param plan table<string, unknown> the resolved plan carrying the published pane
+---@return number the published content pane host scale, 1 without one
+local function contentPaneScale(plan)
+  if type(plan) == "table" and type(plan.panes) == "table" then
+    for _, pane in ipairs(plan.panes) do
+      if
+        type(pane) == "table"
+        and pane.interactive == true
+        and type(pane.placement) == "table"
+        and type(pane.placement.scale) == "number"
+      then
+        return pane.placement.scale
+      end
+    end
+  end
+  return 1
+end
+
+---@param rect OptionsInterface.Rect authored stop rectangle in row-local logical pixels
+---@param x number probe x in the same space
+---@param y number probe y in the same space
+---@return number edge distance in logical pixels
+local function gapDistance(rect, x, y)
+  local dx = 0
+  if x < rect.x then
+    dx = rect.x - x
+  elseif x > rect.x + rect.width then
+    dx = x - (rect.x + rect.width)
+  end
+  local dy = 0
+  if y < rect.y then
+    dy = rect.y - y
+  elseif y > rect.y + rect.height then
+    dy = y - (rect.y + rect.height)
+  end
+  return math.sqrt(dx * dx + dy * dy)
+end
+
+-- Resolves a unique nearby stop for a touch press that hit no exact authored
+-- target: choice pills of the single row under the probe, or the two footer
+-- actions inside the footer band. Clipped, scrolled-away, and header/sample
+-- regions stay misses. Returns nil without exactly one winner in reach.
+---@param content OptionsInterface.ContentGeometry resolved options content
+---@param x number logical probe x
+---@param y number logical probe y
+---@param scale number published content pane host scale
+---@return OptionsInterface.Hit? the assisted hit
+local function assistHit(content, x, y, scale)
+  if type(x) ~= "number" or type(y) ~= "number" or type(scale) ~= "number" or scale <= 0 then
+    return nil
+  end
+  local reach = GAP_REACH_HOST / scale
+  local tie = GAP_TIE_HOST / scale
+  local candidates = {} ---@type { hit: OptionsInterface.Hit, distance: number }[]
+  local footer = content.footer
+  if footer ~= nil and y >= footer.y and y < footer.y + footer.height then
+    for _, id in ipairs({ "confirm", "quit" }) do
+      local rect = id == "confirm" and footer.confirmRect or footer.quitRect
+      candidates[#candidates + 1] = { hit = { target = id, control = "footer" }, distance = gapDistance(rect, x, y) }
+    end
+  else
+    local viewport = content.listViewport
+    if viewport == nil or y < viewport.y or y >= viewport.y + viewport.height or x < 0 or x >= 256 then
+      return nil
+    end
+    local offset = content.scrollOffset or 0
+    for _, row in ipairs(content.rows or {}) do
+      local rect = row.rect
+      local top = viewport.y + (rect.y - offset)
+      if y >= top and y < top + rect.height then
+        if row.clipped then
+          return nil
+        end
+        if row.previewRect ~= nil then
+          local contentY = y - viewport.y + offset
+          if contentY >= rect.y + OptionsInterface.ROW_HEIGHT then
+            return nil
+          end
+        end
+        local control = row.control
+        if control == nil or control.kind ~= "choice" then
+          return nil
+        end
+        local contentY = y - viewport.y + offset
+        local rowY = contentY - rect.y
+        for choiceIndex, choice in ipairs(control.choices or {}) do
+          local hitRect = choice.hitRect
+          local localRect = { x = hitRect.x, y = hitRect.y - rect.y, width = hitRect.width, height = hitRect.height }
+          candidates[#candidates + 1] = {
+            hit = { target = row.id, control = "value", index = choiceIndex },
+            distance = gapDistance(localRect, x, rowY),
+          }
+        end
+        break
+      end
+    end
+  end
+  if #candidates == 0 then
+    return nil
+  end
+  table.sort(candidates, function(a, b)
+    return a.distance < b.distance
+  end)
+  local best = candidates[1]
+  if best.distance > reach then
+    return nil
+  end
+  if candidates[2] ~= nil and (candidates[2].distance - best.distance) < tie then
+    return nil
+  end
+  return best.hit
+end
+
 -- Maps one session-inverted logical event to the semantic action the
 -- screen owns. Pointer scroll drives the list; a true outside down ends
 -- the whole draft; footer presses arm footer actions; row presses arm
 -- value edits; wheel input during a slider capture is forwarded and the
--- state drops it while captured.
+-- state drops it while captured. A touch press in a genuinely empty gap
+-- may arm the unique nearer stop through the leaf assist rule above.
 ---@param event table<string, unknown> session-inverted logical input
 ---@param view table<string, unknown> the screen semantic snapshot
 ---@param plan table<string, unknown> the resolved plan
@@ -560,7 +695,12 @@ local function mapOptionsInput(event, view, plan)
     return { type = "dismiss" }
   end
   if event.type == "pointer_down" or event.type == "pointer_move" or event.type == "pointer_up" then
-    event.hit = OptionsInterface.hitTest(assert(plan.content, "the options plan carries its content"), event.x, event.y)
+    local content = assert(plan.content, "the options plan carries its content")
+    local hit = OptionsInterface.hitTest(content, event.x, event.y)
+    if hit == nil and isTouchPress(event) then
+      hit = assistHit(content, event.x, event.y, contentPaneScale(plan))
+    end
+    event.hit = hit
     return event
   end
   if event.type == "pointer_cancel" then

@@ -538,6 +538,85 @@ function T.tests.unequal_pair_subplacements_align_to_hidpi_pixels_at_odd_bounds(
   end
 end
 
+-- Explicit fractional fitting across host shapes through the shared
+-- placement owner: a width-limited phone and a height-limited host each
+-- spend their assigned rectangle without cropping, integer-only preference
+-- caps never narrow the fit, genuine dual surfaces keep independent scales,
+-- and a reserved touch pad only shrinks the fitting region.
+function T.tests.fit_spends_the_assigned_rectangle_on_constrained_and_dual_hosts()
+  local policy = sharedPolicy()
+  local function fitMeasure(topology, width, height, ratio)
+    local measured = measure(topology, width, height, ratio)
+    measured.menuScaleMode = "fit"
+    measured.signature = "fit-matrix:" .. width .. "x" .. height
+    return measured
+  end
+  local tall = policy.fullscreen(
+    layoutContext(fitMeasure(singleSurface(360, 800, { touch = true }), 360, 800, 2), "tall"),
+    { id = "content", width = 256, height = 192 }
+  )
+  local tallPane = assert(tall.placements["content"], "a tall phone fits its fixed pane")
+  Assert.near(tallPane.scale, 360 / 256, 1e-9, "a tall phone spends its full width")
+  Assert.equal(tallPane.pixelMode, "fit", "the width-limited fit carries the explicit marker")
+  Assert.near(tallPane.pixelScale, 2.8125, 1e-9, "a 720-physical-pixel width magnifies 2.8125x")
+  Assert.deepEqual(
+    tallPane.visibleLogicalRect,
+    { x = 0, y = 0, width = 256, height = 192 },
+    "the width-limited fit hides nothing"
+  )
+  local short = policy.fullscreen(
+    layoutContext(fitMeasure(singleSurface(800, 300), 800, 300, 1.25), "wide"),
+    { id = "content", width = 256, height = 192 },
+    { preferredScale = 1 }
+  )
+  local shortPane = assert(short.placements["content"], "a short wide host fits its fixed pane")
+  Assert.near(shortPane.scale, 300 / 192, 1e-9, "a short host fits its height instead of cropping")
+  Assert.isTrue(shortPane.scale > 1, "an integer-only preference cap never narrows the fit")
+  Assert.near(shortPane.pixelScale, 300 / 192 * 1.25, 1e-9, "host scale times ratio is physical")
+  local pair = policy.nativeDual(
+    layoutContext(
+      fitMeasure(
+        ScreenTopology.dualDisplay(
+          surface("upper", 400, 300, { role = "world" }),
+          surface("lower", 200, 150, { role = "auxiliary", touch = true })
+        ),
+        400,
+        300,
+        1
+      ),
+      "dualDisplay"
+    ),
+    { id = "upper", width = 256, height = 192 },
+    { id = "lower", width = 256, height = 192 }
+  )
+  local upperPane = assert(pair.placements["upper"], "the world surface fits its own pane")
+  local lowerPane = assert(pair.placements["lower"], "the auxiliary surface fits its own pane")
+  Assert.near(upperPane.scale, 400 / 256, 1e-9, "the larger surface spends its own width")
+  Assert.near(lowerPane.scale, 200 / 256, 1e-9, "the smaller surface fits below 1x on its own")
+  Assert.isTrue(upperPane.scale ~= lowerPane.scale, "real dual surfaces never share one scale")
+  local padded = policy.fullscreen(
+    layoutContext(
+      fitMeasure(
+        ScreenTopology.oneDisplay({
+          id = "main",
+          rect = { x = 0, y = 0, width = 360, height = 800 },
+          role = "world",
+          touch = true,
+          occupiedRegions = { { x = 0, y = 700, width = 360, height = 100 } },
+        }),
+        360,
+        800,
+        2
+      ),
+      "tall"
+    ),
+    { id = "content", width = 256, height = 192 }
+  )
+  local paddedPane = assert(padded.placements["content"], "a pad-reserved phone fits its fixed pane")
+  Assert.near(paddedPane.frame.width, 360, 1e-9, "the reserved pad leaves the full width spendable")
+  Assert.isTrue(paddedPane.frame.y + paddedPane.frame.height <= 700, "the fit stays clear of the reserved pad")
+end
+
 -- Geometry names no transition coverage and never a settled background
 -- contract: placement and frames are the whole geometry record.
 function T.tests.geometry_names_no_transition_coverage_and_no_settled_background()

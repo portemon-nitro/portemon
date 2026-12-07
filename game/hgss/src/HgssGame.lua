@@ -116,8 +116,44 @@ end
 ---@param versionId string
 local function installRoutes(options, game, saveStore, versionId)
   -- One actual-display measurement owner and one copied override record
-  -- for each retail route, shared by field and Oak presentation.
-  local displayContext = DisplayContext.new({ topologyProvider = options.topologyProvider })
+  -- for each retail route, shared by field and Oak presentation. The
+  -- committed installation-wide menu policy travels with every fresh
+  -- measurement: an explicit choice always wins, while automatic stays on
+  -- fit only for a single touch-capable surface on a mobile host and on
+  -- the integer lane everywhere else, independent of input or attachments.
+  local devicePort = options.devicePreferences
+  local hostOS = ""
+  if love ~= nil and love.system ~= nil and type(love.system.getOS) == "function" then
+    local measured, reported = pcall(love.system.getOS)
+    if measured and type(reported) == "string" then
+      hostOS = reported
+    end
+  end
+  local function menuScaleModeProvider(topology)
+    local committed = "auto"
+    if devicePort ~= nil then
+      committed = devicePort.current().uiScaling or "auto"
+    end
+    assert(
+      committed == "auto" or committed == "integer" or committed == "fit",
+      "the committed menu scaling must be auto, integer, or fit"
+    )
+    if committed == "integer" then
+      return "integer"
+    end
+    if committed == "fit" then
+      return "fit"
+    end
+    local surfaces = assert(topology.surfaces, "the menu policy decision needs its surfaces")
+    if (hostOS == "Android" or hostOS == "iOS") and #surfaces == 1 and surfaces[1].touch == true then
+      return "fit"
+    end
+    return "integer"
+  end
+  local displayContext = DisplayContext.new({
+    topologyProvider = options.topologyProvider,
+    menuScaleModeProvider = menuScaleModeProvider,
+  })
   local presentationOverrides = copyPresentationOverrides(options.presentationOverrides)
   local derivedAssets = assert(options.derivedAssets, "HgssGame requires the derived-asset host")
   local cacheFs = assert(options.cacheFs, "HgssGame requires the selected epoch's installed generated view")

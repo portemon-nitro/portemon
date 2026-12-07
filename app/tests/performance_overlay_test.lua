@@ -51,6 +51,7 @@ local function fullCandidate(overlay)
     vibration = false,
     gamepadLayout = "auto",
     performanceOverlay = overlay,
+    uiScaling = "auto",
   }
 end
 

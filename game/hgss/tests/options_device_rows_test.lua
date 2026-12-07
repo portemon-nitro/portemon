@@ -29,6 +29,7 @@ local EXPECTED_ORDER = {
   "vibration",
   "gamepadLayout",
   "performanceOverlay",
+  "uiScaling",
   "volume",
 }
 
@@ -38,9 +39,9 @@ local function rowKind(rows, rowId)
   return kind
 end
 
-function T.tests.twelve_rows_publish_in_fixed_order_with_device_group_after_text_frame()
+function T.tests.thirteen_rows_publish_in_fixed_order_with_device_group_after_text_frame()
   local rows = rowsModule()
-  Assert.deepEqual(rows.ROW_IDS, EXPECTED_ORDER, "the menu carries the player rows, the five device rows, then volume")
+  Assert.deepEqual(rows.ROW_IDS, EXPECTED_ORDER, "the menu carries the player rows, the six device rows, then volume")
 end
 
 function T.tests.device_rows_carry_their_choice_kinds_and_stop_counts()
@@ -52,6 +53,7 @@ function T.tests.device_rows_carry_their_choice_kinds_and_stop_counts()
     vibration = "choice",
     gamepadLayout = "choice",
     performanceOverlay = "choice",
+    uiScaling = "choice",
   }
   for rowId, kind in pairs(kinds) do
     Assert.equal(rowKind(rows, rowId), kind, rowId .. " stays a discrete choice row")
@@ -62,6 +64,7 @@ function T.tests.device_rows_carry_their_choice_kinds_and_stop_counts()
     vibration = 2,
     gamepadLayout = 3,
     performanceOverlay = 3,
+    uiScaling = 3,
     volume = 101,
   }
   for rowId, count in pairs(counts) do
@@ -80,6 +83,7 @@ function T.tests.device_choice_geometry_reuses_the_existing_narrow_and_wide_pill
     vibration = "wide",
     gamepadLayout = "small",
     performanceOverlay = "small",
+    uiScaling = "small",
   }
   for rowId, kind in pairs(chrome) do
     local ok, actual = pcall(rows.chromeKind, rowId)
@@ -97,6 +101,7 @@ function T.tests.device_stops_round_trip_between_semantic_values_and_indices()
     vibration = { false, true },
     gamepadLayout = { "auto", "nds", "xbox" },
     performanceOverlay = { "off", "simple", "full" },
+    uiScaling = { "auto", "integer", "fit" },
   }
   for rowId, values in pairs(stops) do
     for index, value in ipairs(values) do
@@ -119,6 +124,7 @@ function T.tests.device_stops_carry_their_short_authored_labels()
     vibration = { "OFF", "ON" },
     gamepadLayout = { "AUTO", "NDS", "XBOX" },
     performanceOverlay = { "OFF", "SIMPLE", "FULL" },
+    uiScaling = { "AUTO", "INTEGER", "FIT" },
   }
   for rowId, expected in pairs(labels) do
     local ok, actual = pcall(rows.choiceLabels, rowId, nil)

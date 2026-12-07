@@ -19,6 +19,7 @@ local LayoutGeometry = {}
 ---@field clipRect LayoutGeometry.Rect? the visible host region; defaults to the frame for legacy mapping-only records
 ---@field pixelScale number? framebuffer pixels per logical pixel
 ---@field pixelRatio number? framebuffer pixels per host unit
+---@field pixelMode string? explicit placement policy marker; "fit" selects the fractional host-unit lane
 ---@field visibleLogicalRect LayoutGeometry.Rect? the visible logical region
 ---@field crop { left: number, right: number, top: number, bottom: number }? whole source pixels hidden per edge
 
@@ -119,22 +120,65 @@ local function checkIntegerOption(options)
   return integer
 end
 
+---@param options table<string, unknown>
+---@return number? pixelRatio
+---@return number? maxScale
+---@return string verticalAnchor
+local function checkFitOptions(options)
+  local pixelRatio = options.pixelRatio
+  if pixelRatio ~= nil then
+    assert(isFiniteNumber(pixelRatio) and pixelRatio > 0, "fit options.pixelRatio must be a finite positive number")
+  end
+  local maxScale = options.maxScale
+  if maxScale ~= nil then
+    assert(isFiniteNumber(maxScale) and maxScale > 0, "fit options.maxScale must be a finite positive number")
+  end
+  local verticalAnchor = options.verticalAnchor
+  if verticalAnchor == nil then
+    verticalAnchor = "center"
+  end
+  assert(
+    verticalAnchor == "center" or verticalAnchor == "top" or verticalAnchor == "bottom",
+    "fit options.verticalAnchor must be center, top, or bottom"
+  )
+  return pixelRatio, maxScale, verticalAnchor
+end
+
 -- Uniform centered fit of a logical surface inside host bounds. The scale is
 -- always the exact min-ratio fit and the frame is always the exact logical
 -- extent times that scale; `integer = "floor"` (or `"round"`) snaps only the
 -- frame origin to whole host pixels, then clamps the snapped origin so the
--- exact frame stays inside the bounds.
+-- exact frame stays inside the bounds. Calls without the new fit options
+-- keep exactly this behavior and publish no fit marker.
+--
+-- With `pixelRatio` supplied, the same uniform fit additionally publishes the
+-- explicit fractional marker: `pixelMode = "fit"`, the framebuffer ratio,
+-- and `pixelScale = scale * pixelRatio`. The fit never crops: the clip is
+-- the whole frame and every source pixel stays visible, including below 1x.
+-- `maxScale` caps the host scale, and `verticalAnchor` pins the frame to
+-- the top or bottom edge of the bounds instead of centering it vertically;
+-- horizontal centering is unchanged.
 ---@param bounds LayoutGeometry.Rect
 ---@param logicalWidth number
 ---@param logicalHeight number
----@param options { integer?: "floor"|"round" }?
+---@param options { integer?: "floor"|"round", pixelRatio?: number, maxScale?: number, verticalAnchor?: "center"|"top"|"bottom" }?
 ---@return LayoutGeometry.Placement
 function LayoutGeometry.centeredFit(bounds, logicalWidth, logicalHeight, options)
   checkRect(bounds, "bounds")
   checkPositiveSize(logicalWidth, "logicalWidth")
   checkPositiveSize(logicalHeight, "logicalHeight")
   local integer = checkIntegerOption(options)
+  local pixelRatio, maxScale, verticalAnchor
+  if options ~= nil then
+    assert(type(options) == "table", "fit options must be a table")
+    pixelRatio, maxScale, verticalAnchor = checkFitOptions(options)
+  else
+    verticalAnchor = "center"
+  end
   local scale = math.min(bounds.width / logicalWidth, bounds.height / logicalHeight)
+  if maxScale ~= nil then
+    scale = math.min(scale, maxScale)
+  end
   assert(scale > 0, "the fit requires a positive scale")
   local width = logicalWidth * scale
   local height = logicalHeight * scale
@@ -142,7 +186,14 @@ function LayoutGeometry.centeredFit(bounds, logicalWidth, logicalHeight, options
   -- origin: the frame extent stays the exact logical dimensions times scale
   -- so clipping/hit testing and the render transform agree.
   local x = bounds.x + (bounds.width - width) / 2
-  local y = bounds.y + (bounds.height - height) / 2
+  local y
+  if verticalAnchor == "top" then
+    y = bounds.y
+  elseif verticalAnchor == "bottom" then
+    y = bounds.y + bounds.height - height
+  else
+    y = bounds.y + (bounds.height - height) / 2
+  end
   if integer == "floor" then
     x, y = math.floor(x), math.floor(y)
   elseif integer == "round" then
@@ -153,12 +204,27 @@ function LayoutGeometry.centeredFit(bounds, logicalWidth, logicalHeight, options
   x = math.max(bounds.x, math.min(x, bounds.x + bounds.width - width))
   y = math.max(bounds.y, math.min(y, bounds.y + bounds.height - height))
   local frame = { x = x, y = y, width = width, height = height }
+  if pixelRatio == nil then
+    return {
+      frame = frame,
+      origin = { x = frame.x, y = frame.y },
+      scale = scale,
+      logicalWidth = logicalWidth,
+      logicalHeight = logicalHeight,
+    }
+  end
   return {
     frame = frame,
     origin = { x = frame.x, y = frame.y },
     scale = scale,
     logicalWidth = logicalWidth,
     logicalHeight = logicalHeight,
+    clipRect = { x = frame.x, y = frame.y, width = frame.width, height = frame.height },
+    pixelMode = "fit",
+    pixelRatio = pixelRatio,
+    pixelScale = scale * pixelRatio,
+    visibleLogicalRect = { x = 0, y = 0, width = logicalWidth, height = logicalHeight },
+    crop = { left = 0, right = 0, top = 0, bottom = 0 },
   }
 end
 
@@ -173,7 +239,13 @@ end
 -- and plan publication without mutating or normalizing the record: an
 -- omitted origin means the frame origin and an omitted clip means the full
 -- frame. Application plans layer their own logical-dimension requirements
--- on top; minimal hit-test records stay valid here.
+-- on top; minimal hit-test records stay valid here. A record carrying the
+-- explicit fractional marker additionally proves its own consistency: the
+-- marker must read exactly "fit", the framebuffer ratio and the physical
+-- scale must be finite and positive, the host scale times the ratio must
+-- equal the physical scale, and the logical dimensions must be finite and
+-- positive. Minimal legacy records without the marker keep validating
+-- exactly as before.
 ---@param placement LayoutGeometry.Placement|LayoutGeometry.HitPlacement
 ---@param name string?
 ---@return LayoutGeometry.Placement|LayoutGeometry.HitPlacement the original record, unmodified
@@ -189,6 +261,34 @@ function LayoutGeometry.validatePlacement(placement, name)
   end
   if placement.clipRect ~= nil then
     checkRect(placement.clipRect, name .. ".clipRect")
+  end
+  local mode = placement.pixelMode
+  if mode ~= nil then
+    assert(mode == "fit", name .. ".pixelMode must be fit when present")
+    assert(
+      isFiniteNumber(placement.pixelRatio) and placement.pixelRatio > 0,
+      name .. ".pixelRatio must be a finite positive number"
+    )
+    assert(
+      isFiniteNumber(placement.pixelScale) and placement.pixelScale > 0,
+      name .. ".pixelScale must be a finite positive number"
+    )
+    local scaleError = math.abs(placement.scale * placement.pixelRatio - placement.pixelScale)
+    assert(
+      scaleError <= 1e-7 * math.max(1, math.abs(placement.pixelScale)),
+      name .. ".pixelScale must equal host scale times the framebuffer ratio"
+    )
+    assert(
+      isFiniteNumber(placement.logicalWidth) and placement.logicalWidth > 0,
+      name .. " needs finite positive logical dimensions"
+    )
+    assert(
+      isFiniteNumber(placement.logicalHeight) and placement.logicalHeight > 0,
+      name .. " needs finite positive logical dimensions"
+    )
+    if placement.visibleLogicalRect ~= nil then
+      checkRect(placement.visibleLogicalRect, name .. ".visibleLogicalRect")
+    end
   end
   return placement
 end
@@ -325,6 +425,9 @@ function LayoutGeometry.subPlacement(parent, rect)
   end
   if parent.pixelRatio ~= nil then
     child.pixelRatio = parent.pixelRatio
+  end
+  if parent.pixelMode ~= nil then
+    child.pixelMode = parent.pixelMode
   end
   return child
 end

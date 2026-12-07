@@ -112,6 +112,7 @@ local function clipUpperPane(placement, visible)
     logicalWidth = UPPER_NATIVE.width,
     logicalHeight = UPPER_NATIVE.height,
     clipRect = { x = x1, y = y1, width = x2 - x1, height = y2 - y1 },
+    pixelMode = placement.pixelMode,
     pixelScale = placement.pixelScale,
     pixelRatio = placement.pixelRatio,
     visibleLogicalRect = { x = visible.x, y = visible.y, width = visible.width, height = visible.height },

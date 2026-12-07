@@ -258,6 +258,33 @@ local function contextRatio(context)
   return ratio
 end
 
+-- The effective menu policy behind a layout context: explicit fractional fit
+-- only while the shared measurement publishes it, the integer lane
+-- otherwise. Measurements predating the policy field stay integer so
+-- existing callers keep their exact placements.
+---@param context ApplicationLayout.Context
+---@return string "integer"|"fit"
+local function effectiveMode(context)
+  assert(type(context) == "table" and type(context.measurement) == "table", "layout helpers require a context")
+  if context.measurement.menuScaleMode == "fit" then
+    return "fit"
+  end
+  return "integer"
+end
+
+-- Uncropped uniform fit of a fixed authored surface inside its assigned
+-- host bounds: the exact maximum magnification the bounds allow, never an
+-- integer preference cap. The fit marker travels on the record so paint
+-- and pointer inversion share the same placement.
+---@param bounds LayoutGeometry.Rect assigned host bounds
+---@param width integer native logical width
+---@param height integer native logical height
+---@param ratio number framebuffer pixels per host unit
+---@return LayoutGeometry.Placement
+local function fitBody(bounds, width, height, ratio)
+  return LayoutGeometry.centeredFit(bounds, width, height, { pixelRatio = ratio })
+end
+
 ---@class ApplicationLayout.Context
 ---@field measurement DisplayMeasurement
 ---@field configuration string
@@ -307,6 +334,12 @@ function ApplicationLayout.fullscreen(context, native, options)
     return emptyGeometry()
   end
   local bounds = assert(target.usableBounds, "fullscreen requires drawable space")
+  if effectiveMode(context) == "fit" then
+    return {
+      placements = { [native.id] = fitBody(bounds, native.width, native.height, ratio) },
+      frames = {},
+    }
+  end
   local preferredScale, maxOverdraw, protectedRect = fitOptions(options)
   local placement = PixelScale.placeFixed(bounds, native.width, native.height, {
     pixelRatio = ratio,
@@ -349,6 +382,26 @@ function ApplicationLayout.framed(context, native, options)
   local insets = ApplicationLayout.applicationFrameInsets()
   local outerWidth = native.width + insets.left + insets.right
   local outerHeight = native.height + insets.top + insets.bottom
+  if effectiveMode(context) == "fit" then
+    local outer = fitBody(usable, outerWidth, outerHeight, ratio)
+    local body = assert(
+      LayoutGeometry.subPlacement(
+        outer,
+        { x = insets.left, y = insets.top, width = native.width, height = native.height }
+      ),
+      "the framed body must fit its outer frame"
+    )
+    body.crop = { left = 0, right = 0, top = 0, bottom = 0 }
+    body.visibleLogicalRect = { x = 0, y = 0, width = native.width, height = native.height }
+    local frame = {
+      placement = outer,
+      contentBox = { x = insets.left, y = insets.top, width = native.width, height = native.height },
+    }
+    return {
+      placements = { [native.id] = body },
+      frames = { frame },
+    }
+  end
   local preferredScale, _, _ = fitOptions(options)
   local outer = PixelScale.placeFixed(usable, outerWidth, outerHeight, {
     pixelRatio = ratio,
@@ -390,6 +443,12 @@ function ApplicationLayout.centered(context, native, options)
   local usable = primary.usableBounds
   if usable == nil then
     return emptyGeometry()
+  end
+  if effectiveMode(context) == "fit" then
+    return {
+      placements = { [native.id] = fitBody(usable, native.width, native.height, ratio) },
+      frames = {},
+    }
   end
   local preferredScale, _, _ = fitOptions(options)
   local placement = PixelScale.placeFixed(usable, native.width, native.height, {
@@ -442,6 +501,23 @@ local function coverOrFrameGeometry(context, native, options)
   local placement = candidate.placements[native.id]
   local primary = assert(context.primary, "cover-or-frame requires its target surface")
   local bounds = primary.usableBounds
+  if effectiveMode(context) == "fit" then
+    -- Fractional fit never leaves a host blank: the undecorated body
+    -- always fits. Tall hosts spend the full width on content instead of
+    -- shrinking it to fit decoration; other hosts keep the decorated
+    -- selection while it fits, else the undecorated body still publishes.
+    if placement ~= nil and bounds ~= nil and clipCoversTarget(placement, bounds) then
+      return candidate
+    end
+    if context.configuration == "tall" then
+      return candidate
+    end
+    local decorated = ApplicationLayout.framed(context, native, options)
+    if decorated ~= nil then
+      return decorated
+    end
+    return candidate
+  end
   if placement ~= nil and bounds ~= nil and clipCoversTarget(placement, bounds) then
     return candidate
   end
@@ -492,6 +568,17 @@ function ApplicationLayout.nativeDual(context, upperNative, lowerNative, options
   end
   options = options or {}
   assert(type(options) == "table", "nativeDual options must be a record")
+  if effectiveMode(context) == "fit" then
+    -- Physical dual mapping stays independent: each surface fits its own
+    -- target at the shared framebuffer ratio, never one common scale.
+    local ratio = contextRatio(context)
+    local upper = fitBody(worldBounds, upperNative.width, upperNative.height, ratio)
+    local lower = fitBody(auxBounds, lowerNative.width, lowerNative.height, ratio)
+    return {
+      placements = { [upperNative.id] = upper, [lowerNative.id] = lower },
+      frames = {},
+    }
+  end
   local upperFit = options.upper or {}
   local lowerFit = options.lower or {}
   local upperGeometry = coverOrFrameGeometry(narrowedContext(context, primary), upperNative, upperFit)
@@ -595,6 +682,36 @@ local function composedPair(context, upperNative, lowerNative, options, horizont
   else
     envelopeWidth = math.max(upperNative.width, lowerNative.width)
     envelopeHeight = upperNative.height + lowerNative.height
+  end
+  if effectiveMode(context) == "fit" then
+    -- One-display pairs share one uniform magnification from the combined
+    -- envelope, and both panes derive from it so neither stretches. The
+    -- undecorated envelope always fits; decoration only narrows the
+    -- common scale while it fits, and is dropped rather than shrinking
+    -- the pair below what the bare envelope allows.
+    local upperRect, lowerRect = pairRects(envelopeWidth, envelopeHeight, upperNative, lowerNative, horizontal)
+    local envelope = fitBody(usable, envelopeWidth, envelopeHeight, ratio)
+    if clipCoversTarget(envelope, usable) then
+      local upper = assert(LayoutGeometry.subPlacement(envelope, upperRect), "the upper pane must fit its envelope")
+      local lower = assert(LayoutGeometry.subPlacement(envelope, lowerRect), "the lower pane must fit its envelope")
+      return {
+        placements = { [upperNative.id] = upper, [lowerNative.id] = lower },
+        frames = {},
+        envelope = envelope,
+      }
+    end
+    local insets = ApplicationLayout.applicationFrameInsets()
+    local outer =
+      fitBody(usable, envelopeWidth + insets.left + insets.right, envelopeHeight + insets.top + insets.bottom, ratio)
+    local bodyRect = { x = insets.left, y = insets.top, width = envelopeWidth, height = envelopeHeight }
+    local body = assert(LayoutGeometry.subPlacement(outer, bodyRect), "the pair envelope must fit its outer frame")
+    local upper = assert(LayoutGeometry.subPlacement(body, upperRect), "the upper pane must fit its envelope")
+    local lower = assert(LayoutGeometry.subPlacement(body, lowerRect), "the lower pane must fit its envelope")
+    return {
+      placements = { [upperNative.id] = upper, [lowerNative.id] = lower },
+      frames = { { placement = outer, contentBox = bodyRect } },
+      envelope = body,
+    }
   end
   local envelope = PixelScale.placeFixed(usable, envelopeWidth, envelopeHeight, {
     pixelRatio = ratio,

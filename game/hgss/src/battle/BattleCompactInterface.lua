@@ -2812,7 +2812,8 @@ end
 -- Single-surface compact resolution: one fitted 256x192 pane through the
 -- shared cover-or-frame helper. Below the one-times fit floor the pane
 -- keeps integer mapping at the logical origin so every control stays
--- addressable through one transform.
+-- addressable through one transform; a valid explicit fractional fit
+-- always publishes and is never replaced with the hardcoded integer pane.
 ---@param context table<string, unknown> layout context carrying the measurement
 ---@param view table<string, unknown> internal semantic snapshot under resolution
 ---@return table<string, unknown> complete compact plan
@@ -2827,7 +2828,7 @@ function BattleCompactInterface.nativeLike(context, view)
   if type(ratio) ~= "number" or ratio <= 0 then
     ratio = 1
   end
-  if placement == nil or (placement.pixelScale ~= nil and placement.pixelScale < 1) then
+  if placement == nil or (placement.pixelMode == nil and placement.pixelScale ~= nil and placement.pixelScale < 1) then
     return compactPlan(integerPlacement(ratio --[[@as number]]), {}, view, measurement.signature --[[@as string?]])
   end
   return compactPlan(placement, geometry.frames or {}, view, measurement.signature --[[@as string?]])

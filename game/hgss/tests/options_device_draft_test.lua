@@ -39,13 +39,14 @@ end
 
 local function defaultDeviceSettings()
   return {
-    schema = "portemon-device-preferences-v2",
+    schema = "portemon-device-preferences-v3",
     volumePercent = 80,
     touchMode = "tap",
     shortcuts = "auto",
     vibration = false,
     gamepadLayout = "auto",
     performanceOverlay = "off",
+    uiScaling = "auto",
   }
 end
 
@@ -107,7 +108,7 @@ local function fakeDevicePort(overrides)
       error(failure, 0)
     end
     port._settings = copySettings(candidate)
-    port._settings.schema = "portemon-device-preferences-v2"
+    port._settings.schema = "portemon-device-preferences-v3"
   end
   function port.restore()
     port.restores = port.restores + 1
@@ -254,7 +255,11 @@ function T.tests.device_edits_commit_as_one_record_after_the_player_transaction(
   Assert.deepEqual(opened.state:takeResult(), { kind = "close" }, "the device confirm closes once")
   Assert.equal(opened.applied(), 1, "Confirm prepares and applies the player transaction first")
   Assert.equal(opened.devicePort.commits, 1, "Confirm publishes exactly one whole device record")
-  Assert.deepEqual(opened.devicePort.log, { "player.apply", "device.commit" }, "the device commit lands after the player apply")
+  Assert.deepEqual(
+    opened.devicePort.log,
+    { "player.apply", "device.commit" },
+    "the device commit lands after the player apply"
+  )
   local committed = opened.devicePort.current()
   Assert.equal(committed.volumePercent, 81, "the published record carries the edited volume")
   Assert.equal(committed.touchMode, "pad", "the published record carries the edited touch choice")
@@ -262,7 +267,23 @@ function T.tests.device_edits_commit_as_one_record_after_the_player_transaction(
   Assert.equal(committed.vibration, true, "the published record carries the edited vibration choice")
   Assert.equal(committed.gamepadLayout, "nds", "the published record carries the edited controller family")
   Assert.equal(committed.performanceOverlay, "off", "the published record carries the unedited overlay choice")
-  Assert.equal(committed.schema, "portemon-device-preferences-v2", "the published record carries its schema")
+  Assert.equal(committed.schema, "portemon-device-preferences-v3", "the published record carries its schema")
+end
+
+function T.tests.density_edit_dirties_the_draft_and_publishes_beside_preserved_fields()
+  stateModule()
+  local opened = openDeviceMenu()
+  Assert.isFalse(opened.state:status().dirty, "the untouched draft opens clean")
+  editRow(opened.state, "uiScaling", 3)
+  Assert.isTrue(opened.state:status().dirty, "the density edit dirties the draft")
+  opened.state:updateFixed({ { type = "activate", id = "confirm" } })
+  Assert.deepEqual(opened.state:takeResult(), { kind = "close" }, "the density confirm closes once")
+  Assert.equal(opened.devicePort.commits, 1, "Confirm publishes exactly one whole device record")
+  local committed = opened.devicePort.current()
+  Assert.equal(committed.uiScaling, "fit", "the published record carries the edited density choice")
+  Assert.equal(committed.touchMode, "tap", "the published record preserves the unedited touch choice")
+  Assert.equal(committed.performanceOverlay, "off", "the published record preserves the unedited overlay choice")
+  Assert.equal(committed.schema, "portemon-device-preferences-v3", "the published record carries its schema")
 end
 
 function T.tests.device_fields_never_enter_the_player_candidate()
