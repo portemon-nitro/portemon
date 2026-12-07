@@ -4410,6 +4410,9 @@ function FieldState:_drawNavigationMarker(lg)
   if runtimeMap == nil or not matchesPresentedResidentFrame(frame, runtimeMap) then
     return
   end
+  -- The accepted route's feedback rides the marker copy; ordinary and
+  -- hidden discoveries keep the neutral destination diamond.
+  local feedback = marker.feedback
   if marker.fieldX ~= nil and marker.fieldZ ~= nil then
     local origin = runtimeMap.coordinateOrigin
     if origin == nil then
@@ -4420,6 +4423,7 @@ function FieldState:_drawNavigationMarker(lg)
       x = localX,
       y = marker.y + (marker.originY or 0) - (runtimeMap.physicalOrigin and runtimeMap.physicalOrigin.y or 0),
       z = localZ,
+      feedback = feedback,
     }
   end
   local x, y = FieldPicker.reproject(marker, frame.facts)
@@ -4429,10 +4433,21 @@ function FieldState:_drawNavigationMarker(lg)
   local red, green, blue, alpha = lg.getColor()
   local lineWidth = lg.getLineWidth()
   lg.setLineWidth(1)
-  lg.setColor(0, 0, 0, 0.75)
-  lg.polygon("line", x - 6, y, x, y - 6, x + 6, y, x, y + 6)
-  lg.setColor(1, 1, 1, 0.9)
-  lg.polygon("line", x - 4, y, x, y - 4, x + 4, y, x, y + 4)
+  if feedback == "entrance" then
+    lg.setColor(0, 0, 0, 0.75)
+    lg.polygon("line", x - 5, y - 5, x + 5, y - 5, x + 5, y + 5, x - 5, y + 5)
+    lg.setColor(1, 1, 1, 0.9)
+    lg.polygon("line", x - 3, y - 3, x + 3, y - 3, x + 3, y + 3, x - 3, y + 3)
+  else
+    lg.setColor(0, 0, 0, 0.75)
+    lg.polygon("line", x - 6, y, x, y - 6, x + 6, y, x, y + 6)
+    lg.setColor(1, 1, 1, 0.9)
+    lg.polygon("line", x - 4, y, x, y - 4, x + 4, y, x, y + 4)
+    if feedback == "interaction" then
+      lg.setColor(1, 1, 1, 0.9)
+      lg.rectangle("fill", x - 1, y - 1, 2, 2)
+    end
+  end
   lg.setColor(red, green, blue, alpha)
   lg.setLineWidth(lineWidth)
 end
@@ -4556,6 +4571,182 @@ function FieldState:_moveWorldPointer(source, x, y)
   return true
 end
 
+-- Touch forgiveness policy for the release lane, in host units: visible
+-- actors, items, signs, and PCs forgive the most; field-move obstacles,
+-- door and stair warps, and hidden items less; the walking partner least.
+-- A candidate only wins inside its tolerance capped at the locally
+-- projected tile extent, and near ties within the margin keep the exact
+-- target instead of guessing between neighbors.
+local TOUCH_TOLERANCE_STRONG = 12
+local TOUCH_TOLERANCE_MODERATE = 8
+local TOUCH_TOLERANCE_WEAK = 5
+local TOUCH_TIE_MARGIN = 0.15
+local TOUCH_MAX_INSPECTIONS = 12
+local TOUCH_FALLBACK_EXTENT = 6
+
+---@param strength string semantic strength from the session classification
+---@return number? tolerance in host units
+local function touchToleranceForStrength(strength)
+  if strength == "strong" then
+    return TOUCH_TOLERANCE_STRONG
+  end
+  if strength == "moderate" then
+    return TOUCH_TOLERANCE_MODERATE
+  end
+  if strength == "weak" then
+    return TOUCH_TOLERANCE_WEAK
+  end
+  return nil
+end
+
+---@class FieldStateWorldCapture captured world press with its presented frame
+---@field source string pointer source identity
+---@field x number captured press x in host units
+---@field y number captured press y in host units
+---@field forTouch boolean true for real touch releases
+---@field dragged boolean? true once the press moved past the drag threshold
+---@field frame table<string, unknown> copied presented frame record
+
+---@class FieldStateRankedTouchCandidate one confident nearby candidate with its read-only classification
+---@field candidate FieldPickerNearbyCandidate bounded geometry candidate at its verified probe point
+---@field classification FieldNavigationClassification read-only semantic classification
+---@field score number? distance over effective radius for ranked candidates
+
+-- Deterministic order key for ranked candidates: score first, then the
+-- stable target identity, so repeated releases agree.
+---@param candidate FieldStateRankedTouchCandidate ranked candidate
+---@return string
+local function touchCandidateOrderKey(candidate)
+  local target = candidate.candidate.target
+  if target.kind == "actor" then
+    return "actor:" .. tostring(target.actorId)
+  end
+  return target.kind
+    .. ":"
+    .. tostring(target.fieldX)
+    .. ":"
+    .. tostring(target.fieldZ)
+    .. ":"
+    .. tostring(target.surfaceId)
+end
+
+-- Copies one winning geometry target with its selected semantic identity.
+-- Hidden discoveries stay neutral: the ordinary raw marker (or no marker
+-- when the raw tap had none) travels with the request, never the snapped
+-- item position or its identity.
+---@param winner FieldStateRankedTouchCandidate ranked winner
+---@param raw FieldPickerTarget? exact target at the press
+---@return FieldPickerTarget selected target with its assistance descriptor
+local function copyTouchTarget(winner, raw)
+  local source = winner.candidate.target
+  local classification = winner.classification
+  local copy = {
+    kind = source.kind,
+    fieldX = source.fieldX,
+    fieldZ = source.fieldZ,
+    actorId = source.actorId,
+    surfaceId = source.surfaceId,
+    cellKey = source.cellKey,
+    sourceSurfaceId = source.sourceSurfaceId,
+    worldY = source.worldY,
+  }
+  local hidden = classification.kind == "interaction"
+    and type(classification.identity.background) == "table"
+    and classification.identity.background.hiddenItem ~= nil
+  if hidden then
+    if raw ~= nil and type(raw.marker) == "table" then
+      local marker = {}
+      for key, value in pairs(raw.marker) do
+        marker[key] = value
+      end
+      copy.marker = marker
+    else
+      copy.marker = nil
+    end
+    copy.assistance = { kind = "interaction", identity = classification.identity, feedback = "ordinary" }
+  else
+    if type(source.marker) == "table" then
+      local marker = {}
+      for key, value in pairs(source.marker) do
+        marker[key] = value
+      end
+      copy.marker = marker
+    end
+    if classification.kind == "warp" then
+      copy.assistance = { kind = "warp", identity = classification.identity, feedback = "entrance" }
+    else
+      copy.assistance = { kind = "interaction", identity = classification.identity, feedback = "interaction" }
+    end
+  end
+  return copy
+end
+
+-- Selects the touch target for a valid captured release: the exact raw
+-- target wins whenever it already carries a semantic (visible actor,
+-- eligible interaction, intended warp, or terminal); otherwise the bounded
+-- nearby candidates are classified nearest-first and the single confident
+-- winner carries its selected identity. Anything uncertain keeps the raw
+-- target (or no navigation when the raw tap had none). Exactly one
+-- submitted request follows; classification never moves, flags, or routes.
+---@param capture FieldStateWorldCapture captured world press with its presented frame
+---@param raw FieldPickerTarget? exact target at the press
+---@param session FieldSession field session owning navigation admission
+---@param world FieldPickerWorld resident read queries
+---@return FieldPickerTarget? selected target
+function FieldState:_selectTouchTarget(capture, raw, session, world)
+  local candidates = FieldPicker.nearby(capture.frame.facts, capture.x, capture.y, world, raw)
+  if raw ~= nil then
+    local rawClassification = session:inspectNavigationTarget(raw)
+    if type(rawClassification) == "table" and rawClassification.kind ~= nil and rawClassification.kind ~= "none" then
+      return raw
+    end
+  end
+  if type(candidates) ~= "table" or #candidates == 0 then
+    return raw
+  end
+  if #candidates > TOUCH_MAX_INSPECTIONS then
+    return raw
+  end
+  local eligible = {}
+  for _, candidate in ipairs(candidates) do
+    local classification = session:inspectNavigationTarget(candidate.target)
+    if
+      type(classification) == "table"
+      and (classification.kind == "interaction" or classification.kind == "warp")
+      and type(classification.strength) == "string"
+      and type(classification.identity) == "table"
+    then
+      local tolerance = touchToleranceForStrength(classification.strength)
+      if tolerance ~= nil then
+        local extent = candidate.tileExtent
+        if type(extent) ~= "number" or extent <= 0 then
+          extent = TOUCH_FALLBACK_EXTENT
+        end
+        local effective = math.min(tolerance, extent)
+        if effective > 0 then
+          local score = candidate.distance / effective
+          if score <= 1 then
+            eligible[#eligible + 1] = { candidate = candidate, classification = classification, score = score }
+          end
+        end
+      end
+    end
+  end
+  if #eligible == 0 then
+    return raw
+  end
+  table.sort(eligible, function(left, right)
+    if left.score ~= right.score then
+      return left.score < right.score
+    end
+    return touchCandidateOrderKey(left) < touchCandidateOrderKey(right)
+  end)
+  if #eligible >= 2 and eligible[2].score - eligible[1].score <= TOUCH_TIE_MARGIN then
+    return raw
+  end
+  return copyTouchTarget(eligible[1], raw)
+end
+
 -- Releases a captured world press: a deliberate non-drag release with the
 -- same closed-HUD revision, owner, map, and geometry submits exactly one stable
 -- target to the session; every stale, dragged, or invalid tail is
@@ -4602,18 +4793,24 @@ function FieldState:_releaseWorldPointer(source, x, y)
   then
     return true
   end
-  local target = FieldPicker.pick(capture.frame.facts, capture.x, capture.y, self:_pickWorld())
+  local world = self:_pickWorld()
+  local raw = FieldPicker.pick(capture.frame.facts, capture.x, capture.y, world)
+  local session = runtime.session
+  if session == nil or type(session.requestNavigation) ~= "function" then
+    return true
+  end
+  local target = raw
+  if capture.forTouch == true then
+    target = self:_selectTouchTarget(capture, raw, session, world)
+  end
   if target == nil then
     return true
   end
-  local session = runtime.session
-  if session ~= nil and type(session.requestNavigation) == "function" then
-    if session:requestNavigation(target) == false then
-      self:_emitHaptic("reject", dialogueHapticSource(capture.source))
-      self._navigationHapticSource = nil
-    else
-      self._navigationHapticSource = dialogueHapticSource(capture.source)
-    end
+  if session:requestNavigation(target) == false then
+    self:_emitHaptic("reject", dialogueHapticSource(capture.source))
+    self._navigationHapticSource = nil
+  else
+    self._navigationHapticSource = dialogueHapticSource(capture.source)
   end
   return true
 end

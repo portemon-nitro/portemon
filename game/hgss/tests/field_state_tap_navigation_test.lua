@@ -94,6 +94,9 @@ local function gestureState(overrides)
       requests[#requests + 1] = target
       return true
     end,
+    inspectNavigationTarget = function()
+      return { kind = "none" }
+    end,
     navigationMarker = function()
       return nil
     end,
@@ -407,6 +410,264 @@ function T.resumed_presentation_replaces_facts_without_mutating_history()
   Assert.isTrue(state._pickFrame.facts == second, "the resumed presentation publishes its own facts")
   Assert.isTrue(held.facts == first, "the held historical record is never mutated by later draws")
   Assert.isTrue(held.facts.actors == heldActors, "the held actor facts keep their identity across the resume")
+end
+
+function T.touch_just_outside_an_actor_rect_selects_the_actor_while_mouse_keeps_ground()
+  local requests, inspections = {}, {}
+  local session = {
+    requestNavigation = function(_, target)
+      requests[#requests + 1] = target
+      return true
+    end,
+    inspectNavigationTarget = function(_, target)
+      inspections[#inspections + 1] = target
+      if target.kind == "actor" and target.actorId == "npc:near" then
+        return { kind = "interaction", strength = "strong", identity = { actorId = "npc:near" } }
+      end
+      return { kind = "none" }
+    end,
+    navigationMarker = function()
+      return nil
+    end,
+    cancelPendingMenu = function() end,
+  }
+  local actors = {
+    getById = function(_, actorId)
+      if actorId == "npc:near" then
+        return { fieldX = 15, fieldZ = 15, worldY = 0 }
+      end
+      return nil
+    end,
+  }
+  local function freshState()
+    local state, _, _, map = gestureState({ session = session, actors = actors })
+    local facts = fixtureFacts()
+    local hostX, hostY = tileHost(facts, 14, 15)
+    facts.actors = {
+      {
+        actorId = "npc:near",
+        x0 = hostX + 6,
+        y0 = hostY - 20,
+        x1 = hostX + 26,
+        y1 = hostY + 20,
+        ndcZ = 0,
+        viewDepth = -1000,
+      },
+    }
+    presentFrame(state, map, facts)
+    return state, hostX, hostY
+  end
+  local touchState, hostX, hostY = freshState()
+  touchState:touchpressed(21, hostX, hostY)
+  touchState:touchreleased(21, hostX, hostY)
+  Assert.equal(#requests, 1, "one deliberate touch submits exactly one target")
+  Assert.equal(requests[1].kind, "actor", "a touch just outside the sprite forgives toward the actor")
+  Assert.equal(requests[1].actorId, "npc:near")
+  local inspected = #inspections
+  Assert.isTrue(inspected >= 1, "the touch consults the semantic classification")
+  local mouseState, mouseX, mouseY = freshState()
+  mouseState:mousepressed(mouseX, mouseY, 1)
+  mouseState:mousereleased(mouseX, mouseY, 1)
+  Assert.equal(#requests, 2, "the mouse tap submits its own target")
+  Assert.equal(requests[2].kind, "tile", "the same point keeps its exact ground target for mouse")
+  Assert.equal(#inspections, inspected, "the exact mouse lane never enters assistance")
+end
+
+function T.ambiguous_near_tie_keeps_raw_but_a_confident_winner_selects_its_actor()
+  local requests = {}
+  local session = {
+    requestNavigation = function(_, target)
+      requests[#requests + 1] = target
+      return true
+    end,
+    inspectNavigationTarget = function(_, target)
+      if target.kind == "actor" and (target.actorId == "npc:left" or target.actorId == "npc:right") then
+        return { kind = "interaction", strength = "strong", identity = { actorId = target.actorId } }
+      end
+      return { kind = "none" }
+    end,
+    navigationMarker = function()
+      return nil
+    end,
+    cancelPendingMenu = function() end,
+  }
+  local tiles = { ["npc:left"] = { fieldX = 13, fieldZ = 15 }, ["npc:right"] = { fieldX = 15, fieldZ = 15 } }
+  local actors = {
+    getById = function(_, actorId)
+      local tile = tiles[actorId]
+      if tile ~= nil then
+        return { fieldX = tile.fieldX, fieldZ = tile.fieldZ, worldY = 0 }
+      end
+      return nil
+    end,
+  }
+  local state, _, _, map = gestureState({ session = session, actors = actors })
+  local facts = fixtureFacts()
+  local hostX, hostY = tileHost(facts, 14, 15)
+  facts.actors = {
+    {
+      actorId = "npc:left",
+      x0 = hostX - 26,
+      y0 = hostY - 20,
+      x1 = hostX - 6,
+      y1 = hostY + 20,
+      ndcZ = 0,
+      viewDepth = -1000,
+    },
+    {
+      actorId = "npc:right",
+      x0 = hostX + 6,
+      y0 = hostY - 20,
+      x1 = hostX + 26,
+      y1 = hostY + 20,
+      ndcZ = 0,
+      viewDepth = -1000,
+    },
+  }
+  presentFrame(state, map, facts)
+  state:touchpressed(31, hostX, hostY)
+  state:touchreleased(31, hostX, hostY)
+  Assert.equal(#requests, 1, "the tied tap submits exactly one target")
+  Assert.equal(requests[1].kind, "tile", "an ambiguous near tie keeps the raw ground target")
+  state:touchpressed(32, hostX - 2, hostY)
+  state:touchreleased(32, hostX - 2, hostY)
+  Assert.equal(#requests, 2, "the confident tap submits exactly one target")
+  Assert.equal(requests[2].kind, "actor", "a confident near tap selects its stable winner")
+  Assert.equal(requests[2].actorId, "npc:left")
+end
+
+function T.assisted_hidden_selection_keeps_the_raw_marker_while_visible_marks_its_target()
+  local requests = {}
+  local mode = "hidden"
+  local session = {
+    requestNavigation = function(_, target)
+      requests[#requests + 1] = target
+      return true
+    end,
+    inspectNavigationTarget = function(_, target)
+      if target.kind ~= "actor" or target.actorId ~= "npc:near" then
+        return { kind = "none" }
+      end
+      if mode == "hidden" then
+        return {
+          kind = "interaction",
+          strength = "moderate",
+          identity = {
+            actorId = "npc:near",
+            mapId = 61,
+            targetFieldX = 15,
+            targetFieldZ = 15,
+            background = { eventIndex = 1, hiddenItem = { flagId = 9 } },
+          },
+        }
+      end
+      if mode == "seen" then
+        return {
+          kind = "interaction",
+          strength = "strong",
+          identity = { actorId = "npc:near", mapId = 61, targetFieldX = 15, targetFieldZ = 15 },
+        }
+      end
+      return {
+        kind = "warp",
+        strength = "moderate",
+        identity = { mapId = 61, fieldX = 15, fieldZ = 15, entry = "input" },
+      }
+    end,
+    navigationMarker = function()
+      return nil
+    end,
+    cancelPendingMenu = function() end,
+  }
+  local actors = {
+    getById = function(_, actorId)
+      if actorId == "npc:near" then
+        return { fieldX = 15, fieldZ = 15, worldY = 0 }
+      end
+      return nil
+    end,
+  }
+  local function release()
+    local state, _, _, map = gestureState({ session = session, actors = actors })
+    local facts = fixtureFacts()
+    local hostX, hostY = tileHost(facts, 14, 15)
+    facts.actors = {
+      {
+        actorId = "npc:near",
+        x0 = hostX + 6,
+        y0 = hostY - 20,
+        x1 = hostX + 26,
+        y1 = hostY + 20,
+        ndcZ = 0,
+        viewDepth = -1000,
+      },
+    }
+    presentFrame(state, map, facts)
+    state:touchpressed(51, hostX, hostY)
+    state:touchreleased(51, hostX, hostY)
+    return hostX, hostY
+  end
+  release()
+  Assert.equal(#requests, 1, "one hidden touch submits exactly one target")
+  Assert.equal(requests[1].actorId, "npc:near", "the geometry target is unchanged")
+  Assert.equal(requests[1].assistance.kind, "interaction")
+  Assert.equal(requests[1].assistance.feedback, "ordinary", "hidden discoveries keep neutral feedback")
+  Assert.equal(requests[1].marker.fieldX, 14, "the marker stays on the raw ground tile")
+  Assert.equal(requests[1].marker.fieldZ, 15)
+  local centerX, centerZ = FieldGrid.tileCenterToWorld(14, 15)
+  Assert.equal(requests[1].marker.x, centerX, "the marker never snaps to the item position")
+  Assert.equal(requests[1].marker.z, centerZ)
+  Assert.isNil(requests[1].marker.feedback, "a neutral marker carries no feedback tag")
+  mode = "seen"
+  release()
+  Assert.equal(#requests, 2)
+  Assert.equal(requests[2].assistance.feedback, "interaction", "visible interactions mark their target")
+  Assert.equal(requests[2].marker.fieldX, 15, "the visible marker snaps to the actor tile")
+  mode = "warp"
+  release()
+  Assert.equal(#requests, 3)
+  Assert.equal(requests[3].assistance.feedback, "entrance", "warps mark their entry")
+  Assert.equal(requests[3].marker.fieldX, 15)
+end
+
+function T.touch_release_consults_bounded_assist_once_while_mouse_and_stale_gestures_never_do()
+  local originalNearby = FieldPicker.nearby
+  local nearbyCalls = 0
+  FieldPicker.nearby = function()
+    nearbyCalls = nearbyCalls + 1
+    return {}
+  end
+  local ok, failure = xpcall(function()
+    local state, _, requests, map = gestureState()
+    local facts = fixtureFacts()
+    presentFrame(state, map, facts)
+    local hostX, hostY = tileHost(facts, 14, 15)
+    state:touchpressed(41, hostX, hostY)
+    state:touchreleased(41, hostX, hostY)
+    Assert.equal(nearbyCalls, 1, "one valid touch release consults the bounded assist exactly once")
+    Assert.equal(#requests, 1, "ordinary ground still submits its raw target once")
+    Assert.equal(requests[1].kind, "tile")
+    state:mousepressed(hostX, hostY, 1)
+    state:mousereleased(hostX, hostY, 1)
+    Assert.equal(nearbyCalls, 1, "the exact mouse lane never enters assistance")
+    Assert.equal(#requests, 2)
+    state:touchpressed(42, hostX, hostY)
+    state:touchmoved(42, hostX + 40, hostY)
+    state:touchreleased(42, hostX + 40, hostY)
+    Assert.equal(#requests, 2, "a drag never submits a route")
+    Assert.equal(nearbyCalls, 1, "a drag never probes")
+    state:touchpressed(43, hostX, hostY)
+    state._closedHudRevision = (state._closedHudRevision or 0) + 1
+    state:touchreleased(43, hostX, hostY)
+    Assert.equal(#requests, 2, "a stale generation retires the gesture")
+    Assert.equal(nearbyCalls, 1, "a stale tail never probes")
+  end, function(err)
+    return err
+  end)
+  FieldPicker.nearby = originalNearby
+  if not ok then
+    error(failure, 0)
+  end
 end
 
 return { tests = T }

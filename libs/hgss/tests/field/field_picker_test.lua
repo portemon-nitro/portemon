@@ -478,6 +478,72 @@ function T.tap_outside_a_small_infront_actor_rect_falls_through_to_terrain()
   Assert.equal(target.kind, "tile", "a tap outside the sprite rect never routes to the actor")
 end
 
+function T.nearby_actor_probes_honor_depth_and_verified_identity()
+  local facts = perspectiveFrame()
+  local eye = { x = 0, y = 9, z = 11 }
+  local terrain = terrainOf({ flatPlate(1, 0, -100, 100, -100, 100) })
+  local localX, localZ, hostX, hostY = visibleTile(facts, 0)
+  -- A small sprite rect just east of the tap, inside the probe radius.
+  local rect = { x0 = hostX + 2, y0 = hostY - 10, x1 = hostX + 22, y1 = hostY + 10 }
+  local worldX, worldZ = FieldGrid.tileCenterToWorld(localX, localZ)
+  local function entry(actorId, depth)
+    return {
+      actorId = actorId,
+      x0 = rect.x0,
+      y0 = rect.y0,
+      x1 = rect.x1,
+      y1 = rect.y1,
+      ndcZ = 0,
+      viewDepth = depth,
+    }
+  end
+  local world = identityWorld(terrain, {
+    actorTile = function()
+      return { fieldX = localX, fieldZ = localZ, worldY = 0 }
+    end,
+  })
+  local raw = FieldPicker.pick(facts, hostX, hostY, world)
+  Assert.notNil(raw, "the fixture tap must pick a target before nearby probing")
+  Assert.equal(raw.kind, "tile", "the tap itself misses the sprite rect")
+  local behind = {
+    x = eye.x + (worldX - eye.x) * 1.5,
+    y = eye.y + (0 - eye.y) * 1.5,
+    z = eye.z + (worldZ - eye.z) * 1.5,
+  }
+  local occluded =
+    FieldPicker.nearby(actorFacts(facts, { entry("npc:deep", cameraDepth(facts, behind)) }), hostX, hostY, world, raw)
+  Assert.notNil(occluded, "an occluded sprite still yields a candidate list")
+  for _, candidate in ipairs(occluded) do
+    Assert.isTrue(
+      candidate.target.kind ~= "actor",
+      "a sprite behind the front terrain never becomes a nearby candidate"
+    )
+  end
+  local foreground = {
+    x = eye.x + (worldX - eye.x) * 0.5,
+    y = eye.y + (0 - eye.y) * 0.5,
+    z = eye.z + (worldZ - eye.z) * 0.5,
+  }
+  local visible = FieldPicker.nearby(
+    actorFacts(facts, { entry("npc:near", cameraDepth(facts, foreground)) }),
+    hostX,
+    hostY,
+    world,
+    raw
+  )
+  Assert.notNil(visible, "a visible sprite yields nearby candidates")
+  local actorDistance = nil
+  for _, candidate in ipairs(visible) do
+    if candidate.target.kind == "actor" and candidate.target.actorId == "npc:near" then
+      if actorDistance == nil or candidate.distance < actorDistance then
+        actorDistance = candidate.distance
+      end
+    end
+  end
+  Assert.notNil(actorDistance, "the verified sprite rect contributes its actor")
+  Assert.near(actorDistance, 2, 0.6, "the actor keeps its nearest verified rect distance")
+end
+
 function T.nearest_actor_wins_draw_order_breaks_ties()
   local view = Matrix4.lookAt({ 0, 9, 11 }, { 0, 0, 1 }, { 0, 1, 0 })
   local projection = Matrix4.perspective(math.rad(60), 400 / 300, 0.5, 100)
@@ -567,6 +633,42 @@ function T.pick_through_the_raised_violet_wrapper_resolves_a_tile()
   Assert.equal(target.kind, "tile")
   Assert.equal(target.fieldX, localX)
   Assert.equal(target.fieldZ, localZ)
+end
+
+function T.nearby_probe_enumeration_stays_bounded_and_deduplicated()
+  Assert.isTrue(type(FieldPicker.nearby) == "function", "a bounded nearby geometry query extends the exact picker")
+  local facts = perspectiveFrame()
+  local terrain = terrainOf({ flatPlate(1, 0, -100, 100, -100, 100) })
+  local world = identityWorld(terrain)
+  local _, _, hostX, hostY = visibleTile(facts, 0)
+  local raw = FieldPicker.pick(facts, hostX, hostY, world)
+  Assert.notNil(raw, "the fixture tap must pick a target before nearby probing")
+  local first = FieldPicker.nearby(facts, hostX, hostY, world, raw)
+  Assert.notNil(first, "a valid press yields a candidate list, possibly empty")
+  Assert.isTrue(#first <= 28, "at most 28 extra geometry probes serve one release")
+  local seen = {}
+  for _, candidate in ipairs(first) do
+    Assert.notNil(candidate.target, "every candidate carries its stable geometry target")
+    Assert.isTrue(
+      type(candidate.distance) == "number" and candidate.distance >= 0 and candidate.distance <= 12,
+      "candidate distances stay in host units within the configured screen tolerance"
+    )
+    local target = candidate.target
+    local key = target.kind
+      .. ":"
+      .. tostring(target.actorId)
+      .. ":"
+      .. tostring(target.fieldX)
+      .. ":"
+      .. tostring(target.fieldZ)
+    Assert.isNil(seen[key], "one stable target keeps exactly one smallest-distance entry")
+    seen[key] = true
+  end
+  Assert.deepEqual(FieldPicker.nearby(facts, hostX, hostY, world, raw), first, "nearby probes repeat deterministically")
+  Assert.isNil(
+    FieldPicker.nearby(nil, hostX, hostY, world, raw),
+    "an invalid frame yields no candidates instead of raising"
+  )
 end
 
 return { tests = T }

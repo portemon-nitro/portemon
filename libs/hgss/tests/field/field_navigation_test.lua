@@ -1183,4 +1183,143 @@ function T.script_trigger_arrival_still_retires_after_its_step()
   Assert.isFalse(navigation:isActive())
 end
 
+function T.assisted_interaction_request_acts_only_on_its_confirmed_identity()
+  local map = fakeMap()
+  local player = playerAt(4, 0, "east")
+  local intent = {
+    kind = "background",
+    mapId = 60,
+    targetFieldX = 6,
+    targetFieldZ = 0,
+    targetSurfaceId = 0,
+    scriptBankId = nil,
+    scriptId = "sign",
+    background = { eventIndex = 3, type = 1, direction = 0 },
+  }
+  local query = queryFor(map, player, {
+    resolveIntent = function(fieldX, fieldZ, _, _, facing)
+      if fieldX == 5 and fieldZ == 0 and facing == "east" then
+        return intent
+      end
+      return nil
+    end,
+  })
+  local navigation = FieldNavigation.new()
+  local target = {
+    kind = "tile",
+    fieldX = 6,
+    fieldZ = 0,
+    surfaceId = 0,
+    assistance = { kind = "interaction", identity = intent, feedback = "ordinary" },
+  }
+  Assert.isTrue(navigation:request(target), "the assisted interaction request is admitted")
+  local copied = assert(navigation.target, "an admitted request keeps its target")
+  Assert.notNil(copied.assistance, "the selected identity survives the request copy")
+  local first = navigation:nextIntent(query)
+  Assert.notNil(first, "the confirmed approach plans")
+  Assert.equal(first.direction, "east")
+  driveEdge(navigation, query, first)
+  Assert.equal(player.fieldX, 5, "the route walks to the confirming stand")
+  local action = navigation:nextIntent(query)
+  Assert.notNil(action, "the matching live intent produces the final Action")
+  Assert.isTrue(action.action, "the last edge is the Action, not another step")
+  Assert.isNil(navigation:nextIntent(query), "the Action retires the request")
+  Assert.isFalse(navigation:isActive())
+  Assert.isFalse(navigation:takeFailure(), "a completed assisted interaction reports no failure")
+  -- The chosen identity no longer confirms: no substituted Action, no
+  -- plain walk onto the tile, just the bounded failure.
+  query.resolveIntent = function()
+    return nil
+  end
+  Assert.isTrue(navigation:request(target), "a second assisted request is admitted")
+  Assert.isNil(navigation:nextIntent(query), "an unconfirmed selection never acts")
+  Assert.isFalse(navigation:isActive(), "the unconfirmed selection ends")
+  Assert.isTrue(navigation:takeFailure(), "the unconfirmed selection reports failure")
+end
+
+function T.assisted_entry_goal_rejects_a_changed_live_warp()
+  local map = fakeMap()
+  local player = playerAt(5, 0, "east")
+  local query = queryFor(map, player, {
+    isIntendedEntry = function()
+      return true
+    end,
+    isLiveIntendedEntry = function()
+      return true
+    end,
+    liveWarpTarget = function()
+      return { fieldX = 9, fieldZ = 0 }
+    end,
+  })
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({
+    kind = "tile",
+    fieldX = 6,
+    fieldZ = 0,
+    surfaceId = 0,
+    assistance = {
+      kind = "warp",
+      identity = { mapId = 60, fieldX = 6, fieldZ = 0, entry = "input" },
+      feedback = "entrance",
+    },
+  }))
+  Assert.isNil(navigation:nextIntent(query), "a changed live warp never crosses")
+  Assert.isFalse(navigation:isActive(), "the changed warp ends the request")
+  Assert.isTrue(navigation:takeFailure(), "the changed warp reports failure instead of retargeting")
+end
+
+function T.replacement_request_drops_the_selected_identity()
+  local map = fakeMap()
+  local player = playerAt(4, 0, "east")
+  local query = queryFor(map, player)
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({
+    kind = "tile",
+    fieldX = 6,
+    fieldZ = 0,
+    surfaceId = 0,
+    assistance = { kind = "warp", identity = { fieldX = 6, fieldZ = 0 }, feedback = "entrance" },
+  }))
+  Assert.notNil(navigation.target.assistance, "the assisted request carries its identity")
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 6, fieldZ = 0, surfaceId = 0 }))
+  Assert.isNil(navigation.target.assistance, "a raw replacement carries no selected identity")
+  Assert.isNil(navigation.target.marker and navigation.target.marker.feedback, "the marker copy loses its feedback tag")
+end
+
+function T.assisted_request_never_falls_back_to_another_terminal_on_partial_route()
+  local map = fakeMap({ ["6:0"] = true, ["7:0"] = true }, { { x = 9, z = 0 } })
+  local player = playerAt(4, 0, "east")
+  local query = queryFor(map, player)
+  local navigation = FieldNavigation.new()
+  local target = {
+    kind = "tile",
+    fieldX = 9,
+    fieldZ = 0,
+    surfaceId = 0,
+    assistance = { kind = "warp", identity = { fieldX = 9, fieldZ = 0 }, feedback = "entrance" },
+  }
+  Assert.isTrue(navigation:request(target), "an assisted warp request is admitted like a raw request")
+  local copied = assert(navigation.target, "an admitted request keeps its target")
+  Assert.notNil(copied.assistance, "the assisted identity survives the request copy")
+  Assert.equal(copied.assistance.kind, "warp")
+  for _ = 1, 20 do
+    if not navigation:isActive() then
+      break
+    end
+    local intent = navigation:nextIntent(query)
+    if intent == nil then
+      break
+    end
+    if intent.direction ~= nil then
+      driveEdge(navigation, query, intent)
+      Assert.isTrue(
+        player.fieldX ~= 9 or player.fieldZ ~= 0,
+        "an assisted partial route never steps onto an unvalidated terminal"
+      )
+    end
+  end
+  Assert.isNil(navigation.warpCrossing, "no opportunistic warp edge escapes an assisted request")
+  Assert.isTrue(navigation:takeFailure(), "an unreachable assisted warp reports failure instead of retargeting")
+end
+
 return { tests = T }

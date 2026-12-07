@@ -26,6 +26,7 @@ local FieldPicker = {}
 ---@field fieldX integer? stable global tile x when available
 ---@field fieldZ integer? stable global tile z when available
 ---@field originY number? physical frame Y origin when sampled
+---@field feedback "interaction"|"entrance"|"ordinary"? accepted-route feedback tag for the gesture owner
 
 ---@class FieldPickerActorTile
 ---@field fieldX integer live global tile x
@@ -52,6 +53,7 @@ local FieldPicker = {}
 ---@field sourceSurfaceId integer? source plate identity for tile targets
 ---@field worldY number? surface sample height when the plate carries one
 ---@field marker FieldPickerMarker? neutral destination marker triple
+---@field assistance FieldNavigationAssistance? touch-selected semantic identity carried with an assisted request
 
 ---@class FieldPickerTerrainHit
 ---@field plate table<string, unknown> canonical terrain plate at the hit
@@ -131,40 +133,39 @@ local function samePlane(left, right)
     and math.abs(left.distance - right.distance) <= PLANE_EPSILON
 end
 
--- Unprojects one host point through the frame into a world-space ray.
--- Returns origin + direction, or nil when the frame is singular/clipped.
+-- Normalized viewport coordinates of one host point, or nil when the point
+-- falls outside the presented world viewport.
 ---@param facts table<string, unknown> copied frame facts
 ---@param hostX number host-logical pointer x
 ---@param hostY number host-logical pointer y
----@return { x: number, y: number, z: number }?, { x: number, y: number, z: number }?
-local function unproject(facts, hostX, hostY)
+---@return number?, number?
+local function viewportUV(facts, hostX, hostY)
   local viewport = facts.worldViewport
   local u = (hostX - viewport.x) / viewport.width
   local uy = (hostY - viewport.y) / viewport.height
   if u < 0 or u > 1 or uy < 0 or uy > 1 then
     return nil, nil
   end
-  -- Raw clip coordinates of the presented pixel: X is standard NDC, Y
-  -- carries the host-canvas negation the world vertex shader applies.
-  local clipX, clipY = u * 2 - 1, 1 - uy * 2
-  local combined = Matrix4.multiply(facts.projection, facts.view)
-  local inverted = Matrix4.inverse(combined)
+  return u, uy
+end
+
+---@class FieldPickerPreparedFacts prepared per-frame projection state shared by the exact pick and bounded probes
+---@field facts table<string, unknown> copied frame facts
+---@field inverted Matrix4.Values inverse view-projection matrix
+
+-- Prepared per-frame projection state shared by the exact pick and the
+-- bounded nearby probes: one matrix inverse per gesture, never per probe.
+---@param facts table<string, unknown> copied frame facts
+---@return FieldPickerPreparedFacts? prepared state, nil when the frame cannot unproject
+local function prepareFacts(facts)
+  if type(facts) ~= "table" or not validFacts(facts) then
+    return nil
+  end
+  local inverted = Matrix4.inverse(Matrix4.multiply(facts.projection, facts.view))
   if inverted == nil then
-    return nil, nil
+    return nil
   end
-  -- Renderer clip-Z domain endpoints (OpenGL-style [-1, 1] projections).
-  local nearX, nearY, nearZ, nearW = Matrix4.transformVector4(inverted, clipX, clipY, -1, 1)
-  local farX, farY, farZ, farW = Matrix4.transformVector4(inverted, clipX, clipY, 1, 1)
-  if not finiteNumber(nearW) or not finiteNumber(farW) or math.abs(nearW) < 1e-9 or math.abs(farW) < 1e-9 then
-    return nil, nil
-  end
-  local origin = { x = nearX / nearW, y = nearY / nearW, z = nearZ / nearW }
-  local far = { x = farX / farW, y = farY / farW, z = farZ / farW }
-  local direction = { x = far.x - origin.x, y = far.y - origin.y, z = far.z - origin.z }
-  if not finiteNumber(direction.x) or not finiteNumber(direction.y) or not finiteNumber(direction.z) then
-    return nil, nil
-  end
-  return origin, direction
+  return { facts = facts, inverted = inverted }
 end
 
 -- View-space forward distance of one world point through the frame's view
@@ -421,6 +422,143 @@ local function uncoveredTarget(world, origin, direction)
   }
 end
 
+-- One exact pick through prepared frame state: the same geometry the
+-- public pick computes, with the per-frame matrix inverse already done.
+---@param prepared FieldPickerPreparedFacts prepared frame state
+---@param world FieldPickerWorld resident read queries
+---@param hostX number host-logical pointer x
+---@param hostY number host-logical pointer y
+---@return FieldPickerTarget? target { kind='tile'|'actor'|'uncovered', ... }
+local function pickAt(prepared, world, hostX, hostY)
+  local u, uy = viewportUV(prepared.facts, hostX, hostY)
+  if u == nil or uy == nil then
+    return nil
+  end
+  -- Raw clip coordinates of the presented pixel: X is standard NDC, Y
+  -- carries the host-canvas negation the world vertex shader applies.
+  local clipX, clipY = u * 2 - 1, 1 - uy * 2
+  local inverted = prepared.inverted
+  -- Renderer clip-Z domain endpoints (OpenGL-style [-1, 1] projections).
+  local nearX, nearY, nearZ, nearW = Matrix4.transformVector4(inverted, clipX, clipY, -1, 1)
+  local farX, farY, farZ, farW = Matrix4.transformVector4(inverted, clipX, clipY, 1, 1)
+  if not finiteNumber(nearW) or not finiteNumber(farW) or math.abs(nearW) < 1e-9 or math.abs(farW) < 1e-9 then
+    return nil
+  end
+  local origin = { x = nearX / nearW, y = nearY / nearW, z = nearZ / nearW }
+  local far = { x = farX / farW, y = farY / farW, z = farZ / farW }
+  local direction = { x = far.x - origin.x, y = far.y - origin.y, z = far.z - origin.z }
+  if not finiteNumber(direction.x) or not finiteNumber(direction.y) or not finiteNumber(direction.z) then
+    return nil
+  end
+  local facts = prepared.facts
+  local terrainHit = nearestTerrainHit(world.terrain, origin, direction)
+  local actor = actorTarget(world, facts, hostX, hostY, origin, direction, terrainHit)
+  if actor ~= nil then
+    return actor
+  end
+  if terrainHit ~= nil then
+    return tileTarget(world, world.terrain, terrainHit.plate, terrainHit.x, terrainHit.z)
+  end
+  return uncoveredTarget(world, origin, direction)
+end
+
+-- Bounded nearby-geometry policy for real-touch release: the probe radius
+-- is the locally projected extent of one field tile capped at the
+-- configured screen tolerance, with a conservative fallback when the raw
+-- target cannot supply a projection. Grid probes sample three rings at
+-- eight unit directions; actor probes reuse the nearest interior point of
+-- the closest presented sprite rectangles. Everything stays in host units.
+local NEARBY_MAX_RADIUS = 12
+local NEARBY_FALLBACK_RADIUS = 6
+local NEARBY_RINGS = 3
+local NEARBY_MAX_ACTOR_RECTS = 4
+local NEARBY_RECT_EPSILON = 1e-6
+
+local NEARBY_DIRECTIONS = {
+  { x = 1, y = 0 },
+  { x = -1, y = 0 },
+  { x = 0, y = 1 },
+  { x = 0, y = -1 },
+  { x = 0.7071067811865476, y = 0.7071067811865476 },
+  { x = -0.7071067811865476, y = 0.7071067811865476 },
+  { x = 0.7071067811865476, y = -0.7071067811865476 },
+  { x = -0.7071067811865476, y = -0.7071067811865476 },
+}
+
+---@class FieldPickerNearbyCandidate
+---@field target FieldPickerTarget stable geometry target at the verified probe point
+---@field distance number host-unit distance from the press to the verified probe point
+---@field tileExtent number? locally projected tile extent the probe radius was capped at
+
+-- The stable source identity one candidate deduplicates by: actors by
+-- their presented identity (stable while they move), tiles by their
+-- source cell, so repeated probes of one target keep one entry.
+---@param target FieldPickerTarget
+---@return string
+local function candidateKey(target)
+  if target.kind == "actor" then
+    return "actor:" .. tostring(target.actorId)
+  end
+  return target.kind
+    .. ":"
+    .. tostring(target.fieldX)
+    .. ":"
+    .. tostring(target.fieldZ)
+    .. ":"
+    .. tostring(target.surfaceId)
+    .. ":"
+    .. tostring(target.cellKey)
+end
+
+-- Estimates one field tile's host-unit extent around the raw target from
+-- reprojected neighbor tile centers on the same frame, using the smaller
+-- positive axis distance. Nil when the raw target cannot supply a
+-- projection (miss, or an unprojectable tile), which reads as the
+-- conservative fallback radius.
+---@param facts table<string, unknown> copied frame facts
+---@param world FieldPickerWorld resident read queries
+---@param raw FieldPickerTarget? exact target at the press, when one is present
+---@return number? extent in host units
+local function projectedTileExtent(facts, world, raw)
+  if type(raw) ~= "table" or type(raw.fieldX) ~= "number" or type(raw.fieldZ) ~= "number" then
+    return nil
+  end
+  local okLocal, localX, localZ = pcall(world.toLocal, raw.fieldX, raw.fieldZ)
+  if not okLocal or not finiteNumber(localX) or not finiteNumber(localZ) then
+    return nil
+  end
+  local markerY = 0
+  if type(raw.marker) == "table" and finiteNumber(raw.marker.y) then
+    markerY = raw.marker.y
+  elseif type(raw.worldY) == "number" and finiteNumber(raw.worldY) then
+    markerY = raw.worldY
+  end
+  assert(type(markerY) == "number", "the tile extent probe needs a finite marker height")
+  local centerX, centerZ = FieldGrid.tileCenterToWorld(localX, localZ)
+  if centerX == nil or centerZ == nil then
+    return nil
+  end
+  local hostCenterX, hostCenterY = FieldPicker.reproject({ x = centerX, y = markerY, z = centerZ }, facts)
+  if hostCenterX == nil or hostCenterY == nil then
+    return nil
+  end
+  local best = nil
+  for _, offset in ipairs({ { 1, 0 }, { 0, 1 } }) do
+    local neighborX, neighborZ = FieldGrid.tileCenterToWorld(localX + offset[1], localZ + offset[2])
+    if neighborX ~= nil and neighborZ ~= nil then
+      local hostX, hostY = FieldPicker.reproject({ x = neighborX, y = markerY, z = neighborZ }, facts)
+      if hostX ~= nil and hostY ~= nil then
+        for _, delta in ipairs({ math.abs(hostX - hostCenterX), math.abs(hostY - hostCenterY) }) do
+          if delta > 0 and (best == nil or delta < best) then
+            best = delta
+          end
+        end
+      end
+    end
+  end
+  return best
+end
+
 -- Picks the stable target under one host point, or nil when the press has
 -- no legitimate world target. Never raises for geometric misses: singular
 -- matrices, out-of-viewport points, no terrain coverage, and occluded or
@@ -443,19 +581,133 @@ function FieldPicker.pick(facts, hostX, hostY, world)
   if not finiteNumber(hostX) or not finiteNumber(hostY) then
     return nil
   end
-  local origin, direction = unproject(facts, hostX, hostY)
-  if origin == nil or direction == nil then
+  local prepared = prepareFacts(facts)
+  if prepared == nil then
     return nil
   end
-  local terrainHit = nearestTerrainHit(world.terrain, origin, direction)
-  local actor = actorTarget(world, facts, hostX, hostY, origin, direction, terrainHit)
-  if actor ~= nil then
-    return actor
+  return pickAt(prepared, world, hostX, hostY)
+end
+
+-- Enumerates bounded nearby geometry candidates around one captured press
+-- for real-touch release: ring probes at eight unit directions plus the
+-- nearest interior point of the closest presented sprite rectangles. Every
+-- probe is an exact pick at a verified point, so actor candidates already
+-- passed the ordinary depth and occlusion gates; results deduplicate by
+-- stable source identity keeping the smallest verified distance, and sort
+-- by distance with a deterministic identity tiebreak. At most 28 extra
+-- geometry probes serve one release. Pure geometry: no semantic
+-- classification, no routing, no mutation. Nil for invalid frames.
+---@param facts table<string, unknown>? copied frame facts from the last presented normal frame
+---@param hostX number host-logical press x
+---@param hostY number host-logical press y
+---@param world FieldPickerWorld resident read queries
+---@param raw FieldPickerTarget? exact target at the press, excluded from its own neighborhood
+---@return FieldPickerNearbyCandidate[]? ordered deduplicated candidates
+function FieldPicker.nearby(facts, hostX, hostY, world, raw)
+  assert(type(world) == "table", "nearby probing requires resident world queries")
+  assert(world.terrain ~= nil, "nearby probing requires the resident terrain surface")
+  assert(type(world.toField) == "function", "nearby probing requires a local-to-global tile query")
+  assert(type(world.toLocal) == "function", "nearby probing requires a global-to-local tile query")
+  assert(type(world.actorTile) == "function", "nearby probing requires a live actor tile query")
+  if type(facts) ~= "table" or not validFacts(facts) then
+    return nil
   end
-  if terrainHit ~= nil then
-    return tileTarget(world, world.terrain, terrainHit.plate, terrainHit.x, terrainHit.z)
+  if not finiteNumber(hostX) or not finiteNumber(hostY) then
+    return nil
   end
-  return uncoveredTarget(world, origin, direction)
+  local prepared = prepareFacts(facts)
+  if prepared == nil then
+    return nil
+  end
+  local extent = projectedTileExtent(facts, world, raw)
+  local radius = NEARBY_FALLBACK_RADIUS
+  if extent ~= nil then
+    radius = math.min(NEARBY_MAX_RADIUS, extent)
+  end
+  if not finiteNumber(radius) or radius <= 0 then
+    return {}
+  end
+  local rawKey = nil
+  if type(raw) == "table" and type(raw.kind) == "string" then
+    rawKey = candidateKey(raw)
+  end
+  local best = {}
+  local function consider(target, distance)
+    if target == nil then
+      return
+    end
+    local key = candidateKey(target)
+    if key == rawKey then
+      return
+    end
+    local seen = best[key]
+    if seen == nil or distance < seen.distance then
+      best[key] = { target = target, distance = distance }
+    end
+  end
+  for ring = 1, NEARBY_RINGS do
+    local ringRadius = radius * ring / NEARBY_RINGS
+    for _, direction in ipairs(NEARBY_DIRECTIONS) do
+      consider(pickAt(prepared, world, hostX + ringRadius * direction.x, hostY + ringRadius * direction.y), ringRadius)
+    end
+  end
+  local actors = facts.actors
+  if type(actors) == "table" then
+    local scored = {}
+    for _, fact in ipairs(actors) do
+      if
+        type(fact) == "table"
+        and type(fact.actorId) == "string"
+        and finiteNumber(fact.x0)
+        and finiteNumber(fact.y0)
+        and finiteNumber(fact.x1)
+        and finiteNumber(fact.y1)
+        and fact.x1 > fact.x0
+        and fact.y1 > fact.y0
+      then
+        -- Nearest interior point under the half-open frame convention: the
+        -- far edge belongs to the neighbor, so it stays outside by epsilon.
+        local nearestX = math.min(math.max(hostX, fact.x0), fact.x1 - NEARBY_RECT_EPSILON)
+        local nearestY = math.min(math.max(hostY, fact.y0), fact.y1 - NEARBY_RECT_EPSILON)
+        local dx, dy = hostX - nearestX, hostY - nearestY
+        local distance = math.sqrt(dx * dx + dy * dy)
+        if distance <= radius then
+          scored[#scored + 1] = { fact = fact, x = nearestX, y = nearestY, distance = distance }
+        end
+      end
+    end
+    table.sort(scored, function(left, right)
+      if left.distance ~= right.distance then
+        return left.distance < right.distance
+      end
+      return left.fact.actorId < right.fact.actorId
+    end)
+    local viewport = facts.worldViewport
+    for index = 1, math.min(NEARBY_MAX_ACTOR_RECTS, #scored) do
+      local probe = scored[index]
+      -- Clamp inside the viewport without leaving the verified rectangle's
+      -- neighborhood: a clamped point that no longer picks the actor is
+      -- rejected by the identity check below.
+      local probeX = math.min(math.max(probe.x, viewport.x), viewport.x + viewport.width)
+      local probeY = math.min(math.max(probe.y, viewport.y), viewport.y + viewport.height)
+      local target = pickAt(prepared, world, probeX, probeY)
+      if target ~= nil and target.kind == "actor" and target.actorId == probe.fact.actorId then
+        local dx, dy = hostX - probeX, hostY - probeY
+        consider(target, math.sqrt(dx * dx + dy * dy))
+      end
+    end
+  end
+  local ordered = {}
+  for _, entry in pairs(best) do
+    ordered[#ordered + 1] = { target = entry.target, distance = entry.distance, tileExtent = extent }
+  end
+  table.sort(ordered, function(left, right)
+    if left.distance ~= right.distance then
+      return left.distance < right.distance
+    end
+    return candidateKey(left.target) < candidateKey(right.target)
+  end)
+  return ordered
 end
 
 -- Reprojects a pick-time marker triple onto the current eligible frame for

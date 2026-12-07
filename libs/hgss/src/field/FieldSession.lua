@@ -796,6 +796,34 @@ function FieldSession:takeNavigationFailure()
   return self._navigation ~= nil and self._navigation:takeFailure() or false
 end
 
+-- Read-only semantic classification of one geometry candidate for touch
+-- release: warp, interaction, terminal, or none. Borrows the current
+-- navigation query plus the planner's approach owner; never moves the
+-- player, never writes flags, never plans a route, never retains.
+---@param target FieldPickerTarget stable geometry target
+---@return FieldNavigationClassification classification
+function FieldSession:inspectNavigationTarget(target)
+  if type(target) ~= "table" then
+    return { kind = "none" }
+  end
+  if target.kind ~= "tile" and target.kind ~= "actor" and target.kind ~= "uncovered" then
+    return { kind = "none" }
+  end
+  if type(target.fieldX) ~= "number" or target.fieldX % 1 ~= 0 then
+    return { kind = "none" }
+  end
+  if type(target.fieldZ) ~= "number" or target.fieldZ % 1 ~= 0 then
+    return { kind = "none" }
+  end
+  if target.kind == "actor" and type(target.actorId) ~= "string" then
+    return { kind = "none" }
+  end
+  if self.currentMap == nil then
+    return { kind = "none" }
+  end
+  return FieldNavigation.classifyTarget(self:_navigationQuery(), target)
+end
+
 -- Whether a tile carries an unrelated active terminal: a warp tile, or a
 -- coordinate event whose variable gate currently resolves. The planner
 -- never routes through these; only an intended goal may end on one.
@@ -848,6 +876,45 @@ function FieldSession:_navigationIsCounterTile(fieldX, fieldZ)
   return cell.behavior == MetatileBehavior.BEHAVIOR.COUNTER
 end
 
+-- Shared input-path probe with the existing out-of-coverage policy: a
+-- speculative stand outside permission coverage is no trigger; genuine
+-- trigger faults still propagate.
+---@param self FieldSession
+---@param standX integer
+---@param standZ integer
+---@param facing string
+---@return TransitionTrigger? trigger
+local function inputTriggerAt(self, standX, standZ, facing)
+  local ok, trigger = pcall(TransitionTrigger.inputPath, self.currentMap, standX, standZ, facing)
+  ---@cast trigger unknown
+  if not ok then
+    if Errors.is(trigger) and trigger.code == FieldErrors.FIELD_COORDINATES_OUT_OF_COVERAGE then
+      return nil
+    end
+    error(trigger, 0)
+  end
+  return trigger
+end
+
+-- Shared step-path probe with the same policy: a speculative tile outside
+-- permission coverage never triggers.
+---@param self FieldSession
+---@param fieldX integer
+---@param fieldZ integer
+---@param facing string
+---@return TransitionTrigger? trigger
+local function stepTriggerAt(self, fieldX, fieldZ, facing)
+  local ok, trigger = pcall(TransitionTrigger.stepPath, self.currentMap, fieldX, fieldZ, facing)
+  ---@cast trigger unknown
+  if not ok then
+    if Errors.is(trigger) and trigger.code == FieldErrors.FIELD_COORDINATES_OUT_OF_COVERAGE then
+      return nil
+    end
+    error(trigger, 0)
+  end
+  return trigger
+end
+
 -- Whether stepping from an adjacent stand in the given direction would
 -- consume the tapped tile as an intended directional entry. A malformed
 -- speculative stand (outside coverage) is no entry; genuine trigger
@@ -859,15 +926,51 @@ end
 ---@param targetZ integer
 ---@return boolean
 function FieldSession:_navigationIntendedEntry(standX, standZ, direction, targetX, targetZ)
-  local ok, trigger = pcall(TransitionTrigger.inputPath, self.currentMap, standX, standZ, direction)
-  ---@cast trigger unknown
-  if not ok then
-    if Errors.is(trigger) and trigger.code == FieldErrors.FIELD_COORDINATES_OUT_OF_COVERAGE then
-      return false
-    end
-    error(trigger, 0)
-  end
+  local trigger = inputTriggerAt(self, standX, standZ, direction)
   return trigger ~= nil and trigger.warp ~= nil and trigger.warp.x == targetX and trigger.warp.z == targetZ
+end
+
+-- The resident terrain sample at a speculative stand's tile center: the
+-- first covering plate and its height, or nil when the stand has no
+-- resident walkable surface. Out-of-coverage stands are ineligible, never
+-- fabricated. Genuine faults still propagate.
+---@param fieldX integer
+---@param fieldZ integer
+---@return { surfaceId: integer, worldY: number }? sample
+function FieldSession:_navigationStandSample(fieldX, fieldZ)
+  local map = self.currentMap
+  if map == nil or map.terrain == nil or type(map.terrain.candidatesAt) ~= "function" then
+    return nil
+  end
+  local okLocal, localX, localZ = pcall(FieldCoordinates.fieldToLocal, map, fieldX, fieldZ)
+  if not okLocal then
+    if
+      Errors.is(localX)
+      and (
+        localX.code == FieldErrors.FIELD_COORDINATES_OUT_OF_COVERAGE
+        or localX.code == FieldErrors.FIELD_COORDINATES_INVALID
+      )
+    then
+      return nil
+    end
+    error(localX, 0)
+  end
+  if type(localX) ~= "number" or type(localZ) ~= "number" then
+    return nil
+  end
+  local centerX = localX + FieldCoordinates.TILE_CENTER_OFFSET
+  local centerZ = localZ + FieldCoordinates.TILE_CENTER_OFFSET
+  local plates = map.terrain:candidatesAt(centerX, centerZ)
+  if type(plates) ~= "table" or type(plates[1]) ~= "table" or type(plates[1].id) ~= "number" then
+    return nil
+  end
+  local okHeight, height = pcall(function()
+    return map.terrain:sampleHeight(plates[1].id, centerX, centerZ)
+  end)
+  if not okHeight or type(height) ~= "number" then
+    return nil
+  end
+  return { surfaceId = plates[1].id, worldY = height }
 end
 
 -- The production interaction answer for a speculative stand cell: the same
@@ -970,6 +1073,22 @@ function FieldSession:_navigationQuery()
   local function queryActorTile(actorId)
     return self:_navigationActorTile(actorId)
   end
+  local function queryStandSample(fieldX, fieldZ)
+    return self:_navigationStandSample(fieldX, fieldZ)
+  end
+  local function queryInputWarp(standX, standZ, facing)
+    return self:_navigationWarpProbe("input", standX, standZ, facing)
+  end
+  local function queryStepWarp(fieldX, fieldZ, facing)
+    return self:_navigationWarpProbe("step", fieldX, fieldZ, facing)
+  end
+  local function queryPartnerActorId()
+    local actors = self.actors
+    if actors == nil or type(actors.partnerId) ~= "function" then
+      return nil
+    end
+    return actors:partnerId()
+  end
   local function queryResolveDirection(direction)
     local trigger = self:_navigationInputTrigger(direction)
     if trigger ~= nil then
@@ -1044,6 +1163,10 @@ function FieldSession:_navigationQuery()
     resolveIntent = queryResolveIntent,
     resolveSurface = queryResolveSurface,
     actorTile = queryActorTile,
+    standSample = queryStandSample,
+    inputWarp = queryInputWarp,
+    stepWarp = queryStepWarp,
+    partnerActorId = queryPartnerActorId,
     resolveDirection = queryResolveDirection,
     isLiveIntendedEntry = queryLiveIntendedEntry,
     liveWarpTarget = queryLiveWarpTarget,
@@ -1599,6 +1722,57 @@ end
 
 local function resolvePassiveSign(self)
   return self.eventResolver.resolvePassiveSign(self.currentMap, self.player)
+end
+
+-- The live warp identity a speculative approach would select, or nil when
+-- the approach admits no warp into play. Input entries mirror the ordinary
+-- input path; step entries additionally mirror the completed-step arrival
+-- gates (no coordinate zone on the tile, no suppressed warp), so a
+-- classified step warp is one the session would actually fire.
+---@param entry "input"|"step" which trigger path to probe
+---@param probeX integer stand tile x for input entries, destination tile x for step entries
+---@param probeZ integer stand tile z for input entries, destination tile z for step entries
+---@param facing string approach facing
+---@return { mapId: integer?, fieldX: integer, fieldZ: integer, kind: string?, entry: string }? warp identity
+function FieldSession:_navigationWarpProbe(entry, probeX, probeZ, facing)
+  local map = self.currentMap
+  if map == nil then
+    return nil
+  end
+  local trigger = nil
+  if entry == "input" then
+    trigger = inputTriggerAt(self, probeX, probeZ, facing)
+  else
+    trigger = stepTriggerAt(self, probeX, probeZ, facing)
+  end
+  if trigger == nil or trigger.warp == nil then
+    return nil
+  end
+  -- Eligibility mirrors the two production gates: the live facing-trigger
+  -- path suppresses every warp but the directional ones, while the
+  -- completed-step arrival path suppresses all of them.
+  if entry == "input" then
+    if
+      trigger.kind ~= "directional"
+      and WarpSystem.isSuppressed(self.transition.suppression, map.mapId, trigger.warp.x, trigger.warp.z)
+    then
+      return nil
+    end
+  else
+    if WarpSystem.isSuppressed(self.transition.suppression, map.mapId, trigger.warp.x, trigger.warp.z) then
+      return nil
+    end
+    if hasCoordinateAt(self, probeX, probeZ) then
+      return nil
+    end
+  end
+  return {
+    mapId = map.mapId,
+    fieldX = trigger.warp.x,
+    fieldZ = trigger.warp.z,
+    kind = trigger.kind,
+    entry = entry,
+  }
 end
 
 -- The camera copies its target synchronously, so all fixed-tick camera

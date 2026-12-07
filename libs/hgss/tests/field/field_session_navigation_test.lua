@@ -141,9 +141,11 @@ local function navigationSession(overrides)
         return false
       end,
     },
-    scriptClient = { consume = function()
-      return ScriptInteractionClient.RESULTS.blocked
-    end },
+    scriptClient = {
+      consume = function()
+        return ScriptInteractionClient.RESULTS.blocked
+      end,
+    },
     enterMapActors = function() end,
     menuHost = {
       isModal = function()
@@ -486,6 +488,84 @@ function T.unreachable_tap_ending_at_a_door_warps_through_it()
   Assert.equal(session.player.fieldZ, 1)
 end
 
+-- A door warp classifies as a moderate warp while the neighboring active
+-- coordinate trigger only preserves exact raw taps; an assisted warp
+-- request then routes to the legal entry and fires the original warp
+-- through the ordinary facing-trigger path.
+function T.assisted_warp_request_enters_its_selected_door()
+  local started = {}
+  local map = {
+    mapId = 61,
+    coordinateOrigin = { x = 0, z = 0 },
+    collision = {
+      containsLocal = function(_, x, z)
+        return x >= 0 and x < 32 and z >= 0 and z < 32
+      end,
+      isBlockedLocal = function(_, x, z)
+        return x == 6
+      end,
+      getLocal = function(_, x, z)
+        if x == 6 and z == 1 then
+          return { behavior = MetatileBehavior.BEHAVIOR.DOOR }
+        end
+        return { behavior = 255 }
+      end,
+    },
+    terrain = TerrainSurface.new({ plates = { flatPlate(0, 0) } }),
+    fieldData = {
+      events = {
+        warps = { { x = 6, z = 1 } },
+        coordinates = { { x = 7, z = 1, width = 1, height = 1, variableId = 7, requiredValue = 0 } },
+      },
+    },
+    updateAnimated = function() end,
+  }
+  local session, input = navigationSession({
+    currentMap = map,
+    player = FieldPlayer.new({ currentMap = map, fieldX = 4, fieldZ = 1, surfaceId = 0, occupancy = nil }),
+    transition = {
+      phase = "idle",
+      locked = false,
+      updateFixed = function() end,
+      start = function(_, _, trigger, direction)
+        started[#started + 1] = { trigger = trigger, direction = direction }
+      end,
+    },
+  })
+  local warpClass = session:inspectNavigationTarget({ kind = "tile", fieldX = 6, fieldZ = 1, surfaceId = 0 })
+  Assert.equal(warpClass.kind, "warp", "the door tile classifies as a warp")
+  Assert.equal(warpClass.strength, "moderate", "door warps forgive moderately")
+  Assert.equal(warpClass.identity.fieldX, 6)
+  Assert.equal(warpClass.identity.fieldZ, 1)
+  Assert.equal(warpClass.identity.entry, "input", "the door takes the input path")
+  local neighborClass = session:inspectNavigationTarget({ kind = "tile", fieldX = 7, fieldZ = 1, surfaceId = 0 })
+  Assert.equal(neighborClass.kind, "terminal", "the adjacent active trigger never becomes a warp")
+  Assert.isTrue(
+    session:requestNavigation({
+      kind = "tile",
+      fieldX = 6,
+      fieldZ = 1,
+      surfaceId = 0,
+      assistance = { kind = "warp", identity = warpClass.identity, feedback = "entrance" },
+    }),
+    "the selected warp request is admitted"
+  )
+  for _ = 1, 300 do
+    input:set({})
+    session:updateFixed()
+    if #started > 0 or not session._navigation:isActive() then
+      break
+    end
+  end
+  Assert.equal(#started, 1, "the selected warp fires exactly once through its legal entry")
+  Assert.equal(started[1].direction, "east")
+  Assert.equal(started[1].trigger.warp.x, 6)
+  Assert.equal(started[1].trigger.warp.z, 1)
+  Assert.equal(session.player.fieldX, 5, "the walk stops on the door stand")
+  Assert.equal(session.player.fieldZ, 1)
+  Assert.isFalse(session:takeNavigationFailure(), "the entered warp reports no failure")
+end
+
 -- A tap past an active script trigger walks to its stand and steps in:
 -- the arrival tile's coordinate script fires through the ordinary
 -- completed-step path instead of the walk stopping before the zone.
@@ -508,9 +588,14 @@ function T.navigation_steps_into_a_script_trigger_and_fires_it()
       end,
     },
     terrain = TerrainSurface.new({ plates = { flatPlate(0, 0) } }),
-    fieldData = { events = { warps = {}, coordinates = {
-      { x = 6, z = 1, width = 1, height = 1, variableId = 7, requiredValue = 0 },
-    } } },
+    fieldData = {
+      events = {
+        warps = {},
+        coordinates = {
+          { x = 6, z = 1, width = 1, height = 1, variableId = 7, requiredValue = 0 },
+        },
+      },
+    },
     updateAnimated = function() end,
   }
   local session, input = navigationSession({
@@ -559,6 +644,53 @@ function T.reset_and_dispose_clear_the_route()
   }
   session:beginMapEntry("full")
   Assert.isFalse(session._navigation:isActive(), "map entry clears the request")
+end
+
+function T.hidden_item_near_tap_classifies_without_moving_or_awarding()
+  local flagWrites = 0
+  local session = navigationSession({
+    interactions = {
+      resolve = function(_, snapshot)
+        if snapshot.fieldX == 5 and snapshot.fieldZ == 0 and snapshot.facing == "east" then
+          return {
+            kind = "background",
+            mapId = 61,
+            targetFieldX = 6,
+            targetFieldZ = 0,
+            targetSurfaceId = 0,
+            background = { eventIndex = 2, type = 1, direction = 0, hiddenItem = { flagId = 101 } },
+          }
+        end
+        return nil
+      end,
+    },
+    eventState = {
+      getVar = function()
+        return 0
+      end,
+      setFlag = function()
+        flagWrites = flagWrites + 1
+      end,
+    },
+  })
+  Assert.isTrue(
+    type(session.inspectNavigationTarget) == "function",
+    "a read-only assisted classification query extends the session"
+  )
+  local classification = session:inspectNavigationTarget({ kind = "tile", fieldX = 6, fieldZ = 0, surfaceId = 0 })
+  Assert.notNil(classification, "an uncollected hidden item classifies")
+  Assert.equal(classification.kind, "interaction")
+  Assert.equal(classification.strength, "moderate")
+  Assert.notNil(classification.identity, "the classification carries the stable hidden identity")
+  Assert.equal(session.player.fieldX, 4, "classification never moves the player")
+  Assert.equal(session.player.fieldZ, 0)
+  Assert.equal(flagWrites, 0, "classification never writes flags or awards items")
+  session.interactions.resolve = function()
+    return nil
+  end
+  local collected = session:inspectNavigationTarget({ kind = "tile", fieldX = 6, fieldZ = 0, surfaceId = 0 })
+  Assert.notNil(collected)
+  Assert.equal(collected.kind, "none", "a collected hidden item attracts no touch")
 end
 
 return { tests = T }
