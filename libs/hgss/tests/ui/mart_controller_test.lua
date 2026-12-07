@@ -1034,6 +1034,40 @@ function T.purchase_prints_advance_without_ack_and_results_ack_once()
   session:close()
 end
 
+function T.pointer_tap_dismisses_the_thank_you_message()
+  -- After buying an item the receipt waits for one acknowledgement: a
+  -- deliberate tap must dismiss it exactly like the Action button, or
+  -- touch players stall on the receipt with no way forward.
+  local service = resources(10000)
+  local session = service:openBuy(stock(10, 1))
+  local controller = newController(session)
+  driveTo(controller, "quantity_prompt")
+  driveEmptyTo(controller, "quantity")
+  controller:step({ { type = "confirm" } })
+  driveEmptyTo(controller, "confirm_prompt")
+  driveEmptyTo(controller, "confirm")
+  controller:step({ { type = "confirm" } })
+  driveEmptyTo(controller, "success_ack")
+  controller:step({ { type = "pointer_up", x = 10, y = 20 } })
+  driveEmptyTo(controller, "browse", 60)
+  Assert.equal(controller:status().lowerMode, "browse", "one tap dismisses the receipt")
+  controller:dispose()
+  session:close()
+end
+
+function T.pointer_tap_dismisses_the_refusal_message()
+  local service = resources(0)
+  local session = service:openBuy(stock(10, 1))
+  local controller = newController(session)
+  driveTo(controller, "error_print")
+  driveEmptyTo(controller, "error_ack")
+  controller:step({ { type = "pointer_up", x = 10, y = 20 } })
+  driveEmptyTo(controller, "browse", 60)
+  Assert.equal(controller:status().lowerMode, "browse", "one tap dismisses the refusal")
+  controller:dispose()
+  session:close()
+end
+
 local function singleAthleteService()
   local root = ItemFixture.buildAssetRoot()
   root.items.POTION.price = 2

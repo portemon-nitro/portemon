@@ -168,10 +168,10 @@ function T.manual_save_holds_the_saving_pose_across_the_saved_message_and_jingle
   runtime:_stepSaveFeedback()
   Assert.deepEqual(fixture.audio.played, { "SEQ_SE_DP_SAVE" }, "the save jingle plays after the print")
   Assert.isTrue(runtime.session.dialogue:isModal(), "the hold must keep the message readable after the jingle")
-  for _ = 1, 29 do
+  for _ = 1, 36 do
     runtime:_stepSaveFeedback()
   end
-  Assert.isTrue(runtime.session.dialogue:isModal(), "the 30-frame hold must not release early")
+  Assert.isTrue(runtime.session.dialogue:isModal(), "the full-jingle hold must not release early")
   runtime:_stepSaveFeedback()
   Assert.isFalse(runtime.session.dialogue:isModal(), "the hold must auto-close like the retail close task")
   Assert.equal(
@@ -180,6 +180,41 @@ function T.manual_save_holds_the_saving_pose_across_the_saved_message_and_jingle
     "the pose must restore only after the hold, never same-tick"
   )
   Assert.isNil(runtime.saveFeedback, "the feedback owner must release")
+end
+
+function T.manual_save_holds_the_saving_pose_until_the_jingle_ends()
+  local fixture = build()
+  local runtime = fixture.runtime
+  runtime:_saveCheckpoint()
+  stepDialogueToPrinterDone(fixture)
+  runtime:_stepSaveFeedback()
+  Assert.deepEqual(fixture.audio.played, { "SEQ_SE_DP_SAVE" }, "the save jingle plays after the print")
+  -- The audible jingle outlasts the old 30-tick boundary: the pose must
+  -- stay held past it instead of restoring mid-jingle.
+  for _ = 1, 30 do
+    runtime:_stepSaveFeedback()
+  end
+  Assert.isTrue(
+    runtime.session.dialogue:isModal(),
+    "the message must stay open past the old hold while the jingle plays out"
+  )
+  Assert.equal(
+    fixture.avatar:status().visualState,
+    "saving",
+    "the saving pose must stay held past the old hold"
+  )
+  for _ = 1, 6 do
+    runtime:_stepSaveFeedback()
+  end
+  Assert.isTrue(runtime.session.dialogue:isModal(), "the full-jingle hold must not release early")
+  runtime:_stepSaveFeedback()
+  Assert.isFalse(runtime.session.dialogue:isModal(), "the hold must auto-close once the jingle ends")
+  Assert.equal(
+    fixture.avatar:status().visualState,
+    "walking",
+    "the pose must restore only after the jingle ends"
+  )
+  Assert.isNil(runtime.saveFeedback, "the feedback owner must release with the jingle")
 end
 
 return { tests = T }

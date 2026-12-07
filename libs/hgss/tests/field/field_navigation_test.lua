@@ -915,4 +915,272 @@ function T.replacement_request_supersedes_the_pending_route()
   Assert.equal(budgets.edges, 0)
 end
 
+function T.tile_tap_on_a_counter_talks_to_the_guard_behind_it()
+  -- The border-guard pattern: the tapped counter tile (4,13) is faced
+  -- from the south stand (4,14), and the resolver answers with the
+  -- guard's tile one step beyond the counter.
+  local map = fakeMap()
+  local player = playerAt(4, 16, "north")
+  local query = queryFor(map, player, {
+    resolveIntent = function(fieldX, fieldZ, _, _, facing)
+      if fieldX == 4 and fieldZ == 14 and facing == "north" then
+        return {
+          kind = "object",
+          mapId = 60,
+          targetFieldX = 4,
+          targetFieldZ = 12,
+          targetSurfaceId = 0,
+          object = { actorId = "guard:1", objectEventId = 1, spriteId = 7 },
+        }
+      end
+      return nil
+    end,
+  })
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 4, fieldZ = 13, surfaceId = 0 }))
+  local acted = false
+  local calls = 0
+  while navigation:isActive() and calls < 20 do
+    local intent = navigation:nextIntent(query)
+    if intent == nil then
+      break
+    end
+    calls = calls + 1
+    if intent.action == true then
+      acted = true
+    elseif intent.direction ~= nil then
+      driveEdge(navigation, query, intent)
+    elseif intent.turn ~= nil then
+      player.facing = intent.turn
+    end
+  end
+  Assert.isTrue(acted, "the counter tap walks up and acts across the counter")
+  Assert.equal(player.fieldX, 4)
+  Assert.equal(player.fieldZ, 14)
+  Assert.isFalse(navigation:isActive())
+end
+
+function T.actor_tap_on_a_guard_behind_a_counter_acts_across_it()
+  -- Tapping the guard sprite itself (actor target) must behave like
+  -- tapping the counter: the counter tile is blocked, so the route uses
+  -- the distance-2 stand in front of the counter and the resolver's
+  -- counter extension answers from there.
+  local map = fakeMap({ ["4:13"] = true })
+  local player = playerAt(4, 16, "north")
+  local guardIntent = function()
+    return {
+      kind = "object",
+      mapId = 60,
+      targetFieldX = 4,
+      targetFieldZ = 12,
+      targetSurfaceId = 0,
+      object = { actorId = "guard:1", objectEventId = 1, spriteId = 7 },
+    }
+  end
+  local query = queryFor(map, player, {
+    actorTile = function(actorId)
+      Assert.equal(actorId, "guard:1")
+      return { fieldX = 4, fieldZ = 12 }
+    end,
+    resolveIntent = function(fieldX, fieldZ, _, _, facing)
+      if fieldX == 4 and fieldZ == 14 and facing == "north" then
+        return guardIntent()
+      end
+      return nil
+    end,
+  })
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({ kind = "actor", actorId = "guard:1", fieldX = 4, fieldZ = 12 }))
+  local acted = false
+  local calls = 0
+  while navigation:isActive() and calls < 20 do
+    local intent = navigation:nextIntent(query)
+    if intent == nil then
+      break
+    end
+    calls = calls + 1
+    if intent.action == true then
+      acted = true
+    elseif intent.direction ~= nil then
+      driveEdge(navigation, query, intent)
+    elseif intent.turn ~= nil then
+      player.facing = intent.turn
+    end
+  end
+  Assert.isTrue(acted, "the guard tap walks to the counter front and acts across it")
+  Assert.equal(player.fieldX, 4)
+  Assert.equal(player.fieldZ, 14)
+  Assert.isFalse(navigation:isActive())
+end
+
+function T.tile_tap_on_a_guard_tile_behind_a_counter_acts_across_it()
+  -- The Nurse Joy pattern: the tap lands on the guard's own floor tile
+  -- (the picker falls through to terrain when the sprite rect is
+  -- missed), the counter tile between is blocked, and the resolver
+  -- answers from the counter-front stand two steps away.
+  local map = fakeMap({ ["4:13"] = true })
+  local player = playerAt(4, 16, "north")
+  local query = queryFor(map, player, {
+    resolveIntent = function(fieldX, fieldZ, _, _, facing)
+      if fieldX == 4 and fieldZ == 14 and facing == "north" then
+        return {
+          kind = "object",
+          mapId = 60,
+          targetFieldX = 4,
+          targetFieldZ = 12,
+          targetSurfaceId = 0,
+          object = { actorId = "guard:1", objectEventId = 1, spriteId = 7 },
+        }
+      end
+      return nil
+    end,
+  })
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 4, fieldZ = 12, surfaceId = 0 }))
+  local acted = false
+  local calls = 0
+  while navigation:isActive() and calls < 20 do
+    local intent = navigation:nextIntent(query)
+    if intent == nil then
+      break
+    end
+    calls = calls + 1
+    if intent.action == true then
+      acted = true
+    elseif intent.direction ~= nil then
+      driveEdge(navigation, query, intent)
+    elseif intent.turn ~= nil then
+      player.facing = intent.turn
+    end
+  end
+  Assert.isTrue(acted, "the guard tile tap walks to the counter front and acts across it")
+  Assert.equal(player.fieldX, 4)
+  Assert.equal(player.fieldZ, 14)
+  Assert.isFalse(navigation:isActive())
+end
+
+function T.tile_tap_on_plain_ground_beside_an_npc_does_not_route_around_it()
+  -- Tapping empty ground south of an NPC must not walk around the NPC to
+  -- talk from the far side: the one-step object extension is the counter
+  -- entry, so a positively non-counter tile only ever answers for its
+  -- own tile.
+  local map = fakeMap()
+  local player = playerAt(5, 8, "north")
+  local query = queryFor(map, player, {
+    isCounterTile = function()
+      return false
+    end,
+    resolveIntent = function(fieldX, fieldZ, _, _, facing)
+      if fieldX == 5 and fieldZ == 4 and facing == "south" then
+        return {
+          kind = "object",
+          mapId = 60,
+          targetFieldX = 5,
+          targetFieldZ = 5,
+          targetSurfaceId = 0,
+          object = { actorId = "npc:1", objectEventId = 1, spriteId = 7 },
+        }
+      end
+      return nil
+    end,
+  })
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 5, fieldZ = 6, surfaceId = 0 }))
+  local acted = false
+  local calls = 0
+  while navigation:isActive() and calls < 20 do
+    local intent = navigation:nextIntent(query)
+    if intent == nil then
+      break
+    end
+    calls = calls + 1
+    if intent.action == true then
+      acted = true
+    elseif intent.direction ~= nil then
+      driveEdge(navigation, query, intent)
+    elseif intent.turn ~= nil then
+      player.facing = intent.turn
+    end
+  end
+  Assert.isFalse(acted, "empty ground beside an NPC never borrows its interaction")
+  Assert.isFalse(navigation:isActive())
+end
+
+function T.unreachable_tap_beyond_a_standing_warp_steps_on_then_warps()
+  -- East/west (and south) entrances need a press from the warp tile
+  -- itself: a tap beyond the wall first walks onto the warp tile without
+  -- retiring, then the next tick fires the press instead of cancelling.
+  local blocked = {}
+  for z = 0, 31 do
+    blocked["6:" .. z] = true
+  end
+  blocked["5:1"] = nil -- the standing warp tile stays walkable
+  local map = fakeMap(blocked, nil)
+  local player = playerAt(3, 1, "east")
+  local onWarp = false
+  local query = queryFor(map, player, {
+    isTerminal = function(fieldX, fieldZ)
+      return fieldX == 5 and fieldZ == 1
+    end,
+    isWarpTile = function(fieldX, fieldZ)
+      return fieldX == 5 and fieldZ == 1
+    end,
+    liveWarpTarget = function(direction)
+      if player.fieldX == 5 and player.fieldZ == 1 and direction == "east" then
+        return { fieldX = 6, fieldZ = 1 }
+      end
+      return nil
+    end,
+  })
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 8, fieldZ = 1, surfaceId = 0 }))
+  local first = navigation:nextIntent(query)
+  Assert.notNil(first, "the partial plan emits its reachable walk edge")
+  driveEdge(navigation, query, first)
+  Assert.equal(player.fieldX, 4)
+  local warpStep = navigation:nextIntent(query)
+  Assert.notNil(warpStep, "the arrival walks onto the warp tile instead of stopping before it")
+  Assert.equal(warpStep.direction, "east")
+  driveEdge(navigation, query, warpStep)
+  Assert.equal(player.fieldX, 5, "navigation parks on the warp tile with the request alive")
+  Assert.isTrue(navigation:isActive(), "the warp step must not retire before the press")
+  onWarp = player.fieldX == 5
+  local press = navigation:nextIntent(query)
+  Assert.notNil(press, "the parked warp tile fires its press on the next tick")
+  Assert.equal(press.direction, "east")
+  Assert.isTrue(onWarp)
+  navigation:cancel()
+  Assert.isFalse(navigation:takeFailure(), "the walk-then-warp arrival reports no failure")
+end
+
+function T.script_trigger_arrival_still_retires_after_its_step()
+  -- The warp/step split must not change coordinate arrivals: stepping
+  -- into a script zone still retires the request on the next sighting.
+  local blocked = {}
+  for x = 0, 31 do
+    blocked[x .. ":0"] = true
+    blocked[x .. ":2"] = true
+  end
+  local map = fakeMap(blocked, nil)
+  local player = playerAt(4, 1, "east")
+  local query = queryFor(map, player, {
+    isTerminal = function(fieldX, fieldZ)
+      return fieldX == 6 and fieldZ == 1
+    end,
+    isWarpTile = function()
+      return false
+    end,
+  })
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 8, fieldZ = 1, surfaceId = 0 }))
+  local first = navigation:nextIntent(query)
+  Assert.notNil(first)
+  driveEdge(navigation, query, first)
+  local trigger = navigation:nextIntent(query)
+  Assert.notNil(trigger)
+  driveEdge(navigation, query, trigger)
+  Assert.isNil(navigation:nextIntent(query), "the trigger step retires the request")
+  Assert.isFalse(navigation:isActive())
+end
+
 return { tests = T }

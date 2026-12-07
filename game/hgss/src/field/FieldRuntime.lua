@@ -571,7 +571,7 @@ end
 ---@field pose string? held saving pose while the saved message shows
 ---@field durable string? durable restored after the message closes
 ---@field sePlayed boolean whether the save jingle has played
----@field hold integer fixed ticks held after the jingle
+---@field hold integer fixed ticks held after the jingle starts, covering its full audible length
 
 ---@class FieldRuntime
 ---@field versionId string
@@ -6498,6 +6498,9 @@ end
 -- Manual-save feedback stepper (one fixed tick): plays SEQ_SE_DP_SAVE once
 -- the saved-message printer reaches its close wait, holds the message for
 -- SAVE_HOLD_FRAMES, then auto-closes like touch_save_app.c CloseApp. The
+-- hold covers the whole audible jingle (SEQ_SE_DP_SAVE runs about 1.23s,
+-- roughly 37 field ticks through its release tail), so the saving pose
+-- stays held until the jingle ends instead of restoring mid-play. The
 -- open-time callbacks own pose restoration; this stepper only times the
 -- jingle and the hold. A box closed externally before the print simply
 -- never plays the jingle; its cancel/error callback already restored.
@@ -6524,7 +6527,7 @@ function FieldRuntime:_stepSaveFeedback()
     return
   end
   feedback.hold = (feedback.hold or 0) + 1
-  if feedback.hold >= 30 then
+  if feedback.hold >= 37 then
     dialogue:close()
   end
 end

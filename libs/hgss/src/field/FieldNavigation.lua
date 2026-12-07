@@ -58,7 +58,9 @@ FieldNavigation.__index = FieldNavigation
 ---@field actorTile fun(actorId: string): FieldPickerActorTile?
 ---@field resolveDirection fun(direction: string): { kind: "step"|"trigger", fieldX: integer, fieldZ: integer, surfaceId: integer? }? actual live input outcome
 ---@field isLiveIntendedEntry fun(direction: string, targetX: integer?, targetZ: integer?): boolean?
----@field liveWarpTarget (fun(direction: string): { fieldX: integer, fieldZ: integer }?)? live input-path warp from the player stand, when available
+---@field liveWarpTarget (fun(direction: string): { fieldX: integer, fieldZ: integer }?)?
+---@field isWarpTile (fun(fieldX: integer, fieldZ: integer): boolean)? true when the tile carries a warp event (as opposed to a coordinate script trigger) live input-path warp from the player stand, when available
+---@field isCounterTile (fun(fieldX: integer, fieldZ: integer): boolean?)? true when the tile carries the counter metatile, false when it positively does not, nil when unknown
 
 ---@class FieldNavigationIntent one ordinary edge for an admitted idle tick
 ---@field direction string?
@@ -353,16 +355,46 @@ function FieldNavigation:_buildGoal(query)
     end
   end
   self.goalLive = nil
+  -- Whether the tapped tile carries the counter metatile, when the live
+  -- map can say: the one-step object extension below is the counter
+  -- entry (tap the counter, talk to the guard behind it). An unknown
+  -- tile (no behavior query, out of coverage) keeps the legacy
+  -- extension so behavior-less fixtures still prove the counter entry.
+  local tappedIsCounter = nil
+  if type(query.isCounterTile) == "function" then
+    local okCounter, isCounter = pcall(query.isCounterTile, target.fieldX, target.fieldZ)
+    if okCounter and isCounter ~= nil then
+      tappedIsCounter = isCounter == true
+    end
+  end
   local function matchTileIntent(intent)
-    if
-      intent == nil
-      or intent.targetFieldX ~= target.fieldX
-      or intent.targetFieldZ ~= target.fieldZ
-      or (surfaceId ~= nil and intent.targetSurfaceId ~= surfaceId)
-    then
+    if type(intent) ~= "table" then
       return false
     end
-    return true
+    if intent.targetFieldX == target.fieldX and intent.targetFieldZ == target.fieldZ then
+      if surfaceId ~= nil and intent.targetSurfaceId ~= surfaceId then
+        return false
+      end
+      return true
+    end
+    -- A tapped counter answers with the object behind it: the resolver
+    -- reports the guard's tile one step beyond the tapped counter tile,
+    -- never the counter tile itself. Accept that single extension so a
+    -- tap on the counter walks up and talks across it. A tap that lands
+    -- on the guard's own tile (the picker falls through to the floor
+    -- when the sprite rect is missed) needs the symmetric entry: the
+    -- counter-front stand two steps away from the guard answers with the
+    -- guard, so the interaction approaches reach one step farther, like
+    -- actor targets behind counters. The extension stays counter-gated:
+    -- a positively non-counter tile never answers for a neighbor object,
+    -- so tapping empty ground beside an NPC cannot route around it.
+    if intent.kind == "object" and tappedIsCounter ~= false then
+      local distance = math.abs(intent.targetFieldX - target.fieldX) + math.abs(intent.targetFieldZ - target.fieldZ)
+      if distance == 1 then
+        return true
+      end
+    end
+    return false
   end
   return {
     kind = "tile",
@@ -371,11 +403,14 @@ function FieldNavigation:_buildGoal(query)
     surfaceId = surfaceId,
     uncoveredOnly = target.kind == "uncovered",
     interact = {
-      approaches = approachCells(target.fieldX, target.fieldZ),
+      approaches = actorApproachCells(target.fieldX, target.fieldZ),
       -- The planner only calls this for a production resolver intent from
       -- an approach cell facing the tapped tile: that is exactly the tile's
       -- facing interaction (object, compatible background including an
-      -- uncollected hidden item, or metatile script).
+      -- uncollected hidden item, or metatile script). The distance-2
+      -- ring covers the guard-behind-counter entry above; ordinary tiles
+      -- never match from there because their facing interaction answers
+      -- from the adjacent stand alone.
       match = matchTileIntent,
     },
   }
@@ -525,24 +560,25 @@ function FieldNavigation:_arrivalWarpDirection(query)
   return nil
 end
 
--- The live ordinary step into an active script-trigger tile from the
--- arrival stand, when the step shortens the Manhattan distance to the
--- goal: navigation stops after stepping into the zone so the arrival
--- script activates, instead of stopping before it. Among eligible
--- directions the closest to the goal wins, ties break in fixed
--- north/south/east/west order, so repeated arrivals agree. Nil without a
--- goal, without directional admission, or when no adjacent terminal step
+-- The live ordinary step onto an adjacent warp tile from the arrival
+-- stand, when the step shortens the Manhattan distance to the goal.
+-- Standing input warps (east/west/south entrances and stairs) need a
+-- directional press from the warp tile itself, so the arrival first walks
+-- onto the tile without retiring the request; the next tick's warp check
+-- then fires the press. Nil without a goal, without directional
+-- admission, without a warp-tile query, or when no adjacent warp step
 -- makes progress toward the goal.
 ---@param query FieldNavigationQuery live session query context
----@return string? trigger direction
-function FieldNavigation:_arrivalTriggerDirection(query)
+---@return string? warp-step direction
+function FieldNavigation:_arrivalWarpStepDirection(query)
   local goal = self.goal
   if goal == nil then
     return nil
   end
   local resolveDirection = query.resolveDirection
   local isTerminal = query.isTerminal
-  if type(resolveDirection) ~= "function" or type(isTerminal) ~= "function" then
+  local isWarpTile = query.isWarpTile
+  if type(resolveDirection) ~= "function" or type(isTerminal) ~= "function" or type(isWarpTile) ~= "function" then
     return nil
   end
   local targetX, targetZ
@@ -562,11 +598,72 @@ function FieldNavigation:_arrivalTriggerDirection(query)
   local bestDistance = nil
   for _, direction in ipairs({ "north", "south", "east", "west" }) do
     local resolved = resolveDirection(direction)
-    if resolved ~= nil and resolved.kind == "step" and isTerminal(resolved.fieldX, resolved.fieldZ) == true then
+    if
+      resolved ~= nil
+      and resolved.kind == "step"
+      and isTerminal(resolved.fieldX, resolved.fieldZ) == true
+      and isWarpTile(resolved.fieldX, resolved.fieldZ) == true
+    then
       local distance = math.abs(resolved.fieldX - targetX) + math.abs(resolved.fieldZ - targetZ)
       if distance < current and (bestDistance == nil or distance < bestDistance) then
         bestDirection = direction
         bestDistance = distance
+      end
+    end
+  end
+  return bestDirection
+end
+
+-- The live ordinary step into an active script-trigger tile from the
+-- arrival stand, when the step shortens the Manhattan distance to the
+-- goal: navigation stops after stepping into the zone so the arrival
+-- script activates, instead of stopping before it. Among eligible
+-- directions the closest to the goal wins, ties break in fixed
+-- north/south/east/west order, so repeated arrivals agree. Nil without a
+-- goal, without directional admission, or when no adjacent terminal step
+-- makes progress toward the goal. Warp tiles never take this path: an
+-- input-path warp needs its directional press after the step, which the
+-- warp-step arrival above owns; a step-path warp fires on the step
+-- itself through ordinary movement.
+---@param query FieldNavigationQuery live session query context
+---@return string? trigger direction
+function FieldNavigation:_arrivalTriggerDirection(query)
+  local goal = self.goal
+  if goal == nil then
+    return nil
+  end
+  local resolveDirection = query.resolveDirection
+  local isTerminal = query.isTerminal
+  if type(resolveDirection) ~= "function" or type(isTerminal) ~= "function" then
+    return nil
+  end
+  local isWarpTile = query.isWarpTile
+  local targetX, targetZ
+  if goal.kind == "tile" then
+    targetX, targetZ = goal.fieldX, goal.fieldZ
+  elseif goal.targetX ~= nil and goal.targetZ ~= nil then
+    targetX, targetZ = goal.targetX, goal.targetZ
+  else
+    return nil
+  end
+  if type(targetX) ~= "number" or type(targetZ) ~= "number" then
+    return nil
+  end
+  local player = query.player
+  local current = math.abs(player.fieldX - targetX) + math.abs(player.fieldZ - targetZ)
+  local bestDirection = nil
+  local bestDistance = nil
+  for _, direction in ipairs({ "north", "south", "east", "west" }) do
+    local resolved = resolveDirection(direction)
+    if resolved ~= nil and resolved.kind == "step" and isTerminal(resolved.fieldX, resolved.fieldZ) == true then
+      if type(isWarpTile) == "function" and isWarpTile(resolved.fieldX, resolved.fieldZ) == true then
+        -- A warp tile needs its own arrival path, never a script-zone stop.
+      else
+        local distance = math.abs(resolved.fieldX - targetX) + math.abs(resolved.fieldZ - targetZ)
+        if distance < current and (bestDistance == nil or distance < bestDistance) then
+          bestDirection = direction
+          bestDistance = distance
+        end
       end
     end
   end
@@ -694,6 +791,19 @@ function FieldNavigation:_finalIntent(query)
       self.warpCrossing = { direction = warpDirection }
       self.budgets.edges = self.budgets.edges + 1
       return { direction = warpDirection }
+    end
+    local warpStepDirection = self:_arrivalWarpStepDirection(query)
+    if warpStepDirection ~= nil then
+      if self.budgets.edges >= self.limits.maxEdges then
+        self:_fail()
+        return nil
+      end
+      -- No crossing is set: the step only parks the player on the warp
+      -- tile, and the next tick's warp check fires the press. Retiring
+      -- here would cancel before the press, stranding input-path east,
+      -- west, and south entrances tapped from beyond.
+      self.budgets.edges = self.budgets.edges + 1
+      return { direction = warpStepDirection }
     end
     local triggerDirection = self:_arrivalTriggerDirection(query)
     if triggerDirection ~= nil then

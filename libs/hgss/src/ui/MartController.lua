@@ -794,7 +794,7 @@ function MartController:step(events)
   end
   if self._state == "success_ack" then
     for _, event in ipairs(events) do
-      if event.type == "confirm" or event.type == "cancel" then
+      if event.type == "confirm" or event.type == "cancel" or event.type == "pointer_up" then
         self:_acknowledgeSuccess()
         break
       end
@@ -803,7 +803,7 @@ function MartController:step(events)
   end
   if self._state == "bonus_ack" or self._state == "error_ack" then
     for _, event in ipairs(events) do
-      if event.type == "confirm" or event.type == "cancel" then
+      if event.type == "confirm" or event.type == "cancel" or event.type == "pointer_up" then
         self._state = "browse"
         self._background = "browse"
         self._terms, self._failureReason = nil, nil

@@ -361,8 +361,10 @@ function FieldSaveCoordinator:save()
   -- The jingle fires after the print with a retail-style hold before the
   -- auto-close (touch_save_app.c SAVE_SUCCEEDED + CloseApp >30 frames;
   -- game_clear.c WAIT_SE_SAVE_FRAMES covers the ending's own save). The
-  -- per-tick stepper below owns the SE-once/hold/auto-close/pose-restore;
-  -- these callbacks only cover an externally cancelled box.
+  -- hold covers the jingle's full audible length so the saving pose stays
+  -- held until the jingle ends. The per-tick stepper below owns the
+  -- SE-once/hold/auto-close/pose-restore; these callbacks only cover an
+  -- externally cancelled box.
   local function restore()
     if poseName ~= nil then
       local ownedAvatar = assert(avatar, "manual Save restores through the avatar transition owner")

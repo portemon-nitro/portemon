@@ -825,6 +825,29 @@ function FieldSession:_navigationIsTerminal(fieldX, fieldZ)
   return false
 end
 
+-- Whether a tile carries the counter metatile (behavior 128): objects
+-- behind it answer the Action button across it. A malformed speculative
+-- tile (outside coverage) is no counter; genuine faults still propagate.
+---@param fieldX integer
+---@param fieldZ integer
+---@return boolean?
+function FieldSession:_navigationIsCounterTile(fieldX, fieldZ)
+  local map = self.currentMap
+  local ok, localX, localZ = pcall(FieldCoordinates.fieldToLocal, map, fieldX, fieldZ)
+  if not ok then
+    return nil
+  end
+  local collision = map.collision
+  if collision == nil or type(collision.getLocal) ~= "function" then
+    return nil
+  end
+  local okCell, cell = pcall(collision.getLocal, collision, localX, localZ)
+  if not okCell or type(cell) ~= "table" then
+    return nil
+  end
+  return cell.behavior == MetatileBehavior.BEHAVIOR.COUNTER
+end
+
 -- Whether stepping from an adjacent stand in the given direction would
 -- consume the tapped tile as an intended directional entry. A malformed
 -- speculative stand (outside coverage) is no entry; genuine trigger
@@ -989,6 +1012,20 @@ function FieldSession:_navigationQuery()
     end
     return nil
   end
+  local function queryIsWarpTile(fieldX, fieldZ)
+    local events = self.currentMap.fieldData.events
+    if events ~= nil then
+      for _, warp in ipairs(events.warps or {}) do
+        if warp.x == fieldX and warp.z == fieldZ then
+          return true
+        end
+      end
+    end
+    return false
+  end
+  local function queryIsCounterTile(fieldX, fieldZ)
+    return self:_navigationIsCounterTile(fieldX, fieldZ)
+  end
   return {
     idle = true,
     player = {
@@ -1010,6 +1047,8 @@ function FieldSession:_navigationQuery()
     resolveDirection = queryResolveDirection,
     isLiveIntendedEntry = queryLiveIntendedEntry,
     liveWarpTarget = queryLiveWarpTarget,
+    isWarpTile = queryIsWarpTile,
+    isCounterTile = queryIsCounterTile,
   }
 end
 
