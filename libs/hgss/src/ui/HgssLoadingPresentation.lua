@@ -110,6 +110,13 @@ local SKY_SPARKS = {
 ---@field captionFont love.Font?
 ---@field artFailure unknown?
 ---@field disposed boolean
+---@field _stageScale number? shared fractional stage magnification in host units
+---@field _stageOriginX number? shared stage origin in host units
+---@field _stageOriginY number? shared stage origin in host units
+---@field _captionScale number? shared caption magnification in host units
+---@field _captionOriginY number? shared caption stage-relative origin in host units
+---@field _captionBounds { x: number, y: number, width: number, height: number }? bounds the caption centers inside
+---@field _stagePixelRatio number? framebuffer ratio the cached caption font was rasterized for
 ---@class HgssLoadingPresentation.Options
 ---@field width number
 ---@field height number
@@ -438,15 +445,18 @@ end
 function HgssLoadingPresentation:_drawCopy()
   local graphics = self.graphics
   local theme = self:_theme()
-  local bounds = self.secondaryBounds or self.primaryBounds
-  if bounds == nil then
+  local captionBounds = self._captionBounds
+  if captionBounds == nil or self._captionScale == nil or self._captionOriginY == nil then
     return
   end
-  local x, y, width, height = bounds.x, bounds.y, bounds.width, bounds.height
-  local stageHeight = self.configuration == "tall" and height * 0.66 or height
-  local scale = math.max(1, math.floor(math.min(width / STAGE_WIDTH, stageHeight / STAGE_HEIGHT)))
-  local originY = math.floor(y + (stageHeight - STAGE_HEIGHT * scale) / 2)
-  local spriteBottom = originY + GROUND_STAGE_Y * scale
+  local x, width = captionBounds.x, captionBounds.width
+  -- The caption rides the same shared fit as the stage: the ground
+  -- baseline plus the source gap, all in fractional host units. Dual
+  -- surfaces anchor the caption in the auxiliary bounds; a tall single
+  -- surface keeps the reserved caption line below its stage region.
+  local captionTop = self._captionOriginY
+    + GROUND_STAGE_Y * self._captionScale
+    + CAPTION_GAP_SOURCE_PX * self._captionScale
   local font = self:_ensureCaptionFont()
   local previousFont = nil
   if font ~= nil and type(graphics.getFont) == "function" and type(graphics.setFont) == "function" then
@@ -462,9 +472,8 @@ function HgssLoadingPresentation:_drawCopy()
       fontHeight = current:getHeight()
     end
   end
-  local captionTop = spriteBottom + CAPTION_GAP_SOURCE_PX * scale
   if fontHeight ~= nil then
-    local maxTop = y + height - fontHeight
+    local maxTop = captionBounds.y + captionBounds.height - fontHeight
     if captionTop > maxTop then
       captionTop = maxTop
     end
@@ -497,10 +506,8 @@ function HgssLoadingPresentation:draw(_)
   if self.hero ~= nil then
     local graphics = self.graphics
     local bounds = maybeBounds
-    local stageHeight = self.configuration == "tall" and bounds.height * 0.66 or bounds.height
-    local scale = math.max(1, math.floor(math.min(bounds.width / STAGE_WIDTH, stageHeight / STAGE_HEIGHT)))
-    local originX = math.floor(bounds.x + (bounds.width - STAGE_WIDTH * scale) / 2)
-    local originY = math.floor(bounds.y + (stageHeight - STAGE_HEIGHT * scale) / 2)
+    local scale = assert(self._stageScale, "loading stage geometry resolves with its bounds")
+    local originX, originY = assert(self._stageOriginX), assert(self._stageOriginY)
     LogicalSurface.clip(graphics, bounds, function()
       local followerFrame = self:_frameIndex("follower")
       local heroFrame = self:_frameIndex("hero")
@@ -534,6 +541,50 @@ function HgssLoadingPresentation:resize(width, height)
   local selected = ApplicationLayout.selectSurfaces(measurement)
   self.primaryBounds = selected.primary.usableBounds
   self.secondaryBounds = selected.secondary and selected.secondary.usableBounds or nil
+  -- The cached caption raster belongs to one framebuffer density: a
+  -- confirmed ratio change releases it exactly once so the next draw
+  -- re-rasterizes, never once per frame.
+  local previousRatio = self._stagePixelRatio
+  self._stagePixelRatio = measurement.pixelRatio
+  if self.captionFont ~= nil and previousRatio ~= nil and previousRatio ~= measurement.pixelRatio then
+    local font = self.captionFont
+    self.captionFont = nil
+    if type(font.release) == "function" then
+      pcall(font.release, font)
+    end
+  end
+  self:_resolveStageGeometry()
+end
+
+-- One shared fractional fit for stage and caption, resolved per resize in
+-- host units: no integer step-down, no per-frame recomputation. The stage
+-- fits the primary bounds (a tall single surface reserves its lower line
+-- for the caption); the caption anchors in the auxiliary bounds on dual
+-- surfaces and below the tall stage region otherwise.
+function HgssLoadingPresentation:_resolveStageGeometry()
+  self._stageScale, self._stageOriginX, self._stageOriginY = nil, nil, nil
+  self._captionScale, self._captionOriginY, self._captionBounds = nil, nil, nil
+  local stageBounds = self.primaryBounds
+  if stageBounds == nil then
+    return
+  end
+  local tallSingle = self.configuration == "tall" and self.secondaryBounds == nil
+  local fitHeight = tallSingle and stageBounds.height * 0.66 or stageBounds.height
+  local stageScale = math.min(stageBounds.width / STAGE_WIDTH, fitHeight / STAGE_HEIGHT)
+  assert(stageScale > 0, "loading stage geometry needs positive usable dimensions")
+  self._stageScale = stageScale
+  self._stageOriginX = stageBounds.x + (stageBounds.width - STAGE_WIDTH * stageScale) / 2
+  self._stageOriginY = stageBounds.y + (fitHeight - STAGE_HEIGHT * stageScale) / 2
+  local captionBounds = self.secondaryBounds or stageBounds
+  local captionFitHeight = captionBounds.height
+  if self.secondaryBounds == nil and tallSingle then
+    captionFitHeight = captionBounds.height * 0.66
+  end
+  local captionScale = math.min(captionBounds.width / STAGE_WIDTH, captionFitHeight / STAGE_HEIGHT)
+  assert(captionScale > 0, "loading caption geometry needs positive usable dimensions")
+  self._captionScale = captionScale
+  self._captionOriginY = captionBounds.y + (captionFitHeight - STAGE_HEIGHT * captionScale) / 2
+  self._captionBounds = captionBounds
 end
 
 function HgssLoadingPresentation:dispose()

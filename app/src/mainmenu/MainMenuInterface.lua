@@ -8,20 +8,15 @@
 -- token. Resolvers require the complete context the owning session supplies.
 
 local MainMenuLayout = require("app.src.mainmenu.MainMenuLayout")
-local NativeDisplay = require("libs.ui.src.NativeDisplay")
-local PixelScale = require("libs.ui.src.PixelScale")
+local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 
 ---@class MainMenuInterface
 local MainMenuInterface = {}
 
 local PANE_ID = "content"
 local INPUT_KEY = "main-menu"
-local DENSITY_WIDTH = 320
-local DENSITY_HEIGHT = 240
-local MAX_DENSITY_SCALE = 3
-local function clampScale(value)
-  return math.max(1, math.min(MAX_DENSITY_SCALE, value))
-end
+-- Readable reference the responsive host root fits: equal host dimensions
+-- resolve equal host geometry at any framebuffer density.
 
 ---@param resources table<string, unknown> borrowed application collaborators
 ---@param view table<string, unknown> the wrapper semantic snapshot
@@ -96,17 +91,12 @@ function MainMenuInterface.resolve(context, view)
   local measurement = context.measurement
   local ratio = measurement.pixelRatio or 1
   assert(type(ratio) == "number" and ratio > 0, "menu resolution needs a positive pixel ratio")
-  local physicalWidth = usable.width * ratio
-  local physicalHeight = usable.height * ratio
-  local placement
-  local viewportWidth
-  local viewportHeight
-  local density = (physicalWidth < NativeDisplay.WIDTH or physicalHeight < NativeDisplay.HEIGHT) and 1
-    or clampScale(math.floor(math.min(physicalWidth / DENSITY_WIDTH, physicalHeight / DENSITY_HEIGHT)))
-  local covered = PixelScale.cover(usable, density, ratio)
-  placement = covered.placement
-  viewportWidth = covered.logicalViewport.width
-  viewportHeight = covered.logicalViewport.height
+  local hostScale = math.min(3, usable.width / 256, usable.height / 192)
+  assert(hostScale > 0, "menu resolution needs positive usable dimensions")
+  local viewportWidth, viewportHeight = usable.width / hostScale, usable.height / hostScale
+  local placement = LayoutGeometry.centeredFit(usable, viewportWidth, viewportHeight, {
+    pixelRatio = ratio,
+  })
   local layout = MainMenuLayout.compute(
     assert(view.globalActions, "menu resolution needs its global actions"),
     assert(view.saves, "menu resolution needs its saves"),

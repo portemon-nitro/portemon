@@ -942,9 +942,9 @@ function T.pair_frames_stay_centered_on_stage(scope)
       local bounds = presentation.primaryBounds
       Assert.notNil(bounds, label .. " exposes its pane")
       local stageHeight = presentation.configuration == "tall" and bounds.height * 0.66 or bounds.height
-      local expectedScale = math.max(1, math.floor(math.min(bounds.width / 256, stageHeight / 192)))
-      Assert.equal(scale, expectedScale, label .. " uses the stage scale")
-      local originX = math.floor(bounds.x + (bounds.width - 256 * scale) / 2)
+      local expectedScale = math.min(bounds.width / 256, stageHeight / 192)
+      Assert.near(scale, expectedScale, 1e-9, label .. " uses the stage scale")
+      local originX = bounds.x + (bounds.width - 256 * scale) / 2
       local followerLeft = (followerDraw.x - originX) / scale
       local heroLeft = (heroDraw.x - originX) / scale
       Assert.isTrue(followerLeft < heroLeft, label .. " walks the follower behind the hero")

@@ -671,14 +671,17 @@ function T.dual_compact_import_keeps_its_escape_visible_without_a_receipt(scope)
   })
   local view = selection:view()
   Assert.equal(#view.presentation.panes, 2, "compact dual keeps its status pane")
-  Assert.isTrue(view.layout.unavailable == true, "the compact body cannot fit its measured status block")
-  Assert.isNil(view.layout.receiptRect, "an unpainted receipt is never acknowledged")
-  Assert.notNil(view.layout.graph.targets.cancel, "the compact fallback stays escapable")
-  Assert.notNil(view.layout.graph.targets.back, "the compact fallback keeps its back target")
+  -- The fractional root fits the readable reference on a compact dual
+  -- host where the integer stepper surrendered: the receipt paints at its
+  -- measured geometry and the operation stays escapable.
+  Assert.isNil(view.layout.unavailable, "the fractional root fits the reference on a compact dual host")
+  Assert.notNil(view.layout.receiptRect, "the receipt paints at its measured geometry")
+  Assert.notNil(view.layout.graph.targets.cancel, "the compact layout stays escapable")
+  Assert.notNil(view.layout.graph.targets.back, "the compact layout keeps its back target")
   local pixels = drawToPixels(scope, width, height, 1, function()
     selection:draw()
   end)
-  Assert.isNil(selection:paintedReceipt(), "no false receipt token without a painted receipt")
+  Assert.equal(selection:paintedReceipt(), "compact-dual-no-receipt", "a painted receipt is acknowledged")
   local contentPane = nil
   for _, pane in ipairs(view.presentation.panes) do
     if pane.id ~= view.presentation.content.statusPaneId then
@@ -766,15 +769,9 @@ function T.background_major_intersections_carry_a_3x3_major_square(scope)
       string.format("the %dx%d crossing carries a major square", point[1], point[2])
     )
     local corner = samplePixel(pixels, point[1] - 1, point[2] - 1)
-    Assert.isTrue(
-      sameColor(corner, major),
-      string.format("the %dx%d square reaches its corners", point[1], point[2])
-    )
+    Assert.isTrue(sameColor(corner, major), string.format("the %dx%d square reaches its corners", point[1], point[2]))
     local outside = samplePixel(pixels, point[1] - 3, point[2] - 3)
-    Assert.isTrue(
-      sameColor(outside, plain),
-      string.format("the %dx%d square stays 3x3", point[1], point[2])
-    )
+    Assert.isTrue(sameColor(outside, plain), string.format("the %dx%d square stays 3x3", point[1], point[2]))
   end
 end
 
@@ -1033,7 +1030,16 @@ function T.neutral_error_diagnostic_is_confined_to_the_measured_region(scope)
       end,
     })
     local surface = LauncherLayout.surface(safeRect, 1)
-    Assert.equal(surface.placement.pixelScale, 1, "the diagnostic evidence stays at logical density")
+    -- The fractional root magnifies the readable reference instead of
+    -- stepping down: diagnostics stay comparable in host units through the
+    -- published magnification (identity on the 256x192 reference host).
+    local hostScale = surface.placement.scale
+    Assert.near(
+      surface.placement.pixelScale,
+      hostScale,
+      1e-9,
+      "at unit density the physical magnification is the host magnification"
+    )
     local layout = LauncherLayout.loading(surface.logicalViewport.width, surface.logicalViewport.height, {
       selectionInterrupt = true,
       gameLabel = "Pokémon SoulSilver",
@@ -1069,11 +1075,23 @@ function T.neutral_error_diagnostic_is_confined_to_the_measured_region(scope)
       end
     end
     Assert.isTrue(maxX >= minX and maxY >= minY, "distinct diagnostics paint distinct pixels")
+    -- Differing pixel centers map back into the measured logical region:
+    -- at fractional magnification a glyph starting exactly on the region
+    -- edge still covers its straddling pixel. Pixel-exact at unit density.
+    local function insideLogical(pixelX, pixelY)
+      return (pixelX + 0.5) / hostScale >= region.x
+        and (pixelY + 0.5) / hostScale >= region.y
+        and (pixelX + 0.5) / hostScale < region.x + region.width
+        and (pixelY + 0.5) / hostScale < region.y + region.height
+    end
     Assert.isTrue(
-      minX >= region.x and minY >= region.y and maxX < region.x + region.width and maxY < region.y + region.height,
+      insideLogical(minX, minY)
+        and insideLogical(maxX, minY)
+        and insideLogical(minX, maxY)
+        and insideLogical(maxX, maxY),
       "all diagnostic pixels stay inside the measured region"
     )
-    Assert.isTrue(maxY < layout.promptRect.y, "the reserved prompt is untouched by a diagnostic")
+    Assert.isTrue((maxY + 0.5) / hostScale < layout.promptRect.y, "the reserved prompt is untouched by a diagnostic")
   end
 end
 

@@ -1229,16 +1229,12 @@ end
 function T.principal_copy_tracks_the_menu_scale_and_restores_transforms()
   local drawn = drawnMenu({ catalogEntry("save-00000001", "PLAYER", 60) }, 640, 480)
   local placement = assert(drawn.view.presentation.panes[1].placement, "the menu plan carries its placement")
-  local menuScale = assert(placement.pixelScale, "the menu placement carries its integer scale")
+  local menuScale = assert(placement.scale, "the menu placement carries its host scale")
   local foundMenuScale = false
   for _, transform in ipairs(drawn.graphics.transforms) do
     if transform[1] == "scale" then
-      Assert.isTrue(
-        transform[2] == math.floor(transform[2]) and transform[3] == math.floor(transform[3]),
-        "menu text scaling must never be fractional"
-      )
-      Assert.equal(transform[2], menuScale, "menu text must track the menu scale")
-      Assert.equal(transform[3], menuScale, "menu text must track the menu scale")
+      Assert.near(transform[2], menuScale, 1e-9, "menu text must track the menu host scale")
+      Assert.near(transform[3], menuScale, 1e-9, "menu text must track the menu host scale")
       foundMenuScale = true
     end
   end
@@ -2090,18 +2086,17 @@ end
 
 function T.continue_text_scales_exactly_with_the_menu_scale()
   local cases = {
-    { width = 320, height = 240, scale = 1 },
-    { width = 640, height = 480, scale = 2 },
+    { width = 320, height = 240, scale = 1.25 },
+    { width = 640, height = 480, scale = 2.5 },
     { width = 1280, height = 720, scale = 3 },
   }
   for _, case in ipairs(cases) do
     local drawn = scaledDrawnMenu({ catalogEntry("save-00000001", "PLAYER", 60) }, case.width, case.height)
     local placement = assert(drawn.view.presentation.panes[1].placement, "the menu plan carries its placement")
-    Assert.equal(placement.pixelScale, case.scale, "viewport must select menu scale " .. case.scale)
+    Assert.near(placement.scale, case.scale, 1e-9, "viewport must select menu scale " .. case.scale)
     Assert.isTrue(#drawn.calls > 0, "the menu must draw copy at scale " .. case.scale)
     for _, call in ipairs(drawn.calls) do
-      Assert.equal(call.scale, math.floor(call.scale), "menu text scaling must never be fractional")
-      Assert.equal(call.scale, case.scale, "menu text must track the menu scale: " .. call.text)
+      Assert.near(call.scale, case.scale, 1e-9, "menu text must track the menu scale: " .. call.text)
     end
   end
 end
@@ -2250,14 +2245,14 @@ end
 
 function T.profile_rows_stay_inside_the_continue_body_at_supported_scales()
   local cases = {
-    { width = 320, height = 240, scale = 1 },
+    { width = 320, height = 240, scale = 1.25 },
     { width = 1280, height = 720, scale = 3 },
   }
   local wanted = { "PLAYER", "Goldie", "TIME", "1:23", "BADGES", "0" }
   for _, case in ipairs(cases) do
     local drawn = scaledDrawnMenu({ catalogEntry("save-00000001", "Goldie", 4980) }, case.width, case.height)
     local placement = assert(drawn.view.presentation.panes[1].placement, "the menu plan carries its placement")
-    Assert.equal(placement.pixelScale, case.scale, "viewport must select menu scale " .. case.scale)
+    Assert.near(placement.scale, case.scale, 1e-9, "viewport must select menu scale " .. case.scale)
     local body = assert(drawn.view.layout.saves.cards["save-00000001"].body)
     local overflow = assert(drawn.view.layout.saves.cards["save-00000001"].overflow)
     local previousY = nil

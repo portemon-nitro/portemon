@@ -1,11 +1,11 @@
 -- Resolves one measured editor pane and its canonical logical input mapping.
 
 local Layout = require("app.src.saveeditor.SaveEditorLayout")
+local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 local PixelScale = require("libs.ui.src.PixelScale")
 
 local Interface = {}
 local WIDTH, HEIGHT = 256, 192
-local MAX_DENSITY = 3
 
 local function chooseSurface(context)
   local primary = context.primary
@@ -97,29 +97,27 @@ function Interface.resolve(context, view)
   end
   local bounds = surface.usableBounds
   local pixelRatio = context.measurement.pixelRatio or 1
-  local physicalWidth, physicalHeight = bounds.width * pixelRatio, bounds.height * pixelRatio
+  assert(type(pixelRatio) == "number" and pixelRatio > 0, "editor resolution needs a positive pixel ratio")
+  -- The wide/compact authored class follows host dimensions, never
+  -- framebuffer density: equal host sizes keep one layout class.
   local metrics = assert(view.textMetrics, "save editor layout requires borrowed font metrics")
   local authoredWidth, authoredHeight = WIDTH, HEIGHT
-  if context.configuration == "wide" or (physicalWidth >= 800 and physicalHeight >= 600) then
+  if context.configuration == "wide" or (bounds.width >= 800 and bounds.height >= 600) then
     authoredWidth, authoredHeight = 400, 300
   end
-  if context.secondary == nil and (physicalWidth < authoredWidth or physicalHeight < authoredHeight) then
+  if context.secondary == nil and (bounds.width < authoredWidth or bounds.height < authoredHeight) then
     authoredWidth = Layout.minimumListCanvasWidth(view, metrics, authoredHeight) or authoredWidth
   end
-  local logicalWidth, logicalHeight, placement
-  if physicalWidth < authoredWidth or physicalHeight < authoredHeight then
-    local covered = PixelScale.cover(bounds, 1, pixelRatio)
-    logicalWidth, logicalHeight = covered.logicalViewport.width, covered.logicalViewport.height
-    placement = covered.placement
-  else
-    local density = math.max(
-      1,
-      math.min(MAX_DENSITY, math.floor(math.min(physicalWidth / authoredWidth, physicalHeight / authoredHeight)))
-    )
-    local covered = PixelScale.cover(bounds, density, pixelRatio)
-    logicalWidth, logicalHeight = covered.logicalViewport.width, covered.logicalViewport.height
-    placement = covered.placement
-  end
+  -- Responsive host root: the magnification fits the authored reference
+  -- inside the usable host region, so density changes detail, never the
+  -- apparent size. Below-reference hosts fit fractionally rather than
+  -- clipping required controls.
+  local hostScale = math.min(3, bounds.width / authoredWidth, bounds.height / authoredHeight)
+  assert(hostScale > 0, "editor resolution needs positive usable dimensions")
+  local logicalWidth, logicalHeight = bounds.width / hostScale, bounds.height / hostScale
+  local placement = LayoutGeometry.centeredFit(bounds, logicalWidth, logicalHeight, {
+    pixelRatio = pixelRatio,
+  })
   local layout = Layout.compute(view, logicalWidth, logicalHeight, metrics)
   local pane = { id = "editor", placement = placement, interactive = true }
   local panes = { pane }

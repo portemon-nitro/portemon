@@ -887,8 +887,8 @@ function T.main_menu_viewport_grows_with_density(scope)
   local large = menu.nativeLike(contextFor(singleDisplay(1280, 720), "nativeLike", menu), view)
   local smallPlacement = assert(small.panes[1], "the small menu carries its pane").placement
   local largePlacement = assert(large.panes[1], "the large menu carries its pane").placement
-  Assert.equal(smallPlacement.pixelScale, 2, "640x480 must use the doubled density")
-  Assert.equal(largePlacement.pixelScale, 3, "1280x720 must respect the triple cap")
+  Assert.near(smallPlacement.scale, 2.5, 1e-9, "640x480 fits the readable reference at 2.5 host units")
+  Assert.near(largePlacement.scale, 3, 1e-9, "1280x720 respects the triple host cap")
   Assert.isTrue(
     largePlacement.logicalWidth >= smallPlacement.logicalWidth,
     "a larger host must not shrink the logical viewport"
@@ -935,17 +935,28 @@ function T.launcher_and_editor_keep_native_pixels_on_a_small_host(scope)
       y = newGame.y + newGame.height / 2,
     }, menuView, menuPlan)
     Assert.equal(menuHit.actionId, "new-game", label .. " New Game remains pointer reachable")
-    Assert.equal(menuPane.placement.pixelScale, 1, label .. " startup menu keeps native pixels")
-    Assert.equal(menuPane.placement.scale, 1 / host.pixelRatio, label .. " host scale reflects the pixel ratio once")
-    Assert.equal(
-      menuPlan.content.width,
-      host.width * host.pixelRatio,
-      label .. " menu reflows to physical visible width"
+    -- Density-independent root: equal host dimensions resolve equal host
+    -- geometry at any framebuffer density, fitting the authored reference
+    -- fractionally when the host is below it.
+    local hostScale = math.min(3, host.width / 256, host.height / 192)
+    Assert.near(menuPane.placement.scale, hostScale, 1e-9, label .. " menu magnification ignores density")
+    Assert.near(
+      menuPane.placement.pixelScale,
+      hostScale * host.pixelRatio,
+      1e-9,
+      label .. " physical magnification tracks the host fit once"
     )
-    Assert.equal(
+    Assert.near(
+      menuPlan.content.width,
+      host.width / hostScale,
+      1e-9,
+      label .. " menu viewport spans the usable host width"
+    )
+    Assert.near(
       menuPlan.content.height,
-      host.height * host.pixelRatio,
-      label .. " menu reflows to physical visible height"
+      host.height / hostScale,
+      1e-9,
+      label .. " menu viewport spans the usable host height"
     )
     Assert.isNil(
       menuPlan.mapInput({ type = "pointer_down", x = menuPlan.content.width + 1, y = newGame.y }, menuView, menuPlan),
@@ -962,17 +973,25 @@ function T.launcher_and_editor_keep_native_pixels_on_a_small_host(scope)
       y = sectionRect.y + sectionRect.height / 2,
     }, editorView, editorPlan)
     Assert.equal(sectionHit.targetId, "section:Player", label .. " Player remains pointer reachable")
-    Assert.equal(editorPane.placement.pixelScale, 1, label .. " save editor keeps native pixels")
-    Assert.equal(editorPane.placement.scale, 1 / host.pixelRatio, label .. " editor host scale reflects DPI once")
-    Assert.equal(
-      editorPlan.content.width,
-      host.width * host.pixelRatio,
-      label .. " editor reflows to physical visible width"
+    local editorHostScale = math.min(3, host.width / 256, host.height / 192)
+    Assert.near(editorPane.placement.scale, editorHostScale, 1e-9, label .. " editor magnification ignores density")
+    Assert.near(
+      editorPane.placement.pixelScale,
+      editorHostScale * host.pixelRatio,
+      1e-9,
+      label .. " editor physical magnification tracks the host fit once"
     )
-    Assert.equal(
+    Assert.near(
+      editorPlan.content.width,
+      host.width / editorHostScale,
+      1e-9,
+      label .. " editor viewport spans the usable host width"
+    )
+    Assert.near(
       editorPlan.content.height,
-      host.height * host.pixelRatio,
-      label .. " editor reflows to physical visible height"
+      host.height / editorHostScale,
+      1e-9,
+      label .. " editor viewport spans the usable host height"
     )
     Assert.isNil(
       editorPlan.mapInput(

@@ -462,11 +462,11 @@ function T.responsive_layout_uses_safe_regions_and_routes_dual_copy_to_auxiliary
   local small = make(192, 144)
   Assert.isTrue(small:adoptGeneratedAssets(cache(nil)))
   small:draw()
-  Assert.equal(
-    small.graphics.draws[#small.graphics.draws].sx,
-    1,
-    "small displays clip source pixels instead of distorting them"
-  )
+  local smallStage = assert(small.primaryBounds, "the small stage exposes its pane")
+  local smallExpected = math.min(smallStage.width / 256, smallStage.height / 192)
+  local smallDraw = small.graphics.draws[#small.graphics.draws]
+  Assert.near(smallDraw.sx, smallExpected, 1e-9, "a width-limited stage fits fractionally instead of stepping down")
+  Assert.near(smallDraw.sy, smallExpected, 1e-9, "stage magnification stays uniform")
   small:dispose()
 
   local dual = make(256, 392, {

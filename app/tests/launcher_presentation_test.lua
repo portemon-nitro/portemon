@@ -1112,9 +1112,13 @@ function T.boot_paints_before_discovery_and_overlaps_real_opening_preparation()
           "the logo keeps its measured wordmark width"
         )
         local safe = host.safeRect()
+        -- Draw records carry host-mapped origins with logical extents:
+        -- the responsive root may magnify, so the half extents scale with
+        -- the published placement while the painted origin already does.
+        local placementScale = assert(App._bootIntro).surface.placement.scale
         Assert.isTrue(
-          math.abs(logo.x + logo.width * logo.scaleX / 2 - (safe.x + safe.width / 2)) <= 1
-            and math.abs(logo.y + logo.height * logo.scaleY / 2 - (safe.y + safe.height / 2)) <= 1,
+          math.abs(logo.x + logo.width * logo.scaleX / 2 * placementScale - (safe.x + safe.width / 2)) <= 1
+            and math.abs(logo.y + logo.height * logo.scaleY / 2 * placementScale - (safe.y + safe.height / 2)) <= 1,
           "the logo is centered in the usable logical bounds"
         )
         Assert.isTrue(first:find("Press any button or tap for game select", 1, true) ~= nil)
@@ -2002,13 +2006,17 @@ function T.neutral_error_diagnostic_stays_in_its_region_and_stops_loading_motion
       for _, position in ipairs(host.printPositions) do
         if position.text:find("Cache read failed", 1, true) then
           diagnosticLines = diagnosticLines + 1
+          -- Print positions are host-mapped while the resolved region is
+          -- logical: compare both bounds in host units through the
+          -- recorded root magnification (identity on 1x hosts).
+          local scale = position.scaleX
           Assert.isTrue(
-            position.x >= region.x and position.y >= region.y,
+            position.x >= region.x * scale and position.y >= region.y * scale,
             "diagnostic copy starts inside its measured region"
           )
           Assert.isTrue(
-            position.x + renderer.fonts.body:getWidth(position.text) * position.scaleX <= region.x + region.width
-              and position.y + renderer.fonts.body:getHeight() <= region.y + region.height,
+            position.x + renderer.fonts.body:getWidth(position.text) * scale <= (region.x + region.width) * scale
+              and position.y + renderer.fonts.body:getHeight() * scale <= (region.y + region.height) * scale,
             "diagnostic copy ends inside its measured region"
           )
         end

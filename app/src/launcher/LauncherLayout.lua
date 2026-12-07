@@ -1,6 +1,6 @@
 -- Pure responsive geometry for the app-owned game launcher.
 
-local PixelScale = require("libs.ui.src.PixelScale")
+local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 
 local LauncherLayout = {}
 
@@ -9,7 +9,19 @@ local SLOT_HEIGHT = 46
 local SLOT_GAP = 8
 local ICON_COMPARTMENT = 46
 local FOCUS_CLEARANCE = 3
-local ACTION_HEIGHT = 32
+local ACTION_HEIGHT = 36
+local CONSTRAINED_ACTION_HEIGHT = 32
+-- The full reference height keeps the larger finger-sized action; a
+-- viewport below the reference keeps the compact height so the footer and
+-- the measured status minimums still fit without overlap.
+---@param height number logical viewport height
+---@return integer
+local function actionHeight(height)
+  if height >= 192 then
+    return ACTION_HEIGHT
+  end
+  return CONSTRAINED_ACTION_HEIGHT
+end
 local BACK_WIDTH = 56
 local PROMPT = "Press any button or tap for game select"
 local IMPORT_HINT = "Select to import ROM"
@@ -117,22 +129,26 @@ local function graph(targets, order, cyclic)
   return { graph = nodes, targets = targets, fallbacks = fallbacks }
 end
 
--- One integer physical density for every launcher surface. A high-DPI host
--- steps down until the reference layout has room instead of shrinking it into
--- an unusable fractionally magnified surface.
+-- Density-independent launcher root: the host magnification fits the
+-- readable reference inside the assigned usable host region, so equal host
+-- dimensions resolve equal host geometry at any framebuffer density. The
+-- logical viewport spans the whole usable region; content reflows across
+-- it instead of clipping to a fixed frame.
 function LauncherLayout.surface(bounds, ratio)
   assert(type(bounds) == "table", "launcher surface needs native bounds")
   assert(type(ratio) == "number" and ratio > 0 and ratio < math.huge, "launcher surface needs a positive pixel ratio")
-  local scale = math.max(1, math.min(3, math.floor(math.min(bounds.width * ratio / 320, bounds.height * ratio / 240))))
-  local surface
-  repeat
-    surface = PixelScale.cover(bounds, scale, ratio)
-    if surface.logicalViewport.width >= 256 and surface.logicalViewport.height >= 192 then
-      break
-    end
-    scale = scale - 1
-  until scale < 1
-  return surface
+  local hostScale = math.min(3, bounds.width / 256, bounds.height / 192)
+  assert(hostScale > 0, "launcher surface needs positive usable dimensions")
+  local logicalWidth, logicalHeight = bounds.width / hostScale, bounds.height / hostScale
+  local placement = LayoutGeometry.centeredFit(bounds, logicalWidth, logicalHeight, {
+    pixelRatio = ratio,
+  })
+  return {
+    placement = placement,
+    allocationWidth = math.ceil(logicalWidth),
+    allocationHeight = math.ceil(logicalHeight),
+    logicalViewport = { x = 0, y = 0, width = logicalWidth, height = logicalHeight },
+  }
 end
 
 local function emptyPlan(width, height)
@@ -223,10 +239,11 @@ function LauncherLayout.loading(width, height, options)
   -- Footer first: the cancel action owns the bottom band, and the status
   -- block ends above it so the resolved progress geometry never paints
   -- under the button at the minimum supported height.
-  local footerY = height - MARGIN - ACTION_HEIGHT
+  local buttonHeight = actionHeight(height)
+  local footerY = height - MARGIN - buttonHeight
   local statusTop = MARGIN + 62
   local statusBottom = options.canCancel == true and (footerY - 8) or (height - MARGIN - 8)
-  local cancel = options.canCancel == true and rect(width - MARGIN - 96, footerY, 96, ACTION_HEIGHT) or nil
+  local cancel = options.canCancel == true and rect(width - MARGIN - 96, footerY, 96, buttonHeight) or nil
   local targets = cancel ~= nil and { cancel = { kind = "cancel", rect = cancel } } or {}
   local receipt, status, track, indicator
   if options.receipt ~= nil then
@@ -258,7 +275,7 @@ function LauncherLayout.loading(width, height, options)
   return plan
 end
 
-local function actionRow(y, width, targets, order)
+local function actionRow(y, width, targets, order, buttonHeight)
   local gap = 8
   local backIndex
   for index, targetId in ipairs(order) do
@@ -276,16 +293,16 @@ local function actionRow(y, width, targets, order)
     end
     if #primaries == 0 then
       local x = width - MARGIN - BACK_WIDTH
-      targets.back = { kind = "back", rect = rect(x, y, BACK_WIDTH, ACTION_HEIGHT) }
+      targets.back = { kind = "back", rect = rect(x, y, BACK_WIDTH, buttonHeight) }
       return
     end
     local primaryWidth = math.floor((width - MARGIN * 2 - BACK_WIDTH - gap * #primaries) / #primaries)
     local x = MARGIN
     for _, targetId in ipairs(primaries) do
-      targets[targetId] = { kind = targetId, rect = rect(x, y, primaryWidth, ACTION_HEIGHT) }
+      targets[targetId] = { kind = targetId, rect = rect(x, y, primaryWidth, buttonHeight) }
       x = x + primaryWidth + gap
     end
-    targets.back = { kind = "back", rect = rect(width - MARGIN - BACK_WIDTH, y, BACK_WIDTH, ACTION_HEIGHT) }
+    targets.back = { kind = "back", rect = rect(width - MARGIN - BACK_WIDTH, y, BACK_WIDTH, buttonHeight) }
     return
   end
   -- No-back rows share the inset content width, not the full viewport, so a
@@ -293,7 +310,7 @@ local function actionRow(y, width, targets, order)
   local actionWidth = math.floor((width - MARGIN * 2 - gap * (#order - 1)) / #order)
   local x = MARGIN + math.floor((width - MARGIN * 2 - (actionWidth * #order + gap * (#order - 1))) / 2)
   for _, targetId in ipairs(order) do
-    targets[targetId] = { kind = targetId, rect = rect(x, y, actionWidth, ACTION_HEIGHT) }
+    targets[targetId] = { kind = targetId, rect = rect(x, y, actionWidth, buttonHeight) }
     x = x + actionWidth + gap
   end
 end
@@ -315,21 +332,22 @@ function LauncherLayout.compute(view, width, height)
   if import ~= nil then
     plan.mode = import.mode
     local inner = plan.content
+    local buttonHeight = actionHeight(height)
     local targets, order = {}, {}
     if import.mode == "choose" or import.mode == "picker" then
       if import.mode == "choose" and import.pickerAvailable == true then
         order[#order + 1] = "choose-rom"
       end
       order[#order + 1] = "back"
-      actionRow(inner.y + inner.height - ACTION_HEIGHT, width, targets, order)
+      actionRow(inner.y + inner.height - buttonHeight, width, targets, order, buttonHeight)
       plan.messageRect = rect(inner.x + 4, inner.y + 22, inner.width - 8, math.max(20, inner.height - 76))
     elseif import.mode == "receipt" then
       if import.canCancel == true then
         order[#order + 1] = "cancel"
       end
       order[#order + 1] = "back"
-      local footerY = inner.y + inner.height - ACTION_HEIGHT
-      actionRow(footerY, width, targets, order)
+      local footerY = inner.y + inner.height - buttonHeight
+      actionRow(footerY, width, targets, order, buttonHeight)
       local receipt, status, track, indicator =
         operationBody(inner, view.fonts, inner.y + 38, 28, inner.y + 72, footerY - 8)
       plan.receiptRect, plan.statusRect, plan.progressTrackRect, plan.indicatorRect = receipt, status, track, indicator
@@ -347,9 +365,9 @@ function LauncherLayout.compute(view, width, height)
     elseif import.mode == "importing" then
       if import.canCancel == true then
         order[#order + 1] = "cancel"
-        actionRow(inner.y + inner.height - ACTION_HEIGHT, width, targets, order)
+        actionRow(inner.y + inner.height - buttonHeight, width, targets, order, buttonHeight)
       end
-      local footerY = inner.y + inner.height - ACTION_HEIGHT
+      local footerY = inner.y + inner.height - buttonHeight
       local hasFooter = import.canCancel == true
       local statusBottom = hasFooter and (footerY - 8) or (inner.y + inner.height - 8)
       local receipt, status, track, indicator =
@@ -368,7 +386,7 @@ function LauncherLayout.compute(view, width, height)
       end
     elseif import.mode == "error" then
       order = { "retry", "back" }
-      actionRow(inner.y + inner.height - ACTION_HEIGHT, width, targets, order)
+      actionRow(inner.y + inner.height - buttonHeight, width, targets, order, buttonHeight)
       plan.errorRect = rect(inner.x + 4, inner.y + 28, inner.width - 8, math.max(20, inner.height - 72))
     else
       error("unknown launcher import mode: " .. tostring(import.mode))

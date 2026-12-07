@@ -574,14 +574,10 @@ function LauncherRenderer:drawBoot(view, surface)
     local scale = bootLogoScale(width, height, self.bootLogoWidth, self.bootLogoHeight)
     local drawnWidth, drawnHeight = self.bootLogoWidth * scale, self.bootLogoHeight * scale
     graphics.setColor(1, 1, 1, alpha)
-    graphics.draw(
-      self.bootLogo,
-      math.floor((width - drawnWidth) / 2),
-      math.floor((height - drawnHeight) / 2),
-      0,
-      scale,
-      scale
-    )
+    -- Fractional origins stay legal on the density-independent root: the
+    -- wordmark centers exactly instead of quantizing to a logical pixel
+    -- the magnification would then amplify past the host tolerance.
+    graphics.draw(self.bootLogo, (width - drawnWidth) / 2, (height - drawnHeight) / 2, 0, scale, scale)
     local layout = LauncherLayout.loading(width, height, { selectionInterrupt = true, fonts = self.fonts })
     self:drawSelectionPrompt(layout, view.elapsed)
   end)

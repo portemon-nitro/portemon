@@ -87,21 +87,37 @@ local function mapListView()
   return result
 end
 
-function T.tests.wide_editor_uses_one_integer_framebuffer_scale_with_the_measured_pixel_ratio()
+function T.tests.wide_editor_uses_a_responsive_host_fit_with_the_measured_pixel_ratio()
   local plan = Interface.resolve(context({ x = 0, y = 0, width = 1280, height = 720 }, 2, "wide"), view())
   local placement = plan.panes[1].placement
 
-  Assert.equal(placement.pixelScale, 3, "physical density selects one preferred integer framebuffer scale")
+  -- The wide authored class (400x300) fits the usable host region at
+  -- min(3, 1280/400, 720/300) = 2.4 host units per logical pixel;
+  -- framebuffer density changes detail, never the apparent size.
+  Assert.equal(placement.pixelMode, "fit")
   Assert.equal(placement.pixelRatio, 2, "the placement retains the measured host pixel ratio")
-  Assert.equal(placement.scale, 1.5, "host scale is framebuffer scale divided by pixel ratio")
-  Assert.equal(plan.content.width, 1280 / 1.5, "the logical canvas covers the full host width")
-  Assert.equal(plan.content.height, 720 / 1.5, "the logical canvas covers the full host height")
+  Assert.near(placement.scale, 2.4, 1e-9, "host magnification fits the authored reference in host units")
+  Assert.near(
+    placement.pixelScale,
+    4.8,
+    1e-9,
+    "physical magnification is host magnification times the framebuffer ratio"
+  )
+  Assert.near(plan.content.width, 1280 / 2.4, 1e-9, "the logical canvas covers the full host width")
+  Assert.near(plan.content.height, 720 / 2.4, 1e-9, "the logical canvas covers the full host height")
 end
 
-function T.tests.tiny_editor_bounds_use_a_native_pixel_viewport()
+function T.tests.tiny_editor_bounds_fit_the_authored_reference_fractionally()
   local plan = Interface.resolve(context({ x = 0, y = 0, width = 200, height = 150 }, 1, "nativeLike"), view())
   local placement = plan.panes[1].placement
 
+  -- A below-reference host fits the 256x192 authored reference
+  -- fractionally instead of clipping required controls.
+  Assert.equal(placement.pixelMode, "fit")
+  Assert.near(placement.scale, 200 / 256, 1e-9, "a constrained host fits the reference without cropping")
+  Assert.near(placement.pixelScale, 200 / 256, 1e-9, "physical magnification tracks the fractional host fit")
+  Assert.near(plan.content.width, 256, 1e-9, "the editor keeps its authored logical width")
+  Assert.near(plan.content.height, 192, 1e-9, "the editor keeps its authored logical height")
   local viewSnapshot = view()
   local section = assert(plan.content.layout.targets["section:Player"], "the visible section remains a hit target")
   local sectionRect = assert(section.rect, "the published section target carries its visible rectangle")
@@ -111,10 +127,6 @@ function T.tests.tiny_editor_bounds_use_a_native_pixel_viewport()
     y = sectionRect.y + sectionRect.height / 2,
   }, viewSnapshot, plan)
   Assert.equal(mapped.targetId, "section:Player", "the visible section remains pointer reachable")
-  Assert.equal(placement.pixelScale, 1, "the editor keeps native authored pixels")
-  Assert.equal(placement.scale, 1, "unit density maps each logical pixel to one host pixel")
-  Assert.equal(plan.content.width, 200, "the editor reflows to the visible host width")
-  Assert.equal(plan.content.height, 150, "the editor reflows to the visible host height")
 end
 
 function T.tests.undersized_dual_display_omits_the_context_preview()

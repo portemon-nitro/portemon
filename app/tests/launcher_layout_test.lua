@@ -129,10 +129,39 @@ function T.reference_phone_and_desktop_sizes_keep_two_cartridges_and_status_reac
     local measured = measurement(case.width, case.height, case.ratio, case.safeRect)
     local safeRect = measured.topology.surfaces[1].safeRect
     local surface = LauncherLayout.surface(safeRect, case.ratio)
+    -- Density-independent root: equal host dimensions resolve equal host
+    -- geometry at any framebuffer density, with an explicit fractional fit.
+    local expectedScale = math.min(3, safeRect.width / 256, safeRect.height / 192)
+    Assert.equal(surface.placement.pixelMode, "fit")
     Assert.equal(surface.placement.pixelRatio, case.ratio)
-    Assert.equal(surface.placement.pixelScale % 1, 0, "physical magnification is integral")
-    Assert.isTrue(surface.placement.pixelScale >= 1 and surface.placement.pixelScale <= 3)
-    assertInside(surface.placement.frame, safeRect, "physical presentation frame")
+    Assert.near(surface.placement.scale, expectedScale, 1e-9, "host magnification ignores framebuffer density")
+    Assert.near(
+      surface.placement.pixelScale,
+      expectedScale * case.ratio,
+      1e-9,
+      "physical magnification is host magnification times the framebuffer ratio"
+    )
+    Assert.near(
+      surface.logicalViewport.width,
+      safeRect.width / expectedScale,
+      1e-9,
+      "the logical viewport spans the usable host width"
+    )
+    Assert.near(
+      surface.logicalViewport.height,
+      safeRect.height / expectedScale,
+      1e-9,
+      "the logical viewport spans the usable host height"
+    )
+    Assert.near(surface.placement.frame.x, safeRect.x, 1e-9, "the presentation frame starts at the usable origin")
+    Assert.near(surface.placement.frame.y, safeRect.y, 1e-9, "the presentation frame starts at the usable origin")
+    Assert.near(surface.placement.frame.width, safeRect.width, 1e-9, "the presentation frame covers the usable width")
+    Assert.near(
+      surface.placement.frame.height,
+      safeRect.height,
+      1e-9,
+      "the presentation frame covers the usable height"
+    )
     local view = rootView()
     local layout = LauncherLayout.compute(view, surface.placement.logicalWidth, surface.placement.logicalHeight)
     assertRootPlan(layout, layout.viewport)

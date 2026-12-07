@@ -48,6 +48,11 @@ function love.conf(t)
     t.window.width = WindowConfig.REFERENCE_WIDTH
     t.window.height = WindowConfig.REFERENCE_HEIGHT
     t.window.resizable = true
+    -- Host units stay density-independent while the backbuffer uses the
+    -- full framebuffer density: product surfaces size from host space and
+    -- convert to physical pixels only at the raster boundary.
+    t.window.highdpi = true
+    t.window.usedpiscale = true
     t.window.vsync = 1
     t.window.depth = 24 -- 3D map rendering needs a depth buffer
     t.window.stencil = 8

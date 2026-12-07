@@ -270,16 +270,20 @@ function MainMenuRenderer:draw(view, plan)
       if view.popup then
         local popup = assert(layout.popup)
         local shapedPopup = popup --[[@as { box: table<string, number>, actions: { edit: table<string, number>|nil, delete: table<string, number>|nil } }]]
+        -- A confirmation modal owns the active layer: the popup behind it
+        -- keeps its geometry but never the selected rim, matching the
+        -- hit-test precedence that already routes every press to the modal.
+        local popupActive = view.confirmation == nil
         graphics.setColor(0, 0, 0, 0.45)
         graphics.rectangle("fill", 0, 0, viewport.width, viewport.height)
         drawSkinCard(shapedPopup.box, "normal", false)
         if shapedPopup.actions.edit then
-          local selected = view.popup.focusedAction == "edit"
+          local selected = popupActive and view.popup.focusedAction == "edit"
           drawSkinCard(shapedPopup.actions.edit, "inset", selected)
           drawSkinText("normal", displayUpper("Edit"), shapedPopup.actions.edit.x + 4, shapedPopup.actions.edit.y + 4)
         end
         if shapedPopup.actions.delete then
-          local selected = view.popup.focusedAction == "delete"
+          local selected = popupActive and view.popup.focusedAction == "delete"
           drawSkinCard(shapedPopup.actions.delete, "inset", selected)
           drawSkinText(
             "normal",
