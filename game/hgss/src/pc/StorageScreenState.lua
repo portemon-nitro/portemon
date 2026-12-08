@@ -77,6 +77,15 @@ StorageScreenState.__index = StorageScreenState
 
 local COMPILED_BOX_NAME_COUNT = 18
 
+-- Eggs show the shared egg icon, not the icon of the species they will
+-- hatch into (the party screen's PartyScreenModel.iconKeyFor rule).
+local function storageIconKey(catalog, mon)
+  if mon.isEgg == true then
+    return MonCache.iconSelector(mon.species, assert(mon.form, "stored mons carry their form"), true)
+  end
+  return catalog:iconSelection(mon)
+end
+
 local function copy(value)
   if type(value) ~= "table" then
     return value
@@ -611,7 +620,7 @@ function StorageScreenState:_buildView()
       boxSlots[index] = false
     else
       local shown = copy(mon)
-      shown.iconKey = self._mons:catalog():iconSelection(shown)
+      shown.iconKey = storageIconKey(self._mons:catalog(), shown)
       shown.itemIconKey = self._bag:catalog():item(shown.heldItem).icon
       boxSlots[index] = shown
     end
@@ -619,7 +628,7 @@ function StorageScreenState:_buildView()
   local party = {}
   for index, mon in ipairs(contents.party) do
     local shown = copy(mon)
-    shown.iconKey = self._mons:catalog():iconSelection(shown)
+    shown.iconKey = storageIconKey(self._mons:catalog(), shown)
     shown.itemIconKey = self._bag:catalog():item(shown.heldItem).icon
     party[index] = shown
   end
@@ -900,7 +909,7 @@ function StorageScreenState:_monVisual(address)
   if mon == nil then
     return nil
   end
-  mon.iconKey = self._mons:catalog():iconSelection(mon)
+  mon.iconKey = storageIconKey(self._mons:catalog(), mon)
   mon.itemIconKey = self._bag:catalog():item(mon.heldItem).icon
   return mon
 end

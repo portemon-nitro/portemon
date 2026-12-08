@@ -685,29 +685,37 @@ function T.eggs_blank_the_baked_hp_label_and_bar_with_the_panel_background()
   renderer:draw(status, PartyScreenLayout.resolve({ manifest = manifest, cancellable = true }), icons())
   -- Retail blanks the 9x1 HP tile row (label plus track) baked into the
   -- panel chrome for eggs (party_menu.c PartyMenu_DrawMonPanel with
-  -- hasHpBar=FALSE). The bar rect covers the track, so the blank extends
-  -- left over the label to the tile row origin.
+  -- hasHpBar=FALSE fills tile 0x4B over the row). The bar rect covers
+  -- the track, so the blank extends left over the label to the tile row
+  -- origin. The blank tile carries the panel's two-tone split (two dark
+  -- rows, two divider rows, four light rows), so the flattened renderer
+  -- repaints three bands instead of one solid fill.
   local bar = manifest.panels[1].hp.bar
-  local blank = { x = bar.x - 16, y = bar.y, w = 72, h = bar.height }
-  local found = nil
-  for _, rectangle in ipairs(graphics.rectangles) do
-    if
-      rectangle.mode == "fill"
-      and rectangle.x == blank.x
-      and rectangle.y == blank.y
-      and rectangle.w == blank.w
-      and rectangle.h == blank.h
-    then
-      found = rectangle
+  local bands = {
+    { y = bar.y, h = 2, background = PartyScreenTheme.PANEL_BACKGROUND_UPPER.selected },
+    { y = bar.y + 2, h = 2, background = PartyScreenTheme.PANEL_BACKGROUND_DIVIDER.selected },
+    { y = bar.y + 4, h = 4, background = PartyScreenTheme.PANEL_BACKGROUND.selected },
+  }
+  for _, band in ipairs(bands) do
+    local found = nil
+    for _, rectangle in ipairs(graphics.rectangles) do
+      if
+        rectangle.mode == "fill"
+        and rectangle.x == bar.x - 16
+        and rectangle.y == band.y
+        and rectangle.w == 72
+        and rectangle.h == band.h
+      then
+        found = rectangle
+      end
     end
+    Assert.isTrue(found ~= nil, "egg panels blank the baked HP label and bar area")
+    Assert.deepEqual(
+      assert(found, "egg blank draws above").color,
+      { band.background.r / 255, band.background.g / 255, band.background.b / 255, 1 },
+      "the blank band uses the selected panel background"
+    )
   end
-  Assert.isTrue(found ~= nil, "egg panels blank the baked HP label and bar area")
-  local background = PartyScreenTheme.PANEL_BACKGROUND.selected
-  Assert.deepEqual(
-    assert(found, "egg blank draws above").color,
-    { background.r / 255, background.g / 255, background.b / 255, 1 },
-    "the blank uses the selected panel background"
-  )
   -- No HP fill, numerals, slash, or level art draws for the egg slot.
   local hpImages = {}
   for _, zone in ipairs({ "green", "yellow", "red" }) do

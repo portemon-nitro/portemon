@@ -4292,6 +4292,118 @@ function T.autonomous_departure_without_identity_commits_cleanly()
   mgr:dispose()
 end
 
+-- Saving mid-step must never crash on an actor without a physical identity.
+-- A pattern actor holding in place over an uncovered hole has an active
+-- walk-in-place with no cell identity; the save drops that transient step
+-- and keeps the committed tile.
+function T.save_during_identity_less_walk_in_place_drops_the_transient_step()
+  local objects = {
+    object({
+      movementType = "walk_north_south_east_west",
+      x = 5,
+      z = 3,
+      xRange = 2,
+      yRange = 2,
+    }),
+  }
+  local map = runtimeMap(objects)
+  map.terrain = TerrainSurface.new({
+    plates = {
+      {
+        id = 0,
+        minX = 0,
+        minZ = 0,
+        maxX = 4,
+        maxZ = 32,
+        normal = { x = 0, y = 1, z = 0 },
+        distance = 0,
+        slopeClass = "flat",
+      },
+      {
+        id = 1,
+        minX = 6,
+        minZ = 0,
+        maxX = 64,
+        maxZ = 32,
+        normal = { x = 0, y = 1, z = 0 },
+        distance = 0,
+        slopeClass = "flat",
+      },
+    },
+  })
+  local mgr = manager(objects, { map = map })
+  local actorId = "map:61:object:0"
+  local actor = assert(mgr:getById(actorId))
+  Assert.isNil(actor:getSurfaceId(), "an uncovered spawn carries no surface")
+  mgr:step(1)
+  Assert.isFalse(
+    mgr:isPausable(actorId),
+    "a pattern actor holds an in-flight walk-in-place while identity-less"
+  )
+  local captured = mgr:captureObjects()
+  local validated, validationErr = FieldObjectSave.validate(captured)
+  Assert.notNil(validated, tostring(validationErr))
+  local record = assert(captured.actors[actorId])
+  Assert.isNil(record.action, "an identity-less in-flight step is transient and unsaved")
+  Assert.equal(record.fieldX, 5)
+  Assert.equal(record.fieldZ, 3)
+  Assert.isNil(record.cellKey)
+  mgr:dispose()
+end
+
+-- A wander step departing an uncovered hole carries no start identity but a
+-- real destination. Saving mid-flight must drop the transient step instead
+-- of faulting on the missing departure identity, and the committed tile
+-- restores cleanly.
+function T.save_during_identity_less_departure_drops_the_transient_step()
+  local objects = {
+    object({ movementType = "wander_around", x = 5, z = 3, xRange = 2, yRange = -1 }),
+  }
+  local map = runtimeMap(objects)
+  map.terrain = TerrainSurface.new({
+    plates = {
+      {
+        id = 0,
+        minX = 0,
+        minZ = 0,
+        maxX = 4,
+        maxZ = 32,
+        normal = { x = 0, y = 1, z = 0 },
+        distance = 0,
+        slopeClass = "flat",
+      },
+      {
+        id = 1,
+        minX = 6,
+        minZ = 0,
+        maxX = 64,
+        maxZ = 32,
+        normal = { x = 0, y = 1, z = 0 },
+        distance = 0,
+        slopeClass = "flat",
+      },
+    },
+  })
+  local mgr = manager(objects, { map = map })
+  local actorId = "map:61:object:0"
+  forceAutonomy(mgr, "east")
+  mgr.autonomy.capture = function()
+    return { kind = "wander", timer = 0 }
+  end
+  mgr.autonomy.captureRng = function()
+    return { state = 7, calls = 0 }
+  end
+  mgr:step(1)
+  Assert.isFalse(mgr:isPausable(actorId), "the east departure holds an in-flight autonomous action")
+  local captured = mgr:captureObjects()
+  local validated, validationErr = FieldObjectSave.validate(captured)
+  Assert.notNil(validated, tostring(validationErr))
+  local record = assert(captured.actors[actorId])
+  Assert.isNil(record.action, "a departure without start identity is transient and unsaved")
+  Assert.equal(record.fieldX, 5)
+  mgr:dispose()
+end
+
 -- Repositioning a source-identified actor onto its own cell must neither fault
 -- on its own occupancy nor drop its claim.
 function T.repositioning_a_source_identified_actor_onto_its_own_cell_is_stable()

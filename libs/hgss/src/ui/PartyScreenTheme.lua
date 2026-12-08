@@ -33,6 +33,31 @@ PartyScreenTheme.PANEL_BACKGROUND = {
   switchSelection = { r = 16, g = 165, b = 255 },
 }
 
+-- Upper two rows of the egg-blanked HP tile row, sampled from the same
+-- bar row as PANEL_BACKGROUND (interior left of the HP frame at y+0/1).
+-- Retail tile 0x4B carries the panel's two-tone split, so the blank keeps
+-- the dark interior here instead of the light lower background.
+---@type table<string, { r: integer, g: integer, b: integer }>
+PartyScreenTheme.PANEL_BACKGROUND_UPPER = {
+  normal = { r = 0, g = 107, b = 33 },
+  selected = { r = 16, g = 173, b = 66 },
+  fainted = { r = 132, g = 16, b = 0 },
+  selectedFainted = { r = 255, g = 66, b = 0 },
+  switchSelection = { r = 0, g = 123, b = 206 },
+}
+
+-- Middle two rows of the egg-blanked HP tile row: the divider between the
+-- dark upper interior and the light lower interior (y+2/3). Same sampling
+-- basis as PANEL_BACKGROUND_UPPER.
+---@type table<string, { r: integer, g: integer, b: integer }>
+PartyScreenTheme.PANEL_BACKGROUND_DIVIDER = {
+  normal = { r = 0, g = 132, b = 41 },
+  selected = { r = 33, g = 197, b = 74 },
+  fainted = { r = 173, g = 33, b = 8 },
+  selectedFainted = { r = 255, g = 99, b = 0 },
+  switchSelection = { r = 8, g = 148, b = 230 },
+}
+
 -- Level-up stats window rows in retail order
 -- (party_context_menu.c PartyMenu_LevelUpPrintStatsChange): the stat key
 -- of the before/after records and the generated manifest label naming it.

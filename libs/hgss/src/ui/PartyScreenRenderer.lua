@@ -739,21 +739,34 @@ end
 
 -- Overpaints the baked HP label and bar track for egg panels with the
 -- state panel background: retail blanks the 9x1 HP tile row for eggs
--- (party_menu.c PartyMenu_DrawMonPanel with hasHpBar=FALSE fills the
--- tiles at panel (x+6, y+3)), while the flattened chrome carries that
+-- (party_menu.c PartyMenu_DrawMonPanel with hasHpBar=FALSE fills tile
+-- 0x4B at panel (x+6, y+3)), while the flattened chrome carries that
 -- label and track baked in. The bar rect covers the track, so the blank
--- extends two tiles left over the label to the tile row origin. Runs
--- inside the home-panel clip so travelling slots blank with their
--- chrome.
+-- extends two tiles left over the label to the tile row origin. Tile 0x4B
+-- carries the panel's two-tone split, not a flat fill: two dark upper
+-- rows, two divider rows, then four light rows. The repaint follows that
+-- split so the blank seam matches the surrounding interior. Runs inside
+-- the home-panel clip so travelling slots blank with their chrome.
 ---@param panel table<string, unknown>
 ---@param chromeKey string
 ---@param dx number horizontal swap offset applied to the panel coordinate
 function PartyScreenRenderer:_blankEggHpArea(panel, chromeKey, dx)
-  local background = PartyScreenTheme.PANEL_BACKGROUND[chromeKey]
-  assert(background ~= nil, "egg panels blank with a known panel background")
+  local upper = PartyScreenTheme.PANEL_BACKGROUND_UPPER[chromeKey]
+  assert(upper ~= nil, "egg panels blank with a known panel background")
+  local divider = PartyScreenTheme.PANEL_BACKGROUND_DIVIDER[chromeKey]
+  assert(divider ~= nil, "egg panels blank with a known panel background")
+  local lower = PartyScreenTheme.PANEL_BACKGROUND[chromeKey]
+  assert(lower ~= nil, "egg panels blank with a known panel background")
   local bar = assert(panel.hp.bar, "party panels carry the HP bar subrect")
-  setColor(self._graphics, { background.r / 255, background.g / 255, background.b / 255, 1 })
-  self._graphics.rectangle("fill", bar.x + dx - 16, bar.y, 72, bar.height)
+  assert(bar.height == 8, "egg blank covers the 8-pixel HP tile row")
+  local graphics = self._graphics
+  local x = bar.x + dx - 16
+  setColor(graphics, { upper.r / 255, upper.g / 255, upper.b / 255, 1 })
+  graphics.rectangle("fill", x, bar.y, 72, 2)
+  setColor(graphics, { divider.r / 255, divider.g / 255, divider.b / 255, 1 })
+  graphics.rectangle("fill", x, bar.y + 2, 72, 2)
+  setColor(graphics, { lower.r / 255, lower.g / 255, lower.b / 255, 1 })
+  graphics.rectangle("fill", x, bar.y + 4, 72, 4)
 end
 
 -- Draws one panel chrome variant at its generated origin.

@@ -48,6 +48,11 @@ end
 function FieldActorPersistence:captureActor(actor, managerOrder, controller, action)
   local sourceEvent = assert(actor.sourceEvent, "field actor save requires a source event")
   local fieldPosition = actor:getFieldPosition()
+  if action == nil then
+    -- A dropped transient step cannot own a deferred movement change: the
+    -- save schema requires pending movement to ride an active action.
+    controller.pendingMovementType = nil
+  end
   local record = {
     actorId = actor.actorId,
     mapId = actor.mapId,

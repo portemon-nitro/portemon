@@ -5415,4 +5415,21 @@ function T.release_prompt_publishes_the_subject_side_for_dimming()
   state:dispose()
 end
 
+-- Eggs in boxes (and the party panel) must publish the shared egg icon,
+-- not the icon of the species they will hatch into.
+function T.box_and_party_egg_slots_publish_egg_icons()
+  local mons = monService()
+  local egg = mons:partyMon(0)
+  egg.isEgg = true
+  assert(mons:preparePartyChanges(mons:partyRevision(), { { slot = 0, mon = egg } })).publish()
+  storePartyMon(mons, 0, 0, 4)
+  local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+  local view = state:status().visualView
+  local expected = MonCache.iconSelector(egg.species, egg.form, true)
+  Assert.equal(view.party[1].iconKey, expected, "the party panel shows the egg icon")
+  Assert.equal(view.boxSlots[5].iconKey, expected, "the box shows the egg icon")
+  Assert.isTrue(view.party[1].iconKey ~= mons:catalog():iconSelection(egg), "the egg icon differs from the species icon")
+  state:dispose()
+end
+
 return { tests = T }

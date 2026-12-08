@@ -1497,11 +1497,19 @@ local function captureAutonomousAction(entry, actor)
     return nil
   end
   local state = actor:numericState()
-  assert(state.resident == 1, "active autonomous action actor must be resident")
-  assert(
-    actor.cellKey ~= nil and state.hasSourceSurfaceId == 1,
-    "active autonomous action actor needs a physical identity"
-  )
+  -- An in-flight step without a serializable identity is transient: a
+  -- pattern hold over an uncovered hole or a departure from one carries no
+  -- cell identity to persist. Dropping it keeps the committed tile, which
+  -- restore reprojects through the uncovered/resolve path.
+  if state.resident ~= 1 then
+    return nil
+  end
+  if actor.cellKey == nil or state.hasSourceSurfaceId ~= 1 then
+    return nil
+  end
+  if action.destination.cellKey == nil or action.destination.sourceSurfaceId == nil then
+    return nil
+  end
   local motion = assert(actor:scriptedMotionState())
   return {
     owner = assert(motion.owner),
