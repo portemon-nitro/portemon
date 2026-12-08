@@ -23,6 +23,16 @@ scripts/test.sh [--filter <substring>] [--rom-source <path-to-nds-or-zip-file>]
 
 All the extracted data and save files stay under `.cache/` in the checkout.
 
+## Updating
+
+The launcher can offer a newer release as an in-place update. On Android the
+system installer replaces the app package: the first update from a launcher
+that supports it asks you to allow installs from this app, and the system
+may still ask for confirmation on some devices. Your games, saves, settings,
+and imported ROM bindings stay in place; nothing is uninstalled and no data
+is migrated or cleared. If the update cannot proceed, the launcher stays on
+the current version and offers the release page instead.
+
 ## Acknowledgements
 
 Portémon Nitro was heavily inspired by the

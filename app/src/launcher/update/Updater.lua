@@ -3,6 +3,27 @@
 -- installer handoff after the app readiness gate. Nothing downloads
 -- before the player activates Update; unverified bytes never install.
 
+---@class Updater
+---@field _installed string packaged version, "dev" for source checkouts
+---@field _osName string host platform name
+---@field _http UpdaterTransport async GET-to-file owner
+---@field _installer UpdaterInstaller platform dispatch owner
+---@field _allowed boolean true only for packaged product runs
+---@field _checked boolean true once the automatic check has run
+---@field _candidate ReleaseCandidate? frozen checked candidate
+---@field _phase string update operation phase
+---@field _attemptId string? opaque attempt identity for the active operation
+---@field _requestId string? live transfer identity
+---@field _packagePath UpdaterPackagePath? verified staged package
+---@field _progress number? determinate 0..1 progress when known
+---@field _message string? human-readable detail for the operation view
+---@field _cancellable boolean true while the operation can still be retired
+---@field _canContinue boolean true while an explicit Continue applies
+---@field _installerAttempt string? handed-off attempt identity
+---@field _checkId string? automatic check identity
+---@field _pageIndex integer 1-based GitHub result page
+---@field _pages ReleaseRow[] consumed release rows
+---@field _disposed boolean true once the owner is retired
 local Updater = {}
 Updater.__index = Updater
 
@@ -139,28 +160,7 @@ end
 ---@field cancellable boolean true while the operation can still be retired
 ---@field canContinue boolean true while an explicit Continue applies
 ---@field blocksSelection boolean true while the operation stays modal in the selector
-
----@class Updater
----@field _installed string packaged version, "dev" for source checkouts
----@field _osName string host platform name
----@field _http UpdaterTransport async GET-to-file owner
----@field _installer UpdaterInstaller platform dispatch owner
----@field _allowed boolean true only for packaged product runs
----@field _checked boolean true once the automatic check has run
----@field _candidate ReleaseCandidate? frozen checked candidate
----@field _phase string update operation phase
----@field _attemptId string? opaque attempt identity for the active operation
----@field _requestId string? live transfer identity
----@field _packagePath UpdaterPackagePath? verified staged package
----@field _progress number? determinate 0..1 progress when known
----@field _message string? human-readable detail for the operation view
----@field _cancellable boolean true while the operation can still be retired
----@field _canContinue boolean true while an explicit Continue applies
----@field _installerAttempt string? handed-off attempt identity
----@field _checkId string? automatic check identity
----@field _pageIndex integer 1-based GitHub result page
----@field _pages ReleaseRow[] consumed release rows
----@field _disposed boolean true once the owner is retired
+---@field operation boolean? composed-view gate, true while the update owns the selector; set by the app-published update view, never by Updater:snapshot
 
 ---@class UpdaterOptions
 ---@field installed string packaged version, "dev" for source checkouts
@@ -217,6 +217,79 @@ function Updater:saveCandidate(candidate)
   if self._phase == "idle" or self._phase == "checking" then
     self._phase = "available"
   end
+end
+
+---@class UpdaterRecoveredSession
+---@field attemptId string interrupted attempt identity owning the session
+---@field version string selected full version carried by the session
+---@field sessionState string latest native session state, never a guess
+---@field expectedCode integer? package code the session installs
+---@field currentCode integer? package code observed before replacement
+---@field message string? concise native detail for the operation view
+
+--- Restores an installer session that survived the process death into the
+--- quiet controller. The restored operation never downloads or retries:
+--- it only polls the owned session until the system settles it. Returns
+--- false when the record is malformed or the controller is already busy.
+---@param record UpdaterRecoveredSession
+---@return boolean restored
+function Updater:restore(record)
+  if self._disposed then
+    return false
+  end
+  if self._phase ~= "idle" and self._phase ~= "available" then
+    return false
+  end
+  if type(record) ~= "table" then
+    return false
+  end
+  if type(record.attemptId) ~= "string" or record.attemptId:match("^[0-9a-f]+$") == nil then
+    return false
+  end
+  if type(record.version) ~= "string" or record.version == "" then
+    return false
+  end
+  local Release = require("app.src.launcher.update.Release")
+  if Release.compare(record.version, record.version) ~= 0 then
+    return false
+  end
+  local assetName = Release.assetName(record.version, self._osName)
+  if assetName == nil then
+    return false
+  end
+  ---@type ReleaseCandidate
+  local candidate = {
+    version = record.version,
+    releaseUrl = Release.REPO_HOST .. "/releases/tag/v" .. record.version,
+    assetName = assetName,
+    assetUrl = Release.REPO_HOST .. "/releases/download/v" .. record.version .. "/" .. assetName,
+    size = 0,
+    sha256 = nil,
+  }
+  self._candidate = candidate
+  self._attemptId = record.attemptId
+  self._installerAttempt = record.attemptId
+  self._packagePath = nil
+  self._requestId = nil
+  self._progress = nil
+  self._cancellable = false
+  if record.sessionState == "authorization" then
+    self._phase = "authorization"
+    self._cancellable = true
+    self._canContinue = true
+    self._message = type(record.message) == "string" and record.message or nil
+  elseif record.sessionState == "confirm" or record.sessionState == "pending" then
+    self._phase = "confirm"
+    self._cancellable = true
+    self._canContinue = true
+    self._message = type(record.message) == "string" and record.message or nil
+  else
+    self._phase = "installing"
+    self._cancellable = false
+    self._canContinue = false
+    self._message = type(record.message) == "string" and record.message or nil
+  end
+  return true
 end
 
 --- Starts the one automatic check for this process. Quiet when disabled,
@@ -350,6 +423,7 @@ function Updater:snapshot()
   }
 end
 
+---@param candidate ReleaseCandidate frozen checked release record
 ---@return boolean automatic only with a digest and a capable backend
 function Updater:_automaticFor(candidate)
   if candidate.sha256 == nil then

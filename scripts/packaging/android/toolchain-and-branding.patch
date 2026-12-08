@@ -78,7 +78,7 @@
  <?xml version="1.0" encoding="utf-8"?>
  <manifest xmlns:android="http://schemas.android.com/apk/res/android" >
 +  <!-- Portemon update delivery fetches releases over HTTPS; cleartext stays disabled. -->
-+  <uses-permission android:name="android.permission.INTERNET" />
+   <uses-permission android:name="android.permission.INTERNET" />
    <uses-permission android:name="android.permission.VIBRATE" />
 -  <uses-permission android:name="android.permission.BLUETOOTH" />
 -  <uses-permission android:name="android.permission.RECORD_AUDIO" />

@@ -57,6 +57,7 @@ local BOOT_MAX_DURATION = 5
 ---@field importer RomImporter|nil
 ---@field provisioner DerivedAssetProvisioner|nil
 ---@field service CacheService|nil process-owned cache controller service shared by every selection
+---@field _updater Updater? process-owned update controller, nil until first use
 ---@field epoch integer latest borrowed controller epoch, monotonically increasing
 ---@field pendingQuiesce table<string, integer>|nil unacknowledged source-close barrier for import
 ---@field pairIndex integer? selected-epoch walking pair, chosen once per selection
@@ -1303,6 +1304,7 @@ function App._updaterAllowed()
   return true
 end
 
+---@return Updater process-owned update controller, created on first use
 function App._ensureUpdater()
   if App._updater ~= nil then
     return App._updater
@@ -1749,6 +1751,11 @@ function App._reconcileDesktopUpdate()
   pcall(backend.reconcile)
 end
 
+--- Restores an installer session that survived the process death, if the
+--- packaged host reports one. The system installer may still replace the
+--- app, so a live restored session keeps boot on the game selection
+--- instead of entering a game. Returns the outstanding record, or nil
+--- when boot stays ordinary.
 ---@return AndroidInstallRecord? outstanding installer session, nil when boot stays ordinary
 function App._restorePendingUpdate()
   local ok, record = pcall(Install.recover)
@@ -1777,6 +1784,10 @@ function App._prepareBootCandidate()
     candidate.ready = managedInstalled(candidate.versionId)
     App._bootCandidate = candidate
     if candidate.ready then
+      if App._restorePendingUpdate() ~= nil then
+        App._showGameSelection(candidate.versionId)
+        return App._bootCandidate
+      end
       App._selectVersion(candidate.versionId, { entryLocation = candidate.entryLocation })
     end
   end
@@ -1786,6 +1797,10 @@ end
 function App._routeBoot(candidate)
   App._bootPending = false
   if candidate ~= nil and managedInstalled(candidate.versionId) then
+    if App._restorePendingUpdate() ~= nil then
+      App._showGameSelection(candidate.versionId)
+      return
+    end
     App._selectVersion(candidate.versionId, { entryLocation = candidate.entryLocation })
   else
     App._showGameSelection(candidate and candidate.versionId or nil)

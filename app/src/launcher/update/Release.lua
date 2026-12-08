@@ -224,7 +224,7 @@ function Release.decodePage(bytes, limitBytes)
       return nil, "release page is not a list"
     end
   end
-  if type(position) == "number" and bytes:sub(position):find("^%s*$") == nil then
+  if type(position) == "number" and bytes:sub(math.floor(position)):find("^%s*$") == nil then
     return nil, "release page carries trailing text"
   end
   return value
@@ -279,7 +279,7 @@ end
 ---@param version string
 ---@param assetName string
 ---@return ReleaseAsset? matching uploaded asset, nil when absent
----@return boolean ambiguous, true when several assets match the platform
+---@return boolean ambiguity flag that is true when several assets match the platform
 local function matchAsset(row, version, assetName)
   if type(row) ~= "table" or type(row.assets) ~= "table" then
     return nil, false
@@ -299,6 +299,9 @@ local function matchAsset(row, version, assetName)
     return nil, true
   end
   local asset = found
+  if asset == nil then
+    return nil, false
+  end
   if asset.state ~= "uploaded" then
     return nil, false
   end
@@ -357,7 +360,7 @@ function Release.select(installed, osName, releases)
                 }
                 bestOrder = version
               else
-                local against = Release.compare(version, bestOrder)
+                local against = Release.compare(version, assert(bestOrder, "a ranked candidate carries its version"))
                 if against == 1 then
                   best = {
                     version = version,

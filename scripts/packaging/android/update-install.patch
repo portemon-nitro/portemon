@@ -1,0 +1,507 @@
+--- a/love/src/main/java/org/love2d/android/GameActivity.java
++++ b/love/src/main/java/org/love2d/android/GameActivity.java
+@@ -136,7 +136,8 @@
+         super.onCreate(savedInstanceState);
+         metrics = getResources().getDisplayMetrics();
+         RomPicker.restore(this, savedInstanceState);
+         RomPicker.attach(this);
++        UpdateInstaller.attach(this);
+ 
+         // Set low-level audio values
+         nativeSetDefaultStreamValues(getAudioFreq(), getAudioSMP());
+@@ -305,6 +306,31 @@
+     public boolean cancelUpdateDownload() {
+         return UpdateDownload.cancel();
+     }
++
++    @Keep
++    public String[] startAndroidUpdate(String saveDirectory, String relativePath, String attemptId, String version, long size, String sha256) {
++        return UpdateInstaller.start(this, saveDirectory, relativePath, attemptId, version, size, sha256);
++    }
++
++    @Keep
++    public String[] pollAndroidUpdate(String attemptId) {
++        return UpdateInstaller.poll(attemptId);
++    }
++
++    @Keep
++    public String[] continueAndroidUpdate(String attemptId) {
++        return UpdateInstaller.continueUpdate(attemptId);
++    }
++
++    @Keep
++    public boolean cancelAndroidUpdate(String attemptId) {
++        return UpdateInstaller.cancel(attemptId);
++    }
++
++    @Keep
++    public String[] recoverAndroidUpdate() {
++        return UpdateInstaller.recover();
++    }
+ 
+     @Override
+     protected void onDestroy() {
+@@ -318,7 +344,8 @@
+         if (vibrator != null) {
+             Log.d("GameActivity", "Cancelling vibration");
+             vibrator.cancel();
+         }
++        UpdateInstaller.paused();
+         super.onPause();
+     }
+ 
+@@ -325,5 +352,6 @@
+     public void onResume() {
+         super.onResume();
++        UpdateInstaller.resumed(this);
+         getWindow().getDecorView().requestApplyInsets();
+     }
+ 
+--- a/app/proguard-rules.pro
++++ b/app/proguard-rules.pro
+@@ -21,2 +21,4 @@
+ -keep class org.love2d.android.RomPicker { *; }
+ -keep class org.love2d.android.UpdateDownload { *; }
++-keep class org.love2d.android.UpdateInstaller { *; }
++-keep class org.love2d.android.UpdateInstallReceiver { *; }
+--- a/love/src/jni/love/src/common/android.h
++++ b/love/src/jni/love/src/common/android.h
+@@ -81,8 +81,37 @@
+ bool startUpdateDownload(const char *saveDirectory, const char *url, const char *relativePath, long long limitBytes,
+ 	long long timeoutSeconds, bool hashRequired, std::string &token, std::string &message);
+ bool pollUpdateDownload(UpdateDownloadResult &result);
+ bool cancelUpdateDownload();
+ 
++struct UpdateInstallResult
++{
++	std::string attemptId;
++	std::string state;
++	std::string message;
++	bool committed;
++	bool cancellable;
++	bool canContinue;
++};
++
++struct UpdateInstallRecord
++{
++	std::string attemptId;
++	std::string version;
++	std::string sessionState;
++	std::string message;
++	long long expectedCode;
++	long long currentCode;
++	bool cancellable;
++	bool canContinue;
++};
++
++bool startAndroidUpdate(const char *saveDirectory, const char *relativePath, const char *attemptId,
++	const char *version, long long size, const char *sha256, std::string &message);
++bool pollAndroidUpdate(const char *attemptId, UpdateInstallResult &result);
++bool continueAndroidUpdate(const char *attemptId, std::string &message);
++bool cancelAndroidUpdate(const char *attemptId);
++bool recoverAndroidUpdate(UpdateInstallRecord &record);
++
+ void vibrate(double seconds);
+ 
+ /*
+--- a/love/src/jni/love/src/common/android.cpp
++++ b/love/src/jni/love/src/common/android.cpp
+@@ -444,6 +444,219 @@
+ 	return env->CallBooleanMethod(activity, method) == JNI_TRUE;
+ }
+ 
++namespace
++{
++
++bool installAttemptField(const std::string &value)
++{
++	if (value.empty() || value.size() > 64)
++		return false;
++	for (char byte : value)
++	{
++		if (!((byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f')))
++			return false;
++	}
++	return true;
++}
++
++bool installVersionField(const std::string &value)
++{
++	if (value.empty() || value.size() > 64)
++		return false;
++	for (char byte : value)
++	{
++		if (byte == '/' || byte == '\\')
++			return false;
++	}
++	return true;
++}
++
++bool installFlagField(const std::string &value, bool &flag)
++{
++	if (value == "1")
++	{
++		flag = true;
++		return true;
++	}
++	if (value == "0")
++	{
++		flag = false;
++		return true;
++	}
++	return false;
++}
++
++bool installStateField(const std::string &value)
++{
++	return value == "working" || value == "authorization" || value == "confirm"
++		|| value == "complete" || value == "aborted" || value == "blocked"
++		|| value == "conflict" || value == "incompatible" || value == "invalid"
++		|| value == "storage" || value == "failure";
++}
++
++bool installRecordStateField(const std::string &value)
++{
++	return value == "authorization" || value == "working" || value == "confirm"
++		|| value == "committed" || value == "pending";
++}
++
++} // anonymous namespace
++
++bool startAndroidUpdate(const char *saveDirectory, const char *relativePath, const char *attemptId,
++	const char *version, long long size, const char *sha256, std::string &message)
++{
++	JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
++	RomPickerLocalFrame frame(env);
++	jobject activity = currentActivity();
++	jclass clazz = env->GetObjectClass(activity);
++	checkJni(env);
++	jmethodID method = env->GetMethodID(clazz, "startAndroidUpdate",
++		"(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;)[Ljava/lang/String;");
++	checkJni(env);
++	jstring directoryValue = env->NewStringUTF(saveDirectory);
++	checkJni(env);
++	jstring pathValue = env->NewStringUTF(relativePath);
++	checkJni(env);
++	jstring attemptValue = env->NewStringUTF(attemptId);
++	checkJni(env);
++	jstring versionValue = env->NewStringUTF(version);
++	checkJni(env);
++	jstring digestValue = env->NewStringUTF(sha256);
++	checkJni(env);
++	jobjectArray values = (jobjectArray) env->CallObjectMethod(activity, method,
++		directoryValue, pathValue, attemptValue, versionValue, (jlong) size, digestValue);
++	checkJni(env);
++	jsize count = values == nullptr ? 0 : env->GetArrayLength(values);
++	if (count == 1)
++	{
++		if (arrayField(env, values, 0) != "ok")
++			throw std::runtime_error("Android update installer returned a malformed open result");
++	}
++	else if (count == 2)
++	{
++		message = arrayField(env, values, 1);
++		if (!arrayField(env, values, 0).empty() || message.empty())
++			throw std::runtime_error("Android update installer returned a malformed open result");
++	}
++	else
++		throw std::runtime_error("Android update installer returned a malformed open result");
++
++	return count == 1;
++}
++
++bool pollAndroidUpdate(const char *attemptId, UpdateInstallResult &result)
++{
++	JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
++	RomPickerLocalFrame frame(env);
++	jobject activity = currentActivity();
++	jclass clazz = env->GetObjectClass(activity);
++	checkJni(env);
++	jmethodID method = env->GetMethodID(clazz, "pollAndroidUpdate", "(Ljava/lang/String;)[Ljava/lang/String;");
++	checkJni(env);
++	jstring attemptValue = env->NewStringUTF(attemptId);
++	checkJni(env);
++	jobjectArray values = (jobjectArray) env->CallObjectMethod(activity, method, attemptValue);
++	checkJni(env);
++	if (values == nullptr)
++		return false;
++	if (env->GetArrayLength(values) != 6)
++		throw std::runtime_error("Android update installer returned a malformed status result");
++	result.attemptId = arrayField(env, values, 0);
++	result.state = arrayField(env, values, 1);
++	result.message = arrayField(env, values, 2);
++	std::string committed = arrayField(env, values, 3);
++	std::string cancellable = arrayField(env, values, 4);
++	std::string canContinue = arrayField(env, values, 5);
++	bool valid = installAttemptField(result.attemptId) && result.attemptId == attemptId
++		&& installStateField(result.state) && installFlagField(committed, result.committed)
++		&& installFlagField(cancellable, result.cancellable)
++		&& installFlagField(canContinue, result.canContinue);
++	if (!valid)
++		throw std::runtime_error("Android update installer returned a malformed status result");
++
++	return true;
++}
++
++bool continueAndroidUpdate(const char *attemptId, std::string &message)
++{
++	JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
++	RomPickerLocalFrame frame(env);
++	jobject activity = currentActivity();
++	jclass clazz = env->GetObjectClass(activity);
++	checkJni(env);
++	jmethodID method = env->GetMethodID(clazz, "continueAndroidUpdate", "(Ljava/lang/String;)[Ljava/lang/String;");
++	checkJni(env);
++	jstring attemptValue = env->NewStringUTF(attemptId);
++	checkJni(env);
++	jobjectArray values = (jobjectArray) env->CallObjectMethod(activity, method, attemptValue);
++	checkJni(env);
++	jsize count = values == nullptr ? 0 : env->GetArrayLength(values);
++	if (count == 1)
++	{
++		if (arrayField(env, values, 0) != "ok")
++			throw std::runtime_error("Android update installer returned a malformed resume result");
++	}
++	else if (count == 2)
++	{
++		message = arrayField(env, values, 1);
++		if (!arrayField(env, values, 0).empty() || message.empty())
++			throw std::runtime_error("Android update installer returned a malformed resume result");
++	}
++	else
++		throw std::runtime_error("Android update installer returned a malformed resume result");
++
++	return count == 1;
++}
++
++bool cancelAndroidUpdate(const char *attemptId)
++{
++	JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
++	RomPickerLocalFrame frame(env);
++	jobject activity = currentActivity();
++	jclass clazz = env->GetObjectClass(activity);
++	checkJni(env);
++	jmethodID method = env->GetMethodID(clazz, "cancelAndroidUpdate", "(Ljava/lang/String;)Z");
++	checkJni(env);
++	jstring attemptValue = env->NewStringUTF(attemptId);
++	checkJni(env);
++	return env->CallBooleanMethod(activity, method, attemptValue) == JNI_TRUE;
++}
++
++bool recoverAndroidUpdate(UpdateInstallRecord &record)
++{
++	JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
++	RomPickerLocalFrame frame(env);
++	jobject activity = currentActivity();
++	jclass clazz = env->GetObjectClass(activity);
++	checkJni(env);
++	jmethodID method = env->GetMethodID(clazz, "recoverAndroidUpdate", "()[Ljava/lang/String;");
++	checkJni(env);
++	jobjectArray values = (jobjectArray) env->CallObjectMethod(activity, method);
++	checkJni(env);
++	if (values == nullptr)
++		return false;
++	if (env->GetArrayLength(values) != 8)
++		throw std::runtime_error("Android update installer returned a malformed recovery result");
++	record.attemptId = arrayField(env, values, 0);
++	record.version = arrayField(env, values, 1);
++	record.sessionState = arrayField(env, values, 2);
++	std::string expectedCode = arrayField(env, values, 3);
++	std::string currentCode = arrayField(env, values, 4);
++	std::string cancellable = arrayField(env, values, 5);
++	std::string canContinue = arrayField(env, values, 6);
++	record.message = arrayField(env, values, 7);
++	bool valid = installAttemptField(record.attemptId) && installVersionField(record.version)
++		&& installRecordStateField(record.sessionState)
++		&& updateCountField(expectedCode, record.expectedCode)
++		&& updateCountField(currentCode, record.currentCode)
++		&& installFlagField(cancellable, record.cancellable)
++		&& installFlagField(canContinue, record.canContinue);
++	if (!valid)
++		throw std::runtime_error("Android update installer returned a malformed recovery result");
++
++	return true;
++}
++
+ bool openURL(const std::string &url)
+ {
+ 	JNIEnv *env = (JNIEnv*) SDL_AndroidGetJNIEnv();
+--- a/love/src/jni/love/src/modules/system/wrap_System.cpp
++++ b/love/src/jni/love/src/modules/system/wrap_System.cpp
+@@ -217,6 +217,141 @@
+ 	lua_pushboolean(L, accepted);
+ 	return 1;
+ }
++
++#ifdef LOVE_ANDROID
++int w_startAndroidUpdate(lua_State *L)
++{
++	auto filesystem = Module::getInstance<filesystem::Filesystem>(Module::M_FILESYSTEM);
++	const char *relativePath = luaL_checkstring(L, 1);
++	const char *attemptId = luaL_checkstring(L, 2);
++	const char *version = luaL_checkstring(L, 3);
++	lua_Integer size = luaL_checkinteger(L, 4);
++	const char *sha256 = luaL_checkstring(L, 5);
++	std::string message;
++	bool accepted = false;
++	luax_catchexcept(L, [&]() {
++		if (filesystem == nullptr)
++			throw love::Exception("Android update installer requires the filesystem module");
++		if (size <= 0)
++			throw love::Exception("Android update installer needs a positive package size");
++		if (!installAttemptField(attemptId) || !installVersionField(version))
++			throw love::Exception("Android update installer refused the verified package");
++		if (!updateHexField(sha256, 64))
++			throw love::Exception("Android update installer refused the verified package");
++		accepted = love::android::startAndroidUpdate(filesystem->getSaveDirectory(), relativePath,
++			attemptId, version, (long long) size, sha256, message);
++	});
++	if (accepted)
++	{
++		lua_pushboolean(L, 1);
++		return 1;
++	}
++	if (!message.empty())
++		luax_pushstring(L, message);
++	else
++		lua_pushnil(L);
++	return 1;
++}
++
++int w_pollAndroidUpdate(lua_State *L)
++{
++	const char *attemptId = luaL_checkstring(L, 1);
++	love::android::UpdateInstallResult result;
++	bool available = false;
++	luax_catchexcept(L, [&]() {
++		if (!installAttemptField(attemptId))
++			throw love::Exception("Android update installer refused the verified package");
++		available = love::android::pollAndroidUpdate(attemptId, result);
++	});
++	if (!available)
++	{
++		lua_pushnil(L);
++		return 1;
++	}
++	lua_newtable(L);
++	lua_pushstring(L, result.state.c_str());
++	lua_setfield(L, -2, "state");
++	if (!result.message.empty())
++	{
++		lua_pushstring(L, result.message.c_str());
++		lua_setfield(L, -2, "message");
++	}
++	lua_pushboolean(L, result.committed);
++	lua_setfield(L, -2, "committed");
++	lua_pushboolean(L, result.cancellable);
++	lua_setfield(L, -2, "cancellable");
++	lua_pushboolean(L, result.canContinue);
++	lua_setfield(L, -2, "canContinue");
++	return 1;
++}
++
++int w_continueAndroidUpdate(lua_State *L)
++{
++	const char *attemptId = luaL_checkstring(L, 1);
++	std::string message;
++	bool accepted = false;
++	luax_catchexcept(L, [&]() {
++		if (!installAttemptField(attemptId))
++			throw love::Exception("Android update installer refused the verified package");
++		accepted = love::android::continueAndroidUpdate(attemptId, message);
++	});
++	if (accepted)
++	{
++		lua_pushboolean(L, 1);
++		return 1;
++	}
++	if (!message.empty())
++		luax_pushstring(L, message);
++	else
++		lua_pushnil(L);
++	return 1;
++}
++
++int w_cancelAndroidUpdate(lua_State *L)
++{
++	const char *attemptId = luaL_checkstring(L, 1);
++	bool accepted = false;
++	luax_catchexcept(L, [&]() {
++		if (!installAttemptField(attemptId))
++			throw love::Exception("Android update installer refused the verified package");
++		accepted = love::android::cancelAndroidUpdate(attemptId);
++	});
++	lua_pushboolean(L, accepted);
++	return 1;
++}
++
++int w_recoverAndroidUpdate(lua_State *L)
++{
++	love::android::UpdateInstallRecord record;
++	bool available = false;
++	luax_catchexcept(L, [&]() { available = love::android::recoverAndroidUpdate(record); });
++	if (!available)
++	{
++		lua_pushnil(L);
++		return 1;
++	}
++	lua_newtable(L);
++	lua_pushstring(L, record.attemptId.c_str());
++	lua_setfield(L, -2, "attemptId");
++	lua_pushstring(L, record.version.c_str());
++	lua_setfield(L, -2, "version");
++	lua_pushstring(L, record.sessionState.c_str());
++	lua_setfield(L, -2, "sessionState");
++	lua_pushinteger(L, (lua_Integer) record.expectedCode);
++	lua_setfield(L, -2, "expectedCode");
++	lua_pushinteger(L, (lua_Integer) record.currentCode);
++	lua_setfield(L, -2, "currentCode");
++	lua_pushboolean(L, record.cancellable);
++	lua_setfield(L, -2, "cancellable");
++	lua_pushboolean(L, record.canContinue);
++	lua_setfield(L, -2, "canContinue");
++	if (!record.message.empty())
++	{
++		lua_pushstring(L, record.message.c_str());
++		lua_setfield(L, -2, "message");
++	}
++	return 1;
++}
+ #endif
+ 
+ static const luaL_Reg functions[] =
+--- a/love/src/jni/love/src/modules/system/wrap_System.cpp
++++ b/love/src/jni/love/src/modules/system/wrap_System.cpp
+@@ -236,6 +355,11 @@
+ #ifdef LOVE_ANDROID
+ 	{ "openRomPicker", w_openRomPicker },
+ 	{ "pollRomPicker", w_pollRomPicker },
++	{ "startAndroidUpdate", w_startAndroidUpdate },
++	{ "pollAndroidUpdate", w_pollAndroidUpdate },
++	{ "continueAndroidUpdate", w_continueAndroidUpdate },
++	{ "cancelAndroidUpdate", w_cancelAndroidUpdate },
++	{ "recoverAndroidUpdate", w_recoverAndroidUpdate },
+ #endif
+ 	{ 0, 0 }
+ };
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -3,7 +3,9 @@
+ <manifest xmlns:android="http://schemas.android.com/apk/res/android" >
+   <!-- Portemon update delivery fetches releases over HTTPS; cleartext stays disabled. -->
+   <uses-permission android:name="android.permission.INTERNET" />
+   <uses-permission android:name="android.permission.VIBRATE" />
++  <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
++  <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+ 
+   <!-- OpenGL ES 2.0 -->
+   <uses-feature android:glEsVersion="0x00020000" />
+@@ -20,7 +22,8 @@
+   <application
+       android:allowBackup="true"
+       android:icon="@drawable/love"
+       android:label="${NAME}" >
++    <receiver android:name="org.love2d.android.UpdateInstallReceiver" android:exported="false" />
+     <activity
+         android:name="org.love2d.android.GameActivity"
+         android:exported="true"

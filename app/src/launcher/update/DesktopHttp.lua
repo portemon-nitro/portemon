@@ -26,10 +26,9 @@ local API_VERSION = "2022-11-28"
 ---@field done boolean true once the child published its terminal marker
 ---@field hashRequired boolean true when the closed file must carry a digest
 
----@param owner { _requests: table<string, DesktopHttpRequest> } request owner holding live child state
 ---@param id string
 ---@return string attempt directory relative to the save root
-local function attemptDir(owner, id)
+local function attemptDir(id)
   return "updates/" .. id
 end
 
@@ -50,10 +49,8 @@ local function quoteWindows(value)
   return '"' .. value .. '"'
 end
 
----@param saveDir string
 ---@return string?
-local function findCurl(saveDir)
-  saveDir = saveDir
+local function findCurl()
   local osName = love ~= nil and love.system ~= nil and type(love.system.getOS) == "function" and love.system.getOS()
     or "Linux"
   if osName == "macOS" or osName == "OS X" then
@@ -357,7 +354,7 @@ function DesktopHttp:start(url, relativePath, limitBytes, timeoutSeconds, expect
   local hashRequired = expectedSha256 ~= nil
   local hostOs = love.system ~= nil and type(love.system.getOS) == "function" and love.system.getOS() or "Linux"
   local saveDir = love.filesystem.getSaveDirectory()
-  local dir = attemptDir(self, id)
+  local dir = attemptDir(id)
   love.filesystem.createDirectory(dir)
   local command
   if hostOs == "Windows" then
@@ -449,7 +446,7 @@ function DesktopHttp:poll(id)
     self._requests[id] = nil
     return { state = "error", bytes = bytes, message = "the transfer exceeded its bound" }
   end
-  if love.filesystem.getInfo(attemptDir(self, id) .. "/complete") ~= nil then
+  if love.filesystem.getInfo(attemptDir(id) .. "/complete") ~= nil then
     request.done = true
     local readOk, text = pcall(love.filesystem.read, attemptDir(id) .. "/sha256")
     local digest = readOk and type(text) == "string" and DesktopHttp._parseDigest(text) or nil
@@ -464,7 +461,7 @@ function DesktopHttp:poll(id)
     end
     return { state = "done", bytes = bytes }
   end
-  if love.filesystem.getInfo(attemptDir(self, id) .. "/error") ~= nil then
+  if love.filesystem.getInfo(attemptDir(id) .. "/error") ~= nil then
     self._requests[id] = nil
     return { state = "error", bytes = bytes, message = "the transfer failed" }
   end

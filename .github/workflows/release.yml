@@ -292,6 +292,22 @@ jobs:
           else
             echo "Experimental iOS asset omitted (iOS result: $IOS_RESULT); required platforms remain mandatory."
           fi
+      - name: Refuse an out-of-order draft version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          # Drafts (including prereleases) share one increasing version line with
+          # the Android version code, so a new draft must outrank every existing
+          # valid release or draft; equal precedence with different build
+          # metadata is still rejected. Publish the newest version first and
+          # never reuse a version or tag.
+          mapfile -t existing < <(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate -q '.[].tag_name')
+          tag_args=()
+          for tag in ${existing[@]+"${existing[@]}"}; do
+            tag_args+=(--tag "$tag")
+          done
+          python3 scripts/packaging/check_release_order.py --version "$VERSION" "${tag_args[@]+"${tag_args[@]}"}"
       - name: Create draft prerelease
         env:
           GH_TOKEN: ${{ github.token }}

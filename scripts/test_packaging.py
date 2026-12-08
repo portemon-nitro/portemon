@@ -655,6 +655,438 @@ class AndroidRomPickerHostTest(unittest.TestCase):
             self.assertIn("ROMPICKER_HOST_OK", result.stdout)
 
 
+ANDROID_INSTALLER_STUBS = {
+    **ANDROID_JAVA_STUBS,
+    "android/content/Context.java": """
+        package android.content;
+        import android.content.pm.PackageManager;
+        import java.io.File;
+        public class Context {
+            public static final int MODE_PRIVATE = 0;
+            private final String packageName;
+            private final PackageManager manager;
+            public Context() { this.packageName = ""; this.manager = null; }
+            public Context(String packageName, PackageManager manager) {
+                this.packageName = packageName;
+                this.manager = manager;
+            }
+            public Context getApplicationContext() { return this; }
+            public String getPackageName() { return packageName; }
+            public PackageManager getPackageManager() { return manager; }
+            public android.content.SharedPreferences getSharedPreferences(String name, int mode) {
+                throw new UnsupportedOperationException();
+            }
+            public File getFilesDir() { throw new UnsupportedOperationException(); }
+            public android.content.ContentResolver getContentResolver() {
+                throw new UnsupportedOperationException();
+            }
+        }
+    """,
+    "android/app/Activity.java": """
+        package android.app;
+        import android.content.Context;
+        import android.content.Intent;
+        import android.content.pm.PackageManager;
+        public class Activity extends Context {
+            public static final int RESULT_OK = -1;
+            public static final int RESULT_CANCELED = 0;
+            public Activity(String packageName, PackageManager manager) { super(packageName, manager); }
+            public boolean isFinishing() { return false; }
+            public void runOnUiThread(Runnable action) { action.run(); }
+            public void startActivity(Intent intent) {}
+        }
+    """,
+    "android/content/Intent.java": """
+        package android.content;
+        import android.net.Uri;
+        import android.os.Bundle;
+        public class Intent {
+            public static final String ACTION_OPEN_DOCUMENT = "android.intent.action.OPEN_DOCUMENT";
+            public static final String CATEGORY_OPENABLE = "android.intent.category.OPENABLE";
+            public static final String EXTRA_ALLOW_MULTIPLE = "android.intent.extra.ALLOW_MULTIPLE";
+            public static final String EXTRA_INTENT = "android.intent.extra.INTENT";
+            private String action;
+            private Uri data;
+            public Intent(String action) { this.action = action; }
+            public Intent(String action, Uri uri) { this.action = action; this.data = uri; }
+            public Intent(Context context, Class<?> cls) {}
+            public Intent(Intent other) { this.action = other.action; this.data = other.data; }
+            public Intent setAction(String action) { this.action = action; return this; }
+            public String getAction() { return action; }
+            public Intent setData(Uri data) { this.data = data; return this; }
+            public Uri getData() { return data; }
+            public Intent addCategory(String category) { return this; }
+            public Intent setType(String type) { return this; }
+            public Intent putExtra(String name, boolean value) { return this; }
+            public Intent putExtra(String name, String value) { return this; }
+            public Intent putExtra(String name, int value) { return this; }
+            public String getStringExtra(String name) { return null; }
+            public int getIntExtra(String name, int fallback) { return fallback; }
+            @SuppressWarnings("unchecked")
+            public <T> T getParcelableExtra(String name) { return null; }
+        }
+    """,
+    "android/app/PendingIntent.java": """
+        package android.app;
+        import android.content.Context;
+        import android.content.Intent;
+        import android.content.IntentSender;
+        public class PendingIntent {
+            public static final int FLAG_UPDATE_CURRENT = 134217728;
+            public static final int FLAG_MUTABLE = 33554432;
+            public static PendingIntent getBroadcast(Context context, int requestCode, Intent intent, int flags) {
+                return new PendingIntent();
+            }
+            public IntentSender getIntentSender() { return new IntentSender(); }
+        }
+    """,
+    "android/content/IntentSender.java": """
+        package android.content;
+        public class IntentSender {}
+    """,
+    "android/content/SharedPreferences.java": """
+        package android.content;
+        public class SharedPreferences {
+            public interface Editor {
+                Editor putInt(String key, int value);
+                Editor putLong(String key, long value);
+                Editor putString(String key, String value);
+                Editor putBoolean(String key, boolean value);
+                Editor clear();
+                boolean commit();
+            }
+            public Editor edit() { throw new UnsupportedOperationException(); }
+            public int getInt(String key, int fallback) { return fallback; }
+            public long getLong(String key, long fallback) { return fallback; }
+            public String getString(String key, String fallback) { return fallback; }
+            public boolean getBoolean(String key, boolean fallback) { return fallback; }
+        }
+    """,
+    "android/content/BroadcastReceiver.java": """
+        package android.content;
+        public abstract class BroadcastReceiver {
+            public abstract void onReceive(Context context, Intent intent);
+        }
+    """,
+    "android/content/pm/PackageManager.java": """
+        package android.content.pm;
+        public class PackageManager {
+            public static final int GET_SIGNATURES = 64;
+            public static final int GET_SIGNING_CERTIFICATES = 134217728;
+            public PackageInfo getPackageInfo(String packageName, int flags) throws Exception {
+                throw new UnsupportedOperationException();
+            }
+            public PackageInfo getPackageArchiveInfo(String archivePath, int flags) {
+                throw new UnsupportedOperationException();
+            }
+            public PackageInstaller getPackageInstaller() {
+                throw new UnsupportedOperationException();
+            }
+            public boolean canRequestPackageInstalls() { return true; }
+        }
+    """,
+    "android/content/pm/PackageInfo.java": """
+        package android.content.pm;
+        public class PackageInfo {
+            public String packageName;
+            public String versionName;
+            public int versionCode;
+            public Signature[] signatures;
+            public SigningInfo signingInfo;
+            public long getLongVersionCode() { return versionCode; }
+        }
+    """,
+    "android/content/pm/Signature.java": """
+        package android.content.pm;
+        public class Signature {
+            public byte[] toByteArray() { return new byte[0]; }
+        }
+    """,
+    "android/content/pm/SigningInfo.java": """
+        package android.content.pm;
+        public class SigningInfo {
+            public boolean hasMultipleSigners() { return false; }
+            public Signature[] getApkContentsSigners() { return new Signature[0]; }
+            public Signature[] getSigningCertificateHistory() { return new Signature[0]; }
+        }
+    """,
+    "android/content/pm/PackageInstaller.java": """
+        package android.content.pm;
+        import android.content.IntentSender;
+        import java.io.OutputStream;
+        import java.util.Collections;
+        import java.util.List;
+        public class PackageInstaller {
+            public static final int STATUS_PENDING_USER_ACTION = -1;
+            public static final int STATUS_SUCCESS = 0;
+            public static final int STATUS_FAILURE = 1;
+            public static final int STATUS_FAILURE_BLOCKED = 2;
+            public static final int STATUS_FAILURE_ABORTED = 3;
+            public static final int STATUS_FAILURE_INVALID = 4;
+            public static final int STATUS_FAILURE_CONFLICT = 5;
+            public static final int STATUS_FAILURE_STORAGE = 6;
+            public static final int STATUS_FAILURE_INCOMPATIBLE = 7;
+            public static final int STATUS_FAILURE_TIMEOUT = 8;
+            public static final String EXTRA_STATUS = "android.content.pm.extra.STATUS";
+            public static final String EXTRA_STATUS_MESSAGE = "android.content.pm.extra.STATUS_MESSAGE";
+            public static class SessionParams {
+                public static final int MODE_FULL_INSTALL = 1;
+                public static final int USER_ACTION_REQUIRED = 1;
+                public static final int USER_ACTION_NOT_REQUIRED = 2;
+                public SessionParams(int mode) {}
+                public void setAppPackageName(String packageName) {}
+                public void setSize(long size) {}
+                public void setRequireUserAction(int action) {}
+            }
+            public static class Session {
+                public OutputStream openWrite(String name, long offsetBytes, long lengthBytes) {
+                    throw new UnsupportedOperationException();
+                }
+                public void fsync(OutputStream out) {}
+                public void commit(IntentSender statusReceiver) {}
+                public void close() {}
+            }
+            public static class SessionInfo {
+                public int getSessionId() { return -1; }
+                public String getAppPackageName() { return ""; }
+            }
+            public int createSession(SessionParams params) throws Exception {
+                throw new UnsupportedOperationException();
+            }
+            public Session openSession(int sessionId) throws Exception {
+                throw new UnsupportedOperationException();
+            }
+            public void abandonSession(int sessionId) {}
+            public SessionInfo getSessionInfo(int sessionId) { return null; }
+            public List<SessionInfo> getMySessions() { return Collections.emptyList(); }
+        }
+    """,
+    "android/net/Uri.java": """
+        package android.net;
+        public class Uri {
+            public static Uri parse(String value) { return new Uri(); }
+        }
+    """,
+    "android/os/Build.java": """
+        package android.os;
+        public class Build {
+            public static final class VERSION {
+                public static final int SDK_INT = 36;
+            }
+            public static final class VERSION_CODES {
+                public static final int O = 26;
+                public static final int P = 28;
+                public static final int S = 31;
+            }
+        }
+    """,
+    "android/provider/Settings.java": """
+        package android.provider;
+        public class Settings {
+            public static final String ACTION_MANAGE_UNKNOWN_APP_SOURCES =
+                "android.settings.MANAGE_UNKNOWN_APP_SOURCES";
+        }
+    """,
+    "org/love2d/android/GameActivity.java": """
+        package org.love2d.android;
+        import android.app.Activity;
+        public class GameActivity extends Activity {
+            public GameActivity(String packageName) { super(packageName, null); }
+        }
+    """,
+}
+
+UPDATE_INSTALLER_HOST_HARNESS = """
+    package org.love2d.android;
+
+    import android.app.PendingIntent;
+    import android.content.pm.PackageInstaller;
+
+    public final class UpdateInstallerHostHarness {
+        private static void check(boolean condition, String message) {
+            if (!condition) throw new AssertionError(message);
+        }
+
+        private static void run() {
+            check(UpdateInstaller.mapStatus(PackageInstaller.STATUS_PENDING_USER_ACTION).equals("confirm"),
+                "pending user action must surface as an explicit confirmation");
+            check(UpdateInstaller.mapStatus(PackageInstaller.STATUS_SUCCESS).equals("complete"),
+                "success must read as complete");
+            check(UpdateInstaller.mapStatus(PackageInstaller.STATUS_FAILURE_ABORTED).equals("aborted"),
+                "an aborted install must read as an explicit cancellation");
+            check(UpdateInstaller.mapStatus(PackageInstaller.STATUS_FAILURE_BLOCKED).equals("blocked"),
+                "a blocked install must keep its policy reason");
+            check(UpdateInstaller.mapStatus(PackageInstaller.STATUS_FAILURE_CONFLICT).equals("conflict"),
+                "a conflicting install must keep its signing reason");
+            check(UpdateInstaller.mapStatus(PackageInstaller.STATUS_FAILURE_INCOMPATIBLE).equals("incompatible"),
+                "an incompatible install must keep its device reason");
+            check(UpdateInstaller.mapStatus(PackageInstaller.STATUS_FAILURE_INVALID).equals("invalid"),
+                "an invalid install must keep its package reason");
+            check(UpdateInstaller.mapStatus(PackageInstaller.STATUS_FAILURE_STORAGE).equals("storage"),
+                "a storage failure must keep its capacity reason");
+            check(UpdateInstaller.mapStatus(PackageInstaller.STATUS_FAILURE).equals("failure"),
+                "a generic failure must stay a failure");
+            check(UpdateInstaller.mapStatus(PackageInstaller.STATUS_FAILURE_TIMEOUT).equals("failure"),
+                "a timed-out install must fail closed");
+            check(UpdateInstaller.mapStatus(999).equals("failure"), "an unknown status must fail closed");
+            int plain = UpdateInstaller.pendingIntentFlags(30);
+            check((plain & PendingIntent.FLAG_UPDATE_CURRENT) != 0, "the callback must stay current");
+            check((plain & PendingIntent.FLAG_MUTABLE) == 0, "the callback must stay plain below 31");
+            for (int sdk : new int[] { 31, 35, 36 }) {
+                int mutable = UpdateInstaller.pendingIntentFlags(sdk);
+                check((mutable & PendingIntent.FLAG_MUTABLE) != 0,
+                    "the commit callback must be mutable on 31 and above");
+            }
+            check(!UpdateInstaller.requestsNoUserAction(30), "user action stays required below 31");
+            check(UpdateInstaller.requestsNoUserAction(31), "user action may be waived on 31 and above");
+            System.out.println("UPDATEINSTALLER_HOST_OK");
+        }
+
+        public static void main(String[] args) {
+            int status = 1;
+            try {
+                run();
+                status = 0;
+            } catch (Throwable error) {
+                error.printStackTrace();
+            } finally {
+                System.exit(status);
+            }
+        }
+    }
+"""
+
+
+def compile_update_installer(root: Path, *, harness: bool = False) -> Path:
+    classes = root / "classes"
+    classes.mkdir()
+    sources = dict(ANDROID_INSTALLER_STUBS)
+    if harness:
+        sources["org/love2d/android/UpdateInstallerHostHarness.java"] = UPDATE_INSTALLER_HOST_HARNESS
+    paths = []
+    for relative, content in sources.items():
+        target = root / "stubs" / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(textwrap.dedent(content).lstrip(), encoding="utf-8")
+        paths.append(target)
+    for name in ("UpdateInstaller.java", "UpdateInstallReceiver.java"):
+        paths.append(REPO_ROOT / "scripts" / "packaging" / "android" / name)
+    result = subprocess.run(
+        [host_java_tool("javac"), "--release", "17", "-d", str(classes), *map(str, paths)],
+        check=False, capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        raise AssertionError(f"host javac smoke failed:\n{result.stdout}\n{result.stderr}")
+    return classes
+
+
+class AndroidUpdateInstallerHostTest(unittest.TestCase):
+    def test_installer_and_receiver_compile_against_temporary_android_stubs(self) -> None:
+        if host_java_tool("javac") is None:
+            self.skipTest("host javac is required for the Android Java smoke")
+        with tempfile.TemporaryDirectory(prefix="portemon-update-installer-compile-") as directory:
+            compile_update_installer(Path(directory))
+
+    def test_status_mapping_and_commit_flags_match_the_bridge_contract(self) -> None:
+        javac = host_java_tool("javac")
+        java = host_java_tool("java")
+        if javac is None or java is None:
+            self.skipTest("host javac and java are required for the Android installer mapping smoke")
+        with tempfile.TemporaryDirectory(prefix="portemon-update-installer-mapping-") as directory:
+            classes = compile_update_installer(Path(directory), harness=True)
+            result = subprocess.run(
+                [java, "-cp", str(classes), "org.love2d.android.UpdateInstallerHostHarness"],
+                check=False, capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("UPDATEINSTALLER_HOST_OK", result.stdout)
+
+
+class AndroidInstallerPackagingContractTest(unittest.TestCase):
+    def test_install_patch_declares_only_the_installer_surface(self) -> None:
+        patch = (REPO_ROOT / "scripts" / "packaging" / "android" / "update-install.patch").read_text()
+        for required in (
+            "REQUEST_INSTALL_PACKAGES",
+            "UPDATE_PACKAGES_WITHOUT_USER_ACTION",
+            "UpdateInstallReceiver",
+            'android:exported="false"',
+        ):
+            with self.subTest(fragment=required):
+                self.assertIn(required, patch)
+        for forbidden in (
+            "FileProvider",
+            "ACTION_INSTALL_PACKAGE",
+            "android.permission.INSTALL_PACKAGES",
+            "REQUEST_DELETE_PACKAGES",
+            "android.permission.WRITE_EXTERNAL_STORAGE",
+            "READ_EXTERNAL_STORAGE",
+            "MANAGE_EXTERNAL_STORAGE",
+        ):
+            with self.subTest(fragment=forbidden):
+                self.assertNotIn(forbidden, patch)
+
+    def test_installer_keeps_the_production_identity_and_signer_contract(self) -> None:
+        installer = (REPO_ROOT / "scripts" / "packaging" / "android" / "UpdateInstaller.java").read_text()
+        self.assertIn('PRODUCTION_ID = "io.github.portemonnitro.portemon"', installer)
+        self.assertNotIn(".dev", installer)
+        for required in ("GET_SIGNING_CERTIFICATES", "SigningInfo", "getApkContentsSigners", "GET_SIGNATURES"):
+            with self.subTest(fragment=required):
+                self.assertIn(required, installer)
+        self.assertIn("setRequireUserAction", installer)
+        receiver = (REPO_ROOT / "scripts" / "packaging" / "android" / "UpdateInstallReceiver.java").read_text()
+        self.assertNotIn("startActivity", receiver)
+
+    def test_build_script_wires_the_installer_after_the_download_bridge(self) -> None:
+        builder = (REPO_ROOT / "scripts" / "build_android.sh").read_text()
+        download = builder.index("update-download.patch")
+        install = builder.index("update-install.patch")
+        self.assertLess(download, install, "the installer patch applies after the download bridge")
+        for java in ("UpdateInstaller.java", "UpdateInstallReceiver.java"):
+            with self.subTest(java=java):
+                self.assertTrue((REPO_ROOT / "scripts" / "packaging" / "android" / java).is_file())
+                self.assertIn(
+                    f"cp scripts/packaging/android/{java} "
+                    f"\"$shell/love/src/main/java/org/love2d/android/{java}\"",
+                    builder,
+                )
+
+    def test_release_workflow_rejects_out_of_order_drafts(self) -> None:
+        workflow = RELEASE_WORKFLOW.read_text()
+        sections = workflow_job_sections(workflow)
+        self.assertIn("draft", sections)
+        draft = sections["draft"]
+        gate = draft.index("check_release_order.py")
+        create = draft.index('gh release create')
+        self.assertLess(gate, create, "the order gate runs before the draft is created")
+        self.assertIn("releases", draft)
+        comparator = (REPO_ROOT / "scripts" / "packaging" / "check_release_order.py").read_text()
+        self.assertIn("strict", comparator.lower())
+
+    def test_release_order_gate_enforces_strict_precedence(self) -> None:
+        sys.path.insert(0, str(REPO_ROOT / "scripts" / "packaging"))
+        try:
+            import check_release_order
+        finally:
+            sys.path.remove(str(REPO_ROOT / "scripts" / "packaging"))
+        self.assertEqual(check_release_order.main(["--version", "0.2.0", "--tag", "v0.1.0", "--tag", "v0.2.0-alpha.1"]), 0)
+        for candidate, tags in (
+            ("0.1.0", ["v0.2.0"]),
+            ("0.2.0", ["v0.2.0"]),
+            ("0.2.0+b1", ["v0.2.0"]),
+            ("0.2.0-alpha.1", ["v0.2.0"]),
+            ("dev", []),
+            ("1.2", ["v0.1.0"]),
+        ):
+            with self.subTest(candidate=candidate):
+                arguments = ["--version", candidate]
+                for tag in tags:
+                    arguments += ["--tag", tag]
+                self.assertNotEqual(check_release_order.main(arguments), 0)
+        self.assertEqual(
+            check_release_order.main(["--version", "0.3.0", "--tag", "not-a-version", "--tag", "v0.2.0"]), 0
+        )
+
+
 class PackagingContractTest(unittest.TestCase):
     def test_payload_is_complete_deterministic_and_free_of_editable_or_user_inputs(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

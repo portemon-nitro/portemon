@@ -7,8 +7,8 @@
      }
  
 +    @Keep
-+    public String[] startUpdateDownload(String url, String relativePath, long limitBytes, long timeoutSeconds, boolean hashRequired) {
-+        return UpdateDownload.start(this, url, relativePath, limitBytes, timeoutSeconds, hashRequired);
++    public String[] startUpdateDownload(String saveDirectory, String url, String relativePath, long limitBytes, long timeoutSeconds, boolean hashRequired) {
++        return UpdateDownload.start(this, saveDirectory, url, relativePath, limitBytes, timeoutSeconds, hashRequired);
 +    }
 +
 +    @Keep
@@ -31,7 +31,7 @@
 +-keep class org.love2d.android.UpdateDownload { *; }
 --- a/love/src/jni/love/src/common/android.h
 +++ b/love/src/jni/love/src/common/android.h
-@@ -68,4 +68,18 @@
+@@ -68,6 +68,20 @@
  bool openRomPicker(const char *saveDirectory, std::string &requestId, std::string &message);
  bool pollRomPicker(RomPickerResult &result);
 
@@ -44,7 +44,7 @@
 +	std::string message;
 +};
 +
-+bool startUpdateDownload(const char *url, const char *relativePath, long long limitBytes,
++bool startUpdateDownload(const char *saveDirectory, const char *url, const char *relativePath, long long limitBytes,
 +	long long timeoutSeconds, bool hashRequired, std::string &token, std::string &message);
 +bool pollUpdateDownload(UpdateDownloadResult &result);
 +bool cancelUpdateDownload();
@@ -54,7 +54,7 @@
  /*
 --- a/love/src/jni/love/src/common/android.cpp
 +++ b/love/src/jni/love/src/common/android.cpp
-@@ -130,4 +130,52 @@
+@@ -130,5 +130,53 @@
  } // anonymous namespace
 
 +namespace
@@ -108,11 +108,11 @@
  void setImmersive(bool immersive_active)
  {
  	JNIEnv *env = (JNIEnv*) SDL_AndroidGetJNIEnv();
-@@ -310,5 +358,91 @@
+@@ -310,6 +358,92 @@
  	return true;
  }
 
-+bool startUpdateDownload(const char *url, const char *relativePath, long long limitBytes,
++bool startUpdateDownload(const char *saveDirectory, const char *url, const char *relativePath, long long limitBytes,
 +	long long timeoutSeconds, bool hashRequired, std::string &token, std::string &message)
 +{
 +	JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
@@ -203,7 +203,7 @@
  	JNIEnv *env = (JNIEnv*) SDL_AndroidGetJNIEnv();
 --- a/love/src/jni/love/src/modules/system/wrap_System.cpp
 +++ b/love/src/jni/love/src/modules/system/wrap_System.cpp
-@@ -157,6 +157,69 @@
+@@ -157,7 +157,70 @@
  	return 1;
  }
  #endif

@@ -6,6 +6,11 @@
 local Http = {}
 Http.__index = Http
 
+---@class HttpNativeBridgeSystem: love.system
+---@field startUpdateDownload function project download start
+---@field pollUpdateDownload function latest transfer status poll
+---@field cancelUpdateDownload function transfer retirement
+
 ---@class HttpNativeBridge
 ---@field startUpdateDownload function project download start
 ---@field pollUpdateDownload function latest transfer status poll
@@ -23,12 +28,17 @@ local function nativeBridge()
     return nil
   end
   local system = love.system
+  ---@cast system HttpNativeBridgeSystem
   if
     type(system.startUpdateDownload) == "function"
     and type(system.pollUpdateDownload) == "function"
     and type(system.cancelUpdateDownload) == "function"
   then
-    return system
+    return {
+      startUpdateDownload = system.startUpdateDownload,
+      pollUpdateDownload = system.pollUpdateDownload,
+      cancelUpdateDownload = system.cancelUpdateDownload,
+    }
   end
   return nil
 end
