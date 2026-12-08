@@ -47,7 +47,7 @@ end
 
 local function resolveLauncher(context, view)
   local usable = assert(context.primary and context.primary.usableBounds, "selection needs its safe surface")
-  local surface = LauncherLayout.surface(usable, context.measurement.pixelRatio)
+  local surface = LauncherLayout.selectorSurface(usable, context.measurement.pixelRatio, view)
   local layout = LauncherLayout.compute(view, surface.logicalViewport.width, surface.logicalViewport.height)
   return {
     panes = { { id = "content", placement = surface.placement, interactive = true } },
@@ -64,7 +64,7 @@ local function resolveDualLauncher(context, view)
   local secondary = assert(context.secondary and context.secondary.usableBounds)
   local ratio = context.measurement.pixelRatio
   local statusSurface = LauncherLayout.surface(primary, ratio)
-  local contentSurface = LauncherLayout.surface(secondary, ratio)
+  local contentSurface = LauncherLayout.selectorSurface(secondary, ratio, view)
   local statusLayout =
     LauncherLayout.compute(view, statusSurface.logicalViewport.width, statusSurface.logicalViewport.height)
   local layout =
@@ -95,6 +95,26 @@ local function defaults()
     wide = resolveLauncher,
     tall = resolveLauncher,
   }
+end
+
+---@param update UpdaterSnapshot? borrowed update snapshot, nil when no update is staged
+---@return UpdaterSnapshot? fresh copy of the borrowed update snapshot
+local function copyUpdate(update)
+  if update == nil then
+    return nil
+  end
+  local copy = {}
+  for key, value in pairs(update) do
+    copy[key] = value
+  end
+  if type(update.candidate) == "table" then
+    local candidate = {}
+    for key, value in pairs(update.candidate) do
+      candidate[key] = value
+    end
+    copy.candidate = candidate
+  end
+  return copy
 end
 
 local function copyImport(view)
@@ -150,6 +170,7 @@ function GameSelectState.new(options)
     audio = options.audio,
     onAction = options.onAction,
     getImportView = options.getImportView,
+    getUpdateView = options.getUpdateView,
     clock = options.clock or LocalClock.system(),
     focusedId = focusedId,
     focusId = focusedId,
@@ -212,20 +233,35 @@ function GameSelectState:_snapshot()
     }
   end
   local import = copyImport(self.getImportView())
-  local mode = import ~= nil and import.mode or "selection"
+  local update = self.getUpdateView ~= nil and copyUpdate(self.getUpdateView()) or nil
+  if update ~= nil and (update.candidate == nil or type(update.candidate.version) ~= "string") then
+    update = nil
+  end
+  local updateOperation = update ~= nil and update.operation == true
+  assert(import == nil or not updateOperation, "the selector borrows only one operation view")
+  local mode = import ~= nil and import.mode or (updateOperation and "update" or "selection")
   -- Pressed cartridge feedback derives from the existing active pointer
   -- gesture: a held edition target with its arm intact. Movement outside,
   -- cancel, release, resize, or a mode change clears it through the gesture
   -- itself, so no second button state machine exists.
   local pressedTarget = nil
-  if mode == "selection" then
+  if mode == "selection" or mode == "update" then
     for _, gesture in pairs(self._gestures) do
       if
         type(gesture) == "table"
         and gesture.armed ~= false
-        and gesture.mode == "selection"
+        and gesture.mode == mode
         and gesture.geometry == self._geometry
-        and (gesture.targetId == "heartgold" or gesture.targetId == "soulsilver")
+        and (
+          gesture.targetId == "heartgold"
+          or gesture.targetId == "soulsilver"
+          or gesture.targetId == "update"
+          or gesture.targetId == "update-cancel"
+          or gesture.targetId == "update-back"
+          or gesture.targetId == "update-retry"
+          or gesture.targetId == "update-continue"
+          or gesture.targetId == "update-release"
+        )
       then
         pressedTarget = gesture.targetId
         break
@@ -237,9 +273,12 @@ function GameSelectState:_snapshot()
     games = games,
     focusedId = mode == "selection" and self.focusedId
       or (mode == "error" and import and import.expectedVersionId or nil),
+    focusId = self.focusId,
     action = mode ~= "selection" and self.focusId or nil,
     mode = mode,
     import = import,
+    update = update,
+    updateOperation = updateOperation,
     receipt = import ~= nil and import.receipt or nil,
     pressedTarget = pressedTarget,
     version = BuildInfo.version,
@@ -303,8 +342,12 @@ function GameSelectState:_reconcile(view)
   local fallback = view.mode == "selection" and self.focusedId or nil
   self.focusId = FocusGraph.reconcile(graph.graph, self.focusId, graph.fallbacks)
   if view.mode == "selection" and graph.targets[self.focusId] ~= nil then
-    self.focusedId = self.focusId
-  elseif fallback ~= nil and graph.targets[fallback] ~= nil then
+    -- The remembered edition only ever names an edition: borrowing the
+    -- update target, or focusing it, never rewrites edition identity.
+    if self.focusId == "heartgold" or self.focusId == "soulsilver" then
+      self.focusedId = self.focusId
+    end
+  elseif graph.targets[self.focusId] == nil and fallback ~= nil and graph.targets[fallback] ~= nil then
     self.focusId = fallback
   end
 end
@@ -318,7 +361,7 @@ function GameSelectState:_move(direction)
   local nextId = FocusGraph.move(view.layout.graph.graph, self.focusId, direction)
   if nextId ~= self.focusId then
     self.focusId = nextId
-    if view.mode == "selection" then
+    if view.mode == "selection" and (nextId == "heartgold" or nextId == "soulsilver") then
       self.focusedId = nextId
     end
     self.audio:play("focus")
@@ -332,10 +375,10 @@ function GameSelectState:_activate(targetId)
     return
   end
   self.focusId = targetId
-  if view.mode == "selection" then
+  if view.mode == "selection" and (targetId == "heartgold" or targetId == "soulsilver") then
     self.focusedId = targetId
   end
-  if targetId == "back" or targetId == "cancel" then
+  if targetId == "back" or targetId == "cancel" or targetId == "update-back" or targetId == "update-cancel" then
     self.audio:play("back")
   else
     self.audio:play("confirm")
@@ -359,6 +402,10 @@ function GameSelectState:keypressed(key, _, isrepeat)
     if view.mode == "selection" then
       self.audio:play("back")
       self.onAction("quit")
+    elseif view.mode == "update" then
+      local targets = view.layout.graph.targets
+      local targetId = targets["update-cancel"] ~= nil and "update-cancel" or "update-back"
+      self:_activate(targetId)
     else
       local targetId = view.layout.graph.targets.cancel ~= nil and "cancel" or "back"
       self:_activate(targetId)
@@ -380,6 +427,18 @@ function GameSelectState:gamepadpressed(_, button)
   end
 end
 
+---@param view { updateOperation: boolean?, update: { phase: string?, candidate: { version: string? }? }? } current resolved selector view
+---@return string identity of the borrowed update snapshot for stale-press guards
+local function updateKey(view)
+  if view.updateOperation then
+    return "operation:" .. tostring(view.update ~= nil and view.update.phase or "")
+  end
+  if view.update ~= nil and view.update.candidate ~= nil then
+    return "candidate:" .. tostring(view.update.candidate.version)
+  end
+  return "none"
+end
+
 function GameSelectState:_mapEvent(event, view, plan)
   local pointerId = assert(type(event.pointerId) == "string", "pointer events have stable identities")
   if event.type == "pointer_cancel" or event.outside then
@@ -394,11 +453,12 @@ function GameSelectState:_mapEvent(event, view, plan)
           mode = view.mode,
           attemptId = view.import and view.import.attemptId,
           geometry = self._geometry,
+          updateKey = updateKey(view),
         }
       or nil
     if targetId ~= nil then
       self.focusId = targetId
-      if view.mode == "selection" then
+      if view.mode == "selection" and (targetId == "heartgold" or targetId == "soulsilver") then
         self.focusedId = targetId
       end
     end
@@ -420,6 +480,7 @@ function GameSelectState:_mapEvent(event, view, plan)
       and gesture.geometry == self._geometry
       and gesture.mode == view.mode
       and gesture.attemptId == (currentImport and currentImport.attemptId or nil)
+      and gesture.updateKey == updateKey(view)
       and LauncherLayout.hitTest(plan.content.layout, view, event.x, event.y) == gesture.targetId
       and view.layout.graph.targets[gesture.targetId] ~= nil
     then
@@ -537,7 +598,7 @@ function GameSelectState:dispose()
   self._gestures = {}
   self._session:dispose()
   self._session = nil
-  self.renderer, self.audio, self.onAction, self.getImportView = nil, nil, nil, nil
+  self.renderer, self.audio, self.onAction, self.getImportView, self.getUpdateView = nil, nil, nil, nil, nil
 end
 
 return GameSelectState

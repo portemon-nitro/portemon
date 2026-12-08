@@ -53,6 +53,7 @@ local COLORS = {
   text = rgb(0x25, 0x28, 0x2B),
   muted = rgb(0x77, 0x7C, 0x80),
   focus = rgb(0x4A, 0x78, 0x98),
+  updateAvailable = rgb(0x28, 0x74, 0x3C),
 }
 
 local function color(graphics, value)
@@ -217,14 +218,10 @@ function LauncherRenderer:drawButton(rect, label, _, visualState)
   graphics.setFont(oldFont)
 end
 
-function LauncherRenderer:_backButton(rect, label, visualState)
-  if self.disposed then
-    return
-  end
-  visualState = visualState or {}
-  local graphics = love.graphics
-  local oldFont = graphics.getFont()
-  local pressed = visualState.pressed == true
+---@param graphics love.graphics
+---@param rect { x: number, y: number, width: number, height: number }
+---@param pressed boolean
+local function paintBackChrome(graphics, rect, pressed)
   color(graphics, COLORS.rim)
   graphics.rectangle("fill", rect.x, rect.y, rect.width, rect.height)
   rampRows(
@@ -234,16 +231,67 @@ function LauncherRenderer:_backButton(rect, label, visualState)
     pressed and COLORS.iconTop or COLORS.iconBottom,
     0
   )
+end
+
+function LauncherRenderer:_backButton(rect, label, visualState)
+  if self.disposed then
+    return
+  end
+  visualState = visualState or {}
+  local graphics = love.graphics
+  local oldFont = graphics.getFont()
+  local pressed = visualState.pressed == true
+  paintBackChrome(graphics, rect, pressed)
   if visualState.focused then
     self:_focus({ x = rect.x - 3, y = rect.y - 3, width = rect.width + 6, height = rect.height + 6 })
   end
-  graphics.setFont(self.fonts.bold)
+  graphics.setFont(self.fonts.body)
   color(graphics, COLORS.text)
   local visible = fitText(graphics.getFont(), label, rect.width - 8)
   graphics.print(
     visible,
     rect.x + math.max(0, math.floor((rect.width - graphics.getFont():getWidth(visible)) / 2)),
     rect.y + (rect.height - graphics.getFont():getHeight()) / 2
+  )
+  graphics.setFont(oldFont)
+end
+
+---@param rect { x: number, y: number, width: number, height: number } measured update target, same height and half the width of a game row
+---@param version string selected version without its tag prefix
+---@param visualState { pressed: boolean?, focused: boolean? }? focused/pressed chrome state
+function LauncherRenderer:_updateButton(rect, version, visualState)
+  if self.disposed then
+    return
+  end
+  visualState = visualState or {}
+  local graphics = love.graphics
+  local oldFont = graphics.getFont()
+  local pressed = visualState.pressed == true
+  paintBackChrome(graphics, rect, pressed)
+  if visualState.focused then
+    self:_focus({ x = rect.x - 3, y = rect.y - 3, width = rect.width + 6, height = rect.height + 6 })
+  end
+  local first, second = "Update", "v" .. tostring(version) .. " available"
+  graphics.setFont(self.fonts.body)
+  local firstVisible = fitText(graphics.getFont(), first, rect.width - 8)
+  local firstHeight = graphics.getFont():getHeight()
+  graphics.setFont(self.fonts.prompt)
+  local secondVisible = fitText(graphics.getFont(), second, rect.width - 8)
+  local secondHeight = graphics.getFont():getHeight()
+  local y = rect.y + math.max(0, math.floor((rect.height - firstHeight - secondHeight) / 2))
+  graphics.setFont(self.fonts.body)
+  color(graphics, COLORS.text)
+  graphics.print(
+    firstVisible,
+    rect.x + math.max(0, math.floor((rect.width - graphics.getFont():getWidth(firstVisible)) / 2)),
+    y
+  )
+  graphics.setFont(self.fonts.prompt)
+  color(graphics, COLORS.updateAvailable)
+  graphics.print(
+    secondVisible,
+    rect.x + math.max(0, math.floor((rect.width - graphics.getFont():getWidth(secondVisible)) / 2)),
+    y + firstHeight
   )
   graphics.setFont(oldFont)
 end
@@ -401,8 +449,139 @@ function LauncherRenderer:_selection(view, layout)
   if layout.unavailable then
     return
   end
+  self:_selectContent(view, layout)
+end
+
+function LauncherRenderer:_selectContent(view, layout)
+  if layout.updateRect ~= nil and view.update ~= nil and view.update.candidate ~= nil then
+    local version = tostring(view.update.candidate.version or "")
+    local focused = (view.mode == "selection" and view.focusId == "update") or view.action == "update"
+    self:_updateButton(layout.updateRect, version, { focused = focused, pressed = view.pressedTarget == "update" })
+  end
   for _, game in ipairs(view.games) do
     self:_cartridge(view, game, assert(layout.slots[game.versionId]))
+  end
+end
+
+---@param targetId string update operation control identity
+---@return string button label
+local function updateControlLabel(targetId)
+  if targetId == "update-cancel" then
+    return "Cancel"
+  elseif targetId == "update-retry" then
+    return "Retry"
+  elseif targetId == "update-continue" then
+    return "Continue"
+  elseif targetId == "update-release" then
+    return "Open release"
+  end
+  return "Back"
+end
+
+---@param view { update: { candidate: ReleaseCandidate?, phase: string?, progress: number?, message: string? }? } borrowed selector view carrying the update snapshot
+---@return string wrapped status copy for the operation body
+local function updateStatusText(view)
+  local update = view.update or {}
+  local version = update.candidate ~= nil and tostring(update.candidate.version or "") or ""
+  if update.phase == "downloading" then
+    return "Downloading update…"
+  elseif update.phase == "verifying" then
+    return "Verifying update…"
+  elseif update.phase == "quiescing" then
+    return "Preparing update…"
+  elseif update.phase == "installing" then
+    return "Installing update…"
+  elseif update.phase == "authorization" then
+    return "Allow Portémon to install updates, then return and select Continue."
+  elseif update.phase == "confirm" then
+    return "Confirm the update in Android."
+  elseif update.phase == "complete" then
+    return "Update installed. Open Portémon again."
+  elseif update.phase == "exit" then
+    return "Finishing the update…"
+  elseif update.phase == "manual" then
+    return LauncherText.sanitize(tostring(update.message or ("Reinstall v" .. version .. " from its release page.")))
+  elseif update.phase == "error" then
+    return LauncherText.sanitize(tostring(update.message or "The update did not finish."))
+  end
+  return LauncherText.sanitize(tostring(update.message or ("Update v" .. version)))
+end
+
+function LauncherRenderer:_updateOperation(view, layout)
+  local graphics = love.graphics
+  local update = assert(view.update)
+  self:_background(layout.viewport.width, layout.viewport.height)
+  self:_header(view, layout)
+  if layout.unavailable then
+    -- Even when the content does not fit, the footer controls stay
+    -- painted so the operation remains escapable.
+    for targetId, target in pairs(layout.graph.targets) do
+      local visualState = { focused = view.action == targetId, pressed = view.pressedTarget == targetId }
+      if targetId == "update-back" or targetId == "update-cancel" then
+        self:_backButton(target.rect, updateControlLabel(targetId), visualState)
+      else
+        self:drawButton(target.rect, updateControlLabel(targetId), nil, visualState)
+      end
+    end
+    return
+  end
+  local version = update.candidate ~= nil and tostring(update.candidate.version or "") or ""
+  graphics.setFont(self.fonts.bold)
+  color(graphics, COLORS.text)
+  local title = update.phase == "error" and ("Update v" .. version .. " failed") or ("Update v" .. version)
+  graphics.print(
+    fitText(graphics.getFont(), title, layout.content.width - 8),
+    layout.content.x + 4,
+    layout.content.y + 4
+  )
+  graphics.setFont(self.fonts.body)
+  if layout.receiptRect ~= nil then
+    color(graphics, COLORS.text)
+    local packageLine = update.candidate ~= nil
+        and update.candidate.assetName ~= nil
+        and ("Package: " .. tostring(update.candidate.assetName))
+      or ("Release v" .. version)
+    graphics.print(
+      fitText(graphics.getFont(), packageLine, layout.receiptRect.width),
+      layout.receiptRect.x,
+      layout.receiptRect.y + 4
+    )
+    color(graphics, COLORS.muted)
+    local status = updateStatusText(view)
+    local _, lines = graphics.getFont():getWrap(status, layout.statusRect.width)
+    local y = layout.statusRect.y + 4
+    for _, line in ipairs(lines) do
+      if y + graphics.getFont():getHeight() > layout.statusRect.y + layout.statusRect.height then
+        break
+      end
+      graphics.print(line, layout.statusRect.x, y)
+      y = y + graphics.getFont():getHeight()
+    end
+    if update.phase == "downloading" and type(update.progress) == "number" then
+      local track = assert(layout.progressTrackRect, "operation status owns its track geometry")
+      color(graphics, COLORS.headerLower)
+      graphics.rectangle("fill", track.x, track.y, track.width, 4)
+      color(graphics, COLORS.header)
+      graphics.rectangle(
+        "fill",
+        track.x,
+        track.y,
+        math.floor(track.width * math.max(0, math.min(1, update.progress))),
+        4
+      )
+    else
+      local indicator = assert(layout.indicatorRect, "operation status owns its indicator geometry")
+      local elapsed = love.timer ~= nil and type(love.timer.getTime) == "function" and love.timer.getTime() or 0
+      self:drawLoadingSquares(indicator.x, indicator.y, elapsed)
+    end
+  end
+  for targetId, target in pairs(layout.graph.targets) do
+    local visualState = { focused = view.action == targetId, pressed = view.pressedTarget == targetId }
+    if targetId == "update-back" or targetId == "update-cancel" then
+      self:_backButton(target.rect, updateControlLabel(targetId), visualState)
+    else
+      self:drawButton(target.rect, updateControlLabel(targetId), nil, visualState)
+    end
   end
 end
 
@@ -550,10 +729,10 @@ function LauncherRenderer:drawDual(view, plan)
           -- its body does not fit: the fallback keeps the footer
           -- cancel/back controls visible while acknowledging no receipt.
           receiptToken = self:_operation(view, layout)
+        elseif view.updateOperation then
+          self:_updateOperation(view, layout)
         elseif not layout.unavailable then
-          for _, game in ipairs(view.games) do
-            self:_cartridge(view, game, assert(layout.slots[game.versionId]))
-          end
+          self:_selectContent(view, layout)
         end
       end
     end)
@@ -595,6 +774,10 @@ function LauncherRenderer:draw(view, plan)
   LogicalSurface.draw(love.graphics, assert(plan.panes[1].placement), function()
     if view.import ~= nil then
       view.paintedReceiptToken = self:_operation(view, layout)
+      return
+    end
+    if view.updateOperation then
+      self:_updateOperation(view, layout)
       return
     end
     self:_selection(view, layout)

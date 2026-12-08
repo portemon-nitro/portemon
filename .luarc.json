@@ -49,6 +49,7 @@
       "romdump/src/config",
       "romdump/src/catalog",
       "vendor",
+      "app/src/launcher/update/vendor",
       ".worktrees"
     ]
   }

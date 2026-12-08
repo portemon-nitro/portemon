@@ -164,7 +164,9 @@ rm -rf "$shell/love/src/jni/love"
 mv "$stage/love-$love_commit" "$shell/love/src/jni/love"
 patch --batch --forward -p1 -d "$shell" < scripts/packaging/android/toolchain-and-branding.patch
 patch --batch --forward -p1 -d "$shell" < scripts/packaging/android/rom-picker.patch
+patch --batch --forward -p1 -d "$shell" < scripts/packaging/android/update-download.patch
 cp scripts/packaging/android/RomPicker.java "$shell/love/src/main/java/org/love2d/android/RomPicker.java"
+cp scripts/packaging/android/UpdateDownload.java "$shell/love/src/main/java/org/love2d/android/UpdateDownload.java"
 python3 "$repo/scripts/packaging/app_icon.py" --source "$icon_source" --platform android --output "$shell" || {
   echo "build_android: application icon generation failed" >&2
   exit 1

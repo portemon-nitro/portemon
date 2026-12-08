@@ -104,6 +104,9 @@ portable_lua_path() {
 in_production_scope() {
   case "$1" in
     tests/* | */tests/*) return 1 ;;
+    # Unmodified third-party source: the exact vendored dkjson file stays
+    # byte-identical to upstream (provenance in its README), so it is never formatted.
+    app/src/launcher/update/vendor/dkjson.lua) return 1 ;;
     vendor/* | types/*) return 1 ;;
     site/* | data/generated/*) return 1 ;;
     .agents/* | .cache/* | .claude/* | import-output/* | log/* | tmp/*) return 1 ;;

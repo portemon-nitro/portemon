@@ -1068,7 +1068,8 @@ class PackagedSmokeEnvironmentTest(unittest.TestCase):
                 with self.subTest(platform=platform):
                     environment = SMOKE_ENVIRONMENT_MODULE.environment(platform, root)
                     self.assertEqual(environment["ALSOFT_DRIVERS"], "null")
-                    self.assertTrue(all(Path(value).is_absolute() for name, value in environment.items() if name != "ALSOFT_DRIVERS"))
+                    self.assertEqual(environment["PORTEMON_DISABLE_UPDATE_CHECK"], "1")
+                    self.assertTrue(all(Path(value).is_absolute() for name, value in environment.items() if name not in ("ALSOFT_DRIVERS", "PORTEMON_DISABLE_UPDATE_CHECK")))
 
     def test_posix_smoke_process_receives_owned_roots_without_mutating_its_parent(self) -> None:
         sentinels = {
@@ -1144,6 +1145,7 @@ class PackagedSmokeEnvironmentTest(unittest.TestCase):
                     "USERPROFILE": str(root / "home"),
                     "PORTEMON_SAVE_DIR": str(root / "data"),
                     "ALSOFT_DRIVERS": "null",
+                    "PORTEMON_DISABLE_UPDATE_CHECK": "1",
                 },
             )
 

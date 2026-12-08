@@ -1,0 +1,289 @@
+--- a/love/src/main/java/org/love2d/android/GameActivity.java
++++ b/love/src/main/java/org/love2d/android/GameActivity.java
+@@ -280,8 +280,23 @@
+     @Keep
+     public String[] pollRomPicker() {
+         return RomPicker.poll();
+     }
+ 
++    @Keep
++    public String[] startUpdateDownload(String url, String relativePath, long limitBytes, long timeoutSeconds, boolean hashRequired) {
++        return UpdateDownload.start(this, url, relativePath, limitBytes, timeoutSeconds, hashRequired);
++    }
++
++    @Keep
++    public String[] pollUpdateDownload() {
++        return UpdateDownload.poll();
++    }
++
++    @Keep
++    public boolean cancelUpdateDownload() {
++        return UpdateDownload.cancel();
++    }
++
+     @Override
+     protected void onDestroy() {
+         if (vibrator != null) {
+--- a/app/proguard-rules.pro
++++ b/app/proguard-rules.pro
+@@ -21,1 +21,2 @@
+ -keep class org.love2d.android.RomPicker { *; }
++-keep class org.love2d.android.UpdateDownload { *; }
+--- a/love/src/jni/love/src/common/android.h
++++ b/love/src/jni/love/src/common/android.h
+@@ -68,4 +68,18 @@
+ bool openRomPicker(const char *saveDirectory, std::string &requestId, std::string &message);
+ bool pollRomPicker(RomPickerResult &result);
+
++struct UpdateDownloadResult
++{
++	std::string token;
++	std::string kind;
++	long long bytes;
++	std::string sha256;
++	std::string message;
++};
++
++bool startUpdateDownload(const char *url, const char *relativePath, long long limitBytes,
++	long long timeoutSeconds, bool hashRequired, std::string &token, std::string &message);
++bool pollUpdateDownload(UpdateDownloadResult &result);
++bool cancelUpdateDownload();
++
+ void vibrate(double seconds);
+
+ /*
+--- a/love/src/jni/love/src/common/android.cpp
++++ b/love/src/jni/love/src/common/android.cpp
+@@ -130,4 +130,52 @@
+ } // anonymous namespace
+
++namespace
++{
++
++bool updateTokenField(const std::string &value)
++{
++	if (value.size() != 36)
++		return false;
++	for (size_t index = 0; index < value.size(); ++index)
++	{
++		char byte = value[index];
++		bool dash = index == 8 || index == 13 || index == 18 || index == 23;
++		if (dash ? byte != '-' : !((byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f') || (byte >= 'A' && byte <= 'F')))
++			return false;
++	}
++	return true;
++}
++
++bool updateHexField(const std::string &value, size_t digits)
++{
++	if (value.size() != digits)
++		return false;
++	for (char byte : value)
++	{
++		if (!((byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f') || (byte >= 'A' && byte <= 'F')))
++			return false;
++	}
++	return true;
++}
++
++bool updateCountField(const std::string &value, long long &count)
++{
++	if (value.empty() || value.size() > 19)
++		return false;
++	long long total = 0;
++	for (char byte : value)
++	{
++		if (byte < '0' || byte > '9')
++			return false;
++		total = total * 10 + (byte - '0');
++		if (total < 0)
++			return false;
++	}
++	count = total;
++	return true;
++}
++
++} // anonymous namespace
++
+ void setImmersive(bool immersive_active)
+ {
+ 	JNIEnv *env = (JNIEnv*) SDL_AndroidGetJNIEnv();
+@@ -310,5 +358,91 @@
+ 	return true;
+ }
+
++bool startUpdateDownload(const char *url, const char *relativePath, long long limitBytes,
++	long long timeoutSeconds, bool hashRequired, std::string &token, std::string &message)
++{
++	JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
++	RomPickerLocalFrame frame(env);
++	jobject activity = currentActivity();
++	jclass clazz = env->GetObjectClass(activity);
++	checkJni(env);
++	jmethodID method = env->GetMethodID(clazz, "startUpdateDownload",
++		"(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JJZ)[Ljava/lang/String;");
++	checkJni(env);
++	jstring directoryValue = env->NewStringUTF(saveDirectory);
++	checkJni(env);
++	jstring urlValue = env->NewStringUTF(url);
++	checkJni(env);
++	jstring pathValue = env->NewStringUTF(relativePath);
++	checkJni(env);
++	jobjectArray values = (jobjectArray) env->CallObjectMethod(activity, method,
++		directoryValue, urlValue, pathValue, (jlong) limitBytes, (jlong) timeoutSeconds, (jboolean) hashRequired);
++	checkJni(env);
++	jsize count = values == nullptr ? 0 : env->GetArrayLength(values);
++	if (count == 1)
++	{
++		token = arrayField(env, values, 0);
++		if (token.empty() || !updateTokenField(token))
++			throw std::runtime_error("Android update download returned a malformed token");
++	}
++	else if (count == 2)
++	{
++		token = arrayField(env, values, 0);
++		message = arrayField(env, values, 1);
++		if (!token.empty() || message.empty())
++			throw std::runtime_error("Android update download returned a malformed open result");
++	}
++	else
++		throw std::runtime_error("Android update download returned a malformed open result");
++
++	return !token.empty();
++}
++
++bool pollUpdateDownload(UpdateDownloadResult &result)
++{
++	JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
++	RomPickerLocalFrame frame(env);
++	jobject activity = currentActivity();
++	jclass clazz = env->GetObjectClass(activity);
++	checkJni(env);
++	jmethodID method = env->GetMethodID(clazz, "pollUpdateDownload", "()[Ljava/lang/String;");
++	checkJni(env);
++	jobjectArray values = (jobjectArray) env->CallObjectMethod(activity, method);
++	checkJni(env);
++	if (values == nullptr)
++		return false;
++	if (env->GetArrayLength(values) != 5)
++		throw std::runtime_error("Android update download returned a malformed terminal result");
++	result.token = arrayField(env, values, 0);
++	result.kind = arrayField(env, values, 1);
++	std::string bytes = arrayField(env, values, 2);
++	result.sha256 = arrayField(env, values, 3);
++	result.message = arrayField(env, values, 4);
++	bool valid = updateTokenField(result.token);
++	if (result.kind == "done")
++		valid = valid && updateCountField(bytes, result.bytes)
++			&& (result.sha256.empty() || updateHexField(result.sha256, 64)) && result.message.empty();
++	else if (result.kind == "error" || result.kind == "cancelled")
++		valid = valid && updateCountField(bytes, result.bytes) && result.sha256.empty();
++	else
++		valid = false;
++	if (!valid)
++		throw std::runtime_error("Android update download returned a malformed terminal result");
++
++	return true;
++}
++
++bool cancelUpdateDownload()
++{
++	JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
++	RomPickerLocalFrame frame(env);
++	jobject activity = currentActivity();
++	jclass clazz = env->GetObjectClass(activity);
++	checkJni(env);
++	jmethodID method = env->GetMethodID(clazz, "cancelUpdateDownload", "()Z");
++	checkJni(env);
++	return env->CallBooleanMethod(activity, method) == JNI_TRUE;
++}
++
+ bool openURL(const std::string &url)
+ {
+ 	JNIEnv *env = (JNIEnv*) SDL_AndroidGetJNIEnv();
+--- a/love/src/jni/love/src/modules/system/wrap_System.cpp
++++ b/love/src/jni/love/src/modules/system/wrap_System.cpp
+@@ -157,6 +157,69 @@
+ 	return 1;
+ }
+ #endif
++
++#ifdef LOVE_ANDROID
++int w_startUpdateDownload(lua_State *L)
++{
++	auto filesystem = Module::getInstance<filesystem::Filesystem>(Module::M_FILESYSTEM);
++	const char *url = luaL_checkstring(L, 1);
++	const char *relativePath = luaL_checkstring(L, 2);
++	lua_Integer limitBytes = luaL_checkinteger(L, 3);
++	lua_Integer timeoutSeconds = luaL_checkinteger(L, 4);
++	bool hashRequired = lua_toboolean(L, 5) != 0;
++	std::string token, message;
++	luax_catchexcept(L, [&]() {
++		if (filesystem == nullptr)
++			throw love::Exception("Android update download requires the filesystem module");
++		if (limitBytes <= 0 || timeoutSeconds <= 0)
++			throw love::Exception("Android update download needs a positive bound and deadline");
++		love::android::startUpdateDownload(filesystem->getSaveDirectory(), url, relativePath,
++			(long long) limitBytes, (long long) timeoutSeconds, hashRequired, token, message);
++	});
++	if (token.empty())
++	{
++		lua_pushnil(L);
++		luax_pushstring(L, message);
++	}
++	else
++	{
++		luax_pushstring(L, token);
++	}
++	return token.empty() ? 2 : 1;
++}
++
++int w_pollUpdateDownload(lua_State *L)
++{
++	love::android::UpdateDownloadResult result;
++	bool available = false;
++	luax_catchexcept(L, [&]() { available = love::android::pollUpdateDownload(result); });
++	if (!available)
++	{
++		lua_pushnil(L);
++		return 1;
++	}
++	lua_newtable(L);
++	lua_pushstring(L, result.token.c_str());
++	lua_setfield(L, -2, "token");
++	lua_pushstring(L, result.kind.c_str());
++	lua_setfield(L, -2, "kind");
++	lua_pushinteger(L, (lua_Integer) result.bytes);
++	lua_setfield(L, -2, "bytes");
++	lua_pushstring(L, result.sha256.c_str());
++	lua_setfield(L, -2, "sha256");
++	lua_pushstring(L, result.message.c_str());
++	lua_setfield(L, -2, "message");
++	return 1;
++}
++
++int w_cancelUpdateDownload(lua_State *L)
++{
++	bool accepted = false;
++	luax_catchexcept(L, [&]() { accepted = love::android::cancelUpdateDownload(); });
++	lua_pushboolean(L, accepted);
++	return 1;
++}
++#endif
+
+ static const luaL_Reg functions[] =
+ {
+ 	{ "getOS", w_getOS },
+@@ -170,9 +223,12 @@
+ 	{ "openURL", w_openURL },
+ 	{ "vibrate", w_vibrate },
+ 	{ "hasBackgroundMusic", w_hasBackgroundMusic },
+ #ifdef LOVE_ANDROID
+ 	{ "openRomPicker", w_openRomPicker },
+ 	{ "pollRomPicker", w_pollRomPicker },
++	{ "startUpdateDownload", w_startUpdateDownload },
++	{ "pollUpdateDownload", w_pollUpdateDownload },
++	{ "cancelUpdateDownload", w_cancelUpdateDownload },
+ #endif
+ 	{ 0, 0 }
+ };

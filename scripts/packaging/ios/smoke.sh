@@ -113,7 +113,7 @@ xcrun simctl bootstatus "$simulator_id" -b
 bundle_id="$(python3 -c 'import plistlib,sys; print(plistlib.loads(open(sys.argv[1],"rb").read()).get("CFBundleIdentifier","io.github.portemonnitro.portemon"))' "$sim_app/Info.plist")"
 xcrun simctl install "$simulator_id" "$sim_app"
 product_log="$work/product.log"
-xcrun simctl launch --console "$simulator_id" "$bundle_id" >"$product_log" 2>&1 &
+SIMCTL_CHILD_PORTEMON_DISABLE_UPDATE_CHECK=1 xcrun simctl launch --console "$simulator_id" "$bundle_id" >"$product_log" 2>&1 &
 launch_pid=$!
 # The unmodified product has no launcher-ready console marker. Check that it
 # stays alive without a boot error; the composed Lua probe below proves readiness.
@@ -156,7 +156,7 @@ cp "$probe_love" "$probe_app/game.love"
 codesign --force --sign - "$probe_app"
 xcrun simctl install "$simulator_id" "$probe_app"
 probe_log="$work/probe.log"
-SIMCTL_CHILD_PORTEMON_SMOKE_VERSION="$version" xcrun simctl launch --console "$simulator_id" "$bundle_id" >"$probe_log" 2>&1 &
+SIMCTL_CHILD_PORTEMON_SMOKE_VERSION="$version" SIMCTL_CHILD_PORTEMON_DISABLE_UPDATE_CHECK=1 xcrun simctl launch --console "$simulator_id" "$bundle_id" >"$probe_log" 2>&1 &
 probe_pid=$!
 deadline=$((SECONDS + 180))
 marker=""

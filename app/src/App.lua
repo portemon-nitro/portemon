@@ -17,6 +17,10 @@ local ModPackages = require("app.src.ModPackages")
 local CachePreparationState = require("app.src.launcher.CachePreparationState")
 local BootIntroState = require("app.src.launcher.BootIntroState")
 local GameSelectState = require("app.src.launcher.GameSelectState")
+local Updater = require("app.src.launcher.update.Updater")
+local Install = require("app.src.launcher.update.Install")
+local Http = require("app.src.launcher.update.Http")
+local BuildInfo = require("app.src.BuildInfo")
 local LauncherAudio = require("app.src.launcher.LauncherAudio")
 local LauncherRenderer = require("app.src.launcher.LauncherRenderer")
 local TouchGamepad = require("app.src.input.TouchGamepad")
@@ -1261,6 +1265,102 @@ function App._pollIconRecovery()
   App._publishRecoveredIcon(value, png)
 end
 
+-- Maps the packaged host name to the updater platform key. Unknown
+-- hosts keep no candidate and only ever offer the manual path.
+local function updateOsName()
+  local osName = love.system ~= nil and type(love.system.getOS) == "function" and love.system.getOS() or "unknown"
+  if osName == "Windows" then
+    return "windows"
+  elseif osName == "Linux" then
+    return "linux"
+  elseif osName == "Android" then
+    return "android"
+  elseif osName == "OS X" or osName == "macOS" then
+    return "macos"
+  elseif osName == "iOS" then
+    return "ios"
+  end
+  return "unknown"
+end
+
+function App._updaterAllowed()
+  if App.opts ~= nil and App.opts.dev == true then
+    return false
+  end
+  if BuildInfo.version == "dev" then
+    return false
+  end
+  if os == nil or type(os.getenv) ~= "function" then
+    return true
+  end
+  local ok, flag = pcall(os.getenv, "PORTEMON_DISABLE_UPDATE_CHECK")
+  if not ok then
+    return true
+  end
+  if flag == "1" then
+    return false
+  end
+  return true
+end
+
+function App._ensureUpdater()
+  if App._updater ~= nil then
+    return App._updater
+  end
+  App._updater = Updater.new({
+    installed = BuildInfo.version,
+    osName = updateOsName(),
+    http = Http.new(),
+    installer = Install,
+    allowed = App._updaterAllowed(),
+  })
+  return App._updater
+end
+
+function App._updateView()
+  local updater = App._updater
+  if updater == nil then
+    return nil
+  end
+  local snapshot = updater:snapshot()
+  local candidate = snapshot.candidate
+  if candidate == nil or type(candidate.version) ~= "string" then
+    return nil
+  end
+  if snapshot.phase == "idle" or snapshot.phase == "checking" then
+    return nil
+  end
+  return {
+    candidate = { version = candidate.version, assetName = candidate.assetName },
+    operation = snapshot.blocksSelection == true,
+    phase = snapshot.phase,
+    attemptId = snapshot.attemptId,
+    progress = snapshot.progress,
+    message = snapshot.message,
+    cancellable = snapshot.cancellable,
+    canContinue = snapshot.canContinue,
+  }
+end
+
+function App._activateUpdate()
+  local updater = App._updater
+  if updater == nil or getmetatable(App.state) ~= GameSelectState then
+    return
+  end
+  -- Revalidate the borrowed candidate against the current view: a stale
+  -- press, a reflowed layout, or a retired candidate never starts work.
+  local view = App.state:view()
+  local shown = view.update ~= nil and view.update.candidate or nil
+  local frozen = updater:snapshot().candidate
+  if shown == nil or frozen == nil or shown.version ~= frozen.version then
+    return
+  end
+  if view.updateOperation then
+    return
+  end
+  updater:activate()
+end
+
 function App._newGameSelectState(focusGameId)
   App._ensureLauncherResources()
   local installedFacts = managedInstalledFacts()
@@ -1277,6 +1377,9 @@ function App._newGameSelectState(focusGameId)
     displayContext = App._launcherDisplayContext(),
     getImportView = function()
       return App._importSnapshot(App._importAttempt)
+    end,
+    getUpdateView = function()
+      return App._updateView()
     end,
     onAction = function(targetId)
       if targetId == "quit" then
@@ -1311,6 +1414,24 @@ function App._newGameSelectState(focusGameId)
         end
       elseif targetId == "back" or targetId == "cancel" then
         App._cancelImport()
+      elseif targetId == "update" then
+        App._activateUpdate()
+      elseif targetId == "update-cancel" or targetId == "update-back" then
+        if App._updater ~= nil then
+          App._updater:cancel()
+        end
+      elseif targetId == "update-retry" then
+        if App._updater ~= nil then
+          App._updater:retry()
+        end
+      elseif targetId == "update-continue" then
+        if App._updater ~= nil then
+          App._updater:continue()
+        end
+      elseif targetId == "update-release" then
+        if App._updater ~= nil then
+          App._updater:openRelease()
+        end
       end
     end,
   })
@@ -1333,6 +1454,9 @@ function App._showGameSelection(focusGameId, failure)
   App._retireSelection()
   App.selectedVersionId = nil
   App.setState(App._newGameSelectState(focusGameId))
+  if failure == nil then
+    App._ensureUpdater():check()
+  end
 end
 
 function App._showQuiescence(attempt, versionId, options)
@@ -1614,6 +1738,34 @@ function App._continueSelectedVersion(versionId)
   App.setState(assert(stateOrError))
 end
 
+--- Reconciles a completed Windows full-package transaction once the
+--- replaced build boots. A matching helper result only reports the
+--- retained backup; it never deletes anything or disturbs startup.
+function App._reconcileDesktopUpdate()
+  local ok, backend = pcall(require, "app.src.launcher.update.WindowsInstall")
+  if not ok or type(backend) ~= "table" or type(backend.reconcile) ~= "function" then
+    return
+  end
+  pcall(backend.reconcile)
+end
+
+---@return AndroidInstallRecord? outstanding installer session, nil when boot stays ordinary
+function App._restorePendingUpdate()
+  local ok, record = pcall(Install.recover)
+  if not ok or type(record) ~= "table" then
+    return nil
+  end
+  if type(record.attemptId) ~= "string" or type(record.version) ~= "string" then
+    return nil
+  end
+  local updater = App._ensureUpdater()
+  local restoredOk, restored = pcall(updater.restore, updater, record)
+  if not restoredOk or restored ~= true then
+    return nil
+  end
+  return record
+end
+
 function App._prepareBootCandidate()
   if not App._bootPending then
     return App._bootCandidate
@@ -1722,6 +1874,9 @@ function App.load(opts)
   App.pendingQuiesce = nil
   App.pairIndex = nil
   App._importAttempt = nil
+  App._updater = nil
+  App._updateQuiesce = nil
+  App._updateExitRequested = false
   App._releaseIconRecovery()
   App._iconRepairAttempted = {}
   App.selectedVersionId = nil
@@ -2558,6 +2713,7 @@ function App.update(dt)
   end
   App._pollNativePicker()
   App._pollIconRecovery()
+  App._pollUpdater(dt)
   if App._importAttempt ~= nil then
     App._importAttempt.elapsed = (App._importAttempt.elapsed or 0) + dt
   end
@@ -2905,7 +3061,90 @@ function App.draw()
   App._paintPerformanceOverlay()
 end
 
+function App._pollUpdater(dt)
+  local updater = App._updater
+  if updater == nil then
+    return
+  end
+  updater:update(dt)
+  App._pollUpdateReadiness()
+end
+
+function App._pollUpdateReadiness()
+  local updater = App._updater
+  if updater == nil then
+    return
+  end
+  local snapshot = updater:snapshot()
+  if snapshot.phase == "exit" then
+    if not App._updateExitRequested then
+      App._updateExitRequested = true
+      love.event.quit(0)
+    end
+    return
+  end
+  if snapshot.phase ~= "quiescing" then
+    App._updateQuiesce = nil
+    return
+  end
+  -- Admission owns quiescence: the normal selector shows this operation,
+  -- no import or picker work runs, the selection stays retired, and the
+  -- source barrier drains before exactly one handoff.
+  if getmetatable(App.state) ~= GameSelectState then
+    return
+  end
+  if App._importAttempt ~= nil or App.importer ~= nil then
+    return
+  end
+  if App.provisioner ~= nil then
+    return
+  end
+  local service = App.service
+  if service ~= nil then
+    local epoch, barrier
+    if App.pendingQuiesce ~= nil then
+      epoch, barrier = App.pendingQuiesce.epoch, App.pendingQuiesce.barrier
+    else
+      local record = App._updateQuiesce
+      if record == nil or record.attemptId ~= snapshot.attemptId then
+        local fresh = service:quiesce(App.epoch or 0)
+        if fresh == nil then
+          App._updateQuiesce = nil
+          record = nil
+        else
+          record = { barrier = fresh, attemptId = snapshot.attemptId }
+          App._updateQuiesce = record
+        end
+      end
+      if record == nil then
+        epoch, barrier = nil, nil
+      else
+        epoch, barrier = App.epoch or 0, record.barrier
+      end
+    end
+    if barrier ~= nil then
+      local ok, status = pcall(service.barrierStatus, service, epoch, barrier)
+      if not ok or status == nil or status == "failed" then
+        if App.pendingQuiesce == nil then
+          App._updateQuiesce = nil
+        end
+        return
+      end
+      if status ~= "ready" then
+        return
+      end
+    end
+  end
+  if not RomImporter.shutdownProcessLease() then
+    return
+  end
+  updater:authorize(snapshot.attemptId)
+end
+
 function App.filedropped(file)
+  if App._updater ~= nil and App._updater:blocksSelection() then
+    return
+  end
   local currentState = App.state
   if currentState ~= nil and getmetatable(currentState) == SaveEditorState then
     local filename = file:getFilename()
@@ -3338,6 +3577,15 @@ function App.quit()
     App._importAttempt = nil
     App.importer = nil
   end
+  -- Never orphan a handed-off helper: cancel only what is still
+  -- cancellable, retire the attempt, and release the process owner after
+  -- the existing veto checks above already passed.
+  if App._updater ~= nil then
+    App._updater:cancel()
+    App._updater:dispose()
+    App._updater = nil
+  end
+  App._updateQuiesce = nil
   App._finishBootIntro(false)
   -- Quit joins background work through the single ordered retirement path:
   -- cancel optional demand promptly, signal workers while the host is live,
@@ -3351,6 +3599,12 @@ function App.quit()
   App.selectedVersionId = nil
   if service then
     service:shutdown()
+  end
+  if App._updater ~= nil then
+    local snapshot = App._updater:snapshot()
+    if snapshot.phase == "exit" then
+      Install.confirmExit()
+    end
   end
   App._releaseLauncherResources()
   App._cancelHaptics()

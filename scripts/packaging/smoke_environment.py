@@ -13,6 +13,8 @@ def environment(platform: str, root: Path) -> dict[str, str]:
         raise ValueError("platform must be linux, macos, or windows")
     root = root.resolve()
     data = str(root / "data")
+    # Packaged smoke runs never contact the network: the harness opts the
+    # update check out, never on. Production players never see this flag.
     if platform == "linux":
         return {
             "HOME": str(root / "home"),
@@ -20,15 +22,22 @@ def environment(platform: str, root: Path) -> dict[str, str]:
             "XDG_CACHE_HOME": str(root / "cache"),
             "PORTEMON_SAVE_DIR": data,
             "ALSOFT_DRIVERS": "null",
+            "PORTEMON_DISABLE_UPDATE_CHECK": "1",
         }
     if platform == "macos":
-        return {"HOME": str(root / "home"), "PORTEMON_SAVE_DIR": data, "ALSOFT_DRIVERS": "null"}
+        return {
+            "HOME": str(root / "home"),
+            "PORTEMON_SAVE_DIR": data,
+            "ALSOFT_DRIVERS": "null",
+            "PORTEMON_DISABLE_UPDATE_CHECK": "1",
+        }
     return {
         "APPDATA": str(root / "roaming"),
         "LOCALAPPDATA": str(root / "local"),
         "USERPROFILE": str(root / "home"),
         "PORTEMON_SAVE_DIR": data,
         "ALSOFT_DRIVERS": "null",
+        "PORTEMON_DISABLE_UPDATE_CHECK": "1",
     }
 
 

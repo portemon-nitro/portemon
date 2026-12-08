@@ -486,11 +486,17 @@ function T.every_module_spelling_is_scanned()
 end
 
 -- A production source never hides a dependency behind a non-literal
--- require-as-value: the policy above could not see it.
+-- require-as-value: the policy above could not see it. Third-party sources
+-- vendored byte-identical with provenance keep their upstream require
+-- idioms; their literal first-party loads stay governed above.
+local VENDORED_UNSCANNABLE_EXEMPT = {
+  ["app/src/launcher/update/vendor/dkjson.lua"] = true,
+}
+
 function T.production_sources_have_no_unscannable_require()
   local offenders = {}
   for _, file in ipairs(sortedFiles(scannedFiles())) do
-    if sourcePackageFor(file) ~= nil then
+    if sourcePackageFor(file) ~= nil and not VENDORED_UNSCANNABLE_EXEMPT[file] then
       local count = unscannableRequires(readFile(file))
       if count > 0 then
         offenders[#offenders + 1] = file .. " (" .. count .. ")"

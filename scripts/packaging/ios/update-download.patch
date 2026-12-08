@@ -1,0 +1,388 @@
+diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/common/ios.h stage/src/common/ios.h
+--- a/src/common/ios.h	2023-12-03 09:44:36.000000000 -0300
++++ b/src/common/ios.h	2026-12-02 21:30:26.399616652 +0000
+@@ -68,5 +68,20 @@
+ bool openRomPicker(const char *saveDirectory, std::string &requestId, std::string &message);
+ bool pollRomPicker(RomPickerResult &result);
+
++struct UpdateDownloadResult
++{
++	std::string token;
++	std::string kind;
++	long long bytes;
++	std::string sha256;
++	std::string message;
++};
++
++bool startUpdateDownload(const char *saveDirectory, const char *url, const char *relativePath,
++	long long limitBytes, long long timeoutSeconds, bool hashRequired,
++	std::string &token, std::string &message);
++bool pollUpdateDownload(UpdateDownloadResult &result);
++bool cancelUpdateDownload();
++
+ /**
+  * Returns the full path to the executable.
+  **/
+diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/common/ios.mm stage/src/common/ios.mm
+--- a/src/common/ios.mm	2023-12-03 09:44:36.000000000 -0300
++++ b/src/common/ios.mm	2026-12-02 21:31:27.112895648 +0000
+@@ -968,4 +968,265 @@
+ 	return true;
+ }
+
++// Portemon update download: one process-owned HTTPS file transfer for
++// release metadata. Only the release-check page travels this bridge; Apple
++// hosts never download a package (manual reinstall owns that path), so a
++// package hash requirement is refused here instead of faked. The task runs
++// on a background queue with an ephemeral session and normal trust; the
++// terminal result is consumed exactly once via pollUpdateDownload and late
++// results never publish after cancellation. No view is retained.
++@interface PortemonUpdateDownloadDelegate : NSObject <NSURLSessionDelegate, NSURLSessionTaskDelegate>
++@end
++
++@implementation PortemonUpdateDownloadDelegate
++
++- (void)URLSession:(NSURLSession *)session
++	task:(NSURLSessionTask *)task
++	willPerformHTTPRedirection:(NSHTTPURLResponse *)response
++	newRequest:(NSURLRequest *)request
++	completionHandler:(void (^)(NSURLRequest *))completionHandler
++{
++	NSURL *target = request.URL;
++	bool https = [[target.scheme lowercaseString] isEqualToString:@"https"];
++	NSString *host = [target.host lowercaseString];
++	bool allowed = https && (host != nil) && (
++		[host isEqualToString:@"api.github.com"] ||
++		[host isEqualToString:@"github.com"] ||
++		[host isEqualToString:@"objects.githubusercontent.com"]);
++	if (!allowed)
++	{
++		completionHandler(nil);
++		return;
++	}
++	completionHandler(request);
++}
++
++@end
++
++namespace
++{
++
++enum class DownloadPhase
++{
++	Idle,
++	Working,
++	Terminal,
++};
++
++struct DownloadState
++{
++	std::mutex mutex;
++	DownloadPhase phase = DownloadPhase::Idle;
++	std::string token;
++	std::string terminalKind;
++	long long terminalBytes = 0;
++	std::string terminalMessage;
++	NSURLSession *session = nil;
++	NSURLSessionTask *task = nil;
++	int redirects = 0;
++};
++
++DownloadState &downloadState()
++{
++	static DownloadState state;
++	return state;
++}
++
++static PortemonUpdateDownloadDelegate *gDownloadDelegate = nil;
++
++bool downloadHostAllowed(NSString *urlText)
++{
++	NSURLComponents *parts = [NSURLComponents componentsWithString:urlText];
++	if (parts == nil)
++		return false;
++	if (![[parts.scheme lowercaseString] isEqualToString:@"https"])
++		return false;
++	NSString *host = [parts.host lowercaseString];
++	if (host == nil)
++		return false;
++	return [host isEqualToString:@"api.github.com"] || [host isEqualToString:@"github.com"];
++}
++
++bool downloadPathAllowed(NSString *relativePath)
++{
++	if (relativePath == nil || [relativePath length] == 0)
++		return false;
++	NSRegularExpression *pattern = [NSRegularExpression
++		regularExpressionWithPattern:@"^updates/[0-9a-f]+/[^/]+$"
++		options:0
++		error:nil];
++	return [pattern numberOfMatchesInString:relativePath options:0 range:NSMakeRange(0, [relativePath length])] == 1;
++}
++
++void publishDownloadLocked(DownloadState &state, const std::string &kind, long long bytes, const std::string &message)
++{
++	state.phase = DownloadPhase::Terminal;
++	state.terminalKind = kind;
++	state.terminalBytes = bytes;
++	state.terminalMessage = message;
++	state.session = nil;
++	state.task = nil;
++}
++
++} // anonymous namespace
++
++bool startUpdateDownload(const char *saveDirectory, const char *url, const char *relativePath,
++	long long limitBytes, long long timeoutSeconds, bool hashRequired,
++	std::string &token, std::string &message)
++{
++	if (hashRequired)
++	{
++		message = "package hashing is unsupported on this host; use the manual path";
++		return false;
++	}
++	if (saveDirectory == nullptr || saveDirectory[0] == '\0' || url == nullptr || relativePath == nullptr)
++	{
++		message = "the update download needs a destination and an exact URL";
++		return false;
++	}
++	if (limitBytes <= 0 || timeoutSeconds <= 0)
++	{
++		message = "the transfer needs a positive bound and deadline";
++		return false;
++	}
++	NSString *urlText = [NSString stringWithUTF8String:url];
++	NSString *pathText = [NSString stringWithUTF8String:relativePath];
++	if (!downloadHostAllowed(urlText) || !downloadPathAllowed(pathText))
++	{
++		message = "only the project release account and attempt-owned stage paths are allowed";
++		return false;
++	}
++	NSString *saveText = [NSString stringWithUTF8String:saveDirectory];
++	NSString *target = [saveText stringByAppendingPathComponent:pathText];
++	NSString *parent = [target stringByDeletingLastPathComponent];
++	NSError *directoryError = nil;
++	[[NSFileManager defaultManager] createDirectoryAtPath:parent
++		withIntermediateDirectories:YES
++		attributes:nil
++		error:&directoryError];
++	if (directoryError != nil)
++	{
++		message = "the stage directory is unavailable";
++		return false;
++	}
++	DownloadState &state = downloadState();
++	NSURL *requestURL = nil;
++	{
++		std::lock_guard<std::mutex> guard(state.mutex);
++		if (state.phase != DownloadPhase::Idle)
++		{
++			message = "the previous download is still finishing";
++			return false;
++		}
++		NSString *tokenText = [[[NSUUID UUID] UUIDString] lowercaseString];
++		state.token = std::string([tokenText UTF8String]);
++		state.terminalKind.clear();
++		state.terminalBytes = 0;
++		state.terminalMessage.clear();
++		state.phase = DownloadPhase::Working;
++		token = state.token;
++		requestURL = [NSURL URLWithString:urlText];
++	}
++	if (gDownloadDelegate == nil)
++		gDownloadDelegate = [PortemonUpdateDownloadDelegate new];
++	NSURLSessionConfiguration *configuration = [NSURLSessionConfiguration ephemeralSessionConfiguration];
++	configuration.timeoutIntervalForRequest = (NSTimeInterval) timeoutSeconds;
++	configuration.timeoutIntervalForResource = (NSTimeInterval) timeoutSeconds;
++	NSMutableURLRequest *downloadRequest = [NSMutableURLRequest requestWithURL:requestURL];
++	// The documented release API version travels on every release check,
++	// alongside the project user agent and the versioned media type.
++	[downloadRequest setValue:@"Portemon-Nitro-Updater" forHTTPHeaderField:@"User-Agent"];
++	[downloadRequest setValue:@"application/vnd.github+json" forHTTPHeaderField:@"Accept"];
++	[downloadRequest setValue:@"2022-11-28" forHTTPHeaderField:@"X-GitHub-Api-Version"];
++	NSURLSession *session = [NSURLSession sessionWithConfiguration:configuration
++		delegate:gDownloadDelegate
++		delegateQueue:nil];
++	std::string tokenCopy = token;
++	std::string targetCopy = std::string([target UTF8String]);
++	NSURLSessionDownloadTask *task = [session downloadTaskWithRequest:downloadRequest
++		completionHandler:^(NSURL *location, NSURLResponse *response, NSError *error) {
++			DownloadState &state = downloadState();
++			std::lock_guard<std::mutex> guard(state.mutex);
++			if (state.phase != DownloadPhase::Working || state.token != tokenCopy)
++				return;
++			if (error != nil)
++			{
++				if ([error.domain isEqualToString:NSURLErrorDomain] && error.code == NSURLErrorCancelled)
++					publishDownloadLocked(state, "cancelled", 0, "");
++				else
++					publishDownloadLocked(state, "error", 0, "the transfer failed");
++				return;
++			}
++			NSInteger status = [response isKindOfClass:[NSHTTPURLResponse class]]
++				? [(NSHTTPURLResponse *) response statusCode]
++				: -1;
++			if (status < 200 || status >= 300 || location == nil)
++			{
++				publishDownloadLocked(state, "error", 0, "the transfer failed");
++				return;
++			}
++			NSFileManager *files = [NSFileManager defaultManager];
++			NSError *attributesError = nil;
++			NSDictionary *attributes = [files attributesOfItemAtPath:location.path error:&attributesError];
++			long long bytes = attributes == nil ? -1 : (long long) [attributes fileSize];
++			if (bytes < 0 || bytes > limitBytes)
++			{
++				publishDownloadLocked(state, "error", bytes < 0 ? 0 : bytes, "the transfer exceeded its bound");
++				return;
++			}
++			NSError *moveError = nil;
++			[files removeItemAtPath:[NSString stringWithUTF8String:targetCopy.c_str()] error:nil];
++			if (![files moveItemAtPath:location.path
++					toPath:[NSString stringWithUTF8String:targetCopy.c_str()]
++					error:&moveError])
++			{
++				publishDownloadLocked(state, "error", bytes, "the transfer failed");
++				return;
++			}
++			publishDownloadLocked(state, "done", bytes, "");
++		}];
++	{
++		std::lock_guard<std::mutex> guard(state.mutex);
++		if (state.phase != DownloadPhase::Working || state.token != tokenCopy)
++			return false;
++		state.session = session;
++		state.task = task;
++	}
++	[task resume];
++	return true;
++}
++
++bool pollUpdateDownload(UpdateDownloadResult &result)
++{
++	DownloadState &state = downloadState();
++	std::lock_guard<std::mutex> guard(state.mutex);
++	if (state.phase != DownloadPhase::Terminal)
++		return false;
++	result.token = state.token;
++	result.kind = state.terminalKind;
++	result.bytes = state.terminalBytes;
++	result.sha256 = "";
++	result.message = state.terminalMessage;
++	state.phase = DownloadPhase::Idle;
++	state.token.clear();
++	state.terminalKind.clear();
++	state.terminalBytes = 0;
++	state.terminalMessage.clear();
++	return true;
++}
++
++bool cancelUpdateDownload()
++{
++	DownloadState &state = downloadState();
++	std::lock_guard<std::mutex> guard(state.mutex);
++	if (state.phase == DownloadPhase::Idle)
++		return true;
++	if (state.phase != DownloadPhase::Working)
++		return false;
++	NSURLSessionTask *task = state.task;
++	state.phase = DownloadPhase::Terminal;
++	state.terminalKind = "cancelled";
++	state.terminalBytes = 0;
++	state.terminalMessage = "";
++	state.session = nil;
++	state.task = nil;
++	if (task != nil)
++		[task cancel];
++	return true;
++}
++
+ } // ios
+ } // love
+diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/modules/system/wrap_System.cpp stage/src/modules/system/wrap_System.cpp
+--- a/src/modules/system/wrap_System.cpp	2023-12-03 09:44:36.000000000 -0300
++++ b/src/modules/system/wrap_System.cpp	2026-12-02 21:30:29.960688855 +0000
+@@ -164,6 +164,69 @@
+ 	return 1;
+ }
+ #endif
++
++#ifdef LOVE_IOS
++int w_startUpdateDownload(lua_State *L)
++{
++	auto filesystem = Module::getInstance<filesystem::Filesystem>(Module::M_FILESYSTEM);
++	const char *url = luaL_checkstring(L, 1);
++	const char *relativePath = luaL_checkstring(L, 2);
++	lua_Integer limitBytes = luaL_checkinteger(L, 3);
++	lua_Integer timeoutSeconds = luaL_checkinteger(L, 4);
++	bool hashRequired = lua_toboolean(L, 5) != 0;
++	std::string token, message;
++	luax_catchexcept(L, [&]() {
++		if (filesystem == nullptr)
++			throw love::Exception("Apple update download requires the filesystem module");
++		if (limitBytes <= 0 || timeoutSeconds <= 0)
++			throw love::Exception("Apple update download needs a positive bound and deadline");
++		love::ios::startUpdateDownload(filesystem->getSaveDirectory(), url, relativePath,
++			(long long) limitBytes, (long long) timeoutSeconds, hashRequired, token, message);
++	});
++	if (token.empty())
++	{
++		lua_pushnil(L);
++		luax_pushstring(L, message);
++	}
++	else
++	{
++		luax_pushstring(L, token);
++	}
++	return token.empty() ? 2 : 1;
++}
++
++int w_pollUpdateDownload(lua_State *L)
++{
++	love::ios::UpdateDownloadResult result;
++	bool available = false;
++	luax_catchexcept(L, [&]() { available = love::ios::pollUpdateDownload(result); });
++	if (!available)
++	{
++		lua_pushnil(L);
++		return 1;
++	}
++	lua_newtable(L);
++	lua_pushstring(L, result.token.c_str());
++	lua_setfield(L, -2, "token");
++	lua_pushstring(L, result.kind.c_str());
++	lua_setfield(L, -2, "kind");
++	lua_pushinteger(L, (lua_Integer) result.bytes);
++	lua_setfield(L, -2, "bytes");
++	lua_pushstring(L, result.sha256.c_str());
++	lua_setfield(L, -2, "sha256");
++	lua_pushstring(L, result.message.c_str());
++	lua_setfield(L, -2, "message");
++	return 1;
++}
++
++int w_cancelUpdateDownload(lua_State *L)
++{
++	bool accepted = false;
++	luax_catchexcept(L, [&]() { accepted = love::ios::cancelUpdateDownload(); });
++	lua_pushboolean(L, accepted);
++	return 1;
++}
++#endif
+
+ static const luaL_Reg functions[] =
+ {
+ 	{ "getOS", w_getOS },
+@@ -224,8 +277,12 @@
+ 	{ "openURL", w_openURL },
+ 	{ "vibrate", w_vibrate },
+ 	{ "hasBackgroundMusic", w_hasBackgroundMusic },
++#ifdef LOVE_IOS
+ 	{ "openRomPicker", w_openRomPicker },
+ 	{ "pollRomPicker", w_pollRomPicker },
++	{ "startUpdateDownload", w_startUpdateDownload },
++	{ "pollUpdateDownload", w_pollUpdateDownload },
++	{ "cancelUpdateDownload", w_cancelUpdateDownload },
+ #endif
+ 	{ 0, 0 }
+ };

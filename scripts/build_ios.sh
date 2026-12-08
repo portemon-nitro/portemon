@@ -161,6 +161,8 @@ apple_source="$stage/apple-source"
 bash "$repo/scripts/packaging/stage_apple.sh" --platform ios --output "$apple_source"
 ios_patch="$repo/scripts/packaging/ios/rom-picker.patch"
 patch -p1 -F0 -s -d "$apple_source" -i "$ios_patch" < /dev/null
+ios_update_patch="$repo/scripts/packaging/ios/update-download.patch"
+patch -p1 -F0 -s -d "$apple_source" -i "$ios_update_patch" < /dev/null
 
 ios_iconset="$apple_source/platform/xcode/Images.xcassets/iOS AppIcon.appiconset"
 python3 "$repo/scripts/packaging/app_icon.py" --source "$icon_source" --platform ios --output "$ios_iconset" || {
