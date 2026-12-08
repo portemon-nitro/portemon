@@ -230,10 +230,10 @@ function OptionsRows.choiceLabels(rowId, labels)
     -- Installation-wide rows carry plain authored labels: no generated
     -- source records exist for them by design.
     keys = { {}, {}, {} }
-    fallbacks = { "OFF", "SIMPLE", "FULL" }
+    fallbacks = { "OFF", "LITE", "FULL" }
   elseif rowId == "uiScaling" then
     keys = { {}, {}, {} }
-    fallbacks = { "AUTO", "INTEGER", "FIT" }
+    fallbacks = { "AUTO", "SHARP", "FIT" }
   else
     assert(rowId == "soundMode", "unknown discrete options row " .. tostring(rowId))
     group = labels ~= nil and labels.soundModeValues or nil
@@ -292,10 +292,10 @@ function OptionsRows.choicePresentation(rowId, labels)
     -- Installation-wide rows carry plain authored labels: no generated
     -- source records exist for them by design.
     keys = { {}, {}, {} }
-    fallbacks = { "OFF", "SIMPLE", "FULL" }
+    fallbacks = { "OFF", "LITE", "FULL" }
   elseif rowId == "uiScaling" then
     keys = { {}, {}, {} }
-    fallbacks = { "AUTO", "INTEGER", "FIT" }
+    fallbacks = { "AUTO", "SHARP", "FIT" }
   else
     assert(rowId == "soundMode", "unknown discrete options row " .. tostring(rowId))
     group = labels ~= nil and labels.soundModeValues or nil

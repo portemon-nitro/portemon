@@ -128,7 +128,7 @@ PartyScreenController.__index = PartyScreenController
 ---@field item { key: string, bagRevision: integer }?
 ---@field effect fun(sequence: string)? the borrowed Party semantic sound boundary; screens without it stay silent and still transition
 ---@field initialMessage { templateKey: "giveHeldItem"|"switchHeldResult", displayName: string, itemNames: string[] }? initial Party-owned held-item result
----@field resume { slot: integer }? browse-context entry that resumes a flow-owned dialogue: after construction the controller parks over the slot and emits one continue intent
+---@field resume { slot: integer }? flow-owned dialogue resumption: the controller parks over the slot and emits one continue intent once interactive, returning to browse or the teach-target pick on acknowledgement
 
 -- The native switch task slides each travelling slot out from its own
 -- column and back: sixteen tile-steps to full exit, eight pixels per
@@ -280,7 +280,10 @@ function PartyScreenController.new(opts)
     )
   end
   if opts.resume ~= nil then
-    assert(opts.context == "browse", "dialogue resumption enters only the browse context")
+    assert(
+      opts.context == "browse" or opts.context == "item_target",
+      "dialogue resumption enters the browse or teach-target context"
+    )
     assert(opts.initialMessage == nil and opts.initialFocus == nil, "resumption owns the opening focus and message")
     assert(
       type(opts.resume.slot) == "number"
@@ -361,6 +364,9 @@ function PartyScreenController.new(opts)
     assert(opts.item ~= nil, "target contexts require the pending item identity")
     self._state = "choosing_item_target"
     self._targetOrigin = "context"
+    if opts.context == "item_target" and opts.resume ~= nil then
+      self._state = "resume"
+    end
   elseif opts.context == "give_resume" then
     assert(opts.item ~= nil, "the give continuation names its pending item")
     assert(
@@ -2087,8 +2093,12 @@ function PartyScreenController:updateFixed(uiInput, cosmeticStep)
     return
   end
   if self._state == "resume" then
+    local originState = "browse"
+    if self._context == "item_target" then
+      originState = "choosing_item_target"
+    end
     self:_parkIntent({ kind = "continue", slot = assert(self._flowSlot) }, {
-      state = "browse",
+      state = originState,
       cursorNode = self._cursorNode,
       partyRevision = self._observedRevision,
     })

@@ -12,6 +12,7 @@
 local Assert = require("tests.support.Assert")
 local AcceptanceHarness = require("tests.acceptance.support.AcceptanceHarness")
 local FieldApplicationHost = require("libs.hgss.src.field.FieldApplicationHost")
+local MachineTeaching = require("libs.hgss.src.mons.MachineTeaching")
 local GameSave = require("libs.hgss.src.save.GameSave")
 local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 local BattleEvolutionState = require("game.hgss.src.battle.BattleEvolutionState")
@@ -42,6 +43,7 @@ local T = {
       "audio-bank:5",
       "audio-bank:133",
       "audio-bank:136",
+      "audio-bank:152",
       "audio-bank:190",
       "audio-bank:290",
       "audio-bank:291",
@@ -444,16 +446,12 @@ function T.tests.production_medicine_give_take_round_trip(context)
     Assert.equal(bag:quantity("POTION"), 2, "exactly one potion is consumed")
     -- The restoration copy and its acknowledgement are owned by the
     -- cheaper controller/component suites: this journey only settles the
-    -- message, acknowledges back to browse, and proves the round trip
-    -- returns to the originating bag.
+    -- message, acknowledges straight back to the originating bag like
+    -- the retail post-message exit, and proves the round trip conserves.
     driveUntil(flow, "the restoration message", 30, function(current)
       return current.page == "party_item_target" and current.child ~= nil and current.child.state == "message"
     end)
     status = drive(flow, { { type = "confirm" } })
-    driveUntil(flow, "the acknowledged restoration", 30, function(current)
-      return current.page == "party_item_target" and current.child ~= nil and current.child.state == "browse"
-    end)
-    status = drive(flow, { { type = "cancel" } })
     driveUntil(flow, "the originating bag page", 30, function(current)
       return current.page == "bag_browse"
     end)
@@ -1121,6 +1119,304 @@ function T.tests.production_switch_reorders_once_and_restores_browse(context)
     Assert.isNil(child.swap, "completion clears the animation")
     Assert.isNil(party:takeResult(), "returning to the root reports no terminal result")
     party:dispose()
+  end)
+end
+
+-- Machine-teaching target stamps and terminal dialogue through the
+-- production composition: the TM target screen marks every party slot
+-- from the live compatibility check (retail party_context_menu.c
+-- DrawPartyMonsList_UseTMHM: ABLE! for teachable sets including full
+-- ones, UNABLE! for incompatible sets and eggs, LEARNED for known
+-- moves); a free slot teaches at once with its learned copy; a known or
+-- incompatible selection reports without publishing or consuming; and
+-- every terminal message returns to the originating bag like the retail
+-- post-message exit (party_menu_items.c HandleUseTMHMonMon RETURN_0).
+---@param game table<string, unknown> booted acceptance game
+---@return string item key separating the lead pair
+local function findDiscriminatingMachine(game)
+  local runtime = game.runtime
+  local mons = assert(runtime.monService, "field runtime owns the live mon service")
+  local itemCatalog = assert(runtime.itemCatalog, "field runtime owns the live item catalog")
+  local monCatalog = assert(runtime.monCatalog, "field runtime owns the live mon catalog")
+  local catalogs = { items = itemCatalog, mons = monCatalog }
+  for _, key in ipairs(itemCatalog:itemKeys()) do
+    local definition = itemCatalog:item(key)
+    local partyUse = definition.partyUse
+    if definition.pocket == "tmhm" and type(partyUse) == "table" and partyUse.kind == "machine" then
+      local lead = MachineTeaching.plan({ mon = mons:partyMon(0), item = key }, catalogs, {})
+      if lead.kind == "candidate" then
+        local second = MachineTeaching.plan({ mon = mons:partyMon(1), item = key }, catalogs, {})
+        if second.kind == "incompatible" then
+          return key
+        end
+      end
+    end
+  end
+  error("no stocked machine separates the lead pair", 0)
+end
+
+---@param game table<string, unknown> booted acceptance game
+---@return string item key the lead cannot learn without forgetting
+local function findFullSetMachine(game)
+  local runtime = game.runtime
+  local mons = assert(runtime.monService, "field runtime owns the live mon service")
+  local itemCatalog = assert(runtime.itemCatalog, "field runtime owns the live item catalog")
+  local monCatalog = assert(runtime.monCatalog, "field runtime owns the live mon catalog")
+  local catalogs = { items = itemCatalog, mons = monCatalog }
+  for _, key in ipairs(itemCatalog:itemKeys()) do
+    local definition = itemCatalog:item(key)
+    local partyUse = definition.partyUse
+    if definition.pocket == "tmhm" and type(partyUse) == "table" and partyUse.kind == "machine" then
+      local planned = MachineTeaching.plan({ mon = mons:partyMon(0), item = key }, catalogs, {})
+      if planned.kind == "needs_replacement" then
+        return key
+      end
+    end
+  end
+  error("no stocked machine fills the lead set", 0)
+end
+
+---@param game table<string, unknown> booted acceptance game
+---@param itemKey string stocked machine to teach from
+---@return table<string, unknown> open bag flow parked on the teach target page
+local function openTeachingTarget(game, itemKey)
+  local flow = composition(game).makeBagFlow()
+  selectBagItem(game, flow, itemKey)
+  local status = chooseBagAction(flow, "use")
+  Assert.equal(status.page, "party_item_target", "Use opens the party target page")
+  drainOpen(flow)
+  local child = flowChild(flowStatus(flow))
+  Assert.equal(child.state, "choosing_item_target", "machine Use keeps target navigation")
+  Assert.equal(child.targetPromptKey, "teachTarget", "machine Use keeps the Teach prompt")
+  return flow
+end
+
+-- Confirms through a question's printer pages until its yes/no prompt
+-- opens over the last page. Transition and reveal ticks settle silently;
+-- only the expected question's pages are confirmed.
+---@param flow table<string, unknown> open menu flow
+---@param templateKey string expected question template
+local function openQuestion(flow, templateKey)
+  for _ = 1, 40 do
+    local status = flowStatus(flow)
+    if status.page == "party_item_target" then
+      local child = flowChild(status)
+      if child.message ~= nil and child.message.templateKey == templateKey then
+        if child.state == "confirm" then
+          return
+        end
+        drive(flow, { { type = "confirm" } })
+      else
+        flow:updateFixed({})
+      end
+    else
+      flow:updateFixed({})
+    end
+  end
+  error("the " .. templateKey .. " question never opens its prompt", 0)
+end
+
+-- Confirms through a terminal message's printer pages until it leaves
+-- the message state.
+---@param flow table<string, unknown> open menu flow
+local function acknowledgeMessage(flow)
+  for _ = 1, 40 do
+    local child = flowChild(flowStatus(flow))
+    if child.state ~= "message" then
+      return
+    end
+    drive(flow, { { type = "confirm" } })
+  end
+  error("the terminal message never acknowledges", 0)
+end
+
+---@param flow table<string, unknown> open menu flow
+---@param templateKey string expected message template
+local function awaitMessage(flow, templateKey)
+  return driveUntil(flow, "the " .. templateKey .. " message", 60, function(current)
+    return current.child ~= nil
+      and current.child.state == "message"
+      and current.child.message ~= nil
+      and current.child.message.templateKey == templateKey
+  end)
+end
+
+function T.tests.production_tm_teach_target_marks_compat_and_terminal_teach_returns_to_bag(context)
+  requireVersions(context)
+  withGame(function(game)
+    giftPair(game)
+    local mons = assert(game.runtime.monService, "field runtime owns the live mon service")
+    local bag = assert(game.runtime.bagService, "field runtime owns the live bag service")
+    Assert.isTrue(mons:giveEgg({ species = "CHIKORITA", locationOffset = 14 }), "the egg joins the party")
+    local itemKey = findDiscriminatingMachine(game)
+    Assert.isTrue(bag:add(itemKey, 3), "the fixture must stock the discriminating machine")
+    local moveKey = game.runtime.monCatalog:moveKeyByNativeId(
+      assert(
+        game.runtime.itemCatalog:item(itemKey).tmhmMoveNativeId,
+        "machines name their move"
+      )
+    )
+    -- The target screen stamps every slot from the live check.
+    local flow = openTeachingTarget(game, itemKey)
+    local slots = assert(flowChild(flowStatus(flow)).view.slots, "the target carries its slot facts")
+    Assert.equal(slots[1].teachCompat, "able", "the compatible lead stamps ABLE")
+    Assert.equal(slots[2].teachCompat, "unable", "the incompatible mon stamps UNABLE")
+    Assert.isTrue(slots[3].isEgg, "the third fixture is the egg")
+    Assert.equal(slots[3].teachCompat, "unable", "the egg stamps UNABLE")
+    -- A free slot teaches at once, spends the machine, and returns to the bag.
+    choosePartySlot(flow, 0)
+    local status = awaitMessage(flow, "learned")
+    Assert.isTrue(mons:monHasMove(0, moveKey), "the publication teaches the machine move")
+    Assert.equal(bag:quantity(itemKey), 2, "exactly one machine is spent")
+    acknowledgeMessage(flow)
+    driveUntil(flow, "the originating bag", 60, function(current)
+      return current.page == "bag_browse"
+    end)
+    flow:dispose()
+    -- A known move reports without publishing or consuming.
+    flow = openTeachingTarget(game, itemKey)
+    slots = assert(flowChild(flowStatus(flow)).view.slots, "the reopened target restamps")
+    Assert.equal(slots[1].teachCompat, "learned", "the taught lead stamps LEARNED")
+    choosePartySlot(flow, 0)
+    awaitMessage(flow, "teachKnown")
+    Assert.equal(bag:quantity(itemKey), 2, "the known report consumes nothing")
+    acknowledgeMessage(flow)
+    driveUntil(flow, "the originating bag", 60, function(current)
+      return current.page == "bag_browse"
+    end)
+    flow:dispose()
+    -- An incompatible mon reports without publishing or consuming.
+    flow = openTeachingTarget(game, itemKey)
+    choosePartySlot(flow, 1)
+    awaitMessage(flow, "teachIncompatible")
+    Assert.equal(bag:quantity(itemKey), 2, "the incompatible report consumes nothing")
+    acknowledgeMessage(flow)
+    driveUntil(flow, "the originating bag", 60, function(current)
+      return current.page == "bag_browse"
+    end)
+    flow:dispose()
+  end)
+end
+
+function T.tests.production_tm_full_set_asks_then_forgets_or_declines(context)
+  requireVersions(context)
+  withGame(function(game)
+    local mons = assert(game.runtime.monService, "field runtime owns the live mon service")
+    local bag = assert(game.runtime.bagService, "field runtime owns the live bag service")
+    Assert.isTrue(mons:giveMon({ species = "CHIKORITA", level = 5 }), "the fixture joins the party")
+    local before = {}
+    for _, entry in ipairs(mons:partyMon(0).moves) do
+      before[#before + 1] = entry.move
+    end
+    Assert.isTrue(#before < 4, "the fixture starts with a free slot")
+    mons:setMove(0, #before, "SCRATCH")
+    mons:setMove(0, #before + 1, "EMBER")
+    before = {}
+    for _, entry in ipairs(mons:partyMon(0).moves) do
+      before[#before + 1] = entry.move
+    end
+    Assert.equal(#before, 4, "the fixture holds a full set")
+    local itemKey = findFullSetMachine(game)
+    Assert.isTrue(bag:add(itemKey, 3), "the fixture must stock the full-set machine")
+    local moveKey = game.runtime.monCatalog:moveKeyByNativeId(
+      assert(
+        game.runtime.itemCatalog:item(itemKey).tmhmMoveNativeId,
+        "machines name their move"
+      )
+    )
+    local function currentMoves()
+      local keys = {}
+      for _, entry in ipairs(mons:partyMon(0).moves) do
+        keys[#keys + 1] = entry.move
+      end
+      return keys
+    end
+    -- Declining the forget question asks whether to stop, then leaves
+    -- everything untouched on the way back to the bag.
+    local flow = openTeachingTarget(game, itemKey)
+    choosePartySlot(flow, 0)
+    openQuestion(flow, "learnMove")
+    Assert.equal(flowStatus(flow).page, "party_item_target", "the question precedes the move picker")
+    drive(flow, { { type = "cancel" } })
+    openQuestion(flow, "stopTeach")
+    drive(flow, { { type = "navigate", direction = "up" } })
+    drive(flow, { { type = "confirm" } })
+    awaitMessage(flow, "didNotLearn")
+    Assert.deepEqual(currentMoves(), before, "declining keeps every move")
+    Assert.equal(bag:quantity(itemKey), 3, "declining consumes nothing")
+    acknowledgeMessage(flow)
+    driveUntil(flow, "the originating bag", 60, function(current)
+      return current.page == "bag_browse"
+    end)
+    flow:dispose()
+    -- Backing out of the picker asks whether to stop instead of
+    -- returning silently to the target screen.
+    flow = openTeachingTarget(game, itemKey)
+    choosePartySlot(flow, 0)
+    openQuestion(flow, "learnMove")
+    drive(flow, { { type = "navigate", direction = "up" } })
+    drive(flow, { { type = "confirm" } })
+    driveUntil(flow, "the move picker", 60, function(current)
+      return current.page == "move_pick" and current.transition == nil
+    end)
+    driveUntil(flow, "the active picker", 120, function(current)
+      return current.child ~= nil and current.child.wrapperPhase == "active"
+    end)
+    drive(flow, { { type = "dismiss" } })
+    openQuestion(flow, "stopTeach")
+    Assert.deepEqual(currentMoves(), before, "backing out publishes nothing")
+    Assert.equal(bag:quantity(itemKey), 3, "backing out consumes nothing")
+    drive(flow, { { type = "navigate", direction = "up" } })
+    drive(flow, { { type = "confirm" } })
+    awaitMessage(flow, "didNotLearn")
+    acknowledgeMessage(flow)
+    driveUntil(flow, "the originating bag", 60, function(current)
+      return current.page == "bag_browse"
+    end)
+    flow:dispose()
+    -- Accepting the picker reports the forgotten and learned moves in
+    -- order before the bag returns.
+    flow = openTeachingTarget(game, itemKey)
+    choosePartySlot(flow, 0)
+    openQuestion(flow, "learnMove")
+    drive(flow, { { type = "navigate", direction = "up" } })
+    drive(flow, { { type = "confirm" } })
+    driveUntil(flow, "the move picker", 60, function(current)
+      return current.page == "move_pick" and current.transition == nil
+    end)
+    driveUntil(flow, "the active picker", 120, function(current)
+      return current.child ~= nil and current.child.wrapperPhase == "active"
+    end)
+    drive(flow, { { type = "confirm" } })
+    local sawForgot = false
+    local sawLearned = false
+    for _ = 1, 60 do
+      local status = flowStatus(flow)
+      if status.page == "bag_browse" then
+        break
+      end
+      local child = flowChild(status)
+      if child.state == "message" and child.message ~= nil then
+        if child.message.templateKey == "forgotMove" then
+          sawForgot = true
+        elseif child.message.templateKey == "learned" then
+          sawLearned = true
+        end
+        drive(flow, { { type = "confirm" } })
+      else
+        flow:updateFixed({})
+      end
+    end
+    Assert.isTrue(sawForgot, "the replacement reports the forgotten move")
+    Assert.isTrue(sawLearned, "the replacement reports the learned move")
+    Assert.equal(flowStatus(flow).page, "bag_browse", "the replacement returns to the bag")
+    local after = currentMoves()
+    Assert.equal(after[1], moveKey, "the picked row learns the machine move")
+    for index = 2, 4 do
+      Assert.equal(after[index], before[index], "the other rows keep their moves")
+    end
+    Assert.equal(bag:quantity(itemKey), 2, "exactly one machine is spent")
+    flow:dispose()
   end)
 end
 

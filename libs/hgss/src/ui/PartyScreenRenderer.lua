@@ -767,9 +767,12 @@ end
 
 -- Draws one occupied slot's text row: the display name in the ordinary
 -- role at the name origin, the gender mark in its role at the fixed
--- generated origin, the level for healthy non-eggs, and the fixed HP
--- fields for non-egg slots. The status sprite travels with the sprite
--- pass below, never inside this panel-clipped row.
+-- generated origin, the level for healthy non-eggs, and either the
+-- machine-teaching stamp (retail party_context_menu.c
+-- DrawPartyMonsList_UseTMHM prints ABLE!/UNABLE!/LEARNED where the HP
+-- fields sit) or the fixed HP fields for non-egg slots. The status
+-- sprite travels with the sprite pass below, never inside this
+-- panel-clipped row.
 ---@param record table<string, unknown>
 ---@param panel table<string, unknown>
 ---@param dx number horizontal swap offset applied to every panel coordinate
@@ -799,6 +802,11 @@ function PartyScreenRenderer:_drawSlotTextRow(record, panel, dx)
       { x = levelRect.x + dx, y = levelRect.y, width = levelRect.width, height = levelRect.height }
     )
   end
+  local teachCompat = record.teachCompat
+  if teachCompat ~= nil then
+    self:_drawTeachCompat(teachCompat, panel, dx, ordinary)
+    return
+  end
   if not isEgg then
     local hpNumber = assert(panel.hp.number, "party panels carry the HP number subrect")
     self:_drawHpNumerals(
@@ -813,6 +821,28 @@ function PartyScreenRenderer:_drawSlotTextRow(record, panel, dx)
       assert(record.maxHp, "occupied slots carry max HP")
     )
   end
+end
+
+-- Draws one machine-teaching stamp centered in the generated compat
+-- rectangle: the manifest's ABLE!/UNABLE!/LEARNED labels for the closed
+-- able/unable/learned set.
+---@param teachCompat string the closed stamp marker
+---@param panel table<string, unknown>
+---@param dx number horizontal swap offset applied to every panel coordinate
+---@param ordinary table<string, unknown> the ordinary text role
+function PartyScreenRenderer:_drawTeachCompat(teachCompat, panel, dx, ordinary)
+  local labels = assert(self._manifest.text.labels, "party text carries labels")
+  local key = teachCompat == "able" and "compatAltAble"
+    or (teachCompat == "unable" and "compatAltUnable" or "compatAltLearned")
+  assert(
+    teachCompat == "able" or teachCompat == "unable" or teachCompat == "learned",
+    "teaching stamps stay in the closed able/unable/learned set"
+  )
+  local stamp = assert(labels[key], "party text carries teaching labels")
+  assert(type(stamp) == "string", "teaching stamps render as text")
+  local compatRect = assert(panel.compat, "party panels carry the compat subrect")
+  local width = self._text:textWidth(stamp)
+  self:_paletteText(stamp, compatRect.x + dx + math.floor((compatRect.width - width) / 2), compatRect.y, ordinary)
 end
 
 -- Draws the status sprite at its generated rectangle with the same slide

@@ -123,8 +123,8 @@ function T.tests.device_stops_carry_their_short_authored_labels()
     shortcuts = { "AUTO", "ON", "OFF" },
     vibration = { "OFF", "ON" },
     gamepadLayout = { "AUTO", "NDS", "XBOX" },
-    performanceOverlay = { "OFF", "SIMPLE", "FULL" },
-    uiScaling = { "AUTO", "INTEGER", "FIT" },
+    performanceOverlay = { "OFF", "LITE", "FULL" },
+    uiScaling = { "AUTO", "SHARP", "FIT" },
   }
   for rowId, expected in pairs(labels) do
     local ok, actual = pcall(rows.choiceLabels, rowId, nil)

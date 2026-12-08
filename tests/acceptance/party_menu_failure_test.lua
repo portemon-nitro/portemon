@@ -38,7 +38,7 @@ local FLOW_MODULE = "game.hgss.src.field.PartyMenuFlow"
 local T = {
   metadata = {
     capabilities = { "rom_dump" },
-    derivedAssets = { "field-runtime", "map:7" },
+    derivedAssets = { "field-runtime", "map:7", "map-data:7", "audio-bank:730" },
     tags = { "party", "bag", "flow", "failure" },
   },
   tests = {},

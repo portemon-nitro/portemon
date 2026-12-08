@@ -11,6 +11,7 @@ local BagCursor = require("libs.hgss.src.items.BagCursor")
 local BagSave = require("libs.hgss.src.save.BagSave")
 local Evolution = require("libs.mons.src.gen4.Evolution")
 local Mon = require("libs.mons.src.Mon")
+local MachineTeaching = require("libs.hgss.src.mons.MachineTeaching")
 local PartyItemEffects = require("libs.hgss.src.mons.PartyItemEffects")
 local BagScreenState = require("game.hgss.src.field.BagScreenState")
 local PartyScreenState = require("game.hgss.src.field.PartyScreenState")
@@ -79,6 +80,8 @@ local PAGE = {
 ---@field private _evolutionWorld fun(): table<string, unknown>? the sampled clock and map facts behind evolution checks
 ---@field private _makeEvolutionScene fun(request: table<string, unknown>): table<string, unknown> the field evolution scene factory
 ---@field private _levelUp PartyMenuFlow.LevelUp? the open Rare Candy learning loop
+---@field private _teachAsk PartyMenuFlow.TeachAsk? the open machine-teaching question (learn or stop)
+---@field private _closingBeats table<integer, table<string, unknown>>? queued message completions closing back to the bag once drained
 ---@field private _disposed boolean
 local PartyMenuFlow = {}
 PartyMenuFlow.__index = PartyMenuFlow
@@ -132,6 +135,16 @@ PartyMenuFlow.__index = PartyMenuFlow
 ---@field replacement { move: string, moveSlot: integer, expectedOldMove: string }? picked move awaiting the learned-message beat
 
 ---@alias PartyMenuFlow.Transition PartyMenuFlow.ReplacementTransition|PartyMenuFlow.TerminalTransition|PartyMenuFlow.MailOpenTransition
+
+-- One open machine-teaching question: the full-set delete question
+-- (msg 53) or the stop-trying question (msg 56), with the slot and the
+-- machine it resolves. Retail asks both over the party screen
+-- (party_menu_items.c HandleUseTMHMonMon); the move picker answers only
+-- the delete question with a row.
+---@class PartyMenuFlow.TeachAsk
+---@field slot integer
+---@field itemKey string
+---@field phase "learn"|"stop"
 
 local function checkServices(opts)
   local mons = assert(opts.mons, "the menu flow borrows the live mon service")
@@ -363,6 +376,8 @@ function PartyMenuFlow.new(opts)
     _evolutionWorld = assert(opts.evolutionWorld, "the menu flow samples the evolution world facts"),
     _makeEvolutionScene = assert(opts.makeEvolutionScene, "the menu flow borrows the evolution scene factory"),
     _levelUp = nil,
+    _teachAsk = nil,
+    _closingBeats = nil,
     _effect = opts.effect,
     _playCry = opts.playCry,
     _textPolicy = opts.textPolicy,
@@ -474,12 +489,21 @@ function PartyMenuFlow:_openPage(page, continuation)
     local itemKey = assert(cont.itemKey, "target pages carry the item key")
     local context = page == PAGE.PARTY_ITEM_TARGET and "item_target" or "give_target"
     local targetPromptKey = "giveTarget"
+    local isMachine = page == PAGE.PARTY_ITEM_TARGET and self:_useKind(itemKey) == "machine"
     if page == PAGE.PARTY_ITEM_TARGET then
-      if self:_useKind(itemKey) == "machine" then
+      if isMachine then
         targetPromptKey = "teachTarget"
       else
         targetPromptKey = "useTarget"
       end
+    end
+    local teachCompat = nil
+    if isMachine then
+      teachCompat = self:_teachCompat(itemKey)
+    end
+    local resume = nil
+    if cont.resumeSlot ~= nil then
+      resume = { slot = cont.resumeSlot }
     end
     return PartyScreenState.new({
       service = self._mons,
@@ -488,6 +512,8 @@ function PartyMenuFlow:_openPage(page, continuation)
       uiManifest = assets.uiManifest,
       context = context,
       targetPromptKey = targetPromptKey,
+      teachCompat = teachCompat,
+      resume = resume,
       item = {
         key = itemKey,
         bagRevision = assert(cont.bagRevision, "target pages carry the bag revision"),
@@ -658,6 +684,8 @@ function PartyMenuFlow:_rewind(continuation)
   local returnPage = continuation.returnPage
   assert(returnPage == PAGE.BAG_BROWSE or returnPage == PAGE.PARTY_BROWSE, "continuations return to a root browse page")
   self._picker = nil
+  self._teachAsk = nil
+  self._closingBeats = nil
   self:_replace(returnPage, nil)
 end
 
@@ -1338,7 +1366,9 @@ end
 function PartyMenuFlow:_useCompletion(outcome, slot, itemKey)
   local completion = { kind = outcome.kind, feedback = outcome.feedback }
   if outcome.kind ~= "changed" then
-    if outcome.kind == "no_effect" then
+    -- Every unusable selection reports no effect (retail
+    -- party_menu.c HandleUseItemOnMon msg 102) before the exit.
+    if outcome.kind == "no_effect" or outcome.kind == "ineligible" or outcome.kind == "feature_unavailable" then
       completion.message = { templateKey = "noEffect" }
     end
     return completion
@@ -1538,7 +1568,10 @@ end
 
 -- Routes a medicine/effect use: preview first, commit ready outcomes with
 -- a visible completion, detour power-point choices through the picker,
--- and report refusals without publishing or consuming.
+-- evolve stones through the evolution scene, and report refusals without
+-- publishing or consuming. Every terminal message closes back to the bag
+-- once acknowledged, like the retail post-message exit
+-- (party_menu_items.c WaitTextPrinterThenExit).
 ---@param intent table<string, unknown>
 ---@param continuation table<string, unknown>
 ---@param itemKey string
@@ -1578,10 +1611,17 @@ function PartyMenuFlow:_routeUse(intent, continuation, itemKey)
     return
   end
   if decision.kind ~= "ready" then
-    self:_completeParty(self:_useCompletion({ kind = decision.kind }, slot, itemKey))
+    local completion = self:_useCompletion({ kind = decision.kind }, slot, itemKey)
+    completion.continues = true
+    self._closingBeats = {}
+    self:_completeParty(completion)
     return
   end
   local outcome = self._partyActions:commit(request)
+  if outcome.kind ~= "changed" then
+    self:_rewind(continuation)
+    return
+  end
   local completion = self:_useCompletion(outcome, slot, itemKey)
   local feedback = outcome.feedback
   if outcome.kind == "changed" and type(feedback) == "table" and feedback.textKey == "level_up" then
@@ -1604,6 +1644,11 @@ function PartyMenuFlow:_routeUse(intent, continuation, itemKey)
     }
     completion.levelUpStats = { before = feedback.statsBefore, after = feedback.statsAfter }
     completion.continues = true
+  else
+    -- Ordinary uses close back to the bag once acknowledged, like the
+    -- retail post-message exit.
+    completion.continues = true
+    self._closingBeats = {}
   end
   self:_completeParty(completion)
 end
@@ -1891,9 +1936,79 @@ function PartyMenuFlow:_teachingMove(itemKey)
   return self._assets.monCatalog:moveKeyByNativeId(nativeId)
 end
 
--- Routes a machine use: free slots commit at once, full sets detour
--- through the protected picker, and known/incompatible sets report
--- without publishing or consuming.
+-- Computes the retail TM/HM target stamps (party_context_menu.c
+-- DrawPartyMonsList_UseTMHM) for one machine: known moves stamp LEARNED,
+-- incompatible sets (including eggs, which the input layer already
+-- refuses) stamp UNABLE, and every other occupied slot stamps ABLE,
+-- full sets included. Read-only through the pure teaching planner, so a
+-- spent machine still stamps the reopened target behind its beats.
+---@param itemKey string
+---@return table<integer, string>
+function PartyMenuFlow:_teachCompat(itemKey)
+  local catalogs = { items = self._assets.itemCatalog, mons = self._assets.monCatalog }
+  local context = { location = self._mons:currentMapSection() }
+  local markers = {}
+  for slot = 0, self._mons:partyCount() - 1 do
+    local mon = self._mons:partyMon(slot)
+    if mon.isEgg == true then
+      markers[slot] = "unable"
+    else
+      local planned = MachineTeaching.plan({ mon = mon, item = itemKey }, catalogs, context)
+      if planned.kind == "known" then
+        markers[slot] = "learned"
+      elseif planned.kind == "incompatible" then
+        markers[slot] = "unable"
+      else
+        assert(
+          planned.kind == "candidate" or planned.kind == "needs_replacement",
+          "teach stamps plan a decided machine, got " .. tostring(planned.kind)
+        )
+        markers[slot] = "able"
+      end
+    end
+  end
+  return markers
+end
+
+-- Builds one teach-dialogue question: the full-set delete question
+-- (msg 53, answered by the move picker) or the stop-trying question
+-- (msg 56). Both name the mon and the machine move like the retail
+-- copies.
+---@param phase "learn"|"stop"
+---@param slot integer
+---@param itemKey string
+---@return table<string, unknown>
+function PartyMenuFlow:_teachQuestion(phase, slot, itemKey)
+  local moveKey = self:_teachingMove(itemKey)
+  local moveName = assert(self._assets.monCatalog:move(moveKey).name, "the mon catalog names its moves")
+  return {
+    templateKey = phase == "learn" and "learnMove" or "stopTeach",
+    displayName = Mon.displayName(self._mons:partyMon(slot), self._mons:catalog()),
+    moveNames = { moveName },
+  }
+end
+
+-- Builds the did-not-learn report (msg 59) for a declined machine:
+-- the mon did not learn the machine move, and nothing publishes.
+---@param slot integer
+---@param itemKey string
+---@return table<string, unknown>
+function PartyMenuFlow:_teachDidNotLearn(slot, itemKey)
+  local moveKey = self:_teachingMove(itemKey)
+  local moveName = assert(self._assets.monCatalog:move(moveKey).name, "the mon catalog names its moves")
+  return {
+    templateKey = "didNotLearn",
+    displayName = Mon.displayName(self._mons:partyMon(slot), self._mons:catalog()),
+    moveNames = { moveName },
+  }
+end
+
+-- Routes a machine use: free slots commit at once, full sets ask
+-- before detouring through the protected picker (retail
+-- party_menu_items.c HandleUseTMHMonMon asks msg 53 first), and
+-- known/incompatible sets report without publishing or consuming.
+-- Every terminal message closes back to the bag once acknowledged,
+-- like the retail post-message exit.
 ---@param intent table<string, unknown>
 ---@param continuation table<string, unknown>
 ---@param itemKey string
@@ -1912,27 +2027,120 @@ function PartyMenuFlow:_routeTeach(intent, continuation, itemKey)
     return
   end
   if decision.kind == "needs_replacement" then
-    continuation.operation = "teach_pick"
-    continuation.slot = slot
-    continuation.pickerRequest = {
-      context = "replace_machine",
-      protected = protectedRows(self._mons, self._assets.monCatalog, self._assets.itemCatalog, slot),
-      prospectiveMove = self:_teachingMove(itemKey),
-    }
-    self:_replace(PAGE.MOVE_PICK, continuation)
+    self._teachAsk = { slot = slot, itemKey = itemKey, phase = "learn" }
+    self._closingBeats = nil
+    self:_completeParty({ kind = "needs_replacement", question = self:_teachQuestion("learn", slot, itemKey) })
     return
   end
+  self._teachAsk = nil
+  self._closingBeats = {}
+  local completion
   if decision.kind ~= "ready" then
-    self:_completeParty(self:_teachCompletion({ kind = decision.kind }, slot, itemKey))
+    completion = self:_teachCompletion({ kind = decision.kind }, slot, itemKey)
+  else
+    local outcome = self._partyActions:commit(request)
+    if outcome.kind ~= "changed" then
+      self:_rewind(continuation)
+      return
+    end
+    completion = self:_teachCompletion(outcome, slot, itemKey)
+  end
+  completion.continues = true
+  self:_completeParty(completion)
+end
+
+-- Routes one target-dialogue continue: advances the queued closing
+-- beats, resumes an open teach question on its fresh target, and closes
+-- a drained dialogue back to the recorded return page. A moved revision
+-- abandons the dialogue instead of publishing.
+function PartyMenuFlow:_routeTargetContinue()
+  local continuation = assert(self._continuation, "target dialogues resolve their captured item")
+  if not self:_continuationCurrent(continuation) then
+    self._teachAsk = nil
+    self._closingBeats = nil
+    self:_rewind(continuation)
     return
   end
-  local outcome = self._partyActions:commit(request)
-  self:_completeParty(self:_teachCompletion(outcome, slot, itemKey))
+  local beats = self._closingBeats
+  if beats ~= nil and #beats > 0 then
+    local completion = table.remove(beats, 1)
+    assert(type(completion) == "table", "queued beats complete as records")
+    completion.kind = "changed"
+    completion.continues = true
+    self:_completeParty(completion)
+    return
+  end
+  local ask = self._teachAsk
+  if ask ~= nil then
+    self:_completeParty({
+      kind = "changed",
+      question = self:_teachQuestion(ask.phase, assert(ask.slot), assert(ask.itemKey)),
+    })
+    return
+  end
+  if beats ~= nil then
+    -- A drained dialogue closes back to the recorded return page:
+    -- the empty beat table survives the last acknowledgement so the
+    -- terminal continue still routes here.
+    self._teachAsk = nil
+    self._closingBeats = nil
+    self:_replace(assert(continuation.returnPage, "target dialogues name their return page"), nil)
+    return
+  end
+  error("target continues advance beats, questions, or the close", 0)
+end
+
+-- Routes one teach answer: resolves the open learn/stop question. YES
+-- to the delete question opens the protected picker; NO asks whether
+-- to stop; YES to stopping reports the declined move and closes; NO
+-- re-asks the delete question. A moved revision abandons the dialogue
+-- instead of publishing.
+---@param intent table<string, unknown>
+function PartyMenuFlow:_routeTeachAnswer(intent)
+  local continuation = assert(self._continuation, "teach answers resolve their captured item")
+  if not self:_continuationCurrent(continuation) then
+    self._teachAsk = nil
+    self._closingBeats = nil
+    self:_rewind(continuation)
+    return
+  end
+  local ask = assert(self._teachAsk, "answers resolve an open teach question")
+  local slot = assert(ask.slot, "teach questions capture their slot")
+  local itemKey = assert(ask.itemKey, "teach questions capture their machine")
+  if ask.phase == "learn" then
+    if intent.choice == "yes" then
+      self._teachAsk = nil
+      continuation.operation = "teach_pick"
+      continuation.slot = slot
+      continuation.pickerRequest = {
+        context = "replace_machine",
+        protected = protectedRows(self._mons, self._assets.monCatalog, self._assets.itemCatalog, slot),
+        prospectiveMove = self:_teachingMove(itemKey),
+      }
+      self:_replace(PAGE.MOVE_PICK, continuation)
+      return
+    end
+    ask.phase = "stop"
+    self:_completeParty({ kind = "changed", question = self:_teachQuestion("stop", slot, itemKey) })
+    return
+  end
+  if intent.choice == "yes" then
+    self._teachAsk = nil
+    self._closingBeats = {}
+    self:_completeParty({ kind = "changed", message = self:_teachDidNotLearn(slot, itemKey), continues = true })
+    return
+  end
+  ask.phase = "learn"
+  self:_completeParty({ kind = "changed", question = self:_teachQuestion("learn", slot, itemKey) })
 end
 
 -- Resolves a move-picker selection for a pending power-point or teaching
--- operation: revision-qualified commit, then home to the return page. A
--- stale pick rewinds instead of publishing.
+-- operation: revision-qualified commit, then home. PP restores play the
+-- retail recovery sound (party_menu_items.c SelectMove success and
+-- StatusHealEtc) and return silently to the recorded page; a teaching
+-- replacement reopens the target to report the forgotten move and then
+-- the learned one (party_menu_items.c Subtask_TMHMLearnMove) before the
+-- Bag reopens. A stale pick rewinds instead of publishing.
 ---@param result table<string, unknown>
 function PartyMenuFlow:_resolveMovePick(result)
   local continuation = assert(self._continuation, "move picks resolve a pending operation")
@@ -1943,38 +2151,68 @@ function PartyMenuFlow:_resolveMovePick(result)
     return
   end
   local kind = operation == "use_move" and "use_item" or "teach_move"
+  local slot = assert(continuation.slot, "pending operations capture their slot")
+  local itemKey = assert(continuation.itemKey, "pending operations capture their item")
+  local moveSlot = assert(result.moveSlot, "picks name their move row")
+  local forgottenKey = nil
+  if operation == "teach_pick" then
+    local forgotten = assert(self._mons:partyMon(slot).moves[moveSlot + 1], "a replacement picks a present move slot")
+    forgottenKey = assert(forgotten.move, "replaced entries name their move")
+  end
   local request = {
     kind = kind,
-    slot = assert(continuation.slot, "pending operations capture their slot"),
+    slot = slot,
     partyRevision = assert(result.partyRevision, "picks carry the party revision"),
     bagRevision = assert(continuation.bagRevision, "pending operations capture the bag revision"),
-    item = assert(continuation.itemKey, "pending operations capture their item"),
-    moveSlot = assert(result.moveSlot, "picks name their move row"),
+    item = itemKey,
+    moveSlot = moveSlot,
   }
   local outcome = self._partyActions:commit(request)
   if outcome.kind ~= "changed" then
     self:_rewind(continuation)
     return
   end
-  -- The move picker consumed its separate Summary child, so the committed
-  -- PP/teach effects cannot complete on the retired Party target: play the
-  -- retail recovery sound for PP restores here (party_menu_items.c
-  -- SelectMove success and StatusHealEtc), then home. Teachings stay
-  -- silent like retail HandleUseTMHMonMon. Messages for these picker paths
-  -- need a party target to show over; they return silently for now.
+  -- The move picker consumed its separate Summary child, so a committed
+  -- PP effect completes on the reopened target with its retail message
+  -- and sound (party_menu_items.c SelectMove success and StatusHealEtc)
+  -- before the Bag reopens.
   if operation == "use_move" then
-    local definition =
-      self._assets.itemCatalog:item(assert(continuation.itemKey, "pending operations capture their item"))
-    local partyUse = definition.partyUse
-    if
-      type(partyUse) == "table" and (partyUse --[[@as table<string, unknown>]]).kind == "pp"
-    then
-      if self._effect ~= nil then
-        self._effect("SEQ_SE_DP_KAIFUKU")
-      end
-    end
+    local completion = self:_useCompletion(outcome, slot, itemKey)
+    self._closingBeats = { completion }
+    self:_replace(PAGE.PARTY_ITEM_TARGET, {
+      root = continuation.root,
+      returnPage = assert(continuation.returnPage, "continuations name their return page"),
+      operation = "use",
+      itemKey = itemKey,
+      partyRevision = self._mons:partyRevision(),
+      bagRevision = self._bag:revision(),
+      resumeSlot = slot,
+    })
+    return
   end
-  self:_replace(assert(continuation.returnPage, "continuations name their return page"), nil)
+  local catalog = self._assets.monCatalog
+  local newName = assert(catalog:move(self:_teachingMove(itemKey)).name, "the mon catalog names its moves")
+  local forgottenName = assert(
+    catalog:move(assert(forgottenKey, "replacements name their forgotten move")).name,
+    "the mon catalog names its moves"
+  )
+  local displayName = Mon.displayName(self._mons:partyMon(slot), self._mons:catalog())
+  self._closingBeats = {
+    {
+      kind = "changed",
+      message = { templateKey = "forgotMove", displayName = displayName, moveNames = { forgottenName } },
+    },
+    { kind = "changed", message = { templateKey = "learned", displayName = displayName, moveNames = { newName } } },
+  }
+  self:_replace(PAGE.PARTY_ITEM_TARGET, {
+    root = continuation.root,
+    returnPage = assert(continuation.returnPage, "continuations name their return page"),
+    operation = "use",
+    itemKey = itemKey,
+    partyRevision = self._mons:partyRevision(),
+    bagRevision = self._bag:revision(),
+    resumeSlot = slot,
+  })
 end
 
 -- Routes a party browse intent: summary opens read-only, give without an
@@ -2154,6 +2392,22 @@ function PartyMenuFlow:_routeSummaryResult(result)
     self._continuation = nil
     return
   end
+  if operation == "teach_pick" then
+    -- Backing out of the forget picker asks whether to stop (retail
+    -- party_menu_items.c TMHMDoLearnMove with selectedMoveIdx 4) instead
+    -- of returning silently: the reopened target resumes the dialogue.
+    self._teachAsk = {
+      slot = assert(continuation.slot, "teaching picks capture their slot"),
+      itemKey = assert(continuation.itemKey, "teaching picks capture their machine"),
+      phase = "stop",
+    }
+    self._closingBeats = nil
+    continuation.operation = "use"
+    continuation.pickerRequest = nil
+    continuation.resumeSlot = continuation.slot
+    self:_replace(PAGE.PARTY_ITEM_TARGET, continuation)
+    return
+  end
   self:_replace(PAGE.PARTY_ITEM_TARGET, continuation)
 end
 
@@ -2165,6 +2419,16 @@ function PartyMenuFlow:_routeIntent(intent)
   assert(type(intent) == "table" and type(intent.kind) == "string", "intents carry their kind")
   if self._levelUp ~= nil and (intent.kind == "continue" or intent.kind == "answer") then
     self:_routeLevelUpIntent(intent)
+    return
+  end
+  if
+    (intent.kind == "continue" or intent.kind == "answer") and (self._teachAsk ~= nil or self._closingBeats ~= nil)
+  then
+    if intent.kind == "answer" then
+      self:_routeTeachAnswer(intent)
+    else
+      self:_routeTargetContinue()
+    end
     return
   end
   if self._page == PAGE.BAG_BROWSE and (intent.kind == "use" or intent.kind == "give") then
@@ -2559,6 +2823,8 @@ function PartyMenuFlow:dispose()
   self._transition = nil
   self._terminalChildStatus = nil
   self._levelUp = nil
+  self._teachAsk = nil
+  self._closingBeats = nil
   if child ~= nil then
     child:dispose()
   end

@@ -2900,4 +2900,65 @@ function T.switch_settled_zero_offset_keeps_the_cursor_hidden()
   end
 end
 
+function T.teach_compat_stamps_replace_hp_fields_with_the_manifest_labels()
+  local graphics = fakeGraphics()
+  local texts = {}
+  local manifest = v5Manifest()
+  local renderer = newRenderer(graphics, stubText(texts), manifest)
+  local status = presentation()
+  status.view.slots[1] = occupiedSlot(0, { teachCompat = "able", displayName = "LEAD" })
+  status.view.slots[2] = occupiedSlot(1, { teachCompat = "unable" })
+  status.view.slots[3] = occupiedSlot(2, { teachCompat = "learned", isEgg = true })
+  renderer:draw(status, layout(), icons())
+  Assert.isTrue(hasString(texts, "LEAD"), "stamped panels keep their name")
+  Assert.isTrue(hasString(texts, "ABLE!"), "teachable slots stamp ABLE")
+  Assert.isTrue(hasString(texts, "UNABLE!"), "incompatible slots stamp UNABLE")
+  Assert.isTrue(hasString(texts, "LEARNED"), "known moves stamp LEARNED")
+  local compatRect = manifest.panels[1].compat
+  local found
+  for _, call in ipairs(texts) do
+    if call.value == "ABLE!" then
+      found = call
+    end
+  end
+  Assert.notNil(found, "the ABLE stamp draws")
+  Assert.isTrue(
+    found.x >= compatRect.x and found.x + 8 * #"ABLE!" <= compatRect.x + compatRect.width,
+    "the stamp stays inside the generated compat rectangle"
+  )
+end
+
+function T.stamped_panels_skip_hp_fields_but_keep_levels()
+  local graphics = fakeGraphics()
+  local manifest = v5Manifest()
+  local renderer = newRenderer(graphics, stubText({}), manifest)
+  local status = presentation()
+  status.view.slots[1] = occupiedSlot(0, { teachCompat = "able", currentHp = 7, maxHp = 20, level = 5 })
+  status.view.slots[2] = occupiedSlot(1, { currentHp = 7, maxHp = 20, level = 5 })
+  renderer:draw(status, layout(), icons())
+  local slash = renderer._images["slash"]
+  local levelPrefix = renderer._images["level"]
+  local seen = { slash = 0, level = 0 }
+  for _, draw in ipairs(graphics.draws) do
+    if draw.image == slash then
+      seen.slash = seen.slash + 1
+    end
+    if draw.image == levelPrefix then
+      seen.level = seen.level + 1
+    end
+  end
+  Assert.equal(seen.slash, 1, "only the unstamped panel draws its HP slash")
+  Assert.equal(seen.level, 2, "stamped panels keep their level prefix")
+  local stampedBar = manifest.panels[1].hp.bar
+  for _, zone in ipairs({ "green", "yellow", "red" }) do
+    local bar = renderer._images["asset:" .. manifest.visuals.hpBars[zone].image]
+    for _, draw in ipairs(graphics.draws) do
+      Assert.isTrue(
+        draw.image ~= bar or draw.x ~= stampedBar.x,
+        "the stamped panel draws no HP bar"
+      )
+    end
+  end
+end
+
 return { tests = T }

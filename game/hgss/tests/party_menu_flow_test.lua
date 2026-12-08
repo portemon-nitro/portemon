@@ -764,13 +764,9 @@ function T.tests.bag_use_heals_once_and_returns_to_bag(context)
     Assert.equal(type(healedMessage), "table", "the heal shows its generated message")
     Assert.equal(healedMessage.templateKey, "hpRestored", "the heal names its restoration copy")
     status = drive(rig, { { type = "confirm" } })
-    -- The committed revision moves the origin, so acknowledgement restores
-    -- to browse (not the retired target pick); cancelling then returns to
-    -- the originating bag like retail's post-message exit.
-    status = driveUntil(rig, "the acknowledged restoration", 30, function(current)
-      return current.page == "party_item_target" and partyChild(current).state == "browse"
-    end)
-    status = drive(rig, { { type = "cancel" } })
+    -- Retail exits the party menu once the restoration copy is
+    -- acknowledged (party_menu_items.c WaitTextPrinterThenExit): the flow
+    -- returns straight to the originating bag with no extra cancel.
     status = driveUntil(rig, "the originating bag", 30, function(current)
       return current.page == "bag_browse"
     end)
@@ -2196,6 +2192,496 @@ function T.tests.rare_candy_aborts_a_stale_replacement_after_the_forgot_message(
   Assert.equal(rig.mons:partyMon(0).moves[1].move, replacementMove, "the stale pick leaves the changed move untouched")
   Assert.equal(#opened, 0, "a stale learning loop does not evolve the changed mon")
   Assert.equal(rig.bag:quantity("RARE_CANDY"), 0, "the already used candy stays spent")
+  rig.flow:dispose()
+end
+
+-- Confirms through a teach question's printer pages until its yes/no
+-- prompt opens over the last page. Transition and reveal ticks settle
+-- silently; only the expected question's pages are confirmed.
+local function openTeachQuestion(rig, templateKey)
+  for _ = 1, 40 do
+    local status = liveStatus(rig)
+    if status.page == "party_item_target" then
+      local child = partyChild(status)
+      if child.message ~= nil and child.message.templateKey == templateKey then
+        if child.state == "confirm" then
+          return status
+        end
+        drive(rig, { { type = "confirm" } })
+      else
+        rig.flow:updateFixed({})
+      end
+    else
+      rig.flow:updateFixed({})
+    end
+  end
+  error("the " .. templateKey .. " question never opens its prompt", 0)
+end
+
+-- Drains one move slot to a fixed remainder through the live service,
+-- so power-point tests start from a restorable deficit.
+local function drainPp(rig, slot, moveIndex, left)
+  local mon = rig.mons:partyMon(slot)
+  local entry = assert(mon.moves[moveIndex + 1], "the setup move must exist")
+  Assert.isTrue(entry.pp > left, "the drained fixture needs headroom above the remainder")
+  mon.moves[moveIndex + 1].pp = left
+  local preparation, reason =
+    rig.mons:preparePartyChanges(rig.mons:partyRevision(), { { slot = slot, mon = mon } })
+  Assert.isNil(reason, "power-point staging must prepare cleanly")
+  assert(preparation).publish()
+end
+
+
+-- Machine-teaching target stamps and full-set dialogue through the real
+-- flow children: the TM target screen marks every party slot from the
+-- live compatibility check (retail party_context_menu.c
+-- DrawPartyMonsList_UseTMHM); free, known, and incompatible selections
+-- report with the retail copy and return to the originating bag instead
+-- of lingering on the target screen; a full set asks before opening the
+-- protected picker; declining or backing out asks whether to stop and
+-- leaves everything untouched; accepting reports the forgotten and
+-- learned moves in order before the bag returns.
+local function teachRig(versionId, species)
+  local ItemCatalog = require("libs.items.src.ItemCatalog")
+  local MonCatalog = require("libs.mons.src.MonCatalog")
+  local itemRoot = ItemFixture.buildAssetRoot()
+  itemRoot.items.TM01.tmhmMoveNativeId = 331
+  local itemCatalog = ItemCatalog.new(itemRoot)
+  local catalog = MonCatalog.new(CatalogFixture.buildAssetRoot(), itemCatalog)
+  local mons = HgssMonService.new({
+    catalog = catalog,
+    bucket = MonsSave.capture(Party.new():capture(), Lcrng.new(0xF1000003):capture()),
+    profile = CatalogFixture.profile(),
+    game = "heartgold",
+    language = "english",
+    charmap = CatalogFixture.CHARMAP,
+    games = CatalogFixture.GAMES,
+    languages = CatalogFixture.LANGUAGES,
+    items = CatalogFixture.ITEMS,
+    balls = CatalogFixture.BALLS,
+  })
+  for _, name in ipairs(species) do
+    Assert.isTrue(
+      mons:giveMon({
+        species = name,
+        level = 5,
+        heldItem = "NONE",
+        form = 0,
+        location = 7,
+        date = CatalogFixture.metDate(),
+      }),
+      "setup gift must enter the party"
+    )
+  end
+  local bag = HgssBagService.new({ catalog = itemCatalog })
+  local cursor = BagCursor.new()
+  local actions = PartyActions.new({ mons = mons, bag = bag })
+  local icons = recordingIcons()
+  local flow = openFlow(requireFlow(), {
+    root = "bag",
+    mons = mons,
+    bag = bag,
+    bagCursor = cursor,
+    partyActions = actions,
+    monCatalog = catalog,
+    partyManifest = PartyCache.loadManifest(GeneratedCacheFixture.reader(versionId)),
+    summary = syntheticSummary(mons),
+    prepareIcons = icons.prepare,
+    cancelIconPreparation = icons.cancel,
+  })
+  return { flow = flow, mons = mons, bag = bag, cursor = cursor, actions = actions, catalog = catalog }
+end
+
+-- Confirming the stocked machine through the tmhm pocket: the borrowed
+-- cursor parks on the machine, the action menu offers Use, and the
+-- target page settles without choosing a slot yet.
+local function openMachineTarget(rig)
+  rig.cursor:setPocket("tmhm")
+  rig.cursor:setPosition("tmhm", 0)
+  drive(rig, {})
+  drive(rig, { { type = "confirm" } })
+  local status = driveToAction(rig, "use")
+  Assert.equal(status.page, "party_item_target", "machine Use opens the party target page")
+  return settleParty(rig)
+end
+
+local function moveKeysOf(mon)
+  local keys = {}
+  for _, entry in ipairs(assert(mon.moves, "stored mons carry their moves")) do
+    keys[#keys + 1] = entry.move
+  end
+  return keys
+end
+
+-- Confirming a stocked medicine through the medicine pocket: the
+-- borrowed cursor parks on the item, the action menu offers Use, and
+-- the target page settles without choosing a slot yet.
+local function openMedicineTarget(rig)
+  rig.cursor:setPocket("medicine")
+  rig.cursor:setPosition("medicine", 0)
+  drive(rig, {})
+  drive(rig, { { type = "confirm" } })
+  local status = driveToAction(rig, "use")
+  Assert.equal(status.page, "party_item_target", "medicine Use opens the party target page")
+  return settleParty(rig)
+end
+
+-- Confirms through a terminal teach message's printer pages until it
+-- leaves the message state.
+local function acknowledgeTeachMessage(rig)
+  for _ = 1, 40 do
+    local child = partyChild(liveStatus(rig))
+    if child.state ~= "message" then
+      return liveStatus(rig)
+    end
+    drive(rig, { { type = "confirm" } })
+  end
+  error("the terminal teach message never acknowledges", 0)
+end
+
+local function answerTeachYes(rig)
+  drive(rig, { { type = "navigate", direction = "up" } })
+  drive(rig, { { type = "confirm" } })
+end
+
+function T.tests.tm_teach_target_lists_compat_stamps_and_keeps_teach_prompt(context)
+  local versions = readyVersions()
+  if #versions == 0 then
+    if context ~= nil and type(context.hasCapability) == "function" then
+      context:skip("requires rom_dump and prepared assets")
+    end
+    error("menu flow needs a ready versioned cache", 0)
+  end
+  local rig = teachRig(versions[1], { "CHIKORITA", "TOTODILE" })
+  Assert.isTrue(
+    rig.mons:giveEgg({ species = "CHIKORITA", locationOffset = 14, date = CatalogFixture.metDate() }),
+    "the egg joins the party"
+  )
+  Assert.isTrue(rig.bag:add("TM01", 1), "the fixture must stock the teaching machine")
+  local status = openMachineTarget(rig)
+  local child = partyChild(status)
+  Assert.equal(child.targetPromptKey, "teachTarget", "machine Use keeps the Teach prompt")
+  local slots = assert(child.view.slots, "the target carries its slot facts")
+  Assert.equal(slots[1].teachCompat, "able", "the compatible lead stamps ABLE")
+  Assert.equal(slots[2].teachCompat, "unable", "the incompatible mon stamps UNABLE")
+  Assert.isTrue(slots[3].isEgg, "the third fixture is the egg")
+  Assert.equal(slots[3].teachCompat, "unable", "the egg stamps UNABLE")
+  rig.flow:dispose()
+end
+
+function T.tests.tm_free_slot_teaches_then_returns_to_bag(context)
+  local versions = readyVersions()
+  if #versions == 0 then
+    if context ~= nil and type(context.hasCapability) == "function" then
+      context:skip("requires rom_dump and prepared assets")
+    end
+    error("menu flow needs a ready versioned cache", 0)
+  end
+  local rig = teachRig(versions[1], { "CHIKORITA", "TOTODILE" })
+  Assert.isTrue(rig.bag:add("TM01", 1), "the fixture must stock the teaching machine")
+  openMachineTarget(rig)
+  drive(rig, { { type = "confirm" } })
+  local status = untilChildState(rig, "message")
+  Assert.equal(partyChild(status).message.templateKey, "learned", "a free slot learns at once")
+  Assert.deepEqual(moveKeysOf(rig.mons:partyMon(0)), { "TACKLE", "GROWL", "BULLET_SEED" })
+  Assert.equal(rig.bag:quantity("TM01"), 0, "exactly one machine is spent")
+  drive(rig, { { type = "confirm" } })
+  status = driveUntil(rig, "the originating bag", 60, function(current)
+    return current.page == "bag_browse"
+  end)
+  Assert.isNil(rig.flow:takeResult(), "the round trip reports no terminal result")
+  rig.flow:dispose()
+end
+
+function T.tests.tm_known_and_incompatible_report_then_return_to_bag(context)
+  local versions = readyVersions()
+  if #versions == 0 then
+    if context ~= nil and type(context.hasCapability) == "function" then
+      context:skip("requires rom_dump and prepared assets")
+    end
+    error("menu flow needs a ready versioned cache", 0)
+  end
+  local rig = teachRig(versions[1], { "CHIKORITA", "TOTODILE" })
+  rig.mons:setMove(0, 2, "BULLET_SEED")
+  Assert.isTrue(rig.bag:add("TM01", 1), "the fixture must stock the teaching machine")
+  openMachineTarget(rig)
+  drive(rig, { { type = "confirm" } })
+  local status = untilChildState(rig, "message")
+  Assert.equal(partyChild(status).message.templateKey, "teachKnown", "a known move reports it is known")
+  Assert.equal(rig.bag:quantity("TM01"), 1, "the known report consumes nothing")
+  acknowledgeTeachMessage(rig)
+  driveUntil(rig, "the originating bag", 60, function(current)
+    return current.page == "bag_browse"
+  end)
+  openMachineTarget(rig)
+  drive(rig, { { type = "navigate", direction = "right" } })
+  drive(rig, { { type = "confirm" } })
+  status = untilChildState(rig, "message")
+  Assert.equal(
+    partyChild(status).message.templateKey,
+    "teachIncompatible",
+    "an incompatible mon reports it cannot learn"
+  )
+  Assert.equal(rig.bag:quantity("TM01"), 1, "the incompatible report consumes nothing")
+  acknowledgeTeachMessage(rig)
+  driveUntil(rig, "the originating bag", 60, function(current)
+    return current.page == "bag_browse"
+  end)
+  Assert.isNil(rig.flow:takeResult(), "the round trip reports no terminal result")
+  rig.flow:dispose()
+end
+
+function T.tests.tm_full_set_asks_before_opening_picker(context)
+  local versions = readyVersions()
+  if #versions == 0 then
+    if context ~= nil and type(context.hasCapability) == "function" then
+      context:skip("requires rom_dump and prepared assets")
+    end
+    error("menu flow needs a ready versioned cache", 0)
+  end
+  local rig = teachRig(versions[1], { "CHIKORITA" })
+  rig.mons:setMove(0, 2, "SYNTHESIS")
+  rig.mons:setMove(0, 3, "REFLECT")
+  Assert.isTrue(rig.bag:add("TM01", 1), "the fixture must stock the teaching machine")
+  openMachineTarget(rig)
+  drive(rig, { { type = "confirm" } })
+  openTeachQuestion(rig, "learnMove")
+  Assert.equal(liveStatus(rig).page, "party_item_target", "the forget question precedes the move picker")
+  rig.flow:dispose()
+end
+
+function T.tests.tm_decline_forget_asks_stop_then_leaves_without_consuming(context)
+  local versions = readyVersions()
+  if #versions == 0 then
+    if context ~= nil and type(context.hasCapability) == "function" then
+      context:skip("requires rom_dump and prepared assets")
+    end
+    error("menu flow needs a ready versioned cache", 0)
+  end
+  local rig = teachRig(versions[1], { "CHIKORITA" })
+  rig.mons:setMove(0, 2, "SYNTHESIS")
+  rig.mons:setMove(0, 3, "REFLECT")
+  local before = moveKeysOf(rig.mons:partyMon(0))
+  Assert.isTrue(rig.bag:add("TM01", 1), "the fixture must stock the teaching machine")
+  openMachineTarget(rig)
+  drive(rig, { { type = "confirm" } })
+  openTeachQuestion(rig, "learnMove")
+  drive(rig, { { type = "cancel" } })
+  openTeachQuestion(rig, "stopTeach")
+  answerTeachYes(rig)
+  local status = untilChildState(rig, "message")
+  Assert.equal(partyChild(status).message.templateKey, "didNotLearn", "stopping reports the declined move")
+  Assert.deepEqual(moveKeysOf(rig.mons:partyMon(0)), before, "declining keeps every move")
+  Assert.equal(rig.bag:quantity("TM01"), 1, "declining consumes nothing")
+  drive(rig, { { type = "confirm" } })
+  driveUntil(rig, "the originating bag", 60, function(current)
+    return current.page == "bag_browse"
+  end)
+  rig.flow:dispose()
+end
+
+function T.tests.tm_stop_no_returns_to_learn_question(context)
+  local versions = readyVersions()
+  if #versions == 0 then
+    if context ~= nil and type(context.hasCapability) == "function" then
+      context:skip("requires rom_dump and prepared assets")
+    end
+    error("menu flow needs a ready versioned cache", 0)
+  end
+  local rig = teachRig(versions[1], { "CHIKORITA" })
+  rig.mons:setMove(0, 2, "SYNTHESIS")
+  rig.mons:setMove(0, 3, "REFLECT")
+  Assert.isTrue(rig.bag:add("TM01", 1), "the fixture must stock the teaching machine")
+  openMachineTarget(rig)
+  drive(rig, { { type = "confirm" } })
+  openTeachQuestion(rig, "learnMove")
+  drive(rig, { { type = "cancel" } })
+  openTeachQuestion(rig, "stopTeach")
+  drive(rig, { { type = "cancel" } })
+  openTeachQuestion(rig, "learnMove")
+  Assert.equal(liveStatus(rig).page, "party_item_target", "re-asking stays on the target screen")
+  Assert.equal(rig.bag:quantity("TM01"), 1, "re-asking consumes nothing")
+  rig.flow:dispose()
+end
+
+function T.tests.tm_accept_forget_reports_both_beats_then_bag(context)
+  local versions = readyVersions()
+  if #versions == 0 then
+    if context ~= nil and type(context.hasCapability) == "function" then
+      context:skip("requires rom_dump and prepared assets")
+    end
+    error("menu flow needs a ready versioned cache", 0)
+  end
+  local rig = teachRig(versions[1], { "CHIKORITA" })
+  rig.mons:setMove(0, 2, "SYNTHESIS")
+  rig.mons:setMove(0, 3, "REFLECT")
+  Assert.isTrue(rig.bag:add("TM01", 1), "the fixture must stock the teaching machine")
+  openMachineTarget(rig)
+  drive(rig, { { type = "confirm" } })
+  openTeachQuestion(rig, "learnMove")
+  answerTeachYes(rig)
+  driveUntil(rig, "the move picker", 60, function(current)
+    return current.page == "move_pick" and current.transition == nil
+  end)
+  driveUntil(rig, "the active picker", 120, function(current)
+    return current.child ~= nil and current.child.wrapperPhase == "active"
+  end)
+  drive(rig, { { type = "confirm" } })
+  local sawForgot = false
+  local sawLearned = false
+  for _ = 1, 60 do
+    local child = partyChild(liveStatus(rig))
+    if liveStatus(rig).page == "bag_browse" then
+      break
+    end
+    if child.state == "message" and child.message ~= nil then
+      if child.message.templateKey == "forgotMove" then
+        sawForgot = true
+        Assert.deepEqual(child.message.moveNames, { "Tackle" }, "the forgot message names the picked row")
+      elseif child.message.templateKey == "learned" then
+        sawLearned = true
+      end
+      drive(rig, { { type = "confirm" } })
+    else
+      rig.flow:updateFixed({})
+    end
+  end
+  Assert.isTrue(sawForgot, "the replacement reports the forgotten move")
+  Assert.isTrue(sawLearned, "the learned message follows the forgot pages")
+  Assert.equal(liveStatus(rig).page, "bag_browse", "the replacement returns to the bag")
+  Assert.deepEqual(
+    moveKeysOf(rig.mons:partyMon(0)),
+    { "BULLET_SEED", "GROWL", "SYNTHESIS", "REFLECT" },
+    "the picked row learns the machine move"
+  )
+  Assert.equal(rig.bag:quantity("TM01"), 0, "exactly one machine is spent")
+  Assert.isNil(rig.flow:takeResult(), "the round trip reports no terminal result")
+  rig.flow:dispose()
+end
+
+function T.tests.tm_picker_cancel_asks_stop(context)
+  local versions = readyVersions()
+  if #versions == 0 then
+    if context ~= nil and type(context.hasCapability) == "function" then
+      context:skip("requires rom_dump and prepared assets")
+    end
+    error("menu flow needs a ready versioned cache", 0)
+  end
+  local rig = teachRig(versions[1], { "CHIKORITA" })
+  rig.mons:setMove(0, 2, "SYNTHESIS")
+  rig.mons:setMove(0, 3, "REFLECT")
+  local before = moveKeysOf(rig.mons:partyMon(0))
+  Assert.isTrue(rig.bag:add("TM01", 1), "the fixture must stock the teaching machine")
+  openMachineTarget(rig)
+  drive(rig, { { type = "confirm" } })
+  openTeachQuestion(rig, "learnMove")
+  answerTeachYes(rig)
+  driveUntil(rig, "the move picker", 60, function(current)
+    return current.page == "move_pick" and current.transition == nil
+  end)
+  driveUntil(rig, "the active picker", 120, function(current)
+    return current.child ~= nil and current.child.wrapperPhase == "active"
+  end)
+  drive(rig, { { type = "dismiss" } })
+  openTeachQuestion(rig, "stopTeach")
+  Assert.deepEqual(moveKeysOf(rig.mons:partyMon(0)), before, "backing out publishes nothing")
+  answerTeachYes(rig)
+  local status = untilChildState(rig, "message")
+  Assert.equal(partyChild(status).message.templateKey, "didNotLearn", "backing out reports the declined move")
+  Assert.equal(rig.bag:quantity("TM01"), 1, "backing out consumes nothing")
+  drive(rig, { { type = "confirm" } })
+  driveUntil(rig, "the originating bag", 60, function(current)
+    return current.page == "bag_browse"
+  end)
+  rig.flow:dispose()
+end
+
+function T.tests.medicine_refusal_reports_no_effect_then_returns_to_bag(context)
+  local versions = readyVersions()
+  if #versions == 0 then
+    if context ~= nil and type(context.hasCapability) == "function" then
+      context:skip("requires rom_dump and prepared assets")
+    end
+    error("menu flow needs a ready versioned cache", 0)
+  end
+  local rig = teachRig(versions[1], { "CHIKORITA" })
+  Assert.isTrue(rig.bag:add("POTION", 1), "the fixture must stock a potion")
+  local partyRevision = rig.mons:partyRevision()
+  local bagRevision = rig.bag:revision()
+  openMedicineTarget(rig)
+  drive(rig, { { type = "confirm" } })
+  local status = untilChildState(rig, "message")
+  Assert.equal(partyChild(status).message.templateKey, "noEffect", "a healthy mon reports no effect")
+  Assert.equal(rig.bag:quantity("POTION"), 1, "the refusal consumes nothing")
+  Assert.equal(rig.mons:partyRevision(), partyRevision, "the refusal publishes no party revision")
+  Assert.equal(rig.bag:revision(), bagRevision, "the refusal publishes no bag revision")
+  acknowledgeTeachMessage(rig)
+  driveUntil(rig, "the originating bag", 60, function(current)
+    return current.page == "bag_browse"
+  end)
+  Assert.isNil(rig.flow:takeResult(), "the round trip reports no terminal result")
+  rig.flow:dispose()
+end
+
+function T.tests.pp_picker_success_reports_then_returns_to_bag(context)
+  local versions = readyVersions()
+  if #versions == 0 then
+    if context ~= nil and type(context.hasCapability) == "function" then
+      context:skip("requires rom_dump and prepared assets")
+    end
+    error("menu flow needs a ready versioned cache", 0)
+  end
+  local rig = teachRig(versions[1], { "CHIKORITA" })
+  drainPp(rig, 0, 0, 10)
+  Assert.isTrue(rig.bag:add("ETHER", 1), "the fixture must stock an ether")
+  openMedicineTarget(rig)
+  drive(rig, { { type = "confirm" } })
+  driveUntil(rig, "the move picker", 60, function(current)
+    return current.page == "move_pick" and current.transition == nil
+  end)
+  driveUntil(rig, "the active picker", 120, function(current)
+    return current.child ~= nil and current.child.wrapperPhase == "active"
+  end)
+  drive(rig, { { type = "confirm" } })
+  local status = untilChildState(rig, "message")
+  Assert.equal(partyChild(status).message.templateKey, "ppRestored", "the pick reports its restoration")
+  Assert.equal(rig.mons:partyMon(0).moves[1].pp, 20, "the picked move regains power points")
+  Assert.equal(rig.bag:quantity("ETHER"), 0, "exactly one ether is spent")
+  acknowledgeTeachMessage(rig)
+  driveUntil(rig, "the originating bag", 60, function(current)
+    return current.page == "bag_browse"
+  end)
+  Assert.isNil(rig.flow:takeResult(), "the round trip reports no terminal result")
+  rig.flow:dispose()
+end
+
+function T.tests.pp_picker_cancel_returns_to_target_without_publishing(context)
+  local versions = readyVersions()
+  if #versions == 0 then
+    if context ~= nil and type(context.hasCapability) == "function" then
+      context:skip("requires rom_dump and prepared assets")
+    end
+    error("menu flow needs a ready versioned cache", 0)
+  end
+  local rig = teachRig(versions[1], { "CHIKORITA" })
+  drainPp(rig, 0, 0, 10)
+  Assert.isTrue(rig.bag:add("ETHER", 1), "the fixture must stock an ether")
+  openMedicineTarget(rig)
+  drive(rig, { { type = "confirm" } })
+  driveUntil(rig, "the move picker", 60, function(current)
+    return current.page == "move_pick" and current.transition == nil
+  end)
+  driveUntil(rig, "the active picker", 120, function(current)
+    return current.child ~= nil and current.child.wrapperPhase == "active"
+  end)
+  drive(rig, { { type = "dismiss" } })
+  local status = driveUntil(rig, "the pending target page", 60, function(current)
+    return current.page == "party_item_target" and current.transition == nil
+  end)
+  status = settleParty(rig)
+  Assert.equal(partyChild(status).state, "choosing_item_target", "backing out resumes target selection")
+  Assert.equal(rig.mons:partyMon(0).moves[1].pp, 10, "backing out restores nothing")
+  Assert.equal(rig.bag:quantity("ETHER"), 1, "backing out consumes nothing")
   rig.flow:dispose()
 end
 

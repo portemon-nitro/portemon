@@ -381,4 +381,26 @@ function T.derived_reads_ignore_unrelated_condition_members()
   Assert.equal(facts.skills.level, expected.level, "summary facts carry the derived level")
 end
 
+function T.injected_teach_compat_marks_only_occupied_slots()
+  local _, service = openService()
+  give(service, "CHIKORITA")
+  give(service, "TOTODILE")
+  local view = PartyScreenModel.build(service, { teachCompat = { [0] = "able", [1] = "learned" } })
+  Assert.equal(view.slots[1].teachCompat, "able", "marked slots carry their stamp")
+  Assert.equal(view.slots[2].teachCompat, "learned", "marked slots carry their stamp")
+  Assert.isNil(view.slots[3].teachCompat, "unmarked slots carry no stamp")
+  Assert.equal(view.slots[1].currentHp, view.slots[1].maxHp, "stamps never touch the projected facts")
+end
+
+function T.teach_compat_rejects_unknown_markers_and_empty_slots()
+  local _, service = openService()
+  give(service, "CHIKORITA")
+  Assert.throws(function()
+    PartyScreenModel.build(service, { teachCompat = { [0] = "ready" } })
+  end, "unknown teach markers fail loudly")
+  Assert.throws(function()
+    PartyScreenModel.build(service, { teachCompat = { [3] = "able" } })
+  end, "stamps on empty slots fail loudly")
+end
+
 return { tests = T }

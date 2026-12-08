@@ -522,6 +522,33 @@ local function hmRows(game, slot)
   return rows
 end
 
+-- Drives one teach-dialogue question through its printer pages and
+-- answers it: yes navigates up from the safe negative default, no
+-- cancels. Transition and reveal ticks settle silently.
+local function answerTeachQuestion(flow, templateKey, accept)
+  for _ = 1, 40 do
+    local status = flowStatus(flow)
+    if status.page == "party_item_target" then
+      local child = liveChild(status)
+      if child.message ~= nil and child.message.templateKey == templateKey then
+        if child.state == "confirm" then
+          if accept then
+            status = drive(flow, { { type = "navigate", direction = "up" } })
+            return drive(flow, { { type = "confirm" } })
+          end
+          return drive(flow, { { type = "cancel" } })
+        end
+        status = drive(flow, { { type = "confirm" } })
+      else
+        flow:updateFixed({})
+      end
+    else
+      flow:updateFixed({})
+    end
+  end
+  error("the " .. templateKey .. " question never opens its prompt", 0)
+end
+
 function T.tests.summary_return_restores_the_displayed_member_without_mutating()
   withGame(function(game)
     givePair(game)
@@ -687,6 +714,25 @@ function T.tests.pp_restore_selects_a_move_and_consumes_once()
     status = settleSummary(flow)
     Assert.equal(liveChild(status).moveSlot, 0, "the picker opens on the first move row")
     status = drive(flow, { { type = "confirm" } })
+    -- The committed restore reports over the reopened target (retail
+    -- party_menu_items.c SelectMove success) before the bag reopens.
+    status = driveUntil(flow, "the restoration message", 30, function(current)
+      return current.child ~= nil
+        and current.child.state == "message"
+        and current.child.message ~= nil
+        and current.child.message.templateKey == "ppRestored"
+    end)
+    for _ = 1, 12 do
+      status = flowStatus(flow)
+      if status.page == "bag_browse" then
+        break
+      end
+      if liveChild(status).state == "message" then
+        status = drive(flow, { { type = "confirm" } })
+      else
+        flow:updateFixed({})
+      end
+    end
     status = driveUntil(flow, "the originating bag page", 30, function(current)
       return current.page == "bag_browse"
     end)
@@ -747,7 +793,13 @@ function T.tests.machine_replace_protects_hm_previews_and_cancels()
     Assert.equal(status.page, "party_item_target", "choosing Use must open the party target page")
     status = settleParty(flow)
     status = choosePartySlot(flow, 0)
-    Assert.equal(status.page, "move_pick", "a full moveset must open the replacement picker")
+    -- Retail asks before opening the forget screen
+    -- (party_menu_items.c HandleUseTMHMonMon msg 53).
+    Assert.equal(status.page, "party_item_target", "a full moveset asks before opening the picker")
+    status = answerTeachQuestion(flow, "learnMove", true)
+    status = driveUntil(flow, "the replacement picker", 30, function(current)
+      return current.page == "move_pick" and current.transition == nil
+    end)
     status = settleSummary(flow)
 
     -- A protected hidden-machine row stays visible but unpickable: the
@@ -791,16 +843,28 @@ function T.tests.machine_replace_protects_hm_previews_and_cancels()
     Assert.equal(mons:partyRevision(), revisionBefore, "declining the preview publishes nothing")
     Assert.equal(bag:quantity(machine), 1, "declining the preview consumes nothing")
 
-    -- An ordinary row teaches exactly once through the parent. The
-    -- declined picker returns to its pending target, so the teaching
-    -- re-enters through the supported bag journey from the root.
-    for _ = 1, 3 do
+    -- Backing out of the picker asks whether to stop (retail
+    -- party_menu_items.c TMHMDoLearnMove with selectedMoveIdx 4) instead
+    -- of returning silently: accepting the stop reports the declined move
+    -- and returns to the originating bag.
+    status = answerTeachQuestion(flow, "stopTeach", true)
+    status = driveUntil(flow, "the declined message", 30, function(current)
+      return current.child ~= nil
+        and current.child.state == "message"
+        and current.child.message ~= nil
+        and current.child.message.templateKey == "didNotLearn"
+    end)
+    for _ = 1, 12 do
       status = flowStatus(flow)
       if status.page == "bag_browse" then
         break
       end
-      status = drive(flow, { { type = "cancel" } })
-      status = settleChild(flow, 6)
+      local child = liveChild(status)
+      if child.state == "message" then
+        status = drive(flow, { { type = "confirm" } })
+      else
+        flow:updateFixed({})
+      end
     end
     status = driveUntil(flow, "the originating bag page", 30, function(current)
       return current.page == "bag_browse"
@@ -810,9 +874,27 @@ function T.tests.machine_replace_protects_hm_previews_and_cancels()
     Assert.equal(status.page, "party_item_target", "re-entering Use must open the target page")
     status = settleParty(flow)
     status = choosePartySlot(flow, 0)
-    Assert.equal(status.page, "move_pick", "reselecting the target reopens the picker")
+    Assert.equal(status.page, "party_item_target", "reselecting the target re-asks first")
+    status = answerTeachQuestion(flow, "learnMove", true)
+    status = driveUntil(flow, "the replacement picker", 30, function(current)
+      return current.page == "move_pick" and current.transition == nil
+    end)
     status = settleSummary(flow)
     status = drive(flow, { { type = "confirm" } })
+    -- The replacement reports the forgotten move and then the learned
+    -- one before the bag reopens.
+    for _ = 1, 40 do
+      status = flowStatus(flow)
+      if status.page == "bag_browse" then
+        break
+      end
+      local child = liveChild(status)
+      if child.state == "message" then
+        status = drive(flow, { { type = "confirm" } })
+      else
+        flow:updateFixed({})
+      end
+    end
     status = driveUntil(flow, "the originating bag page", 30, function(current)
       return current.page == "bag_browse"
     end)

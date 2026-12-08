@@ -197,7 +197,7 @@ function T.tests.density_row_sits_after_the_device_rows_with_three_short_labels(
   end
   Assert.deepEqual(
     rows.choiceLabels("uiScaling", nil),
-    { "AUTO", "INTEGER", "FIT" },
+    { "AUTO", "SHARP", "FIT" },
     "the density row keeps its short authored labels"
   )
 end

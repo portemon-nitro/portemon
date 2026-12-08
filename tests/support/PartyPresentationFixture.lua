@@ -338,6 +338,9 @@ function PartyPresentationFixture.manifest()
     text = {
       labels = {
         cancel = "CANCEL",
+        compatAltAble = "ABLE!",
+        compatAltUnable = "UNABLE!",
+        compatAltLearned = "LEARNED",
         male = "M",
         female = "F",
         item = "ITEM",
