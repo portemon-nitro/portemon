@@ -64,6 +64,50 @@ end
 
 ---@param view table<string, unknown> controller observation for this request
 ---@param actor table<string, unknown> actor whose roster entry is inspected
+---@return integer[]? usable zero-based move slots with power points left, nil when the roster entry is unreadable, empty when only struggle remains
+local function usableSlotsFor(view, actor)
+  if type(view) ~= "table" or type(view.combatants) ~= "table" then
+    return nil
+  end
+  for _, entry in ipairs(view.combatants) do
+    if
+      type(entry) == "table"
+      and type(entry.combatant) == "number"
+      and entry.combatant == actor.combatant
+      and type(entry.mon) == "table"
+      and type(entry.mon.moves) == "table"
+    then
+      local moves = entry.mon.moves --[[@as table<integer, unknown>]]
+      if #moves < 1 then
+        return nil
+      end
+      local usable = {} ---@type integer[]
+      local seenPp = false
+      for index, move in ipairs(moves) do
+        if type(move) == "table" then
+          local pp = (move --[[@as table<string, unknown>]]).pp
+          if type(pp) == "number" then
+            seenPp = true
+            if pp > 0 then
+              usable[#usable + 1] = index - 1
+            end
+          end
+        end
+      end
+      -- Fixture views without power-point facts keep the historical
+      -- full-slot selection; live views always carry pp, so a fully
+      -- spent record correctly falls back to struggle.
+      if not seenPp then
+        return nil
+      end
+      return usable
+    end
+  end
+  return nil
+end
+
+---@param view table<string, unknown> controller observation for this request
+---@param actor table<string, unknown> actor whose roster entry is inspected
 ---@return integer usable move count backing strike selection, at least one
 local function ownMoveCount(view, actor)
   if type(view) == "table" and type(view.combatants) == "table" then
@@ -120,12 +164,24 @@ function HgssOpponentControllers.wild(request, view, rng)
         payload = { moveSlot = forced, target = { kind = "position", position = target } },
       }
     else
-      local slots = ownMoveCount(view, actor)
+      local usable = usableSlotsFor(view, actor)
       local draw = rng:nextU16("wild_strike", { controller = request.controller, request = request.requestId })
+      local slot = 0
+      if usable == nil then
+        local slots = ownMoveCount(view, actor)
+        slot = draw % slots
+      elseif #usable > 0 then
+        slot = usable[(draw % #usable) + 1]
+      else
+        -- No usable slot remains: the native exhausted fallback is
+        -- struggle on slot zero, which the submission gate accepts
+        -- only when no slot holds power points.
+        slot = 0
+      end
       choices[#choices + 1] = {
         actor = actor,
         kind = "attack",
-        payload = { moveSlot = draw % slots, target = { kind = "position", position = target } },
+        payload = { moveSlot = slot, target = { kind = "position", position = target } },
       }
     end
   end

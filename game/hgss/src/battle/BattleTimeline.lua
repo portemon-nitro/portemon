@@ -2533,6 +2533,45 @@ local function enqueueCheckpointHealth(self, target, event)
   end
 end
 
+-- Event-time major condition behind one status timeline update: the
+-- emission checkpoint already observes the mutation, so the badge
+-- follows the same facts the final view reconciles. Volatile-only
+-- changes (confusion, infatuation) leave the major badge untouched.
+---@param event table<string, unknown> sanitized kernel event carrying its event-time checkpoint
+---@param target integer combatant identity under condition lookup
+---@return string? major condition after the event, nil when healthy or unreadable
+local function statusAfterCondition(event, target)
+  local observation = eventObservation(event)
+  local combatants = type(observation) == "table" and observation.combatants or nil
+  if type(combatants) ~= "table" then
+    return nil
+  end
+  local checkpoint = combatants[target]
+  if type(checkpoint) ~= "table" then
+    return nil
+  end
+  local condition = checkpoint.condition
+  if type(condition) == "string" then
+    return condition --[[@as string]]
+  end
+  return nil
+end
+
+-- Retail SetHealthbarStatus timing: the badge flips right after its
+-- narration line, never with the packet's final reconciliation. The
+-- cue carries the event-time condition so curing to healthy clears
+-- the badge on the same beat it narrates.
+---@param self BattleTimeline
+---@param target integer combatant identity owning the badge
+---@param condition string? major condition after the event, nil when healthy
+local function enqueueStatus(self, target, condition)
+  enqueue(self, {
+    kind = "status",
+    combatant = target,
+    condition = condition,
+  })
+end
+
 ---@param self BattleTimeline
 ---@param event table<string, unknown> sanitized kernel event under translation
 local function translateFainted(self, event)
@@ -3671,6 +3710,10 @@ local function translateStatusGate(self, event)
   -- The gate lines print with WaitButtonABTime 30 (subscript_0020 and
   -- its freeze, paralysis, and confusion siblings).
   enqueueMessage(self, messageText(self, key, { name }), false, 30, true)
+  -- Waking and thawing clear the major badge on the same beat retail
+  -- SetHealthbarStatus does; blocked gates keep the badge, so syncing
+  -- to the event-time checkpoint covers both without guessing.
+  enqueueStatus(self, target, statusAfterCondition(event, target))
 end
 
 -- Forcing and item moves narrate through their target: any following
@@ -3759,6 +3802,18 @@ local function translateStatus(self, event)
   assert(type(target) == "number", "status narration names its target")
   local name = combatName(self, target)
   enqueueMessage(self, messageText(self, key, { name }), false, 30, true)
+  -- Retail infliction scripts print the line then SetHealthbarStatus:
+  -- the badge flips right after the narration, never with the final
+  -- reconciliation. Volatile-only keys never touch the major badge.
+  local major = status == "sleep"
+    or status == "poison"
+    or status == "toxic"
+    or status == "burn"
+    or status == "freeze"
+    or status == "paralysis"
+  if major then
+    enqueueStatus(self, target, statusAfterCondition(event, target))
+  end
 end
 
 ---@param self BattleTimeline
@@ -3766,14 +3821,21 @@ end
 local function translateCured(self, event)
   local payload = event.payload --[[@as table<string, unknown>]]
   local cause = event.cause --[[@as table<string, unknown>?]]
-  if type(cause) == "table" and cause.kind == "item" then
-    return
-  end
   local target = nil
   if type(payload.target) == "number" then
     target = payload.target --[[@as integer]]
   else
     target = explicitTarget(event)
+  end
+  -- Retail cure scripts always SetHealthbarStatus, even when the item
+  -- path already narrated: the badge clears on the cure beat while the
+  -- message stays with its owner. Sync to the event-time checkpoint so
+  -- volatile-only cures keep the major badge untouched.
+  if type(target) == "number" then
+    enqueueStatus(self, target, statusAfterCondition(event, target))
+  end
+  if type(cause) == "table" and cause.kind == "item" then
+    return
   end
   local key = tostring(payload.key)
   local address = target ~= nil and self._addressing[target] or "own"
@@ -6370,6 +6432,19 @@ local function startCue(self, cue)
     -- Admission already demanded the effect; the first visit only
     -- retries the demand when admission never ran it.
     beginNativeEffect(self, cue)
+  elseif cue.kind == "status" then
+    -- Retail SetHealthbarStatus redraws the badge the moment the cue
+    -- runs: the displayed condition flips to the event-time fact before
+    -- any following wait, so the icon tracks narration, not the final
+    -- packet reconciliation.
+    local shown = self:_shown(cue.combatant --[[@as integer]])
+    if shown ~= nil then
+      if type(cue.condition) == "string" then
+        shown.condition = cue.condition --[[@as string]]
+      else
+        shown.condition = nil
+      end
+    end
   end
 end
 
@@ -8091,6 +8166,7 @@ local TICK_CUE_HANDLERS = {
   ["withdraw"] = tickWithdrawCue,
   ["reveal"] = tickRevealCue,
   ["exp"] = tickExpCue,
+  ["status"] = tickImmediateCue,
 }
 
 local function tickCue(self, cue, soundComplete, printerCallback)

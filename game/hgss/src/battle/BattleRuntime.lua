@@ -809,7 +809,7 @@ function BattleRuntime:_publishFrame(frame, exposed)
   end
   self._packetId = self._packetId + 1
   local snapshot = assert(self._session, "delivery packets read a live session"):capture()
-  local afterView = BattlePresentationModel.view(snapshot, self._scenario, { catalog = self:_factCatalog() })
+  local afterView = BattlePresentationModel.view(snapshot, self._scenario, self:_presentationDeps())
   local beforeView = self._lastView or afterView
   -- The active roster's selectable moves ride privately beside the views
   -- whenever they change, so the presentation stages those effects before
@@ -906,13 +906,8 @@ function BattleRuntime:_publishFrame(frame, exposed)
     context.preparation = { effects = moveKeys }
     self._activeMoveSignature = moveSignature
   end
-  local packet = BattlePresentationModel.packet(
-    beforeView,
-    { events = events },
-    afterView,
-    context,
-    { catalog = self:_factCatalog() }
-  )
+  local packet =
+    BattlePresentationModel.packet(beforeView, { events = events }, afterView, context, self:_presentationDeps())
   self._lastView = afterView
   self._presentation.present(packet)
   return true
@@ -932,13 +927,8 @@ function BattleRuntime:_attachShiftPreview(snapshot, options)
     if
       type(actor) == "table" and (actor --[[@as table<string, unknown>]]).kind == "shift"
     then
-      local ok, preview = pcall(
-        BattlePresentationModel.shiftPreview,
-        snapshot,
-        options,
-        self._scenario,
-        { catalog = self:_factCatalog() }
-      )
+      local ok, preview =
+        pcall(BattlePresentationModel.shiftPreview, snapshot, options, self._scenario, self:_presentationDeps())
       if not ok then
         self:_fail(tostring(preview))
         return false
@@ -1062,6 +1052,19 @@ function BattleRuntime:_factCatalog()
     end
   end
   return nil
+end
+
+-- Presentation dependencies for dynamic foe facts: the mon catalog for
+-- appearance plus the live dex knowledge for the wild caught marker.
+-- Retail health-bar packets carry Pokedex_CheckMonCaughtFlag per foe
+-- species; without dex facts the marker stays absent instead of guessing.
+---@return table<string, unknown> detached presentation dependencies
+function BattleRuntime:_presentationDeps()
+  local deps = { catalog = self:_factCatalog() } --[[@as table<string, unknown>]]
+  if self._dex ~= nil then
+    deps.dex = self._dex
+  end
+  return deps
 end
 
 -- Resolves the immutable move facts the detached scenario references through
@@ -1480,7 +1483,7 @@ function BattleRuntime:_buildSession()
   self._session = Battle.newSession(record, self:_executableContent())
   assert(type(self._session.openingSnapshot) == "function", "native sessions publish their pre-entry view")
   self._lastView =
-    BattlePresentationModel.view(self._session:openingSnapshot(), self._scenario, { catalog = self:_factCatalog() })
+    BattlePresentationModel.view(self._session:openingSnapshot(), self._scenario, self:_presentationDeps())
   -- CheckTrainerMessage speaks only for the opposing trainer of a single
   -- trainer battle, never in doubles.
   local trainers = self._scenario.trainer --[[@as table<integer, table<string, unknown>>?]]

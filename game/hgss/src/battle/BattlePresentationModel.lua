@@ -50,6 +50,28 @@ local function majorConditionOf(mon)
   return current.key --[[@as string]]
 end
 
+---@param deps table<string, unknown>? model dependencies carrying the mon catalog and dex knowledge
+---@param species string species key under caught lookup
+---@return boolean? true when the dex marks the species caught, false when uncaught, nil without dex facts
+local function dexCaught(deps, species)
+  if type(deps) ~= "table" or type(species) ~= "string" or species == "" then
+    return nil
+  end
+  local dex = (deps --[[@as table<string, unknown>]]).dex --[[@as table<string, unknown>?]]
+  if type(dex) ~= "table" then
+    return nil
+  end
+  local isCaught = dex.isCaught --[[@as fun(self: table<string, unknown>, key: string): boolean?]]
+  if type(isCaught) ~= "function" then
+    return nil
+  end
+  local ok, caught = pcall(isCaught, dex, species)
+  if not ok or type(caught) ~= "boolean" then
+    return nil
+  end
+  return caught --[[@as boolean]]
+end
+
 ---@param deps table<string, unknown>? model dependencies carrying the mon catalog
 ---@param species string species key under lookup
 ---@return table<string, unknown>? species record, nil without a catalog or entry
@@ -464,6 +486,17 @@ local function combatantRecord(deps, snapshot, id, own)
   if shiny ~= nil then
     record.shiny = shiny
   end
+  -- Retail foe health bars carry the Pokedex caught flag per species
+  -- (battle_controller.c EmitHealthbarSlideIn/RefreshHealthbar via
+  -- BattleSystem_CheckMonCaught): the presentation gates the marker to
+  -- wild foes, but the record always carries the boolean when dex
+  -- facts answer, so trainer foes correctly suppress it downstream.
+  if not own and type(mon.species) == "string" then
+    local caught = dexCaught(deps, mon.species --[[@as string]])
+    if type(caught) == "boolean" then
+      record.caught = caught
+    end
+  end
   local portrait = portraitSelectorFor(deps, appearanceMon, species, own and "back" or "front")
   if portrait ~= nil then
     record.portraitSelector = portrait
@@ -592,6 +625,12 @@ local function eventTimeRecordFor(id, checkpoint, views, deps)
   local shiny = visibleShiny(mon)
   if shiny ~= nil then
     record.shiny = shiny
+  end
+  if not own and type(checkpoint.species) == "string" then
+    local caught = dexCaught(deps, checkpoint.species --[[@as string]])
+    if type(caught) == "boolean" then
+      record.caught = caught
+    end
   end
   local portrait = portraitSelectorFor(deps, mon, species, record.selector --[[@as string]])
   if portrait ~= nil then
