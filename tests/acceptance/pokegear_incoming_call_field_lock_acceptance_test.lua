@@ -2,9 +2,10 @@
 -- composition: a set trigger rings after its minutes, the live call
 -- freezes player movement, it advances through its source pages to the
 -- staged hangup, and the terminal result releases the field with the
--- source launch boundary closed. Both trigger kinds share one boot: an
--- ambient trigger answered on the action edge, then a forced trigger
--- whose source scene script rings the line and launches the call.
+-- source launch boundary closed. Every answer path shares one boot: an
+-- ambient trigger answered on the action edge, a forced trigger whose
+-- source scene script rings the line and launches the call, and a ring
+-- answered by opening the Pokegear from the Start Menu.
 -- Production boot, real catalog/state/calendar/streams/host, ROM-derived
 -- messages. Stops before GPU rendering.
 
@@ -16,10 +17,11 @@ local DERIVED_ASSETS = {}
 for _, key in ipairs(Fixture.JOURNEY_ASSETS) do
   DERIVED_ASSETS[#DERIVED_ASSETS + 1] = key
 end
--- The answering caller's own bank, the generic time-of-day greeting
--- bank, the phone UI label bank, and the two phone class banks this
--- journey's Elm caller resolves through.
-for _, bankId in ipairs({ 271, 279, 280, 640, 716, 730 }) do
+-- The callers' own banks (Elm, the Bike Shop, and Mother, whose bank the
+-- call construction also reads), the generic time-of-day greeting bank,
+-- the phone UI label bank, and the two phone class banks this journey's
+-- callers resolve through.
+for _, bankId in ipairs({ 271, 279, 280, 640, 642, 664, 716, 730 }) do
   DERIVED_ASSETS[#DERIVED_ASSETS + 1] = "message-bank:" .. tostring(bankId)
 end
 
@@ -285,6 +287,45 @@ function T.tests.incoming_calls_lock_the_field_until_their_source_hangup()
       end, 240)
       Assert.isFalse(game:snapshot().fieldLocked, "the finished forced call releases the field")
       assertFieldReleased(game, "the forced call")
+    end
+
+    -- Opening the Pokegear from the Start Menu while a call rings answers
+    -- it the way the source phone app launch does: the gear opens on the
+    -- phone card inside the call, the launch consumes the ring and its
+    -- trigger, and hanging up leaves the gear open on the contact list.
+    do
+      local trigger = elmTrigger(catalog)
+      game:setWorldState({ flag = Fixture.FLAGS.FLAG_GOT_POKEGEAR })
+      calls:setTrigger(trigger.key, true)
+      Assert.isTrue(
+        advanceMinutes(function()
+          return calls:notification() ~= false
+        end, 30),
+        "the trigger rings again for the Start Menu answer"
+      )
+      Fixture.openGearThroughMenu(game)
+      local gear = assert(game.runtime.applicationHost:status().application, "the gear application is open")
+      Assert.equal(gear.tab, "phone", "a ringing call opens the gear on the phone card")
+      Assert.isTrue(gear.entered, "the answered call starts inside the phone card")
+      Assert.isTrue(gear.child.busy, "the phone card is in the answered call")
+      Assert.notNil(gear.child.view.call, "the answered call publishes its conversation view")
+      Assert.isFalse(calls:notification(), "opening the gear consumes the ring")
+      Assert.equal(state:readPhone().triggers[trigger.key], nil, "the gear launch clears the trigger")
+      Assert.isFalse(host:isActive(), "the Start Menu answer never uses the script host")
+      for _ = 1, 2000 do
+        local current = game.runtime.applicationHost:status().application
+        if current == nil or not current.child.busy then
+          break
+        end
+        game:pressAction()
+      end
+      local after = assert(game.runtime.applicationHost:status().application, "hanging up keeps the gear open")
+      Assert.equal(after.tab, "phone", "the gear stays on the phone card after the call")
+      Assert.isFalse(after.child.busy, "the answered call reaches its hangup")
+      Assert.isNil(after.child.view.call, "the contact list replaces the finished call")
+      Assert.notNil(after.child.view.list, "the phone card returns to its contact list")
+      Fixture.closeGearThroughMenu(game)
+      assertFieldReleased(game, "the Start Menu answered call")
     end
   end, { localClock = clockAt(sample) })
 end

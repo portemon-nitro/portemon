@@ -116,6 +116,9 @@ function MapAssetCache.isStructuralWorld(value)
       or #record.mapSection == 0
       or not isU16(record.mapSectionNativeId)
       or WORLD_FOLLOW_MODES[record.followMode] ~= true
+      or type(record.outgoingCalls) ~= "boolean"
+      or type(record.incomingCalls) ~= "boolean"
+      or not Validate.isNonNegativeInteger(record.momCallIntroParam)
       or not isFiniteNumberValue(record.worldOriginX)
       or not isFiniteNumberValue(record.worldOriginZ)
       or type(record.matrix) ~= "table"

@@ -80,8 +80,8 @@ local CYCLE_COUNTER_RANGE = 256
 ---@field private _hasPenalty (fun(): boolean)? native RTC-penalty override for the egg cycle
 ---@field private _lc fun(): integer the source linear draw shared with mon creation
 ---@field private _mt fun(): integer the source 32-bit draw shared with the companion feature
----@field private _phone { state: table<string, unknown>, eggTriggerKey: string, eggHatchedTriggerKey: string, accelerate: (fun(key: string))? } the phone call owner
----@field private _events { state: table<string, unknown>, togepiFlagId: integer } the source flag owner for the hatched gift
+---@field private _phone { state: table<string, unknown>, eggTriggerKey: string, eggCallerKey: string, eggHatchedTriggerKey: string, accelerate: (fun(key: string))? } the phone call owner
+---@field private _events { state: table<string, unknown>, togepiFlagId: integer, eggCallTriggeredFlagId: integer, eggCallSubscribedFlagId: integer } the source flag owner for the hatched gift and the egg-call subscription
 ---@field private _hatch { slot: integer, subject: table<string, unknown>, finalized: boolean, monCommitted: boolean?, wantGift: boolean?, giftApplied: boolean? }? the live hatch application's claim
 ---@field private _currentMap fun(): table<string, unknown>|nil
 local DaycareService = {}
@@ -160,6 +160,7 @@ function DaycareService.new(opts)
   local phone = assert(opts.phone, "the Day Care service requires the phone state owner")
   assert(type(phone.state) == "table", "the Day Care service requires the phone state owner")
   assert(type(phone.eggTriggerKey) == "string", "the Day Care service requires its call trigger key")
+  assert(type(phone.eggCallerKey) == "string", "the Day Care service requires its egg caller's contact key")
   assert(type(phone.eggHatchedTriggerKey) == "string", "the Day Care service requires its hatched-egg call key")
   if phone.accelerate ~= nil then
     assert(type(phone.accelerate) == "function", "the Day Care call hurry is callable")
@@ -167,6 +168,10 @@ function DaycareService.new(opts)
   local events = assert(opts.events, "the Day Care service requires the field event state")
   assert(type(events.state) == "table", "the Day Care service requires the field event state")
   assert(type(events.togepiFlagId) == "number", "the Day Care service requires the hatched-gift flag")
+  assert(
+    type(events.eggCallTriggeredFlagId) == "number" and type(events.eggCallSubscribedFlagId) == "number",
+    "the Day Care service requires the egg-call subscription flags"
+  )
   return setmetatable({
     _state = state,
     _mons = mons,
@@ -630,10 +635,23 @@ end
 -- Raise the source Day-Care call on the existing trigger owner, hurrying
 -- the transient line exactly like the source SetCallTrigger ringSoon. The
 -- successful step check reports even when the produced identity is zero.
+-- Like FieldSystem_TryTriggerDaycareEggCall, nothing is raised while the
+-- Day-Care Man's number is unregistered, or after his first egg call when
+-- the player declined further egg calls.
 function DaycareService:_raiseEggCall()
   local phone = self._phone
   local state = phone.state
   assert(type(state.setTrigger) == "function", "the Day Care call needs the phone state owner")
+  if state:readPhone().contacts[phone.eggCallerKey] == nil then
+    return
+  end
+  local events = self._events
+  if
+    events.state:isFlagSet(events.eggCallTriggeredFlagId)
+    and not events.state:isFlagSet(events.eggCallSubscribedFlagId)
+  then
+    return
+  end
   state:setTrigger(phone.eggTriggerKey, true)
   if phone.accelerate ~= nil then
     phone.accelerate(phone.eggTriggerKey)

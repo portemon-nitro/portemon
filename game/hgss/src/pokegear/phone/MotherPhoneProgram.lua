@@ -86,17 +86,14 @@ function MotherPhoneProgram.isSavingsCall(facts)
   return true
 end
 
--- Resolves the dynamic intro bank entry: 7 + momCallIntroParam, where
--- the param rides facts.momCallIntroParam (romdump maps catalog join)
--- defaulting to 10 (New Bark Town) when the world carries no map.
+-- Resolves the dynamic intro bank entry: 7 + the current map header's
+-- momCallIntroParam (GearPhoneCall_Mother via MapHeader_GetMomCallIntroParam).
 ---@param facts table<string, unknown>
 ---@return integer bank-664 entry for the intro
 function MotherPhoneProgram.introEntry(facts)
   assert(type(facts) == "table", "mother intro reads labelled facts")
   local param = facts.momCallIntroParam
-  if type(param) ~= "number" or param % 1 ~= 0 or param < 0 or param > 15 then
-    param = 10
-  end
+  assert(type(param) == "number" and param % 1 == 0 and param >= 0, "mother intro reads the map header intro")
   return 7 + param
 end
 

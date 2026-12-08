@@ -8,6 +8,7 @@
 -- and storage composition; no ROM, GPU, or product cache is touched.
 
 local Assert = require("tests.support.Assert")
+local MapHeaderWorld = require("tests.support.MapHeaderWorld")
 local BadgeSets = require("tests.support.BadgeSets")
 local BagCursor = require("libs.hgss.src.items.BagCursor")
 local CatalogFixture = require("libs.mons.tests.catalog_fixture")
@@ -190,6 +191,7 @@ end
 local function phoneRuntime(owner)
   return {
     session = { currentMap = { mapId = 7, mapSectionNativeId = 7 } },
+    mapLoader = MapHeaderWorld.loader({ 7 }),
     playerData = { profile = { money = 3000 } },
     dexKnowledge = owner,
   }
@@ -220,6 +222,7 @@ function T.phone_world_reads_attribute_absent_domain_owners()
   local ScriptErrors = require("libs.script.src.errors")
   local runtime = {
     session = { currentMap = { mapId = 7 } },
+    mapLoader = MapHeaderWorld.loader({ 7 }),
     playerData = { profile = { money = 3000 } },
   }
   local context = PhoneWorldContext.new({ state = {}, runtime = runtime, flags = phoneFlags() })
@@ -243,6 +246,7 @@ end
 function T.phone_world_reads_daycare_status_through_the_custody_owner()
   local runtime = {
     session = { currentMap = { mapId = 7 } },
+    mapLoader = MapHeaderWorld.loader({ 7 }),
     playerData = { profile = { money = 3000 } },
     daycare = {
       storedNicknames = function()
@@ -293,6 +297,7 @@ end
 function T.phone_world_reads_kurt_orders_through_the_apricorn_service()
   local runtime = {
     session = { currentMap = { mapId = 7 } },
+    mapLoader = MapHeaderWorld.loader({ 7 }),
     playerData = { profile = { money = 3000 } },
     martService = {
       pendingKurt = function()
@@ -308,6 +313,7 @@ function T.phone_world_reads_kurt_orders_through_the_apricorn_service()
     state = {},
     runtime = {
       session = { currentMap = { mapId = 7 } },
+      mapLoader = MapHeaderWorld.loader({ 7 }),
       playerData = { profile = { money = 3000 } },
       martService = {
         pendingKurt = function()
@@ -357,6 +363,7 @@ function T.elm_kenji_and_safari_facts_thread_story_and_companion_state()
   state:setKenjiErrand(3, true)
   local runtime = {
     session = { currentMap = { mapId = 7 } },
+    mapLoader = MapHeaderWorld.loader({ 7 }),
     playerData = { profile = { money = 3000, badges = { zephyr = true, hive = true, plain = false } } },
     localClock = {
       nowLocal = function()

@@ -158,6 +158,15 @@ function FieldMenuCompositionCoordinator:applicationDescriptors()
     -- A scripted application holding the feature lease refuses the
     -- normal entry loudly instead of double-stepping one screen.
     local composition = assert(runtime.pokegear, "the gear application requires the composed feature")
+    -- Opening the Pokégear while a call rings answers it on the phone card
+    -- (FieldSystem_InitPokegearArgs_Phone): the shell consumes the pending
+    -- call only once it opened.
+    local calls = runtime.incomingCalls
+    if calls ~= nil and calls:hasPendingCall() then
+      return calls:answerThrough(function(request)
+        return composition.screenFactory({ kind = "call", request = request })
+      end)
+    end
     return composition.screenFactory({ kind = "browse" })
   end
   local function optionsFactory()
@@ -280,18 +289,30 @@ function FieldMenuCompositionCoordinator:applicationDescriptors()
     -- destination before the registry ever dispatches it.
     return require("game.hgss.src.pokedex.PokedexComposition").open(runtime)
   end
+  -- Choosing any Start Menu destination but the Pokégear resets a
+  -- ringing call (FieldSystem_ResetGearRingManagerIfNotSelectingSaveOrPokegear).
+  local function resettingRing(factory)
+    local function dispatchWithRingReset(...)
+      local calls = runtime.incomingCalls
+      if calls ~= nil then
+        calls:resetIfActive("start-menu")
+      end
+      return factory(...)
+    end
+    return dispatchWithRingReset
+  end
   return {
     {
       id = FieldApplicationIds.TRAINER_CARD,
-      factory = trainerCardFactory,
+      factory = resettingRing(trainerCardFactory),
     },
     {
       id = FieldApplicationIds.POKEMON,
-      factory = partyScreenFactory,
+      factory = resettingRing(partyScreenFactory),
     },
     {
       id = FieldApplicationIds.BAG,
-      factory = bagFactory,
+      factory = resettingRing(bagFactory),
     },
     {
       id = FieldApplicationIds.POKEGEAR,
@@ -299,11 +320,11 @@ function FieldMenuCompositionCoordinator:applicationDescriptors()
     },
     {
       id = FieldApplicationIds.POKEDEX,
-      factory = pokedexFactory,
+      factory = resettingRing(pokedexFactory),
     },
     {
       id = FieldApplicationIds.OPTIONS,
-      factory = optionsFactory,
+      factory = resettingRing(optionsFactory),
     },
   }
 end

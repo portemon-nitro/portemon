@@ -1991,12 +1991,15 @@ function FieldRuntime:_composeFieldServices(boot)
     phone = {
       state = assert(self.pokegearState, "the Day Care needs the companion state"),
       eggTriggerKey = self:_pokegearTriggerKey(5),
+      eggCallerKey = self:_pokegearTriggerContact(5),
       eggHatchedTriggerKey = self:_pokegearTriggerKey(0),
       accelerate = acceleratePhoneTrigger,
     },
     events = {
       state = assert(self.eventState, "the Day Care needs the field event state"),
       togepiFlagId = FieldScriptSymbols.flagsByName.FLAG_SYS_HATCHED_TOGEPI_EGG,
+      eggCallTriggeredFlagId = FieldScriptSymbols.flagsByName.FLAG_SYS_TRIGGER_EGG_CALL,
+      eggCallSubscribedFlagId = FieldScriptSymbols.flagsByName.FLAG_SYS_SUBSCRIBED_TO_EGG_CALLS,
     },
     currentMap = currentDaycareMap,
   })
@@ -2596,9 +2599,6 @@ function FieldRuntime:_startFieldSession(boot)
   end
   local function onZoneChange(change)
     self.lastZoneChange = change
-    if self.incomingCalls ~= nil then
-      self.incomingCalls:resetTransient("transition")
-    end
     -- A seamless crossing is the only place the section fact is announced, and
     -- the section fact ignores source/destination map identity. The zone
     -- rebind has already published the destination logical map.
@@ -3225,7 +3225,7 @@ function FieldRuntime:update(dt)
   end
   local completed = self.transition:consumeCompleted()
   if completed and self.incomingCalls ~= nil then
-    self.incomingCalls:resetTransient("transition")
+    self.incomingCalls:resetIfActive("transition")
   end
   if completed and self.camera then
     -- The transition may finish on the same fixed tick that applies the
@@ -4171,20 +4171,13 @@ local function phoneGreetingRefs(catalog, provider, profile, fontDef, runtime)
   local messages = {}
   local contactsByKey = {}
   local firstRef = nil
-  -- Maps a map header identity onto its native map section for caller
-  -- landmarks, mirroring MapHeader_GetMapSec behind slot 3.
-  ---@param headerId integer map header identity
+  -- The caller landmark section the phone catalog compiled from the
+  -- contact map's header (MapHeader_GetMapSec behind slot 3).
+  ---@param contact table<string, unknown> compiled contact record
   ---@return integer map section
-  local function headerMapSection(headerId)
-    assert(type(headerId) == "number" and headerId % 1 == 0, "caller landmarks read header identities")
-    local okMaps, maps = pcall(require, "romdump.src.catalog.hgss.maps")
-    assert(okMaps and type(maps) == "table", "caller landmarks read the static map-header catalog")
-    local byId = (maps --[[@as table<string, unknown>]]).byId
-    assert(type(byId) == "table", "caller landmarks read indexed map headers")
-    local header = (byId --[[@as table<integer, unknown>]])[headerId]
-    assert(type(header) == "table", "caller landmarks need a header for the caller map")
-    local section = (header --[[@as table<string, unknown>]]).mapSectionNativeId
-    assert(type(section) == "number" and section % 1 == 0, "caller landmarks read native map sections")
+  local function contactMapSection(contact)
+    local section = contact.mapSectionNativeId
+    assert(type(section) == "number" and section % 1 == 0, "caller landmarks read the contact's native map section")
     return section
   end
   for _, record in
@@ -4334,7 +4327,7 @@ local function phoneGreetingRefs(catalog, provider, profile, fontDef, runtime)
               else
                 local contact =
                   assert(contactsByKey[contactKey], "caller landmark substitution resolves a catalog contact")
-                mapSection = headerMapSection(contact.mapId)
+                mapSection = contactMapSection(contact)
               end
               assert(
                 type(mapSection) == "number" and mapSection % 1 == 0,
@@ -4579,7 +4572,7 @@ local function phoneGreetingRefs(catalog, provider, profile, fontDef, runtime)
                 mapSection = currentMap.mapSectionNativeId
               else
                 local contactRecord = assert(contactsByKey[contactKey])
-                mapSection = headerMapSection(contactRecord.mapId)
+                mapSection = contactMapSection(contactRecord)
               end
               local landmarkBankId, landmarkEntryId = phoneLabels.bank, mapSection
               local landmarkBank = assert(provider.acquireBank(phoneLabels.bank))
@@ -4696,17 +4689,32 @@ end
 -- call the committed-step check raises when it produces an egg, and slot 0 the
 -- call the hatched original gift raises.
 ---@param slot integer
----@return string
-function FieldRuntime:_pokegearTriggerKey(slot)
+---@return table<string, unknown>
+function FieldRuntime:_pokegearTrigger(slot)
   local catalog = assert(self.pokegearCatalog, "the Day Care needs the companion trigger catalog")
-  local key = nil
   for _, trigger in ipairs(assert(catalog.callTriggers, "the companion catalog carries its call triggers")) do
     if trigger.slot == slot then
-      key = trigger.key
+      return trigger
     end
   end
-  assert(type(key) == "string" and key ~= "", "the companion catalog carries phone trigger " .. tostring(slot))
+  error("the companion catalog carries phone trigger " .. tostring(slot), 0)
+end
+
+---@param slot integer
+---@return string
+function FieldRuntime:_pokegearTriggerKey(slot)
+  local key = self:_pokegearTrigger(slot).key
+  assert(type(key) == "string" and key ~= "", "phone trigger " .. tostring(slot) .. " carries its key")
   return key
+end
+
+-- The contact a compiled phone trigger rings as (slot 5: the Day-Care Man).
+---@param slot integer
+---@return string
+function FieldRuntime:_pokegearTriggerContact(slot)
+  local contact = self:_pokegearTrigger(slot).contact
+  assert(type(contact) == "string" and contact ~= "", "phone trigger " .. tostring(slot) .. " names its caller")
+  return contact
 end
 
 -- The companion seed boundary: the validated trainer identity when the
@@ -5166,7 +5174,7 @@ end
 function FieldRuntime:startBattle(args)
   local battle = self.battleCoordinator:startBattle(args)
   if self.incomingCalls ~= nil then
-    self.incomingCalls:resetTransient("battle")
+    self.incomingCalls:resetIfActive("battle")
   end
   return battle
 end

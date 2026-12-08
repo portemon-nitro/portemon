@@ -56,6 +56,9 @@ function MapAnalysis.analyze(romFs)
     )
     result.followMode =
       assert(record.followMode, "HGSS map reference record " .. record.id .. " carries no source follow mode")
+    result.outgoingCalls = record.outgoingCalls
+    result.incomingCalls = record.incomingCalls
+    result.momCallIntroParam = record.momCallIntroParam
     result.matrixMemberId = record.matrixMemberId
     results[#results + 1] = result
   end

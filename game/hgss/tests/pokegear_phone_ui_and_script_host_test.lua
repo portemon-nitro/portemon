@@ -226,6 +226,7 @@ local function worldFixture()
   local flags = {}
   return {
     flags = flags,
+    momCallIntroParam = 10,
     read = function(_, key)
       return flags[key]
     end,
@@ -1741,6 +1742,7 @@ local function dynamicMotherCall(seed)
   local written = {}
   local world = {
     flags = {},
+    momCallIntroParam = 10,
     read = function(_, key)
       return nil
     end,

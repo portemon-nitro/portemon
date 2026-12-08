@@ -6,6 +6,7 @@
 -- time, input, audio output, and the save root are faked.
 
 local Assert = require("tests.support.Assert")
+local MapHeaderWorld = require("tests.support.MapHeaderWorld")
 local FieldApplicationIds = require("libs.hgss.src.field.FieldApplicationIds")
 local PokegearState = require("libs.hgss.src.save.PokegearState")
 local PokegearRandom = require("game.hgss.src.pokegear.PokegearRandom")
@@ -148,6 +149,7 @@ end
 ---@return table bundle, table runtime the composed bundle and its fake owner
 local function composeGear(friends, latch)
   local runtime = {
+    mapLoader = MapHeaderWorld.loader({ 10, 60 }),
     pokegearState = friends.state,
     pokegearRandom = friends.random,
     pokegearCalendar = friends.calendar,
@@ -1243,9 +1245,11 @@ local function openComposedFly(markerImpl)
     pokegearRandom = random,
     pokegearCalendar = calendar,
     pokegearCatalog = catalog,
+    mapLoader = MapHeaderWorld.loader({ 10 }),
     session = {
       currentMap = {
         mapSymbol = "MAP_A",
+        mapId = 10,
         mapSectionNativeId = 10,
         fieldData = { transitionEnvironment = "outdoors", worldMap = { mainMatrix = true, x = 0, y = 0 } },
       },

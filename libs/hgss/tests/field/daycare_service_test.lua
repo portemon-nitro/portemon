@@ -21,6 +21,9 @@ local Party = require("libs.mons.src.Party")
 
 local T = {}
 
+local EGG_CALL_TRIGGERED_FLAG = 2450
+local EGG_CALL_SUBSCRIBED_FLAG = 2462
+
 local function speciesRefs(catalog)
   return { species = { CHIKORITA = true, TOTODILE = true, EEVEE = true, PICHU = true, SHEDINJA = true, EGG = true } }
 end
@@ -62,11 +65,24 @@ end
 -- companion state plus the source ringSoon hurry on the transient phone
 -- line, so the fixture observes both without a phone app.
 local function newPhone()
-  local record =
-    { raised = {}, hurried = {}, eggTriggerKey = "gear.trigger.5", eggHatchedTriggerKey = "gear.trigger.0" }
+  local record = {
+    raised = {},
+    hurried = {},
+    registered = { ["contact.daycare-man"] = true },
+    eggTriggerKey = "gear.trigger.5",
+    eggCallerKey = "contact.daycare-man",
+    eggHatchedTriggerKey = "gear.trigger.0",
+  }
   record.state = {
     setTrigger = function(_, key, active)
       record.raised[#record.raised + 1] = { key = key, active = active }
+    end,
+    readPhone = function()
+      local contacts = {}
+      for key in pairs(record.registered) do
+        contacts[key] = { reward = nil }
+      end
+      return { contacts = contacts }
     end,
   }
   record.accelerate = function(key)
@@ -81,6 +97,9 @@ local function newEvents()
   record.state = {
     setFlag = function(_, flag)
       record.flags[flag] = true
+    end,
+    isFlagSet = function(_, flag)
+      return record.flags[flag] == true
     end,
   }
   return record
@@ -150,7 +169,12 @@ local function fixture()
       mt = draws.mt,
       identity = { language = "english", game = "heartgold" },
       phone = phone,
-      events = { state = events.state, togepiFlagId = 2435 },
+      events = {
+        state = events.state,
+        togepiFlagId = 2435,
+        eggCallTriggeredFlagId = EGG_CALL_TRIGGERED_FLAG,
+        eggCallSubscribedFlagId = EGG_CALL_SUBSCRIBED_FLAG,
+      },
       currentMap = function()
         return { mapId = 42 }
       end,
@@ -166,6 +190,7 @@ local function fixture()
     catalog = catalog,
     care = care,
     phone = phone,
+    events = events,
     draws = draws,
     state = state,
     factory = factory,
@@ -525,6 +550,40 @@ function T.a_step_check_stores_only_the_pending_identity()
   )
   Assert.isTrue(world.service:hasEgg(), "the pending identity answers the source egg query")
   Assert.equal(world.state:eggCycleCounter(), 0, "the 255th counter value completes its own cycle")
+end
+
+-- FieldSystem_TryTriggerDaycareEggCall: an unregistered Day-Care Man never
+-- gets the trigger, and once his first egg call happened a declined
+-- subscription silences later eggs while an accepted one keeps them.
+function T.the_egg_call_follows_registration_and_the_egg_call_subscription()
+  local function eggCheck(world)
+    depositPair(world, { species = "CHIKORITA", gender = "female" }, { species = "CHIKORITA", gender = "male" })
+    for _ = 1, 255 do
+      world.service:noteCommittedStep()
+    end
+    Assert.equal(world.state:pendingEggPid(), 0x12345678, "the step check produced an egg")
+  end
+
+  local unregistered = fixture()
+  unregistered.phone.registered = {}
+  eggCheck(unregistered)
+  Assert.equal(#unregistered.phone.raised, 0, "an unregistered Day-Care Man is never called for")
+  Assert.equal(#unregistered.phone.hurried, 0, "an unregistered Day-Care Man hurries nothing")
+
+  local declined = fixture()
+  declined.events.flags[EGG_CALL_TRIGGERED_FLAG] = true
+  eggCheck(declined)
+  Assert.equal(#declined.phone.raised, 0, "a declined egg-call subscription silences later eggs")
+
+  local subscribed = fixture()
+  subscribed.events.flags[EGG_CALL_TRIGGERED_FLAG] = true
+  subscribed.events.flags[EGG_CALL_SUBSCRIBED_FLAG] = true
+  eggCheck(subscribed)
+  Assert.deepEqual(
+    subscribed.phone.raised,
+    { { key = "gear.trigger.5", active = true } },
+    "an accepted egg-call subscription keeps calling"
+  )
 end
 
 function T.a_failed_check_stores_nothing_and_still_draws_once()

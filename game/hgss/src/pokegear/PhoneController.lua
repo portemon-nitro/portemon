@@ -256,6 +256,7 @@ end
 ---@field random table<string, unknown>? the companion streams
 ---@field assets table<string, unknown>? the compiled asset family
 ---@field request { id: string, contact: string, direction: string, kind: string, isScriptedCall: integer?, callScriptID: integer? }? direct call entry
+---@field incoming { id: string, contact: string, direction: string, kind: string, isScriptedCall: integer?, callScriptID: integer? }? an answered call a browse entry starts with, returning to the list after hangup
 ---@field tooltips string[]? the eight context labels for normal browse entry
 ---@field menuLabels string[]? the eight action and sort option labels for normal browse entry, in source bank order
 
@@ -361,8 +362,12 @@ function PhoneController.new(opts)
     _disposed = false,
   }, PhoneController)
   self:_readCatalog()
-  if opts.request ~= nil then
-    local request = opts.request
+  -- A browse entry may open on an answered incoming call (the source
+  -- isScriptedLaunch phone app): it owns the call like a menu call, so
+  -- hanging up lands on the contact list.
+  assert(opts.request == nil or opts.incoming == nil, "a phone entry starts at most one call")
+  local request = opts.request or opts.incoming
+  if request ~= nil then
     assert(type(request) == "table", "direct phone entry carries its request record")
     for _, name in ipairs({ "id", "contact", "direction", "kind" }) do
       if not isNonEmptyString(request[name]) then

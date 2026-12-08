@@ -34,6 +34,9 @@ local function sample()
       mapSection = "NEW_BARK_TOWN",
       mapSectionNativeId = 126,
       followMode = "HEIGHT_RESTRICT",
+      outgoingCalls = true,
+      incomingCalls = true,
+      momCallIntroParam = 10,
       width = 1,
       height = 1,
       matrix = { memberId = 0, x = 0, z = 0 },
@@ -44,6 +47,9 @@ local function sample()
       mapSection = "NEW_BARK_TOWN",
       mapSectionNativeId = 126,
       followMode = "ALLOW",
+      outgoingCalls = true,
+      incomingCalls = true,
+      momCallIntroParam = 10,
       width = 3,
       height = 3,
       matrix = { memberId = 0, x = 21, z = 12 },
@@ -132,6 +138,23 @@ function T.build_rejects_missing_map_section()
   Assert.throws(function()
     WorldManifest.build(entries)
   end)
+end
+
+-- Each renderable entry carries its header's phone coverage and Mother's
+-- call intro; the runtime never reads them from the ROM catalog.
+function T.build_rejects_missing_or_malformed_phone_header_facts()
+  for _, case in ipairs({
+    { field = "outgoingCalls", value = nil },
+    { field = "incomingCalls", value = 1 },
+    { field = "momCallIntroParam", value = nil },
+    { field = "momCallIntroParam", value = -1 },
+  }) do
+    local entries = sample()
+    entries[1][case.field] = case.value
+    Assert.throws(function()
+      WorldManifest.build(entries)
+    end, case.field .. " = " .. tostring(case.value) .. " must fail the build")
+  end
 end
 
 function T.build_rejects_duplicate_id()

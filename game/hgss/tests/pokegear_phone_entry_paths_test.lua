@@ -136,6 +136,7 @@ local function worldFixture()
   local flags = {}
   return {
     flags = flags,
+    momCallIntroParam = 10,
     read = function(_, key)
       return flags[key]
     end,

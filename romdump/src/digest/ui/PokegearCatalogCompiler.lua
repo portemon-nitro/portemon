@@ -326,6 +326,17 @@ function PokegearCatalogCompiler.decodePhonebook(bytes)
         )
     end
     seen[key] = true
+    -- The caller landmark resolves the contact map's header section
+    -- (MapHeader_GetMapSec) here, so runtime never reads map headers.
+    local header = MapReference.byId[mapId]
+    if type(header) ~= "table" or type(header.mapSectionNativeId) ~= "number" then
+      return nil,
+        Errors.new(
+          PokegearCatalogCompiler.ERROR.PHONEBOOK_INVALID,
+          "phonebook contact map names no map header section",
+          { id = id, mapId = mapId, sourceIndex = index }
+        )
+    end
     contacts[#contacts + 1] = {
       key = key,
       sourceIndex = index,
@@ -335,6 +346,7 @@ function PokegearCatalogCompiler.decodePhonebook(bytes)
       trainerClass = trainerClass,
       trainerId = trainerId,
       mapId = mapId,
+      mapSectionNativeId = header.mapSectionNativeId,
       gift = gift,
       phoneScriptIfLocal = phoneScriptIfLocal,
       greetingMsgSet = greetingMsgSet,

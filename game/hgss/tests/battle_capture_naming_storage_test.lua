@@ -442,6 +442,32 @@ local function driveToNicknameQuestion(rig, budget)
   )
 end
 
+-- Answers Yes to the offered nickname question and drives the black
+-- fade through to the open naming lane (the Yes answer parks behind
+-- the fade instead of opening naming at once).
+---@param rig table live capture rig under test driving
+---@param budget integer maximum update ticks before the driver gives up
+---@param what string assertion context naming the driven flow
+local function driveToNamingLane(rig, budget, what)
+  rig.screen:input({ { type = "confirm" } })
+  rig.pump(1)
+  local fading = rig.screen:status().completion
+  Assert.notNil(fading, "answering yes keeps the completion open (" .. what .. ")")
+  Assert.equal(
+    fading.stage,
+    "naming-fade",
+    "answering yes parks behind the black fade (" .. what .. ")"
+  )
+  for _ = 1, budget do
+    rig.pump(1)
+    local naming = rig.screen:status().completion
+    if naming ~= nil and naming.stage == "naming" then
+      return naming
+    end
+  end
+  error("answering yes never opened the native naming lane (" .. what .. ")")
+end
+
 -- The nickname question centers the caught specimen at (128,72) over the
 -- restored battle background instead of leaving black battlefield +
 -- question with no mon. Both new and repeat catches enter the same scene
@@ -621,12 +647,8 @@ function T.caught_mon_keeps_typed_nickname_through_save_and_reload()
   Assert.equal(question.kind, "capture_nickname", "the offered completion names the nickname decision")
   -- Yes types through the native naming screen: the staged text and the
   -- sealed submit travel the composed native controller.
-  rig.screen:input({ { type = "confirm" } })
-  rig.pump(3)
-  local naming = rig.screen:status().completion
-  Assert.notNil(naming, "answering yes keeps the completion open")
+  local naming = driveToNamingLane(rig, 120, "typed nickname")
   assert(naming ~= nil, "the naming stage reports itself")
-  Assert.equal(naming.stage, "naming", "answering yes opens the native naming lane")
   rig.screen:input({ { type = "text", text = "AB" } })
   rig.pump(1)
   Assert.equal(rig.screen:status().completion.text, "AB", "the native screen stages the typed text")
@@ -713,12 +735,7 @@ function T.empty_naming_submit_keeps_default_name_without_error()
   Assert.isTrue(thrown, "the thrown ball is accepted: " .. tostring(throwErr))
   driveToCommitted(rig, 1200)
   driveToNicknameQuestion(rig, 1200)
-  rig.screen:input({ { type = "confirm" } })
-  rig.pump(3)
-  local naming = rig.screen:status().completion
-  Assert.notNil(naming, "answering yes keeps the completion open")
-  assert(naming ~= nil, "the naming stage reports itself")
-  Assert.equal(naming.stage, "naming", "answering yes opens the native naming lane")
+  driveToNamingLane(rig, 120, "empty nickname")
   -- OK with no typed text: the source noInput path keeps the default.
   rig.screen:input({ { type = "name_control", id = "ok" } })
   for _ = 1, 600 do
@@ -790,6 +807,86 @@ function T.declined_full_party_catch_shows_the_saved_pc_transfer_message()
   rig.screen:dispose()
 end
 
+-- Sealing at once would return to the field while the PC transfer line
+-- still prints, leaving no readable indication of the box destination:
+-- retail holds the line through its print plus 30-tick hold
+-- (battle_command.c STATE_GET_POKEMON_FADE_UNNAMED_BOXED_MON) before
+-- releasing. The decline therefore parks behind the transfer line and
+-- seals only once it finishes.
+function T.declined_box_catch_holds_the_transfer_line_until_it_finishes()
+  local rig = openCaptureRig({
+    launchId = "launch-declined-pc-hold",
+    party = { "CHIKORITA", "TOTODILE", "EEVEE", "CHIKORITA", "TOTODILE", "EEVEE" },
+    bag = makeBallBag(),
+    metBill = false,
+  })
+  local opening = driveToDecision(rig, 600)
+  local request = assert(opening.request, "the held battle opens its item decision")
+  local SessionFixture = require("libs.battle.tests.session_fixture")
+  local options = assert(rig.battle:decisionOptions(request.requestId), "the item decision carries choices")
+  local ball = nil
+  for _, actor in ipairs(options.actors) do
+    for _, choice in ipairs(actor.choices or {}) do
+      local payload = type(choice.choice) == "table" and choice.choice.payload or nil
+      if choice.enabled == true and type(payload) == "table" and payload.item == "MASTER_BALL" then
+        ball = choice.choice
+      end
+    end
+  end
+  Assert.notNil(ball, "the held transfer test can catch with its stocked ball")
+  local caught, catchErr = rig.battle:submit(SessionFixture.replyFor(request, { assert(ball) }))
+  Assert.isTrue(caught, "the capture is accepted: " .. tostring(catchErr))
+  local committed = driveToCommitted(rig, 1200)
+  Assert.equal(committed.result, "capture", "the full-party battle settles as a capture")
+  Assert.equal(committed.outcomeReceipt.placements[1].destination, "box", "the caught mon transfers to storage")
+  driveToNicknameQuestion(rig, 1200)
+  rig.screen:input({ { type = "cancel" } })
+  rig.pump(1)
+  local waiting = rig.screen:status().completion
+  Assert.notNil(waiting, "the decline parks behind the transfer line instead of sealing at once")
+  Assert.equal(
+    waiting.stage,
+    "transfer",
+    "the decline waits for the box transfer line instead of sealing at once"
+  )
+  -- The line prints glyph by glyph; wait until the destination reads.
+  local printed = false
+  for _ = 1, 200 do
+    rig.pump(1)
+    if (rig.screen:view().message or ""):find("PC", 1, true) ~= nil then
+      printed = true
+      break
+    end
+  end
+  Assert.isTrue(printed, "the transfer line names the PC destination while it prints")
+  Assert.isTrue(
+    rig.battle:status().phase ~= "complete",
+    "the battle holds while the transfer line prints"
+  )
+  Assert.notNil(
+    rig.screen:status().completion,
+    "the completion stays open while the transfer line prints"
+  )
+  local sealed = false
+  for _ = 1, 600 do
+    rig.pump(1)
+    if rig.screen:status().completion == nil then
+      sealed = true
+      break
+    end
+  end
+  Assert.isTrue(sealed, "the transfer wait seals once the line finishes")
+  for _ = 1, 600 do
+    rig.pump(1)
+    if rig.battle:status().phase == "complete" then
+      break
+    end
+  end
+  Assert.equal(rig.battle:status().phase, "complete", "the boxed catch returns to the field after its line")
+  rig.battle:dispose()
+  rig.screen:dispose()
+end
+
 -- A named full-party catch announces the same saved PC transfer line the
 -- source shows inside its naming screen: the shared renderer has no
 -- battle-message lane, so the sealed name carries the destination box
@@ -820,9 +917,7 @@ function T.named_full_party_catch_announces_the_saved_pc_transfer()
   Assert.isTrue(caught, "the capture is accepted: " .. tostring(catchErr))
   driveToCommitted(rig, 1200)
   driveToNicknameQuestion(rig, 1200)
-  rig.screen:input({ { type = "confirm" } })
-  rig.pump(3)
-  Assert.equal(rig.screen:status().completion.stage, "naming", "answering yes opens the naming lane")
+  driveToNamingLane(rig, 120, "named transfer")
   rig.screen:input({ { type = "text", text = "AB" } })
   rig.pump(1)
   rig.screen:input({ { type = "name_control", id = "ok" } })
@@ -1276,12 +1371,7 @@ function T.versioned_species_replay_the_capture_naming_and_storage_flow(context)
       "capture_nickname",
       "the offered completion names the nickname decision on " .. versionId
     )
-    rig.screen:input({ { type = "confirm" } })
-    rig.pump(3)
-    local naming = rig.screen:status().completion
-    Assert.notNil(naming, "answering yes keeps the completion open on " .. versionId)
-    assert(naming ~= nil, "the naming stage reports itself on " .. versionId)
-    Assert.equal(naming.stage, "naming", "answering yes opens the native naming lane on " .. versionId)
+    driveToNamingLane(rig, 120, "named capture on " .. versionId)
     rig.screen:input({ { type = "text", text = "AB" } })
     rig.pump(1)
     Assert.equal(rig.screen:status().completion.text, "AB", "the native screen stages the typed text on " .. versionId)

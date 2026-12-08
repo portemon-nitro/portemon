@@ -737,6 +737,25 @@ function PartyScreenRenderer:_drawHeldMarkers(record, panel, dx, tick)
   end
 end
 
+-- Overpaints the baked HP label and bar track for egg panels with the
+-- state panel background: retail blanks the 9x1 HP tile row for eggs
+-- (party_menu.c PartyMenu_DrawMonPanel with hasHpBar=FALSE fills the
+-- tiles at panel (x+6, y+3)), while the flattened chrome carries that
+-- label and track baked in. The bar rect covers the track, so the blank
+-- extends two tiles left over the label to the tile row origin. Runs
+-- inside the home-panel clip so travelling slots blank with their
+-- chrome.
+---@param panel table<string, unknown>
+---@param chromeKey string
+---@param dx number horizontal swap offset applied to the panel coordinate
+function PartyScreenRenderer:_blankEggHpArea(panel, chromeKey, dx)
+  local background = PartyScreenTheme.PANEL_BACKGROUND[chromeKey]
+  assert(background ~= nil, "egg panels blank with a known panel background")
+  local bar = assert(panel.hp.bar, "party panels carry the HP bar subrect")
+  setColor(self._graphics, { background.r / 255, background.g / 255, background.b / 255, 1 })
+  self._graphics.rectangle("fill", bar.x + dx - 16, bar.y, 72, bar.height)
+end
+
 -- Draws one panel chrome variant at its generated origin.
 ---@param visual table<string, unknown>
 ---@param x number
@@ -1393,8 +1412,12 @@ function PartyScreenRenderer:_drawContent(presentation, layout, icons)
     local panelVisual = facts.occupied and assert(chrome[chromeKey], "party panels carry state chrome")
       or assert(self._manifest.visuals.auxPanel, "party assets carry the empty-slot panel")
     local origin = assert(panel.origin, "party panels carry origins")
+    local isEgg = facts.occupied and facts.isEgg == true
     self:_drawClippedPanel(swap, panel, slot0, slideOf[slot0 + 1], function(slide)
       self:_drawChrome(panelVisual, origin.x + slide, origin.y)
+      if isEgg then
+        self:_blankEggHpArea(panel, chromeKey, slide)
+      end
     end)
   end
   if type(cursorNode) == "number" and not swapHidesCursor(swap) then

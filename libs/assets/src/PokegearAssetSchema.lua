@@ -522,6 +522,13 @@ local function checkCatalog(value)
       then
         return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, label .. " must resolve its name from bank entry zero", {})
       end
+      if not isInteger(contact.mapSectionNativeId) or contact.mapSectionNativeId < 0 then
+        return fail(
+          PokegearAssetSchema.ERROR.SHAPE_INVALID,
+          label .. ".mapSectionNativeId must name its map's native section",
+          {}
+        )
+      end
       local class = contact.class
       if type(class) ~= "table" then
         return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, label .. ".class must carry a native class rule", {})

@@ -2158,7 +2158,9 @@ function T.tests.scripted_mother_call_forces_dynamic_on_the_local_map()
   )
   Assert.equal(MotherPhoneProgram.promptEntry({ scriptedCall = 2 }), 22, "scripted prompt prints msg 22")
   Assert.equal(MotherPhoneProgram.introEntry({ momCallIntroParam = 3 }), 10, "intro resolves 7+param (7+3=10)")
-  Assert.equal(MotherPhoneProgram.introEntry({}), 17, "missing intro param defaults to 10 (7+10=17)")
+  Assert.throws(function()
+    MotherPhoneProgram.introEntry({})
+  end, "the intro always reads its map header param")
   Assert.equal(
     MotherPhoneProgram.promptEntry({ savingsChoice = true, momBalance = 500 }),
     23,
@@ -2203,6 +2205,7 @@ function T.tests.dynamic_mother_call_completes_through_intro_prompt_choice_and_r
   local world = {
     flags = {},
     rematchReady = {},
+    momCallIntroParam = 10,
     setMomSavingsChoice = function(_, choice)
       written.choice = choice
     end,
@@ -2412,6 +2415,7 @@ function T.tests.dynamic_mother_gift_full_ends_without_a_choice()
   local world = {
     flags = {},
     rematchReady = {},
+    momCallIntroParam = 10,
     setMomSavingsChoice = function(_, choice)
       written.choice = choice
     end,

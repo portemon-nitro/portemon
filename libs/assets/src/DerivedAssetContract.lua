@@ -339,7 +339,9 @@ DerivedAssetContract.model = {
 }
 
 DerivedAssetContract.world = {
-  schema = "g4-world-v1",
+  -- v2 adds each map header's phone coverage (outgoingCalls,
+  -- incomingCalls) and Mother's call intro parameter.
+  schema = "g4-world-v2",
 }
 
 DerivedAssetContract.fieldCells = {
@@ -853,8 +855,11 @@ DerivedAssetContract.pc = {
 -- cacheFormat v2: the catalog carries the native trainer rematch sets the
 -- phone invitation resolves through, so a stale family whose rematch
 -- catalog was always empty must not pass readiness.
+--
+-- cacheFormat v5: every contact carries its map's native section for the
+-- caller landmark.
 DerivedAssetContract.pokegear = {
-  cacheFormat = "pokegear-cache-v4",
+  cacheFormat = "pokegear-cache-v5",
   schema = "g4-pokegear-assets-v6",
 }
 

@@ -369,7 +369,7 @@ local function cardFactories(runtime, shared)
   local audio = shared.audio
   local random = shared.random
   local clock = shared.clock --[[@as table<string, unknown>]]
-  local function phone(_)
+  local function phone(context)
     local PhoneController = require("game.hgss.src.pokegear.PhoneController")
     -- The Call/Sort context labels and the action/sort option labels
     -- resolve through the phone text bank (bank 271), following the
@@ -425,6 +425,7 @@ local function cardFactories(runtime, shared)
       assets = assets,
       tooltips = tooltips,
       menuLabels = menuLabels,
+      incoming = context.incoming,
     })
   end
   local function map(context)
@@ -726,34 +727,9 @@ function PokegearComposition.compose(runtime, owners)
   -- current header map forbids outgoing phone calls
   -- (map_header MapHeader_CanPlacePhoneCalls over outgoingCalls). The
   -- map cannot change while the gear owns the tick, so the open-time
-  -- header read stays valid for the session. An undeterminable map
-  -- yields no flag and the shell keeps its unlit default, exactly like
-  -- the previous wiring, instead of failing the open.
+  -- header read stays valid for the session.
   local function outgoingCallSignal()
-    local session = runtime.session
-    local currentMap = type(session) == "table" and session.currentMap or runtime.runtimeMap
-    local mapId = type(currentMap) == "table" and currentMap.mapId or nil
-    if type(mapId) ~= "number" or mapId % 1 ~= 0 then
-      return nil
-    end
-    local okMaps, maps = pcall(require, "romdump.src.catalog.hgss.maps")
-    if not okMaps or type(maps) ~= "table" then
-      return nil
-    end
-    local byId = (maps --[[@as table<string, unknown>]]).byId
-    if type(byId) ~= "table" then
-      return nil
-    end
-    local header = (byId --[[@as table<integer, unknown>]])[mapId]
-    if type(header) ~= "table" then
-      return nil
-    end
-    if
-      (header --[[@as table<string, unknown>]]).outgoingCalls == true
-    then
-      return true
-    end
-    return false
+    return world:phoneSignal("outgoing")
   end
   local disposed = false
   local function screenFactory(entry)

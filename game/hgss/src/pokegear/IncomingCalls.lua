@@ -1,5 +1,5 @@
 -- Incoming calls while the companion stays closed: whole-minute
--- eligibility with the opening offline jump ignored, source trigger
+-- eligibility with a first ten-minute-or-longer report ignored, source trigger
 -- selection ahead of the random gate, exact inclusive random boundaries,
 -- strict ring expiry with backward-time protection, and the launch as the
 -- single clearing boundary. One field-runtime-owned manager standing in
@@ -29,8 +29,7 @@ local PokegearState = require("libs.hgss.src.save.PokegearState")
 ---@field private _startCallScript fun(): string? the borrowed source scene-script starter a forced call runs
 ---@field private _mapReceivesCalls fun(): boolean the borrowed map-header coverage gate
 ---@field private _cooldown integer accumulated eligible minutes
----@field private _openingSamplePending boolean whether the first field clock sample is pending
----@field private _openingCheckpointRestored boolean whether construction found a saved calendar checkpoint
+---@field private _receivedFirstMinutes boolean whether the first minute report was already seen
 ---@field private _pending table<string, unknown>? the one pending caller request (source active/caller params)
 ---@field private _disposed boolean
 local IncomingCalls = {}
@@ -49,8 +48,14 @@ IncomingCalls.CATEGORY_SPLIT_ONE = 800
 -- A ring expires once its lived seconds strictly exceed this bound.
 -- Exactly this many seconds still ring.
 IncomingCalls.RING_SECONDS = 30
--- The repeat tone counter resets every this many opportunity ticks.
+-- The repeat tone counter resets every this many field ticks; an attempt
+-- that finds the tone still playing retries once the counter reaches the
+-- half-period instead (SysTask_RingGearPhone).
 IncomingCalls.REPEAT_TICKS = 30
+IncomingCalls.REPEAT_RETRY_TICKS = 15
+-- The first minute report of a field lifetime this long or longer is
+-- discarded (GearPhoneRingManager_AddMinutes receivedFirstMinutes).
+IncomingCalls.FIRST_REPORT_DISCARD_MINUTES = 10
 -- The source ring tone identity attempted at counter zero and every reset.
 IncomingCalls.RING_SEQUENCE = "PHONE1"
 -- The shared Start Menu ringing animation selected while a call rings.
@@ -113,7 +118,6 @@ function IncomingCalls.new(opts)
   assert(
     type(opts.state) == "table"
       and type(opts.state.readPhone) == "function"
-      and type(opts.state.readCalendar) == "function"
       and type(opts.state.setTrigger) == "function"
       and type(opts.state.setCallHistory) == "function"
       and type(opts.state.setKenjiErrand) == "function"
@@ -161,8 +165,6 @@ function IncomingCalls.new(opts)
   -- forbids incoming calls before any draw or trigger; the gate is the
   -- caller's map-header coverage, never a default.
   assert(type(opts.mapReceivesCalls) == "function", "incoming calls read the map-header incoming-call coverage")
-  local calendarState = opts.state.readCalendar(opts.state)
-  assert(type(calendarState) == "table", "incoming calls inspect the persisted calendar checkpoint")
   return setmetatable({
     _state = opts.state,
     _catalog = opts.catalog,
@@ -175,8 +177,7 @@ function IncomingCalls.new(opts)
     _startCallScript = opts.startCallScript,
     _mapReceivesCalls = opts.mapReceivesCalls,
     _cooldown = 0,
-    _openingSamplePending = true,
-    _openingCheckpointRestored = calendarState.checkpoint ~= nil,
+    _receivedFirstMinutes = false,
     _pending = nil,
     _disposed = false,
   }, IncomingCalls)
@@ -188,20 +189,22 @@ function IncomingCalls:_checkLive()
 end
 
 -- Attempts the source ring tone without stacking: a sequence that is
--- already playing keeps its single instance while the counter behavior
--- still applies at the call site.
+-- already playing keeps its single instance. Returns whether the attempt
+-- found the tone still playing, which shortens the source repeat wait.
 ---@param self IncomingCalls
+---@return boolean stillPlaying
 function IncomingCalls:_attemptTone()
   local audio = self._audio
   if audio == nil then
-    return
+    return false
   end
   local playing = audio.isRingPlaying --[[@as fun(self: table<string, unknown>): boolean]]
   if playing(audio) then
-    return
+    return true
   end
   local play = audio.playRing --[[@as fun(self: table<string, unknown>, sequence: string)]]
   play(audio, IncomingCalls.RING_SEQUENCE)
+  return false
 end
 
 -- Records the one pending caller request the launch consumes: the source
@@ -212,7 +215,6 @@ end
 ---@param self IncomingCalls
 ---@param record { contactKey: string, callScriptID: integer?, isScriptedCall: integer, triggerKey: string?, recentCallersChunk: integer?, recentCallerCount: integer?, toned: boolean }
 function IncomingCalls:_stageCall(record)
-  assert(self._pending == nil, "one pending call owns the phone line")
   self._pending = {
     contactKey = record.contactKey,
     callScriptID = record.callScriptID,
@@ -231,8 +233,10 @@ end
 -- call is incoming by construction and carries its scripted marker and
 -- predefined script identity untouched. A script setup names no trigger
 -- and no recent-caller chunk, exactly like ScrCmd_SetPhoneCall, so its
--- launch clears and records nothing. Nothing is cleared here either: the
--- launch below is the clearing boundary.
+-- launch clears and records nothing. Like the source caller-parameter
+-- write, a setup replaces whatever request was pending and restarts its
+-- expiry clock. Nothing is cleared here either: the launch below is the
+-- clearing boundary.
 ---@param request { contact: string, isScriptedCall: integer, callScriptID: integer }
 function IncomingCalls:stageCall(request)
   self:_checkLive()
@@ -312,7 +316,8 @@ function IncomingCalls:takePendingCall()
 end
 
 -- Starts one ring over a selected source trigger: stages the pending
--- payload the launch consumes and attempts the opening tone. Trigger
+-- payload the launch consumes and arms the ring tone, whose first attempt
+-- runs on the next field tick like the source ring task. Trigger
 -- flags, history, and the cooldown accumulator are untouched until the
 -- launch or a reset; the source launches every trigger call with
 -- isScriptedCall 3, so the ring carries that marker, the trigger's script
@@ -329,7 +334,6 @@ function IncomingCalls:_startRing(contactKey, triggerKey, callScriptID)
     isScriptedCall = IncomingCalls.SCRIPTED_TRIGGER,
     toned = true,
   })
-  self:_attemptTone()
 end
 
 ---@param record unknown
@@ -446,29 +450,16 @@ function IncomingCalls:_historyAdd(history, chunk, a2, contactKey)
   list[size] = contactKey
 end
 
--- Whether the candidate shares the opportunity map: only a contact record
--- that actually declares a place can collide with it. Records without
--- placement facts never exclude.
+-- Whether the candidate's phonebook map is the opportunity map: the
+-- source compares the PhoneBookEntry map id with the current position's.
 ---@param self IncomingCalls
 ---@param contactKey string
----@param args { mapKey: unknown?, mapId: unknown? }
+---@param args { mapId: integer }
 ---@return boolean
 function IncomingCalls:_isSameMap(contactKey, args)
   local record = self:_contactRecord(contactKey)
-  if record == nil then
-    return false
-  end
-  local place = record.place
-  if place == nil then
-    place = record.location
-  end
-  if place == nil then
-    place = record.mapId
-  end
-  if place == nil then
-    return false
-  end
-  return place == args.mapKey or place == args.mapId
+  assert(record ~= nil, "incoming callers resolve through the contact catalog")
+  return record.mapId == args.mapId
 end
 
 -- Whether the world confirms a live contest or takeover for a
@@ -531,7 +522,7 @@ end
 -- silent on its caller's own map. Corrupt set records fail with
 -- attribution instead of selecting a plausible caller.
 ---@param self IncomingCalls
----@param args { mapKey: unknown?, mapId: unknown? }
+---@param args { mapId: integer }
 ---@return table<integer, { key: string, contactKey: string, callScriptID: integer?, forcePickUp: boolean }>
 function IncomingCalls:_eligibleTriggers(args)
   local readPhone = self._state.readPhone --[[@as fun(self: table<string, unknown>): table<string, unknown>]]
@@ -590,7 +581,9 @@ local function isRandomCallType(class)
   return IncomingCalls.RANDOM_CALL_TYPES[class] == true
 end
 
--- Builds the eligible random pool in catalog order: acquired contacts of
+-- Builds the eligible random pool in phonebook order (registration order
+-- with the player's manual moves, the source saved phonebook the
+-- candidates are copied from): acquired contacts of
 -- a pool caller type in the drawn random-call group, off the opportunity
 -- map, outside live contests, and (optionally) outside call history. Also
 -- reports the source candidate count -- the registered pool callers in
@@ -600,7 +593,7 @@ end
 -- covered pool can reset before the final filter.
 ---@param self IncomingCalls
 ---@param category integer
----@param args { mapKey: unknown?, mapId: unknown? }
+---@param args { mapId: integer }
 ---@param withHistory boolean whether call-history entries exclude
 ---@return table<integer, string> eligible contact keys
 ---@return integer candidate count before the map and contest exclusions
@@ -608,36 +601,34 @@ function IncomingCalls:_eligibleCallers(category, args, withHistory)
   local readPhone = self._state.readPhone --[[@as fun(self: table<string, unknown>): table<string, unknown>]]
   local phone = readPhone(self._state)
   assert(type(phone) == "table", "caller selection reads the companion phone facts")
-  local registered = phone.contacts
-  assert(type(registered) == "table", "caller selection reads the acquired contacts")
   local history = phone.history
   assert(type(history) == "table", "caller selection reads the call journal")
-  local contacts = self._catalog.contacts --[[@as table<integer, unknown>]]
+  local order = phone.contactOrder
+  assert(type(order) == "table", "caller selection reads the phonebook order")
   local out = {}
   local candidates = 0
-  for _, entry in ipairs(contacts) do
-    if type(entry) == "table" then
-      local record = entry --[[@as table<string, unknown>]]
-      local key = record.key
-      if type(key) == "string" and key ~= "" and registered[key] ~= nil then
-        local nativeType = record.entryType
-        if type(nativeType) ~= "number" or nativeType % 1 ~= 0 then
-          fail("incoming callers carry a numeric native caller type", { contact = key, entryType = nativeType })
-        end
-        local group = record.randomCallGroup
-        if type(group) ~= "number" or group % 1 ~= 0 then
-          fail("incoming callers carry a numeric source random-call group", { contact = key, group = group })
-        end
-        if isRandomCallType(nativeType) and group == category then
-          candidates = candidates + 1
-          if
-            not self:_isSameMap(key, args)
-            and not (withHistory and self:_historyContains(history, category, key))
-            and not self:_isContestExcluded(record)
-          then
-            out[#out + 1] = key
-          end
-        end
+  for _, key in ipairs(order) do
+    local record = self:_contactRecord(key)
+    if record == nil then
+      fail("incoming callers resolve through the contact catalog", { contact = key })
+    end
+    assert(record ~= nil, "registered callers resolve through the contact catalog")
+    local nativeType = record.entryType
+    if type(nativeType) ~= "number" or nativeType % 1 ~= 0 then
+      fail("incoming callers carry a numeric native caller type", { contact = key, entryType = nativeType })
+    end
+    local group = record.randomCallGroup
+    if type(group) ~= "number" or group % 1 ~= 0 then
+      fail("incoming callers carry a numeric source random-call group", { contact = key, group = group })
+    end
+    if isRandomCallType(nativeType) and group == category then
+      candidates = candidates + 1
+      if
+        not self:_isSameMap(key, args)
+        and not (withHistory and self:_historyContains(history, category, key))
+        and not self:_isContestExcluded(record)
+      then
+        out[#out + 1] = key
       end
     end
   end
@@ -645,11 +636,11 @@ function IncomingCalls:_eligibleCallers(category, args, withHistory)
 end
 
 -- Observes one civil sample: advances the cooldown by completed whole
--- minutes and expires an active ring on strict second bounds. A restored
--- checkpoint's opening report may include offline time, which is ignored
--- once. A fresh checkpoint starts at its opening sample, so its next live
--- minute counts. A backward sample preserves the ring. Polling, expiry,
--- and evaluation draw nothing here. Returns the calendar report so the
+-- minutes and expires an active ring on strict second bounds. The first
+-- minute report of this field lifetime is discarded when it covers ten
+-- minutes or more (an offline or paused jump) and counts otherwise, like
+-- the source receivedFirstMinutes guard. A backward sample preserves the
+-- ring. Polling, expiry, and evaluation draw nothing here. Returns the calendar report so the
 -- field runtime's daily dispatcher can apply the same observation: the
 -- source runs its day handlers before the minute handlers, and the errand
 -- wait belongs to that ordered day work, never to this observation.
@@ -660,15 +651,17 @@ function IncomingCalls:onFieldClock(sample)
   local observe = self._calendar.observeField --[[@as fun(self: table<string, unknown>, sample: table<string, integer>): table<string, integer>]]
   local report = observe(self._calendar, sample)
   assert(type(report) == "table", "calendar observations report their advance")
-  local openingSample = self._openingSamplePending
-  self._openingSamplePending = false
   if report.backward == true then
     return report --[[@as { dayAdvance: integer, minuteAdvance: integer, backward: boolean }]]
   end
   local advance = report.minuteAdvance
   assert(type(advance) == "number", "calendar observations report whole elapsed minutes")
-  if advance > 0 and not (openingSample and self._openingCheckpointRestored) then
-    self._cooldown = self._cooldown + advance
+  if advance > 0 then
+    local first = not self._receivedFirstMinutes
+    self._receivedFirstMinutes = true
+    if not (first and advance >= IncomingCalls.FIRST_REPORT_DISCARD_MINUTES) then
+      self._cooldown = self._cooldown + advance
+    end
   end
   assert(type(report.dayAdvance) == "number", "calendar observations report whole elapsed days")
   local pending = self._pending
@@ -732,29 +725,56 @@ function IncomingCalls:advanceDays(days)
   end
 end
 
--- Offers one stable field opportunity: a claimed tick clears only
--- transient ring state, an active ring advances only its repeat counter,
--- and a settled unclaimed tick evaluates once. Trigger flags win without
--- touching the random gate; the gate fails and empty pools reset the
--- cooldown; an empty history-covered pool resets before filtering. Polls
--- and evaluations never draw outside the documented draws. A forced
--- source trigger answers itself by running the source scene script, which
--- rings and launches the call; nothing opens here.
----@param args { mapKey: unknown?, mapId: unknown?, movementState: string, higherPriorityClaimed: boolean? }
+-- Advances the source ring task one field tick (SysTask_RingGearPhone):
+-- counter zero attempts the tone, an attempt that finds it still playing
+-- retries at the half-period, and the counter wraps every full period.
+---@param self IncomingCalls
+---@param pending table<string, unknown>
+function IncomingCalls:_stepRingTone(pending)
+  local counter = pending.counter --[[@as integer]]
+  pending.counter = counter + 1
+  if counter == 0 and self:_attemptTone() and pending.counter < IncomingCalls.REPEAT_RETRY_TICKS then
+    pending.counter = IncomingCalls.REPEAT_RETRY_TICKS
+  end
+  if pending.counter >= IncomingCalls.REPEAT_TICKS then
+    pending.counter = 0
+  end
+end
+
+-- Offers one field tick. A tick a higher-priority field event claimed
+-- resets an ambient ring the way the source event dispatch does
+-- (GearPhoneRingManager_ResetIfActive after FieldInput_Process starts an
+-- event): the caller clears and the eligibility clock restarts. A
+-- scripted or forced request belongs to the field task that claimed the
+-- tick, so it survives until its own launch. An ambient ring's tone task
+-- runs on every unclaimed tick, moving or not. Only a stationary tick
+-- on a map whose header admits incoming calls evaluates: trigger flags
+-- win without touching the random gate; the gate fails and empty pools
+-- reset the cooldown; an empty history-covered pool resets before
+-- filtering. Evaluations never draw outside the documented draws. A
+-- forced source trigger answers itself by running the source scene
+-- script, which rings and launches the call; nothing opens here.
+---@param args { mapId: integer, movementState: string, higherPriorityClaimed: boolean? }
 function IncomingCalls:onOpportunity(args)
   self:_checkLive()
-  assert(type(args) == "table", "field opportunities carry their stable-tick record")
+  assert(type(args) == "table", "field opportunities carry their tick record")
   assert(
     type(args.movementState) == "string" and args.movementState ~= "",
     "field opportunities name their movement state"
   )
+  assert(type(args.mapId) == "number", "field opportunities name their map")
+  local pending = self._pending
   if args.higherPriorityClaimed == true then
-    -- A held tick quiets an ambient ring without restarting the
-    -- eligibility clock. A scripted or forced request belongs to the field
-    -- task that claimed this tick, so it survives until its own launch.
-    local pending = self._pending
     if pending ~= nil and pending.toned then
-      self._pending = nil
+      self:_resetManager()
+    end
+    return
+  end
+  if pending ~= nil then
+    -- A scripted or forced request is toned by its own scene script, so
+    -- only a manager-toned ring runs the repeat task.
+    if pending.toned then
+      self:_stepRingTone(pending)
     end
     return
   end
@@ -764,19 +784,6 @@ function IncomingCalls:onOpportunity(args)
   -- The source refuses every call on a map whose header forbids incoming
   -- calls: no gate draw, no trigger, and nothing consumed.
   if self._mapReceivesCalls() ~= true then
-    return
-  end
-  local pending = self._pending
-  if pending ~= nil then
-    -- A scripted or forced request is toned by its own scene script, so
-    -- only a manager-toned ring advances the repeat counter here.
-    if pending.toned then
-      pending.counter = pending.counter + 1
-      if pending.counter >= IncomingCalls.REPEAT_TICKS then
-        pending.counter = 0
-        self:_attemptTone()
-      end
-    end
     return
   end
   if self._cooldown < IncomingCalls.COOLDOWN_MINUTES then
@@ -841,7 +848,6 @@ function IncomingCalls:onOpportunity(args)
     recentCallerCount = candidateCount,
     toned = true,
   })
-  self:_attemptTone()
 end
 
 --- Starts one forced trigger call the way the source does: the trigger
@@ -885,37 +891,46 @@ function IncomingCalls:setTrigger(key, accelerate)
   end
 end
 
--- Accepts the pending ring through the companion host: acquires first so
--- a failed acquisition consumes nothing, then closes the source
--- launch-args boundary (its trigger flag or recent-caller record) and
--- resets the manager, exactly like every other launch lane.
----@param parentOwner string
----@return table<string, unknown>? the entered host handle
-function IncomingCalls:accept(parentOwner)
+-- Answers the pending call through the given surface: the opener receives
+-- the incoming call request and must return its entered owner, so a failed
+-- open consumes nothing; then the source launch-args boundary closes (its
+-- trigger flag or recent-caller record) and the manager resets, exactly
+-- like every other launch lane.
+---@generic T
+---@param open fun(request: table<string, unknown>): T
+---@return T the opened owner
+function IncomingCalls:answerThrough(open)
   self:_checkLive()
-  assert(type(parentOwner) == "string" and parentOwner ~= "", "accepted calls carry their parent identity")
+  assert(type(open) == "function", "answered calls open through their surface")
   local pending = self._pending
   assert(pending ~= nil, "no incoming call is ringing")
-  local request = {
+  local opened = open({
     id = "incoming:" .. pending.contactKey,
     contact = pending.contactKey,
     direction = "incoming",
     kind = "incoming",
     isScriptedCall = pending.isScriptedCall,
     callScriptID = pending.callScriptID,
-  }
-  if self._host == nil then
-    fail("no companion host is composed for the incoming call", { contact = pending.contactKey })
-  end
+  })
+  assert(self:takePendingCall() ~= nil, "the answered request is consumed exactly once")
+  return opened
+end
+
+-- Accepts the pending ring through the companion host's call surface.
+---@param parentOwner string
+---@return table<string, unknown>? the entered host handle
+function IncomingCalls:accept(parentOwner)
+  self:_checkLive()
+  assert(type(parentOwner) == "string" and parentOwner ~= "", "accepted calls carry their parent identity")
   local host = self._host
+  if host == nil then
+    fail("no companion host is composed for the incoming call", {})
+  end
   assert(type(host) == "table", "accepted calls enter through the composed host")
   local open = host.open --[[@as fun(self: table<string, unknown>, args: table<string, unknown>): table<string, unknown>]]
-  local ok, handle = pcall(open, host, { mode = "call", request = request, parentOwner = parentOwner })
-  if not ok then
-    error(handle, 0)
-  end
-  assert(self:takePendingCall() ~= nil, "the accepted request is consumed exactly once")
-  return handle
+  return self:answerThrough(function(request)
+    return open(host, { mode = "call", request = request, parentOwner = parentOwner })
+  end)
 end
 
 -- Borrows the detached notification view: false while silent, otherwise
@@ -954,15 +969,18 @@ function IncomingCalls:notification()
   }
 end
 
--- Resets the manager for a field transition, a battle, or runtime
--- teardown, mirroring the source GearPhoneRingManager_ResetIfActive: the
--- tone stops, the pending caller clears, and the eligibility clock
--- restarts. Trigger flags and history keep their own clearing points.
+-- The source GearPhoneRingManager_ResetIfActive behind a warp, a battle,
+-- a landed fish, or a Start Menu destination: only a pending call resets
+-- the manager (the ring task stops, the caller clears, and the eligibility
+-- clock restarts); with nothing pending the accumulated minutes survive.
+-- Trigger flags and history keep their own clearing points.
 ---@param reason string
-function IncomingCalls:resetTransient(reason)
+function IncomingCalls:resetIfActive(reason)
   self:_checkLive()
-  assert(type(reason) == "string" and reason ~= "", "transient resets name their reason")
-  self:_resetManager()
+  assert(type(reason) == "string" and reason ~= "", "manager resets name their reason")
+  if self._pending ~= nil then
+    self:_resetManager()
+  end
 end
 
 -- Releases the runtime lifetime exactly once: the ring quiets and later

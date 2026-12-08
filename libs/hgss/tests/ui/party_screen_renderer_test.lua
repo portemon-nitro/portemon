@@ -11,6 +11,7 @@ local FieldDialogueFixture = require("tests.support.FieldDialogueFixture")
 local PartyPresentationFixture = require("tests.support.PartyPresentationFixture")
 local PartyScreenLayout = require("libs.hgss.src.ui.PartyScreenLayout")
 local PartyScreenRenderer = require("libs.hgss.src.ui.PartyScreenRenderer")
+local PartyScreenTheme = require("libs.hgss.src.ui.PartyScreenTheme")
 local RasterEncoder = require("tests.support.RasterEncoder")
 
 local T = {}
@@ -673,6 +674,53 @@ function T.eggs_print_names_without_level_or_hp()
   renderer:draw(status, layout(), icons())
   Assert.isTrue(#graphics.draws > before, "the egg still draws")
   Assert.isTrue(hasString(texts, "MON0"), "egg names print")
+end
+
+function T.eggs_blank_the_baked_hp_label_and_bar_with_the_panel_background()
+  local graphics = fakeGraphics()
+  local manifest = v5Manifest()
+  local renderer = newRenderer(graphics, stubText({}), manifest)
+  local status = presentation({ cursorNode = 0 })
+  status.view.slots[1] = occupiedSlot(0, { isEgg = true })
+  renderer:draw(status, PartyScreenLayout.resolve({ manifest = manifest, cancellable = true }), icons())
+  -- Retail blanks the 9x1 HP tile row (label plus track) baked into the
+  -- panel chrome for eggs (party_menu.c PartyMenu_DrawMonPanel with
+  -- hasHpBar=FALSE). The bar rect covers the track, so the blank extends
+  -- left over the label to the tile row origin.
+  local bar = manifest.panels[1].hp.bar
+  local blank = { x = bar.x - 16, y = bar.y, w = 72, h = bar.height }
+  local found = nil
+  for _, rectangle in ipairs(graphics.rectangles) do
+    if
+      rectangle.mode == "fill"
+      and rectangle.x == blank.x
+      and rectangle.y == blank.y
+      and rectangle.w == blank.w
+      and rectangle.h == blank.h
+    then
+      found = rectangle
+    end
+  end
+  Assert.isTrue(found ~= nil, "egg panels blank the baked HP label and bar area")
+  local background = PartyScreenTheme.PANEL_BACKGROUND.selected
+  Assert.deepEqual(
+    assert(found, "egg blank draws above").color,
+    { background.r / 255, background.g / 255, background.b / 255, 1 },
+    "the blank uses the selected panel background"
+  )
+  -- No HP fill, numerals, slash, or level art draws for the egg slot.
+  local hpImages = {}
+  for _, zone in ipairs({ "green", "yellow", "red" }) do
+    hpImages[renderer._images["asset:" .. manifest.visuals.hpBars[zone].image]] = true
+  end
+  for digit = 0, 9 do
+    hpImages[renderer._images["digit:" .. digit]] = true
+  end
+  hpImages[renderer._images.slash] = true
+  hpImages[renderer._images.level] = true
+  for _, draw in ipairs(graphics.draws) do
+    Assert.isNil(hpImages[draw.image], "eggs draw no HP bar, numerals, slash, or level art")
+  end
 end
 
 function T.empty_slots_draw_chrome_without_facts()

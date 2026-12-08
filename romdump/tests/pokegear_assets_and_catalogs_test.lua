@@ -272,12 +272,14 @@ function T.native_phone_labels_and_contact_classes_use_semantic_shapes()
     key = "hg.trainer.200.map.0.contact.0",
     messageBank = 641,
     name = { bank = 641, entry = 0 },
+    mapSectionNativeId = 126,
     class = { kind = "blank" },
   }
   catalog.contacts[2] = {
     key = "hg.trainer.201.map.0.contact.1",
     messageBank = 641,
     name = { bank = 641, entry = 0 },
+    mapSectionNativeId = 126,
     class = { kind = "message", bank = 730, entry = 38 },
   }
   catalog.contactOrder = { catalog.contacts[1].key, catalog.contacts[2].key }
@@ -295,6 +297,10 @@ function T.native_phone_labels_and_contact_classes_use_semantic_shapes()
   catalog.landmarkLabels = { bank = 279, fallbackBank = 280, fallbackEntry = 2 }
   local record, err = PokegearAssetSchema.validate(manifest)
   Assert.notNil(record, "native labels and class references validate: " .. tostring(err and err.message or err))
+
+  catalog.contacts[1].mapSectionNativeId = nil
+  Assert.isNil(PokegearAssetSchema.validate(manifest), "a native contact names its landmark map section")
+  catalog.contacts[1].mapSectionNativeId = 126
 
   catalog.landmarkLabels = nil
   local rejected, missingLabels = PokegearAssetSchema.validate(manifest)

@@ -17,6 +17,9 @@ local function manifestEntries()
       mapSection = "NEW_BARK_TOWN",
       mapSectionNativeId = 126,
       followMode = "HEIGHT_RESTRICT",
+      outgoingCalls = true,
+      incomingCalls = true,
+      momCallIntroParam = 10,
     },
     {
       id = 60,
@@ -24,6 +27,9 @@ local function manifestEntries()
       mapSection = "NEW_BARK_TOWN",
       mapSectionNativeId = 126,
       followMode = "ALLOW",
+      outgoingCalls = true,
+      incomingCalls = true,
+      momCallIntroParam = 10,
     },
   }
 end

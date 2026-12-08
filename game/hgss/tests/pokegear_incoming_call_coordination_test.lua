@@ -165,7 +165,7 @@ end
 ---@return table<string, unknown>
 local function opportunityArgs(overrides)
   local args = {
-    mapKey = "custom.new-bark-town",
+    mapId = 1,
     movementState = "none",
     higherPriorityClaimed = false,
   }
@@ -878,6 +878,42 @@ function T.tests.ringing_expires_on_strict_second_bounds_with_nonstacking_repeat
     Assert.isTrue(audio:playCount() > frozen, "the re-armed ring resumes its tone")
     calls:dispose()
   end
+end
+
+-- The ring task follows SysTask_RingGearPhone tick for tick: the first
+-- attempt runs on the tick after the ring starts, an attempt that finds
+-- the tone still playing jumps the counter to the half-period, so the
+-- retry comes sixteen ticks later instead of thirty,
+-- and the task keeps running while the player walks.
+function T.tests.the_ring_tone_task_retries_at_the_half_period_and_runs_while_moving()
+  local audio = { plays = {}, now = 0, untilTick = -1 }
+  function audio:playRing(sequence)
+    self.plays[#self.plays + 1] = { sequence = sequence, tick = self.now }
+    self.untilTick = self.now + 40
+  end
+  function audio:isRingPlaying()
+    return self.now < self.untilTick
+  end
+  local rig = freshCoordinator(4242, {
+    setTriggers = { MOM_TRIGGER },
+    triggers = { triggerRecord(MOM_TRIGGER, MOM_KEY) },
+    audio = audio,
+  })
+  local calls = rig.calls
+  driveEligible(calls)
+  calls:onOpportunity(opportunityArgs())
+  Assert.notNil(calls:notification(), "the trigger rings")
+  Assert.equal(#audio.plays, 0, "the ring task first runs on the next tick")
+  for tick = 1, 60 do
+    audio.now = tick
+    calls:onOpportunity(opportunityArgs({ movementState = "moving" }))
+  end
+  Assert.deepEqual(audio.plays, {
+    { sequence = "PHONE1", tick = 1 },
+    { sequence = "PHONE1", tick = 47 },
+  }, "a still-playing attempt at tick 31 retries at tick 47")
+  Assert.notNil(calls:notification(), "walking never ends the ring")
+  calls:dispose()
 end
 
 return T

@@ -184,7 +184,7 @@ end
 ---@return table<string, unknown>
 local function opportunityArgs(overrides)
   local args = {
-    mapKey = "custom.new-bark-town",
+    mapId = 1,
     movementState = "none",
     higherPriorityClaimed = false,
   }
@@ -581,7 +581,7 @@ end
 -- A competing field claim owns the tick while an eligible call waits:
 -- script ownership, battle activity, and menu modality each suppress the
 -- ring through the real session, ringing never opens a modal on its own,
--- and preemption clears only transient state while the trigger survives.
+-- and preemption resets the manager while the trigger survives.
 function T.tests.a_competing_field_claim_owns_the_tick_and_ringing_never_opens_a_second_modal()
   local rig = freshCoordinator(4242, {
     contactRecord(MOM_KEY, "MOM", 10, "mother"),
@@ -622,9 +622,10 @@ function T.tests.a_competing_field_claim_owns_the_tick_and_ringing_never_opens_a
   Assert.equal(ringing.contactKey, MOM_KEY, "the released tick rings the pending trigger owner")
   Assert.equal(#rig.host.opens, 0, "ringing starts no companion modal on its own")
 
-  -- A higher-priority event during the ring clears only transient state:
-  -- the view goes quiet but the pending trigger survives, and the next
-  -- stable tick rings again.
+  -- A higher-priority event during the ring resets the manager like the
+  -- source event dispatch: the view goes quiet, the pending trigger
+  -- survives, and the eligibility clock restarts, so an instant re-ring is
+  -- refused until ten fresh minutes have passed.
   controls.menuModal = true
   session:updateFixed({})
   Assert.isFalse(calls:notification(), "a higher-priority event quiets the active ring")
@@ -632,27 +633,23 @@ function T.tests.a_competing_field_claim_owns_the_tick_and_ringing_never_opens_a
   Assert.equal(#rig.host.opens, 0, "preemption opens no companion modal")
   controls.menuModal = false
   session:updateFixed({})
-  local again = calls:notification()
-  Assert.notNil(again, "the surviving trigger rings again on the next stable tick")
-  assert(type(again) == "table", "ringing publishes its caller view")
-  Assert.equal(again.contactKey, MOM_KEY, "the re-ring still names the trigger owner")
-
-  -- The direct transient seam agrees with the source manager reset: the
-  -- view quiets, the pending trigger survives, and the eligibility clock
-  -- restarts, so an instant re-ring is refused until ten fresh minutes
-  -- have passed. Only acceptance opens the host, exactly once.
-  calls:resetTransient("no-signal")
-  Assert.isFalse(calls:notification(), "the manager reset quiets the view")
-  Assert.isTrue(
-    rig.state:readPhone().triggers[MOM_TRIGGER] == true,
-    "the manager reset preserves the pending event trigger"
-  )
-  session:updateFixed({})
   Assert.isFalse(calls:notification(), "the restarted eligibility clock refuses an instant re-ring")
   calls:onFieldClock(moment(30))
   calls:onFieldClock(moment(40))
   session:updateFixed({})
-  Assert.notNil(calls:notification(), "the surviving trigger rings again after ten fresh minutes")
+  local again = calls:notification()
+  Assert.notNil(again, "the surviving trigger rings again after ten fresh minutes")
+  assert(type(again) == "table", "ringing publishes its caller view")
+  Assert.equal(again.contactKey, MOM_KEY, "the re-ring still names the trigger owner")
+
+  -- The direct warp/battle seam resets only an active ring: with nothing
+  -- pending the accumulated minutes survive it.
+  calls:resetIfActive("transition")
+  Assert.isFalse(calls:notification(), "the manager reset quiets the view")
+  calls:onFieldClock(moment(50))
+  calls:resetIfActive("transition")
+  session:updateFixed({})
+  Assert.notNil(calls:notification(), "an idle reset keeps the eligibility minutes")
   session:updateFixed({ actionPressed = true })
   Assert.equal(#rig.host.opens, 1, "only acceptance opens the companion modal, exactly once")
   Assert.isFalse(calls:notification(), "acceptance ends the ring")

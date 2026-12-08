@@ -104,6 +104,9 @@ local function fixture(mapCount)
       mapSection = "TEST_SECTION",
       mapSectionNativeId = 7,
       followMode = "ALLOW",
+      outgoingCalls = true,
+      incomingCalls = true,
+      momCallIntroParam = 10,
       worldOriginX = mapId * 32,
       worldOriginZ = 0,
       matrix = { memberId = mapId },
@@ -403,11 +406,17 @@ function T.rejects_world_records_with_missing_or_malformed_compat_fields()
     { nativeId = -1, followMode = "ALLOW", label = "negative native identity" },
     { nativeId = 126, followMode = nil, label = "missing follow mode" },
     { nativeId = 126, followMode = "SOMETIMES", label = "unknown follow mode" },
+    { nativeId = 126, followMode = "ALLOW", field = "incomingCalls", label = "missing incoming coverage" },
+    { nativeId = 126, followMode = "ALLOW", field = "outgoingCalls", label = "missing outgoing coverage" },
+    { nativeId = 126, followMode = "ALLOW", field = "momCallIntroParam", label = "missing Mother call intro" },
   }
   for _, case in ipairs(cases) do
     local cache, world, sceneLoader = fixture(1)
     world.maps[1].mapSectionNativeId = case.nativeId
     world.maps[1].followMode = case.followMode
+    if case.field ~= nil then
+      world.maps[1][case.field] = nil
+    end
     local err = Assert.throws(function()
       newLoader(cache, world, { sceneLoader = sceneLoader })
     end, case.label .. " must fail the loader boundary")
@@ -1862,6 +1871,9 @@ function T.request_location_enrolls_warp_destination_logical_closures()
     mapSection = "TEST_SECTION",
     mapSectionNativeId = 7,
     followMode = "ALLOW",
+    outgoingCalls = true,
+    incomingCalls = true,
+    momCallIntroParam = 10,
     worldOriginX = 64,
     worldOriginZ = 0,
     matrix = { memberId = 2 },

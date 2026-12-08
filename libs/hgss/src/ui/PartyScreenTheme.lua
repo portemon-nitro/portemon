@@ -15,6 +15,24 @@ local PartyScreenTheme = {}
 
 PartyScreenTheme.HP_BAR_PIXELS = 48
 
+-- Panel background shades behind the HP row, sampled from the compiled
+-- panel chrome bar row (panel-{first,rest}-<state>.png background at the
+-- bar row, identical for both templates): retail blanks the baked HP
+-- label and bar track for eggs by filling the 9x1 HP tile row with the
+-- blank panel tile (party_menu.c PartyMenu_DrawMonPanel hasHpBar=FALSE),
+-- so egg panels overpaint that row with the state background instead of
+-- drawing the bar. Eggs never faint, but every state maps for
+-- completeness. Pure data: the shades derive from the ROM panel palette
+-- through the compiled chrome, never from runtime sampling.
+---@type table<string, { r: integer, g: integer, b: integer }>
+PartyScreenTheme.PANEL_BACKGROUND = {
+  normal = { r = 0, g = 148, b = 58 },
+  selected = { r = 49, g = 222, b = 82 },
+  fainted = { r = 214, g = 58, b = 16 },
+  selectedFainted = { r = 255, g = 123, b = 0 },
+  switchSelection = { r = 16, g = 165, b = 255 },
+}
+
 -- Level-up stats window rows in retail order
 -- (party_context_menu.c PartyMenu_LevelUpPrintStatsChange): the stat key
 -- of the before/after records and the generated manifest label naming it.

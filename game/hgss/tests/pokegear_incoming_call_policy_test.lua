@@ -132,10 +132,14 @@ local function moment(minute, second)
   return { year = 2024, month = 1, day = 8, hour = 10, minute = minute, second = second or 0 }
 end
 
----@param mapKey string
+-- The synthetic phonebook map ids the opportunity and contact records share.
+local MAP_IDS = { ["custom.new-bark-town"] = 1, ["custom.far-town"] = 2 }
+
+---@param mapName string
 ---@return table<string, unknown>
-local function opportunityOn(mapKey)
-  return { mapKey = mapKey, movementState = "none", higherPriorityClaimed = false }
+local function opportunityOn(mapName)
+  local mapId = assert(MAP_IDS[mapName], "opportunities name a synthetic map")
+  return { mapId = mapId, movementState = "none", higherPriorityClaimed = false }
 end
 
 ---@return table
@@ -416,7 +420,7 @@ function T.tests.the_candidate_count_covers_same_map_callers()
       family = "trainer",
       entryType = 0,
       randomCallGroup = 0,
-      place = "custom.new-bark-town",
+      mapId = MAP_IDS["custom.new-bark-town"],
     },
     { key = "custom.e", name = "E", sortWeight = 50, family = "trainer", entryType = 0, randomCallGroup = 0 },
   }
@@ -601,14 +605,13 @@ function T.tests.a_launch_restarts_the_eligibility_clock_exactly_once()
   rig.calls:onOpportunity(opportunityOn("custom.new-bark-town"))
   Assert.notNil(rig.calls:notification(), "ten fresh minutes ring the surviving trigger")
 
-  -- A scripted setup consumes the same boundary: the manager refuses a
-  -- second pending request while one waits, and the launch clears it.
+  -- A scripted setup consumes the same boundary: a second setup replaces
+  -- the waiting caller parameters like the source caller-parameter write,
+  -- and the launch clears the one request.
   local scripted = freshRig(4242, contacts, triggers, {})
-  scripted.calls:stageCall({ contact = TRAINER_KEY, isScriptedCall = 2, callScriptID = 0 })
+  scripted.calls:stageCall({ contact = TRAINER_KEY, isScriptedCall = 2, callScriptID = 1 })
   Assert.isTrue(scripted.calls:hasPendingCall(), "a scripted setup publishes its pending caller")
-  Assert.throws(function()
-    scripted.calls:stageCall({ contact = TRAINER_KEY, isScriptedCall = 2, callScriptID = 1 })
-  end, "one pending call owns the phone line")
+  scripted.calls:stageCall({ contact = TRAINER_KEY, isScriptedCall = 2, callScriptID = 0 })
   local pending = scripted.calls:takePendingCall()
   assert(type(pending) == "table", "the launch consumes the scripted request")
   Assert.equal(pending.contactKey, TRAINER_KEY, "the scripted request names its caller")
@@ -830,7 +833,7 @@ function T.tests.callers_on_the_current_map_stay_silent_while_elsewhere_rings()
       family = "trainer",
       entryType = 0,
       randomCallGroup = 0,
-      place = "custom.new-bark-town",
+      mapId = MAP_IDS["custom.new-bark-town"],
     },
     {
       key = FAR_KEY,
@@ -839,7 +842,7 @@ function T.tests.callers_on_the_current_map_stay_silent_while_elsewhere_rings()
       family = "trainer",
       entryType = 0,
       randomCallGroup = 0,
-      place = "custom.far-town",
+      mapId = MAP_IDS["custom.far-town"],
     },
   }
   local rig = freshRig(seed, contacts, {}, {})
@@ -1141,6 +1144,76 @@ function T.tests.park_only_pools_stay_silent_during_the_bug_contest()
   rig.calls:onOpportunity(opportunityOn("custom.new-bark-town"))
   Assert.isFalse(rig.calls:notification(), "the live contest silences the park-only pool")
   rig.calls:dispose()
+end
+
+-- GearPhoneRingManager_AddMinutes discards only a first minute report of
+-- ten minutes or more: a shorter first report (a brief offline gap or
+-- the first live minute) counts toward eligibility.
+function T.tests.a_short_first_minute_report_counts_toward_eligibility()
+  local seed = findPassingSeed()
+  local contacts =
+    { { key = TRAINER_KEY, name = "JACE", sortWeight = 20, family = "trainer", entryType = 0, randomCallGroup = 0 } }
+  local short = freshRig(seed, contacts, {}, {})
+  short.calls:onFieldClock(moment(0))
+  short.calls:onFieldClock(moment(5))
+  short.calls:onFieldClock(moment(10))
+  short.calls:onOpportunity(opportunityOn("custom.new-bark-town"))
+  Assert.isTrue(type(short.calls:notification()) == "table", "a five-minute first report counts")
+  short.calls:dispose()
+
+  local long = freshRig(seed, contacts, {}, {})
+  long.calls:onFieldClock(moment(0))
+  long.calls:onFieldClock(moment(10))
+  long.calls:onFieldClock(moment(19))
+  long.calls:onOpportunity(opportunityOn("custom.new-bark-town"))
+  Assert.isFalse(long.calls:notification(), "a ten-minute first report is discarded")
+  long.calls:onFieldClock(moment(20))
+  long.calls:onOpportunity(opportunityOn("custom.new-bark-town"))
+  Assert.isTrue(type(long.calls:notification()) == "table", "later reports of any size count")
+  long.calls:dispose()
+end
+
+-- The random pick indexes the candidates in saved phonebook order, so a
+-- manual reorder changes which caller the same draw selects.
+function T.tests.random_picks_follow_the_saved_phonebook_order()
+  local seed = findPassingSeed()
+  local contacts = {}
+  for index = 1, 5 do
+    contacts[index] = {
+      key = "custom.caller-" .. index,
+      name = "C" .. index,
+      sortWeight = index,
+      family = "trainer",
+      entryType = 0,
+      randomCallGroup = 0,
+    }
+  end
+  local registered = freshRig(seed, contacts, {}, {})
+  driveEligible(registered.calls)
+  registered.calls:onOpportunity(opportunityOn("custom.new-bark-town"))
+  local first = registered.calls:notification()
+  assert(type(first) == "table", "the registration-ordered pool rings")
+  registered.calls:dispose()
+
+  local reordered = freshRig(seed, contacts, {}, {})
+  local order = reordered.state:readPhone().contactOrder
+  local reversed = {}
+  for index = #order, 1, -1 do
+    reversed[#reversed + 1] = order[index]
+  end
+  reordered.state:setContactOrder(reversed)
+  driveEligible(reordered.calls)
+  reordered.calls:onOpportunity(opportunityOn("custom.new-bark-town"))
+  local second = reordered.calls:notification()
+  assert(type(second) == "table", "the reordered pool rings")
+
+  local probe = PokegearRandom.new(seed)
+  probe:mt("gate")
+  probe:lc("category")
+  local index = math.floor((probe:mt("pick") % (5 * 100)) / 100)
+  Assert.equal(first.contactKey, order[index + 1], "the pick indexes the registration order")
+  Assert.equal(second.contactKey, reversed[index + 1], "the pick indexes the reordered phonebook")
+  reordered.calls:dispose()
 end
 
 return T

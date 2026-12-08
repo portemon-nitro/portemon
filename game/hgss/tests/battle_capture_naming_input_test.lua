@@ -282,11 +282,54 @@ end
 local function driveToNamingStage(rig)
   driveToQuestion(rig)
   rig.screen:input({ { type = "confirm" } })
-  rig.pump(3)
-  local naming = rig.screen:status().completion
-  Assert.notNil(naming, "answering yes keeps the completion open")
-  Assert.equal(naming.stage, "naming", "answering yes opens the native naming lane")
-  return rig
+  rig.pump(1)
+  local fading = rig.screen:status().completion
+  Assert.notNil(fading, "answering yes keeps the completion open")
+  Assert.equal(
+    fading.stage,
+    "naming-fade",
+    "answering yes parks behind the black fade instead of opening naming at once"
+  )
+  for _ = 1, 120 do
+    rig.pump(1)
+    local naming = rig.screen:status().completion
+    if naming ~= nil and naming.stage == "naming" then
+      return rig
+    end
+  end
+  error("naming never opened after its fade")
+end
+
+-- Retail fades the battlefield to black after the nickname Yes answer
+-- before the naming screen opens (battle_command.c WAIT_FOR_YESNO Yes
+-- -> palette/pokepic fade -> PREPARE_NAMING_SCREEN): opening the child
+-- at once skips that beat and reads as an abrupt cut.
+function T.yes_fades_to_black_before_opening_naming()
+  local rig = openRig()
+  driveToQuestion(rig)
+  rig.screen:input({ { type = "confirm" } })
+  rig.pump(1)
+  local fading = rig.screen:status().completion
+  Assert.notNil(fading, "answering yes keeps the completion open")
+  Assert.equal(
+    fading.stage,
+    "naming-fade",
+    "answering yes parks behind the black fade instead of opening naming at once"
+  )
+  local openedAt = nil
+  for tick = 1, 120 do
+    rig.pump(1)
+    local completion = rig.screen:status().completion
+    if completion ~= nil and completion.stage == "naming" then
+      openedAt = tick
+      break
+    end
+  end
+  Assert.notNil(openedAt, "the fade opens naming once it reaches black")
+  Assert.isTrue(openedAt > 1, "the transition spans more than a single tick")
+  Assert.equal(rig.screen._cardFade, 16, "naming opens over the fully black fade")
+  rig.battle:dispose()
+  rig.screen:dispose()
 end
 
 function T.yes_opens_naming_lane_with_production_pointer_mapping()
@@ -338,10 +381,16 @@ function T.pending_naming_chrome_holds_the_question_instead_of_failing()
   local held = rig.screen:status()
   Assert.isTrue(held.mode ~= "failed", "pending chrome never fails the battle")
   Assert.notNil(held.completion, "pending chrome keeps the completion open")
-  Assert.equal(held.completion.stage, "question", "pending chrome holds the nickname question")
-  -- A second confirm while staging is swallowed, never a second open.
+  Assert.equal(
+    held.completion.stage,
+    "naming-fade",
+    "pending chrome fades out instead of holding the nickname question"
+  )
+  -- A second confirm while fading is swallowed, never a second open.
   rig.screen:input({ { type = "confirm" } })
-  rig.pump(10)
+  for _ = 1, 120 do
+    rig.pump(1)
+  end
   local opened = rig.screen:status()
   Assert.isTrue(opened.mode ~= "failed", "the retry never fails the battle")
   Assert.notNil(opened.completion, "the retry keeps the completion open")

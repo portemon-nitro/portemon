@@ -8,6 +8,7 @@
 -- appears anywhere: bounds are counted lifecycles, not wall-clock gates.
 
 local Assert = require("tests.support.Assert")
+local MapHeaderWorld = require("tests.support.MapHeaderWorld")
 local PokegearState = require("libs.hgss.src.save.PokegearState")
 local PokegearRandom = require("game.hgss.src.pokegear.PokegearRandom")
 local PokegearCalendar = require("game.hgss.src.pokegear.PokegearCalendar")
@@ -121,6 +122,7 @@ end
 local function composeGear(friends)
   local runtime = {
     session = { currentMap = { mapId = 8, mapSectionNativeId = 8 } },
+    mapLoader = MapHeaderWorld.loader({ 8 }),
     eventState = {
       isFlagSet = function()
         return false

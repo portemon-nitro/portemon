@@ -918,23 +918,17 @@ function T.tests.a_durable_phone_trigger_rings_once_and_a_query_never_replays_it
     local man = contactByKey(game, DAYCARE_MAN_CONTACT)
     local elm = contactByKey(game, ELM_CONTACT)
 
-    -- The real breeding check on the source step raises the durable Day-Care
-    -- trigger; nothing has rung yet.
+    -- With the Day-Care Man's number registered, the real breeding check on
+    -- the source step raises the durable Day-Care trigger; nothing has rung
+    -- yet, and the trigger rings its owner once its minutes elapse.
+    state:registerContact(man.key)
     Assert.isTrue(tryStep(game, "south"), "the Day Care room offers the committed step")
     Assert.isTrue(
       state:readPhone().triggers[DAYCARE_TRIGGER] == true,
       "the breeding roll raises the durable Day-Care trigger"
     )
     Assert.isFalse(calls:notification(), "no call rings before its eligibility minutes elapse")
-
-    -- The Day-Care Man's number is not registered yet, so the existing owner
-    -- never rings his trigger.
-    Assert.isFalse(ringAfterMinutes(game, sample, calls, 15), "an unregistered Day-Care Man never rings")
-
-    -- Registration opens the source gate: the same durable trigger now rings
-    -- its owner exactly once.
-    state:registerContact(man.key)
-    Assert.isTrue(ringAfterMinutes(game, sample, calls, 30), "the durable Day-Care trigger rings once registered")
+    Assert.isTrue(ringAfterMinutes(game, sample, calls, 30), "the durable Day-Care trigger rings")
     Assert.equal(calls:notification().contactKey, man.key, "the ring names the Day-Care Man")
 
     -- Status queries never replay or duplicate the notification.

@@ -44,8 +44,8 @@ function WorldManifest.build(entries, excluded, compileExcluded)
   table.sort(maps, sortById)
 
   -- The runtime map compatibility contract: every renderable entry carries
-  -- its semantic section, the exact numeric MAPSEC_* identity, and the
-  -- source follow mode. Stale or hand-built entries without them fail here
+  -- its semantic section, the exact numeric MAPSEC_* identity, the source
+  -- follow mode, the header's phone coverage, and Mother's call intro. Stale or hand-built entries without them fail here
   -- instead of publishing a world the runtime would have to default.
   local FOLLOW_MODES = { ALLOW = true, HEIGHT_RESTRICT = true, PREVENT = true }
   for _, e in ipairs(maps) do
@@ -69,6 +69,20 @@ function WorldManifest.build(entries, excluded, compileExcluded)
         "WORLD_MANIFEST_FOLLOW_MODE_INVALID",
         "map follow mode must be ALLOW, HEIGHT_RESTRICT, or PREVENT",
         { id = e.id, followMode = e.followMode }
+      )
+    end
+    if type(e.outgoingCalls) ~= "boolean" or type(e.incomingCalls) ~= "boolean" then
+      Errors.raise(
+        "WORLD_MANIFEST_PHONE_COVERAGE_INVALID",
+        "map phone coverage must be outgoing and incoming booleans",
+        { id = e.id }
+      )
+    end
+    if type(e.momCallIntroParam) ~= "number" or e.momCallIntroParam % 1 ~= 0 or e.momCallIntroParam < 0 then
+      Errors.raise(
+        "WORLD_MANIFEST_MOM_CALL_INTRO_INVALID",
+        "map Mother call intro must be a non-negative integer",
+        { id = e.id, momCallIntroParam = e.momCallIntroParam }
       )
     end
   end
@@ -146,6 +160,9 @@ function WorldManifest.compileCatalog(romFs)
         mapSection = result.mapSection,
         mapSectionNativeId = result.mapSectionNativeId,
         followMode = result.followMode,
+        outgoingCalls = result.outgoingCalls,
+        incomingCalls = result.incomingCalls,
+        momCallIntroParam = result.momCallIntroParam,
         width = resolved.matrix.width,
         height = resolved.matrix.height,
         matrix = {

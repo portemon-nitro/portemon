@@ -516,7 +516,11 @@ local function battlePartyModel(roster, eligible, gateActive)
         end
         local iconKey = nil
         if type(record.species) == "string" then
-          iconKey = MonCache.iconSelector(record.species, type(record.form) == "number" and record.form or 0, false)
+          iconKey = MonCache.iconSelector(
+            record.species,
+            type(record.form) == "number" and record.form or 0,
+            record.isEgg == true
+          )
         end
         -- Retail roster gates precede kernel eligibility for switching:
         -- fainted, egg, and active mons never switch even if a stale

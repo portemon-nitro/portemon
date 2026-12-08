@@ -723,6 +723,13 @@ function T.tests.breeding_checks_land_on_the_source_step_and_keep_a_pending_pid(
     Assert.equal(still.slots[1].steps, 254, "a turn advances no stored parent step")
     Assert.equal(still.eggCycleCounter, 254, "a turn advances no cycle counter")
 
+    -- The source raises the egg call only for a registered Day-Care Man.
+    local gearState = assert(game.runtime.pokegearState, "the runtime owns the phone state")
+    for _, trigger in ipairs(game.runtime.pokegearCatalog.callTriggers) do
+      if trigger.key == DAYCARE_TRIGGER then
+        gearState:registerContact(trigger.contact)
+      end
+    end
     walkRoomSteps(game, 1)
     local bredCapture = settledCapture(game, "the source breeding step")
     local bred = daycareBucket(bredCapture)

@@ -2,7 +2,8 @@
 -- setup, radio, map, and phone cards with source setup/run-child,
 -- transition, and teardown states behind the existing four-method
 -- application contract. Normal opens choose the remembered card with a
--- locked-card fallback to setup; a scripted call forces phone; a completed
+-- locked-card fallback to setup; an answered call forces phone and starts
+-- its phone card on that call; a completed
 -- exit remembers the actual last card. New children are acquired before the
 -- published owner is replaced and every child disposes exactly once; a
 -- failed acquisition keeps the last valid owner and propagates the original
@@ -100,7 +101,7 @@ end
 ---@field children table<string, fun(context: table<string, unknown>): table<string, unknown>> the closed card-factory set
 ---@field presentation table<string, fun(context: table<string, unknown>, view: table<string, unknown>): table<string, unknown>> the interface set
 ---@field effect fun(sequence: string)? source UI sound effect boundary
----@field entry { kind: string } browse opens the remembered card, call forces phone
+---@field entry { kind: string, request: table<string, unknown>? } browse opens the remembered card; call forces phone and opens it on the answered request
 ---@field measureDisplay fun(): DisplayMeasurement the current display facts
 ---@field signal boolean? the outgoing-call reception flag
 ---@field openEasyChat (fun(request: table<string, unknown>): table<string, unknown>)? the word editor child factory
@@ -127,6 +128,10 @@ function PokegearScreenState.new(opts)
   assert(
     type(opts.entry) == "table" and (opts.entry.kind == "browse" or opts.entry.kind == "call"),
     "the gear shell entry is browse or call"
+  )
+  assert(
+    (opts.entry.kind == "call") == (type(opts.entry.request) == "table"),
+    "only a call entry carries its answered request"
   )
   assert(type(opts.measureDisplay) == "function", "the gear shell requires the display facts")
   assert(opts.signal == nil or type(opts.signal) == "boolean", "the gear shell reception flag must be a boolean")
@@ -176,7 +181,7 @@ function PokegearScreenState.new(opts)
   local child
   local session
   local built, buildErr = pcall(function()
-    child = self:_buildChild(wanted)
+    child = self:_buildChild(wanted, opts.entry.request)
     session = ApplicationPresentation.new(opts.presentation)
   end)
   if not built then
@@ -205,8 +210,10 @@ function PokegearScreenState.new(opts)
 end
 
 ---@param tab string
+---@param incoming table<string, unknown>? the answered call the opening phone card starts on
 ---@return table<string, unknown> a usable card controller, or an error
-function PokegearScreenState:_buildChild(tab)
+function PokegearScreenState:_buildChild(tab, incoming)
+  assert(incoming == nil or tab == "phone", "only the phone card answers a call")
   local factory = assert(self._children[tab], "the gear shell holds the " .. tab .. " card factory")
   local context = {
     state = self._state,
@@ -215,6 +222,7 @@ function PokegearScreenState:_buildChild(tab)
     effect = self._effect,
     tab = tab,
     switched = self._child ~= nil and self._tab ~= tab,
+    incoming = incoming,
   }
   local child = factory(context)
   assertChild(child, tab)

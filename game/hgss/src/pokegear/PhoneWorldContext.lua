@@ -45,6 +45,21 @@ local function checkOwners(owners)
   return borrowed
 end
 
+-- The generated world-manifest record of the player's current map: the
+-- header facts (phone coverage, Mother's call intro) runtime reads.
+---@param runtime table<string, unknown>
+---@param mapId integer
+---@return table<string, unknown>
+local function currentWorldRecord(runtime, mapId)
+  local loader = runtime.mapLoader
+  local world = type(loader) == "table" and loader.world or nil
+  assert(type(world) == "table", "phone header reads borrow the generated world manifest")
+  local index = world.byId[mapId]
+  local record = index ~= nil and world.maps[index] or nil
+  assert(type(record) == "table", "phone header reads need a world record for map " .. tostring(mapId))
+  return record
+end
+
 -- Borrows the live owners behind phone branches. Only the companion state
 -- is required; every other owner is optional and checked lazily by the
 -- branch that reads it, so a local reply never demands a full world
@@ -211,9 +226,7 @@ function PhoneWorldContext:callFacts(contact)
       facts.unlockLevel = unlockLevel
     end
   end
-  -- Mom intro param joins the current map id onto the static map-header
-  -- catalog (romdump maps.lua momCallIntroParam, zero-based map ids).
-  -- Absent maps or headers omit the fact; the call defaults to 10.
+  -- Mom intro param is the current map header's momCallIntroParam.
   local session = runtime.session
   local currentMap = type(session) == "table" and session.currentMap or runtime.runtimeMap
   local mapId = type(currentMap) == "table" and currentMap.mapId or nil
@@ -221,19 +234,7 @@ function PhoneWorldContext:callFacts(contact)
     -- The friend incoming location message keys off the current
     -- native map identity, the same header the selector compares.
     facts.mapId = mapId
-    local okMaps, maps = pcall(require, "romdump.src.catalog.hgss.maps")
-    if okMaps and type(maps) == "table" then
-      local byId = (maps --[[@as table<string, unknown>]]).byId
-      if type(byId) == "table" then
-        local header = (byId --[[@as table<integer, unknown>]])[mapId]
-        if type(header) == "table" then
-          local param = (header --[[@as table<string, unknown>]]).momCallIntroParam
-          if type(param) == "number" and param % 1 == 0 then
-            facts.momCallIntroParam = param
-          end
-        end
-      end
-    end
+    facts.momCallIntroParam = currentWorldRecord(runtime, mapId --[[@as integer]]).momCallIntroParam
   end
   return facts
 end
@@ -252,14 +253,8 @@ function PhoneWorldContext:phoneSignal(direction)
   local currentMap = type(session) == "table" and session.currentMap or runtime.runtimeMap
   local mapId = type(currentMap) == "table" and currentMap.mapId or nil
   assert(type(mapId) == "number" and mapId % 1 == 0, "phone signal reads the current map")
-  local okMaps, maps = pcall(require, "romdump.src.catalog.hgss.maps")
-  assert(okMaps and type(maps) == "table", "phone signal reads the static map-header catalog")
-  local byId = (maps --[[@as table<string, unknown>]]).byId
-  assert(type(byId) == "table", "phone signal reads indexed map headers")
-  local header = (byId --[[@as table<integer, unknown>]])[mapId]
-  assert(type(header) == "table", "phone signal needs a header for the current map")
   local flag = direction == "incoming" and "incomingCalls" or "outgoingCalls"
-  local signaled = (header --[[@as table<string, unknown>]])[flag]
+  local signaled = currentWorldRecord(runtime, mapId --[[@as integer]])[flag]
   assert(type(signaled) == "boolean", "phone signal headers carry their call coverage")
   return signaled
 end

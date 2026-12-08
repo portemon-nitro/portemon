@@ -3147,11 +3147,16 @@ function BattleScreenState:_snapshot(borrowStatic)
   -- The incoming specimen scene owns its prompt: the retired battle
   -- narration never leaks through the centered portrait. The notice
   -- still wins, but the old timeline message drops once the replacement
-  -- paints (completionPrompt is nil while the restored fade runs).
+  -- paints (completionPrompt is nil while the restored fade runs). The
+  -- parked box-transfer line is the exception: it prints through the
+  -- outcome prompt window while the parked answer waits for it.
+  local transferWaiting = self._completion ~= nil
+    and self._completion.kind == "capture_nickname"
+    and self._completion.stage == "transfer"
   local publishedMessage = nil
   if type(self._notice) == "string" and self._notice ~= "" then
     publishedMessage = self._notice
-  elseif nicknameIncoming then
+  elseif nicknameIncoming and transferWaiting ~= true then
     publishedMessage = completionPrompt
   else
     publishedMessage = completionPrompt or message
@@ -3883,6 +3888,43 @@ function BattleScreenState:_pcTransferText(completion)
   })
 end
 
+-- Whether the parked box-transfer line finished printing plus its
+-- source hold: the line owns the narration from its first printed tick
+-- until no message owns the line afterwards. Completion answers park
+-- behind it so the battle cannot return while the line still prints.
+---@param completion table<string, unknown> open capture completion under transfer
+---@return boolean done true once the parked transfer line finished
+function BattleScreenState:_transferMessageDone(completion)
+  local id = assert(completion.transferMessageId, "transfer waits bind their announced message")
+  if self._timeline:messageId() == id then
+    completion.transferStarted = true
+  end
+  if completion.transferStarted ~= true then
+    return false
+  end
+  if self._timeline:messageId() ~= id then
+    return true
+  end
+  return self._timeline:messageActive() ~= true
+end
+
+-- Parks one answered completion behind its announced box-transfer line:
+-- the line prints through the outcome prompt and the pending seal
+-- applies once the line finishes, so the destination stays readable
+-- instead of flashing by on the way out.
+---@param completion table<string, unknown> open capture completion under parking
+---@param pending table<string, unknown> bound completion answer held behind the line
+---@param transferText string announced box-transfer narration under display
+function BattleScreenState:_parkBehindTransfer(completion, pending, transferText)
+  local id = self._timeline:announce(transferText, false, 30)
+  self._mode = "outcome"
+  completion.stage = "transfer"
+  completion.transferMessageId = id
+  completion.transferStarted = false
+  completion.pendingSeal = pending
+  self:_invalidatePublishedView()
+end
+
 ---@param declined boolean true for an explicit No instead of a typed name
 function BattleScreenState:_answerCompletionQuestion(declined)
   local completion = assert(self._completion, "answers bind the open completion")
@@ -3890,8 +3932,16 @@ function BattleScreenState:_answerCompletionQuestion(declined)
     completion.namingPending = nil
     local transferText = self:_pcTransferText(completion)
     if transferText ~= nil then
-      self._timeline:announce(transferText, false, 30)
-      self._mode = "outcome"
+      -- Retail holds the boxed-transfer line through its print plus
+      -- 30-tick hold (battle_command.c FADE_UNNAMED_BOXED_MON) before
+      -- releasing: sealing at once would return while the line still
+      -- prints. Park the decline behind the line instead.
+      self:_parkBehindTransfer(completion, {
+        launchId = completion.launchId,
+        completionId = completion.completionId,
+        kind = "declined",
+      }, transferText)
+      return
     end
     self:_sealCompletion({
       launchId = completion.launchId,
@@ -3900,7 +3950,19 @@ function BattleScreenState:_answerCompletionQuestion(declined)
     })
     return
   end
-  self:_openCompletionNaming()
+  -- Retail fades the battlefield to black after the Yes answer before
+  -- the naming screen opens (WAIT_FOR_YESNO Yes -> palette/pokepic
+  -- fade -> PREPARE_NAMING_SCREEN): opening at once skips that beat.
+  -- Park behind the black fade and open once it reaches black. The
+  -- restored hold stays armed so the centered specimen scene (not the
+  -- retired live battle) owns the outgoing fade.
+  if self._cardFade == nil then
+    self._cardFade = 0
+    self._restoredFadeArmed = true
+    self._cardFadeSub = 0
+  end
+  completion.stage = "naming-fade"
+  self:_invalidatePublishedView()
 end
 
 -- Resolves the native naming subject for the caught mon: a numeric
@@ -4183,6 +4245,21 @@ function BattleScreenState:_consumeCompletion(event)
   if completion.kind == "evolution" then
     return self:_consumeEvolutionCompletion(event)
   end
+  if completion.stage == "transfer" then
+    -- The boxed-transfer line owns the prompt until it finishes: swallow
+    -- input so no edge leaks into the battle handlers behind it.
+    return true
+  end
+  if completion.stage == "naming-fade" then
+    -- The Yes fade owns the prompt until naming opens, except a cancel
+    -- while the naming chrome is still staging, which declines like the
+    -- pre-fade question path instead of stranding the banked Yes.
+    if completion.namingPending == true and event.type == "cancel" then
+      completion.namingPending = nil
+      self:_answerCompletionQuestion(true)
+    end
+    return true
+  end
   if completion.stage == "question" then
     -- The nickname question accepts nothing until the capture handoff
     -- settles: the incoming phase must be reached/armed and its fade
@@ -4249,10 +4326,26 @@ function BattleScreenState:_drainCompletion()
     return
   end
   if completion.stage == "question" then
-    -- A Yes answered while the naming chrome was still staging retries
-    -- here until the provider reports ready, then opens naming.
+    return
+  end
+  if completion.stage == "naming-fade" then
+    -- A Yes answered while the naming chrome is still staging retries
+    -- here until the provider reports ready, then opens naming. The
+    -- fade itself opens naming once it reaches black.
     if completion.namingPending == true then
       self:_openCompletionNaming()
+      return
+    end
+    if (self._cardFade or 0) >= 16 then
+      self:_openCompletionNaming()
+    end
+    return
+  end
+  if completion.stage == "transfer" then
+    if self:_transferMessageDone(completion) then
+      local seal = assert(completion.pendingSeal, "transfer waits seal their parked answer")
+      completion.pendingSeal = nil
+      self:_sealCompletion(seal)
     end
     return
   end
@@ -4276,7 +4369,9 @@ function BattleScreenState:_drainCompletion()
     -- battle message (battleMsgId + pcStorage); the shared renderer has
     -- no battle-message lane, so a named box catch announces the same
     -- transfer after the seal instead of leaving the destination unsaid.
-    -- Party catches announce nothing on either path.
+    -- Party catches announce nothing on either path. Like the declined
+    -- path, the named answer parks behind the line until it finishes
+    -- instead of sealing (and returning) while it still prints.
     local placement = completion.placement --[[@as table<string, unknown>?]]
     if type(placement) == "table" and placement.destination == "box" then
       local subject = copyValue(completion.subject) --[[@as table<string, unknown>]]
@@ -4289,8 +4384,17 @@ function BattleScreenState:_drainCompletion()
         metBill = completion.metBill,
       } --[[@as table<string, unknown>]])
       if transferText ~= nil then
-        self._timeline:announce(transferText, false, 30)
-        self._mode = "outcome"
+        if self._completionChild ~= nil then
+          self._completionChild:dispose()
+          self._completionChild = nil
+        end
+        self:_parkBehindTransfer(completion, {
+          launchId = completion.launchId,
+          completionId = completion.completionId,
+          kind = "named",
+          nickname = result.choice.text,
+        }, transferText)
+        return
       end
     end
     self:_sealCompletion({
@@ -9819,6 +9923,25 @@ function BattleScreenState:updateFixed(dt)
         self:_stepCardFadeToward(0, 1)
         self:_stepPokepicFadeToward(0, 1)
       end
+    end
+  end
+  -- The nickname Yes answer fades the battlefield out before the naming
+  -- screen opens (native WAIT_FOR_YESNO Yes -> palette/pokepic fade ->
+  -- PREPARE_NAMING_SCREEN): the capture palette, and the repeat-specimen
+  -- Pokepic when one owns the scene, climb to black while the fade stage
+  -- owns the completion, and the drain opens naming once black holds.
+  if
+    self._cardFade ~= nil
+    and self._mode ~= "failed"
+    and self._completion ~= nil
+    and self._completion.kind == "capture_nickname"
+    and self._completion.stage == "naming-fade"
+    and self._completionResult == nil
+    and self._outcomeDone
+  then
+    for _ = 1, sourceTicks do
+      self:_stepCardFadeToward(16, 1)
+      self:_stepPokepicFadeToward(16, 1)
     end
   end
   local activeEffectMode = self._mode == "command" or self._mode == "moves" or self._mode == "target"

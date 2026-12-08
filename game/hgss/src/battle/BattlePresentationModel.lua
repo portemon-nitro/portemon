@@ -423,6 +423,9 @@ local function combatantRecord(deps, snapshot, id, own)
   if type(ceiling) ~= "number" then
     ceiling = combatant.entryHp
   end
+  -- Eggs never become battle combatants, but the egg flag rides the
+  -- record when present so roster consumers (battle party menus) keep
+  -- their egg guards instead of treating a staged egg as a normal mon.
   local record = {
     combatant = id,
     participant = combatant.participant,
@@ -430,6 +433,7 @@ local function combatantRecord(deps, snapshot, id, own)
     active = combatant.active ~= nil,
     hp = combatant.hp,
     maxHp = ceiling,
+    isEgg = mon.isEgg == true,
     condition = majorConditionOf(mon),
     species = mon.species,
     form = form,

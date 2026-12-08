@@ -426,13 +426,16 @@ function T.tests.fixed_strip_slots_focus_and_remembered_cards()
     opened.shell:dispose()
   end
 
-  -- A scripted call forces the phone card even when setup was remembered.
+  -- An answered call forces the phone card even when setup was remembered.
   do
     local state = fullCardState(record)
     state:setPreference("lastApp", "configure")
-    local opened = openShell({ state = state, manifest = fixtureManifest(), entry = { kind = "call" } })
+    local request = { id = "incoming:custom.mom", contact = "custom.mom", direction = "incoming", kind = "incoming" }
+    local opened =
+      openShell({ state = state, manifest = fixtureManifest(), entry = { kind = "call", request = request } })
     settle(opened.shell)
-    Assert.equal(opened.shell:status().tab, "phone", "a scripted call forces the phone card")
+    Assert.equal(opened.shell:status().tab, "phone", "an answered call forces the phone card")
+    Assert.isTrue(opened.shell:status().entered, "an answered call starts inside the phone card")
     opened.shell:dispose()
   end
 

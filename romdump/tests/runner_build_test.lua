@@ -1,7 +1,7 @@
 -- Runner command-selection and process-exit contracts: the build-cache
 -- outcome when no ready dump is available, the options parameter of
 -- _runBuild, the import-completion status handling, and the completion-path
--- audit/build/boot/dispose lifecycle ordering. Cache construction itself
+-- audit/build lifecycle ordering. Cache construction itself
 -- belongs to CacheBuilder and its writer tests.
 
 local Assert = require("tests.support.Assert")
@@ -160,16 +160,14 @@ function T.completed_import_status_is_queried_once()
   Assert.equal(statusCalls, 1, "status must not be queried twice per completion")
 end
 
--- The import-completion build path keeps the registration ordering contract:
--- the derived cache is built from the registered version with the CLI's
--- compile-exclusion flag, the runtime boots from that cache, and is disposed
--- before the process exits with success.
-function T.completed_import_with_build_cache_runs_build_then_boot_and_dispose()
+-- The import-completion build path builds the derived cache from the
+-- registered version with the CLI's compile-exclusion flag and exits with
+-- success.
+function T.completed_import_with_build_cache_builds_then_exits()
   local realQuit = love.event.quit
   local realOpts, realImporter = Runner.opts, Runner.importer
   local saved = {
     builder = package.loaded["romdump.src.CacheBuilder"],
-    runtime = package.loaded["game.hgss.src.field.FieldRuntime"],
   }
   local calls, exitCode, buildOptions
   package.loaded["romdump.src.CacheBuilder"] = {
@@ -177,21 +175,6 @@ function T.completed_import_with_build_cache_runs_build_then_boot_and_dispose()
       calls[#calls + 1] = "build:" .. table.concat(versionIds, ",")
       buildOptions = { versionIds = versionIds, options = options }
       return { published = true, complete = true, exclusionCount = 0 }
-    end,
-  }
-  package.loaded["game.hgss.src.field.FieldRuntime"] = {
-    new = function(game)
-      calls[#calls + 1] = "boot:" .. game.versionId
-      Assert.equal(game.location.mapSymbol, "MAP_NEW_BARK_PLAYER_HOUSE_2F")
-      Assert.equal(game.location.fieldX, 6)
-      Assert.equal(game.location.fieldZ, 6)
-      Assert.isTrue(game.playerData ~= nil)
-      return {
-        session = {},
-        dispose = function()
-          calls[#calls + 1] = "dispose"
-        end,
-      }
     end,
   }
   love.event.quit = function(code)
@@ -215,25 +198,23 @@ function T.completed_import_with_build_cache_runs_build_then_boot_and_dispose()
   love.event.quit = realQuit
   Runner.opts, Runner.importer = realOpts, realImporter
   package.loaded["romdump.src.CacheBuilder"] = saved.builder
-  package.loaded["game.hgss.src.field.FieldRuntime"] = saved.runtime
   if not ok then
     error(err, 0)
   end
 
   Assert.equal(exitCode, 0)
-  Assert.deepEqual(calls, { "build:heartgold", "boot:heartgold", "dispose" })
+  Assert.deepEqual(calls, { "build:heartgold" })
   Assert.deepEqual(buildOptions.versionIds, { "heartgold" })
   Assert.isTrue(buildOptions.options.allowCompileExclusions, "the completion path passes the CLI flag through")
 end
 
--- A failed cache build on the completion path exits nonzero and never boots
--- the runtime: the pipeline must not claim success after a failed build.
-function T.completed_import_build_failure_exits_nonzero_without_booting()
+-- A failed cache build on the completion path exits nonzero: the pipeline
+-- must not claim success after a failed build.
+function T.completed_import_build_failure_exits_nonzero()
   local realQuit = love.event.quit
   local realOpts, realImporter = Runner.opts, Runner.importer
   local saved = {
     builder = package.loaded["romdump.src.CacheBuilder"],
-    runtime = package.loaded["game.hgss.src.field.FieldRuntime"],
   }
   local calls, exitCode
   package.loaded["romdump.src.CacheBuilder"] = {
@@ -242,12 +223,6 @@ function T.completed_import_build_failure_exits_nonzero_without_booting()
       return nil, "cache preparation failed"
     end,
   }
-  package.loaded["game.hgss.src.field.FieldRuntime"] = {
-    new = function()
-      calls[#calls + 1] = "boot"
-      return { dispose = function() end }
-    end,
-  }
   love.event.quit = function(code)
     exitCode = code
   end
@@ -269,70 +244,16 @@ function T.completed_import_build_failure_exits_nonzero_without_booting()
   love.event.quit = realQuit
   Runner.opts, Runner.importer = realOpts, realImporter
   package.loaded["romdump.src.CacheBuilder"] = saved.builder
-  package.loaded["game.hgss.src.field.FieldRuntime"] = saved.runtime
   if not ok then
     error(err, 0)
   end
 
   Assert.equal(exitCode, 1, "a failed completion-path build must exit nonzero")
-  Assert.deepEqual(calls, { "build" }, "a failed build must never boot the runtime")
-end
-
--- A raising runtime constructor is the production failure shape after binary
--- construction: the completion path must convert the raise into a nonzero
--- process exit, never leave it to crash the loop or claim boot success.
-function T.completed_import_constructor_raise_exits_nonzero()
-  local realQuit = love.event.quit
-  local realOpts, realImporter = Runner.opts, Runner.importer
-  local saved = {
-    builder = package.loaded["romdump.src.CacheBuilder"],
-    runtime = package.loaded["game.hgss.src.field.FieldRuntime"],
-  }
-  local calls, exitCode
-  package.loaded["romdump.src.CacheBuilder"] = {
-    buildVersions = function(versionIds)
-      calls[#calls + 1] = "build:" .. table.concat(versionIds, ",")
-      return { published = true, complete = true, exclusionCount = 0 }
-    end,
-  }
-  package.loaded["game.hgss.src.field.FieldRuntime"] = {
-    new = function(game)
-      calls[#calls + 1] = "boot:" .. game.versionId
-      error("field actor index missing")
-    end,
-  }
-  love.event.quit = function(code)
-    exitCode = code
-  end
-  Runner.importer = {
-    state = "complete",
-    status = function()
-      return {
-        versionId = "heartgold",
-        report = { sha1 = "abc", kind = "nds", path = "provided.nds", displayName = "provided.nds", zipEntry = false },
-      }
-    end,
-  }
-  Runner.opts = { command = "build-cache", romPath = "provided.nds" }
-  calls = {}
-
-  local ok, err = xpcall(function()
-    Runner._maybeExit()
-  end, debug.traceback)
-  love.event.quit = realQuit
-  Runner.opts, Runner.importer = realOpts, realImporter
-  package.loaded["romdump.src.CacheBuilder"] = saved.builder
-  package.loaded["game.hgss.src.field.FieldRuntime"] = saved.runtime
-  if not ok then
-    error(err, 0)
-  end
-
-  Assert.equal(exitCode, 1, "a raising runtime constructor must exit nonzero")
-  Assert.deepEqual(calls, { "build:heartgold", "boot:heartgold" }, "a failed boot is not disposed")
+  Assert.deepEqual(calls, { "build" }, "a failed build runs once")
 end
 
 -- A failed import exits nonzero on the error state and never touches the
--- audit/build/boot pipeline.
+-- audit/build pipeline.
 function T.failed_import_exits_nonzero_without_running_the_build_pipeline()
   local realQuit = love.event.quit
   local realOpts, realImporter = Runner.opts, Runner.importer

@@ -319,6 +319,7 @@ local function openHost(catalog, messages)
       flags = {},
       rematchReady = {},
       player = { x = 5, y = 7 },
+      momCallIntroParam = 10,
       nativeSelectorFacts = function()
         return { localMap = true }
       end,

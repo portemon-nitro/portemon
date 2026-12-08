@@ -5,9 +5,10 @@
 -- (state.setTrigger) already exist; these are the missing call sites.
 -- When a detector is implemented, its function gains its parameters,
 -- performs the detection, and raises its flag instead of failing; the
--- function then moves to its detecting owner. The Day-Care egg call
--- (slot 5) already lives with its detector: the Day Care step check
--- raises it, and the Day-Care Man's own script clears it.
+-- function then moves to its detecting owner. Already raised by their
+-- detectors: Elm's hatched-egg call (slot 0, the Day Care hatch), Elm's
+-- Pokerus call (slot 1, its field script), and the Day-Care egg call
+-- (slot 5, the Day Care step check).
 
 local Errors = require("libs.errors.src.Errors")
 local ScriptErrors = require("libs.script.src.errors")
@@ -27,39 +28,33 @@ local function missingDetector(slot, domain, condition)
   error({ code = failure.code, message = failure.message, context = failure.context, domain = domain })
 end
 
--- An egg hatching in the party raises slot 0 (Elm 13).
-function PhoneTriggerSources.elmEggHatch()
-  missingDetector(0, "field-events", "an egg hatching in the party")
-end
-
--- The pokerus check raises slot 1 (Elm 7).
-function PhoneTriggerSources.elmPokerus()
-  missingDetector(1, "field-events", "the pokerus spread check")
-end
-
--- A full Bill PC raises slot 3 (Bill 93).
+-- A full Bill PC raises slot 3 (Bill 93, FieldSystem_TryTriggerBillPCFullCall)
+-- after wild/scripted battles, the PC, received Pokemon, and the Bug Contest.
 function PhoneTriggerSources.billPcFull()
   missingDetector(3, "pc", "a full Bill PC")
 end
 
--- Oak dex progress raises slot 4 (Oak dynamic).
+-- Oak dex progress raises slot 4 (Oak dynamic,
+-- FieldSystem_TryTriggerOakDexProgressCall) after the same battles.
 function PhoneTriggerSources.oakDexProgress()
   missingDetector(4, "dex", "an Oak dex progress milestone")
 end
 
--- The next safari test raises slot 6 (Baoba dynamic).
+-- A Safari area gaining encounters on a day change raises slot 6 (Baoba
+-- dynamic, SaveData_SafariZone_CheckAreasWithUpdatedEncounters).
+function PhoneTriggerSources.baobaNewPokemon()
+  missingDetector(6, "safari", "a Safari area gaining encounters")
+end
+
+-- The remaining Baoba slots come from GearPhoneRingManager_CheckSafariCalls
+-- on every elapsed-minute report: the next test raises slot 7 (Baoba 142).
 function PhoneTriggerSources.baobaNextTest()
-  missingDetector(6, "safari", "the next Baoba safari test")
+  missingDetector(7, "safari", "the next Baoba safari test")
 end
 
--- The object arrangement raises slot 7 (Baoba 142).
+-- The object arrangement raises slot 8 (Baoba 143).
 function PhoneTriggerSources.baobaArrangement()
-  missingDetector(7, "safari", "the Baoba object arrangement")
-end
-
--- New safari objects raise slot 8 (Baoba 143).
-function PhoneTriggerSources.baobaNewObjects()
-  missingDetector(8, "safari", "new Baoba safari objects")
+  missingDetector(8, "safari", "the Baoba object arrangement")
 end
 
 -- More safari objects raise slot 9 (Baoba 144).

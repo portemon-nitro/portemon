@@ -1,8 +1,11 @@
 -- Static architecture guard: enforces the application package DAG by scanning
--- literal require("...") strings across production package roots. Literal
--- scanning is sufficient because the repository requires modules by full
--- repo-relative path; this is deliberately not a general-purpose dependency
--- analyzer.
+-- literal module names across production package roots: direct
+-- require("...") calls, protected pcall(require, "...") loads, and
+-- package.loaded["..."] lookups. Literal scanning is sufficient because the
+-- repository requires modules by full repo-relative path; a production
+-- source that hands require to another function with a non-literal module
+-- is rejected as unscannable. This is deliberately not a general-purpose
+-- dependency analyzer.
 
 local Assert = require("tests.support.Assert")
 
@@ -62,20 +65,44 @@ local function pathExists(path)
   return true
 end
 
--- The two spellings the repository uses; anything else is a load error before
--- this test could run.
-local REQUIRE_PAREN = 'require%s*%(%s*"([^"]+)"%s*%)'
-local REQUIRE_BARE = 'require%s*"([^"]+)"'
+-- Every literal spelling that reaches another module: a direct call, a
+-- protected load that passes require as a value, and a lookup of an
+-- already-loaded module, which is a dependency all the same.
+local MODULE_PATTERNS = {
+  'require%s*%(%s*"([^"]+)"%s*%)',
+  'require%s*"([^"]+)"',
+  'pcall%s*%(%s*require%s*,%s*"([^"]+)"',
+  'package%.loaded%s*%[%s*"([^"]+)"%s*%]',
+}
+-- require passed as a value (pcall(require, name), map(require, ...)) with a
+-- module the patterns above cannot read.
+local REQUIRE_AS_VALUE = "[%(,]%s*require%s*[,%)]"
+local REQUIRE_AS_VALUE_LITERAL = '[%(,]%s*require%s*,%s*"'
 
 local function requiredModules(content)
   local modules = {}
-  for module in content:gmatch(REQUIRE_PAREN) do
-    modules[#modules + 1] = module
-  end
-  for module in content:gmatch(REQUIRE_BARE) do
-    modules[#modules + 1] = module
+  for _, pattern in ipairs(MODULE_PATTERNS) do
+    for module in content:gmatch(pattern) do
+      modules[#modules + 1] = module
+    end
   end
   return modules
+end
+
+-- Counts require-as-value uses whose module is not a string literal.
+local function unscannableRequires(content)
+  local count = 0
+  local position = 1
+  while true do
+    local first, last = content:find(REQUIRE_AS_VALUE, position)
+    if first == nil then
+      return count
+    end
+    if content:find(REQUIRE_AS_VALUE_LITERAL, first) ~= first then
+      count = count + 1
+    end
+    position = last + 1
+  end
 end
 
 -- repo-relative file path -> list of required module names
@@ -431,6 +458,46 @@ local function fixtureViolations(packageName, dependency)
   return packageViolationsFor({
     [rule.sourcePrefix .. "Fixture.lua"] = { dependency },
   }, packageName)
+end
+
+-- Every dependency spelling reaches the package policy: a forbidden module
+-- loaded through pcall or looked up in package.loaded is a violation like a
+-- direct require.
+function T.every_module_spelling_is_scanned()
+  local source = table.concat({
+    'local A = require("libs.codec.src.BinaryReader")',
+    'local B = require "libs.errors.src.Errors"',
+    'local ok, C = pcall(require, "romdump.src.catalog.hgss.maps")',
+    'local D = package.loaded["app.src.App"]',
+  }, "\n")
+  Assert.deepEqual(requiredModules(source), {
+    "libs.codec.src.BinaryReader",
+    "libs.errors.src.Errors",
+    "romdump.src.catalog.hgss.maps",
+    "app.src.App",
+  }, "each spelling yields its literal module")
+  local violations = packageViolationsFor({
+    ["game/hgss/src/Fixture.lua"] = requiredModules(source),
+  }, "game_hgss")
+  Assert.equal(#violations, 2, "the protected romdump load and the loaded-module lookup are both forbidden")
+  Assert.equal(unscannableRequires('local ok, M = pcall(require, "libs.errors.src.Errors")'), 0)
+  Assert.equal(unscannableRequires("local ok, M = pcall(require, name)"), 1)
+  Assert.equal(unscannableRequires("local M = Loader.require(name)"), 0)
+end
+
+-- A production source never hides a dependency behind a non-literal
+-- require-as-value: the policy above could not see it.
+function T.production_sources_have_no_unscannable_require()
+  local offenders = {}
+  for _, file in ipairs(sortedFiles(scannedFiles())) do
+    if sourcePackageFor(file) ~= nil then
+      local count = unscannableRequires(readFile(file))
+      if count > 0 then
+        offenders[#offenders + 1] = file .. " (" .. count .. ")"
+      end
+    end
+  end
+  Assert.isTrue(#offenders == 0, violationMessage("unscannable require-as-value uses:\n", offenders))
 end
 
 function T.app_is_the_interactive_root()

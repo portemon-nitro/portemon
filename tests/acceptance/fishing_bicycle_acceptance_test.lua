@@ -214,7 +214,7 @@ function T.tests.the_bicycle_and_rods_work_from_the_bag_and_registered_slots()
     -- The answered call consumes its trigger, quiets the ring, and sets
     -- the got-call flag; after that, riding never raises it again.
     runtime.pokegearState:setTrigger(BIKE_SHOP_TRIGGER, false)
-    runtime.incomingCalls:resetTransient("answered")
+    runtime.incomingCalls:resetIfActive("answered")
     runtime.eventState:setFlag(FieldScriptSymbols.flagsByName.FLAG_SYS_GOT_BIKE_SHOP_CALL)
     rideOneStep()
     Assert.equal(stats:stepsBikedCount(), 1025)

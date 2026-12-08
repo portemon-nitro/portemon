@@ -1451,24 +1451,24 @@ function FieldSession:_phoneClaimed()
   return false
 end
 
--- Offers one phone opportunity to the ambient incoming-call collaborator:
--- a claimed tick quiets the line, a settled tick evaluates. Mid-step ticks
--- offer nothing so the banner never interrupts motion. Absent
--- collaborators cost nothing. A forced source trigger answers itself: the
--- collaborator stages its caller and starts the source scene script, which
--- then owns the field until the call returns.
+-- Offers one field tick to the ambient incoming-call collaborator: a
+-- claimed tick resets an ambient ring, every unclaimed tick runs the ring
+-- tone, and only a stationary tick may evaluate a new call, so the banner
+-- never starts mid-step. Absent collaborators cost nothing. A forced
+-- source trigger answers itself: the collaborator stages its caller and
+-- starts the source scene script, which then owns the field until the
+-- call returns.
 ---@param self FieldSession
 ---@param claimed boolean
-local function offerPhoneOpportunity(self, claimed)
+---@param stationary boolean
+local function offerPhoneOpportunity(self, claimed, stationary)
   local collaborator = self.incomingCalls
   if collaborator == nil then
     return
   end
-  local currentMap = self.currentMap
   collaborator:onOpportunity({
-    mapKey = currentMap.mapSymbol or currentMap.mapId,
-    mapId = currentMap.mapId,
-    movementState = "none",
+    mapId = self.currentMap.mapId,
+    movementState = stationary and "none" or "moving",
     higherPriorityClaimed = claimed,
   })
 end
@@ -2232,6 +2232,19 @@ function FieldSession:updateFixed(inputSnapshot)
   -- the ordinary tail below, consumed at the carry assignment. Early owner
   -- returns leave it for the next tick's reset, never for a stale carry.
   self._navigationDroveTick = false
+  -- A field event holding this tick resets an ambient ring before any
+  -- owner branch below returns early, like the source reset when an event
+  -- starts. The open Start Menu keeps the ring and its tone running; its
+  -- destinations apply their own reset.
+  if self.incomingCalls ~= nil then
+    if self.applicationHost:isActive() then
+      if self.applicationHost:phase() == "menu" then
+        offerPhoneOpportunity(self, false, false)
+      end
+    elseif self:_phoneClaimed() then
+      offerPhoneOpportunity(self, true, false)
+    end
+  end
   -- A buffered menu edge survives only ordinary ticks: a transition,
   -- entry, battle, foreground hold, or modal owner claiming this tick
   -- discards it before any branch below can consume it.
@@ -2639,8 +2652,8 @@ function FieldSession:updateFixed(inputSnapshot)
   if inputSuppressedThisTick then
     self:cancelNavigation()
     -- A held tick belongs to its higher-priority owner: an ambient ring
-    -- quiets here while its pending trigger survives for a settled tick.
-    offerPhoneOpportunity(self, true)
+    -- resets here while its pending trigger survives for a later evaluation.
+    offerPhoneOpportunity(self, true, false)
     -- Session-owned traversal still progresses while manual input stays
     -- frozen: field-move hops begin with "tick" advancement precisely so
     -- the fixed field update (not the script task) advances them, and the
@@ -3045,10 +3058,8 @@ function FieldSession:updateFixed(inputSnapshot)
   self.camera:updateFixed(cameraTargetInto(self))
   -- The ambient phone opportunity lives at this settled boundary, after
   -- every higher-priority owner declined the tick by falling through.
-  -- A claimed tick quiets the line; a settled idle tick evaluates. Ticks
-  -- that moved the player offer nothing.
-  if self.incomingCalls ~= nil and playerStationary(self) then
-    offerPhoneOpportunity(self, self:_phoneClaimed())
+  if self.incomingCalls ~= nil then
+    offerPhoneOpportunity(self, self:_phoneClaimed(), playerStationary(self))
   end
   self:_advanceTick()
 end

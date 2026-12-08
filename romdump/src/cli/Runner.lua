@@ -443,10 +443,7 @@ function Runner._maybeExit()
 end
 
 -- Complete a finished build-cache registration: build the derived cache
--- for the registered version, and use an already-loaded runtime verifier
--- when the host supplies one. The optional lookup keeps this source-only
--- app independent of the game runtime while preserving the completion seam
--- used by integration hosts.
+-- for the registered version and exit with the build's outcome.
 ---@param status table<string, unknown>
 ---@return nil
 function Runner._finishImport(status)
@@ -461,24 +458,6 @@ function Runner._finishImport(status)
   if not report then
     print("build-cache: " .. versionId .. " failed: " .. tostring(err))
     return love.event.quit(1)
-  end
-  local runtime = package.loaded["game.hgss.src.field.FieldRuntime"]
-  if runtime then
-    local game = {
-      versionId = versionId,
-      location = {
-        mapSymbol = "MAP_NEW_BARK_PLAYER_HOUSE_2F",
-        fieldX = 6,
-        fieldZ = 6,
-      },
-      playerData = {},
-    }
-    local ok, instance = pcall(runtime.new, game)
-    if not ok then
-      print("build-cache: runtime boot failed: " .. tostring(instance))
-      return love.event.quit(1)
-    end
-    assert(instance):dispose()
   end
   return love.event.quit(0)
 end
