@@ -86,6 +86,7 @@ local POKEGEAR_SAMPLER = { wrapX = "clamp", wrapY = "clamp", minFilter = "linear
 ---@field _presentedRuntimeMap RuntimeFieldMap? borrowed identity of the runtime map already rendered successfully
 ---@field _gameplayHoldEngaged boolean whether the gameplay input hold is currently engaged
 ---@field _lastGeometrySignature string? the structural presentation-geometry signature the last sync consumed
+---@field _lastCommittedUiScaling string? the committed menu scaling the last sync consumed
 ---@field _pollPresentationTopology boolean whether injected topology changes are polled during draw
 ---@field _surfPresentation { playerOffset: { x: number, y: number, z: number }, surf: { active: boolean, bobbing: boolean, attachmentOffsetY: number, mountPosition: { x: number, y: number, z: number }? } }
 ---@field _surfAnchor { x: number, y: number, z: number }
@@ -392,6 +393,11 @@ function FieldState.new(game, options)
 end
 
 function FieldState:update(dt)
+  -- A committed UI-scaling change republishes before gameplay advances so
+  -- the next input and paint share the fresh measurement without any
+  -- resize or reentry. Cancel and failed publication leave the committed
+  -- record alone and refresh nothing.
+  self:_refreshPresentationForCommittedScaling()
   local presentationResources = self.presentationResources
   if presentationResources ~= nil and type(presentationResources.prepareInputGlyphs) == "function" then
     presentationResources:prepareInputGlyphs()
@@ -1906,6 +1912,44 @@ end
 
 function FieldState:_recordGeometrySignature(width, height, topology)
   self._lastGeometrySignature = self:_geometrySignature(width, height, topology)
+  self._lastCommittedUiScaling = FieldState._committedUiScaling(self.runtime)
+end
+
+-- The committed installation-wide menu scaling behind the live
+-- presentation, or nil when the runtime carries no device port. Memory
+-- only, never disk: a successful Options Confirm publishes a new table
+-- while Cancel and failed publication leave the committed record alone.
+---@param runtime table<string, unknown>?
+---@return string?
+function FieldState._committedUiScaling(runtime)
+  if type(runtime) ~= "table" then
+    return nil
+  end
+  local port = runtime.devicePreferences
+  if type(port) ~= "table" or type(port.current) ~= "function" then
+    return nil
+  end
+  local ok, committed = pcall(port.current)
+  if not ok or type(committed) ~= "table" then
+    return nil
+  end
+  if committed.uiScaling == "integer" or committed.uiScaling == "fit" or committed.uiScaling == "auto" then
+    return committed.uiScaling
+  end
+  return nil
+end
+
+-- Whether the committed menu scaling moved since the last geometry sync.
+-- A changed commit needs a fresh measurement and plan invalidation
+-- before the next input or paint, even with an unchanged host size.
+---@return boolean
+function FieldState:_committedScalingChanged()
+  local live = FieldState._committedUiScaling(self.runtime)
+  -- Headless runtimes without a device port never trigger a scaling sync.
+  if live == nil and self._lastCommittedUiScaling == nil then
+    return false
+  end
+  return live ~= self._lastCommittedUiScaling
 end
 
 ---@param width integer
@@ -1918,9 +1962,25 @@ function FieldState:_publishPresentationGeometry(width, height, topology)
   if applicationHost ~= nil and type(applicationHost.cancelPointerCapture) == "function" then
     applicationHost:cancelPointerCapture()
   end
-  if self._pollPresentationTopology then
-    self:_recordGeometrySignature(width, height, topology)
+  self:_recordGeometrySignature(width, height, topology)
+end
+
+-- Republishes presentation geometry when the committed menu scaling moved
+-- since the last sync, even with an unchanged host size. Returns true when
+-- a fresh measurement was published. No disk I/O: the committed record is
+-- read from memory and the previous measurement stays live when nothing
+-- moved.
+---@return boolean refreshed
+function FieldState:_refreshPresentationForCommittedScaling()
+  if not self:_committedScalingChanged() then
+    return false
   end
+  local width = self.runtime.viewport.width --[[@as integer]]
+  local height = self.runtime.viewport.height --[[@as integer]]
+  local provider = assert(self.topologyProvider, "field presentation needs its topology provider")
+  local topology = provider(width, height)
+  self:_publishPresentationGeometry(width, height, topology)
+  return true
 end
 
 function FieldState:resize(width, height)
@@ -2046,10 +2106,14 @@ function FieldState:_drawFieldAttachedUi(resources, hostStatus, alpha)
   end
   if signpostModal then
     local signpostPlacement = assert(
-      self.runtime:fieldUiPlacement(bounds, NativeDisplay.WIDTH, NativeDisplay.HEIGHT),
+      self.runtime:fieldUiPlacement(bounds, NativeDisplay.WIDTH, NativeDisplay.HEIGHT, "bottom"),
       "signpost needs its resolved interface placement"
     )
-    local signpostScale = math.max(1, math.floor(signpostPlacement.pixelScale))
+    -- Host units carry the resolved placement scale directly: physical
+    -- magnification lives in pixelScale, never floored into host units.
+    -- A physically integer fit can still be fractional in host units.
+    local signpostScale = assert(signpostPlacement.scale, "signpost placement carries its host scale")
+    assert(signpostScale > 0, "signpost placement scale must be positive")
     resources.signpostRenderer:draw(self.runtime.signpost, self.runtime.viewport, alpha, signpostScale)
   end
 end
@@ -2786,9 +2850,14 @@ function FieldState:draw()
     settledTopology = provider(width, height)
     local integerWidth = width --[[@as integer]]
     local integerHeight = height --[[@as integer]]
-    if self:_geometrySignature(integerWidth, integerHeight, settledTopology) ~= self._lastGeometrySignature then
+    if
+      self:_geometrySignature(integerWidth, integerHeight, settledTopology) ~= self._lastGeometrySignature
+      or self:_committedScalingChanged()
+    then
       -- Injected providers remain polling-enabled so same-size structural
-      -- topology changes still reach the runtime geometry owner.
+      -- topology changes still reach the runtime geometry owner. A changed
+      -- committed scaling republishes here as well so headless and
+      -- injected hosts observe live adoption without a resize.
       self:_publishPresentationGeometry(integerWidth, integerHeight, settledTopology)
     end
   end
@@ -4694,13 +4763,45 @@ end
 ---@param world FieldPickerWorld resident read queries
 ---@return FieldPickerTarget? selected target
 function FieldState:_selectTouchTarget(capture, raw, session, world)
-  local candidates = FieldPicker.nearby(capture.frame.facts, capture.x, capture.y, world, raw)
+  -- Inexpensive admission first: an exact visible actor keeps its raw
+  -- semantics without any neighborhood query, including noninteractable
+  -- actors (classification none still preserves the exact hit). The
+  -- player's own sprite is geometrically excluded from picks, so a press
+  -- inside its presented rectangle is protected the same way without ever
+  -- becoming a route target. Only unprotected ground probes the bounded
+  -- neighborhood.
+  if raw ~= nil and raw.kind == "actor" then
+    return raw
+  end
+  do
+    local facts = capture.frame ~= nil and capture.frame.facts or nil
+    local rectangles = type(facts) == "table" and facts.actors or nil
+    local ownId = world ~= nil and world.ownActorId or nil
+    if type(rectangles) == "table" and type(ownId) == "string" then
+      for _, fact in ipairs(rectangles) do
+        if
+          type(fact) == "table"
+          and fact.actorId == ownId
+          and type(fact.x0) == "number"
+          and type(fact.x1) == "number"
+          and type(fact.y0) == "number"
+          and type(fact.y1) == "number"
+        then
+          if capture.x >= fact.x0 and capture.x < fact.x1 and capture.y >= fact.y0 and capture.y < fact.y1 then
+            return raw
+          end
+          break
+        end
+      end
+    end
+  end
   if raw ~= nil then
     local rawClassification = session:inspectNavigationTarget(raw)
     if type(rawClassification) == "table" and rawClassification.kind ~= nil and rawClassification.kind ~= "none" then
       return raw
     end
   end
+  local candidates = FieldPicker.nearby(capture.frame.facts, capture.x, capture.y, world, raw)
   if type(candidates) ~= "table" or #candidates == 0 then
     return raw
   end
@@ -4709,24 +4810,36 @@ function FieldState:_selectTouchTarget(capture, raw, session, world)
   end
   local eligible = {}
   for _, candidate in ipairs(candidates) do
-    local classification = session:inspectNavigationTarget(candidate.target)
-    if
-      type(classification) == "table"
-      and (classification.kind == "interaction" or classification.kind == "warp")
-      and type(classification.strength) == "string"
-      and type(classification.identity) == "table"
-    then
-      local tolerance = touchToleranceForStrength(classification.strength)
-      if tolerance ~= nil then
-        local extent = candidate.tileExtent
-        if type(extent) ~= "number" or extent <= 0 then
-          extent = TOUCH_FALLBACK_EXTENT
-        end
-        local effective = math.min(tolerance, extent)
-        if effective > 0 then
-          local score = candidate.distance / effective
-          if score <= 1 then
-            eligible[#eligible + 1] = { candidate = candidate, classification = classification, score = score }
+    -- Stacked terrain never snaps across stories: a nearby sample on a
+    -- different surface than the raw ground pick is rejected conservatively
+    -- instead of selecting whichever floor the sample happened to hit.
+    -- Missing surface identity on either side keeps the candidate (the
+    -- resolver still validates the approach), but connected-slope
+    -- subtleties stay with the production resolver and warp probes.
+    local candidateSurface = candidate.target ~= nil and candidate.target.surfaceId or nil
+    local rawSurface = raw ~= nil and raw.surfaceId or nil
+    if type(candidateSurface) == "number" and type(rawSurface) == "number" and candidateSurface ~= rawSurface then
+      -- Different resident surface: not the tapped story.
+    else
+      local classification = session:inspectNavigationTarget(candidate.target)
+      if
+        type(classification) == "table"
+        and (classification.kind == "interaction" or classification.kind == "warp")
+        and type(classification.strength) == "string"
+        and type(classification.identity) == "table"
+      then
+        local tolerance = touchToleranceForStrength(classification.strength)
+        if tolerance ~= nil then
+          local extent = candidate.tileExtent
+          if type(extent) ~= "number" or extent <= 0 then
+            extent = TOUCH_FALLBACK_EXTENT
+          end
+          local effective = math.min(tolerance, extent)
+          if effective > 0 then
+            local score = candidate.distance / effective
+            if score <= 1 then
+              eligible[#eligible + 1] = { candidate = candidate, classification = classification, score = score }
+            end
           end
         end
       end
@@ -5406,6 +5519,7 @@ function FieldState:dispose()
   self._terrainItems = nil
   self._transitionItems = nil
   self._lastGeometrySignature = nil
+  self._lastCommittedUiScaling = nil
   self.displayContext = nil
   self.presentationOverrides = nil
   if self.worldParts then

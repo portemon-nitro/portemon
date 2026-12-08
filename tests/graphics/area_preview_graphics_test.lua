@@ -225,8 +225,11 @@ local function drawableState(order, previewStatus, presentable, ui)
       end,
     },
   }
+  local FieldRuntime = require("game.hgss.src.field.FieldRuntime")
   local runtime = {
     errorText = nil,
+    presentationDisplay = { pixelRatio = 1, menuScaleMode = "integer" },
+    fieldUiPlacement = FieldRuntime.fieldUiPlacement,
     uiManifest = {
       dialogueFrames = {
         continueCursor = { placement = { x = 240, y = 168, width = 16, height = 16 } },

@@ -2125,8 +2125,12 @@ function T.tall_tiny_host_keeps_naming_inactive_through_the_dock_fallback()
   controller.phase = "name_edit"
   local view = state:view()
   local plan = assert(view.namingPresentation, "a tiny tall host still resolves a naming plan")
-  Assert.equal(#plan.panes, 0, "a tall host without a 1x naming fit stays inactive")
-  Assert.isNil(view.layout.namingScreen, "an inactive naming plan publishes no child layout")
+  Assert.equal(#plan.panes, 1, "a tall host without a 1x naming fit keeps an emergency fractional body")
+  Assert.notNil(view.layout.namingScreen, "an emergency naming plan publishes its child layout")
+  local pane = assert(plan.panes[1], "the emergency naming pane places")
+  Assert.isTrue(pane.interactive, "the emergency naming body stays interactive")
+  local crop = pane.placement.crop or { left = 0, right = 0, top = 0, bottom = 0 }
+  Assert.deepEqual(crop, { left = 0, right = 0, top = 0, bottom = 0 }, "the emergency body hides no authored pixel")
   state:dispose()
 end
 

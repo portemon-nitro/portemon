@@ -393,9 +393,8 @@ function FieldSignpostRenderer:draw(controller, viewport, alpha, presentationSca
       and presentationScale > 0
       and presentationScale == presentationScale
       and presentationScale ~= math.huge
-      and presentationScale ~= -math.huge
-      and presentationScale == math.floor(presentationScale),
-    "FieldSignpostRenderer:draw requires a positive integer presentation scale"
+      and presentationScale ~= -math.huge,
+    "FieldSignpostRenderer:draw requires a positive presentation scale"
   )
   local lg = assert(self._graphics)
   lg.push("all")
@@ -404,8 +403,9 @@ function FieldSignpostRenderer:draw(controller, viewport, alpha, presentationSca
     -- translate(origin) + scale transform; the per-type geometry from the
     -- style catalogue is already reference-space, so nothing is scaled twice.
     -- The real world viewport bounds the 256x192 surface; the caller has
-    -- already selected the fitting integer scale, always bottom-centered
-    -- like the dialogue strip.
+    -- already selected the resolved host scale, always bottom-centered
+    -- like the dialogue strip. Physically integer fits may be fractional
+    -- in host units.
     local bounds = viewport.worldViewport
     if type(bounds) ~= "table" or type(bounds.width) ~= "number" or type(bounds.height) ~= "number" then
       bounds = viewport.referenceFrame

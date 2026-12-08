@@ -448,8 +448,9 @@ end
 
 -- Field dialogue shares one resolved presentation contract with Oak: the host
 -- supplies real bounds plus the resolved field pixel scale as a cap, and the
--- renderer draws exactly the resulting presentation. The signpost keeps its
--- existing exact-scale contract.
+-- renderer draws exactly the resulting presentation. The signpost draws at
+-- its resolved placement's host scale, so a physically integer fit may be
+-- fractional in host units.
 local function fieldStateWithCapturedUi(worldViewport, cameraZoom, viewportWidth, viewportHeight, yesNoStatus)
   viewportWidth = viewportWidth or 1280
   viewportHeight = viewportHeight or 600
@@ -717,8 +718,12 @@ function T.constrained_dialogue_shrinks_to_fit_the_real_world_viewport()
     "the shrunken dialogue stays bottom-aligned"
   )
   Assert.equal(#signpostScales, 1, "the signpost still draws in the same frame")
-  local expectedSignpostScale = PixelScale.fitPreferred(realBounds, 256, 192, fieldScale)
-  Assert.equal(signpostScales[1], expectedSignpostScale, "the signpost uses its own integer fit")
+  -- The signpost draws at its resolved placement's host scale, never a
+  -- floored physical scale: fitting the 192-row source into the 48-tall
+  -- world strip resolves to a fractional host scale.
+  local expectedSignpostScale = math.min(realBounds.width / 256, realBounds.height / 192)
+  Assert.near(signpostScales[1], expectedSignpostScale, 1e-9, "the signpost draws at its resolved host scale")
+  Assert.isTrue(signpostScales[1] < 1, "the constrained signpost keeps a fractional host scale")
 end
 
 function T.dialogue_and_signpost_fit_the_640_by_480_field_view()

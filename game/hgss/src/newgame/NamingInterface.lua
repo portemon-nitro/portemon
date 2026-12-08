@@ -39,20 +39,19 @@ local function renderNaming(resources, view, plan)
 end
 
 -- Unused-gap assistance stays leaf-local and conservative: an exact authored
--- hit always wins; only a real touch press landing in a small unused gap
--- between authored controls may activate the unique nearer control. The gap
+-- hit always wins; only a real touch or mouse press landing in a small unused
+-- gap between authored controls may activate the unique nearer control. The gap
 -- distance measures to the control rectangle edge in host units through the
 -- published pane scale; at most 4 host units reach, and a near tie (under 1
 -- host unit apart) stays a miss so dense keys never steal from each other.
--- Mouse presses never receive assistance.
 local GAP_REACH_HOST = 4
 local GAP_TIE_HOST = 1
 
 ---@param event table<string, unknown>
----@return boolean true for a real touch press
-local function isTouchPress(event)
+---@return boolean true for a real touch or mouse press
+local function isAssistedPress(event)
   local id = event.pointerId
-  return type(id) == "string" and id:sub(1, 6) == "touch:"
+  return type(id) == "string" and (id:sub(1, 6) == "touch:" or id:sub(1, 6) == "mouse:")
 end
 
 ---@param plan ApplicationPlan the resolved plan carrying the published pane
@@ -172,7 +171,7 @@ local function mapNamingInput(event, _, plan)
       end
     end
   end
-  if isTouchPress(event) then
+  if isAssistedPress(event) then
     return assistNamingControl(layout, x, y, namingPaneScale(plan, event))
   end
   return nil

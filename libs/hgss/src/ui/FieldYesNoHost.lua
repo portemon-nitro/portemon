@@ -21,6 +21,10 @@ local PixelScale = require("libs.ui.src.PixelScale")
 ---@field bounds { x: number, y: number, width: number, height: number }
 ---@field dialogueBox { x: number, y: number, width: number, height: number }?
 ---@field preferredScale integer
+---@field pixelRatio number?
+---@field menuScaleMode string?
+---@field mode string?
+---@field placement LayoutGeometry.Placement?
 
 ---@class FieldYesNoHost.RetainedStatus
 ---@field active true
@@ -315,7 +319,27 @@ function FieldYesNoHost:_resolve(yesText, noText, resolved)
   local contentWidth = self:_adaptedContentWidth(yesText, noText)
   local outer = adaptedFrameBounds(contentWidth)
   local hostFit = math.min(bounds.width / outer.width, bounds.height / outer.height)
-  local scale = math.max(1, math.min(preferredScale, math.floor(hostFit)))
+  -- The resolved interface placement carries the measured ratio and
+  -- effective mode both draw and hit share: Fit uses its fractional host
+  -- scale so choice and dialogue agree, while Integer keeps its strict
+  -- whole-host steps capped by the same interface scale.
+  local interfaceScale = nil
+  if type(resolved.placement) == "table" and type(resolved.placement.scale) == "number" then
+    interfaceScale = resolved.placement.scale
+  end
+  local mode = resolved.menuScaleMode or resolved.mode or "integer"
+  local scale
+  if interfaceScale ~= nil and interfaceScale > 0 and mode == "fit" then
+    scale = math.min(hostFit, interfaceScale)
+    if not (scale > 0) then
+      scale = hostFit
+    end
+  else
+    scale = math.max(1, math.min(preferredScale, math.floor(hostFit)))
+    if interfaceScale ~= nil and interfaceScale > 0 then
+      scale = math.min(scale, math.max(1, interfaceScale))
+    end
+  end
   local width = outer.width * scale
   local height = outer.height * scale
   local hostFrame =
@@ -325,7 +349,11 @@ function FieldYesNoHost:_resolve(yesText, noText, resolved)
     local dialogueRight = dialogueBox.x + dialogueBox.width
     local fitAbove = math.min((dialogueRight - bounds.x) / outer.width, (dialogueBox.y - bounds.y) / (outer.height + 2))
     if fitAbove >= 1 then
-      scale = math.min(scale, math.floor(fitAbove))
+      if mode == "fit" then
+        scale = math.min(scale, fitAbove)
+      else
+        scale = math.min(scale, math.floor(fitAbove))
+      end
       width = outer.width * scale
       height = outer.height * scale
       hostFrame = {
@@ -366,7 +394,7 @@ local function rowAt(layout, x, y)
   local placement = assert(layout.placement, "choice layout must publish its placement")
   local origin = assert(placement.origin, "choice placement must publish its content origin")
   local scale = assert(placement.scale, "choice placement must publish its scale")
-  PixelScale.assertInteger(scale)
+  assert(type(scale) == "number" and scale > 0, "choice placement scale must be positive")
   local clip = assert(placement.clipRect, "choice placement must publish its clip")
   if x < clip.x or x >= clip.x + clip.width or y < clip.y or y >= clip.y + clip.height then
     return nil

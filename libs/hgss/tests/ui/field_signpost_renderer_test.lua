@@ -1002,11 +1002,16 @@ function T.active_draw_rejects_non_integer_scales()
   local r = renderer(lg)
   local controller = FieldSignpostFixture.shown(FieldSignpostFixture.textLines(), { type = 2 })
   local viewport = FieldViewport.new(256, 192, { mode = "expanded" })
-  for _, scale in ipairs({ 0, 1.5, 0 / 0 }) do
+  -- A physically integer fit may be fractional in host units, so the
+  -- renderer accepts any positive finite host scale and rejects only
+  -- non-positive or non-finite scales.
+  for _, scale in ipairs({ 0, 0 / 0, math.huge, -math.huge }) do
     Assert.throws(function()
       r:draw(controller, viewport, nil, scale)
     end, "invalid signpost scales are rejected")
   end
+  r:draw(controller, viewport, nil, 1.5)
+  Assert.isTrue(#lg.scissorIntersections >= 1, "a fractional host scale draws inside the world viewport")
   r:release()
 end
 

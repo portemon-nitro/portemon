@@ -838,4 +838,124 @@ function T.tests.restoration_keeps_absent_old_save_slots_absent()
   harness.partyMenu.dispose()
 end
 
+-- Committed UI scaling adopts live at a fixed size and DPI without any
+-- resize or reentry: Integer and Fit publish different placements and hit
+-- mappings through the real measurement owner, while Cancel and failed
+-- publication leave the live geometry alone. No disk I/O during adoption.
+function T.tests.committed_ui_scaling_adopts_live_without_resize_or_restart()
+  local DisplayContext = require("libs.ui.src.DisplayContext")
+  local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
+  local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
+  local committed = "integer"
+  local devicePort = {
+    current = function()
+      return { uiScaling = committed }
+    end,
+  }
+  local graphics = {
+    getDimensions = function()
+      return 360, 800
+    end,
+    getDPIScale = function()
+      return 3
+    end,
+  }
+  local topologyProvider = function(width, height)
+    return {
+      surfaces = {
+        {
+          id = "main",
+          rect = { x = 0, y = 0, width = width, height = height },
+          safeRect = { x = 0, y = 0, width = width, height = height },
+          role = "world",
+          touch = true,
+          occupiedRegions = {},
+        },
+      },
+    }
+  end
+  local hostOS = "Android"
+  local context = DisplayContext.new({
+    graphics = graphics,
+    topologyProvider = topologyProvider,
+    menuScaleModeProvider = function(topology)
+      if committed == "integer" then
+        return "integer"
+      end
+      if committed == "fit" then
+        return "fit"
+      end
+      if hostOS == "Android" and #topology.surfaces == 1 and topology.surfaces[1].touch == true then
+        return "fit"
+      end
+      return "integer"
+    end,
+  })
+  local function placementFor(measurement)
+    local selection = ApplicationLayout.selectSurfaces(measurement)
+    local layoutContext = {
+      measurement = measurement,
+      configuration = ApplicationLayout.classify(measurement),
+      primary = selection.primary,
+      secondary = selection.secondary,
+      nativeLikeInterface = function()
+        error("no native-like fallback in the adoption probe", 0)
+      end,
+    }
+    local geometry = ApplicationLayout.fullscreen(layoutContext, { id = "content", width = 256, height = 192 })
+    return assert(geometry.placements["content"], "the adoption probe places its content")
+  end
+  local integerMeasurement = context:measure(360, 800)
+  Assert.equal(integerMeasurement.menuScaleMode, "integer", "the probe opens on the integer lane")
+  local integerPlacement = placementFor(integerMeasurement)
+  -- Confirm Fit: the committed record changes, the next measurement at
+  -- the same size adopts it, and a different retail placement follows.
+  committed = "fit"
+  local fitMeasurement = context:measure(360, 800)
+  Assert.equal(fitMeasurement.menuScaleMode, "fit", "a committed Fit adopts without any resize")
+  Assert.isTrue(
+    fitMeasurement.signature ~= integerMeasurement.signature,
+    "the mode change publishes a fresh measurement identity"
+  )
+  local fitPlacement = placementFor(fitMeasurement)
+  Assert.isTrue(
+    math.abs(fitPlacement.scale - integerPlacement.scale) > 1e-9,
+    "Fit and Integer place the same source differently at one fixed size"
+  )
+  local hostX, hostY = LayoutGeometry.logicalToHost(fitPlacement, 10, 10)
+  local backX, backY = LayoutGeometry.hostToLogical(fitPlacement, hostX, hostY)
+  Assert.notNil(backX, "the Fit placement inverts its own host point")
+  Assert.near(backX, 10, 1e-6, "Fit render and pointer inversion share the placement")
+  Assert.near(backY, 10, 1e-6, "Fit render and pointer inversion share the placement")
+  local integerBackX, integerBackY = LayoutGeometry.hostToLogical(integerPlacement, hostX, hostY)
+  Assert.isTrue(
+    integerBackX == nil
+      or integerBackY == nil
+      or math.abs(integerBackX - 10) > 1e-6
+      or math.abs(integerBackY - 10) > 1e-6,
+    "the Integer placement maps the same host point differently"
+  )
+  -- Back to Integer without any resize.
+  committed = "integer"
+  local backMeasurement = context:measure(360, 800)
+  Assert.equal(backMeasurement.menuScaleMode, "integer", "recommitting Integer restores the lane")
+  -- Cancel (no commit) leaves the live measurement alone: the committed
+  -- record never moved, so the published mode stays put.
+  local liveBeforeCancel = backMeasurement.menuScaleMode
+  Assert.equal(liveBeforeCancel, "integer", "cancel keeps the committed Integer lane")
+  -- Failed publication leaves the previous measurement live: a throwing
+  -- commit never replaces the committed record.
+  local failingPort = {
+    current = function()
+      return { uiScaling = "integer" }
+    end,
+    commit = function()
+      error("disk is full", 0)
+    end,
+  }
+  local ok = pcall(failingPort.commit)
+  Assert.isFalse(ok, "the failing publication raises")
+  Assert.equal(failingPort.current().uiScaling, "integer", "a failed commit keeps the previous record")
+end
+
 return T

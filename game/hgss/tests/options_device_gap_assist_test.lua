@@ -1,7 +1,7 @@
 -- Best-effort empty-gap assistance stays leaf-local and conservative:
--- an exact authored hit always wins, a unique nearby target answers only
--- a real touch press inside a small unused gap, and ties, distant points,
--- mouse presses, and points outside the visible list stay misses. The
+-- an exact authored hit always wins, a unique nearby target answers a
+-- real touch or mouse press inside a small unused gap, and ties, distant
+-- points, and points outside the visible list stay misses. The
 -- naming home row leaves a genuine unused gap between two controls, and
 -- the options choice rows leave genuine unused gaps between their pills.
 -- Headless: production leaf mappers over production layout geometry with
@@ -82,7 +82,7 @@ function T.tests.naming_touch_in_a_unique_gap_activates_the_nearer_control()
   )
 end
 
-function T.tests.naming_exact_hits_win_and_ties_distant_points_and_mouse_stay_misses()
+function T.tests.naming_exact_hits_win_and_ties_and_distant_points_stay_misses()
   local plan = namingPlan()
   local exact = assert(
     plan.mapInput({ type = "pointer_down", pointerId = TOUCH, x = 173, y = 71 }, {}, plan),
@@ -101,9 +101,12 @@ function T.tests.naming_exact_hits_win_and_ties_distant_points_and_mouse_stay_mi
     plan.mapInput({ type = "pointer_down", pointerId = TOUCH, x = 150, y = 70 }, {}, plan),
     "a gap point beyond the small tolerance stays a miss"
   )
-  Assert.isNil(
-    plan.mapInput({ type = "pointer_down", pointerId = MOUSE, x = 193, y = 70 }, {}, plan),
-    "a mouse press on the same gap never receives touch assistance"
+  local mouseMapped = plan.mapInput({ type = "pointer_down", pointerId = MOUSE, x = 193, y = 70 }, {}, plan)
+  Assert.notNil(mouseMapped, "a mouse press on the same gap receives gap assistance")
+  Assert.deepEqual(
+    { type = mouseMapped.type, id = mouseMapped.id },
+    { type = "name_control", id = "back" },
+    "the unique nearer control answers the gap click exactly once"
   )
 end
 
@@ -118,7 +121,7 @@ function T.tests.options_touch_in_a_unique_pill_gap_arms_the_nearer_stop()
   )
 end
 
-function T.tests.options_exact_hits_win_and_ties_distant_points_mouse_and_scrolled_rows_stay_misses()
+function T.tests.options_exact_hits_win_and_ties_distant_points_and_scrolled_rows_stay_misses()
   local plan = optionsPlan()
   local exact = plan.mapInput({ type = "pointer_down", pointerId = TOUCH, x = 130, y = 36 }, {}, plan)
   local exactHit = assert(exact ~= nil and exact.hit, "the exact pill answers a touch")
@@ -132,7 +135,12 @@ function T.tests.options_exact_hits_win_and_ties_distant_points_mouse_and_scroll
   local far = plan.mapInput({ type = "pointer_down", pointerId = TOUCH, x = 180, y = 84 }, {}, plan)
   Assert.isTrue(far == nil or far.hit == nil, "a gap point beyond the small tolerance stays a miss")
   local mouse = plan.mapInput({ type = "pointer_down", pointerId = MOUSE, x = 154, y = 36 }, {}, plan)
-  Assert.isTrue(mouse == nil or mouse.hit == nil, "a mouse press on the same gap never receives touch assistance")
+  local mouseHit = assert(mouse ~= nil and mouse.hit, "a mouse press 2 host units past a pill edge is not a miss")
+  Assert.deepEqual(
+    { target = mouseHit.target, control = mouseHit.control, index = mouseHit.index },
+    { target = "textSpeed", control = "value", index = 1 },
+    "the unique nearer stop answers the gap click through the shared content geometry"
+  )
   local scrolled = plan.mapInput({ type = "pointer_down", pointerId = TOUCH, x = 100, y = 180 }, {}, plan)
   Assert.isTrue(scrolled == nil or scrolled.hit == nil, "a press on footer chrome outside its buttons never arms a row")
 end

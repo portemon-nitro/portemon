@@ -635,6 +635,42 @@ function T.pick_through_the_raised_violet_wrapper_resolves_a_tile()
   Assert.equal(target.fieldZ, localZ)
 end
 
+function T.projected_tile_extent_uses_axis_lengths_not_components()
+  -- An almost-horizontal projected axis with nonzero vertical drift still
+  -- spans a meaningful host distance: Euclidean lengths (~16 and ~10)
+  -- win over the smallest nonzero component (~0.1).
+  local original = FieldPicker.reproject
+  FieldPicker.reproject = function(marker, _)
+    -- Tile centers for local (0,0), (1,0), (0,1) under the 32-tile cell.
+    if marker.x == -15.5 and marker.z == -15.5 then
+      return 100, 100
+    end
+    if marker.x == -14.5 and marker.z == -15.5 then
+      return 116, 100.1
+    end
+    if marker.x == -15.5 and marker.z == -14.5 then
+      return 100, 110
+    end
+    -- Nearby ring probes and actor probes have no verified target here.
+    return nil, nil
+  end
+  local ok, result = pcall(function()
+    local facts = perspectiveFrame()
+    local terrain = terrainOf({ flatPlate(1, 0, -100, 100, -100, 100) })
+    local world = identityWorld(terrain)
+    local raw = { kind = "tile", fieldX = 0, fieldZ = 0, marker = { y = 0 } }
+    local candidates = FieldPicker.nearby(facts, 100, 100, world, raw)
+    Assert.notNil(candidates, "a valid press yields candidates")
+    Assert.isTrue(#candidates > 0, "a tilted but sizable tile keeps forgiveness candidates")
+    local extent = candidates[1].tileExtent
+    Assert.notNil(extent, "candidates carry the projected tile extent")
+    Assert.isTrue(extent > 5, "the extent follows axis lengths (~10), not the 0.1 component")
+    Assert.isTrue(extent <= 12, "the extent stays within the configured cap")
+  end)
+  FieldPicker.reproject = original
+  Assert.isTrue(ok, "tilted-axis extent uses vector lengths: " .. tostring(result))
+end
+
 function T.nearby_probe_enumeration_stays_bounded_and_deduplicated()
   Assert.isTrue(type(FieldPicker.nearby) == "function", "a bounded nearby geometry query extends the exact picker")
   local facts = perspectiveFrame()

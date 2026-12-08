@@ -346,10 +346,10 @@ function T.tests.focusing_the_last_rows_reveals_them_without_clipping_the_footer
 end
 
 -- The leaf gap rule follows the scrolled list: a gap inside the revealed
--- battleStyle row arms its nearer stop for a real touch, the equidistant
--- midpoint stays a miss, the same gap answers nothing to a mouse, and a
--- gap scrolled out of the list viewport never arms.
-function T.tests.touch_gap_assist_follows_the_scrolled_list_offset()
+-- battleStyle row arms its nearer stop for a real touch or mouse press, the
+-- equidistant midpoint stays a miss, and a gap scrolled out of the list
+-- viewport never arms.
+function T.tests.gap_assist_follows_the_scrolled_list_offset()
   local _, Interface = modules()
   local state = openPresentedMenu()
   state:updateFixed({ { type = "scroll", delta = 48 } })
@@ -370,7 +370,12 @@ function T.tests.touch_gap_assist_follows_the_scrolled_list_offset()
   local tie = plan.mapInput({ type = "pointer_down", pointerId = "touch:0", x = 180, y = 36 }, {}, plan)
   Assert.isTrue(tie == nil or tie.hit == nil, "the equidistant midpoint stays a miss")
   local mouse = plan.mapInput({ type = "pointer_down", pointerId = "mouse:1", x = 170, y = 36 }, {}, plan)
-  Assert.isTrue(mouse == nil or mouse.hit == nil, "a mouse press on the same gap stays a miss")
+  local mouseHit = assert(mouse ~= nil and mouse.hit, "a mouse press on the same gap is not a miss")
+  Assert.deepEqual(
+    { target = mouseHit.target, control = mouseHit.control, index = mouseHit.index },
+    { target = "battleStyle", control = "value", index = 1 },
+    "the unique nearer stop answers the gap click through the scrolled offset"
+  )
   local scrolledAway = plan.mapInput({ type = "pointer_down", pointerId = "touch:0", x = 154, y = -12 }, {}, plan)
   Assert.isTrue(scrolledAway == nil or scrolledAway.hit == nil, "a gap scrolled out of the list viewport never arms")
 end

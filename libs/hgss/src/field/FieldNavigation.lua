@@ -315,21 +315,28 @@ local function sameInteractionIdentity(first, second)
     or second == nil
     or first.kind ~= second.kind
     or first.mapId ~= second.mapId
-    or first.targetFieldX ~= second.targetFieldX
-    or first.targetFieldZ ~= second.targetFieldZ
-    or first.targetSurfaceId ~= second.targetSurfaceId
-    or first.targetSourceSurfaceId ~= second.targetSourceSurfaceId
     or first.scriptBankId ~= second.scriptBankId
     or first.scriptId ~= second.scriptId
   then
     return false
   end
   if first.object ~= nil or second.object ~= nil then
+    -- Actor identity is the stable object/event/sprite triple, never the
+    -- captured tile coordinates: a walking NPC keeps its identity while
+    -- its tile changes between classification and planning.
     return first.object ~= nil
       and second.object ~= nil
       and first.object.actorId == second.object.actorId
       and first.object.objectEventId == second.object.objectEventId
       and first.object.spriteId == second.object.spriteId
+  end
+  if
+    first.targetFieldX ~= second.targetFieldX
+    or first.targetFieldZ ~= second.targetFieldZ
+    or first.targetSurfaceId ~= second.targetSurfaceId
+    or first.targetSourceSurfaceId ~= second.targetSourceSurfaceId
+  then
+    return false
   end
   if first.background ~= nil or second.background ~= nil then
     local firstBackground, secondBackground = first.background, second.background
@@ -398,14 +405,31 @@ local function strengthForIntent(intent, partnerId)
     if intent.background.hiddenItem ~= nil then
       return "moderate"
     end
-    return "strong"
+    -- Only recognized visible background affordances earn assistance:
+    -- an uncollected hidden item is the intended invisible exception,
+    -- while unrecognized invisible script backgrounds receive none.
+    local backgroundType = intent.background.type
+    if backgroundType == 1 or backgroundType == 2 then
+      return "strong"
+    end
+    return nil
   end
   -- Standard metatile scripts are field-move obstacles, except the Center
   -- PC, which the resolver reports under its long-standing script name.
+  -- Only those known visible affordances earn assistance.
   if intent.scriptId == "common.pokecenter_pc" then
     return "strong"
   end
-  return "moderate"
+  if
+    intent.scriptId == "common.field_headbutt"
+    or intent.scriptId == "common.field_rock_climb"
+    or intent.scriptId == "common.field_surf"
+    or intent.scriptId == "common.field_waterfall"
+    or intent.scriptId == "common.field_whirlpool"
+  then
+    return "moderate"
+  end
+  return nil
 end
 
 -- Classifies one actor candidate: the resolver must confirm an ordinary
@@ -591,6 +615,11 @@ local function warpIdentityMatches(warp, identity, mapId)
     return false
   end
   if warp.fieldX ~= identity.fieldX or warp.fieldZ ~= identity.fieldZ then
+    return false
+  end
+  -- Entry kind is part of the selected identity: an input entry never
+  -- admits a step-only warp at the same coordinates, and vice versa.
+  if warp.entry ~= nil and identity.entry ~= nil and warp.entry ~= identity.entry then
     return false
   end
   if warp.mapId ~= nil and identity.mapId ~= nil and warp.mapId ~= identity.mapId then
@@ -1487,12 +1516,31 @@ function FieldNavigation:nextIntent(query)
     -- A touch-selected interaction never walks onto its tile either: the
     -- concluding walk only exists when no approach confirms the Action.
     and not assistedInteractionTileStep(self, goal, step)
+  -- A selected step-warp that lost eligibility never degrades into an
+  -- ordinary walk onto its tile, even when the tile is no longer
+  -- classified as a terminal: failed revalidation forbids the final step
+  -- regardless of terminal status.
+  local selectedAssistance = activeAssistance(self)
+  local assistedStepWarpFinal = selectedAssistance ~= nil
+    and selectedAssistance.kind == "warp"
+    and selectedAssistance.identity ~= nil
+    and selectedAssistance.identity.entry == "step"
+    and goal.kind == "tile"
+    and self.cursor == #steps
+    and step.fieldX == goal.fieldX
+    and step.fieldZ == goal.fieldZ
+    and resolved ~= nil
+    and resolved.kind == "step"
+    and resolved.fieldX == step.fieldX
+    and resolved.fieldZ == step.fieldZ
+  local assistedStepWarpRejected = assistedStepWarpFinal and not assistedFinalTileAdmitted(self, query, step)
   if
     resolved == nil
     or (resolved.kind == "step" and (resolved.fieldX ~= step.fieldX or resolved.fieldZ ~= step.fieldZ))
     or (resolved.kind == "step" and step.surfaceId ~= nil and resolved.surfaceId ~= step.surfaceId)
     or (resolved.kind == "trigger" and not intendedTrigger)
     or assistedInteractionTileStep(self, goal, step)
+    or assistedStepWarpRejected
     or (
       resolved.kind == "step"
       and query.isTerminal(resolved.fieldX, resolved.fieldZ)

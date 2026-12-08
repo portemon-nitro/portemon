@@ -14,12 +14,20 @@ local ScreenTopology = require("libs.ui.src.ScreenTopology")
 ---@field pointerDrag { y: number, remainder: number }?
 ---@field pointerCancels boolean?
 
+---@class FieldMenuHost.PresentationContext
+---@field bounds ScreenTopology.Rectangle?
+---@field preferredScale integer?
+---@field pixelRatio number?
+---@field menuScaleMode string?
+---@field mode string?
+---@field placement LayoutGeometry.Placement?
+
 ---@class FieldMenuHost
 ---@field private _input FieldInput
 ---@field private _topology ScreenTopology
 ---@field private _topologyFollowsViewport boolean
 ---@field private _measureText fun(text: string): number
----@field private _presentation (fun(): { bounds: ScreenTopology.Rectangle, preferredScale: integer })?
+---@field private _presentation (fun(): FieldMenuHost.PresentationContext)?
 ---@field private _active FieldMenuHost.Active?
 ---@field private _resolved table<string, unknown>? the geometry cached for the active menu
 local FieldMenuHost = {}
@@ -31,7 +39,7 @@ FieldMenuHost.__index = FieldMenuHost
 ---@field input FieldInput
 ---@field screenTopology ScreenTopology?
 ---@field measureText fun(text: string): number
----@field presentation (fun(): { bounds: ScreenTopology.Rectangle, preferredScale: integer })? central 4:3 field UI region
+---@field presentation (fun(): FieldMenuHost.PresentationContext)? central 4:3 field UI region
 
 local function contains(rect, x, y)
   return x >= rect.x and y >= rect.y and x < rect.x + rect.width and y < rect.y + rect.height
@@ -127,6 +135,12 @@ end
 function FieldMenuHost:_resolve(definition, selectedIndex)
   local context = self._presentation and self._presentation() or {}
   local bounds = context.bounds
+  local mode = context.menuScaleMode or context.mode or "integer"
+  local ratio = context.pixelRatio or 1
+  local interfaceScale = nil
+  if type(context.placement) == "table" and type(context.placement.scale) == "number" then
+    interfaceScale = context.placement.scale
+  end
   local cached = self._resolved
   if
     cached ~= nil
@@ -134,6 +148,9 @@ function FieldMenuHost:_resolve(definition, selectedIndex)
     and cached.selectedIndex == selectedIndex
     and cached.topology == self._topology
     and cached.preferredScale == context.preferredScale
+    and cached.mode == mode
+    and cached.pixelRatio == ratio
+    and cached.interfaceScale == interfaceScale
     and cached.boundsX == (bounds and bounds.x)
     and cached.boundsY == (bounds and bounds.y)
     and cached.boundsWidth == (bounds and bounds.width)
@@ -155,6 +172,9 @@ function FieldMenuHost:_resolve(definition, selectedIndex)
     },
     bounds = bounds,
     preferredScale = context.preferredScale,
+    menuScaleMode = mode,
+    pixelRatio = ratio,
+    interfaceScale = interfaceScale,
     measureText = self._measureText,
   })
   self._resolved = {
@@ -162,6 +182,9 @@ function FieldMenuHost:_resolve(definition, selectedIndex)
     selectedIndex = selectedIndex,
     topology = self._topology,
     preferredScale = context.preferredScale,
+    mode = mode,
+    pixelRatio = ratio,
+    interfaceScale = interfaceScale,
     boundsX = bounds and bounds.x,
     boundsY = bounds and bounds.y,
     boundsWidth = bounds and bounds.width,

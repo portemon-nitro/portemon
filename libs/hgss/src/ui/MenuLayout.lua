@@ -98,9 +98,10 @@ local function itemText(item)
 end
 
 -- Places the 256x192 reference space at the top-right of the host region: the
--- exact fit on an auxiliary surface, or the field scale (never above the
--- integer fit) in the caller's 4:3 bounds.
-local function placement(surface, bounds, preferredScale)
+-- exact fit on an auxiliary surface, or the resolved interface scale in the
+-- caller's 4:3 bounds. Fit uses the fractional interface scale so list
+-- menus agree with dialogue; Integer keeps whole-host steps capped by it.
+local function placement(surface, bounds, preferredScale, mode, interfaceScale)
   local region = surface.safeRect
   local fit = math.min(region.width / NativeDisplay.WIDTH, region.height / NativeDisplay.HEIGHT)
   local scale = fit
@@ -110,7 +111,18 @@ local function placement(surface, bounds, preferredScale)
     local preferred = preferredScale or 1
     assert(preferred % 1 == 0 and preferred > 0, "menu preferred scale must be a positive integer")
     fit = math.min(region.width / NativeDisplay.WIDTH, region.height / NativeDisplay.HEIGHT)
-    scale = fit >= 1 and math.min(preferred, math.floor(fit)) or fit
+    local effectiveMode = mode or "integer"
+    if effectiveMode == "fit" and type(interfaceScale) == "number" and interfaceScale > 0 then
+      scale = math.min(fit, interfaceScale)
+      if not (scale > 0) then
+        scale = fit
+      end
+    else
+      scale = fit >= 1 and math.min(preferred, math.floor(fit)) or fit
+      if type(interfaceScale) == "number" and interfaceScale > 0 then
+        scale = math.min(scale, math.max(1, interfaceScale))
+      end
+    end
   end
   assert(scale > 0, "menu region is too small")
   local width, height = NativeDisplay.WIDTH * scale, NativeDisplay.HEIGHT * scale
@@ -203,7 +215,7 @@ local function resolveMultichoice(spec, surface, selectedIndex, items, itemTexts
   end
   return {
     surface = surface,
-    placement = placement(surface, spec.bounds, spec.preferredScale),
+    placement = placement(surface, spec.bounds, spec.preferredScale, spec.menuScaleMode, spec.interfaceScale),
     listSurface = { surface = window, content = window, rows = rows },
     rows = rows,
     itemCount = itemCount,
@@ -284,6 +296,9 @@ end
 ---@field menu { items: table[], kind?: "multichoice", tileX?: integer, tileY?: integer, anchorRight?: boolean, selectedIndex?: integer, cancellable?: boolean }
 ---@field bounds? ScreenTopology.Rectangle central 4:3 host region for world surfaces; defaults to the surface safe rect
 ---@field preferredScale? integer field pixel scale for world surfaces
+---@field menuScaleMode? string effective menu policy behind the placement
+---@field pixelRatio? number measured framebuffer pixels per host unit
+---@field interfaceScale? number resolved interface host scale draw and hit share
 ---@field measureText fun(text: string): number
 
 -- Resolves immutable menu geometry in the 256x192 reference space. itemRects
@@ -308,7 +323,8 @@ function MenuLayout.resolve(spec)
   if multichoice then
     return resolveMultichoice(spec, surface, selectedIndex, items, itemTexts)
   end
-  local resolvedPlacement = placement(surface, spec.bounds, spec.preferredScale)
+  local resolvedPlacement =
+    placement(surface, spec.bounds, spec.preferredScale, spec.menuScaleMode, spec.interfaceScale)
 
   local cancellable = spec.menu.cancellable == true and surface.touch == true
   local insets = ApplicationLayout.applicationFrameInsets()

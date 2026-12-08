@@ -1237,6 +1237,170 @@ function T.assisted_interaction_request_acts_only_on_its_confirmed_identity()
   Assert.isTrue(navigation:takeFailure(), "the unconfirmed selection reports failure")
 end
 
+function T.assisted_actor_request_tracks_a_moving_npc_by_stable_identity()
+  local map = fakeMap()
+  local player = playerAt(4, 0, "east")
+  local actorPos = { fieldX = 6, fieldZ = 0 }
+  local function actorIntent(fieldX, fieldZ)
+    return {
+      kind = "object",
+      mapId = map.mapId,
+      targetFieldX = fieldX,
+      targetFieldZ = fieldZ,
+      targetSurfaceId = 0,
+      scriptBankId = nil,
+      scriptId = "talk",
+      object = { actorId = "npc:1", objectEventId = 7, spriteId = 3 },
+    }
+  end
+  local reference = actorIntent(6, 0)
+  local query = queryFor(map, player, {
+    actorTile = function(actorId)
+      Assert.equal(actorId, "npc:1")
+      return { fieldX = actorPos.fieldX, fieldZ = actorPos.fieldZ }
+    end,
+    resolveIntent = function(fieldX, fieldZ, _, _, facing)
+      if
+        fieldX == actorPos.fieldX - 1
+        and fieldZ == actorPos.fieldZ
+        and facing == "east"
+        or fieldX == actorPos.fieldX + 1
+          and fieldZ == actorPos.fieldZ
+          and facing == "west"
+      then
+        return actorIntent(actorPos.fieldX, actorPos.fieldZ)
+      end
+      return nil
+    end,
+    standSample = function(fieldX, fieldZ)
+      if map.collision:containsLocal(fieldX, fieldZ) and not map.collision:isBlockedLocal(fieldX, fieldZ) then
+        return { surfaceId = 0, worldY = 0 }
+      end
+      return nil
+    end,
+  })
+  local navigation = FieldNavigation.new()
+  local target = {
+    kind = "actor",
+    actorId = "npc:1",
+    fieldX = 6,
+    fieldZ = 0,
+    assistance = { kind = "interaction", identity = reference, feedback = "strong" },
+  }
+  Assert.isTrue(navigation:request(target), "the assisted actor request is admitted")
+  -- The NPC steps before planning and again mid-route: identity follows
+  -- the live tile, never the captured coordinates.
+  actorPos = { fieldX = 7, fieldZ = 0 }
+  local acted = false
+  local steps = 0
+  while steps < 20 do
+    local intent = navigation:nextIntent(query)
+    if intent == nil then
+      break
+    end
+    if intent.direction ~= nil then
+      driveEdge(navigation, query, intent)
+      steps = steps + 1
+      if steps == 1 then
+        actorPos = { fieldX = 8, fieldZ = 0 }
+      end
+    elseif intent.action == true then
+      acted = true
+      Assert.equal(query.player.facing ~= nil, true, "the final action has a facing player")
+      Assert.isNil(navigation:nextIntent(query), "the Action retires the assisted actor request")
+      break
+    elseif intent.turn ~= nil then
+      player.facing = intent.turn
+    else
+      error("unexpected assisted actor intent shape")
+    end
+  end
+  Assert.isTrue(acted, "a near tap on a moving NPC still produces exactly one ordinary Action")
+  Assert.isFalse(navigation:isActive(), "the assisted actor request retires after its Action")
+  -- A replacement actor on the original tile is a different identity and
+  -- must never be interacted with.
+  local impostor = actorIntent(6, 0)
+  impostor.object = { actorId = "npc:2", objectEventId = 8, spriteId = 3 }
+  local goal = nil
+  local probeNavigation = FieldNavigation.new()
+  Assert.isTrue(
+    probeNavigation:request({
+      kind = "actor",
+      actorId = "npc:1",
+      fieldX = 8,
+      fieldZ = 0,
+      assistance = { kind = "interaction", identity = reference, feedback = "strong" },
+    })
+  )
+  actorPos = { fieldX = 8, fieldZ = 0 }
+  query.resolveIntent = function()
+    return impostor
+  end
+  -- Rebuild the goal against the live tile, then confirm the impostor
+  -- intent does not match the selected NPC identity.
+  local liveGoal = probeNavigation:_buildGoal(query)
+  Assert.notNil(liveGoal, "the assisted actor goal builds against the live tile")
+  Assert.isFalse(liveGoal.match(impostor), "a replacement actor on the original tile is rejected")
+end
+
+function T.assisted_step_warp_losing_eligibility_mid_route_never_walks_onto_its_tile()
+  local map = fakeMap()
+  local player = playerAt(4, 0, "east")
+  local warpLive = true
+  local query = queryFor(map, player, {
+    stepWarp = function(fieldX, fieldZ, _)
+      if warpLive and fieldX == 6 and fieldZ == 0 then
+        return { fieldX = 6, fieldZ = 0, mapId = map.mapId, entry = "step" }
+      end
+      return nil
+    end,
+    isTerminal = function(fieldX, fieldZ)
+      -- The tile stops reporting as a terminal once the warp lifts,
+      -- like a removed warp event mid-request.
+      return warpLive and fieldX == 6 and fieldZ == 0
+    end,
+  })
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({
+    kind = "tile",
+    fieldX = 6,
+    fieldZ = 0,
+    surfaceId = 0,
+    assistance = {
+      kind = "warp",
+      identity = { mapId = map.mapId, fieldX = 6, fieldZ = 0, entry = "step" },
+      feedback = "entrance",
+    },
+  }))
+  local first = navigation:nextIntent(query)
+  Assert.notNil(first, "the selected step-warp plans while eligible")
+  if first.direction ~= nil then
+    driveEdge(navigation, query, first)
+  end
+  -- The warp lifts mid-route: no fallback walk onto the tile, no warp
+  -- without a transition, just the bounded failure.
+  warpLive = false
+  local sawWalkOntoTile = false
+  for _ = 1, 20 do
+    if not navigation:isActive() then
+      break
+    end
+    local intent = navigation:nextIntent(query)
+    if intent == nil then
+      break
+    end
+    if intent.direction ~= nil then
+      if query.player.fieldX + 1 == 6 and intent.direction == "east" then
+        sawWalkOntoTile = true
+      end
+      driveEdge(navigation, query, intent)
+    end
+  end
+  Assert.isFalse(sawWalkOntoTile, "an ineligible step-warp never degrades into a plain walk onto its tile")
+  Assert.isFalse(navigation:isActive(), "the ineligible warp ends the assisted request")
+  Assert.isTrue(navigation:takeFailure(), "the ineligible warp reports failure instead of retargeting")
+end
+
 function T.assisted_entry_goal_rejects_a_changed_live_warp()
   local map = fakeMap()
   local player = playerAt(5, 0, "east")

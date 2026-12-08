@@ -548,10 +548,14 @@ local function projectedTileExtent(facts, world, raw)
     if neighborX ~= nil and neighborZ ~= nil then
       local hostX, hostY = FieldPicker.reproject({ x = neighborX, y = markerY, z = neighborZ }, facts)
       if hostX ~= nil and hostY ~= nil then
-        for _, delta in ipairs({ math.abs(hostX - hostCenterX), math.abs(hostY - hostCenterY) }) do
-          if delta > 0 and (best == nil or delta < best) then
-            best = delta
-          end
+        -- The projected tile-axis length is the Euclidean length of the
+        -- projected axis displacement, never the smallest axis component:
+        -- an almost-horizontal axis with nonzero vertical drift still
+        -- spans a meaningful host distance.
+        local dx, dy = hostX - hostCenterX, hostY - hostCenterY
+        local length = math.sqrt(dx * dx + dy * dy)
+        if length > 0 and (best == nil or length < best) then
+          best = length
         end
       end
     end
@@ -614,6 +618,11 @@ function FieldPicker.nearby(facts, hostX, hostY, world, raw)
   end
   if not finiteNumber(hostX) or not finiteNumber(hostY) then
     return nil
+  end
+  -- A press outside the captured world region never snaps inside: offset
+  -- and clamped actor probes stay inside, so the original point gates.
+  if viewportUV(facts, hostX, hostY) == nil then
+    return {}
   end
   local prepared = prepareFacts(facts)
   if prepared == nil then

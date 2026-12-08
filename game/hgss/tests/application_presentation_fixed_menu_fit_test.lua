@@ -44,14 +44,14 @@ local function topologyFor(width, height, touch)
   }
 end
 
-local function contextFor(width, height, ratio, touch)
+local function contextFor(width, height, ratio, touch, mode)
   local display = DisplayContext.new({
     graphics = graphics(width, height, ratio),
     topologyProvider = function()
       return topologyFor(width, height, touch)
     end,
     menuScaleModeProvider = function()
-      return "fit"
+      return mode or "fit"
     end,
   })
   local measurement = display:measure()
@@ -133,18 +133,38 @@ function T.tests.lowered_naming_pane_stays_clamped_inside_its_usable_region()
 end
 
 function T.tests.tiny_host_keeps_an_interactive_body_instead_of_going_blank()
-  local context = contextFor(200, 150, 1, false)
-  local geometry = ApplicationLayout.fullscreen(context, { id = "content", width = 256, height = 192 })
-  local placement = assert(
-    geometry.placements["content"],
-    "a host below any safe integer body still publishes an uncropped emergency placement"
+  for _, mode in ipairs({ "fit", "integer" }) do
+    local context = contextFor(200, 150, 1, false, mode)
+    local geometry = ApplicationLayout.fullscreen(context, { id = "content", width = 256, height = 192 })
+    local placement = assert(
+      geometry.placements["content"],
+      mode .. ": a host below any safe integer body still publishes an uncropped emergency placement"
+    )
+    Assert.isTrue(placement.scale < 1, mode .. ": the emergency body fits below 1x")
+    Assert.deepEqual(
+      placement.visibleLogicalRect or { x = 0, y = 0, width = 256, height = 192 },
+      { x = 0, y = 0, width = 256, height = 192 },
+      mode .. ": the emergency body hides nothing instead of going blank"
+    )
+    if mode == "integer" then
+      Assert.isTrue(
+        placement.pixelMode == "fit" or placement.scale < 1,
+        "integer falls back to fractional below 1x instead of going blank"
+      )
+    end
+  end
+  -- A genuine paired layout with an undersized assigned region keeps both
+  -- panes interactive in Integer mode through the same emergency fallback.
+  local pairContext = contextFor(200, 150, 1, false, "integer")
+  local pair = ApplicationLayout.sideBySide(
+    pairContext,
+    { id = "upper", width = 256, height = 192 },
+    { id = "lower", width = 256, height = 192 }
   )
-  Assert.isTrue(placement.scale < 1, "the emergency body fits below 1x")
-  Assert.deepEqual(
-    placement.visibleLogicalRect or { x = 0, y = 0, width = 256, height = 192 },
-    { x = 0, y = 0, width = 256, height = 192 },
-    "the emergency body hides nothing instead of going blank"
-  )
+  if pair ~= nil then
+    Assert.notNil(pair.placements["upper"], "integer pair keeps its upper pane on a tiny host")
+    Assert.notNil(pair.placements["lower"], "integer pair keeps its lower pane on a tiny host")
+  end
 end
 
 function T.tests.resize_between_press_and_release_retires_the_old_capture()

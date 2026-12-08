@@ -538,20 +538,20 @@ local function inactivePlan()
 end
 
 -- Unused-gap assistance stays leaf-local and conservative: an exact authored
--- hit always wins; only a real touch press landing in a small unused gap
--- between authored stops may arm the unique nearer stop. The gap distance
+-- hit always wins; only a real touch or mouse press landing in a small unused
+-- gap between authored stops may arm the unique nearer stop. The gap distance
 -- measures to the stop rectangle edge in host units through the published
 -- pane scale; at most 4 host units reach, and a near tie (under 1 host
 -- unit apart) stays a miss so dense pills never steal from each other.
--- Mouse presses never receive assistance. Footer actions share the rule.
+-- Footer actions share the rule.
 local GAP_REACH_HOST = 4
 local GAP_TIE_HOST = 1
 
 ---@param event table<string, unknown>?
----@return boolean true for a real touch press
-local function isTouchPress(event)
+---@return boolean true for a real touch or mouse press
+local function isAssistedPress(event)
   local id = type(event) == "table" and event.pointerId or nil
-  return type(id) == "string" and id:sub(1, 6) == "touch:"
+  return type(id) == "string" and (id:sub(1, 6) == "touch:" or id:sub(1, 6) == "mouse:")
 end
 
 ---@param plan table<string, unknown> the resolved plan carrying the published pane
@@ -671,8 +671,8 @@ end
 -- screen owns. Pointer scroll drives the list; a true outside down ends
 -- the whole draft; footer presses arm footer actions; row presses arm
 -- value edits; wheel input during a slider capture is forwarded and the
--- state drops it while captured. A touch press in a genuinely empty gap
--- may arm the unique nearer stop through the leaf assist rule above.
+-- state drops it while captured. A touch or mouse press in a genuinely empty
+-- gap may arm the unique nearer stop through the leaf assist rule above.
 ---@param event table<string, unknown> session-inverted logical input
 ---@param view table<string, unknown> the screen semantic snapshot
 ---@param plan table<string, unknown> the resolved plan
@@ -697,7 +697,7 @@ local function mapOptionsInput(event, view, plan)
   if event.type == "pointer_down" or event.type == "pointer_move" or event.type == "pointer_up" then
     local content = assert(plan.content, "the options plan carries its content")
     local hit = OptionsInterface.hitTest(content, event.x, event.y)
-    if hit == nil and isTouchPress(event) then
+    if hit == nil and isAssistedPress(event) then
       hit = assistHit(content, event.x, event.y, contentPaneScale(plan))
     end
     event.hit = hit

@@ -348,7 +348,12 @@ function ApplicationLayout.fullscreen(context, native, options)
     protectedRect = protectedRect,
   })
   if placement == nil then
-    return emptyGeometry()
+    -- Last-resort uncropped fractional body: Integer is a preference, never
+    -- permission to remove the only interactive UI on constrained hosts.
+    return {
+      placements = { [native.id] = fitBody(bounds, native.width, native.height, ratio) },
+      frames = {},
+    }
   end
   return {
     placements = { [native.id] = placement },
@@ -409,7 +414,27 @@ function ApplicationLayout.framed(context, native, options)
     maxOverdraw = { left = 0, right = 0, top = 0, bottom = 0 },
   })
   if outer == nil or not fitsInteger(outer) then
-    return nil
+    -- Last-resort fractional outer preserves the authored frame topology
+    -- instead of reporting inability to display the content.
+    local fallbackOuter = fitBody(usable, outerWidth, outerHeight, ratio)
+    local fallbackBody = assert(
+      LayoutGeometry.subPlacement(
+        fallbackOuter,
+        { x = insets.left, y = insets.top, width = native.width, height = native.height }
+      ),
+      "the framed fallback body must fit its outer frame"
+    )
+    fallbackBody.crop = { left = 0, right = 0, top = 0, bottom = 0 }
+    fallbackBody.visibleLogicalRect = { x = 0, y = 0, width = native.width, height = native.height }
+    return {
+      placements = { [native.id] = fallbackBody },
+      frames = {
+        {
+          placement = fallbackOuter,
+          contentBox = { x = insets.left, y = insets.top, width = native.width, height = native.height },
+        },
+      },
+    }
   end
   local body = assert(
     LayoutGeometry.subPlacement(
@@ -431,7 +456,8 @@ function ApplicationLayout.framed(context, native, options)
 end
 
 -- Undecorated centered pane at integer scale with zero crop. Naming uses
--- this helper for wide/tall only. Returns nil below 1x.
+-- this helper for wide/tall only. Falls back to an uncropped fractional
+-- body below 1x so constrained hosts keep interactive content.
 ---@param context ApplicationLayout.Context
 ---@param native ApplicationLayout.Native
 ---@param options ApplicationLayout.FixedFitOptions?
@@ -457,7 +483,10 @@ function ApplicationLayout.centered(context, native, options)
     maxOverdraw = { left = 0, right = 0, top = 0, bottom = 0 },
   })
   if placement == nil or not fitsInteger(placement) then
-    return nil
+    return {
+      placements = { [native.id] = fitBody(usable, native.width, native.height, ratio) },
+      frames = {},
+    }
   end
   return {
     placements = { [native.id] = placement },
@@ -719,7 +748,25 @@ local function composedPair(context, upperNative, lowerNative, options, horizont
     maxOverdraw = { left = 0, right = 0, top = 0, bottom = 0 },
   })
   if envelope == nil or not fitsInteger(envelope) then
-    return nil
+    -- Last-resort uncropped fractional pair preserves both panes on
+    -- undersized assigned regions instead of reporting no placement.
+    local fallback = fitBody(usable, envelopeWidth, envelopeHeight, ratio)
+    local fallbackUpperRect, fallbackLowerRect =
+      pairRects(envelopeWidth, envelopeHeight, upperNative, lowerNative, horizontal)
+    return {
+      placements = {
+        [upperNative.id] = assert(
+          LayoutGeometry.subPlacement(fallback, fallbackUpperRect),
+          "the fallback upper pane must fit its envelope"
+        ),
+        [lowerNative.id] = assert(
+          LayoutGeometry.subPlacement(fallback, fallbackLowerRect),
+          "the fallback lower pane must fit its envelope"
+        ),
+      },
+      frames = {},
+      envelope = fallback,
+    }
   end
   local upperRect, lowerRect = pairRects(envelopeWidth, envelopeHeight, upperNative, lowerNative, horizontal)
   if clipCoversTarget(envelope, usable) then
@@ -743,7 +790,23 @@ local function composedPair(context, upperNative, lowerNative, options, horizont
     }
   )
   if outer == nil or not fitsInteger(outer) then
-    return nil
+    local fallback = fitBody(usable, envelopeWidth, envelopeHeight, ratio)
+    local fallbackUpperRect, fallbackLowerRect =
+      pairRects(envelopeWidth, envelopeHeight, upperNative, lowerNative, horizontal)
+    return {
+      placements = {
+        [upperNative.id] = assert(
+          LayoutGeometry.subPlacement(fallback, fallbackUpperRect),
+          "the fallback upper pane must fit its envelope"
+        ),
+        [lowerNative.id] = assert(
+          LayoutGeometry.subPlacement(fallback, fallbackLowerRect),
+          "the fallback lower pane must fit its envelope"
+        ),
+      },
+      frames = {},
+      envelope = fallback,
+    }
   end
   local bodyRect = { x = insets.left, y = insets.top, width = envelopeWidth, height = envelopeHeight }
   local body = assert(LayoutGeometry.subPlacement(outer, bodyRect), "the pair envelope must fit its outer frame")

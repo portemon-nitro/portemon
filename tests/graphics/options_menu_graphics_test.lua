@@ -436,6 +436,7 @@ local function headlessSourceView(overrides, navigateToQuit)
         vibration = false,
         gamepadLayout = "auto",
         performanceOverlay = "off",
+        uiScaling = "auto",
       }
     end,
     previewVolume = function(_) end,
@@ -826,6 +827,7 @@ function T.tests.failed_open_returns_the_pooled_renderer_for_a_fresh_open(scope)
           vibration = false,
           gamepadLayout = "auto",
           performanceOverlay = "off",
+          uiScaling = "auto",
         }
       end,
       previewVolume = function(_) end,
@@ -1007,6 +1009,7 @@ function T.tests.corrected_options_screen_reads_clean_on_every_layout(scope)
     "VIBRATION",
     "GAMEPAD",
     "PERF. OVERLAY",
+    "UI SCALING",
     "VOLUME",
   }
   for _, case in ipairs({ "dualDisplay", "nativeLike", "wide", "tall" }) do
@@ -1014,7 +1017,7 @@ function T.tests.corrected_options_screen_reads_clean_on_every_layout(scope)
     local top = headlessSourceView()
     local topPlan = resolvers[case](context, top)
     local content = assert(topPlan.content, case .. " publishes its list")
-    Assert.equal(#content.rows, 12, case .. " lays out all twelve settings")
+    Assert.equal(#content.rows, 13, case .. " lays out all thirteen settings")
     Assert.equal(content.footer.y, 168, case .. " pins its footer")
     text.draws = {}
     window.draws = 0
@@ -1065,7 +1068,7 @@ function T.tests.corrected_options_screen_reads_clean_on_every_layout(scope)
     Assert.isTrue(failed.x >= 116 and failed.x + #failed.line * 8 <= 248, case .. " bounds its failure note")
     local bottom = headlessSourceView()
     bottom.focusId = "volume"
-    bottom.scrollOffset = 192
+    bottom.scrollOffset = 216
     local bottomPlan = resolvers[case](contextFor(case, measurements), bottom)
     text.draws = {}
     window.draws = 0
@@ -1074,7 +1077,7 @@ function T.tests.corrected_options_screen_reads_clean_on_every_layout(scope)
     Assert.notNil(volumeLabel, case .. " paints its volume row when revealed")
     local percent = findPlacedLine(text.draws, "80%")
     Assert.notNil(percent, case .. " paints its volume value when revealed")
-    local deviceLabel = findPlacedLine(text.draws, "TOUCH")
+    local deviceLabel = findPlacedLine(text.draws, "UI SCALING")
     Assert.notNil(deviceLabel, case .. " paints its device rows when revealed")
   end
   renderer:dispose()
@@ -1294,7 +1297,7 @@ function T.tests.options_composition_gate_uses_real_window_and_source_art(scope)
   -- remain anywhere near the stop.
   for _, stop in ipairs({ { index = 1 }, { index = 51 }, { index = 101 } }) do
     local view = headlessSourceView()
-    view.scrollOffset = 192
+    view.scrollOffset = 216
     for _, row in ipairs(view.rows) do
       if row.id == "volume" then
         row.valueIndex = stop.index
@@ -1331,17 +1334,17 @@ function T.tests.options_composition_gate_uses_real_window_and_source_art(scope)
     )
     Assert.deepEqual(
       at(data, placement, stopX, railY + 2),
-      { evenR, evenG, evenB, 255 },
+      { oddR, oddG, oddB, 255 },
       "the plate stays clear below the rail once the tip stops in the bar at volume stop " .. stop.index
     )
     Assert.deepEqual(
       at(data, placement, stopX - 12, railY - 5),
-      { evenR, evenG, evenB, 255 },
+      { oddR, oddG, oddB, 255 },
       "the plate stays clear beside the half-size thumb at volume stop " .. stop.index
     )
     Assert.deepEqual(
       at(data, placement, stopX - 20, railY - 8),
-      { evenR, evenG, evenB, 255 },
+      { oddR, oddG, oddB, 255 },
       "the plate stays clear beside the thumb at volume stop " .. stop.index
     )
     local white, whiteAt = false, ""
