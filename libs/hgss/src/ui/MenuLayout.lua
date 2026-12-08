@@ -97,41 +97,84 @@ local function itemText(item)
   return ""
 end
 
--- Places the 256x192 reference space at the top-right of the host region: the
--- exact fit on an auxiliary surface, or the resolved interface scale in the
--- caller's 4:3 bounds. Fit uses the fractional interface scale so list
--- menus agree with dialogue; Integer keeps whole-host steps capped by it.
-local function placement(surface, bounds, preferredScale, mode, interfaceScale)
+-- Places the 256x192 reference space anchored top-right in the host
+-- region. The world lane derives its host scale from the resolved field
+-- interface placement both draw and hit share: Fit uses the fractional
+-- interface scale, while Integer snaps that candidate down to integer
+-- physical pixels (fractional in host units when the framebuffer ratio
+-- exceeds one) instead of flooring in host units. The auxiliary lane
+-- keeps the exact fit on its own surface. Origins snap on the physical
+-- grid on the integer lane; fractional physical scales publish the
+-- explicit fit marker.
+local function placement(surface, bounds, preferredScale, mode, interfaceScale, pixelRatio)
+  local ratio = pixelRatio
+  if type(ratio) ~= "number" or not (ratio > 0) then
+    ratio = 1
+  end
   local region = surface.safeRect
   local fit = math.min(region.width / NativeDisplay.WIDTH, region.height / NativeDisplay.HEIGHT)
   local scale = fit
   if surface.role ~= "auxiliary" then
     region = bounds or region
     assertRectangle(region, "menu bounds")
-    local preferred = preferredScale or 1
-    assert(preferred % 1 == 0 and preferred > 0, "menu preferred scale must be a positive integer")
     fit = math.min(region.width / NativeDisplay.WIDTH, region.height / NativeDisplay.HEIGHT)
     local effectiveMode = mode or "integer"
-    if effectiveMode == "fit" and type(interfaceScale) == "number" and interfaceScale > 0 then
-      scale = math.min(fit, interfaceScale)
+    if effectiveMode == "fit" then
+      scale = fit
+      if type(interfaceScale) == "number" and interfaceScale > 0 then
+        scale = math.min(scale, interfaceScale)
+      end
       if not (scale > 0) then
         scale = fit
       end
     else
-      scale = fit >= 1 and math.min(preferred, math.floor(fit)) or fit
+      local candidate = fit
       if type(interfaceScale) == "number" and interfaceScale > 0 then
-        scale = math.min(scale, math.max(1, interfaceScale))
+        candidate = math.min(candidate, interfaceScale)
+      elseif preferredScale ~= nil then
+        assert(preferredScale % 1 == 0 and preferredScale > 0, "menu preferred scale must be a positive integer")
+        candidate = math.min(candidate, preferredScale)
+      end
+      local snapped = math.floor(candidate * ratio + 1e-9) / ratio
+      if snapped > 0 and snapped <= fit + 1e-9 and snapped * ratio >= 1 - 1e-9 then
+        scale = snapped
+      else
+        scale = candidate
       end
     end
   end
   assert(scale > 0, "menu region is too small")
   local width, height = NativeDisplay.WIDTH * scale, NativeDisplay.HEIGHT * scale
   local origin = { x = region.x + region.width - width, y = region.y }
+  local pixelScale = scale * ratio
+  local rounded = math.floor(pixelScale + 0.5)
+  if rounded >= 1 and math.abs(pixelScale - rounded) <= 1e-9 * math.max(1, math.abs(pixelScale)) then
+    local snappedOrigin = {
+      x = math.floor(origin.x * ratio + 0.5) / ratio,
+      y = math.floor(origin.y * ratio + 0.5) / ratio,
+    }
+    return {
+      frame = rect(origin.x, origin.y, width, height),
+      origin = snappedOrigin,
+      scale = scale,
+      clipRect = region,
+      pixelScale = rounded,
+      pixelRatio = ratio,
+    }
+  end
+  local frame = rect(origin.x, origin.y, width, height)
   return {
-    frame = rect(origin.x, origin.y, width, height),
-    origin = origin,
+    frame = frame,
+    origin = { x = origin.x, y = origin.y },
     scale = scale,
+    logicalWidth = NativeDisplay.WIDTH,
+    logicalHeight = NativeDisplay.HEIGHT,
     clipRect = region,
+    pixelMode = "fit",
+    pixelRatio = ratio,
+    pixelScale = pixelScale,
+    visibleLogicalRect = { x = 0, y = 0, width = NativeDisplay.WIDTH, height = NativeDisplay.HEIGHT },
+    crop = { left = 0, right = 0, top = 0, bottom = 0 },
   }
 end
 
@@ -215,7 +258,14 @@ local function resolveMultichoice(spec, surface, selectedIndex, items, itemTexts
   end
   return {
     surface = surface,
-    placement = placement(surface, spec.bounds, spec.preferredScale, spec.menuScaleMode, spec.interfaceScale),
+    placement = placement(
+      surface,
+      spec.bounds,
+      spec.preferredScale,
+      spec.menuScaleMode,
+      spec.interfaceScale,
+      spec.pixelRatio
+    ),
     listSurface = { surface = window, content = window, rows = rows },
     rows = rows,
     itemCount = itemCount,
@@ -324,7 +374,7 @@ function MenuLayout.resolve(spec)
     return resolveMultichoice(spec, surface, selectedIndex, items, itemTexts)
   end
   local resolvedPlacement =
-    placement(surface, spec.bounds, spec.preferredScale, spec.menuScaleMode, spec.interfaceScale)
+    placement(surface, spec.bounds, spec.preferredScale, spec.menuScaleMode, spec.interfaceScale, spec.pixelRatio)
 
   local cancellable = spec.menu.cancellable == true and surface.touch == true
   local insets = ApplicationLayout.applicationFrameInsets()

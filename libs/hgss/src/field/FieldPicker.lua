@@ -32,6 +32,7 @@ local FieldPicker = {}
 ---@field fieldX integer live global tile x
 ---@field fieldZ integer live global tile z
 ---@field worldY number? committed height when the actor state carries one
+---@field surfaceId integer? composite surface identity when the actor state carries one
 
 ---@class FieldPickerWorld
 ---@field terrain TerrainSurface resident terrain surface
@@ -48,7 +49,7 @@ local FieldPicker = {}
 ---@field fieldX integer global tile x
 ---@field fieldZ integer global tile z
 ---@field actorId string? presented actor identity for actor targets
----@field surfaceId integer? composite surface identity for tile targets
+---@field surfaceId integer? composite surface identity for tile and actor targets
 ---@field cellKey string? source cell identity for tile targets
 ---@field sourceSurfaceId integer? source plate identity for tile targets
 ---@field worldY number? surface sample height when the plate carries one
@@ -366,6 +367,7 @@ local function actorTarget(world, facts, hostX, hostY, origin, direction, terrai
     fieldX = best.info.fieldX,
     fieldZ = best.info.fieldZ,
     worldY = finiteNumber(best.info.worldY) and best.info.worldY or nil,
+    surfaceId = type(best.info.surfaceId) == "number" and best.info.surfaceId or nil,
     marker = marker,
   }
 end

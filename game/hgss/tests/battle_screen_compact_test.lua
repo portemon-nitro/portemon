@@ -714,8 +714,8 @@ function T.resolution_narration_answers_dialogue_taps()
 end
 
 -- Other single-surface sizes keep every control reachable: 320x240 takes
--- the same compact pane, a below-1x host keeps integer mapping at the
--- logical origin instead of cropping, and a surface that fits a native pair
+-- the same compact pane, a below-1x host keeps an uncropped fractional
+-- body instead of cropping, and a surface that fits a native pair
 -- keeps its complete paired composition with nothing cropped away.
 function T.small_hosts_keep_every_control_reachable()
   local medium = resolve(singleMeasurement(320, 240, "single-pane-test:320x240"), snapshot("command"))
@@ -727,9 +727,13 @@ function T.small_hosts_keep_every_control_reachable()
   local tinyContent = singlePaneContent(tinyHost)
   assertRect(tinyContent.commands.content, COMMAND_CONTENT, "a below-1x host keeps the identical logical command box")
   local placement = assert(tinyHost.panes[1], "the tiny pane resolves").placement
-  Assert.equal(placement.scale, 1, "the tiny host keeps integer mapping so cells stay operable")
-  Assert.isTrue(placement.logicalWidth == 256, "the tiny host still covers the whole logical pane")
-  Assert.isTrue(placement.logicalHeight == 192, "the tiny host still covers the whole logical height")
+  Assert.equal(placement.pixelMode, "fit", "the tiny host publishes an explicit fractional fit")
+  Assert.isTrue(placement.scale < 1, "the tiny host fits below 1x")
+  Assert.deepEqual(
+    placement.visibleLogicalRect,
+    { x = 0, y = 0, width = 256, height = 192 },
+    "the tiny host hides no source pixel"
+  )
   local roomy = resolve(singleMeasurement(512, 384, "single-pane-test:512x384"), snapshot("command"))
   local roomyView = snapshot("command")
   if roomy.content.compact == true then
@@ -1980,7 +1984,12 @@ function T.pairs_without_room_take_the_compact_pane()
   local content = singlePaneContent(rig.screen:status().presentation)
   assertRect(content.commands.content, COMMAND_CONTENT, "the fallback pane keeps the exact command content box")
   assertRect(content.prompt.content, PROMPT_CONTENT, "the fallback pane keeps the exact prompt content box")
-  tap(rig, 216, 174)
+  local fallbackPlan = rig.screen:status().presentation
+  local placement = assert(fallbackPlan.panes[1], "the fallback pane resolves").placement
+  Assert.equal(placement.pixelMode, "fit", "the fallback publishes an explicit fractional fit")
+  local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
+  local hostX, hostY = LayoutGeometry.logicalToHost(placement, 216, 174)
+  tap(rig, hostX, hostY)
   rig.pump(1)
   Assert.equal(rig.screen:view().selection, "run", "the fallback pane focuses through its own cells")
   rig.screen:dispose()

@@ -968,7 +968,7 @@ end
 
 -- The doubled compact pane keeps every control reachable: the command
 -- cells still claim Fight, both foe target rows map to their own
--- candidate, and a below-1x host keeps integer mapping.
+-- candidate, and a below-1x host keeps an uncropped fractional body.
 function T.doubled_compact_pane_keeps_every_control_reachable()
   local view = doubledSnapshot()
   local plan = resolve(singleMeasurement(256, 192, "compact-hud-test:doubles-controls"), view)
@@ -991,7 +991,13 @@ function T.doubled_compact_pane_keeps_every_control_reachable()
   Assert.equal(pressed.control.id, "fight", "the Fight cell keeps its identity")
   local tiny = resolve(singleMeasurement(200, 150, "compact-hud-test:doubles-tiny"), view)
   local placement = assert(tiny.panes[1], "the tiny pane resolves").placement
-  Assert.equal(placement.scale, 1, "a below-1x host keeps integer mapping")
+  Assert.equal(placement.pixelMode, "fit", "a below-1x host publishes an explicit fractional fit")
+  Assert.isTrue(placement.scale < 1, "a below-1x host fits below 1x")
+  Assert.deepEqual(
+    placement.visibleLogicalRect,
+    { x = 0, y = 0, width = 256, height = 192 },
+    "a below-1x host hides no source pixel"
+  )
   local aimed = doubledSnapshot({
     mode = "target",
     targetCandidates = {

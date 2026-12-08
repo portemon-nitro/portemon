@@ -670,4 +670,118 @@ function T.touch_release_consults_bounded_assist_once_while_mouse_and_stale_gest
   end
 end
 
+function T.exact_ordinary_event_tap_keeps_its_interaction_beside_an_assistable_npc()
+  local requests = {}
+  local session = {
+    requestNavigation = function(_, target)
+      requests[#requests + 1] = target
+      return true
+    end,
+    inspectNavigationTarget = function(_, target)
+      -- An exact ordinary background event is resolver-confirmed but
+      -- carries no assist strength; it must protect the raw tap without
+      -- ever becoming a snap target itself.
+      if target.kind == "tile" and target.fieldX == 14 and target.fieldZ == 15 then
+        return {
+          kind = "interaction",
+          identity = {
+            kind = "background",
+            mapId = 61,
+            targetFieldX = 14,
+            targetFieldZ = 15,
+            background = { eventIndex = 3, type = 0, direction = 4 },
+          },
+        }
+      end
+      if target.kind == "actor" and target.actorId == "npc:near" then
+        return { kind = "interaction", strength = "strong", identity = { actorId = "npc:near" } }
+      end
+      return { kind = "none" }
+    end,
+    navigationMarker = function()
+      return nil
+    end,
+    cancelPendingMenu = function() end,
+  }
+  local actors = {
+    getById = function(_, actorId)
+      if actorId == "npc:near" then
+        return { fieldX = 15, fieldZ = 15, worldY = 0 }
+      end
+      return nil
+    end,
+  }
+  local state, _, _, map = gestureState({ session = session, actors = actors })
+  local facts = fixtureFacts()
+  local hostX, hostY = tileHost(facts, 14, 15)
+  facts.actors = {
+    {
+      actorId = "npc:near",
+      x0 = hostX + 6,
+      y0 = hostY - 20,
+      x1 = hostX + 26,
+      y1 = hostY + 20,
+      ndcZ = 0,
+      viewDepth = -1000,
+    },
+  }
+  presentFrame(state, map, facts)
+  state:touchpressed(61, hostX, hostY)
+  state:touchreleased(61, hostX, hostY)
+  Assert.equal(#requests, 1, "one exact touch submits exactly one target")
+  Assert.equal(requests[1].kind, "tile", "the exact ordinary event keeps its raw tile")
+  Assert.equal(requests[1].fieldX, 14)
+  Assert.equal(requests[1].fieldZ, 15)
+  Assert.isNil(requests[1].assistance, "the protected exact tap carries no snap identity")
+end
+
+function T.touch_never_snaps_to_an_actor_on_another_story()
+  local requests = {}
+  local session = {
+    requestNavigation = function(_, target)
+      requests[#requests + 1] = target
+      return true
+    end,
+    inspectNavigationTarget = function(_, target)
+      if target.kind == "actor" and target.actorId == "npc:far" then
+        return { kind = "interaction", strength = "strong", identity = { actorId = "npc:far" } }
+      end
+      return { kind = "none" }
+    end,
+    navigationMarker = function()
+      return nil
+    end,
+    cancelPendingMenu = function() end,
+  }
+  local actors = {
+    getById = function(_, actorId)
+      if actorId == "npc:far" then
+        return { fieldX = 15, fieldZ = 15, worldY = 4, surfaceId = 1 }
+      end
+      return nil
+    end,
+  }
+  local state, _, _, map = gestureState({ session = session, actors = actors })
+  local facts = fixtureFacts()
+  local hostX, hostY = tileHost(facts, 14, 15)
+  facts.actors = {
+    {
+      actorId = "npc:far",
+      x0 = hostX + 6,
+      y0 = hostY - 20,
+      x1 = hostX + 26,
+      y1 = hostY + 20,
+      ndcZ = 0,
+      viewDepth = -1000,
+    },
+  }
+  presentFrame(state, map, facts)
+  state:touchpressed(62, hostX, hostY)
+  state:touchreleased(62, hostX, hostY)
+  Assert.equal(#requests, 1, "one touch submits exactly one target")
+  Assert.equal(requests[1].kind, "tile", "an actor on another story never wins the snap")
+  Assert.equal(requests[1].fieldX, 14)
+  Assert.equal(requests[1].fieldZ, 15)
+end
+
 return { tests = T }

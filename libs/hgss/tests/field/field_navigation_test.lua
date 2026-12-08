@@ -1285,7 +1285,7 @@ function T.assisted_actor_request_tracks_a_moving_npc_by_stable_identity()
     actorId = "npc:1",
     fieldX = 6,
     fieldZ = 0,
-    assistance = { kind = "interaction", identity = reference, feedback = "strong" },
+    assistance = { kind = "interaction", identity = reference, feedback = "interaction" },
   }
   Assert.isTrue(navigation:request(target), "the assisted actor request is admitted")
   -- The NPC steps before planning and again mid-route: identity follows
@@ -1329,7 +1329,7 @@ function T.assisted_actor_request_tracks_a_moving_npc_by_stable_identity()
       actorId = "npc:1",
       fieldX = 8,
       fieldZ = 0,
-      assistance = { kind = "interaction", identity = reference, feedback = "strong" },
+      assistance = { kind = "interaction", identity = reference, feedback = "interaction" },
     })
   )
   actorPos = { fieldX = 8, fieldZ = 0 }
@@ -1341,6 +1341,29 @@ function T.assisted_actor_request_tracks_a_moving_npc_by_stable_identity()
   local liveGoal = probeNavigation:_buildGoal(query)
   Assert.notNil(liveGoal, "the assisted actor goal builds against the live tile")
   Assert.isFalse(liveGoal.match(impostor), "a replacement actor on the original tile is rejected")
+  -- The full route never acts for the impostor: the assisted request
+  -- admits the selected identity only, so no Action fires.
+  local impostorActed = false
+  local impostorSteps = 0
+  while impostorSteps < 20 do
+    local intent = probeNavigation:nextIntent(query)
+    if intent == nil then
+      break
+    end
+    if intent.direction ~= nil then
+      driveEdge(probeNavigation, query, intent)
+      impostorSteps = impostorSteps + 1
+    elseif intent.action == true then
+      impostorActed = true
+      break
+    elseif intent.turn ~= nil then
+      player.facing = intent.turn
+    else
+      error("unexpected impostor intent shape")
+    end
+  end
+  Assert.isFalse(impostorActed, "the impostor route produces no Action")
+  Assert.isFalse(probeNavigation:isActive(), "the impostor request retires without acting")
 end
 
 function T.assisted_step_warp_losing_eligibility_mid_route_never_walks_onto_its_tile()
@@ -1430,6 +1453,173 @@ function T.assisted_entry_goal_rejects_a_changed_live_warp()
   Assert.isNil(navigation:nextIntent(query), "a changed live warp never crosses")
   Assert.isFalse(navigation:isActive(), "the changed warp ends the request")
   Assert.isTrue(navigation:takeFailure(), "the changed warp reports failure instead of retargeting")
+end
+
+function T.exact_ordinary_interaction_is_protected_but_never_attracts()
+  local map = fakeMap()
+  local player = playerAt(9, 9, "south")
+  local ordinary = {
+    kind = "background",
+    mapId = map.mapId,
+    targetFieldX = 10,
+    targetFieldZ = 10,
+    targetSurfaceId = 0,
+    scriptBankId = nil,
+    scriptId = "ordinary-event",
+    background = { eventIndex = 3, type = 0, direction = 4 },
+  }
+  local query = queryFor(map, player, {
+    resolveIntent = function()
+      return ordinary
+    end,
+    standSample = function()
+      return { surfaceId = 0, worldY = 0 }
+    end,
+  })
+  local classification =
+    FieldNavigation.classifyTarget(query, { kind = "tile", fieldX = 10, fieldZ = 10, surfaceId = 0 })
+  Assert.equal(classification.kind, "interaction", "an exact ordinary event keeps its semantic interaction")
+  Assert.isNil(classification.strength, "an ordinary event carries no assist strength for nearby taps")
+end
+
+function T.conflicted_exact_interaction_is_protected_but_never_attracts()
+  local map = fakeMap()
+  local player = playerAt(9, 9, "south")
+  local function signpost(eventIndex)
+    return {
+      kind = "background",
+      mapId = map.mapId,
+      targetFieldX = 10,
+      targetFieldZ = 10,
+      targetSurfaceId = 0,
+      scriptBankId = nil,
+      scriptId = "signpost",
+      background = { eventIndex = eventIndex, type = 1, direction = 4 },
+    }
+  end
+  local query = queryFor(map, player, {
+    resolveIntent = function(fieldX)
+      if fieldX == 9 then
+        return signpost(7)
+      end
+      return signpost(8)
+    end,
+    standSample = function()
+      return { surfaceId = 0, worldY = 0 }
+    end,
+  })
+  local classification =
+    FieldNavigation.classifyTarget(query, { kind = "tile", fieldX = 10, fieldZ = 10, surfaceId = 0 })
+  Assert.equal(classification.kind, "interaction", "an ambiguous exact target keeps its semantic interaction")
+  Assert.isNil(classification.strength, "an ambiguous target never qualifies a nearby snap")
+end
+
+function T.recognized_signpost_keeps_its_strong_assistance()
+  local map = fakeMap()
+  local player = playerAt(9, 9, "south")
+  local sign = {
+    kind = "background",
+    mapId = map.mapId,
+    targetFieldX = 10,
+    targetFieldZ = 10,
+    targetSurfaceId = 0,
+    scriptBankId = nil,
+    scriptId = "signpost",
+    background = { eventIndex = 7, type = 1, direction = 4 },
+  }
+  local query = queryFor(map, player, {
+    resolveIntent = function()
+      return sign
+    end,
+    standSample = function()
+      return { surfaceId = 0, worldY = 0 }
+    end,
+  })
+  local classification =
+    FieldNavigation.classifyTarget(query, { kind = "tile", fieldX = 10, fieldZ = 10, surfaceId = 0 })
+  Assert.equal(classification.kind, "interaction", "a signpost classifies as an interaction")
+  Assert.equal(classification.strength, "strong", "a signpost keeps its strong assistance")
+end
+
+function T.selected_step_warp_never_converts_into_a_live_input_entry()
+  local map = fakeMap()
+  local player = playerAt(4, 0, "east")
+  local query = queryFor(map, player, {
+    isIntendedEntry = function()
+      return true
+    end,
+    stepWarp = function(fieldX, fieldZ, _)
+      if fieldX == 6 and fieldZ == 0 then
+        return { fieldX = 6, fieldZ = 0, mapId = map.mapId, entry = "step" }
+      end
+      return nil
+    end,
+  })
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({
+    kind = "tile",
+    fieldX = 6,
+    fieldZ = 0,
+    surfaceId = 0,
+    assistance = {
+      kind = "warp",
+      identity = { mapId = map.mapId, fieldX = 6, fieldZ = 0, entry = "step" },
+      feedback = "entrance",
+    },
+  }))
+  local goal = navigation:_buildGoal(query)
+  Assert.notNil(goal, "the step warp keeps its goal while an input entry is live")
+  Assert.equal(goal.kind, "tile", "a selected step warp never becomes an input-entry goal")
+end
+
+function T.collected_interaction_tile_fails_without_repeated_walks()
+  local map = fakeMap()
+  local player = playerAt(4, 0, "east")
+  local query = queryFor(map, player, {
+    resolveIntent = function()
+      return nil
+    end,
+    standSample = function(fieldX, fieldZ)
+      if map.collision:containsLocal(fieldX, fieldZ) and not map.collision:isBlockedLocal(fieldX, fieldZ) then
+        return { surfaceId = 0, worldY = 0 }
+      end
+      return nil
+    end,
+  })
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({
+    kind = "tile",
+    fieldX = 6,
+    fieldZ = 0,
+    surfaceId = 0,
+    assistance = {
+      kind = "interaction",
+      identity = {
+        kind = "background",
+        mapId = map.mapId,
+        targetFieldX = 6,
+        targetFieldZ = 0,
+        targetSurfaceId = 0,
+        scriptBankId = nil,
+        scriptId = "hidden-item",
+        background = {
+          eventIndex = 2,
+          type = 2,
+          direction = 4,
+          hiddenItem = { itemId = 1, quantity = 1, flagId = 900 },
+        },
+      },
+      feedback = "ordinary",
+    },
+  }))
+  Assert.isNil(navigation:nextIntent(query), "a collected tile offers no interaction")
+  Assert.isFalse(navigation:isActive(), "the collected tile ends the assisted request")
+  Assert.isTrue(navigation:takeFailure(), "the collected tile reports failure instead of walking there")
+  Assert.equal(
+    navigation:budgetSnapshot().searches,
+    1,
+    "one bounded search fails instead of replanning walks onto the tile"
+  )
 end
 
 function T.replacement_request_drops_the_selected_identity()

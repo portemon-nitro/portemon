@@ -1036,13 +1036,18 @@ function FieldSession:_navigationActorTile(actorId)
   if type(actor.numericState) == "function" then
     local state = actor:numericState()
     if type(state) == "table" and type(state.fieldX) == "number" and type(state.fieldZ) == "number" then
-      return { fieldX = state.fieldX, fieldZ = state.fieldZ, worldY = state.worldY }
+      local surfaceId = state.hasSurfaceId == 1 and state.surfaceId or nil
+      if type(surfaceId) ~= "number" then
+        surfaceId = nil
+      end
+      return { fieldX = state.fieldX, fieldZ = state.fieldZ, worldY = state.worldY, surfaceId = surfaceId }
     end
     return nil
   end
-  local placed = actor --[[@as { fieldX: number?, fieldZ: number?, worldY: number? }]]
+  local placed = actor --[[@as { fieldX: number?, fieldZ: number?, worldY: number?, surfaceId: number? }]]
   if type(placed.fieldX) == "number" and type(placed.fieldZ) == "number" then
-    return { fieldX = placed.fieldX, fieldZ = placed.fieldZ, worldY = placed.worldY }
+    local surfaceId = type(placed.surfaceId) == "number" and placed.surfaceId or nil
+    return { fieldX = placed.fieldX, fieldZ = placed.fieldZ, worldY = placed.worldY, surfaceId = surfaceId }
   end
   return nil
 end

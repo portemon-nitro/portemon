@@ -689,12 +689,21 @@ function T.pair_fallback_is_compact_integer_addressable()
     "the fallback keeps the exact command content box"
   )
   local placement = assert(plan.panes[1], "the fallback pane resolves").placement
-  Assert.equal(placement.scale, 1, "the fallback keeps integer mapping so cells stay operable")
-  Assert.equal(placement.logicalWidth, 256, "the fallback covers the whole logical width")
-  Assert.equal(placement.logicalHeight, 192, "the fallback covers the whole logical height")
+  Assert.equal(placement.pixelMode, "fit", "the fallback publishes an explicit fractional fit")
+  Assert.isTrue(placement.scale < 1, "the fallback fits below 1x")
+  Assert.deepEqual(
+    placement.visibleLogicalRect,
+    { x = 0, y = 0, width = 256, height = 192 },
+    "the fallback hides no source pixel"
+  )
+  Assert.deepEqual(
+    placement.crop or { left = 0, right = 0, top = 0, bottom = 0 },
+    { left = 0, right = 0, top = 0, bottom = 0 },
+    "the fallback crops nothing"
+  )
   local view = snapshot("command")
   local run = plan.mapInput({ type = "pointer_down", pointerId = "touch:0", x = 216, y = 174 }, view, plan)
-  Assert.notNil(run, "the fallback Run cell claims its control")
+  Assert.notNil(run, "the fallback Run cell claims its control through the fractional placement")
   Assert.equal(run.control.id, "run", "the fallback keeps the Run identity")
   Assert.isNil(
     plan.mapInput({ type = "pointer_down", pointerId = "touch:0", outside = true }, view, plan),
@@ -772,11 +781,11 @@ function T.doubles_compact_geometry_survives_fitted_host_topologies()
   end
 end
 
--- A below-1x native-like host keeps integer mapping at the logical
--- origin: the logical boxes stay identical while the placement carries
--- the complete pane at the one-times floor so every cell stays
--- pointer-operable.
-function T.tiny_native_like_keeps_integer_mapping_at_origin()
+-- A below-1x native-like host keeps the compact family operable through
+-- an uncropped fractional body: the logical boxes stay identical while
+-- the placement carries the explicit fit marker so every cell stays
+-- pointer-addressable through one transform.
+function T.tiny_native_like_keeps_fractional_body_operable()
   require(COMPACT_MODULE)
   local plan = resolve(singleMeasurement(200, 150, "compact-plan-test:downfit"), snapshot("command"))
   local content = assert(plan.content, "the tiny plan carries its content")
@@ -787,9 +796,17 @@ function T.tiny_native_like_keeps_integer_mapping_at_origin()
     "the tiny host keeps the identical logical command box"
   )
   local placement = assert(plan.panes[1], "the tiny pane resolves").placement
-  Assert.equal(placement.scale, 1, "the tiny host keeps integer mapping so cells stay operable")
-  Assert.equal(placement.logicalWidth, 256, "the tiny host still covers the whole logical width")
-  Assert.equal(placement.logicalHeight, 192, "the tiny host still covers the whole logical height")
+  Assert.equal(placement.pixelMode, "fit", "the tiny host publishes an explicit fractional fit")
+  Assert.isTrue(placement.scale < 1, "the tiny host fits below 1x")
+  Assert.deepEqual(
+    placement.visibleLogicalRect,
+    { x = 0, y = 0, width = 256, height = 192 },
+    "the tiny host hides no source pixel"
+  )
+  local view = snapshot("command")
+  local run = plan.mapInput({ type = "pointer_down", pointerId = "touch:0", x = 216, y = 174 }, view, plan)
+  Assert.notNil(run, "the tiny Run cell stays reachable through the fractional placement")
+  Assert.equal(run.control.id, "run", "the tiny host keeps the Run identity")
 end
 
 -- A fractional-fit native-like host publishes the uncropped fit instead of

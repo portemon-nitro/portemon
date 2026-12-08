@@ -132,39 +132,36 @@ function T.tests.lowered_naming_pane_stays_clamped_inside_its_usable_region()
   )
 end
 
-function T.tests.tiny_host_keeps_an_interactive_body_instead_of_going_blank()
-  for _, mode in ipairs({ "fit", "integer" }) do
-    local context = contextFor(200, 150, 1, false, mode)
-    local geometry = ApplicationLayout.fullscreen(context, { id = "content", width = 256, height = 192 })
-    local placement = assert(
-      geometry.placements["content"],
-      mode .. ": a host below any safe integer body still publishes an uncropped emergency placement"
-    )
-    Assert.isTrue(placement.scale < 1, mode .. ": the emergency body fits below 1x")
-    Assert.deepEqual(
-      placement.visibleLogicalRect or { x = 0, y = 0, width = 256, height = 192 },
-      { x = 0, y = 0, width = 256, height = 192 },
-      mode .. ": the emergency body hides nothing instead of going blank"
-    )
-    if mode == "integer" then
-      Assert.isTrue(
-        placement.pixelMode == "fit" or placement.scale < 1,
-        "integer falls back to fractional below 1x instead of going blank"
-      )
-    end
-  end
-  -- A genuine paired layout with an undersized assigned region keeps both
-  -- panes interactive in Integer mode through the same emergency fallback.
-  local pairContext = contextFor(200, 150, 1, false, "integer")
+function T.tests.tiny_host_preserves_the_failure_signal_for_leaf_selection()
+  local fitContext = contextFor(200, 150, 1, false, "fit")
+  local fitPlacement = assert(
+    ApplicationLayout.fullscreen(fitContext, { id = "content", width = 256, height = 192 }).placements["content"],
+    "fit: the fractional lane still publishes its uncropped body"
+  )
+  Assert.isTrue(fitPlacement.scale < 1, "fit: the body fits below 1x")
+  local integerContext = contextFor(200, 150, 1, false, "integer")
+  Assert.isNil(
+    ApplicationLayout.fullscreen(integerContext, { id = "content", width = 256, height = 192 }).placements["content"],
+    "integer: a host below any safe integer body preserves the failure signal"
+  )
+  -- A chosen final body stays operable through the explicit emergency
+  -- helper instead of an implicit shared fallback.
+  local emergency = ApplicationLayout.emergencyBody(integerContext, { id = "content", width = 256, height = 192 })
+  local placement = assert(emergency.placements["content"], "the explicit emergency body places")
+  Assert.isTrue(placement.scale < 1, "the emergency body fits below 1x")
+  Assert.deepEqual(
+    placement.visibleLogicalRect or { x = 0, y = 0, width = 256, height = 192 },
+    { x = 0, y = 0, width = 256, height = 192 },
+    "the emergency body hides nothing instead of going blank"
+  )
+  -- An undersized pair reports its failure so the leaf can select its
+  -- compact alternative; it never squeezes a fractional pair implicitly.
   local pair = ApplicationLayout.sideBySide(
-    pairContext,
+    integerContext,
     { id = "upper", width = 256, height = 192 },
     { id = "lower", width = 256, height = 192 }
   )
-  if pair ~= nil then
-    Assert.notNil(pair.placements["upper"], "integer pair keeps its upper pane on a tiny host")
-    Assert.notNil(pair.placements["lower"], "integer pair keeps its lower pane on a tiny host")
-  end
+  Assert.isNil(pair, "an unfittable integer pair selects the leaf fallback")
 end
 
 function T.tests.resize_between_press_and_release_retires_the_old_capture()

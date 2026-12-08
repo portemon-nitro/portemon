@@ -267,10 +267,9 @@ function T.tests.tiny_host_keeps_naming_inactive_without_a_fit_error()
   local view = state:view()
   Assert.equal(view.phase, "name_edit")
   local plan = assert(view.namingPresentation, "Oak must own a naming presentation plan on a tiny host")
-  Assert.equal(#plan.panes, 1, "a fixed naming screen without a 1x fit keeps an emergency fractional body")
-  Assert.notNil(view.layout.namingScreen, "an emergency naming plan publishes its child layout")
-  local pane = assert(plan.panes[1], "the emergency naming pane places")
-  Assert.isTrue(pane.interactive, "the emergency naming body stays interactive on a tiny host")
+  Assert.equal(#plan.panes, 0, "a fixed naming screen with no admissible 1x fit remains inactive")
+  Assert.isNil(view.layout.namingScreen, "an inactive naming plan publishes no child layout")
+  plan.render({}, view, plan)
   state:dispose()
 end
 

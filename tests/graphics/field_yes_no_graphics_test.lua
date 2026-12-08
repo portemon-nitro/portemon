@@ -406,11 +406,21 @@ function T.constrained_single_display_scale_keeps_the_complete_menu_inside_its_h
   local choice = status(1, 1)
   local bounds = { x = 10, y = 12, width = 24, height = 16 }
   local layout = hostLayout(choice, topology, nil, { bounds = bounds, preferredScale = 1 })
-  Assert.equal(layout.placement.scale, 1, "adapted pixel art stays at native scale")
-  Assert.deepEqual(layout.placement.clipRect, bounds, "the undersized host clips the native choice")
-  Assert.equal(layout.placement.pixelScale, 1)
+  Assert.isTrue(layout.placement.scale < 1, "a constrained prompt fits below 1x")
+  Assert.equal(layout.placement.pixelMode, "fit", "the constrained prompt publishes an explicit fractional fit")
+  Assert.deepEqual(layout.placement.clipRect, bounds, "only the host-safe area is visible")
+  Assert.near(layout.placement.pixelScale, layout.placement.scale, 1e-9, "host scale times ratio is physical")
   Assert.deepEqual(layout.content, { x = 0, y = 0, width = 40, height = 32 })
-  Assert.deepEqual(layout.placement.frame, { x = -46, y = -20, width = 80, height = 48 })
+  local visible = assert(layout.placement.visibleLogicalRect, "the constrained prompt publishes its visible rect")
+  local frame = layout.placement.frame
+  Assert.equal(visible.x, 0, "the constrained prompt hides no source pixel")
+  Assert.equal(visible.y, 0, "the constrained prompt hides no source pixel")
+  Assert.near(visible.width * layout.placement.scale, frame.width, 1e-9, "the whole fitted width stays visible")
+  Assert.near(visible.height * layout.placement.scale, frame.height, 1e-9, "the whole fitted height stays visible")
+  Assert.isTrue(frame.x >= bounds.x, "the fitted frame stays inside the host bounds")
+  Assert.isTrue(frame.y >= bounds.y, "the fitted frame stays inside the host bounds")
+  Assert.isTrue(frame.x + frame.width <= bounds.x + bounds.width + 1e-9, "the fitted frame never leaves its host")
+  Assert.isTrue(frame.y + frame.height <= bounds.y + bounds.height + 1e-9, "the fitted frame never leaves its host")
   renderer:draw(choice, layout)
   Assert.deepEqual(windows[1].box, { x = 0, y = 0, width = 40, height = 32 })
   Assert.deepEqual(texts[2].transformed, {
@@ -466,12 +476,31 @@ function T.adapted_user_frame_fits_inside_constrained_and_portrait_safe_areas()
     local frame = windows[1]
     Assert.equal(frame.kind, "user")
     Assert.equal(#frame.tiles, #FieldDialogueTheme.frameTilePlacements({ x = 0, y = 0, width = 40, height = 32 }))
-    for _, tile in ipairs(frame.tiles) do
-      Assert.equal(tile.width % FieldDialogueTheme.frameTileSize, 0, "frame tile width remains native")
-      Assert.equal(tile.height % FieldDialogueTheme.frameTileSize, 0, "frame tile height remains native")
+    local scale = layout.placement.scale
+    if scale == 1 then
+      for _, tile in ipairs(frame.tiles) do
+        Assert.equal(tile.width % FieldDialogueTheme.frameTileSize, 0, "frame tile width remains native")
+        Assert.equal(tile.height % FieldDialogueTheme.frameTileSize, 0, "frame tile height remains native")
+      end
+    else
+      Assert.isTrue(scale < 1, "a constrained prompt fits below 1x")
+      Assert.equal(layout.placement.pixelMode, "fit", "the constrained prompt publishes an explicit fit")
+      for _, tile in ipairs(frame.tiles) do
+        Assert.isTrue(tile.width > 0, "every fitted frame tile stays visible")
+        Assert.isTrue(tile.height > 0, "every fitted frame tile stays visible")
+        Assert.isTrue(tile.x >= bounds.x - 1e-9, "every fitted frame tile stays inside the host bounds")
+        Assert.isTrue(tile.y >= bounds.y - 1e-9, "every fitted frame tile stays inside the host bounds")
+        Assert.isTrue(tile.x + tile.width <= bounds.x + bounds.width + 1e-9, "no fitted frame tile leaves the host")
+        Assert.isTrue(tile.y + tile.height <= bounds.y + bounds.height + 1e-9, "no fitted frame tile leaves the host")
+      end
     end
     Assert.deepEqual(layout.placement.clipRect, bounds, "only the host-safe area is visible")
-    Assert.equal(layout.placement.pixelScale, 1, "adapted pixel art keeps native magnification")
+    Assert.near(
+      layout.placement.pixelScale,
+      layout.placement.scale,
+      1e-9,
+      "host scale times the unit ratio is physical"
+    )
     Assert.deepEqual(texts[2].transformed, {
       frame.transformed[1] + 8 * layout.placement.scale,
       frame.transformed[2],

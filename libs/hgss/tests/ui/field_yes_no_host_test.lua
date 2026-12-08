@@ -414,7 +414,7 @@ function T.draw_and_pointer_input_share_one_resolved_geometry()
   Assert.equal(state.calls, 2, "pointer translation shares the draw geometry without re-resolving")
 end
 
-function T.tiny_host_keeps_native_scale_and_never_hits_clipped_choice_rows()
+function T.tiny_host_fits_both_choice_rows_without_clipping()
   local bounds = { x = 0, y = 0, width = 40, height = 30 }
   local topology = ScreenTopology.oneDisplay({
     id = "tiny",
@@ -426,27 +426,154 @@ function T.tiny_host_keeps_native_scale_and_never_hits_clipped_choice_rows()
     presentation = fixedContext({ topology = topology, bounds = bounds, dialogueBox = nil }),
   })
   local layout = assert(host:presentation()).layout
-  Assert.equal(layout.placement.scale, 1, "a constrained prompt keeps source pixels at 1x")
+  Assert.isTrue(layout.placement.scale < 1, "a constrained prompt fits below 1x")
+  Assert.equal(layout.placement.pixelMode, "fit", "the constrained prompt publishes an explicit fractional fit")
   Assert.deepEqual(layout.placement.clipRect, bounds, "painting is clipped to visible host bounds")
-  local clippedPoint
+  local visible = assert(layout.placement.visibleLogicalRect, "the constrained prompt publishes its visible rect")
+  Assert.equal(visible.x, 0, "the constrained prompt hides no source pixel")
+  Assert.equal(visible.y, 0, "the constrained prompt hides no source pixel")
+  Assert.near(
+    visible.width * layout.placement.scale,
+    layout.placement.frame.width,
+    1e-9,
+    "the whole fitted width stays visible"
+  )
+  Assert.near(
+    visible.height * layout.placement.scale,
+    layout.placement.frame.height,
+    1e-9,
+    "the whole fitted height stays visible"
+  )
   for row = 0, 1 do
     local x, y = rowCenter(host, row)
-    if x < bounds.x or x >= bounds.x + bounds.width or y < bounds.y or y >= bounds.y + bounds.height then
-      clippedPoint = { x = x, y = y }
-      break
-    end
+    Assert.isTrue(
+      x >= bounds.x and x < bounds.x + bounds.width and y >= bounds.y and y < bounds.y + bounds.height,
+      "row " .. row .. " stays inside the host bounds"
+    )
+    Assert.deepEqual(
+      host:inputEvents({ { type = "pointer_down", pointerId = "touch", x = x, y = y } }),
+      { { type = "focus", row = row } },
+      "row " .. row .. " receives pointer focus"
+    )
+    Assert.deepEqual(
+      host:inputEvents({ { type = "pointer_up", pointerId = "touch", x = x, y = y } }),
+      { { type = "focus", row = row }, { type = "confirm" } },
+      "row " .. row .. " confirms"
+    )
   end
-  Assert.notNil(clippedPoint, "the tiny host has at least one clipped choice row")
-  Assert.deepEqual(
-    host:inputEvents({ { type = "pointer_down", pointerId = "outside", x = clippedPoint.x, y = clippedPoint.y } }),
-    {},
-    "a clipped choice row cannot receive pointer focus"
+end
+
+function T.adapted_integer_placement_keeps_the_physical_grid_at_fractional_host_scale()
+  local PixelScale = require("libs.ui.src.PixelScale")
+  local bounds = { x = 0, y = 0, width = 440, height = 300 }
+  local host = openHost({
+    presentation = fixedContext({
+      bounds = bounds,
+      dialogueBox = nil,
+      preferredScale = 2,
+      pixelRatio = 3,
+      menuScaleMode = "integer",
+      placement = { scale = 4 / 3 },
+    }),
+  })
+  local layout = assert(host:presentation()).layout
+  Assert.near(layout.placement.scale, 4 / 3, 1e-9, "integer keeps the interface host scale")
+  Assert.equal(layout.placement.pixelScale, 4, "host scale times the ratio is physical")
+  Assert.equal(layout.placement.pixelRatio, 3, "integer records the measured ratio")
+  PixelScale.assertPlacement(layout.placement)
+  for row = 0, 1 do
+    local x, y = rowCenter(host, row)
+    local pointerId = "touch:" .. row
+    Assert.deepEqual(
+      host:inputEvents({ { type = "pointer_down", pointerId = pointerId, x = x, y = y } }),
+      { { type = "focus", row = row } },
+      "row " .. row .. " focuses through the integer placement"
+    )
+    Assert.deepEqual(
+      host:inputEvents({ { type = "pointer_up", pointerId = pointerId, x = x, y = y } }),
+      { { type = "focus", row = row }, { type = "confirm" } },
+      "row " .. row .. " confirms through the integer placement"
+    )
+  end
+end
+
+function T.adapted_fit_placement_marks_its_fractional_body()
+  local bounds = { x = 0, y = 0, width = 360, height = 800 }
+  local host = openHost({
+    presentation = fixedContext({
+      bounds = bounds,
+      dialogueBox = nil,
+      preferredScale = 2,
+      pixelRatio = 2,
+      menuScaleMode = "fit",
+      placement = { scale = 360 / 256 },
+    }),
+  })
+  local layout = assert(host:presentation()).layout
+  Assert.isTrue(layout.placement.scale < 2, "fit keeps the interface host scale")
+  Assert.equal(layout.placement.pixelMode, "fit", "fit publishes the explicit fractional marker")
+  Assert.near(layout.placement.pixelScale, layout.placement.scale * 2, 1e-9, "host scale times ratio is physical")
+  local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
+  LayoutGeometry.validatePlacement(layout.placement, "placement")
+  for row = 0, 1 do
+    local x, y = rowCenter(host, row)
+    local pointerId = "touch:" .. row
+    Assert.deepEqual(
+      host:inputEvents({ { type = "pointer_down", pointerId = pointerId, x = x, y = y } }),
+      { { type = "focus", row = row } },
+      "row " .. row .. " focuses through the fit placement"
+    )
+    Assert.deepEqual(
+      host:inputEvents({ { type = "pointer_up", pointerId = pointerId, x = x, y = y } }),
+      { { type = "focus", row = row }, { type = "confirm" } },
+      "row " .. row .. " confirms through the fit placement"
+    )
+  end
+end
+
+function T.adapted_fit_placement_above_dialogue_draws_on_narrow_tall_hosts()
+  -- Pokecenter on mobile: a narrow tall world viewport in fit mode with a
+  -- fractional interface scale and a bottom dialogue anchor. The choice
+  -- must publish the explicit fractional fit (never a fractional integer
+  -- record) so the production LogicalSurface.draw lane never hits the
+  -- positive-integer physical-scale assert.
+  local bounds = { x = 0, y = 0, width = 390, height = 844 }
+  local host = openHost({
+    presentation = fixedContext({
+      bounds = bounds,
+      dialogueBox = { x = 0, y = 700, width = 390, height = 100 },
+      preferredScale = 2,
+      pixelRatio = 3,
+      menuScaleMode = "fit",
+      placement = { scale = 390 / 256 },
+    }),
+  })
+  local layout = assert(host:presentation()).layout
+  Assert.equal(layout.placement.pixelMode, "fit", "narrow tall fit publishes the explicit fractional marker")
+  Assert.near(
+    layout.placement.pixelScale,
+    layout.placement.scale * 3,
+    1e-9,
+    "host scale times ratio is physical"
   )
-  Assert.deepEqual(
-    host:inputEvents({ { type = "pointer_up", pointerId = "outside", x = clippedPoint.x, y = clippedPoint.y } }),
-    {},
-    "a clipped choice row cannot be activated"
-  )
+  local LogicalSurface = require("libs.ui.src.LogicalSurface")
+  local FakeGraphics = require("tests.support.FakeGraphics")
+  local graphics = FakeGraphics.new()
+  LogicalSurface.draw(graphics, assert(layout.placement), function() end)
+  for row = 0, 1 do
+    local x, y = rowCenter(host, row)
+    local pointerId = "touch:" .. row
+    Assert.deepEqual(
+      host:inputEvents({ { type = "pointer_down", pointerId = pointerId, x = x, y = y } }),
+      { { type = "focus", row = row } },
+      "row " .. row .. " focuses through the narrow tall fit placement"
+    )
+    Assert.deepEqual(
+      host:inputEvents({ { type = "pointer_up", pointerId = pointerId, x = x, y = y } }),
+      { { type = "focus", row = row }, { type = "confirm" } },
+      "row " .. row .. " confirms through the narrow tall fit placement"
+    )
+  end
 end
 
 function T.selection_changes_reuse_resolved_geometry()

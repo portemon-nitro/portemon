@@ -348,15 +348,33 @@ function ApplicationLayout.fullscreen(context, native, options)
     protectedRect = protectedRect,
   })
   if placement == nil then
-    -- Last-resort uncropped fractional body: Integer is a preference, never
-    -- permission to remove the only interactive UI on constrained hosts.
-    return {
-      placements = { [native.id] = fitBody(bounds, native.width, native.height, ratio) },
-      frames = {},
-    }
+    -- No integer placement: the failure is a selection signal the leaf
+    -- owns (compact/native-like fallback or inactive plan). The explicit
+    -- emergency helper below stays available for a chosen final body.
+    return emptyGeometry()
   end
   return {
     placements = { [native.id] = placement },
+    frames = {},
+  }
+end
+
+-- Explicit last-resort uncropped fit for a chosen final body: the leaf
+-- calls this only after its composition selection has no usable integer
+-- placement. Never called implicitly by the shared fit queries above.
+---@param context ApplicationLayout.Context
+---@param native ApplicationLayout.Native
+---@return ApplicationLayout.Geometry
+function ApplicationLayout.emergencyBody(context, native)
+  assertNative(native, "emergency")
+  local ratio = contextRatio(context)
+  local target = context.secondary or context.primary
+  assert(target ~= nil, "emergency requires its target surface")
+  if target.usableBounds == nil then
+    return emptyGeometry()
+  end
+  return {
+    placements = { [native.id] = fitBody(target.usableBounds, native.width, native.height, ratio) },
     frames = {},
   }
 end
@@ -414,27 +432,9 @@ function ApplicationLayout.framed(context, native, options)
     maxOverdraw = { left = 0, right = 0, top = 0, bottom = 0 },
   })
   if outer == nil or not fitsInteger(outer) then
-    -- Last-resort fractional outer preserves the authored frame topology
-    -- instead of reporting inability to display the content.
-    local fallbackOuter = fitBody(usable, outerWidth, outerHeight, ratio)
-    local fallbackBody = assert(
-      LayoutGeometry.subPlacement(
-        fallbackOuter,
-        { x = insets.left, y = insets.top, width = native.width, height = native.height }
-      ),
-      "the framed fallback body must fit its outer frame"
-    )
-    fallbackBody.crop = { left = 0, right = 0, top = 0, bottom = 0 }
-    fallbackBody.visibleLogicalRect = { x = 0, y = 0, width = native.width, height = native.height }
-    return {
-      placements = { [native.id] = fallbackBody },
-      frames = {
-        {
-          placement = fallbackOuter,
-          contentBox = { x = insets.left, y = insets.top, width = native.width, height = native.height },
-        },
-      },
-    }
+    -- No complete integer frame: the leaf falls back to its native-like
+    -- case or an inactive plan instead of a squeezed fractional frame.
+    return nil
   end
   local body = assert(
     LayoutGeometry.subPlacement(
@@ -456,8 +456,9 @@ function ApplicationLayout.framed(context, native, options)
 end
 
 -- Undecorated centered pane at integer scale with zero crop. Naming uses
--- this helper for wide/tall only. Falls back to an uncropped fractional
--- body below 1x so constrained hosts keep interactive content.
+-- this helper for wide/tall only. Returns nil when no integer placement
+-- fits so the leaf can select its fallback; the explicit emergency helper
+-- covers a chosen final body.
 ---@param context ApplicationLayout.Context
 ---@param native ApplicationLayout.Native
 ---@param options ApplicationLayout.FixedFitOptions?
@@ -483,10 +484,7 @@ function ApplicationLayout.centered(context, native, options)
     maxOverdraw = { left = 0, right = 0, top = 0, bottom = 0 },
   })
   if placement == nil or not fitsInteger(placement) then
-    return {
-      placements = { [native.id] = fitBody(usable, native.width, native.height, ratio) },
-      frames = {},
-    }
+    return nil
   end
   return {
     placements = { [native.id] = placement },
@@ -748,25 +746,9 @@ local function composedPair(context, upperNative, lowerNative, options, horizont
     maxOverdraw = { left = 0, right = 0, top = 0, bottom = 0 },
   })
   if envelope == nil or not fitsInteger(envelope) then
-    -- Last-resort uncropped fractional pair preserves both panes on
-    -- undersized assigned regions instead of reporting no placement.
-    local fallback = fitBody(usable, envelopeWidth, envelopeHeight, ratio)
-    local fallbackUpperRect, fallbackLowerRect =
-      pairRects(envelopeWidth, envelopeHeight, upperNative, lowerNative, horizontal)
-    return {
-      placements = {
-        [upperNative.id] = assert(
-          LayoutGeometry.subPlacement(fallback, fallbackUpperRect),
-          "the fallback upper pane must fit its envelope"
-        ),
-        [lowerNative.id] = assert(
-          LayoutGeometry.subPlacement(fallback, fallbackLowerRect),
-          "the fallback lower pane must fit its envelope"
-        ),
-      },
-      frames = {},
-      envelope = fallback,
-    }
+    -- No integer envelope: the leaf selects its compact/native-like
+    -- alternative instead of a squeezed fractional pair.
+    return nil
   end
   local upperRect, lowerRect = pairRects(envelopeWidth, envelopeHeight, upperNative, lowerNative, horizontal)
   if clipCoversTarget(envelope, usable) then
@@ -790,23 +772,12 @@ local function composedPair(context, upperNative, lowerNative, options, horizont
     }
   )
   if outer == nil or not fitsInteger(outer) then
-    local fallback = fitBody(usable, envelopeWidth, envelopeHeight, ratio)
-    local fallbackUpperRect, fallbackLowerRect =
-      pairRects(envelopeWidth, envelopeHeight, upperNative, lowerNative, horizontal)
-    return {
-      placements = {
-        [upperNative.id] = assert(
-          LayoutGeometry.subPlacement(fallback, fallbackUpperRect),
-          "the fallback upper pane must fit its envelope"
-        ),
-        [lowerNative.id] = assert(
-          LayoutGeometry.subPlacement(fallback, fallbackLowerRect),
-          "the fallback lower pane must fit its envelope"
-        ),
-      },
-      frames = {},
-      envelope = fallback,
-    }
+    -- No complete integer frame around a non-covering envelope: the
+    -- failure is a selection signal so the leaf falls back to its
+    -- compact/native-like alternative instead of a squeezed fractional
+    -- pair. Covering envelopes already returned frameless above; only a
+    -- decorated pair publishes here.
+    return nil
   end
   local bodyRect = { x = insets.left, y = insets.top, width = envelopeWidth, height = envelopeHeight }
   local body = assert(LayoutGeometry.subPlacement(outer, bodyRect), "the pair envelope must fit its outer frame")

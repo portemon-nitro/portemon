@@ -377,8 +377,9 @@ end
 ---@param controller FieldSignpostController
 ---@param viewport { referenceFrame: FieldDialogueTheme.Rect, worldViewport?: FieldDialogueTheme.Rect }
 ---@param alpha number? session render interpolation factor, clamped into [0, 1]
----@param presentationScale number positive integer scale selected for this surface
-function FieldSignpostRenderer:draw(controller, viewport, alpha, presentationScale)
+---@param presentationScale number positive host scale selected for this surface
+---@param pixelRatio number? measured framebuffer pixels per host unit, defaults to 1
+function FieldSignpostRenderer:draw(controller, viewport, alpha, presentationScale, pixelRatio)
   if not controller or not self._tilesImage then
     return
   end
@@ -396,6 +397,10 @@ function FieldSignpostRenderer:draw(controller, viewport, alpha, presentationSca
       and presentationScale ~= -math.huge,
     "FieldSignpostRenderer:draw requires a positive presentation scale"
   )
+  local ratio = pixelRatio
+  if type(ratio) ~= "number" or not (ratio > 0) then
+    ratio = 1
+  end
   local lg = assert(self._graphics)
   lg.push("all")
   do
@@ -412,11 +417,14 @@ function FieldSignpostRenderer:draw(controller, viewport, alpha, presentationSca
     end
     bounds = assert(bounds, "FieldSignpostRenderer:draw requires viewport bounds")
     local scale = presentationScale
+    -- The resolved host scale stays authoritative; the origin snaps on
+    -- the physical grid so fractional framebuffer ratios keep the
+    -- transform on physical pixels instead of whole host units.
     local layout = {
       scale = scale,
       origin = {
-        x = math.floor(bounds.x + (bounds.width - 256 * scale) / 2 + 0.5),
-        y = math.floor(bounds.y + bounds.height - 192 * scale + 0.5),
+        x = math.floor((bounds.x + (bounds.width - 256 * scale) / 2) * ratio + 0.5) / ratio,
+        y = math.floor((bounds.y + bounds.height - 192 * scale) * ratio + 0.5) / ratio,
       },
     }
     lg.intersectScissor(bounds.x, bounds.y, bounds.width, bounds.height)

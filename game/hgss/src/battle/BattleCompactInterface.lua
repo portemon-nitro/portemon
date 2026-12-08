@@ -2782,38 +2782,10 @@ local function compactPlan(placement, frames, view, signature)
   }
 end
 
----@param pixelRatio number context pixel ratio under placement
----@return table<string, unknown> integer single-pane placement at the logical origin
-local function integerPlacement(pixelRatio)
-  return {
-    frame = { x = 0, y = 0, width = BattleCompactInterface.NATIVE.width, height = BattleCompactInterface.NATIVE.height },
-    origin = { x = 0, y = 0 },
-    scale = 1,
-    logicalWidth = BattleCompactInterface.NATIVE.width,
-    logicalHeight = BattleCompactInterface.NATIVE.height,
-    clipRect = {
-      x = 0,
-      y = 0,
-      width = BattleCompactInterface.NATIVE.width,
-      height = BattleCompactInterface.NATIVE.height,
-    },
-    pixelScale = 1,
-    pixelRatio = pixelRatio,
-    visibleLogicalRect = {
-      x = 0,
-      y = 0,
-      width = BattleCompactInterface.NATIVE.width,
-      height = BattleCompactInterface.NATIVE.height,
-    },
-    crop = { left = 0, right = 0, top = 0, bottom = 0 },
-  }
-end
-
 -- Single-surface compact resolution: one fitted 256x192 pane through the
--- shared cover-or-frame helper. Below the one-times fit floor the pane
--- keeps integer mapping at the logical origin so every control stays
--- addressable through one transform; a valid explicit fractional fit
--- always publishes and is never replaced with the hardcoded integer pane.
+-- shared cover-or-frame helper. When the chosen compact composition has
+-- no usable integer placement, an uncropped fractional body keeps the
+-- compact family operable instead of a clipped hardcoded origin pane.
 ---@param context table<string, unknown> layout context carrying the measurement
 ---@param view table<string, unknown> internal semantic snapshot under resolution
 ---@return table<string, unknown> complete compact plan
@@ -2824,14 +2796,23 @@ function BattleCompactInterface.nativeLike(context, view)
     })
   local measurement = context.measurement --[[@as table<string, unknown>]]
   local placement = geometry.placements[BattleCompactInterface.NATIVE.id]
-  local ratio = measurement.pixelRatio
-  if type(ratio) ~= "number" or ratio <= 0 then
-    ratio = 1
+  if placement ~= nil then
+    return compactPlan(placement, geometry.frames or {}, view, measurement.signature --[[@as string?]])
   end
-  if placement == nil or (placement.pixelMode == nil and placement.pixelScale ~= nil and placement.pixelScale < 1) then
-    return compactPlan(integerPlacement(ratio --[[@as number]]), {}, view, measurement.signature --[[@as string?]])
+  local emergency =
+    ApplicationLayout.emergencyBody(context --[[@as ApplicationLayout.Context]], BattleCompactInterface.NATIVE)
+  local fallback = emergency.placements[BattleCompactInterface.NATIVE.id]
+  if fallback ~= nil then
+    return compactPlan(fallback, {}, view, measurement.signature --[[@as string?]])
   end
-  return compactPlan(placement, geometry.frames or {}, view, measurement.signature --[[@as string?]])
+  return {
+    panes = {},
+    frames = {},
+    content = { kind = "battle", tooSmall = true },
+    inputKey = INPUT_KEY .. "-inactive",
+    render = BattleCompactInterface.render,
+    mapInput = BattleCompactInterface.mapInput,
+  }
 end
 
 -- Pair-too-small compact fallback: when a paired composition cannot fit,

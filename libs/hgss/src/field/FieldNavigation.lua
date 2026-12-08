@@ -382,6 +382,11 @@ end
 -- door and stair warps, and uncollected hidden items are moderate; the
 -- walking partner is weak when it resolves at all. Nil when the intent
 -- carries no eligible identity.
+-- Retail background kinds (global_fieldmap.h): 0 is an ordinary event,
+-- 1 is a signpost, 2 is a hidden item. Collected hidden items never reach
+-- classification; the uncollected branch below already returned.
+local BG_TYPE_SIGNPOST = 1
+
 ---@param intent InteractionIntent? production resolver intent selecting the target
 ---@param partnerId string? walking-partner actor identity, when one follows
 ---@return "strong"|"moderate"|"weak"?
@@ -406,10 +411,10 @@ local function strengthForIntent(intent, partnerId)
       return "moderate"
     end
     -- Only recognized visible background affordances earn assistance:
-    -- an uncollected hidden item is the intended invisible exception,
-    -- while unrecognized invisible script backgrounds receive none.
-    local backgroundType = intent.background.type
-    if backgroundType == 1 or backgroundType == 2 then
+    -- signposts are the visible family, while ordinary events and
+    -- unrecognized invisible script backgrounds receive none as nearby
+    -- candidates (an exact tap on them is still protected separately).
+    if intent.background.type == BG_TYPE_SIGNPOST then
       return "strong"
     end
     return nil
@@ -510,12 +515,18 @@ local function classifyTileTarget(query, target, partnerId)
   local standSample = query.standSample
   if type(resolveIntent) == "function" and type(standSample) == "function" then
     local first = nil
+    local firstMatch = nil
     local conflicted = false
     for _, approach in ipairs(approachCells(target.fieldX, target.fieldZ)) do
       local sample = standSample(approach.fieldX, approach.fieldZ)
       if sample ~= nil then
         local intent = resolveIntent(approach.fieldX, approach.fieldZ, sample.surfaceId, sample.worldY, approach.facing)
         if tileIntentMatches(intent, target) then
+          if firstMatch == nil then
+            firstMatch = intent
+          elseif not sameInteractionIdentity(firstMatch, intent) then
+            conflicted = true
+          end
           local strength = strengthForIntent(intent, partnerId)
           if strength ~= nil then
             if first == nil then
@@ -531,8 +542,12 @@ local function classifyTileTarget(query, target, partnerId)
     if not conflicted and first ~= nil then
       return first
     end
-    if conflicted then
-      return { kind = "none" }
+    if conflicted or firstMatch ~= nil then
+      -- An exact resolver-confirmed interaction (including an ordinary
+      -- normal event or an ambiguous approach pair) protects the raw tap
+      -- from retargeting, but without a recognized strength it never
+      -- qualifies a nearby candidate for attraction.
+      return { kind = "interaction", identity = first ~= nil and first.identity or firstMatch }
     end
   end
   if type(query.isTerminal) == "function" and query.isTerminal(target.fieldX, target.fieldZ) == true then
@@ -705,13 +720,19 @@ function FieldNavigation:_buildGoal(query)
     if assistance ~= nil and assistance.kind ~= "warp" then
       return nil
     end
-    self.goalLive = nil
-    return {
-      kind = "entry",
-      targetX = target.fieldX,
-      targetZ = target.fieldZ,
-      approaches = entryApproaches,
-    }
+    if assistance ~= nil and assistance.identity ~= nil and assistance.identity.entry == "step" then
+      -- A selected step warp never converts into an input entry when a
+      -- live input entry becomes eligible later; it keeps its exact tile
+      -- goal below so the step admission owns it.
+    else
+      self.goalLive = nil
+      return {
+        kind = "entry",
+        targetX = target.fieldX,
+        targetZ = target.fieldZ,
+        approaches = entryApproaches,
+      }
+    end
   end
   if assistance ~= nil and assistance.kind == "warp" and assistance.identity.entry ~= "step" then
     return nil
@@ -772,48 +793,56 @@ function FieldNavigation:_buildGoal(query)
       uncoveredOnly = target.kind == "uncovered",
     }
   end
-  local interactMatch = nil
   if assistance ~= nil then
     if assistance.kind ~= "interaction" then
       return nil
     end
+    -- Assisted fixed interactions reuse the interaction goal directly:
+    -- the planner approaches and fires the selected identity, never a
+    -- concluding walk onto the tile.
     local reference = rebaseInteractionIdentity(assistance.identity, surfaceId)
     local function matchSelectedTileIntent(intent)
       return sameInteractionIdentity(reference, intent)
     end
-    interactMatch = matchSelectedTileIntent
-  else
-    local function matchLiveTileIntent(intent)
-      if type(intent) ~= "table" then
-        return false
-      end
-      if intent.targetFieldX == target.fieldX and intent.targetFieldZ == target.fieldZ then
-        if surfaceId ~= nil and intent.targetSurfaceId ~= surfaceId then
-          return false
-        end
-        return true
-      end
-      -- A tapped counter answers with the object behind it: the resolver
-      -- reports the guard's tile one step beyond the tapped counter tile,
-      -- never the counter tile itself. Accept that single extension so a
-      -- tap on the counter walks up and talks across it. A tap that lands
-      -- on the guard's own tile (the picker falls through to the floor
-      -- when the sprite rect is missed) needs the symmetric entry: the
-      -- counter-front stand two steps away from the guard answers with the
-      -- guard, so the interaction approaches reach one step farther, like
-      -- actor targets behind counters. The extension stays counter-gated:
-      -- a positively non-counter tile never answers for a neighbor object,
-      -- so tapping empty ground beside an NPC cannot route around it.
-      if intent.kind == "object" and tappedIsCounter ~= false then
-        local distance = math.abs(intent.targetFieldX - target.fieldX) + math.abs(intent.targetFieldZ - target.fieldZ)
-        if distance == 1 then
-          return true
-        end
-      end
+    return {
+      kind = "interaction",
+      targetX = target.fieldX,
+      targetZ = target.fieldZ,
+      approaches = actorApproachCells(target.fieldX, target.fieldZ),
+      match = matchSelectedTileIntent,
+    }
+  end
+  local interactMatch = nil
+  local function matchLiveTileIntent(intent)
+    if type(intent) ~= "table" then
       return false
     end
-    interactMatch = matchLiveTileIntent
+    if intent.targetFieldX == target.fieldX and intent.targetFieldZ == target.fieldZ then
+      if surfaceId ~= nil and intent.targetSurfaceId ~= surfaceId then
+        return false
+      end
+      return true
+    end
+    -- A tapped counter answers with the object behind it: the resolver
+    -- reports the guard's tile one step beyond the tapped counter tile,
+    -- never the counter tile itself. Accept that single extension so a
+    -- tap on the counter walks up and talks across it. A tap that lands
+    -- on the guard's own tile (the picker falls through to the floor
+    -- when the sprite rect is missed) needs the symmetric entry: the
+    -- counter-front stand two steps away from the guard answers with the
+    -- guard, so the interaction approaches reach one step farther, like
+    -- actor targets behind counters. The extension stays counter-gated:
+    -- a positively non-counter tile never answers for a neighbor object,
+    -- so tapping empty ground beside an NPC cannot route around it.
+    if intent.kind == "object" and tappedIsCounter ~= false then
+      local distance = math.abs(intent.targetFieldX - target.fieldX) + math.abs(intent.targetFieldZ - target.fieldZ)
+      if distance == 1 then
+        return true
+      end
+    end
+    return false
   end
+  interactMatch = matchLiveTileIntent
   return {
     kind = "tile",
     fieldX = target.fieldX,
@@ -848,12 +877,29 @@ local function assistedEntryAdmitted(self, query, direction, goal)
   if assistance == nil or assistance.kind ~= "warp" then
     return true
   end
+  -- A selected step warp never admits through the input-entry lane.
+  if assistance.identity ~= nil and assistance.identity.entry == "step" then
+    return false
+  end
   local liveWarpTarget = query.liveWarpTarget
   if type(liveWarpTarget) ~= "function" then
     return false
   end
   local warp = liveWarpTarget(direction)
-  return warp ~= nil and warp.fieldX == goal.targetX and warp.fieldZ == goal.targetZ
+  if warp == nil or warp.fieldX ~= goal.targetX or warp.fieldZ ~= goal.targetZ then
+    return false
+  end
+  -- Revalidate the canonical warp identity (kind/map) when the session
+  -- exposes the full probe; coordinates alone must not substitute an
+  -- input entry for a different warp at the same tile.
+  if type(query.inputWarp) == "function" and query.player ~= nil then
+    local full = query.inputWarp(query.player.fieldX, query.player.fieldZ, direction)
+    if full == nil then
+      return false
+    end
+    return warpIdentityMatches(full, assistance.identity, query.mapId)
+  end
+  return true
 end
 
 -- Whether the concluding step onto a step-only warp tile still selects the
@@ -877,25 +923,6 @@ local function assistedFinalTileAdmitted(self, query, step)
   end
   local warp = stepWarp(step.fieldX, step.fieldZ, step.direction)
   return warp ~= nil and warpIdentityMatches(warp, assistance.identity, query.mapId)
-end
-
--- Whether one planned step is the concluding walk onto a touch-selected
--- interaction tile. Assisted interactions only conclude with their
--- confirmed Action, never by walking onto the tile, so this step is
--- rejected and the request fails inside its budgets.
----@param self FieldNavigation
----@param goal FieldRoutePlannerGoal active goal
----@param step FieldRoutePlannerStep emitted step
----@return boolean
-local function assistedInteractionTileStep(self, goal, step)
-  local assistance = activeAssistance(self)
-  if assistance == nil or assistance.kind ~= "interaction" then
-    return false
-  end
-  if goal == nil or goal.kind ~= "tile" then
-    return false
-  end
-  return self.cursor == #self.steps and step.fieldX == goal.fieldX and step.fieldZ == goal.fieldZ
 end
 
 -- Plans (or replans) from live state inside the shared budgets. Returns
@@ -1501,27 +1528,11 @@ function FieldNavigation:nextIntent(query)
     and self.cursor == #steps
     and step.fieldX == goal.targetX
     and step.fieldZ == goal.targetZ
-  local finalSelectedTile = resolved ~= nil
-    and resolved.kind == "step"
-    and goal.kind == "tile"
-    and self.cursor == #steps
-    and step.fieldX == goal.fieldX
-    and step.fieldZ == goal.fieldZ
-    and (goal.surfaceId == nil or step.surfaceId == goal.surfaceId)
-    -- A touch-selected target only concludes on its own terminal: the
-    -- concluding step onto a selected step-warp tile revalidates the live
-    -- step path first, and any other selected target never ends by
-    -- walking onto its tile.
-    and assistedFinalTileAdmitted(self, query, step)
-    -- A touch-selected interaction never walks onto its tile either: the
-    -- concluding walk only exists when no approach confirms the Action.
-    and not assistedInteractionTileStep(self, goal, step)
-  -- A selected step-warp that lost eligibility never degrades into an
-  -- ordinary walk onto its tile, even when the tile is no longer
-  -- classified as a terminal: failed revalidation forbids the final step
-  -- regardless of terminal status.
+  -- A selected step warp only concludes through the live step path: the
+  -- concluding step revalidates once, and a lost warp never degrades
+  -- into an ordinary walk even when the tile is no longer a terminal.
   local selectedAssistance = activeAssistance(self)
-  local assistedStepWarpFinal = selectedAssistance ~= nil
+  local selectedStepFinal = selectedAssistance ~= nil
     and selectedAssistance.kind == "warp"
     and selectedAssistance.identity ~= nil
     and selectedAssistance.identity.entry == "step"
@@ -1533,14 +1544,24 @@ function FieldNavigation:nextIntent(query)
     and resolved.kind == "step"
     and resolved.fieldX == step.fieldX
     and resolved.fieldZ == step.fieldZ
-  local assistedStepWarpRejected = assistedStepWarpFinal and not assistedFinalTileAdmitted(self, query, step)
+  local stepAdmitted = true
+  if selectedStepFinal then
+    stepAdmitted = assistedFinalTileAdmitted(self, query, step)
+  end
+  local finalSelectedTile = resolved ~= nil
+    and resolved.kind == "step"
+    and goal.kind == "tile"
+    and self.cursor == #steps
+    and step.fieldX == goal.fieldX
+    and step.fieldZ == goal.fieldZ
+    and (goal.surfaceId == nil or step.surfaceId == goal.surfaceId)
+    and (not selectedStepFinal or stepAdmitted)
   if
     resolved == nil
     or (resolved.kind == "step" and (resolved.fieldX ~= step.fieldX or resolved.fieldZ ~= step.fieldZ))
     or (resolved.kind == "step" and step.surfaceId ~= nil and resolved.surfaceId ~= step.surfaceId)
     or (resolved.kind == "trigger" and not intendedTrigger)
-    or assistedInteractionTileStep(self, goal, step)
-    or assistedStepWarpRejected
+    or (selectedStepFinal and not stepAdmitted)
     or (
       resolved.kind == "step"
       and query.isTerminal(resolved.fieldX, resolved.fieldZ)

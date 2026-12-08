@@ -6,7 +6,6 @@
 
 local FieldDialogueTheme = require("libs.hgss.src.ui.FieldDialogueTheme")
 local NativeDisplay = require("libs.ui.src.NativeDisplay")
-local PixelScale = require("libs.ui.src.PixelScale")
 
 ---@class FieldYesNoHost.Active
 ---@field yesText string
@@ -71,6 +70,62 @@ FieldYesNoHost.__index = FieldYesNoHost
 local NATIVE_CONTENT = { x = 25 * 8, y = 13 * 8, width = 6 * 8, height = 4 * 8 }
 local REFERENCE = { width = NativeDisplay.WIDTH, height = NativeDisplay.HEIGHT }
 local ROW_HEIGHT = 16
+
+-- Completes one host placement from the measured framebuffer ratio: an
+-- integer physical scale keeps the strict integer record (origin snapped
+-- on the physical grid), while a fractional physical scale publishes the
+-- explicit fit marker both LogicalSurface.draw and row inversion share.
+-- Logical dimensions are the authored surface the frame derives from.
+---@param frame { x: number, y: number, width: number, height: number }
+---@param origin { x: number, y: number }
+---@param scale number host units per logical pixel
+---@param ratio number framebuffer pixels per host unit
+---@param logicalWidth number
+---@param logicalHeight number
+---@param clipRect { x: number, y: number, width: number, height: number }
+---@return table<string, unknown> placement
+local function completePlacement(frame, origin, scale, ratio, logicalWidth, logicalHeight, clipRect)
+  assert(type(scale) == "number" and scale > 0, "choice placement scale must be positive")
+  assert(type(ratio) == "number" and ratio > 0, "choice placement needs its measured pixel ratio")
+  local pixelScale = scale * ratio
+  local rounded = math.floor(pixelScale + 0.5)
+  if rounded >= 1 and math.abs(pixelScale - rounded) <= 1e-9 * math.max(1, math.abs(pixelScale)) then
+    local snapped = {
+      x = math.floor(origin.x * ratio + 0.5) / ratio,
+      y = math.floor(origin.y * ratio + 0.5) / ratio,
+    }
+    return {
+      frame = frame,
+      origin = snapped,
+      scale = scale,
+      pixelScale = rounded,
+      pixelRatio = ratio,
+      clipRect = clipRect,
+    }
+  end
+  return {
+    frame = frame,
+    origin = { x = origin.x, y = origin.y },
+    scale = scale,
+    logicalWidth = logicalWidth,
+    logicalHeight = logicalHeight,
+    clipRect = clipRect,
+    pixelMode = "fit",
+    pixelRatio = ratio,
+    pixelScale = pixelScale,
+    visibleLogicalRect = { x = 0, y = 0, width = logicalWidth, height = logicalHeight },
+    crop = { left = 0, right = 0, top = 0, bottom = 0 },
+  }
+end
+
+---@param value unknown
+---@return number ratio
+local function measuredRatio(value)
+  if type(value) ~= "number" or not (value > 0) then
+    return 1
+  end
+  return value
+end
 local LABEL_X = 8
 local TRAILING_X = 8
 
@@ -278,26 +333,23 @@ function FieldYesNoHost:_resolve(yesText, noText, resolved)
   local topology = assert(resolved.topology, "choice layout requires a screen topology")
   local surface = surfaceFor(topology)
   local safe = assert(surface.safeRect or surface.rect)
+  local ratio = measuredRatio(resolved.pixelRatio)
   if
     surface.role == "auxiliary"
     and surface.rect.width >= REFERENCE.width
     and surface.rect.height >= REFERENCE.height
   then
     local scale = math.max(1, math.floor(math.min(safe.width / REFERENCE.width, safe.height / REFERENCE.height)))
-    local originX = PixelScale.snapLogical(safe.x + (safe.width - REFERENCE.width * scale) / 2)
-    local originY = PixelScale.snapLogical(safe.y + (safe.height - REFERENCE.height * scale) / 2)
+    local origin = {
+      x = safe.x + (safe.width - REFERENCE.width * scale) / 2,
+      y = safe.y + (safe.height - REFERENCE.height * scale) / 2,
+    }
+    local frame = { x = origin.x, y = origin.y, width = REFERENCE.width * scale, height = REFERENCE.height * scale }
     return {
       surface = surface,
       presentation = "source",
       content = NATIVE_CONTENT,
-      placement = {
-        frame = { x = originX, y = originY, width = REFERENCE.width * scale, height = REFERENCE.height * scale },
-        origin = { x = originX, y = originY },
-        scale = scale,
-        pixelScale = scale,
-        pixelRatio = 1,
-        clipRect = safe,
-      },
+      placement = completePlacement(frame, origin, scale, ratio, REFERENCE.width, REFERENCE.height, safe),
     }
   end
 
@@ -319,69 +371,87 @@ function FieldYesNoHost:_resolve(yesText, noText, resolved)
   local contentWidth = self:_adaptedContentWidth(yesText, noText)
   local outer = adaptedFrameBounds(contentWidth)
   local hostFit = math.min(bounds.width / outer.width, bounds.height / outer.height)
-  -- The resolved interface placement carries the measured ratio and
-  -- effective mode both draw and hit share: Fit uses its fractional host
-  -- scale so choice and dialogue agree, while Integer keeps its strict
-  -- whole-host steps capped by the same interface scale.
+  -- The resolved interface placement carries the host scale draw and hit
+  -- share: both modes agree with dialogue on that scale, while Integer
+  -- snaps down to integer physical pixels (which can be fractional in
+  -- host units) and falls back to an explicit fractional fit when no
+  -- integer physical scale fits.
   local interfaceScale = nil
   if type(resolved.placement) == "table" and type(resolved.placement.scale) == "number" then
     interfaceScale = resolved.placement.scale
   end
   local mode = resolved.menuScaleMode or resolved.mode or "integer"
+  local function integerSnapped(candidate)
+    local snapped = math.floor(candidate * ratio + 1e-9) / ratio
+    if snapped > 0 and snapped <= hostFit + 1e-9 and snapped * ratio >= 1 - 1e-9 then
+      return snapped
+    end
+    return nil
+  end
   local scale
-  if interfaceScale ~= nil and interfaceScale > 0 and mode == "fit" then
-    scale = math.min(hostFit, interfaceScale)
+  if mode == "fit" then
+    scale = hostFit
+    if interfaceScale ~= nil and interfaceScale > 0 then
+      scale = math.min(scale, interfaceScale)
+    end
     if not (scale > 0) then
       scale = hostFit
     end
   else
-    scale = math.max(1, math.min(preferredScale, math.floor(hostFit)))
+    local candidate = hostFit
     if interfaceScale ~= nil and interfaceScale > 0 then
-      scale = math.min(scale, math.max(1, interfaceScale))
+      candidate = math.min(candidate, interfaceScale)
+    else
+      candidate = math.min(candidate, preferredScale)
+    end
+    scale = integerSnapped(candidate) or math.min(hostFit, candidate)
+    if not (scale > 0) then
+      scale = hostFit
     end
   end
   local width = outer.width * scale
   local height = outer.height * scale
-  local hostFrame =
-    { x = bounds.x + bounds.width - width, y = bounds.y + bounds.height - height, width = width, height = height }
+  local hostFrame = {
+    x = bounds.x + bounds.width - width,
+    y = bounds.y + bounds.height - height,
+    width = width,
+    height = height,
+  }
   local dialogueBox = resolved.dialogueBox
   if dialogueBox then
     local dialogueRight = dialogueBox.x + dialogueBox.width
     local fitAbove = math.min((dialogueRight - bounds.x) / outer.width, (dialogueBox.y - bounds.y) / (outer.height + 2))
-    if fitAbove >= 1 then
-      if mode == "fit" then
-        scale = math.min(scale, fitAbove)
+    if fitAbove > 0 then
+      local above = fitAbove
+      if mode ~= "fit" then
+        above = integerSnapped(math.min(fitAbove, scale)) or math.min(fitAbove, scale)
       else
-        scale = math.min(scale, math.floor(fitAbove))
+        above = math.min(fitAbove, scale)
       end
-      width = outer.width * scale
-      height = outer.height * scale
-      hostFrame = {
-        x = dialogueRight - width,
-        y = dialogueBox.y - 2 * scale - height,
-        width = width,
-        height = height,
-      }
-      hostFrame.x = math.max(bounds.x, math.min(hostFrame.x, bounds.x + bounds.width - width))
-      hostFrame.y = math.max(bounds.y, math.min(hostFrame.y, bounds.y + bounds.height - height))
+      if above > 0 then
+        scale = above
+        width = outer.width * scale
+        height = outer.height * scale
+        hostFrame = {
+          x = dialogueRight - width,
+          y = dialogueBox.y - 2 * scale - height,
+          width = width,
+          height = height,
+        }
+        hostFrame.x = math.max(bounds.x, math.min(hostFrame.x, bounds.x + bounds.width - width))
+        hostFrame.y = math.max(bounds.y, math.min(hostFrame.y, bounds.y + bounds.height - height))
+      end
     end
   end
   local hostContentOrigin = {
-    x = PixelScale.snapLogical(hostFrame.x - outer.x * scale),
-    y = PixelScale.snapLogical(hostFrame.y - outer.y * scale),
+    x = hostFrame.x - outer.x * scale,
+    y = hostFrame.y - outer.y * scale,
   }
   return {
     surface = surface,
     presentation = "adapted",
     content = { x = 0, y = 0, width = contentWidth, height = NATIVE_CONTENT.height },
-    placement = {
-      frame = hostFrame,
-      origin = hostContentOrigin,
-      scale = scale,
-      pixelScale = scale,
-      pixelRatio = 1,
-      clipRect = bounds,
-    },
+    placement = completePlacement(hostFrame, hostContentOrigin, scale, ratio, outer.width, outer.height, bounds),
   }
 end
 

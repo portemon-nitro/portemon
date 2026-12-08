@@ -974,11 +974,13 @@ function T.constrained_signpost_shrinks_to_fit_the_real_world_viewport()
   local bounds = { x = 5, y = 7, width = 200, height = 40 }
   viewport.worldViewport = { x = bounds.x, y = bounds.y, width = bounds.width, height = bounds.height }
   local expectedScale = PixelScale.fitPreferred(bounds, 256, 192, preferredScale)
+  local pixelRatio = 3
   r:draw(
     FieldSignpostFixture.shown(FieldSignpostFixture.textLines(), { type = 2, offset = 0 }),
     viewport,
     1,
-    expectedScale
+    expectedScale,
+    pixelRatio
   )
   Assert.equal(expectedScale, 1, "the tiny host falls back to the minimum integer scale")
   Assert.equal(#lg.transforms, 2, "exactly one translate and one scale")
@@ -987,6 +989,31 @@ function T.constrained_signpost_shrinks_to_fit_the_real_world_viewport()
   local originX, originY = lg.transforms[1][2], lg.transforms[1][3]
   Assert.near(originX, bounds.x + (bounds.width - 256 * expectedScale) / 2, 1e-6, "horizontally centered")
   Assert.near(originY, bounds.y + bounds.height - 192 * expectedScale, 1e-6, "bottom-aligned")
+  Assert.near(
+    originX * pixelRatio,
+    math.floor(originX * pixelRatio + 0.5),
+    1e-9,
+    "the origin snaps to the physical grid"
+  )
+  Assert.near(
+    originY * pixelRatio,
+    math.floor(originY * pixelRatio + 0.5),
+    1e-9,
+    "the origin snaps to the physical grid"
+  )
+  local clipped = false
+  for _, scissor in ipairs(lg.scissorIntersections or {}) do
+    local requested = scissor.requested or {}
+    if
+      math.abs((requested[1] or 0) - bounds.x) < 1e-9
+      and math.abs((requested[2] or 0) - bounds.y) < 1e-9
+      and math.abs((requested[3] or 0) - bounds.width) < 1e-9
+      and math.abs((requested[4] or 0) - bounds.height) < 1e-9
+    then
+      clipped = true
+    end
+  end
+  Assert.isTrue(clipped, "the signpost clips to the resolved world bounds")
   Assert.isTrue(originX < bounds.x, "the minimum scale may clip a narrower host horizontally")
   Assert.isTrue(originX + 256 * expectedScale > bounds.x + bounds.width, "the minimum scale may clip a narrower host")
   Assert.isTrue(originY < bounds.y, "the minimum scale may clip a shorter host vertically")

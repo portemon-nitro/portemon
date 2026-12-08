@@ -1926,11 +1926,12 @@ function FieldState._committedUiScaling(runtime)
     return nil
   end
   local port = runtime.devicePreferences
-  if type(port) ~= "table" or type(port.current) ~= "function" then
+  if port == nil then
     return nil
   end
-  local ok, committed = pcall(port.current)
-  if not ok or type(committed) ~= "table" then
+  assert(type(port) == "table" and type(port.current) == "function", "field device port requires a current snapshot")
+  local committed = port.current()
+  if type(committed) ~= "table" then
     return nil
   end
   if committed.uiScaling == "integer" or committed.uiScaling == "fit" or committed.uiScaling == "auto" then
@@ -2114,7 +2115,12 @@ function FieldState:_drawFieldAttachedUi(resources, hostStatus, alpha)
     -- A physically integer fit can still be fractional in host units.
     local signpostScale = assert(signpostPlacement.scale, "signpost placement carries its host scale")
     assert(signpostScale > 0, "signpost placement scale must be positive")
-    resources.signpostRenderer:draw(self.runtime.signpost, self.runtime.viewport, alpha, signpostScale)
+    local signpostRatio = 1
+    local measurement = self.runtime.presentationDisplay
+    if type(measurement) == "table" and type(measurement.pixelRatio) == "number" then
+      signpostRatio = measurement.pixelRatio
+    end
+    resources.signpostRenderer:draw(self.runtime.signpost, self.runtime.viewport, alpha, signpostScale, signpostRatio)
   end
 end
 
@@ -4568,13 +4574,18 @@ function FieldState:_pickWorld()
     if type(actor.numericState) == "function" then
       local state = actor:numericState()
       if type(state) == "table" and type(state.fieldX) == "number" and type(state.fieldZ) == "number" then
-        return { fieldX = state.fieldX, fieldZ = state.fieldZ, worldY = state.worldY }
+        local surfaceId = state.hasSurfaceId == 1 and state.surfaceId or nil
+        if type(surfaceId) ~= "number" then
+          surfaceId = nil
+        end
+        return { fieldX = state.fieldX, fieldZ = state.fieldZ, worldY = state.worldY, surfaceId = surfaceId }
       end
       return nil
     end
-    local placed = actor --[[@as { fieldX: number?, fieldZ: number?, worldY: number? }]]
+    local placed = actor --[[@as { fieldX: number?, fieldZ: number?, worldY: number?, surfaceId: number? }]]
     if type(placed.fieldX) == "number" and type(placed.fieldZ) == "number" then
-      return { fieldX = placed.fieldX, fieldZ = placed.fieldZ, worldY = placed.worldY }
+      local surfaceId = type(placed.surfaceId) == "number" and placed.surfaceId or nil
+      return { fieldX = placed.fieldX, fieldZ = placed.fieldZ, worldY = placed.worldY, surfaceId = surfaceId }
     end
     return nil
   end
@@ -4813,9 +4824,14 @@ function FieldState:_selectTouchTarget(capture, raw, session, world)
     -- Stacked terrain never snaps across stories: a nearby sample on a
     -- different surface than the raw ground pick is rejected conservatively
     -- instead of selecting whichever floor the sample happened to hit.
-    -- Missing surface identity on either side keeps the candidate (the
-    -- resolver still validates the approach), but connected-slope
-    -- subtleties stay with the production resolver and warp probes.
+    -- Numeric plate equality is not connectivity, so legitimate seam or
+    -- slope neighbors on an adjacent connected plate are conservatively
+    -- declined for snapping (the exact lane is unaffected); cross-plate
+    -- assistance stays deferred to the production resolver and warp
+    -- probes. Missing surface identity on either side keeps the candidate
+    -- while the resolver still validates the approach. Actor targets
+    -- carry their live surface identity, so actors on another floor are
+    -- filtered exactly like terrain.
     local candidateSurface = candidate.target ~= nil and candidate.target.surfaceId or nil
     local rawSurface = raw ~= nil and raw.surfaceId or nil
     if type(candidateSurface) == "number" and type(rawSurface) == "number" and candidateSurface ~= rawSurface then

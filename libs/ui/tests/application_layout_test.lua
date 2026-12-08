@@ -291,16 +291,9 @@ function T.tests.framed_falls_back_when_no_integer_frame_fits()
   local policy = sharedPolicy()
   local measurement = measure(singleSurface(200, 150), 200, 150)
   local context = layoutContext(measurement, "wide")
-  local geometry = assert(
+  Assert.isNil(
     policy.framed(context, { id = "content", width = 256, height = 192 }),
-    "a tiny host keeps an emergency fractional frame instead of falling back blank"
-  )
-  local placement = assert(geometry.placements["content"], "the emergency framed body places")
-  Assert.isTrue(placement.scale < 1, "the emergency frame fits below 1x")
-  Assert.deepEqual(
-    placement.crop or { left = 0, right = 0, top = 0, bottom = 0 },
-    { left = 0, right = 0, top = 0, bottom = 0 },
-    "the emergency frame hides no authored pixel"
+    "a tiny host needs the nativeLike fallback"
   )
 end
 
@@ -338,12 +331,10 @@ function T.tests.stacked_returns_nil_when_the_envelope_cannot_fit()
   local policy = sharedPolicy()
   local measurement = measure(singleSurface(300, 200), 300, 200)
   local context = layoutContext(measurement, "tall")
-  local geometry = assert(
+  Assert.isNil(
     policy.stacked(context, { id = "upper", width = 256, height = 192 }, { id = "lower", width = 256, height = 192 }),
-    "an unfittable envelope keeps an emergency fractional pair"
+    "an unfittable envelope needs the nativeLike fallback"
   )
-  Assert.notNil(geometry.placements["upper"], "the emergency pair keeps its upper pane")
-  Assert.notNil(geometry.placements["lower"], "the emergency pair keeps its lower pane")
 end
 
 -- Static single-pane boxes fit the complete outer frame (content plus the
@@ -393,11 +384,10 @@ function T.tests.framed_returns_nil_when_no_complete_frame_fits()
   local policy = sharedPolicy()
   local measurement = measure(singleSurface(200, 150), 200, 150)
   local context = layoutContext(measurement, "wide")
-  local geometry = assert(
+  Assert.isNil(
     policy.framed(context, { id = "content", width = 256, height = 192 }),
-    "a tiny host keeps an emergency fractional frame"
+    "a tiny host needs the nativeLike fallback"
   )
-  Assert.notNil(geometry.placements["content"], "the emergency framed body places")
 end
 
 -- Same-display pairs frame their common envelope once: one exterior inset
@@ -489,15 +479,24 @@ function T.tests.cover_or_frame_prefers_full_coverage_then_decoration()
   local tiny = layoutContext(measure(singleSurface(200, 150), 200, 150), "nativeLike")
   local constrained = policy.coverOrFrame(tiny, native, {})
   Assert.deepEqual(constrained.frames, {}, "a host below any frame keeps no clipped chrome")
-  local emergency = assert(
-    constrained.placements["content"],
-    "a fixed source surface below 1x keeps an emergency fractional body"
+  Assert.isNil(constrained.placements["content"], "a fixed source surface with no safe integer fit is unavailable")
+end
+
+function T.tests.emergency_body_keeps_a_chosen_final_body_operable()
+  local policy = sharedPolicy()
+  local measurement = measure(singleSurface(200, 150), 200, 150)
+  local context = layoutContext(measurement, "nativeLike")
+  Assert.isNil(
+    policy.fullscreen(context, { id = "content", width = 256, height = 192 }).placements["content"],
+    "the shared query preserves the failure signal"
   )
-  Assert.isTrue(emergency.scale < 1, "the emergency body fits below 1x")
+  local geometry = policy.emergencyBody(context, { id = "content", width = 256, height = 192 })
+  local placement = assert(geometry.placements["content"], "the explicit emergency body places")
+  Assert.isTrue(placement.scale < 1, "the emergency body fits below 1x")
   Assert.deepEqual(
-    emergency.crop or { left = 0, right = 0, top = 0, bottom = 0 },
-    { left = 0, right = 0, top = 0, bottom = 0 },
-    "the emergency body hides no authored pixel"
+    placement.visibleLogicalRect or { x = 0, y = 0, width = 256, height = 192 },
+    { x = 0, y = 0, width = 256, height = 192 },
+    "the emergency body hides nothing instead of going blank"
   )
 end
 
