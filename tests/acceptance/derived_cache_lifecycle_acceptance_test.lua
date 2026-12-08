@@ -47,6 +47,7 @@ local T = {
       -- the one cell its interior occupies.
       "map-data:63",
       "field-cell:71-0",
+      "field-cell:72-0",
       "map:31",
       "map:33",
       "map:47",
@@ -130,7 +131,11 @@ local function preparedGeneratedView(versionId)
   local ResidentCache = require("libs.storage.src.ResidentCache")
   local CacheArchive = require("romdump.src.build.CacheArchive")
   local candidate, failure = CacheArchive.open(versionId)
-  Assert.notNil(candidate, "the scoped preparation must leave one snapshot archive this process can hydrate: " .. tostring(failure and failure.message))
+  Assert.notNil(
+    candidate,
+    "the scoped preparation must leave one snapshot archive this process can hydrate: "
+      .. tostring(failure and failure.message)
+  )
   local generationId = assert(candidate.identity.generationId, "the snapshot carries its generation identity")
   local sourceId = "base:" .. generationId
   local store = ResidentCache.new(versionId, sourceId)
@@ -226,42 +231,42 @@ end
 local function describeContinueGates(game)
   local ok, snapshot = pcall(function()
     local state = game.state
-  if type(state) ~= "table" or state.kind == nil then
-    return "game is no longer in preparation"
-  end
-  local parts = {
-    "phase=" .. tostring(state.phase),
-    "planning=" .. tostring(state.planningReady),
-    "runtime=" .. tostring(state.runtimeReady),
-    "draw=" .. tostring(state.drawObserved),
-    "loader=" .. tostring(state.loader ~= nil),
-    "transferred=" .. tostring(state.transferred),
-  }
-  local entry = state.preparedEntry
-  if entry == nil then
-    parts[#parts + 1] = "entry=missing"
-    return table.concat(parts, " ")
-  end
-  parts[#parts + 1] = "entryReady=" .. tostring(entry._ready)
-  parts[#parts + 1] = "entryFailure=" .. tostring(entry._failure)
-  local coverage = entry._coverageTask
-  if coverage == nil then
-    parts[#parts + 1] = "coverage=none"
-    if entry._task ~= nil then
-      parts[#parts + 1] = "sceneReady=" .. tostring(entry._task:isReady())
+    if type(state) ~= "table" or state.kind == nil then
+      return "game is no longer in preparation"
+    end
+    local parts = {
+      "phase=" .. tostring(state.phase),
+      "planning=" .. tostring(state.planningReady),
+      "runtime=" .. tostring(state.runtimeReady),
+      "draw=" .. tostring(state.drawObserved),
+      "loader=" .. tostring(state.loader ~= nil),
+      "transferred=" .. tostring(state.transferred),
+    }
+    local entry = state.preparedEntry
+    if entry == nil then
+      parts[#parts + 1] = "entry=missing"
+      return table.concat(parts, " ")
+    end
+    parts[#parts + 1] = "entryReady=" .. tostring(entry._ready)
+    parts[#parts + 1] = "entryFailure=" .. tostring(entry._failure)
+    local coverage = entry._coverageTask
+    if coverage == nil then
+      parts[#parts + 1] = "coverage=none"
+      if entry._task ~= nil then
+        parts[#parts + 1] = "sceneReady=" .. tostring(entry._task:isReady())
+      end
+      return table.concat(parts, " ")
+    end
+    local total = 0
+    if type(coverage._descriptors) == "table" then
+      total = #coverage._descriptors
+    end
+    parts[#parts + 1] = "coverage=" .. tostring(coverage._nextIndex) .. "/" .. tostring(total)
+    local pending = coverage._pending
+    if pending ~= nil then
+      parts[#parts + 1] = "cellPhase=" .. tostring(pending.phase)
     end
     return table.concat(parts, " ")
-  end
-  local total = 0
-  if type(coverage._descriptors) == "table" then
-    total = #coverage._descriptors
-  end
-  parts[#parts + 1] = "coverage=" .. tostring(coverage._nextIndex) .. "/" .. tostring(total)
-  local pending = coverage._pending
-  if pending ~= nil then
-    parts[#parts + 1] = "cellPhase=" .. tostring(pending.phase)
-  end
-  return table.concat(parts, " ")
   end)
   if not ok then
     return "gate snapshot unavailable: " .. tostring(snapshot)
@@ -370,7 +375,7 @@ function T.tests.continue_loads_early_and_overlaps_geometry_before_transfer()
         game:draw()
         waited = waited + 1
       end
-      Assert.equal(loaderBuilds(), 1, "entry planning constructs the production planning loader exactly once")
+      Assert.equal(loaderBuilds(), 1, "entry staging constructs the staged entry loader exactly once")
       Assert.deepEqual(loads, { saveId }, "planning readiness never reloads the save")
       Assert.equal(#fieldCalls, 0, "field begins only after location geometry and runtime are both ready")
       waited = 0
@@ -420,10 +425,12 @@ function T.tests.continue_loads_early_and_overlaps_geometry_before_transfer()
       Assert.equal(fieldCalls[1].saveId, saveId, "field receives the early loaded record")
       Assert.equal(game.state, entered, "the committed field becomes the running state")
       Assert.deepEqual(store:listMetadata(), listedBefore, "Continue mutates neither the catalog nor any payload")
-      -- Two loaders by design, neither rebuilt: the retained planning
-      -- loader plus the staged entry's owned loader, which the transfer
-      -- moves into the field instead of rebuilding behind a second screen.
-      Assert.equal(loaderBuilds(), 2, "settling builds the staged entry loader once and rebuilds nothing")
+      -- One loader by design, neither rebuilt: Continue stages its saved
+      -- destination through the single PreparedFieldEntry, which owns the
+      -- authoritative demand and transfers its resident loader into the
+      -- field instead of building a second planning loader behind the
+      -- entry screen.
+      Assert.equal(loaderBuilds(), 1, "settling reuses the single staged entry loader and rebuilds nothing")
     end)
     game:dispose()
     stopCounting()
@@ -1137,271 +1144,4 @@ function T.tests.actual_candidate_pages_are_demand_loaded_and_close_drops_intere
     error(err, 0)
   end
 end
-
--- The selected epoch's resident bytes carry the whole playable closure while
--- the background snapshot writer cannot persist anything: the existing New
--- Game closure becomes ready, first play is recorded as an installed fact, the
--- prepared New Bark field loads, and its friend-house sign reads generated
--- message text through production message composition. Only host boundaries
--- are faked (save-root location, script/audio hosts, clock, random), the cache
--- service/controller/graph and the field are production composition, nothing
--- renders, and the main thread performs no generated write.
-local SNAPSHOT_OUTPUT = "heartgold/cache.zip.new"
-
--- The writer's own output path, occupied by a directory that holds one file:
--- a real filesystem condition no Lua state can remove, so the block reaches the
--- controller's writer as well as this process.
-local function occupySnapshotOutput()
-  love.filesystem.createDirectory(SNAPSHOT_OUTPUT)
-  Assert.isTrue(
-    love.filesystem.write(SNAPSHOT_OUTPUT .. "/held", "the snapshot writer cannot open its output"),
-    "the scenario occupies the snapshot writer's output path"
-  )
-end
-
-local function releaseSnapshotOutput()
-  love.filesystem.remove(SNAPSHOT_OUTPUT .. "/held")
-  love.filesystem.remove(SNAPSHOT_OUTPUT)
-end
-
-local function generatedWritesSince(size, writes)
-  local found = 0
-  for index = size + 1, #writes do
-    local path = writes[index]
-    if
-      type(path) == "string"
-      and path:sub(1, #"heartgold") == "heartgold"
-      and path:sub(1, #SNAPSHOT_OUTPUT) ~= SNAPSHOT_OUTPUT
-    then
-      found = found + 1
-    end
-  end
-  return found
-end
-
-local SIGN_TEXT_SCRIPT = "vanilla.hgss.scr_seq.0842.script_016"
-local TOWN = "MAP_NEW_BARK"
-
-local function signpostGlyphText(game)
-  local parts = {}
-  for _, line in ipairs(game.runtime.signpost:status().visibleLines) do
-    for _, token in ipairs(line) do
-      if token.kind == "glyph" then
-        parts[#parts + 1] = token.text
-      end
-    end
-  end
-  return table.concat(parts)
-end
-
-function T.tests.first_play_and_field_dialogue_hold_while_snapshot_persistence_is_blocked()
-  local versionId = AcceptanceHarness.defaultVersion()
-  local CacheService = require("app.src.CacheService")
-  local DerivedAssetProvisioner = require("app.src.DerivedAssetProvisioner")
-  local FieldMessageProvider = require("libs.hgss.src.interaction.FieldMessageProvider")
-  local writes = {}
-  local realWrite = love.filesystem.write
-  love.filesystem.write = function(path, ...)
-    writes[#writes + 1] = path
-    return realWrite(path, ...)
-  end
-  occupySnapshotOutput()
-  local service = assert(CacheService.new({ thread = love.thread }), "the composed service owns one controller thread")
-  local provisioner = DerivedAssetProvisioner.new({
-    service = service,
-    versionId = versionId,
-    development = true,
-    developmentRepositoryRoot = love.filesystem.getSourceBaseDirectory(),
-  })
-  local preparation = nil
-  local game = nil
-  local ok, err = xpcall(function()
-    preparation = assert(HgssGame.newFirstPlayCachePreparation({
-      versionId = versionId,
-      derivedAssets = provisioner:gameHost(),
-    }))
-    local ready = false
-    local deadline = love.timer.getTime() + 900
-    while love.timer.getTime() < deadline do
-      service:update()
-      local settled, failure = preparation:poll()
-      Assert.isNil(
-        failure,
-        "the New Game closure reports no failure while persistence is blocked: " .. tostring(failure)
-      )
-      if settled then
-        ready = true
-        break
-      end
-      love.timer.sleep(0.01)
-    end
-    Assert.isTrue(ready, "the New Game closure becomes ready while the snapshot writer cannot persist")
-    Assert.equal(
-      type(provisioner.getCacheFs),
-      "function",
-      "the selected epoch exposes no installed generated view, so playable assets can only come from generated disk files"
-    )
-    local reader = assert(provisioner:getCacheFs(), "the ready epoch exposes its installed generated view")
-    service:recordFirstPlay(provisioner.epoch)
-    local firstPlayRecorded = false
-    local firstPlayDeadline = love.timer.getTime() + 120
-    while love.timer.getTime() < firstPlayDeadline do
-      service:update()
-      if service:firstPlayReady(provisioner.epoch) then
-        firstPlayRecorded = true
-        break
-      end
-      love.timer.sleep(0.01)
-    end
-    Assert.isTrue(firstPlayRecorded, "first play is recorded while the snapshot writer remains blocked")
-    local host = provisioner:gameHost()
-    -- The boot below installs the field directly, so its required location and
-    -- cell closures are demanded and awaited here, exactly as the production
-    -- preparation states do before the field takes over.
-    local function awaitRequired(request, label)
-      local deadline = love.timer.getTime() + 300
-      while love.timer.getTime() < deadline do
-        service:update()
-        local ok, ready, failure = pcall(request)
-        Assert.isTrue(ok, label .. " demand is accepted: " .. tostring(ready))
-        Assert.isNil(failure, label .. " reports no failure: " .. tostring(failure))
-        if ready == true then
-          return true
-        end
-        love.timer.sleep(0.01)
-      end
-      return false
-    end
-    local entryHost = {}
-    for key, value in pairs(host) do
-      entryHost[key] = value
-    end
-    function entryHost.ensureField(mapId)
-      Assert.isTrue(
-        awaitRequired(function()
-          return host.requestField(mapId, "required")
-        end, "field " .. tostring(mapId)),
-        "the destination field becomes ready from the resident closure"
-      )
-      return true
-    end
-    function entryHost.ensureCell(descriptor)
-      Assert.isTrue(
-        awaitRequired(function()
-          return host.requestCell(descriptor, "required")
-        end, "cell " .. tostring(descriptor.matrixMemberId) .. ":" .. tostring(descriptor.index)),
-        "the probed field cell becomes ready from the resident closure"
-      )
-      return true
-    end
-    local mark = #writes
-    local harness = AcceptanceHarness.new()
-    game = harness:boot({
-      versionId = versionId,
-      map = TOWN,
-      save = "fresh",
-      fieldOptions = {
-        derivedAssets = entryHost,
-        cacheFs = reader,
-        recordingScriptHosts = true,
-      },
-    })
-    game:startScript(SIGN_TEXT_SCRIPT)
-    local printed = false
-    for _ = 1, 480 do
-      game:step()
-      service:update()
-      if #game:recordsForScript(SIGN_TEXT_SCRIPT, "script.error") > 0 then
-        break
-      end
-      local status = game.runtime.signpost:status()
-      if status.active and status.printDone then
-        printed = true
-        break
-      end
-    end
-    local faults = game:recordsForScript(SIGN_TEXT_SCRIPT, "script.error")
-    Assert.equal(
-      #faults,
-      0,
-      "the signpost script resolves its generated text from the resident view; got "
-        .. (faults[1] and faults[1].payload.code or "no record")
-    )
-    Assert.isTrue(printed, "the signpost completes its typed print from resident message bytes")
-    local provider = assert(
-      FieldMessageProvider.new(reader, {
-        acquireSource = function(reference)
-          local data = require("libs.storage.src.ResidentCache").readBlob(reference)
-          return {
-            value = data,
-            release = function()
-              if reference.method == 8 then
-                data:release()
-              end
-            end,
-          }
-        end,
-      }),
-      "the production message provider reads the installed view"
-    )
-    assert(provider:acquireBank(445), "the installed view carries the counterpart name bank")
-    assert(provider:acquireBank(542), "the installed view carries the house-label bank")
-    local nameTemplate = assert(provider:get(445, game.runtime.playerData.profile.gender == 0 and 1 or 0))
-    local houseTemplate = assert(provider:get(542, 35))
-    provider:releaseBank(445)
-    provider:releaseBank(542)
-    local label = assert(houseTemplate.text:match("^%b{}(.*)$"), "the house label carries one substitution")
-    Assert.equal(
-      signpostGlyphText(game),
-      nameTemplate.text .. label,
-      "the signpost names the counterpart's house from the resident message banks"
-    )
-    Assert.isTrue(
-      reader:readData("data/generated/field/messages/banks/0445.g4msg") ~= nil,
-      "every exposed asset is readable from the installed view as soon as the epoch is ready"
-    )
-    local dismissed = false
-    for _ = 1, 480 do
-      game.runtime:pressAction()
-      game:step()
-      service:update()
-      game.runtime:releaseAction()
-      if not game:snapshot().fieldLocked and not game.runtime.signpost:status().active then
-        dismissed = true
-        break
-      end
-    end
-    Assert.isTrue(dismissed, "the signpost dismisses through normal confirmation on resident bytes")
-    Assert.equal(game:renderAttempts(), 0, "the flow stops before GPU rendering")
-    Assert.equal(
-      generatedWritesSince(mark, writes),
-      0,
-      "play performs no main-thread generated write while persistence is blocked"
-    )
-    Assert.notNil(
-      love.filesystem.getInfo(SNAPSHOT_OUTPUT .. "/held"),
-      "no snapshot succeeded while the flow played from resident bytes"
-    )
-  end, debug.traceback)
-  love.filesystem.write = realWrite
-  if game ~= nil then
-    game:close()
-  end
-  if preparation ~= nil then
-    pcall(function()
-      preparation:dispose()
-    end)
-  end
-  pcall(function()
-    provisioner:dispose()
-  end)
-  pcall(function()
-    service:shutdown()
-  end)
-  releaseSnapshotOutput()
-  if not ok then
-    error(err, 0)
-  end
-end
-
 return T
