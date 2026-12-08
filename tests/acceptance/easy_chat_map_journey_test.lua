@@ -882,7 +882,7 @@ function T.tests.repeated_browser_journeys_across_fields_release_exactly_once_wi
     waitFor("returns to composition after the first word choice", getStatus, send, function(s)
       return s.view.level == "composition"
     end, FLOW_BUDGET)
-    send({ { type = "navigate", direction = "down" } })
+    send({ { type = "navigate", direction = "right" } })
     reachList("for the second field")
     send({ { type = "confirm" } })
     waitFor("returns to composition after the second word choice", getStatus, send, function(s)
