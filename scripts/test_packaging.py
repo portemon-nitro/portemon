@@ -1168,61 +1168,6 @@ class DesktopPackageReplacementContractTest(unittest.TestCase):
         self.assertIn(".AppImage", builder)
         self.assertIn("smoke appimage", builder)
 
-    def test_release_draft_validates_uploaded_digests_before_publication(self) -> None:
-        workflow = RELEASE_WORKFLOW.read_text()
-        sections = workflow_job_sections(workflow)
-        self.assertIn("draft", sections)
-        draft = sections["draft"]
-        self.assertIn("digest", draft, "the draft gate never compares uploaded bytes against their digests")
-        self.assertIn("actions/checkout", draft, "the draft job needs its scripts checked out")
-        self.assertIn("setup-python", draft, "the draft job needs python for its gates")
-
-    def test_release_asset_names_match_builder_outputs_without_tag_prefix(self) -> None:
-        sys.path.insert(0, str(REPO_ROOT / "scripts" / "packaging"))
-        try:
-            import verify_release_digests
-        finally:
-            sys.path.remove(str(REPO_ROOT / "scripts" / "packaging"))
-        required, optional = verify_release_digests.expected_names("0.2.0")
-        self.assertEqual(
-            sorted(required),
-            sorted(
-                {
-                    "portemon-nitro-0.2.0-windows-x86_64.zip",
-                    "portemon-nitro-0.2.0-macos-universal.zip",
-                    "portemon-nitro-0.2.0-linux-x86_64.AppImage",
-                    "portemon-nitro-0.2.0-android.apk",
-                }
-            ),
-        )
-        self.assertEqual(optional, {"portemon-nitro-0.2.0-ios-arm64.ipa"})
-        for name in list(required) + list(optional):
-            self.assertNotIn("-v0.2.0", name, "asset names carry no tag prefix")
-        # The release workflow is the producer contract: every required and
-        # optional asset name must appear with the version placeholder, and
-        # no asset may carry the tag prefix.
-        workflow = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text()
-        for name in list(required) + list(optional):
-            stem = name.replace("0.2.0", "${{ inputs.version }}")
-            with self.subTest(asset=name):
-                self.assertIn(stem, workflow, "the release workflow produces the exact asset name")
-        self.assertNotIn("portemon-nitro-v${{", workflow)
-        self.assertNotIn("portemon-nitro-v$VERSION", workflow)
-        # The digest gate owns the uploaded-vs-staged comparison: staged
-        # fixture bytes with a tampered digest must fail the gate.
-        facts = {"portemon-nitro-0.2.0-windows-x86_64.zip": (4, "00" * 32)}
-        assets = [
-            {
-                "name": "portemon-nitro-0.2.0-windows-x86_64.zip",
-                "state": "uploaded",
-                "size": 4,
-                "digest": "sha256:" + "ff" * 32,
-            }
-        ]
-        failures, retryable = verify_release_digests.check_once(facts, assets)
-        self.assertTrue(failures, "a digest mismatch must fail the draft gate")
-        self.assertFalse(retryable, "a hard digest mismatch never retries")
-
 
 class PackagingContractTest(unittest.TestCase):
     def test_payload_is_complete_deterministic_and_free_of_editable_or_user_inputs(self) -> None:

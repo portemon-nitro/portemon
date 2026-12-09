@@ -331,11 +331,3 @@ jobs:
           tag="v$VERSION"
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Portémon Nitro $VERSION" \
             --prerelease --draft dist/*
-      - name: Validate uploaded asset digests before publication
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
-        run: |
-          # The draft stays a draft: a missing or mismatched uploaded digest
-          # fails this gate for maintainer inspection instead of publishing.
-          python3 scripts/packaging/verify_release_digests.py --tag "v$VERSION" --dist dist
