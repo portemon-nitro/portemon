@@ -3482,6 +3482,7 @@ local function compileBallParticleSet(archive, memberId, emitterCount, itemKey, 
   for _, texture in ipairs(compiled.particles.textures) do
     textures[#textures + 1] = {
       id = texture.id,
+      format = texture.format,
       width = texture.width,
       height = texture.height,
       image = texture.image,
@@ -4555,6 +4556,7 @@ function BattlePresentationCompiler.compileEvolutionParticles(romFs)
   for _, texture in ipairs(compiled.particles.textures) do
     textures[#textures + 1] = {
       id = texture.id,
+      format = texture.format,
       width = texture.width,
       height = texture.height,
       image = texture.image,
@@ -5958,6 +5960,7 @@ local function compileEncounterParticles(romFs, sceneKey, terrain)
     for _, texture in ipairs(compiled.particles.textures) do
       textures[#textures + 1] = {
         id = texture.id,
+        format = texture.format,
         width = texture.width,
         height = texture.height,
         image = texture.image,
@@ -7834,6 +7837,7 @@ local function stageClosureParticle(state, resourceKey, particle)
     })
     textures[#textures + 1] = {
       id = texture.id,
+      format = texture.format,
       width = texture.width,
       height = texture.height,
       image = textureKey,
