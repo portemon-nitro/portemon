@@ -908,7 +908,7 @@ bool CopyStageToSibling(const std::wstring& stage, const std::wstring& sibling,
 }
 
 bool RemoveTree(const std::wstring& root) {
-  std::vector<std::wstring> files;
+  std::vector<Entry> files;
   std::vector<std::wstring> dirs;
   if (!CollectTree(root, files, dirs)) {
     return false;
@@ -1177,11 +1177,11 @@ int wmain(int argc, wchar_t** argv) {
   bool parentMatches = QueryFullProcessImageNameW(parent, 0, parentImage, &parentImageSize) != FALSE
       && _wcsicmp(FullPath(parentImage).c_str(), FullPath(installedExe).c_str()) == 0;
   FILETIME created = {};
-  FILETIME exited = {};
+  FILETIME exitTime = {};
   FILETIME kernel = {};
   FILETIME user = {};
   bool timeMatches = false;
-  if (parentMatches && GetProcessTimes(parent, &created, &exited, &kernel, &user)) {
+  if (parentMatches && GetProcessTimes(parent, &created, &exitTime, &kernel, &user)) {
     uint64_t stamp = (uint64_t(created.dwHighDateTime) << 32) | created.dwLowDateTime;
     timeMatches = stamp == options.parentCreated;
   }

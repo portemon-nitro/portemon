@@ -1,15 +1,14 @@
 --- a/love/src/main/java/org/love2d/android/GameActivity.java
 +++ b/love/src/main/java/org/love2d/android/GameActivity.java
-@@ -136,7 +136,8 @@
-         super.onCreate(savedInstanceState);
+@@ -137,6 +137,7 @@
          metrics = getResources().getDisplayMetrics();
          RomPicker.restore(this, savedInstanceState);
          RomPicker.attach(this);
 +        UpdateInstaller.attach(this);
  
-         // Set low-level audio values
+         // Set low-latency audio values
          nativeSetDefaultStreamValues(getAudioFreq(), getAudioSMP());
-@@ -305,6 +306,31 @@
+@@ -307,6 +308,31 @@
      public boolean cancelUpdateDownload() {
          return UpdateDownload.cancel();
      }
@@ -41,8 +40,7 @@
  
      @Override
      protected void onDestroy() {
-@@ -318,7 +344,8 @@
-         if (vibrator != null) {
+@@ -323,6 +349,7 @@
              Log.d("GameActivity", "Cancelling vibration");
              vibrator.cancel();
          }
@@ -50,7 +48,8 @@
          super.onPause();
      }
  
-@@ -325,5 +352,6 @@
+@@ -329,6 +356,7 @@
+     @Override
      public void onResume() {
          super.onResume();
 +        UpdateInstaller.resumed(this);
@@ -59,16 +58,15 @@
  
 --- a/app/proguard-rules.pro
 +++ b/app/proguard-rules.pro
-@@ -21,2 +21,4 @@
+@@ -21,3 +21,5 @@
+ 
  -keep class org.love2d.android.RomPicker { *; }
  -keep class org.love2d.android.UpdateDownload { *; }
 +-keep class org.love2d.android.UpdateInstaller { *; }
 +-keep class org.love2d.android.UpdateInstallReceiver { *; }
 --- a/love/src/jni/love/src/common/android.h
 +++ b/love/src/jni/love/src/common/android.h
-@@ -81,8 +81,37 @@
- bool startUpdateDownload(const char *saveDirectory, const char *url, const char *relativePath, long long limitBytes,
- 	long long timeoutSeconds, bool hashRequired, std::string &token, std::string &message);
+@@ -83,6 +83,35 @@
  bool pollUpdateDownload(UpdateDownloadResult &result);
  bool cancelUpdateDownload();
  
@@ -106,7 +104,7 @@
  /*
 --- a/love/src/jni/love/src/common/android.cpp
 +++ b/love/src/jni/love/src/common/android.cpp
-@@ -444,6 +444,219 @@
+@@ -440,6 +440,227 @@
  	return env->CallBooleanMethod(activity, method) == JNI_TRUE;
  }
  
@@ -171,6 +169,8 @@
 +bool startAndroidUpdate(const char *saveDirectory, const char *relativePath, const char *attemptId,
 +	const char *version, long long size, const char *sha256, std::string &message)
 +{
++	if (!installAttemptField(attemptId) || !installVersionField(version) || !updateHexField(sha256, 64))
++		throw std::runtime_error("Android update installer refused the verified package");
 +	JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
 +	RomPickerLocalFrame frame(env);
 +	jobject activity = currentActivity();
@@ -212,6 +212,8 @@
 +
 +bool pollAndroidUpdate(const char *attemptId, UpdateInstallResult &result)
 +{
++	if (!installAttemptField(attemptId))
++		throw std::runtime_error("Android update installer refused the verified package");
 +	JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
 +	RomPickerLocalFrame frame(env);
 +	jobject activity = currentActivity();
@@ -245,6 +247,8 @@
 +
 +bool continueAndroidUpdate(const char *attemptId, std::string &message)
 +{
++	if (!installAttemptField(attemptId))
++		throw std::runtime_error("Android update installer refused the verified package");
 +	JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
 +	RomPickerLocalFrame frame(env);
 +	jobject activity = currentActivity();
@@ -276,6 +280,8 @@
 +
 +bool cancelAndroidUpdate(const char *attemptId)
 +{
++	if (!installAttemptField(attemptId))
++		throw std::runtime_error("Android update installer refused the verified package");
 +	JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
 +	RomPickerLocalFrame frame(env);
 +	jobject activity = currentActivity();
@@ -328,12 +334,11 @@
  	JNIEnv *env = (JNIEnv*) SDL_AndroidGetJNIEnv();
 --- a/love/src/jni/love/src/modules/system/wrap_System.cpp
 +++ b/love/src/jni/love/src/modules/system/wrap_System.cpp
-@@ -217,6 +217,141 @@
+@@ -221,6 +221,130 @@
  	lua_pushboolean(L, accepted);
  	return 1;
  }
 +
-+#ifdef LOVE_ANDROID
 +int w_startAndroidUpdate(lua_State *L)
 +{
 +	auto filesystem = Module::getInstance<filesystem::Filesystem>(Module::M_FILESYSTEM);
@@ -349,10 +354,6 @@
 +			throw love::Exception("Android update installer requires the filesystem module");
 +		if (size <= 0)
 +			throw love::Exception("Android update installer needs a positive package size");
-+		if (!installAttemptField(attemptId) || !installVersionField(version))
-+			throw love::Exception("Android update installer refused the verified package");
-+		if (!updateHexField(sha256, 64))
-+			throw love::Exception("Android update installer refused the verified package");
 +		accepted = love::android::startAndroidUpdate(filesystem->getSaveDirectory(), relativePath,
 +			attemptId, version, (long long) size, sha256, message);
 +	});
@@ -374,8 +375,6 @@
 +	love::android::UpdateInstallResult result;
 +	bool available = false;
 +	luax_catchexcept(L, [&]() {
-+		if (!installAttemptField(attemptId))
-+			throw love::Exception("Android update installer refused the verified package");
 +		available = love::android::pollAndroidUpdate(attemptId, result);
 +	});
 +	if (!available)
@@ -406,8 +405,6 @@
 +	std::string message;
 +	bool accepted = false;
 +	luax_catchexcept(L, [&]() {
-+		if (!installAttemptField(attemptId))
-+			throw love::Exception("Android update installer refused the verified package");
 +		accepted = love::android::continueAndroidUpdate(attemptId, message);
 +	});
 +	if (accepted)
@@ -427,8 +424,6 @@
 +	const char *attemptId = luaL_checkstring(L, 1);
 +	bool accepted = false;
 +	luax_catchexcept(L, [&]() {
-+		if (!installAttemptField(attemptId))
-+			throw love::Exception("Android update installer refused the verified package");
 +		accepted = love::android::cancelAndroidUpdate(attemptId);
 +	});
 +	lua_pushboolean(L, accepted);
@@ -472,10 +467,10 @@
  static const luaL_Reg functions[] =
 --- a/love/src/jni/love/src/modules/system/wrap_System.cpp
 +++ b/love/src/jni/love/src/modules/system/wrap_System.cpp
-@@ -236,6 +355,11 @@
- #ifdef LOVE_ANDROID
- 	{ "openRomPicker", w_openRomPicker },
- 	{ "pollRomPicker", w_pollRomPicker },
+@@ -363,6 +363,11 @@
+ 	{ "startUpdateDownload", w_startUpdateDownload },
+ 	{ "pollUpdateDownload", w_pollUpdateDownload },
+ 	{ "cancelUpdateDownload", w_cancelUpdateDownload },
 +	{ "startAndroidUpdate", w_startAndroidUpdate },
 +	{ "pollAndroidUpdate", w_pollAndroidUpdate },
 +	{ "continueAndroidUpdate", w_continueAndroidUpdate },
@@ -486,8 +481,7 @@
  };
 --- a/app/src/main/AndroidManifest.xml
 +++ b/app/src/main/AndroidManifest.xml
-@@ -3,7 +3,9 @@
- <manifest xmlns:android="http://schemas.android.com/apk/res/android" >
+@@ -3,6 +3,8 @@
    <!-- Portemon update delivery fetches releases over HTTPS; cleartext stays disabled. -->
    <uses-permission android:name="android.permission.INTERNET" />
    <uses-permission android:name="android.permission.VIBRATE" />
@@ -496,8 +490,7 @@
  
    <!-- OpenGL ES 2.0 -->
    <uses-feature android:glEsVersion="0x00020000" />
-@@ -20,7 +22,8 @@
-   <application
+@@ -22,6 +24,7 @@
        android:allowBackup="true"
        android:icon="@drawable/love"
        android:label="${NAME}" >

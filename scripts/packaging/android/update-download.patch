@@ -1,8 +1,6 @@
 --- a/love/src/main/java/org/love2d/android/GameActivity.java
 +++ b/love/src/main/java/org/love2d/android/GameActivity.java
-@@ -280,8 +280,23 @@
-     @Keep
-     public String[] pollRomPicker() {
+@@ -293,6 +293,21 @@
          return RomPicker.poll();
      }
  
@@ -26,15 +24,17 @@
          if (vibrator != null) {
 --- a/app/proguard-rules.pro
 +++ b/app/proguard-rules.pro
-@@ -21,1 +21,2 @@
+@@ -20,3 +20,4 @@
+ -keep class org.libsdl.app.** { *; }
+ 
  -keep class org.love2d.android.RomPicker { *; }
 +-keep class org.love2d.android.UpdateDownload { *; }
 --- a/love/src/jni/love/src/common/android.h
 +++ b/love/src/jni/love/src/common/android.h
-@@ -68,6 +68,20 @@
+@@ -69,6 +69,20 @@
  bool openRomPicker(const char *saveDirectory, std::string &requestId, std::string &message);
  bool pollRomPicker(RomPickerResult &result);
-
+ 
 +struct UpdateDownloadResult
 +{
 +	std::string token;
@@ -50,13 +50,14 @@
 +bool cancelUpdateDownload();
 +
  void vibrate(double seconds);
-
+ 
  /*
 --- a/love/src/jni/love/src/common/android.cpp
 +++ b/love/src/jni/love/src/common/android.cpp
-@@ -130,5 +130,53 @@
+@@ -130,6 +130,54 @@
+ 
  } // anonymous namespace
-
+ 
 +namespace
 +{
 +
@@ -108,10 +109,10 @@
  void setImmersive(bool immersive_active)
  {
  	JNIEnv *env = (JNIEnv*) SDL_AndroidGetJNIEnv();
-@@ -310,6 +358,92 @@
+@@ -306,6 +354,92 @@
  	return true;
  }
-
+ 
 +bool startUpdateDownload(const char *saveDirectory, const char *url, const char *relativePath, long long limitBytes,
 +	long long timeoutSeconds, bool hashRequired, std::string &token, std::string &message)
 +{
@@ -203,7 +204,7 @@
  	JNIEnv *env = (JNIEnv*) SDL_AndroidGetJNIEnv();
 --- a/love/src/jni/love/src/modules/system/wrap_System.cpp
 +++ b/love/src/jni/love/src/modules/system/wrap_System.cpp
-@@ -157,7 +157,70 @@
+@@ -159,6 +159,69 @@
  	return 1;
  }
  #endif
@@ -270,14 +271,10 @@
 +	return 1;
 +}
 +#endif
-
+ 
  static const luaL_Reg functions[] =
  {
- 	{ "getOS", w_getOS },
-@@ -170,9 +223,12 @@
- 	{ "openURL", w_openURL },
- 	{ "vibrate", w_vibrate },
- 	{ "hasBackgroundMusic", w_hasBackgroundMusic },
+@@ -173,6 +236,9 @@
  #ifdef LOVE_ANDROID
  	{ "openRomPicker", w_openRomPicker },
  	{ "pollRomPicker", w_pollRomPicker },
