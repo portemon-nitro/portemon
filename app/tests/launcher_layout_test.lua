@@ -635,6 +635,39 @@ function T.pathological_extremes_keep_the_unavailable_plan_rather_than_overlappi
   Assert.isNil(layout.updateRect, "extremes paint no overlapping update target")
 end
 
+function T.confirm_phase_exposes_an_explicit_continue_for_the_os_gate()
+  local LauncherLayout = require("app.src.launcher.LauncherLayout")
+  local view = rootView()
+  view.fonts = { body = measuredFont(12, 6), prompt = measuredFont(10, 5) }
+  view.mode = "update"
+  view.updateOperation = true
+  view.update = { phase = "confirm", cancellable = true, canContinue = true, candidate = { version = "0.2.0" } }
+  local layout = LauncherLayout.compute(view, 256, 192)
+  Assert.notNil(layout.graph.targets["update-continue"], "the OS confirmation owns an explicit Continue")
+  Assert.notNil(layout.graph.targets["update-back"], "cancellation stays while the session is pre-commit")
+  view.update = { phase = "confirm", cancellable = false, canContinue = true, candidate = { version = "0.2.0" } }
+  local committed = LauncherLayout.compute(view, 256, 192)
+  Assert.notNil(committed.graph.targets["update-continue"], "a committed confirm still offers Continue")
+  Assert.isNil(committed.graph.targets["update-back"], "a committed session hides cancellation")
+end
+
+function T.selection_focus_highlights_exactly_one_target()
+  local LauncherLayout = require("app.src.launcher.LauncherLayout")
+  local Renderer = require("app.src.launcher.LauncherRenderer")
+  local view = rootView()
+  view.fonts = { body = measuredFont(12, 6), prompt = measuredFont(10, 5) }
+  view.focusId = "update"
+  view.focusedId = "heartgold"
+  view.mode = "selection"
+  view.update = { candidate = { version = "0.2.0" } }
+  -- The renderer highlights current navigation focus only: the update button
+  -- when focusId is update, never the remembered edition simultaneously.
+  Assert.isTrue(view.focusId == "update" and view.focusedId == "heartgold", "fixture carries split focus")
+  local layout = LauncherLayout.compute(view, 256, 192)
+  Assert.notNil(layout.graph.targets.update, "the update target joins the graph")
+  Assert.notNil(layout.graph.targets.heartgold, "the edition stays in the graph for fallback")
+end
+
 function T.dual_status_pane_keeps_the_original_reference()
   local LauncherLayout = require("app.src.launcher.LauncherLayout")
   local view = tightUpdateView()

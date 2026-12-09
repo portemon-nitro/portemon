@@ -7,6 +7,7 @@
 -- anything and nothing ever touches the mount or the source checkout.
 
 local HashFile = require("app.src.launcher.update.HashFile")
+local Release = require("app.src.launcher.update.Release")
 
 local LinuxInstall = {}
 
@@ -47,7 +48,7 @@ local function assetFor(version)
   if type(version) ~= "string" or version == "" then
     return nil
   end
-  return "portemon-nitro-v" .. version .. "-linux-x86_64.AppImage"
+  return Release.assetName(version, "linux")
 end
 
 ---@param candidate unknown
@@ -480,6 +481,14 @@ local function commitReplacement(record, attemptId)
   end
   record.madeTemp = false
   record.phase = "committed"
+  -- The consumed download is reclaimed once the single atomic rename owns the
+  -- original path; the installed image itself is never deleted here.
+  if type(record.packagePath) == "table" and type(record.packagePath.relative) == "string" then
+    pcall(love.filesystem.remove, record.packagePath.relative)
+    if type(record.packagePath.absolute) == "string" then
+      pcall(os.remove, record.packagePath.absolute)
+    end
+  end
   return { state = "exit", message = "Update installed. Close and reopen Portémon.", cancellable = false }
 end
 

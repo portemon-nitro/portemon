@@ -1,7 +1,7 @@
 diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/common/ios.h stage/src/common/ios.h
 --- a/src/common/ios.h	2023-12-03 09:44:36.000000000 -0300
 +++ b/src/common/ios.h	2026-12-02 21:30:26.399616652 +0000
-@@ -68,5 +68,20 @@
+@@ -68,6 +68,21 @@
  bool openRomPicker(const char *saveDirectory, std::string &requestId, std::string &message);
  bool pollRomPicker(RomPickerResult &result);
 
@@ -26,43 +26,29 @@ diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/common/ios.h sta
 diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/common/ios.mm stage/src/common/ios.mm
 --- a/src/common/ios.mm	2023-12-03 09:44:36.000000000 -0300
 +++ b/src/common/ios.mm	2026-12-02 21:31:27.112895648 +0000
-@@ -968,4 +968,265 @@
+@@ -968,5 +968,387 @@
  	return true;
  }
 
 +// Portemon update download: one process-owned HTTPS file transfer for
 +// release metadata. Only the release-check page travels this bridge; Apple
 +// hosts never download a package (manual reinstall owns that path), so a
-+// package hash requirement is refused here instead of faked. The task runs
-+// on a background queue with an ephemeral session and normal trust; the
-+// terminal result is consumed exactly once via pollUpdateDownload and late
-+// results never publish after cancellation. No view is retained.
-+@interface PortemonUpdateDownloadDelegate : NSObject <NSURLSessionDelegate, NSURLSessionTaskDelegate>
-+@end
++// package hash requirement is refused here instead of faked. The transfer
++// uses one coherent delegate-only session: no completion handler is ever
++// attached, so progress, redirect, completion, and error delivery all flow
++// through the single delegate. The terminal result is consumed exactly once
++// via pollUpdateDownload and late results never publish after cancellation.
++// Task identity is checked on every callback so a retired transfer cannot
++// steer its successor. No view is retained.
++} // ios
++} // love
 +
-+@implementation PortemonUpdateDownloadDelegate
-+
-+- (void)URLSession:(NSURLSession *)session
-+	task:(NSURLSessionTask *)task
-+	willPerformHTTPRedirection:(NSHTTPURLResponse *)response
-+	newRequest:(NSURLRequest *)request
-+	completionHandler:(void (^)(NSURLRequest *))completionHandler
-+{
-+	NSURL *target = request.URL;
-+	bool https = [[target.scheme lowercaseString] isEqualToString:@"https"];
-+	NSString *host = [target.host lowercaseString];
-+	bool allowed = https && (host != nil) && (
-+		[host isEqualToString:@"api.github.com"] ||
-+		[host isEqualToString:@"github.com"] ||
-+		[host isEqualToString:@"objects.githubusercontent.com"]);
-+	if (!allowed)
-+	{
-+		completionHandler(nil);
-+		return;
-+	}
-+	completionHandler(request);
-+}
-+
++// Portemon update download delegate and state live at global scope:
++// Objective-C declarations may only appear at global scope, never inside
++// the love::ios namespace. Only the three exported start/poll/cancel
++// functions below reopen love::ios; the ROM-picker patch follows the same
++// placement.
++@interface PortemonUpdateDownloadDelegate : NSObject <NSURLSessionDelegate, NSURLSessionTaskDelegate, NSURLSessionDownloadDelegate>
 +@end
 +
 +namespace
@@ -83,9 +69,10 @@ diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/common/ios.mm st
 +	std::string terminalKind;
 +	long long terminalBytes = 0;
 +	std::string terminalMessage;
++	std::string targetPath;
 +	NSURLSession *session = nil;
-+	NSURLSessionTask *task = nil;
-+	int redirects = 0;
++	NSURLSessionDownloadTask *task = nil;
++	long long limitBytes = 0;
 +};
 +
 +DownloadState &downloadState()
@@ -96,7 +83,166 @@ diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/common/ios.mm st
 +
 +static PortemonUpdateDownloadDelegate *gDownloadDelegate = nil;
 +
-+bool downloadHostAllowed(NSString *urlText)
++void publishDownloadLocked(DownloadState &state, const std::string &kind, long long bytes, const std::string &message)
++{
++	state.phase = DownloadPhase::Terminal;
++	state.limitBytes = 0;
++	state.terminalKind = kind;
++	state.terminalBytes = bytes;
++	state.terminalMessage = message;
++	state.session = nil;
++	state.task = nil;
++	state.targetPath.clear();
++}
++
++} // anonymous namespace
++
++@implementation PortemonUpdateDownloadDelegate
++
++- (void)URLSession:(NSURLSession *)session
++	downloadTask:(NSURLSessionDownloadTask *)downloadTask
++	didWriteData:(int64_t)bytesWritten
++	totalBytesWritten:(int64_t)totalBytesWritten
++	totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite
++{
++	DownloadState &state = downloadState();
++	std::lock_guard<std::mutex> guard(state.mutex);
++	if (state.phase != DownloadPhase::Working)
++		return;
++	if (downloadTask != state.task)
++		return;
++	if (totalBytesWritten > state.limitBytes)
++		[downloadTask cancel];
++}
++
++- (void)URLSession:(NSURLSession *)session
++	downloadTask:(NSURLSessionDownloadTask *)downloadTask
++	didFinishDownloadingToURL:(NSURL *)location
++{
++	std::string targetCopy;
++	std::string tokenCopy;
++	long long bound = 0;
++	{
++		DownloadState &state = downloadState();
++		std::lock_guard<std::mutex> guard(state.mutex);
++		if (state.phase != DownloadPhase::Working || downloadTask != state.task)
++			return;
++		targetCopy = state.targetPath;
++		tokenCopy = state.token;
++		bound = state.limitBytes;
++	}
++	NSInteger status = 200;
++	if ([downloadTask.response isKindOfClass:[NSHTTPURLResponse class]])
++		status = [(NSHTTPURLResponse *) downloadTask.response statusCode];
++	if (status < 200 || status >= 300 || location == nil || targetCopy.empty())
++	{
++		DownloadState &state = downloadState();
++		std::lock_guard<std::mutex> guard(state.mutex);
++		if (state.phase == DownloadPhase::Working && state.token == tokenCopy)
++			publishDownloadLocked(state, "error", 0, "the transfer failed");
++		[session invalidateAndCancel];
++		return;
++	}
++	NSFileManager *files = [NSFileManager defaultManager];
++	NSError *attributesError = nil;
++	NSDictionary *attributes = [files attributesOfItemAtPath:location.path error:&attributesError];
++	long long bytes = attributes == nil ? -1 : (long long) [attributes fileSize];
++	if (bytes < 0 || bytes > bound)
++	{
++		DownloadState &state = downloadState();
++		std::lock_guard<std::mutex> guard(state.mutex);
++		if (state.phase == DownloadPhase::Working && state.token == tokenCopy)
++			publishDownloadLocked(state, "error", bytes < 0 ? 0 : bytes, "the transfer exceeded its bound");
++		[session invalidateAndCancel];
++		return;
++	}
++	NSError *moveError = nil;
++	[files removeItemAtPath:[NSString stringWithUTF8String:targetCopy.c_str()] error:nil];
++	if (![files moveItemAtPath:location.path
++			toPath:[NSString stringWithUTF8String:targetCopy.c_str()]
++			error:&moveError])
++	{
++		DownloadState &state = downloadState();
++		std::lock_guard<std::mutex> guard(state.mutex);
++		if (state.phase == DownloadPhase::Working && state.token == tokenCopy)
++			publishDownloadLocked(state, "error", bytes, "the transfer failed");
++		[session invalidateAndCancel];
++		return;
++	}
++	bool owned = false;
++	{
++		DownloadState &state = downloadState();
++		std::lock_guard<std::mutex> guard(state.mutex);
++		if (state.phase == DownloadPhase::Working && state.token == tokenCopy)
++		{
++			publishDownloadLocked(state, "done", bytes, "");
++			owned = true;
++		}
++	}
++	if (!owned)
++	{
++		// Ownership was lost (cancel/retire) while the move was unlocked:
++		// reclaim the just-moved orphan instead of stranding it.
++		[[NSFileManager defaultManager] removeItemAtPath:[NSString stringWithUTF8String:targetCopy.c_str()] error:nil];
++	}
++	[session invalidateAndCancel];
++}
++
++- (void)URLSession:(NSURLSession *)session
++	task:(NSURLSessionTask *)task
++	didCompleteWithError:(NSError *)error
++{
++	if (error == nil)
++		return;
++	DownloadState &state = downloadState();
++	std::lock_guard<std::mutex> guard(state.mutex);
++	if (state.phase != DownloadPhase::Working || task != state.task)
++		return;
++	if ([error.domain isEqualToString:NSURLErrorDomain] && error.code == NSURLErrorCancelled)
++		publishDownloadLocked(state, "cancelled", 0, "");
++	else
++		publishDownloadLocked(state, "error", 0, "the transfer failed");
++	NSURLSession *owned = session;
++	[owned invalidateAndCancel];
++}
++
++- (void)URLSession:(NSURLSession *)session
++	task:(NSURLSessionTask *)task
++	willPerformHTTPRedirection:(NSHTTPURLResponse *)response
++	newRequest:(NSURLRequest *)request
++	completionHandler:(void (^)(NSURLRequest *))completionHandler
++{
++	DownloadState &state = downloadState();
++	std::lock_guard<std::mutex> guard(state.mutex);
++	if (state.phase != DownloadPhase::Working || task != state.task)
++	{
++		completionHandler(nil);
++		return;
++	}
++	NSURL *target = request.URL;
++	bool https = [[target.scheme lowercaseString] isEqualToString:@"https"];
++	NSString *host = [target.host lowercaseString];
++	bool allowed = https && (host != nil) && (
++		[host isEqualToString:@"api.github.com"] ||
++		[host isEqualToString:@"github.com"] ||
++		[host isEqualToString:@"objects.githubusercontent.com"] ||
++		[host isEqualToString:@"release-assets.githubusercontent.com"]);
++	if (!allowed)
++	{
++		completionHandler(nil);
++		return;
++	}
++	completionHandler(request);
++}
++
++@end
++
++namespace love
++{
++namespace ios
++{
++
++static bool downloadHostAllowed(NSString *urlText)
 +{
 +	NSURLComponents *parts = [NSURLComponents componentsWithString:urlText];
 +	if (parts == nil)
@@ -109,7 +255,7 @@ diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/common/ios.mm st
 +	return [host isEqualToString:@"api.github.com"] || [host isEqualToString:@"github.com"];
 +}
 +
-+bool downloadPathAllowed(NSString *relativePath)
++static bool downloadPathAllowed(NSString *relativePath)
 +{
 +	if (relativePath == nil || [relativePath length] == 0)
 +		return false;
@@ -119,18 +265,6 @@ diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/common/ios.mm st
 +		error:nil];
 +	return [pattern numberOfMatchesInString:relativePath options:0 range:NSMakeRange(0, [relativePath length])] == 1;
 +}
-+
-+void publishDownloadLocked(DownloadState &state, const std::string &kind, long long bytes, const std::string &message)
-+{
-+	state.phase = DownloadPhase::Terminal;
-+	state.terminalKind = kind;
-+	state.terminalBytes = bytes;
-+	state.terminalMessage = message;
-+	state.session = nil;
-+	state.task = nil;
-+}
-+
-+} // anonymous namespace
 +
 +bool startUpdateDownload(const char *saveDirectory, const char *url, const char *relativePath,
 +	long long limitBytes, long long timeoutSeconds, bool hashRequired,
@@ -175,6 +309,16 @@ diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/common/ios.mm st
 +	NSURL *requestURL = nil;
 +	{
 +		std::lock_guard<std::mutex> guard(state.mutex);
++		if (state.phase == DownloadPhase::Terminal && state.terminalKind == "cancelled")
++		{
++			state.phase = DownloadPhase::Idle;
++			state.token.clear();
++			state.terminalKind.clear();
++			state.terminalBytes = 0;
++			state.terminalMessage.clear();
++			state.targetPath.clear();
++			state.limitBytes = 0;
++		}
 +		if (state.phase != DownloadPhase::Idle)
 +		{
 +			message = "the previous download is still finishing";
@@ -185,6 +329,8 @@ diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/common/ios.mm st
 +		state.terminalKind.clear();
 +		state.terminalBytes = 0;
 +		state.terminalMessage.clear();
++		state.limitBytes = limitBytes;
++		state.targetPath = std::string([target UTF8String]);
 +		state.phase = DownloadPhase::Working;
 +		token = state.token;
 +		requestURL = [NSURL URLWithString:urlText];
@@ -204,53 +350,14 @@ diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/common/ios.mm st
 +		delegate:gDownloadDelegate
 +		delegateQueue:nil];
 +	std::string tokenCopy = token;
-+	std::string targetCopy = std::string([target UTF8String]);
-+	NSURLSessionDownloadTask *task = [session downloadTaskWithRequest:downloadRequest
-+		completionHandler:^(NSURL *location, NSURLResponse *response, NSError *error) {
-+			DownloadState &state = downloadState();
-+			std::lock_guard<std::mutex> guard(state.mutex);
-+			if (state.phase != DownloadPhase::Working || state.token != tokenCopy)
-+				return;
-+			if (error != nil)
-+			{
-+				if ([error.domain isEqualToString:NSURLErrorDomain] && error.code == NSURLErrorCancelled)
-+					publishDownloadLocked(state, "cancelled", 0, "");
-+				else
-+					publishDownloadLocked(state, "error", 0, "the transfer failed");
-+				return;
-+			}
-+			NSInteger status = [response isKindOfClass:[NSHTTPURLResponse class]]
-+				? [(NSHTTPURLResponse *) response statusCode]
-+				: -1;
-+			if (status < 200 || status >= 300 || location == nil)
-+			{
-+				publishDownloadLocked(state, "error", 0, "the transfer failed");
-+				return;
-+			}
-+			NSFileManager *files = [NSFileManager defaultManager];
-+			NSError *attributesError = nil;
-+			NSDictionary *attributes = [files attributesOfItemAtPath:location.path error:&attributesError];
-+			long long bytes = attributes == nil ? -1 : (long long) [attributes fileSize];
-+			if (bytes < 0 || bytes > limitBytes)
-+			{
-+				publishDownloadLocked(state, "error", bytes < 0 ? 0 : bytes, "the transfer exceeded its bound");
-+				return;
-+			}
-+			NSError *moveError = nil;
-+			[files removeItemAtPath:[NSString stringWithUTF8String:targetCopy.c_str()] error:nil];
-+			if (![files moveItemAtPath:location.path
-+					toPath:[NSString stringWithUTF8String:targetCopy.c_str()]
-+					error:&moveError])
-+			{
-+				publishDownloadLocked(state, "error", bytes, "the transfer failed");
-+				return;
-+			}
-+			publishDownloadLocked(state, "done", bytes, "");
-+		}];
++	NSURLSessionDownloadTask *task = [session downloadTaskWithRequest:downloadRequest];
 +	{
 +		std::lock_guard<std::mutex> guard(state.mutex);
 +		if (state.phase != DownloadPhase::Working || state.token != tokenCopy)
++		{
++			[session invalidateAndCancel];
 +			return false;
++		}
 +		state.session = session;
 +		state.task = task;
 +	}
@@ -274,6 +381,8 @@ diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/common/ios.mm st
 +	state.terminalKind.clear();
 +	state.terminalBytes = 0;
 +	state.terminalMessage.clear();
++	state.targetPath.clear();
++	state.limitBytes = 0;
 +	return true;
 +}
 +
@@ -283,17 +392,23 @@ diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/common/ios.mm st
 +	std::lock_guard<std::mutex> guard(state.mutex);
 +	if (state.phase == DownloadPhase::Idle)
 +		return true;
-+	if (state.phase != DownloadPhase::Working)
-+		return false;
 +	NSURLSessionTask *task = state.task;
-+	state.phase = DownloadPhase::Terminal;
-+	state.terminalKind = "cancelled";
++	NSURLSession *session = state.session;
++	// Logical retirement is immediate so Update -> Cancel -> Update never waits
++	// for the worker; the stale completion is ignored once the slot is Idle.
++	state.phase = DownloadPhase::Idle;
++	state.token.clear();
++	state.terminalKind.clear();
 +	state.terminalBytes = 0;
-+	state.terminalMessage = "";
++	state.terminalMessage.clear();
++	state.targetPath.clear();
++	state.limitBytes = 0;
 +	state.session = nil;
 +	state.task = nil;
 +	if (task != nil)
 +		[task cancel];
++	if (session != nil)
++		[session invalidateAndCancel];
 +	return true;
 +}
 +
@@ -302,7 +417,7 @@ diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/common/ios.mm st
 diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/modules/system/wrap_System.cpp stage/src/modules/system/wrap_System.cpp
 --- a/src/modules/system/wrap_System.cpp	2023-12-03 09:44:36.000000000 -0300
 +++ b/src/modules/system/wrap_System.cpp	2026-12-02 21:30:29.960688855 +0000
-@@ -164,6 +164,69 @@
+@@ -164,7 +164,70 @@
  	return 1;
  }
  #endif
@@ -373,11 +488,11 @@ diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/modules/system/w
  static const luaL_Reg functions[] =
  {
  	{ "getOS", w_getOS },
-@@ -224,8 +277,12 @@
+@@ -224,9 +277,12 @@
  	{ "openURL", w_openURL },
  	{ "vibrate", w_vibrate },
  	{ "hasBackgroundMusic", w_hasBackgroundMusic },
-+#ifdef LOVE_IOS
+ #ifdef LOVE_IOS
  	{ "openRomPicker", w_openRomPicker },
  	{ "pollRomPicker", w_pollRomPicker },
 +	{ "startUpdateDownload", w_startUpdateDownload },

@@ -17,6 +17,11 @@
 #include <windows.h>
 #include <tlhelp32.h>
 
+// The recovery dialog renders through MessageBoxW; declare the import
+// explicitly so release and test link commands agree and never rely on an
+// ambient library list from the host environment.
+#pragma comment(lib, "User32.lib")
+
 #include <cstdint>
 #include <cstdio>
 #include <cstring>

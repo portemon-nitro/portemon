@@ -21,8 +21,8 @@ end
 
 local function desktopCandidate(osKind, version, digest)
   local names = {
-    windows = "portemon-nitro-v" .. version .. "-windows-x86_64.zip",
-    linux = "portemon-nitro-v" .. version .. "-linux-x86_64.AppImage",
+    windows = "portemon-nitro-" .. version .. "-windows-x86_64.zip",
+    linux = "portemon-nitro-" .. version .. "-linux-x86_64.AppImage",
   }
   local assetName = assert(names[osKind], "desktop acceptance covers windows and linux only")
   return {
@@ -99,16 +99,28 @@ local function fakeDesktopBackend()
 end
 
 local function fakeTransport(script)
-  local transport = { starts = {}, cancels = 0, script = script or {} }
-  function transport:start(_, _, _, _, _)
+  local transport = { starts = {}, cancels = 0, script = script or {}, requests = {} }
+  function transport:start(_, relativePath, _, _, _)
     self.starts[#self.starts + 1] = true
-    return "request-" .. tostring(#self.starts)
+    local id = "request-" .. tostring(#self.starts)
+    self.requests[id] = relativePath
+    return id
   end
   function transport:poll(id)
     assert(self.starts[tonumber(id:match("request%-(%d+)"))], "transport polls only its own request")
     local step = self.script[1]
     if step == nil then
       return { state = "working", bytes = 0 }
+    end
+    local relativePath = self.requests[id]
+    if step.state == "done" and type(relativePath) == "string" and love ~= nil and love.filesystem ~= nil then
+      local dir = relativePath:match("^(updates/[^/]+)/")
+      if dir ~= nil and type(love.filesystem.createDirectory) == "function" then
+        pcall(love.filesystem.createDirectory, dir)
+      end
+      if type(love.filesystem.write) == "function" and love.filesystem.getInfo(relativePath) == nil then
+        pcall(love.filesystem.write, relativePath, "x")
+      end
     end
     return step
   end
@@ -139,12 +151,20 @@ function T.windows_verified_package_reaches_the_desktop_backend_instead_of_the_b
   withPreloadedBackend("app.src.launcher.update.WindowsInstall", backend, function()
     local candidate = desktopCandidate("windows", "0.2.0")
     local result = Install.start(candidate, stagedPackage(candidate, "aa01"), "aa01")
-    Assert.equal(result.state, "working", "the verified windows package still falls back to the browser page: no desktop backend dispatch yet")
+    Assert.equal(
+      result.state,
+      "working",
+      "the verified windows package still falls back to the browser page: no desktop backend dispatch yet"
+    )
     Assert.equal(#backend.starts, 1, "the desktop backend owns the verified handoff exactly once")
     local handoff = backend.starts[1]
     Assert.equal(handoff.candidate.version, "0.2.0", "the backend receives the frozen selected version")
     Assert.equal(handoff.candidate.assetName, candidate.assetName, "the backend receives the exact platform artifact")
-    Assert.equal(handoff.packagePath.relative, "updates/aa01/" .. candidate.assetName, "the backend stages only the verified path")
+    Assert.equal(
+      handoff.packagePath.relative,
+      "updates/aa01/" .. candidate.assetName,
+      "the backend stages only the verified path"
+    )
     Assert.equal(handoff.attemptId, "aa01", "the backend carries the opaque attempt identity")
   end)
 end
@@ -160,7 +180,11 @@ function T.windows_full_upgrade_flows_from_activation_to_exit_through_the_real_c
     updates:saveCandidate(candidate)
     updates:activate()
     local snapshot = updates:snapshot()
-    Assert.equal(snapshot.phase, "downloading", "activation still reports the manual page for a capable windows host: no automatic backend capability yet")
+    Assert.equal(
+      snapshot.phase,
+      "downloading",
+      "activation still reports the manual page for a capable windows host: no automatic backend capability yet"
+    )
     updates:update(0)
     snapshot = updates:snapshot()
     Assert.equal(snapshot.phase, "quiescing", "the verified windows download never reaches the readiness gate")
@@ -171,6 +195,19 @@ function T.windows_full_upgrade_flows_from_activation_to_exit_through_the_real_c
     snapshot = updates:snapshot()
     Assert.equal(snapshot.phase, "exit", "the windows backend never reports the graceful-exit handoff")
     Assert.equal(snapshot.cancellable, false, "an exited handoff stays noncancellable")
+    -- The exit handoff retains its exact identity until the quit owner
+    -- captures and approves it: clearing it here would make App.quit
+    -- unable to confirm the waiting helper and strand the staged swap.
+    Assert.isTrue(type(snapshot.attemptId) == "string", "the exit handoff keeps its attempt identity")
+    local handedOff = snapshot.attemptId
+    updates:update(0)
+    local again = updates:snapshot()
+    Assert.equal(again.phase, "exit", "a handed-off helper stays observable as exit, not a generic error")
+    Assert.equal(again.attemptId, handedOff, "exit-phase monitoring never drops the handed-off identity")
+    updates:cancel()
+    Assert.equal(updates:snapshot().phase, "exit", "quit-time cancel never retires a handed-off stage")
+    Assert.equal(updates:snapshot().attemptId, handedOff, "quit-time cancel never clears the approval identity")
+    updates:dispose()
   end)
 end
 
@@ -180,14 +217,21 @@ function T.windows_clean_exit_approval_reaches_only_the_waiting_helper()
   local backend = fakeDesktopBackend()
   withPreloadedBackend("app.src.launcher.update.WindowsInstall", backend, function()
     Install.confirmExit("aa01")
-    Assert.equal(#backend.confirmExits, 1, "the clean-exit approval never reaches the waiting helper: graceful quit cannot authorize the swap yet")
+    Assert.equal(
+      #backend.confirmExits,
+      1,
+      "the clean-exit approval never reaches the waiting helper: graceful quit cannot authorize the swap yet"
+    )
     Assert.equal(backend.confirmExits[1], "aa01", "the approval carries the exact handed-off attempt")
   end)
 end
 
 function T.windows_backend_exposes_the_full_handoff_surface()
   local WindowsInstall = tryRequire("app.src.launcher.update.WindowsInstall")
-  Assert.notNil(WindowsInstall, "the windows full-package replacement backend is missing: no staged swap, handshake, rollback, or relaunch yet")
+  Assert.notNil(
+    WindowsInstall,
+    "the windows full-package replacement backend is missing: no staged swap, handshake, rollback, or relaunch yet"
+  )
   for _, name in ipairs({ "mode", "start", "poll", "cancel", "dispose", "confirmExit" }) do
     Assert.equal(type(WindowsInstall[name]), "function", "the windows backend exposes no " .. name .. " handoff yet")
   end
@@ -229,12 +273,20 @@ function T.linux_verified_image_replaces_atomically_through_the_desktop_backend(
   withPreloadedBackend("app.src.launcher.update.LinuxInstall", backend, function()
     local candidate = desktopCandidate("linux", "0.2.0")
     local result = Install.start(candidate, stagedPackage(candidate, "bb02"), "bb02")
-    Assert.equal(result.state, "working", "the verified linux image still falls back to the browser page: no desktop backend dispatch yet")
+    Assert.equal(
+      result.state,
+      "working",
+      "the verified linux image still falls back to the browser page: no desktop backend dispatch yet"
+    )
     Assert.equal(#backend.starts, 1, "the desktop backend owns the verified handoff exactly once")
     local handoff = backend.starts[1]
     Assert.equal(handoff.candidate.version, "0.2.0", "the backend receives the frozen selected version")
     Assert.equal(handoff.candidate.assetName, candidate.assetName, "the backend receives the exact platform artifact")
-    Assert.equal(handoff.packagePath.relative, "updates/bb02/" .. candidate.assetName, "the backend stages only the verified path")
+    Assert.equal(
+      handoff.packagePath.relative,
+      "updates/bb02/" .. candidate.assetName,
+      "the backend stages only the verified path"
+    )
     Assert.equal(handoff.attemptId, "bb02", "the backend carries the opaque attempt identity")
   end)
 end
@@ -282,7 +334,8 @@ function T.apple_hosts_keep_the_exact_manual_release_page()
     local candidate = {
       version = "0.2.0",
       releaseUrl = RELEASE_HOST .. "/releases/tag/v0.2.0",
-      assetName = osName == "macos" and "portemon-nitro-v0.2.0-macos-universal.zip" or "portemon-nitro-v0.2.0-ios-arm64.ipa",
+      assetName = osName == "macos" and "portemon-nitro-0.2.0-macos-universal.zip"
+        or "portemon-nitro-0.2.0-ios-arm64.ipa",
       assetUrl = RELEASE_HOST .. "/releases/download/v0.2.0/package",
       size = 4096,
       sha256 = string.rep("c", 64),
@@ -299,11 +352,11 @@ end
 function T.release_assets_keep_exact_platform_names_and_never_select_a_love_payload()
   local Release = tryRequire("app.src.launcher.update.Release")
   Assert.notNil(Release, "the release selector is missing: no platform regression without it")
-  Assert.equal(Release.assetName("0.2.0", "windows"), "portemon-nitro-v0.2.0-windows-x86_64.zip")
-  Assert.equal(Release.assetName("0.2.0", "linux"), "portemon-nitro-v0.2.0-linux-x86_64.AppImage")
-  Assert.equal(Release.assetName("0.2.0", "android"), "portemon-nitro-v0.2.0-android.apk")
-  Assert.equal(Release.assetName("0.2.0", "macos"), "portemon-nitro-v0.2.0-macos-universal.zip")
-  Assert.equal(Release.assetName("0.2.0", "ios"), "portemon-nitro-v0.2.0-ios-arm64.ipa")
+  Assert.equal(Release.assetName("0.2.0", "windows"), "portemon-nitro-0.2.0-windows-x86_64.zip")
+  Assert.equal(Release.assetName("0.2.0", "linux"), "portemon-nitro-0.2.0-linux-x86_64.AppImage")
+  Assert.equal(Release.assetName("0.2.0", "android"), "portemon-nitro-0.2.0-android.apk")
+  Assert.equal(Release.assetName("0.2.0", "macos"), "portemon-nitro-0.2.0-macos-universal.zip")
+  Assert.equal(Release.assetName("0.2.0", "ios"), "portemon-nitro-0.2.0-ios-arm64.ipa")
   local loveOnly = {
     tag_name = "v0.2.0",
     draft = false,
@@ -311,11 +364,11 @@ function T.release_assets_keep_exact_platform_names_and_never_select_a_love_payl
     html_url = RELEASE_HOST .. "/releases/tag/v0.2.0",
     assets = {
       {
-        name = "portemon-nitro-v0.2.0.love",
+        name = "portemon-nitro-0.2.0.love",
         state = "uploaded",
         size = 4096,
         digest = "sha256:" .. string.rep("a", 64),
-        browser_download_url = RELEASE_HOST .. "/releases/download/v0.2.0/portemon-nitro-v0.2.0.love",
+        browser_download_url = RELEASE_HOST .. "/releases/download/v0.2.0/portemon-nitro-0.2.0.love",
       },
     },
   }
@@ -333,7 +386,7 @@ function T.posix_child_hashes_the_staged_part_and_publishes_the_digest_marker()
   )
   local script = DesktopHttp._posixChild({
     curl = "/usr/bin/curl",
-    url = RELEASE_HOST .. "/releases/download/v0.2.0/portemon-nitro-v0.2.0-windows-x86_64.zip",
+    url = RELEASE_HOST .. "/releases/download/v0.2.0/portemon-nitro-0.2.0-windows-x86_64.zip",
     relativePath = "updates/aa01/package.part",
     dir = "updates/aa01",
     saveDir = "/tmp/portemon-save",
@@ -355,6 +408,10 @@ function T.posix_child_hashes_the_staged_part_and_publishes_the_digest_marker()
   Assert.isTrue(
     script:find("'" .. RELEASE_HOST .. "/releases/download/v0.2.0/", 1, true) ~= nil,
     "the exact release URL reaches the child as one quoted word"
+  )
+  Assert.isTrue(
+    script:find("curl.err", 1, true) ~= nil,
+    "the POSIX child reclaims its own stderr marker so page two never fails on set -C"
   )
   local metadataOnly = DesktopHttp._posixChild({
     curl = "/usr/bin/curl",
@@ -380,7 +437,7 @@ function T.windows_child_uses_system_curl_and_certutil_with_the_marker_protocol(
   local command = DesktopHttp._windowsChild({
     curlExe = "C:\\Windows\\System32\\curl.exe",
     certutilExe = "C:\\Windows\\System32\\certutil.exe",
-    url = RELEASE_HOST .. "/releases/download/v0.2.0/portemon-nitro-v0.2.0-windows-x86_64.zip",
+    url = RELEASE_HOST .. "/releases/download/v0.2.0/portemon-nitro-0.2.0-windows-x86_64.zip",
     relativePath = "updates/aa01/package.part",
     dir = "updates/aa01",
     saveDir = "C:\\Users\\Portemon\\AppData\\Roaming\\LOVE\\portemon",
@@ -465,6 +522,7 @@ function T.digest_required_poll_surfaces_the_marker_digest_or_fails_closed()
     done = false,
     hashRequired = true,
   }
+  love.filesystem.write("updates/" .. id .. "/complete", "done")
   love.filesystem.write("updates/" .. id .. "/sha256", digest .. "\n")
   local verified = http:poll(id)
   Assert.equal(verified.state, "done", "complete plus a strict digest marker verifies the transfer")
@@ -482,11 +540,11 @@ function T.verified_publish_renames_the_staged_part_to_the_canonical_asset()
   local installer = {
     starts = {},
   }
-  function installer.installMode()
-    return "automatic"
-  end
   function installer.mode()
     return "automatic"
+  end
+  function installer.installMode()
+    return installer.mode()
   end
   function installer.openRelease(_)
     return false
@@ -531,6 +589,104 @@ function T.verified_publish_renames_the_staged_part_to_the_canonical_asset()
     "the verified package publishes under its canonical asset name"
   )
   love.filesystem.remove("updates/" .. attemptId .. "/" .. candidate.assetName)
+  updates:dispose()
+end
+
+function T.sequential_metadata_pages_share_one_check_identity_without_conflict()
+  local Updater = tryRequire("app.src.launcher.update.Updater")
+  Assert.notNil(Updater, "the update controller is missing: pagination needs its check owner")
+  -- Each physical metadata page owns its own attempt directory, so page
+  -- two never reuses page one's markers or stderr. The fake transport
+  -- captures the production start paths to prove isolation; no private
+  -- request state is mutated and no marker is removed on its behalf.
+  local paths = {}
+  local bodies = {}
+  local transport = {
+    starts = 0,
+    requests = {},
+  }
+  function transport:start(url, relativePath, _, _)
+    self.starts = self.starts + 1
+    local id = "request-" .. tostring(self.starts)
+    self.requests[id] = relativePath
+    paths[#paths + 1] = relativePath
+    return id
+  end
+  function transport:poll(id)
+    local relativePath = assert(self.requests[id], "transport polls only its own request")
+    local dir = relativePath:match("^(updates/[^/]+)/")
+    if dir ~= nil then
+      pcall(love.filesystem.createDirectory, dir)
+    end
+    -- First page is full (30 rows) to force a second physical page; the
+    -- second page is empty to terminate discovery.
+    local page = #paths
+    local rows = {}
+    if page == 1 then
+      for i = 1, 30 do
+        rows[#rows + 1] = string.format(
+          '{ "tag_name": "v0.0.%d", "assets": [] }',
+          i
+        )
+      end
+    end
+    local body = "[" .. table.concat(rows, ",") .. "]"
+    bodies[id] = body
+    pcall(love.filesystem.write, relativePath, body)
+    pcall(love.filesystem.write, dir .. "/complete", "done")
+    -- Mimic the desktop backend terminal consumption: the controller
+    -- consumes once through its own Http owner in production.
+    return { state = "done", bytes = #body }
+  end
+  function transport:cancel(id)
+    self.requests[id] = nil
+    return true
+  end
+  function transport:dispose() end
+  local installer = {
+    starts = {},
+  }
+  function installer.mode()
+    return "manual"
+  end
+  function installer.openRelease(_)
+    return false
+  end
+  function installer.start(_, _, _)
+    return { state = "manual", cancellable = true }
+  end
+  function installer.poll(_)
+    return { state = "manual", cancellable = true }
+  end
+  function installer.cancel(_)
+    return true
+  end
+  function installer.dispose() end
+  local updates = Updater.new({
+    installed = "0.0.0",
+    osName = "linux",
+    http = transport,
+    installer = installer,
+    allowed = true,
+  })
+  updates:check()
+  for _ = 1, 10 do
+    updates:update(1 / 60)
+  end
+  Assert.equal(#paths, 2, "a full first page drives exactly one second physical page")
+  local firstDir = paths[1]:match("^(updates/[0-9a-f]+)/")
+  local secondDir = paths[2]:match("^(updates/[0-9a-f]+)/")
+  Assert.notNil(firstDir, "the first page stages in an attempt-owned directory")
+  Assert.notNil(secondDir, "the second page stages in an attempt-owned directory")
+  Assert.isTrue(firstDir ~= secondDir, "physical pages never share markers or stderr")
+  -- The retired page directories carry no live markers after consumption.
+  for _, dir in ipairs({ firstDir, secondDir }) do
+    pcall(love.filesystem.remove, dir .. "/releases-page.json")
+    pcall(love.filesystem.remove, dir .. "/complete")
+    pcall(love.filesystem.remove, dir .. "/error")
+    pcall(love.filesystem.remove, dir .. "/sha256")
+    pcall(love.filesystem.remove, dir .. "/curl.err")
+  end
   updates:dispose()
 end
 

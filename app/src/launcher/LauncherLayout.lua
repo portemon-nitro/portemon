@@ -287,6 +287,9 @@ function LauncherLayout.loading(width, height, options)
 end
 
 local function actionRow(y, width, targets, order, buttonHeight)
+  if #order == 0 then
+    return
+  end
   local gap = 8
   local backIndex
   for index, targetId in ipairs(order) do
@@ -483,10 +486,20 @@ function LauncherLayout.compute(view, width, height)
         order[#order + 1] = "update-cancel"
       end
     elseif phase == "authorization" then
-      order[#order + 1] = "update-continue"
+      if update.canContinue ~= false then
+        order[#order + 1] = "update-continue"
+      end
       order[#order + 1] = "update-back"
       order[#order + 1] = "update-release"
     elseif phase == "confirm" then
+      -- The OS confirmation is actionable only through its explicit
+      -- Continue target; cancellation stays only while the session is
+      -- still pre-commit. A committed session with no usable Continue
+      -- offers no dead affordance: the layout stays modal until the
+      -- native owner settles, instead of a Back that must refuse.
+      if update.canContinue ~= false then
+        order[#order + 1] = "update-continue"
+      end
       if update.cancellable ~= false then
         order[#order + 1] = "update-back"
       end

@@ -1141,6 +1141,12 @@ class AndroidInstallerPackagingContractTest(unittest.TestCase):
 
 
 class DesktopPackageReplacementContractTest(unittest.TestCase):
+    def test_windows_smoke_never_contacts_the_release_network(self) -> None:
+        builder = (REPO_ROOT / "scripts" / "build_windows.ps1").read_text()
+        self.assertIn("PORTEMON_DISABLE_UPDATE_CHECK", builder)
+        environment = (REPO_ROOT / "scripts" / "packaging" / "smoke_environment.py").read_text()
+        self.assertIn("PORTEMON_DISABLE_UPDATE_CHECK", environment)
+
     def test_windows_builder_ships_the_detached_helper_and_inventory(self) -> None:
         helper = REPO_ROOT / "scripts" / "packaging" / "windows" / "update_helper.cpp"
         inventory = REPO_ROOT / "scripts" / "packaging" / "windows" / "install_manifest.py"
@@ -1168,6 +1174,54 @@ class DesktopPackageReplacementContractTest(unittest.TestCase):
         self.assertIn("draft", sections)
         draft = sections["draft"]
         self.assertIn("digest", draft, "the draft gate never compares uploaded bytes against their digests")
+        self.assertIn("actions/checkout", draft, "the draft job needs its scripts checked out")
+        self.assertIn("setup-python", draft, "the draft job needs python for its gates")
+
+    def test_release_asset_names_match_builder_outputs_without_tag_prefix(self) -> None:
+        sys.path.insert(0, str(REPO_ROOT / "scripts" / "packaging"))
+        try:
+            import verify_release_digests
+        finally:
+            sys.path.remove(str(REPO_ROOT / "scripts" / "packaging"))
+        required, optional = verify_release_digests.expected_names("0.2.0")
+        self.assertEqual(
+            sorted(required),
+            sorted(
+                {
+                    "portemon-nitro-0.2.0-windows-x86_64.zip",
+                    "portemon-nitro-0.2.0-macos-universal.zip",
+                    "portemon-nitro-0.2.0-linux-x86_64.AppImage",
+                    "portemon-nitro-0.2.0-android.apk",
+                }
+            ),
+        )
+        self.assertEqual(optional, {"portemon-nitro-0.2.0-ios-arm64.ipa"})
+        for name in list(required) + list(optional):
+            self.assertNotIn("-v0.2.0", name, "asset names carry no tag prefix")
+        # The release workflow is the producer contract: every required and
+        # optional asset name must appear with the version placeholder, and
+        # no asset may carry the tag prefix.
+        workflow = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text()
+        for name in list(required) + list(optional):
+            stem = name.replace("0.2.0", "${{ inputs.version }}")
+            with self.subTest(asset=name):
+                self.assertIn(stem, workflow, "the release workflow produces the exact asset name")
+        self.assertNotIn("portemon-nitro-v${{", workflow)
+        self.assertNotIn("portemon-nitro-v$VERSION", workflow)
+        # The digest gate owns the uploaded-vs-staged comparison: staged
+        # fixture bytes with a tampered digest must fail the gate.
+        facts = {"portemon-nitro-0.2.0-windows-x86_64.zip": (4, "00" * 32)}
+        assets = [
+            {
+                "name": "portemon-nitro-0.2.0-windows-x86_64.zip",
+                "state": "uploaded",
+                "size": 4,
+                "digest": "sha256:" + "ff" * 32,
+            }
+        ]
+        failures, retryable = verify_release_digests.check_once(facts, assets)
+        self.assertTrue(failures, "a digest mismatch must fail the draft gate")
+        self.assertFalse(retryable, "a hard digest mismatch never retries")
 
 
 class PackagingContractTest(unittest.TestCase):
@@ -1424,6 +1478,27 @@ class PackagingContractTest(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0, "invalid build identity must fail before publication")
                     self.assertEqual(output.read_bytes(), previous_payload)
                     self.assertEqual(listing.read_bytes(), previous_listing)
+
+    def test_shared_payload_ignores_branding_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first_source = root / "first"
+            second_source = root / "second"
+            make_fixture(first_source)
+            make_fixture(second_source)
+            first_master = first_source / BRANDING_MASTER
+            second_master = second_source / BRANDING_MASTER
+            _write_rgba_png(first_master, 512, 512, lambda x, y: (10, 20, 30, 255))
+            _write_rgba_png(second_master, 512, 512, lambda x, y: (200, 210, 220, 255))
+            first_output = root / "first.love"
+            second_output = root / "second.love"
+            result = run_packer(first_source, first_output, root / "first.txt")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            result = run_packer(second_source, second_output, root / "second.txt")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(first_output.read_bytes(), second_output.read_bytes(), "branding bytes must not alter the payload")
+            with zipfile.ZipFile(first_output) as archive:
+                self.assertFalse(any(name.startswith("assets/branding/") for name in archive.namelist()))
 
 
 def android_build_blocker() -> str | None:
@@ -1743,6 +1818,7 @@ class PackagedSmokeEnvironmentTest(unittest.TestCase):
                     self.assertEqual(len(launches), 2, "untouched and probe launches must use the same owned environment")
                     self.assertEqual(launches[0], launches[1])
                     self.assertFalse((root / "null").exists(), "the audio backend value is not an owned directory")
+
 
 ICON_HELPER = REPO_ROOT / "scripts" / "packaging" / "app_icon.py"
 EXPECTED_WINDOWS_ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)

@@ -30,7 +30,7 @@ REQUIRED_SUFFIXES = (
     "-android.apk",
 )
 OPTIONAL_SUFFIXES = ("-ios-arm64.ipa",)
-PRODUCT_PREFIX = "portemon-nitro-v"
+PRODUCT_PREFIX = "portemon-nitro-"
 
 
 def expected_names(version: str) -> tuple[set[str], set[str]]:

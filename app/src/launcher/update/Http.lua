@@ -144,11 +144,33 @@ function Http:poll(id)
   local bridge = request.kind == "native" and nativeBridge() or nil
   local status
   if bridge ~= nil then
-    local ok, result = pcall(bridge.pollUpdateDownload, request.token)
-    if ok and result == nil then
+    local ok, result = pcall(bridge.pollUpdateDownload)
+    if not ok then
+      status = { state = "error", bytes = 0, message = "the native transfer failed" }
+    elseif result == nil then
       status = { state = "working" }
+    elseif type(result) ~= "table" then
+      status = { state = "error", bytes = 0, message = "the transfer failed" }
+    elseif result.token ~= request.token then
+      -- The native slot now belongs to a successor request. With one
+      -- native owner this is impossible for a live request: fail closed
+      -- instead of reporting working forever with no remaining source.
+      status = { state = "error", bytes = 0, message = "the transfer failed" }
+    elseif result.kind == "done" then
+      status = { state = "done", bytes = result.bytes, sha256 = result.sha256 }
+      if type(result.message) == "string" and result.message ~= "" then
+        status.message = result.message
+      end
+    elseif result.kind == "working" then
+      -- Incremental progress while the native worker streams: the byte
+      -- count advances the determinate progress without consuming.
+      status = { state = "working", bytes = result.bytes or 0 }
+    elseif result.kind == "error" then
+      status = { state = "error", bytes = result.bytes or 0, message = result.message }
+    elseif result.kind == "cancelled" then
+      status = { state = "cancelled", bytes = 0 }
     else
-      status = ok and result or { state = "error", bytes = 0, message = "the native transfer failed" }
+      status = { state = "error", bytes = 0, message = "the transfer failed" }
     end
   else
     status = self._desktop:poll(request.token)
@@ -157,6 +179,8 @@ function Http:poll(id)
     status = { state = "error", bytes = 0, message = "the transfer failed" }
   end
   if status.state == "done" or status.state == "error" or status.state == "cancelled" then
+    -- Terminal consumption retires the Lua owner; the native slot was
+    -- already freed by publish/cancel, so no second poll is required.
     request.consumed = true
     self._requests[id] = nil
   end
@@ -170,15 +194,18 @@ function Http:cancel(id)
   if request == nil then
     return false
   end
-  self._requests[id] = nil
   local bridge = request.kind == "native" and nativeBridge() or nil
   if bridge ~= nil then
-    local ok, accepted = pcall(bridge.cancelUpdateDownload, request.token)
+    -- Retire the native slot before forgetting the Lua owner so a
+    -- subsequent start never observes a stale pending transfer.
+    local ok, accepted = pcall(bridge.cancelUpdateDownload)
+    self._requests[id] = nil
     return ok and accepted == true
   end
   if self._desktop ~= nil then
     self._desktop:cancel(request.token)
   end
+  self._requests[id] = nil
   return true
 end
 

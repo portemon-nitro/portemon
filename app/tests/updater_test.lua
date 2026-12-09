@@ -96,11 +96,11 @@ local RELEASE_HOST = "https://github.com/portemon-nitro/portemon"
 local function releaseRow(version, osKind, options)
   options = options or {}
   local names = {
-    windows = "portemon-nitro-v" .. version .. "-windows-x86_64.zip",
-    linux = "portemon-nitro-v" .. version .. "-linux-x86_64.AppImage",
-    android = "portemon-nitro-v" .. version .. "-android.apk",
-    macos = "portemon-nitro-v" .. version .. "-macos-universal.zip",
-    ios = "portemon-nitro-v" .. version .. "-ios-arm64.ipa",
+    windows = "portemon-nitro-" .. version .. "-windows-x86_64.zip",
+    linux = "portemon-nitro-" .. version .. "-linux-x86_64.AppImage",
+    android = "portemon-nitro-" .. version .. "-android.apk",
+    macos = "portemon-nitro-" .. version .. "-macos-universal.zip",
+    ios = "portemon-nitro-" .. version .. "-ios-arm64.ipa",
   }
   local assets = {}
   for kind, name in pairs(names) do
@@ -110,7 +110,7 @@ local function releaseRow(version, osKind, options)
         digest = "sha256:" .. string.rep("a", 64)
       end
       assets[#assets + 1] = {
-        name = (kind == osKind or options.crossName == true) and name or "portemon-nitro-v" .. version .. "-plan9.bin",
+        name = (kind == osKind or options.crossName == true) and name or "portemon-nitro-" .. version .. "-plan9.bin",
         state = "uploaded",
         size = 1024,
         digest = digest,
@@ -157,7 +157,7 @@ function T.newer_platform_releases_win_over_older_and_prerelease_ordering()
     RELEASE_HOST .. "/releases/tag/v0.1.0",
     "the release page is the exact selected tag"
   )
-  Assert.equal(candidate.assetName, "portemon-nitro-v0.1.0-windows-x86_64.zip", "the platform artifact is exact")
+  Assert.equal(candidate.assetName, "portemon-nitro-0.1.0-windows-x86_64.zip", "the platform artifact is exact")
   Assert.equal(candidate.size, 1024)
   Assert.equal(candidate.sha256, string.rep("a", 64))
 
@@ -194,10 +194,10 @@ local function fakeTransport(script)
     script = script or {},
     requests = {},
   }
-  function transport:start(_, _, _)
+  function transport:start(_, relativePath, _)
     self.starts = self.starts + 1
     local id = "request-" .. tostring(self.starts)
-    self.requests[id] = { polls = 0 }
+    self.requests[id] = { polls = 0, relativePath = relativePath }
     return id
   end
   function transport:poll(id)
@@ -206,6 +206,17 @@ local function fakeTransport(script)
     local step = self.script[request.polls] or self.script[#self.script]
     if step == nil then
       return { state = "working", bytes = 0 }
+    end
+    -- Fakes stage the same real temporary bytes production would: the
+    -- verified handoff requires an actual staged file, never a phantom path.
+    if step.state == "done" and type(request.relativePath) == "string" and love ~= nil and love.filesystem ~= nil then
+      local dir = request.relativePath:match("^(updates/[^/]+)/")
+      if dir ~= nil and type(love.filesystem.createDirectory) == "function" then
+        pcall(love.filesystem.createDirectory, dir)
+      end
+      if type(love.filesystem.write) == "function" and love.filesystem.getInfo(request.relativePath) == nil then
+        pcall(love.filesystem.write, request.relativePath, "x")
+      end
     end
     return step
   end
@@ -225,8 +236,11 @@ local function fakeInstaller(mode)
     openUrls = {},
     openResult = true,
   }
-  function installer:installMode(_)
+  function installer:mode(_)
     return self.modeName
+  end
+  function installer:installMode(_)
+    return self:mode(_)
   end
   function installer:start(candidate, packagePath, attemptId)
     self.starts[#self.starts + 1] = { candidate = candidate, packagePath = packagePath, attemptId = attemptId }
@@ -252,7 +266,7 @@ end
 function T.release_check_runs_once_on_the_real_selector_and_never_for_source_builds()
   local Updater = tryRequire("app.src.launcher.update.Updater")
   Assert.notNil(Updater, "release check has no owner yet: no check/route integration on the real selector")
-  local transport = fakeTransport({ { state = "available" } })
+  local transport = fakeTransport({ { state = "working", bytes = 0 } })
   local disabled = Updater.new({
     installed = "dev",
     osName = "windows",
@@ -413,8 +427,8 @@ function T.explicit_activation_verifies_the_package_before_exactly_one_handoff()
   updater:saveCandidate({
     version = "0.1.0-alpha.10",
     releaseUrl = RELEASE_HOST .. "/releases/tag/v0.1.0-alpha.10",
-    assetName = "portemon-nitro-v0.1.0-alpha.10-windows-x86_64.zip",
-    assetUrl = RELEASE_HOST .. "/releases/download/v0.1.0-alpha.10/portemon-nitro-v0.1.0-alpha.10-windows-x86_64.zip",
+    assetName = "portemon-nitro-0.1.0-alpha.10-windows-x86_64.zip",
+    assetUrl = RELEASE_HOST .. "/releases/download/v0.1.0-alpha.10/portemon-nitro-0.1.0-alpha.10-windows-x86_64.zip",
     size = 1024,
     sha256 = digest,
   })
@@ -436,7 +450,7 @@ function T.explicit_activation_verifies_the_package_before_exactly_one_handoff()
   local handoff = installer.starts[1]
   Assert.equal(
     handoff.packagePath.relative,
-    "updates/" .. snapshot.attemptId .. "/portemon-nitro-v0.1.0-alpha.10-windows-x86_64.zip",
+    "updates/" .. snapshot.attemptId .. "/portemon-nitro-0.1.0-alpha.10-windows-x86_64.zip",
     "the handoff path is the staged canonical asset, never a partial"
   )
   Assert.isTrue(handoff.candidate.version == "0.1.0-alpha.10", "the frozen candidate travels with the package")
@@ -466,8 +480,8 @@ function T.bad_bytes_cancellation_and_offline_never_publish_or_mutate_user_data(
   updater:saveCandidate({
     version = "0.1.0-alpha.10",
     releaseUrl = RELEASE_HOST .. "/releases/tag/v0.1.0-alpha.10",
-    assetName = "portemon-nitro-v0.1.0-alpha.10-windows-x86_64.zip",
-    assetUrl = RELEASE_HOST .. "/releases/download/v0.1.0-alpha.10/portemon-nitro-v0.1.0-alpha.10-windows-x86_64.zip",
+    assetName = "portemon-nitro-0.1.0-alpha.10-windows-x86_64.zip",
+    assetUrl = RELEASE_HOST .. "/releases/download/v0.1.0-alpha.10/portemon-nitro-0.1.0-alpha.10-windows-x86_64.zip",
     size = 1024,
     sha256 = string.rep("e", 64),
   })
@@ -512,8 +526,8 @@ function T.unsupported_hosts_fall_back_to_the_exact_release_page()
   updater:saveCandidate({
     version = "0.1.0-alpha.10",
     releaseUrl = RELEASE_HOST .. "/releases/tag/v0.1.0-alpha.10",
-    assetName = "portemon-nitro-v0.1.0-alpha.10-macos-universal.zip",
-    assetUrl = RELEASE_HOST .. "/releases/download/v0.1.0-alpha.10/portemon-nitro-v0.1.0-alpha.10-macos-universal.zip",
+    assetName = "portemon-nitro-0.1.0-alpha.10-macos-universal.zip",
+    assetUrl = RELEASE_HOST .. "/releases/download/v0.1.0-alpha.10/portemon-nitro-0.1.0-alpha.10-macos-universal.zip",
     size = 2048,
     sha256 = nil,
   })

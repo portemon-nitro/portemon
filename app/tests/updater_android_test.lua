@@ -24,8 +24,8 @@ local function androidCandidate(version, digest, size)
   return {
     version = version,
     releaseUrl = RELEASE_HOST .. "/releases/tag/v" .. version,
-    assetName = "portemon-nitro-v" .. version .. "-android.apk",
-    assetUrl = RELEASE_HOST .. "/releases/download/v" .. version .. "/portemon-nitro-v" .. version .. "-android.apk",
+    assetName = "portemon-nitro-" .. version .. "-android.apk",
+    assetUrl = RELEASE_HOST .. "/releases/download/v" .. version .. "/portemon-nitro-" .. version .. "-android.apk",
     size = size or 2048,
     sha256 = digest,
   }
@@ -39,11 +39,16 @@ local function stagedPackage(attemptId, candidate)
 end
 
 local function newFakeTransport(script)
+  -- Controller-only fake: the digest/size contract is trusted from the
+  -- transport boundary (Updater rechecks bytes/digest from poll), while
+  -- the staged file existence gates the verified rename. The one-byte
+  -- marker proves staging occurred; it is never evidence of the full
+  -- verified-file contract, which lives with the real HTTPS owner.
   local transport = { starts = 0, cancels = 0, script = script or {}, requests = {} }
-  function transport:start(_, _, _)
+  function transport:start(_, relativePath, _)
     self.starts = self.starts + 1
     local id = "request-" .. tostring(self.starts)
-    self.requests[id] = { polls = 0 }
+    self.requests[id] = { polls = 0, relativePath = relativePath }
     return id
   end
   function transport:poll(id)
@@ -52,6 +57,15 @@ local function newFakeTransport(script)
     local step = self.script[request.polls] or self.script[#self.script]
     if step == nil then
       return { state = "working", bytes = 0 }
+    end
+    if step.state == "done" and type(request.relativePath) == "string" and love ~= nil and love.filesystem ~= nil then
+      local dir = request.relativePath:match("^(updates/[^/]+)/")
+      if dir ~= nil and type(love.filesystem.createDirectory) == "function" then
+        pcall(love.filesystem.createDirectory, dir)
+      end
+      if type(love.filesystem.write) == "function" and love.filesystem.getInfo(request.relativePath) == nil then
+        pcall(love.filesystem.write, request.relativePath, "x")
+      end
     end
     return step
   end
@@ -167,7 +181,7 @@ function T.newer_signed_package_replaces_the_app_in_place_and_keeps_user_data()
     local call = bridge.log.starts[1]
     Assert.equal(
       call.relativePath,
-      "updates/" .. staged.attemptId .. "/portemon-nitro-v0.2.0-android.apk",
+      "updates/" .. staged.attemptId .. "/portemon-nitro-0.2.0-android.apk",
       "the session streams the staged canonical asset, never a partial"
     )
     Assert.equal(call.version, "0.2.0", "the session carries the selected version")
@@ -179,12 +193,26 @@ function T.settings_denial_and_pending_confirmation_gate_the_commit()
   local Install = tryRequire("app.src.launcher.update.Install")
   Assert.notNil(Install, "the platform dispatch is missing")
   local denied = true
+  local osConfirmPending = false
   local bridge = newAndroidBridge({
     poll = function(_)
       if denied then
         return { state = "authorization", canContinue = true, cancellable = true }
       end
+      -- The OS confirmation is a real native state, never a synthetic Lua
+      -- fabrication: after the grant, the session reports confirm until the
+      -- foreground Continue launches it, then working once approved.
+      if osConfirmPending then
+        return { state = "confirm", canContinue = true, cancellable = true }
+      end
       return { state = "working", cancellable = true }
+    end,
+    continueUpdate = function(_)
+      if denied then
+        return true
+      end
+      osConfirmPending = false
+      return true
     end,
   })
   withBridge(bridge, function()
@@ -202,17 +230,22 @@ function T.settings_denial_and_pending_confirmation_gate_the_commit()
     denied = false
     local resumed = Install.continue(attemptId)
     Assert.equal(resumed.state, "working", "the explicit resume proceeds once the grant exists")
+    osConfirmPending = true
     local pending = Install.poll(attemptId)
     Assert.equal(
       pending.state,
       "confirm",
       "a system confirmation surfaces as an explicit confirm state instead of a silent install"
     )
+    Assert.isTrue(pending.canContinue == true, "the OS confirmation offers an explicit Continue")
     local confirmed = Install.continue(attemptId)
     Assert.isTrue(
       confirmed.state == "working" or confirmed.state == "complete",
       "the confirmation resolves on the foreground request only"
     )
+    -- A single native owner settles one session at a time: retire the
+    -- first pre-commit attempt before the next explicit activation.
+    Assert.isTrue(Install.cancel(attemptId), "the first session retires before the next attempt")
     local cancelled = Install.start(candidate, stagedPackage("abcdef02", candidate), "abcdef02")
     Assert.isTrue(cancelled.cancellable ~= false, "a pre-commit attempt stays cancellable")
     Assert.isTrue(Install.cancel("abcdef02"), "cancelling before the commit abandons the attempt")

@@ -41,6 +41,7 @@ public final class UpdateDownload {
         final long limitBytes;
         final long deadlineNanos;
         volatile boolean cancelled;
+        volatile long transferred;
         Result result;
 
         Pending(String token, String url, String saveDirectory, String relativePath, long limitBytes,
@@ -116,7 +117,16 @@ public final class UpdateDownload {
         UpdateDownload downloads = get();
         synchronized (LOCK) {
             if (downloads.pending != null) {
-                return new String[] { null, "the previous download is still finishing" };
+                Pending retired = downloads.pending;
+                if (retired.result != null || retired.cancelled) {
+                    // A logically retired request never blocks its successor: the
+                    // worker still owns its stale object, but publish() ignores it
+                    // once the slot is freed, so late completion cannot overwrite
+                    // the new transfer.
+                    downloads.pending = null;
+                } else {
+                    return new String[] { null, "the previous download is still finishing" };
+                }
             }
             if (saveDirectory == null) {
                 return new String[] { null, "the save directory is unavailable" };
@@ -134,7 +144,11 @@ public final class UpdateDownload {
             }
             downloads.pending =
                     new Pending(token, url, saveDirectory, relativePath, limitBytes, timeoutSeconds);
-            WORKER.execute(() -> downloads.transfer(downloads.pending));
+            // Capture the immutable per-request object at submission: the
+            // queued worker operates on its own attempt, never on whatever
+            // the mutable slot holds when the worker executes.
+            final Pending request = downloads.pending;
+            WORKER.execute(() -> downloads.transfer(request));
             return new String[] { token };
         }
     }
@@ -192,8 +206,9 @@ public final class UpdateDownload {
                     connection = null;
                     if (next == null || !(next.startsWith("https://api.github.com/")
                             || next.startsWith("https://github.com/")
-                            || next.startsWith("https://objects.githubusercontent.com/"))) {
-                        publish(request, new Result("error", 0, "", "redirects stay on HTTPS"));
+                            || next.startsWith("https://objects.githubusercontent.com/")
+                            || next.startsWith("https://release-assets.githubusercontent.com/"))) {
+                        publish(request, new Result("error", 0, "", "the release redirect was refused"));
                         return;
                     }
                     location = next;
@@ -222,6 +237,7 @@ public final class UpdateDownload {
                             break;
                         }
                         bytes += read;
+                        request.transferred = bytes;
                         if (bytes > request.limitBytes) {
                             publish(request, new Result("error", bytes, "", "the transfer exceeded its bound"));
                             return;
@@ -244,30 +260,49 @@ public final class UpdateDownload {
     }
 
     private void publish(Pending request, Result result) {
+        // A superseded worker never publishes through a successor slot,
+        // but it still reclaims its own partial bytes below.
+        boolean current;
         synchronized (LOCK) {
-            if (pending != request || request.result != null) {
-                return;
-            }
-            if (!result.kind.equals("done")) {
-                // Never leave a partial behind; the owner stages fresh bytes.
-                try {
-                    //noinspection ResultOfMethodCallIgnored
-                    new File(new File(request.saveDirectory), request.relativePath).delete();
-                } catch (Exception ignored) {
-                    // Best effort cleanup only.
+            current = (pending == request && request.result == null);
+            if (current) {
+                if (!result.kind.equals("done")) {
+                    // Never leave a partial behind; the owner stages fresh bytes.
+                    try {
+                        //noinspection ResultOfMethodCallIgnored
+                        new File(new File(request.saveDirectory), request.relativePath).delete();
+                    } catch (Exception ignored) {
+                        // Best effort cleanup only.
+                    }
                 }
+                request.result = result;
             }
-            request.result = result;
+        }
+        if (!current && !result.kind.equals("done")) {
+            try {
+                //noinspection ResultOfMethodCallIgnored
+                new File(new File(request.saveDirectory), request.relativePath).delete();
+            } catch (Exception ignored) {
+                // Best effort cleanup only.
+            }
         }
     }
 
-    /** Consumes one terminal status, or null while the transfer runs. */
+    /** Polls the latest transfer state. Terminal results are consumed once;
+     * working reports the current byte count so the launcher progress can
+     * advance during a large APK transfer. Returns null only with no live
+     * request. */
     @Keep
     public static String[] poll() {
         synchronized (LOCK) {
             Pending request = get().pending;
-            if (request == null || request.result == null) {
+            if (request == null) {
                 return null;
+            }
+            if (request.result == null) {
+                return new String[] {
+                    request.token, "working", Long.toString(request.transferred), "", "",
+                };
             }
             Result result = request.result;
             get().pending = null;
@@ -277,7 +312,7 @@ public final class UpdateDownload {
         }
     }
 
-    /** Cancels the live transfer before it publishes. Always accepted when idle. */
+    /** Cancels the live transfer and frees the slot for its successor. Always accepted. */
     @Keep
     public static boolean cancel() {
         synchronized (LOCK) {
@@ -285,10 +320,17 @@ public final class UpdateDownload {
             if (request == null) {
                 return true;
             }
-            if (request.result != null) {
-                return false;
-            }
+            // Logical retirement is immediate so Update -> Cancel -> Update never
+            // waits for the worker; the stale worker's late publish is ignored
+            // once the slot is freed. Physical draining happens below.
             request.cancelled = true;
+            get().pending = null;
+            try {
+                // Best effort cleanup only: the new transfer stages fresh bytes.
+                new File(new File(request.saveDirectory), request.relativePath).delete();
+            } catch (Exception ignored) {
+                // Best effort cleanup only.
+            }
             return true;
         }
     }

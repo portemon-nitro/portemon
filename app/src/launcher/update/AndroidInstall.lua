@@ -9,6 +9,8 @@
 
 local AndroidInstall = {}
 
+local Release = require("app.src.launcher.update.Release")
+
 ---@class AndroidInstallRecord
 ---@field attemptId string opaque attempt identity owning the session
 ---@field version string selected full version carried by the session
@@ -20,15 +22,13 @@ local AndroidInstall = {}
 ---@field message string? concise native detail for the operation view
 
 ---@class AndroidInstallAttempt
----@field candidate { version: string, assetName: string, size: integer, sha256: string } frozen release candidate carried by the attempt
+---@field candidate { version: string, assetName: string, size: integer, sha256: string }? frozen release candidate carried by the attempt, nil for a recovered native session
 ---@field relativePath string attempt-owned stage path streamed to the session
 ---@field version string selected full version carried by the session
----@field size integer exact staged byte count streamed to the session
----@field sha256 string lowercase digest verified while streaming
----@field seenAuth boolean true once the host demanded its settings gate
----@field confirmShown boolean true once the system confirmation surfaced
----@field confirmed boolean true once the foreground confirmation resolved
----@field committed boolean true past the irreversible handoff point
+---@field size integer exact staged byte count streamed to the session, 0 when unknown after recovery
+---@field sha256 string lowercase digest verified while streaming, zeros when unknown after recovery
+---@field committed boolean true past the irreversible handoff point (historical fact, never a live-ownership proof)
+---@field recovered boolean? true for a process-death recovery stub that owns no staged bytes
 
 local _attempts = {} ---@type table<string, AndroidInstallAttempt>
 local _recovered = nil ---@type AndroidInstallRecord?
@@ -123,7 +123,7 @@ local function assetFor(version)
   if type(version) ~= "string" or version == "" then
     return nil
   end
-  return "portemon-nitro-v" .. version .. "-android.apk"
+  return Release.assetName(version, "android")
 end
 
 --- Reports whether one candidate belongs to the Android installer. Other
@@ -182,7 +182,7 @@ end
 ---@param nativeState unknown
 ---@return string working|authorization|confirm|error|cancelled|complete
 function AndroidInstall.mapStatus(nativeState)
-  if nativeState == "working" then
+  if nativeState == "working" or nativeState == "committed" then
     return "working"
   end
   if nativeState == "authorization" then
@@ -218,25 +218,43 @@ local function operationFor(record, native)
   if type(native.message) == "string" and native.message ~= "" then
     message = native.message
   end
-  local committed = native.committed == true
-  if committed then
+  -- Committed is a historical irreversible-boundary fact, never a
+  -- live-ownership proof: terminal states still retire the owner below.
+  local committed = native.committed == true or record.committed == true
+  if native.committed == true then
     record.committed = true
   end
+  local live = state == "working" or state == "authorization" or state == "confirm"
   local operation = {
     state = state,
     message = message,
-    cancellable = native.cancellable ~= false and not committed and not record.committed,
-    canContinue = native.canContinue == true or state == "authorization" or state == "confirm",
-    committed = committed or record.committed or nil,
+    cancellable = live and native.cancellable ~= false and not committed,
+    -- Continue is offered only when the native owner reports an explicit
+    -- resume; the authorization gate is the only Lua-inferred exception.
+    canContinue = native.canContinue == true or state == "authorization",
+    committed = committed or nil,
   }
   if type(native.progress) == "number" and native.progress == native.progress then
     operation.progress = math.max(0, math.min(1, native.progress))
   end
-  if state == "authorization" then
-    record.seenAuth = true
-    operation.canContinue = true
-  end
   return operation
+end
+
+---@param state string mapped contract state
+---@return boolean true while the attempt still owns installer work
+local function isTerminalState(state)
+  return state == "complete" or state == "cancelled" or state == "error"
+end
+
+---@param attemptId string
+---@param operation InstallOperation
+local function retireIfTerminal(attemptId, operation)
+  if isTerminalState(operation.state) then
+    _attempts[attemptId] = nil
+    if _recovered ~= nil and _recovered.attemptId == attemptId then
+      _recovered = nil
+    end
+  end
 end
 
 --- Starts one owned installer session for an explicit attempt. Exactly one
@@ -256,6 +274,7 @@ function AndroidInstall.start(candidate, packagePath, attemptId)
   -- refusing: a process that died and came back with no outstanding
   -- session must never block a fresh explicit attempt on stale memory.
   if _recovered ~= nil and _recovered.attemptId ~= attemptId then
+    local staleId = _recovered.attemptId
     local fresh = bridge()
     if fresh ~= nil then
       local freshOk, freshRecord = pcall(fresh.recoverAndroidUpdate)
@@ -272,6 +291,13 @@ function AndroidInstall.start(candidate, packagePath, attemptId)
         }
       else
         _recovered = nil
+        -- Drop the recovery-owned stub for the stale attempt so a settled
+        -- record never blocks a fresh install. Live sessions keep their
+        -- _attempts owner; only recovery stubs carry the marker.
+        local stale = _attempts[staleId]
+        if stale ~= nil and stale.recovered == true then
+          _attempts[staleId] = nil
+        end
       end
     end
   end
@@ -282,13 +308,30 @@ function AndroidInstall.start(candidate, packagePath, attemptId)
       cancellable = false,
     }
   end
-  for otherId, other in pairs(_attempts) do
-    if otherId ~= attemptId and other.committed then
-      return {
-        state = "error",
-        message = "an installed update is still settling; wait for the system to finish it",
-        cancellable = false,
-      }
+  -- Only a live owned session blocks a fresh attempt; terminal owners are
+  -- retired on poll/continue, so a denied or failed install never blocks
+  -- its retry in the same process.
+  for otherId, _ in pairs(_attempts) do
+    if otherId ~= attemptId then
+      local liveSystem = bridge()
+      local liveNative = nil
+      if liveSystem ~= nil then
+        local liveOk, polled = pcall(liveSystem.pollAndroidUpdate, otherId)
+        if liveOk then
+          liveNative = polled
+        end
+      end
+      local liveState = type(liveNative) == "table" and AndroidInstall.mapStatus(liveNative.state) or "working"
+      if liveNative == nil or liveState == "working" or liveState == "authorization" or liveState == "confirm" then
+        return {
+          state = "error",
+          message = "an installed update is still settling; wait for the system to finish it",
+          cancellable = false,
+        }
+      end
+      -- A terminal native record the Lua owner has not retired yet still
+      -- releases its claim so the retry below can proceed.
+      _attempts[otherId] = nil
     end
   end
   local system = bridge()
@@ -311,10 +354,8 @@ function AndroidInstall.start(candidate, packagePath, attemptId)
     version = candidate.version,
     size = candidate.size,
     sha256 = candidate.sha256,
-    seenAuth = false,
-    confirmShown = false,
-    confirmed = false,
     committed = false,
+    recovered = false,
   }
   _attempts[attemptId] = record
   local poll = system.pollAndroidUpdate
@@ -323,7 +364,9 @@ function AndroidInstall.start(candidate, packagePath, attemptId)
     _attempts[attemptId] = nil
     return { state = "error", message = "the installer status is unavailable", cancellable = true }
   end
-  return operationFor(record, native)
+  local first = operationFor(record, native)
+  retireIfTerminal(attemptId, first)
+  return first
 end
 
 --- Polls the latest status for one attempt. Unknown attempts fail closed;
@@ -333,13 +376,10 @@ end
 function AndroidInstall.poll(attemptId)
   local record = _attempts[attemptId]
   if record == nil then
+    -- No static replay: the live owner is the single authority. A cached
+    -- recovery without its owner is stale, so release it and fail closed.
     if _recovered ~= nil and _recovered.attemptId == attemptId then
-      return {
-        state = AndroidInstall.mapStatus(_recovered.sessionState),
-        message = _recovered.message,
-        cancellable = _recovered.cancellable ~= false,
-        canContinue = _recovered.canContinue == true,
-      }
+      _recovered = nil
     end
     return { state = "error", message = "no installer session owns this attempt", cancellable = false }
   end
@@ -349,30 +389,26 @@ function AndroidInstall.poll(attemptId)
   end
   local ok, native = pcall(system.pollAndroidUpdate, attemptId)
   if not ok then
-    return { state = "error", message = "the installer status is unavailable", cancellable = not record.committed }
+    -- A transient bridge failure never settles or releases live ownership:
+    -- keep polling the owned session instead of discarding its denial
+    -- reason or permitting a conflicting retry.
+    return { state = "working", cancellable = true }
   end
-  local operation = operationFor(record, native)
-  if operation.committed then
-    return operation
+  if type(native) ~= "table" then
+    return { state = "working", cancellable = true }
   end
-  -- The system confirmation follows a granted settings gate and a staged
-  -- session. The adapter surfaces it exactly once as an explicit confirm
-  -- state; the foreground request that resolves it runs through continue.
-  if operation.state == "working" and record.seenAuth and not record.confirmShown and not record.confirmed then
-    record.confirmShown = true
-    return {
-      state = "confirm",
-      message = operation.message or "the system asks to confirm the installation",
-      cancellable = true,
-      canContinue = true,
-    }
-  end
-  if operation.state == "complete" or operation.state == "cancelled" or operation.state == "error" then
-    _attempts[attemptId] = nil
-    if _recovered ~= nil and _recovered.attemptId == attemptId then
-      _recovered = nil
+  -- Terminal settlement retires the Lua owner even for a historically
+  -- committed session; only live work keeps its claim for a retry gate.
+  if type(native) == "table" then
+    local mapped = AndroidInstall.mapStatus(native.state)
+    if isTerminalState(mapped) then
+      local terminal = operationFor(record, native)
+      retireIfTerminal(attemptId, terminal)
+      return terminal
     end
   end
+  local operation = operationFor(record, native)
+  retireIfTerminal(attemptId, operation)
   return operation
 end
 
@@ -396,25 +432,41 @@ function AndroidInstall.continue(attemptId)
     if ok and type(accepted) == "string" and accepted ~= "" then
       detail = accepted
     end
-    return { state = "error", message = detail, cancellable = not record.committed }
+    -- A refused resume never retires live ownership: re-read the native
+    -- owner and preserve its live state so the controller keeps polling
+    -- the still-owned session instead of deleting its bytes. Only an
+    -- authoritatively terminal owner releases the claim below.
+    local liveSystem = bridge()
+    local liveNative = nil
+    if liveSystem ~= nil then
+      local liveOk, polled = pcall(liveSystem.pollAndroidUpdate, attemptId)
+      if liveOk then
+        liveNative = polled
+      end
+    end
+    if type(liveNative) == "table" then
+      local liveMapped = AndroidInstall.mapStatus(liveNative.state)
+      if liveMapped == "working" or liveMapped == "authorization" or liveMapped == "confirm" then
+        local preserved = operationFor(record, liveNative)
+        if preserved.message == nil then
+          preserved.message = detail
+        end
+        return preserved
+      end
+      if liveMapped == "complete" or liveMapped == "cancelled" or liveMapped == "error" then
+        local terminal = operationFor(record, liveNative)
+        retireIfTerminal(attemptId, terminal)
+        return terminal
+      end
+    end
+    return { state = "error", message = detail, cancellable = true }
   end
   local pollOk, native = pcall(system.pollAndroidUpdate, attemptId)
   if not pollOk then
-    return { state = "error", message = "the installer status is unavailable", cancellable = not record.committed }
+    return { state = "error", message = "the installer status is unavailable", cancellable = true }
   end
   local operation = operationFor(record, native)
-  if operation.committed then
-    return operation
-  end
-  if record.confirmShown and not record.confirmed and operation.state == "working" then
-    record.confirmed = true
-  end
-  if operation.state == "complete" or operation.state == "cancelled" or operation.state == "error" then
-    _attempts[attemptId] = nil
-    if _recovered ~= nil and _recovered.attemptId == attemptId then
-      _recovered = nil
-    end
-  end
+  retireIfTerminal(attemptId, operation)
   return operation
 end
 
@@ -477,14 +529,35 @@ function AndroidInstall.recover()
   if type(record.version) ~= "string" or record.version == "" then
     return nil
   end
+  local sessionState = type(record.sessionState) == "string" and record.sessionState or "working"
+  -- A committed native session outlives the Lua process: own it by ID and
+  -- reconcile through live native status, never through a frozen snapshot.
+  -- Committed is historical; cancellability is derived explicitly so an
+  -- explicit false is never replaced by a fallback true.
+  local committed = sessionState == "committed" or record.committed == true
+  local resolvedState = committed and "committed" or sessionState
+  local cancellable
+  if committed then
+    cancellable = false
+  elseif record.cancellable == false then
+    cancellable = false
+  elseif record.cancellable == true then
+    cancellable = true
+  else
+    cancellable = resolvedState == "authorization" or resolvedState == "confirm"
+  end
+  -- Continue is offered only when the native owner reports an explicit
+  -- resume; the bridge already withholds it for a confirm whose system
+  -- intent was lost across process death.
+  local canContinue = record.canContinue == true and resolvedState ~= "committed"
   local copy = {
     attemptId = record.attemptId,
     version = record.version,
-    sessionState = type(record.sessionState) == "string" and record.sessionState or "working",
+    sessionState = resolvedState,
     expectedCode = record.expectedCode,
     currentCode = record.currentCode,
-    cancellable = record.cancellable,
-    canContinue = record.canContinue,
+    cancellable = cancellable,
+    canContinue = canContinue,
     message = type(record.message) == "string" and record.message or nil,
   }
   if not isLive(copy.sessionState) then
@@ -494,6 +567,24 @@ function AndroidInstall.recover()
     return nil
   end
   _recovered = copy
+  -- Restore the live owner by ID so poll/continue/cancel query the native
+  -- session instead of replaying a static snapshot indefinitely. The stub
+  -- carries no invented package bytes: the native session owns its bytes
+  -- and the committed flag is historical, not a live-ownership proof.
+  if _attempts[copy.attemptId] == nil then
+    _attempts[copy.attemptId] = {
+      candidate = nil,
+      relativePath = "",
+      version = copy.version,
+      size = 0,
+      sha256 = string.rep("0", 64),
+      committed = committed,
+      recovered = true,
+    }
+  else
+    _attempts[copy.attemptId].committed = _attempts[copy.attemptId].committed or committed
+    _attempts[copy.attemptId].recovered = true
+  end
   return {
     attemptId = copy.attemptId,
     version = copy.version,

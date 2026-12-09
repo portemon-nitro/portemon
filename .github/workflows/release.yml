@@ -280,6 +280,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
       - uses: actions/download-artifact@v6
         with:
           pattern: release-*
@@ -304,7 +308,12 @@ jobs:
           # valid release or draft; equal precedence with different build
           # metadata is still rejected. Publish the newest version first and
           # never reuse a version or tag.
-          mapfile -t existing < <(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate -q '.[].tag_name')
+          set -euo pipefail
+          if ! existing_json=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate -q '.[].tag_name'); then
+            echo "release order: could not list existing releases" >&2
+            exit 1
+          fi
+          mapfile -t existing <<<"$existing_json"
           tag_args=()
           for tag in ${existing[@]+"${existing[@]}"}; do
             tag_args+=(--tag "$tag")

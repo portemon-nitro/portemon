@@ -5,6 +5,14 @@
 -- No Lua crypto, no shell interpolation of network text, no UI-thread
 -- waiting: completion is a marker file the frame poll reads.
 
+---@class DesktopHttpRetired
+---@field relativePath string owned stage path
+---@field deadline integer operating-system time bound for the retired attempt
+
+---@class DesktopHttp
+---@field _requests table<string, DesktopHttpRequest> live transfers by attempt identity
+---@field _retiring table<string, DesktopHttpRetired> retired attempts awaiting reclaim
+
 local DesktopHttp = {}
 DesktopHttp.__index = DesktopHttp
 
@@ -23,7 +31,6 @@ local API_VERSION = "2022-11-28"
 ---@field relativePath string owned stage path
 ---@field limitBytes integer bound for the transfer
 ---@field deadline integer operating-system time bound for the terminal state
----@field done boolean true once the child published its terminal marker
 ---@field hashRequired boolean true when the closed file must carry a digest
 
 ---@param id string
@@ -186,9 +193,9 @@ function DesktopHttp._posixChild(spec)
     "ulimit -f " .. tostring(maxBlocks),
     "rm -f " .. quote(spec.dir .. "/complete") .. " " .. quote(spec.dir .. "/error") .. " " .. quote(
       spec.dir .. "/sha256"
-    ) .. " " .. quote(spec.dir .. "/complete.tmp") .. " " .. quote(spec.dir .. "/error.tmp") .. " " .. quote(
-      spec.dir .. "/sha256.tmp"
-    ),
+    ) .. " " .. quote(spec.dir .. "/curl.err") .. " " .. quote(spec.dir .. "/complete.tmp") .. " " .. quote(
+      spec.dir .. "/error.tmp"
+    ) .. " " .. quote(spec.dir .. "/sha256.tmp"),
     chain,
   }, " && ")
   return "( "
@@ -299,6 +306,8 @@ function DesktopHttp._windowsChild(spec)
     .. " "
     .. quoteWindows(dir .. "\\sha256")
     .. " "
+    .. quoteWindows(dir .. "\\curl.err")
+    .. " "
     .. quoteWindows(dir .. "\\complete.tmp")
     .. " "
     .. quoteWindows(dir .. "\\error.tmp")
@@ -312,7 +321,51 @@ function DesktopHttp._windowsChild(spec)
 end
 
 function DesktopHttp.new()
-  return setmetatable({ _requests = {} }, DesktopHttp)
+  return setmetatable({ _requests = {}, _retiring = {} }, DesktopHttp)
+end
+
+---@param self DesktopHttp
+local function sweepRetiring(self)
+  -- Reclaim exactly the retired attempt directories this owner cancelled
+  -- or timed out: a detached child can only write inside its own retired
+  -- directory, so a late completion reclaims its own output here instead
+  -- of stranding bytes with no owner. Successors use unique directories
+  -- and are never scanned.
+  if self._retiring == nil then
+    return
+  end
+  local now = os.time()
+  for id, retired in pairs(self._retiring) do
+    local dir = attemptDir(id)
+    local finished = love.filesystem.getInfo(dir .. "/complete") ~= nil
+      or love.filesystem.getInfo(dir .. "/error") ~= nil
+    if now > (retired.deadline or 0) or finished then
+      pcall(love.filesystem.remove, retired.relativePath)
+      pcall(love.filesystem.remove, dir .. "/complete")
+      pcall(love.filesystem.remove, dir .. "/complete.tmp")
+      pcall(love.filesystem.remove, dir .. "/error")
+      pcall(love.filesystem.remove, dir .. "/error.tmp")
+      pcall(love.filesystem.remove, dir .. "/sha256")
+      pcall(love.filesystem.remove, dir .. "/sha256.tmp")
+      pcall(love.filesystem.remove, dir .. "/curl.err")
+      pcall(love.filesystem.remove, dir)
+      if love.filesystem.getInfo(dir) == nil then
+        self._retiring[id] = nil
+      elseif now > (retired.deadline or 0) + 60 then
+        self._retiring[id] = nil
+      end
+    end
+  end
+end
+
+---@param self DesktopHttp
+---@param id string
+---@param request DesktopHttpRequest
+local function retireRequest(self, id, request)
+  self._requests[id] = nil
+  self._retiring = self._retiring or {}
+  self._retiring[id] = { relativePath = request.relativePath, deadline = request.deadline }
+  sweepRetiring(self)
 end
 
 ---@param url string canonical GitHub URL, never UI or mod text
@@ -410,12 +463,12 @@ function DesktopHttp:start(url, relativePath, limitBytes, timeoutSeconds, expect
   end
   local maxTime = math.floor(math.min(timeoutSeconds, 300))
   local startedAt = os.time()
+  sweepRetiring(self)
   self._requests[id] = {
     url = url,
     relativePath = relativePath,
     limitBytes = limitBytes,
     deadline = startedAt + maxTime + CONNECT_TIMEOUT,
-    done = false,
     hashRequired = hashRequired,
   }
   return id
@@ -428,12 +481,8 @@ function DesktopHttp:poll(id)
   if request == nil then
     return { state = "cancelled", bytes = 0 }
   end
-  if request.done then
-    self._requests[id] = nil
-    return { state = "cancelled", bytes = 0 }
-  end
   if os.time() > request.deadline then
-    self._requests[id] = nil
+    retireRequest(self, id, request)
     return { state = "error", bytes = 0, message = "the transfer exceeded its deadline" }
   end
   local info = love.filesystem.getInfo(request.relativePath)
@@ -443,26 +492,48 @@ function DesktopHttp:poll(id)
   end
   if bytes > request.limitBytes then
     love.filesystem.remove(request.relativePath)
-    self._requests[id] = nil
+    retireRequest(self, id, request)
     return { state = "error", bytes = bytes, message = "the transfer exceeded its bound" }
   end
   if love.filesystem.getInfo(attemptDir(id) .. "/complete") ~= nil then
-    request.done = true
+    -- Terminal consumption retires the backend request exactly when the
+    -- wrapper consumes it, so sequential pages with one check identity can
+    -- proceed without a second drain poll. Markers are reclaimed at the
+    -- boundary; only the verified package bytes stay for the owner.
+    self._requests[id] = nil
+    sweepRetiring(self)
+    pcall(love.filesystem.remove, attemptDir(id) .. "/complete")
+    pcall(love.filesystem.remove, attemptDir(id) .. "/complete.tmp")
+    pcall(love.filesystem.remove, attemptDir(id) .. "/error")
+    pcall(love.filesystem.remove, attemptDir(id) .. "/error.tmp")
+    pcall(love.filesystem.remove, attemptDir(id) .. "/curl.err")
     local readOk, text = pcall(love.filesystem.read, attemptDir(id) .. "/sha256")
     local digest = readOk and type(text) == "string" and DesktopHttp._parseDigest(text) or nil
     if request.hashRequired and digest == nil then
       -- A missing or malformed digest on a digest-required candidate is a
       -- verification failure, never a silent pass.
-      self._requests[id] = nil
+      pcall(love.filesystem.remove, attemptDir(id) .. "/sha256")
+      pcall(love.filesystem.remove, attemptDir(id) .. "/sha256.tmp")
       return { state = "error", bytes = bytes, message = "the transfer failed verification" }
     end
     if digest ~= nil then
+      pcall(love.filesystem.remove, attemptDir(id) .. "/sha256")
+      pcall(love.filesystem.remove, attemptDir(id) .. "/sha256.tmp")
       return { state = "done", bytes = bytes, sha256 = digest }
     end
     return { state = "done", bytes = bytes }
   end
   if love.filesystem.getInfo(attemptDir(id) .. "/error") ~= nil then
-    self._requests[id] = nil
+    local failed = request
+    retireRequest(self, id, request)
+    pcall(love.filesystem.remove, attemptDir(id) .. "/error")
+    pcall(love.filesystem.remove, attemptDir(id) .. "/error.tmp")
+    pcall(love.filesystem.remove, attemptDir(id) .. "/complete")
+    pcall(love.filesystem.remove, attemptDir(id) .. "/complete.tmp")
+    pcall(love.filesystem.remove, attemptDir(id) .. "/sha256")
+    pcall(love.filesystem.remove, attemptDir(id) .. "/sha256.tmp")
+    pcall(love.filesystem.remove, attemptDir(id) .. "/curl.err")
+    pcall(love.filesystem.remove, failed.relativePath)
     return { state = "error", bytes = bytes, message = "the transfer failed" }
   end
   return { state = "working", bytes = bytes }
@@ -475,14 +546,33 @@ function DesktopHttp:cancel(id)
   if request == nil then
     return false
   end
-  -- Logical retirement is immediate; the bounded child finishes on its
-  -- own deadline while its marker is ignored and its partial cleaned
-  -- only after the owner releases the attempt.
-  self._requests[id] = nil
+  -- Logical retirement is immediate, but physical retirement stays with
+  -- the transport owner: the bounded child finishes on its own deadline
+  -- while its markers are ignored. The retired directory is reclaimed by
+  -- the retiring sweep (this owner only), so a still-running worker cannot
+  -- strand bytes that a successor could observe and a late completion
+  -- reclaims its own output instead of leaving an orphan. Unique
+  -- directories still isolate the successor.
+  local retired = request
+  retireRequest(self, id, request)
+  local dir = attemptDir(id)
+  pcall(love.filesystem.remove, retired.relativePath)
+  pcall(love.filesystem.remove, dir .. "/complete")
+  pcall(love.filesystem.remove, dir .. "/complete.tmp")
+  pcall(love.filesystem.remove, dir .. "/error")
+  pcall(love.filesystem.remove, dir .. "/error.tmp")
+  pcall(love.filesystem.remove, dir .. "/sha256")
+  pcall(love.filesystem.remove, dir .. "/sha256.tmp")
+  pcall(love.filesystem.remove, dir .. "/curl.err")
+  pcall(love.filesystem.remove, dir)
   return true
 end
 
 function DesktopHttp:dispose()
+  for id, request in pairs(self._requests) do
+    retireRequest(self, id, request)
+  end
+  sweepRetiring(self)
   self._requests = {}
 end
 

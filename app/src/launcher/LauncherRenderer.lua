@@ -438,7 +438,7 @@ function LauncherRenderer:_cartridge(view, game, slot)
   else
     centeredLines(graphics, self.fonts.body, lines, text)
   end
-  if view.action == game.versionId or (view.mode == "selection" and view.focusedId == game.versionId) then
+  if view.action == game.versionId or (view.mode == "selection" and view.focusId == game.versionId) then
     self:_focus(slot.focusRect)
   end
 end

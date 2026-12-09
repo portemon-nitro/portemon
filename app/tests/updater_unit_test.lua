@@ -18,7 +18,7 @@ local RELEASE_HOST = "https://github.com/portemon-nitro/portemon"
 
 local function windowsRow(version, options)
   options = options or {}
-  local name = "portemon-nitro-v" .. version .. "-windows-x86_64.zip"
+  local name = "portemon-nitro-" .. version .. "-windows-x86_64.zip"
   local digest = options.digest
   if digest == nil and options.digestless ~= true then
     digest = "sha256:" .. string.rep("a", 64)
@@ -76,11 +76,11 @@ end
 function T.asset_mapping_uses_exact_platform_suffixes()
   local Release = tryRequire("app.src.launcher.update.Release")
   Assert.notNil(Release, "the release selector is missing")
-  Assert.equal(Release.assetName("0.1.0", "windows"), "portemon-nitro-v0.1.0-windows-x86_64.zip")
-  Assert.equal(Release.assetName("0.1.0", "linux"), "portemon-nitro-v0.1.0-linux-x86_64.AppImage")
-  Assert.equal(Release.assetName("0.1.0", "android"), "portemon-nitro-v0.1.0-android.apk")
-  Assert.equal(Release.assetName("0.1.0", "macos"), "portemon-nitro-v0.1.0-macos-universal.zip")
-  Assert.equal(Release.assetName("0.1.0", "ios"), "portemon-nitro-v0.1.0-ios-arm64.ipa")
+  Assert.equal(Release.assetName("0.1.0", "windows"), "portemon-nitro-0.1.0-windows-x86_64.zip")
+  Assert.equal(Release.assetName("0.1.0", "linux"), "portemon-nitro-0.1.0-linux-x86_64.AppImage")
+  Assert.equal(Release.assetName("0.1.0", "android"), "portemon-nitro-0.1.0-android.apk")
+  Assert.equal(Release.assetName("0.1.0", "macos"), "portemon-nitro-0.1.0-macos-universal.zip")
+  Assert.equal(Release.assetName("0.1.0", "ios"), "portemon-nitro-0.1.0-ios-arm64.ipa")
   Assert.isNil(Release.assetName("0.1.0", "plan9"), "unknown hosts have no package")
 end
 
@@ -123,7 +123,7 @@ function T.candidate_selection_keeps_only_exact_matching_platform_assets()
   local sameBuildB = windowsRow("0.3.0")
   sameBuildB.tag_name = "v0.3.0+other"
   sameBuildB.html_url = RELEASE_HOST .. "/releases/tag/v0.3.0+other"
-  local renamed = "portemon-nitro-v0.3.0+other-windows-x86_64.zip"
+  local renamed = "portemon-nitro-0.3.0+other-windows-x86_64.zip"
   sameBuildB.assets[1].name = renamed
   sameBuildB.assets[1].browser_download_url = RELEASE_HOST .. "/releases/download/v0.3.0+other/" .. renamed
   Assert.isNil(
@@ -134,10 +134,10 @@ end
 
 local function fakeTransport(script)
   local transport = { starts = 0, cancels = 0, script = script or {}, requests = {} }
-  function transport:start(_, _, _)
+  function transport:start(_, relativePath, _)
     self.starts = self.starts + 1
     local id = "request-" .. tostring(self.starts)
-    self.requests[id] = { polls = 0 }
+    self.requests[id] = { polls = 0, relativePath = relativePath }
     return id
   end
   function transport:poll(id)
@@ -146,6 +146,15 @@ local function fakeTransport(script)
     local step = self.script[request.polls] or self.script[#self.script]
     if step == nil then
       return { state = "working", bytes = 0 }
+    end
+    if step.state == "done" and type(request.relativePath) == "string" and love ~= nil and love.filesystem ~= nil then
+      local dir = request.relativePath:match("^(updates/[^/]+)/")
+      if dir ~= nil and type(love.filesystem.createDirectory) == "function" then
+        pcall(love.filesystem.createDirectory, dir)
+      end
+      if type(love.filesystem.write) == "function" and love.filesystem.getInfo(request.relativePath) == nil then
+        pcall(love.filesystem.write, request.relativePath, "x")
+      end
     end
     return step
   end
@@ -160,8 +169,11 @@ end
 
 local function fakeInstaller(mode)
   local installer = { modeName = mode or "manual", starts = {}, openUrls = {}, openResult = true }
-  function installer:installMode(_)
+  function installer:mode(_)
     return self.modeName
+  end
+  function installer:installMode(_)
+    return self:mode(_)
   end
   function installer:start(candidate, packagePath, attemptId)
     self.starts[#self.starts + 1] = { candidate = candidate, packagePath = packagePath, attemptId = attemptId }
@@ -188,11 +200,11 @@ local function candidateFor(version)
   return {
     version = version,
     releaseUrl = RELEASE_HOST .. "/releases/tag/v" .. version,
-    assetName = "portemon-nitro-v" .. version .. "-windows-x86_64.zip",
+    assetName = "portemon-nitro-" .. version .. "-windows-x86_64.zip",
     assetUrl = RELEASE_HOST
       .. "/releases/download/v"
       .. version
-      .. "/portemon-nitro-v"
+      .. "/portemon-nitro-"
       .. version
       .. "-windows-x86_64.zip",
     size = 1024,

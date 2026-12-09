@@ -34,7 +34,7 @@ function Release.assetName(version, osName)
   if type(version) ~= "string" or version == "" or suffix == nil then
     return nil
   end
-  return "portemon-nitro-v" .. version .. suffix
+  return "portemon-nitro-" .. version .. suffix
 end
 
 ---@param value string

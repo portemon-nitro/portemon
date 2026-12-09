@@ -55,6 +55,9 @@ public final class UpdateInstaller {
     private static final String KEY_STATUS = "status";
     private static final String KEY_MESSAGE = "message";
     private static final String KEY_COMMITTED = "committed";
+    private static final String KEY_SIZE = "size";
+    private static final String KEY_SHA = "sha256";
+    private static final String KEY_SAVE = "save";
     private static final String WRITE_NAME = "base.apk";
     private static final int COPY_BUFFER = 32768;
     private static final int MAX_MESSAGE = 160;
@@ -192,7 +195,7 @@ public final class UpdateInstaller {
     }
 
     private static String expectedAsset(String version) {
-        return "portemon-nitro-v" + version + "-android.apk";
+        return "portemon-nitro-" + version + "-android.apk";
     }
 
     private static boolean validRelativePath(String relativePath, String attemptId,
@@ -304,6 +307,9 @@ public final class UpdateInstaller {
                     .putString(KEY_STATUS, request.status)
                     .putString(KEY_MESSAGE, request.message)
                     .putBoolean(KEY_COMMITTED, request.committed)
+                    .putLong(KEY_SIZE, request.size)
+                    .putString(KEY_SHA, request.sha256 != null ? request.sha256 : "")
+                    .putString(KEY_SAVE, request.saveDirectory != null ? request.saveDirectory : "")
                     .commit();
         } catch (Exception error) {
             return false;
@@ -323,7 +329,16 @@ public final class UpdateInstaller {
                     || !validRelativePath(relativePath, attemptId, version)) {
                 return null;
             }
-            Pending request = new Pending(attemptId, version, 0, "", relativePath, "",
+            long size = stored.getLong(KEY_SIZE, 0);
+            String sha = stored.getString(KEY_SHA, "");
+            String save = stored.getString(KEY_SAVE, "");
+            if (sha == null) {
+                sha = "";
+            }
+            if (save == null) {
+                save = "";
+            }
+            Pending request = new Pending(attemptId, version, size, sha, relativePath, save,
                     application);
             request.sessionId = stored.getInt(KEY_SESSION, -1);
             request.installedCode = stored.getLong(KEY_INSTALLED_CODE, -1);
@@ -532,6 +547,16 @@ public final class UpdateInstaller {
             fail(request, -1, "the system installer refused the session");
             return;
         }
+        // Persist ownership as soon as the session exists, before any byte is
+        // copied, so process death during the copy can be reconciled by ID.
+        synchronized (LOCK) {
+            if (pending == request && !request.terminal) {
+                request.sessionId = sessionId;
+                request.status = "working";
+                request.message = "";
+                persist(request);
+            }
+        }
         File archive = canonicalTarget(request.saveDirectory, request.relativePath);
         if (archive == null || archive.length() != request.size) {
             fail(request, sessionId, "the installer refused the verified package");
@@ -727,19 +752,76 @@ public final class UpdateInstaller {
             if (request == null || !request.attemptId.equals(attemptId)) {
                 return null;
             }
+            // The native owner is authoritative: a newly installed package
+            // code settles the attempt even when its callback was lost across
+            // process death or a missed broadcast. This keeps a single live
+            // session from blocking the launcher forever. The consumed stage
+            // bytes are reclaimed once settlement is proven; live authorization
+            // or copy work keeps its bytes until its own terminal settlement.
+            if (!request.terminal && request.expectedCode > 0) {
+                long installed = installedCode(request.application.getPackageManager(),
+                        request.application.getPackageName());
+                if (installed >= 0 && installed >= request.expectedCode) {
+                    request.confirmIntent = null;
+                    request.terminal = true;
+                    request.status = "complete";
+                    request.message = "";
+                    installer.persist(request);
+                    try {
+                        java.io.File root = new java.io.File(request.saveDirectory).getCanonicalFile();
+                        java.io.File target = new java.io.File(root, request.relativePath).getCanonicalFile();
+                        if (target.getPath().startsWith(root.getPath() + java.io.File.separator)) {
+                            //noinspection ResultOfMethodCallIgnored
+                            target.delete();
+                        }
+                    } catch (Exception ignored) {
+                        // Best effort cleanup only.
+                    }
+                } else if (
+                        !request.status.equals("authorization")
+                                && request.sessionId >= 0
+                                && (request.status.equals("working")
+                                        || request.status.equals("committed")
+                                        || request.status.equals("confirm")
+                                        || request.status.equals("pending"))) {
+                    // A vanished session without a newer installed version never
+                    // took effect: settle as unsuccessful instead of polling a
+                    // dead session forever. Authorization owns no session yet,
+                    // so only staged sessions with an owned ID are settled here.
+                    boolean alive = false;
+                    try {
+                        PackageInstaller owned = request.application.getPackageManager()
+                                .getPackageInstaller();
+                        alive = owned != null && owned.getSessionInfo(request.sessionId) != null;
+                    } catch (Exception ignored) {
+                        alive = false;
+                    }
+                    if (!alive) {
+                        request.confirmIntent = null;
+                        request.terminal = true;
+                        request.status = "failure";
+                        request.message = "the installation did not finish";
+                        installer.persist(request);
+                    }
+                }
+            }
             return view(request);
         }
     }
 
     private static String[] view(Pending request) {
+        // Continue is advertised only with a usable action: authorization
+        // always resumes through the settings gate, while confirm needs
+        // its in-memory system intent. A lost intent never advertises.
+        boolean canContinue = request.status.equals("authorization")
+                || (request.status.equals("confirm") && request.confirmIntent != null);
         return new String[] {
             request.attemptId,
             request.status,
             request.message,
             request.committed ? "1" : "0",
             (!request.committed && !request.terminal) ? "1" : "0",
-            (request.status.equals("authorization") || request.status.equals("confirm")) ? "1"
-                    : "0",
+            canContinue ? "1" : "0",
         };
     }
 
@@ -768,12 +850,15 @@ public final class UpdateInstaller {
                 WORKER.execute(() -> installer.stage(request));
                 return new String[] { "ok" };
             }
-            if (request.status.equals("confirm") && request.confirmIntent != null) {
+            if (request.status.equals("confirm")) {
+                if (request.confirmIntent == null) {
+                    return new String[] { null, "the system confirmation is no longer available" };
+                }
                 GameActivity activity = installer.foreground != null
                         ? installer.foreground.get()
                         : null;
                 if (activity == null || !installer.foregroundResumed || activity.isFinishing()) {
-                    return new String[] { "ok" };
+                    return new String[] { null, "the system confirmation needs its foreground host" };
                 }
                 final Intent confirm = new Intent(request.confirmIntent);
                 activity.runOnUiThread(() -> {
@@ -820,12 +905,44 @@ public final class UpdateInstaller {
     @Keep
     public static void acceptStatus(String attemptId, int sessionId, int status, String message,
             Intent confirmIntent) {
+        acceptStatusWithContext(null, attemptId, sessionId, status, message, confirmIntent);
+    }
+
+    /** Context-aware callback entry that recovers the durable record first. */
+    @Keep
+    public static void acceptStatusWithContext(Context context, String attemptId, int sessionId,
+            int status, String message, Intent confirmIntent) {
         if (!validAttempt(attemptId) || sessionId < 0) {
             return;
         }
         UpdateInstaller installer = get();
         synchronized (LOCK) {
             Pending request = installer.pending;
+            if (request == null && context != null) {
+                // Process recreation before the next launcher boot leaves no
+                // in-memory owner: recover and validate the durable record
+                // before accepting the callback.
+                try {
+                    SharedPreferences stored = context.getSharedPreferences(RECORD_NAME,
+                            Context.MODE_PRIVATE);
+                    if (stored.getInt(KEY_SCHEMA, 0) == SCHEMA) {
+                        String storedAttempt = stored.getString(KEY_ATTEMPT, null);
+                        int storedSession = stored.getInt(KEY_SESSION, -1);
+                        if (attemptId.equals(storedAttempt) && storedSession == sessionId) {
+                            Pending loaded = installer.load(context.getApplicationContext() != null
+                                    ? context.getApplicationContext() : context);
+                            if (loaded != null && !loaded.terminal
+                                    && loaded.attemptId.equals(attemptId)
+                                    && loaded.sessionId == sessionId) {
+                                installer.pending = loaded;
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // Validation below still rejects foreign callbacks.
+                }
+            }
+            request = installer.pending;
             if (request == null || !request.attemptId.equals(attemptId)
                     || request.sessionId != sessionId || request.terminal) {
                 return;
@@ -897,6 +1014,16 @@ public final class UpdateInstaller {
         PackageManager manager = application.getPackageManager();
         long installed = installedCode(manager, application.getPackageName());
         if (installed >= 0 && installed >= request.expectedCode && request.expectedCode > 0) {
+            try {
+                java.io.File root = new java.io.File(request.saveDirectory).getCanonicalFile();
+                java.io.File target = new java.io.File(root, request.relativePath).getCanonicalFile();
+                if (target.getPath().startsWith(root.getPath() + java.io.File.separator)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    target.delete();
+                }
+            } catch (Exception ignored) {
+                // Best effort cleanup only.
+            }
             installer.clear(application);
             if (installer.pending == live || installer.pending == request) {
                 installer.pending = null;
@@ -907,6 +1034,48 @@ public final class UpdateInstaller {
         try {
             packageInstaller = manager.getPackageInstaller();
         } catch (Exception error) {
+            return null;
+        }
+        // Terminal records never block a fresh attempt, even when the
+        // historical committed flag is set: settlement already happened.
+        if (isTerminalStatus(request.status)) {
+            installer.clear(application);
+            installer.pending = null;
+            return null;
+        }
+        if (request.status.equals("authorization")) {
+            adopt(installer, live, request, "authorization");
+            return recoverArray(live);
+        }
+        if (request.status.equals("confirm")) {
+            // Actionable consent needs its in-memory system intent. The
+            // intent is never persisted, so a restarted process cannot
+            // offer Continue it cannot deliver.
+            boolean actionable = live.confirmIntent != null && request.sessionId >= 0
+                    && installer.sessionAlive(packageInstaller, request.sessionId);
+            if (actionable) {
+                adopt(installer, live, request, "confirm");
+                return recoverArray(live);
+            }
+            if (request.committed && request.sessionId >= 0
+                    && installer.sessionAlive(packageInstaller, request.sessionId)) {
+                // The commit crossed the boundary but the confirmation
+                // intent was lost: wait for system settlement as a
+                // committed session with no Continue, never as confirm.
+                live.status = "committed";
+                live.message = request.message;
+                live.committed = true;
+                live.sessionId = request.sessionId;
+                live.expectedCode = request.expectedCode;
+                live.installedCode = request.installedCode;
+                installer.pending = live;
+                return recoverArray(live);
+            }
+            // An uncommitted confirmation without an intent is abandoned
+            // for a retryable outcome; the verified package stages fresh.
+            abandonOwned(packageInstaller, application.getPackageName(), request.sessionId);
+            installer.clear(application);
+            installer.pending = null;
             return null;
         }
         if (request.committed) {
@@ -928,21 +1097,9 @@ public final class UpdateInstaller {
             installer.pending = null;
             return null;
         }
-        if (isTerminalStatus(request.status)) {
-            installer.clear(application);
-            installer.pending = null;
-            return null;
-        }
-        if (request.status.equals("authorization")) {
-            adopt(installer, live, request, "authorization");
-            return recoverArray(live);
-        }
-        if (request.sessionId >= 0
-                && installer.sessionAlive(packageInstaller, request.sessionId)) {
-            adopt(installer, live, request,
-                    request.status.equals("confirm") ? "confirm" : "working");
-            return recoverArray(live);
-        }
+        // Safely abandon an interrupted, owned, uncommitted session and return
+        // a retryable outcome rather than resumable copy state: the verified
+        // package stages fresh on the next explicit attempt.
         abandonOwned(packageInstaller, application.getPackageName(), request.sessionId);
         installer.clear(application);
         installer.pending = null;
@@ -951,12 +1108,15 @@ public final class UpdateInstaller {
 
     private static void adopt(UpdateInstaller installer, Pending live, Pending request,
             String state) {
+        // Preserve the real commit boundary: a historically committed session
+        // stays noncancellable even when its confirmation must be relaunched.
+        // Cancellability is derived from this flag, never reset here.
         live.status = state;
         live.message = request.message;
         live.sessionId = request.sessionId;
         live.expectedCode = request.expectedCode;
         live.installedCode = request.installedCode;
-        live.committed = false;
+        live.committed = request.committed;
         installer.pending = live;
     }
 
@@ -966,6 +1126,9 @@ public final class UpdateInstaller {
                 && !state.equals("committed") && !state.equals("pending")) {
             state = request.committed ? "committed" : "working";
         }
+        // Confirm without its in-memory intent never advertises Continue.
+        boolean canContinue = state.equals("authorization")
+                || (state.equals("confirm") && request.confirmIntent != null);
         return new String[] {
             request.attemptId,
             request.version,
@@ -973,7 +1136,7 @@ public final class UpdateInstaller {
             Long.toString(request.expectedCode),
             Long.toString(request.installedCode),
             (!request.terminal && !request.committed) ? "1" : "0",
-            state.equals("authorization") || state.equals("confirm") ? "1" : "0",
+            canContinue ? "1" : "0",
             request.message,
         };
     }

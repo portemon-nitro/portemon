@@ -8,6 +8,7 @@
 -- stage when nothing was transferred.
 
 local HashFile = require("app.src.launcher.update.HashFile")
+local Release = require("app.src.launcher.update.Release")
 
 local WindowsInstall = {}
 
@@ -41,6 +42,9 @@ local READY_TIMEOUT_SECONDS = 120
 ---@field entryIndex integer next inventory row to stage
 ---@field entryOffset integer staged bytes of the current inventory row
 ---@field stageManifestSha string? lowercase digest of the staged inventory
+---@field manifestText string? raw target inventory bytes for the staged copy
+---@field installedHelperSha string? lowercase digest of the installed helper from the installed inventory
+---@field helperCopyStarted boolean true once the installed helper copy hash is in flight
 ---@field stageDir string updater-owned stage directory in the save root
 ---@field helperPath string updater-owned helper copy in the save root
 ---@field helperHandle unknown? live detached helper process handle
@@ -80,7 +84,7 @@ local function assetFor(version)
   if type(version) ~= "string" or version == "" then
     return nil
   end
-  return "portemon-nitro-v" .. version .. "-windows-x86_64.zip"
+  return Release.assetName(version, "windows")
 end
 
 ---@param candidate unknown
@@ -411,7 +415,7 @@ local function closeHelper(record)
   local handle = record.helperHandle
   record.helperHandle = nil
   if handle ~= nil and spawnKernel ~= nil then
-    pcall(spawnKernel.WINCloseHandle, handle)
+    pcall(spawnKernel.CloseHandle, handle)
   end
 end
 
@@ -459,7 +463,37 @@ local function failAttempt(record, attemptId, message)
   return { state = "error", message = message, cancellable = true }
 end
 
----@param code integer unicode codepoint
+---@param root string native installed root
+---@param currentVersion string installed release version
+---@return string? lowercase digest of the installed helper, nil when unproven
+local function installedHelperDigest(root, currentVersion)
+  local manifestHandle = io.open(root .. "\\" .. MANIFEST_NAME, "rb")
+  if manifestHandle == nil then
+    return nil
+  end
+  local text = manifestHandle:read("*a")
+  manifestHandle:close()
+  if type(text) ~= "string" or text == "" or #text > MAX_MANIFEST_BYTES then
+    return nil
+  end
+  local manifest = parseManifest(text, currentVersion)
+  if manifest == nil then
+    return nil
+  end
+  for _, entry in ipairs(manifest) do
+    if entry.path:lower() == HELPER_EXE:lower() then
+      return entry.sha:lower()
+    end
+  end
+  return nil
+end
+
+---@param value string? digest candidate
+---@return boolean
+local function isDigestLower(value)
+  return type(value) == "string" and #value == 64 and value:match("^[0-9a-f]+$") ~= nil
+end
+---@param code integer Unicode code point to append
 ---@param out integer[] collected UTF-16 words
 local function pushWide(code, out)
   if code < 0x10000 then
@@ -610,12 +644,12 @@ typedef struct {
   unsigned char* lpReserved2; WINHANDLE hStdInput; WINHANDLE hStdOutput; WINHANDLE hStdError;
 } WINSTARTUPINFOW;
 typedef struct { WINHANDLE hProcess; WINHANDLE hThread; WINDWORD dwProcessId; WINDWORD dwThreadId; } WINPROCESSINFORMATION;
-WINBOOL WINCloseHandle(WINHANDLE hObject);
-WINDWORD WINGetCurrentProcessId(void);
-WINHANDLE WINGetCurrentProcess(void);
-WINBOOL WINGetProcessTimes(WINHANDLE hProcess, WINFILETIME* lpCreationTime, WINFILETIME* lpExitTime, WINFILETIME* lpKernelTime, WINFILETIME* lpUserTime);
-WINDWORD WINWaitForSingleObject(WINHANDLE hHandle, WINDWORD dwMilliseconds);
-WINBOOL WINCreateProcessW(WINLPCWSTR lpApplicationName, WINLPWSTR lpCommandLine, void* lpProcessAttributes, void* lpThreadAttributes, WINBOOL bInheritHandles, WINDWORD dwCreationFlags, void* lpEnvironment, WINLPCWSTR lpCurrentDirectory, WINSTARTUPINFOW* lpStartupInfo, WINPROCESSINFORMATION* lpProcessInformation);
+WINBOOL CloseHandle(WINHANDLE hObject);
+WINDWORD GetCurrentProcessId(void);
+WINHANDLE GetCurrentProcess(void);
+WINBOOL GetProcessTimes(WINHANDLE hProcess, WINFILETIME* lpCreationTime, WINFILETIME* lpExitTime, WINFILETIME* lpKernelTime, WINFILETIME* lpUserTime);
+WINDWORD WaitForSingleObject(WINHANDLE hHandle, WINDWORD dwMilliseconds);
+WINBOOL CreateProcessW(WINLPCWSTR lpApplicationName, WINLPWSTR lpCommandLine, void* lpProcessAttributes, void* lpThreadAttributes, WINBOOL bInheritHandles, WINDWORD dwCreationFlags, void* lpEnvironment, WINLPCWSTR lpCurrentDirectory, WINSTARTUPINFOW* lpStartupInfo, WINPROCESSINFORMATION* lpProcessInformation);
 ]]
   )
   if not declared then
@@ -655,12 +689,12 @@ local function spawnHelper(record, attemptId, root, save)
   if ffi == nil or kernel == nil then
     return false
   end
-  local current = kernel.WINGetCurrentProcess()
+  local current = kernel.GetCurrentProcess()
   local created = ffi.new("WINFILETIME[1]")
   local exited = ffi.new("WINFILETIME[1]")
   local kernelTime = ffi.new("WINFILETIME[1]")
   local userTime = ffi.new("WINFILETIME[1]")
-  if kernel.WINGetProcessTimes(current, created, exited, kernelTime, userTime) == 0 then
+  if kernel.GetProcessTimes(current, created, exited, kernelTime, userTime) == 0 then
     return false
   end
   local createdHigh = tonumber(created[0].dwHighDateTime)
@@ -682,7 +716,7 @@ local function spawnHelper(record, attemptId, root, save)
     "--attempt-dir",
     quoteArg(toWideNative(save .. "/updates/" .. attemptId)),
     "--parent-pid",
-    tostring(kernel.WINGetCurrentProcessId()),
+    tostring(kernel.GetCurrentProcessId()),
     "--parent-created",
     stamp,
     "--current-version",
@@ -699,7 +733,7 @@ local function spawnHelper(record, attemptId, root, save)
   local startup = ffi.new("WINSTARTUPINFOW[1]")
   startup[0].cb = ffi.sizeof("WINSTARTUPINFOW")
   local info = ffi.new("WINPROCESSINFORMATION[1]")
-  local createdProcess = kernel.WINCreateProcessW(
+  local createdProcess = kernel.CreateProcessW(
     ffi.cast("WINLPCWSTR", application),
     ffi.cast("WINLPWSTR", line),
     nil,
@@ -714,7 +748,7 @@ local function spawnHelper(record, attemptId, root, save)
   if createdProcess == 0 then
     return false
   end
-  kernel.WINCloseHandle(info[0].hThread)
+  kernel.CloseHandle(info[0].hThread)
   record.helperHandle = info[0].hProcess
   return true
 end
@@ -799,6 +833,9 @@ function WindowsInstall.start(candidate, packagePath, attemptId)
     hashEntry = nil,
     stagePhase = "entries",
     manifestWritten = false,
+    manifestText = nil,
+    installedHelperSha = nil,
+    helperCopyStarted = false,
     helperVerified = false,
     message = nil,
   }
@@ -913,9 +950,11 @@ local function advanceEntries(record, attemptId, manifest, save)
 end
 
 --- Polls the live digest job without blocking and applies its terminal
---- digest to the staging step that started it. Entry and helper digests
---- must match their inventory rows; the manifest digest is captured for
---- the helper launch. Any failure keeps the install root untouched.
+--- digest to the staging step that started it. Entry digests must match
+--- the target inventory; the installed helper must match the installed
+--- inventory and the staged copy must match the installed bytes. The
+--- manifest digest is captured for the helper launch. Any failure keeps
+--- the install root untouched.
 ---@param record WindowsInstallAttempt owning staging attempt
 ---@param attemptId string
 ---@return InstallOperation? terminal status, nil while the digest runs
@@ -932,8 +971,9 @@ local function advancePendingHash(record, attemptId)
   record.hashExpect = nil
   local entry = record.hashEntry
   record.hashEntry = nil
-  if status.state ~= "done" or type(status.digest) ~= "string" then
-    if record.stagePhase == "helper" then
+  local digest = type(status.digest) == "string" and status.digest:lower() or nil
+  if status.state ~= "done" or digest == nil then
+    if record.stagePhase == "helper" or record.stagePhase == "helperCopy" then
       return failAttempt(record, attemptId, "the installed helper does not match its inventory")
     end
     if entry ~= nil then
@@ -941,15 +981,18 @@ local function advancePendingHash(record, attemptId)
     end
     return failAttempt(record, attemptId, "the staged inventory failed verification")
   end
-  if expect ~= nil and status.digest ~= expect then
-    if record.stagePhase == "helper" then
-      return failAttempt(record, attemptId, "the installed helper does not match its inventory")
+  if expect ~= nil then
+    local want = expect:lower()
+    if digest ~= want then
+      if record.stagePhase == "helper" or record.stagePhase == "helperCopy" then
+        return failAttempt(record, attemptId, "the installed helper does not match its inventory")
+      end
+      return failAttempt(
+        record,
+        attemptId,
+        "the staged file failed verification: " .. (entry ~= nil and entry.path or "unknown")
+      )
     end
-    return failAttempt(
-      record,
-      attemptId,
-      "the staged file failed verification: " .. (entry ~= nil and entry.path or "unknown")
-    )
   end
   if record.stagePhase == "entries" then
     record.entryIndex = record.entryIndex + 1
@@ -959,11 +1002,32 @@ local function advancePendingHash(record, attemptId)
     return nil
   end
   if record.stagePhase == "manifest" then
-    record.stageManifestSha = status.digest
+    record.stageManifestSha = digest
     record.stagePhase = "helper"
     return nil
   end
-  record.helperVerified = true
+  if record.stagePhase == "helper" then
+    record.helperVerified = true
+    record.stagePhase = "helperCopy"
+    return nil
+  end
+  if record.stagePhase == "helperCopy" then
+    -- The staged copy must byte-match the installed helper: launch only
+    -- after the copied bytes rejoin through the digest worker.
+    local root, _ = installFacts()
+    local save = saveDir()
+    if root == nil or save == nil then
+      return failAttempt(record, attemptId, "the installed application moved during staging")
+    end
+    if not spawnHelper(record, attemptId, root, save) then
+      return failAttempt(record, attemptId, "the replacement helper could not start")
+    end
+    record.phase = "waiting"
+    record.deadline = os.time() + READY_TIMEOUT_SECONDS
+    record.message = "Waiting for the replacement helper."
+    return nil
+  end
+  record.message = "Preparing the replacement package."
   return nil
 end
 
@@ -975,45 +1039,55 @@ local function advanceStaging(record, attemptId)
   if root == nil or exe == nil or exe:sub(-#PRODUCT_EXE) ~= PRODUCT_EXE then
     return failAttempt(record, attemptId, "the installed application moved during staging")
   end
-  if not record.mounted then
-    love.filesystem.createDirectory("updates/" .. attemptId)
-    pcall(love.filesystem.unmount, record.packagePath.relative)
-    local mounted = love.filesystem.mount(record.packagePath.relative, record.mountpoint, false)
-    if not mounted then
-      return failAttempt(record, attemptId, "the verified package could not be staged")
-    end
-    record.mounted = true
-  end
   local save = saveDir()
   if save == nil then
     return failAttempt(record, attemptId, "the update storage is unavailable")
   end
-  local manifestPath = record.mountpoint .. "/Portemon Nitro/" .. MANIFEST_NAME
-  local info = love.filesystem.getInfo(manifestPath)
-  if info == nil or info.type ~= "file" or info.size > MAX_MANIFEST_BYTES then
-    return failAttempt(record, attemptId, "the staged inventory is unreadable")
+  -- The target inventory is loaded once and retained: remounting or
+  -- reparsing every poll would race the unmount after the manifest copy
+  -- and conflate the installed and target responsibilities.
+  local manifest = record.manifest
+  local manifestText = record.manifestText
+  if manifest == nil or manifestText == nil then
+    if not record.mounted then
+      love.filesystem.createDirectory("updates/" .. attemptId)
+      pcall(love.filesystem.unmount, record.packagePath.relative)
+      local mounted = love.filesystem.mount(record.packagePath.relative, record.mountpoint, false)
+      if not mounted then
+        return failAttempt(record, attemptId, "the verified package could not be staged")
+      end
+      record.mounted = true
+    end
+    local manifestPath = record.mountpoint .. "/Portemon Nitro/" .. MANIFEST_NAME
+    local info = love.filesystem.getInfo(manifestPath)
+    if info == nil or info.type ~= "file" or info.size > MAX_MANIFEST_BYTES then
+      return failAttempt(record, attemptId, "the staged inventory is unreadable")
+    end
+    local realDir = nil
+    local realOk, realResult = pcall(love.filesystem.getRealDirectory, manifestPath)
+    if realOk and type(realResult) == "string" then
+      realDir = realResult:gsub("\\", "/")
+    end
+    local expectedZip = save:gsub("\\", "/") .. "/" .. record.packagePath.relative
+    if
+      realDir ~= expectedZip
+      and (realDir == nil or realDir:sub(-#record.packagePath.relative) ~= record.packagePath.relative)
+    then
+      return failAttempt(record, attemptId, "the staged inventory did not come from the verified package")
+    end
+    local text = love.filesystem.read(manifestPath)
+    if type(text) ~= "string" then
+      return failAttempt(record, attemptId, "the staged inventory is unreadable")
+    end
+    local parsed = parseManifest(text, record.candidate.version)
+    if parsed == nil then
+      return failAttempt(record, attemptId, "the staged inventory failed verification")
+    end
+    record.manifest = parsed
+    record.manifestText = text
+    manifest = parsed
+    manifestText = text
   end
-  local realDir = nil
-  local realOk, realResult = pcall(love.filesystem.getRealDirectory, manifestPath)
-  if realOk and type(realResult) == "string" then
-    realDir = realResult:gsub("\\", "/")
-  end
-  local expectedZip = save:gsub("\\", "/") .. "/" .. record.packagePath.relative
-  if
-    realDir ~= expectedZip
-    and (realDir == nil or realDir:sub(-#record.packagePath.relative) ~= record.packagePath.relative)
-  then
-    return failAttempt(record, attemptId, "the staged inventory did not come from the verified package")
-  end
-  local manifestText = love.filesystem.read(manifestPath)
-  if type(manifestText) ~= "string" then
-    return failAttempt(record, attemptId, "the staged inventory is unreadable")
-  end
-  local manifest = parseManifest(manifestText, record.candidate.version)
-  if manifest == nil then
-    return failAttempt(record, attemptId, "the staged inventory failed verification")
-  end
-  record.manifest = manifest
   love.filesystem.createDirectory(record.stageDir)
   if record.hashToken ~= nil then
     return advancePendingHash(record, attemptId)
@@ -1047,59 +1121,75 @@ local function advanceStaging(record, attemptId)
     return nil
   end
   if record.stagePhase == "helper" then
-    if not record.helperVerified then
-      local helperEntry = nil
-      for _, entry in ipairs(manifest) do
-        if entry.path:lower() == HELPER_EXE:lower() then
-          helperEntry = entry
+    -- The installed helper is verified against the installed inventory
+    -- for the running version, never against the target manifest. Old
+    -- and new helpers are independent release artifacts.
+    if record.installedHelperSha == nil then
+      local digest = installedHelperDigest(root, record.currentVersion)
+      if digest == nil or not isDigestLower(digest) then
+        return failAttempt(record, attemptId, "the installed helper does not match its inventory")
+      end
+      record.installedHelperSha = digest
+    end
+    local token = record.hasher:start(root .. "\\" .. HELPER_EXE)
+    if token == nil then
+      return failAttempt(record, attemptId, "the installed helper does not match its inventory")
+    end
+    record.hashToken = token
+    record.hashExpect = record.installedHelperSha
+    record.hashEntry = nil
+    record.message = "Preparing the replacement package."
+    return nil
+  end
+  if record.stagePhase == "helperCopy" then
+    if not record.helperCopyStarted then
+      love.filesystem.createDirectory("updates/" .. attemptId)
+      local helperSource = io.open(root .. "\\" .. HELPER_EXE, "rb")
+      if helperSource == nil then
+        return failAttempt(record, attemptId, "the installed helper is unreadable")
+      end
+      local helperTarget = io.open(save .. "/" .. record.helperPath, "wb")
+      if helperTarget == nil then
+        helperSource:close()
+        return failAttempt(record, attemptId, "the update storage is unavailable")
+      end
+      local copyOk = true
+      while true do
+        local chunk = helperSource:read(CHUNK_BYTES)
+        if chunk == nil or chunk == "" then
+          break
+        end
+        if not helperTarget:write(chunk) then
+          copyOk = false
+          break
         end
       end
-      if helperEntry == nil then
-        return failAttempt(record, attemptId, "the staged inventory failed verification")
+      helperSource:close()
+      if not copyOk then
+        helperTarget:close()
+        return failAttempt(record, attemptId, "the update storage is unavailable")
       end
-      local token = record.hasher:start(root .. "\\" .. HELPER_EXE)
+      if not helperTarget:flush() then
+        helperTarget:close()
+        return failAttempt(record, attemptId, "the update storage is unavailable")
+      end
+      helperTarget:close()
+      -- Verify the copied helper bytes before launch through the owned
+      -- async hash worker; the launch rejoins after the digest poll.
+      local expect = assert(record.installedHelperSha, "the installed helper digest is captured first")
+      local token = record.hasher:start(save .. "/" .. record.helperPath)
       if token == nil then
         return failAttempt(record, attemptId, "the installed helper does not match its inventory")
       end
       record.hashToken = token
-      record.hashExpect = helperEntry.sha
+      record.hashExpect = expect
       record.hashEntry = nil
+      record.helperCopyStarted = true
       record.message = "Preparing the replacement package."
       return nil
     end
-    love.filesystem.createDirectory("updates/" .. attemptId)
-    local helperSource = io.open(root .. "\\" .. HELPER_EXE, "rb")
-    if helperSource == nil then
-      return failAttempt(record, attemptId, "the installed helper is unreadable")
-    end
-    local helperTarget = io.open(save .. "/" .. record.helperPath, "wb")
-    if helperTarget == nil then
-      helperSource:close()
-      return failAttempt(record, attemptId, "the update storage is unavailable")
-    end
-    while true do
-      local chunk = helperSource:read(CHUNK_BYTES)
-      if chunk == nil or chunk == "" then
-        break
-      end
-      if not helperTarget:write(chunk) then
-        helperSource:close()
-        helperTarget:close()
-        return failAttempt(record, attemptId, "the update storage is unavailable")
-      end
-    end
-    helperSource:close()
-    if not helperTarget:flush() then
-      helperTarget:close()
-      return failAttempt(record, attemptId, "the update storage is unavailable")
-    end
-    helperTarget:close()
-    if not spawnHelper(record, attemptId, root, save) then
-      return failAttempt(record, attemptId, "the replacement helper could not start")
-    end
-    record.phase = "waiting"
-    record.deadline = os.time() + READY_TIMEOUT_SECONDS
-    record.message = "Waiting for the replacement helper."
+    -- Copy hash in flight: the digest poll launches the helper.
+    record.message = "Preparing the replacement package."
     return nil
   end
   record.message = "Preparing the replacement package."
@@ -1123,7 +1213,7 @@ local function advanceWaiting(record, attemptId)
   end
   if record.helperHandle ~= nil and spawnKernel ~= nil then
     local kernel = spawnKernel
-    local status = kernel.WINWaitForSingleObject(record.helperHandle, 0)
+    local status = kernel.WaitForSingleObject(record.helperHandle, 0)
     if status == 0 then
       local detail = "the replacement helper stopped before the handoff"
       local resultText = love.filesystem.read("updates/" .. attemptId .. "/" .. RESULT_NAME)
@@ -1305,6 +1395,43 @@ function WindowsInstall.reconcile()
     end
   end
   return nil
+end
+
+--- Reclaims the completed helper staging after a proven replacement.
+--- Only the updater-owned stage directory, the staged helper copy, and
+--- the downloaded package bytes are removed; the terminal result marker,
+--- the recovery journal, and the retained previous installation stay for
+--- forensics and rollback. Removal is best effort and retryable: a locked
+--- helper copy or a late result marker simply leaves the attempt for the
+--- next boot reconciliation to reclaim.
+---@param attemptId string proven completed attempt identity
+---@return boolean reclaimed true once the owned stage bytes are gone
+function WindowsInstall.cleanupAfterSuccess(attemptId)
+  if not isAttemptId(attemptId) then
+    return false
+  end
+  if _attempts[attemptId] ~= nil then
+    return false
+  end
+  pcall(removeTree, "updates/" .. attemptId .. "/" .. STAGE_SUFFIX)
+  pcall(love.filesystem.remove, "updates/" .. attemptId .. "/portemon-update.exe")
+  pcall(love.filesystem.remove, "updates/" .. attemptId .. "/package.part")
+  local itemsOk, items = pcall(love.filesystem.getDirectoryItems, "updates/" .. attemptId)
+  local zipGone = true
+  if itemsOk and type(items) == "table" then
+    for _, name in ipairs(items) do
+      if type(name) == "string" and name:lower():match("^portemon%-nitro%-.+%-windows%-x86_64%.zip$") then
+        pcall(love.filesystem.remove, "updates/" .. attemptId .. "/" .. name)
+        if love.filesystem.getInfo("updates/" .. attemptId .. "/" .. name) ~= nil then
+          zipGone = false
+        end
+      end
+    end
+  end
+  local stageGone = love.filesystem.getInfo("updates/" .. attemptId .. "/" .. STAGE_SUFFIX) == nil
+  local helperGone = love.filesystem.getInfo("updates/" .. attemptId .. "/portemon-update.exe") == nil
+  local partGone = love.filesystem.getInfo("updates/" .. attemptId .. "/package.part") == nil
+  return stageGone and helperGone and partGone and zipGone
 end
 
 return WindowsInstall

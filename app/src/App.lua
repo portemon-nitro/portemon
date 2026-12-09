@@ -1742,13 +1742,19 @@ end
 
 --- Reconciles a completed Windows full-package transaction once the
 --- replaced build boots. A matching helper result only reports the
---- retained backup; it never deletes anything or disturbs startup.
+--- retained backup and reclaims the completed helper staging; it never
+--- touches ROMs, saves, settings, caches, or another process's live
+--- download. No speculative boot sweep runs here: attempt-shaped names
+--- prove nothing about cross-process ownership.
 function App._reconcileDesktopUpdate()
   local ok, backend = pcall(require, "app.src.launcher.update.WindowsInstall")
   if not ok or type(backend) ~= "table" or type(backend.reconcile) ~= "function" then
     return
   end
-  pcall(backend.reconcile)
+  local reconcileOk, recovery = pcall(backend.reconcile)
+  if reconcileOk and type(recovery) == "table" and type(recovery.attemptId) == "string" then
+    pcall(backend.cleanupAfterSuccess, recovery.attemptId)
+  end
 end
 
 ---@return AndroidInstallRecord? outstanding installer session, nil when boot stays ordinary
@@ -1773,16 +1779,19 @@ function App._prepareBootCandidate()
     return App._bootCandidate
   end
   App._bootPending = false
+  -- Reconcile a pending OS install before any save/ROM routing: process
+  -- death during authorization, copy, commit, or OS confirmation must
+  -- surface as an owned update operation, never as a silent game boot.
+  if App._restorePendingUpdate() ~= nil then
+    App._showGameSelection(App._bootCandidate and App._bootCandidate.versionId or nil)
+    return App._bootCandidate
+  end
   local metadata = readSaveMetadata()
   local candidate = newestSave(metadata)
   if candidate ~= nil then
     candidate.ready = managedInstalled(candidate.versionId)
     App._bootCandidate = candidate
     if candidate.ready then
-      if App._restorePendingUpdate() ~= nil then
-        App._showGameSelection(candidate.versionId)
-        return App._bootCandidate
-      end
       App._selectVersion(candidate.versionId, { entryLocation = candidate.entryLocation })
     end
   end
@@ -1791,11 +1800,13 @@ end
 
 function App._routeBoot(candidate)
   App._bootPending = false
+  -- Same reconciliation as the warmup path: recovery owns the boot even
+  -- with no ROMs or saves, and discovery stays suppressed until it settles.
+  if App._restorePendingUpdate() ~= nil then
+    App._showGameSelection(candidate and candidate.versionId or nil)
+    return
+  end
   if candidate ~= nil and managedInstalled(candidate.versionId) then
-    if App._restorePendingUpdate() ~= nil then
-      App._showGameSelection(candidate.versionId)
-      return
-    end
     App._selectVersion(candidate.versionId, { entryLocation = candidate.entryLocation })
   else
     App._showGameSelection(candidate and candidate.versionId or nil)
@@ -3094,6 +3105,9 @@ function App._pollUpdateReadiness()
     end
     return
   end
+  -- Leaving the exit handoff releases the sticky quit request so a
+  -- helper failure that returns to error can request quit again later.
+  App._updateExitRequested = false
   if snapshot.phase ~= "quiescing" then
     App._updateQuiesce = nil
     return
@@ -3139,6 +3153,11 @@ function App._pollUpdateReadiness()
         if App.pendingQuiesce == nil then
           App._updateQuiesce = nil
         end
+        -- A failed barrier never waits forever in quiescing: retire the
+        -- operation to an available retry instead of a stuck modal.
+        pcall(function()
+          return updater:cancel()
+        end)
         return
       end
       if status ~= "ready" then
@@ -3547,6 +3566,7 @@ function App.quit()
   local currentState = App.state
   if currentState ~= nil and type(currentState.requestClose) == "function" then
     if currentState:requestClose("quit") then
+      App._updateExitRequested = false
       return true
     end
   end
@@ -3555,6 +3575,7 @@ function App.quit()
     local importer = App.importer
     local status = importer ~= nil and importer:status() or nil
     if status == nil or status.canCancel ~= true then
+      App._updateExitRequested = false
       return true
     end
   end
@@ -3583,6 +3604,7 @@ function App.quit()
     -- The shutdown path above never constructs a replacement selector
     -- purely to dispose it; the join is honored before the attempt clears.
     if not RomImporter.shutdownProcessLease() then
+      App._updateExitRequested = false
       return true
     end
     App._importAttempt = nil

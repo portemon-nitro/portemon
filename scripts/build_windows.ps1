@@ -114,7 +114,7 @@ try {
 
   $helperSource = Join-Path $repo "scripts/packaging/windows/update_helper.cpp"
   $helperExe = Join-Path $product "portemon-update.exe"
-  & cl.exe /nologo /std:c++17 /EHsc /O2 /MT $helperSource /Fe$helperExe
+  & cl.exe /nologo /std:c++17 /EHsc /O2 /MT $helperSource User32.lib /Fe$helperExe
   if ($LASTEXITCODE -ne 0) { throw "build_windows: detached helper compilation failed" }
   if (-not (Test-Path -LiteralPath $helperExe -PathType Leaf)) { throw "build_windows: helper build omitted portemon-update.exe" }
   python3 (Join-Path $repo "scripts/packaging/windows/install_manifest.py") build --root $product --version $Version
@@ -149,7 +149,7 @@ if not expected or hashlib.sha256(expected).hexdigest() != wanted or not data.en
   $smokeExe = Join-Path $smokeInstall "Portemon Nitro/Portemon Nitro.exe"
   $smokeOut = Join-Path $smokeRoot "stdout.log"
   $smokeErr = Join-Path $smokeRoot "stderr.log"
-  $smokeVariableNames = @("APPDATA", "LOCALAPPDATA", "USERPROFILE", "PORTEMON_SAVE_DIR", "ALSOFT_DRIVERS")
+  $smokeVariableNames = @("APPDATA", "LOCALAPPDATA", "USERPROFILE", "PORTEMON_SAVE_DIR", "ALSOFT_DRIVERS", "PORTEMON_DISABLE_UPDATE_CHECK")
   $previousEnvironment = @{}
   foreach ($name in $smokeVariableNames) {
     $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process")

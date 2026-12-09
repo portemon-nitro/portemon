@@ -19,7 +19,7 @@ local MonCache = require("libs.assets.src.MonCache")
 local Personality = require("libs.mons.src.gen4.Personality")
 local PartyScreenTheme = require("libs.hgss.src.ui.PartyScreenTheme")
 
----@alias PartyScreenModelTeachCompat table<integer, string>
+---@alias PartyScreenModelTeachCompat table<integer, string> per-slot machine-teaching stamps ("able"|"unable"|"learned")
 
 ---@class PartyScreenModel
 local PartyScreenModel = {}
@@ -55,7 +55,7 @@ end
 ---@param service HgssMonService
 ---@param slot0 integer
 ---@param isEligible fun(slot: integer): boolean
----@param teachCompat table<integer, string>? per-slot machine-teaching stamps ("able"|"unable"|"learned")
+---@param teachCompat PartyScreenModelTeachCompat? per-slot machine-teaching stamps ("able"|"unable"|"learned")
 ---@return table<string, unknown>
 local function projectSlot(service, slot0, isEligible, teachCompat)
   local record = { slot = slot0, occupied = false, eligible = false }
@@ -120,12 +120,12 @@ local function projectSlot(service, slot0, isEligible, teachCompat)
   return record
 end
 
----@class PartyScreenModelBuildOpts
----@field isEligible (fun(slot: integer): boolean)? slot eligibility predicate
+---@class PartyScreenModel.Options
+---@field isEligible (fun(slot: integer): boolean)? slot eligibility predicate (defaults to every slot)
 ---@field teachCompat PartyScreenModelTeachCompat? per-slot machine-teaching stamps ("able"|"unable"|"learned")
 
 ---@param service HgssMonService the live mon service
----@param opts PartyScreenModelBuildOpts? build options, nil for defaults
+---@param opts PartyScreenModel.Options? slot eligibility and machine-teaching stamps
 ---@return { revision: integer, slots: table[] }
 function PartyScreenModel.build(service, opts)
   assert(type(service) == "table", "the party view needs the live mon service")

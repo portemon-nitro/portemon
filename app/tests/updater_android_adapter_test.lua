@@ -17,8 +17,8 @@ local function androidCandidate(version, digest, size)
   return {
     version = version,
     releaseUrl = RELEASE_HOST .. "/releases/tag/v" .. version,
-    assetName = "portemon-nitro-v" .. version .. "-android.apk",
-    assetUrl = RELEASE_HOST .. "/releases/download/v" .. version .. "/portemon-nitro-v" .. version .. "-android.apk",
+    assetName = "portemon-nitro-" .. version .. "-android.apk",
+    assetUrl = RELEASE_HOST .. "/releases/download/v" .. version .. "/portemon-nitro-" .. version .. "-android.apk",
     size = size or 2048,
     sha256 = digest or string.rep("a", 64),
   }
@@ -191,24 +191,85 @@ function T.a_changed_package_never_commits()
   local Install = require("app.src.launcher.update.Install")
   Assert.notNil(Install, "the platform dispatch is missing")
   Install.dispose()
+  local attemptId = uniqueAttempt("f")
   local bridge = newAndroidBridge({
-    poll = function(_)
-      return { state = "error", message = "the staged bytes changed during the copy" }
+    poll = function(id)
+      if id == attemptId then
+        return { state = "error", message = "the staged bytes changed during the copy" }
+      end
+      return { state = "working", cancellable = true }
     end,
   })
   withBridge(bridge, function()
     local candidate = androidCandidate("0.2.0")
-    local attemptId = uniqueAttempt("f")
+    -- attemptId is captured above so the fake models per-session state.
     Install.start(candidate, stagedPackage(attemptId, candidate), attemptId)
     local failed = Install.poll(attemptId)
     Assert.equal(failed.state, "error", "a copy whose bytes changed reports its failure")
     Assert.isTrue((failed.message or "") ~= "", "the copy failure stays explainable without leaking a path")
     local retryId = uniqueAttempt("1")
     local retried = Install.start(candidate, stagedPackage(retryId, candidate), retryId)
-    Assert.isTrue(
-      retried.state ~= "error" or (retried.message or "") ~= "",
-      "the failed attempt releases its claim so an explicit retry can start"
+    Assert.equal(
+      retried.state,
+      "working",
+      "the failed attempt releases its claim so an explicit retry starts a live session"
     )
+    Install.dispose()
+  end)
+end
+
+function T.a_committed_terminal_denial_releases_its_claim_for_a_retry_in_the_same_process()
+  local Install = require("app.src.launcher.update.Install")
+  Assert.notNil(Install, "the platform dispatch is missing")
+  Install.dispose()
+  local denied = false
+  local attemptId2 = uniqueAttempt("a")
+  local bridge = newAndroidBridge({
+    poll = function(id)
+      if id == attemptId2 and denied then
+        return { state = "blocked", message = "the system refused the install", committed = true }
+      end
+      return { state = "working", cancellable = true }
+    end,
+  })
+  withBridge(bridge, function()
+    local candidate = androidCandidate("0.2.0")
+    local attemptId = attemptId2
+    Install.start(candidate, stagedPackage(attemptId, candidate), attemptId)
+    denied = true
+    local terminal = Install.poll(attemptId)
+    Assert.equal(terminal.state, "error", "an OS denial after commit reports its terminal failure")
+    Assert.isTrue(terminal.committed == true, "the historical commit boundary is preserved")
+    local retryId = uniqueAttempt("b")
+    local retried = Install.start(candidate, stagedPackage(retryId, candidate), retryId)
+    Assert.equal(
+      retried.state,
+      "working",
+      "a terminal committed denial never blocks a fresh attempt in the same process"
+    )
+    local live = Install.poll(retryId)
+    Assert.equal(live.state, "working", "the retry owns a live session")
+    Install.dispose()
+  end)
+end
+
+function T.a_committed_confirmation_keeps_its_owner_until_settlement()
+  local Install = require("app.src.launcher.update.Install")
+  Assert.notNil(Install, "the platform dispatch is missing")
+  Install.dispose()
+  local bridge = newAndroidBridge({
+    poll = function(_)
+      return { state = "confirm", committed = true, canContinue = true, cancellable = false }
+    end,
+  })
+  withBridge(bridge, function()
+    local candidate = androidCandidate("0.2.0")
+    local attemptId = uniqueAttempt("c")
+    Install.start(candidate, stagedPackage(attemptId, candidate), attemptId)
+    local pending = Install.poll(attemptId)
+    Assert.equal(pending.state, "confirm", "a committed confirmation stays explicit")
+    Assert.isTrue(pending.committed == true, "the commit boundary survives the confirmation")
+    Assert.isFalse(Install.cancel(attemptId), "a committed confirmation no longer belongs to cancel")
     Install.dispose()
   end)
 end
@@ -402,6 +463,68 @@ function T.a_live_session_holds_boot_on_the_selector()
   end)
   App._updater = savedUpdater
   Install.dispose()
+end
+
+function T.a_committed_terminal_denial_surfaces_as_an_error_through_the_real_controller()
+  local Updater = require("app.src.launcher.update.Updater")
+  local Install = require("app.src.launcher.update.Install")
+  Assert.notNil(Updater, "the update controller is missing")
+  Assert.notNil(Install, "the platform dispatch is missing")
+  Install.dispose()
+  local bridge = newAndroidBridge({
+    poll = function(_)
+      return { state = "blocked", message = "the system refused the install", committed = true }
+    end,
+  })
+  withBridge(bridge, function()
+    local candidate = androidCandidate("0.2.0")
+    local attemptId = uniqueAttempt("d")
+    local transport = {
+      starts = 0,
+    }
+    function transport:start(_, relativePath, _, _, _)
+      self.starts = self.starts + 1
+      if love ~= nil and love.filesystem ~= nil and type(love.filesystem.createDirectory) == "function" then
+        local dir = relativePath:match("^(updates/[^/]+)/")
+        if dir ~= nil then
+          pcall(love.filesystem.createDirectory, dir)
+        end
+      end
+      if love ~= nil and love.filesystem ~= nil and type(love.filesystem.write) == "function" then
+        pcall(love.filesystem.write, relativePath, "x")
+      end
+      return "request-" .. tostring(self.starts)
+    end
+    function transport:poll(_)
+      return { state = "done", bytes = candidate.size, sha256 = candidate.sha256 }
+    end
+    function transport:cancel(_)
+      return true
+    end
+    function transport:dispose() end
+    local updater = Updater.new({
+      installed = "0.1.0",
+      osName = "android",
+      http = transport,
+      installer = Install,
+      allowed = true,
+    })
+    updater:saveCandidate(candidate)
+    updater:activate()
+    updater:update(0)
+    Assert.equal(updater:snapshot().phase, "quiescing", "the verified package reaches the readiness gate")
+    local gated = updater:snapshot().attemptId
+    Assert.isTrue(updater:authorize(gated), "the readiness gate hands the package to the session owner")
+    updater:update(0)
+    local snapshot = updater:snapshot()
+    -- A historically committed denial is terminal: the controller must
+    -- surface it as an error with retry/Back, never as perpetual
+    -- installing with no cancellable path.
+    Assert.equal(snapshot.phase, "error", "a committed OS denial settles as an error, not installing")
+    Assert.equal(snapshot.cancellable, true, "a terminal denial stays retirable")
+    updater:dispose()
+    Install.dispose()
+  end)
 end
 
 return { tests = T }

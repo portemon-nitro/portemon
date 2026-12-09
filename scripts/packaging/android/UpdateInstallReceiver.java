@@ -51,6 +51,6 @@ public final class UpdateInstallReceiver extends BroadcastReceiver {
             }
             confirm = supplied;
         }
-        UpdateInstaller.acceptStatus(attemptId, sessionId, status, message, confirm);
+        UpdateInstaller.acceptStatusWithContext(context, attemptId, sessionId, status, message, confirm);
     }
 }

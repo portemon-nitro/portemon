@@ -27,24 +27,47 @@ local Install = {}
 ---@field dispose function? backend teardown
 ---@field confirmExit function? clean-exit approval publisher
 
----@param first unknown self when called as a method, the host otherwise
----@param second unknown the host when called as a method, nil otherwise
----@return string host name
-local function hostOf(first, second)
-  if second ~= nil then
-    return second
+-- Canonical dispatch convention is function-style: Install.mode(host),
+-- Install.start(candidate, packagePath, attemptId), and so on. Method
+-- calls with a leading self are accepted once here and stripped, so every
+-- backend below sees exactly one typed convention.
+---@param selfOrFirst unknown dispatch table when called as a method, first real arg otherwise
+---@param second unknown first real arg when called as a method, second real arg otherwise
+---@return unknown first real arg
+---@return unknown second real arg
+local function stripSelf(selfOrFirst, second)
+  if selfOrFirst == Install then
+    return second, nil
   end
-  return first
+  return selfOrFirst, second
 end
 
----@param first unknown self when called as a method, the candidate otherwise
----@param second unknown the candidate when called as a method
----@return { releaseUrl: string } candidate record
-local function candidateOf(first, second)
-  if second ~= nil then
-    return second
+---@param a unknown self or first handoff arg
+---@param b unknown second handoff arg
+---@param c unknown third handoff arg
+---@param d unknown fourth handoff arg
+---@return { candidate: ReleaseCandidate?, packagePath: UpdaterPackagePath?, attemptId: string? }
+local function handoffOf(a, b, c, d)
+  if a == Install then
+    return { candidate = b, packagePath = c, attemptId = d }
   end
-  return first
+  return { candidate = a, packagePath = b, attemptId = c }
+end
+
+---@param a unknown self or attempt identity
+---@param b unknown attempt identity when called as a method
+---@return string? attempt identity
+local function attemptOf(a, b)
+  if a == Install then
+    if type(b) == "string" then
+      return b
+    end
+    return nil
+  end
+  if type(a) == "string" then
+    return a
+  end
+  return nil
 end
 
 ---@param backend InstallBackend backend module value
@@ -128,11 +151,11 @@ end
 --- when the packaged host exposes the installer bridge; Windows and Linux
 --- are automatic only when their backends prove the packaged layout; Apple
 --- hosts stay manual by policy.
----@param first unknown
----@param second unknown?
+---@param first unknown host name, or the dispatch table for a method call
+---@param second unknown? host name for a method call
 ---@return string "automatic"|"manual"
 function Install.mode(first, second)
-  local host = hostOf(first, second)
+  local host = stripSelf(first, second)
   if host == "android" then
     return AndroidInstall.mode()
   end
@@ -145,8 +168,6 @@ function Install.mode(first, second)
   return "manual"
 end
 
-Install.installMode = Install.mode
-
 ---@param candidate { releaseUrl: string } frozen release candidate
 ---@return string exact selected release page, never a different version
 local function pageOf(candidate)
@@ -158,29 +179,17 @@ local function pageOf(candidate)
 end
 
 --- Opens the exact selected release page for manual reinstall.
----@param first unknown
----@param second unknown?
+---@param first unknown candidate, or the dispatch table for a method call
+---@param second unknown? candidate for a method call
 ---@return boolean true when the browser accepted the exact page
 function Install.openRelease(first, second)
-  local candidate = candidateOf(first, second)
+  local candidate = stripSelf(first, second)
   local url = pageOf(candidate)
   if love == nil or love.system == nil or type(love.system.openURL) ~= "function" then
     return false
   end
   local ok, opened = pcall(love.system.openURL, url)
   return ok and opened == true
-end
-
----@param a unknown self or candidate
----@param b unknown candidate or package path
----@param c unknown package path or attempt identity
----@param d unknown attempt identity when called as a method
----@return { candidate: ReleaseCandidate?, packagePath: UpdaterPackagePath?, attemptId: string? }
-local function handoffOf(a, b, c, d)
-  if a == Install then
-    return { candidate = b, packagePath = c, attemptId = d }
-  end
-  return { candidate = a, packagePath = b, attemptId = c }
 end
 
 ---@param backend InstallBackend backend module value
@@ -265,22 +274,6 @@ function Install.start(a, b, c, d)
     message = "Reinstall from the release page; your data stays in place: " .. url,
     cancellable = true,
   }
-end
-
----@param a unknown self or attempt identity
----@param b unknown attempt identity when called as a method
----@return string? attempt identity
-local function attemptOf(a, b)
-  if a == Install then
-    if type(b) == "string" then
-      return b
-    end
-    return nil
-  end
-  if type(a) == "string" then
-    return a
-  end
-  return nil
 end
 
 ---@param attemptId string?
@@ -406,19 +399,23 @@ end
 
 --- Writes the clean-exit approval for the waiting Windows helper. Only
 --- the Windows backend owns such an approval; every other host is a
---- silent no-op so ordinary quits never publish anything.
+--- silent no-op so ordinary quits never publish anything. Returns true
+--- only when the waiting helper was approved; a vetoed quit never
+--- becomes a falsely successful update.
 ---@param a unknown self or attempt identity
 ---@param b unknown attempt identity when called as a method
+---@return boolean approved
 function Install.confirmExit(a, b)
   local attemptId = attemptOf(a, b)
   if type(attemptId) ~= "string" then
-    return
+    return false
   end
   local ok, backend = pcall(require, "app.src.launcher.update.WindowsInstall")
   if not ok or type(backend) ~= "table" or type(backend.confirmExit) ~= "function" then
-    return
+    return false
   end
-  pcall(backend.confirmExit, attemptId)
+  local approvedOk, approved = pcall(backend.confirmExit, attemptId)
+  return approvedOk and approved == true
 end
 
 return Install
