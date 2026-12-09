@@ -37,6 +37,15 @@ assert SMOKE_ENVIRONMENT_SPEC is not None and SMOKE_ENVIRONMENT_SPEC.loader is n
 SMOKE_ENVIRONMENT_MODULE = importlib.util.module_from_spec(SMOKE_ENVIRONMENT_SPEC)
 SMOKE_ENVIRONMENT_SPEC.loader.exec_module(SMOKE_ENVIRONMENT_MODULE)
 SMOKE_RUNNER = REPO_ROOT / "scripts" / "packaging" / "smoke.sh"
+UPDATE_HELPER_TESTS = REPO_ROOT / "scripts" / "packaging" / "windows" / "test_update_helper.py"
+UPDATE_HELPER_TESTS_SPEC = importlib.util.spec_from_file_location(
+    "portemon_update_helper_tests", UPDATE_HELPER_TESTS
+)
+assert UPDATE_HELPER_TESTS_SPEC is not None and UPDATE_HELPER_TESTS_SPEC.loader is not None
+UPDATE_HELPER_TESTS_MODULE = importlib.util.module_from_spec(UPDATE_HELPER_TESTS_SPEC)
+UPDATE_HELPER_TESTS_SPEC.loader.exec_module(UPDATE_HELPER_TESTS_MODULE)
+InstallManifestFixtureTest = UPDATE_HELPER_TESTS_MODULE.InstallManifestFixtureTest
+DetachedHelperNativeTest = UPDATE_HELPER_TESTS_MODULE.DetachedHelperNativeTest
 NFD_BUILDER = REPO_ROOT / "scripts" / "packaging" / "build_nfd.py"
 APPLE_STAGE = REPO_ROOT / "scripts" / "packaging" / "stage_apple.sh"
 MACOS_BUILDER = REPO_ROOT / "scripts" / "build_macos.sh"
@@ -980,6 +989,50 @@ def compile_update_installer(root: Path, *, harness: bool = False) -> Path:
     return classes
 
 
+def compile_update_download(root: Path) -> Path:
+    classes = root / "classes"
+    classes.mkdir()
+    sources = dict(ANDROID_INSTALLER_STUBS)
+    paths = []
+    for relative, content in sources.items():
+        target = root / "stubs" / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(textwrap.dedent(content).lstrip(), encoding="utf-8")
+        paths.append(target)
+    paths.append(REPO_ROOT / "scripts" / "packaging" / "android" / "UpdateDownload.java")
+    result = subprocess.run(
+        [host_java_tool("javac"), "--release", "17", "-d", str(classes), *map(str, paths)],
+        check=False, capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        raise AssertionError(f"host javac smoke failed:\n{result.stdout}\n{result.stderr}")
+    return classes
+
+
+class AndroidUpdateDownloaderHostTest(unittest.TestCase):
+    def test_download_bridge_compiles_against_temporary_android_stubs(self) -> None:
+        if host_java_tool("javac") is None:
+            self.skipTest("host javac is required for the Android Java smoke")
+        with tempfile.TemporaryDirectory(prefix="portemon-update-download-compile-") as directory:
+            compile_update_download(Path(directory))
+
+    def test_build_script_wires_the_download_bridge_after_the_picker(self) -> None:
+        builder = (REPO_ROOT / "scripts" / "build_android.sh").read_text()
+        picker = builder.index("rom-picker.patch")
+        download = builder.index("update-download.patch")
+        self.assertLess(picker, download, "the download bridge patch applies after the picker patch")
+        self.assertIn(
+            'cp scripts/packaging/android/UpdateDownload.java "$shell/love/src/main/java/org/love2d/android/UpdateDownload.java"',
+            builder,
+        )
+
+    def test_download_patch_declares_only_the_transfer_surface(self) -> None:
+        patch = (REPO_ROOT / "scripts" / "packaging" / "android" / "update-download.patch").read_text()
+        for required in ("startUpdateDownload", "pollUpdateDownload", "cancelUpdateDownload"):
+            with self.subTest(fragment=required):
+                self.assertIn(required, patch)
+
+
 class AndroidUpdateInstallerHostTest(unittest.TestCase):
     def test_installer_and_receiver_compile_against_temporary_android_stubs(self) -> None:
         if host_java_tool("javac") is None:
@@ -1085,6 +1138,36 @@ class AndroidInstallerPackagingContractTest(unittest.TestCase):
         self.assertEqual(
             check_release_order.main(["--version", "0.3.0", "--tag", "not-a-version", "--tag", "v0.2.0"]), 0
         )
+
+
+class DesktopPackageReplacementContractTest(unittest.TestCase):
+    def test_windows_builder_ships_the_detached_helper_and_inventory(self) -> None:
+        helper = REPO_ROOT / "scripts" / "packaging" / "windows" / "update_helper.cpp"
+        inventory = REPO_ROOT / "scripts" / "packaging" / "windows" / "install_manifest.py"
+        self.assertTrue(helper.is_file(), "the detached windows replacement helper is missing")
+        self.assertTrue(inventory.is_file(), "the windows install inventory builder is missing")
+        builder = (REPO_ROOT / "scripts" / "build_windows.ps1").read_text()
+        for required in ("update_helper", "install_manifest", "portemon-install.tsv", "portemon-update.exe"):
+            with self.subTest(fragment=required):
+                self.assertIn(required, builder)
+
+    def test_windows_builder_validates_the_raw_package_against_its_inventory(self) -> None:
+        builder = (REPO_ROOT / "scripts" / "build_windows.ps1").read_text()
+        for required in ("portemon-install.tsv", "portemon-update.exe", "Portemon Nitro.exe"):
+            with self.subTest(fragment=required):
+                self.assertIn(required, builder)
+
+    def test_linux_builder_keeps_the_single_appimage_product(self) -> None:
+        builder = (REPO_ROOT / "scripts" / "build_linux.sh").read_text()
+        self.assertIn(".AppImage", builder)
+        self.assertIn("smoke appimage", builder)
+
+    def test_release_draft_validates_uploaded_digests_before_publication(self) -> None:
+        workflow = RELEASE_WORKFLOW.read_text()
+        sections = workflow_job_sections(workflow)
+        self.assertIn("draft", sections)
+        draft = sections["draft"]
+        self.assertIn("digest", draft, "the draft gate never compares uploaded bytes against their digests")
 
 
 class PackagingContractTest(unittest.TestCase):

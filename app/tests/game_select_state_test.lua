@@ -353,4 +353,59 @@ function T.retreat_actions_play_the_back_cue_while_advance_plays_confirm()
   selection:dispose()
 end
 
+local function measuredFace(height, widthPerCharacter)
+  local face = {}
+  function face:getHeight()
+    return height
+  end
+  function face:getWidth(text)
+    return #tostring(text) * widthPerCharacter
+  end
+  return face
+end
+
+local function tightFontsPainter()
+  local painter = renderer()
+  painter.fonts = { body = measuredFace(18, 9), prompt = measuredFace(12, 5) }
+  return painter
+end
+
+function T.tight_single_pane_selector_keeps_all_rows_when_the_update_needs_more_room()
+  local selection = state({
+    width = 256,
+    height = 192,
+    renderer = tightFontsPainter(),
+    getUpdateView = function()
+      return { candidate = { version = "0.1.0-alpha.10" } }
+    end,
+  })
+  local view = selection:view()
+  Assert.notNil(view.layout.slots, "the selector reference keeps the stack")
+  Assert.notNil(view.layout.slots.heartgold, "HeartGold keeps its slot")
+  Assert.notNil(view.layout.slots.soulsilver, "SoulSilver keeps its slot")
+  Assert.notNil(view.layout.graph.targets.update, "the update target joins the graph")
+  Assert.equal(view.focusedId, "heartgold", "the remembered edition survives the tight reference")
+  selection:dispose()
+end
+
+function T.tight_dual_content_keeps_all_rows_while_status_keeps_its_reference()
+  local context = displayContext(512, 192, 1, { x = 0, y = 0, width = 256, height = 192 }, true)
+  local selection = state({
+    width = 512,
+    height = 192,
+    displayContext = context,
+    renderer = tightFontsPainter(),
+    getUpdateView = function()
+      return { candidate = { version = "0.1.0-alpha.10" } }
+    end,
+  })
+  local view = selection:view()
+  Assert.equal(#view.presentation.panes, 2)
+  Assert.near(view.presentation.panes[1].placement.scale, 1, 1e-9, "the status pane keeps its reference")
+  Assert.isTrue(view.presentation.panes[2].placement.scale < 1, "only the content pane reflows for the update row")
+  Assert.notNil(view.layout.slots, "the content pane keeps the stack")
+  Assert.notNil(view.layout.graph.targets.update, "the update target joins the content graph")
+  selection:dispose()
+end
+
 return { tests = T }

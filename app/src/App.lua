@@ -1751,11 +1751,6 @@ function App._reconcileDesktopUpdate()
   pcall(backend.reconcile)
 end
 
---- Restores an installer session that survived the process death, if the
---- packaged host reports one. The system installer may still replace the
---- app, so a live restored session keeps boot on the game selection
---- instead of entering a game. Returns the outstanding record, or nil
---- when boot stays ordinary.
 ---@return AndroidInstallRecord? outstanding installer session, nil when boot stays ordinary
 function App._restorePendingUpdate()
   local ok, record = pcall(Install.recover)
@@ -1974,6 +1969,7 @@ function App.load(opts)
     pixelRatio = App.pixelRatio,
   })
   love.graphics.setBackgroundColor(unpack(BOOT_BACKGROUND_COLOR))
+  App._reconcileDesktopUpdate()
 end
 
 -- Replaces only the UI state. Source ownership is explicit: selection,
@@ -3592,6 +3588,23 @@ function App.quit()
     App._importAttempt = nil
     App.importer = nil
   end
+  -- A desktop exit handoff outlives the controller retired below: capture
+  -- its attempt first so the clean-exit approval can still reach the
+  -- waiting helper at the end of a successful quit.
+  local exitAttemptId = nil
+  if App._updater ~= nil then
+    local snapshotOk, snapshot = pcall(function()
+      return App._updater:snapshot()
+    end)
+    if
+      snapshotOk
+      and type(snapshot) == "table"
+      and snapshot.phase == "exit"
+      and type(snapshot.attemptId) == "string"
+    then
+      exitAttemptId = snapshot.attemptId
+    end
+  end
   -- Never orphan a handed-off helper: cancel only what is still
   -- cancellable, retire the attempt, and release the process owner after
   -- the existing veto checks above already passed.
@@ -3615,11 +3628,11 @@ function App.quit()
   if service then
     service:shutdown()
   end
-  if App._updater ~= nil then
-    local snapshot = App._updater:snapshot()
-    if snapshot.phase == "exit" then
-      Install.confirmExit()
-    end
+  -- Only the end of a successful quit approves the waiting helper: every
+  -- veto returns before this point, so a published approval always follows
+  -- the full worker and resource teardown above.
+  if exitAttemptId ~= nil then
+    pcall(Install.confirmExit, exitAttemptId)
   end
   App._releaseLauncherResources()
   App._cancelHaptics()

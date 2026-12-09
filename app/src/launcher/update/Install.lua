@@ -2,9 +2,11 @@
 -- Hosts without an automatic backend resolve to the manual path: the
 -- exact selected release page opens in the browser with reinstall
 -- guidance. Android dispatches to its owned package session backend when
--- the packaged host exposes the installer bridge.
+-- the packaged host exposes the installer bridge; Windows stages its full
+-- package for the detached helper and Linux replaces its own AppImage.
 
 local AndroidInstall = require("app.src.launcher.update.AndroidInstall")
+local Release = require("app.src.launcher.update.Release")
 
 local Install = {}
 
@@ -15,6 +17,15 @@ local Install = {}
 ---@field cancellable boolean? true while the operation can still be retired
 ---@field canContinue boolean? true while an explicit Continue applies
 ---@field committed boolean? true past the irreversible handoff point
+
+---@class InstallBackend
+---@field mode function backend capability probe
+---@field start function verified package handoff
+---@field handlesAttempt function? attempt ownership probe
+---@field poll function? latest attempt status poll
+---@field cancel function? pre-commit attempt retirement
+---@field dispose function? backend teardown
+---@field confirmExit function? clean-exit approval publisher
 
 ---@param first unknown self when called as a method, the host otherwise
 ---@param second unknown the host when called as a method, nil otherwise
@@ -36,15 +47,100 @@ local function candidateOf(first, second)
   return first
 end
 
+---@param backend InstallBackend backend module value
+---@param attemptId unknown
+---@return boolean true while the backend owns the attempt
+local function backendOwns(backend, attemptId)
+  if type(backend) ~= "table" or type(backend.handlesAttempt) ~= "function" then
+    return false
+  end
+  local ownsOk, owns = pcall(backend.handlesAttempt, attemptId)
+  return ownsOk and owns == true
+end
+
+---@param attemptId unknown
+---@return InstallBackend? backend owning the attempt nil when desktops own nothing
+local function desktopOwner(attemptId)
+  if type(attemptId) ~= "string" then
+    return nil
+  end
+  local windowsOk, windows = pcall(require, "app.src.launcher.update.WindowsInstall")
+  if windowsOk and backendOwns(windows, attemptId) then
+    return windows
+  end
+  local linuxOk, linux = pcall(require, "app.src.launcher.update.LinuxInstall")
+  if linuxOk and backendOwns(linux, attemptId) then
+    return linux
+  end
+  return nil
+end
+
+---@param candidate unknown
+---@return boolean true for the exact Windows full-package asset
+local function isWindowsCandidate(candidate)
+  if type(candidate) ~= "table" or type(candidate.version) ~= "string" then
+    return false
+  end
+  return candidate.assetName == Release.assetName(candidate.version, "windows")
+end
+
+---@param candidate unknown
+---@return boolean true for the exact Linux full-package asset
+local function isLinuxCandidate(candidate)
+  if type(candidate) ~= "table" or type(candidate.version) ~= "string" then
+    return false
+  end
+  return candidate.assetName == Release.assetName(candidate.version, "linux")
+end
+
+---@param backend InstallBackend backend module value
+---@return string "automatic"|"manual" capability the backend reports
+local function backendMode(backend)
+  if type(backend) ~= "table" or type(backend.mode) ~= "function" then
+    return "manual"
+  end
+  local modeOk, mode = pcall(backend.mode)
+  if modeOk and mode == "automatic" then
+    return "automatic"
+  end
+  return "manual"
+end
+
+---@return string "automatic"|"manual" capability the Windows backend reports
+local function windowsMode()
+  local ok, backend = pcall(require, "app.src.launcher.update.WindowsInstall")
+  if not ok then
+    return "manual"
+  end
+  return backendMode(backend)
+end
+
+---@return string "automatic"|"manual" capability the Linux backend reports
+local function linuxMode()
+  local ok, backend = pcall(require, "app.src.launcher.update.LinuxInstall")
+  if not ok then
+    return "manual"
+  end
+  return backendMode(backend)
+end
+
 --- Reports the install capability for one host. Android is automatic only
---- when the packaged host exposes the installer bridge; every other host
---- stays manual, and Apple hosts stay manual by policy.
+--- when the packaged host exposes the installer bridge; Windows and Linux
+--- are automatic only when their backends prove the packaged layout; Apple
+--- hosts stay manual by policy.
 ---@param first unknown
 ---@param second unknown?
 ---@return string "automatic"|"manual"
 function Install.mode(first, second)
-  if hostOf(first, second) == "android" then
+  local host = hostOf(first, second)
+  if host == "android" then
     return AndroidInstall.mode()
+  end
+  if host == "windows" then
+    return windowsMode()
+  end
+  if host == "linux" then
+    return linuxMode()
   end
   return "manual"
 end
@@ -87,9 +183,54 @@ local function handoffOf(a, b, c, d)
   return { candidate = a, packagePath = b, attemptId = c }
 end
 
+---@param backend InstallBackend backend module value
+---@param handoff { candidate: ReleaseCandidate?, packagePath: UpdaterPackagePath?, attemptId: string? }
+---@return InstallOperation? backend result, nil when this backend does not apply
+local function startBackend(backend, handoff)
+  if type(backend) ~= "table" or type(backend.mode) ~= "function" or type(backend.start) ~= "function" then
+    return nil
+  end
+  local modeOk, mode = pcall(backend.mode)
+  if not modeOk or mode ~= "automatic" then
+    return nil
+  end
+  local startOk, result = pcall(backend.start, handoff.candidate, handoff.packagePath, handoff.attemptId)
+  if startOk and type(result) == "table" and type(result.state) == "string" then
+    return result
+  end
+  return { state = "error", message = "the installer refused the verified package", cancellable = true }
+end
+
+---@param handoff { candidate: ReleaseCandidate?, packagePath: UpdaterPackagePath?, attemptId: string? }
+---@return InstallOperation? Windows result, nil when the Windows asset does not apply
+local function startWindows(handoff)
+  if type(handoff.attemptId) ~= "string" or not isWindowsCandidate(handoff.candidate) then
+    return nil
+  end
+  local ok, backend = pcall(require, "app.src.launcher.update.WindowsInstall")
+  if not ok then
+    return nil
+  end
+  return startBackend(backend, handoff)
+end
+
+---@param handoff { candidate: ReleaseCandidate?, packagePath: UpdaterPackagePath?, attemptId: string? }
+---@return InstallOperation? Linux result, nil when the Linux asset does not apply
+local function startLinux(handoff)
+  if type(handoff.attemptId) ~= "string" or not isLinuxCandidate(handoff.candidate) then
+    return nil
+  end
+  local ok, backend = pcall(require, "app.src.launcher.update.LinuxInstall")
+  if not ok then
+    return nil
+  end
+  return startBackend(backend, handoff)
+end
+
 --- Starts one update operation. Android hands its verified package to the
---- owned installer session; every other host reports the manual path and
---- never downloads, verifies, or installs.
+--- owned installer session; Windows stages its full package for the
+--- detached helper and Linux prepares its own image; every other host
+--- reports the manual path and never downloads, verifies, or installs.
 ---@param a unknown self or candidate
 ---@param b unknown candidate or package path
 ---@param c unknown package path or attempt identity
@@ -107,6 +248,14 @@ function Install.start(a, b, c, d)
       return result
     end
     return { state = "error", message = "the installer refused the verified package", cancellable = true }
+  end
+  local desktop = startWindows(handoff)
+  if desktop ~= nil then
+    return desktop
+  end
+  desktop = startLinux(handoff)
+  if desktop ~= nil then
+    return desktop
   end
   local candidate = handoff.candidate
   ---@cast candidate { releaseUrl: string }
@@ -146,9 +295,23 @@ local function androidOwns(attemptId)
   return AndroidInstall.bridgePresent() and attemptId:match("^[0-9a-f]+$") ~= nil
 end
 
+---@param backend InstallBackend backend owning the attempt
+---@param attemptId string
+---@return InstallOperation
+local function pollBackend(backend, attemptId)
+  if type(backend.poll) ~= "function" then
+    return { state = "manual", cancellable = true }
+  end
+  local ok, result = pcall(backend.poll, attemptId)
+  if ok and type(result) == "table" and type(result.state) == "string" then
+    return result
+  end
+  return { state = "error", message = "the installer status is unavailable", cancellable = false }
+end
+
 --- Polls the latest status for one attempt. Android polls its owned
---- session; manual operations have no background work, so the manual
---- state simply persists.
+--- session and each desktop backend polls its owned attempt; manual
+--- operations have no background work, so the manual state persists.
 ---@param a unknown self or attempt identity
 ---@param b unknown attempt identity when called as a method
 ---@return InstallOperation
@@ -162,11 +325,17 @@ function Install.poll(a, b)
     end
     return { state = "error", message = "the installer status is unavailable", cancellable = false }
   end
+  local backend = desktopOwner(attemptId)
+  if backend ~= nil then
+    ---@cast attemptId string
+    return pollBackend(backend, attemptId)
+  end
   return { state = "manual", cancellable = true }
 end
 
 --- Retires one attempt before any irreversible commit. Android abandons
---- its owned session while pre-commit; manual work commits nothing, so
+--- its owned session while pre-commit and each desktop backend retires
+--- only its uncommitted work; manual work commits nothing, so
 --- cancellation always succeeds.
 ---@param a unknown self or attempt identity
 ---@param b unknown attempt identity when called as a method
@@ -176,6 +345,12 @@ function Install.cancel(a, b)
   if androidOwns(attemptId) then
     ---@cast attemptId string
     local ok, accepted = pcall(AndroidInstall.cancel, attemptId)
+    return ok and accepted == true
+  end
+  local backend = desktopOwner(attemptId)
+  if backend ~= nil and type(backend.cancel) == "function" then
+    ---@cast attemptId string
+    local ok, accepted = pcall(backend.cancel, attemptId)
     return ok and accepted == true
   end
   return true
@@ -201,9 +376,18 @@ function Install.continue(a, b)
 end
 
 --- Retires noncommitted dispatcher state, including owned Android
---- sessions that never reached the system commit.
+--- sessions that never reached the system commit. Handed-off desktop
+--- stages belong to the native helper or the committed file and survive.
 function Install.dispose()
   pcall(AndroidInstall.dispose)
+  local ok, backend = pcall(require, "app.src.launcher.update.WindowsInstall")
+  if ok and type(backend) == "table" and type(backend.dispose) == "function" then
+    pcall(backend.dispose)
+  end
+  local linuxOk, linux = pcall(require, "app.src.launcher.update.LinuxInstall")
+  if linuxOk and type(linux) == "table" and type(linux.dispose) == "function" then
+    pcall(linux.dispose)
+  end
 end
 
 --- Exposes an installer session that survived the process death, if any.
@@ -220,8 +404,21 @@ function Install.recover()
   return nil
 end
 
---- Writes the clean-exit approval for desktop handoff. Without an
---- automatic backend there is no helper waiting on approval.
-function Install.confirmExit() end
+--- Writes the clean-exit approval for the waiting Windows helper. Only
+--- the Windows backend owns such an approval; every other host is a
+--- silent no-op so ordinary quits never publish anything.
+---@param a unknown self or attempt identity
+---@param b unknown attempt identity when called as a method
+function Install.confirmExit(a, b)
+  local attemptId = attemptOf(a, b)
+  if type(attemptId) ~= "string" then
+    return
+  end
+  local ok, backend = pcall(require, "app.src.launcher.update.WindowsInstall")
+  if not ok or type(backend) ~= "table" or type(backend.confirmExit) ~= "function" then
+    return
+  end
+  pcall(backend.confirmExit, attemptId)
+end
 
 return Install

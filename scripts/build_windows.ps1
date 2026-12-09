@@ -112,6 +112,15 @@ try {
   Copy-Item -LiteralPath (Join-Path $nfd "LICENSE") -Destination $native
   Copy-Item -LiteralPath (Join-Path $repo "LICENSE") -Destination $product
 
+  $helperSource = Join-Path $repo "scripts/packaging/windows/update_helper.cpp"
+  $helperExe = Join-Path $product "portemon-update.exe"
+  & cl.exe /nologo /std:c++17 /EHsc /O2 /MT $helperSource /Fe$helperExe
+  if ($LASTEXITCODE -ne 0) { throw "build_windows: detached helper compilation failed" }
+  if (-not (Test-Path -LiteralPath $helperExe -PathType Leaf)) { throw "build_windows: helper build omitted portemon-update.exe" }
+  python3 (Join-Path $repo "scripts/packaging/windows/install_manifest.py") build --root $product --version $Version
+  if ($LASTEXITCODE -ne 0) { throw "build_windows: install inventory generation failed" }
+  if (-not (Test-Path -LiteralPath (Join-Path $product "portemon-install.tsv") -PathType Leaf)) { throw "build_windows: install inventory is missing" }
+
   $headers = & dumpbin /headers $executable 2>&1
   if ($LASTEXITCODE -ne 0 -or ($headers -join "`n") -notmatch "x64") { throw "build_windows: fused executable is not x64" }
   $verify = @'
@@ -127,16 +136,8 @@ if not expected or hashlib.sha256(expected).hexdigest() != wanted or not data.en
   if ($LASTEXITCODE -ne 0) { throw "build_windows: fused payload verification failed" }
 
   Compress-Archive -LiteralPath $product -DestinationPath $temporaryOutput -CompressionLevel Optimal
-  $archiveCheck = @'
-from pathlib import Path
-import sys
-import zipfile
-with zipfile.ZipFile(sys.argv[1]) as archive:
-    names = archive.namelist()
-    if archive.testzip() is not None or sum(name.endswith(".exe") for name in names) != 1:
-        raise SystemExit("build_windows: ZIP verification failed")
-'@ | python3 - $temporaryOutput
-  if ($LASTEXITCODE -ne 0) { throw "build_windows: ZIP verification failed" }
+  python3 (Join-Path $repo "scripts/packaging/windows/install_manifest.py") verify --zip $temporaryOutput --version $Version
+  if ($LASTEXITCODE -ne 0) { throw "build_windows: ZIP verification against the install inventory failed" }
 
   $smokeRoot = Join-Path $stage "smoke"
   $smokeInstall = Join-Path $smokeRoot "read-only-install"

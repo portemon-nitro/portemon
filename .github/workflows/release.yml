@@ -47,7 +47,9 @@ jobs:
         run: |
           python3 scripts/test_packaging.py NativeAppIconContractTest PackagingContractTest ReleaseVersionContractTest \
             AndroidReleaseContractTest.test_release_requires_every_signing_input_before_host_tools \
-            AndroidReleaseContractTest.test_release_rejects_an_unreadable_keystore_without_replacing_output -v
+            AndroidReleaseContractTest.test_release_rejects_an_unreadable_keystore_without_replacing_output \
+            DesktopPackageReplacementContractTest AndroidUpdateInstallerHostTest AndroidUpdateDownloaderHostTest \
+            InstallManifestFixtureTest DetachedHelperNativeTest -v
       - name: Build the portable payload
         env:
           VERSION: ${{ inputs.version }}
@@ -316,3 +318,11 @@ jobs:
           tag="v$VERSION"
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Portémon Nitro $VERSION" \
             --prerelease --draft dist/*
+      - name: Validate uploaded asset digests before publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          # The draft stays a draft: a missing or mismatched uploaded digest
+          # fails this gate for maintainer inspection instead of publishing.
+          python3 scripts/packaging/verify_release_digests.py --tag "v$VERSION" --dist dist

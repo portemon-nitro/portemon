@@ -540,4 +540,118 @@ function T.compact_operation_layout_keeps_text_indicator_and_footer_disjoint()
   checkLoading(200, 128)
 end
 
+local function tightUpdateView()
+  local view = rootView()
+  view.fonts = { body = measuredFont(18, 9), prompt = measuredFont(12, 5) }
+  view.update = { candidate = { version = "0.1.0-alpha.10" } }
+  return view
+end
+
+function T.tight_reference_keeps_all_three_rows_when_the_update_row_needs_more_room()
+  local LauncherLayout = require("app.src.launcher.LauncherLayout")
+  local view = tightUpdateView()
+  local bounds = { x = 0, y = 0, width = 256, height = 192 }
+  local defaultSurface = LauncherLayout.surface(bounds, 1)
+  local dropped =
+    LauncherLayout.compute(view, defaultSurface.logicalViewport.width, defaultSurface.logicalViewport.height)
+  Assert.isNil(dropped.slots, "the default reference drops the stack when the update row needs more room")
+  local surface = LauncherLayout.selectorSurface(bounds, 1, view)
+  Assert.notNil(surface.logicalViewport, "the selector surface resolves its viewport")
+  local layout = LauncherLayout.compute(view, surface.logicalViewport.width, surface.logicalViewport.height)
+  Assert.notNil(layout.slots, "the selector reference keeps the stack")
+  Assert.notNil(layout.slots.heartgold, "HeartGold keeps its slot")
+  Assert.notNil(layout.slots.soulsilver, "SoulSilver keeps its slot")
+  Assert.notNil(layout.updateRect, "the update target joins the stack")
+  Assert.equal(layout.updateRect.height, layout.slots.heartgold.height, "the update row matches the game row height")
+  Assert.equal(
+    layout.updateRect.width,
+    math.floor(layout.slots.heartgold.width / 2),
+    "the update row is exactly half the game row width"
+  )
+  Assert.equal(
+    layout.updateRect.x,
+    math.floor((layout.viewport.width - layout.updateRect.width) / 2),
+    "the update row centers above the game stack"
+  )
+  Assert.deepEqual(
+    layout.graph.fallbacks,
+    { "heartgold", "soulsilver" },
+    "the default and fallback focus stay on the editions, never the update action"
+  )
+  assertInside(layout.slots.heartgold.rect, layout.viewport, "HeartGold cartridge")
+  assertInside(layout.slots.soulsilver.rect, layout.viewport, "SoulSilver cartridge")
+  assertInside(layout.updateRect, layout.viewport, "update target")
+  assertDisjoint(layout.updateRect, layout.slots.heartgold.rect, "update target", "HeartGold cartridge")
+  assertDisjoint(
+    layout.slots.heartgold.rect,
+    layout.slots.soulsilver.rect,
+    "HeartGold cartridge",
+    "SoulSilver cartridge"
+  )
+  Assert.isTrue(
+    layout.updateRect.y + layout.updateRect.height <= layout.slots.heartgold.rect.y,
+    "the update row paints above the game stack"
+  )
+  Assert.isTrue(
+    layout.slots.heartgold.rect.y + layout.slots.heartgold.rect.height <= layout.slots.soulsilver.rect.y,
+    "the game rows never overlap"
+  )
+end
+
+function T.selector_surface_matches_the_default_reference_without_update_pressure()
+  local LauncherLayout = require("app.src.launcher.LauncherLayout")
+  local plain = rootView()
+  plain.fonts = { body = measuredFont(18, 9), prompt = measuredFont(12, 5) }
+  local bounds = { x = 0, y = 0, width = 256, height = 192 }
+  local expected = LauncherLayout.surface(bounds, 1)
+  local actual = LauncherLayout.selectorSurface(bounds, 1, plain)
+  Assert.near(
+    actual.logicalViewport.width,
+    expected.logicalViewport.width,
+    1e-9,
+    "edition-only geometry keeps its reference"
+  )
+  Assert.near(
+    actual.logicalViewport.height,
+    expected.logicalViewport.height,
+    1e-9,
+    "edition-only geometry keeps its reference height"
+  )
+  local roomy = LauncherLayout.selectorSurface({ x = 0, y = 0, width = 256, height = 288 }, 1, tightUpdateView())
+  Assert.near(roomy.logicalViewport.width, 256, 1e-9, "a fitting stack never inflates its reference")
+  Assert.near(roomy.logicalViewport.height, 288, 1e-9, "a fitting stack never inflates its reference height")
+end
+
+function T.pathological_extremes_keep_the_unavailable_plan_rather_than_overlapping()
+  local LauncherLayout = require("app.src.launcher.LauncherLayout")
+  local view = rootView()
+  view.fonts = { body = measuredFont(40, 20), prompt = measuredFont(12, 5) }
+  view.update = { candidate = { version = "0.1.0-alpha.10" } }
+  local bounds = { x = 0, y = 0, width = 256, height = 192 }
+  local surface = LauncherLayout.selectorSurface(bounds, 1, view)
+  local layout = LauncherLayout.compute(view, surface.logicalViewport.width, surface.logicalViewport.height)
+  Assert.isTrue(layout.unavailable == true, "extremes retain the existing unavailable plan")
+  Assert.isNil(layout.slots, "extremes paint no overlapping slots")
+  Assert.isNil(layout.updateRect, "extremes paint no overlapping update target")
+end
+
+function T.dual_status_pane_keeps_the_original_reference()
+  local LauncherLayout = require("app.src.launcher.LauncherLayout")
+  local view = tightUpdateView()
+  local primary = { x = 0, y = 0, width = 256, height = 192 }
+  local secondary = { x = 256, y = 0, width = 256, height = 192 }
+  local statusSurface = LauncherLayout.surface(primary, 1)
+  Assert.near(statusSurface.logicalViewport.width, 256, 1e-9, "the status pane keeps its reference width")
+  Assert.near(statusSurface.logicalViewport.height, 192, 1e-9, "the status pane keeps its reference height")
+  local contentSurface = LauncherLayout.selectorSurface(secondary, 1, view)
+  Assert.isTrue(
+    contentSurface.logicalViewport.width > statusSurface.logicalViewport.width,
+    "only the content pane reflows for the update row"
+  )
+  local content =
+    LauncherLayout.compute(view, contentSurface.logicalViewport.width, contentSurface.logicalViewport.height)
+  Assert.notNil(content.slots, "the content pane keeps the stack")
+  Assert.notNil(content.updateRect, "the content pane paints the update target")
+end
+
 return { tests = T }
