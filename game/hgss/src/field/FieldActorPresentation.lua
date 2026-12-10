@@ -39,6 +39,7 @@ local FieldActorDraw = require("libs.hgss.src.presentation.FieldActorDraw")
 ---@field _lastPlayerSpriteId integer?
 ---@field _lastApricornAssetRevision integer?
 ---@field _pending FieldActorPendingStage?
+---@field _requestedSpriteIds table<integer, boolean> sprites enrolled ahead of their stage by an interaction gate
 ---@field _continuesWorld boolean whether the latest sync continues the presented world across a map rebind
 ---@field _actorRecords table[]?
 ---@field _drawRecords table[]? the drawn actor records followed by their reflections
@@ -60,6 +61,7 @@ function FieldActorPresentation.new(runtime, options)
     ),
     _presentationSpriteRefs = {},
     _pending = nil,
+    _requestedSpriteIds = {},
     _continuesWorld = false,
     _lastActorManager = nil,
     _lastRuntimeMap = nil,
@@ -239,6 +241,7 @@ function FieldActorPresentation:sync(continuesWorld)
   end
   for spriteId in pairs(staged) do
     self._presentationSpriteRefs[spriteId] = true
+    self._requestedSpriteIds[spriteId] = nil
   end
   self._lastActorVisualRevision = actorRevision
   self._lastActorManager = actors
@@ -247,6 +250,40 @@ function FieldActorPresentation:sync(continuesWorld)
   self._lastApricornAssetRevision = apricornAssetRevision
   self._pending = nil
   return true
+end
+
+-- Enroll (or poll) preparation for sprites a pending interaction is about
+-- to present, without acquiring residency: the admission stage still owns
+-- every reference when the interaction starts. Returns true once every
+-- sprite can be acquired on that first sync, so the interaction can begin
+-- without its record being filtered out of the draw for a few frames.
+---@param spriteIds integer[]
+---@return boolean ready
+function FieldActorPresentation:requestSprites(spriteIds)
+  local ready = true
+  for _, spriteId in ipairs(spriteIds) do
+    if self._presentationSpriteRefs[spriteId] then
+      self._requestedSpriteIds[spriteId] = nil
+    else
+      self._requestedSpriteIds[spriteId] = true
+      if not self.assets:prepare(spriteId) then
+        ready = false
+      end
+    end
+  end
+  return ready
+end
+
+-- Drop enrolled preparation for sprites the admission stage has not
+-- acquired; already-presented sprites keep their residency.
+---@param spriteIds integer[]
+function FieldActorPresentation:releaseSpriteRequests(spriteIds)
+  for _, spriteId in ipairs(spriteIds) do
+    if self._requestedSpriteIds[spriteId] and not self._presentationSpriteRefs[spriteId] then
+      self.assets:cancelPreparation(spriteId)
+    end
+    self._requestedSpriteIds[spriteId] = nil
+  end
 end
 
 function FieldActorPresentation:_assetLookup(spriteId)
@@ -397,6 +434,12 @@ end
 
 function FieldActorPresentation:dispose()
   self:_rollbackStage()
+  for spriteId in pairs(self._requestedSpriteIds) do
+    if not self._presentationSpriteRefs[spriteId] then
+      self.assets:cancelPreparation(spriteId)
+    end
+  end
+  self._requestedSpriteIds = {}
   self._actorRecords = nil
   self._drawRecords = nil
   self._actorDrawStorage = nil

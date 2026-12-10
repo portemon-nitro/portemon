@@ -279,6 +279,13 @@ T.tests["compiles source-derived renderer 8 and 12 resources"] = function()
         lifecycle = { mode = "once", frameCount = 7 },
         placementOffset = { x = 0, y = 0, z = 0.5 },
       },
+      apricorn_regrowth = {
+        renderer = 13,
+        modelMembers = { 128 },
+        animationMembers = { 149 },
+        lifecycle = { mode = "once", frameCount = 40, sequenceEnd = 9, playSpeeds = { 1, 1, 2, 2, 1 } },
+        placementOffset = { x = 0, y = 0, z = 0.5 },
+      },
       surf_attachment = {
         modelMembers = { 86 },
         animationMembers = {},
@@ -353,10 +360,15 @@ T.tests["compiles source-derived renderer 8 and 12 resources"] = function()
       bucket[#bucket + 1] = context.memberId
       return {
         models = { { name = "model-" .. context.memberId, materials = { { name = "effect" } } } },
-        embeddedTextures = {
-          textures = { { name = "texture" } },
-          palettes = { { name = "palette" } },
-        },
+        embeddedTextures = context.memberId == 128
+            and {
+              textures = { { name = "seed_kira.1" }, { name = "seed_kira.2" } },
+              palettes = { { name = "seed_kira.1_pl" }, { name = "seed_kira.2_pl" } },
+            }
+          or {
+            textures = { { name = "texture" } },
+            palettes = { { name = "palette" } },
+          },
       }
     end,
   }
@@ -380,6 +392,15 @@ T.tests["compiles source-derived renderer 8 and 12 resources"] = function()
   package.loaded["romdump.src.digest.field.FieldEffectPatternAnimation"] = {
     FORMAT = "FIELD_EFFECT_PATTERN",
     decode = function(_, context)
+      if context.memberId == 149 then
+        return {
+          lastFrame = 5,
+          keys = {
+            { frame = 0, texIdx = 0, plttIdx = 0 },
+            { frame = 5, texIdx = 1, plttIdx = 1 },
+          },
+        }
+      end
       local lastFrame
       if context.memberId == 146 then
         lastFrame = 119
@@ -419,7 +440,16 @@ T.tests["compiles source-derived renderer 8 and 12 resources"] = function()
         tracks = { { target = "effect", targetIndex = 0 } },
         semanticNames = {},
         source = opts.source,
-        compiled = { targets = { { name = "effect", index = 0 } } },
+        compiled = {
+          targets = {
+            {
+              name = "effect",
+              index = 0,
+              keys = decoded.animations[1].resource.targets
+                and decoded.animations[1].resource.targets[1].keys,
+            },
+          },
+        },
       }
     end,
   }
@@ -584,6 +614,24 @@ T.tests["compiles source-derived renderer 8 and 12 resources"] = function()
   Assert.equal(result.effects.trainer_reveal.placementOffset.x, 0)
   Assert.equal(result.effects.trainer_reveal.placementOffset.y, 0)
   Assert.equal(result.effects.trainer_reveal.placementOffset.z, 0.5)
+  Assert.equal(result.effects.apricorn_regrowth.model.animations[1].source.memberId, 149)
+  Assert.equal(result.effects.apricorn_regrowth.model.kind, "nitro-dynamic")
+  Assert.equal(result.effects.apricorn_regrowth.lifecycle.mode, "once")
+  Assert.equal(result.effects.apricorn_regrowth.lifecycle.frameCount, 40)
+  Assert.equal(result.effects.apricorn_regrowth.placementOffset.z, 0.5)
+  Assert.equal(result.index.effects.apricorn_regrowth.kind, "animated_model")
+  Assert.deepEqual(result.effects.apricorn_regrowth.model.animations[1].compiled.targets[1].keys, {
+    { frame = 0, texIdx = 0, plttIdx = 0 },
+    { frame = 4, texIdx = 1, plttIdx = 1 },
+    { frame = 10, texIdx = 0, plttIdx = 0 },
+    { frame = 14, texIdx = 1, plttIdx = 1 },
+    { frame = 20, texIdx = 0, plttIdx = 0 },
+    { frame = 22, texIdx = 1, plttIdx = 1 },
+    { frame = 25, texIdx = 0, plttIdx = 0 },
+    { frame = 27, texIdx = 1, plttIdx = 1 },
+    { frame = 30, texIdx = 0, plttIdx = 0 },
+    { frame = 34, texIdx = 1, plttIdx = 1 },
+  }, "the five source plays at speeds 1, 1, 2, 2, 1 expand to one 40-tick schedule")
   Assert.equal(result.effects.follower_reaction_1.model.key, "field-effect:follower-reaction-1")
   Assert.equal(result.effects.follower_reaction_1.model.animations[1].source.memberId, 150)
   Assert.equal(result.effects.follower_reaction_1.lifecycle.mode, "once")

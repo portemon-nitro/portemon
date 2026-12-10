@@ -86,6 +86,23 @@ return {
       },
       placementOffset = { x = 0, y = 0, z = 0.5 },
     },
+    -- The Apricorn regrowth sparkle (field_apricorn_regrowth.c): billboard
+    -- record 13 binds model 128, sequence member 149, and texture member
+    -- 26 (the model embeds the same seed_kira textures); the effect plays
+    -- its 10-frame sequence five times at speeds 1, 1, 2, 2, 1 and spawns
+    -- at the tree's draw position shifted half a tile along +z.
+    apricorn_regrowth = {
+      renderer = 13,
+      modelMembers = { 128 },
+      animationMembers = { 149 },
+      lifecycle = {
+        mode = "once",
+        frameCount = 40,
+        sequenceEnd = 9,
+        playSpeeds = { 1, 1, 2, 2, 1 },
+      },
+      placementOffset = { x = 0, y = 0, z = 0.5 },
+    },
     surf_attachment = {
       modelMembers = { 86 },
       animationMembers = {},

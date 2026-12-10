@@ -625,6 +625,7 @@ end
 ---@field kurtBoxHost table<string, unknown> the one script-owned Kurt selector host
 ---@field moneyBox FieldMoneyBox? the transient source money window the field draw renders
 ---@field apricornTreePresentation table<string, function>? presentation assets invalidation owner
+---@field actorPresentation table<string, function>? borrowed field actor residency owner, published by FieldState while it presents
 ---@field martStockResolver function the selected mart stock provider
 ---@field battleCoordinator FieldBattleCoordinator concrete owner of the battle lifetime
 ---@field pendingEncounterId integer|nil prepared unconsumed encounter identity
@@ -1188,6 +1189,7 @@ function FieldRuntime:_loadRuntimeAssets(boot, loadOptions)
     tall_grass = self.fieldEntranceIndicatorAsset.effects.tall_grass,
     very_tall_grass = self.fieldEntranceIndicatorAsset.effects.very_tall_grass,
     trainer_reveal = self.fieldEntranceIndicatorAsset.effects.trainer_reveal,
+    apricorn_regrowth = self.fieldEntranceIndicatorAsset.effects.apricorn_regrowth,
   }
   self.fieldTerrainEffectController = require("libs.hgss.src.world.FieldTerrainEffectController").new({
     effects = terrainEffects,
@@ -2415,7 +2417,7 @@ function FieldRuntime:_processApricornDate(date)
     self.eventState:clearFlag(FieldScriptSymbols.flagsByName.FLAG_DAILY_KURT_MAKING_BALLS)
     local treePresentation = self.apricornTreePresentation
     if treePresentation ~= nil then
-      treePresentation:invalidateAssets()
+      treePresentation:syncRegrowth()
     end
   end
 end

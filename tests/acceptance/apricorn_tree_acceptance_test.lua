@@ -305,6 +305,51 @@ function T.tests.tree_requires_the_box_then_grants_once_and_stays_interactive()
   end)
 end
 
+function T.tests.midnight_regrowth_sparks_the_on_screen_tree_once()
+  withGame({ ownsBox = true, greenCount = 0 }, function(game, date)
+    local actorId = standAtTree(game, route30Tree(game))
+    local actor = assert(game:actor(actorId), "the source tree actor remains present")
+    local controller = assert(game.runtime.fieldTerrainEffectController, "field runtime owns terrain effects")
+    local function regrowthInstances()
+      local found = {}
+      for _, instance in ipairs(controller:status().instances) do
+        if instance.kind == "apricorn_regrowth" then
+          found[#found + 1] = instance
+        end
+      end
+      return found
+    end
+
+    local eventCount = #game:hostEvents().records
+    interact(game, actorId)
+    waitForDialogue(game, "the tree explanation opens")
+    advanceSourceMessage(game)
+    waitForTreeGesture(game, actorId, "wiggle")
+    waitForDialogue(game, "the shaken tree message opens")
+    advanceSourceMessage(game)
+    waitForDialogue(game, "the Apricorn result message opens")
+    advanceSourceMessage(game)
+    waitForTreeOutcome(game, 1)
+    waitForDialogue(game, "the source result message opens")
+    advanceSourceMessage(game)
+    finishTreeScript(game, "harvest source script finishes before midnight", eventCount)
+    Assert.equal(#regrowthInstances(), 0, "harvesting a tree plays no regrowth sparkle")
+
+    date.day = 2
+    game:step()
+    Assert.isTrue(game.runtime.martService:treeAvailable(6), "the next civil date repopulates the tree")
+    local sparked = regrowthInstances()
+    Assert.equal(#sparked, 1, "midnight regrowth sparks the tree the player is looking at")
+    Assert.equal(sparked[1].fieldX, actor.fieldX, "the sparkle anchors on the regrown tree")
+    Assert.equal(sparked[1].fieldZ, actor.fieldZ, "the sparkle anchors on the regrown tree")
+
+    game:advanceUntil("the regrowth sparkle finishes its source plays", function()
+      return #regrowthInstances() == 0
+    end, 120)
+    Assert.isTrue(game.runtime.martService:treeAvailable(6), "the sparkle is presentation only")
+  end)
+end
+
 function T.tests.full_box_attempt_still_depletes_the_tree_without_adding_stock()
   withGame({ ownsBox = true, greenCount = 99 }, function(game)
     local actorId = standAtTree(game, route30Tree(game))

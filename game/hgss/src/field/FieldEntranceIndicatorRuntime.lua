@@ -25,6 +25,7 @@ function M.load(cacheFs)
     "tall_grass",
     "very_tall_grass",
     "trainer_reveal",
+    "apricorn_regrowth",
     "surf_attachment",
     "flash_darkness",
     "script_move_effects",

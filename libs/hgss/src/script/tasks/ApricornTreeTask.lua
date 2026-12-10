@@ -58,6 +58,12 @@ function ApricornTreeTask.poll(state, ctx)
     return { complete = true, state = state, result = 0 }
   end
   if not state.started then
+    -- On a cold cache the shake visuals may not be presented yet; hold the
+    -- interaction (consuming no animation frame) until the presentation
+    -- owner reports them ready instead of blinking the player sprite.
+    if not apricorn:treeAnimationReady(actorId) then
+      return { complete = false, state = state }
+    end
     apricorn:beginTreeAnimation(actorId, {
       treeIndex = state.treeIndex,
       apricornKey = state.apricornKey,
@@ -93,7 +99,9 @@ end
 ---@param reason string
 ---@param ctx table<string, unknown>?
 function ApricornTreeTask.cancel(state, reason, ctx)
-  if ctx and ctx.services.apricorn and state.started then
+  if ctx and ctx.services.apricorn then
+    -- Finishing is idempotent for a never-started task: it only releases
+    -- the enrolled animation assets a gated start was waiting on.
     ctx.services.apricorn:finishTreeAnimation(state.actorId)
   end
   state.cancelled = reason

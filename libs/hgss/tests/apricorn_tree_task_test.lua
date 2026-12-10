@@ -16,6 +16,9 @@ function T.harvest_checks_daily_state_then_animates_and_depletes_before_success(
           Assert.equal(index, 6)
           return true
         end,
+        treeAnimationReady = function()
+          return true
+        end,
         beginTreeAnimation = function(_, actorId, tree)
           calls[#calls + 1] = { "begin", actorId, tree.treeIndex }
         end,
@@ -86,6 +89,9 @@ function T.already_depleted_tree_returns_empty_without_starting_animation()
           Assert.equal(index, 7)
           return false
         end,
+        treeAnimationReady = function()
+          return true
+        end,
         beginTreeAnimation = function()
           calls[#calls + 1] = "begin"
         end,
@@ -107,6 +113,78 @@ function T.already_depleted_tree_returns_empty_without_starting_animation()
   Assert.isTrue(result.complete)
   Assert.equal(result.result, 0)
   Assert.equal(#calls, 0, "an unavailable tree does not start an animation or consume state")
+end
+
+function T.animation_assets_gate_the_shake_until_they_are_ready()
+  local ready = false
+  local begins = 0
+  local ctx = {
+    services = {
+      apricorn = {
+        treeForActor = function()
+          return { treeIndex = 6, apricornKey = "GRN_APRICORN" }
+        end,
+        treeAvailable = function()
+          return true
+        end,
+        treeAnimationReady = function()
+          return ready
+        end,
+        beginTreeAnimation = function()
+          begins = begins + 1
+        end,
+        advanceTreeAnimation = function() end,
+        depleteTree = function()
+          return true
+        end,
+        finishTreeAnimation = function() end,
+      },
+    },
+  }
+  local state = ApricornTreeTask.create({ actorId = "map:34:object:2" }, ctx)
+  local result = ApricornTreeTask.poll(state, ctx)
+  Assert.isFalse(result.complete, "a cold animation asset set holds the interaction instead of blinking")
+  Assert.equal(state.tick, 0, "no animation frame is consumed while the assets are pending")
+  Assert.equal(begins, 0, "the player shake does not start before its visual is ready")
+
+  ready = true
+  result = ApricornTreeTask.poll(state, ctx)
+  Assert.equal(begins, 1, "the shake starts on the first tick the assets are ready")
+  Assert.equal(state.tick, 1)
+end
+
+function T.cancel_before_the_shake_starts_releases_the_animation()
+  local finishes = 0
+  local ctx = {
+    services = {
+      apricorn = {
+        treeForActor = function()
+          return { treeIndex = 6, apricornKey = "GRN_APRICORN" }
+        end,
+        treeAvailable = function()
+          return true
+        end,
+        treeAnimationReady = function()
+          return false
+        end,
+        beginTreeAnimation = function()
+          error("a cancelled pending shake must never begin")
+        end,
+        advanceTreeAnimation = function() end,
+        depleteTree = function()
+          return true
+        end,
+        finishTreeAnimation = function()
+          finishes = finishes + 1
+        end,
+      },
+    },
+  }
+  local state = ApricornTreeTask.create({ actorId = "map:34:object:2" }, ctx)
+  local result = ApricornTreeTask.poll(state, ctx)
+  Assert.isFalse(result.complete)
+  ApricornTreeTask.cancel(state, "test", ctx)
+  Assert.equal(finishes, 1, "cancelling while gated releases the enrolled animation assets")
 end
 
 return { tests = T }

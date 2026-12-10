@@ -251,6 +251,9 @@ function FieldState.new(game, options)
     -- known.
     self:resize(width, height)
     self.actorPresentation = FieldActorPresentation.new(runtime --[[@as FieldActorPresentationRuntime]])
+    -- Borrowed back-reference for script services that must enroll actor
+    -- visuals before an interaction presents them (the Apricorn shake).
+    runtime.actorPresentation = self.actorPresentation
     self._actorDesiredReady = self.actorPresentation:sync()
     self._presentedRuntimeMap = nil
     self._gameplayHoldEngaged = false
@@ -5695,6 +5698,9 @@ function FieldState:dispose()
   self:_clearWorldPointer()
   if self.actorPresentation then
     self.actorPresentation:dispose()
+    if self.runtime ~= nil and self.runtime.actorPresentation == self.actorPresentation then
+      self.runtime.actorPresentation = nil
+    end
     self.actorPresentation = nil
   end
   -- The options presentation binding clears only while still current:

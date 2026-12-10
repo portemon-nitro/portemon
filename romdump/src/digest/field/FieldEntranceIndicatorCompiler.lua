@@ -338,6 +338,57 @@ local function compileDynamicEffect(
   local lastFrame = decodedPattern.lastFrame
   assert(type(lastFrame) == "number", "effect source frame metadata is required")
   local frameCount
+  if source.lifecycle.playSpeeds ~= nil then
+    -- The source effect replays its billboard sequence at a per-play speed,
+    -- resetting the frame before each play and finishing a play on the
+    -- advance that would pass the sequence end (BillboardSequence_Step
+    -- with stopAtEnd). Expand that schedule into pattern keys over the
+    -- whole once lifecycle so the runtime clip needs no replay policy;
+    -- each tick draws the frame its advance landed on.
+    assert(mode == "once", "played field effects use the once lifecycle")
+    local sequenceEnd = source.lifecycle.sequenceEnd
+    assert(
+      type(sequenceEnd) == "number" and sequenceEnd == math.floor(sequenceEnd) and sequenceEnd >= 0,
+      "played field effects require the sequence end frame"
+    )
+    local function selectorAt(frame)
+      local selected = keys[1]
+      for _, candidate in ipairs(keys) do
+        if candidate.frame > frame then
+          break
+        end
+        selected = candidate
+      end
+      return selected
+    end
+    local expanded = {}
+    local tick = 0
+    local previousTexIdx, previousPlttIdx
+    for _, speed in ipairs(source.lifecycle.playSpeeds) do
+      assert(type(speed) == "number" and speed == math.floor(speed) and speed >= 1, "play speeds are positive")
+      local frame = 0
+      while true do
+        local finished = false
+        if sequenceEnd < frame + speed then
+          finished = true
+          frame = sequenceEnd
+        else
+          frame = frame + speed
+        end
+        local selected = selectorAt(frame)
+        if selected.texIdx ~= previousTexIdx or selected.plttIdx ~= previousPlttIdx then
+          expanded[#expanded + 1] = { frame = tick, texIdx = selected.texIdx, plttIdx = selected.plttIdx }
+          previousTexIdx, previousPlttIdx = selected.texIdx, selected.plttIdx
+        end
+        tick = tick + 1
+        if finished then
+          break
+        end
+      end
+    end
+    keys = expanded
+    lastFrame = tick - 1
+  end
   if mode == "hold_until_owner_moves" then
     local holdFrame = source.lifecycle.holdFrame
     assert(type(holdFrame) == "number", "grass source frame metadata is required")
@@ -1033,6 +1084,17 @@ function Compiler.compile(romFs, hashLua)
     "field-effect-trainer",
     FieldEffects.effects.trainer_reveal
   )
+  local regrowth, regrowthMeshes, regrowthTextures, regrowthSha = compileDynamicModel(
+    narc,
+    animationNarc,
+    FieldEffects.animationArchive.alias,
+    FieldEffects.effects.apricorn_regrowth.modelMembers[1],
+    FieldEffects.effects.apricorn_regrowth.animationMembers[1],
+    "field-effect:apricorn-regrowth",
+    "apricorn-regrowth-effect",
+    "field-effect-apricorn",
+    FieldEffects.effects.apricorn_regrowth
+  )
   local surfSelection = assert(FieldEffects.effects.surf_attachment, "surf attachment source selection is required")
   local surfModel, surfMeshes, surfTextures, surfSha = compileModel(
     narc,
@@ -1087,6 +1149,12 @@ function Compiler.compile(romFs, hashLua)
     meshes[sha1] = mesh
   end
   for sha1, texture in pairs(trainerRevealTextures) do
+    textures[sha1] = texture
+  end
+  for sha1, mesh in pairs(regrowthMeshes) do
+    meshes[sha1] = mesh
+  end
+  for sha1, texture in pairs(regrowthTextures) do
     textures[sha1] = texture
   end
   for sha1, mesh in pairs(surfMeshes) do
@@ -1154,6 +1222,14 @@ function Compiler.compile(romFs, hashLua)
         frameCount = FieldEffects.effects.trainer_reveal.lifecycle.frameCount,
       },
       placementOffset = FieldEffects.effects.trainer_reveal.placementOffset,
+    },
+    apricorn_regrowth = {
+      model = regrowth,
+      lifecycle = {
+        mode = FieldEffects.effects.apricorn_regrowth.lifecycle.mode,
+        frameCount = FieldEffects.effects.apricorn_regrowth.lifecycle.frameCount,
+      },
+      placementOffset = FieldEffects.effects.apricorn_regrowth.placementOffset,
     },
     surf_attachment = {
       model = surfModel,
@@ -1264,6 +1340,11 @@ function Compiler.compile(romFs, hashLua)
         definition = "trainer_reveal",
         path = FieldEffectAssetCache.definitionPath("trainer_reveal"),
       },
+      apricorn_regrowth = {
+        kind = "animated_model",
+        definition = "apricorn_regrowth",
+        path = FieldEffectAssetCache.definitionPath("apricorn_regrowth"),
+      },
       surf_attachment = {
         kind = "model",
         definition = "surf_attachment",
@@ -1364,7 +1445,7 @@ function Compiler.compile(romFs, hashLua)
       path = FieldEffectAssetCache.definitionPath(source.key),
     }
   end
-  local memberSha1 = { warpSha, tallSha, veryTallSha, trainerRevealSha, surfSha }
+  local memberSha1 = { warpSha, tallSha, veryTallSha, trainerRevealSha, regrowthSha, surfSha }
   for _, source in ipairs(scriptMoveEffects.memberHashes) do
     memberSha1[#memberSha1 + 1] = source.sha1
   end

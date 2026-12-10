@@ -1616,6 +1616,37 @@ function T.presentation_sync_reconciles_apricorn_assets_only_after_their_revisio
   state.actorPresentation:dispose()
 end
 
+function T.presentation_requests_enroll_shake_assets_without_acquiring_them()
+  local assets = stagedPresentationAssets({
+    [99] = presentationEntry(99),
+    [34] = presentationEntry(34),
+  }, { pending = { [34] = true } })
+  local state, actors = presentationState(assets, {})
+  local presentation = assert(state.actorPresentation)
+  Assert.isTrue(presentation:sync())
+
+  Assert.isFalse(
+    presentation:requestSprites({ 34, 99 }),
+    "a pending shake sprite is not ready to present"
+  )
+  Assert.isTrue((assets.prepares[34] or 0) >= 1, "the shake sprite preparation is enrolled")
+  Assert.isNil(assets.acquisitions[34], "enrollment alone acquires no residency")
+
+  presentation:releaseSpriteRequests({ 34, 99 })
+  Assert.equal(assets.cancels[34], 1, "releasing a request drops its pending ticket")
+
+  assets.pending[34] = nil
+  Assert.isTrue(presentation:requestSprites({ 34 }), "a prepared shake sprite reports ready")
+  Assert.isTrue(assets.tickets[34], "the ready ticket stays staged for the admission sync")
+  Assert.isNil(assets.acquisitions[34])
+
+  state.runtime.playerVisual.spriteId = 34
+  actors.revision = actors.revision + 1
+  Assert.isTrue(presentation:sync(), "the staged shake sprite admits on the transition tick")
+  Assert.equal(assets.acquisitions[34], 1)
+  state.actorPresentation:dispose()
+end
+
 function T.draw_rejects_a_sprite_without_presentation_residency()
   local acquisitions = 0
   local assets = {

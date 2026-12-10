@@ -576,11 +576,14 @@ local function apricornService(runtime)
     return assert(runtime.itemCatalog, "item catalog is unavailable"):item(keyForColor(colorCode)).name
   end
   local function treeAvailable(_, treeIndex)
-    return assert(runtime.martService, "Apricorn tree state owner is unavailable"):treeAvailable(treeIndex)
+    local available = assert(runtime.martService, "Apricorn tree state owner is unavailable"):treeAvailable(treeIndex)
+    treePresentation:noteTreeAvailability(treeIndex, available)
+    return available
   end
   local function depleteTree(_, treeIndex)
     local depleted = assert(runtime.martService, "Apricorn tree state owner is unavailable"):depleteTree(treeIndex)
     if depleted then
+      treePresentation:noteTreeAvailability(treeIndex, false)
       treePresentation:invalidateAssets()
     end
     return depleted
@@ -619,7 +622,11 @@ local function apricornService(runtime)
       -- resets it once the fruit lands, so the gesture stays until finish.
     end
   end
+  local function treeAnimationReady(_, actorId)
+    return treePresentation:animationReady(actorId)
+  end
   local function finishTreeAnimation(_, actorId)
+    treePresentation:releaseAnimationSprites(actorId)
     treePresentation:clearFruit()
     runtime.actors:clearGesturePresentation(actorId)
     local avatar = assert(runtime.playerAvatar, "field runtime has no player avatar owner")
@@ -633,6 +640,7 @@ local function apricornService(runtime)
     displayName = displayName,
     treeAvailable = treeAvailable,
     depleteTree = depleteTree,
+    treeAnimationReady = treeAnimationReady,
     beginTreeAnimation = beginTreeAnimation,
     advanceTreeAnimation = advanceTreeAnimation,
     finishTreeAnimation = finishTreeAnimation,

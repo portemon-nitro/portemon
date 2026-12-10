@@ -355,6 +355,18 @@ function FieldPlayerAvatarState:currentSpriteId()
   return self._capability.states[self._visual]
 end
 
+-- The compiled sprite a named transition would present, without queueing
+-- or applying it: an interaction that must not blink on a cold cache
+-- enrolls this visual before it starts.
+---@param name string
+---@return integer
+function FieldPlayerAvatarState:spriteIdForState(name)
+  if TRANSITION_SET[name] ~= true then
+    Errors.raise(FieldErrors.PLAYER_AVATAR_INVALID, "unknown avatar transition", { transition = name })
+  end
+  return assert(self._capability.states[name], "the avatar capability is missing a visual state")
+end
+
 -- The semantic state whose visual the avatar shows: the durable state or a
 -- temporary one such as "fishing".
 ---@return string

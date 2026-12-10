@@ -523,6 +523,7 @@ local function cache(model, present, marker, omitLifecycle, omitPlacement, extra
     "tall_grass",
     "very_tall_grass",
     "trainer_reveal",
+    "apricorn_regrowth",
     "surf_attachment",
     "flash_darkness",
     "script_move_effects",
@@ -736,7 +737,7 @@ local function cache(model, present, marker, omitLifecycle, omitPlacement, extra
           },
         }
       end
-      if kind == "trainer_reveal" then
+      if kind == "trainer_reveal" or kind == "apricorn_regrowth" then
         if extra.unknownLifecycleMode then
           return {
             model = validDynamicModel(),
@@ -1275,6 +1276,11 @@ local function surfCache(surfDefinition, mutateIndex)
         definition = "trainer_reveal",
         path = FieldEffectAssetCache.definitionPath("trainer_reveal"),
       },
+      apricorn_regrowth = {
+        kind = "animated_model",
+        definition = "apricorn_regrowth",
+        path = FieldEffectAssetCache.definitionPath("apricorn_regrowth"),
+      },
       surf_attachment = {
         kind = "model",
         definition = "surf_attachment",
@@ -1510,7 +1516,7 @@ local function surfCache(surfDefinition, mutateIndex)
           },
         }
       end
-      if kind == "trainer_reveal" then
+      if kind == "trainer_reveal" or kind == "apricorn_regrowth" then
         return {
           model = validDynamicModel(),
           kind = "animated_model",

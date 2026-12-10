@@ -425,4 +425,14 @@ function T.snapshots_carry_no_logical_coordinates()
   Assert.isNil(rawget(presentation, "fieldX"))
 end
 
+function T.sprite_id_for_state_resolves_the_compiled_visual_without_transitioning()
+  local state = walkingState()
+  Assert.equal(state:spriteIdForState("apricorn_shake"), spriteOf("apricorn_shake"))
+  Assert.equal(state:visualState(), "walking", "resolving a visual does not change the displayed state")
+  local ok = pcall(function()
+    state:spriteIdForState("unknown_visual")
+  end)
+  Assert.isFalse(ok, "only the compiled transition states resolve")
+end
+
 return { tests = T }

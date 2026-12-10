@@ -1097,6 +1097,7 @@ local FIELD_EFFECT_INVENTORY = {
   { key = "tall_grass", entryKind = "animated_model", validator = validGrassDefinition },
   { key = "very_tall_grass", entryKind = "animated_model", validator = validGrassDefinition },
   { key = "trainer_reveal", entryKind = "animated_model", validator = validTrainerRevealDefinition },
+  { key = "apricorn_regrowth", entryKind = "animated_model", validator = validTrainerRevealDefinition },
   { key = "violet_gym_car", entryKind = "animated_model", validator = validMechanismPropDefinition },
   { key = "azalea_gym_spinarak", entryKind = "animated_model", validator = validMechanismPropDefinition },
   { key = "blackthorn_gym_platform_wide", entryKind = "model", validator = validStaticMechanismPropDefinition },
