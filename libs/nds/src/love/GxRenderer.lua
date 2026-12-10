@@ -2382,9 +2382,19 @@ local function drawFrame(
         -- before crossing onto the sprite target, then clip to the dirty union.
         lg.setScissor()
         lg.setCanvas(spriteTargets)
-        lg.setScissor(dirtyX0, dirtyY0, dirtyX1 - dirtyX0, dirtyY1 - dirtyY0)
-        lg.clear(0, 0, 0, 0, false, true)
-        stats.spriteClearPixels = stats.spriteClearPixels + (dirtyX1 - dirtyX0) * (dirtyY1 - dirtyY0)
+        if isCapture then
+          -- Capture exports the whole plane (see the capture return
+          -- below), so stale sprites outside this tick's dirty union must
+          -- not survive: clear the full target, then clip the raster to
+          -- the dirty union as usual.
+          lg.clear(0, 0, 0, 0, false, true)
+          stats.spriteClearPixels = stats.spriteClearPixels + spriteW * spriteH
+          lg.setScissor(dirtyX0, dirtyY0, dirtyX1 - dirtyX0, dirtyY1 - dirtyY0)
+        else
+          lg.setScissor(dirtyX0, dirtyY0, dirtyX1 - dirtyX0, dirtyY1 - dirtyY0)
+          lg.clear(0, 0, 0, 0, false, true)
+          stats.spriteClearPixels = stats.spriteClearPixels + (dirtyX1 - dirtyX0) * (dirtyY1 - dirtyY0)
+        end
         lg.setDepthMode("less", true)
         lg.setBlendMode("replace", "premultiplied")
         sendUniform(self, spriteShader, "u_presentationScale", scale)
@@ -2456,6 +2466,20 @@ local function drawFrame(
   end
 
   if frame.captureLayers == true then
+    if not spriteRan and self._spriteTargets ~= nil then
+      -- Nothing rastered this tick (no sprites, or every sprite culled):
+      -- the exported plane must still be this tick's, never the last
+      -- raster's. Empty a same-sized plane in place; a size change drops
+      -- the stale generation so the export carries no object plane.
+      if self._spriteW == math.ceil(rectangle.width) and self._spriteH == math.ceil(rectangle.height) then
+        lg.setScissor()
+        lg.setCanvas(self._spriteTargets)
+        lg.clear(0, 0, 0, 0, false, true)
+        stats.spriteClearPixels = stats.spriteClearPixels + self._spriteW * self._spriteH
+      else
+        self:_releaseSpriteTargets()
+      end
+    end
     return {
       world = resolvedWorld,
       objects = self._spriteColor,

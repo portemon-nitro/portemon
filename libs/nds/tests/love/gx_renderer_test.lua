@@ -3701,6 +3701,68 @@ function T.retained_stages_skip_reraster_but_repeat_host_presentation()
   renderer:release()
 end
 
+-- Capture exports the whole sprite scratch plane, so a capture must empty it
+-- fully before rastering this tick's sprites: normal presentation only
+-- clears and composites the dirty union, and stale pixels outside it (a
+-- moved actor's old position, or an actor that has left entirely) would
+-- otherwise be copied into the transition snapshot verbatim.
+function T.capture_clears_the_full_sprite_plane_before_export()
+  local lg = fakeGraphics()
+  local renderer = GxRenderer.new({ graphics = lg })
+  local scene = emptySceneCamera()
+  local viewport = FieldViewport.new(640, 480, { mode = "strict" })
+  local parts = { { passItem("opaque", 0) } }
+
+  local function spriteClearsFrom(first)
+    local clears = {}
+    for index = first, #lg.calls.clear do
+      local call = lg.calls.clear[index]
+      if call.canvas == renderer._spriteTargets then
+        clears[#clears + 1] = call
+      end
+    end
+    return clears
+  end
+
+  retentionDraw(renderer, scene.runtime, scene.camera, parts, { boundedSpriteItem(0, 0) }, viewport, {})
+  Assert.notNil(renderer._spriteTargets, "the normal frame creates the sprite targets")
+
+  local moved = boundedSpriteItem(0.3, 0)
+  local captureFrom = #lg.calls.clear + 1
+  local layers = retentionDraw(renderer, scene.runtime, scene.camera, parts, { moved }, viewport, {
+    captureLayers = true,
+  })
+  local movedClears = spriteClearsFrom(captureFrom)
+  Assert.equal(#movedClears, 1, "the moved-actor capture clears the sprite plane once")
+  Assert.isNil(movedClears[1].scissor, "the capture clear covers the whole plane, not the dirty union")
+  Assert.equal(
+    renderer.stats.spriteClearPixels,
+    renderer._spriteW * renderer._spriteH,
+    "the capture clear counts the full plane"
+  )
+  Assert.isTrue(layers.objects == renderer._spriteColor, "the moved capture exports this tick's sprite plane")
+  local _, rasterScissor = spriteScissor(renderer, lg, moved.mesh)
+  Assert.notNil(rasterScissor, "the moved actor still rasterizes clipped to its dirty union")
+
+  local goneFrom = #lg.calls.clear + 1
+  local emptied = retentionDraw(renderer, scene.runtime, scene.camera, parts, nil, viewport, {
+    captureLayers = true,
+  })
+  local goneClears = spriteClearsFrom(goneFrom)
+  Assert.equal(#goneClears, 1, "a capture after the actor left still empties the sprite plane")
+  Assert.isNil(goneClears[1].scissor, "the departed-actor capture clear covers the whole plane")
+  Assert.equal(
+    renderer.stats.spriteClearPixels,
+    renderer._spriteW * renderer._spriteH,
+    "the departed-actor copy counts the full plane"
+  )
+  Assert.isTrue(
+    emptied.objects == renderer._spriteColor,
+    "the departed capture exports the emptied plane, never the stale actor"
+  )
+  renderer:release()
+end
+
 -- Consecutive translucent entries with pairwise disjoint proved coverage
 -- share one source clear and one composite; the overlapping same-ID pair
 -- keeps its own passes, order matches the full-coverage fallback, and the
