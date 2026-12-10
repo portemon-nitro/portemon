@@ -1,0 +1,436 @@
+-- Per-open menu interaction owner: publication (always swaps the
+-- current plan; publishWith memoizes only the build), pointer capture
+-- with frozen source descriptors and drag destinations, semantic
+-- activation, retained focus, and the one exclusive feedback sequence
+-- with input gating. Plans are real MenuSurface builds; no production
+-- screen is needed to prove the mechanics these owners share.
+-- Production-composition regressions (held Party touch, Mart override
+-- plan, PC slice drags) live in their screen suites.
+
+local Assert = require("tests.support.Assert")
+
+local T = {}
+
+local function modules()
+  local okSurface, surface = pcall(require, "libs.ui.src.MenuSurface")
+  Assert.isTrue(okSurface, "the menu surface module is missing: " .. tostring(surface))
+  local okInteraction, interaction = pcall(require, "libs.ui.src.MenuInteraction")
+  Assert.isTrue(okInteraction, "the menu interaction module is missing: " .. tostring(interaction))
+  return surface, interaction
+end
+
+local function rect(x, y, width, height)
+  return { x = x, y = y, width = width, height = height }
+end
+
+local function planWith(MenuSurface, identity)
+  return MenuSurface.build({ "rows" }, MenuSurface.group({
+    children = {
+      MenuSurface.control({
+        id = "a",
+        identity = identity or "a1",
+        layer = "rows",
+        rect = rect(0, 0, 40, 20),
+        focusable = true,
+        action = { kind = "choose", index = 1 },
+      }),
+      MenuSurface.control({
+        id = "b",
+        identity = identity or "b1",
+        layer = "rows",
+        rect = rect(0, 20, 40, 20),
+        focusable = true,
+        action = { kind = "choose", index = 2 },
+      }),
+    },
+  }), {
+    focus = {
+      a = { down = { "b" } },
+      b = { up = { "a" } },
+    },
+  })
+end
+
+function T.publish_with_key_memoizes_the_build_but_never_the_plan()
+  local MenuSurface, MenuInteraction = modules()
+  local interaction = MenuInteraction.new()
+  local builds = 0
+  local function build()
+    builds = builds + 1
+    return planWith(MenuSurface)
+  end
+  local first = interaction:publishWith("gen1", build)
+  local second = interaction:publishWith("gen1", build)
+  Assert.equal(second, first, "an unchanged build key reuses the retained plan")
+  Assert.equal(builds, 1, "unchanged build keys do not rebuild")
+  interaction:pointerDown({ pointerId = "p1", x = 10, y = 10 })
+  Assert.isTrue(interaction:captureActive())
+  -- A moved build key swaps in the newly built plan (the caller never
+  -- keeps a second plan), but capture lifetime is identity-based: the
+  -- same source identity keeps the held press valid.
+  local third = interaction:publishWith("gen2", build)
+  Assert.notNil(third)
+  Assert.isTrue(third ~= first, "publishWith installs the candidate it built")
+  Assert.equal(interaction:plan(), third)
+  Assert.isTrue(interaction:captureActive(), "republication alone never retires a held press")
+  Assert.equal(builds, 2)
+  local events = interaction:pointerUp({ pointerId = "p1", x = 10, y = 10 })
+  Assert.equal(#events, 1)
+  Assert.equal(events[1].type, "activate")
+  Assert.equal(events[1].targetId, "a")
+end
+
+function T.publish_always_swaps_in_the_given_plan()
+  local MenuSurface, MenuInteraction = modules()
+  local interaction = MenuInteraction.new()
+  local closed = planWith(MenuSurface)
+  interaction:publish(closed)
+  interaction:pointerDown({ pointerId = "p1", x = 10, y = 10 })
+  Assert.isTrue(interaction:captureActive())
+  -- A different plan token for the same facts (a panel/focus repaint)
+  -- replaces the retained plan outright; the held press is judged by
+  -- identity at release, not by which publication preceded it.
+  local repaint = planWith(MenuSurface)
+  Assert.equal(interaction:publish(repaint), repaint)
+  Assert.equal(interaction:plan(), repaint, "the retained plan is the latest admitted plan")
+  local events = interaction:pointerUp({ pointerId = "p1", x = 10, y = 10 })
+  Assert.equal(events[1].type, "activate")
+end
+
+function T.publish_nil_retires_capture_feedback_and_plan()
+  local MenuSurface, MenuInteraction = modules()
+  local interaction = MenuInteraction.new()
+  interaction:publish(planWith(MenuSurface))
+  interaction:pointerDown({ pointerId = "p1", x = 10, y = 10 })
+  Assert.isNil(interaction:publish(nil))
+  Assert.isNil(interaction:plan(), "absence is a real publication state")
+  Assert.isFalse(interaction:captureActive(), "scope loss retires the capture")
+  Assert.isNil(interaction:focusId())
+  interaction:publish(planWith(MenuSurface))
+  interaction:beginFeedback(0, 3, { gateInput = true })
+  Assert.isTrue(interaction:inputGated())
+  interaction:publish(nil)
+  Assert.isFalse(interaction:feedbackActive(), "scope loss retires pending feedback and its gate")
+  Assert.isFalse(interaction:inputGated())
+end
+
+function T.rejected_build_keeps_the_retained_plan_and_capture()
+  local MenuSurface, MenuInteraction = modules()
+  local interaction = MenuInteraction.new()
+  local good = interaction:publishWith("g1", function()
+    return planWith(MenuSurface)
+  end)
+  interaction:pointerDown({ pointerId = "p1", x = 10, y = 10 })
+  local ok = pcall(function()
+    interaction:publishWith("g2", function()
+      return MenuSurface.build({ "rows" }, MenuSurface.group({
+        children = {
+          MenuSurface.control({
+            id = "dup",
+            layer = "rows",
+            rect = rect(0, 0, 10, 10),
+            action = { kind = "x" },
+          }),
+          MenuSurface.control({
+            id = "dup",
+            layer = "rows",
+            rect = rect(0, 0, 10, 10),
+            action = { kind = "x" },
+          }),
+        },
+      }))
+    end)
+  end)
+  Assert.isFalse(ok, "the invalid tree is rejected")
+  Assert.equal(interaction:plan(), good, "the last valid plan stays published")
+  Assert.isTrue(interaction:captureActive(), "the held capture survives a rejected republication")
+  local events = interaction:pointerUp({ pointerId = "p1", x = 10, y = 10 })
+  Assert.equal(#events, 1, "the retained capture still releases against the retained plan")
+  Assert.equal(events[1].type, "activate")
+end
+
+function T.pointer_capture_rejects_second_pointer_and_wrong_release()
+  local MenuSurface, MenuInteraction = modules()
+  local interaction = MenuInteraction.new()
+  interaction:publish(planWith(MenuSurface))
+  local down = interaction:pointerDown({ pointerId = "p1", x = 10, y = 10 })
+  Assert.equal(#down, 0, "release-policy targets emit nothing on down")
+  local second = interaction:pointerDown({ pointerId = "p2", x = 10, y = 30 })
+  Assert.equal(#second, 0, "a second pointer cannot steal the capture")
+  local wrongUp = interaction:pointerUp({ pointerId = "p2", x = 10, y = 10 })
+  Assert.equal(#wrongUp, 0, "the wrong pointer cannot end the gesture")
+  Assert.isTrue(interaction:captureActive())
+  local cancelled = interaction:pointerCancel("p2")
+  Assert.equal(#cancelled, 0, "cancelling the wrong pointer is a no-op")
+  local up = interaction:pointerUp({ pointerId = "p1", x = 10, y = 30 })
+  Assert.equal(#up, 0, "release over a different entry activates nothing")
+  Assert.isFalse(interaction:captureActive())
+end
+
+function T.stale_occupant_cancels_the_held_press_at_release()
+  local MenuSurface, MenuInteraction = modules()
+  local interaction = MenuInteraction.new()
+  interaction:publish(planWith(MenuSurface, "occupant-old"))
+  interaction:pointerDown({ pointerId = "p1", x = 10, y = 10 })
+  -- Republication swaps the plan; the source now carries a new
+  -- identity stamp, so the release is an observable cancel carrying
+  -- the frozen descriptor, never an activation of the new occupant.
+  interaction:publish(planWith(MenuSurface, "occupant-new"))
+  local events = interaction:pointerUp({ pointerId = "p1", x = 10, y = 10 })
+  Assert.equal(#events, 1, "the stale release reports its cancellation")
+  Assert.equal(events[1].type, "cancel")
+  Assert.equal(events[1].targetId, "a")
+  Assert.equal(events[1].identity, "occupant-old", "cancel carries the frozen source identity")
+  Assert.isFalse(interaction:captureActive())
+end
+
+function T.drag_resolves_destination_independently_and_cancels()
+  local MenuSurface, MenuInteraction = modules()
+  local plan = MenuSurface.build({ "rows" }, MenuSurface.group({
+    children = {
+      MenuSurface.control({
+        id = "src",
+        layer = "rows",
+        rect = rect(0, 0, 24, 24),
+        hitRect = rect(2, 2, 20, 20),
+        dropRect = rect(0, 0, 24, 24),
+        gesture = "drag",
+        action = { kind = "move", from = 1 },
+      }),
+      MenuSurface.control({
+        id = "dst",
+        layer = "rows",
+        rect = rect(24, 0, 24, 24),
+        dropRect = rect(24, 0, 32, 23),
+        touchable = false,
+        action = { kind = "slot", to = 2 },
+      }),
+    },
+  }))
+  local interaction = MenuInteraction.new()
+  interaction:publish(plan)
+  local began = interaction:pointerDown({ pointerId = "p1", x = 12, y = 12 })
+  Assert.equal(#began, 1)
+  Assert.equal(began[1].type, "begin")
+  Assert.equal(began[1].targetId, "src", "begin names the captured source")
+  Assert.equal(began[1].identity, "src")
+  local moved = interaction:pointerMove({ pointerId = "p1", x = 40, y = 10 })
+  Assert.equal(moved[1].type, "move")
+  Assert.equal(moved[1].targetId, "src", "move keeps the frozen source descriptor")
+  Assert.equal(moved[1].identity, "src")
+  local ended = interaction:pointerUp({ pointerId = "p1", x = 40, y = 10 })
+  Assert.equal(#ended, 1)
+  Assert.equal(ended[1].type, "end")
+  Assert.equal(ended[1].targetId, "src", "end keeps the source descriptor, not the destination's")
+  Assert.equal(ended[1].identity, "src")
+  Assert.deepEqual(ended[1].action, { kind = "move", from = 1 }, "end carries the source action")
+  Assert.notNil(ended[1].destination, "the drop lands in destination geometry, not press geometry")
+  Assert.equal(ended[1].destination.id, "dst")
+
+  interaction:pointerDown({ pointerId = "p1", x = 12, y = 12 })
+  local cancelled = interaction:pointerCancel("p1")
+  Assert.equal(cancelled[1].type, "cancel")
+  Assert.equal(cancelled[1].targetId, "src", "cancel keeps the frozen source descriptor")
+  Assert.isFalse(interaction:captureActive())
+  local late = interaction:pointerUp({ pointerId = "p1", x = 40, y = 10 })
+  Assert.equal(#late, 0, "a cancelled drag cannot end into a commit")
+end
+
+function T.press_only_target_never_accepts_a_drop_by_default()
+  local MenuSurface, MenuInteraction = modules()
+  local plan = MenuSurface.build({ "rows" }, MenuSurface.group({
+    children = {
+      MenuSurface.control({
+        id = "src",
+        layer = "rows",
+        rect = rect(0, 0, 24, 24),
+        gesture = "drag",
+        action = { kind = "move", from = 1 },
+      }),
+      -- A press target with no declared drop rect: releasing over it
+      -- must refuse, not fall back to press admission.
+      MenuSurface.control({
+        id = "pressOnly",
+        layer = "rows",
+        rect = rect(24, 0, 24, 24),
+        action = { kind = "slot", to = 2 },
+      }),
+    },
+  }))
+  local interaction = MenuInteraction.new()
+  interaction:publish(plan)
+  interaction:pointerDown({ pointerId = "p1", x = 12, y = 12 })
+  local ended = interaction:pointerUp({ pointerId = "p1", x = 36, y = 12 })
+  Assert.equal(ended[1].type, "end")
+  Assert.equal(ended[1].targetId, "src")
+  Assert.isNil(ended[1].destination, "no drop geometry, no drop: explicit refusal")
+end
+
+function T.stale_drag_source_cancels_instead_of_ending()
+  local MenuSurface, MenuInteraction = modules()
+  local function dragPlan(identity)
+    return MenuSurface.build({ "rows" }, MenuSurface.group({
+      children = {
+        MenuSurface.control({
+          id = "src",
+          identity = identity,
+          layer = "rows",
+          rect = rect(0, 0, 24, 24),
+          gesture = "drag",
+          action = { kind = "move", from = 1 },
+        }),
+        MenuSurface.control({
+          id = "dst",
+          layer = "rows",
+          rect = rect(24, 0, 24, 24),
+          dropRect = rect(24, 0, 24, 24),
+          touchable = false,
+          action = { kind = "slot", to = 2 },
+        }),
+      },
+    }))
+  end
+  local interaction = MenuInteraction.new()
+  interaction:publish(dragPlan("rev-1"))
+  interaction:pointerDown({ pointerId = "p1", x = 12, y = 12 })
+  interaction:pointerMove({ pointerId = "p1", x = 36, y = 12 })
+  interaction:publish(dragPlan("rev-2"))
+  local ended = interaction:pointerUp({ pointerId = "p1", x = 36, y = 12 })
+  Assert.equal(#ended, 1)
+  Assert.equal(ended[1].type, "cancel", "a replaced source cancels the drag")
+  Assert.equal(ended[1].identity, "rev-1")
+  Assert.isFalse(interaction:captureActive())
+end
+
+function T.semantic_activation_needs_no_coordinates()
+  local MenuSurface, MenuInteraction = modules()
+  local interaction = MenuInteraction.new()
+  interaction:publish(planWith(MenuSurface))
+  local byAction = interaction:activateAction({ kind = "choose", index = 2 })
+  Assert.equal(#byAction, 1)
+  Assert.equal(byAction[1].type, "activate")
+  Assert.equal(byAction[1].targetId, "b")
+  interaction:setFocus("a")
+  local focused = interaction:activateFocused()
+  Assert.equal(focused[1].targetId, "a")
+  Assert.isFalse(pcall(function()
+    interaction:activateId("missing")
+  end), "activating an unpublished id fails loudly")
+
+  local dragPlan = MenuSurface.build({ "rows" }, MenuSurface.group({
+    children = {
+      MenuSurface.control({
+        id = "d",
+        layer = "rows",
+        rect = rect(0, 0, 10, 10),
+        gesture = "drag",
+        action = { kind = "drag" },
+      }),
+    },
+  }))
+  interaction:publish(dragPlan)
+  Assert.isFalse(pcall(function()
+    interaction:activateId("d")
+  end), "drag-only targets are not semantically activatable")
+end
+
+function T.focus_is_retained_across_republication_and_moves_over_the_graph()
+  local MenuSurface, MenuInteraction = modules()
+  local interaction = MenuInteraction.new()
+  interaction:publish(planWith(MenuSurface))
+  Assert.equal(interaction:focusId(), nil)
+  Assert.equal(interaction:moveFocus("down"), "a", "first focus seeds to the first focusable target")
+  Assert.equal(interaction:moveFocus("down"), "b")
+  Assert.equal(interaction:moveFocus("down"), "b", "the graph holds at the last row")
+  interaction:publish(planWith(MenuSurface))
+  Assert.equal(interaction:focusId(), "b", "republication retains focus")
+  interaction:setFocus("a")
+  Assert.equal(interaction:focusId(), "a")
+end
+
+function T.feedback_completes_once_gates_and_cancels_with_its_gate()
+  local _, MenuInteraction = modules()
+  local interaction = MenuInteraction.new()
+  local completions = 0
+  interaction:beginFeedback(0, 3, {
+    gateInput = true,
+    onComplete = function()
+      completions = completions + 1
+    end,
+  })
+  Assert.isTrue(interaction:inputGated())
+  Assert.isTrue(interaction:feedbackActive())
+  Assert.isFalse(
+    pcall(function()
+      interaction:beginFeedback(0, 3, {})
+    end),
+    "feedback is exclusive: a second pending sequence fails loudly"
+  )
+  local sample = interaction:sampleFeedback(1)
+  Assert.equal(sample.elapsed, 1)
+  Assert.near(sample.progress, 1 / 3, 0.001)
+  Assert.isFalse(interaction:advanceFeedback(2))
+  Assert.isTrue(interaction:advanceFeedback(3))
+  Assert.equal(completions, 1)
+  Assert.isFalse(interaction:advanceFeedback(10), "completion fires exactly once")
+  Assert.equal(completions, 1)
+  Assert.isFalse(interaction:inputGated())
+  Assert.isNil(interaction:sampleFeedback(10))
+
+  -- Cancellation retires the sequence and its gate together: no stale
+  -- completion, and input is immediately free again.
+  interaction:beginFeedback(10, 2, {
+    gateInput = true,
+    onComplete = function()
+      completions = completions + 1
+    end,
+  })
+  interaction:cancelFeedback()
+  Assert.isFalse(interaction:feedbackActive())
+  Assert.isFalse(interaction:inputGated(), "a cancelled sequence never leaves input gated")
+  Assert.isFalse(interaction:advanceFeedback(20))
+  Assert.equal(completions, 1, "cancelled sequences never complete")
+  -- The slot is free for the next sequence (arm/dispose cycles).
+  interaction:beginFeedback(20, 1, {})
+  Assert.isTrue(interaction:advanceFeedback(21))
+end
+
+function T.batch_dispatch_stops_on_transition_and_invalidates()
+  local MenuSurface, MenuInteraction = modules()
+  local interaction = MenuInteraction.new()
+  interaction:publish(planWith(MenuSurface))
+  local seen = {}
+  local emitted = interaction:dispatchPointerBatch({
+    { type = "pointer_down", pointerId = "p1", x = 10, y = 10 },
+    { type = "pointer_up", pointerId = "p1", x = 10, y = 10 },
+    { type = "pointer_down", pointerId = "p1", x = 10, y = 30 },
+  }, function(event)
+    seen[#seen + 1] = event.type
+    if event.type == "activate" then
+      return "invalidate"
+    end
+    return nil
+  end)
+  Assert.equal(emitted[1].type, "activate")
+  Assert.equal(seen[1], "activate", "the batch stops at the transition; later events never replay")
+  Assert.isFalse(interaction:captureActive())
+end
+
+function T.unpublished_interaction_fails_loudly()
+  local _, MenuInteraction = modules()
+  local interaction = MenuInteraction.new()
+  Assert.isFalse(pcall(function()
+    interaction:pointerDown({ pointerId = "p", x = 0, y = 0 })
+  end))
+  Assert.isFalse(pcall(function()
+    interaction:publish({})
+  end), "foreign plan tokens are rejected")
+  Assert.isFalse(pcall(function()
+    interaction:beginFeedback(-1, 3)
+  end))
+  Assert.isFalse(pcall(function()
+    interaction:beginFeedback(0, 0)
+  end))
+end
+
+return { tests = T }

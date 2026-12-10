@@ -1,20 +1,21 @@
 -- Pure fixed-tick stage arithmetic for named feedback phases. The caller
 -- owns the elapsed tick count and any pending action; this module only maps
 -- an elapsed count to the current stage name and advances by one tick.
--- Schedules are static: `prepare` admits one once and `phase`/`advance`
--- accept the prepared record without revalidating the stage list; raw
--- stage arrays stay valid inputs for one-off callers.
+-- Schedules are static: `prepare` admits one once, and `phase`/`advance`
+-- accept only the prepared record -- there is no raw-array path.
 
 ---@class MenuTimeline.Stage
 ---@field name string
 ---@field ticks number
 
 ---@class MenuTimeline.Prepared
----@field preparedMenuTimeline true
----@field stages MenuTimeline.Stage[]
----@field total integer
+-- Opaque admitted schedule token; query it through this module.
 
 local MenuTimeline = {}
+
+-- The admitted stages live only in this weak side table, so consumers
+-- cannot depend on (or mutate) the schedule representation.
+local preparedByToken = setmetatable({}, { __mode = "k" })
 
 ---@param value unknown
 ---@return boolean
@@ -66,17 +67,16 @@ local function checkElapsed(elapsed, total, allowTotal)
   assert(value >= 0 and value <= limit, "timeline elapsed is outside the stage schedule")
 end
 
----@param stages MenuTimeline.Stage[]|MenuTimeline.Prepared
----@return MenuTimeline.Stage[]
+---@param stages unknown
+---@return MenuTimeline.Prepared
 ---@return integer
 local function admittedStages(stages)
-  if type(stages) == "table" and stages.preparedMenuTimeline == true then
-    local prepared = stages --[[@as MenuTimeline.Prepared]]
-    return prepared.stages, prepared.total
-  end
-  local list = stages --[[@as MenuTimeline.Stage[]|table<integer, unknown>]]
-  local total = checkStages(list)
-  return list, total
+  assert(type(stages) == "table", "timeline stages must be prepared once with prepare")
+  local state = preparedByToken[stages]
+  assert(state ~= nil, "timeline stages must be prepared once with prepare")
+  local record = state --[[@as { stages: MenuTimeline.Stage[], total: integer }]]
+  return stages, --[[@as MenuTimeline.Prepared]]
+    record.total
 end
 
 ---@param stages MenuTimeline.Stage[]
@@ -88,10 +88,21 @@ function MenuTimeline.prepare(stages)
   for index, stage in ipairs(list) do
     copy[index] = { name = stage.name, ticks = stage.ticks }
   end
-  return { preparedMenuTimeline = true, stages = copy, total = total }
+  local token = {}
+  preparedByToken[token] = { stages = copy, total = total }
+  return token --[[@as MenuTimeline.Prepared]]
 end
 
----@param stages MenuTimeline.Stage[]|MenuTimeline.Prepared
+-- Total tick count of an admitted schedule: the one duration a
+-- schedule costs, so consumers never re-derive it from stage literals.
+---@param stages MenuTimeline.Prepared
+---@return integer
+function MenuTimeline.total(stages)
+  local _, total = admittedStages(stages)
+  return total
+end
+
+---@param stages MenuTimeline.Prepared
 ---@param elapsed number
 ---@return string? the stage containing elapsed, or nil at the finished boundary
 function MenuTimeline.phase(stages, elapsed)
@@ -102,7 +113,8 @@ function MenuTimeline.phase(stages, elapsed)
     return nil
   end
   local boundary = 0
-  for _, stage in ipairs(admitted) do
+  local state = preparedByToken[admitted]
+  for _, stage in ipairs(state.stages) do
     boundary = boundary + stage.ticks
     if value < boundary then
       return stage.name
@@ -111,7 +123,7 @@ function MenuTimeline.phase(stages, elapsed)
   return nil
 end
 
----@param stages MenuTimeline.Stage[]|MenuTimeline.Prepared
+---@param stages MenuTimeline.Prepared
 ---@param elapsed number
 ---@return integer nextElapsed
 ---@return boolean completed true exactly when nextElapsed reaches the total tick count

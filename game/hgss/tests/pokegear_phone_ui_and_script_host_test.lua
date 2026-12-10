@@ -2335,4 +2335,101 @@ function T.tests.host_calls_borrow_the_compiled_phone_family()
   host:close(handle)
 end
 
+function T.tests.menu_surface_phone_scope_matches_the_real_menu_bands()
+  local MenuSurface = require("libs.ui.src.MenuSurface")
+  local MenuGesture = require("libs.ui.src.MenuGesture")
+  local PokegearInterface = require("game.hgss.src.pokegear.PokegearInterface")
+  local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
+  local record = PokegearAssetSchema.validate(fixtureManifest())
+  Assert.notNil(record, "the synthetic contact catalog must validate through the asset schema")
+  assert(record ~= nil, "synthetic catalog validated above")
+
+  -- Transcription of PhoneController's main-menu geometry: frame
+  -- {x=13, y=9, width=16} tiles with a 128px span, text top 8, row
+  -- pitch 24, text height 16, three options, and the 8px press window
+  -- menuPointerRow enforces. The recipe must admit the same bands.
+  local bands = {}
+  for rowIndex = 0, 2 do
+    bands[rowIndex + 1] = { x = 104, y = 80 + rowIndex * 24, width = 128, height = 16 }
+  end
+  local plan = MenuSurface.build({ "rows" }, MenuSurface.group({
+    children = MenuSurface.each(bands, function(band, rowIndex)
+      return MenuSurface.control({
+        id = "menu:" .. (rowIndex - 1),
+        layer = "rows",
+        hitRect = band,
+        action = { kind = "chooseMain", row = rowIndex - 1 },
+        scope = "phone-menu",
+        gesture = "releaseWithinTolerance",
+        gestureParams = { toleranceX = 8, toleranceY = 8 },
+      })
+    end),
+  }))
+  local function hitAt(x, y)
+    return MenuSurface.hitTest(plan, x, y)
+  end
+
+  for rowIndex, band in ipairs(bands) do
+    local center = hitAt(band.x + 16, band.y + 8)
+    Assert.notNil(center, "each real menu band hits")
+    Assert.equal(center.action.row, rowIndex - 1, "the band resolves its zero-based menu row")
+    Assert.equal(center.scope, "phone-menu")
+    Assert.isNil(hitAt(band.x + 16, band.y + 20), "the gap below the text band hits no row")
+  end
+
+  -- A press in the gap between bands captures by scope (the real
+  -- controller holds any press point), and a release inside the 8px
+  -- window resolves the row under the release point.
+  local gapCapture = MenuGesture.down(nil, nil, {
+    pointerId = "p",
+    x = 120,
+    y = 100,
+    scope = "phone-menu",
+    gestureParams = { toleranceX = 8, toleranceY = 8 },
+  })
+  Assert.notNil(gapCapture)
+  local _, gapEvents = MenuGesture.up(gapCapture, hitAt(120, 106), { pointerId = "p", x = 120, y = 104 })
+  Assert.equal(#gapEvents, 1, "the gap press releases into the row under the release")
+  Assert.equal(gapEvents[1].action.row, 1)
+
+  -- Travelling past the window on move clears the held press, exactly
+  -- like menuPointerRow retiring `held`; returning cannot resurrect it.
+  local pressed = hitAt(120, 88)
+  Assert.notNil(pressed)
+  local held = MenuGesture.down(nil, pressed, { pointerId = "p", x = 120, y = 88 })
+  Assert.notNil(held)
+  Assert.equal(held.scope, "phone-menu", "the capture takes its scope from the resolved target")
+  local cleared = MenuGesture.move(held, { pointerId = "p", x = 120, y = 110 })
+  Assert.isNil(cleared, "travel past 8px clears the held press")
+  local _, clearedEvents = MenuGesture.up(cleared, hitAt(120, 106), { pointerId = "p", x = 120, y = 104 })
+  Assert.equal(#clearedEvents, 0)
+
+  -- A release beyond the window without an intervening move also
+  -- activates nothing, while an in-window release on the same row does.
+  local far = MenuGesture.down(nil, pressed, { pointerId = "p", x = 120, y = 88 })
+  local _, farEvents = MenuGesture.up(far, hitAt(120, 106), { pointerId = "p", x = 120, y = 104 })
+  Assert.equal(#farEvents, 0, "release travel past 8px activates nothing")
+  local near = MenuGesture.down(nil, pressed, { pointerId = "p", x = 120, y = 88 })
+  local _, nearEvents = MenuGesture.up(near, hitAt(120, 92), { pointerId = "p", x = 120, y = 92 })
+  Assert.equal(#nearEvents, 1)
+  Assert.equal(nearEvents[1].action.row, 0)
+
+  -- Modal seam at the real composition owner: while a call is busy,
+  -- the real PokegearInterface strip mapper passes the strip-band
+  -- press to the phone untouched, and that point sits below the menu
+  -- frame, so no menu row claims it either.
+  local shellPlan = PokegearInterface.nativeLike(
+    { measurement = { pixelRatio = 1 }, primary = { usableBounds = { x = 0, y = 0, width = 256, height = 384 } } },
+    { assets = record, skin = 0 }
+  )
+  local mapInput = assert(shellPlan.mapInput, "the shell plan maps controls input through the strip")
+  local busyDown = { type = "pointer_down", pointerId = "touch:1", x = 170, y = 172 }
+  Assert.deepEqual(
+    mapInput(busyDown, { tab = "phone", dismissible = false, child = { busy = true } }, shellPlan),
+    busyDown,
+    "a busy call owns the strip-band press at the real seam"
+  )
+  Assert.isNil(hitAt(170, 172), "the strip band is below the menu frame and hits no row")
+end
+
 return T

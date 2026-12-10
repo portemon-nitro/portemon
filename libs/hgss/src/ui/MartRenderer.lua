@@ -5,6 +5,7 @@ local ImageSampling = require("libs.nds.src.love.ImageSampling")
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local YesNoPromptRenderer = require("libs.hgss.src.ui.YesNoPromptRenderer")
+local MenuPainter = require("libs.hgss.src.ui.MenuPainter")
 local MenuSurface = require("libs.ui.src.MenuSurface")
 
 ---@class MartRenderer
@@ -212,41 +213,77 @@ function MartRenderer:_drawVisual(visual, x, y)
   graphics.draw(image, self._quads[path], x + offsetX, y + offsetY)
 end
 
-function MartRenderer:_drawText(value, box, role)
-  if value == nil or value == "" then
+-- One measured-x rule for every placed line: the shared alignment
+-- calculation decides the origin; Mart snaps only the centered case
+-- (its source rounding), left/right stay exact.
+---@param placement MenuSurface.Placement
+---@param width number
+---@return number
+local function placedX(placement, width)
+  local snap = placement.alignment == "center" and math.floor or nil
+  return MenuSurface.alignedTextX(placement, width, snap)
+end
+
+---@param value string
+---@param placement MenuSurface.Placement
+---@param role string
+function MartRenderer:_drawPlacedText(value, placement, role)
+  if value == "" then
     return
   end
   assert(type(value) == "string", "mart display text is a string")
   local text = self._text
-  local y = box.y + box.textY
+  local box = nil
+  local y = nil
+  if placement.mode == "box" then
+    box = assert(placement.box, "box placement carries its box")
+    y = box.y + box.textY
+  else
+    y = assert(placement.at, "point text carries its anchor").y
+  end
   for line in (value .. "\n"):gmatch("(.-)\n") do
-    local width = text:textWidth(line)
-    local x = box.x + box.textX
-    if box.alignment == "center" then
-      x = box.x + math.floor((box.width - width) / 2) + box.textX
-    elseif box.alignment == "right" then
-      x = box.x + box.width - width + box.textX
-    end
+    local x = placedX(placement, text:textWidth(line))
     text:drawTextWithPalette(line, x, y, self:_palette(role))
     y = y + 16
-    if y >= box.y + box.height then
+    if box ~= nil and y >= box.y + box.height then
       break
     end
   end
 end
 
+---@param value string
+---@param box table<string, unknown>
+---@param role string
+function MartRenderer:_drawText(value, box, role)
+  if value == nil or value == "" then
+    return
+  end
+  self:_drawPlacedText(value, { mode = "box", box = box, alignment = box.alignment }, role)
+end
+
+---@param tokens table<string, unknown>
+---@param placement MenuSurface.Placement
+---@param role string
+function MartRenderer:_drawPlacedTokens(tokens, placement, role)
+  local width = self._text:textWidth(FieldMessageText.tokensToText(tokens))
+  local x = placedX(placement, width)
+  local y = nil
+  if placement.mode == "box" then
+    y = placement.box.y + placement.box.textY
+  else
+    y = assert(placement.at, "point text carries its anchor").y
+  end
+  self._text:drawLineWithPalette(tokens, x, y, self:_palette(role))
+end
+
+---@param tokens table<string, unknown>
+---@param box table<string, unknown>
+---@param role string
 function MartRenderer:_drawTokens(tokens, box, role)
   if tokens == nil or #tokens == 0 then
     return
   end
-  local width = self._text:textWidth(FieldMessageText.tokensToText(tokens))
-  local x = box.x + box.textX
-  if box.alignment == "right" then
-    x = box.x + box.width - width + box.textX
-  elseif box.alignment == "center" then
-    x = box.x + math.floor((box.width - width) / 2) + box.textX
-  end
-  self._text:drawLineWithPalette(tokens, x, box.y + box.textY, self:_palette(role))
+  self:_drawPlacedTokens(tokens, { mode = "box", box = box, alignment = box.alignment }, role)
 end
 
 function MartRenderer:_drawIcon(icons, itemKey, anchor)
@@ -370,17 +407,20 @@ function MartRenderer:_drawLower(status, icons, hasUpper, menuSurface)
       self:_drawVisual(visual, anchor.x, anchor.y)
     end
   end
-  local function textSurface(value, box, role)
+  local function textSurface(value, role, placement)
     if type(value) == "string" then
-      self:_drawText(value, box, role)
+      self:_drawPlacedText(value, placement, role)
     else
-      self:_drawTokens(value --[[@as table<string, unknown>]], box, role)
+      self:_drawPlacedTokens(value --[[@as table<string, unknown>]], placement, role)
     end
   end
-  MenuSurface.draw(menuSurface, {
-    image = imageSurface,
-    text = textSurface,
-  })
+  MenuSurface.draw(
+    menuSurface,
+    MenuPainter.new(self._graphics, {
+      image = imageSurface,
+      text = textSurface,
+    })
+  )
   self:_drawPrinter(status)
   self:_drawCompactDescription(status, icons, hasUpper)
   -- The yes/no prompt is independent of the backdrop: confirmation after

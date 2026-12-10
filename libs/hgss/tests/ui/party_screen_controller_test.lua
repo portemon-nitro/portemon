@@ -82,6 +82,33 @@ end
 -- layout handed to the controller carries the surface resolved from the
 -- controller status, exactly as the canonical plan content does in
 -- production. A surface a test published itself is never overwritten.
+local function surfaceOps(plan)
+  local MenuSurface = require("libs.ui.src.MenuSurface")
+  local ops = {}
+  MenuSurface.draw(plan, {
+    fill = function(op)
+      ops[#ops + 1] = op
+    end,
+    image = function(op)
+      ops[#ops + 1] = op
+    end,
+    text = function(op)
+      ops[#ops + 1] = op
+    end,
+  })
+  return ops
+end
+
+local function surfaceTarget(plan, id)
+  local MenuSurface = require("libs.ui.src.MenuSurface")
+  for _, target in ipairs(MenuSurface.targets(plan)) do
+    if target.id == id then
+      return target
+    end
+  end
+  return nil
+end
+
 local function attachMenuSurface(holder, layout)
   local controller = holder.controller
   if controller == nil then
@@ -99,7 +126,7 @@ local function attachMenuSurface(holder, layout)
   if record["menuSurface"] ~= nil and record["menuSurface"] ~= holder.attached then
     return layout
   end
-  local surface = PartyMenuSurface.resolve(menuSurfaceManifest(), {
+  local surface = PartyMenuSurface.resolve(PartyMenuSurface.prepare(menuSurfaceManifest()), {
     kind = shown.state == "context" and "topLevel" or "subcontext",
     entries = shown.menu,
     focused = shown.menuIndex,
@@ -2510,6 +2537,23 @@ function T.stale_menu_press_cannot_publish_after_a_party_revision_change()
     controller:updateFixed({})
   end
   Assert.isNil(controller:takeIntent(), "the discarded press never dispatches late")
+  -- Cancellation retired the press feedback with its gate: a fresh
+  -- touch arms and dispatches normally instead of being suppressed
+  -- behind the dead sequence.
+  local spec = assert(PartyMenuSurface.specFromStatus(nativeStatus(controller)), "setup menu stays open")
+  local surface = PartyMenuSurface.resolve(PartyMenuSurface.prepare(menuSurfaceManifest()), spec)
+  local row = assert(surfaceTarget(surface, "entry:1"), "setup row is published")
+  local rect = assert(row.hitRect, "setup row is touch-admitted")
+  local x, y = rect.x + 1, rect.y + 1
+  controller:updateFixed({ { type = "pointer_down", pointerId = "fresh", x = x, y = y } })
+  controller:updateFixed({ { type = "pointer_up", pointerId = "fresh", x = x, y = y } })
+  local armed = nativeStatus(controller).menuPress ---@type any
+  Assert.notNil(armed, "a fresh touch arms after the cancelled press")
+  Assert.equal(armed.index, 1)
+  pressThrough(controller)
+  local intent = assert(controller:takeIntent(), "the fresh press dispatches exactly once")
+  Assert.equal(intent.kind, "summary")
+  Assert.isNil(controller:takeIntent(), "the fresh press dispatches only once")
 end
 
 function T.affirmative_prompt_cannot_publish_after_a_party_revision_change()
@@ -3228,7 +3272,7 @@ local function publishedSurfaceController(opts)
   local function syncSurface()
     local shown = controller:status()
     if shown.state == "context" or shown.state == "item_context" or shown.state == "mail_context" then
-      layoutRecord["menuSurface"] = partyMenuSurfaceModule().resolve(resolvedManifest, {
+      layoutRecord["menuSurface"] = partyMenuSurfaceModule().resolve(partyMenuSurfaceModule().prepare(resolvedManifest), {
         kind = shown.state == "context" and "topLevel" or "subcontext",
         entries = shown.menu,
         focused = shown.menuIndex,
@@ -3279,8 +3323,10 @@ function T.pointer_targets_come_from_the_published_surface_touch_rects()
   controller:updateFixed({ { type = "confirm" } })
   Assert.equal(nativeStatus(controller).state, "context", "setup opens the context menu")
   local surface = syncSurface()
+  local hitTarget = MenuSurface.hitTest(surface, 10, 60)
+  Assert.notNil(hitTarget)
   Assert.equal(
-    MenuSurface.hitTest(surface, 10, 60),
+    hitTarget.id,
     "entry:1",
     "the widened published touch target owns the strip below the first frame"
   )
@@ -3316,7 +3362,7 @@ function T.held_pointer_never_activates_after_the_surface_identity_changes()
   controller:refreshFacts()
   local after = syncSurface()
   Assert.isTrue(
-    assert(after.controls["entry:1"].identity) ~= assert(before.controls["entry:1"].identity),
+    assert(surfaceTarget(after, "entry:1").identity) ~= assert(surfaceTarget(before, "entry:1").identity),
     "the rebuilt surface carries a new row identity after the party change"
   )
   controller:updateFixed({ { type = "pointer_up", pointerId = "p", x = 10, y = 30 } })
@@ -3343,8 +3389,8 @@ function T.menu_press_cadence_publishes_phases_matching_the_surface_frames()
   local frames = assert(manifest.contextMenu, "the manifest carries context menus").frames --[[@as table<string, unknown>]]
   local standard = assert(frames["standard"], "the manifest carries standard frames") --[[@as table<string, unknown>]]
   local function rowOneSurface()
-    local surface = syncSurface()
-    return surface.drawOps[2].visual, surface.drawOps[3].role
+    local ops = surfaceOps(syncSurface())
+    return ops[2].visual, ops[3].role
   end
   local visual, role = rowOneSurface()
   Assert.equal(visual, standard["selected"], "the arm frame shows the selected frame")
@@ -3396,7 +3442,7 @@ function T.quit_press_uses_the_same_surface_cadence_with_one_cancel_cue()
   controller:updateFixed({ { type = "confirm" } })
   Assert.deepEqual(sounds, { CANCEL_SOUND }, "the quit row sounds its single cancel cue at initiation")
   local surface = syncSurface()
-  Assert.equal(surface.drawOps[12].role, "cancel:depressed", "the armed quit row keeps depressed cancel ink")
+  Assert.equal(surfaceOps(surface)[12].role, "cancel:depressed", "the armed quit row keeps depressed cancel ink")
   for _ = 1, 4 do
     controller:updateFixed({})
     Assert.equal(nativeStatus(controller).state, "context", "the quit press waits for its final tick")

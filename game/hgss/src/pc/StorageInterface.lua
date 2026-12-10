@@ -1,6 +1,7 @@
 -- Paired source-plan geometry for the four PC Storage modes.
 
 local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
+local MenuSurface = require("libs.ui.src.MenuSurface")
 local NativeDisplay = require("libs.ui.src.NativeDisplay")
 local PcStorageGeometry = require("libs.hgss.src.ui.PcStorageGeometry")
 local PcStorageGrid = require("libs.hgss.src.ui.PcStorageGrid")
@@ -235,44 +236,66 @@ local function mapInput(event, _, plan)
       return hit.target
     end
   end
-  -- The visible party panel owns overlapping hit space above the box grid.
-  for _, hit in ipairs(plan.content.hitRegions.partySlots) do
-    if within(hit.rect, event.x, event.y) then
-      if hit.occupied or plan.content.modeGeometry.carry then
+  -- The visible party panel owns overlapping hit space above the box
+  -- grid. In the Move slice that precedence is the admitted plan's
+  -- scoped input order (party group above box group), decided once at
+  -- build; hit admission reads the same snapshot paint does.
+  local menuPlan = plan.content.menuPlan
+  if menuPlan ~= nil then
+    local hit = MenuSurface.hitTest(menuPlan --[[@as MenuSurface.Plan]], event.x, event.y)
+    if hit ~= nil then
+      local action = hit.action
+      local target = { kind = action.domain, slot = action.slot }
+      if action.occupied == true or plan.content.modeGeometry.carry then
         return {
           type = "storage_touch",
-          target = hit.target,
+          target = target,
           pointerId = event.pointerId,
           x = event.x,
           y = event.y,
         }
       end
-      return { type = "storage_target", target = hit.target }
+      return { type = "storage_target", target = target }
     end
-  end
-  for _, hit in ipairs(plan.content.hitRegions.boxSlots) do
-    if within(hit.rect, event.x, event.y) then
-      if plan.content.modeGeometry.carry then
-        return {
-          type = "storage_touch",
-          target = hit.target,
-          pointerId = event.pointerId,
-          x = event.x,
-          y = event.y,
-        }
+  else
+    for _, hitRegion in ipairs(plan.content.hitRegions.partySlots) do
+      if within(hitRegion.rect, event.x, event.y) then
+        if hitRegion.occupied or plan.content.modeGeometry.carry then
+          return {
+            type = "storage_touch",
+            target = hitRegion.target,
+            pointerId = event.pointerId,
+            x = event.x,
+            y = event.y,
+          }
+        end
+        return { type = "storage_target", target = hitRegion.target }
       end
-      -- An occupied custody cell starts the source drag on touch-down; an
-      -- empty cell only places the cursor.
-      if hit.occupied then
-        return {
-          type = "storage_touch",
-          target = hit.target,
-          pointerId = event.pointerId,
-          x = event.x,
-          y = event.y,
-        }
+    end
+    for _, hitRegion in ipairs(plan.content.hitRegions.boxSlots) do
+      if within(hitRegion.rect, event.x, event.y) then
+        if plan.content.modeGeometry.carry then
+          return {
+            type = "storage_touch",
+            target = hitRegion.target,
+            pointerId = event.pointerId,
+            x = event.x,
+            y = event.y,
+          }
+        end
+        -- An occupied custody cell starts the source drag on touch-down; an
+        -- empty cell only places the cursor.
+        if hitRegion.occupied then
+          return {
+            type = "storage_touch",
+            target = hitRegion.target,
+            pointerId = event.pointerId,
+            x = event.x,
+            y = event.y,
+          }
+        end
+        return { type = "storage_target", target = hitRegion.target }
       end
-      return { type = "storage_target", target = hit.target }
     end
   end
   if event.outside == true then
@@ -303,6 +326,7 @@ local function plan(manifest, panes, frames, view)
       modeGeometry = modeGeometry,
       hitRegions = hitRegions,
       editor = view.editor,
+      menuPlan = view.menuPlan,
     },
     inputKey = "pc-storage",
     render = renderPlan,

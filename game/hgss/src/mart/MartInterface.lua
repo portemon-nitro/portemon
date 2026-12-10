@@ -58,7 +58,7 @@ local function martPlan(manifest, panes, frames, view, prepared)
     content = {
       upper = assert(manifest.upper, "the mart manifest carries upper-pane content"),
       lower = assert(manifest.lower, "the mart manifest carries lower-pane content"),
-      menuSurface = MartMenuSurface.resolvePrepared(prepared, view),
+      menuSurface = MartMenuSurface.resolve(prepared, view),
     },
     inputKey = INPUT_KEY,
     render = renderMart,

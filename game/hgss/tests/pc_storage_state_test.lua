@@ -4202,6 +4202,35 @@ function T.stylus_drag_moves_a_box_mon_and_releasing_on_its_cell_opens_the_list(
   state:dispose()
 end
 
+-- A held slice drag whose source occupant is replaced mid-hold is
+-- cancelled by the shared capture identity: the late release commits
+-- no custody change at all (the replacement stays, the destination
+-- stays empty), where the legacy fallback would have previewed and
+-- moved the new occupant.
+function T.stylus_drag_cancelled_by_source_replacement_commits_nothing()
+  local mons = monService()
+  storePartyMon(mons, 0, 0, 4)
+  local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+  state:updateFixed({ dragFrom(4, "pen") })
+  Assert.equal(state:status().phase, "carry", "setup picks the source mon up")
+  local toX, toY = boxCenter(7)
+  state:updateFixed({ { type = "storage_drag_move", x = toX, y = toY, pointerId = "pen" } })
+  local factory = CatalogFixture.makeFactory(0x2468ACE0, mons:catalog())
+  local replacement = factory:createNormal(CatalogFixture.normalRequest({ species = "EEVEE" }))
+  local change = assert(mons:preparePcChanges({
+    partyRevision = mons:partyRevision(),
+    boxRevision = mons:boxRevision(),
+  }, { boxUpdates = { { box = 0, slot = 4, mon = replacement } } }))
+  change.publish()
+  state:updateFixed({ { type = "storage_drag_release", x = toX, y = toY, pointerId = "pen" } })
+  Assert.isNil(mons:boxMon(0, 7), "the cancelled drag drops nothing")
+  local source = assert(mons:boxMon(0, 4), "the replacement occupant stays in the source cell")
+  Assert.equal(source.species, "EEVEE")
+  Assert.isNil(state:status().visualView.drag, "the cancelled drag is gone")
+  Assert.isNil(state:status().carry, "no ghost carry survives the cancelled release")
+  state:dispose()
+end
+
 function T.stylus_touch_on_an_empty_cell_never_picks_anything_up()
   local mons = monService()
   local state = PcStorageState.new(openOptions(mons, 2, "wide"))
@@ -4601,17 +4630,27 @@ function T.deposit_selector_cancel_restores_the_party_action_address()
 end
 
 function T.refused_pointer_drop_clears_drag_and_returns_the_source()
+  local MenuSurface = require("libs.ui.src.MenuSurface")
+  -- Press admission is the published plan's source press rect (the
+  -- same admission StorageInterface applies to real touches), so the
+  -- synthetic touches below start at its centre.
+  local function partyPressPoint(state)
+    local plan = assert(state:_view().menuPlan, "setup publishes the slice plan")
+    local target = assert(MenuSurface.targetById(plan, "party:0"), "setup party slot is admitted")
+    local rect = assert(target.hitRect, "setup party slot is touch-admitted")
+    return rect.x + rect.width / 2, rect.y + rect.height / 2
+  end
   local mons = monService()
   local state = PcStorageState.new(openOptions(mons, 2, "wide"))
   state:updateFixed({ { type = "party" } })
-  local rect = PcStorageGeometry.partySlotRect(0, "left")
+  local pressX, pressY = partyPressPoint(state)
   state:updateFixed({
     {
       type = "storage_touch",
       target = { kind = "party", slot = 0 },
       pointerId = "pen",
-      x = rect.x + 1,
-      y = rect.y + 1,
+      x = pressX,
+      y = pressY,
     },
   })
   Assert.notNil(state:status().visualView.drag)
@@ -4626,14 +4665,14 @@ function T.refused_pointer_drop_clears_drag_and_returns_the_source()
 
   local cancelled = PcStorageState.new(openOptions(mons, 2, "wide"))
   cancelled:updateFixed({ { type = "party" } })
-  local partyRect = PcStorageGeometry.partySlotRect(0, "left")
+  local cancelX, cancelY = partyPressPoint(cancelled)
   cancelled:updateFixed({
     {
       type = "storage_touch",
       target = { kind = "party", slot = 0 },
       pointerId = "pen-cancel",
-      x = partyRect.x + 1,
-      y = partyRect.y + 1,
+      x = cancelX,
+      y = cancelY,
     },
   })
   cancelled:updateFixed({ { type = "cancel" } })

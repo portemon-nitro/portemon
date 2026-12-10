@@ -77,6 +77,24 @@ function LayoutGeometry.containsPoint(rect, x, y)
   return x >= rect.x and y >= rect.y and x < rect.x + rect.width and y < rect.y + rect.height
 end
 
+-- Intersection of two admitted rectangles, or nil when they do not
+-- overlap with positive area. Callers clip paint and hit geometry
+-- through this one primitive so a viewport and its contents can never
+-- disagree about the visible region.
+---@param a LayoutGeometry.Rect
+---@param b LayoutGeometry.Rect
+---@return LayoutGeometry.Rect?
+function LayoutGeometry.intersect(a, b)
+  local x = math.max(a.x, b.x)
+  local y = math.max(a.y, b.y)
+  local right = math.min(a.x + a.width, b.x + b.width)
+  local bottom = math.min(a.y + a.height, b.y + b.height)
+  if right <= x or bottom <= y then
+    return nil
+  end
+  return { x = x, y = y, width = right - x, height = bottom - y }
+end
+
 ---@param a LayoutGeometry.Rect
 ---@param b LayoutGeometry.Rect
 ---@return boolean
@@ -369,20 +387,6 @@ function LayoutGeometry.logicalRectToHost(placement, rect)
   }
 end
 
----@param a LayoutGeometry.Rect
----@param b LayoutGeometry.Rect
----@return LayoutGeometry.Rect? the intersection; nil when the rectangles do not overlap
-local function intersectRects(a, b)
-  local x = math.max(a.x, b.x)
-  local y = math.max(a.y, b.y)
-  local farX = math.min(a.x + a.width, b.x + b.width)
-  local farY = math.min(a.y + a.height, b.y + b.height)
-  if farX <= x or farY <= y then
-    return nil
-  end
-  return { x = x, y = y, width = farX - x, height = farY - y }
-end
-
 -- A child placement for a logical subregion of its parent: the child's
 -- logical origin is the subregion's top-left in parent space, its logical
 -- dimensions are the subregion dimensions, and its clip is the intersection
@@ -408,7 +412,7 @@ function LayoutGeometry.subPlacement(parent, rect)
     width = source.width * parent.scale,
     height = source.height * parent.scale,
   }
-  local clip = intersectRects(placementClip(parent), frame)
+  local clip = LayoutGeometry.intersect(placementClip(parent), frame)
   if clip == nil then
     return nil
   end

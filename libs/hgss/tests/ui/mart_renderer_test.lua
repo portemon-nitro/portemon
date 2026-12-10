@@ -209,14 +209,14 @@ local function planWithSurface(status, plan)
   end
   surfaceStatus.amountAnimations = surfaceStatus.amountAnimations or {}
   plan.content = plan.content or {}
-  plan.content.menuSurface = MartMenuSurface.resolve(manifest(), surfaceStatus)
+  plan.content.menuSurface = MartMenuSurface.resolve(MartMenuSurface.prepare(manifest()), surfaceStatus)
   return plan
 end
 
 local function resolveSurface(manifested, status)
   local ok, mod = pcall(require, "libs.hgss.src.ui.MartMenuSurface")
   Assert.isTrue(ok, "the mart menu surface projection is missing: " .. tostring(mod))
-  return mod.resolve(manifested, status)
+  return mod.resolve(mod.prepare(manifested), status)
 end
 
 local function stockForeground(content)

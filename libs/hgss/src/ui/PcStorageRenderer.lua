@@ -2527,6 +2527,12 @@ function PcStorageRenderer:drawPane(view, resources, paneId, placement, animated
         end
       end
     end
+    -- Slot icons paint from the view through this renderer's animation
+    -- loops: carried, animating, and released slots hide here, and a
+    -- closing party panel keeps its icons riding the slide (including
+    -- the retained transfer side) while the logical tray is already
+    -- closed. The Move-slice menu plan owns press admission only; it
+    -- cannot express this animated geometry, so paint does not read it.
     if type(view.boxSlots) == "table" then
       for slot, mon in ipairs(view.boxSlots) do
         local okHide, hide = pcall(function()

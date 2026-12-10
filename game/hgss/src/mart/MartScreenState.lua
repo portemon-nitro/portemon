@@ -1,6 +1,7 @@
 -- Per-open purchase child binding the semantic controller to host geometry.
 
 local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
+local MenuInteraction = require("libs.ui.src.MenuInteraction")
 local MartController = require("libs.hgss.src.ui.MartController")
 local MartInterface = require("game.hgss.src.mart.MartInterface")
 
@@ -12,7 +13,9 @@ local MartInterface = require("game.hgss.src.mart.MartInterface")
 ---@field private _publishedValid boolean
 ---@field private _planProjectionKey integer?
 ---@field private _planMeasurementSignature string?
+---@field private _lastMeasured DisplayMeasurement?
 ---@field private _presentation ApplicationPresentation
+---@field private _menuInteraction MenuInteraction the per-open menu interaction the controller consumes input through
 ---@field private _measureDisplay fun(): DisplayMeasurement
 ---@field private _disposed boolean
 local MartScreenState = {}
@@ -59,11 +62,11 @@ function MartScreenState.new(opts)
     "mart screen requires the selected frame index"
   )
   local presentation = ApplicationPresentation.new(MartInterface.defaults(manifest), opts.overrides)
-  local function menuPlan()
-    local published = assert(presentation:plan(), "mart requires a published application plan")
-    local content = assert(published.content, "the published mart plan carries its content")
-    return assert(content.menuSurface, "the open mart has a lower menu surface") --[[@as MenuSurface.Plan]]
-  end
+  -- One per-open interaction shared by screen publication and the
+  -- controller's input: the screen publishes the admitted lower-pane
+  -- plan into it at each _publish; the controller never needs a plan
+  -- getter back into presentation internals.
+  local menuInteraction = MenuInteraction.new()
   local controller
   local built, buildErr = pcall(function()
     controller = MartController.new({
@@ -74,7 +77,7 @@ function MartScreenState.new(opts)
       effect = opts.effect,
       continueCursor = cursor,
       promptShape = promptShape,
-      menuPlan = menuPlan,
+      menuInteraction = menuInteraction,
       frameIndex = opts.frameIndex,
     })
   end)
@@ -93,7 +96,9 @@ function MartScreenState.new(opts)
     _publishedValid = false,
     _planProjectionKey = nil,
     _planMeasurementSignature = nil,
+    _lastMeasured = nil,
     _presentation = presentation,
+    _menuInteraction = menuInteraction,
     _measureDisplay = opts.measureDisplay,
     _disposed = false,
   }, MartScreenState)
@@ -135,6 +140,15 @@ function MartScreenState:_publish(measured, view)
   local plan = self._presentation:resolve(measured, view)
   self._planProjectionKey = self._session:projectionKey()
   self._planMeasurementSignature = measured.signature
+  self._lastMeasured = measured
+  local content = plan.content
+  if type(content) == "table" and type(content.menuSurface) == "table" then
+    self._menuInteraction:publish(content.menuSurface --[[@as MenuSurface.Plan]])
+  else
+    -- No admitted menu surface in this plan: retire the interaction
+    -- scope instead of leaving a stale plan to admit input.
+    self._menuInteraction:publish(nil)
+  end
   return plan
 end
 
@@ -173,8 +187,11 @@ function MartScreenState:status()
   -- Semantic status and the published plan are one coherent pair: a
   -- projection change since the last publication republishes the plan
   -- for the fresh view instead of handing stale paint to the renderer.
+  -- This read never measures the display: republication reuses the
+  -- measurement of the last explicit step/refresh publication, and a
+  -- measurement change reaches the plan through step/refresh only.
   if self._planProjectionKey ~= self._session:projectionKey() then
-    self:_publish(self:_measured(), view)
+    self:_publish(assert(self._lastMeasured, "mart status republishes against the last measured display"), view)
   end
   local public = copyPublic(view)
   public.presentation = self._presentation:plan()
@@ -205,6 +222,7 @@ function MartScreenState:dispose()
   end
   self._disposed = true
   self._published, self._publishedKey, self._publishedValid = nil, nil, false
+  self._menuInteraction:publish(nil)
   self._presentation:dispose()
   self._controller:dispose()
 end

@@ -15,6 +15,7 @@ local PartyScreenController = require("libs.hgss.src.ui.PartyScreenController")
 local PartyScreenInterface = require("game.hgss.src.field.PartyScreenInterface")
 local PartyScreenLayout = require("libs.hgss.src.ui.PartyScreenLayout")
 local PartyScreenModel = require("libs.hgss.src.ui.PartyScreenModel")
+local PartyMenuSurface = require("libs.hgss.src.ui.PartyMenuSurface")
 
 ---@class PartyScreenState
 ---@field _manifest table<string, unknown> the validated party presentation manifest
@@ -38,7 +39,6 @@ local PartyScreenModel = require("libs.hgss.src.ui.PartyScreenModel")
 ---@field _controller PartyScreenController
 ---@field _session ApplicationPresentation the per-open presentation session
 ---@field _signature string? the last resolved measurement signature
----@field _publishedMenuKey string? the menu projection key of the last successfully published plan
 ---@field _disposed boolean
 local PartyScreenState = {}
 PartyScreenState.__index = PartyScreenState
@@ -190,7 +190,6 @@ function PartyScreenState.new(opts)
     _revealSecond = 0,
     _settleTicks = 0,
     _detailOverlay = false,
-    _publishedMenuKey = nil,
     _disposed = false,
   }, PartyScreenState)
   local function refreshModel()
@@ -362,75 +361,31 @@ local function isNativeLikePlan(plan)
   return false
 end
 
--- Every fact the published menu surface is built from: the menu state
--- (which derives the surface kind), focus, slot, press index and phase,
--- the party revision, and each entry's kind and label. A change in any
--- of them across a tick means the published plan's surface no longer
--- matches the controller.
----@param view table<string, unknown> the controller snapshot for this tick boundary
----@return string signature the joined menu facts (menu facts are nil outside a menu)
-local function menuFactsSignature(view)
-  local parts = {
-    tostring(view.state),
-    tostring(view.menuIndex),
-    tostring(view.menuSlot),
-  }
-  local press = view.menuPress
-  if type(press) == "table" then
-    local record = press --[[@as table<string, unknown>]]
-    parts[#parts + 1] = tostring(record["index"])
-    parts[#parts + 1] = tostring(record["phase"])
-  else
-    parts[#parts + 1] = "nil"
-    parts[#parts + 1] = "nil"
-  end
-  local nested = view.view
-  if type(nested) == "table" then
-    local record = nested --[[@as table<string, unknown>]]
-    parts[#parts + 1] = tostring(record["revision"])
-  else
-    parts[#parts + 1] = "nil"
-  end
-  local menu = view.menu
-  if type(menu) == "table" then
-    local entries = menu --[[@as table<integer, table<string, unknown>>]]
-    parts[#parts + 1] = tostring(#entries)
-    for _, entry in ipairs(entries) do
-      local record = entry --[[@as table<string, unknown>]]
-      parts[#parts + 1] = tostring(record["kind"])
-      parts[#parts + 1] = tostring(record["label"])
-    end
-  else
-    parts[#parts + 1] = "nil"
-  end
-  return table.concat(parts, "\0")
-end
-
--- The key of the desired menu projection for one view: the menu facts
--- while a menu is open, and the no-menu sentinel otherwise (no open
--- menu publishes no surface). Publication compares against the key of
--- the last successfully published plan, never against another view
--- from the current tick, so facts refreshed during a readiness wait
--- still republish when the wait ends.
+-- Whether the menu facts behind the published plan moved since its
+-- publication. The shared PartyMenuSurface publisher carried in the
+-- plan content owns the comparison (one derivation, field and battle);
+-- this screen only asks it, never re-derives a projection key.
 ---@param view table<string, unknown>
----@return string
-local function menuKeyFor(view)
-  if view.state == "context" or view.state == "item_context" or view.state == "mail_context" then
-    return menuFactsSignature(view)
+---@return boolean
+function PartyScreenState:_menuChanged(view)
+  local content = self._session:plan().content
+  local publisher = type(content) == "table" and content.menuPublisher or nil
+  local spec = PartyMenuSurface.specFromStatus(view)
+  if type(publisher) == "table" and type(publisher.changed) == "function" then
+    return publisher:changed(spec)
   end
-  return "none"
+  -- Custom interface overrides without the shared publisher: the menu
+  -- presence itself is the only derivable fact.
+  return spec ~= nil and (type(content) ~= "table" or content.menuSurface == nil)
 end
 
--- Resolves and publishes one plan, recording its menu projection key as
--- the last successfully published one. Every publication in this file
--- goes through here so the recorded key can never drift from the plan.
+-- Resolves and publishes one plan through the presentation session;
+-- menu publication inside the plan is the shared publisher's job.
 ---@param measurement DisplayMeasurement
 ---@param view table<string, unknown>
 ---@return table<string, unknown>
 function PartyScreenState:_resolveSession(measurement, view)
-  local plan = self._session:resolve(measurement, view)
-  self._publishedMenuKey = menuKeyFor(view)
-  return plan
+  return self._session:resolve(measurement, view)
 end
 
 -- One fixed tick: cancel stale presses across measurement changes,
@@ -578,7 +533,7 @@ function PartyScreenState:updateFixed(uiInput)
   local mapped = session:mapInput(remaining, self:_view())
   self._controller:updateFixed(mapped)
   local endView = self:_view()
-  if self._controller:cancellable() ~= cancellableBefore or menuKeyFor(endView) ~= self._publishedMenuKey then
+  if self._controller:cancellable() ~= cancellableBefore or self:_menuChanged(endView) then
     self:_resolveSession(measurement, endView)
   end
 end
@@ -623,7 +578,7 @@ end
 function PartyScreenState:completeAction(outcome)
   self._controller:completeAction(outcome)
   local view = self:_view()
-  if menuKeyFor(view) ~= self._publishedMenuKey then
+  if self:_menuChanged(view) then
     self:_resolveSession(self:_measured(), view)
   end
 end

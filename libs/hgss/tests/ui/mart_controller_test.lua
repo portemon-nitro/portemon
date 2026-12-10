@@ -11,6 +11,8 @@ local HgssBagService = require("libs.hgss.src.items.HgssBagService")
 local MartService = require("libs.hgss.src.items.MartService")
 local MartSave = require("libs.hgss.src.save.MartSave")
 local MartController = require("libs.hgss.src.ui.MartController")
+local MartMenuSurface = require("libs.hgss.src.ui.MartMenuSurface")
+local MenuInteraction = require("libs.ui.src.MenuInteraction")
 local MenuSurface = require("libs.ui.src.MenuSurface")
 
 local T = {}
@@ -73,27 +75,19 @@ local function stock(_, entries)
   }
 end
 
-local function newController(session, martManifest, effect, publishedPlan)
+local controllerPublishers = setmetatable({}, { __mode = "k" })
+
+local function newController(session, martManifest, effect)
   local fontDef = FieldDialogueFixture.fontDef()
   for _, character in ipairs({ "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "/" }) do
     fontDef.charmap[character] = 1
   end
   local resolvedManifest = martManifest or manifest()
-  local controller
-  local function menuPlan()
-    if publishedPlan ~= nil then
-      return publishedPlan()
-    end
-    local ok, MartMenuSurface = pcall(require, "libs.hgss.src.ui.MartMenuSurface")
-    if not ok then
-      return nil
-    end
-    return MartMenuSurface.resolve(resolvedManifest, assert(controller):status())
-  end
-  controller = MartController.new({
+  local interaction = MenuInteraction.new()
+  local controller = MartController.new({
     session = session,
     manifest = resolvedManifest,
-    menuPlan = menuPlan,
+    menuInteraction = interaction,
     promptShape = {
       width = 48,
       height = 32,
@@ -105,7 +99,19 @@ local function newController(session, martManifest, effect, publishedPlan)
     textPolicy = { interGlyphDelay = 0, glyphBudget = 512, abAcceleration = true },
     effect = effect or function() end,
   })
+  -- The controller consumes the plan its owner publishes (in
+  -- production MartScreenState); tests that drive the controller
+  -- directly publish the same way through this registry.
+  controllerPublishers[controller] = {
+    interaction = interaction,
+    prepared = MartMenuSurface.prepare(resolvedManifest),
+  }
   return controller
+end
+
+local function publishMenu(controller)
+  local publisher = assert(controllerPublishers[controller], "mart test controller carries its publisher")
+  publisher.interaction:publish(MartMenuSurface.resolve(publisher.prepared, controller:status()))
 end
 
 local function tokenText(tokens)
@@ -119,7 +125,9 @@ local function clearEffects(effects)
 end
 
 local function tap(control, x, y)
+  publishMenu(control)
   control:step({ { type = "pointer_down", pointerId = "touch:0", x = x, y = y } })
+  publishMenu(control)
   control:step({ { type = "pointer_up", pointerId = "touch:0", x = x, y = y } })
 end
 
@@ -1142,35 +1150,36 @@ function T.single_quantity_athlete_purchase_confirms_on_its_backdrop_with_item_r
   session:close()
 end
 
-local function publishedBrowsePlan(hitRect, identity)
-  return MenuSurface.resolve({
-    order = "byPass",
-    passes = { "controls" },
-    controls = {
-      {
-        id = "slot:0",
-        hitRect = hitRect,
-        neighbors = { up = {}, down = {}, left = {}, right = {} },
-        parts = {},
-      },
-    },
-  }, {
-    controls = {
-      ["slot:0"] = { identity = identity, visible = true, touchable = true, focusable = false, parts = {} },
-    },
-  })
+local function targetForId(plan, id)
+  for _, target in ipairs(MenuSurface.targets(plan)) do
+    if target.id == id then
+      return target
+    end
+  end
+  return nil
+end
+
+local function hitId(plan, x, y)
+  local target = MenuSurface.hitTest(plan, x, y)
+  if target == nil then
+    return nil
+  end
+  return target.id
 end
 
 function T.published_plan_governs_browse_pointer_targets()
   local service = resources()
   local session = service:openBuy(stock(10, 7))
-  local controller = newController(session, nil, nil, function()
-    return publishedBrowsePlan({ x = 200, y = 0, width = 40, height = 20 }, "browse:page0:offer-1")
-  end)
-  tap(controller, 64, 53)
+  local controller = newController(session)
+  -- The published plan the screen owns governs taps; the controller
+  -- resolves no plan of its own.
+  tap(controller, 220, 10)
   Assert.equal(controller:status().state, "browse", "a press outside the published targets activates no slot")
   Assert.equal(controller:status().selection, 0)
-  tap(controller, 220, 10)
+  local plan = MartMenuSurface.resolve(MartMenuSurface.prepare(manifest()), controller:status())
+  local slot = assert(MenuSurface.targetById(plan, "slot:0"), "the published plan carries slot 0")
+  local hitRect = assert(slot.hitRect, "slot 0 is touch-admitted in browse")
+  tap(controller, hitRect.x + 4, hitRect.y + 4)
   Assert.equal(controller:status().state, "selection_feedback", "a press inside the published slot activates it")
   controller:dispose()
   session:close()
@@ -1179,23 +1188,36 @@ end
 function T.stale_published_identity_blocks_the_release()
   local service = resources()
   local session = service:openBuy(stock(10, 7))
-  local rect = { x = 0, y = 32, width = 128, height = 42 }
-  local current = publishedBrowsePlan(rect, "browse:page0:offer-1")
-  local controller = newController(session, nil, nil, function()
-    return current
-  end)
-  controller:step({ { type = "pointer_down", pointerId = "touch:0", x = 64, y = 53 } })
-  current = publishedBrowsePlan(rect, "browse:page1:offer-7")
-  controller:step({ { type = "pointer_up", pointerId = "touch:0", x = 64, y = 53 } })
-  Assert.equal(controller:status().state, "browse", "a release against a changed entry identity activates nothing")
-  Assert.equal(controller:status().selection, 0, "a stale release does not move the selection")
-  controller:step({ { type = "pointer_down", pointerId = "touch:0", x = 64, y = 53 } })
-  controller:step({ { type = "pointer_up", pointerId = "touch:0", x = 64, y = 53 } })
-  Assert.equal(
-    controller:status().state,
-    "selection_feedback",
-    "a press and release against one identity activates the slot"
-  )
+  local controller = newController(session)
+  controller:step({ { type = "confirm" } })
+  for _ = 1, 24 do
+    controller:step({})
+  end
+  for _ = 1, 20 do
+    if controller:status().state == "quantity" then
+      break
+    end
+    controller:step({ { type = "confirm" } })
+  end
+  Assert.equal(controller:status().state, "quantity")
+  Assert.equal(controller:status().quantity, 1)
+  -- Stepper identities are scoped to the quantity they were pressed at:
+  -- a keyboard change between down and up makes the held release stale.
+  local plan = MartMenuSurface.resolve(MartMenuSurface.prepare(manifest()), controller:status())
+  local stepper = assert(MenuSurface.targetById(plan, "increment1"), "the quantity plan carries its steppers")
+  local hitRect = assert(stepper.hitRect, "steppers are touch-admitted in quantity")
+  local cx, cy = hitRect.x + 4, hitRect.y + 4
+  publishMenu(controller)
+  controller:step({ { type = "pointer_down", pointerId = "touch:0", x = cx, y = cy } })
+  controller:step({ { type = "navigate", direction = "up" } })
+  Assert.equal(controller:status().quantity, 2, "the keyboard adjust lands")
+  publishMenu(controller)
+  controller:step({ { type = "pointer_up", pointerId = "touch:0", x = cx, y = cy } })
+  Assert.equal(controller:status().quantity, 2, "a release against a changed quantity identity activates nothing")
+  publishMenu(controller)
+  controller:step({ { type = "pointer_down", pointerId = "touch:0", x = cx, y = cy } })
+  controller:step({ { type = "pointer_up", pointerId = "touch:0", x = cx, y = cy } })
+  Assert.equal(controller:status().quantity, 3, "a press and release against one identity adjusts")
   controller:dispose()
   session:close()
 end
@@ -1203,7 +1225,7 @@ end
 local function resolvePublishedSurface(martManifest, status)
   local ok, mod = pcall(require, "libs.hgss.src.ui.MartMenuSurface")
   Assert.isTrue(ok, "the mart menu surface projection is missing: " .. tostring(mod))
-  return mod.resolve(martManifest, status)
+  return mod.resolve(mod.prepare(martManifest), status)
 end
 
 local function quantityControllerForMaximum(maximum, effects)
@@ -1235,17 +1257,15 @@ function T.quantity_surface_visibility_does_not_gate_keyboard_ten_steps()
     Assert.equal(controller:status().quantity, 1)
 
     local plan = resolvePublishedSurface(manifest(), controller:status())
-    Assert.equal(plan.controls.increment10.visible, maximum >= 10, "the ten-stepper paints only at its threshold")
-    Assert.equal(plan.controls.increment10.touchable, maximum >= 10)
-    Assert.equal(plan.controls.increment1.visible, maximum > 1, "the unit stepper paints only above one")
-    Assert.equal(plan.controls.increment1.touchable, maximum > 1)
+    Assert.equal(targetForId(plan, "increment10") ~= nil, maximum >= 10, "the ten-stepper is touchable only at its threshold")
+    Assert.equal(targetForId(plan, "increment1") ~= nil, maximum > 1, "the unit stepper is touchable only above one")
     Assert.equal(
-      MenuSurface.hitTest(plan, 136, 100),
+      hitId(plan, 136, 100),
       maximum >= 10 and "increment10" or nil,
       "the hidden ten-step region does not hit"
     )
     Assert.equal(
-      MenuSurface.hitTest(plan, 168, 100),
+      hitId(plan, 168, 100),
       maximum > 1 and "increment1" or nil,
       "the hidden unit-step region does not hit"
     )
@@ -1306,6 +1326,7 @@ function T.keyboard_feedback_retires_a_held_touch_capture()
   local session = service:openBuy(stock(10, 13))
   local martManifest = manifest()
   local controller = newController(session, martManifest)
+  publishMenu(controller)
   controller:step({ { type = "pointer_down", pointerId = "touch:a", x = 64, y = 53 } })
   controller:step({ { type = "navigate", direction = "right" } })
   controller:step({ { type = "navigate", direction = "right" } })
@@ -1316,6 +1337,7 @@ function T.keyboard_feedback_retires_a_held_touch_capture()
   end
   Assert.isNil(controller:status().controlFeedback, "setup feedback finishes")
   Assert.equal(controller:status().page, 1)
+  publishMenu(controller)
   controller:step({ { type = "pointer_down", pointerId = "touch:b", x = 64, y = 53 } })
   controller:step({ { type = "pointer_up", pointerId = "touch:b", x = 64, y = 53 } })
   Assert.equal(controller:status().state, "selection_feedback", "a fresh touch works after release during feedback")
@@ -1328,6 +1350,7 @@ function T.release_over_next_after_keyboard_page_change_activates_no_second_page
   local session = service:openBuy(stock(10, 13))
   local martManifest = manifest()
   local controller = newController(session, martManifest)
+  publishMenu(controller)
   controller:step({ { type = "pointer_down", pointerId = "touch:a", x = 52, y = 176 } })
   controller:step({ { type = "navigate", direction = "right" } })
   controller:step({ { type = "navigate", direction = "right" } })
@@ -1346,6 +1369,7 @@ end
 function T.quantity_cancel_retires_a_held_stepper_capture()
   local effects = {}
   local controller, session = quantityControllerForMaximum(10, effects)
+  publishMenu(controller)
   controller:step({ { type = "pointer_down", pointerId = "touch:a", x = 168, y = 100 } })
   controller:step({ { type = "cancel" } })
   Assert.notNil(controller:status().controlFeedback, "setup starts quantity cancel feedback")

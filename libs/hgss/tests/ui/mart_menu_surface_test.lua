@@ -140,18 +140,45 @@ end
 
 local function paint(plan)
   local calls = {}
-  MenuSurface.draw(plan, {
-    fill = function(rect, color)
-      calls[#calls + 1] = { kind = "fill", rect = rect, color = color }
-    end,
-    image = function(visual, anchor)
-      calls[#calls + 1] = { kind = "image", visual = visual, anchor = anchor }
-    end,
-    text = function(value, box, role)
-      calls[#calls + 1] = { kind = "text", value = value, box = box, role = role }
-    end,
-  })
+  local function record(op)
+    local call = {}
+    for key, value in pairs(op) do
+      call[key] = value
+    end
+    if op.kind == "text" then
+      if op.placement.mode == "point" then
+        call.box = { x = op.placement.at.x, y = op.placement.at.y }
+      else
+        call.box = op.placement.box
+      end
+    end
+    calls[#calls + 1] = call
+  end
+  MenuSurface.draw(plan, { fill = record, image = record, text = record })
   return calls
+end
+
+local function hitId(plan, x, y)
+  local target = MenuSurface.hitTest(plan, x, y)
+  if target == nil then
+    return nil
+  end
+  return target.id
+end
+
+local function targetFor(plan, id)
+  for _, target in ipairs(MenuSurface.targets(plan)) do
+    if target.id == id then
+      return target
+    end
+  end
+  return nil
+end
+
+local function identityOf(plan, id)
+  local target = targetFor(plan, id)
+  Assert.notNil(target, id .. " resolves a touchable target")
+  return target.identity
 end
 
 local SLOT_CENTERS = {
@@ -188,34 +215,27 @@ function T.browse_plan_paints_and_hits_from_one_snapshot()
   local MartMenuSurface = martMenuSurfaceModule()
   local manifested = manifest()
   local status = browseStatus({ selection = 2 })
-  local plan = MartMenuSurface.resolve(manifested, status)
+  local plan = MartMenuSurface.resolve(MartMenuSurface.prepare(manifested), status)
 
   for slot = 0, 5 do
     local id = "slot:" .. slot
-    Assert.notNil(plan.controls[id], id .. " is part of the browse surface")
-    Assert.isTrue(plan.controls[id].visible)
-    Assert.isTrue(plan.controls[id].touchable, id .. " stays touchable on the browse page")
+    Assert.notNil(targetFor(plan, id), id .. " is part of the browse surface")
     Assert.equal(
-      MenuSurface.hitTest(plan, SLOT_CENTERS[slot + 1][1], SLOT_CENTERS[slot + 1][2]),
+      hitId(plan, SLOT_CENTERS[slot + 1][1], SLOT_CENTERS[slot + 1][2]),
       id,
       id .. " hit region comes from the manifest slot geometry"
     )
   end
-  Assert.equal(MenuSurface.hitTest(plan, 60, 180), "pageNext")
-  Assert.equal(MenuSurface.hitTest(plan, 224, 180), "browseCancel")
+  Assert.equal(hitId(plan, 60, 180), "pageNext")
+  Assert.equal(hitId(plan, 224, 180), "browseCancel")
   Assert.isNil(MenuSurface.hitTest(plan, 20, 180), "the previous-page region is inert on the first page")
-  Assert.isFalse(plan.controls.pagePrevious.visible, "no previous-page affordance paints on the first page")
-  Assert.isFalse(plan.controls.pagePrevious.touchable)
+  Assert.isNil(targetFor(plan, "pagePrevious"), "no previous-page target exists on the first page")
 
-  for id, control in pairs(plan.controls) do
-    Assert.isFalse(control.focusable, id .. " is not a generic focus node; keyboard routing stays source-owned")
-  end
-  Assert.isNil(next(plan.graph), "the mart keyboard topology is not fabricated as a focus graph")
-  Assert.notNil(plan.controls.backdrop)
-  Assert.isFalse(plan.controls.backdrop.touchable, "the backdrop never hits")
+  Assert.isNil(next(MenuSurface.focusGraph(plan)), "the mart keyboard topology is not fabricated as a focus graph")
   Assert.isNil(MenuSurface.hitTest(plan, 8, 8), "decorative background art is not a hit target")
 
   local calls = paint(plan)
+  Assert.equal(findOp(calls, isImage(manifested.controls["previous.normal"].normal)), 0, "no previous-page affordance paints on the first page")
   local backgroundAt, background = findOp(calls, isImage(manifested.lower.backgrounds.browse[6]))
   Assert.equal(backgroundAt, 1, "the count-specific browse background paints first")
   Assert.deepEqual(background.anchor, { x = 0, y = 0 })
@@ -270,14 +290,14 @@ function T.browse_plan_paints_and_hits_from_one_snapshot()
   Assert.isTrue(balanceAt > balanceLabelAt, "the balance value paints last in the footer")
   Assert.equal(balance.role, "system")
 
-  local cancelFocusPlan = MartMenuSurface.resolve(manifested, browseStatus({ selection = 8 }))
+  local cancelFocusPlan = MartMenuSurface.resolve(MartMenuSurface.prepare(manifested), browseStatus({ selection = 8 }))
   local cancelFocusCalls = paint(cancelFocusPlan)
   local cancelFocusAt, cancelFocus = findOp(cancelFocusCalls, isImage(manifested.lower.focus.cancel))
   Assert.isTrue(cancelFocusAt > 0, "cancel selection shows the cancel focus art")
   Assert.deepEqual(cancelFocus.anchor, manifested.lower.cancel.anchor)
 
   local selectedPlan =
-    MartMenuSurface.resolve(manifested, browseStatus({ controlFeedback = { key = "pageNext", phase = "selected" } }))
+    MartMenuSurface.resolve(MartMenuSurface.prepare(manifested), browseStatus({ controlFeedback = { key = "pageNext", phase = "selected" } }))
   local selectedCalls = paint(selectedPlan)
   Assert.isTrue(
     findOp(selectedCalls, isImage(manifested.controls["next.selected"].selected)) > 0,
@@ -294,11 +314,11 @@ function T.browse_plan_hides_endpoint_pages_and_keeps_empty_cells_touchable()
   local MartMenuSurface = martMenuSurfaceModule()
   local manifested = manifest()
 
-  local lastPage = MartMenuSurface.resolve(manifested, browseStatus({ page = 1, selection = 0 }))
-  Assert.isTrue(lastPage.controls.pagePrevious.visible, "the previous page appears after the first page")
-  Assert.isFalse(lastPage.controls.pageNext.visible, "no next-page affordance paints on the last page")
+  local lastPage = MartMenuSurface.resolve(MartMenuSurface.prepare(manifested), browseStatus({ page = 1, selection = 0 }))
+  Assert.notNil(targetFor(lastPage, "pagePrevious"), "the previous page appears after the first page")
+  Assert.isNil(targetFor(lastPage, "pageNext"), "no next-page target exists on the last page")
   Assert.isNil(MenuSurface.hitTest(lastPage, 60, 180), "the hidden next-page region does not hit")
-  Assert.equal(MenuSurface.hitTest(lastPage, 20, 180), "pagePrevious")
+  Assert.equal(hitId(lastPage, 20, 180), "pagePrevious")
 
   local calls = paint(lastPage)
   Assert.equal(
@@ -306,9 +326,8 @@ function T.browse_plan_hides_endpoint_pages_and_keeps_empty_cells_touchable()
     1,
     "a partial page uses its own background"
   )
-  Assert.equal(MenuSurface.hitTest(lastPage, 192, 53), "slot:1", "an empty cell still receives touch")
-  Assert.isTrue(lastPage.controls["slot:1"].visible)
-  Assert.isTrue(lastPage.controls["slot:1"].touchable)
+  Assert.equal(hitId(lastPage, 192, 53), "slot:1", "an empty cell still receives touch")
+  Assert.notNil(targetFor(lastPage, "slot:1"))
   local iconCount = 0
   for _, call in ipairs(calls) do
     if call.kind == "image" and type(call.visual) == "table" and call.visual.kind == "item-icon" then
@@ -318,36 +337,36 @@ function T.browse_plan_hides_endpoint_pages_and_keeps_empty_cells_touchable()
   Assert.equal(iconCount, 2, "only the two occupied cells on the partial page paint item icons")
   Assert.equal(findOp(calls, isText("Name 9")), 0, "empty cells paint no item name")
   Assert.isFalse(
-    lastPage.controls["slot:0"].identity == lastPage.controls["slot:1"].identity,
+    identityOf(lastPage, "slot:0") == identityOf(lastPage, "slot:1"),
     "an occupied cell and an empty cell carry different identities"
   )
 
-  local firstPage = MartMenuSurface.resolve(manifested, browseStatus({ page = 0 }))
+  local firstPage = MartMenuSurface.resolve(MartMenuSurface.prepare(manifested), browseStatus({ page = 0 }))
   Assert.isFalse(
-    firstPage.controls["slot:0"].identity == lastPage.controls["slot:0"].identity,
+    identityOf(firstPage, "slot:0") == identityOf(lastPage, "slot:0"),
     "the same box on another page carries another identity"
   )
   Assert.equal(
-    MartMenuSurface.resolve(manifested, browseStatus({ page = 0 })).controls["slot:0"].identity,
-    firstPage.controls["slot:0"].identity,
+    identityOf(MartMenuSurface.resolve(MartMenuSurface.prepare(manifested), browseStatus({ page = 0 })), "slot:0"),
+    identityOf(firstPage, "slot:0"),
     "an unchanged semantic state resolves to the same identity"
   )
 
-  local middle = MartMenuSurface.resolve(manifested, browseStatus({ page = 1, pageCount = 3, entryCount = 13 }))
-  Assert.isTrue(middle.controls.pagePrevious.visible, "a middle page shows previous")
-  Assert.isTrue(middle.controls.pageNext.visible, "a middle page shows next")
+  local middle = MartMenuSurface.resolve(MartMenuSurface.prepare(manifested), browseStatus({ page = 1, pageCount = 3, entryCount = 13 }))
+  Assert.notNil(targetFor(middle, "pagePrevious"), "a middle page shows previous")
+  Assert.notNil(targetFor(middle, "pageNext"), "a middle page shows next")
 
-  local empty = MartMenuSurface.resolve(manifested, browseStatus({ entryCount = 0, pageCount = 0 }))
+  local empty = MartMenuSurface.resolve(MartMenuSurface.prepare(manifested), browseStatus({ entryCount = 0, pageCount = 0 }))
   local emptyCalls = paint(empty)
   Assert.equal(
     findOp(emptyCalls, isImage(manifested.lower.backgrounds.browse[0])),
     1,
     "empty stock uses the empty background"
   )
-  Assert.isFalse(empty.controls.pagePrevious.visible)
-  Assert.isFalse(empty.controls.pageNext.visible)
-  Assert.equal(MenuSurface.hitTest(empty, 224, 180), "browseCancel", "cancel stays available with no stock")
-  Assert.equal(MenuSurface.hitTest(empty, 64, 53), "slot:0", "empty cells stay touchable with no stock")
+  Assert.isNil(targetFor(empty, "pagePrevious"))
+  Assert.isNil(targetFor(empty, "pageNext"))
+  Assert.equal(hitId(empty, 224, 180), "browseCancel", "cancel stays available with no stock")
+  Assert.equal(hitId(empty, 64, 53), "slot:0", "empty cells stay touchable with no stock")
   for _, call in ipairs(emptyCalls) do
     Assert.isFalse(
       call.kind == "image" and type(call.visual) == "table" and call.visual.kind == "item-icon",
@@ -361,19 +380,19 @@ function T.browse_plan_selection_clip_and_busy_states_gate_touch_without_droppin
   local manifested = manifest()
 
   local clipping = MartMenuSurface.resolve(
-    manifested,
+    MartMenuSurface.prepare(manifested),
     browseStatus({ state = "selection_feedback", selection = 1, animationFrame = 1 })
   )
-  Assert.isFalse(clipping.controls["slot:1"].touchable, "slots do not accept touch during selection feedback")
+  Assert.isNil(targetFor(clipping, "slot:1"), "slots do not accept touch during selection feedback")
   Assert.isNil(MenuSurface.hitTest(clipping, 192, 53))
   local clipCalls = paint(clipping)
   local clipAt, clip = findOp(clipCalls, isImage(manifested.animations.selectionEntry.frames[1].visual))
   Assert.isTrue(clipAt > 0, "selection feedback paints the generated clip frame")
   Assert.deepEqual(clip.anchor, manifested.lower.slots[2].focusAnchor)
 
-  local busy = MartMenuSurface.resolve(manifested, browseStatus({ state = "success_ack" }))
-  Assert.isTrue(busy.controls["slot:0"].visible, "the browse backdrop survives busy states")
-  Assert.isFalse(busy.controls["slot:0"].touchable, "browse targets cannot act during a receipt state")
+  local busy = MartMenuSurface.resolve(MartMenuSurface.prepare(manifested), browseStatus({ state = "success_ack" }))
+  Assert.isTrue(findOp(paint(busy), isImage(manifested.lower.backgrounds.browse[6])) > 0, "the browse backdrop survives busy states")
+  Assert.isNil(targetFor(busy, "slot:0"), "browse targets cannot act during a receipt state")
   Assert.isNil(MenuSurface.hitTest(busy, 64, 53))
 end
 
@@ -395,44 +414,40 @@ function T.quantity_plan_gates_stepper_touch_and_paint_by_maximum()
   }
 
   for _, maximum in ipairs({ 1, 5, 9, 10, 99 }) do
-    local plan = MartMenuSurface.resolve(manifested, panelStatus({ maxQuantity = maximum }))
+    local plan = MartMenuSurface.resolve(MartMenuSurface.prepare(manifested), panelStatus({ maxQuantity = maximum }))
     local calls = paint(plan)
     local unitVisible = maximum > 1
     local tenVisible = maximum >= 10
     for _, id in ipairs({ "increment1", "decrement1" }) do
-      Assert.equal(plan.controls[id].visible, unitVisible, id .. " visibility at maximum " .. maximum)
-      Assert.equal(plan.controls[id].touchable, unitVisible, id .. " touchability at maximum " .. maximum)
+      Assert.equal(targetFor(plan, id) ~= nil, unitVisible, id .. " touchability at maximum " .. maximum)
       Assert.equal(
-        MenuSurface.hitTest(plan, centers[id][1], centers[id][2]),
+        hitId(plan, centers[id][1], centers[id][2]),
         unitVisible and id or nil,
         id .. " hit at maximum " .. maximum
       )
       Assert.equal(findOp(calls, isImage(idleVisuals[id])) > 0, unitVisible, id .. " paint at maximum " .. maximum)
     end
     for _, id in ipairs({ "increment10", "decrement10" }) do
-      Assert.equal(plan.controls[id].visible, tenVisible, id .. " visibility at maximum " .. maximum)
-      Assert.equal(plan.controls[id].touchable, tenVisible, id .. " touchability at maximum " .. maximum)
+      Assert.equal(targetFor(plan, id) ~= nil, tenVisible, id .. " touchability at maximum " .. maximum)
       Assert.equal(
-        MenuSurface.hitTest(plan, centers[id][1], centers[id][2]),
+        hitId(plan, centers[id][1], centers[id][2]),
         tenVisible and id or nil,
         id .. " hit at maximum " .. maximum
       )
       Assert.equal(findOp(calls, isImage(idleVisuals[id])) > 0, tenVisible, id .. " paint at maximum " .. maximum)
     end
-    Assert.isTrue(plan.controls.confirm.visible, "confirm paints at maximum " .. maximum)
-    Assert.isTrue(plan.controls.confirm.touchable)
-    Assert.isTrue(plan.controls.cancel.visible, "quantity cancel paints at maximum " .. maximum)
-    Assert.isTrue(plan.controls.cancel.touchable)
-    Assert.equal(MenuSurface.hitTest(plan, 135, 180), "confirm")
-    Assert.equal(MenuSurface.hitTest(plan, 217, 180), "cancel")
+    Assert.notNil(targetFor(plan, "confirm"), "confirm is touchable at maximum " .. maximum)
+    Assert.notNil(targetFor(plan, "cancel"), "quantity cancel is touchable at maximum " .. maximum)
+    Assert.equal(hitId(plan, 135, 180), "confirm")
+    Assert.equal(hitId(plan, 217, 180), "cancel")
     Assert.deepEqual(quantity.increment10.hitbox, { x = 120, y = 88, width = 32, height = 24 })
   end
 
-  local busy = MartMenuSurface.resolve(manifested, panelStatus({ state = "confirm_prompt", maxQuantity = 99 }))
-  Assert.isTrue(busy.controls.increment1.visible, "the quantity panel stays painted under the confirmation prompt")
-  Assert.isTrue(busy.controls.increment10.visible)
-  Assert.isFalse(busy.controls.increment1.touchable, "steppers cannot act while the prompt owns input")
-  Assert.isFalse(busy.controls.confirm.touchable)
+  local busy = MartMenuSurface.resolve(MartMenuSurface.prepare(manifested), panelStatus({ state = "confirm_prompt", maxQuantity = 99 }))
+  Assert.isTrue(findOp(paint(busy), isImage(manifested.controls["inc1.normal"].normal)) > 0, "the quantity panel stays painted under the confirmation prompt")
+  Assert.isTrue(findOp(paint(busy), isImage(manifested.controls["inc10.normal"].normal)) > 0)
+  Assert.isNil(targetFor(busy, "increment1"), "steppers cannot act while the prompt owns input")
+  Assert.isNil(targetFor(busy, "confirm"))
   Assert.isNil(MenuSurface.hitTest(busy, 168, 100), "a painted stepper is not a touch target while busy")
 end
 
@@ -448,7 +463,7 @@ function T.quantity_plan_paints_digits_owned_total_and_amount_clip_frames()
       decrement1 = { family = "decrement", frame = 1 },
     },
   })
-  local plan = MartMenuSurface.resolve(manifested, resolvedStatus)
+  local plan = MartMenuSurface.resolve(MartMenuSurface.prepare(manifested), resolvedStatus)
   local calls = paint(plan)
   Assert.equal(findOp(calls, isImage(manifested.lower.backgrounds.quantity)), 1, "the quantity background paints first")
 
@@ -505,7 +520,7 @@ function T.quantity_plan_paints_digits_owned_total_and_amount_clip_frames()
   local cancelLabelAt = findOp(calls, isText("Cancel"))
   Assert.isTrue(cancelLabelAt > buyLabelAt, "the cancel label closes the quantity footer")
 
-  local tenPlan = MartMenuSurface.resolve(manifested, panelStatus({ quantity = 10 }))
+  local tenPlan = MartMenuSurface.resolve(MartMenuSurface.prepare(manifested), panelStatus({ quantity = 10 }))
   local tenCalls = paint(tenPlan)
   Assert.isTrue(findOp(tenCalls, isText("1")) > 0, "quantity ten paints a one in the tens box")
   Assert.isTrue(findOp(tenCalls, function(call)
@@ -520,7 +535,7 @@ function T.confirm_plan_keeps_only_the_confirmation_backdrop_subset()
 
   for _, state in ipairs({ "confirm_prompt", "confirm", "success_ack" }) do
     local status = panelStatus({ lowerMode = "confirm", state = state, quantity = 1, maxQuantity = 1 })
-    local plan = MartMenuSurface.resolve(manifested, status)
+    local plan = MartMenuSurface.resolve(MartMenuSurface.prepare(manifested), status)
     local calls = paint(plan)
     Assert.equal(
       findOp(calls, isImage(manifested.lower.backgrounds.confirm)),
@@ -560,9 +575,9 @@ function T.overlapping_targets_keep_slots_before_pages_and_steppers_before_confi
   local overlapped = manifest()
   overlapped.lower.slots[2].hitbox = { x = 0, y = 32, width = 128, height = 42 }
   overlapped.lower.pageNext.hitbox = { x = 0, y = 32, width = 128, height = 42 }
-  local browsePlan = MartMenuSurface.resolve(overlapped, browseStatus({}))
+  local browsePlan = MartMenuSurface.resolve(MartMenuSurface.prepare(overlapped), browseStatus({}))
   Assert.equal(
-    MenuSurface.hitTest(browsePlan, 64, 53),
+    hitId(browsePlan, 64, 53),
     "slot:0",
     "slots resolve before later slots and page controls at the same point"
   )
@@ -570,9 +585,9 @@ function T.overlapping_targets_keep_slots_before_pages_and_steppers_before_confi
   local pageOverlap = manifest()
   pageOverlap.lower.slots[2].hitbox = { x = 200, y = 0, width = 56, height = 20 }
   pageOverlap.lower.pageNext.hitbox = { x = 200, y = 0, width = 56, height = 20 }
-  local pagePlan = MartMenuSurface.resolve(pageOverlap, browseStatus({ selection = 1 }))
+  local pagePlan = MartMenuSurface.resolve(MartMenuSurface.prepare(pageOverlap), browseStatus({ selection = 1 }))
   Assert.equal(
-    MenuSurface.hitTest(pagePlan, 210, 10),
+    hitId(pagePlan, 210, 10),
     "slot:1",
     "a slot resolves before a page control at the same point"
   )
@@ -580,14 +595,14 @@ function T.overlapping_targets_keep_slots_before_pages_and_steppers_before_confi
   local quantityOverlap = manifest()
   quantityOverlap.lower.quantity.confirm.hitbox = { x = 120, y = 88, width = 32, height = 24 }
   quantityOverlap.lower.quantity.cancel.hitbox = { x = 152, y = 88, width = 32, height = 24 }
-  local quantityPlan = MartMenuSurface.resolve(quantityOverlap, panelStatus({ maxQuantity = 99 }))
+  local quantityPlan = MartMenuSurface.resolve(MartMenuSurface.prepare(quantityOverlap), panelStatus({ maxQuantity = 99 }))
   Assert.equal(
-    MenuSurface.hitTest(quantityPlan, 136, 100),
+    hitId(quantityPlan, 136, 100),
     "increment10",
     "steppers resolve before confirmation at the same point"
   )
   Assert.equal(
-    MenuSurface.hitTest(quantityPlan, 168, 100),
+    hitId(quantityPlan, 168, 100),
     "increment1",
     "steppers resolve before cancel at the same point"
   )
@@ -597,12 +612,12 @@ function T.resolved_surface_detaches_from_later_status_and_manifest_edits()
   local MartMenuSurface = martMenuSurfaceModule()
   local manifested = manifest()
   local status = browseStatus({})
-  local plan = MartMenuSurface.resolve(manifested, status)
+  local plan = MartMenuSurface.resolve(MartMenuSurface.prepare(manifested), status)
 
   status.entries[1].displayItemKey = "ITEM-OTHER"
   manifested.lower.slots[1].hitbox = { x = 200, y = 0, width = 56, height = 20 }
 
-  Assert.equal(MenuSurface.hitTest(plan, 64, 53), "slot:0", "the snapshot keeps its resolved hit geometry")
+  Assert.equal(hitId(plan, 64, 53), "slot:0", "the snapshot keeps its resolved hit geometry")
   local calls = paint(plan)
   local _, icon = findOp(calls, function(call)
     return call.kind == "image" and type(call.visual) == "table" and call.visual.kind == "item-icon"

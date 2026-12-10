@@ -252,6 +252,23 @@ function T.fit_stack_shares_one_fractional_scale_and_keeps_the_fit_marker()
   Assert.equal(logicalY, 141, "the fit slot top maps to the first opaque row")
 end
 
+local function surfaceTargetId(surface, id)
+  for _, target in ipairs(MenuSurface.targets(surface)) do
+    if target.id == id then
+      return target
+    end
+  end
+  return nil
+end
+
+local function hitId(surface, x, y)
+  local target = MenuSurface.hitTest(surface, x, y)
+  if target == nil then
+    return nil
+  end
+  return target.id
+end
+
 function T.every_layout_publishes_the_same_lower_surface_in_lower_local_coordinates()
   local set = interfaces()
   local cases = {
@@ -265,19 +282,19 @@ function T.every_layout_publishes_the_same_lower_surface_in_lower_local_coordina
     local plan = resolve(set, case.key, case.measured)
     local surface = plan.content.menuSurface
     Assert.notNil(surface, case.key .. " publishes the lower menu surface")
-    Assert.notNil(surface.controls["slot:0"], case.key .. " carries the first browse slot")
+    Assert.notNil(surfaceTargetId(surface, "slot:0"), case.key .. " carries the first browse slot")
     Assert.equal(
-      MenuSurface.hitTest(surface, 64, 53),
+      hitId(surface, 64, 53),
       "slot:0",
       case.key .. " hits the first slot in lower-local coordinates"
     )
-    Assert.equal(MenuSurface.hitTest(surface, 224, 180), "browseCancel", case.key .. " hits browse cancel")
+    Assert.equal(hitId(surface, 224, 180), "browseCancel", case.key .. " hits browse cancel")
     Assert.isNil(MenuSurface.hitTest(surface, 20, 180), case.key .. " hides previous page on the first page")
     if slotIdentity == nil then
-      slotIdentity = surface.controls["slot:0"].identity
+      slotIdentity = surfaceTargetId(surface, "slot:0").identity
     else
       Assert.equal(
-        surface.controls["slot:0"].identity,
+        surfaceTargetId(surface, "slot:0").identity,
         slotIdentity,
         case.key .. " resolves the same slot identity for the same semantic state"
       )

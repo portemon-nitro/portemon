@@ -1,10 +1,12 @@
--- Declarative menu surface resolution: resolved paint/hit/focus snapshots
--- from ordinary data tables and live bindings, drawn through a borrowed
--- painter. Fixtures are hand-written tables with fake payloads; nothing here
--- reads assets, graphics, or feature state.
+-- Typed menu composition: component functions return nodes, `build`
+-- compiles the whole tree once into an opaque plan. Exercised here: local
+-- composition (nested groups, keyed repetition, interactive children),
+-- scoped input order (inputAbove), group offset/clip algebra,
+-- touch/drop admission, detachment, and admission failures -- including
+-- present-payload companion validation and gesture-parameter validation
+-- at construction, never at first touch. Fake payloads only; no assets.
 
 local Assert = require("tests.support.Assert")
-local FocusGraph = require("libs.ui.src.FocusGraph")
 
 local T = {}
 
@@ -18,699 +20,489 @@ local function rect(x, y, width, height)
   return { x = x, y = y, width = width, height = height }
 end
 
-local function neighbors(up, down, left, right)
-  return { up = up or {}, down = down or {}, left = left or {}, right = right or {} }
-end
-
 local function recordingPainter(calls)
   return {
-    fill = function(fillRect, color)
-      calls[#calls + 1] = { kind = "fill", rect = fillRect, color = color }
+    clip = function(_, draw)
+      draw()
     end,
-    image = function(visual, anchor)
-      calls[#calls + 1] = { kind = "image", visual = visual, anchor = anchor }
+    fill = function(op)
+      calls[#calls + 1] = op
     end,
-    text = function(value, box, role)
-      calls[#calls + 1] = { kind = "text", value = value, box = box, role = role }
+    image = function(op)
+      calls[#calls + 1] = op
     end,
-  }
-end
-
-function T.draws_a_hand_authored_surface_in_control_major_order()
-  local MenuSurface = menuSurfaceModule()
-  local backdropVisual = { image = "paper-panel" }
-  local frameVisual = { image = "cancel-frame" }
-  local labelToken = { glyphs = "cancel" }
-
-  local definition = {
-    order = "byControl",
-    passes = { "fill", "frame", "label" },
-    controls = {
-      {
-        id = "backdrop",
-        neighbors = neighbors(),
-        parts = {
-          { id = "wash", pass = "fill", kind = "fill", rect = rect(0, 0, 256, 192) },
-          { id = "panel", pass = "frame", kind = "image", anchor = { x = 8, y = 8 } },
-        },
-      },
-      {
-        id = "cancel",
-        hitRect = rect(176, 152, 80, 40),
-        neighbors = neighbors({ "choice" }, {}, {}, {}),
-        parts = {
-          { id = "ink", pass = "fill", kind = "fill", rect = rect(184, 160, 64, 16) },
-          { id = "frame", pass = "frame", kind = "image", anchor = { x = 176, y = 152 } },
-          {
-            id = "label",
-            pass = "label",
-            kind = "text",
-            box = { x = 184, y = 160, width = 64, height = 16, alignment = "center", textX = 0, textY = 4 },
-          },
-        },
-      },
-      {
-        id = "choice",
-        hitRect = rect(16, 32, 144, 32),
-        neighbors = neighbors({}, { "cancel" }, {}, {}),
-        parts = {},
-      },
-    },
-  }
-  local bindings = {
-    controls = {
-      backdrop = {
-        identity = "backdrop:static",
-        visible = true,
-        touchable = false,
-        focusable = false,
-        parts = {
-          wash = { color = { r = 0.25, g = 0.5, b = 0.75, a = 1 } },
-          panel = { visual = backdropVisual },
-        },
-      },
-      cancel = {
-        identity = "cancel:quit",
-        visible = true,
-        touchable = true,
-        focusable = true,
-        parts = {
-          ink = { color = { r = 0, g = 0, b = 0, a = 1 } },
-          frame = { visual = frameVisual },
-          label = { value = labelToken, role = "menu-ink" },
-        },
-      },
-      choice = {
-        identity = "choice:summary",
-        visible = true,
-        touchable = true,
-        focusable = true,
-        parts = {},
-      },
-    },
-  }
-
-  local plan = MenuSurface.resolve(definition, bindings)
-
-  Assert.equal(plan.controls.cancel.identity, "cancel:quit")
-  Assert.equal(plan.controls.choice.identity, "choice:summary")
-  Assert.equal(MenuSurface.hitTest(plan, 200, 170), "cancel")
-  Assert.isNil(MenuSurface.hitTest(plan, 4, 4), "a decorative backdrop is never a hit target")
-
-  local calls = {}
-  MenuSurface.draw(plan, recordingPainter(calls))
-  Assert.deepEqual(calls, {
-    { kind = "fill", rect = rect(0, 0, 256, 192), color = { r = 0.25, g = 0.5, b = 0.75, a = 1 } },
-    { kind = "image", visual = { image = "paper-panel" }, anchor = { x = 8, y = 8 } },
-    { kind = "fill", rect = rect(184, 160, 64, 16), color = { r = 0, g = 0, b = 0, a = 1 } },
-    { kind = "image", visual = { image = "cancel-frame" }, anchor = { x = 176, y = 152 } },
-    {
-      kind = "text",
-      value = labelToken,
-      box = { x = 184, y = 160, width = 64, height = 16, alignment = "center", textX = 0, textY = 4 },
-      role = "menu-ink",
-    },
-  }, "paint follows control declaration order with the exact bound rects and payloads")
-  Assert.equal(calls[2].visual, backdropVisual, "image payloads pass through by reference")
-  Assert.equal(calls[5].value, labelToken, "opaque text tokens pass through by reference")
-end
-
-function T.draws_a_hand_authored_surface_in_pass_major_order()
-  local MenuSurface = menuSurfaceModule()
-
-  local function parts()
-    return {
-      {
-        id = "label",
-        pass = "label",
-        kind = "text",
-        box = { x = 0, y = 0, width = 40, height = 12, alignment = "left", textX = 1, textY = 2 },
-      },
-      { id = "frame", pass = "frame", kind = "image", anchor = { x = 0, y = 0 } },
-      { id = "ink", pass = "fill", kind = "fill", rect = rect(0, 0, 40, 12) },
-    }
-  end
-
-  local definition = {
-    order = "byPass",
-    passes = { "fill", "frame", "label" },
-    controls = {
-      { id = "alpha", neighbors = neighbors(), parts = parts() },
-      { id = "beta", neighbors = neighbors(), parts = parts() },
-    },
-  }
-  local function boundParts(prefix)
-    return {
-      ink = { color = { r = 1, g = 1, b = 1, a = 1 } },
-      frame = { visual = { image = prefix .. "-frame" } },
-      label = { value = prefix .. "-label", role = "menu-ink" },
-    }
-  end
-  local bindings = {
-    controls = {
-      alpha = {
-        identity = "alpha:target",
-        visible = true,
-        touchable = false,
-        focusable = false,
-        parts = boundParts("alpha"),
-      },
-      beta = {
-        identity = "beta:target",
-        visible = true,
-        touchable = false,
-        focusable = false,
-        parts = boundParts("beta"),
-      },
-    },
-  }
-
-  local plan = MenuSurface.resolve(definition, bindings)
-  local calls = {}
-  MenuSurface.draw(plan, recordingPainter(calls))
-
-  local sequence = {}
-  for _, call in ipairs(calls) do
-    if call.kind == "fill" then
-      sequence[#sequence + 1] = "fill"
-    elseif call.kind == "image" then
-      sequence[#sequence + 1] = "image:" .. call.visual.image
-    else
-      sequence[#sequence + 1] = "text:" .. call.value
-    end
-  end
-  Assert.deepEqual(sequence, {
-    "fill",
-    "fill",
-    "image:alpha-frame",
-    "image:beta-frame",
-    "text:alpha-label",
-    "text:beta-label",
-  }, "pass-major order groups paint by pass, then control, then part")
-end
-
-function T.hit_areas_are_independent_of_paint_areas_and_first_declared_target_wins()
-  local MenuSurface = menuSurfaceModule()
-
-  local definition = {
-    order = "byControl",
-    passes = { "fill", "label" },
-    controls = {
-      {
-        id = "alpha",
-        hitRect = rect(0, 0, 100, 50),
-        neighbors = neighbors({}, { "beta", "gamma" }, {}, {}),
-        parts = {
-          { id = "ink", pass = "fill", kind = "fill", rect = rect(0, 60, 10, 10) },
-          {
-            id = "label",
-            pass = "label",
-            kind = "text",
-            box = { x = 20, y = 60, width = 30, height = 10, alignment = "left", textX = 0, textY = 0 },
-          },
-        },
-      },
-      {
-        id = "beta",
-        hitRect = rect(50, 0, 100, 50),
-        neighbors = neighbors({}, {}, {}, {}),
-        parts = {
-          { id = "ink", pass = "fill", kind = "fill", rect = rect(50, 60, 10, 10) },
-        },
-      },
-      {
-        id = "gamma",
-        hitRect = rect(75, 0, 100, 50),
-        neighbors = neighbors({ "beta", "alpha" }, {}, {}, {}),
-        parts = {
-          { id = "ink", pass = "fill", kind = "fill", rect = rect(75, 60, 10, 10) },
-        },
-      },
-    },
-  }
-  local function binding(id, visible)
-    return {
-      identity = id .. ":target",
-      visible = visible,
-      touchable = visible,
-      focusable = visible,
-      parts = visible and { ink = { color = { r = 1, g = 1, b = 1, a = 1 } } } or {},
-    }
-  end
-  local bindings = {
-    controls = {
-      alpha = {
-        identity = "alpha:target",
-        visible = true,
-        touchable = true,
-        focusable = true,
-        parts = {
-          ink = { color = { r = 1, g = 1, b = 1, a = 1 } },
-          label = { value = "ALPHA", role = "menu-ink" },
-        },
-      },
-      beta = binding("beta", false),
-      gamma = binding("gamma", true),
-    },
-  }
-
-  local plan = MenuSurface.resolve(definition, bindings)
-
-  Assert.equal(MenuSurface.hitTest(plan, 0, 0), "alpha", "the origin edge is inside a half-open hit rect")
-  Assert.equal(MenuSurface.hitTest(plan, 80, 10), "alpha", "the first declared overlapping target wins")
-  Assert.equal(
-    MenuSurface.hitTest(plan, 100, 10),
-    "gamma",
-    "the far edge is outside alpha and the hidden middle target never wins"
-  )
-  Assert.equal(MenuSurface.hitTest(plan, 120, 10), "gamma")
-  Assert.isNil(MenuSurface.hitTest(plan, 175, 10), "the far edge is outside every hit rect")
-  Assert.isNil(MenuSurface.hitTest(plan, 5, 65), "paint geometry alone is not a hit target")
-  Assert.equal(plan.controls.alpha.identity, "alpha:target")
-  Assert.equal(plan.controls.gamma.identity, "gamma:target")
-
-  Assert.isNil(plan.graph.beta, "a hidden control has no focus node")
-  Assert.equal(FocusGraph.move(plan.graph, "alpha", "down"), "gamma", "navigation skips the absent middle candidate")
-  Assert.equal(FocusGraph.move(plan.graph, "gamma", "up"), "alpha", "navigation skips back over the absent candidate")
-  Assert.equal(
-    FocusGraph.move(plan.graph, "gamma", "down"),
-    "gamma",
-    "navigation does not wrap or infer a nearest node"
-  )
-end
-
-function T.visibility_gates_paint_hit_and_focus_independently()
-  local MenuSurface = menuSurfaceModule()
-
-  local definition = {
-    order = "byControl",
-    passes = { "fill" },
-    controls = {
-      {
-        id = "decoration",
-        hitRect = rect(0, 0, 20, 20),
-        neighbors = neighbors(),
-        parts = {
-          { id = "ink", pass = "fill", kind = "fill", rect = rect(0, 0, 20, 20) },
-        },
-      },
-      {
-        id = "touchOnly",
-        hitRect = rect(30, 0, 20, 20),
-        neighbors = neighbors(),
-        parts = {},
-      },
-      {
-        id = "focusOnly",
-        hitRect = rect(60, 0, 20, 20),
-        neighbors = neighbors(),
-        parts = {
-          { id = "ink", pass = "fill", kind = "fill", rect = rect(60, 0, 20, 20) },
-          { id = "wash", pass = "fill", kind = "fill", rect = rect(60, 30, 20, 20) },
-        },
-      },
-      {
-        id = "hidden",
-        hitRect = rect(90, 0, 20, 20),
-        neighbors = neighbors(),
-        parts = {
-          { id = "ink", pass = "fill", kind = "fill", rect = rect(90, 0, 20, 20) },
-        },
-      },
-    },
-  }
-  local bindings = {
-    controls = {
-      decoration = {
-        identity = "decoration:static",
-        visible = true,
-        touchable = false,
-        focusable = false,
-        parts = { ink = { color = { r = 1, g = 0, b = 0, a = 1 } } },
-      },
-      touchOnly = {
-        identity = "touchOnly:target",
-        visible = true,
-        touchable = true,
-        focusable = false,
-        parts = {},
-      },
-      focusOnly = {
-        identity = "focusOnly:target",
-        visible = true,
-        touchable = false,
-        focusable = true,
-        parts = {
-          ink = { color = { r = 0, g = 1, b = 0, a = 1 } },
-          wash = { skip = true },
-        },
-      },
-      hidden = {
-        identity = "hidden:empty",
-        visible = false,
-        touchable = false,
-        focusable = false,
-        parts = {},
-      },
-    },
-  }
-
-  local plan = MenuSurface.resolve(definition, bindings)
-
-  Assert.isNil(MenuSurface.hitTest(plan, 10, 10), "a visible non-touchable decoration does not hit")
-  Assert.equal(MenuSurface.hitTest(plan, 40, 10), "touchOnly")
-  Assert.equal(plan.controls.touchOnly.identity, "touchOnly:target")
-  Assert.isNil(MenuSurface.hitTest(plan, 70, 10), "focusability alone does not make a hit target")
-  Assert.isNil(MenuSurface.hitTest(plan, 100, 10), "a hidden control does not hit")
-
-  Assert.isNil(plan.graph.decoration)
-  Assert.isNil(plan.graph.touchOnly)
-  Assert.notNil(plan.graph.focusOnly)
-  Assert.isNil(plan.graph.hidden)
-
-  local calls = {}
-  MenuSurface.draw(plan, recordingPainter(calls))
-  Assert.deepEqual(calls, {
-    { kind = "fill", rect = rect(0, 0, 20, 20), color = { r = 1, g = 0, b = 0, a = 1 } },
-    { kind = "fill", rect = rect(60, 0, 20, 20), color = { r = 0, g = 1, b = 0, a = 1 } },
-  }, "only visible non-skipped parts paint, in declaration order")
-end
-
-function T.resolved_plans_are_detached_snapshots_that_borrow_payloads()
-  local MenuSurface = menuSurfaceModule()
-  local released = 0
-  local resource = {
-    release = function()
-      released = released + 1
+    text = function(op)
+      calls[#calls + 1] = op
+    end,
+    custom = function(op)
+      calls[#calls + 1] = op
     end,
   }
-  local visual = { image = "choice-frame", resource = resource }
-  local firstColor = { r = 1, g = 0, b = 0, a = 1 }
-
-  local definition = {
-    order = "byControl",
-    passes = { "fill", "frame", "label" },
-    controls = {
-      {
-        id = "choice",
-        hitRect = rect(0, 0, 50, 20),
-        neighbors = neighbors(),
-        parts = {
-          { id = "ink", pass = "fill", kind = "fill", rect = rect(0, 0, 50, 20) },
-          { id = "frame", pass = "frame", kind = "image", anchor = { x = 0, y = 0 } },
-          {
-            id = "label",
-            pass = "label",
-            kind = "text",
-            box = { x = 0, y = 0, width = 50, height = 20, alignment = "left", textX = 0, textY = 0 },
-          },
-        },
-      },
-    },
-  }
-  local bindings = {
-    controls = {
-      choice = {
-        identity = "choice:first",
-        visible = true,
-        touchable = true,
-        focusable = true,
-        parts = {
-          ink = { color = firstColor },
-          frame = { visual = visual },
-          label = { value = "ONE", role = "menu-ink" },
-        },
-      },
-    },
-  }
-
-  local planA = MenuSurface.resolve(definition, bindings)
-  Assert.equal(firstColor.r, 1, "resolution does not mutate a borrowed color record")
-  Assert.equal(visual.image, "choice-frame", "resolution does not mutate a borrowed visual record")
-  Assert.equal(definition.controls[1].hitRect.x, 0, "resolution does not mutate the definition")
-
-  -- Rebind to a second snapshot: replace whole payload records and move the
-  -- source geometry, leaving the first plan's borrowed records untouched.
-  bindings.controls.choice.identity = "choice:second"
-  bindings.controls.choice.parts.ink = { color = { r = 0, g = 0, b = 1, a = 1 } }
-  bindings.controls.choice.parts.label = { value = "TWO", role = "menu-ink" }
-  definition.controls[1].hitRect = rect(100, 0, 50, 20)
-  definition.controls[1].parts[1].rect = rect(100, 0, 50, 20)
-
-  local planB = MenuSurface.resolve(definition, bindings)
-
-  Assert.equal(MenuSurface.hitTest(planA, 10, 10), "choice", "the earlier snapshot keeps its own hit geometry")
-  Assert.isNil(MenuSurface.hitTest(planB, 10, 10), "the later snapshot uses the rebound geometry")
-  Assert.equal(MenuSurface.hitTest(planB, 110, 10), "choice")
-  Assert.equal(planA.controls.choice.identity, "choice:first")
-  Assert.equal(planB.controls.choice.identity, "choice:second")
-
-  local callsA = {}
-  MenuSurface.draw(planA, recordingPainter(callsA))
-  Assert.deepEqual(callsA, {
-    { kind = "fill", rect = rect(0, 0, 50, 20), color = { r = 1, g = 0, b = 0, a = 1 } },
-    { kind = "image", visual = { image = "choice-frame", resource = resource }, anchor = { x = 0, y = 0 } },
-    {
-      kind = "text",
-      value = "ONE",
-      box = { x = 0, y = 0, width = 50, height = 20, alignment = "left", textX = 0, textY = 0 },
-      role = "menu-ink",
-    },
-  }, "the earlier snapshot still paints its original payloads and geometry")
-  Assert.equal(callsA[1].color, firstColor, "fill payloads are borrowed by reference, not cloned")
-  Assert.equal(callsA[2].visual, visual, "image payloads are borrowed by reference, not cloned")
-
-  local callsB = {}
-  MenuSurface.draw(planB, recordingPainter(callsB))
-  Assert.equal(callsB[1].rect.x, 100, "the later snapshot paints the rebound geometry")
-  Assert.equal(callsB[3].value, "TWO")
-
-  Assert.equal(released, 0, "resolution, hit-testing and drawing never release borrowed resources")
 end
 
-local function baseDefinition()
-  return {
-    order = "byControl",
-    passes = { "fill", "label" },
-    controls = {
-      {
-        id = "choice",
-        hitRect = rect(0, 0, 80, 32),
-        neighbors = neighbors(),
-        parts = {
-          { id = "ink", pass = "fill", kind = "fill", rect = rect(4, 4, 72, 24) },
-          {
-            id = "label",
-            pass = "label",
-            kind = "text",
-            box = { x = 4, y = 4, width = 72, height = 24, alignment = "center", textX = 0, textY = 2 },
-          },
-        },
-      },
-    },
-  }
-end
+local INK = { r = 0.1, g = 0.1, b = 0.1, a = 1 }
 
-local function baseBindings()
-  return {
-    controls = {
-      choice = {
-        identity = "choice:first",
-        visible = true,
-        touchable = true,
-        focusable = true,
-        parts = {
-          ink = { color = { r = 1, g = 0, b = 0, a = 1 } },
-          label = { value = "ONE", role = "menu-ink" },
-        },
-      },
-    },
-  }
-end
-
-function T.rejects_malformed_definitions_and_bindings_without_fallback()
-  local MenuSurface = menuSurfaceModule()
-  local function rejects(definition, bindings, message)
-    Assert.throws(function()
-      MenuSurface.resolve(definition, bindings)
-    end, message)
-  end
-
-  local extraBinding = baseBindings()
-  extraBinding.controls.ghost = {
-    identity = "ghost:target",
-    visible = true,
-    touchable = false,
-    focusable = false,
-    parts = {},
-  }
-  rejects(baseDefinition(), extraBinding, "an unknown binding id must fail loudly")
-
-  local missingBinding = baseBindings()
-  -- Deliberately omit a required binding through a loosely typed record.
-  local missingControls = missingBinding.controls --[[@as table<string, unknown>]]
-  missingControls["choice"] = nil
-  rejects(baseDefinition(), missingBinding, "a missing binding for a defined control must fail loudly")
-
-  local unknownBoundPart = baseBindings()
-  unknownBoundPart.controls.choice.parts.ghost = { color = { r = 0, g = 0, b = 0, a = 1 } }
-  rejects(baseDefinition(), unknownBoundPart, "an unknown bound part must fail loudly")
-
-  local definitionUnknownPass = baseDefinition()
-  definitionUnknownPass.controls[1].parts[1].pass = "bogus"
-  rejects(definitionUnknownPass, baseBindings(), "an unknown pass name must fail loudly")
-
-  local definitionBadKind = baseDefinition()
-  definitionBadKind.controls[1].parts[1].kind = "sprite"
-  rejects(definitionBadKind, baseBindings(), "an unsupported paint kind must fail loudly")
-
-  local definitionBadOrder = baseDefinition()
-  definitionBadOrder.order = "sideways"
-  rejects(definitionBadOrder, baseBindings(), "an unknown ordering mode must fail loudly")
-
-  local definitionBadDestination = baseDefinition()
-  definitionBadDestination.controls[1].neighbors.down = { "ghost" }
-  rejects(definitionBadDestination, baseBindings(), "an unknown graph destination must fail loudly")
-
-  local missingFlag = baseBindings()
-  -- Deliberately omit a required gating flag through a loosely typed record.
-  local missingFlagRecord = missingFlag.controls.choice --[[@as table<string, unknown>]]
-  missingFlagRecord["focusable"] = nil
-  rejects(baseDefinition(), missingFlag, "a missing gating flag must fail loudly")
-
-  local nonBooleanFlag = baseBindings()
-  -- Deliberately supply a nonboolean flag through a loosely typed record.
-  local nonBooleanRecord = nonBooleanFlag.controls.choice --[[@as table<string, unknown>]]
-  nonBooleanRecord["visible"] = "yes"
-  rejects(baseDefinition(), nonBooleanFlag, "a nonboolean gating flag must fail loudly")
-
-  local missingPayload = baseBindings()
-  missingPayload.controls.choice.parts.ink = {}
-  rejects(baseDefinition(), missingPayload, "a visible part without its payload must fail loudly")
-
-  local missingRole = baseBindings()
-  -- Deliberately omit the text role through a loosely typed record.
-  local missingRoleRecord = missingRole.controls.choice.parts.label --[[@as table<string, unknown>]]
-  missingRoleRecord["role"] = nil
-  rejects(baseDefinition(), missingRole, "a text payload without a role must fail loudly")
-
-  local definitionDuplicateControl = baseDefinition()
-  definitionDuplicateControl.controls[2] = definitionDuplicateControl.controls[1]
-  rejects(definitionDuplicateControl, baseBindings(), "duplicate control ids must fail loudly")
-
-  local definitionDuplicatePart = baseDefinition()
-  definitionDuplicatePart.controls[1].parts[2] = definitionDuplicatePart.controls[1].parts[1]
-  rejects(definitionDuplicatePart, baseBindings(), "duplicate part ids must fail loudly")
-
-  local definitionDuplicatePass = baseDefinition()
-  definitionDuplicatePass.passes = { "fill", "fill", "label" }
-  rejects(definitionDuplicatePass, baseBindings(), "duplicate pass names must fail loudly")
-
-  local definitionInfiniteRect = baseDefinition()
-  definitionInfiniteRect.controls[1].hitRect.x = math.huge
-  rejects(definitionInfiniteRect, baseBindings(), "a nonfinite rectangle must fail loudly")
-
-  local definitionZeroRect = baseDefinition()
-  definitionZeroRect.controls[1].hitRect.width = 0
-  rejects(definitionZeroRect, baseBindings(), "a zero-size rectangle must fail loudly")
-
-  local definitionSparsePasses = baseDefinition()
-  local sparsePasses = { "fill" }
-  sparsePasses[3] = "label"
-  definitionSparsePasses.passes = sparsePasses
-  rejects(definitionSparsePasses, baseBindings(), "a non-dense passes array must fail loudly")
-
-  local definitionSparseControls = baseDefinition()
-  definitionSparseControls.controls[3] = definitionSparseControls.controls[1]
-  rejects(definitionSparseControls, baseBindings(), "a non-dense controls array must fail loudly")
-
-  local definitionNoHitRect = baseDefinition()
-  -- Deliberately remove the hit rectangle of a touchable control through a loosely typed record.
-  local noHitRectRecord = definitionNoHitRect.controls[1] --[[@as table<string, unknown>]]
-  noHitRectRecord["hitRect"] = nil
-  rejects(definitionNoHitRect, baseBindings(), "a touchable control without a hit rect must fail loudly")
-
-  local visibleButTouchable = baseBindings()
-  visibleButTouchable.controls.choice.visible = false
-  rejects(baseDefinition(), visibleButTouchable, "an invisible control cannot stay touchable")
-
-  -- A missing painter operation fails loudly instead of painting a fallback.
-  local plan = MenuSurface.resolve(baseDefinition(), baseBindings())
-  Assert.throws(function()
-    MenuSurface.draw(plan, {})
-  end, "a painter missing a required operation must fail loudly")
-end
-
-function T.paint_only_controls_need_no_identity_navigation_or_binding()
-  local MenuSurface = menuSurfaceModule()
-  local prepared = MenuSurface.prepare({
-    order = "byPass",
-    passes = { "background", "label" },
-    controls = {
-      {
-        id = "backdrop",
-        parts = {
-          { id = "art", pass = "background", kind = "image", anchor = { x = 0, y = 0 }, visual = { image = "paper" } },
-          {
-            id = "caption",
-            pass = "label",
-            kind = "text",
-            box = { x = 8, y = 8, width = 80, height = 16, alignment = "left", textX = 2, textY = 1 },
-            value = "STATIC",
-            role = "menu-ink",
-          },
-        },
-      },
-      {
-        id = "choice",
-        hitRect = rect(0, 32, 80, 24),
-        parts = {},
-      },
+-- A reusable row component: lexical props in, one control node out.
+local function Row(MenuSurface, props)
+  return MenuSurface.control({
+    id = props.id,
+    identity = props.identity,
+    layer = "rows",
+    rect = props.rect,
+    action = { kind = "choose", index = props.index },
+    children = {
+      MenuSurface.fill({ layer = "rows", rect = props.rect, color = INK }),
+      MenuSurface.text({
+        layer = "rows",
+        placement = { mode = "box", box = props.rect, alignment = "center" },
+        value = props.label,
+        role = "ui",
+      }),
     },
   })
-  local function bindingsFor(identity)
-    return {
-      controls = {
-        choice = { identity = identity, visible = true, touchable = true, focusable = false, parts = {} },
-      },
-    }
-  end
-  local planA = MenuSurface.resolve(prepared, bindingsFor("choice:first"))
-  Assert.isNil(planA.controls.backdrop.identity, "paint-only controls carry no touch identity")
-  Assert.isFalse(planA.controls.backdrop.touchable)
-  Assert.isFalse(planA.controls.backdrop.focusable)
-  Assert.isNil(MenuSurface.hitTest(planA, 4, 4), "static decoration is never a hit target")
-  Assert.equal(MenuSurface.hitTest(planA, 4, 40), "choice")
-  local callsA = {}
-  MenuSurface.draw(planA, recordingPainter(callsA))
-  Assert.deepEqual(callsA, {
-    { kind = "image", visual = { image = "paper" }, anchor = { x = 0, y = 0 } },
-    {
-      kind = "text",
-      value = "STATIC",
-      box = { x = 8, y = 8, width = 80, height = 16, alignment = "left", textX = 2, textY = 1 },
-      role = "menu-ink",
-    },
-  }, "static paint resolves without bindings")
-
-  local planB = MenuSurface.resolve(prepared, bindingsFor("choice:second"))
-  Assert.equal(planA.controls.choice.identity, "choice:first", "the earlier plan is not mutated by a later resolve")
-  Assert.equal(planB.controls.choice.identity, "choice:second")
-  Assert.isTrue(planA ~= planB, "each resolve publishes a fresh plan")
 end
 
-function T.prepared_definitions_are_detached_from_later_definition_mutation()
+function T.component_menu_hits_paints_and_focuses()
   local MenuSurface = menuSurfaceModule()
-  local definition = baseDefinition()
-  local prepared = MenuSurface.prepare(definition)
-  definition.controls[1].hitRect = rect(100, 0, 80, 32)
-  definition.controls[1].parts[1].rect = rect(100, 0, 72, 24)
-  local plan = MenuSurface.resolve(prepared, baseBindings())
-  Assert.equal(MenuSurface.hitTest(plan, 10, 10), "choice", "the prepared hit geometry ignores later definition edits")
-  Assert.isNil(MenuSurface.hitTest(plan, 110, 10))
+  local plan = MenuSurface.build({ "background", "rows" }, MenuSurface.group({
+    children = {
+      MenuSurface.image({ layer = "background", at = { x = 0, y = 0 }, visual = "bg" }),
+      Row(MenuSurface, { id = "resume", index = 1, label = "Resume", rect = rect(40, 32, 176, 28) }),
+      Row(MenuSurface, { id = "close", index = 2, label = "Close", rect = rect(40, 68, 176, 28) }),
+    },
+  }), {
+    focus = {
+      resume = { down = { "close" } },
+      close = { up = { "resume" } },
+    },
+  })
+
+  local resume = MenuSurface.hitTest(plan, 100, 40)
+  Assert.notNil(resume)
+  Assert.equal(resume.action.kind, "choose")
+  Assert.equal(resume.identity, "resume", "identity defaults to the control id")
+  local close = MenuSurface.hitTest(plan, 100, 80)
+  Assert.notNil(close)
+  Assert.equal(close.action.index, 2)
+  Assert.isNil(MenuSurface.hitTest(plan, 100, 62), "the gap between rows hits nothing")
+
   local calls = {}
   MenuSurface.draw(plan, recordingPainter(calls))
-  Assert.equal(calls[1].rect.x, 4, "the prepared paint geometry ignores later definition edits")
+  Assert.equal(#calls, 5, "background image plus fill and label per row")
+  Assert.equal(calls[1].kind, "image")
+  Assert.equal(calls[2].kind, "fill")
+  Assert.equal(calls[3].value, "Resume")
+  Assert.equal(calls[5].value, "Close")
+
+  local graph = MenuSurface.focusGraph(plan)
+  Assert.equal(graph.resume.down[1], "close")
+  Assert.equal(graph.close.up[1], "resume")
+end
+
+function T.keyed_repetition_and_nested_interactive_children()
+  local MenuSurface = menuSurfaceModule()
+  local items = { { label = "a" }, { label = "b" }, { label = "c" } }
+  local function Slot(item, index)
+    return MenuSurface.control({
+      id = "slot:" .. index,
+      layer = "slots",
+      rect = rect(0, (index - 1) * 20, 40, 20),
+      action = { kind = "slot", index = index },
+      children = {
+        -- An interactive child inside a control: composed, not flattened.
+        MenuSurface.control({
+          id = "slot:" .. index .. ":mark",
+          layer = "slots",
+          rect = rect(30, (index - 1) * 20, 10, 20),
+          action = { kind = "mark", index = index },
+        }),
+      },
+    })
+  end
+  local plan = MenuSurface.build(
+    { "slots" },
+    MenuSurface.group({ children = MenuSurface.each(items, Slot) })
+  )
+  local targets = MenuSurface.targets(plan)
+  Assert.equal(#targets, 6, "three slots plus their nested mark controls")
+  local mark = MenuSurface.hitTest(plan, 35, 25)
+  Assert.notNil(mark)
+  Assert.equal(mark.action.kind, "mark", "the nested child wins its own region")
+  local slot = MenuSurface.hitTest(plan, 10, 25)
+  Assert.notNil(slot)
+  Assert.equal(slot.action.kind, "slot")
+  Assert.equal(slot.action.index, 2)
+end
+
+function T.list_and_when_omit_structurally()
+  local MenuSurface = menuSurfaceModule()
+  local plan = MenuSurface.build({ "rows" }, MenuSurface.group({
+    children = MenuSurface.list(
+      MenuSurface.when(false, MenuSurface.control({
+        id = "hidden",
+        layer = "rows",
+        rect = rect(0, 0, 10, 10),
+        action = { kind = "hidden" },
+      })),
+      MenuSurface.list({
+        MenuSurface.control({
+          id = "shown",
+          layer = "rows",
+          rect = rect(0, 0, 10, 10),
+          action = { kind = "shown" },
+        }),
+      })
+    ),
+  }))
+  local targets = MenuSurface.targets(plan)
+  Assert.equal(#targets, 1)
+  Assert.equal(targets[1].id, "shown")
+end
+
+function T.group_offset_and_clip_move_paint_and_hits_together()
+  local MenuSurface = menuSurfaceModule()
+  local plan = MenuSurface.build({ "rows" }, MenuSurface.group({
+    offset = { x = 100, y = 50 },
+    clip = { x = 100, y = 50, width = 60, height = 40 },
+    children = {
+      MenuSurface.control({
+        id = "cell",
+        layer = "rows",
+        rect = rect(0, 0, 80, 80),
+        action = { kind = "cell" },
+        children = {
+          MenuSurface.fill({ layer = "rows", rect = rect(0, 0, 80, 80), color = INK }),
+        },
+      }),
+    },
+  }))
+  local inside = MenuSurface.hitTest(plan, 120, 70)
+  Assert.notNil(inside, "offset descendants hit at their moved position")
+  Assert.isNil(MenuSurface.hitTest(plan, 170, 70), "the group clip cuts hits outside it")
+  Assert.isNil(MenuSurface.hitTest(plan, 20, 20), "unmoved positions no longer hit")
+
+  local calls = {}
+  MenuSurface.draw(plan, recordingPainter(calls))
+  Assert.equal(#calls, 1)
+  Assert.equal(calls[1].rect.x, 100, "paint rects move with the group offset")
+  Assert.equal(calls[1].clip.x, 100, "paint carries the composed group clip")
+end
+
+function T.paint_clip_never_cuts_hitbox_but_hitclip_does()
+  local MenuSurface = menuSurfaceModule()
+  local function planWith(control)
+    return MenuSurface.build({ "rows" }, MenuSurface.group({ children = { control } }))
+  end
+  local painted = planWith(MenuSurface.control({
+    id = "a",
+    layer = "rows",
+    rect = rect(0, 0, 40, 20),
+    clip = rect(0, 0, 10, 20),
+    action = { kind = "a" },
+  }))
+  Assert.notNil(MenuSurface.hitTest(painted, 30, 10), "own clip is paint-only")
+
+  local cut = planWith(MenuSurface.control({
+    id = "a",
+    layer = "rows",
+    rect = rect(0, 0, 40, 20),
+    hitClip = rect(0, 0, 10, 20),
+    action = { kind = "a" },
+  }))
+  Assert.notNil(MenuSurface.hitTest(cut, 5, 10))
+  Assert.isNil(MenuSurface.hitTest(cut, 30, 10), "hitClip cuts admission past it")
+  Assert.isTrue(MenuSurface.targetById(cut, "a").touchable, "a partially clipped row stays touchable")
+
+  local whollyCut = planWith(MenuSurface.control({
+    id = "a",
+    layer = "rows",
+    rect = rect(0, 0, 40, 20),
+    hitClip = rect(100, 0, 10, 20),
+    focusable = true,
+    action = { kind = "a" },
+  }))
+  Assert.isNil(MenuSurface.hitTest(whollyCut, 5, 10), "a wholly clipped row hits nowhere")
+  local target = MenuSurface.targetById(whollyCut, "a")
+  Assert.notNil(target, "a focusable wholly clipped row stays queryable as focus-only")
+  Assert.isFalse(target.touchable)
+  Assert.isNil(target.hitRect)
+end
+
+function T.input_above_scope_hit_admission()
+  local MenuSurface = menuSurfaceModule()
+  local function cell(id, x)
+    return MenuSurface.control({
+      id = id,
+      layer = "rows",
+      rect = rect(x, 0, 40, 20),
+      action = { kind = id },
+    })
+  end
+  local plain = MenuSurface.build({ "rows" }, MenuSurface.group({
+    children = { cell("under", 0), cell("over", 10) },
+  }))
+  Assert.equal(MenuSurface.hitTest(plain, 20, 10).id, "under", "declaration order is the default priority")
+
+  local above = MenuSurface.build({ "rows" }, MenuSurface.group({
+    children = {
+      cell("under", 0),
+      MenuSurface.group({ inputAbove = true, children = { cell("over", 10) } }),
+    },
+  }))
+  Assert.equal(MenuSurface.hitTest(above, 20, 10).id, "over", "inputAbove wins the overlap")
+  Assert.equal(MenuSurface.hitTest(above, 5, 10).id, "under", "non-overlapped regions still hit below")
+  -- Query paths agree with hit admission: both targets stay queryable,
+  -- and the overlapped target's touchable admission matches the hit
+  -- outcome at a point only it covers.
+  local under = assert(MenuSurface.targetById(above, "under"))
+  Assert.isTrue(under.touchable)
+  Assert.notNil(under.hitRect)
+  Assert.equal(MenuSurface.hitTest(above, 5, 10).id, "under")
+end
+
+function T.drop_rects_are_independent_of_press_rects()
+  local MenuSurface = menuSurfaceModule()
+  local plan = MenuSurface.build({ "rows" }, MenuSurface.group({
+    offset = { x = 10, y = 0 },
+    children = {
+      MenuSurface.control({
+        id = "slot",
+        layer = "rows",
+        rect = rect(0, 0, 24, 24),
+        hitRect = rect(2, 2, 20, 20),
+        dropRect = rect(0, 0, 32, 23),
+        action = { kind = "slot" },
+      }),
+    },
+  }))
+  Assert.isNil(MenuSurface.hitTest(plan, 43, 5), "outside the press rect (offset applied)")
+  local dropped = MenuSurface.dropTest(plan, 41, 5)
+  Assert.notNil(dropped, "inside the offset drop rect")
+  Assert.equal(dropped.id, "slot")
+  Assert.deepEqual(dropped.dropRect, rect(10, 0, 32, 23))
+end
+
+function T.admission_rejects_present_payloads_missing_companions()
+  local MenuSurface = menuSurfaceModule()
+  -- Text with a value but no role: fails at construction and at build.
+  Assert.isFalse(pcall(MenuSurface.text, {
+    value = "Move",
+    placement = { mode = "box", box = rect(0, 0, 40, 20) },
+  }), "text without a role fails construction")
+  Assert.isFalse(pcall(MenuSurface.text, {
+    value = "Move",
+    role = "ui",
+  }), "text without a placement fails construction")
+  Assert.isFalse(pcall(MenuSurface.image, { visual = "x" }), "image without an anchor fails")
+  Assert.isFalse(pcall(MenuSurface.fill, { rect = rect(0, 0, 4, 4) }), "fill without a color fails")
+  Assert.isFalse(pcall(MenuSurface.custom, { rect = rect(0, 0, 4, 4) }), "custom without a name fails")
+end
+
+function T.admission_rejects_invalid_gesture_params_before_publication()
+  local MenuSurface = menuSurfaceModule()
+  local function controlWith(gesture, params)
+    return MenuSurface.control({
+      id = "a",
+      layer = "rows",
+      rect = rect(0, 0, 40, 20),
+      action = { kind = "a" },
+      gesture = gesture,
+      gestureParams = params,
+    })
+  end
+  Assert.isFalse(
+    pcall(controlWith, "releaseWithinTolerance", nil),
+    "tolerance policy without params fails at declaration"
+  )
+  Assert.isFalse(
+    pcall(controlWith, "releaseWithinTolerance", { toleranceX = 4 }),
+    "partial tolerance params fail"
+  )
+  Assert.isFalse(pcall(controlWith, "drag", { toleranceX = 1, toleranceY = 1 }), "non-tolerance policies carry no params")
+  Assert.isFalse(pcall(controlWith, "hover", nil), "unknown policies fail")
+  -- Raw hand-assembled records never reach the shared validator: only
+  -- constructor-produced nodes compile.
+  Assert.isFalse(pcall(MenuSurface.build, { "rows" }, {
+    kind = "control",
+    id = "a",
+    layer = "rows",
+    rect = rect(0, 0, 40, 20),
+    action = { kind = "a" },
+    gesture = "releaseWithinTolerance",
+  }), "build rejects raw hand-assembled nodes")
+  local plan = MenuSurface.build({ "rows" }, MenuSurface.group({
+    children = { controlWith("releaseWithinTolerance", { toleranceX = 4, toleranceY = 6 }) },
+  }))
+  local target = MenuSurface.targetById(plan, "a")
+  Assert.deepEqual(target.gestureParams, { toleranceX = 4, toleranceY = 6 })
+end
+
+function T.admission_rejects_duplicates_unknown_layers_and_bad_focus()
+  local MenuSurface = menuSurfaceModule()
+  local function cell(id)
+    return MenuSurface.control({
+      id = id,
+      layer = "rows",
+      rect = rect(0, 0, 10, 10),
+      action = { kind = "x" },
+    })
+  end
+  Assert.isFalse(pcall(MenuSurface.build, { "rows" }, MenuSurface.group({
+    children = { cell("dup"), cell("dup") },
+  })), "duplicate ids fail")
+  Assert.isFalse(pcall(MenuSurface.build, { "rows" }, MenuSurface.group({
+    children = { MenuSurface.control({
+      id = "a",
+      layer = "nope",
+      rect = rect(0, 0, 10, 10),
+      action = { kind = "x" },
+    }) },
+  })), "unknown layers fail")
+  Assert.isFalse(
+    pcall(MenuSurface.build, { "rows" }, MenuSurface.group({ children = { cell("a") } }), {
+      focus = { a = { down = { "ghost" } } },
+    }),
+    "focus links to unknown elements fail"
+  )
+  Assert.isFalse(pcall(MenuSurface.control, {
+    id = "a",
+    layer = "rows",
+    rect = rect(0, 0, 10, 10),
+    action = { kind = "x" },
+    touchble = true,
+  }), "misspelled control fields fail instead of defaulting")
+  Assert.isFalse(pcall(MenuSurface.build, {}, MenuSurface.group({ children = {} })), "empty layer sets fail")
+end
+
+function T.author_tables_cannot_mutate_admitted_plans()
+  local MenuSurface = menuSurfaceModule()
+  local bounds = rect(0, 0, 40, 20)
+  local action = { kind = "choose", index = 1 }
+  local plan = MenuSurface.build({ "rows" }, MenuSurface.group({
+    children = {
+      MenuSurface.control({
+        id = "a",
+        layer = "rows",
+        rect = bounds,
+        action = action,
+        children = { MenuSurface.fill({ layer = "rows", rect = bounds, color = INK }) },
+      }),
+    },
+  }))
+  bounds.x = 500
+  action.index = 99
+  local target = MenuSurface.hitTest(plan, 10, 10)
+  Assert.notNil(target, "the admitted rect does not follow later mutation")
+  Assert.equal(target.action.index, 1)
+  target.action.index = 42
+  target.hitRect.x = 500
+  local again = MenuSurface.hitTest(plan, 10, 10)
+  Assert.notNil(again, "returned targets are detached copies")
+  Assert.equal(again.action.index, 1)
+  Assert.equal(again.hitRect.x, 0)
+end
+
+function T.invisible_and_untouchable_controls_separate_paint_from_input()
+  local MenuSurface = menuSurfaceModule()
+  local plan = MenuSurface.build({ "rows" }, MenuSurface.group({
+    children = {
+      MenuSurface.control({
+        id = "ghost",
+        layer = "rows",
+        rect = rect(0, 0, 40, 20),
+        visible = false,
+        action = { kind = "ghost" },
+        children = { MenuSurface.fill({ layer = "rows", rect = rect(0, 0, 40, 20), color = INK }) },
+      }),
+      MenuSurface.control({
+        id = "inert",
+        layer = "rows",
+        rect = rect(0, 30, 40, 20),
+        touchable = false,
+        focusable = true,
+        action = { kind = "inert" },
+        children = { MenuSurface.fill({ layer = "rows", rect = rect(0, 30, 40, 20), color = INK }) },
+      }),
+    },
+  }))
+  Assert.isNil(MenuSurface.hitTest(plan, 10, 10), "invisible controls do not hit")
+  Assert.isNil(MenuSurface.targetById(plan, "ghost"), "invisible controls admit no target")
+  Assert.isNil(MenuSurface.hitTest(plan, 10, 40), "untouchable controls do not hit")
+  local inert = MenuSurface.targetById(plan, "inert")
+  Assert.notNil(inert, "an untouchable focusable control stays queryable")
+  Assert.isNil(inert.hitRect)
+  local calls = {}
+  MenuSurface.draw(plan, recordingPainter(calls))
+  Assert.equal(#calls, 1, "only the mounted inert control paints")
+  Assert.notNil(MenuSurface.focusGraph(plan).inert)
+end
+
+function T.emit_and_draw_clip_contracts()
+  local MenuSurface = menuSurfaceModule()
+  local plan = MenuSurface.build({ "a", "b" }, MenuSurface.group({
+    children = {
+      MenuSurface.fill({ layer = "b", rect = rect(0, 0, 4, 4), color = INK }),
+      MenuSurface.fill({ layer = "a", rect = rect(0, 0, 4, 4), color = INK, clip = rect(0, 0, 2, 2) }),
+    },
+  }))
+  local aCalls = {}
+  MenuSurface.emit(plan, "a", recordingPainter(aCalls))
+  Assert.equal(#aCalls, 1)
+  Assert.deepEqual(aCalls[1].clip, rect(0, 0, 2, 2), "emit hands the exact effective clip")
+  Assert.isFalse(pcall(MenuSurface.draw, plan, { fill = function() end }), "draw without clip support fails loudly")
+  Assert.isFalse(pcall(MenuSurface.emit, plan, "missing", recordingPainter({})), "unknown emit layers fail")
+end
+
+function T.neighbors_make_controls_focusable_without_a_graph_option()
+  local MenuSurface = menuSurfaceModule()
+  local plan = MenuSurface.build({ "rows" }, MenuSurface.group({
+    children = {
+      MenuSurface.control({
+        id = "a",
+        layer = "rows",
+        rect = rect(0, 0, 10, 10),
+        neighbors = { down = { "b" } },
+        action = { kind = "a" },
+      }),
+      MenuSurface.control({
+        id = "b",
+        layer = "rows",
+        rect = rect(0, 20, 10, 10),
+        neighbors = { up = { "a" } },
+        action = { kind = "b" },
+      }),
+    },
+  }))
+  local graph = MenuSurface.focusGraph(plan)
+  Assert.equal(graph.a.down[1], "b")
+  Assert.equal(graph.b.up[1], "a")
+  Assert.deepEqual(graph.a.left, {})
+end
+
+function T.aligned_text_origin_is_exact_and_snappable()
+  local MenuSurface = menuSurfaceModule()
+  local point = { mode = "point", at = { x = 100, y = 0 }, alignment = "center" }
+  Assert.near(MenuSurface.alignedTextX(point, 30), 85, 0)
+  Assert.near(MenuSurface.alignedTextX(point, 30, math.floor), 85, 0)
+  local box = {
+    mode = "box",
+    alignment = "right",
+    box = { x = 10, y = 0, width = 100, height = 10, alignment = "right", textX = 5, textY = 0 },
+  }
+  Assert.near(MenuSurface.alignedTextX(box, 40), 75, 0)
+  Assert.isFalse(pcall(MenuSurface.alignedTextX, point, -1))
+end
+
+function T.build_requires_admitted_layers_and_nodes()
+  local MenuSurface = menuSurfaceModule()
+  Assert.isFalse(pcall(MenuSurface.build, { "rows" }, nil))
+  Assert.isFalse(pcall(MenuSurface.build, { "rows" }, { kind = "mystery" }))
+  Assert.isFalse(pcall(MenuSurface.build, { "rows", "rows" }, MenuSurface.group({ children = {} })))
+  local plan = MenuSurface.build({ "rows" }, MenuSurface.custom({ layer = "rows", name = "only" }))
+  local calls = {}
+  MenuSurface.draw(plan, recordingPainter(calls))
+  Assert.equal(#calls, 1)
+  Assert.equal(calls[1].name, "only")
 end
 
 return { tests = T }

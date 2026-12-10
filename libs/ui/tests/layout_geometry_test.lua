@@ -403,4 +403,13 @@ function T.placement_validation_rejects_malformed_origin_and_clip()
   end, "a missing placement is a programming error")
 end
 
+function T.intersect_clips_rectangles_to_their_overlap()
+  local a = rect(0, 0, 100, 100)
+  Assert.deepEqual(LayoutGeometry.intersect(a, rect(50, 60, 100, 100)), rect(50, 60, 50, 40))
+  Assert.deepEqual(LayoutGeometry.intersect(a, rect(10, 10, 10, 10)), rect(10, 10, 10, 10))
+  Assert.isNil(LayoutGeometry.intersect(a, rect(100, 0, 10, 10)), "touching edges do not overlap")
+  Assert.isNil(LayoutGeometry.intersect(a, rect(200, 200, 10, 10)), "disjoint rectangles have no intersection")
+end
+
+
 return { tests = T }

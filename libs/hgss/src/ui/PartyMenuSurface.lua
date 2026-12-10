@@ -1,14 +1,17 @@
--- Party context-menu surface projection: static per-kind/count geometry
--- is admitted once with `prepare` (touch rects, directional links, frame
--- anchors, text boxes, frame visuals, and per-treatment ink colors),
--- then each live menu state resolves only focus/press appearance,
--- labels, and row identities against it. Text boxes use the shared
--- box-relative convention: textX is 0 and textY carries the source
--- four-pixel cancel-label adjustment. Pure module: no love, no asset
--- loads, no action policy; the plan borrows generated frame records by
--- reference and copies geometry.
+-- Party context-menu composition over the shared typed menu surface: one
+-- reusable row component over the generated per-kind/count geometry,
+-- built per spec into an admitted plan. Static generated records are
+-- normalized once per kind/count; dynamic facts (frame state, ink
+-- treatment, label, identity) are ordinary Lua values captured by the
+-- component. A Publisher owns the publication lifecycle shared by the
+-- field and battle compositions: it memoizes on the spec's facts (the
+-- previous review's per-screen key derivation now lives in exactly one
+-- owner) and hands callers the per-open MenuInteraction the controller
+-- consumes input through. Pure module: no love, no asset loads, no action
+-- policy; the plan borrows generated frame records by reference.
 
 local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
+local MenuInteraction = require("libs.ui.src.MenuInteraction")
 local MenuSurface = require("libs.ui.src.MenuSurface")
 
 ---@class PartyMenuSurface.Entry
@@ -33,17 +36,10 @@ local MenuSurface = require("libs.ui.src.MenuSurface")
 ---@field left number
 ---@field right number
 
----@class PartyMenuSurface.PreparedEntry
----@field style string
----@field visuals table<string, table<string, unknown>>
----@field colors table<string, MenuSurface.Color>
-
 ---@class PartyMenuSurface.Prepared
 ---@field preparedPartyMenuSurface true
----@field kind string
----@field count integer
----@field surface MenuSurface.Prepared
----@field entries PartyMenuSurface.PreparedEntry[]
+---@field manifest table<string, unknown>
+---@field cache table<string, table<integer, table<string, unknown>>> per-kind/count normalized static records
 
 local PartyMenuSurface = {}
 
@@ -55,8 +51,7 @@ local function isInteger(value)
   if type(value) ~= "number" then
     return false
   end
-  local number = value --[[@as number]]
-  return number == number and number > -math.huge and number < math.huge and number % 1 == 0
+  return value == value and value > -math.huge and value < math.huge and value % 1 == 0
 end
 
 ---@param record table<string, unknown>
@@ -141,31 +136,76 @@ local function rowIdentity(kind, slot, revision, index, entryKind)
   return table.concat({ kind, tostring(slot), tostring(revision), tostring(index), entryKind }, ":")
 end
 
+-- One context-menu row: the control owns hit/focus/action; its children
+-- paint the ink fill, frame image, and label in the row layer. Components
+-- are plain functions of typed props, reusable wherever rows appear.
+---@class PartyMenuSurface.RowProps
+---@field id string
+---@field identity string
+---@field index integer
+---@field entryKind string
+---@field label string
+---@field hitRect MenuSurface.Rect
+---@field textRect MenuSurface.Rect
+---@field frameAnchor MenuSurface.Anchor
+---@field textBox MenuSurface.TextBox
+---@field frameVisual unknown
+---@field inkColor MenuSurface.Color
+---@field textRole string
+
+---@param props PartyMenuSurface.RowProps
+---@return MenuSurface.Node
+local function MenuRow(props)
+  return MenuSurface.control({
+    id = props.id,
+    identity = props.identity,
+    layer = "rows",
+    hitRect = props.hitRect,
+    focusable = true,
+    action = { kind = "chooseEntry", index = props.index, entryKind = props.entryKind },
+    children = {
+      MenuSurface.fill({ layer = "rows", rect = props.textRect, color = props.inkColor }),
+      MenuSurface.image({ layer = "rows", at = props.frameAnchor, visual = props.frameVisual }),
+      MenuSurface.text({
+        layer = "rows",
+        placement = { mode = "box", box = props.textBox },
+        value = props.label,
+        role = props.textRole,
+      }),
+    },
+  })
+end
+
 ---@param manifest table<string, unknown> the validated party presentation manifest
----@param kind string "topLevel" or "subcontext"
----@param count integer the entry count this variant serves
 ---@return PartyMenuSurface.Prepared
-function PartyMenuSurface.prepare(manifest, kind, count)
+function PartyMenuSurface.prepare(manifest)
   assert(type(manifest) == "table", "the party menu surface requires its manifest")
-  assert(kind == "topLevel" or kind == "subcontext", "party menus stay in the top-level/subcontext set")
-  assert(isInteger(count) and count >= 1, "party menu surfaces carry at least one entry")
-  local entryCount = count --[[@as integer]]
+  return {
+    preparedPartyMenuSurface = true,
+    manifest = manifest,
+    cache = {},
+  }
+end
+
+-- Static generated records for one kind/count, normalized once and
+-- reused by every later resolve.
+---@param manifest table<string, unknown>
+---@param kind string
+---@param count integer
+---@return table<integer, table<string, unknown>>
+local function normalizedRecords(manifest, kind, count)
   local contextMenu = assert(manifest.contextMenu, "the party manifest carries context menus")
-  assert(type(contextMenu) == "table", "the party manifest carries context menus")
   local section = assert(contextMenu[kind], "the party manifest carries the " .. kind .. " menu section")
   assert(type(section) == "table", "the party manifest carries the " .. kind .. " menu section")
-  local records = assert(section[entryCount], "unsupported " .. kind .. " menu count " .. tostring(entryCount))
-  assert(type(records) == "table", "unsupported " .. kind .. " menu count " .. tostring(entryCount))
+  local records = assert(section[count], "unsupported " .. kind .. " menu count " .. tostring(count))
+  assert(type(records) == "table", "unsupported " .. kind .. " menu count " .. tostring(count))
   local frames = assert(contextMenu.frames, "context menus carry button frames")
-  assert(type(frames) == "table", "context menus carry button frames")
   local textRoles = assert(contextMenu.textRoles, "context menus carry semantic text roles")
+  assert(type(frames) == "table", "context menus carry button frames")
   assert(type(textRoles) == "table", "context menus carry semantic text roles")
 
-  ---@type MenuSurface.ControlDefinition[]
-  local controls = {}
-  ---@type PartyMenuSurface.PreparedEntry[]
-  local entries = {}
-  for index = 1, entryCount do
+  local normalized = {}
+  for index = 1, count do
     local context = "party menu entry " .. index
     local record = records[index]
     assert(type(record) == "table", context .. " carries its generated record")
@@ -186,96 +226,52 @@ function PartyMenuSurface.prepare(manifest, kind, count)
       left = numberField(touchRecord, "left", context .. " touch target"),
       right = numberField(touchRecord, "right", context .. " touch target"),
     }
-
-    local frameGroup = frames[frameShape]
+    local frameGroup = assert(frames[frameShape], "context menus carry the " .. frameShape .. " frame")
     assert(type(frameGroup) == "table", "context menus carry the " .. frameShape .. " frame")
-    ---@type table<string, table<string, unknown>>
-    local visuals = {}
-    for _, frameState in ipairs({ "pressed", "selected", "raised" }) do
-      local visual = frameGroup[frameState]
-      assert(type(visual) == "table", "context menus carry the " .. frameState .. " frame")
-      visuals[frameState] = visual --[[@as table<string, unknown>]]
-    end
-    local styleRoles = textRoles[style]
+    local styleRoles = assert(textRoles[style], "context menus carry the " .. tostring(style) .. " role")
     assert(type(styleRoles) == "table", "context menus carry the " .. tostring(style) .. " role")
-    ---@type table<string, MenuSurface.Color>
-    local colors = {}
-    for _, treatment in ipairs({ "raised", "depressed" }) do
-      local roleRecord = styleRoles[treatment]
-      assert(type(roleRecord) == "table", "context " .. tostring(style) .. " carries the " .. treatment .. " role")
-      local roleTable = roleRecord --[[@as table<string, unknown>]]
-      local backgroundValue = assert(roleTable.background, "context roles carry their background")
-      assert(type(backgroundValue) == "table", "context roles carry their background")
-      local background = backgroundValue --[[@as table<string, unknown>]]
-      colors[treatment] = {
-        r = numberField(background, "r", "context role background") / 255,
-        g = numberField(background, "g", "context role background") / 255,
-        b = numberField(background, "b", "context role background") / 255,
-        a = 1,
-      }
-    end
-
     local isCancel = style == "cancel"
-    controls[index] = {
-      id = "entry:" .. index,
-      hitRect = touchToRect(touch),
-      neighbors = {
-        up = directionIds(generated, "up", entryCount, context),
-        down = directionIds(generated, "down", entryCount, context),
-        left = directionIds(generated, "left", entryCount, context),
-        right = directionIds(generated, "right", entryCount, context),
+    normalized[index] = {
+      textRect = textRect,
+      frameAnchor = { x = frameRect.x, y = frameRect.y },
+      textBox = {
+        x = textRect.x,
+        y = textRect.y,
+        width = textRect.width,
+        height = textRect.height,
+        alignment = isCancel and "center" or "left",
+        textX = 0,
+        textY = isCancel and 4 or 0,
       },
-      parts = {
-        { id = "ink", pass = "fill", kind = "fill", rect = textRect },
-        { id = "button", pass = "frame", kind = "image", anchor = { x = frameRect.x, y = frameRect.y } },
-        {
-          id = "caption",
-          pass = "label",
-          kind = "text",
-          box = {
-            x = textRect.x,
-            y = textRect.y,
-            width = textRect.width,
-            height = textRect.height,
-            alignment = isCancel and "center" or "left",
-            textX = 0,
-            textY = isCancel and 4 or 0,
-          },
-        },
+      hitRect = touchToRect(touch),
+      frameGroup = frameGroup,
+      styleRoles = styleRoles,
+      style = style,
+      links = {
+        up = directionIds(generated, "up", count, context),
+        down = directionIds(generated, "down", count, context),
+        left = directionIds(generated, "left", count, context),
+        right = directionIds(generated, "right", count, context),
       },
     }
-    entries[index] = { style = style, visuals = visuals, colors = colors }
   end
-
-  return {
-    preparedPartyMenuSurface = true,
-    kind = kind,
-    count = entryCount,
-    surface = MenuSurface.prepare({
-      order = "byControl",
-      passes = { "fill", "frame", "label" },
-      controls = controls,
-    }),
-    entries = entries,
-  }
+  return normalized
 end
 
 ---@param prepared PartyMenuSurface.Prepared
 ---@param spec PartyMenuSurface.Spec the live open-menu facts
 ---@return MenuSurface.Plan
-function PartyMenuSurface.resolvePrepared(prepared, spec)
+function PartyMenuSurface.resolve(prepared, spec)
   assert(
     type(prepared) == "table" and prepared.preparedPartyMenuSurface == true,
-    "the party menu surface requires a prepared variant"
+    "the party menu surface requires a prepared recipe"
   )
   assert(type(spec) == "table", "the party menu surface requires its specification")
   local kind = spec.kind
-  assert(kind == "topLevel" or kind == "subcontext", "party menus stay in the top-level/subcontext set")
-  assert(kind == prepared.kind, "party menu spec kind matches the prepared variant")
+  assert(kind == "topLevel" or kind == "subcontext", "party menus stay in the topLevel/subcontext set")
   local entries = spec.entries
-  assert(type(entries) == "table" and #entries > 0, "party menu surfaces carry at least one entry")
+  assert(type(entries) == "table" and #entries > 0, "party menus carry at least one entry")
   local count = #entries
-  assert(count == prepared.count, "party menu spec count matches the prepared variant")
   assert(isInteger(spec.focused) and spec.focused >= 1 and spec.focused <= count, "party menus focus a real entry")
   assert(isInteger(spec.slot) and spec.slot >= 0, "party menu surfaces address a real slot")
   assert(isInteger(spec.revision), "party menu surfaces carry their revision")
@@ -292,50 +288,65 @@ function PartyMenuSurface.resolvePrepared(prepared, spec)
     )
   end
 
-  ---@type MenuSurface.Bindings
-  local bindings = { controls = {} }
+  local cacheKey = kind .. ":" .. count
+  local normalized = prepared.cache[cacheKey]
+  if normalized == nil then
+    normalized = normalizedRecords(prepared.manifest, kind, count)
+    prepared.cache[cacheKey] = normalized
+  end
+
+  local rows = {}
+  local graph = {}
   for index = 1, count do
     local entry = entries[index]
     assert(type(entry) == "table", "party menu entry " .. index .. " is a record")
     assert(type(entry.kind) == "string" and entry.kind ~= "", "party menu entry " .. index .. " carries its kind")
     assert(type(entry.label) == "string", "party menu entry " .. index .. " carries its label")
+    local record = normalized[index]
+
     local phase = nil
     if pressed ~= nil and pressed.index == index then
       phase = pressed.phase
     end
     local frameState, treatment = artFor(index == spec.focused, phase)
-    local metadata = prepared.entries[index]
-    local style = metadata.style
-    bindings.controls["entry:" .. index] = {
+    local frameVisual = record.frameGroup[frameState]
+    assert(type(frameVisual) == "table", "context menus carry the " .. frameState .. " frame")
+    local styleRoles = record.styleRoles --[[@as table<string, unknown>]]
+    local roleRecord = styleRoles[treatment]
+    assert(type(roleRecord) == "table", "context " .. tostring(record.style) .. " carries the " .. treatment .. " role")
+    local backgroundValue = assert(roleRecord.background, "context roles carry their background")
+    assert(type(backgroundValue) == "table", "context roles carry their background")
+    local background = backgroundValue --[[@as table<string, unknown>]]
+
+    local id = "entry:" .. index
+    rows[index] = MenuRow({
+      id = id,
       identity = rowIdentity(kind, spec.slot, spec.revision, index, entry.kind),
-      visible = true,
-      touchable = true,
-      focusable = true,
-      parts = {
-        ink = { color = metadata.colors[treatment] },
-        button = { visual = metadata.visuals[frameState] },
-        caption = { value = entry.label, role = style .. ":" .. treatment },
+      index = index,
+      entryKind = entry.kind,
+      label = entry.label,
+      hitRect = record.hitRect --[[@as MenuSurface.Rect]],
+      textRect = record.textRect --[[@as MenuSurface.Rect]],
+      frameAnchor = record.frameAnchor --[[@as MenuSurface.Anchor]],
+      textBox = record.textBox --[[@as MenuSurface.TextBox]],
+      frameVisual = frameVisual,
+      inkColor = {
+        r = numberField(background, "r", "context role background") / 255,
+        g = numberField(background, "g", "context role background") / 255,
+        b = numberField(background, "b", "context role background") / 255,
+        a = 1,
       },
-    }
+      textRole = record.style --[[@as string]] .. ":" .. treatment,
+    })
+    graph[id] = record.links
   end
 
-  return MenuSurface.resolve(prepared.surface, bindings)
-end
-
----@param manifest table<string, unknown> the validated party presentation manifest
----@param spec PartyMenuSurface.Spec the live open-menu facts
----@return MenuSurface.Plan
-function PartyMenuSurface.resolve(manifest, spec)
-  assert(type(spec) == "table", "the party menu surface requires its specification")
-  local entries = spec.entries
-  assert(type(entries) == "table" and #entries > 0, "party menu surfaces carry at least one entry")
-  local prepared = PartyMenuSurface.prepare(manifest, spec.kind, #entries)
-  return PartyMenuSurface.resolvePrepared(prepared, spec)
+  return MenuSurface.build({ "rows" }, MenuSurface.group({ children = rows }), { focus = graph })
 end
 
 -- The one status-to-spec extraction shared by the field and battle
 -- owners: nil outside the menu states, otherwise the live facts the
--- prepared variant resolves from.
+-- composition resolves from.
 ---@param view table<string, unknown> a party controller snapshot
 ---@return PartyMenuSurface.Spec?
 function PartyMenuSurface.specFromStatus(view)
@@ -356,6 +367,86 @@ function PartyMenuSurface.specFromStatus(view)
     slot = assert(view.menuSlot, "open menu views carry their slot"),
     revision = assert(nestedRecord["revision"], "party views carry their revision"),
   }
+end
+
+---@param spec PartyMenuSurface.Spec
+---@return string the spec fingerprint: every fact the published surface is built from
+local function fingerprint(spec)
+  local parts = { spec.kind, tostring(spec.slot), tostring(spec.revision), tostring(spec.focused) }
+  if spec.pressed ~= nil then
+    parts[#parts + 1] = tostring(spec.pressed.index)
+    parts[#parts + 1] = spec.pressed.phase
+  end
+  for _, entry in ipairs(spec.entries) do
+    parts[#parts + 1] = entry.kind
+    parts[#parts + 1] = entry.label
+  end
+  return table.concat(parts, "\0")
+end
+
+---@class PartyMenuSurface.Publisher
+---@field private _prepared PartyMenuSurface.Prepared
+---@field private _interaction MenuInteraction
+---@field private _spec string?
+local Publisher = {}
+Publisher.__index = Publisher
+
+-- The shared publication owner for one party composition (one field
+-- screen, one battle child): field and battle both publish through this
+-- one mechanism instead of per-screen key/getter protocols. `publish`
+-- returns the retained plan, rebuilding only when the spec facts moved
+-- (the fingerprint is a build memo key, never a capture lifetime: a
+-- focus-only change rebuilds the paint but cannot retire a held press,
+-- whose identity stamp is focus-independent); `changed` answers the
+-- same question for owners that must decide whether to republish their
+-- wider presentation plan. Publishing nil retires the whole scope.
+---@param prepared PartyMenuSurface.Prepared
+---@return PartyMenuSurface.Publisher
+function PartyMenuSurface.publisher(prepared)
+  assert(
+    type(prepared) == "table" and prepared.preparedPartyMenuSurface == true,
+    "the party menu publisher requires a prepared surface"
+  )
+  return setmetatable({
+    _prepared = prepared,
+    _interaction = MenuInteraction.new(),
+    _spec = nil,
+  }, Publisher)
+end
+
+---@return MenuInteraction the per-open interaction over the published plan
+function Publisher:interaction()
+  return self._interaction
+end
+
+---@param spec PartyMenuSurface.Spec?
+---@return boolean true when publishing this spec would rebuild the plan
+function Publisher:changed(spec)
+  if spec == nil then
+    return self._spec ~= nil
+  end
+  if self._spec == nil then
+    return true
+  end
+  return fingerprint(spec --[[@as PartyMenuSurface.Spec]]) ~= self._spec
+end
+
+--- publishing nil retires it through the interaction's scope loss.
+---@param spec PartyMenuSurface.Spec?
+---@return MenuSurface.Plan? the published plan, nil outside the menu states
+function Publisher:publish(spec)
+  if spec == nil then
+    self._spec = nil
+    self._interaction:publish(nil)
+    return nil
+  end
+  local key = fingerprint(spec)
+  local prepared = self._prepared
+  local plan = self._interaction:publishWith(key, function()
+    return PartyMenuSurface.resolve(prepared, spec)
+  end)
+  self._spec = key
+  return plan
 end
 
 return PartyMenuSurface

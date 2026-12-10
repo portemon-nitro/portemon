@@ -256,22 +256,11 @@ local function monMenuTaps(child, events)
       if index == nil then
         -- No such entry (eggs hide SUMMARY/CHECK MOVES): silent.
       else
-        -- Translate through the published control's hit rect: one
-        -- authoritative geometry serves drawing, hit-testing, and tap
-        -- synthesis, with no second reading of the raw touch record.
-        local layoutFor = child._layoutFor
-        local layout = type(layoutFor) == "function" and layoutFor() or child._layout
-        local surface = type(layout) == "table" and layout.menuSurface or nil
-        local control = type(surface) == "table" and surface.controls and surface.controls["entry:" .. index] or nil
-        local hitRect = type(control) == "table" and control.hitRect or nil
-        if type(hitRect) == "table" then
-          taps = taps + 1
-          local pointerId = "battle-menu-tap:" .. tostring(taps)
-          local x = hitRect.x + hitRect.width / 2
-          local y = hitRect.y + hitRect.height / 2
-          translated[#translated + 1] = { type = "pointer_down", pointerId = pointerId, x = x, y = y }
-          translated[#translated + 1] = { type = "pointer_up", pointerId = pointerId, x = x, y = y }
-        end
+        -- Semantic activation through the controller's canonical menu
+        -- dispatch: no synthesized touch coordinates, no hit-rect center
+        -- arithmetic. The controller validates the entry against the
+        -- published plan and commits through its normal confirm path.
+        translated[#translated + 1] = { type = "activate_menu_entry", index = index, entryKind = kind }
       end
     end
   end
@@ -2308,61 +2297,39 @@ local function openPartyChild(intent, services)
   -- boundary: each publish shallow-copies the static layout and sets
   -- its surface on the copy, so a view returned earlier keeps the
   -- layout it was drawn with. The getter below only reads the current
-  -- snapshot; publishing runs after controller updates, never on read.
+  -- snapshot.
   local controllerHolder = { controller = nil }
-  local preparedByVariant = {}
-  local function preparedFor(kind, count)
-    local key = kind .. ":" .. count
-    local prepared = preparedByVariant[key]
-    if prepared == nil then
-      prepared = PartyMenuSurface.prepare(partyManifest, kind, count)
-      preparedByVariant[key] = prepared
-    end
-    return prepared
-  end
+  -- The shared PartyMenuSurface publisher: the same publication
+  -- mechanism (and per-open interaction) the field composition uses,
+  -- replacing this child's former private key/getter protocol.
+  local publisher = PartyMenuSurface.publisher(PartyMenuSurface.prepare(partyManifest))
   local publishedLayout = nativePartyLayout
-  local publishedMenuKey = nil
-  local function menuKeyAndSpec()
+  local function currentSpec()
     local current = controllerHolder.controller
     if current == nil then
-      return "none", nil
+      return nil
     end
-    local spec = PartyMenuSurface.specFromStatus(current:status())
-    if spec == nil then
-      return "none", nil
-    end
-    local parts = { spec.kind, tostring(spec.slot), tostring(spec.revision), tostring(spec.focused) }
-    if spec.pressed ~= nil then
-      parts[#parts + 1] = tostring(spec.pressed.index)
-      parts[#parts + 1] = spec.pressed.phase
-    end
-    for _, entry in ipairs(spec.entries) do
-      parts[#parts + 1] = entry.kind
-      parts[#parts + 1] = entry.label
-    end
-    return table.concat(parts, "\0"), spec
+    return PartyMenuSurface.specFromStatus(current:status())
   end
   local function publishLayout()
-    local key, spec = menuKeyAndSpec()
     if controllerHolder.controller == nil then
       publishedLayout = nativePartyLayout
-      publishedMenuKey = key
       return publishedLayout
     end
-    if key == publishedMenuKey then
-      return publishedLayout
-    end
+    local spec = currentSpec()
     local snapshot = {}
     for field, value in pairs(nativePartyLayout) do
       snapshot[field] = value
     end
-    if spec ~= nil then
-      snapshot["menuSurface"] = PartyMenuSurface.resolvePrepared(preparedFor(spec.kind, #spec.entries), spec)
+    local plan = publisher:publish(spec)
+    if plan ~= nil then
+      snapshot["menuSurface"] = plan
+      snapshot["menuInteraction"] = publisher:interaction()
     else
       snapshot["menuSurface"] = nil
+      snapshot["menuInteraction"] = nil
     end
     publishedLayout = snapshot
-    publishedMenuKey = key
     return publishedLayout
   end
   -- The controller reads layout mid-batch (a menu opened earlier in the
@@ -2371,8 +2338,10 @@ local function openPartyChild(intent, services)
   -- the last boundary publish. Publication replaces, never mutates:
   -- views returned earlier keep their snapshot.
   local function pickLayout()
-    if controllerHolder.controller ~= nil and menuKeyAndSpec() ~= publishedMenuKey then
-      return publishLayout()
+    if controllerHolder.controller ~= nil then
+      if publisher:changed(currentSpec()) then
+        return publishLayout()
+      end
     end
     return publishedLayout
   end

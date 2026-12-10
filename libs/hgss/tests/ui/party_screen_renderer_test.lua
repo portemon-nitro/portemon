@@ -410,7 +410,7 @@ local function wrapRendererDraw(renderer)
       local record = layout --[[@as table<string, unknown>]]
       if status.state == "context" or status.state == "item_context" or status.state == "mail_context" then
         if record["menuSurface"] == nil or surfaceAttachments[layout] == record["menuSurface"] then
-          local surface = PartyMenuSurface.resolve(self._manifest, {
+          local surface = PartyMenuSurface.resolve(PartyMenuSurface.prepare(self._manifest), {
             kind = status.state == "context" and "topLevel" or "subcontext",
             entries = status.menu,
             focused = status.menuIndex,
@@ -3020,7 +3020,7 @@ local function surfaceLayout(manifest, status)
   local ok, PartyMenuSurface = pcall(require, "libs.hgss.src.ui.PartyMenuSurface")
   Assert.isTrue(ok, "the party menu projection is missing: " .. tostring(PartyMenuSurface))
   local record = resolved --[[@as table<string, unknown>]]
-  record["menuSurface"] = PartyMenuSurface.resolve(manifest, {
+  record["menuSurface"] = PartyMenuSurface.resolve(PartyMenuSurface.prepare(manifest), {
     kind = status.state == "context" and "topLevel" or "subcontext",
     entries = status.menu,
     focused = status.menuIndex,

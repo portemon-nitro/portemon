@@ -1450,6 +1450,46 @@ function T.selected_icon_outline_draws_eight_silhouette_copies_behind_the_icon()
   end
 end
 
+-- While the party panel is still sliding out (logical tray already
+-- closed, transfer side retained), its icons ride the panel: the
+-- renderer paints them from the animation owner even when an admitted
+-- Move-slice menu plan is present (that plan carries no party icons
+-- while closed, and paint must not switch to it).
+function T.closing_party_panel_keeps_its_icons_with_a_menu_plan_present()
+  local PcStorageMenu = require("libs.hgss.src.ui.PcStorageMenu")
+  local renderer, graphics = rendererFixture()
+  local icons, iconImage = recordingIcons()
+  local slots = {}
+  for slot = 1, 30 do
+    slots[slot] = false
+  end
+  local party = { { heldItem = "NONE", markings = 0, iconKey = "party-mon" } }
+  local view = {
+    mode = 2,
+    activeBox = 0,
+    tray = "closed",
+    transferSide = "right",
+    wallpaperId = 0,
+    wallpaperUnlocks = {},
+    boxSlots = slots,
+    party = party,
+  }
+  view.menuPlan = PcStorageMenu.planFor(view, { box = 1, party = 1 })
+  Assert.notNil(view.menuPlan, "setup carries the admitted slice plan")
+  admit(renderer, view)
+  renderer:drawPane(view, { icons = icons }, "lower", placement(), true)
+  local iconDraws = {}
+  for _, draw in ipairs(graphics.draws) do
+    if draw.image == iconImage then
+      iconDraws[#iconDraws + 1] = draw
+    end
+  end
+  renderer:release()
+  Assert.equal(#iconDraws, 1, "the closing panel still paints its party icon")
+  local rect = PcStorageGeometry.partySlotRect(0, "right")
+  Assert.deepEqual({ iconDraws[1].x, iconDraws[1].y }, { rect.x, rect.y }, "the icon rides the retained transfer side")
+end
+
 -- Every plate the admitted view paints was admitted with it: the tray's
 -- SUMMARY plate shows alone (never beside a tab plate).
 function T.box_tray_summary_plate_is_admitted_with_its_view()

@@ -5,7 +5,6 @@ local FieldDialogueController = require("libs.hgss.src.ui.FieldDialogueControlle
 local FieldDialogueTheme = require("libs.hgss.src.ui.FieldDialogueTheme")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local YesNoPromptController = require("libs.hgss.src.ui.YesNoPromptController")
-local MenuSurface = require("libs.ui.src.MenuSurface")
 local MenuTimeline = require("libs.ui.src.MenuTimeline")
 
 ---@class MartController
@@ -27,11 +26,12 @@ local MenuTimeline = require("libs.ui.src.MenuTimeline")
 ---@field private _maximum integer
 ---@field private _animationRemaining integer
 ---@field private _animationFrame integer
----@field private _menuPlan fun(): MenuSurface.Plan
+---@field private _menuInteraction MenuInteraction per-open menu input owner (capture, publication, feedback)
 ---@field private _controlStages MenuTimeline.Prepared
----@field private _controlFeedback { key: string, elapsed: integer, pending: table<string, unknown> }?
+---@field private _controlFeedback { key: string, elapsed: integer, pending: table<string, unknown>, generation: integer }?
+---@field private _feedbackSeq integer
+---@field private _clock integer caller clock for the feedback sequence
 ---@field private _amountAnimations table<string, { family: string, elapsed: integer }>
----@field private _pointer { id: string, target: string, identity: string?, x: number, y: number }?
 ---@field private _quote unknown
 ---@field private _terms table<string, unknown>?
 ---@field private _receipt unknown
@@ -76,15 +76,6 @@ local ERROR_ROLES = {
   legacy_unavailable = "noRoom",
   stale = "noRoom",
 }
-
-local BROWSE_PAGE_TARGETS = { pagePrevious = 6, pageNext = 7, browseCancel = 8 }
-
-local function browseTarget(id)
-  if id:sub(1, 5) == "slot:" then
-    return tonumber(id:sub(6)) --[[@as integer]]
-  end
-  return BROWSE_PAGE_TARGETS[id]
-end
 
 local function clipFrame(clip, elapsed)
   local ticks = 0
@@ -146,8 +137,11 @@ function MartController.new(opts)
     "mart frame index is a non-negative integer"
   )
   assert(opts.effect == nil or type(opts.effect) == "function", "mart effect must be a function")
-  local menuPlan = assert(opts.menuPlan, "mart controller requires the published menu plan getter")
-  assert(type(menuPlan) == "function", "mart menu plan getter must be a function")
+  local menuInteraction = assert(opts.menuInteraction, "mart controller requires its per-open menu interaction owner")
+  assert(
+    type(menuInteraction) == "table" and type(menuInteraction.publish) == "function",
+    "mart menu interaction must publish plans"
+  )
   local cursor = assert(opts.continueCursor, "mart controller requires the field-UI continuation cursor")
   local promptShape = assert(opts.promptShape, "mart controller requires the compact field-UI prompt shape")
   assert(manifest.lower, "mart manifest carries its lower pane")
@@ -190,11 +184,12 @@ function MartController.new(opts)
     _maximum = 1,
     _animationRemaining = 0,
     _animationFrame = 0,
-    _menuPlan = menuPlan,
+    _menuInteraction = menuInteraction,
+    _feedbackSeq = 0,
+    _clock = 0,
     _controlStages = controlStages,
     _controlFeedback = nil,
     _amountAnimations = {},
-    _pointer = nil,
     _quote = nil,
     _terms = nil,
     _receipt = nil,
@@ -480,12 +475,30 @@ function MartController:_beginControlFeedback(controlKey, pending)
   -- Admitting an exclusive action retires any semantic touch capture:
   -- the held pointer must not survive into the busy phase, where its
   -- release would be dropped and a fresh touch rejected.
-  self._pointer = nil
+  self._menuInteraction:invalidate()
+  self._feedbackSeq = self._feedbackSeq + 1
+  local generation = self._feedbackSeq
   self._controlFeedback = {
     key = controlKey,
     elapsed = 0,
     pending = pending,
+    generation = generation,
   }
+  -- The feedback cadence is the interaction's one exclusive sequence:
+  -- completion applies the pending action exactly once, input gates
+  -- while busy, and cancelling the sequence retires the gate with it.
+  local function onFeedbackComplete()
+    local feedback = self._controlFeedback
+    if feedback ~= nil and feedback.generation == generation then
+      local action = feedback.pending
+      self._controlFeedback = nil
+      self:_applyPendingAction(action)
+    end
+  end
+  self._menuInteraction:beginFeedback(self._clock, MenuTimeline.total(self._controlStages), {
+    gateInput = true,
+    onComplete = onFeedbackComplete,
+  })
 end
 
 function MartController:_changePage(direction, controlKey)
@@ -517,7 +530,7 @@ function MartController:_activateBrowse()
     -- Item selection is likewise exclusive: retire a held capture (for
     -- example one held touch while the keyboard confirms) so its later
     -- release cannot activate against the selection-feedback phase.
-    self._pointer = nil
+    self._menuInteraction:invalidate()
     self._state = "selection_feedback"
     self._animationRemaining = self._manifest.animations.selectionEntry.totalTicks
     self._animationFrame = 1
@@ -526,6 +539,7 @@ end
 
 function MartController:_closeNormally()
   self._controlFeedback = nil
+  self._menuInteraction:cancelFeedback()
   self._amountAnimations = {}
   self._state = "closed"
   self._result = { kind = "close" }
@@ -550,14 +564,11 @@ end
 
 function MartController:_stepControlFeedback()
   local feedback = assert(self._controlFeedback)
-  local nextElapsed, completed = MenuTimeline.advance(self._controlStages, feedback.elapsed)
-  feedback.elapsed = nextElapsed
-  if not completed then
-    return
-  end
-  local pending = feedback.pending
-  self._controlFeedback = nil
-  self:_applyPendingAction(pending)
+  self._clock = self._clock + 1
+  local sample =
+    assert(self._menuInteraction:sampleFeedback(self._clock), "armed control feedback owns its interaction sequence")
+  feedback.elapsed = sample.elapsed
+  self._menuInteraction:advanceFeedback(self._clock)
 end
 
 function MartController:_stepAmountAnimations()
@@ -625,93 +636,76 @@ function MartController:_quantityAdjust(direction, touch)
   end
 end
 
-function MartController:_hitBrowse(x, y)
-  local plan = self._menuPlan()
-  local id = MenuSurface.hitTest(plan, x, y)
-  if id == nil then
-    return nil
+-- Pointer admission reads the one plan the screen published into the
+-- shared interaction (the same snapshot the renderer paints): this
+-- controller never resolves or publishes a second, default plan.
+---@param action table<string, unknown>
+function MartController:_activateBrowseAction(action)
+  if action.kind == "browseEntry" then
+    local slot = action.slot
+    assert(type(slot) == "number", "mart browse actions carry their slot")
+    self._selection = slot --[[@as integer]]
+    self:_activateBrowse()
+  elseif action.kind == "pagePrevious" then
+    self:_changePage(-1, "pagePrevious")
+  elseif action.kind == "pageNext" then
+    self:_changePage(1, "pageNext")
+  elseif action.kind == "cancel" then
+    self._selection = 8
+    self:_activateBrowse()
   end
-  local target = browseTarget(id)
-  if target == nil then
-    return nil
-  end
-  local resolved = assert(plan.controls[id], "mart browse hit has a resolved control")
-  return { target = target, identity = resolved.identity }
 end
 
-function MartController:_hitQuantity(x, y)
-  local plan = self._menuPlan()
-  local id = MenuSurface.hitTest(plan, x, y)
-  if id == nil then
-    return nil
+---@param action table<string, unknown>
+function MartController:_activateQuantityAction(action)
+  if action.kind == "confirm" then
+    self:_play(SOURCE_CUES.select)
+    self:_beginControlFeedback("confirm", { kind = "quote", quantity = self._quantity })
+  elseif action.kind == "cancel" then
+    self:_play(SOURCE_CUES.cancel)
+    self:_beginControlFeedback("cancel", { kind = "browse" })
+  elseif action.kind == "adjust" then
+    local delta = action.delta
+    local direction = delta == 10 and "right" or delta == 1 and "up" or delta == -10 and "left" or "down"
+    assert(delta == 10 or delta == 1 or delta == -10 or delta == -1, "mart quantity actions carry their delta")
+    self:_quantityAdjust(direction, true)
   end
-  local resolved = assert(plan.controls[id], "mart quantity hit has a resolved control")
-  return { target = id, identity = resolved.identity }
 end
 
 function MartController:_pointerDown(event)
-  if self._pointer ~= nil or type(event.pointerId) ~= "string" then
+  if self._menuInteraction:captureActive() or type(event.pointerId) ~= "string" then
     return
   end
-  if self._state == "browse" then
-    local hit = self:_hitBrowse(event.x, event.y)
-    if hit == nil then
-      return
-    end
-    self._pointer = {
-      id = event.pointerId,
-      target = tostring(hit.target),
-      identity = hit.identity,
-      x = event.x,
-      y = event.y,
-    }
-  elseif self._state == "quantity" then
-    local hit = self:_hitQuantity(event.x, event.y)
-    if hit ~= nil then
-      self._pointer = { id = event.pointerId, target = hit.target, identity = hit.identity, x = event.x, y = event.y }
-    end
-  elseif self._state == "confirm" then
-    self._pointer = { id = event.pointerId, target = "prompt", x = event.x, y = event.y }
+  if self._state == "browse" or self._state == "quantity" then
+    -- The per-open interaction owns capture/retirement semantics over
+    -- the screen-published plan; this controller owns what an
+    -- activation means. Held captures retire in _beginControlFeedback
+    -- and _activateBrowse when the menu state moves under them. The
+    -- confirm state never reaches here: `step` routes it straight to
+    -- the yes/no prompt, so there is no second prompt capture to keep.
+    local downEvents = self._menuInteraction:pointerDown(event)
+    assert(#downEvents == 0, "mart menu targets use release activation only")
   end
 end
 
 function MartController:_pointerUp(event)
-  local capture = self._pointer
-  if capture == nil or capture.id ~= event.pointerId then
+  if self._state == "browse" or self._state == "quantity" then
+    local events = self._menuInteraction:pointerUp(event)
+    for _, gestureEvent in ipairs(events) do
+      if gestureEvent.type == "cancel" then
+        -- The source identity moved under the held press (for example
+        -- a stepper quantity change): the release activates nothing.
+        return
+      end
+      assert(gestureEvent.type == "activate", "mart targets use release activation only")
+      local action = assert(gestureEvent.action, "mart gesture activations carry their action")
+      if self._state == "browse" then
+        self:_activateBrowseAction(action)
+      elseif self._state == "quantity" then
+        self:_activateQuantityAction(action)
+      end
+    end
     return
-  end
-  self._pointer = nil
-  if self._state == "browse" then
-    local hit = self:_hitBrowse(event.x, event.y)
-    if hit ~= nil and tostring(hit.target) == capture.target and hit.identity == capture.identity then
-      if hit.target == 6 then
-        self:_changePage(-1, "pagePrevious")
-      elseif hit.target == 7 then
-        self:_changePage(1, "pageNext")
-      else
-        self._selection = hit.target --[[@as integer]]
-        self:_activateBrowse()
-      end
-    end
-  elseif self._state == "quantity" then
-    local hit = self:_hitQuantity(event.x, event.y)
-    if hit ~= nil and hit.target == capture.target and hit.identity == capture.identity then
-      if hit.target == "confirm" then
-        self:_play(SOURCE_CUES.select)
-        self:_beginControlFeedback("confirm", { kind = "quote", quantity = self._quantity })
-      elseif hit.target == "cancel" then
-        self:_play(SOURCE_CUES.cancel)
-        self:_beginControlFeedback("cancel", { kind = "browse" })
-      else
-        local direction = hit.target == "increment10" and "right"
-          or hit.target == "increment1" and "up"
-          or hit.target == "decrement10" and "left"
-          or "down"
-        self:_quantityAdjust(direction, true)
-      end
-    end
-  elseif self._state == "confirm" then
-    self._prompt:updateFixed({ { type = "pointer_down", x = event.x, y = event.y } })
   end
 end
 
@@ -1050,7 +1044,7 @@ function MartController:takeResult()
 end
 
 function MartController:cancelPointerCapture()
-  self._pointer = nil
+  self._menuInteraction:invalidate()
 end
 
 function MartController:dispose()
@@ -1058,7 +1052,8 @@ function MartController:dispose()
     return
   end
   self._disposed = true
-  self._pointer = nil
+  self._menuInteraction:invalidate()
+  self._menuInteraction:cancelFeedback()
   self._prompt:dispose()
   self._printer:dispose()
   self._quote = nil

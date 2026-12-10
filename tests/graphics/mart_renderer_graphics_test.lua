@@ -171,7 +171,7 @@ local function draw(scope, renderer, icons, status, renderPlan, width, height)
   love.graphics.clear(0, 0, 0, 0)
   local effectivePlan = renderPlan or plan()
   if renderPlan == nil then
-    effectivePlan.content = { menuSurface = MartMenuSurface.resolve(renderer._manifest, status) }
+    effectivePlan.content = { menuSurface = MartMenuSurface.resolve(MartMenuSurface.prepare(renderer._manifest), status) }
   end
   renderer:draw(status, effectivePlan, { icons = icons })
   love.graphics.setCanvas()

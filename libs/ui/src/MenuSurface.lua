@@ -1,28 +1,35 @@
--- Declarative menu surface resolution: a static definition is admitted
--- once with `prepare` (geometry validated through LayoutGeometry, paint
--- order lowered to one linear traversal), then each displayed state
--- resolves only dynamic bindings against that prepared definition. The
--- plan copies scalar and hit geometry and borrows immutable payload
--- records by reference; it owns no resources, graphics state, or
--- input/session state. Drawing dispatches the resolved operations to a
--- borrowed painter supplied by the caller at render time.
+-- Author-facing menu composition over a private resolved paint/hit/focus
+-- plan. Authors write ordinary Lua: component functions return typed nodes
+-- built by the constructors below, composed with `group` (local offset,
+-- clips, and input ownership), `each` (keyed repetition over a Lua-visible
+-- list), `list`, and `when`. There is no string-binding schema: dynamic
+-- facts are lexical values captured by the component closures.
 --
--- Text boxes carry an absolute box origin (x, y, width, height) plus
--- signed textX/textY offsets relative to that origin. Painters compute
--- the text origin as box.x + textX / box.y + textY, adjusted by the
--- box alignment; every painter shares this one convention.
+-- `build(layers, root, opts?)` is the admission boundary for the layer
+-- list and focus graph. Nodes themselves are admitted exactly once, by
+-- the constructors below: they validate the static shape and detach
+-- owned records where written, and `build` compiles only
+-- constructor-produced nodes (raw hand-assembled records are rejected),
+-- applying group offsets and clip algebra without re-validating props.
+-- It validates the whole tree once -- present-payload companions (a text
+-- with a value needs
+-- its role and placement), gesture policy parameters through
+-- MenuGesture's shared validator, geometry, layers, duplicate ids, focus
+-- links -- detaches every owned record, applies group offsets and clip
+-- algebra, and resolves input order: paint follows layer order then
+-- declaration order, while hit/drop admission follows the scoped input
+-- order (a group's `inputAbove` subtree precedes its earlier siblings). The resolved plan is the only snapshot painters and
+-- hit tests read; it stays opaque behind this module's queries.
 --
--- A control definition with neither hitRect nor neighbors is paint-only
--- decoration: it needs no identity, navigation arrays, or touch/focus
--- flags, and may carry static part payloads (fill color, image visual,
--- text value+role) that bindings override or skip. A control with a
--- hitRect and/or neighbors is interactive: its binding must carry a
--- nonempty identity and boolean visible/touchable/focusable flags.
--- `resolve` accepts either a prepared definition or a raw definition
--- (preparing it on the spot, for one-off callers); hot paths prepare
--- once at their feature boundary and resolve the prepared record.
+-- Asset payloads (`visual`, text/custom `value`) are borrowed immutable
+-- records; everything else (geometry, colors, actions, gesture params,
+-- neighbor links) is copied at build. Neither construction nor build
+-- acquires resources or graphics state. `draw` requires a clip-capable
+-- painter for clipped ops; `emit` hands each command its exact effective
+-- clip for compositor-owned clipping. See MENU_USAGE.md beside this file.
 
 local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
+local MenuGesture = require("libs.ui.src.MenuGesture")
 
 ---@class MenuSurface.Rect
 ---@field x number
@@ -40,8 +47,8 @@ local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 ---@field width number
 ---@field height number
 ---@field alignment string
----@field textX number signed offset from the box origin
----@field textY number signed offset from the box origin
+---@field textX number
+---@field textY number
 
 ---@class MenuSurface.Color
 ---@field r number
@@ -49,158 +56,127 @@ local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 ---@field b number
 ---@field a number
 
----@class MenuSurface.FillPart
----@field id string
----@field pass string
----@field kind "fill"
----@field rect MenuSurface.Rect
----@field color MenuSurface.Color?
+---@class MenuSurface.Placement
+---@field mode "point"|"box"
+---@field at MenuSurface.Anchor?
+---@field box MenuSurface.TextBox?
+---@field alignment string
 
----@class MenuSurface.ImagePart
----@field id string
----@field pass string
----@field kind "image"
----@field anchor MenuSurface.Anchor
----@field visual table<string, unknown>?
+-- Author input before admission: alignment defaults during
+-- normalization (box alignment for box placements, "left" for point
+-- placements), so resolved placements above always carry it.
+---@class MenuSurface.PlacementInput
+---@field mode "point"|"box"
+---@field at MenuSurface.Anchor?
+---@field box MenuSurface.TextBox?
+---@field alignment string?
 
----@class MenuSurface.TextPart
----@field id string
----@field pass string
----@field kind "text"
----@field box MenuSurface.TextBox
----@field value string|table<string, unknown>?
----@field role string?
-
----@alias MenuSurface.Part MenuSurface.FillPart|MenuSurface.ImagePart|MenuSurface.TextPart
-
----@class MenuSurface.Neighbors
----@field up string[]
----@field down string[]
----@field left string[]
----@field right string[]
-
----@class MenuSurface.ControlDefinition
----@field id string
----@field hitRect MenuSurface.Rect?
----@field neighbors MenuSurface.Neighbors?
----@field parts MenuSurface.Part[]
-
----@class MenuSurface.Definition
----@field order "byControl"|"byPass"
----@field passes string[]
----@field controls MenuSurface.ControlDefinition[]
-
----@class MenuSurface.PreparedPart
----@field id string
----@field pass string
+---@class MenuSurface.Op
 ---@field kind string
+---@field layer string
 ---@field rect MenuSurface.Rect?
 ---@field anchor MenuSurface.Anchor?
----@field box MenuSurface.TextBox?
 ---@field color MenuSurface.Color?
----@field visual table<string, unknown>?
----@field value string|table<string, unknown>?
+---@field visual unknown?
+---@field value unknown?
 ---@field role string?
+---@field placement MenuSurface.Placement?
+---@field name string?
+---@field clip MenuSurface.Rect?
 
----@class MenuSurface.PreparedControl
+---@class MenuSurface.Target: MenuGesture.Target
 ---@field id string
+-- The effective touch rectangle (source hitRect intersected with the
+-- effective hit clip), present exactly when `touchable` is true. A
+-- focus-only target carries no hitRect.
 ---@field hitRect MenuSurface.Rect?
----@field neighbors MenuSurface.Neighbors?
----@field interactive boolean
----@field parts MenuSurface.PreparedPart[]
----@field partIds table<string, boolean>
-
----@class MenuSurface.Prepared
----@field preparedMenuSurface true
----@field order string
----@field passes string[]
----@field controls MenuSurface.PreparedControl[]
----@field controlsById table<string, MenuSurface.PreparedControl>
----@field paintOrder table<integer, { control: MenuSurface.PreparedControl, part: MenuSurface.PreparedPart }>
-
----@class MenuSurface.SkipBinding
----@field skip boolean
-
----@class MenuSurface.FillBinding
----@field color MenuSurface.Color
-
----@class MenuSurface.ImageBinding
----@field visual table<string, unknown>
-
----@class MenuSurface.TextBinding
----@field value string|table<string, unknown>
----@field role string
-
----@alias MenuSurface.PartBinding MenuSurface.SkipBinding|MenuSurface.FillBinding|MenuSurface.ImageBinding|MenuSurface.TextBinding
-
----@class MenuSurface.ControlBinding
----@field identity string?
----@field visible boolean?
----@field touchable boolean?
----@field focusable boolean?
----@field parts table<string, MenuSurface.PartBinding>?
-
----@class MenuSurface.Bindings
----@field controls table<string, MenuSurface.ControlBinding>
-
----@class MenuSurface.ResolvedControl
----@field identity string?
----@field visible boolean
+-- The effective drop rectangle (source dropRect at group offsets,
+-- intersected with enclosing group clips), independent of hitRect:
+-- destination regions are source-defined separately from press regions.
+---@field dropRect MenuSurface.Rect?
 ---@field touchable boolean
 ---@field focusable boolean
----@field hitRect MenuSurface.Rect?
-
----@class MenuSurface.DrawOp
----@field kind string
----@field rect MenuSurface.Rect?
----@field color MenuSurface.Color?
----@field visual table<string, unknown>?
----@field anchor MenuSurface.Anchor?
----@field value string|table<string, unknown>?
----@field box MenuSurface.TextBox?
----@field role string?
 
 ---@class MenuSurface.Plan
----@field controls table<string, MenuSurface.ResolvedControl>
----@field graph table<string, MenuSurface.Neighbors>
----@field hitOrder string[]
----@field drawOps MenuSurface.DrawOp[]
+-- Opaque resolved snapshot token; query it through this module.
 
----@class MenuSurface.Painter
----@field fill (fun(rect: MenuSurface.Rect, color: MenuSurface.Color))?
----@field image (fun(visual: table<string, unknown>, anchor: MenuSurface.Anchor))?
----@field text (fun(value: string|table<string, unknown>, box: MenuSurface.TextBox, role: string))?
+---@class MenuSurface.Node
+---@field kind string
+
+---@class MenuSurface.GroupProps
+---@field layer string?
+---@field offset MenuSurface.Anchor?
+---@field clip MenuSurface.Rect?
+---@field hitClip MenuSurface.Rect?
+---@field inputAbove boolean?
+---@field visible boolean?
+---@field children MenuSurface.Node[]?
+
+---@class MenuSurface.ControlProps
+---@field id string
+---@field layer string?
+---@field rect MenuSurface.Rect?
+---@field hitRect MenuSurface.Rect?
+---@field dropRect MenuSurface.Rect?
+---@field hitClip MenuSurface.Rect?
+---@field clip MenuSurface.Rect?
+---@field action table<string, unknown>
+---@field identity string?
+---@field scope string?
+---@field gesture string?
+---@field gestureParams table<string, unknown>?
+---@field touchable boolean?
+---@field focusable boolean?
+---@field visible boolean?
+---@field neighbors table<string, string[]>?
+---@field children MenuSurface.Node[]?
+
+---@alias MenuSurface.ImageProps { layer: string?, visual: unknown, at: MenuSurface.Anchor?, anchor: MenuSurface.Anchor?, clip: MenuSurface.Rect?, visible: boolean?, id: string? }
+---@alias MenuSurface.FillProps { layer: string?, rect: MenuSurface.Rect, color: MenuSurface.Color, clip: MenuSurface.Rect?, visible: boolean?, id: string? }
+---@alias MenuSurface.TextProps { layer: string?, value: unknown, role: string, placement: MenuSurface.PlacementInput, clip: MenuSurface.Rect?, visible: boolean?, id: string? }
+---@alias MenuSurface.CustomProps { layer: string?, name: string, rect: MenuSurface.Rect?, anchor: MenuSurface.Anchor?, value: unknown?, clip: MenuSurface.Rect?, visible: boolean?, id: string? }
 
 local MenuSurface = {}
 
-local PART_KINDS = { fill = true, image = true, text = true }
 local ALIGNMENTS = { left = true, center = true, right = true }
+local DIRECTIONS = { "up", "down", "left", "right" }
+
+-- Resolved plans are opaque tokens by convention: the resolved state
+-- lives only in this weak side table, so consumers cannot depend on (or
+-- mutate) the lowering representation.
+local planByToken = setmetatable({}, { __mode = "k" })
+
+-- Constructor-produced nodes, by identity. Membership is the one node
+-- admission boundary: constructors validate and detach props once, and
+-- the compiler trusts member records instead of re-validating a second,
+-- divergent representation.
+local admittedNodes = setmetatable({}, { __mode = "k" })
+
+---@param node MenuSurface.Node
+---@return MenuSurface.Node
+local function admitNode(node)
+  admittedNodes[node] = true
+  return node
+end
+
+-- Plain detached copies for compile-time use over already-admitted
+-- constructor records: field selection only, no re-validation.
+---@param rect MenuSurface.Rect
+---@return MenuSurface.Rect
+local function plainRect(rect)
+  return { x = rect.x, y = rect.y, width = rect.width, height = rect.height }
+end
+
+---@param color MenuSurface.Color
+---@return MenuSurface.Color
+local function plainColor(color)
+  return { r = color.r, g = color.g, b = color.b, a = color.a }
+end
 
 ---@param value unknown
 ---@return boolean
 local function isFinite(value)
-  if type(value) ~= "number" then
-    return false
-  end
-  local number = value --[[@as number]]
-  return number == number and number > -math.huge and number < math.huge
-end
-
----@param value unknown
----@param name string
----@param allowEmpty boolean
-local function checkDense(value, name, allowEmpty)
-  assert(type(value) == "table", name .. " must be a table")
-  local list = value --[[@as table<integer, unknown>]]
-  local count = 0
-  for key in pairs(list) do
-    assert(type(key) == "number" and key % 1 == 0 and key >= 1, name .. " must be a dense array")
-    count = count + 1
-  end
-  assert(count == #list, name .. " must be a dense array")
-  if not allowEmpty then
-    assert(count > 0, name .. " must be nonempty")
-  end
+  return type(value) == "number" and value == value and value > -math.huge and value < math.huge
 end
 
 ---@param value table<string, unknown>
@@ -214,31 +190,63 @@ end
 
 ---@param value unknown
 ---@param name string
+---@param allowEmpty boolean
+local function checkArray(value, name, allowEmpty)
+  assert(type(value) == "table", name .. " must be a table")
+  local list = value --[[@as table<integer, unknown>]]
+  local count = 0
+  for key in pairs(list) do
+    assert(type(key) == "number" and key % 1 == 0 and key >= 1, name .. " must be a dense array")
+    count = count + 1
+  end
+  assert(count == #list, name .. " must be a dense array")
+  assert(allowEmpty or count > 0, name .. " must be nonempty")
+end
+
+---@param value unknown
+---@param name string
 ---@return MenuSurface.Rect
-local function copyRect(value, name)
+local function copyRectValue(value, name)
   assert(type(value) == "table", name .. " must be a rectangle")
-  checkKeys(value --[[@as table<string, unknown>]], { x = true, y = true, width = true, height = true }, name)
-  return LayoutGeometry.rect(value --[[@as LayoutGeometry.Rect]], name)
+  local record = value --[[@as table<string, unknown>]]
+  checkKeys(record, { x = true, y = true, width = true, height = true }, name)
+  return LayoutGeometry.rect(value --[[@as MenuSurface.Rect]], name)
 end
 
 ---@param value unknown
 ---@param name string
 ---@return MenuSurface.Anchor
-local function copyAnchor(value, name)
+local function copyAnchorValue(value, name)
   assert(type(value) == "table", name .. " must be an anchor")
-  checkKeys(value, { x = true, y = true }, name)
-  local anchor = value --[[@as MenuSurface.Anchor]]
-  assert(isFinite(anchor.x) and isFinite(anchor.y), name .. " fields must be finite numbers")
-  return { x = anchor.x, y = anchor.y }
+  local record = value --[[@as MenuSurface.Anchor]]
+  checkKeys(record --[[@as table<string, unknown>]], { x = true, y = true }, name)
+  assert(isFinite(record.x) and isFinite(record.y), name .. " fields must be finite numbers")
+  return { x = record.x, y = record.y }
 end
 
 ---@param value unknown
 ---@param name string
+---@return MenuSurface.Color
+local function copyColorValue(value, name)
+  assert(type(value) == "table", name .. " must be a color record")
+  local record = value --[[@as MenuSurface.Color]]
+  checkKeys(record --[[@as table<string, unknown>]], { r = true, g = true, b = true, a = true }, name)
+  assert(
+    isFinite(record.r) and isFinite(record.g) and isFinite(record.b) and isFinite(record.a),
+    name .. " fields must be finite numbers"
+  )
+  return { r = record.r, g = record.g, b = record.b, a = record.a }
+end
+
+---@param value unknown
+---@param name string
+---@param fallbackAlignment string?
 ---@return MenuSurface.TextBox
-local function copyTextBox(value, name)
+local function copyBoxValue(value, name, fallbackAlignment)
   assert(type(value) == "table", name .. " must be a text box")
+  local record = value --[[@as table<string, unknown>]]
   checkKeys(
-    value,
+    record,
     { x = true, y = true, width = true, height = true, alignment = true, textX = true, textY = true },
     name
   )
@@ -248,542 +256,1075 @@ local function copyTextBox(value, name)
       and isFinite(box.y)
       and isFinite(box.width)
       and isFinite(box.height)
-      and isFinite(box.textX)
-      and isFinite(box.textY),
+      and (box.textX == nil or isFinite(box.textX))
+      and (box.textY == nil or isFinite(box.textY)),
     name .. " fields must be finite numbers"
   )
   assert(box.width > 0 and box.height > 0, name .. " must have positive dimensions")
-  assert(ALIGNMENTS[box.alignment] == true, name .. ".alignment must be left, center, or right")
+  local alignment = box.alignment or fallbackAlignment or "left"
+  assert(ALIGNMENTS[alignment] == true, name .. ".alignment must be left, center, or right")
   return {
     x = box.x,
     y = box.y,
     width = box.width,
     height = box.height,
-    alignment = box.alignment,
-    textX = box.textX,
-    textY = box.textY,
+    alignment = alignment,
+    textX = box.textX or 0,
+    textY = box.textY or 0,
   }
 end
 
+-- Detached copy of a plain-data structural record (action payload,
+-- neighbor links): nested records and arrays are copied so later mutation
+-- of the author's table cannot change an admitted plan. Values must be
+-- scalars or plain records; functions and userdata are rejected.
 ---@param value unknown
 ---@param name string
----@return MenuSurface.Color a validated copy of the color record
-local function copyColor(value, name)
-  assert(type(value) == "table", name .. " must be a color record")
-  checkKeys(value, { r = true, g = true, b = true, a = true }, name)
-  local color = value --[[@as MenuSurface.Color]]
+---@return unknown
+local function copyPlainValue(value, name)
+  local valueType = type(value)
+  if valueType == "table" then
+    local copy = {}
+    for key, fieldValue in
+      pairs(value --[[@as table<string, unknown>]])
+    do
+      copy[key] = copyPlainValue(fieldValue, name)
+    end
+    return copy
+  end
   assert(
-    isFinite(color.r) and isFinite(color.g) and isFinite(color.b) and isFinite(color.a),
-    name .. " fields must be finite numbers"
+    valueType == "string" or valueType == "number" or valueType == "boolean" or valueType == "nil",
+    name .. " carries only plain data values"
   )
-  return { r = color.r, g = color.g, b = color.b, a = color.a }
+  return value
 end
 
 ---@param value unknown
----@param validIds table<string, boolean>
 ---@param name string
----@return string[]
-local function copyIdArray(value, validIds, name)
-  checkDense(value, name, true)
-  local list = value --[[@as string[] ]]
-  local copy = {}
-  for index, entry in ipairs(list) do
-    assert(
-      type(entry) == "string" and entry ~= "" and validIds[entry] == true,
-      name .. " entry " .. index .. " must reference a defined control"
-    )
-    copy[index] = entry
-  end
-  return copy
+---@return table<string, unknown> a detached copy of the action record
+local function copyActionValue(value, name)
+  assert(type(value) == "table", name .. " must be a semantic action record")
+  local record = value --[[@as table<string, unknown>]]
+  assert(type(record.kind) == "string" and record.kind ~= "", name .. " needs a nonempty kind")
+  return copyPlainValue(value, name) --[[@as table<string, unknown>]]
 end
 
----@param values string[]
----@return string[]
-local function copyStringArray(values)
-  local copy = {}
-  for index, value in ipairs(values) do
-    copy[index] = value
+---@param value unknown
+---@param name string
+---@return MenuSurface.Placement
+local function copyPlacementValue(value, name)
+  assert(type(value) == "table", name .. " must be a placement record")
+  local record = value --[[@as table<string, unknown>]]
+  checkKeys(record, { mode = true, at = true, box = true, alignment = true }, name)
+  local alignment = record.alignment
+  if alignment ~= nil then
+    assert(ALIGNMENTS[
+      alignment --[[@as string]]
+    ] == true, name .. " alignment must be left, center, or right")
   end
-  return copy
+  if record.mode == "point" then
+    assert(record.box == nil, name .. " point placement carries no box")
+    assert(record.at ~= nil, name .. " point placement needs an anchor")
+    return { mode = "point", at = copyAnchorValue(record.at, name .. " at"), alignment = alignment or "left" }
+  end
+  assert(record.mode == "box", name .. " mode must be point or box")
+  assert(record.at == nil, name .. " box placement carries no point anchor")
+  assert(record.box ~= nil, name .. " box placement needs a box")
+  local box = copyBoxValue(record.box, name .. " box", alignment --[[@as string?]])
+  local align = alignment or box.alignment
+  box.alignment = align
+  return { mode = "box", box = box, alignment = align }
 end
 
----@param definition MenuSurface.Definition
----@return MenuSurface.Prepared
-function MenuSurface.prepare(definition)
-  assert(type(definition) == "table", "menu definition is required")
-  local definitionRecord = definition --[[@as table<string, unknown>]]
-  checkKeys(definitionRecord, { order = true, passes = true, controls = true }, "menu definition")
-  assert(
-    definitionRecord.order == "byControl" or definitionRecord.order == "byPass",
-    "menu definition order must be byControl or byPass"
-  )
-  local order = definitionRecord.order --[[@as string]]
-
-  checkDense(definitionRecord.passes, "menu definition passes", false)
-  local passes = definitionRecord.passes --[[@as string[]|table<integer, unknown>]]
-  ---@type table<string, boolean>
-  local passNames = {}
-  local passList = {}
-  for index, pass in ipairs(passes) do
-    assert(type(pass) == "string" and pass ~= "", "menu definition pass " .. index .. " must be a nonempty string")
-    assert(passNames[pass] ~= true, "menu definition pass " .. tostring(pass) .. " is duplicated")
-    passNames[pass] = true
-    passList[index] = pass
-  end
-
-  checkDense(definitionRecord.controls, "menu definition controls", false)
-  local controlList = definitionRecord.controls --[[@as MenuSurface.ControlDefinition[]|table<integer, unknown>]]
-
-  ---@type table<string, boolean>
-  local controlIds = {}
-  local controlOrder = {}
-  for index = 1, #controlList do
-    local control = controlList[index]
-    assert(type(control) == "table", "menu definition control " .. index .. " must be a record")
-    local record = control --[[@as MenuSurface.ControlDefinition]]
-    assert(
-      type(record.id) == "string" and record.id ~= "",
-      "menu definition control " .. index .. " needs a nonempty id"
-    )
-    assert(controlIds[record.id] ~= true, "menu definition control " .. record.id .. " is duplicated")
-    controlIds[record.id] = true
-    controlOrder[index] = record
-  end
-
-  ---@type MenuSurface.PreparedControl[]
-  local preparedControls = {}
-  ---@type table<string, MenuSurface.PreparedControl>
-  local controlsById = {}
-  for index, record in ipairs(controlOrder) do
-    local controlName = "menu definition control " .. record.id
-    checkKeys(
-      record --[[@as table<string, unknown>]],
-      { id = true, hitRect = true, neighbors = true, parts = true },
-      controlName
-    )
-    local hitRect = nil
-    if record.hitRect ~= nil then
-      hitRect = copyRect(record.hitRect, controlName .. " hitRect")
-    end
-
-    local neighbors = nil
-    if record.neighbors ~= nil then
-      assert(type(record.neighbors) == "table", controlName .. " needs directional neighbors")
-      local neighborRecord = record.neighbors --[[@as table<string, unknown>]]
-      checkKeys(neighborRecord, { up = true, down = true, left = true, right = true }, controlName .. " neighbors")
-      neighbors = {
-        up = copyIdArray(neighborRecord.up, controlIds, controlName .. " neighbors.up"),
-        down = copyIdArray(neighborRecord.down, controlIds, controlName .. " neighbors.down"),
-        left = copyIdArray(neighborRecord.left, controlIds, controlName .. " neighbors.left"),
-        right = copyIdArray(neighborRecord.right, controlIds, controlName .. " neighbors.right"),
-      }
-    end
-
-    checkDense(record.parts, controlName .. " parts", true)
-    local partList = record.parts --[[@as MenuSurface.Part[]|table<integer, unknown>]]
-    ---@type MenuSurface.PreparedPart[]
-    local preparedParts = {}
-    ---@type table<string, boolean>
-    local partIds = {}
-    for partIndex = 1, #partList do
-      local part = partList[partIndex]
-      assert(type(part) == "table", controlName .. " part " .. partIndex .. " must be a record")
-      local partRecord = part --[[@as table<string, unknown>]]
-      local partName = controlName .. " part " .. partIndex
-      assert(type(partRecord.id) == "string" and partRecord.id ~= "", partName .. " needs a nonempty id")
-      local partId = partRecord.id --[[@as string]]
-      assert(partIds[partId] ~= true, controlName .. " part " .. partId .. " is duplicated")
-      partIds[partId] = true
-      partName = controlName .. " part " .. partId
-      assert(
-        type(partRecord.pass) == "string" and passNames[partRecord.pass] == true,
-        partName .. " names an unknown pass"
-      )
-      assert(
-        type(partRecord.kind) == "string" and PART_KINDS[partRecord.kind] == true,
-        partName .. " has an unsupported kind"
-      )
-      local pass = partRecord.pass --[[@as string]]
-      local kind = partRecord.kind --[[@as string]]
-      ---@type MenuSurface.PreparedPart
-      local preparedPart = { id = partId, pass = pass, kind = kind }
-      if kind == "fill" then
-        checkKeys(partRecord, { id = true, pass = true, kind = true, rect = true, color = true }, partName)
-        preparedPart.rect = copyRect(partRecord.rect, partName .. " rect")
-        if partRecord.color ~= nil then
-          preparedPart.color = copyColor(partRecord.color, partName .. " color")
-        end
-      elseif kind == "image" then
-        checkKeys(partRecord, { id = true, pass = true, kind = true, anchor = true, visual = true }, partName)
-        preparedPart.anchor = copyAnchor(partRecord.anchor, partName .. " anchor")
-        if partRecord.visual ~= nil then
-          assert(type(partRecord.visual) == "table", partName .. " visual must be a record")
-          preparedPart.visual = partRecord.visual --[[@as table<string, unknown>]]
-        end
-      else
-        checkKeys(partRecord, { id = true, pass = true, kind = true, box = true, value = true, role = true }, partName)
-        preparedPart.box = copyTextBox(partRecord.box, partName .. " box")
-        if partRecord.value ~= nil or partRecord.role ~= nil then
-          assert(
-            type(partRecord.value) == "string" or type(partRecord.value) == "table",
-            partName .. " binding needs a text value"
-          )
-          assert(
-            type(partRecord.role) == "string" and partRecord.role ~= "",
-            partName .. " binding needs a nonempty role"
-          )
-          preparedPart.value = partRecord.value --[[@as string|table<string, unknown>]]
-          preparedPart.role = partRecord.role --[[@as string]]
-        end
-      end
-      preparedParts[partIndex] = preparedPart
-    end
-
-    local preparedControl = {
-      id = record.id,
-      hitRect = hitRect,
-      neighbors = neighbors,
-      interactive = hitRect ~= nil or neighbors ~= nil,
-      parts = preparedParts,
-      partIds = partIds,
-    }
-    preparedControls[index] = preparedControl
-    controlsById[record.id] = preparedControl
-  end
-
-  ---@type table<integer, { control: MenuSurface.PreparedControl, part: MenuSurface.PreparedPart }>
-  local paintOrder = {}
-  if order == "byPass" then
-    for _, pass in ipairs(passList) do
-      for _, control in ipairs(preparedControls) do
-        for _, part in ipairs(control.parts) do
-          if part.pass == pass then
-            paintOrder[#paintOrder + 1] = { control = control, part = part }
-          end
-        end
-      end
+-- Measured horizontal origin for placed text: the single alignment
+-- calculation every painter shares. Point placement aligns against the
+-- anchor (left edge, center, or right edge at the point); box placement
+-- aligns the measured advance inside the box span from its text origin.
+-- The result is exact; owners that snap (floor, round) pass their snap
+-- function for the final coordinate only.
+---@param placement MenuSurface.Placement
+---@param measuredWidth number
+---@param snap (fun(x: number): number)?
+---@return number
+function MenuSurface.alignedTextX(placement, measuredWidth, snap)
+  assert(type(placement) == "table", "menu placement is required")
+  assert(isFinite(measuredWidth) and measuredWidth >= 0, "menu measured text width must be a finite nonnegative number")
+  local x
+  if placement.mode == "point" then
+    local at = assert(placement.at, "menu point placement needs an anchor").x
+    if placement.alignment == "center" then
+      x = at - measuredWidth / 2
+    elseif placement.alignment == "right" then
+      x = at - measuredWidth
+    else
+      x = at
     end
   else
-    for _, control in ipairs(preparedControls) do
-      for _, pass in ipairs(passList) do
-        for _, part in ipairs(control.parts) do
-          if part.pass == pass then
-            paintOrder[#paintOrder + 1] = { control = control, part = part }
-          end
-        end
-      end
+    assert(placement.mode == "box", "menu placement needs a point or a box")
+    local box = assert(placement.box, "menu box placement needs a box")
+    local origin = box.x + box.textX
+    if placement.alignment == "center" then
+      x = origin + (box.width - measuredWidth) / 2
+    elseif placement.alignment == "right" then
+      x = origin + box.width - measuredWidth
+    else
+      x = origin
     end
   end
-
-  return {
-    preparedMenuSurface = true,
-    order = order,
-    passes = passList,
-    controls = preparedControls,
-    controlsById = controlsById,
-    paintOrder = paintOrder,
-  }
+  if snap ~= nil then
+    return snap(x)
+  end
+  return x
 end
 
----@param part MenuSurface.PreparedPart
----@param payload unknown
----@param controlId string
----@return MenuSurface.DrawOp?
-local function resolvePartOp(part, payload, controlId)
-  local name = "control " .. controlId .. " part " .. part.id
-  if payload == nil then
-    -- No binding: only a part carrying a static payload may paint.
-    if part.kind == "fill" and part.color ~= nil and part.rect ~= nil then
-      return { kind = "fill", rect = part.rect, color = part.color }
-    elseif part.kind == "image" and part.visual ~= nil and part.anchor ~= nil then
-      return { kind = "image", visual = part.visual, anchor = part.anchor }
-    elseif part.kind == "text" and part.value ~= nil and part.role ~= nil and part.box ~= nil then
-      return { kind = "text", value = part.value, box = part.box, role = part.role }
-    end
-    assert(false, name .. " binding must be a record")
+-- Clip scope algebra shared by paint and hit admission. A clip value is
+-- a resolved rectangle, nil for "no restriction", or false for "fully
+-- clipped". Enclosing clips intersect; they never replace.
+---@param own MenuSurface.Rect?
+---@param inherited MenuSurface.Rect|false|nil
+---@return MenuSurface.Rect|false|nil
+local function intersectClip(own, inherited)
+  if inherited == false then
+    return false
   end
-  assert(type(payload) == "table", name .. " binding must be a record")
-  local record = payload --[[@as table<string, unknown>]]
-  if record.skip ~= nil then
-    assert(record.skip == true, name .. " skip flag must be true when present")
-    checkKeys(record, { skip = true }, name .. " binding")
+  if own == nil then
+    return inherited
+  end
+  if inherited == nil then
+    return own
+  end
+  return LayoutGeometry.intersect(own, inherited) or false
+end
+
+---@param rect MenuSurface.Rect?
+---@param offset MenuSurface.Anchor
+---@return MenuSurface.Rect?
+local function offsetRect(rect, offset)
+  if rect == nil then
     return nil
   end
-  if part.kind == "fill" then
-    checkKeys(record, { color = true }, name .. " binding")
-    local color = part.color
-    if record.color ~= nil then
-      -- Validate the borrowed record, then pass it through by reference.
-      copyColor(record.color, name .. " color")
-      color = record.color --[[@as MenuSurface.Color]]
-    end
-    assert(color ~= nil, name .. " binding needs a color")
-    assert(part.rect ~= nil, name .. " needs a fill rectangle")
-    return { kind = "fill", rect = part.rect, color = color }
-  elseif part.kind == "image" then
-    checkKeys(record, { visual = true }, name .. " binding")
-    local visual = part.visual
-    if record.visual ~= nil then
-      assert(type(record.visual) == "table", name .. " binding needs a visual record")
-      visual = record.visual --[[@as table<string, unknown>]]
-    end
-    assert(visual ~= nil, name .. " binding needs a visual record")
-    assert(part.anchor ~= nil, name .. " needs an anchor")
-    return { kind = "image", visual = visual, anchor = part.anchor }
-  else
-    checkKeys(record, { value = true, role = true }, name .. " binding")
-    local value = part.value
-    local role = part.role
-    if record.value ~= nil or record.role ~= nil then
-      assert(type(record.value) == "string" or type(record.value) == "table", name .. " binding needs a text value")
-      assert(type(record.role) == "string" and record.role ~= "", name .. " binding needs a nonempty role")
-      value = record.value --[[@as string|table<string, unknown>]]
-      role = record.role --[[@as string]]
-    end
-    assert(value ~= nil, name .. " binding needs a text value")
-    assert(role ~= nil, name .. " binding needs a nonempty role")
-    assert(part.box ~= nil, name .. " needs a text box")
-    return { kind = "text", value = value, box = part.box, role = role }
+  if offset.x == 0 and offset.y == 0 then
+    return { x = rect.x, y = rect.y, width = rect.width, height = rect.height }
+  end
+  return { x = rect.x + offset.x, y = rect.y + offset.y, width = rect.width, height = rect.height }
+end
+
+---@param anchor MenuSurface.Anchor?
+---@param offset MenuSurface.Anchor
+---@return MenuSurface.Anchor?
+local function offsetAnchor(anchor, offset)
+  if anchor == nil then
+    return nil
+  end
+  return { x = anchor.x + offset.x, y = anchor.y + offset.y }
+end
+
+---@param placement MenuSurface.Placement
+---@param offset MenuSurface.Anchor
+---@return MenuSurface.Placement
+local function offsetPlacement(placement, offset)
+  if placement.mode == "point" then
+    return {
+      mode = "point",
+      at = assert(offsetAnchor(placement.at, offset)),
+      alignment = placement.alignment,
+    }
+  end
+  local box = assert(placement.box)
+  return {
+    mode = "box",
+    box = {
+      x = box.x + offset.x,
+      y = box.y + offset.y,
+      width = box.width,
+      height = box.height,
+      alignment = box.alignment,
+      textX = box.textX,
+      textY = box.textY,
+    },
+    alignment = placement.alignment,
+  }
+end
+
+-- Node constructors. They are the single admission boundary for node
+-- records: each validates the static shape immediately (so a malformed
+-- component fails where it was written), detaches owned records, and
+-- registers the result; `build` compiles registered nodes only.
+
+---@param node table<string, unknown>
+---@param name string
+local function checkNodeKeyAlphabet(node, name)
+  for key in pairs(node) do
+    assert(type(key) == "string", name .. " field names are strings")
   end
 end
 
----@param prepared MenuSurface.Prepared
----@param bindings MenuSurface.Bindings
----@return MenuSurface.Plan
-function MenuSurface.resolvePrepared(prepared, bindings)
-  assert(type(prepared) == "table" and prepared.preparedMenuSurface == true, "menu prepared definition is required")
-  local preparedRecord = prepared --[[@as MenuSurface.Prepared]]
-  assert(type(bindings) == "table", "menu bindings are required")
-  local bindingsRecord = bindings --[[@as table<string, unknown>]]
-  checkKeys(bindingsRecord, { controls = true }, "menu bindings")
-  assert(type(bindingsRecord.controls) == "table", "menu bindings controls are required")
-  local boundControls = bindingsRecord.controls --[[@as table<string, unknown>]]
-  for boundId in pairs(boundControls) do
-    assert(
-      type(boundId) == "string" and preparedRecord.controlsById[boundId] ~= nil,
-      "menu binding names unknown control " .. tostring(boundId)
-    )
+---@param props MenuSurface.GroupProps
+---@return MenuSurface.Node
+function MenuSurface.group(props)
+  assert(type(props) == "table", "menu group props are required")
+  checkNodeKeyAlphabet(props, "menu group")
+  checkKeys(props, {
+    layer = true,
+    offset = true,
+    clip = true,
+    hitClip = true,
+    inputAbove = true,
+    visible = true,
+    children = true,
+  }, "menu group")
+  assert(props.layer == nil or (type(props.layer) == "string" and props.layer ~= ""), "menu group layer names itself")
+  assert(props.inputAbove == nil or type(props.inputAbove) == "boolean", "menu group inputAbove must be a boolean")
+  assert(props.visible == nil or type(props.visible) == "boolean", "menu group visible must be a boolean")
+  local children = props.children or {}
+  checkArray(children, "menu group children", true)
+  return admitNode({
+    kind = "group",
+    layer = props.layer,
+    offset = props.offset ~= nil and copyAnchorValue(props.offset, "menu group offset") or nil,
+    clip = props.clip ~= nil and copyRectValue(props.clip, "menu group clip") or nil,
+    hitClip = props.hitClip ~= nil and copyRectValue(props.hitClip, "menu group hitClip") or nil,
+    inputAbove = props.inputAbove,
+    visible = props.visible,
+    children = children,
+  } --[[@as MenuSurface.Node]])
+end
+
+---@param props MenuSurface.ControlProps
+---@return MenuSurface.Node
+function MenuSurface.control(props)
+  assert(type(props) == "table", "menu control props are required")
+  checkNodeKeyAlphabet(props, "menu control")
+  checkKeys(props, {
+    id = true,
+    layer = true,
+    rect = true,
+    hitRect = true,
+    dropRect = true,
+    hitClip = true,
+    clip = true,
+    action = true,
+    identity = true,
+    scope = true,
+    gesture = true,
+    gestureParams = true,
+    touchable = true,
+    focusable = true,
+    visible = true,
+    neighbors = true,
+    children = true,
+  }, "menu control")
+  assert(type(props.id) == "string" and props.id ~= "", "menu control " .. tostring(props.id) .. " needs a nonempty id")
+  local name = "menu control " .. props.id
+  assert(
+    props.identity == nil or (type(props.identity) == "string" and props.identity ~= ""),
+    name .. " identity must be a nonempty string"
+  )
+  assert(props.scope == nil or (type(props.scope) == "string" and props.scope ~= ""), name .. " scope names itself")
+  assert(props.touchable == nil or type(props.touchable) == "boolean", name .. " touchable must be a boolean")
+  assert(props.focusable == nil or type(props.focusable) == "boolean", name .. " focusable must be a boolean")
+  assert(props.visible == nil or type(props.visible) == "boolean", name .. " visible must be a boolean")
+  -- Policy parameters are validated here through MenuGesture's shared
+  -- validator, so an invalid declaration never reaches a published plan
+  -- (or a first touch).
+  local gestureParams = MenuGesture.validateParams(props.gesture, props.gestureParams, name)
+  local children = props.children or {}
+  checkArray(children, name .. " children", true)
+  return admitNode({
+    kind = "control",
+    id = props.id,
+    layer = props.layer,
+    rect = props.rect ~= nil and copyRectValue(props.rect, name .. " rect") or nil,
+    hitRect = props.hitRect ~= nil and copyRectValue(props.hitRect, name .. " hitRect") or nil,
+    dropRect = props.dropRect ~= nil and copyRectValue(props.dropRect, name .. " dropRect") or nil,
+    hitClip = props.hitClip ~= nil and copyRectValue(props.hitClip, name .. " hitClip") or nil,
+    clip = props.clip ~= nil and copyRectValue(props.clip, name .. " clip") or nil,
+    action = copyActionValue(props.action, name .. " action"),
+    identity = props.identity,
+    scope = props.scope,
+    gesture = props.gesture,
+    gestureParams = gestureParams,
+    touchable = props.touchable,
+    focusable = props.focusable,
+    visible = props.visible,
+    neighbors = props.neighbors ~= nil and copyPlainValue(props.neighbors, name .. " neighbors") or nil,
+    children = children,
+  } --[[@as MenuSurface.Node]])
+end
+
+---@param props MenuSurface.ImageProps
+---@return MenuSurface.Node
+function MenuSurface.image(props)
+  assert(type(props) == "table", "menu image props are required")
+  checkKeys(
+    props,
+    { layer = true, visual = true, at = true, anchor = true, clip = true, visible = true, id = true },
+    "menu image"
+  )
+  assert(props.visual ~= nil, "menu image needs a visual")
+  local at = props.at or props.anchor
+  assert(at ~= nil, "menu image needs an anchor")
+  return admitNode({
+    kind = "image",
+    layer = props.layer,
+    visual = props.visual,
+    at = copyAnchorValue(at, "menu image anchor"),
+    clip = props.clip ~= nil and copyRectValue(props.clip, "menu image clip") or nil,
+    visible = props.visible,
+    id = props.id,
+  } --[[@as MenuSurface.Node]])
+end
+
+---@param props MenuSurface.FillProps
+---@return MenuSurface.Node
+function MenuSurface.fill(props)
+  assert(type(props) == "table", "menu fill props are required")
+  checkKeys(props, { layer = true, rect = true, color = true, clip = true, visible = true, id = true }, "menu fill")
+  assert(props.rect ~= nil and props.color ~= nil, "menu fill needs a rect and a color")
+  return admitNode({
+    kind = "fill",
+    layer = props.layer,
+    rect = copyRectValue(props.rect, "menu fill rect"),
+    color = copyColorValue(props.color, "menu fill color"),
+    clip = props.clip ~= nil and copyRectValue(props.clip, "menu fill clip") or nil,
+    visible = props.visible,
+    id = props.id,
+  } --[[@as MenuSurface.Node]])
+end
+
+---@param props MenuSurface.TextProps
+---@return MenuSurface.Node
+function MenuSurface.text(props)
+  assert(type(props) == "table", "menu text props are required")
+  checkKeys(
+    props,
+    { layer = true, value = true, role = true, placement = true, clip = true, visible = true, id = true },
+    "menu text"
+  )
+  -- A present value demands its companions: an absent role or placement
+  -- is an authoring error at construction, never a silently missing label.
+  assert(props.value ~= nil, "menu text needs a value (omit the node to omit the text)")
+  assert(type(props.role) == "string" and props.role ~= "", "menu text needs a nonempty role")
+  assert(props.placement ~= nil, "menu text needs a placement")
+  return admitNode({
+    kind = "text",
+    layer = props.layer,
+    value = props.value,
+    role = props.role,
+    placement = copyPlacementValue(props.placement, "menu text placement"),
+    clip = props.clip ~= nil and copyRectValue(props.clip, "menu text clip") or nil,
+    visible = props.visible,
+    id = props.id,
+  } --[[@as MenuSurface.Node]])
+end
+
+---@param props MenuSurface.CustomProps
+---@return MenuSurface.Node
+function MenuSurface.custom(props)
+  assert(type(props) == "table", "menu custom props are required")
+  checkKeys(
+    props,
+    { layer = true, name = true, rect = true, anchor = true, value = true, clip = true, visible = true, id = true },
+    "menu custom"
+  )
+  assert(type(props.name) == "string" and props.name ~= "", "menu custom needs a nonempty name")
+  return admitNode({
+    kind = "custom",
+    layer = props.layer,
+    name = props.name,
+    rect = props.rect ~= nil and copyRectValue(props.rect, "menu custom rect") or nil,
+    anchor = props.anchor ~= nil and copyAnchorValue(props.anchor, "menu custom anchor") or nil,
+    value = props.value,
+    clip = props.clip ~= nil and copyRectValue(props.clip, "menu custom clip") or nil,
+    visible = props.visible,
+    id = props.id,
+  } --[[@as MenuSurface.Node]])
+end
+
+-- Dense node list from the given nodes: nil and false entries are omitted
+-- structurally (the author writes conditionals in Lua), nested lists are
+-- flattened one level at a time until dense. Accepts varargs (nil holes
+-- preserved by arity) or one dense array of nodes.
+---@param ... MenuSurface.Node|MenuSurface.Node[]|false|nil
+---@return MenuSurface.Node[]
+function MenuSurface.list(...)
+  local out = {}
+  local function append(value)
+    if value == nil or value == false then
+      return
+    end
+    if type(value) == "table" and value.kind == nil then
+      checkArray(value, "menu node list", true)
+      for _, child in
+        ipairs(value --[[@as table<integer, unknown>]])
+      do
+        append(child)
+      end
+      return
+    end
+    assert(admittedNodes[value] == true, "menu list entries are constructor-produced nodes or node lists")
+    out[#out + 1] = value
   end
+  local args = { ... }
+  local count = select("#", ...)
+  if count == 1 and type(args[1]) == "table" and args[1].kind == nil then
+    append(args[1])
+  else
+    for index = 1, count do
+      append(args[index])
+    end
+  end
+  return out
+end
 
-  ---@type MenuSurface.Plan
-  local plan = { controls = {}, graph = {}, hitOrder = {}, drawOps = {} }
-  ---@type table<MenuSurface.PreparedPart, MenuSurface.DrawOp?>
-  local opsByPart = {}
+-- Keyed repetition: `fn(item, index)` returns a node or nil per item of a
+-- dense Lua list. The returned dense list composes anywhere children go;
+-- identity stability comes from each node's own id/key, not list position.
+---@param items table<integer, unknown>
+---@param fn fun(item: unknown, index: integer): MenuSurface.Node?
+---@return MenuSurface.Node[]
+function MenuSurface.each(items, fn)
+  assert(type(fn) == "function", "menu each needs its component function")
+  checkArray(items, "menu each items", true)
+  local out = {}
+  for index, item in ipairs(items) do
+    local node = fn(item, index)
+    if node ~= nil and node ~= false then
+      assert(admittedNodes[node] == true, "menu each components return constructor-produced nodes")
+      out[#out + 1] = node
+    end
+  end
+  return out
+end
 
-  for _, control in ipairs(preparedRecord.controls) do
-    local binding = boundControls[control.id]
-    local identity = nil
-    local visible = true
-    local touchable = false
-    local focusable = false
-    ---@type table<string, unknown>
-    local boundParts = {}
-    if control.interactive then
-      assert(binding ~= nil, "menu control " .. control.id .. " needs a binding")
-      assert(type(binding) == "table", "menu control " .. control.id .. " binding must be a record")
-      local bindingRecord = binding --[[@as table<string, unknown>]]
-      checkKeys(
-        bindingRecord,
-        { identity = true, visible = true, touchable = true, focusable = true, parts = true },
-        "menu control " .. control.id .. " binding"
-      )
-      assert(
-        type(bindingRecord.identity) == "string" and bindingRecord.identity ~= "",
-        "menu control " .. control.id .. " binding needs a nonempty identity"
-      )
-      assert(
-        type(bindingRecord.visible) == "boolean",
-        "menu control " .. control.id .. " binding visible flag must be a boolean"
-      )
-      assert(
-        type(bindingRecord.touchable) == "boolean",
-        "menu control " .. control.id .. " binding touchable flag must be a boolean"
-      )
-      assert(
-        type(bindingRecord.focusable) == "boolean",
-        "menu control " .. control.id .. " binding focusable flag must be a boolean"
-      )
-      identity = bindingRecord.identity --[[@as string]]
-      visible = bindingRecord.visible --[[@as boolean]]
-      touchable = bindingRecord.touchable --[[@as boolean]]
-      focusable = bindingRecord.focusable --[[@as boolean]]
-      if bindingRecord.parts ~= nil then
-        assert(type(bindingRecord.parts) == "table", "menu control " .. control.id .. " binding needs a parts record")
-        boundParts = bindingRecord.parts --[[@as table<string, unknown>]]
-      end
-    elseif binding ~= nil then
-      assert(type(binding) == "table", "menu control " .. control.id .. " binding must be a record")
-      local bindingRecord = binding --[[@as table<string, unknown>]]
-      checkKeys(
-        bindingRecord,
-        { identity = true, visible = true, touchable = true, focusable = true, parts = true },
-        "menu control " .. control.id .. " binding"
-      )
-      if bindingRecord.identity ~= nil then
-        assert(
-          type(bindingRecord.identity) == "string" and bindingRecord.identity ~= "",
-          "menu control " .. control.id .. " binding needs a nonempty identity"
-        )
-        identity = bindingRecord.identity --[[@as string]]
-      end
-      if bindingRecord.visible ~= nil then
-        assert(
-          type(bindingRecord.visible) == "boolean",
-          "menu control " .. control.id .. " binding visible flag must be a boolean"
-        )
-        visible = bindingRecord.visible --[[@as boolean]]
-      end
-      if bindingRecord.touchable ~= nil then
-        assert(
-          type(bindingRecord.touchable) == "boolean",
-          "menu control " .. control.id .. " binding touchable flag must be a boolean"
-        )
-        touchable = bindingRecord.touchable --[[@as boolean]]
-      end
-      if bindingRecord.focusable ~= nil then
-        assert(
-          type(bindingRecord.focusable) == "boolean",
-          "menu control " .. control.id .. " binding focusable flag must be a boolean"
-        )
-        focusable = bindingRecord.focusable --[[@as boolean]]
-      end
-      if bindingRecord.parts ~= nil then
-        assert(type(bindingRecord.parts) == "table", "menu control " .. control.id .. " binding needs a parts record")
-        boundParts = bindingRecord.parts --[[@as table<string, unknown>]]
+---@param condition boolean
+---@param node MenuSurface.Node?
+---@return MenuSurface.Node?
+function MenuSurface.when(condition, node)
+  assert(type(condition) == "boolean", "menu when needs a boolean condition")
+  if not condition then
+    return nil
+  end
+  return node
+end
+
+---@param plan unknown
+---@return table<string, unknown>
+local function planState(plan)
+  assert(type(plan) == "table", "menu plan is required")
+  local state = planByToken[plan]
+  assert(state ~= nil, "menu plan was not produced by build")
+  return state
+end
+
+---@param state table<string, unknown>
+---@param layer unknown
+---@param fallback string?
+---@param name string
+---@return string
+local function resolveLayer(state, layer, fallback, name)
+  local resolved = layer or fallback
+  assert(type(resolved) == "string" and resolved ~= "", name .. " needs a layer")
+  local layerIndex = state.layerIndex --[[@as table<string, integer>]]
+  assert(layerIndex[resolved] ~= nil, name .. " names an unknown layer " .. tostring(resolved))
+  return resolved
+end
+
+---@param out table<string, unknown>
+---@param op table<string, unknown>
+local function appendOp(out, op)
+  local opsByLayer = out.opsByLayer --[[@as table<string, table<integer, table<string, unknown>>>]]
+  local bucket = opsByLayer[
+    op.layer --[[@as string]]
+  ]
+  bucket[#bucket + 1] = op
+end
+
+---@param out table<string, unknown>
+---@param id unknown
+---@param name string
+local function registerId(out, id, name)
+  assert(type(id) == "string" and id ~= "", name .. " id must be a nonempty string")
+  local nodeId = id --[[@as string]]
+  local ids = out.ids --[[@as table<string, boolean>]]
+  assert(ids[nodeId] ~= true, "menu element id " .. nodeId .. " is duplicated")
+  ids[nodeId] = true
+end
+
+---@class MenuSurface.CompileCtx
+---@field offset MenuSurface.Anchor
+---@field paintClip MenuSurface.Rect|false|nil
+---@field hitClip MenuSurface.Rect|false|nil
+---@field layer string?
+
+---@param ctx MenuSurface.CompileCtx
+---@param node table<string, unknown>
+---@param state table<string, unknown>
+---@param out table<string, unknown>
+---@return table<integer, table<string, unknown>> targets in scoped input order for this subtree
+local function compileNode(ctx, node, state, out)
+  assert(admittedNodes[node] == true, "menu nodes must be built by the MenuSurface constructors")
+  assert(type(node) == "table" and type(node.kind) == "string", "menu nodes are records naming their kind")
+  local kind = node.kind --[[@as string]]
+  local name = "menu " .. kind
+  if node.visible == false then
+    return {}
+  end
+  if kind == "group" then
+    local offset = ctx.offset
+    if node.offset ~= nil then
+      offset = assert(offsetAnchor(node.offset --[[@as MenuSurface.Anchor]], ctx.offset))
+    end
+    local ownClip = node.clip ~= nil and plainRect(node.clip --[[@as MenuSurface.Rect]]) or nil
+    local paintClip = ctx.paintClip
+    if ownClip ~= nil then
+      paintClip = intersectClip(ownClip, paintClip)
+    end
+    local hitClip = ctx.hitClip
+    if ownClip ~= nil then
+      -- A group clip constrains descendants' paint and default hit
+      -- admission; a group hitClip constrains hit admission only.
+      hitClip = intersectClip(ownClip, hitClip)
+    end
+    if node.hitClip ~= nil then
+      hitClip = intersectClip(plainRect(node.hitClip --[[@as MenuSurface.Rect]]), hitClip)
+    end
+    local layer = node.layer or ctx.layer
+    if layer ~= nil then
+      -- validate now if named
+      resolveLayer(state, layer, nil, name)
+    end
+    local childCtx = { offset = offset, paintClip = paintClip, hitClip = hitClip, layer = layer }
+    local children = node.children or {}
+    checkArray(children, name .. " children", true)
+    -- Scoped input order at this level: `inputAbove` subtrees precede
+    -- ordinary siblings (declaration order kept among themselves).
+    local above = {}
+    local ordinary = {}
+    for _, child in
+      ipairs(children --[[@as table<integer, unknown>]])
+    do
+      local childRecord = child --[[@as table<string, unknown>]]
+      local ordered = compileNode(childCtx, childRecord, state, out)
+      local bucket = (childRecord.kind == "group" and childRecord.inputAbove == true) and above or ordinary
+      for _, target in ipairs(ordered) do
+        bucket[#bucket + 1] = target
       end
     end
+    local combined = {}
+    for _, target in ipairs(above) do
+      combined[#combined + 1] = target
+    end
+    for _, target in ipairs(ordinary) do
+      combined[#combined + 1] = target
+    end
+    return combined
+  end
+  if kind == "control" then
+    local id = node.id
+    assert(type(id) == "string" and id ~= "", name .. " needs a nonempty id")
+    local controlName = "menu control " .. id
+    registerId(out, id, controlName)
+    name = controlName
+    if node.layer ~= nil then
+      resolveLayer(state, node.layer, nil, name)
+    end
+    local identity = node.identity or id
+    local scope = node.scope
+    local action = copyPlainValue(node.action, name .. " action") --[[@as table<string, unknown>]]
+    local gesture = node.gesture
+    local gestureParams = node.gestureParams ~= nil and copyPlainValue(node.gestureParams, name .. " gestureParams")
+      or nil
+    -- Hit admission: own clip is paint-only; the effective hit clip is
+    -- the enclosing group hit clip intersected with the control's own
+    -- hitClip. The effective touch rect is the source hitRect (or rect)
+    -- at the group offset intersected with that clip.
+    local effectiveHitClip = ctx.hitClip
+    if node.hitClip ~= nil then
+      effectiveHitClip = intersectClip(plainRect(node.hitClip --[[@as MenuSurface.Rect]]), effectiveHitClip)
+    end
+    local touchable = node.touchable
+    if touchable == nil then
+      touchable = node.hitRect ~= nil or node.rect ~= nil
+    end
+    local focusable = node.focusable
+    if focusable == nil then
+      local focusSpec = state.focus --[[@as table<string, unknown>?]]
+      focusable = node.neighbors ~= nil or (focusSpec ~= nil and focusSpec[id] ~= nil) or false
+    end
+    local hitRect = nil
+    local touchAdmitted = false
     if touchable then
-      assert(control.hitRect ~= nil, "menu control " .. control.id .. " is touchable without a hitRect")
+      local source = node.hitRect or node.rect
+      assert(source ~= nil, name .. " is touchable without a hitRect or rect")
+      local placed = offsetRect(source --[[@as MenuSurface.Rect]], ctx.offset)
+      if effectiveHitClip == false then
+        hitRect = nil
+      elseif type(effectiveHitClip) == "table" then
+        hitRect = LayoutGeometry.intersect(placed --[[@as MenuSurface.Rect]], effectiveHitClip)
+      else
+        hitRect = placed
+      end
+      touchAdmitted = hitRect ~= nil
+    end
+    -- Drop rects are independent source geometry: group offsets and
+    -- enclosing group clips apply, the control's own hitClip does not.
+    local dropRect = nil
+    if node.dropRect ~= nil then
+      local placed = offsetRect(node.dropRect --[[@as MenuSurface.Rect]], ctx.offset)
+      if ctx.hitClip == false then
+        dropRect = nil
+      elseif type(ctx.hitClip) == "table" then
+        dropRect = LayoutGeometry.intersect(placed --[[@as MenuSurface.Rect]], ctx.hitClip)
+      else
+        dropRect = placed
+      end
+    end
+    ---@type table<string, unknown>?
+    local record = nil
+    if touchAdmitted or focusable or dropRect ~= nil then
+      record = {
+        id = id,
+        identity = identity,
+        action = action,
+        hitRect = hitRect,
+        dropRect = dropRect,
+        touchable = touchAdmitted,
+        focusable = focusable,
+        scope = scope,
+        gesture = gesture,
+        gestureParams = gestureParams,
+      }
+      local interactive = out.interactive --[[@as table<integer, table<string, unknown>>]]
+      interactive[#interactive + 1] = record
     end
     if focusable then
-      assert(control.neighbors ~= nil, "menu control " .. control.id .. " is focusable without neighbors")
+      local focusNodes = out.focusNodes --[[@as table<string, unknown>]]
+      -- false sentinel: a nil store would delete the focus node entirely.
+      focusNodes[id] = node.neighbors ~= nil and copyPlainValue(node.neighbors, name .. " neighbors") or false
     end
-    if not visible then
-      assert(
-        not touchable and not focusable,
-        "menu control " .. control.id .. " is invisible but still touchable or focusable"
-      )
+    -- Paint children compile under this control's layer fallback; the
+    -- control's own clip is paint-only and never cuts hit admission.
+    local childPaintClip = ctx.paintClip
+    if node.clip ~= nil then
+      childPaintClip = intersectClip(plainRect(node.clip --[[@as MenuSurface.Rect]]), childPaintClip)
     end
-
-    for boundPartId in pairs(boundParts) do
-      assert(
-        type(boundPartId) == "string" and control.partIds[boundPartId] == true,
-        "menu control " .. control.id .. " binding names unknown part " .. tostring(boundPartId)
-      )
-    end
-
-    ---@type MenuSurface.ResolvedControl
-    local resolvedControl = {
-      identity = identity,
-      visible = visible,
-      touchable = touchable,
-      focusable = focusable,
+    local childCtx = {
+      offset = ctx.offset,
+      paintClip = childPaintClip,
+      hitClip = ctx.hitClip,
+      layer = node.layer or ctx.layer,
     }
-    if control.hitRect ~= nil then
-      resolvedControl.hitRect = {
-        x = control.hitRect.x,
-        y = control.hitRect.y,
-        width = control.hitRect.width,
-        height = control.hitRect.height,
-      }
-    end
-    plan.controls[control.id] = resolvedControl
-
-    if visible and touchable then
-      plan.hitOrder[#plan.hitOrder + 1] = control.id
-    end
-    if visible and focusable then
-      local neighbors = assert(control.neighbors, "menu control " .. control.id .. " is malformed")
-      plan.graph[control.id] = {
-        up = copyStringArray(neighbors.up),
-        down = copyStringArray(neighbors.down),
-        left = copyStringArray(neighbors.left),
-        right = copyStringArray(neighbors.right),
-      }
-    end
-
-    if visible then
-      for _, part in ipairs(control.parts) do
-        opsByPart[part] = resolvePartOp(part, boundParts[part.id], control.id)
+    local children = node.children or {}
+    checkArray(children, name .. " children", true)
+    -- Nested interactive children precede their parent in input order:
+    -- a child inside the parent's region wins the overlap.
+    local ordered = {}
+    for _, child in
+      ipairs(children --[[@as table<integer, unknown>]])
+    do
+      local childOrdered = compileNode(childCtx, child --[[@as table<string, unknown>]], state, out)
+      for _, target in ipairs(childOrdered) do
+        ordered[#ordered + 1] = target
       end
     end
+    if record ~= nil then
+      ordered[#ordered + 1] = record
+    end
+    return ordered
   end
-
-  for _, entry in ipairs(preparedRecord.paintOrder) do
-    local op = opsByPart[entry.part]
-    if op ~= nil then
-      plan.drawOps[#plan.drawOps + 1] = op
+  -- Paint primitives: image, fill, text, custom.
+  assert(kind == "image" or kind == "fill" or kind == "text" or kind == "custom", name .. " has unsupported kind")
+  if node.id ~= nil then
+    registerId(out, node.id, name)
+  end
+  local layer = resolveLayer(state, node.layer, ctx.layer, name)
+  local clip = ctx.paintClip
+  if node.clip ~= nil then
+    clip = intersectClip(plainRect(node.clip --[[@as MenuSurface.Rect]]), clip)
+  end
+  if clip == false then
+    return {}
+  end
+  ---@type MenuSurface.Op
+  local op = { kind = kind, layer = layer }
+  if clip ~= nil then
+    op.clip = clip --[[@as MenuSurface.Rect]]
+  end
+  if kind == "image" then
+    op.visual = node.visual
+    op.anchor = offsetAnchor(node.at --[[@as MenuSurface.Anchor]], ctx.offset)
+  elseif kind == "fill" then
+    op.color = plainColor(node.color --[[@as MenuSurface.Color]])
+    op.rect = offsetRect(node.rect --[[@as MenuSurface.Rect]], ctx.offset)
+  elseif kind == "text" then
+    -- The constructor admitted the value/role/placement bundle;
+    -- compilation only offsets it.
+    op.value = node.value
+    op.role = node.role --[[@as string]]
+    op.placement = offsetPlacement(node.placement --[[@as MenuSurface.Placement]], ctx.offset)
+  else
+    op.name = node.name --[[@as string]]
+    if node.rect ~= nil then
+      op.rect = offsetRect(node.rect --[[@as MenuSurface.Rect]], ctx.offset)
+    end
+    if node.anchor ~= nil then
+      op.anchor = offsetAnchor(node.anchor --[[@as MenuSurface.Anchor]], ctx.offset)
+    end
+    if node.value ~= nil then
+      op.value = node.value
     end
   end
-
-  return plan
+  appendOp(out, op)
+  return {}
 end
 
----@param definition MenuSurface.Definition|MenuSurface.Prepared
----@param bindings MenuSurface.Bindings
----@return MenuSurface.Plan
-function MenuSurface.resolve(definition, bindings)
-  if type(definition) == "table" and definition.preparedMenuSurface == true then
-    return MenuSurface.resolvePrepared(definition --[[@as MenuSurface.Prepared]], bindings)
+---@param state table<string, unknown>
+---@param out table<string, unknown>
+---@return table<string, table<string, string[]>>
+local function resolveGraph(state, out)
+  local raw = state.focus --[[@as table<string, unknown>?]]
+  local ids = out.ids --[[@as table<string, boolean>]]
+  local function validatedLinks(links, owner)
+    assert(type(links) == "table", owner .. " focus links must be a record")
+    for direction in
+      pairs(links --[[@as table<string, unknown>]])
+    do
+      assert(
+        direction == "up" or direction == "down" or direction == "left" or direction == "right",
+        owner .. " focus links name unknown direction " .. tostring(direction)
+      )
+    end
+    local copy = {}
+    for _, direction in ipairs(DIRECTIONS) do
+      local targets = links --[[@as table<string, unknown>]][direction]
+      local copied = {}
+      if targets ~= nil then
+        checkArray(targets, owner .. " focus " .. direction .. " links", true)
+        for position, targetId in
+          ipairs(targets --[[@as table<integer, unknown>]])
+        do
+          assert(
+            type(targetId) == "string" and ids[targetId] == true,
+            owner .. " focus link names unknown element " .. tostring(targetId)
+          )
+          copied[position] = targetId
+        end
+      end
+      copy[direction] = copied
+    end
+    return copy
   end
-  return MenuSurface.resolvePrepared(MenuSurface.prepare(definition --[[@as MenuSurface.Definition]]), bindings)
+  if raw ~= nil then
+    assert(type(raw) == "table", "menu focus graph must be a record")
+    for nodeId in pairs(raw) do
+      assert(ids[tostring(nodeId)] == true, "menu focus graph names unknown element " .. tostring(nodeId))
+    end
+  end
+  local graph = {}
+  local focusNodes = out.focusNodes --[[@as table<string, unknown>]]
+  for nodeId, elementNeighbors in pairs(focusNodes) do
+    local links = nil
+    if raw ~= nil and raw[nodeId] ~= nil then
+      links = raw[nodeId]
+    else
+      links = elementNeighbors or nil
+    end
+    if links ~= nil then
+      graph[nodeId] = validatedLinks(links, "menu element " .. nodeId)
+    else
+      graph[nodeId] = { up = {}, down = {}, left = {}, right = {} }
+    end
+  end
+  return graph
+end
+
+-- Painters and sinks are trusted read-only consumers of admitted ops:
+-- execution hands each op as a fresh shallow record (so a consumer's own
+-- bookkeeping cannot scribble on the plan's op list) sharing the
+-- already-validated geometry records. No geometry is re-validated or
+-- deep-copied at paint time.
+---@param op table<string, unknown>
+---@return table<string, unknown>
+local function copyOp(op)
+  local copy = {}
+  for key, value in pairs(op) do
+    copy[key] = value
+  end
+  return copy
+end
+
+---@param target table<string, unknown>
+---@return table<string, unknown>
+local function copyTarget(target)
+  local copy = {}
+  for key, value in pairs(target) do
+    copy[key] = value
+  end
+  copy.action = copyPlainValue(target.action, "menu target action")
+  if type(target.hitRect) == "table" then
+    copy.hitRect = plainRect(target.hitRect --[[@as MenuSurface.Rect]])
+  end
+  if type(target.dropRect) == "table" then
+    copy.dropRect = plainRect(target.dropRect --[[@as MenuSurface.Rect]])
+  end
+  if type(target.gestureParams) == "table" then
+    copy.gestureParams = copyPlainValue(target.gestureParams, "menu target gestureParams")
+  end
+  return copy
+end
+
+-- Cheap admission check for plan owners: token membership only, no
+-- target copies constructed or discarded.
+---@param plan unknown
+---@return boolean
+function MenuSurface.isPlan(plan)
+  return type(plan) == "table" and planByToken[plan] ~= nil
+end
+
+---@class MenuSurface.BuildOptions
+---@field focus table<string, table<string, string[]>>?
+
+-- Validates and compiles one component tree into an opaque resolved
+-- plan. `root` is one node or a dense list of nodes (for example the
+-- result of `each`/`list`). Admission failure raises before any plan is
+-- published, so a rejected tree never displaces a retained plan.
+---@param layers string[]
+---@param root MenuSurface.Node|MenuSurface.Node[]
+---@param opts MenuSurface.BuildOptions?
+---@return MenuSurface.Plan
+function MenuSurface.build(layers, root, opts)
+  checkArray(layers, "menu layers", false)
+  ---@type string[]
+  local layerList = {}
+  ---@type table<string, integer>
+  local layerIndex = {}
+  for index, layer in
+    ipairs(layers --[[@as string[]|table<integer, unknown>]])
+  do
+    assert(type(layer) == "string" and layer ~= "", "menu layer " .. index .. " must be a nonempty string")
+    assert(layerIndex[layer] == nil, "menu layer " .. layer .. " is duplicated")
+    layerIndex[layer] = index
+    layerList[index] = layer
+  end
+  assert(opts == nil or type(opts) == "table", "menu build options must be a record")
+  if opts ~= nil then
+    checkKeys(opts --[[@as table<string, unknown>]], { focus = true }, "menu build options")
+  end
+  local roots = root
+  if type(root) == "table" and root.kind == nil then
+    checkArray(root, "menu root nodes", true)
+    roots = root
+  else
+    assert(type(root) == "table", "menu root is required")
+    roots = { root }
+  end
+  local opsByLayer = {}
+  for _, layer in ipairs(layerList) do
+    opsByLayer[layer] = {}
+  end
+  local state = {
+    layers = layerList,
+    layerIndex = layerIndex,
+    focus = opts ~= nil and opts.focus or nil,
+  }
+  local out = {
+    opsByLayer = opsByLayer,
+    ids = {},
+    interactive = {},
+    focusNodes = {},
+  }
+  local ctx = { offset = { x = 0, y = 0 }, paintClip = nil, hitClip = nil, layer = nil }
+  local ordered = {}
+  for _, node in
+    ipairs(roots --[[@as table<integer, unknown>]])
+  do
+    local targets = compileNode(ctx, node --[[@as table<string, unknown>]], state, out)
+    for _, target in ipairs(targets) do
+      ordered[#ordered + 1] = target
+    end
+  end
+  local ops = {}
+  for _, layer in ipairs(layerList) do
+    for _, op in ipairs(opsByLayer[layer]) do
+      ops[#ops + 1] = op
+    end
+  end
+  local token = {}
+  planByToken[token] = {
+    ops = ops,
+    opsByLayer = opsByLayer,
+    layers = layerList,
+    layerIndex = layerIndex,
+    ordered = ordered,
+    interactive = out.interactive,
+    graph = resolveGraph(state, out),
+  }
+  return token --[[@as MenuSurface.Plan]]
 end
 
 ---@param plan MenuSurface.Plan
 ---@param x number
 ---@param y number
----@return string? the first declared eligible control containing the point
+---@return MenuSurface.Target? the first touchable target in scoped input order containing the point
 function MenuSurface.hitTest(plan, x, y)
-  assert(type(plan) == "table", "menu plan is required")
-  assert(type(plan.hitOrder) == "table" and type(plan.controls) == "table", "menu plan is malformed")
+  local state = planState(plan)
   assert(isFinite(x) and isFinite(y), "menu hit point must be finite")
-  for _, controlId in ipairs(plan.hitOrder) do
-    local control = plan.controls[controlId]
-    assert(control ~= nil, "menu plan hit target " .. tostring(controlId) .. " is malformed")
-    local hitRect = assert(control.hitRect, "menu plan hit target " .. tostring(controlId) .. " is malformed")
-    if LayoutGeometry.containsPoint(hitRect, x, y) then
-      return controlId
+  local ordered = state.ordered --[[@as table<integer, table<string, unknown>>]]
+  for _, target in ipairs(ordered) do
+    if target.touchable == true and target.hitRect ~= nil then
+      if
+        LayoutGeometry.containsPoint(target.hitRect --[[@as MenuSurface.Rect]], x, y)
+      then
+        return copyTarget(target)
+      end
+    end
+  end
+  return nil
+end
+
+-- Destination admission, independent of press hit testing: the first
+-- target in scoped input order whose effective drop rect contains the
+-- point. Drag owners resolve drops through here (or an injected resolver
+-- over the same admitted geometry), never through hitRect.
+---@param plan MenuSurface.Plan
+---@param x number
+---@param y number
+---@return MenuSurface.Target?
+function MenuSurface.dropTest(plan, x, y)
+  local state = planState(plan)
+  assert(isFinite(x) and isFinite(y), "menu drop point must be finite")
+  local ordered = state.ordered --[[@as table<integer, table<string, unknown>>]]
+  for _, target in ipairs(ordered) do
+    if
+      target.dropRect ~= nil and LayoutGeometry.containsPoint(target.dropRect --[[@as MenuSurface.Rect]], x, y)
+    then
+      return copyTarget(target)
     end
   end
   return nil
 end
 
 ---@param plan MenuSurface.Plan
----@param painter MenuSurface.Painter
+---@return MenuSurface.Target[] resolved interactive targets in declaration order
+function MenuSurface.targets(plan)
+  local state = planState(plan)
+  local result = {}
+  local interactive = state.interactive --[[@as table<integer, table<string, unknown>>]]
+  for index, target in ipairs(interactive) do
+    result[index] = copyTarget(target)
+  end
+  return result
+end
+
+---@param plan MenuSurface.Plan
+---@param id string
+---@return MenuSurface.Target? the interactive target with this id, when present
+function MenuSurface.targetById(plan, id)
+  local state = planState(plan)
+  assert(type(id) == "string" and id ~= "", "menu target lookup needs an id")
+  local interactive = state.interactive --[[@as table<integer, table<string, unknown>>]]
+  for _, target in ipairs(interactive) do
+    if target.id == id then
+      return copyTarget(target)
+    end
+  end
+  return nil
+end
+
+-- Semantic lookup without copying every target: the first interactive
+-- target whose action carries every named field with the given scalar
+-- value (the action `kind` plus, for example, an entry index or kind).
+---@param plan MenuSurface.Plan
+---@param action table<string, unknown> action fields to match
+---@return MenuSurface.Target?
+function MenuSurface.targetForAction(plan, action)
+  local state = planState(plan)
+  assert(type(action) == "table" and type(action.kind) == "string", "menu target lookup needs an action kind")
+  local interactive = state.interactive --[[@as table<integer, table<string, unknown>>]]
+  for _, target in ipairs(interactive) do
+    local targetAction = target.action --[[@as table<string, unknown>]]
+    local matches = true
+    for key, value in pairs(action) do
+      if targetAction[key] ~= value then
+        matches = false
+        break
+      end
+    end
+    if matches then
+      return copyTarget(target)
+    end
+  end
+  return nil
+end
+
+---@param plan MenuSurface.Plan
+---@return table<string, table<string, string[]>> focus graph over element ids
+function MenuSurface.focusGraph(plan)
+  local state = planState(plan)
+  local source = state.graph --[[@as table<string, table<string, string[]>>]]
+  local copy = {}
+  for nodeId, links in pairs(source) do
+    local linkCopy = {}
+    for _, direction in ipairs(DIRECTIONS) do
+      local targets = {}
+      for position, targetId in ipairs(links[direction] or {}) do
+        targets[position] = targetId
+      end
+      linkCopy[direction] = targets
+    end
+    copy[nodeId] = linkCopy
+  end
+  return copy
+end
+
+---@param plan MenuSurface.Plan
+---@param layer string
+---@param sink table<string, fun(op: table<string, unknown>)>
+function MenuSurface.emit(plan, layer, sink)
+  local state = planState(plan)
+  assert(type(sink) == "table", "menu emit sink is required")
+  local layerIndex = state.layerIndex --[[@as table<string, integer>]]
+  assert(layerIndex[layer] ~= nil, "menu plan has no layer " .. tostring(layer))
+  local opsByLayer = state.opsByLayer --[[@as table<string, table<integer, table<string, unknown>>>]]
+  for _, op in ipairs(opsByLayer[layer]) do
+    local fn = sink[
+      op.kind --[[@as string]]
+    ]
+    assert(type(fn) == "function", "menu sink is missing the " .. op.kind .. " operation")
+    fn(copyOp(op))
+  end
+end
+
+---@param plan MenuSurface.Plan
+---@param painter table<string, unknown> with a `clip(rect, draw)` callback when an op is clipped
 function MenuSurface.draw(plan, painter)
-  assert(type(plan) == "table" and type(plan.drawOps) == "table", "menu plan is required")
+  local state = planState(plan)
   assert(type(painter) == "table", "menu painter is required")
-  local painterRecord = painter --[[@as table<string, unknown>]]
-  ---@type table<string, boolean>
-  local needed = {}
-  for _, op in ipairs(plan.drawOps) do
-    needed[op.kind] = true
+  local ops = state.ops --[[@as table<integer, table<string, unknown>>]]
+  for _, op in ipairs(ops) do
+    assert(type(painter[
+      op.kind --[[@as string]]
+    ]) == "function", "menu painter is missing the " .. op.kind .. " operation")
+    if op.clip ~= nil then
+      assert(
+        type(painter.clip) == "function",
+        "menu painter must provide clip to draw clipped operations (or use emit with a clipping sink)"
+      )
+    end
   end
-  for kind in pairs(needed) do
-    assert(type(painterRecord[kind]) == "function", "menu painter is missing the " .. kind .. " operation")
-  end
-  for _, op in ipairs(plan.drawOps) do
-    if op.kind == "fill" then
-      local rect = assert(op.rect, "menu fill operation is malformed")
-      local color = assert(op.color, "menu fill operation is malformed")
-      local fill = painter.fill
-      assert(fill ~= nil, "menu painter is missing the fill operation")
-      fill(rect, color)
-    elseif op.kind == "image" then
-      local visual = assert(op.visual, "menu image operation is malformed")
-      local anchor = assert(op.anchor, "menu image operation is malformed")
-      local image = painter.image
-      assert(image ~= nil, "menu painter is missing the image operation")
-      image(visual, anchor)
-    elseif op.kind == "text" then
-      local value = assert(op.value, "menu text operation is malformed")
-      local box = assert(op.box, "menu text operation is malformed")
-      local role = assert(op.role, "menu text operation is malformed")
-      local text = painter.text
-      assert(text ~= nil, "menu painter is missing the text operation")
-      text(value, box, role)
+  for _, op in ipairs(ops) do
+    local fn = painter[
+      op.kind --[[@as string]]
+    ] --[[@as fun(op: table<string, unknown>)]]
+    local clipped = op.clip
+    if clipped ~= nil then
+      local clipFn = painter.clip --[[@as fun(rect: MenuSurface.Rect, draw: fun())]]
+      clipFn(clipped --[[@as MenuSurface.Rect]], function()
+        fn(copyOp(op))
+      end)
     else
-      assert(false, "menu operation has unsupported kind " .. tostring(op.kind))
+      fn(copyOp(op))
     end
   end
 end

@@ -129,14 +129,49 @@ local function resolveWith(manifest, overrides)
   for key, value in pairs(overrides or {}) do
     spec[key] = value
   end
-  return partyMenuSurface().resolve(manifest, spec)
+  return partyMenuSurface().resolve(partyMenuSurface().prepare(manifest), spec)
 end
 
 -- The row-major paint triple for one entry: fill at the text window,
--- frame image at the frame origin, then the label in its text box.
+-- frame image at the frame origin, then the label in its text box. Ops
+-- are collected through the public painter boundary.
+local function allOps(plan)
+  local ops = {}
+  MenuSurface.draw(plan, {
+    fill = function(op)
+      ops[#ops + 1] = op
+    end,
+    image = function(op)
+      ops[#ops + 1] = op
+    end,
+    text = function(op)
+      ops[#ops + 1] = op
+    end,
+  })
+  return ops
+end
+
 local function rowOps(plan, index)
+  local ops = allOps(plan)
   local base = (index - 1) * 3
-  return plan.drawOps[base + 1], plan.drawOps[base + 2], plan.drawOps[base + 3]
+  return ops[base + 1], ops[base + 2], ops[base + 3]
+end
+
+local function targetFor(plan, id)
+  for _, target in ipairs(MenuSurface.targets(plan)) do
+    if target.id == id then
+      return target
+    end
+  end
+  return nil
+end
+
+local function hitIndex(plan, x, y)
+  local target = MenuSurface.hitTest(plan, x, y)
+  if target == nil then
+    return nil
+  end
+  return target.action.index
 end
 
 local function expectedFillColor(manifest, style, treatment)
@@ -153,17 +188,15 @@ function T.every_supported_count_resolves_independent_rects_and_row_major_paint(
         entries = liveEntries(count),
         focused = 1,
       })
-      Assert.equal(#plan.hitOrder, count, section.name .. " count " .. count .. " hits one target per row")
-      Assert.equal(#plan.drawOps, count * 3, section.name .. " count " .. count .. " paints three ops per row")
+      local targets = MenuSurface.targets(plan)
+      Assert.equal(#targets, count, section.name .. " count " .. count .. " hits one target per row")
+      Assert.equal(#allOps(plan), count * 3, section.name .. " count " .. count .. " paints three ops per row")
       for index = 1, count do
         local source = manifest.contextMenu[section.name][count][index]
         local id = "entry:" .. index
-        Assert.equal(plan.hitOrder[index], id, section.name .. " row " .. index .. " keeps declaration order")
-        local control = assert(plan.controls[id], section.name .. " row " .. index .. " resolves a control")
-        Assert.isTrue(control.visible, "every menu row is visible")
-        Assert.isTrue(control.touchable, "every menu row is touchable")
-        Assert.isTrue(control.focusable, "every menu row is focusable")
-        Assert.notNil(plan.graph[id], section.name .. " row " .. index .. " joins the focus graph")
+        Assert.equal(targets[index].id, id, section.name .. " row " .. index .. " keeps declaration order")
+        local control = assert(targetFor(plan, id), section.name .. " row " .. index .. " resolves a control")
+        Assert.notNil(MenuSurface.focusGraph(plan)[id], section.name .. " row " .. index .. " joins the focus graph")
         local right = source.touch.right == 0 and 256 or source.touch.right
         Assert.deepEqual(control.hitRect, {
           x = source.touch.left,
@@ -200,12 +233,12 @@ function T.every_supported_count_resolves_independent_rects_and_row_major_paint(
           section.name .. " row " .. index .. " names its style and treatment"
         )
         Assert.deepEqual(
-          { text.box.x, text.box.y, text.box.width, text.box.height },
+          { text.placement.box.x, text.placement.box.y, text.placement.box.width, text.placement.box.height },
           { source.textRect.x, source.textRect.y, source.textRect.width, source.textRect.height },
           section.name .. " row " .. index .. " keeps the generated text box"
         )
         Assert.equal(
-          text.box.alignment,
+          text.placement.box.alignment,
           source.style == "cancel" and "center" or "left",
           section.name .. " row " .. index .. " aligns like its generated style"
         )
@@ -279,8 +312,8 @@ function T.hit_testing_follows_touch_targets_not_paint_geometry()
   rows[2].frameRect = { x = 4, y = rows[2].frameRect.y, width = 120, height = 24 }
   local plan = resolveWith(manifest, {})
   Assert.equal(
-    MenuSurface.hitTest(plan, 80, rows[1].frameRect.y + 2),
-    "entry:1",
+    hitIndex(plan, 80, rows[1].frameRect.y + 2),
+    1,
     "the touch-only strip beyond the frame still hits its row"
   )
   Assert.isNil(
@@ -288,8 +321,8 @@ function T.hit_testing_follows_touch_targets_not_paint_geometry()
     "frame paint beyond the touch target never hits"
   )
   Assert.equal(
-    MenuSurface.hitTest(plan, 10, rows[2].touch.top + 2),
-    "entry:1",
+    hitIndex(plan, 10, rows[2].touch.top + 2),
+    1,
     "the first declared overlapping touch target wins its shared strip"
   )
   Assert.isNil(MenuSurface.hitTest(plan, 250, 180), "empty pane space hits no menu row")
@@ -298,32 +331,34 @@ end
 function T.directional_links_preserve_source_moves_self_links_and_absent_links()
   local manifest = syntheticManifest()
   local top = resolveWith(manifest, {})
-  Assert.deepEqual(top.graph["entry:1"].left, { "entry:1" }, "the first top-level row keeps its lateral self-link")
-  Assert.deepEqual(top.graph["entry:1"].right, { "entry:1" }, "the first top-level row keeps its right self-link")
-  Assert.equal(FocusGraph.move(top.graph, "entry:1", "left"), "entry:1", "a self-link never moves focus")
-  Assert.equal(FocusGraph.move(top.graph, "entry:1", "down"), "entry:2", "down follows the generated link")
-  Assert.equal(FocusGraph.move(top.graph, "entry:1", "up"), "entry:3", "up wraps through the generated link")
+  local topGraph = MenuSurface.focusGraph(top)
+  Assert.deepEqual(topGraph["entry:1"].left, { "entry:1" }, "the first top-level row keeps its lateral self-link")
+  Assert.deepEqual(topGraph["entry:1"].right, { "entry:1" }, "the first top-level row keeps its right self-link")
+  Assert.equal(FocusGraph.move(topGraph, "entry:1", "left"), "entry:1", "a self-link never moves focus")
+  Assert.equal(FocusGraph.move(topGraph, "entry:1", "down"), "entry:2", "down follows the generated link")
+  Assert.equal(FocusGraph.move(topGraph, "entry:1", "up"), "entry:3", "up wraps through the generated link")
 
   local sub = resolveWith(manifest, { kind = "subcontext" })
-  Assert.deepEqual(sub.graph["entry:1"].left, {}, "subcontext rows carry no lateral candidates")
-  Assert.deepEqual(sub.graph["entry:1"].right, {}, "subcontext rows carry no lateral candidates")
-  Assert.equal(FocusGraph.move(sub.graph, "entry:1", "left"), "entry:1", "absent lateral links never move focus")
-  Assert.equal(FocusGraph.move(sub.graph, "entry:1", "right"), "entry:1", "absent lateral links never move focus")
-  Assert.equal(FocusGraph.move(sub.graph, "entry:1", "down"), "entry:2", "subcontext down follows the generated link")
-  Assert.equal(FocusGraph.move(sub.graph, "entry:1", "up"), "entry:3", "subcontext up wraps through the generated link")
+  local subGraph = MenuSurface.focusGraph(sub)
+  Assert.deepEqual(subGraph["entry:1"].left, {}, "subcontext rows carry no lateral candidates")
+  Assert.deepEqual(subGraph["entry:1"].right, {}, "subcontext rows carry no lateral candidates")
+  Assert.equal(FocusGraph.move(subGraph, "entry:1", "left"), "entry:1", "absent lateral links never move focus")
+  Assert.equal(FocusGraph.move(subGraph, "entry:1", "right"), "entry:1", "absent lateral links never move focus")
+  Assert.equal(FocusGraph.move(subGraph, "entry:1", "down"), "entry:2", "subcontext down follows the generated link")
+  Assert.equal(FocusGraph.move(subGraph, "entry:1", "up"), "entry:3", "subcontext up wraps through the generated link")
 end
 
 function T.row_identity_tracks_action_kind_slot_and_revision_but_not_focus()
   local manifest = syntheticManifest()
   local base = resolveWith(manifest, {})
-  local baseIdentity = assert(base.controls["entry:1"].identity, "rows carry a semantic identity")
+  local baseIdentity = assert(targetFor(base, "entry:1").identity, "rows carry a semantic identity")
   Assert.isTrue(type(baseIdentity) == "string" and baseIdentity ~= "", "row identity is a nonempty string")
 
   local refocused = resolveWith(manifest, { focused = 2 })
-  Assert.equal(refocused.controls["entry:1"].identity, baseIdentity, "moving focus alone never changes a row identity")
+  Assert.equal(targetFor(refocused, "entry:1").identity, baseIdentity, "moving focus alone never changes a row identity")
   local repainted = resolveWith(manifest, {})
   Assert.equal(
-    repainted.controls["entry:1"].identity,
+    targetFor(repainted, "entry:1").identity,
     baseIdentity,
     "an unchanged menu repaints with the same identity"
   )
@@ -332,23 +367,23 @@ function T.row_identity_tracks_action_kind_slot_and_revision_but_not_focus()
   changedKind[1] = { kind = "switch", label = "ROW_1" }
   local afterKind = resolveWith(manifest, { entries = changedKind })
   Assert.isTrue(
-    afterKind.controls["entry:1"].identity ~= baseIdentity,
+    targetFor(afterKind, "entry:1").identity ~= baseIdentity,
     "replacing the row action changes its identity on identical geometry"
   )
 
   local afterSlot = resolveWith(manifest, { slot = 1 })
-  Assert.isTrue(afterSlot.controls["entry:1"].identity ~= baseIdentity, "another slot changes the row identity")
+  Assert.isTrue(targetFor(afterSlot, "entry:1").identity ~= baseIdentity, "another slot changes the row identity")
 
   local afterRevision = resolveWith(manifest, { revision = 8 })
   Assert.isTrue(
-    afterRevision.controls["entry:1"].identity ~= baseIdentity,
+    targetFor(afterRevision, "entry:1").identity ~= baseIdentity,
     "a party revision change changes the row identity"
   )
 end
 
 function T.unsupported_counts_and_missing_generated_pieces_fail_loudly()
   local PartyMenuSurface = partyMenuSurface()
-  Assert.notNil(PartyMenuSurface.resolve, "the party menu projection resolves surfaces")
+  Assert.notNil(PartyMenuSurface.prepare, "the party menu projection prepares recipes")
   local manifest = syntheticManifest()
   Assert.throws(function()
     resolveWith(manifest, { entries = liveEntries(8), kind = "topLevel" })
@@ -392,13 +427,13 @@ end
 function T.caption_boxes_carry_box_relative_text_offsets()
   local plan = resolveWith(syntheticManifest(), {})
   local _, _, firstCaption = rowOps(plan, 1)
-  Assert.equal(firstCaption.box.textX, 0, "ordinary captions offset zero from the box origin")
-  Assert.equal(firstCaption.box.textY, 0, "ordinary captions carry no vertical adjustment")
-  Assert.equal(firstCaption.box.x, 8, "the caption box origin stays the generated text rect origin")
+  Assert.equal(firstCaption.placement.box.textX, 0, "ordinary captions offset zero from the box origin")
+  Assert.equal(firstCaption.placement.box.textY, 0, "ordinary captions carry no vertical adjustment")
+  Assert.equal(firstCaption.placement.box.x, 8, "the caption box origin stays the generated text rect origin")
   local _, _, cancelCaption = rowOps(plan, 3)
-  Assert.equal(cancelCaption.box.textX, 0, "cancel captions offset zero from the box origin")
-  Assert.equal(cancelCaption.box.textY, 4, "cancel captions keep the source four-pixel label adjustment")
-  Assert.equal(cancelCaption.box.alignment, "center")
+  Assert.equal(cancelCaption.placement.box.textX, 0, "cancel captions offset zero from the box origin")
+  Assert.equal(cancelCaption.placement.box.textY, 4, "cancel captions keep the source four-pixel label adjustment")
+  Assert.equal(cancelCaption.placement.box.alignment, "center")
 end
 
 return { tests = T }

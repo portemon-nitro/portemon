@@ -282,6 +282,71 @@ function T.live_resize_cancels_pointer_capture_and_disposal_is_idempotent()
   resources.session:close()
 end
 
+-- The screen publishes the admitted application plan's menu surface
+-- into the shared interaction, and input consumes exactly that plan:
+-- an interface override that moves the cancel target governs taps,
+-- and the default coordinates stop responding.
+function T.overridden_menu_plan_governs_pointer_input()
+  local loaded, MartScreenState = pcall(require, "game.hgss.src.mart.MartScreenState")
+  Assert.isTrue(loaded, "the purchase screen lifecycle is required: " .. tostring(MartScreenState))
+  local MartInterface = require("game.hgss.src.mart.MartInterface")
+  local resources = serviceFixture()
+  local martManifest = manifest()
+  local defaults = MartInterface.defaults(martManifest)
+  local function shiftedPlan()
+    return MenuSurface.build({ "rows" }, MenuSurface.group({
+      children = {
+        MenuSurface.control({
+          id = "cancel",
+          identity = "browse:cancel",
+          layer = "rows",
+          rect = { x = 100, y = 100, width = 24, height = 24 },
+          action = { kind = "cancel" },
+        }),
+      },
+    }))
+  end
+  local overrides = {
+    nativeLike = function(context, view)
+      local plan = defaults.nativeLike(context, view)
+      plan.content.menuSurface = shiftedPlan()
+      return plan
+    end,
+  }
+  local state = MartScreenState.new({
+    session = resources.session,
+    manifest = martManifest,
+    uiManifest = FieldUiFixture.manifest(),
+    fontDef = FieldDialogueFixture.fontDef(),
+    textPolicy = { interGlyphDelay = 2, glyphBudget = 1, abAcceleration = true },
+    effect = function(_) end,
+    measureDisplay = function()
+      return displayMeasurement(256, 192)
+    end,
+    frameIndex = 0,
+    overrides = overrides,
+  })
+  Assert.equal(state:status().state, "browse", "setup opens in browse")
+  -- The fixture's default cancel sits at the origin; the override
+  -- moved it, so the origin no longer responds...
+  state:step({ { type = "pointer_down", pointerId = "mart-touch", x = 4, y = 4 } })
+  state:step({ { type = "pointer_up", pointerId = "mart-touch", x = 4, y = 4 } })
+  for _ = 1, 6 do
+    state:step({})
+  end
+  Assert.equal(state:status().state, "browse", "the default cancel position is inert under the override")
+  Assert.isNil(state:takeResult(), "the default position closes nothing")
+  -- ...and the moved target activates through the published plan.
+  state:step({ { type = "pointer_down", pointerId = "mart-touch", x = 112, y = 112 } })
+  state:step({ { type = "pointer_up", pointerId = "mart-touch", x = 112, y = 112 } })
+  for _ = 1, 6 do
+    state:step({})
+  end
+  Assert.deepEqual(state:takeResult(), { kind = "close" }, "the moved cancel target closes the purchase child")
+  state:dispose()
+  resources.session:close()
+end
+
 function T.composed_layouts_clip_the_upper_pane_and_carry_the_compact_description()
   local loaded, MartScreenState = pcall(require, "game.hgss.src.mart.MartScreenState")
   Assert.isTrue(loaded, "the purchase screen composition is required")
@@ -501,9 +566,16 @@ function T.live_screen_publishes_a_lower_surface_for_the_open_shop()
     Assert.equal(status.state, "browse", "the child opens in browse")
     local surface = status.presentation.content.menuSurface
     Assert.notNil(surface, "the open shop publishes its lower menu surface")
-    Assert.notNil(surface.controls["slot:0"], "the published surface carries the first browse slot")
-    Assert.isTrue(surface.controls["slot:0"].touchable, "the first slot accepts touch while browsing")
-    Assert.equal(MenuSurface.hitTest(surface, 4, 4), "slot:0", "the slot hits at its manifest hitbox")
+    local slotTarget = nil
+    for _, target in ipairs(MenuSurface.targets(surface)) do
+      if target.id == "slot:0" then
+        slotTarget = target
+      end
+    end
+    Assert.notNil(slotTarget, "the published surface carries the first browse slot")
+    local hit = MenuSurface.hitTest(surface, 4, 4)
+    Assert.notNil(hit)
+    Assert.equal(hit.id, "slot:0", "the slot hits at its manifest hitbox")
     Assert.isNil(MenuSurface.hitTest(surface, 200, 100), "decorative lower art is not a touch target")
   end, debug.traceback)
   state:dispose()
@@ -583,14 +655,16 @@ function T.live_projection_change_republishes_status_and_plan_together()
     local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
     local balanceText = FieldMessageText.tokensToText(after.balanceTokens)
     local painted = nil
-    for _, op in ipairs(surface.drawOps) do
-      if op.kind == "text" and type(op.value) == "table" then
-        local _, text = pcall(FieldMessageText.tokensToText, op.value)
-        if text == balanceText then
-          painted = op
+    MenuSurface.emit(surface, "footer", {
+      text = function(op)
+        if type(op.value) == "table" then
+          local _, text = pcall(FieldMessageText.tokensToText, op.value)
+          if text == balanceText then
+            painted = op
+          end
         end
-      end
-    end
+      end,
+    })
     Assert.notNil(painted, "the published plan paints the current balance tokens, not the stale ones")
   end, debug.traceback)
   state:dispose()

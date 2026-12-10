@@ -141,18 +141,10 @@ end
 ---@return table<string, fun(context: ApplicationLayout.Context, view: table<string, unknown>): ApplicationPlan>
 function PartyScreenInterface.defaults(manifest)
   assert(type(manifest) == "table", "the party interface requires its validated manifest")
-  -- Static menu variants are admitted once per kind/count for this
-  -- manifest; publishing a menu resolves only its live bindings.
-  local preparedByVariant = {}
-  local function preparedFor(kind, count)
-    local key = kind .. ":" .. count
-    local prepared = preparedByVariant[key]
-    if prepared == nil then
-      prepared = PartyMenuSurface.prepare(manifest, kind, count)
-      preparedByVariant[key] = prepared
-    end
-    return prepared
-  end
+  -- One publisher for this manifest: publication (spec-change
+  -- memoization, retained plan, per-open interaction) is owned there
+  -- and shared with the battle composition's identical mechanism.
+  local publisher = PartyMenuSurface.publisher(PartyMenuSurface.prepare(manifest))
 
   ---@param view table<string, unknown> the wrapper semantic snapshot
   ---@return table<string, unknown> the canonical native content for the controller's cancel permission
@@ -166,9 +158,14 @@ function PartyScreenInterface.defaults(manifest)
     end
     local content = PartyScreenLayout.resolve({ manifest = manifest, cancellable = cancellable })
     local spec = PartyMenuSurface.specFromStatus(view)
-    if spec ~= nil then
-      local record = content --[[@as table<string, unknown>]]
-      record["menuSurface"] = PartyMenuSurface.resolvePrepared(preparedFor(spec.kind, #spec.entries), spec)
+    local record = content --[[@as table<string, unknown>]]
+    record["menuPublisher"] = publisher
+    -- Absence is a publication too: publishing nil retires the retained
+    -- menu scope, so a closed menu never lingers in the publisher.
+    local plan = publisher:publish(spec)
+    if plan ~= nil then
+      record["menuSurface"] = plan
+      record["menuInteraction"] = publisher:interaction()
     end
     return content
   end

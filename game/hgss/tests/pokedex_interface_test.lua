@@ -1318,4 +1318,120 @@ function T.events_without_a_known_pane_identity_map_to_no_command()
   )
 end
 
+function T.menu_surface_slider_tracks_capture_the_same_endpoints_as_the_native_mapper()
+  local Interface = requirePresent("native slider menu-surface slice")
+  local MenuSurface = require("libs.ui.src.MenuSurface")
+  local MenuGesture = require("libs.ui.src.MenuGesture")
+  local set = Interface.browser()
+  local session = ApplicationPresentation.new(set)
+  local slider = viewOn(stubView(), "search")
+  slider.search = {
+    criteria = {},
+    focus = "height",
+    previousColumn = "criteria",
+    editor = { criterion = "height", kind = "height", endpoint = "min" },
+  }
+  local plan = session:resolve(measurementFor("wide"), sessionView(slider))
+  local nextPointer = 700
+  local function realBegin(lx, ly)
+    nextPointer = nextPointer + 1
+    local mapped = session:mapInput({ hostTap(plan, "controls", "pointer_down", lx, ly, nextPointer) }, sessionView(slider))
+    session:mapInput({ hostTap(plan, "controls", "pointer_up", lx, ly, nextPointer) }, sessionView(slider))
+    return mapped
+  end
+
+  -- Test-local transcription of the native track hitboxes (upper track
+  -- drives MAX, lower drives MIN), independent of the production
+  -- tables: the recipe must admit exactly the points the real mapper
+  -- captures, and capture the same endpoint.
+  local surface = MenuSurface.build({ "controls" }, MenuSurface.group({
+    children = {
+      MenuSurface.control({
+        id = "height-max",
+        layer = "controls",
+        hitRect = { x = 26, y = 46, width = 203, height = 27 },
+        action = { kind = "slider", endpoint = "max" },
+        gesture = "drag",
+      }),
+      MenuSurface.control({
+        id = "height-min",
+        layer = "controls",
+        hitRect = { x = 26, y = 118, width = 203, height = 27 },
+        action = { kind = "slider", endpoint = "min" },
+        gesture = "drag",
+      }),
+    },
+  }))
+  for _, point in ipairs({
+    { 52, 60 },
+    { 128, 60 },
+    { 204, 60 },
+    { 52, 131 },
+    { 204, 131 },
+    { 26, 46 },
+    { 228, 144 },
+  }) do
+    local real = realBegin(point[1], point[2])
+    Assert.equal(#real, 1, "the real mapper captures this track point")
+    local target = MenuSurface.hitTest(surface, point[1], point[2])
+    Assert.notNil(target, "the recipe admits the same track point")
+    Assert.equal(
+      "height-" .. target.action.endpoint,
+      real[1].target,
+      "both owners capture the same slider endpoint"
+    )
+    local _, beginEvents = MenuGesture.down(nil, target, { pointerId = "p", x = point[1], y = point[2] })
+    Assert.equal(#beginEvents, 1)
+    Assert.equal(beginEvents[1].type, "begin")
+    Assert.equal(beginEvents[1].x, point[1], "the drag edge carries the point the owner mapper converts")
+  end
+  for _, point in ipairs({ { 26, 45 }, { 100, 100 } }) do
+    Assert.equal(#realBegin(point[1], point[2]), 0, "the real mapper captures nothing off-track")
+    Assert.isNil(MenuSurface.hitTest(surface, point[1], point[2]), "the recipe admits nothing off-track")
+  end
+
+  -- The captured drag carries move/release coordinates for the owner's
+  -- own conversion (the native mapper turns x204 into step 152).
+  local track = MenuSurface.hitTest(surface, 128, 60)
+  Assert.notNil(track)
+  local capture, beginEvents = MenuGesture.down(nil, track, { pointerId = "p", x = 128, y = 60 })
+  Assert.equal(beginEvents[1].type, "begin")
+  local _, moveEvents = MenuGesture.move(capture, { pointerId = "p", x = 204, y = 60 })
+  Assert.equal(moveEvents[1].type, "drag")
+  Assert.equal(moveEvents[1].x, 204)
+  local released, upEvents = MenuGesture.up(capture, nil, { pointerId = "p", x = 204, y = 60 })
+  Assert.isNil(released)
+  Assert.equal(upEvents[1].type, "dragEnd")
+  Assert.equal(upEvents[1].x, 204)
+  Assert.equal(realBegin(204, 60)[1].value, 152, "the real mapper converts the released x to the final step")
+
+  -- Compact: build the recipe from the track rectangles the real
+  -- compact plan publishes, and admit the same endpoints.
+  local compactPlan = session:resolve(measurementFor("compact"), sessionView(slider))
+  local compact = assert(compactPlan.content.pokedexCompact, "the compact plan publishes its geometry record")
+  local compactElements = {}
+  for _, trackRecord in ipairs(compact.sliders or {}) do
+    compactElements[#compactElements + 1] = MenuSurface.control({
+      id = trackRecord.target,
+      layer = "controls",
+      hitRect = trackRecord.rect,
+      action = { kind = "slider", target = trackRecord.target },
+      gesture = "drag",
+    })
+  end
+  Assert.equal(#compactElements, 2, "the compact record carries both slider tracks")
+  local compactSurface =
+    MenuSurface.build({ "controls" }, MenuSurface.group({ children = compactElements }))
+  for _, trackRecord in ipairs(compact.sliders) do
+    local r = trackRecord.rect
+    local center = MenuSurface.hitTest(compactSurface, r.x + math.floor(r.width / 2), r.y + math.floor(r.height / 2))
+    Assert.notNil(center, "the compact track center hits")
+    Assert.equal(center.action.target, trackRecord.target, "the compact endpoint agrees with the published record")
+    Assert.isNil(
+      MenuSurface.hitTest(compactSurface, r.x + r.width, r.y + r.height),
+      "the compact far corner stays outside (half-open)"
+    )
+  end
+end
+
 return { tests = T }

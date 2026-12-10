@@ -10,6 +10,7 @@ local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local FieldTextWindowRenderer = require("libs.hgss.src.ui.FieldTextWindowRenderer")
 local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
 local ImageSampling = require("libs.nds.src.love.ImageSampling")
+local MenuPainter = require("libs.hgss.src.ui.MenuPainter")
 local MenuSurface = require("libs.ui.src.MenuSurface")
 local PartyScreenLayout = require("libs.hgss.src.ui.PartyScreenLayout")
 local PartyScreenTheme = require("libs.hgss.src.ui.PartyScreenTheme")
@@ -896,17 +897,17 @@ function PartyScreenRenderer:_drawMenu(layout)
   local contextMenu = assert(self._manifest.contextMenu, "the party manifest carries context menus")
   local roles = assert(contextMenu.textRoles, "context menus carry semantic text roles")
   assert(type(roles) == "table", "context menus carry semantic text roles")
-  local function fillSurface(rect, color)
-    setColor(graphics, { color.r, color.g, color.b, color.a })
-    graphics.rectangle("fill", rect.x, rect.y, rect.width, rect.height)
-  end
   local function imageSurface(visual, anchor)
+    assert(type(visual) == "table", "context frames carry image paths")
+    local frame = visual --[[@as table<string, unknown>]]
     setColor(graphics, WHITE)
-    self:_drawKeyed("asset:" .. assert(visual.image, "context frames carry image paths"), nil, anchor.x, anchor.y)
+    self:_drawKeyed("asset:" .. assert(frame.image, "context frames carry image paths"), nil, anchor.x, anchor.y)
   end
-  local function textSurface(value, box, role)
+  local function textSurface(value, role, placement)
     assert(type(value) == "string", "menu labels render as text")
     local label = value --[[@as string]]
+    assert(placement.mode == "box", "party menu labels use box placement")
+    local box = placement.box
     local style, treatment = string.match(role, "^([^:]+):(.+)$")
     assert(style ~= nil and treatment ~= nil, "menu text roles name a style and treatment")
     local styleRoles = assert(roles[style], "context menus carry the " .. tostring(style) .. " role")
@@ -914,17 +915,17 @@ function PartyScreenRenderer:_drawMenu(layout)
       assert(styleRoles[treatment], "context " .. tostring(style) .. " carries the " .. treatment .. " role"),
       "context text " .. tostring(style) .. " " .. treatment
     )
-    local labelX = box.x + box.textX
-    if box.alignment == "center" then
-      labelX = box.x + math.floor((box.width - self._contextText:textWidth(label)) / 2) + box.textX
-    end
+    local snap = placement.alignment == "center" and math.floor or nil
+    local labelX = MenuSurface.alignedTextX(placement, self._contextText:textWidth(label), snap)
     self._contextText:drawTextWithPalette(label, labelX, box.y + box.textY, ink)
   end
-  MenuSurface.draw(surface --[[@as MenuSurface.Plan]], {
-    fill = fillSurface,
-    image = imageSurface,
-    text = textSurface,
-  })
+  MenuSurface.draw(
+    surface --[[@as MenuSurface.Plan]],
+    MenuPainter.new(graphics, {
+      image = imageSurface,
+      text = textSurface,
+    })
+  )
 end
 
 -- Expands one generated message template into window-local text
