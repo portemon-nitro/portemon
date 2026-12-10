@@ -695,7 +695,7 @@ local function exactDemand(key, selectors)
     icons[index] = "test-icon-" .. index
   end
   if #selectors == 0 then
-    icons = { MonCache.iconSelector("EGG", 0, true) }
+    icons = { MonCache.iconSelector("CHIKORITA", 0, true) }
   end
   return {
     key = key,

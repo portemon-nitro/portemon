@@ -668,7 +668,11 @@ local function buildRich(reader, slot0, context, manifest, catalog, derive)
     local iconKey = nil
     local portraitSelector = nil
     if memberIsEgg then
-      iconKey = MonCache.iconSelector("EGG", 0, true)
+      iconKey = MonCache.iconSelector(
+        assert(member.species, "stored mons carry their species"),
+        assert(member.form, "stored mons carry their form"),
+        true
+      )
     else
       iconKey = MonCache.iconSelector(
         assert(member.species, "stored mons carry their species"),
@@ -733,7 +737,11 @@ local function buildRich(reader, slot0, context, manifest, catalog, derive)
       },
       pictureKey = "EGG",
       portraitSelector = nil,
-      iconKey = MonCache.iconSelector("EGG", 0, true),
+      iconKey = MonCache.iconSelector(
+        assert(mon.species, "stored mons carry their species"),
+        assert(mon.form, "stored mons carry their form"),
+        true
+      ),
       memo = memo,
       info = {
         dexNumber = 0,

@@ -376,7 +376,7 @@ function T.egg_only_demand_carries_no_portrait_selector()
   Assert.isTrue(#captured >= 1, "the wrapper prepares its egg-only demand")
   local demand = assert(captured[#captured], "the wrapper records its demand")
   Assert.deepEqual(demand.portraitSelectors, {}, "eggs request zero portrait pages")
-  Assert.deepEqual(demand.iconKeys, { MonCache.iconSelector("EGG", 0, true) }, "egg demand keeps its icon key")
+  Assert.deepEqual(demand.iconKeys, { MonCache.iconSelector("EEVEE", 0, true) }, "egg demand keeps its icon key")
   local eggChrome = assert(demand.chrome, "egg demand carries its chrome paths")
   Assert.deepEqual(
     eggChrome,
