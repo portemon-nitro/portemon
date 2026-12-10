@@ -1,9 +1,10 @@
 -- Native placement and composition of the time-aware area preview: the selected
 -- 256x192 cache image lands at the canonical MAIN reference frame through the
 -- shared PixelScale/LogicalSurface primitives, the black brightness cover is
--- painted above it, and the field composes world -> preview -> banner -> script
--- cover. A committed but not-yet-presentable destination still shows the
--- preview (or its black fade) instead of exposing the world.
+-- painted above it, and the field composes preview -> banner -> script cover
+-- with the field world itself suppressed until the preview completes and the
+-- ordinary fade-in begins. A committed but not-yet-presentable destination
+-- likewise shows the preview (or its black fade) instead of exposing the world.
 
 local Assert = require("tests.support.Assert")
 local FakeGraphics = require("tests.support.FakeGraphics")
@@ -107,7 +108,7 @@ function T.the_status_alphas_drive_the_cover_and_the_image_reveal()
     { imageKey = "preview.union.day", imageAlpha = 0.5, blackAlpha = 0.25, timeSlot = 1, stage = "blend_out" },
     referenceFrame(0, 0)
   )
-  Assert.deepEqual(assert(graphics.draws[1]).color, { 1, 1, 1, 0.5 }, "the image fades toward the committed world")
+  Assert.deepEqual(assert(graphics.draws[1]).color, { 1, 1, 1, 0.5 }, "the image fades toward black")
   Assert.deepEqual(assert(graphics.rectangles[1]).color, { 0, 0, 0, 0.25 }, "the cover thins as the image shows")
   Assert.deepEqual(order, { "image", "cover" }, "the cover stays above the image while both are visible")
 
@@ -166,9 +167,10 @@ function T.the_preview_anchors_to_the_reference_frame_not_the_host_origin()
   )
 end
 
--- The field draw owner orders the preview above the world and below the banner
--- and script cover; the fade is settled (fadeAlpha 0) so the ordinary warp fade
--- paints nothing and the only draws are the world, preview, banner, and cover.
+-- The field draw owner suppresses the world while a preview is active and
+-- orders the preview below the banner and script cover; the fade is settled
+-- (fadeAlpha 0) so the ordinary warp fade paints nothing and the only draws
+-- are the preview, banner, and cover (with the world for a hidden preview).
 -- The `ui` override selects covered script-owned surfaces (`dialogue`,
 -- `choice`) and whether the banner is eligible (`banner = false` idles it).
 local function drawableState(order, previewStatus, presentable, ui)
@@ -403,17 +405,17 @@ local function visiblePreview()
 end
 
 -- One draw-order test covers the whole preview layering contract instead of
--- one canvas per case: visible preview above the world, hidden preview
--- painting nothing, covered preview under the banner and script surfaces,
--- banner surviving the world gate, and the translucent blend compositing
--- over the drawn destination.
+-- one canvas per case: the field world stays hidden under the preview (the
+-- image never composites over the live field), a hidden preview paints
+-- nothing, covered preview under the banner and script surfaces, and the
+-- banner surviving the world gate.
 function T.field_preview_draw_order_layers_world_preview_banner_and_script_surfaces(scope)
   local order = {}
   render(scope, order, visiblePreview(), true)
   Assert.deepEqual(
     order,
-    { "world", "preview", "banner", "scriptCover" },
-    "the preview draws above the world, below the banner, and below the script cover"
+    { "preview", "banner", "scriptCover" },
+    "the preview shows instead of the field world, below the banner and script cover"
   )
 
   local hidden = {}
@@ -458,16 +460,16 @@ function T.field_preview_draw_order_layers_world_preview_banner_and_script_surfa
   )
   Assert.deepEqual(
     blend,
-    { "world", "preview", "banner", "dialogue", "scriptCover" },
-    "the translucent reveal composites over the drawn destination, below the banner and script surfaces"
+    { "preview", "banner", "dialogue", "scriptCover" },
+    "the fading image never reveals the field beneath it; the field fades in only after the image stops"
   )
 end
 
--- The reveal half of the entry contract at the pixel level: the production
--- preview renderer paints its selected image with the status alpha, so a
--- half-transparent image over a painted world leaves a blended readback
--- pixel that is neither the world nor the image color alone.
-function T.a_translucent_preview_reveals_the_drawn_world_beneath_it(scope)
+-- The fade-out half of the entry contract at the pixel level: the production
+-- preview renderer paints its selected image with the status alpha over the
+-- black backdrop the field holds during the preview, so a half-transparent
+-- image leaves a pixel blended toward black, never toward the field.
+function T.a_translucent_preview_fades_toward_black_not_the_field(scope)
   local lg = love.graphics
   local canvas = scope:own(lg.newCanvas(CANONICAL_WIDTH, CANONICAL_HEIGHT))
   local data = love.image.newImageData(CANONICAL_WIDTH, CANONICAL_HEIGHT)
@@ -484,7 +486,7 @@ function T.a_translucent_preview_reveals_the_drawn_world_beneath_it(scope)
   })
   lg.setCanvas(canvas)
   local beforeRed, beforeGreen, beforeBlue, beforeAlpha = lg.getColor()
-  lg.setColor(0, 0, 1, 1)
+  lg.setColor(0, 0, 0, 1)
   lg.rectangle("fill", 0, 0, CANONICAL_WIDTH, CANONICAL_HEIGHT)
   lg.setColor(beforeRed, beforeGreen, beforeBlue, beforeAlpha)
   instance:draw(
@@ -496,7 +498,7 @@ function T.a_translucent_preview_reveals_the_drawn_world_beneath_it(scope)
   local red, green, blue, alpha = pixels:getPixel(128, 96)
   Assert.near(red, 0.5, 0.02, "the blended pixel carries the half-transparent image red")
   Assert.near(green, 0, 0.02, "the blended pixel carries no image green")
-  Assert.near(blue, 0.5, 0.02, "the blended pixel still carries the drawn world blue")
+  Assert.near(blue, 0, 0.02, "the blended pixel carries no field color beneath the image")
   Assert.near(alpha, 1, 0.02, "the blended pixel stays opaque")
 end
 

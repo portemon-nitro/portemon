@@ -2922,6 +2922,13 @@ function FieldState:draw()
   if overworldPresent then
     visualHold = self:_newWorldVisualHold()
   end
+  if overworldPresent and self.runtime.transition ~= nil and self.runtime.transition.preview ~= nil then
+    -- An active area preview owns the screen over a held black backdrop:
+    -- the field world is not drawn beneath the image at any alpha. The
+    -- transition's ordinary fade-in reveals the field only after the
+    -- preview image stops showing.
+    visualHold = true
+  end
   local alpha = self.runtime.session:renderAlpha()
   local function drawLegendCinematic()
     local status = assert(hoOhScene):status()
@@ -3091,12 +3098,12 @@ function FieldState:draw()
       lg.rectangle("fill", rectangle.x, rectangle.y, rectangle.width, rectangle.height)
     end
   end
-  -- The time-aware area preview sits above the committed world and the warp
-  -- fade (the preview branch retires the completed out-fade, so only the
-  -- preview's own black cover is present) and below the area-name banner and
-  -- every attached modal surface and script cover. A hidden preview paints
-  -- nothing, and the status record is gated on cheap owner state so an idle
-  -- transition allocates none.
+  -- The time-aware area preview sits over the held black backdrop (the
+  -- field world above is suppressed while a preview is active, and the
+  -- preview branch retired the completed out-fade) and below the area-name
+  -- banner and every attached modal surface and script cover. A hidden
+  -- preview paints nothing, and the status record is gated on cheap owner
+  -- state so an idle transition allocates none.
   if transition.preview ~= nil then
     resources:drawAreaPreview(transition:presentationStatus().preview, self.runtime.viewport.referenceFrame)
   end

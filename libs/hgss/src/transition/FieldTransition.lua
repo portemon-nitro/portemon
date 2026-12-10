@@ -1406,7 +1406,9 @@ end
 -- Begins the post-commit preview substate: the committed destination is already
 -- published, so the completed source out-fade is retired (it could otherwise
 -- paint an opaque rectangle above the preview) and the field stays locked. The
--- pure controller owns the cover/hold/reveal timeline.
+-- pure controller owns the cover/hold/fade-out timeline over the held black
+-- backdrop -- the field is not revealed through the image alpha. Once the
+-- image stops showing, updateSourceFrame hands off to the ordinary fade-in.
 local function beginPreview(self, selected)
   self.fade, self.fadeStarted, self.fadeAlpha = nil, false, 0
   self.preview = FieldAreaPreview.new(selected.imageKey, selected.timeSlot)
@@ -1594,7 +1596,8 @@ function FieldTransition:updateFixed(inputSnapshot)
     end
     -- Source-selected time-aware area preview: selected only after the one
     -- committed swap, and only for an ordinary non-covered warp. The preview
-    -- substate replaces the ordinary enter choreography and the fade-in.
+    -- substate replaces the ordinary enter choreography; the ordinary
+    -- fade-in runs after the preview image finishes.
     if self.selectPreview then
       local selected = self.selectPreview(self.sourceMap, self.resolution.destinationMap, self.profileId)
       if selected ~= nil then
@@ -1686,7 +1689,16 @@ function FieldTransition:updateSourceFrame()
         -- HideUntilStep. Profile-8 already rejoined at its arrival end.
         followerRejoin(self, "preview")
       end
-      finish(self)
+      -- The image has stopped showing over the held black backdrop. Only now
+      -- does the field fade in, through the ordinary fade-in phase; advance
+      -- the new fade once so this same tick already presents it covered
+      -- (the ordinary swap path advances its fade on the swap tick too).
+      self.preview = nil
+      self.previewArrival = nil
+      startFade(self, "in", 0)
+      advanceFade(self)
+      self.progressTicks = 0
+      self.phase = FieldTransition.PHASES.fade_in
     end
     return true
   end

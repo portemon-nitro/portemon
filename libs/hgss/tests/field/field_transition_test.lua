@@ -2590,8 +2590,29 @@ function T.an_eligible_ordinary_warp_selects_a_preview_only_after_commit()
     Assert.isFalse(event == "profile:enter", "the preview branch must not run the ordinary enter dispatch")
   end
 
+  local guard = 0
+  while transition:presentationStatus().preview ~= nil and guard < 200 do
+    step(transition)
+    guard = guard + 1
+  end
+  Assert.isNil(transition:presentationStatus().preview, "the preview image stops showing before the field reveals")
+  Assert.equal(
+    transition.phase,
+    FieldTransition.PHASES.fade_in,
+    "the field fades in only after the preview image stops showing"
+  )
+  local reveal = transition:presentationStatus()
+  Assert.equal(reveal.direction, "in", "the post-preview reveal is a fade-in")
+  Assert.equal(reveal.color, 0, "the post-preview fade-in reveals the field from black")
+  Assert.isTrue(transition.locked, "the field stays locked until the fade-in completes")
+  Assert.notNil(reveal.overlay, "the fade-in covers the field while it reveals")
+  Assert.isTrue(
+    reveal.overlay.a > 0 and reveal.overlay.a <= 1,
+    "the fade-in starts covered and thins toward the field"
+  )
+
   advanceTo(transition, "idle", 200)
-  Assert.equal(transition.phase, "idle", "the preview completes")
+  Assert.equal(transition.phase, "idle", "the preview and its fade-in complete")
   Assert.isFalse(transition.locked, "completion releases the field input lock")
   Assert.isNil(transition:presentationStatus().preview, "the preview clears on completion")
   Assert.deepEqual(
@@ -2744,6 +2765,11 @@ function T.an_action_during_the_blend_cannot_force_an_immediate_reveal()
     blend = blend + 1
   end
   Assert.isNil(transition:presentationStatus().preview, "the blend still completes on its own clock")
+  Assert.equal(
+    transition.phase,
+    FieldTransition.PHASES.fade_in,
+    "completing the image blend starts the field fade-in instead of revealing the field"
+  )
   Assert.isTrue(blend >= 14, "Action during the reveal cannot force the world sooner (" .. blend .. ")")
 end
 

@@ -1,8 +1,10 @@
 -- Pure elapsed-time controller for a time-aware scenic area preview: the
--- black brightness-in cover, the one-source hold, the image alpha reveal
--- blend, and the freshly-pressed-A hold skip, with no map, GPU, input, or
--- LÖVE knowledge. The transition engine owns the field clock and feeds this
--- controller one source frame per field tick.
+-- black brightness-in cover, the one-source hold, the image fade-out over the
+-- held black backdrop, and the freshly-pressed-A hold skip, with no map, GPU,
+-- input, or LÖVE knowledge. The transition engine owns the field clock and
+-- feeds this controller one source frame per field tick. The field itself
+-- stays hidden for the whole preview; the transition fades it in only after
+-- this controller completes.
 
 ---@class FieldAreaPreview
 ---@field imageKey string the immutable selected semantic preview image key
@@ -90,7 +92,8 @@ end
 
 -- The semantic view of the preview: the immutable selection plus the current
 -- stage and alphas. The black cover falls across the fade-in, the image holds
--- opaque, and the image alpha reveals the committed world through the blend.
+-- opaque, and the image alpha then falls away over the held black backdrop
+-- while the field stays hidden.
 ---@return { imageKey: string, timeSlot: integer, stage: string, blackAlpha: number, imageAlpha: number }
 function FieldAreaPreview:status()
   local blackAlpha = 0

@@ -1,8 +1,10 @@
 -- Pure elapsed-time contract for the time-aware scenic area preview: it owns
--- the black brightness-in cover, the one-source-hold, the image alpha
--- reveal-out blend and the skip edge, with no map, GPU or input knowledge. The
--- preview is a pure controller, so its absence must fail as missing behavior
--- rather than as a suite load error.
+-- the black brightness-in cover, the one-source-hold, the image fade-out over
+-- the held black backdrop and the skip edge, with no map, GPU or input
+-- knowledge. The preview is a pure controller, so its absence must fail as
+-- missing behavior rather than as a suite load error. The field fades in only
+-- after this controller completes (owned by FieldTransition); the falling
+-- image alpha here never reveals a drawn world.
 
 local Assert = require("tests.support.Assert")
 
@@ -84,7 +86,7 @@ function T.the_hold_outlasts_the_skip_window_at_two_display_frames_per_tick()
   Assert.isTrue(held >= 30 and held <= 32, "the 61-frame hold is thirty fixed ticks, not sixty (" .. held .. ")")
 end
 
-function T.the_image_alpha_reveals_the_committed_world_in_sixteen_alpha_steps()
+function T.the_image_alpha_falls_to_zero_over_the_held_black_backdrop_in_sixteen_alpha_steps()
   local instance = preview("preview.union.day", 1)
   advanceFrames(instance, 12, function(p)
     return status(p).stage ~= "fade_in"
@@ -107,11 +109,11 @@ function T.the_image_alpha_reveals_the_committed_world_in_sixteen_alpha_steps()
   local final = instance:status()
   Assert.isTrue(
     final == nil or final.imageAlpha == 0 or final.stage == "complete",
-    "a complete preview reveals the world"
+    "a complete preview has stopped showing"
   )
   Assert.isTrue(
     frames >= 15 and frames <= 17,
-    "the blend spans thirty-two display frames as sixteen ticks (" .. frames .. ")"
+    "the fade-out spans thirty-two display frames as sixteen ticks (" .. frames .. ")"
   )
 end
 

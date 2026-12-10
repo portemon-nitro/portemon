@@ -246,10 +246,12 @@ end
 -- One production journey proves the covered-entry contract end to end: the
 -- outdoor warp commits into the held preview, the opaque hold outlasts any
 -- still-covered destination (its source clock frozen, never a translucent
--- reveal over an unready world), the first blend pixel composites over the
--- genuinely presentable destination with the committed actor set, and the
--- gifted follower stays unpublished-visible throughout the hold and arrives
--- as the same single hidden partner on the committed tile.
+-- reveal over an unready world), the image fade-out begins only over the
+-- genuinely presentable committed destination with the field itself still
+-- hidden behind the preview, and the gifted follower stays
+-- unpublished-visible throughout the hold and arrives as the same single
+-- hidden partner on the committed tile once the post-preview fade-in
+-- completes.
 function T.tests.a_held_preview_reveals_only_a_presentable_destination_with_the_follower_hidden()
   withGame(function(game)
     gift(game, "CHIKORITA")
@@ -293,11 +295,11 @@ function T.tests.a_held_preview_reveals_only_a_presentable_destination_with_the_
           end
         end
         if controller.stage == "blend_out" then
-          Assert.isTrue(presentable, "a translucent reveal needs a genuinely presentable destination")
+          Assert.isTrue(presentable, "the image fade-out begins only once the destination is genuinely presentable")
           Assert.equal(
             runtime.actors.currentMapId,
             destinationId,
-            "the reveal composites the committed destination actor set, never a stale map"
+            "the fade-out runs over the committed destination actor set, never a stale map"
           )
           local entryStage = runtime.session.mapEntryController:currentStage()
           Assert.isFalse(
@@ -307,7 +309,7 @@ function T.tests.a_held_preview_reveals_only_a_presentable_destination_with_the_
               or entryStage == "load"
               or entryStage == "load_running"
               or entryStage == "load_resume_running",
-            "a translucent reveal never overtakes the covered entry, still at " .. tostring(entryStage)
+            "the image fade-out never overtakes the covered entry, still at " .. tostring(entryStage)
           )
         end
         local follower = runtime.actors:partnerId()
