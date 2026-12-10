@@ -703,6 +703,7 @@ ItemSources.PP_RESTORE_ALL = 127
 -- (ItemIdGetMoodEffect, keyed by semantic item key). Items absent here carry
 -- no mood effect; MonAdjustMood clamps the result to -127..127.
 ItemSources.PARTY_MOOD_BY_KEY = {
+  RARE_CANDY = 40,
   ENERGYPOWDER = -20,
   ENERGY_ROOT = -30,
   HEAL_POWDER = -20,
@@ -713,6 +714,16 @@ ItemSources.PARTY_MOOD_BY_KEY = {
   CARBOS = 8,
   CALCIUM = 8,
   ZINC = 8,
+  -- Battle-only servings apply their mood beside the battle effect
+  -- (ApplyItemEffectOnMonMood after the battle serving).
+  GUARD_SPEC_ = 10,
+  DIRE_HIT = 10,
+  X_ATTACK = 10,
+  X_DEFENSE = 10,
+  X_SPEED = 10,
+  X_ACCURACY = 10,
+  X_SPECIAL = 10,
+  X_SP__DEF = 10,
 }
 
 -- Party-targeted form-change items have no party parameter flags; they are

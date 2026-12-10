@@ -9,6 +9,8 @@
 -- reports survive when any mon ends at 1 HP, damage when poison drained
 -- without reaching 1, or none. Pure domain module: no love dependency.
 
+local Friendship = require("libs.mons.src.gen4.Friendship")
+
 ---@class FieldPoison
 ---@field private _steps integer poison steps since the last tick, 0..3
 local FieldPoison = {}
@@ -18,11 +20,10 @@ FieldPoison.__index = FieldPoison
 -- field; only the battle icon treats it separately.
 local POISON_KEYS = { poison = true, toxic = true }
 
-local FRIENDSHIP_TIER_HI_MIN = 200
-local FRIENDSHIP_MAX = 255
-local MOOD_MIN = -127
-local MOOD_MAX = 127
-local SURVIVED_PSN_MOOD_MODIFIER = -50
+local FRIENDSHIP_MAX = Friendship.MAX
+local MOOD_MIN = Friendship.MOOD_MIN
+local MOOD_MAX = Friendship.MOOD_MAX
+local SURVIVED_PSN_MOOD_MODIFIER = Friendship.MOOD_BY_EVENT[Friendship.EVENT.HEAL_FIELD_PSN]
 
 ---@return FieldPoison
 function FieldPoison.new()
@@ -91,11 +92,7 @@ end
 ---@param friendship integer
 ---@return integer the HEAL_FIELD_PSN tier penalty, already negative
 local function healFieldPsnFriendshipMod(friendship)
-  -- Low and mid tiers share the -5 penalty; only high friendship drops 10.
-  if friendship >= FRIENDSHIP_TIER_HI_MIN then
-    return -10
-  end
-  return -5
+  return Friendship.bandFor(Friendship.EVENT.HEAL_FIELD_PSN, friendship)
 end
 
 ---@param mon table<string, unknown> plain party mon record

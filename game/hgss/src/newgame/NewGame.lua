@@ -13,6 +13,7 @@ local PlayerData = require("libs.hgss.src.save.PlayerData")
 local FieldTravelState = require("libs.hgss.src.field.FieldTravelState")
 local FashionCaseState = require("libs.hgss.src.save.FashionCaseState")
 local FieldPoisonSave = require("libs.hgss.src.save.FieldPoisonSave")
+local FieldFriendshipSave = require("libs.hgss.src.save.FieldFriendshipSave")
 local FollowingMonState = require("libs.hgss.src.save.FollowingMonState")
 local GymMechanismState = require("libs.hgss.src.field.GymMechanismState")
 local SysInfoState = require("libs.hgss.src.save.SysInfoState")
@@ -194,6 +195,7 @@ function NewGame.createCandidate(options)
     playerData = nil,
     mons = mons,
     fieldPoison = FieldPoisonSave.initial(),
+    fieldFriendship = FieldFriendshipSave.initial(),
     -- No gym mechanism is active in a new game and the follower is visible:
     -- both buckets start from their own owning constructors, never from a
     -- second handwritten schema.

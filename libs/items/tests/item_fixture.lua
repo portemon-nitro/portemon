@@ -108,6 +108,30 @@ local KNOWN = {
   -- Retail embargo exception (battle_bag_menu.c TryUseItem): guard spec
   -- bypasses embargo even though its battle use-function is 0.
   GUARD_SPEC = { nativeId = 55, pocket = "items", name = "Guard Spec.", battlePocket = 2, battleUseFunc = 0 },
+  -- Retail battle-only stat serving (battle_system.c battle use): the
+  -- X Attack raises one attack stage through battleUse and applies the
+  -- source serving mood beside the effect.
+  X_ATTACK = {
+    nativeId = 57,
+    pocket = "items",
+    name = "X Attack",
+    battlePocket = 2,
+    battleUseFunc = 0,
+    partyUse = { kind = "deferred", reason = "battle_only", mood = 10 },
+    battleUse = {
+      cures = { confusion = false, infatuation = false },
+      guardSpec = false,
+      stages = {
+        attack = 1,
+        defense = 0,
+        specialAttack = 0,
+        specialDefense = 0,
+        speed = 0,
+        accuracy = 0,
+        critical = 0,
+      },
+    },
+  },
   POTION = {
     nativeId = 17,
     pocket = "medicine",
@@ -310,6 +334,7 @@ function ItemFixture.buildAssetRoot()
         heldFormEffect = known.heldFormEffect or "none",
         heldBehavior = known.heldBehavior,
         partyUse = known.partyUse or { kind = "none" },
+        battleUse = known.battleUse,
       }
       if record.canHold == nil then
         record.canHold = known.pocket ~= "key_items" and known.pocket ~= "mail"

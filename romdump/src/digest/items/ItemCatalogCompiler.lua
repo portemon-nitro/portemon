@@ -382,8 +382,15 @@ local function normalizePartyUse(nativeId, key, pocketKey, isMachine, decoded)
     }
   end
   if party.levelUp == true then
-    -- The level-up path applies the item's friendship bands after the level.
-    return { kind = "deferred", reason = "level_up", friendship = friendship }
+    -- The level-up path applies the item's friendship bands after the
+    -- level; the source mood rides the same record so the host applies
+    -- ApplyItemEffectOnMonMood beside the bands.
+    local sweet = { kind = "deferred", reason = "level_up", friendship = friendship }
+    local candyMood = ItemSources.PARTY_MOOD_BY_KEY[key]
+    if candyMood ~= nil then
+      sweet.mood = candyMood
+    end
+    return sweet
   end
   if party.evolve == true then
     return { kind = "deferred", reason = "evolution" }
@@ -433,7 +440,15 @@ local function normalizePartyUse(nativeId, key, pocketKey, isMachine, decoded)
   end
   if families == 0 then
     if battleOnly then
-      return { kind = "deferred", reason = "battle_only" }
+      -- The battle serving applies the source mood beside its battle
+      -- effect (ApplyItemEffectOnMonMood after the serving), so the mood
+      -- rides the deferral for the kernel to read.
+      local serving = { kind = "deferred", reason = "battle_only" }
+      local servingMood = ItemSources.PARTY_MOOD_BY_KEY[key]
+      if servingMood ~= nil then
+        serving.mood = servingMood
+      end
+      return serving
     end
     -- Flagged but effectless records stay medicinal and never apply.
   end

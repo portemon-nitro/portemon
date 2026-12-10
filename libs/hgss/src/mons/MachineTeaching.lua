@@ -11,11 +11,13 @@
 -- in this machine context while the domain delete primitive keeps its
 -- general legality.
 
+local Friendship = require("libs.mons.src.gen4.Friendship")
+
 local MachineTeaching = {}
 
--- Source learning companions: the LEARN_TMHM friendship bands with the
--- learning mood delta, applied once per successful machine use.
-local LEARN_FRIENDSHIP_BANDS = { lo = 1, med = 1, hi = 0 }
+-- Source learning companions: the learning mood delta, applied once per
+-- successful machine use. The friendship delta is the retail LEARN_TMHM
+-- band from the shared table.
 local LEARN_MOOD = 40
 
 ---@param mon table<string, unknown>
@@ -46,63 +48,33 @@ end
 local function applyLearningCompanions(staged, location, items)
   local mood = assert(staged.mood, "teaching requires the stored mood")
   assert(type(mood) == "number" and mood % 1 == 0, "teaching requires the stored mood")
-  local adjusted = mood + LEARN_MOOD
-  if adjusted > 127 then
-    adjusted = 127
-  elseif adjusted < -127 then
-    adjusted = -127
-  end
-  staged.mood = adjusted
   local friendship = assert(staged.friendship, "teaching requires the stored friendship")
   assert(type(friendship) == "number" and friendship % 1 == 0, "teaching requires the stored friendship")
-  local mod = nil
-  if friendship < 100 then
-    mod = LEARN_FRIENDSHIP_BANDS.lo
-  elseif friendship < 200 then
-    mod = LEARN_FRIENDSHIP_BANDS.med
-  else
-    mod = LEARN_FRIENDSHIP_BANDS.hi
+  -- Retail TM/HM companions (PartyMenu_LearnMoveToSlot): the LEARN_TMHM
+  -- event band with the shared bonuses plus the learning mood. Both
+  -- source writers skip eggs, so the write site guards both facts.
+  local isEgg = staged.isEgg == true
+  if not isEgg then
+    staged.mood = Friendship.applyMood(mood, LEARN_MOOD)
   end
-  if friendship == 255 and mod > 0 then
-    return
+  local heldBoost = false
+  local held = staged.heldItem
+  if type(held) == "string" then
+    local lookup = items.item
+    assert(type(lookup) == "function", "held items resolve through the catalog")
+    local definition = lookup(items, held)
+    assert(type(definition) == "table", "held items resolve through the catalog")
+    heldBoost = (definition --[[@as table<string, unknown>]]).friendshipBoost == true
   end
-  if friendship == 0 and mod < 0 then
-    return
-  end
-  if mod > 0 then
-    if
-      staged.origin ~= nil and (staged.origin --[[@as table<string, unknown>]]).ball == "LUXURY_BALL"
-    then
-      mod = mod + 1
-    end
-    if
-      location ~= nil
-      and staged.egg ~= nil
-      and (staged.egg --[[@as table<string, unknown>]]).location == location
-    then
-      mod = mod + 1
-    end
-    local held = staged.heldItem
-    if type(held) == "string" then
-      local lookup = items.item
-      assert(type(lookup) == "function", "held items resolve through the catalog")
-      local definition = lookup(items, held)
-      assert(type(definition) == "table", "held items resolve through the catalog")
-      if
-        (definition --[[@as table<string, unknown>]]).friendshipBoost == true
-      then
-        mod = math.floor(mod * 150 / 100)
-      end
-    end
-  end
-  local total = mod + friendship
-  if total > 255 then
-    total = 255
-  end
-  if total < 0 then
-    total = 0
-  end
-  staged.friendship = total
+  local origin = staged.origin --[[@as table<string, unknown>?]]
+  local egg = staged.egg --[[@as table<string, unknown>?]]
+  staged.friendship = Friendship.applyEvent({
+    friendship = friendship,
+    ball = type(origin) == "table" and origin.ball or nil,
+    eggLocation = type(egg) == "table" and egg.location or nil,
+    heldBoost = heldBoost,
+    isEgg = isEgg,
+  }, Friendship.EVENT.LEARN_TMHM, location --[[@as integer|nil]])
 end
 
 ---@param request table<string, unknown> { mon, item, replaceSlot?, expectedOldMove? }

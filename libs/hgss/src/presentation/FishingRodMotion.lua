@@ -93,6 +93,8 @@ end
 -- PlayerDraw_SetFishingOffset in tiles: facing south the rod pushes the
 -- billboard toward the camera once the line is half out; facing west or
 -- east it leans a unit back, then swings five units toward the water.
+-- Every facing also carries the source's half-unit forward push
+-- (FX32_CONST(0.5) added to Z).
 ---@return number x, number z
 function FishingRodMotion:offset()
   local facing = assert(self._facing, "the rod offset follows an advanced motion")
@@ -107,7 +109,7 @@ function FishingRodMotion:offset()
   elseif facing == "east" then
     x = absolute < 56 and -1 or 5
   end
-  return x / SOURCE_UNITS_PER_TILE, z / SOURCE_UNITS_PER_TILE
+  return x / SOURCE_UNITS_PER_TILE, (z + 0.5) / SOURCE_UNITS_PER_TILE
 end
 
 return FishingRodMotion

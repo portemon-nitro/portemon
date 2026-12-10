@@ -1318,6 +1318,34 @@ function T.scenarios_carry_the_follower_slot_for_send_outs()
   )
 end
 
+-- Battle launches stamp the live native map section onto the scenario so
+-- location-gated battle mechanics (friendship bonuses) resolve mid-battle.
+-- Maps without a section stamp nothing and keep the historical behavior.
+function T.scenarios_carry_the_launch_map_section_for_friendship()
+  local party = newPartyOwner()
+  local request = { id = "launch-section", kind = "wild", payload = { species = "TOTODILE", level = 4 } }
+  local monCatalog = CatalogFixture.makeCatalog()
+  local runtime = fakeRuntime({
+    monService = party,
+    monCatalog = monCatalog,
+    session = { currentMap = { mapId = 16, mapSectionNativeId = 77 } },
+  })
+  Assert.equal(
+    runtime:buildBattleScenario(request).location,
+    77,
+    "the live section rides the scenario"
+  )
+  local sectionless = fakeRuntime({
+    monService = party,
+    monCatalog = monCatalog,
+    session = { currentMap = { mapId = 16 } },
+  })
+  Assert.isNil(
+    sectionless:buildBattleScenario(request).location,
+    "a sectionless map stamps no location"
+  )
+end
+
 -- The third raw byte of a trainer launch selects the source's BATTLE_TYPE_11
 -- branch: a loss or a draw heals the published party and returns the field
 -- before the authored script continues, exactly once. Without the byte the
@@ -1477,6 +1505,73 @@ function T.committed_steps_name_the_live_party_lead_facts()
   Assert.equal(roamers:repelSteps(), 4, "the step decrements the owned counter exactly once")
   Assert.equal(context.modifiers.followActive, true, "an active follower with an alive mon reads active")
   Assert.equal(context.environment.weather, "snow", "snow weather names its effect")
+end
+
+-- The fishing attempt carries the first alive mon (not the fainted
+-- slot-0 lead) as its friendship source, gated on an active follower:
+-- FieldSystem_PerformFishEncounterCheck reads
+-- GetFirstAliveMonInParty_CrashIfNone for the bite bonus behind
+-- FollowMon_IsActive.
+function T.fishing_attempts_source_friendship_from_the_first_alive_mon()
+  local faintedLead = {
+    species = "TOTODILE",
+    ability = "NONE",
+    isEgg = false,
+    personality = 12345,
+    heldItem = "NONE",
+    friendship = 0,
+    mood = -20,
+    met = { level = 10 },
+    experience = 0,
+  }
+  local conscious = {
+    species = "CHIKORITA",
+    ability = "NONE",
+    isEgg = false,
+    personality = 6789,
+    heldItem = "NONE",
+    friendship = 250,
+    mood = 30,
+    met = { level = 8 },
+    experience = 0,
+  }
+  local function fishingRuntime(followActive)
+    local monService = {
+      partyCount = function()
+        return 2
+      end,
+      partyMon = function(_, slot)
+        return slot == 0 and faintedLead or conscious
+      end,
+      leadAliveSlot = function()
+        return 1
+      end,
+    }
+    return leadStepRuntime({
+      monService = monService,
+      followingMon = {
+        isActive = function()
+          return followActive
+        end,
+      },
+      playerData = { profile = {} },
+    })
+  end
+
+  local runtime, _, captured = fishingRuntime(true)
+  runtime:attemptFishingEncounter("old_rod")
+  local context = assert(captured(), "the fishing attempt reaches the encounter service")
+  Assert.equal(context.method, "fish")
+  Assert.equal(context.lead, faintedLead, "the slot-0 record still rides as the lead")
+  Assert.equal(context.firstAlive, conscious, "the conscious mon behind the fainted lead is first alive")
+  Assert.equal(context.firstAlive.friendship, 250, "the bite bonus reads the first alive friendship")
+  Assert.equal(context.modifiers.followActive, true, "an active follower arms the bonus")
+  Assert.equal(context.modifiers.repel, false, "fishing never reads repel")
+
+  local loneRuntime, _, loneCaptured = fishingRuntime(false)
+  loneRuntime:attemptFishingEncounter("old_rod")
+  local loneContext = assert(loneCaptured(), "the lone fishing attempt reaches the service")
+  Assert.equal(loneContext.modifiers.followActive, false, "no follower, no bite bonus")
 end
 
 function T.committed_steps_map_magnet_pull_and_static_onto_the_vocabulary()
@@ -2274,6 +2369,7 @@ local function validEntry(versionId)
     sysInfo = require("libs.hgss.src.save.SysInfoState").empty(),
     daycare = require("libs.hgss.src.save.DaycareState").initial(),
     fieldPoison = require("libs.hgss.src.save.FieldPoisonSave").initial(),
+    fieldFriendship = require("libs.hgss.src.save.FieldFriendshipSave").initial(),
     playTime = PlayTime.new(),
     worldState = FieldEventState.new(),
     mons = require("tests.support.MonBucket").emptyForVersion(versionId),

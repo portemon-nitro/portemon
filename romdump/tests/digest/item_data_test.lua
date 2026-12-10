@@ -482,7 +482,8 @@ function T.pins_the_machine_berry_and_mail_ranges()
 end
 
 -- Rare Candy shape: the level-up flag with the source friendship bands.
--- The deferred record carries the bands and no mood.
+-- The deferred record carries the bands and the source Rare Candy mood
+-- (UseItemOnPokemon applies ApplyItemEffectOnMonMood after the level).
 function T.level_up_items_carry_their_friendship_bands()
   local candy = catalogBytes(0, true, { 0, 0x04, 0, 0, 0, 0, 0x0E }, { 0, 0, 0, 0, 0, 0, 0, 0, 5, 3, 2 })
   local catalog = assert(compiler().compileCatalog(stubCatalogRom({ [50] = candy }), { versionId = "heartgold" }))
@@ -491,10 +492,14 @@ function T.level_up_items_carry_their_friendship_bands()
     kind = "deferred",
     reason = "level_up",
     friendship = { lo = 5, med = 3, hi = 2 },
+    mood = 40,
   })
   local bare = catalogBytes(0, true, { 0, 0x04, 0, 0, 0, 0, 0 }, nil)
   local plain = assert(compiler().compileCatalog(stubCatalogRom({ [50] = bare }), { versionId = "heartgold" }))
-  Assert.deepEqual(plain.items.RARE_CANDY.partyUse, { kind = "deferred", reason = "level_up" })
+  Assert.deepEqual(
+    plain.items.RARE_CANDY.partyUse,
+    { kind = "deferred", reason = "level_up", mood = 40 }
+  )
 end
 
 function T.battle_only_items_carry_their_decoded_battle_use()
@@ -505,6 +510,7 @@ function T.battle_only_items_carry_their_decoded_battle_use()
   local attack = assert(catalog.items.X_ATTACK, "X_ATTACK must compile")
   Assert.equal(attack.partyUse.kind, "deferred")
   Assert.equal(attack.partyUse.reason, "battle_only")
+  Assert.equal(attack.partyUse.mood, 10, "the battle serving carries the source mood")
   local battleUse = assert(attack.battleUse, "battle-only items carry their battle use")
   Assert.deepEqual(battleUse.cures, { confusion = false, infatuation = false })
   Assert.isFalse(battleUse.guardSpec)

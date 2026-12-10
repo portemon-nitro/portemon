@@ -12,7 +12,7 @@ local FinalizedGameFixture = require("tests.support.FinalizedGameFixture")
 local T = {
   metadata = {
     capabilities = { "rom_dump" },
-    derivedAssets = { "field-runtime", "map-data:73", "map:73", "map-data:46", "map:46", "map-data:87", "map:87" },
+    derivedAssets = { "field-runtime", "map-data:73", "map:73", "map-data:46", "map:46", "map-data:87", "map:87", "map-data:40", "map-data:34", "map-data:35", "map-data:36", "map-data:44", "map-data:113" },
     tags = { "field", "acceptance" },
   },
   tests = {},
@@ -75,7 +75,7 @@ function T.tests.the_south_facing_fishing_sprite_mirrors_its_push_in_the_reflect
     Assert.equal(runtime.playerAvatar:visualState(), "fishing", "the cast shows the fishing sprite")
     Assert.near(
       placementZ(runtime),
-      player.worldZ + (1.5 - 6 - 7) / 16,
+      player.worldZ + (1.5 - 6.5 - 7) / 16,
       1e-9,
       "the fishing sprite's reflection mirrors the rod's push"
     )

@@ -95,7 +95,6 @@ function T.an_empty_line_waits_for_a_nibble_that_never_comes()
     "pose:cast",
     "sound:SEQ_SE_DP_FW104",
     "pose:idle",
-    "clear",
     "discard",
   })
 end
@@ -118,17 +117,21 @@ function T.a_timely_press_after_the_bite_lands_the_pokemon()
   Assert.equal(outcome, FishingTask.OUTCOME_LANDED)
   Assert.equal(ticks, 70 + 16)
   Assert.notNil(indexOf(log, "notice:player"), "a player without a follower notices the bite")
+  Assert.notNil(indexOf(log, "sound:SEQ_SE_DP_DECIDE"), "the bite mark voices its decide sound as it appears")
   Assert.isNil(indexOf(log, "discard"), "a landed Pokemon keeps its encounter")
   Assert.isTrue(indexOf(log, "pose:reel") > indexOf(log, "pose:bite"))
 end
 
 -- The Super Rod leaves 15 ticks to react; the miss is reported on the tick
--- after the window closes.
+-- after the window closes. The "!" stays over the player through the
+-- failure message: only the put_away stage hides it (fishing.c PutAway).
 function T.a_missed_reel_window_lets_the_pokemon_get_away()
-  local ctx = rig({ hooked = true, rolls = { 0 } })
+  local ctx, log = rig({ hooked = true, rolls = { 0 } })
   local outcome, ticks = cast(ctx, "super_rod")
   Assert.equal(outcome, FishingTask.OUTCOME_GOT_AWAY)
   Assert.equal(ticks, 64 + 15)
+  Assert.notNil(indexOf(log, "notice:player"), "the bite mark appeared")
+  Assert.isNil(indexOf(log, "clear"), "the mark is not cleared before the put_away stage")
 end
 
 -- The follower's mood widens the Super Rod's 15-tick window by its bucket:

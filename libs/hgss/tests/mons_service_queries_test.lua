@@ -202,6 +202,69 @@ function T.script_queries_leave_party_revision_unchanged()
   Assert.equal(service:partyRevision(), revision, "direct mon queries do not publish a party mutation")
 end
 
+-- Walking friendship: the retail 128-step tick applies the WALKING band
+-- to every non-egg party mon with the shared bonuses, skipping each mon
+-- whose generator draw is odd, and never touches mood.
+---@param seed integer generator seed for one isolated walking scenario
+---@return boolean true when this seed applied the band to a mon
+local function runWalkingTick(seed)
+  local _, service = twoMonService(seed, { mapSection = 7 })
+  Assert.isTrue(
+    service:giveEgg({ species = "CHIKORITA", locationOffset = 0, date = CatalogFixture.metDate() }),
+    "setup egg must enter the party"
+  )
+  for slot = 0, 2 do
+    local mon = service:partyMon(slot)
+    mon.friendship = 70
+    mon.mood = 12
+    mon.heldItem = "NONE"
+    mon.origin.ball = slot == 1 and "LUXURY_BALL" or "POKE_BALL"
+    -- Gifts carry egg location zero; point the fixture at the walked
+    -- section so the location bonus resolves like a hatched mon's.
+    mon.egg.location = 7
+    local preparation, stale = service:preparePartyChanges(service:partyRevision(), { { slot = slot, mon = mon } })
+    Assert.isNil(stale, "the fixture stages slot " .. slot)
+    assert(preparation).publish()
+  end
+  -- The tick draws the saved stream once per slot in slot order, so
+  -- replaying the captured generator state predicts every skip exactly.
+  local captured = service:capture()
+  local stream = Lcrng.restore(assert(captured.rng, "the capture carries the generator state"))
+  local revision = service:partyRevision()
+  service:applyWalkingFriendship(7)
+  local moved = false
+  for slot = 0, 2 do
+    local after = service:partyMon(slot)
+    -- Every slot draws in order, eggs included; only non-eggs with an
+    -- even draw move.
+    local skipped = stream:nextU16() % 2 == 1
+    if slot == 2 then
+      Assert.equal(after.friendship, 70, "the egg never moves")
+    elseif skipped then
+      Assert.equal(after.friendship, 70, "an odd draw skips slot " .. slot)
+    else
+      moved = true
+      local bonus = slot == 1 and 2 or 1
+      Assert.equal(after.friendship, 70 + 1 + bonus, "an even draw applies the band with bonuses")
+    end
+    Assert.equal(after.mood, 12, "walking never touches mood")
+  end
+  Assert.equal(
+    service:partyRevision() > revision,
+    moved,
+    "the tick publishes exactly when a mon applied"
+  )
+  return moved
+end
+
+function T.walking_tick_applies_the_walking_band_around_skips_and_eggs()
+  local applied = false
+  for _, seed in ipairs({ 0xAAAAAAAA, 0xBBBBBBBB, 0xCCCCCCCC, 0xDDDDDDDD }) do
+    applied = runWalkingTick(seed) or applied
+  end
+  Assert.isTrue(applied, "some fixed seed applies the band")
+end
+
 function T.bounded_mutations_clamp_and_bump_revision_once()
   local _, service = twoMonService()
   local revision = service:partyRevision()

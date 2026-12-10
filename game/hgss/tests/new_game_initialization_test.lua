@@ -284,6 +284,7 @@ function T.lottery_persists_through_world_capture_and_game_save()
     fashionCase = require("libs.hgss.src.save.FashionCaseState").empty(),
     sysInfo = require("libs.hgss.src.save.SysInfoState").empty(),
     fieldPoison = require("libs.hgss.src.save.FieldPoisonSave").initial(),
+    fieldFriendship = require("libs.hgss.src.save.FieldFriendshipSave").initial(),
     world = captured,
     scripts = { tasks = {} },
     auxiliaryUi = {},

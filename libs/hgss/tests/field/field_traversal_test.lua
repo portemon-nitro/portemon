@@ -43,12 +43,20 @@ function T.surfable_water_matches_the_source_flag_table()
   end
 end
 
-function T.surf_entry_excludes_bridge_and_behavior_34_standing_tiles()
-  Assert.isTrue(MetatileBehavior.canSurfOnto(0, BEHAVIOR.SEA_WATER))
-  Assert.isFalse(MetatileBehavior.canSurfOnto(0, BEHAVIOR.TALL_GRASS))
-  for _, standing in ipairs({ 112, 113, 114, 115, 34 }) do
-    Assert.isFalse(MetatileBehavior.canSurfOnto(standing, BEHAVIOR.SEA_WATER), "standing " .. standing)
+function T.surf_entry_excludes_flagged_bridge_and_behavior_34_standing_tiles()
+  Assert.isTrue(MetatileBehavior.canSurfOnto(0, BEHAVIOR.SEA_WATER, false))
+  Assert.isFalse(MetatileBehavior.canSurfOnto(0, BEHAVIOR.TALL_GRASS, false))
+  for _, standing in ipairs({ 112, 113, 114, 115 }) do
+    Assert.isFalse(
+      MetatileBehavior.canSurfOnto(standing, BEHAVIOR.SEA_WATER, true),
+      "standing " .. standing .. " on the bridge"
+    )
+    Assert.isTrue(
+      MetatileBehavior.canSurfOnto(standing, BEHAVIOR.SEA_WATER, false),
+      "standing " .. standing .. " without the on-bridge flag"
+    )
   end
+  Assert.isFalse(MetatileBehavior.canSurfOnto(34, BEHAVIOR.SEA_WATER, false), "behavior 34 always refuses")
 end
 
 function T.rock_climb_tile_must_match_the_facing_axis()

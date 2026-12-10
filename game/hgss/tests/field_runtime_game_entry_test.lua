@@ -177,6 +177,7 @@ local function captureRuntime(overrides)
     ),
     sysInfo = require("libs.hgss.src.save.SysInfoState").empty(),
     fieldPoison = require("libs.hgss.src.field.FieldPoison").new(),
+    fieldFriendship = require("libs.hgss.src.field.FieldFriendship").new(),
     session = {
       tick = 42,
       player = {
@@ -339,6 +340,12 @@ function T.captureGameSave_returns_an_owner_produced_snapshot_without_storage_io
   Assert.equal(valid.fashionCase.counts[1], 1, "every save captures Fashion Case quantities")
   Assert.equal(valid.encounters.schema, "hgss-encounter-v2", "every save captures the encounter bucket")
   Assert.deepEqual(valid.fieldPoison, FieldPoisonSave.initial(), "every save captures the poison counter")
+  local FieldFriendshipSave = require("libs.hgss.src.save.FieldFriendshipSave")
+  Assert.deepEqual(
+    valid.fieldFriendship,
+    FieldFriendshipSave.initial(),
+    "every save captures the friendship counter"
+  )
   Assert.equal(valid.pokedex.schema, "hgss-pokedex-v2", "every save captures the dex bucket")
   Assert.equal(valid.gameStats.schema, GameStatsSave.SCHEMA, "every save captures the stats bucket")
   Assert.equal(valid.daycare.schema, "hgss-daycare-v1", "every save captures the Day Care bucket")

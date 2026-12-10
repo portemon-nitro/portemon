@@ -140,6 +140,7 @@ function BattleSnapshot.capture(state, extensions)
     metronome = copyPlain(state.metronome or {}, active),
     status = state.status,
     outcome = copyPlain(state.outcome, active),
+    location = state.location,
   }
   if extensions ~= nil then
     for key, value in

@@ -426,9 +426,14 @@ end
 local BANDS = { lo = 5, med = 3, hi = 2 }
 
 ---@param bands table<string, integer>|nil friendship bands carried by the candy
+---@param mood integer|nil source mood carried by the candy
 ---@return table<string, unknown> generated-style Rare Candy definition
-local function candyDefinition(bands)
-  return { nativeId = 43, partyUse = { kind = "deferred", reason = "level_up", friendship = bands } }
+local function candyDefinition(bands, mood)
+  local partyUse = { kind = "deferred", reason = "level_up", friendship = bands }
+  if mood ~= nil then
+    partyUse.mood = mood
+  end
+  return { nativeId = 43, partyUse = partyUse }
 end
 
 function T.deferred_sweets_stage_the_level_and_report_the_windows()
@@ -508,6 +513,24 @@ function T.deferred_sweets_apply_their_friendship_bands()
     50 + math.floor((5 + 1) * 150 / 100),
     "boost multiplies after the ball bonus"
   )
+end
+
+-- The source Rare Candy mood rides the deferred record: a successful
+-- sweet applies ApplyItemEffectOnMonMood beside the friendship bands.
+function T.deferred_sweets_apply_their_source_mood()
+  local catalog = progressionCatalog()
+  local target = progressionMon(catalog, 859, 9)
+  target.friendship = 70
+  target.mood = 10
+  local plan = PartyItemEffects.plan(
+    target,
+    candyDefinition(BANDS, 40),
+    nil,
+    progressionContext(catalog, "RARE_CANDY"),
+    liveDerived(catalog, target)
+  )
+  Assert.equal(plan.kind, "ready", "the sweet applies")
+  Assert.equal(plan.updates.mood, 50, "the source candy mood applies beside the bands")
 end
 
 -- Evolution items only answer whether they evolve the mon.

@@ -230,6 +230,195 @@ local function trainerScenario(trainers, ctx)
   return ScenarioFactory.fromTrainer({ id = "trainer-prize", trainers = trainers }, ctx)
 end
 
+-- League companions apply at battle setup, before any turn: every
+-- non-egg member resolves its current-tier band with the shared bonuses,
+-- then the league mood, whether or not it sees the field. The lead also
+-- crossed to level 6 on the knockout experience, so it resolves the
+-- league band at setup and the level companions on the running total,
+-- matching the native setup-then-exp order. The benched member resolves
+-- the league band alone.
+function T.league_win_applies_the_league_companions_to_the_whole_party()
+  local BattleRuntime = requirePresent(RUNTIME_MODULE, "application battle lifetime with consequence staging")
+  requirePresent(COMMITTER_MODULE, "end-to-end exactly-once result publication")
+  local party = newPartyOwner()
+  local bench = foeRecord("TOTODILE", 6, 0x44444444)
+  Assert.isTrue(party:addMon(bench), "the league needs its benched member")
+  for slot = 0, 1 do
+    local mon = party:partyMon(slot)
+    mon.friendship = 70
+    mon.mood = 10
+    mon.heldItem = "NONE"
+    local staged, stale = party:preparePartyChanges(party:partyRevision(), { { slot = slot, mon = mon } })
+    Assert.isNil(stale, "the setup stages slot " .. slot)
+    assert(staged).publish()
+  end
+  local facts = playerFacts(3000)
+  local foe = foeRecord("TOTODILE", 2, 0x5EED0001, 1)
+  foe.moves = { { move = "TACKLE", pp = 35, ppUps = 0 } }
+  local trainers = {
+    {
+      id = "champion-final",
+      class = 86,
+      party = { foe },
+      partyLevels = { 2 },
+      prizeMoney = { trainerClass = 86, classRate = 4 },
+      program = { key = "champion_opening", revision = "native-1", instructions = {}, entryPoints = {} },
+      aiPasses = {},
+    },
+  }
+  local scenario = trainerScenario(trainers, {
+    party = party,
+    player = {
+      trainerId = 99,
+      trainerName = "MINT",
+      language = "french",
+      trainerClassKey = "PKMN_TRAINER_ETHAN",
+      metBill = false,
+    },
+  })
+  local battle = BattleRuntime.new({
+    request = { id = "launch-native-league", kind = "trainer", payload = { trainer = "champion-final" } },
+    scenario = scenario,
+    party = party,
+    player = facts,
+  })
+  driveToSettlement(battle, scenario)
+  Assert.equal(battle:status().phase, "complete", "answered decisions finish the league battle")
+  Assert.equal(battle:status().result, "win", "a fainted champion side reports the win")
+  -- The lead also crossed to level 6 on the knockout experience, so
+  -- it resolves the league band at setup and the level companions on
+  -- the running total, matching the native order. The benched member
+  -- resolves the league band alone.
+  local lead = party:partyMon(0)
+  Assert.equal(lead.friendship, 78, "the lead levels first, then takes the league band")
+  Assert.equal(lead.mood, 100, "the lead stacks the level and league moods")
+  local bench = party:partyMon(1)
+  Assert.equal(bench.friendship, 73, "the benched member resolves the league band")
+  Assert.equal(bench.mood, 60, "the benched member takes the league mood")
+  battle:dispose()
+end
+
+-- The setup league band re-tiers later companions: a lead on the cusp of
+-- the mid tier takes the league band first, so its level-up band resolves
+-- on the boosted running total instead of the pre-battle value.
+function T.league_setup_band_retiers_the_level_up_companions()
+  local BattleRuntime = requirePresent(RUNTIME_MODULE, "application battle lifetime with consequence staging")
+  requirePresent(COMMITTER_MODULE, "end-to-end exactly-once result publication")
+  local party = newPartyOwner()
+  local bench = foeRecord("TOTODILE", 6, 0x44444444)
+  Assert.isTrue(party:addMon(bench), "the league needs its benched member")
+  for slot = 0, 1 do
+    local mon = party:partyMon(slot)
+    mon.friendship = 98
+    mon.mood = 10
+    mon.heldItem = "NONE"
+    local staged, stale = party:preparePartyChanges(party:partyRevision(), { { slot = slot, mon = mon } })
+    Assert.isNil(stale, "the setup stages slot " .. slot)
+    assert(staged).publish()
+  end
+  local facts = playerFacts(3000)
+  local foe = foeRecord("TOTODILE", 2, 0x5EED0001, 1)
+  foe.moves = { { move = "TACKLE", pp = 35, ppUps = 0 } }
+  local trainers = {
+    {
+      id = "champion-final",
+      class = 86,
+      party = { foe },
+      partyLevels = { 2 },
+      prizeMoney = { trainerClass = 86, classRate = 4 },
+      program = { key = "champion_opening", revision = "native-1", instructions = {}, entryPoints = {} },
+      aiPasses = {},
+    },
+  }
+  local scenario = trainerScenario(trainers, {
+    party = party,
+    player = {
+      trainerId = 99,
+      trainerName = "MINT",
+      language = "french",
+      trainerClassKey = "PKMN_TRAINER_ETHAN",
+      metBill = false,
+    },
+  })
+  local battle = BattleRuntime.new({
+    request = { id = "launch-native-league-order", kind = "trainer", payload = { trainer = "champion-final" } },
+    scenario = scenario,
+    party = party,
+    player = facts,
+  })
+  driveToSettlement(battle, scenario)
+  Assert.equal(battle:status().phase, "complete", "answered decisions finish the league battle")
+  Assert.equal(battle:status().result, "win", "a fainted champion side reports the win")
+  -- Ninety-eight plus the low-tier league three reaches 101, so the
+  -- level-up band resolves on the mid tier: 104, not the 105 a
+  -- level-first order would stage.
+  local lead = party:partyMon(0)
+  Assert.equal(lead.friendship, 104, "the lead levels on the league-boosted total")
+  Assert.equal(lead.mood, 100, "the lead stacks the league and level moods")
+  local benched = party:partyMon(1)
+  Assert.equal(benched.friendship, 101, "the benched member resolves the league band")
+  Assert.equal(benched.mood, 60, "the benched member takes the league mood")
+  battle:dispose()
+end
+
+-- A lost league battle still persists the setup companions: the source
+-- awards them at setup regardless of the result, so the whole party
+-- keeps the league band while the fainted lead additionally takes the
+-- small faint penalty beside its league mood.
+function T.league_loss_still_persists_the_setup_companions()
+  local BattleRuntime = requirePresent(RUNTIME_MODULE, "application battle lifetime with consequence staging")
+  requirePresent(COMMITTER_MODULE, "end-to-end exactly-once result publication")
+  local party = newPartyOwner()
+  for slot = 0, 0 do
+    local mon = party:partyMon(slot)
+    mon.friendship = 70
+    mon.mood = 10
+    mon.heldItem = "NONE"
+    local staged, stale = party:preparePartyChanges(party:partyRevision(), { { slot = slot, mon = mon } })
+    Assert.isNil(stale, "the setup stages slot " .. slot)
+    assert(staged).publish()
+  end
+  local facts = playerFacts(3000)
+  local foe = tackleOnly(foeRecord("TOTODILE", 20, 0x5EED0002))
+  local trainers = {
+    {
+      id = "champion-rematch",
+      class = 86,
+      party = { foe },
+      partyLevels = { 20 },
+      prizeMoney = { trainerClass = 86, classRate = 4 },
+      program = { key = "champion_opening", revision = "native-1", instructions = {}, entryPoints = {} },
+      aiPasses = {},
+    },
+  }
+  local scenario = trainerScenario(trainers, {
+    party = party,
+    player = {
+      trainerId = 99,
+      trainerName = "MINT",
+      language = "french",
+      trainerClassKey = "PKMN_TRAINER_ETHAN",
+      metBill = false,
+    },
+  })
+  local battle = BattleRuntime.new({
+    request = { id = "launch-native-league-loss", kind = "trainer", payload = { trainer = "champion-rematch" } },
+    scenario = scenario,
+    party = party,
+    player = facts,
+  })
+  driveToSettlement(battle, scenario)
+  Assert.equal(battle:status().phase, "complete", "answered decisions finish the lost league battle")
+  Assert.equal(battle:status().result, "loss", "a fainted player side reports the loss")
+  -- Seventy plus the low-tier league three is seventy-three, minus the
+  -- small faint penalty beside the level-twenty foe: seventy-two, with
+  -- the league rise and the faint drop stacked on the mood.
+  local lead = party:partyMon(0)
+  Assert.equal(lead.friendship, 72, "the loss keeps the setup band beside the faint penalty")
+  Assert.equal(lead.mood, -20, "the loss stacks the league mood with the faint drop")
+  battle:dispose()
+end
+
 function T.trainer_win_pays_the_native_prize_once_without_injected_inputs()
   local BattleRuntime = requirePresent(RUNTIME_MODULE, "application battle lifetime with consequence staging")
   requirePresent(COMMITTER_MODULE, "end-to-end exactly-once result publication")

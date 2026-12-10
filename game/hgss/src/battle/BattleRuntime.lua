@@ -51,6 +51,8 @@ local Executor = require("libs.battle.src.gen4.HgssSessionExecutor")
 local BattleErrors = require("libs.battle.src.errors")
 local BattleTask = require("libs.hgss.src.script.tasks.BattleTask")
 local HgssBattleCommitter = require("libs.hgss.src.battle.HgssBattleCommitter")
+local HgssTrainerFactory = require("libs.hgss.src.battle.HgssTrainerFactory")
+local Friendship = require("libs.mons.src.gen4.Friendship")
 local GameStats = require("libs.hgss.src.mons.GameStats")
 local HgssBattleRewards = require("libs.hgss.src.battle.HgssBattleRewards")
 local HgssOpponentControllers = require("libs.hgss.src.battle.HgssOpponentControllers")
@@ -1480,6 +1482,9 @@ function BattleRuntime:_buildSession()
   record.speciesFacts = self:_sessionSpeciesFacts(speciesForms)
   record.moneyUpItems = self:_sessionMoneyUpItems(record --[[@as table<string, unknown>]])
   record.itemFacts = self:_sessionItemFacts(record --[[@as table<string, unknown>]])
+  -- The league companions ride the setup record itself, matching the
+  -- native battle-system copy the whole player party boosts before entry.
+  self:_applySetupLeagueFriendship(record --[[@as table<string, unknown>]])
   self._session = Battle.newSession(record, self:_executableContent())
   assert(type(self._session.openingSnapshot) == "function", "native sessions publish their pre-entry view")
   self._lastView =
@@ -1822,6 +1827,112 @@ local function progressionChanged(live, staged)
   return false
 end
 
+-- Reports whether the staged combatant copy carries a friendship or
+-- mood change the live party slot record lacks: in-battle servings and
+-- faint companions move these facts without touching health,
+-- progression, condition, or holdings.
+---@param live table<string, unknown> current live party slot record
+---@param staged table<string, unknown> battle-owned combatant copy under staging
+---@return boolean changed true when friendship or mood differs
+local function friendshipChanged(live, staged)
+  return live.friendship ~= staged.friendship or live.mood ~= staged.mood
+end
+
+-- Reports whether the enemy side fields a league class: any trainer battle
+-- against a league trainer awards the whole player party the league
+-- companions at setup, win or lose. Scenario trainer entries name their
+-- native class identity or symbolic class key.
+---@return boolean
+function BattleRuntime:_leagueClassPresent()
+  if self._request == nil or self._request.kind ~= "trainer" then
+    return false
+  end
+  local scenario = self._scenario
+  if type(scenario) ~= "table" then
+    return false
+  end
+  local trainers = (scenario --[[@as table<string, unknown>]]).trainer
+  if type(trainers) ~= "table" then
+    return false
+  end
+  for _, entry in
+    ipairs(trainers --[[@as table<integer, unknown>]])
+  do
+    if
+      type(entry) == "table" and HgssTrainerFactory.isLeagueClass((entry --[[@as table<string, unknown>]]).class)
+    then
+      return true
+    end
+  end
+  return false
+end
+
+-- Applies the retail league companions at battle setup
+-- (BattleSystem_InitFromSetup in src/battle/battle_main.c): when a league
+-- trainer fields the enemy side, every non-egg player roster mon resolves
+-- the LEAGUE_BATTLE band with the shared bonuses at the launch map section,
+-- then the league mood. The setup copy carries the boost, so mid-battle
+-- reads and the outcome-independent writeback both observe it on any
+-- result. Roster mons without numeric friendship/mood facts keep their
+-- history, so placeholder seeds pass through untouched.
+---@param record table<string, unknown> detached session record under construction
+function BattleRuntime:_applySetupLeagueFriendship(record)
+  if not self:_leagueClassPresent() then
+    return
+  end
+  local location = record.location
+  assert(type(location) == "number" or location == nil, "league companions resolve an integer section when present")
+  local catalog = self:_factCatalog()
+  local function heldBoosts(heldItem)
+    if type(catalog) ~= "table" or type(heldItem) ~= "string" then
+      return false
+    end
+    local lookup = (catalog --[[@as table<string, unknown>]]).item
+    if type(lookup) ~= "function" then
+      return false
+    end
+    local ok, definition = pcall(lookup, catalog, heldItem)
+    return ok and type(definition) == "table" and (definition --[[@as table<string, unknown>]]).friendshipBoost == true
+  end
+  for _, participant in ipairs(record.participants or {}) do
+    local entry = participant --[[@as table<string, unknown>]]
+    if
+      type(entry) == "table"
+      and entry.controller == BattleRuntime.PLAYER_CONTROLLER
+      and type(entry.roster) == "table"
+    then
+      for _, seed in
+        ipairs(entry.roster --[[@as table<integer, unknown>]])
+      do
+        local seedRecord = seed --[[@as table<string, unknown>]]
+        local mon = type(seedRecord) == "table" and seedRecord.mon or nil
+        if type(mon) == "table" then
+          local staged = mon --[[@as table<string, unknown>]]
+          if staged.isEgg ~= true then
+            if type(staged.friendship) == "number" then
+              local origin = staged.origin
+              local egg = staged.egg
+              staged.friendship = Friendship.applyEvent({
+                friendship = staged.friendship --[[@as integer]],
+                ball = type(origin) == "table" and (origin --[[@as table<string, unknown>]]).ball or nil,
+                eggLocation = type(egg) == "table" and (egg --[[@as table<string, unknown>]]).location or nil,
+                heldBoost = heldBoosts(staged.heldItem),
+                isEgg = false,
+              }, Friendship.EVENT.LEAGUE_BATTLE, location --[[@as integer|nil]])
+            end
+            if type(staged.mood) == "number" then
+              staged.mood = Friendship.applyMood(
+                staged.mood --[[@as integer]],
+                Friendship.MOOD_BY_EVENT[Friendship.EVENT.LEAGUE_BATTLE] --[[@as integer]]
+              )
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
 ---@return table<integer, unknown> party slot updates carrying executed health and knockout progression
 function BattleRuntime:_partyUpdates()
   local updates = {}
@@ -1848,11 +1959,12 @@ function BattleRuntime:_partyUpdates()
         condition.currentHp = combatant.hp
         -- Every durable battle change stages its writeback: executed
         -- health first, then the normalized comparison against the live
-        -- slot for progression, major condition, and held items.
-        -- Battle-local volatility (entry positions, stat stages,
-        -- confusion and binding counters, temporary forms, transient
-        -- effect ownership) travels outside the compared records and
-        -- never stages a write.
+        -- slot for progression, major condition, held items, and the
+        -- friendship/mood facts that setup, servings, and faint companions
+        -- move on their own. Battle-local volatility (entry positions, stat
+        -- stages, confusion and binding counters, temporary forms,
+        -- transient effect ownership) travels outside the compared records
+        -- and never stages a write.
         local changed = combatant.hp ~= combatant.entryHp
         if not changed then
           local party = self._party --[[@as BattlePartyOwner]]
@@ -1862,6 +1974,7 @@ function BattleRuntime:_partyUpdates()
             changed = progressionChanged(live, record)
               or conditionChanged(live, record)
               or live.heldItem ~= record.heldItem
+              or friendshipChanged(live, record)
           end
         end
         if changed then

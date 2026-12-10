@@ -12,13 +12,15 @@ local FashionCaseState = require("libs.hgss.src.save.FashionCaseState")
 local MartSave = require("libs.hgss.src.save.MartSave")
 local Mailbox = require("libs.hgss.src.save.Mailbox")
 local PhotoAlbum = require("libs.hgss.src.save.PhotoAlbum")
+local FieldFriendshipSave = require("libs.hgss.src.save.FieldFriendshipSave")
 local FieldPoisonSave = require("libs.hgss.src.save.FieldPoisonSave")
 local SysInfoState = require("libs.hgss.src.save.SysInfoState")
 local DaycareState = require("libs.hgss.src.save.DaycareState")
 
 local GameSave = {}
 
-GameSave.SCHEMA = "g4-game-save-v19"
+GameSave.SCHEMA = "g4-game-save-v20"
+GameSave.LEGACY_V19_SCHEMA = "g4-game-save-v19"
 GameSave.LEGACY_V18_SCHEMA = "g4-game-save-v18"
 GameSave.LEGACY_V17_SCHEMA = "g4-game-save-v17"
 GameSave.LEGACY_V16_SCHEMA = "g4-game-save-v16"
@@ -46,6 +48,7 @@ local TOP_LEVEL_FIELDS = {
   encounters = true,
   facing = true,
   fashionCase = true,
+  fieldFriendship = true,
   fieldPoison = true,
   fieldTravel = true,
   followingMon = true,
@@ -120,6 +123,7 @@ local function validateLegacyShape(record, schema)
       and key ~= "photoAlbum"
       and key ~= "sysInfo"
       and key ~= "fieldPoison"
+      and key ~= "fieldFriendship"
       and key ~= "gymmick"
       and key ~= "followingMon"
     then
@@ -628,9 +632,27 @@ function GameSave.migrateV18(record)
     Errors.raise(GameSaveErrors.GAME_SAVE_INVALID, "v18 profile cannot contain a coin balance", {})
   end
   local migrated = deepCopy(record)
-  migrated.schema = GameSave.SCHEMA
+  migrated.schema = GameSave.LEGACY_V19_SCHEMA
   local migratedProfile = assert(migrated.playerData --[[@as table]]).profile --[[@as table<string, unknown>]]
   migratedProfile.coins = 0
+  return migrated
+end
+
+-- Pure v19 -> v20 conversion. Only the walking-friendship counter delta is
+-- applied: v19 records predate the retail 128-step whole-party friendship
+-- tick, so the step initializes its counter on phase zero. Every other
+-- top-level field and nested bucket passes through copied; a predecessor
+-- that already carries a friendship counter is malformed, not migrated.
+---@param record table<string, unknown> a v19 save record
+---@return table<string, unknown> the migrated v20 record
+function GameSave.migrateV19(record)
+  assert(type(record) == "table" and record.schema == GameSave.LEGACY_V19_SCHEMA, "GameSave.migrateV19 requires v19")
+  if record.fieldFriendship ~= nil then
+    Errors.raise(GameSaveErrors.GAME_SAVE_INVALID, "v19 save cannot contain a friendship counter", {})
+  end
+  local migrated = deepCopy(record)
+  migrated.schema = GameSave.SCHEMA
+  migrated.fieldFriendship = FieldFriendshipSave.initial()
   return migrated
 end
 
@@ -757,6 +779,7 @@ function GameSave.normalize(record)
     local schema = record.schema
     if
       schema ~= GameSave.SCHEMA
+      and schema ~= GameSave.LEGACY_V19_SCHEMA
       and schema ~= GameSave.LEGACY_V18_SCHEMA
       and schema ~= GameSave.LEGACY_V17_SCHEMA
       and schema ~= GameSave.LEGACY_V16_SCHEMA
@@ -824,6 +847,9 @@ function GameSave.normalize(record)
     end
     if current.schema == GameSave.LEGACY_V18_SCHEMA then
       current = GameSave.migrateV18(current)
+    end
+    if current.schema == GameSave.LEGACY_V19_SCHEMA then
+      current = GameSave.migrateV19(current)
     end
     return canonicalizeCurrent(current)
   end)

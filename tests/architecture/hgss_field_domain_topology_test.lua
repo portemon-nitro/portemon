@@ -118,6 +118,7 @@ local FIELD_COORDINATION = {
   "FieldPicker",
   "FieldPoison",
   "FieldPoisonEffect",
+  "FieldFriendship",
   "FieldRoutePlanner",
   "FieldScriptPropAnimations",
   "FieldSession",

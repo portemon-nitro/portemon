@@ -114,6 +114,12 @@ function T.new_candidate_uses_source_owned_opening_state()
   Assert.isTrue(candidate.worldState:isFlagSet(openingFlag), "the source opening flag is seeded semantically")
   Assert.isNil(candidate.surfaceId, "surface resolution belongs to field entry")
   Assert.deepEqual(candidate.fieldPoison, FieldPoisonSave.initial(), "new games start on poison phase zero")
+  local FieldFriendshipSave = require("libs.hgss.src.save.FieldFriendshipSave")
+  Assert.deepEqual(
+    candidate.fieldFriendship,
+    FieldFriendshipSave.initial(),
+    "new games start on friendship phase zero"
+  )
   Assert.isNil(candidate.worldState.fishingRecord, "unowned retail buckets are not fabricated")
   Assert.equal(service.calls.publish, 0)
   Assert.equal(service.calls.save, 0)

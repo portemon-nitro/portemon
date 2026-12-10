@@ -5,6 +5,7 @@ local FieldAudioSave = require("libs.hgss.src.audio.FieldAudioSave")
 local FieldTransition = require("libs.hgss.src.transition.FieldTransition")
 local EncounterSave = require("libs.hgss.src.save.EncounterSave")
 local FieldPoisonSave = require("libs.hgss.src.save.FieldPoisonSave")
+local FieldFriendshipSave = require("libs.hgss.src.save.FieldFriendshipSave")
 local GameSave = require("libs.hgss.src.save.GameSave")
 local ScriptSave = require("libs.script.src.ScriptSave")
 
@@ -232,6 +233,9 @@ function FieldSaveCoordinator:_capture(allowMenu, endingOwner)
     mailbox = assert(runtime.mailbox, "field runtime has no mailbox"):capture(),
     photoAlbum = assert(runtime.photoAlbum, "field runtime has no photo album"):capture(),
     fieldPoison = FieldPoisonSave.capture(assert(runtime.fieldPoison, "field runtime has no poison counter")),
+    fieldFriendship = FieldFriendshipSave.capture(
+      assert(runtime.fieldFriendship, "field runtime has no friendship counter")
+    ),
     daycare = assert(runtime.daycare, "field runtime has no Day Care state"):capture(),
     battlePoints = assert(runtime.battlePoints, "field runtime has no Battle Point wallet"):capture(),
     encounters = EncounterSave.capture(assert(runtime.roamerState, "field runtime has no roamer state")),

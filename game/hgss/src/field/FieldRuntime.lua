@@ -39,6 +39,8 @@ local GameSave = require("libs.hgss.src.save.GameSave")
 local FieldPoison = require("libs.hgss.src.field.FieldPoison")
 local FieldPoisonEffect = require("libs.hgss.src.field.FieldPoisonEffect")
 local FieldPoisonSave = require("libs.hgss.src.save.FieldPoisonSave")
+local FieldFriendship = require("libs.hgss.src.field.FieldFriendship")
+local FieldFriendshipSave = require("libs.hgss.src.save.FieldFriendshipSave")
 local FashionCaseState = require("libs.hgss.src.save.FashionCaseState")
 local SysInfoState = require("libs.hgss.src.save.SysInfoState")
 local HallOfFameState = require("libs.hgss.src.save.HallOfFameState")
@@ -716,6 +718,7 @@ end
 ---@field pokemonCenterHeal PokemonCenterHealFlow? source-owned Pokémon Center choreography
 ---@field blackoutFlow FieldBlackoutFlow? runtime-owned whiteout presentation and recovery flow
 ---@field fieldPoison FieldPoison? the overworld poison step counter behind field damage ticks
+---@field fieldFriendship FieldFriendship? the overworld walking-friendship counter behind the 128-step party tick
 ---@field poisonEffect FieldPoisonEffect? the retail HBlank wobble behind damage ticks; always composed, advanced once per source frame
 ---@field poisonCure { slots: integer[], index: integer }? pending cure-message chain behind a survive tick
 ---@field pokemonCenterHealDefinition table<string, unknown>? generated healing-ball asset definition
@@ -1725,6 +1728,15 @@ function FieldRuntime:_composeFieldServices(boot)
     FieldPoisonSave.restore(
       boot.loadedGame and boot.loadedGame.fieldPoison
         or assert(boot.activeGame.fieldPoison, "finalized game field poison bucket is required")
+    )
+  )
+  -- The walking-friendship phase restores beside the poison counter:
+  -- pre-friendship saves resume on phase zero through the same default
+  -- the finalized record carries.
+  self.fieldFriendship = FieldFriendship.restore(
+    FieldFriendshipSave.restore(
+      boot.loadedGame and boot.loadedGame.fieldFriendship
+        or assert(boot.activeGame.fieldFriendship, "finalized game field friendship bucket is required")
     )
   )
   self:_composePokegear(boot.loadedGame, boot.cacheFs)
@@ -4758,6 +4770,15 @@ function FieldRuntime:buildBattleScenario(request)
   assert(type(request) == "table" and type(request.kind) == "string", "scenario builds need their request")
   local scenario = self:_buildBattleScenarioFragment(request)
   local followMonSlot = self:_launchFollowMonSlot()
+  -- The launch map section rides the scenario for location-gated battle
+  -- mechanics (friendship bonuses resolve the battle map section
+  -- mid-battle). Maps without a native section stamp nothing: older
+  -- hand-built scenarios keep their historical behavior.
+  local currentMap = self.session and self.session.currentMap or self.runtimeMap
+  local section = type(currentMap) == "table" and currentMap.mapSectionNativeId or nil
+  if type(section) == "number" and section % 1 == 0 and section >= 0 then
+    scenario.location = section
+  end
   local payload = request.payload
   local selector = type(payload) == "table" and (payload --[[@as table<string, unknown>]]).followSlot or nil
   if
@@ -5723,6 +5744,24 @@ function FieldRuntime:_tickFieldPoison()
   return outcome.kind
 end
 
+-- Notes one processed committed step on the walking-friendship counter
+-- and runs the whole-party tick every 128th step through the mon
+-- service, matching the native per-step update order (after repel and
+-- bike handling, before encounter resolution). Inert without a counter
+-- or a mon service; the headless seams that omit either keep their old
+-- boundary.
+function FieldRuntime:_tickWalkingFriendship()
+  local counter = self.fieldFriendship
+  local mons = self.monService
+  if counter == nil or mons == nil then
+    return
+  end
+  if not counter:noteStep() then
+    return
+  end
+  mons:applyWalkingFriendship(mons:currentMapSection())
+end
+
 -- Opens the cure message chain behind a survive tick: one nickname
 -- message per cured mon, in slot order, through the session dialogue.
 -- The modal gate pauses steps and encounters until every message
@@ -5848,6 +5887,7 @@ function FieldRuntime:_consumeCommittedStep()
     return
   end
   self:_raiseBikeShopCall()
+  self:_tickWalkingFriendship()
   if method == nil then
     -- Steps outside encounter tiles never attempt, but they still count
     -- toward the entry grace.
@@ -7705,6 +7745,7 @@ function FieldRuntime:_releaseAll()
   self.mailbox, self.photoAlbum, self.sysInfo = nil, nil, nil
   self.hallOfFame = nil
   self.fieldPoison, self.poisonEffect, self.poisonCure = nil, nil, nil
+  self.fieldFriendship = nil
   self.daycare, self.daycareState, self.careCatalog, self.npcTrade, self.moveTutor = nil, nil, nil, nil, nil
   self.battlePoints = nil
   if self.pokegear ~= nil then

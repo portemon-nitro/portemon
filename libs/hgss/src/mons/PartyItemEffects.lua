@@ -17,6 +17,7 @@
 -- source integer flooring, then clamps to 0..255; mood clamps to -127..127.
 
 local Evolution = require("libs.mons.src.gen4.Evolution")
+local Friendship = require("libs.mons.src.gen4.Friendship")
 local ItemErrors = require("libs.items.src.errors")
 local Moves = require("libs.mons.src.gen4.Moves")
 local PartyUse = require("libs.items.src.PartyUse")
@@ -135,10 +136,12 @@ local function evTotal(evs)
   return total
 end
 
--- Source friendship write:
--- positive deltas add the Luxury Ball and matching egg-location bonuses
--- before the held friendship multiplier with integer flooring; negative
--- deltas take no bonus. Clamps to 0..255.
+-- Source friendship write (DoItemFriendshipMod): the source item write
+-- never checks for eggs, so neither does this seam; positive deltas add
+-- the Luxury Ball and matching egg-location bonuses before the held
+-- friendship multiplier with integer flooring, negative deltas take no
+-- bonus. Clamps to 0..255. The shared friendship owner computes the
+-- result; this seam only resolves the held-item boost fact.
 ---@param mon table<string, unknown>
 ---@param friendship integer
 ---@param mod integer
@@ -146,46 +149,23 @@ end
 ---@param catalog table<string, unknown>
 ---@return integer
 local function applyFriendship(mon, friendship, mod, location, catalog)
-  if friendship == 255 and mod > 0 then
-    return friendship
+  local heldBoost = false
+  local held = mon.heldItem
+  if type(held) == "string" then
+    local lookup = catalog.item
+    assert(type(lookup) == "function", "held items resolve through the catalog")
+    local definition = lookup(catalog, held)
+    assert(type(definition) == "table", "held items resolve through the catalog")
+    heldBoost = (definition --[[@as table<string, unknown>]]).friendshipBoost == true
   end
-  if friendship == 0 and mod < 0 then
-    return friendship
-  end
-  if mod > 0 then
-    if
-      mon.origin ~= nil and (mon.origin --[[@as table<string, unknown>]]).ball == "LUXURY_BALL"
-    then
-      mod = mod + 1
-    end
-    if
-      location ~= nil
-      and mon.egg ~= nil
-      and (mon.egg --[[@as table<string, unknown>]]).location == location
-    then
-      mod = mod + 1
-    end
-    local held = mon.heldItem
-    if type(held) == "string" then
-      local lookup = catalog.item
-      assert(type(lookup) == "function", "held items resolve through the catalog")
-      local definition = lookup(catalog, held)
-      assert(type(definition) == "table", "held items resolve through the catalog")
-      if
-        (definition --[[@as table<string, unknown>]]).friendshipBoost == true
-      then
-        mod = math.floor(mod * 150 / 100)
-      end
-    end
-  end
-  mod = mod + friendship
-  if mod > 255 then
-    mod = 255
-  end
-  if mod < 0 then
-    mod = 0
-  end
-  return mod
+  local origin = mon.origin --[[@as table<string, unknown>?]]
+  local egg = mon.egg --[[@as table<string, unknown>?]]
+  return Friendship.applyItem({
+    friendship = friendship,
+    ball = type(origin) == "table" and origin.ball or nil,
+    eggLocation = type(egg) == "table" and egg.location or nil,
+    heldBoost = heldBoost,
+  }, mod, location)
 end
 
 ---@param definition table<string, unknown>

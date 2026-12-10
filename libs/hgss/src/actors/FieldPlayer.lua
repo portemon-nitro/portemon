@@ -76,6 +76,7 @@ end
 ---@field private _scriptedPoseDelta integer? pose ticks the last scripted locomotion tick advanced; kept through its commit tick and the ordinary field update, cleared by the next ordinary step/turn, scripted begin, or cancel
 ---@field private _movementRevision integer committed tile commits observed by followers
 ---@field private _committedTerrainSteps table[]? tile steps committed since the last terrain drain
+---@field onBridge boolean the on-bridge flag (MapObject_UpdateOnBridgeFlag)
 ---@field private _bikedSteps integer steps started on the Bicycle since the last drain
 ---@field private _lastTraversalKind string traversal kind of the last committed tile
 ---@field private _movementStartRevision integer resolved translation starts observed by followers
@@ -263,7 +264,7 @@ function FieldPlayer.new(options)
     or { surfaceId = options.surfaceId, worldY = options.initialWorldY }
   local point = FieldCoordinates.fieldToWorld(map, options.fieldX, options.fieldZ, sample.worldY)
   local plate = map.terrain:plate(sample.surfaceId)
-  return setmetatable({
+  local player = setmetatable({
     currentMap = map,
     resolver = SurfaceResolver.new(map.terrain),
     occupancy = options.occupancy,
@@ -307,7 +308,10 @@ function FieldPlayer.new(options)
     _lastTraversalKind = "idle",
     _movementStartRevision = 0,
     _movementTransaction = nil,
+    onBridge = false,
   }, FieldPlayer)
+  player:_updateOnBridgeFlag()
+  return player
 end
 
 -- A destination needs the physical-cell probe, rather than the map's plain
@@ -1555,12 +1559,29 @@ function FieldPlayer:committedAnchor()
   }
 end
 
+-- MapObject_UpdateOnBridgeFlag: a bridge-start tile sets the avatar's
+-- on-bridge flag, bridge tiles hold it, and the first non-bridge tile
+-- clears it. The fishing-rod and surf-entry checks refuse bridge tiles
+-- only while the flag is set. An unreadable behavior leaves it untouched.
+function FieldPlayer:_updateOnBridgeFlag()
+  local behavior = destinationBehavior(self, self.fieldX, self.fieldZ)
+  if behavior == nil then
+    return
+  end
+  if MetatileBehavior.isBridgeStart(behavior) then
+    self.onBridge = true
+  elseif self.onBridge and not MetatileBehavior.isBridge(behavior) then
+    self.onBridge = false
+  end
+end
+
 -- Every committed tile publishes the facts of that step exactly once: the
 -- session turns them into the source terrain responses at the tile the player
 -- entered, whichever owner drove the step (ordinary input, a jump, planned
 -- traversal, or a scripted walk).
 ---@param kind string
 function FieldPlayer:_commitTile(kind)
+  self:_updateOnBridgeFlag()
   self._movementRevision = self._movementRevision + 1
   self._lastTraversalKind = kind
   local steps = self._committedTerrainSteps
@@ -1692,6 +1713,7 @@ function FieldPlayer:beginTransport()
     surfaceId = self.surfaceId,
     committedSourceCellKey = self.committedSourceCellKey,
     committedSourceSurfaceId = self.committedSourceSurfaceId,
+    onBridge = self.onBridge,
   }
   self._transport = lease
   return lease
@@ -1749,6 +1771,10 @@ function FieldPlayer:commitTransport(fieldX, fieldZ, worldY)
   self.from, self.to = nil, nil
   self._scriptedMotion = nil
   self._transport = nil
+  -- A transport arrival is a fresh map object: its flag restarts unset and
+  -- the arrival tile's own rule applies.
+  self.onBridge = false
+  self:_updateOnBridgeFlag()
 end
 
 -- Restore the captured anchor exactly. A cancellation after the lease already
@@ -1765,6 +1791,7 @@ function FieldPlayer:cancelTransport()
   self.surfaceId = lease.surfaceId
   self.committedSourceCellKey = lease.committedSourceCellKey
   self.committedSourceSurfaceId = lease.committedSourceSurfaceId
+  self.onBridge = lease.onBridge == true
   self.previousWorldX, self.previousWorldY, self.previousWorldZ = lease.worldX, lease.worldY, lease.worldZ
   self.motion = "idle"
   self.progressTicks = 0

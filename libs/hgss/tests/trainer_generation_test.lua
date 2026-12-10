@@ -16,18 +16,6 @@ local FACTORY_MODULE = "libs.hgss.src.battle.HgssTrainerFactory"
 
 local T = {}
 
-local FIXED_SEED = 287454020
-
----@param name string module path under test
----@param behavior string observable behavior the module owns
----@return table the loaded module
-local function requirePresent(name, behavior)
-  local ok, loaded = pcall(require, name)
-  Assert.isTrue(ok, "missing trainer behavior: " .. behavior .. " (" .. name .. ")")
-  assert(loaded ~= nil, "the trainer module loads")
-  return loaded --[[@as table]]
-end
-
 ---@param seed integer
 ---@return table labeled native stream recording every draw site
 local function spyStream(seed)
@@ -211,6 +199,60 @@ end
 
 -- Plain members resolve their initial learnset, carry no held item, and
 -- echo the template friendship onto validated domain records.
+local FIXED_SEED = 287454020
+
+---@param name string module path under test
+---@param behavior string observable behavior the module owns
+---@return table the loaded module
+local function requirePresent(name, behavior)
+  local ok, loaded = pcall(require, name)
+  Assert.isTrue(ok, "missing trainer behavior: " .. behavior .. " (" .. name .. ")")
+  assert(loaded ~= nil, "the trainer module loads")
+  return loaded --[[@as table]]
+end
+
+-- League recognition (Battle_IsLeagueTrainerClass): the eight Johto
+-- leaders, the Champion, the four Elite Four members, the eight Kanto
+-- leaders, and Bruno award the whole player party the league companions.
+-- Both native class identities and symbolic class names resolve.
+function T.league_classes_cover_the_native_league_table()
+  local Factory = requirePresent(FACTORY_MODULE, "trainer classes identify the league")
+  Assert.isTrue(type(Factory.isLeagueClass) == "function", "the factory exposes league recognition")
+  for _, id in ipairs({ 66, 67, 70, 72, 73, 74, 75, 76, 86, 87, 88, 89, 98, 103, 104, 105, 106, 107, 108, 110, 112 }) do
+    Assert.isTrue(Factory.isLeagueClass(id), "native class " .. id .. " is a league class")
+  end
+  for _, id in ipairs({ 0, 1, 2, 23, 68, 69, 71, 85, 90, 99, 111, 113, 128 }) do
+    Assert.isFalse(Factory.isLeagueClass(id), "native class " .. id .. " is outside the league")
+  end
+  for _, name in ipairs({
+    "LEADER_FALKNER",
+    "LEADER_BUGSY",
+    "LEADER_WHITNEY",
+    "LEADER_MORTY",
+    "LEADER_PRYCE",
+    "LEADER_JASMINE",
+    "LEADER_CHUCK",
+    "LEADER_CLAIR",
+    "CHAMPION",
+    "ELITE_FOUR_WILL",
+    "ELITE_FOUR_KAREN",
+    "ELITE_FOUR_KOGA",
+    "LEADER_BROCK",
+    "LEADER_MISTY",
+    "LEADER_LT_SURGE",
+    "LEADER_ERIKA",
+    "LEADER_JANINE",
+    "LEADER_SABRINA",
+    "LEADER_BLAINE",
+    "LEADER_BLUE",
+    "ELITE_FOUR_BRUNO",
+  }) do
+    Assert.isTrue(Factory.isLeagueClass(name), "symbolic class " .. name .. " is a league class")
+  end
+  Assert.isFalse(Factory.isLeagueClass("YOUNGSTER"), "ordinary symbolic classes stay out")
+  Assert.isFalse(Factory.isLeagueClass(nil), "an absent class is outside the league")
+end
+
 function T.plain_members_materialize_identity_level_learned_moves_and_stats()
   local Catalog = requirePresent(CATALOG_MODULE, "immutable trainer templates resolve runtime content keys")
   requirePresent(FACTORY_MODULE, "source trainer generation builds native parties")

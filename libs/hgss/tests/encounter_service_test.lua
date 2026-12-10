@@ -387,6 +387,48 @@ function T.fishing_friendship_reaches_through_follow_facts()
   Assert.equal(loneStream:calls(), 1)
 end
 
+-- The bite bonus reads the first alive mon's friendship, matching
+-- FieldSystem_GetFishingEncounterRate: a fainted slot-0 lead's friendship
+-- counts for nothing, and the conscious mon behind it carries the bonus.
+function T.fishing_friendship_reads_the_first_alive_mon_not_the_slot_zero_lead()
+  local host = service()
+  -- Seed 5 bites 55 against the mid old-rod rate of 50 and misses bare.
+  local faintedLead = leadTotodile()
+  faintedLead.friendship = 0
+  local conscious = leadTotodile()
+  conscious.friendship = 250
+  local boostedContext = Fixture.context({
+    method = "fish",
+    movement = "fish",
+    mapId = 16,
+    lead = faintedLead,
+    firstAlive = conscious,
+  })
+  boostedContext.modifiers = Fixture.modifiers({ rod = "old_rod", followActive = true })
+  local boosted = attemptResult(host, boostedContext, Fixture.spyStream(5))
+  Assert.equal(boosted.kind, "prepared", "the first alive mon's friendship opens the bite")
+  host:consume(boosted.attemptId)
+  -- Reversed: the slot-0 friendship cannot substitute for a cold first
+  -- alive mon.
+  local fondLead = leadTotodile()
+  fondLead.friendship = 250
+  local coldAlive = leadTotodile()
+  coldAlive.friendship = 0
+  local coldContext = Fixture.context({
+    method = "fish",
+    movement = "fish",
+    mapId = 16,
+    lead = fondLead,
+    firstAlive = coldAlive,
+  })
+  coldContext.modifiers = Fixture.modifiers({ rod = "old_rod", followActive = true })
+  local coldStream = Fixture.spyStream(5)
+  local cold = attemptResult(host, coldContext, coldStream)
+  Assert.equal(cold.kind, "none", "the slot-0 friendship earns no bite bonus")
+  Assert.equal(cold.reason, "no_bite")
+  Assert.equal(coldStream:calls(), 1)
+end
+
 function T.repel_compares_against_the_first_alive_mon()
   local host = service()
   Fixture.pastGrace(host)

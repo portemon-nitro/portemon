@@ -222,6 +222,7 @@ function FieldState.new(game, options)
     -- the advance, and no route is ever queued from this capture.
     _dialogueCapture = nil,
     _signpostCapture = nil,
+    _fishingCapture = nil,
     -- Optional host haptic effect borrowed from the application shell:
     -- presentation-only, never gameplay state. Nil keeps every changed
     -- path silent for fixture construction without a host port.
@@ -4541,6 +4542,10 @@ function FieldState:_clearWorldPointer()
     self._stalePointerTails[self._signpostCapture.source] = true
   end
   self._signpostCapture = nil
+  if self._fishingCapture ~= nil then
+    self._stalePointerTails[self._fishingCapture.source] = true
+  end
+  self._fishingCapture = nil
 end
 
 -- The picker's resident read queries over the live runtime map: terrain
@@ -5305,6 +5310,90 @@ function FieldState:_releaseSignpostCapture(source, x, y)
   return true
 end
 
+-- The poses in which the fishing script still waits for the confirm press:
+-- the line is out (cast, including both bite waits) or the bite shows
+-- (bite). Every other pose belongs to the message and battle seams.
+local FISHING_TAP_POSES = { cast = true, bite = true }
+
+---@param runtime table<string, unknown>?
+---@return string? the fishing host's current rod pose, nil with no rod out
+local function fishingTapPose(runtime)
+  local host = runtime ~= nil and runtime.fishingHost or nil
+  if host == nil or type(host.pose) ~= "function" then
+    return nil
+  end
+  local pose = host:pose()
+  return type(pose) == "string" and pose or nil
+end
+
+-- A deliberate pointer tap while the rod waits for the confirm press
+-- acknowledges the fishing script task through the same Action edge a
+-- physical button raises, so tap-mode users reel in when the "!" spawns
+-- exactly like pad users. Ordinary field dialogue keeps its own lane
+-- ahead of this one: the result messages dismiss through it, never here.
+---@param source string the pointer identity
+---@param x number host x
+---@param y number host y
+---@param forTouch boolean? true when the asking pointer is a real touch
+---@return boolean consumed
+function FieldState:_pressFishingCapture(source, x, y, forTouch)
+  if self._fishingCapture ~= nil then
+    return false
+  end
+  local runtime = self.runtime
+  if runtime == nil or FISHING_TAP_POSES[fishingTapPose(runtime) or ""] ~= true then
+    return false
+  end
+  if forTouch and touchSurfaceAt(self:_hudTopology(), x, y) == nil then
+    return false
+  end
+  self._fishingCapture = {
+    source = source,
+    x = x,
+    y = y,
+    host = runtime.fishingHost,
+  }
+  return true
+end
+
+function FieldState:_moveFishingCapture(source, x, y)
+  local capture = self._fishingCapture
+  if capture == nil or capture.source ~= source then
+    return false
+  end
+  local dx, dy = x - capture.x, y - capture.y
+  if dx * dx + dy * dy > FieldInput.TOUCH_DRAG_THRESHOLD_PIXELS ^ 2 then
+    capture.dragged = true
+  end
+  return true
+end
+
+function FieldState:_releaseFishingCapture(source, x, y)
+  local capture = self._fishingCapture
+  if capture == nil or capture.source ~= source then
+    return false
+  end
+  self._fishingCapture = nil
+  local dx, dy = x - capture.x, y - capture.y
+  if capture.dragged or dx * dx + dy * dy > FieldInput.TOUCH_DRAG_THRESHOLD_PIXELS ^ 2 then
+    return true
+  end
+  local runtime = self.runtime
+  if runtime == nil then
+    return true
+  end
+  if runtime.fishingHost ~= capture.host or FISHING_TAP_POSES[fishingTapPose(runtime) or ""] ~= true then
+    return true
+  end
+  local input = runtime.input
+  if input == nil or type(input.pressAction) ~= "function" or type(input.releaseAction) ~= "function" then
+    return true
+  end
+  input:pressAction(source)
+  input:releaseAction(source)
+  return true
+end
+
 -- Lifts whatever shortcut a pointer pressed: a held registered slot releases,
 -- and the shoes toggle already happened on the press.
 ---@param source string the pointer identity
@@ -5376,6 +5465,13 @@ local function dispatchFieldPointer(self, kind, source, x, y, forTouch, ignoreMo
       end
       return self:_releaseSignpostCapture(source, x, y)
     end
+    local fishingCapture = self._fishingCapture
+    if fishingCapture ~= nil and fishingCapture.source == source then
+      if kind == "move" then
+        return self:_moveFishingCapture(source, x, y)
+      end
+      return self:_releaseFishingCapture(source, x, y)
+    end
     local worldCapture = self._worldCapture
     if worldCapture ~= nil and worldCapture.source == source then
       if kind == "move" then
@@ -5404,6 +5500,12 @@ local function dispatchFieldPointer(self, kind, source, x, y, forTouch, ignoreMo
     or kind == "move" and self._moveDialogueCapture
     or self._releaseDialogueCapture
   if dialogue(self, source, x, y, forTouch) then
+    return true
+  end
+  local fishing = kind == "down" and self._pressFishingCapture
+    or kind == "move" and self._moveFishingCapture
+    or self._releaseFishingCapture
+  if fishing(self, source, x, y, forTouch) then
     return true
   end
   local world = kind == "down" and self._pressWorldPointer

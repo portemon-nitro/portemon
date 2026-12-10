@@ -63,12 +63,14 @@ local function entry(mon, expAward, evAward)
 end
 
 ---@param entries table[] reward inputs under test
+---@param location integer|nil native map section the award resolves against
 ---@return table reward start input over the real catalog
-local function startInput(entries)
+local function startInput(entries, location)
   return {
     defeated = { combatant = 9, activation = 3 },
     entries = entries,
     catalog = catalog(),
+    location = location,
   }
 end
 
@@ -210,6 +212,72 @@ function T.traded_experience_reports_each_level_and_stat_snapshot()
   Assert.equal(experience.levelUps[2].statsBefore.level, 10, "the middle stat page starts at level ten")
   Assert.equal(experience.levelUps[2].statsAfter.level, 11, "the middle stat page ends at level eleven")
   Assert.equal(experience.levelUps[2].statsAfter.maxHp, 32, "the page carries recalculated maximum HP")
+end
+
+-- Level awards apply the retail GROW_LEVEL companions once per crossed
+-- level, in order: each crossing resolves its current-tier band with the
+-- luxury, same-section, and held friendship-boost bonuses before the
+-- mood rises, so later crossings re-tier on the running total.
+function T.level_awards_apply_the_grow_level_friendship_and_mood()
+  local Progression = progressionOwner("level awards carry the retail friendship companions")
+  local mon = makeMon(13, {})
+  pinProgressionBaseline(mon, 419, 28)
+  mon.friendship = 98
+  mon.mood = 10
+  mon.origin.ball = "LUXURY_BALL"
+  mon.egg.location = 7
+  mon.heldItem = "SOOTHE_BELL"
+  local opened = Progression.start(startInput({ entry(mon, 600, { defense = 4 }) }, 7))
+  local awarded = opened.flow.mons[1]
+  -- Crossing 10 at 98: five plus luxury plus section is seven, scaled
+  -- to ten; crossing 11 at 108 re-tiers to the mid band for seven more;
+  -- crossing 12 at 115 adds seven again. Mood rises forty per level and
+  -- clamps at the signed maximum.
+  Assert.equal(awarded.friendship, 122, "each crossing applies its current-tier band")
+  Assert.equal(awarded.mood, 127, "the level mood rises per crossing within the signed byte")
+  local plain = makeMon(13, {})
+  pinProgressionBaseline(plain, 419, 28)
+  plain.friendship = 98
+  plain.mood = 10
+  plain.heldItem = "NONE"
+  local unlocated = Progression.start(startInput({ entry(plain, 600, { defense = 4 }) }, nil))
+  Assert.equal(
+    unlocated.flow.mons[1].friendship,
+    -- 98 plus five, then the mid band twice more once the running
+    -- total crosses one hundred.
+    109,
+    "without a launch section the location increment is skipped"
+  )
+  Assert.equal(unlocated.flow.mons[1].mood, 127, "the level mood applies without a section")
+end
+
+-- Faint companions resolve per settled knockout: the small penalty and
+-- mood drop beside an even knockout, and the large pair with its deeper
+-- mood drop when the highest opposing level leads by thirty or more.
+-- Location-gated bonuses never fire on negative bands, and mons without
+-- numeric friendship or mood facts keep their history.
+function T.faint_penalties_apply_the_retail_events_and_moods()
+  local Progression = progressionOwner("faint settlement carries its retail companions")
+  local function faintMon(seed, level)
+    local mon = makeMon(seed, { level = level })
+    mon.friendship = 70
+    mon.mood = 10
+    mon.origin.ball = "POKE_BALL"
+    mon.egg.location = 0
+    mon.heldItem = "NONE"
+    return mon
+  end
+  local even = faintMon(13, 9)
+  Progression.applyFaintPenalty(even, { faintMon(23, 9) }, 7, catalog())
+  Assert.equal(even.friendship, 69, "an even knockout takes the small penalty")
+  Assert.equal(even.mood, 10 - 80, "an even knockout takes the small mood drop")
+  local outclassed = faintMon(13, 9)
+  Progression.applyFaintPenalty(outclassed, { faintMon(23, 9), faintMon(31, 50) }, 7, catalog())
+  Assert.equal(outclassed.friendship, 65, "a thirty-level gap takes the large penalty")
+  Assert.equal(outclassed.mood, 10 - 100, "a thirty-level gap takes the large mood drop")
+  local weaker = faintMon(13, 50)
+  Progression.applyFaintPenalty(weaker, { faintMon(23, 9) }, 7, catalog())
+  Assert.equal(weaker.friendship, 69, "a stronger knockout takes the small penalty")
 end
 
 -- Free slots fill without prompting, declines stick, and stale replies

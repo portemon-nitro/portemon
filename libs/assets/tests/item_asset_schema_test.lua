@@ -314,8 +314,17 @@ function T.catalogs_require_party_use_metadata()
     friendship = { lo = 5, med = 3, hi = 2 },
   }
   Assert.isTrue(ItemAssetSchema.isValidCatalog(candy), "a level-up deferral may carry friendship bands")
+  candy.items.POTION.partyUse.mood = 40
+  Assert.isTrue(ItemAssetSchema.isValidCatalog(candy), "a level-up deferral may carry the source mood")
   candy.items.POTION.partyUse.reason = "evolution"
   Assert.isFalse(ItemAssetSchema.isValidCatalog(candy), "other deferrals carry no friendship")
+  candy.items.POTION.partyUse = { kind = "deferred", reason = "battle_only", mood = 10 }
+  Assert.isFalse(
+    ItemAssetSchema.isValidCatalog(candy),
+    "a battle-only deferral without battleUse stays invalid"
+  )
+  candy.items.POTION.partyUse = { kind = "deferred", reason = "evolution", mood = 10 }
+  Assert.isFalse(ItemAssetSchema.isValidCatalog(candy), "other deferrals carry no mood")
   candy.items.POTION.partyUse = {
     kind = "deferred",
     reason = "level_up",
@@ -347,6 +356,19 @@ end
 local function makeBattleOnly(record)
   record.partyUse = { kind = "deferred", reason = "battle_only" }
   return record
+end
+
+-- The source X-item mood rides the battle-only deferral so the kernel
+-- can apply ApplyItemEffectOnMonMood beside the battle effect.
+function T.battle_only_deferrals_may_carry_the_source_mood()
+  local ItemAssetSchema = schema()
+  local root = validRoot()
+  local guard = makeBattleOnly(root.items["ITEM_56"])
+  guard.battleUse = completeBattleUse()
+  guard.partyUse.mood = 10
+  Assert.isTrue(ItemAssetSchema.isValidCatalog(root), "a battle-only deferral may carry the source mood")
+  guard.partyUse.mood = 200
+  Assert.isFalse(ItemAssetSchema.isValidCatalog(root), "a battle-only mood stays a signed byte")
 end
 
 local function assertRejectsNamingItem(ItemAssetSchema, root, key, why)

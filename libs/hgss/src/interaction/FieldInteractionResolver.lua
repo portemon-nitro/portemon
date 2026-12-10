@@ -73,6 +73,7 @@ FieldInteractionResolver.__index = FieldInteractionResolver
 ---@field tick integer
 ---@field surfing boolean? the avatar currently surfs
 ---@field surfAllowed boolean? the Fog badge is held and a party mon knows Surf
+---@field onBridge boolean? the avatar's on-bridge flag
 
 ---@class FieldInteractionResolverOptions
 ---@field actorAt fun(mapId: integer, candidate: FieldOccupancyCandidate): table<string, unknown>|nil
@@ -295,7 +296,7 @@ local function metatileScript(snapshot, map, targetMap, targetX, targetZ)
   end
   if not snapshot.surfing then
     local standing = facingBehavior(map, snapshot.fieldX, snapshot.fieldZ)
-    if snapshot.surfAllowed == true and MetatileBehavior.canSurfOnto(standing, behavior) then
+    if snapshot.surfAllowed == true and MetatileBehavior.canSurfOnto(standing, behavior, snapshot.onBridge == true) then
       return "common.field_surf"
     end
   elseif behavior == BEHAVIOR.WATERFALL then

@@ -88,18 +88,24 @@ function MetatileBehavior.isSurfableWater(behavior)
   return SURFABLE_WATER[behavior] == true
 end
 
--- Field_PlayerCanSurfOnTile: the facing tile must be surfable water and the
--- standing tile must not be a bridge/bridge-start tile (the source refuses
--- while the avatar's on-bridge flag is set, which bridge tiles maintain) or
--- behavior 34.
+-- Field_PlayerCanSurfOnTile: the facing tile must be surfable water and
+-- the standing tile must not be behavior 34, nor a bridge tile while the
+-- avatar's on-bridge flag is set (MapObject_UpdateOnBridgeFlag sets it on
+-- bridge-start tiles, so the deck refuses but surfacing under a bridge or
+-- a warp onto the deck does not). The flag arrives as a fact; absent reads
+-- as unset, like every other predicate here reads an absent behavior.
 ---@param standing integer?
 ---@param facing integer?
+---@param onBridge boolean? the avatar's on-bridge flag
 ---@return boolean
-function MetatileBehavior.canSurfOnto(standing, facing)
+function MetatileBehavior.canSurfOnto(standing, facing, onBridge)
   if not MetatileBehavior.isSurfableWater(facing) then
     return false
   end
-  return not (standing == 112 or standing == 113 or standing == 114 or standing == 115 or standing == 34)
+  if standing == 34 then
+    return false
+  end
+  return not (onBridge == true and (standing == 112 or standing == 113 or standing == 114 or standing == 115))
 end
 
 -- MetatileBehavior_IsRockClimbInDirection: north/south facing needs the
@@ -166,6 +172,12 @@ end
 
 ---@param behavior integer?
 ---@return boolean
+function MetatileBehavior.isBridgeStart(behavior)
+  return behavior == 112
+end
+
+---@param behavior integer?
+---@return boolean
 function MetatileBehavior.isIce(behavior)
   return behavior == MetatileBehavior.BEHAVIOR.ICE
 end
@@ -178,13 +190,14 @@ function MetatileBehavior.isBikeHostileGround(standing)
   return MetatileBehavior.isVeryTallGrass(standing) or standing == MUD
 end
 
--- ItemCheckUseFunc_FishingRod: the facing tile must be surfable water, and
--- the line cannot be cast from the deck of a bridge.
+-- ItemCheckUseFunc_FishingRod: the facing tile must be surfable water,
+-- and a bridge tile refuses only while the avatar's on-bridge flag is set.
 ---@param standing integer?
 ---@param facing integer?
+---@param onBridge boolean? the avatar's on-bridge flag
 ---@return boolean
-function MetatileBehavior.canFishFrom(standing, facing)
-  return MetatileBehavior.isSurfableWater(facing) and not BRIDGE[standing]
+function MetatileBehavior.canFishFrom(standing, facing, onBridge)
+  return MetatileBehavior.isSurfableWater(facing) and not (onBridge == true and BRIDGE[standing] == true)
 end
 
 ---@param behavior integer?

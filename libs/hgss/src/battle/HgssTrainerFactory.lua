@@ -61,6 +61,59 @@ assert(#CLASS_GENDERS == 129, "the class gender table covers every native traine
 -- numeric identities the native class header assigns them.
 local CLASS_NUMBERS = { YOUNGSTER = 2, RIVAL = 23 }
 
+-- Native league trainer classes (Battle_IsLeagueTrainerClass in
+-- src/battle/battle_main.c): the eight Johto leaders, the Champion, the
+-- four Elite Four members, the eight Kanto leaders, and Bruno. Beating
+-- any of them awards the whole player party the LEAGUE_BATTLE
+-- companions. Both native identities and symbolic class names resolve.
+local LEAGUE_CLASS_IDS = {
+  [66] = true, -- LEADER_FALKNER
+  [67] = true, -- LEADER_BUGSY
+  [70] = true, -- LEADER_WHITNEY
+  [72] = true, -- LEADER_MORTY
+  [73] = true, -- LEADER_PRYCE
+  [74] = true, -- LEADER_JASMINE
+  [75] = true, -- LEADER_CHUCK
+  [76] = true, -- LEADER_CLAIR
+  [86] = true, -- CHAMPION
+  [87] = true, -- ELITE_FOUR_WILL
+  [88] = true, -- ELITE_FOUR_KAREN
+  [89] = true, -- ELITE_FOUR_KOGA
+  [98] = true, -- LEADER_BROCK
+  [103] = true, -- LEADER_MISTY
+  [104] = true, -- LEADER_LT_SURGE
+  [105] = true, -- LEADER_ERIKA
+  [106] = true, -- LEADER_JANINE
+  [107] = true, -- LEADER_SABRINA
+  [108] = true, -- LEADER_BLAINE
+  [110] = true, -- LEADER_BLUE
+  [112] = true, -- ELITE_FOUR_BRUNO
+}
+
+local LEAGUE_CLASS_NAMES = {
+  LEADER_FALKNER = true,
+  LEADER_BUGSY = true,
+  LEADER_WHITNEY = true,
+  LEADER_MORTY = true,
+  LEADER_PRYCE = true,
+  LEADER_JASMINE = true,
+  LEADER_CHUCK = true,
+  LEADER_CLAIR = true,
+  CHAMPION = true,
+  ELITE_FOUR_WILL = true,
+  ELITE_FOUR_KAREN = true,
+  ELITE_FOUR_KOGA = true,
+  LEADER_BROCK = true,
+  LEADER_MISTY = true,
+  LEADER_LT_SURGE = true,
+  LEADER_ERIKA = true,
+  LEADER_JANINE = true,
+  LEADER_SABRINA = true,
+  LEADER_BLAINE = true,
+  LEADER_BLUE = true,
+  ELITE_FOUR_BRUNO = true,
+}
+
 local FRIENDSHIP_MAX = 255
 local FRUSTRATION_MOVE = "FRUSTRATION"
 local PID_FEMALE_BASE = 0x78
@@ -306,6 +359,18 @@ local function originProfile(profile)
   assert(type(entry.gender) == "number", "generation profiles carry their trainer gender")
   assert(type(entry.trainerId) == "number", "generation profiles carry their trainer identity")
   return { name = entry.name, gender = entry.gender, trainerId = entry.trainerId }
+end
+
+---@param trainerClass string|integer|nil trainer class identity under test
+---@return boolean true while the class awards the league companions
+function HgssTrainerFactory.isLeagueClass(trainerClass)
+  if type(trainerClass) == "number" then
+    return LEAGUE_CLASS_IDS[trainerClass] == true
+  end
+  if type(trainerClass) == "string" then
+    return LEAGUE_CLASS_NAMES[trainerClass] == true
+  end
+  return false
 end
 
 ---@param args { catalog: table<string, unknown>, monCatalog: table<string, unknown>, charmap: table<string, unknown>, games: table<string, integer>, languages: table<string, integer>, game: string, language: string }

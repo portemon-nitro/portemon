@@ -16,6 +16,7 @@ local Errors = require("libs.errors.src.Errors")
 local BattleErrors = require("libs.battle.src.errors")
 local BattleContext = require("libs.battle.src.BattleContext")
 local CaptureContext = require("libs.battle.src.gen4.CaptureContext")
+local Friendship = require("libs.mons.src.gen4.Friendship")
 local NativeEffectHandlers = require("libs.battle.src.gen4.behaviors.effects.NativeEffectHandlers")
 local Moves = require("libs.mons.src.gen4.Moves")
 local PartyUse = require("libs.items.src.PartyUse")
@@ -53,6 +54,9 @@ ItemUse.CONSUMPTION_CHECKPOINT = "item_use"
 ---@field failureReason string? refusal code, nil for executable plans
 ---@field executed boolean? exactly-once stamp written by execution
 ---@field noEffect boolean? admitted native trainer no-effect serving, consumed without stat change
+---@field friendshipBand integer? tier-selected item friendship band, nil without item flags or holder facts
+---@field friendshipMood integer? source item mood beside the serving, 0 when the item names none
+---@field friendshipBoost boolean? true while the holder's item boosts friendship gains
 
 ---@param target unknown candidate holder target under inspection
 ---@return BattleItemTarget detached copy of the holder target
@@ -608,6 +612,61 @@ local function planServing(item, target, view, itemFacts, moveFacts, moveSlot)
   return operations
 end
 
+--- Resolves the friendship facts for one planned serving from its
+--- generated semantics and the holder's current record (the retail
+--- battle item write in src/battle/battle_system.c): the tier-selected
+--- band from the item's own low/mid/high parameters, the source item
+--- mood, and whether the held item boosts friendship gains through its
+--- canonical held behavior. Facts resolve at plan time from the same
+--- holder state execution mutates; missing holder facts plan no band
+--- instead of guessing.
+---@param target BattleItemTarget detached holder target under planning
+---@param view table<string, unknown> declared battle state under planning
+---@param itemFacts table<string, unknown>? immutable semantic facts by item key under planning
+---@param entry table<string, unknown> generated fact entry for the serving
+---@return integer? band tier-selected item friendship band, nil without flags or facts
+---@return integer mood source item mood beside the serving, 0 when unnamed
+---@return boolean boost true while the held item boosts friendship gains
+local function planFriendship(target, view, itemFacts, entry)
+  local mood = 0
+  local partyUse = entry.partyUse
+  if type(partyUse) == "table" and type(partyUse.mood) == "number" then
+    mood = partyUse.mood --[[@as integer]]
+  end
+  local band = nil
+  local boost = false
+  local combatants = (view --[[@as table<string, unknown>]]).combatants
+  local holder = type(combatants) == "table"
+      and (combatants --[[@as table<integer, unknown>]])[
+        target.combatant --[[@as integer]]
+      ]
+    or nil
+  local mon = type(holder) == "table" and (holder --[[@as table<string, unknown>]]).mon or nil
+  if type(mon) ~= "table" then
+    return band, mood, boost
+  end
+  local record = mon --[[@as table<string, unknown>]]
+  if type(record.friendship) == "number" then
+    local bands = type(partyUse) == "table" and (partyUse --[[@as table<string, unknown>]]).friendship or nil
+    if type(bands) == "table" then
+      band = Friendship.tierBand(bands --[[@as table<string, integer>]], record.friendship --[[@as integer]])
+    end
+    local held = record.heldItem
+    if type(held) == "string" and type(itemFacts) == "table" then
+      local heldEntry = (itemFacts --[[@as table<string, unknown>]])[held]
+      if type(heldEntry) == "table" then
+        local behavior = (heldEntry --[[@as table<string, unknown>]]).heldBehavior
+        if
+          type(behavior) == "table" and (behavior --[[@as table<string, unknown>]]).key == "friendship_up"
+        then
+          boost = true
+        end
+      end
+    end
+  end
+  return band, mood, boost
+end
+
 --- Plans a choice without consuming: executable plans carry the
 --- deterministic checkpoint and their effect operations, refused plans
 --- carry the refusal code with no operations. Servings classify from the
@@ -672,6 +731,18 @@ function ItemUse.plan(choice, view, itemFacts, moveFacts)
           failureReason = "no_effect",
         }
       end
+      local band, mood, boost = planFriendship(target, view, itemFacts, entry)
+      return {
+        item = item,
+        inventoryId = inventoryId,
+        target = target,
+        effectOperations = operations,
+        consumptionCheckpoint = ItemUse.CONSUMPTION_CHECKPOINT,
+        failureReason = nil,
+        friendshipBand = band,
+        friendshipMood = mood,
+        friendshipBoost = boost,
+      }
     end
   end
   return {
@@ -740,18 +811,23 @@ end
 --- remove their named condition through the status owner. Battle
 --- operations (stages, focus, guard, volatile cures) apply through their
 --- own owner beside this one; unknown operation kinds never execute.
---- Both live health mirrors agree afterwards.
+--- Both live health mirrors agree afterwards. Reports whether any serving
+--- operation took effect at execution: retail gates the friendship and mood
+--- writes on exactly this signal (battle_system.c ret == TRUE), so a planned
+--- serving whose operations all no-op against live state writes neither fact.
 ---@param executable ItemUsePlan executable serving plan under execution
 ---@param battle table<string, unknown> battle-owned state under mutation
 ---@param holder table<string, unknown> live holder combatant under mutation
 ---@return integer actual health gained after ceiling capping
 ---@return integer actual PP restored across addressed moves
+---@return boolean effected true when at least one serving operation took effect
 local function applyServing(executable, battle, holder)
   local hp = holder.hp
   local maxHp = holder.maxHp
   assert(type(hp) == "number" and type(maxHp) == "number", "servings apply to a recorded holder")
   local gained = 0
   local gainedPp = 0
+  local effected = false
   local context = BattleContext.wrap(battle)
   for _, operation in
     ipairs(executable.effectOperations --[[@as BattleItemEffectOperation[] ]])
@@ -761,9 +837,11 @@ local function applyServing(executable, battle, holder)
       local amount = effect.amount
       assert(type(amount) == "number", "restore operations carry their computed amount")
       local capped = math.min(maxHp --[[@as integer]], hp --[[@as integer]] + amount --[[@as integer]])
-      gained = gained + (
-          capped - hp --[[@as integer]]
-        )
+      local delta = capped - hp --[[@as integer]]
+      gained = gained + delta
+      if delta > 0 then
+        effected = true
+      end
       hp = capped
     elseif effect.kind == "restore_pp" then
       local slot, amount, maximum = effect.slot, effect.amount, effect.maximum
@@ -771,19 +849,26 @@ local function applyServing(executable, battle, holder)
         type(slot) == "number" and type(amount) == "number" and type(maximum) == "number",
         "PP restoration operations carry slot, amount, and maximum"
       )
-      gainedPp = gainedPp
-        + context:restorePp(
-          executable.target.combatant --[[@as integer]],
-          slot --[[@as integer]],
-          amount --[[@as integer]],
-          maximum --[[@as integer]]
-        )
+      local restored = context:restorePp(
+        executable.target.combatant --[[@as integer]],
+        slot --[[@as integer]],
+        amount --[[@as integer]],
+        maximum --[[@as integer]]
+      )
+      gainedPp = gainedPp + restored
+      if restored > 0 then
+        effected = true
+      end
     elseif effect.kind == "cure" and effect.key ~= "confusion" and effect.key ~= "infatuation" then
       local mon = holder.mon
       if type(mon) ~= "table" then
         error(BattleErrors.invalidState("battle servings cure their holder record", {}))
       end
-      Status.cure(mon --[[@as table<string, unknown>]], effect.key --[[@as string]])
+      if
+        Status.cure(mon --[[@as table<string, unknown>]], effect.key --[[@as string]])
+      then
+        effected = true
+      end
     elseif effect.kind ~= "stage" and effect.kind ~= "focus" and effect.kind ~= "guard" and effect.kind ~= "cure" then
       error(refusal("invalid_plan"))
     end
@@ -796,7 +881,43 @@ local function applyServing(executable, battle, holder)
       (condition --[[@as table<string, unknown>]]).currentHp = hp
     end
   end
-  return gained, gainedPp
+  return gained, gainedPp, effected
+end
+
+--- Applies the planned friendship band and source mood to the holder's
+--- mon record (the retail battle item write beside a successful
+--- serving): the band resolves through the shared item write with the
+--- luxury, same-section, and held-boost bonuses against the live battle
+--- location, and the mood clamps to the signed byte. Holders without a
+--- mon record or without numeric friendship/mood facts keep their
+--- history: servings on partial records still heal and cure. Like the
+--- source battle write, eggs are not singled out here.
+---@param executable ItemUsePlan executable serving plan under execution
+---@param battle table<string, unknown> battle-owned execution state under mutation
+---@param holder table<string, unknown> live holder combatant under mutation
+local function applyFriendshipAndMood(executable, battle, holder)
+  local mon = holder.mon
+  if type(mon) ~= "table" then
+    return
+  end
+  local record = mon --[[@as table<string, unknown>]]
+  local band = executable.friendshipBand
+  if band ~= nil and type(record.friendship) == "number" then
+    assert(type(band) == "number" and band % 1 == 0, "planned friendship bands are integers")
+    local origin = record.origin
+    local egg = record.egg
+    record.friendship = Friendship.applyItem({
+      friendship = record.friendship --[[@as integer]],
+      ball = type(origin) == "table" and (origin --[[@as table<string, unknown>]]).ball or nil,
+      eggLocation = type(egg) == "table" and (egg --[[@as table<string, unknown>]]).location or nil,
+      heldBoost = executable.friendshipBoost == true,
+    }, band --[[@as integer]], battle.location --[[@as integer|nil]])
+  end
+  local mood = executable.friendshipMood
+  if mood ~= nil and mood ~= 0 and type(record.mood) == "number" then
+    assert(type(mood) == "number" and mood % 1 == 0, "planned item moods are integers")
+    record.mood = Friendship.applyMood(record.mood --[[@as integer]], mood --[[@as integer]])
+  end
 end
 
 --- Applies the battle operations of one serving plan through the
@@ -805,15 +926,19 @@ end
 --- with mist, and volatile cures lift confusion and infatuation.
 --- Already-focused holders and screened sides stay untouched; missing
 --- volatiles clear to nothing. Only plans carrying battle operations
---- reach this owner.
+--- reach this owner. Reports whether any operation took effect, the same
+--- execution-time signal the serving owner reports for the friendship
+--- and mood gate.
 ---@param executable ItemUsePlan executable serving plan under execution
 ---@param battle table<string, unknown> battle-owned execution state under mutation
 ---@param holder table<string, unknown> live holder combatant under mutation
+---@return boolean effected true when at least one battle operation took effect
 local function applyBattleUse(executable, battle, holder)
   local target = executable.target --[[@as BattleItemTarget]]
   local holderId = target.combatant --[[@as integer]]
   local cause = { kind = "item", item = executable.item, combatant = holderId }
   local context = BattleContext.wrap(battle)
+  local effected = false
   for _, operation in
     ipairs(executable.effectOperations --[[@as BattleItemEffectOperation[] ]])
   do
@@ -824,6 +949,7 @@ local function applyBattleUse(executable, battle, holder)
       local next = StatStages.change(stages[stat] --[[@as integer]], 1)
       if next ~= stages[stat] then
         context:changeStage(holderId, stat, next, cause)
+        effected = true
       end
     elseif effect.kind == "focus" then
       if not context:hasBattleEffect(holderId, "focusenergy") then
@@ -837,6 +963,7 @@ local function applyBattleUse(executable, battle, holder)
           cause,
           { version = 1 }
         )
+        effected = true
       end
     elseif effect.kind == "guard" then
       local side = context:entryOf(holderId).side
@@ -849,11 +976,17 @@ local function applyBattleUse(executable, battle, holder)
           cause,
           { version = 1, turns = 5 }
         )
+        effected = true
       end
     elseif effect.kind == "cure" and (effect.key == "confusion" or effect.key == "infatuation") then
-      context:removeBattleEffect(holderId, effect.key --[[@as string]])
+      if
+        context:removeBattleEffect(holderId, effect.key --[[@as string]])
+      then
+        effected = true
+      end
     end
   end
+  return effected
 end
 
 ---@param operations table<integer, table<string, unknown>> planned effect operations under inspection
@@ -970,11 +1103,20 @@ function ItemUse.execute(plan, battle, rng)
       return { consumed = true, fled = true, target = copyTarget(target) }
     end
   end
-  local restored, restoredPp = applyServing(executable, battle, holder)
+  local restored, restoredPp, servingEffected = applyServing(executable, battle, holder)
+  local battleEffected = false
   if
     hasBattleOperations(executable.effectOperations --[[@as table<integer, table<string, unknown>>]])
   then
-    applyBattleUse(executable, battle, holder)
+    battleEffected = applyBattleUse(executable, battle, holder)
+  end
+  -- Successful servings write friendship and mood beside the effect
+  -- (battle_system.c gates both writes on its ret signal); a planned
+  -- serving whose operations all no-op against live state writes neither
+  -- fact. Admitted no-effect servings return before this point, so only
+  -- effected servings reach the write.
+  if servingEffected or battleEffected then
+    applyFriendshipAndMood(executable, battle, holder)
   end
   executable.executed = true
   return { consumed = true, restored = restored, restoredPp = restoredPp, target = copyTarget(target) }

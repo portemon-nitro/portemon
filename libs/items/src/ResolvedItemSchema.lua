@@ -104,6 +104,9 @@ end
 ---@param value integer
 ---@param context table<string, unknown>
 local function assertMood(key, value, context)
+  if value == nil then
+    return
+  end
   checkInteger(value, -127, 127, context, "item " .. key .. " partyUse mood")
 end
 
@@ -222,14 +225,18 @@ local function assertPartyUse(key, value, context)
   elseif value.kind == "machine" then
     checkKeys(value, { kind = true }, context)
   elseif value.kind == "deferred" then
-    checkKeys(value, { kind = true, reason = true, friendship = true }, context)
+    checkKeys(value, { kind = true, reason = true, friendship = true, mood = true }, context)
     if DEFERRED_REASONS[value.reason] ~= true then
       fail("item " .. key .. " deferral names an unknown reason", context)
     end
     if value.friendship ~= nil and value.reason ~= "level_up" then
       fail("item " .. key .. " only a level-up deferral carries friendship", context)
     end
+    if value.mood ~= nil and value.reason ~= "level_up" and value.reason ~= "battle_only" then
+      fail("item " .. key .. " only a level-up or battle-only deferral carries mood", context)
+    end
     assertFriendship(key, value.friendship, context)
+    assertMood(key, value.mood, context)
   else
     fail("item " .. key .. " partyUse kind must be a closed effect kind", context)
   end

@@ -4659,6 +4659,9 @@ local function startRewardChild(state, catalog, record)
   if input == nil then
     return summary
   end
+  -- The launch map section rides the reward input so level-up
+  -- companions resolve the section increment mid-battle.
+  input.location = state.location
   local opened = Progression.start(input)
   local children = state.progressionChildren --[[@as table<integer, RewardChild>]]
   assert(type(state.progressionChildren) == "table", "reward children travel as an array")
@@ -5896,6 +5899,46 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
       reserves = pooledReserves(state),
       progression = spawnRewardChild,
     }, { kind = "faint", cursor = "settle" })
+    -- Retail faint companions (UpdateFriendshipFainted in
+    -- src/battle/battle_command.c) resolve for player-side knockouts only,
+    -- in detection order while every entry still holds the field, so the
+    -- opposing-side read matches the source active battleMons. A foe that
+    -- falls in the same resolution still names the source level read, so
+    -- foes cover active entries plus this resolution's knockouts. Only
+    -- already-referenced owners appear here to respect the turn binder's
+    -- upvalue budget.
+    local playerSide = 1
+    for _, participantId in ipairs(state.participantOrder) do
+      if BattleState.participant(state, participantId).controller == PLAYER_CONTROLLER then
+        playerSide = BattleState.participant(state, participantId).side
+        break
+      end
+    end
+    local faintedThisSettle = {}
+    for _, event in ipairs(outcome.events) do
+      local record = event --[[@as table<string, unknown>]]
+      faintedThisSettle[
+        record.combatant --[[@as integer]]
+      ] = true
+    end
+    for _, event in ipairs(outcome.events) do
+      local combatantId = (event --[[@as table<string, unknown>]]).combatant --[[@as integer]]
+      local combatant = BattleState.combatant(state, combatantId)
+      local participant = BattleState.participant(state, combatant.participant --[[@as integer]])
+      if participant.side == playerSide then
+        local foes = {}
+        for _, otherId in ipairs(state.combatantOrder) do
+          local other = BattleState.combatant(state, otherId)
+          if
+            BattleState.participant(state, other.participant --[[@as integer]]).side ~= playerSide
+            and (other.active ~= nil or faintedThisSettle[otherId] == true)
+          then
+            foes[#foes + 1] = other.mon
+          end
+        end
+        Progression.applyFaintPenalty(combatant.mon, foes, state.location, rewardCatalog)
+      end
+    end
     -- The faint owner names every ordered replacement obligation; the
     -- session only attaches the live topology facts each knockout needs
     -- at replacement time. Vacated positions come from the emitted
@@ -9549,6 +9592,18 @@ function HgssSessionExecutor.new(scenarioRecord, content)
     live.boxHasSpace = false
   else
     live.boxHasSpace = true
+  end
+  -- The launch map section rides the live state beside the box facts:
+  -- the field owner stamps the scenario once at launch and it stays
+  -- fixed for the battle, so location-gated friendship bonuses resolve
+  -- mid-battle. Absent locations keep historical behavior for older
+  -- scenarios: the section increment is skipped.
+  local scenarioLocation = validated.location
+  if scenarioLocation ~= nil then
+    if type(scenarioLocation) ~= "number" or scenarioLocation % 1 ~= 0 or scenarioLocation < 0 then
+      error(BattleErrors.input("battle scenarios carry a non-negative integer location", {}))
+    end
+    live.location = scenarioLocation --[[@as integer]]
   end
   -- Catching-tutorial marker rides the live state from the scenario
   -- (battle_bag_menu.c RunTutorial, battle_setup.c BattleSetup_New_Tutorial):

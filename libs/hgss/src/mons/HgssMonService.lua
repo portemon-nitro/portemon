@@ -8,6 +8,7 @@
 -- Pure domain module: no rendering, actors, assets, or love resources.
 
 local Experience = require("libs.mons.src.gen4.Experience")
+local Friendship = require("libs.mons.src.gen4.Friendship")
 local Moves = require("libs.mons.src.gen4.Moves")
 local Mon = require("libs.mons.src.Mon")
 local Party = require("libs.mons.src.Party")
@@ -1838,6 +1839,34 @@ function HgssMonService:followerEventTrigger(event, slot0)
   return species == "CELEBI" and mon.fatefulEncounter and mon.egg.location == 0
 end
 
+-- The retail 128-step walking tick (FieldSystem_CalculateFriendship):
+-- every party mon draws the saved stream once in slot order and skips on
+-- an odd draw, then every non-egg mon left standing resolves the WALKING
+-- band with the shared bonuses at the given map section. Eggs draw like
+-- every other slot but never move. Mood never moves here. Mutations
+-- publish through the aggregate exactly like the other bounded mon writes.
+---@param location integer|nil native map section the tick resolves against
+function HgssMonService:applyWalkingFriendship(location)
+  if location ~= nil then
+    if type(location) ~= "number" or location % 1 ~= 0 or location < 0 then
+      MonsErrors.raise(MonsErrors.RECORD_INVALID, "walking friendship location must be a non-negative integer", {})
+    end
+  end
+  for slot0 = 0, self._party:count() - 1 do
+    local mon = self:_liveMon(slot0)
+    local skipped = Friendship.walkingSkipped(self._rng)
+    if mon.isEgg ~= true and not skipped then
+      mon.friendship = Friendship.applyEvent({
+        friendship = mon.friendship,
+        ball = mon.origin.ball,
+        eggLocation = mon.egg.location,
+        heldBoost = self._catalog:item(mon.heldItem).friendshipBoost,
+      }, Friendship.EVENT.WALKING, location)
+      self:_store(slot0, mon)
+    end
+  end
+end
+
 ---@param slot0 integer
 ---@param amount integer
 ---@return integer
@@ -2363,19 +2392,16 @@ function HgssMonService:scriptAddFriendship(slot0, amount)
     MonsErrors.raise(MonsErrors.RECORD_INVALID, "friendship modifier must be an integer in 0..65535", {})
   end
   local mon = self:_liveMon(slot0)
-  local modifier = amount
-  if modifier ~= 0 then
-    if mon.origin.ball == "LUXURY_BALL" then
-      modifier = modifier + 1
-    end
-    if self:_currentMapSection() == mon.egg.location then
-      modifier = modifier + 1
-    end
-    if self._catalog:item(mon.heldItem).friendshipBoost then
-      modifier = math.floor(modifier * 150 / 100)
-    end
-  end
-  mon.friendship = math.min(255, mon.friendship + modifier)
+  -- The source script command applies to any party slot, eggs included,
+  -- so no egg fact rides along; the shared item write orders the zero
+  -- bypass, the luxury and current-native-section increments, and the
+  -- 150-percent held-item scaling exactly like the command body.
+  mon.friendship = Friendship.applyItem({
+    friendship = mon.friendship,
+    ball = mon.origin.ball,
+    eggLocation = mon.egg.location,
+    heldBoost = self._catalog:item(mon.heldItem).friendshipBoost,
+  }, amount, self:_currentMapSection())
   self:_store(slot0, mon)
   return mon.friendship
 end

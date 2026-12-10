@@ -1058,7 +1058,7 @@ function T.v17_migration_adds_only_the_empty_battle_point_wallet()
   local walletStep = GameSave.migrateV17(source)
   Assert.equal(walletStep.schema, GameSave.LEGACY_V18_SCHEMA, "the v17 step advances the envelope to the v18 schema")
   local migrated = GameSave.migrateV18(walletStep)
-  Assert.equal(migrated.schema, GameSave.SCHEMA, "the v18 step advances the envelope to the current schema")
+  Assert.equal(migrated.schema, GameSave.LEGACY_V19_SCHEMA, "the v18 step advances the envelope to the v19 schema")
   Assert.equal(source.schema, GameSave.LEGACY_V17_SCHEMA, "migration leaves its input untouched")
   Assert.isNil(source.playerData.profile.coins, "migration never mutates its source profile")
   Assert.equal(migrated.playerData.profile.coins, 0, "the v18 step initializes the empty coin balance")
@@ -1081,6 +1081,66 @@ function T.v17_migration_adds_only_the_empty_battle_point_wallet()
   local normalized = assert(GameSave.normalize(source))
   Assert.equal(normalized.schema, GameSave.SCHEMA, "normalization chains v17 through the wallet step")
   Assert.deepEqual(normalized.battlePoints, migrated.battlePoints, "normalization installs the empty wallet")
+  local FieldFriendshipSave = require("libs.hgss.src.save.FieldFriendshipSave")
+  Assert.deepEqual(
+    normalized.fieldFriendship,
+    FieldFriendshipSave.initial(),
+    "normalization chains v17 through the friendship step"
+  )
+end
+
+-- Pure v19 -> v20 conversion. Only the walking-friendship counter delta
+-- is applied: v19 records predate the retail 128-step whole-party
+-- friendship tick, so the step initializes it on phase zero. Every other
+-- top-level field and nested bucket passes through copied; a predecessor
+-- that already carries a friendship counter is malformed, not migrated.
+function T.v19_migration_adds_only_the_friendship_counter()
+  local FieldFriendshipSave = require("libs.hgss.src.save.FieldFriendshipSave")
+  local source =
+    GameSave.migrateV18(GameSave.migrateV17(GameSave.migrateV16(GameSave.migrateV15(GameSave.migrateV14(
+      GameSave.migrateV13(GameSave.migrateV12(GameSave.migrateV11(GameSave.migrateV10(v10record()))))
+    )))))
+  Assert.equal(source.schema, GameSave.LEGACY_V19_SCHEMA, "the fixture reaches the v19 envelope")
+  Assert.isNil(source.fieldFriendship, "a v19 record carries no friendship counter")
+  local migrated = GameSave.migrateV19(source)
+  Assert.equal(migrated.schema, GameSave.SCHEMA, "the v19 step advances the envelope to the current schema")
+  Assert.equal(source.schema, GameSave.LEGACY_V19_SCHEMA, "migration leaves its input untouched")
+  Assert.isNil(source.fieldFriendship, "migration never mutates its source record")
+  Assert.deepEqual(
+    migrated.fieldFriendship,
+    FieldFriendshipSave.initial(),
+    "v19 saves initialize the counter on phase zero"
+  )
+  Assert.deepEqual(migrated.daycare, source.daycare, "migration preserves the Day Care custody")
+  Assert.deepEqual(migrated.encounters, source.encounters, "migration keeps the encounter state")
+  Assert.isFalse(
+    pcall(GameSave.migrateV19, GameSave.migrateV19(source)),
+    "a v19 record that already carries a friendship counter is rejected"
+  )
+  local normalized = assert(GameSave.normalize(source))
+  Assert.equal(normalized.schema, GameSave.SCHEMA, "normalization chains v19 through the friendship step")
+  Assert.deepEqual(
+    normalized.fieldFriendship,
+    FieldFriendshipSave.initial(),
+    "normalization installs the friendship bucket"
+  )
+end
+
+-- A current record keeps whatever settled friendship phase it stores:
+-- normalization is envelope-only and never resets the saved counter.
+function T.a_current_record_keeps_its_settled_friendship_phase()
+  local record = GameSave.migrateV19(
+    GameSave.migrateV18(GameSave.migrateV17(GameSave.migrateV16(GameSave.migrateV15(GameSave.migrateV14(
+      GameSave.migrateV13(GameSave.migrateV12(GameSave.migrateV11(GameSave.migrateV10(v10record()))))
+    )))))
+  )
+  record.fieldFriendship = { schema = "hgss-field-friendship-v1", steps = 96 }
+  local normalized = assert(GameSave.normalize(record))
+  Assert.deepEqual(
+    normalized.fieldFriendship,
+    { schema = "hgss-field-friendship-v1", steps = 96 },
+    "the stored phase survives"
+  )
 end
 
 -- A current record keeps whatever settled balance it stores: normalization is

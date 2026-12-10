@@ -13,6 +13,7 @@
 local BattleErrors = require("libs.battle.src.errors")
 local Effort = require("libs.battle.src.gen4.Effort")
 local Experience = require("libs.mons.src.gen4.Experience")
+local Friendship = require("libs.mons.src.gen4.Friendship")
 local LevelProgression = require("libs.mons.src.gen4.LevelProgression")
 local MonStats = require("libs.mons.src.gen4.MonStats")
 
@@ -142,11 +143,65 @@ local function slotViews(mon)
   return views
 end
 
---- Opens reward work for one knockout: experience and effort land exactly
---- once per eligible entry, levels resolve with ordered learning chances,
---- and living health tracks the recalculated maximum the way the source
---- stat recalculation does. The frame carries every cursor needed to
---- finish; the flow carries the detached battle-owned mons.
+-- Applies one retail faint companion (AdjustFriendshipOnBattleFaint)
+-- to a settled knockout: the small penalty and mood drop, or the large
+-- pair when the highest opposing level exceeds the fainted mon by
+-- thirty levels or more. Levels derive through the reward catalog
+-- growth curves; location-gated bonuses resolve at the launch map
+-- section. Mons without numeric friendship or mood facts, and knockouts
+-- with no opposing level, keep their history.
+---@param playerMon table<string, unknown> fainted battle-owned mon under settlement
+---@param foeMons table<integer, table<string, unknown>> opposing battle-owned mons under settlement
+---@param location integer|nil native map section the battle resolves against
+---@param catalog table<string, unknown> reward catalog carrying species growth curves
+function Progression.applyFaintPenalty(playerMon, foeMons, location, catalog)
+  assert(type(playerMon) == "table", "faint penalties read the fainted mon")
+  assert(type(foeMons) == "table", "faint penalties read the opposing mons")
+  assert(type(catalog) == "table", "faint penalties read the reward catalog")
+  if type(playerMon.friendship) ~= "number" or type(playerMon.mood) ~= "number" then
+    return
+  end
+  local function levelOf(mon)
+    local species = catalog:species(assert(mon.species, "faint penalties read mon species"))
+    local curve = catalog:growthCurve(assert(species.growthCurve, "faint penalties read the growth curve"))
+    return Experience.level(curve, assert(mon.experience, "faint penalties read stored experience"))
+  end
+  local foeLevel = nil ---@type integer?
+  for _, foe in ipairs(foeMons) do
+    if type(foe) == "table" and type(foe.species) == "string" and type(foe.experience) == "number" then
+      local level = levelOf(foe)
+      if foeLevel == nil or level > foeLevel then
+        foeLevel = level
+      end
+    end
+  end
+  if foeLevel == nil then
+    return
+  end
+  local event = Friendship.faintEvent(levelOf(playerMon), foeLevel)
+  local origin = playerMon.origin
+  local egg = playerMon.egg
+  local isEgg = playerMon.isEgg == true
+  playerMon.friendship = Friendship.applyEvent({
+    friendship = playerMon.friendship --[[@as integer]],
+    ball = type(origin) == "table" and origin.ball or nil,
+    eggLocation = type(egg) == "table" and egg.location or nil,
+    heldBoost = playerMon.heldItem == Friendship.SOOTHE_BELL,
+    isEgg = isEgg,
+  }, event, location --[[@as integer|nil]])
+  -- The source faint mood rides ApplyMonMoodModifier, which skips eggs
+  -- like the friendship write above.
+  if not isEgg then
+    playerMon.mood =
+      Friendship.applyMood(playerMon.mood --[[@as integer]], Friendship.MOOD_BY_EVENT[event] --[[@as integer]])
+  end
+end
+
+-- Opens reward work for one knockout: experience and effort land exactly
+-- once per eligible entry, levels resolve with ordered learning chances,
+-- and living health tracks the recalculated maximum the way the source
+-- stat recalculation does. The frame carries every cursor needed to
+-- finish; the flow carries the detached battle-owned mons.
 ---@param input table<string, unknown>
 ---@return { flow: table<string, unknown>, frame: table<string, unknown> }
 function Progression.start(input)
@@ -182,6 +237,24 @@ function Progression.start(input)
       opportunities = result.learningOpportunities
       maxHpAfter = result.maxHpAfter
       mon.hp = MonStats.adjustHpForMaxChange(maxHpBefore, maxHpAfter, health)
+      -- Retail level-up companions (battle_command.c Task_GetExp): every
+      -- crossed level resolves the GROW_LEVEL band in order with the
+      -- shared bonuses at the launch map section, then the level mood, so
+      -- later crossings re-tier on the running total. The launch section
+      -- rides the reward input; without one the increment is skipped.
+      local origin = mon.origin --[[@as table<string, unknown>?]]
+      local egg = mon.egg --[[@as table<string, unknown>?]]
+      local growMood = Friendship.MOOD_BY_EVENT[Friendship.EVENT.GROW_LEVEL]
+      for _ in ipairs(crossed) do
+        mon.friendship = Friendship.applyEvent({
+          friendship = mon.friendship,
+          ball = type(origin) == "table" and origin.ball or nil,
+          eggLocation = type(egg) == "table" and egg.location or nil,
+          heldBoost = mon.heldItem == Friendship.SOOTHE_BELL,
+          isEgg = mon.isEgg == true,
+        }, Friendship.EVENT.GROW_LEVEL, input.location --[[@as integer|nil]])
+        mon.mood = Friendship.applyMood(mon.mood, growMood)
+      end
       local species = catalog:species(mon.species)
       local curve = catalog:growthCurve(species.growthCurve)
       for _, crossedLevel in ipairs(crossed) do

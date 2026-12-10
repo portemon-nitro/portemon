@@ -749,6 +749,7 @@ end
 ---@param self FieldSession
 ---@return boolean surfing
 ---@return boolean surfAllowed
+---@return boolean onBridge the avatar's on-bridge flag
 local function surfFlags(self)
   local avatar = self.playerAvatar
   local surfing = avatar ~= nil and avatar:durableState() == "surfing"
@@ -756,7 +757,8 @@ local function surfFlags(self)
     and self.partyKnowsMove ~= nil
     and self.progression:hasBadge("fog")
     and self.partyKnowsMove("SURF")
-  return surfing, surfAllowed
+  local onBridge = self.player ~= nil and self.player.onBridge == true
+  return surfing, surfAllowed, onBridge
 end
 
 -- Queues one stable tap-navigation target from the field gesture owner.
@@ -983,7 +985,7 @@ end
 ---@param facing string
 ---@return InteractionIntent? intent
 function FieldSession:_navigationResolveIntent(fieldX, fieldZ, surfaceId, worldY, facing)
-  local surfing, surfAllowed = surfFlags(self)
+  local surfing, surfAllowed, onBridge = surfFlags(self)
   return self.interactions:resolve({
     runtimeMap = self.currentMap,
     fieldX = fieldX,
@@ -993,6 +995,7 @@ function FieldSession:_navigationResolveIntent(fieldX, fieldZ, surfaceId, worldY
     facing = facing,
     surfing = surfing,
     surfAllowed = surfAllowed,
+    onBridge = onBridge,
     tick = self.tick + 1,
   })
 end
@@ -2739,7 +2742,7 @@ function FieldSession:updateFixed(inputSnapshot)
       interactionSnapshot.surfaceId = self.player.surfaceId
       interactionSnapshot.worldY = self.player.worldY
       interactionSnapshot.facing = self.player.facing
-      interactionSnapshot.surfing, interactionSnapshot.surfAllowed = surfFlags(self)
+      interactionSnapshot.surfing, interactionSnapshot.surfAllowed, interactionSnapshot.onBridge = surfFlags(self)
       interactionSnapshot.tick = self.tick + 1
       local intent = self.interactions:resolve(interactionSnapshot)
       if intent and intent.kind == "object" then

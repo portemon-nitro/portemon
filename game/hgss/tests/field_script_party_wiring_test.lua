@@ -87,6 +87,7 @@ local function stubRuntime()
     fashionCase = require("libs.hgss.src.save.FashionCaseState").empty(),
     sysInfo = require("libs.hgss.src.save.SysInfoState").empty(),
     fieldPoison = require("libs.hgss.src.save.FieldPoisonSave").initial(),
+    fieldFriendship = require("libs.hgss.src.save.FieldFriendshipSave").initial(),
     easyChatCatalog = {},
     easyChatState = {},
     pokegearRandom = {},

@@ -56,6 +56,7 @@ local function potionChoice(combatant)
   return { inventoryId = "party", item = "POTION", target = { kind = "combatant", combatant = combatant } }
 end
 
+
 ---@param view table declared battle state under test
 ---@return table battle-owned execution state copied from the declared view
 local function executionState(view)
@@ -606,6 +607,128 @@ local function attackStage()
     accuracy = 0,
     critical = 0,
   }
+end
+
+-- Medicine servings apply the retail item friendship write beside the
+-- effect: the current-tier band for the holder with the luxury,
+-- same-section, and held friendship-boost bonuses, then the source item
+-- mood, both clamped. The battle section rides the execution state like
+-- the live battle location; the held boost resolves through the held
+-- behavior facts.
+function T.medicine_servings_apply_their_friendship_band_and_mood()
+  local ItemUse = itemUse("battle servings apply their item friendship and mood")
+  local holder = {
+    hp = 10,
+    maxHp = 30,
+    mon = {
+      friendship = 70,
+      mood = 10,
+      heldItem = "SOOTHE_BELL",
+      origin = { ball = "LUXURY_BALL" },
+      egg = { location = 7 },
+      condition = { currentHp = 10, effects = {} },
+    },
+  }
+  local facts = potionFacts()
+  facts.POTION.partyUse.friendship = { lo = 5, med = 3, hi = 2 }
+  facts.POTION.partyUse.mood = 8
+  facts.SOOTHE_BELL = { heldBehavior = { key = "friendship_up", params = { holdEffect = 53 } } }
+  local view = battleView("POTION", holder)
+  local choice = { inventoryId = "pack", item = "POTION", target = { kind = "combatant", combatant = 1 } }
+  local plan = ItemUse.plan(choice, view, facts)
+  Assert.isNil(plan.failureReason, "the banded serving plans")
+  local battle = battleState("POTION", holder)
+  battle.location = 7
+  ItemUse.execute(plan, battle)
+  -- Five plus luxury plus section is seven, scaled by 150 percent to
+  -- ten: 70 rises to 80 while the source mood adds eight.
+  Assert.equal(holder.mon.friendship, 80, "execution applies the band with every bonus")
+  Assert.equal(holder.mon.mood, 18, "execution applies the source mood beside the band")
+end
+
+-- Battle-only servings carry no friendship bands but still apply the
+-- source mood (ApplyItemEffectOnMonMood after the battle effect).
+function T.battle_only_servings_apply_their_source_mood()
+  local ItemUse = itemUse("battle servings apply their battle-only mood")
+  local holder = battleHolder()
+  holder.mon = {
+    friendship = 70,
+    mood = 0,
+    heldItem = "NONE",
+    origin = { ball = "POKE_BALL" },
+    egg = { location = 0 },
+    condition = { currentHp = 10, effects = {} },
+  }
+  local entry = battleFacts(attackStage())
+  entry.X_ITEM.partyUse.mood = 10
+  local plan = ItemUse.plan(battleChoice("X_ITEM"), battleView("X_ITEM", holder), entry)
+  Assert.isNil(plan.failureReason, "the stage serving plans")
+  local battle = battleState("X_ITEM", holder)
+  ItemUse.execute(plan, battle)
+  Assert.equal(holder.mon.mood, 10, "execution applies the battle-only mood")
+  Assert.equal(holder.mon.friendship, 70, "battle-only servings move no friendship")
+end
+
+-- A planned restoration that finds a full holder at execution writes
+-- neither fact: retail gates both writes on its execution-time effect
+-- signal, so a mid-turn heal between planning and execution suppresses
+-- the friendship band and the item mood while the unit stays consumed.
+function T.stale_restorations_skip_their_friendship_and_mood()
+  local ItemUse = itemUse("stale servings skip the execution-gated friendship and mood")
+  local holder = {
+    hp = 10,
+    maxHp = 30,
+    mon = {
+      friendship = 70,
+      mood = 10,
+      heldItem = "NONE",
+      origin = { ball = "POKE_BALL" },
+      egg = { location = 0 },
+      condition = { currentHp = 10, effects = {} },
+    },
+  }
+  local facts = potionFacts()
+  facts.POTION.partyUse.friendship = { lo = 5, med = 3, hi = 2 }
+  facts.POTION.partyUse.mood = 8
+  local view = battleView("POTION", holder)
+  local choice = { inventoryId = "pack", item = "POTION", target = { kind = "combatant", combatant = 1 } }
+  local plan = ItemUse.plan(choice, view, facts)
+  Assert.isNil(plan.failureReason, "the wounded serving plans")
+  local battle = battleState("POTION", holder)
+  battle.location = 7
+  holder.hp = 30
+  holder.mon.condition.currentHp = 30
+  local outcome = ItemUse.execute(plan, battle)
+  Assert.isTrue(outcome.consumed, "the stale serving still consumes its unit")
+  Assert.equal(holder.mon.friendship, 70, "a no-op execution writes no friendship")
+  Assert.equal(holder.mon.mood, 10, "a no-op execution writes no mood")
+end
+
+-- A planned stage that caps mid-turn writes no mood: the battle-only
+-- mood rides the same execution-time signal as the friendship write, so
+-- a stage that no-ops against live state suppresses it.
+function T.stale_battle_operations_skip_the_source_mood()
+  local ItemUse = itemUse("stale battle servings skip the execution-gated mood")
+  local holder = battleHolder()
+  holder.mon = {
+    friendship = 70,
+    mood = 5,
+    heldItem = "NONE",
+    origin = { ball = "POKE_BALL" },
+    egg = { location = 0 },
+    condition = { currentHp = 10, effects = {} },
+  }
+  local entry = battleFacts(attackStage())
+  entry.X_ITEM.partyUse.mood = 10
+  local plan = ItemUse.plan(battleChoice("X_ITEM"), battleView("X_ITEM", holder), entry)
+  Assert.isNil(plan.failureReason, "the stage serving plans")
+  local battle = battleState("X_ITEM", holder)
+  holder.stages.attack = 6
+  local outcome = ItemUse.execute(plan, battle)
+  Assert.isTrue(outcome.consumed, "the stale serving still consumes its unit")
+  Assert.equal(holder.stages.attack, 6, "the capped stage takes no further climb")
+  Assert.equal(holder.mon.mood, 5, "a no-op battle serving writes no mood")
+  Assert.equal(holder.mon.friendship, 70, "a no-op battle serving writes no friendship")
 end
 
 function T.x_items_plan_a_stage_serving_from_battle_use()

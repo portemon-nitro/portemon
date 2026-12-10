@@ -389,6 +389,40 @@ function T.a_locked_idle_rider_rolls_down_the_bridge_deck()
   Assert.equal(p.motion, "idle", "off the deck the lock never rolls")
 end
 
+-- MapObject_UpdateOnBridgeFlag: stepping on a bridge-start tile sets the
+-- avatar's on-bridge flag, bridge tiles hold it, and the first
+-- non-bridge tile clears it; a transport arrival restarts the flag.
+function T.the_on_bridge_flag_follows_the_bridge_tiles_the_player_commits()
+  local rows = { [6] = 0, [5] = 112, [4] = 113, [3] = 0 }
+  local map = runtimeMap()
+  map.collision.getLocal = function(_, _, z)
+    return { blocked = false, behavior = rows[z] or 0 }
+  end
+  local p = player(map, 4, 6, 2, "north")
+  Assert.isFalse(p.onBridge, "ordinary ground carries no flag")
+  local function walkNorthTo(z)
+    p:updateFixed({ heldDirection = "north", pressedDirection = "north" })
+    for _ = 1, 24 do
+      if p.fieldZ == z then
+        return
+      end
+      p:updateFixed({ heldDirection = "north" })
+    end
+    Assert.equal(p.fieldZ, z, "the walk north commits")
+  end
+  walkNorthTo(5)
+  Assert.isTrue(p.onBridge, "the bridge-start tile sets the flag")
+  walkNorthTo(4)
+  Assert.isTrue(p.onBridge, "the bridge deck holds the flag")
+  walkNorthTo(3)
+  Assert.isFalse(p.onBridge, "leaving the bridge clears the flag")
+  p:setScriptPosition({ fieldX = 4, fieldZ = 5 })
+  Assert.isTrue(p.onBridge, "a scripted arrival on the start tile sets it again")
+  p:beginTransport()
+  p:commitTransport(4, 6)
+  Assert.isFalse(p.onBridge, "a transport arrival restarts the flag from its tile")
+end
+
 -- Every step started on the Bicycle is tallied once for the steps-biked
 -- stat (PlayerAvatar_CountStep), and walking steps never are.
 function T.biked_steps_are_tallied_once_per_ridden_step()

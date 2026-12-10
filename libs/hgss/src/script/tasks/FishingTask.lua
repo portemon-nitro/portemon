@@ -30,6 +30,8 @@ FishingTask.OUTCOME_GOT_AWAY = 2
 FishingTask.OUTCOME_LANDED = 3
 
 local CAST_SOUND = "SEQ_SE_DP_FW104"
+-- EmoteMark_Spawn plays the decide sound as the "!" appears (field_emote_mark.c).
+local NOTICE_SOUND = "SEQ_SE_DP_DECIDE"
 local CAST_SOUND_TICK = 10
 local CAST_TICKS = 34
 local NO_BITE_TICKS = 120
@@ -113,10 +115,11 @@ local function finish(state, outcome)
 end
 
 -- The early press and the missed bite drop the rod to its idle pose; a
--- line that hooked nothing leaves no prepared encounter behind.
+-- line that hooked nothing leaves no prepared encounter behind. The bite
+-- mark survives a miss: only the put_away stage hides it, as the source
+-- hides it in FishingRodState_PutAway; the other failures never spawn one.
 local function fail(state, fishing, outcome)
   fishing:setPose("idle")
-  fishing:clearNotice()
   fishing:discardEncounter()
   return finish(state, outcome)
 end
@@ -157,7 +160,7 @@ function CAST_STATES.setup_bite(state, fishing)
   return nil, true
 end
 
-function CAST_STATES.wait_bite(state, fishing, _, aPressed)
+function CAST_STATES.wait_bite(state, fishing, ctx, aPressed)
   state.biteDelay = state.biteDelay - 1
   if aPressed then
     return fail(state, fishing, FishingTask.OUTCOME_TOO_SOON), false
@@ -173,6 +176,7 @@ function CAST_STATES.wait_bite(state, fishing, _, aPressed)
     onFollower = chance ~= nil and fishing:random(100) < chance
   end
   fishing:showNotice(onFollower)
+  assert(ctx.services.audio, "fishing voices the bite through the audio service"):play(NOTICE_SOUND)
   state.phase = "wait_reel"
   return nil, true
 end

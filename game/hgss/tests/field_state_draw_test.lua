@@ -1324,6 +1324,52 @@ function T.field_move_emote_is_composed_at_the_live_subject_world_position()
   Assert.isNil(followerRecord.activeEmoteKind, "composition does not mutate a borrowed actor record")
 end
 
+-- The fishing "!" composes over whichever subject noticed the bite: the
+-- follower when it noticed, the player otherwise (surfing included,
+-- decided by the fishing task), at that actor's live world position and
+-- with the mark's own tick, without mutating the borrowed actor records.
+function T.the_fishing_mark_composes_over_the_subject_that_noticed_the_bite()
+  local function markState(onFollower)
+    local playerRecord = actorRecord("field:player", 1)
+    local followerRecord = actorRecord("field:partner", 2)
+    local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
+      actorPresentation = {
+        records = function()
+          return { playerRecord, followerRecord }
+        end,
+      },
+      runtime = {
+        fishingHost = {
+          notice = function()
+            return { onFollower = onFollower, tick = 3 }
+          end,
+        },
+        followingMon = {
+          partnerActorId = function()
+            return "field:partner"
+          end,
+        },
+      },
+      _emoteRecordScratch = {},
+    }, FieldState))
+    return state, playerRecord, followerRecord
+  end
+
+  local followerState, _, followerRecord = markState(true)
+  local followerRecords = followerState:_emoteRecords()
+  Assert.equal(#followerRecords, 3, "the fishing mark joins the current actor records")
+  Assert.equal(followerRecords[3].actorId, "field:partner:fishing_mark", "the mark sits on the noticing follower")
+  Assert.isTrue(followerRecords[3].world == followerRecord.world, "the mark follows the follower's presented position")
+  Assert.equal(followerRecords[3].activeEmoteKind, "exclamation")
+  Assert.equal(followerRecords[3].activeEmoteTick, 3)
+  Assert.isNil(followerRecord.activeEmoteKind, "composition does not mutate a borrowed actor record")
+
+  local playerState, playerRecord = markState(false)
+  local playerRecords = playerState:_emoteRecords()
+  Assert.equal(playerRecords[3].actorId, "field:player:fishing_mark", "the mark sits on the player when they notice")
+  Assert.isTrue(playerRecords[3].world == playerRecord.world, "the mark follows the player's presented position")
+end
+
 function T.draw_hud_reads_the_player_state()
   local state = stateWith({
     assetNeeds = AssetNeedsRegistry.new(),

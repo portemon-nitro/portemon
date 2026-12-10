@@ -1399,6 +1399,132 @@ function T.fainted_leads_are_replaced_before_the_next_turn()
   foeSession:dispose()
 end
 
+-- Knockouts apply the retail faint friendship penalties and moods to the
+-- fainted mon: the small penalty beside an even knockout, and the large
+-- penalty with its deeper mood drop when the highest opposing level leads
+-- by thirty or more.
+function T.faints_apply_the_retail_friendship_penalties_and_moods()
+  local contracts = SessionFixture.sessionContracts()
+  local content = nativeContent()
+  local function knockOut(scenario)
+    local session = contracts.Battle.newSession(scenario, content)
+    local opening = SessionFixture.driveUntilSettled(session)
+    Assert.equal(opening.status, "waiting", "the opening turn asks for decisions")
+    for _, request in ipairs(opening.request.requests) do
+      local ok, replyErr = session:submit(SessionFixture.replyFor(request, answer(request)))
+      Assert.isTrue(ok, "opening replies are accepted")
+      Assert.isNil(replyErr, "accepted replies carry no input error")
+    end
+    session:advance(64)
+    local settled = session:capture()
+    Assert.equal(settled.combatants[1].hp, 0, "the strike knocks out the wounded lead")
+    local friendship = settled.combatants[1].mon.friendship
+    local mood = settled.combatants[1].mon.mood
+    session:dispose()
+    return friendship, mood
+  end
+  local function woundedAlpha(scenario)
+    local alphaMon = scenario.participants[1].roster[1].mon
+    alphaMon.friendship = 70
+    alphaMon.mood = 10
+    alphaMon.origin.ball = "POKE_BALL"
+    alphaMon.egg.location = 0
+    alphaMon.heldItem = "NONE"
+    return scenario
+  end
+  local evenFriendship, evenMood = knockOut(woundedAlpha(woundedLeadScenario(1, "INTIMIDATE")))
+  Assert.equal(evenFriendship, 69, "an even knockout takes the small penalty")
+  Assert.equal(evenMood, 10 - 80, "an even knockout takes the small mood drop")
+  local CatalogFixture = require("libs.mons.tests.catalog_fixture")
+  local Experience = require("libs.mons.src.gen4.Experience")
+  local catalog = CatalogFixture.makeCatalog()
+  local overleveled = woundedLeadScenario(1, "INTIMIDATE")
+  local betaMon = overleveled.participants[2].roster[1].mon
+  local betaSpecies = catalog:species(betaMon.species)
+  betaMon.experience = Experience.expFor(catalog:growthCurve(betaSpecies.growthCurve), 50)
+  local largeFriendship, largeMood = knockOut(woundedAlpha(overleveled))
+  Assert.equal(largeFriendship, 65, "a thirty-level gap takes the large penalty")
+  Assert.equal(largeMood, 10 - 100, "a thirty-level gap takes the large mood drop")
+  -- Enemy knockouts leave enemy friendship and mood untouched: the source
+  -- penalizes the player side only.
+  local enemyKnockout = woundedLeadScenario(2, "INTIMIDATE")
+  local betaTarget = enemyKnockout.participants[2].roster[1].mon
+  betaTarget.friendship = 70
+  betaTarget.mood = 10
+  betaTarget.origin.ball = "POKE_BALL"
+  betaTarget.egg.location = 0
+  betaTarget.heldItem = "NONE"
+  local betaSession = contracts.Battle.newSession(enemyKnockout, content)
+  local betaOpening = SessionFixture.driveUntilSettled(betaSession)
+  Assert.equal(betaOpening.status, "waiting", "the enemy-knockout opening asks for decisions")
+  for _, request in ipairs(betaOpening.request.requests) do
+    local ok, replyErr = betaSession:submit(SessionFixture.replyFor(request, answer(request)))
+    Assert.isTrue(ok, "enemy-knockout replies are accepted")
+    Assert.isNil(replyErr, "accepted replies carry no input error")
+  end
+  betaSession:advance(64)
+  local betaSettled = betaSession:capture()
+  Assert.equal(betaSettled.combatants[2].hp, 0, "the strike knocks out the opposing lead")
+  Assert.equal(
+    betaSettled.combatants[2].mon.friendship,
+    70,
+    "an enemy knockout takes no friendship penalty"
+  )
+  Assert.equal(betaSettled.combatants[2].mon.mood, 10, "an enemy knockout takes no mood drop")
+  betaSession:dispose()
+  -- Simultaneous residual knockouts still penalize the player side: a foe
+  -- that falls in the same resolution names the source level read, while
+  -- the fallen foe itself keeps its history.
+  local mutual = woundedLeadScenario(1, "INTIMIDATE")
+  local alphaMon = mutual.participants[1].roster[1].mon
+  alphaMon.moves = { { move = "SPLASH", pp = 40, ppUps = 0 } }
+  alphaMon.condition.currentHp = 1
+  alphaMon.condition.effects = { { key = "poison", version = 1, state = {} } }
+  alphaMon.friendship = 70
+  alphaMon.mood = 10
+  alphaMon.origin.ball = "POKE_BALL"
+  alphaMon.egg.location = 0
+  alphaMon.heldItem = "NONE"
+  local mutualBeta = mutual.participants[2].roster[1].mon
+  mutualBeta.moves = { { move = "SPLASH", pp = 40, ppUps = 0 } }
+  mutualBeta.condition.currentHp = 1
+  mutualBeta.condition.effects = { { key = "poison", version = 1, state = {} } }
+  mutualBeta.friendship = 70
+  mutualBeta.mood = 10
+  mutualBeta.origin.ball = "POKE_BALL"
+  mutualBeta.egg.location = 0
+  mutualBeta.heldItem = "NONE"
+  local mutualSession = contracts.Battle.newSession(mutual, content)
+  local mutualOpening = SessionFixture.driveUntilSettled(mutualSession)
+  Assert.equal(mutualOpening.status, "waiting", "the mutual-knockout opening asks for decisions")
+  for _, request in ipairs(mutualOpening.request.requests) do
+    local ok, replyErr = mutualSession:submit(SessionFixture.replyFor(request, answer(request)))
+    Assert.isTrue(ok, "mutual-knockout replies are accepted")
+    Assert.isNil(replyErr, "accepted replies carry no input error")
+  end
+  mutualSession:advance(64)
+  local mutualSettled = mutualSession:capture()
+  Assert.equal(mutualSettled.combatants[1].hp, 0, "residual damage settles the player lead")
+  Assert.equal(mutualSettled.combatants[2].hp, 0, "residual damage settles the opposing lead")
+  Assert.equal(
+    mutualSettled.combatants[1].mon.friendship,
+    69,
+    "the player side still takes the small penalty beside a fallen foe"
+  )
+  Assert.equal(
+    mutualSettled.combatants[1].mon.mood,
+    10 - 80,
+    "the player side still takes the small mood drop beside a fallen foe"
+  )
+  Assert.equal(
+    mutualSettled.combatants[2].mon.friendship,
+    70,
+    "the fallen foe keeps its friendship"
+  )
+  Assert.equal(mutualSettled.combatants[2].mon.mood, 10, "the fallen foe keeps its mood")
+  mutualSession:dispose()
+end
+
 -- A residual knockout samples the closing slots before the faint, unlike an
 -- attack knockout. Both replacement paths must settle the same entry ability.
 function T.residual_knockout_replacement_keeps_its_entry_ability_checkpoint()

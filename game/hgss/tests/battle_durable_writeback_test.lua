@@ -286,6 +286,76 @@ function T.condition_only_change_publishes_without_touching_health()
   battle:dispose()
 end
 
+-- A mood-only change still stages its writeback: the X Attack raises a
+-- battle-local stage and applies the source serving mood beside the
+-- effect, so only the friendship/mood comparison can stage this
+-- writeback while health, power points, condition, and holdings stay
+-- untouched.
+function T.mood_only_change_publishes_through_friendship_comparison()
+  local party = makeParty(
+    { species = "EEVEE", level = 20, seed = 0x33333333, ability = "RUN_AWAY" },
+    { species = "EEVEE", level = 5, seed = 0x44444444, ability = "RUN_AWAY" }
+  )
+  local entryRevision = party:partyRevision()
+  Assert.equal(party:partyMon(0).mood, 0, "the lead enters at neutral mood")
+  local entryFriendship = party:partyMon(0).friendship
+  local bag = HgssBagService.new({ catalog = ItemFixture.makeCatalog() })
+  Assert.isTrue(bag:add("X_ATTACK", 1), "the serving stages through the live bag")
+  local foe = foeWithMoves("TOTODILE", 4, 0x5EED0002, { { move = "GROWL", pp = 40, ppUps = 0 } })
+  local launch = wildLaunch("launch-writeback-mood-only")
+  local ScenarioFactory = require("libs.hgss.src.battle.HgssBattleScenarioFactory")
+  local SessionFixture = require("libs.battle.tests.session_fixture")
+  local scenario = ScenarioFactory.fromEncounter(
+    { attemptId = launch.id .. "-attempt", mon = foe },
+    {
+      party = party,
+      bag = bag,
+      player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN" },
+    }
+  )
+  local portRecord = { enters = 0, packets = {}, leaves = 0, disposed = 0 }
+  local battle = startBattle(launch, scenario, party, bag, headlessPort(portRecord), 0x12345678)
+
+  local opening = driveToDecision(battle, 400)
+  local request = assert(opening.request, "the serving battle asks for its opening decision")
+  local actor = assert(request.actors[1], "the opening decision addresses its lead")
+  local served, serveErr = battle:submit(SessionFixture.replyFor(request, {
+    {
+      actor = actor,
+      kind = "item",
+      payload = { item = "X_ATTACK", target = { kind = "combatant", combatant = actor.combatant } },
+    },
+  }))
+  Assert.isTrue(served, "the battle-only serving is accepted: " .. tostring(serveErr))
+  local following = nil
+  for _ = 1, 400 do
+    battle:update()
+    local current = battle:status()
+    Assert.isTrue(current.phase ~= "failed", "the served battle never fails")
+    if current.phase == "complete" then
+      break
+    end
+    if current.phase == "running" and current.request ~= nil and current.request.requestId ~= request.requestId then
+      following = current.request
+      break
+    end
+  end
+  following = assert(following, "the served turn returns to a fresh decision")
+  local addressed = assert(following.actors[1], "the fresh decision addresses its lead")
+  local fled, fledErr = battle:submit(SessionFixture.replyFor(following, {
+    { actor = addressed, kind = "run", payload = {} },
+  }))
+  Assert.isTrue(fled, "the served lead flees to settle: " .. tostring(fledErr))
+  local final = driveToSettled(battle, 800)
+  Assert.equal(final.phase, "complete", "the served battle settles")
+  local stored = party:partyMon(0)
+  Assert.equal(stored.mood, 10, "the serving mood reaches the committed party")
+  Assert.equal(stored.friendship, entryFriendship, "the serving moves no friendship")
+  Assert.equal(bag:quantity("X_ATTACK"), 0, "the serving publishes exactly once")
+  Assert.equal(party:partyRevision(), entryRevision + 1, "the mood publishes exactly one revision")
+  battle:dispose()
+end
+
 -- A lone held-item change still stages its writeback: the runtime
 -- comparison covers normalized held items beside health and progression,
 -- so a candidate differing only in its holding is published through the
