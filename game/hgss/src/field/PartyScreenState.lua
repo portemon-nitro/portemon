@@ -360,6 +360,50 @@ local function isNativeLikePlan(plan)
   return false
 end
 
+-- Every fact the published menu surface is built from: the menu state
+-- (which derives the surface kind), focus, slot, press index and phase,
+-- the party revision, and each entry's kind and label. A change in any
+-- of them across a tick means the published plan's surface no longer
+-- matches the controller.
+---@param view table<string, unknown> the controller snapshot for this tick boundary
+---@return string signature the joined menu facts (menu facts are nil outside a menu)
+local function menuFactsSignature(view)
+  local parts = {
+    tostring(view.state),
+    tostring(view.menuIndex),
+    tostring(view.menuSlot),
+  }
+  local press = view.menuPress
+  if type(press) == "table" then
+    local record = press --[[@as table<string, unknown>]]
+    parts[#parts + 1] = tostring(record["index"])
+    parts[#parts + 1] = tostring(record["phase"])
+  else
+    parts[#parts + 1] = "nil"
+    parts[#parts + 1] = "nil"
+  end
+  local nested = view.view
+  if type(nested) == "table" then
+    local record = nested --[[@as table<string, unknown>]]
+    parts[#parts + 1] = tostring(record["revision"])
+  else
+    parts[#parts + 1] = "nil"
+  end
+  local menu = view.menu
+  if type(menu) == "table" then
+    local entries = menu --[[@as table<integer, table<string, unknown>>]]
+    parts[#parts + 1] = tostring(#entries)
+    for _, entry in ipairs(entries) do
+      local record = entry --[[@as table<string, unknown>]]
+      parts[#parts + 1] = tostring(record["kind"])
+      parts[#parts + 1] = tostring(record["label"])
+    end
+  else
+    parts[#parts + 1] = "nil"
+  end
+  return table.concat(parts, "\0")
+end
+
 -- One fixed tick: cancel stale presses across measurement changes,
 -- map once through the published plan, advance the controller once, and
 -- republish only when the visible plan inputs demand it. The published
@@ -371,6 +415,17 @@ end
 ---@param uiInput table[]
 function PartyScreenState:updateFixed(uiInput)
   assert(not self._disposed, "a disposed party wrapper steps nothing")
+  -- An open menu stamps the party revision into its published surface
+  -- identities, so its signature is captured before the icon query
+  -- refreshes facts: an external revision advance across this tick then
+  -- differs at the tick end and the in-place rebuilt menu republishes.
+  -- Browse stamps no revision into the plan and keeps reusing it, so
+  -- only menu states capture here; every other tick captures below.
+  local startView = self:_view()
+  local menuBefore = nil
+  if startView.state == "context" or startView.state == "item_context" or startView.state == "mail_context" then
+    menuBefore = menuFactsSignature(startView)
+  end
   local keys, joined = self:_currentIconKeys()
   if self._preparedKeys ~= joined then
     self._preparedKeys = joined
@@ -496,14 +551,19 @@ function PartyScreenState:updateFixed(uiInput)
       end
     end
   end
-  -- The plan carries only placement and cancel permission, so only a
-  -- permission change across the controller tick republishes: cursor,
-  -- menu, prompt, swap, and icon-clock facts reach draw through the
-  -- fresh view, never through a rebuilt plan.
+  -- The plan carries placement and cancel permission, and its menu
+  -- surface is built from the controller's menu facts, so a permission
+  -- change or a menu-fact change across the controller tick republishes:
+  -- cursor, prompt, swap, and icon-clock facts reach draw through the
+  -- fresh view, but menu navigation, pointer hits, and menu paint all
+  -- read the surface from the published plan.
   local cancellableBefore = self._controller:cancellable()
+  if menuBefore == nil then
+    menuBefore = menuFactsSignature(self:_view())
+  end
   local mapped = session:mapInput(remaining, self:_view())
   self._controller:updateFixed(mapped)
-  if self._controller:cancellable() ~= cancellableBefore then
+  if self._controller:cancellable() ~= cancellableBefore or menuFactsSignature(self:_view()) ~= menuBefore then
     session:resolve(measurement, self:_view())
   end
 end
@@ -540,10 +600,17 @@ function PartyScreenState:takeIntent()
   return self._controller:takeIntent()
 end
 
--- Forwards the flow's outcome into the waiting controller.
+-- Forwards the flow's outcome into the waiting controller. A silent
+-- outcome restores a menu between ticks, so a changed signature
+-- republishes here: no later tick compares against the unrestored
+-- facts, and the published surface must already match the controller.
 ---@param outcome table<string, unknown>
 function PartyScreenState:completeAction(outcome)
+  local menuBefore = menuFactsSignature(self:_view())
   self._controller:completeAction(outcome)
+  if menuFactsSignature(self:_view()) ~= menuBefore then
+    self._session:resolve(self:_measured(), self:_view())
+  end
 end
 
 -- The host result contract: the final close record translates to the

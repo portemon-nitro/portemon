@@ -25,6 +25,7 @@ local BattleFinger = require("game.hgss.src.battle.BattleFinger")
 local BattlePartyPages = require("game.hgss.src.battle.BattlePartyPages")
 local MonCache = require("libs.assets.src.MonCache")
 local NamingScreenController = require("libs.hgss.src.ui.NamingScreenController")
+local PartyMenuSurface = require("libs.hgss.src.ui.PartyMenuSurface")
 local PartyScreenController = require("libs.hgss.src.ui.PartyScreenController")
 local PartyScreenLayout = require("libs.hgss.src.ui.PartyScreenLayout")
 local SummaryController = require("libs.hgss.src.ui.SummaryController")
@@ -2046,7 +2047,8 @@ local function openBagChild(intent, services)
       return nil
     end
     local view = self._target._controller:status()
-    view.layout = self._target._layout
+    local layoutFor = self._target._layoutFor --[[@as fun(): table<string, unknown>]]
+    view.layout = layoutFor()
     view.targetPromptKey = "useTarget"
     return view
   end
@@ -2103,6 +2105,43 @@ local function resolveBattleText(services, key, fallback, subs)
   return fallback
 end
 
+---@class BattlePartyLayoutHolder
+---@field controller table<string, unknown>?
+
+-- Mirrors host publication on a battle picker's static layout: while a
+-- menu is open the layout carries the surface resolved from the
+-- controller's current status, and outside the menu states it carries
+-- none. Attaching on every layout lookup keeps the surface current for
+-- the next navigation, hit, or draw, which all read this one table.
+---@param layout table<string, unknown> the picker's static native layout
+---@param manifest table<string, unknown> the staged party manifest behind the layout
+---@param controller table<string, unknown> the picker controller publishing its status
+---@return table<string, unknown> the same layout with its menu surface current
+local function attachPartyMenuSurface(layout, manifest, controller)
+  local statusOf = controller["status"] --[[@as fun(self: table<string, unknown>): table<string, unknown>]]
+  local shown = statusOf(controller)
+  local record = layout --[[@as table<string, unknown>]]
+  if shown["state"] ~= "context" and shown["state"] ~= "item_context" and shown["state"] ~= "mail_context" then
+    record["menuSurface"] = nil
+    return layout
+  end
+  local nested = assert(shown["view"], "battle party views carry their projection")
+  local nestedRecord = nested --[[@as table<string, unknown>]]
+  ---@type PartyMenuSurface.Entry[]
+  local entries = assert(shown["menu"], "open battle party menus carry their entries")
+  ---@type PartyMenuSurface.Pressed?
+  local pressed = shown["menuPress"]
+  record["menuSurface"] = PartyMenuSurface.resolve(manifest, {
+    kind = shown["state"] == "context" and "topLevel" or "subcontext",
+    entries = entries,
+    focused = assert(shown["menuIndex"], "open battle party menus carry their focus"),
+    pressed = pressed,
+    slot = assert(shown["menuSlot"], "open battle party menus carry their slot"),
+    revision = assert(nestedRecord["revision"], "battle party views carry their revision"),
+  })
+  return layout
+end
+
 -- Composes one native Party target picker in its item-target context over
 -- the detached roster. The kernel item fragments for the staged serving
 -- own eligibility through the injected action policy; the picker stages
@@ -2146,8 +2185,14 @@ function BattleChildApplications.openTargetPicker(roster, eligible, itemKey, ser
   if not okLayout then
     return nil, tostring(nativePartyLayout)
   end
+  ---@type BattlePartyLayoutHolder
+  local controllerHolder = { controller = nil }
   local function targetLayout()
-    return nativePartyLayout
+    local current = controllerHolder.controller
+    if current == nil then
+      return nativePartyLayout
+    end
+    return attachPartyMenuSurface(nativePartyLayout, partyManifest, current)
   end
   local ok, controller = pcall(PartyScreenController.new, {
     context = "item_target",
@@ -2160,10 +2205,12 @@ function BattleChildApplications.openTargetPicker(roster, eligible, itemKey, ser
   if not ok then
     return nil, tostring(controller)
   end
+  controllerHolder.controller = controller
   local picker = {
     _controller = controller,
     _disposed = false,
     _layout = nativePartyLayout,
+    _layoutFor = targetLayout,
     _menus = partyMenus,
     _cosmeticStep = cosmeticStepFor(services),
   }
@@ -2171,12 +2218,14 @@ function BattleChildApplications.openTargetPicker(roster, eligible, itemKey, ser
   function picker:input(events)
     if not self._disposed then
       routeSemantic(self._controller, events, self._cosmeticStep)
+      targetLayout()
     end
   end
   ---@param events table<integer, table<string, unknown>> semantic input batch under stepping
   function picker:updateFixed(events)
     if not self._disposed then
       self._controller:updateFixed(events, self._cosmeticStep)
+      targetLayout()
     end
   end
   -- Resolves the pending target use: text shows over the list, anything
@@ -2185,6 +2234,7 @@ function BattleChildApplications.openTargetPicker(roster, eligible, itemKey, ser
   function picker:completeAction(outcome)
     if not self._disposed then
       self._controller:completeAction(outcome)
+      targetLayout()
     end
   end
   function picker:dispose()
@@ -2296,8 +2346,14 @@ local function openPartyChild(intent, services)
   if not okLayout then
     return nil, tostring(nativePartyLayout)
   end
+  ---@type BattlePartyLayoutHolder
+  local controllerHolder = { controller = nil }
   local function pickLayout()
-    return nativePartyLayout
+    local current = controllerHolder.controller
+    if current == nil then
+      return nativePartyLayout
+    end
+    return attachPartyMenuSurface(nativePartyLayout, partyManifest, current)
   end
   local initialFocus = nil
   -- Mandatory replacement and the optional Shift offer both open on
@@ -2430,6 +2486,7 @@ local function openPartyChild(intent, services)
   if not ok then
     return nil, tostring(controller)
   end
+  controllerHolder.controller = controller
   local identity = childIdentity("party", intent)
   -- Battle manifest party section behind the transcribed wrapper
   -- input geometry (hitboxes, cursor boxes); staged tables win while
@@ -2441,6 +2498,7 @@ local function openPartyChild(intent, services)
     _application = BattleChildApplications.RECEIPTS.party,
     _controller = controller,
     _layout = nativePartyLayout,
+    _layoutFor = pickLayout,
     _menus = partyMenus,
     _options = options,
     _partySection = partySection,
@@ -2788,6 +2846,7 @@ local function openPartyChild(intent, services)
       expandTaps("party", monMenuTaps(self, events), self._layout, self._menus),
       self._cosmeticStep
     )
+    pickLayout()
     harvest(self, self._controller)
     drainPageIntent()
     self._inputApplied = true
@@ -2821,6 +2880,7 @@ local function openPartyChild(intent, services)
       return
     end
     self._controller:updateFixed({}, self._cosmeticStep)
+    pickLayout()
     harvest(self, self._controller)
     drainPageIntent()
   end
@@ -2830,7 +2890,7 @@ local function openPartyChild(intent, services)
     local view = self._controller:status()
     assert(type(view) == "table", "the native party projects its drawable record")
     local nativeView = copyValue(view) --[[@as table<string, unknown>]]
-    nativeView.layout = self._layout
+    nativeView.layout = pickLayout()
     if self._page ~= nil then
       nativeView.page = self._page
       nativeView.pageSlot = self._pageSlot

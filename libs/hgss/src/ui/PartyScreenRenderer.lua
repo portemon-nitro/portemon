@@ -10,6 +10,7 @@ local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local FieldTextWindowRenderer = require("libs.hgss.src.ui.FieldTextWindowRenderer")
 local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
 local ImageSampling = require("libs.nds.src.love.ImageSampling")
+local MenuSurface = require("libs.ui.src.MenuSurface")
 local PartyScreenLayout = require("libs.hgss.src.ui.PartyScreenLayout")
 local PartyScreenTheme = require("libs.hgss.src.ui.PartyScreenTheme")
 local YesNoPromptRenderer = require("libs.hgss.src.ui.YesNoPromptRenderer")
@@ -880,79 +881,50 @@ function PartyScreenRenderer:_drawStatusMarker(record, panel, dx)
   )
 end
 
--- Draws the open context menu as independent generated buttons: one
--- frame, fill, and label per entry. Unfocused entries use the raised
--- treatment; the focused entry uses the depressed treatment; an armed
--- press shows the pressed frame with the raised treatment through its
--- first half and the depressed treatment through its second half. The
--- arm frame keeps the focused selected/depressed presentation. The
--- generated frame art carries the button chrome, so no enclosing window
--- or highlight rectangle is painted. Ink and fill follow the generated
--- semantic role the entry style selects; the fixed cancel entry keeps
--- command ink through its own role.
----@param menu table<string, unknown>[]
----@param menuIndex integer
----@param menuPress { index: integer, phase: "armed"|"pressed"|"selected" }?
----@param kind "topLevel"|"subcontext"
+-- Draws the open context menu from its published surface: one fill,
+-- frame, and label per row in row-major order. The borrowed painter
+-- keeps ink conversion, pooled frame draws, and palette text with their
+-- existing owners; the surface carries geometry, appearances, and
+-- labels only. The arm frame keeps the focused selected/depressed
+-- presentation. Centered (cancel-style) labels center inside their box
+-- at the surface's text origin; left labels start at theirs.
 ---@param layout table<string, unknown>
-function PartyScreenRenderer:_drawMenu(menu, menuIndex, menuPress, kind, layout)
+function PartyScreenRenderer:_drawMenu(layout)
   local graphics = self._graphics
-  local lookup = assert(layout.menuLayout, "the party layout carries generated menu records")
-  local entries = lookup(kind, #menu)
-  assert(#entries == #menu, "generated menu records index every entry")
+  local surface = assert(layout.menuSurface, "the party layout carries the published menu surface")
+  assert(type(surface) == "table", "the party layout carries the published menu surface")
   local contextMenu = assert(self._manifest.contextMenu, "the party manifest carries context menus")
-  local frames = assert(contextMenu.frames, "context menus carry button frames")
   local roles = assert(contextMenu.textRoles, "context menus carry semantic text roles")
-  for index, entry in ipairs(menu) do
-    local generated = assert(entries[index], "generated menu records index every entry")
-    local frameRect = assert(generated.frameRect, "menu entries carry frame rectangles")
-    local textRect = assert(generated.textRect, "menu entries carry text rectangles")
-    local group = assert(
-      frames[assert(generated.frameShape, "menu entries name their frame shape")],
-      "context menus carry the entry frame"
-    )
-    local style = assert(generated.style, "menu entries carry their semantic style")
-    local role = assert(roles[style], "context menus carry the " .. tostring(style) .. " role")
-    local focused = index == menuIndex
-    local pressPhase = nil
-    if menuPress ~= nil and menuPress.index == index then
-      pressPhase = menuPress.phase
-    end
-    local frameState = "raised"
-    local treatment = "raised"
-    if pressPhase == "pressed" then
-      frameState = "pressed"
-    elseif pressPhase == "selected" then
-      frameState = "selected"
-      treatment = "depressed"
-    elseif pressPhase == "armed" then
-      -- The arm frame still shows the pre-press focused row: the
-      -- selected frame with the depressed treatment, never the pressed
-      -- frame.
-      frameState = "selected"
-      treatment = "depressed"
-    elseif focused then
-      frameState = "selected"
-      treatment = "depressed"
-    end
+  assert(type(roles) == "table", "context menus carry semantic text roles")
+  local function fillSurface(rect, color)
+    setColor(graphics, { color.r, color.g, color.b, color.a })
+    graphics.rectangle("fill", rect.x, rect.y, rect.width, rect.height)
+  end
+  local function imageSurface(visual, anchor)
+    setColor(graphics, WHITE)
+    self:_drawKeyed("asset:" .. assert(visual.image, "context frames carry image paths"), nil, anchor.x, anchor.y)
+  end
+  local function textSurface(value, box, role)
+    assert(type(value) == "string", "menu labels render as text")
+    local label = value --[[@as string]]
+    local style, treatment = string.match(role, "^([^:]+):(.+)$")
+    assert(style ~= nil and treatment ~= nil, "menu text roles name a style and treatment")
+    local styleRoles = assert(roles[style], "context menus carry the " .. tostring(style) .. " role")
     local ink = roleFor(
-      assert(role[treatment], "context " .. tostring(style) .. " carries the " .. treatment .. " role"),
+      assert(styleRoles[treatment], "context " .. tostring(style) .. " carries the " .. treatment .. " role"),
       "context text " .. tostring(style) .. " " .. treatment
     )
-    local background = assert(ink.background, "context roles carry their background")
-    setColor(graphics, { background.r / 255, background.g / 255, background.b / 255, 1 })
-    graphics.rectangle("fill", textRect.x, textRect.y, textRect.width, textRect.height)
-    local visual = assert(group[frameState], "context frames carry the " .. frameState .. " state")
-    setColor(graphics, WHITE)
-    self:_drawKeyed("asset:" .. assert(visual.image, "context frames carry image paths"), nil, frameRect.x, frameRect.y)
-    local label = assert(entry.label, "menu entries carry display labels")
-    local labelX, labelY = textRect.x, textRect.y
-    if style == "cancel" then
-      labelX = labelX + math.floor((textRect.width - self._contextText:textWidth(label)) / 2)
-      labelY = labelY + 4
+    local labelX = box.textX
+    if box.alignment == "center" then
+      labelX = box.x + math.floor((box.width - self._contextText:textWidth(label)) / 2)
     end
-    self._contextText:drawTextWithPalette(label, labelX, labelY, ink)
+    self._contextText:drawTextWithPalette(label, labelX, box.textY, ink)
   end
+  MenuSurface.draw(surface --[[@as MenuSurface.Plan]], {
+    fill = fillSurface,
+    image = imageSurface,
+    text = textSurface,
+  })
 end
 
 -- Expands one generated message template into window-local text
@@ -1559,15 +1531,7 @@ function PartyScreenRenderer:_drawContent(presentation, layout, icons)
     self:_drawBrowseMessage()
   end
   if inMenu then
-    local menu = assert(presentation.menu, "menu states carry their entries")
-    local kind = presentation.state == "context" and "topLevel" or "subcontext"
-    self:_drawMenu(
-      menu,
-      assert(presentation.menuIndex, "menu states carry their focus"),
-      presentation.menuPress,
-      kind,
-      layout
-    )
+    self:_drawMenu(layout)
   end
   if presentation.levelUpStats ~= nil then
     self:_drawLevelUpStats(presentation.levelUpStats)

@@ -8,6 +8,7 @@ local Assert = require("tests.support.Assert")
 local PartyPresentationFixture = require("tests.support.PartyPresentationFixture")
 local PartyScreenController = require("libs.hgss.src.ui.PartyScreenController")
 local PartyScreenLayout = require("libs.hgss.src.ui.PartyScreenLayout")
+local PartyMenuSurface = require("libs.hgss.src.ui.PartyMenuSurface")
 local PartyItemEffects = require("libs.hgss.src.mons.PartyItemEffects")
 
 local T = {}
@@ -49,10 +50,72 @@ local function fakeLayout(hitTarget)
       return hitTarget
     end,
     menuLayout = generated.menuLayout,
-    menuHit = generated.menuHit,
     promptAnchor = generated.promptAnchor,
     messagePages = generated.messagePages,
   }
+end
+
+-- The shared fixture manifest carries generated menu geometry and frames
+-- but no ink treatments; the menu surface needs them, so the helper
+-- manifest supplies the same synthetic roles the surface tests use.
+local function menuSurfaceManifest()
+  local manifest = PartyPresentationFixture.manifest()
+  local contextMenu = assert(manifest.contextMenu, "the fixture manifest carries context menus") --[[@as table<string, unknown>]]
+  if contextMenu["textRoles"] == nil then
+    local function role(background)
+      return {
+        foreground = { r = 250, g = 250, b = 250 },
+        shadow = { r = 80, g = 80, b = 80 },
+        background = background,
+      }
+    end
+    contextMenu["textRoles"] = {
+      command = { raised = role({ r = 64, g = 64, b = 64 }), depressed = role({ r = 16, g = 16, b = 16 }) },
+      field = { raised = role({ r = 80, g = 72, b = 64 }), depressed = role({ r = 24, g = 24, b = 24 }) },
+      cancel = { raised = role({ r = 96, g = 88, b = 80 }), depressed = role({ r = 32, g = 32, b = 32 }) },
+    }
+  end
+  return manifest
+end
+
+-- Mirrors host publication for the fake layouts: while a menu is open the
+-- layout handed to the controller carries the surface resolved from the
+-- controller status, exactly as the canonical plan content does in
+-- production. A surface a test published itself is never overwritten.
+local function attachMenuSurface(holder, layout)
+  local controller = holder.controller
+  if controller == nil then
+    return layout
+  end
+  local shown = controller:status()
+  local record = layout --[[@as table<string, unknown>]]
+  if shown.state ~= "context" and shown.state ~= "item_context" and shown.state ~= "mail_context" then
+    if record["menuSurface"] == holder.attached then
+      record["menuSurface"] = nil
+      holder.attached = nil
+    end
+    return layout
+  end
+  if record["menuSurface"] ~= nil and record["menuSurface"] ~= holder.attached then
+    return layout
+  end
+  local surface = PartyMenuSurface.resolve(menuSurfaceManifest(), {
+    kind = shown.state == "context" and "topLevel" or "subcontext",
+    entries = shown.menu,
+    focused = shown.menuIndex,
+    pressed = shown.menuPress,
+    slot = shown.menuSlot,
+    revision = shown.view.revision,
+  })
+  record["menuSurface"] = surface
+  holder.attached = surface
+  return layout
+end
+
+local function layoutGetter(holder, opts, fallback)
+  return function()
+    return attachMenuSurface(holder, opts.layout or fallback())
+  end
 end
 
 local function nativePartyLayout()
@@ -144,6 +207,7 @@ local function newController(opts)
   local calls = { swaps = {} }
   local revision = opts.revision or 3
   local current = opts.slots or slots(2)
+  local holder = {}
   local controller = PartyScreenController.new({
     context = opts.context or "browse",
     initialFocus = opts.initialSlot,
@@ -153,9 +217,9 @@ local function newController(opts)
         return { revision = revision, slots = current }
       end,
     },
-    layout = function()
-      return opts.layout or fakeLayout(opts.hitTarget)
-    end,
+    layout = layoutGetter(holder, opts, function()
+      return fakeLayout(opts.hitTarget)
+    end),
     swap = {
       partyRevision = function()
         return revision
@@ -174,6 +238,7 @@ local function newController(opts)
     },
     effect = opts.effect,
   })
+  holder.controller = controller
   return controller,
     calls,
     {
@@ -449,7 +514,6 @@ local function nativeLayout(hitTarget, menuCount)
       return hitTarget
     end,
     menuLayout = generated.menuLayout,
-    menuHit = generated.menuHit,
     promptAnchor = generated.promptAnchor,
     messagePages = generated.messagePages,
     _menuCount = menuCount,
@@ -528,6 +592,7 @@ local function nativeController(opts)
   local calls = { swaps = {} }
   local revision = opts.revision or 11
   local specs = opts.specs
+  local holder = {}
   local controller = PartyScreenController.new({
     context = opts.context or "browse",
     model = {
@@ -535,9 +600,9 @@ local function nativeController(opts)
         return { revision = revision, slots = nativeView(specs) }
       end,
     },
-    layout = function()
-      return opts.layout or nativeLayout(opts.hitTarget)
-    end,
+    layout = layoutGetter(holder, opts, function()
+      return nativeLayout(opts.hitTarget)
+    end),
     swap = {
       partyRevision = function()
         return revision
@@ -556,6 +621,7 @@ local function nativeController(opts)
     item = opts.item,
     effect = opts.effect,
   })
+  holder.controller = controller
   return controller,
     calls,
     {
@@ -3087,6 +3153,260 @@ function T.icon_sequence_restarts_align_with_hp_changes_in_cosmetic_time()
   local anim = status(controller).anim
   Assert.equal(anim.sequenceTicks[1], 0, "the changed slot restarts its icon phase")
   Assert.equal(anim.sequenceTicks[2], 2, "steady slots keep their cosmetic phase")
+end
+
+-- Published-surface menu flow: the layout handed to the controller carries
+-- the resolved menu snapshot for the open menu and no separate menu hit
+-- walk, so navigation, pointer targets, and press phases can only come
+-- from that snapshot. The surface is rebuilt from the controller status
+-- exactly as the host plan rebuilds it before publication.
+local MenuSurface = require("libs.ui.src.MenuSurface")
+
+local function surfaceManifest()
+  local manifest = PartyPresentationFixture.manifest()
+  local contextMenu = assert(manifest.contextMenu, "the fixture manifest carries context menus") --[[@as table<string, unknown>]]
+  local function role(background)
+    return {
+      foreground = { r = 250, g = 250, b = 250 },
+      shadow = { r = 80, g = 80, b = 80 },
+      background = background,
+    }
+  end
+  contextMenu["textRoles"] = {
+    command = {
+      raised = role({ r = 64, g = 64, b = 64 }),
+      depressed = role({ r = 16, g = 16, b = 16 }),
+    },
+    field = {
+      raised = role({ r = 80, g = 72, b = 64 }),
+      depressed = role({ r = 24, g = 24, b = 24 }),
+    },
+    cancel = {
+      raised = role({ r = 96, g = 88, b = 80 }),
+      depressed = role({ r = 32, g = 32, b = 32 }),
+    },
+  }
+  return manifest
+end
+
+local function partyMenuSurfaceModule()
+  local ok, surface = pcall(require, "libs.hgss.src.ui.PartyMenuSurface")
+  Assert.isTrue(ok, "the party menu projection is missing: " .. tostring(surface))
+  return surface
+end
+
+---@param manifest table<string, unknown>
+---@return table<integer, table<string, unknown>> rows for one generated count section
+local function menuRows(manifest, count)
+  local contextMenu = assert(manifest.contextMenu, "the manifest carries context menus") --[[@as table<string, unknown>]]
+  local topLevel = assert(contextMenu["topLevel"], "the manifest carries top-level menus") --[[@as table<integer, unknown>]]
+  return assert(topLevel[count], "the manifest carries the requested menu count") --[[@as table<integer, table<string, unknown>>]]
+end
+
+local function publishedSurfaceController(opts)
+  opts = opts or {}
+  local layoutManifest = surfaceManifest()
+  local resolvedManifest = opts.surfaceManifest or layoutManifest
+  local generated = PartyScreenLayout.resolve({ manifest = layoutManifest, cancellable = true })
+  local layout = {
+    neighbors = nativeNeighbors(),
+    hitTest = function()
+      return nil
+    end,
+    menuLayout = generated.menuLayout,
+    promptAnchor = generated.promptAnchor,
+    messagePages = generated.messagePages,
+  }
+  local layoutRecord = layout --[[@as table<string, unknown>]]
+  layoutRecord["menuSurface"] = nil
+  local controller, calls, control = nativeController({
+    layout = layout,
+    specs = opts.specs,
+    effect = opts.effect,
+    actionPolicy = opts.actionPolicy,
+  })
+  local function syncSurface()
+    local shown = controller:status()
+    if shown.state == "context" or shown.state == "item_context" or shown.state == "mail_context" then
+      layoutRecord["menuSurface"] = partyMenuSurfaceModule().resolve(resolvedManifest, {
+        kind = shown.state == "context" and "topLevel" or "subcontext",
+        entries = shown.menu,
+        focused = shown.menuIndex,
+        pressed = shown.menuPress,
+        slot = shown.menuSlot,
+        revision = shown.view.revision,
+      })
+    else
+      layoutRecord["menuSurface"] = nil
+    end
+    return layoutRecord["menuSurface"]
+  end
+  return controller, calls, control, syncSurface, resolvedManifest
+end
+
+function T.menu_navigation_follows_the_published_graph_not_the_layout_records()
+  local sounds = {}
+  local variant = surfaceManifest()
+  menuRows(variant, 4)[1]["left"] = 4
+  local controller, _, _, syncSurface = publishedSurfaceController({
+    surfaceManifest = variant,
+    effect = function(sequence)
+      sounds[#sounds + 1] = sequence
+    end,
+  })
+  controller:updateFixed({ { type = "confirm" } })
+  Assert.equal(nativeStatus(controller).state, "context", "setup opens the context menu")
+  Assert.equal(#nativeStatus(controller).menu, 4, "setup opens the four-entry menu")
+  Assert.notNil(syncSurface(), "the published layout carries the open menu surface")
+  drainSounds(sounds)
+  controller:updateFixed({ { type = "navigate", direction = "left" } })
+  Assert.equal(
+    nativeStatus(controller).menuIndex,
+    4,
+    "left follows the published graph link, not the layout record link"
+  )
+  Assert.deepEqual(sounds, { SELECT_SOUND }, "a real graph move sounds once")
+  controller:updateFixed({ { type = "navigate", direction = "right" } })
+  Assert.equal(nativeStatus(controller).menuIndex, 2, "right follows the published graph link")
+end
+
+function T.pointer_targets_come_from_the_published_surface_touch_rects()
+  local variant = surfaceManifest()
+  local first = menuRows(variant, 4)[1]
+  local touch = assert(first["touch"], "the variant row carries its touch target") --[[@as table<string, unknown>]]
+  touch["bottom"] = touch["bottom"] --[[@as number]] + 12
+  local controller, _, _, syncSurface = publishedSurfaceController({ surfaceManifest = variant })
+  controller:updateFixed({ { type = "confirm" } })
+  Assert.equal(nativeStatus(controller).state, "context", "setup opens the context menu")
+  local surface = syncSurface()
+  Assert.equal(
+    MenuSurface.hitTest(surface, 10, 60),
+    "entry:1",
+    "the widened published touch target owns the strip below the first frame"
+  )
+  controller:updateFixed({ { type = "pointer_down", pointerId = "p", x = 10, y = 60 } })
+  controller:updateFixed({ { type = "pointer_up", pointerId = "p", x = 10, y = 60 } })
+  local armed = nativeStatus(controller).menuPress ---@type any
+  Assert.notNil(armed, "a tap inside the published touch target arms the press")
+  Assert.equal(armed.index, 1, "the tap captures the row its published target owns")
+  pressThrough(controller)
+  Assert.deepEqual(controller:takeIntent(), { kind = "summary", slot = 0, partyRevision = 11 })
+
+  local dragged, _, _, syncDragged = publishedSurfaceController({ surfaceManifest = variant })
+  dragged:updateFixed({ { type = "confirm" } })
+  syncDragged()
+  dragged:updateFixed({ { type = "pointer_down", pointerId = "p", x = 10, y = 30 } })
+  dragged:updateFixed({ { type = "pointer_up", pointerId = "p", x = 10, y = 80 } })
+  Assert.isNil(nativeStatus(dragged).menuPress, "releasing over a different row arms nothing")
+  for _ = 1, 6 do
+    dragged:updateFixed({})
+  end
+  Assert.isNil(dragged:takeIntent(), "a press released over a different row dispatches nothing")
+end
+
+function T.held_pointer_never_activates_after_the_surface_identity_changes()
+  local controller, _, control, syncSurface = publishedSurfaceController()
+  controller:updateFixed({ { type = "confirm" } })
+  Assert.equal(nativeStatus(controller).state, "context", "setup opens the context menu")
+  local before = syncSurface()
+  controller:updateFixed({ { type = "pointer_down", pointerId = "p", x = 10, y = 30 } })
+  control.setSpecs({ [1] = { heldItem = "POTION" } })
+  -- The retained view revision only advances when facts refresh, as the
+  -- host tick does before mapping input; refresh before republishing.
+  controller:refreshFacts()
+  local after = syncSurface()
+  Assert.isTrue(
+    assert(after.controls["entry:1"].identity) ~= assert(before.controls["entry:1"].identity),
+    "the rebuilt surface carries a new row identity after the party change"
+  )
+  controller:updateFixed({ { type = "pointer_up", pointerId = "p", x = 10, y = 30 } })
+  Assert.isNil(nativeStatus(controller).menuPress, "the held press never arms against the rebuilt surface")
+  for _ = 1, 6 do
+    controller:updateFixed({})
+  end
+  Assert.isNil(controller:takeIntent(), "the stale held press dispatches nothing")
+  Assert.equal(nativeStatus(controller).state, "context", "the rebuilt menu stays open")
+end
+
+function T.menu_press_cadence_publishes_phases_matching_the_surface_frames()
+  local sounds = {}
+  local controller, _, _, syncSurface, manifest = publishedSurfaceController({
+    effect = function(sequence)
+      sounds[#sounds + 1] = sequence
+    end,
+  })
+  controller:updateFixed({ { type = "confirm" } })
+  syncSurface()
+  drainSounds(sounds)
+  controller:updateFixed({ { type = "confirm" } })
+  Assert.deepEqual(sounds, { SELECT_SOUND }, "arming sounds once at initiation")
+  local frames = assert(manifest.contextMenu, "the manifest carries context menus").frames --[[@as table<string, unknown>]]
+  local standard = assert(frames["standard"], "the manifest carries standard frames") --[[@as table<string, unknown>]]
+  local function rowOneSurface()
+    local surface = syncSurface()
+    return surface.drawOps[2].visual, surface.drawOps[3].role
+  end
+  local visual, role = rowOneSurface()
+  Assert.equal(visual, standard["selected"], "the arm frame shows the selected frame")
+  Assert.equal(role, "command:depressed", "the arm frame keeps depressed ink")
+  for _ = 1, 3 do
+    Assert.equal(nativeStatus(controller).menuPress.phase, "armed", "status reads never advance the press")
+  end
+  local expected = {
+    { phase = "pressed", frame = "pressed", treatment = "raised" },
+    { phase = "pressed", frame = "pressed", treatment = "raised" },
+    { phase = "selected", frame = "selected", treatment = "depressed" },
+    { phase = "selected", frame = "selected", treatment = "depressed" },
+  }
+  for step, case in ipairs(expected) do
+    controller:updateFixed({})
+    Assert.equal(nativeStatus(controller).menuPress.phase, case.phase, "post-arm tick " .. step .. " phase")
+    local stepVisual, stepRole = rowOneSurface()
+    Assert.equal(stepVisual, standard[case.frame], "post-arm tick " .. step .. " frame")
+    Assert.equal(stepRole, "command:" .. case.treatment, "post-arm tick " .. step .. " ink")
+    Assert.isNil(controller:takeIntent(), "post-arm tick " .. step .. " dispatches nothing")
+  end
+  controller:updateFixed({})
+  Assert.isNil(nativeStatus(controller).menuPress, "the fifth post-arm tick clears the press")
+  Assert.deepEqual(
+    controller:takeIntent(),
+    { kind = "summary", slot = 0, partyRevision = 11 },
+    "the fifth post-arm tick dispatches exactly once"
+  )
+  Assert.isNil(controller:takeIntent(), "the gated entry dispatches exactly once")
+  Assert.deepEqual(sounds, { SELECT_SOUND }, "the whole press sounds exactly once")
+end
+
+function T.quit_press_uses_the_same_surface_cadence_with_one_cancel_cue()
+  local sounds = {}
+  local controller, _, _, syncSurface = publishedSurfaceController({
+    effect = function(sequence)
+      sounds[#sounds + 1] = sequence
+    end,
+  })
+  controller:updateFixed({ { type = "confirm" } })
+  Assert.equal(nativeStatus(controller).state, "context", "setup opens the context menu")
+  syncSurface()
+  for _ = 1, 3 do
+    controller:updateFixed({ { type = "navigate", direction = "down" } })
+  end
+  Assert.equal(nativeStatus(controller).menuIndex, 4, "setup focuses the quit row")
+  drainSounds(sounds)
+  syncSurface()
+  controller:updateFixed({ { type = "confirm" } })
+  Assert.deepEqual(sounds, { CANCEL_SOUND }, "the quit row sounds its single cancel cue at initiation")
+  local surface = syncSurface()
+  Assert.equal(surface.drawOps[12].role, "cancel:depressed", "the armed quit row keeps depressed cancel ink")
+  for _ = 1, 4 do
+    controller:updateFixed({})
+    Assert.equal(nativeStatus(controller).state, "context", "the quit press waits for its final tick")
+    Assert.isNil(controller:takeIntent(), "the quit press dispatches nothing early")
+  end
+  controller:updateFixed({})
+  Assert.equal(nativeStatus(controller).state, "browse", "the fifth tick returns to browse")
+  Assert.isNil(controller:takeIntent(), "quitting dispatches no intent")
+  Assert.isNil(controller:takeResult(), "quitting completes nothing")
+  Assert.deepEqual(sounds, { CANCEL_SOUND }, "the quit press sounds exactly once in total")
 end
 
 return { tests = T }

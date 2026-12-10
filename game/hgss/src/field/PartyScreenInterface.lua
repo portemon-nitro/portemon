@@ -14,6 +14,7 @@
 
 local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
 local NativeDisplay = require("libs.ui.src.NativeDisplay")
+local PartyMenuSurface = require("libs.hgss.src.ui.PartyMenuSurface")
 local PartyScreenLayout = require("libs.hgss.src.ui.PartyScreenLayout")
 
 ---@class PartyScreenInterface
@@ -151,7 +152,26 @@ function PartyScreenInterface.defaults(manifest)
     if type(cancellable) ~= "boolean" then
       cancellable = true
     end
-    return PartyScreenLayout.resolve({ manifest = manifest, cancellable = cancellable })
+    local content = PartyScreenLayout.resolve({ manifest = manifest, cancellable = cancellable })
+    if view.state == "context" or view.state == "item_context" or view.state == "mail_context" then
+      local nested = assert(view.view, "party views carry their projection")
+      assert(type(nested) == "table", "party views carry their projection")
+      local nestedRecord = nested --[[@as table<string, unknown>]]
+      ---@type PartyMenuSurface.Entry[]
+      local entries = assert(view.menu, "open menu views carry their entries")
+      ---@type PartyMenuSurface.Pressed?
+      local pressed = view.menuPress
+      local record = content --[[@as table<string, unknown>]]
+      record["menuSurface"] = PartyMenuSurface.resolve(manifest, {
+        kind = view.state == "context" and "topLevel" or "subcontext",
+        entries = entries,
+        focused = assert(view.menuIndex, "open menu views carry their focus"),
+        pressed = pressed,
+        slot = assert(view.menuSlot, "open menu views carry their slot"),
+        revision = assert(nestedRecord["revision"], "party views carry their revision"),
+      })
+    end
+    return content
   end
 
   ---@param panes table[] the resolved panes

@@ -17,6 +17,8 @@
 -- never advances them. Pure module: no love, no I/O.
 
 local FocusGraph = require("libs.ui.src.FocusGraph")
+local MenuSurface = require("libs.ui.src.MenuSurface")
+local MenuTimeline = require("libs.ui.src.MenuTimeline")
 local PartyScreenTheme = require("libs.hgss.src.ui.PartyScreenTheme")
 local YesNoPromptController = require("libs.hgss.src.ui.YesNoPromptController")
 
@@ -64,7 +66,7 @@ local YesNoPromptController = require("libs.hgss.src.ui.YesNoPromptController")
 ---@field _cosmeticTick number real-time tick behind decorative icon animation (fractional at accelerated battle speeds)
 ---@field _donorSlot integer?
 ---@field _donorMoveSlot integer?
----@field _menuPress { index: integer, timer: integer }? the armed source press gate: an arm frame, two pressed ticks, two selected ticks, then exactly one semantic dispatch
+---@field _menuPress { index: integer, elapsed: integer }? the armed source press gate: an arm frame, two pressed ticks, two selected ticks, then exactly one semantic dispatch
 ---@field _cancelPress { timer: integer, restart: boolean }? the armed root footer press: an arm frame, two base ticks, two selected ticks, then the close publishes
 ---@field _swapSource integer?
 ---@field _seq integer[]
@@ -104,6 +106,7 @@ PartyScreenController.__index = PartyScreenController
 ---@field slot integer?
 ---@field index integer?
 ---@field choice string?
+---@field identity string?
 
 ---@class PartyScreenController.Origin
 ---@field state string
@@ -590,9 +593,18 @@ function PartyScreenController:_move(direction)
   end
 end
 
--- Moves within the open menu through the generated source neighbor map
--- for the active menu class and count. Absent links (subcontext lateral
--- input) hold focus; activation policy lives with the entry kind.
+-- The open context button's visual cadence: one armed tick, two pressed
+-- ticks, and two selected ticks before the single semantic dispatch.
+---@type MenuTimeline.Stage[]
+local PARTY_MENU_STAGES = {
+  { name = "armed", ticks = 1 },
+  { name = "pressed", ticks = 2 },
+  { name = "selected", ticks = 2 },
+}
+
+-- Moves within the open menu through the published surface graph for the
+-- active menu class and count. Absent links (subcontext lateral input)
+-- and self-links hold focus; activation policy lives with the entry kind.
 ---@param direction string
 function PartyScreenController:_moveMenu(direction)
   assert(
@@ -600,15 +612,19 @@ function PartyScreenController:_moveMenu(direction)
     "unknown menu direction"
   )
   local index = assert(self._menuIndex, "menu motion needs an open menu")
-  local entries = self:_menuLayoutFor()
-  local entry = assert(entries[index], "menu motion focuses a real entry")
-  local next = entry[direction]
-  if next ~= nil then
-    assert(next % 1 == 0 and next >= 1 and next <= #entries, "menu neighbors address real entries")
-    if next ~= index then
-      self._menuIndex = next
-      self:_requestSelectSound()
-    end
+  local menu = assert(self._menu, "menu motion needs an open menu")
+  local layout = assert(self._layout(), "the party layout is required for menu motion")
+  local surface = assert(layout.menuSurface, "the party layout carries the published menu surface")
+  assert(type(surface) == "table", "the party layout carries the published menu surface")
+  local graph = assert(surface.graph, "the published menu surface carries its focus graph")
+  local currentId = "entry:" .. index
+  local nextId = FocusGraph.move(graph --[[@as table<string, MenuSurface.Neighbors>]], currentId, direction)
+  if nextId ~= currentId then
+    local digits = assert(string.match(nextId, "^entry:(%d+)$"), "menu graph addresses real entries")
+    local nextIndex = assert(tonumber(digits), "menu graph addresses real entries") --[[@as integer]]
+    assert(nextIndex >= 1 and nextIndex <= #menu, "menu graph addresses real entries")
+    self._menuIndex = nextIndex
+    self:_requestSelectSound()
   end
 end
 
@@ -651,7 +667,7 @@ function PartyScreenController:_beginMenuPress()
   else
     self:_requestSelectSound()
   end
-  self._menuPress = { index = index, timer = 0 }
+  self._menuPress = { index = index, elapsed = 0 }
   self._pressId = nil
   self._pressCapture = nil
   self._pressEpoch = nil
@@ -663,8 +679,9 @@ end
 -- existing semantic path.
 function PartyScreenController:_advanceMenuPress()
   local armed = assert(self._menuPress, "press ticks require an armed press")
-  armed.timer = armed.timer + 1
-  if armed.timer < 5 then
+  local nextElapsed, completed = MenuTimeline.advance(PARTY_MENU_STAGES, armed.elapsed)
+  armed.elapsed = nextElapsed
+  if not completed then
     return
   end
   local index = armed.index
@@ -1760,7 +1777,11 @@ local function sameTarget(a, b)
   if a == nil or b == nil then
     return a == b
   end
-  return a.kind == b.kind and a.slot == b.slot and a.action == b.action and a.index == b.index
+  return a.kind == b.kind
+    and a.slot == b.slot
+    and a.action == b.action
+    and a.index == b.index
+    and (a.kind ~= "menu" or a.identity == b.identity)
 end
 
 -- Activates one hit-test target through the shared confirm path: taps
@@ -1820,15 +1841,21 @@ end
 ---@return table<string, unknown>?
 local function hitMenu(controller, layout, x, y)
   local menu = assert(controller._menu, "menu presses need the open menu")
-  local menuHit = assert(layout.menuHit, "the party layout carries generated menu hit targets")
   if type(x) ~= "number" or type(y) ~= "number" then
     return nil
   end
-  local hit = menuHit(controller:_menuKind(), #menu, x, y)
-  if hit == nil then
+  local surface = assert(layout.menuSurface, "the party layout carries the published menu surface")
+  assert(type(surface) == "table", "the party layout carries the published menu surface")
+  local plan = surface --[[@as MenuSurface.Plan]]
+  local controlId = MenuSurface.hitTest(plan, x, y)
+  if controlId == nil then
     return nil
   end
-  return { kind = "menu", index = assert(hit.index, "menu hits resolve an entry") }
+  local digits = assert(string.match(controlId, "^entry:(%d+)$"), "menu hits resolve an entry")
+  local index = tonumber(digits)
+  assert(index ~= nil and index >= 1 and index <= #menu, "menu hits resolve an entry")
+  local control = assert(plan.controls[controlId], "menu hits resolve an entry")
+  return { kind = "menu", index = index, identity = control.identity }
 end
 
 ---@param layout table<string, unknown>
@@ -1945,10 +1972,10 @@ function PartyScreenController:_reconcileRevision(view)
       else
         self._menu = self:_submenuFor(returnState == "mail_context" and "mail" or "item", record)
       end
+      self._menuIndex = math.min(self._menuIndex or 1, #self._menu)
       local layout = assert(self._layout(), "the party layout is required for menu geometry")
       local lookup = assert(layout.menuLayout, "the party layout carries generated menu records")
       lookup(returnState == "context" and "topLevel" or "subcontext", #self._menu)
-      self._menuIndex = math.min(self._menuIndex or 1, #self._menu)
       self:_transition(returnState)
     else
       self._menu = nil
@@ -1975,8 +2002,8 @@ function PartyScreenController:_reconcileRevision(view)
       else
         self._menu = self:_submenuFor(self._state == "mail_context" and "mail" or "item", record)
       end
-      self:_menuLayoutFor()
       self._menuIndex = math.min(self._menuIndex or 1, #self._menu)
+      self:_menuLayoutFor()
     else
       self._menu = nil
       self._menuIndex = nil
@@ -2260,16 +2287,11 @@ function PartyScreenController:status()
   end
   local menuPress
   if self._menuPress ~= nil then
-    local timer = self._menuPress.timer
-    local phase = "selected"
-    if timer <= 0 then
-      phase = "armed"
-    elseif timer <= 2 then
-      phase = "pressed"
-    end
+    local phase =
+      assert(MenuTimeline.phase(PARTY_MENU_STAGES, self._menuPress.elapsed), "an armed press stays inside its schedule")
     menuPress = {
       index = self._menuPress.index,
-      phase = phase,
+      phase = phase --[[@as "armed"|"pressed"|"selected"]],
     }
   end
   local cancelPress

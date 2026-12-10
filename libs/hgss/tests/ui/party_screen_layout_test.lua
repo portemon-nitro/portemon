@@ -181,19 +181,9 @@ function T.unsupported_menu_counts_fail_at_lookup()
   Assert.isTrue(tostring(err):find("6", 1, true) ~= nil, "the lookup failure names its count")
 end
 
-function T.menu_hit_testing_uses_the_generated_touch_targets()
-  local manifest = v3Manifest()
-  local layout = PartyScreenLayout.resolve({ manifest = manifest, cancellable = true }) ---@type any
-  local entries = layout.menuLayout("topLevel", 4)
-  for index, entry in ipairs(entries) do
-    local touch = entry.touch
-    local right = touch.right == 0 and 256 or touch.right
-    local hit = layout.menuHit("topLevel", 4, touch.left + 1, touch.top + 1)
-    Assert.notNil(hit, "entry " .. index .. " stays hittable inside its touch target")
-    Assert.equal(hit.index, index, "the touch target resolves its own entry")
-    Assert.isTrue(right > touch.left, "entry " .. index .. " keeps a positive touch width")
-  end
-  Assert.isNil(layout.menuHit("topLevel", 4, 0, 191), "empty pane space hits no menu entry")
+function T.menu_hit_testing_comes_from_the_published_surface_not_the_layout()
+  local layout = PartyScreenLayout.resolve({ manifest = v3Manifest(), cancellable = true }) ---@type any
+  Assert.equal(#layout.menuLayout("topLevel", 4), 4, "generated menu records still resolve through the layout")
 end
 
 function T.former_info_coordinates_are_not_party_targets()

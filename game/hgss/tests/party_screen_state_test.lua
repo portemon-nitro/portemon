@@ -126,6 +126,45 @@ local function sourceManifest()
     contextMenu = {
       topLevel = PartyPresentationFixture.manifest().contextMenu.topLevel,
       subcontext = PartyPresentationFixture.manifest().contextMenu.subcontext,
+      frames = PartyPresentationFixture.manifest().contextMenu.frames,
+      textRoles = {
+        command = {
+          raised = {
+            foreground = { r = 248, g = 248, b = 248 },
+            shadow = { r = 136, g = 136, b = 136 },
+            background = { r = 64, g = 64, b = 64 },
+          },
+          depressed = {
+            foreground = { r = 255, g = 255, b = 255 },
+            shadow = { r = 80, g = 80, b = 80 },
+            background = { r = 16, g = 16, b = 16 },
+          },
+        },
+        field = {
+          raised = {
+            foreground = { r = 144, g = 192, b = 248 },
+            shadow = { r = 40, g = 80, b = 160 },
+            background = { r = 64, g = 64, b = 64 },
+          },
+          depressed = {
+            foreground = { r = 160, g = 208, b = 255 },
+            shadow = { r = 32, g = 64, b = 144 },
+            background = { r = 16, g = 16, b = 16 },
+          },
+        },
+        cancel = {
+          raised = {
+            foreground = { r = 248, g = 248, b = 248 },
+            shadow = { r = 136, g = 136, b = 136 },
+            background = { r = 64, g = 64, b = 64 },
+          },
+          depressed = {
+            foreground = { r = 255, g = 255, b = 255 },
+            shadow = { r = 80, g = 80, b = 80 },
+            background = { r = 16, g = 16, b = 16 },
+          },
+        },
+      },
     },
   }
 end
@@ -234,6 +273,7 @@ local function openParty(ready, failure, calls, screenOptions)
     selectionOnly = screenOptions and screenOptions.selectionOnly,
     isEligible = screenOptions and screenOptions.isEligible,
     canCancel = screenOptions and screenOptions.canCancel,
+    actionPolicy = screenOptions and screenOptions.actionPolicy,
     measureDisplay = function()
       return measurement
     end,
@@ -1380,6 +1420,230 @@ function T.selection_only_pick_threads_eligibility_and_blocks_cancel()
   Assert.equal(result.kind, "selected", "the picker reports its selection")
   Assert.equal(result.slot, 1, "the selection names the eligible slot")
   Assert.equal(#calls.swaps, 0, "selection never reorders the persistent party")
+  state:dispose()
+end
+
+-- The canonical published plan carries the open menu surface exactly
+-- while a context, item, or mail menu is open: browse publishes none,
+-- pointer taps land through the same plan the controller draws from,
+-- and returning to browse clears it again.
+local MenuSurface = require("libs.ui.src.MenuSurface")
+local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
+local FocusGraph = require("libs.ui.src.FocusGraph")
+
+local function publishedSurface(state)
+  local plan = state:refreshPresentation()
+  local content = assert(plan.content, "the published plan carries canonical content")
+  return content.menuSurface, plan
+end
+
+function T.open_menus_publish_a_surface_through_the_canonical_plan()
+  local calls = { swaps = {} }
+  -- The default production policy offers no summary/item rows; inject the
+  -- full source-ordered menu so the tap and submenu halves address the
+  -- rows they name.
+  local policy = {
+    menuFor = function()
+      return {
+        { kind = "summary", label = "SUMMARY" },
+        { kind = "switch", label = "SWITCH" },
+        { kind = "item", label = "ITEM" },
+        { kind = "quit", label = "QUIT" },
+      }
+    end,
+    submenuFor = function()
+      return {
+        { kind = "give", label = "GIVE" },
+        { kind = "quit", label = "QUIT" },
+      }
+    end,
+    evaluateTarget = function()
+      return { compatible = true }
+    end,
+  }
+  local state = openParty(true, nil, calls, { actionPolicy = policy })
+  drainReveal(state)
+  local browseSurface = publishedSurface(state)
+  Assert.isNil(browseSurface, "browse publishes no menu surface")
+
+  state:updateFixed({ { type = "confirm" } })
+  local opened = state:status()
+  Assert.equal(opened.action, "context", "setup opens the context menu")
+  local menuCount = assert(opened.menu, "the open menu carries its entries")
+  local surface = publishedSurface(state)
+  Assert.notNil(surface, "the open context menu publishes its surface in the canonical plan")
+  Assert.equal(#surface.hitOrder, #menuCount, "the surface hits one target per open entry")
+  for index, controlId in ipairs(surface.hitOrder) do
+    Assert.equal(controlId, "entry:" .. index, "surface targets keep row order")
+  end
+  local touch = PartyPresentationFixture.manifest().contextMenu.topLevel[#menuCount][1].touch
+  local right = touch.right == 0 and 256 or touch.right
+  local centerX = touch.left + math.floor((right - touch.left) / 2)
+  local centerY = touch.top + 1
+  Assert.equal(MenuSurface.hitTest(surface, centerX, centerY), "entry:1", "the first touch target hits its row")
+  Assert.equal(FocusGraph.move(surface.graph, "entry:1", "down"), "entry:2", "the surface graph moves down a row")
+
+  local placement = nil
+  for _, pane in ipairs(assert(state:status().presentation.panes, "the published plan carries its panes")) do
+    if pane.id == "content" then
+      placement = assert(pane.placement, "the content pane carries its placement")
+    end
+  end
+  local hostX, hostY = LayoutGeometry.logicalToHost(placement, centerX, centerY)
+  state:updateFixed(tapGesture(hostX, hostY, "touch:menu-surface"))
+  local armed = state:status().menuPress ---@type any
+  Assert.notNil(armed, "a tap through the published plan arms the press")
+  Assert.equal(armed.index, 1, "the tap captures the first row")
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  local intent = assert(state:takeIntent(), "the tapped row dispatches after its press cadence")
+  Assert.equal(intent.kind, "summary", "the first row keeps its semantic action")
+  state:completeAction({ kind = "no_op" })
+
+  state:updateFixed({ { type = "cancel" } })
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  Assert.equal(state:status().action, "browse", "cancelling the menu returns to browse")
+  Assert.isNil(publishedSurface(state), "browse publishes no menu surface after the menu closes")
+
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:status().action, "context", "setup reopens the context menu")
+  -- Publication follows the session resolve: the browse refresh above
+  -- replaced the published content, so the reopened menu republishes
+  -- its surface before keyboard navigation reads the graph from it.
+  Assert.notNil(publishedSurface(state), "the reopened context menu republishes its surface")
+  local itemIndex = nil
+  for index, entry in ipairs(assert(state:status().menu, "the menu carries its entries")) do
+    if entry.kind == "item" then
+      itemIndex = index
+    end
+  end
+  Assert.notNil(itemIndex, "setup menu carries the item entry")
+  for _ = 2, itemIndex do
+    state:updateFixed({ { type = "navigate", direction = "down" } })
+  end
+  state:updateFixed({ { type = "confirm" } })
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  Assert.equal(state:status().action, "item_context", "setup opens the item submenu")
+  local submenuSurface = publishedSurface(state)
+  Assert.notNil(submenuSurface, "the open item submenu publishes its surface")
+  Assert.equal(
+    #submenuSurface.hitOrder,
+    #assert(state:status().menu, "the submenu carries its entries"),
+    "the submenu surface hits one target per submenu entry"
+  )
+  Assert.equal(
+    FocusGraph.move(submenuSurface.graph, "entry:1", "down"),
+    "entry:2",
+    "the submenu surface graph moves down a row"
+  )
+  state:updateFixed({ { type = "cancel" } })
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  Assert.equal(state:status().action, "browse", "cancelling the submenu returns to browse")
+  Assert.isNil(publishedSurface(state), "browse publishes no menu surface after the submenu closes")
+  state:dispose()
+end
+
+-- A silent outcome restores the origin menu between ticks, so completion
+-- itself must republish: the restored surface is current immediately,
+-- before any further tick can refresh it, and keyboard navigation reads
+-- it straight away. The published plan is read through status here
+-- because a resolving refresh would mask a stale publication.
+function T.restored_menu_after_silent_completion_republishes_without_a_tick()
+  local calls = { swaps = {} }
+  local policy = {
+    menuFor = function()
+      return {
+        { kind = "summary", label = "SUMMARY" },
+        { kind = "switch", label = "SWITCH" },
+        { kind = "item", label = "ITEM" },
+        { kind = "quit", label = "QUIT" },
+      }
+    end,
+    submenuFor = function()
+      return {
+        { kind = "give", label = "GIVE" },
+        { kind = "quit", label = "QUIT" },
+      }
+    end,
+    evaluateTarget = function()
+      return { compatible = true }
+    end,
+  }
+  local state = openParty(true, nil, calls, { actionPolicy = policy })
+  drainReveal(state)
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:status().action, "context", "setup opens the context menu")
+  state:updateFixed({ { type = "confirm" } })
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  local intent = assert(state:takeIntent(), "setup dispatches the armed menu action")
+  Assert.equal(intent.kind, "summary", "setup arms the first menu entry")
+  state:completeAction({ kind = "no_op" })
+  Assert.equal(state:status().action, "context", "the silent outcome restores the origin menu")
+  local published = assert(state:status().presentation, "the ready screen publishes its plan")
+  local content = assert(published.content, "the published plan carries canonical content")
+  Assert.notNil(
+    content.menuSurface,
+    "the restored menu republishes its surface at completion, before any intervening tick"
+  )
+  Assert.notNil(publishedSurface(state), "the restored menu surface is the published one")
+  local restoredIndex = assert(state:status().menuIndex, "the restored menu keeps its focus")
+  state:updateFixed({ { type = "navigate", direction = "down" } })
+  Assert.equal(
+    state:status().menuIndex,
+    restoredIndex + 1,
+    "keyboard navigation moves through the restored surface without an intervening tick"
+  )
+  state:dispose()
+end
+
+-- An external party revision advance while a menu is open rebuilds the
+-- same menu in place: the published surface identities must carry the
+-- new revision after the next tick, read straight from the published
+-- plan without any refreshing helper in between.
+function T.external_revision_change_republishes_open_menu_surface_identity()
+  local calls = { swaps = {} }
+  local backing = mutableService(calls)
+  local state = openParty(true, nil, calls, { service = backing.service })
+  drainReveal(state)
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:status().action, "context", "setup opens the context menu")
+  local before = state:status()
+  local beforeRevision = assert(before.view, "the open menu carries its projection").revision
+  local beforeSurface = assert(
+    assert(before.presentation, "a ready status carries its presentation plan").content,
+    "the published plan carries canonical content"
+  ).menuSurface
+  local beforeIdentity = assert(beforeSurface, "the open menu publishes its surface").controls["entry:1"].identity
+  -- Same species and form keep the prepared icon keys (and readiness)
+  -- unchanged; only the party revision advances.
+  backing.setMon(0, monRecord("CHIKORITA"))
+  state:updateFixed({})
+  local after = state:status()
+  Assert.equal(after.action, "context", "the external change rebuilds the same menu in place")
+  Assert.equal(
+    assert(after.view, "the rebuilt menu carries its projection").revision,
+    beforeRevision + 1,
+    "the external change advances the party revision"
+  )
+  local surface = assert(
+    assert(after.presentation, "a ready status carries its presentation plan").content,
+    "the published plan carries canonical content"
+  ).menuSurface
+  local identity = assert(surface, "the rebuilt menu keeps its published surface").controls["entry:1"].identity
+  Assert.isTrue(
+    identity:find(":" .. tostring(beforeRevision + 1) .. ":", 1, true) ~= nil,
+    "the published surface identity carries the new revision"
+  )
+  Assert.isTrue(identity ~= beforeIdentity, "the published surface identity changes with the revision")
   state:dispose()
 end
 

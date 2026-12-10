@@ -1111,6 +1111,23 @@ function T.party_list_opens_and_seals_the_projected_reserve()
   Assert.isNil(flows:takeResult(), "the buffered edge seals nothing before its tick")
   flows:tick()
   Assert.equal(flows:status().childView.native.state, "context", "the tick opens the native party action menu")
+  -- While the context menu is open the picker's layout carries the
+  -- current menu surface, and keyboard navigation moves through it.
+  local openView = flows:status().childView --[[@as table<string, unknown>]]
+  local openNative = assert(openView.native, "setup projects the native party record") --[[@as table<string, unknown>]]
+  local openLayout = assert(openNative.layout, "the battle picker layout is published") --[[@as table<string, unknown>]]
+  local surface = assert(openLayout.menuSurface, "the open context menu carries its menu surface on the layout")
+  local surfaceRecord = surface --[[@as table<string, unknown>]]
+  Assert.equal(
+    #assert(surfaceRecord.hitOrder, "the surface carries its hit order"),
+    #assert(openNative.menu, "the open menu carries its entries"),
+    "the layout surface hits one target per open entry"
+  )
+  Assert.equal(openView.focusId, "switch", "setup focuses the first menu entry")
+  drive(flows, { type = "navigate", direction = "down" })
+  Assert.equal(flows:status().childView.focusId, "summary", "keyboard navigation moves through the published surface")
+  drive(flows, { type = "navigate", direction = "up" })
+  Assert.equal(flows:status().childView.focusId, "switch", "keyboard navigation returns through the surface")
   drive(flows, { type = "confirm" })
   for _ = 1, 12 do
     flows:tick()
