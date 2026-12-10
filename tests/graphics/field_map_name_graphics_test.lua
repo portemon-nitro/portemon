@@ -408,6 +408,32 @@ function T.the_skin_draws_at_full_white_tint_under_a_hostile_inherited_color()
   end
 end
 
+-- The preview's black brightness cover darkens the banner on the same clock
+-- as the preview image: in retail the master-brightness fade covers the
+-- whole main screen, banner included, so the banner is not revealed at full
+-- brightness over the still-covered preview. The renderer paints the cover
+-- over its own skin rectangle after the skin and title, inside the same
+-- logical scope, in the banner's displaced logical coordinates.
+function T.the_preview_cover_darkens_the_banner_over_its_skin()
+  local graphics = FakeGraphics.new()
+  local text = recordingText(80)
+  local renderer = bannerRenderer("area-name preview cover", graphics, text)
+  renderer:draw({ title = "ROUTE 29", styleKey = 2, scrollOffset = 12 }, screenBounds(40, 30), 0.75)
+
+  local cover = assert(graphics.rectangles[1], "the preview cover paints over the banner")
+  Assert.equal(cover.mode, "fill", "the preview cover is a filled rectangle")
+  Assert.equal(cover.x, 0, "the cover spans the skin from logical x0")
+  Assert.equal(cover.y, -12, "the cover shares the skin's scroll displacement")
+  Assert.equal(cover.w, BANNER_WIDTH, "the cover spans the skin width")
+  Assert.equal(cover.h, 32, "the cover spans the skin height")
+  Assert.deepEqual(cover.color, { 0, 0, 0, 0.75 }, "the cover carries the preview black alpha")
+
+  local uncovered = FakeGraphics.new()
+  local uncoveredRenderer = bannerRenderer("area-name no preview cover", uncovered, recordingText(80))
+  uncoveredRenderer:draw({ title = "ROUTE 29", styleKey = 2, scrollOffset = 12 }, screenBounds(40, 30))
+  Assert.deepEqual(uncovered.rectangles, {}, "a banner without a preview cover paints no darkening rectangle")
+end
+
 -- A two-style banner lease fixture: source-like RGB-only role palettes with
 -- deliberately nonzero background bytes, and one small skin PNG per style.
 -- The cache double answers only the banner image paths the lease resolves.

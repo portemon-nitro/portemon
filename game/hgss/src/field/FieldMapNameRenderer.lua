@@ -24,6 +24,9 @@ FieldMapNameRenderer.REFERENCE_HEIGHT = 192
 local BANNER_TEXT_SPAN = 132
 local TEXT_INSET = 4
 local TEXT_Y = 8
+-- The compiled skin's logical size, matching the generated banner asset.
+local SKIN_WIDTH = 136
+local SKIN_HEIGHT = 32
 -- The corner overlay is fitted whole and pinned to the screen's top edge, so a
 -- whole-pixel overdraw crop never cuts the plate and the enter/exit
 -- displacement clips at the screen edge itself.
@@ -49,7 +52,9 @@ end
 -- and painted through the style palette.
 ---@param status FieldMapNameBanner.Status
 ---@param bounds LayoutGeometry.Rect actual host screen bounds
-function FieldMapNameRenderer:draw(status, bounds)
+---@param coverAlpha number? black-cover alpha painted over the skin (the area
+-- preview's fade-in cover; nil or zero leaves the banner fully revealed)
+function FieldMapNameRenderer:draw(status, bounds, coverAlpha)
   local placement = PixelScale.placeFixed(
     bounds,
     FieldMapNameRenderer.REFERENCE_WIDTH,
@@ -68,6 +73,10 @@ function FieldMapNameRenderer:draw(status, bounds)
     graphics.setColor(1, 1, 1, 1)
     graphics.draw(skin.image, 0, -offset)
     text:drawTextWithPalette(status.title, textX, TEXT_Y - offset, skin.palette)
+    if coverAlpha ~= nil and coverAlpha > 0 then
+      graphics.setColor(0, 0, 0, coverAlpha)
+      graphics.rectangle("fill", 0, -offset, SKIN_WIDTH, SKIN_HEIGHT)
+    end
   end)
 end
 

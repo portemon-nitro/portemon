@@ -182,6 +182,7 @@ local function drawableState(order, previewStatus, presentable, ui)
     role = "world",
   })
   local worldViewport = { x = 0, y = 0, width = 512, height = 384 }
+  local bannerCapture = {}
   local resources = {
     drawMart = function() end,
     closedHudPlan = function()
@@ -192,7 +193,9 @@ local function drawableState(order, previewStatus, presentable, ui)
         order[#order + 1] = "preview"
       end
     end,
-    drawMapNameBanner = function(_, banner)
+    bannerCapture = bannerCapture,
+    drawMapNameBanner = function(_, banner, _, coverAlpha)
+      bannerCapture.coverAlpha = coverAlpha
       if banner ~= nil and banner:status() ~= nil then
         order[#order + 1] = "banner"
       end
@@ -398,6 +401,7 @@ local function render(scope, order, previewStatus, presentable, ui)
   end)
   love.graphics.setCanvas()
   Assert.isTrue(ok, "field draw must not throw: " .. tostring(err))
+  return state
 end
 
 local function visiblePreview()
@@ -462,6 +466,50 @@ function T.field_preview_draw_order_layers_world_preview_banner_and_script_surfa
     blend,
     { "preview", "banner", "dialogue", "scriptCover" },
     "the fading image never reveals the field beneath it; the field fades in only after the image stops"
+  )
+
+  -- The banner starts with the preview in retail, but the master-brightness
+  -- fade covers the whole main screen: while the preview image is still
+  -- under its black cover, the banner must be darkened by the same alpha
+  -- instead of being revealed at full brightness over it. Once the cover
+  -- clears (hold), no darkening remains.
+  local fadingOrder = {}
+  local fadingState = render(
+    scope,
+    fadingOrder,
+    { imageKey = "preview.x", imageAlpha = 1, blackAlpha = 0.75, timeSlot = 1, stage = "fade_in" },
+    true
+  )
+  Assert.deepEqual(
+    fadingOrder,
+    { "preview", "banner", "scriptCover" },
+    "the covered preview and its banner compose under the script cover"
+  )
+  Assert.equal(
+    fadingState.presentationResources.bannerCapture.coverAlpha,
+    0.75,
+    "the banner is revealed only as the preview black cover clears"
+  )
+
+  local heldOrder = {}
+  local heldState = render(scope, heldOrder, visiblePreview(), true)
+  Assert.equal(
+    heldState.presentationResources.bannerCapture.coverAlpha,
+    0,
+    "a held preview leaves the banner fully revealed"
+  )
+
+  local coveredOrder = {}
+  local coveredState = render(
+    scope,
+    coveredOrder,
+    { imageKey = "preview.x", imageAlpha = 1, blackAlpha = 0.5, timeSlot = 1, stage = "fade_in" },
+    false
+  )
+  Assert.equal(
+    coveredState.presentationResources.bannerCapture.coverAlpha,
+    0.5,
+    "the covered-destination preview darkens its banner by the same black cover"
   )
 end
 

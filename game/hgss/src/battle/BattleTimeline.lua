@@ -4930,6 +4930,20 @@ local OTHER_TRANSLATORS = {
   ["switch-intent"] = translateIntent,
   ["substitute-broke"] = translateSubstituteBroke,
   acknowledge = translateSilent,
+  -- Mechanics bookkeeping verdicts (drowsy sleep, gates, expiries,
+  -- redirects, hazard prices, absorptions, self-damage costs, PP
+  -- restoration): beside the canonical status, status-gate, tick, and
+  -- move events that own every visible line, so the verdicts
+  -- themselves stay silent.
+  slept = translateSilent,
+  blocked = translateSilent,
+  expire = translateSilent,
+  redirected = translateSilent,
+  hazard = translateSilent,
+  absorb = translateSilent,
+  damaged = translateSilent,
+  ["health-cost"] = translateSilent,
+  ["pp-restored"] = translateSilent,
   join = translateJoin,
   throw = translateThrow,
   shake = translateShake,

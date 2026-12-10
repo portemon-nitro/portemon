@@ -774,6 +774,33 @@ function T.unknown_effects_fail_loudly()
   Assert.equal(timeline:message(), "", "the failed effect adds no product narration")
 end
 
+-- Mechanics bookkeeping verdicts carry no narration of their own: the
+-- canonical status, status-gate, and move events beside them own every
+-- visible line, so presenting a verdict must never fault the battle.
+function T.timing_verdicts_present_silently()
+  for _, case in ipairs({
+    { kind = "slept", payload = { key = "yawn", combatant = 3 } },
+    { kind = "blocked", payload = { key = "flinch", combatant = 3 } },
+    { kind = "expire", payload = { key = "confusion", combatant = 3 } },
+    { kind = "redirected", payload = { key = "encore", combatant = 3, move = "TACKLE" } },
+    { kind = "hazard", payload = { key = "spikes", combatant = 3, amount = 7 } },
+    { kind = "absorb", payload = { key = "toxicspikes", combatant = 3 } },
+    { kind = "damaged", payload = { target = 1, amount = 7 } },
+    { kind = "health-cost", payload = { target = 1 } },
+    { kind = "pp-restored", payload = { target = 1, moves = 4 } },
+  }) do
+    local timeline = BattleTimeline.new({ textSpeed = "fastest" })
+    timeline:reset(openingView())
+    local verdict = event(case.kind, case.payload, { [1] = 52, [3] = 57 })
+    Assert.isTrue(timeline:present(packet(1, { verdict }, openingView())), case.kind .. " verdict is accepted")
+    for _ = 1, 80 do
+      advance(timeline, TICK)
+    end
+    Assert.isTrue(timeline:settled(), case.kind .. " verdict settles without cues")
+    Assert.equal(timeline:message(), "", case.kind .. " verdict adds no narration")
+  end
+end
+
 -- Acknowledgement fast-forwards narration without leaking: completing a
 -- page consumes its edge and muted sinks still drain every cue.
 function T.acknowledgement_completes_pages_and_muted_drains()

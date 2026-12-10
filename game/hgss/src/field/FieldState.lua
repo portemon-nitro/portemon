@@ -2892,12 +2892,21 @@ function FieldState:draw()
     -- gated on cheap owner state so an idle transition allocates none.
     local transition = self.runtime.transition
     local previewActive = transition.preview ~= nil
+    local previewStatus = nil
     if previewActive then
-      resources:drawAreaPreview(transition:presentationStatus().preview, self.runtime.viewport.referenceFrame)
+      previewStatus = assert(transition:presentationStatus().preview, "an active area preview publishes its status")
+      resources:drawAreaPreview(previewStatus, self.runtime.viewport.referenceFrame)
     end
     local banner = self.runtime.mapNameBanner
     if banner ~= nil then
-      resources:drawMapNameBanner(banner, self.runtime.viewport.worldViewport)
+      -- Retail's master-brightness fade covers the whole main screen,
+      -- banner included: during the preview fade-in the banner is darkened
+      -- by the preview's black cover instead of being revealed over it.
+      resources:drawMapNameBanner(
+        banner,
+        self.runtime.viewport.worldViewport,
+        previewStatus and previewStatus.blackAlpha or nil
+      )
     end
     if previewActive then
       self:_drawFieldAttachedUi(resources, nil, self.runtime.session:renderAlpha())
@@ -3104,15 +3113,25 @@ function FieldState:draw()
   -- banner and every attached modal surface and script cover. A hidden
   -- preview paints nothing, and the status record is gated on cheap owner
   -- state so an idle transition allocates none.
+  local previewStatus = nil
   if transition.preview ~= nil then
-    resources:drawAreaPreview(transition:presentationStatus().preview, self.runtime.viewport.referenceFrame)
+    previewStatus = assert(transition:presentationStatus().preview, "an active area preview publishes its status")
+    resources:drawAreaPreview(previewStatus, self.runtime.viewport.referenceFrame)
   end
   -- The transient area-name banner sits over the world and warp fade and
   -- under every attached modal surface, script cover, and foreground
-  -- application, fitted to the actual screen with its top edge anchored there.
+  -- application, fitted to the actual screen with its top edge anchored
+  -- there. During a preview fade-in it shares the preview's black cover
+  -- (retail's master brightness covers the banner too), so it is revealed
+  -- only as the preview image brightens, never at full brightness over the
+  -- still-covered image.
   local banner = self.runtime.mapNameBanner
   if banner ~= nil then
-    resources:drawMapNameBanner(banner, self.runtime.viewport.worldViewport)
+    resources:drawMapNameBanner(
+      banner,
+      self.runtime.viewport.worldViewport,
+      previewStatus and previewStatus.blackAlpha or nil
+    )
   end
   local cue = self.runtime.scripts and self.runtime.scripts.fieldMoveCue
   local cutIn = cue and cue:cutInPresentation() or nil

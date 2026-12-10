@@ -1891,12 +1891,14 @@ end
 -- A hidden banner paints nothing.
 ---@param banner FieldMapNameBanner the runtime's banner controller
 ---@param bounds LayoutGeometry.Rect actual host screen bounds
-function FieldPresentationResources:drawMapNameBanner(banner, bounds)
+---@param coverAlpha number? black-cover alpha over the banner (the active
+-- area preview's fade-in cover; nil outside a preview)
+function FieldPresentationResources:drawMapNameBanner(banner, bounds, coverAlpha)
   local status = banner:status()
   if status == nil then
     return
   end
-  assert(self.bannerRenderer, "field presentation owns no map-name banner renderer"):draw(status, bounds)
+  assert(self.bannerRenderer, "field presentation owns no map-name banner renderer"):draw(status, bounds, coverAlpha)
 end
 
 local NO_VIEW = {}
