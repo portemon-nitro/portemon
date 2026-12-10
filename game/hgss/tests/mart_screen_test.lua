@@ -12,6 +12,7 @@ local MartAssetSchema = require("libs.assets.src.MartAssetSchema")
 local MartCache = require("libs.assets.src.MartCache")
 local MartSave = require("libs.hgss.src.save.MartSave")
 local MartService = require("libs.hgss.src.items.MartService")
+local MenuSurface = require("libs.ui.src.MenuSurface")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 
 local T = {}
@@ -163,7 +164,17 @@ local function manifest()
     controls = controls,
     animations = { selectionEntry = clip("selection"), increment = clip("increment"), decrement = clip("decrement") },
     feedback = { selectedTicks = 1, restoredTicks = 1, dispatchTicks = 1 },
-    text = { palettes = { foreground = { 0, 0, 0, 255 } }, labels = { buyLabel = "Buy" }, templates = templates },
+    text = {
+      palettes = { foreground = { 0, 0, 0, 255 } },
+      labels = {
+        buyLabel = "Buy",
+        cancelLabel = "Cancel",
+        ownedLabel = "Owned",
+        moneyLabel = "Money",
+        pointsLabel = "Points",
+      },
+      templates = templates,
+    },
   }
   for count = 0, 6 do
     result.lower.backgrounds.browse[count] = visual("browse-" .. count)
@@ -172,7 +183,7 @@ local function manifest()
   return result
 end
 
-local function serviceFixture()
+local function serviceFixture(entryCount)
   local itemCatalog = ItemFixture.makeCatalog()
   local bag = HgssBagService.new({ catalog = itemCatalog, bag = BagSave.empty() })
   local catalog = {
@@ -193,21 +204,23 @@ local function serviceFixture()
     catalog = catalog,
     bucket = MartSave.empty(),
   })
+  local entries = {}
+  for index = 1, entryCount or 1 do
+    entries[index] = {
+      key = index == 1 and "potion-offer" or ("offer-" .. index),
+      displayItemKey = "POTION",
+      description = { kind = "item" },
+      unitPrice = 25,
+      destination = { kind = "bag", key = "POTION" },
+    }
+  end
   local session = service:openBuy({
     key = "purchase-journey",
     currency = "money",
     presentationKind = "items",
     quantityMode = "multiple",
     bonusPolicy = "none",
-    entries = {
-      {
-        key = "potion-offer",
-        displayItemKey = "POTION",
-        description = { kind = "item" },
-        unitPrice = 25,
-        destination = { kind = "bag", key = "POTION" },
-      },
-    },
+    entries = entries,
   })
   return { bag = bag, profile = profile, service = service, session = session }
 end
@@ -462,6 +475,83 @@ function T.real_screen_and_session_commit_only_after_success_printing()
     Assert.isNil(state:takeResult(), "the purchase child remains open for another purchase")
   end, debug.traceback)
 
+  state:dispose()
+  resources.session:close()
+  if not ok then
+    error(failure, 0)
+  end
+end
+
+function T.live_screen_publishes_a_lower_surface_for_the_open_shop()
+  local loaded, MartScreenState = pcall(require, "game.hgss.src.mart.MartScreenState")
+  Assert.isTrue(loaded, "the purchase screen composition is required")
+  local resources = serviceFixture()
+  local state = MartScreenState.new({
+    session = resources.session,
+    manifest = manifest(),
+    uiManifest = FieldUiFixture.manifest(),
+    fontDef = FieldDialogueFixture.fontDef(),
+    textPolicy = { interGlyphDelay = 2, glyphBudget = 1, abAcceleration = true },
+    effect = function(_) end,
+    measureDisplay = displayMeasurement,
+    frameIndex = 0,
+  })
+  local ok, failure = xpcall(function()
+    local status = state:status()
+    Assert.equal(status.state, "browse", "the child opens in browse")
+    local surface = status.presentation.content.menuSurface
+    Assert.notNil(surface, "the open shop publishes its lower menu surface")
+    Assert.notNil(surface.controls["slot:0"], "the published surface carries the first browse slot")
+    Assert.isTrue(surface.controls["slot:0"].touchable, "the first slot accepts touch while browsing")
+    Assert.equal(MenuSurface.hitTest(surface, 4, 4), "slot:0", "the slot hits at its manifest hitbox")
+    Assert.isNil(MenuSurface.hitTest(surface, 200, 100), "decorative lower art is not a touch target")
+  end, debug.traceback)
+  state:dispose()
+  resources.session:close()
+  if not ok then
+    error(failure, 0)
+  end
+end
+
+function T.release_after_a_page_change_activates_no_stock_row()
+  local loaded, MartScreenState = pcall(require, "game.hgss.src.mart.MartScreenState")
+  Assert.isTrue(loaded, "the purchase screen composition is required")
+  local resources = serviceFixture(8)
+  local state = MartScreenState.new({
+    session = resources.session,
+    manifest = manifest(),
+    uiManifest = FieldUiFixture.manifest(),
+    fontDef = FieldDialogueFixture.fontDef(),
+    textPolicy = { interGlyphDelay = 2, glyphBudget = 1, abAcceleration = true },
+    effect = function(_) end,
+    measureDisplay = displayMeasurement,
+    frameIndex = 0,
+  })
+  local ok, failure = xpcall(function()
+    Assert.equal(state:status().state, "browse", "the child opens in browse")
+    state:step({ { type = "pointer_down", pointerId = "mart-touch", x = 4, y = 4 } })
+    state:step({ { type = "navigate", direction = "right" } })
+    state:step({ { type = "navigate", direction = "right" } })
+    for _ = 1, 20 do
+      if state:status().page == 1 then
+        break
+      end
+      state:step({})
+    end
+    Assert.equal(state:status().page, 1, "navigation reached the second page while the press was held")
+    state:step({ { type = "pointer_up", pointerId = "mart-touch", x = 4, y = 4 } })
+    Assert.equal(state:status().state, "browse", "the held release activates no row after the page changed")
+    Assert.isNil(state:takeResult(), "the stale release produces no result")
+    Assert.equal(resources.profile.money, 500, "the stale release spends nothing")
+    Assert.equal(resources.bag:quantity("POTION"), 0, "the stale release delivers nothing")
+    state:step({ { type = "pointer_down", pointerId = "mart-touch", x = 4, y = 4 } })
+    state:step({ { type = "pointer_up", pointerId = "mart-touch", x = 4, y = 4 } })
+    Assert.equal(
+      state:status().state,
+      "selection_feedback",
+      "a fresh press and release on the new page activates its row"
+    )
+  end, debug.traceback)
   state:dispose()
   resources.session:close()
   if not ok then

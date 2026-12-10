@@ -5,6 +5,8 @@ local FieldDialogueController = require("libs.hgss.src.ui.FieldDialogueControlle
 local FieldDialogueTheme = require("libs.hgss.src.ui.FieldDialogueTheme")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local YesNoPromptController = require("libs.hgss.src.ui.YesNoPromptController")
+local MenuSurface = require("libs.ui.src.MenuSurface")
+local MenuTimeline = require("libs.ui.src.MenuTimeline")
 
 ---@class MartController
 ---@field private _session table<string, unknown>
@@ -25,9 +27,11 @@ local YesNoPromptController = require("libs.hgss.src.ui.YesNoPromptController")
 ---@field private _maximum integer
 ---@field private _animationRemaining integer
 ---@field private _animationFrame integer
----@field private _controlFeedback { key: string, phase: string, remaining: integer, pending: table<string, unknown> }?
+---@field private _menuPlan fun(): MenuSurface.Plan
+---@field private _controlStages MenuTimeline.Stage[]
+---@field private _controlFeedback { key: string, elapsed: integer, pending: table<string, unknown> }?
 ---@field private _amountAnimations table<string, { family: string, elapsed: integer }>
----@field private _pointer { id: string, target: string, x: number, y: number }?
+---@field private _pointer { id: string, target: string, identity: string?, x: number, y: number }?
 ---@field private _quote unknown
 ---@field private _terms table<string, unknown>?
 ---@field private _receipt unknown
@@ -73,8 +77,13 @@ local ERROR_ROLES = {
   stale = "noRoom",
 }
 
-local function contains(rect, x, y)
-  return x >= rect.x and y >= rect.y and x < rect.x + rect.width and y < rect.y + rect.height
+local BROWSE_PAGE_TARGETS = { pagePrevious = 6, pageNext = 7, browseCancel = 8 }
+
+local function browseTarget(id)
+  if id:sub(1, 5) == "slot:" then
+    return tonumber(id:sub(6)) --[[@as integer]]
+  end
+  return BROWSE_PAGE_TARGETS[id]
 end
 
 local function clipFrame(clip, elapsed)
@@ -137,10 +146,32 @@ function MartController.new(opts)
     "mart frame index is a non-negative integer"
   )
   assert(opts.effect == nil or type(opts.effect) == "function", "mart effect must be a function")
+  local menuPlan = assert(opts.menuPlan, "mart controller requires the published menu plan getter")
+  assert(type(menuPlan) == "function", "mart menu plan getter must be a function")
   local cursor = assert(opts.continueCursor, "mart controller requires the field-UI continuation cursor")
   local promptShape = assert(opts.promptShape, "mart controller requires the compact field-UI prompt shape")
   assert(manifest.lower, "mart manifest carries its lower pane")
   local text = assert(manifest.text, "mart manifest carries its text programs")
+  local feedbackSchedule = assert(manifest.feedback, "mart manifest carries its button feedback schedule")
+  ---@type MenuTimeline.Stage[]
+  local controlStages = {
+    {
+      name = "dispatch",
+      ticks = feedbackSchedule.dispatchTicks --[[@as integer]],
+    },
+    {
+      name = "selected",
+      ticks = feedbackSchedule.selectedTicks --[[@as integer]],
+    },
+    {
+      name = "restored",
+      ticks = feedbackSchedule.restoredTicks --[[@as integer]],
+    },
+    {
+      name = "release",
+      ticks = feedbackSchedule.dispatchTicks --[[@as integer]],
+    },
+  }
 
   local self = setmetatable({
     _session = session,
@@ -159,6 +190,8 @@ function MartController.new(opts)
     _maximum = 1,
     _animationRemaining = 0,
     _animationFrame = 0,
+    _menuPlan = menuPlan,
+    _controlStages = controlStages,
     _controlFeedback = nil,
     _amountAnimations = {},
     _pointer = nil,
@@ -446,8 +479,7 @@ function MartController:_beginControlFeedback(controlKey, pending)
   assert(self._controlFeedback == nil, "mart control feedback has one pending action")
   self._controlFeedback = {
     key = controlKey,
-    phase = "dispatch",
-    remaining = assert(self._manifest.feedback.dispatchTicks),
+    elapsed = 0,
     pending = pending,
   }
 end
@@ -510,26 +542,14 @@ end
 
 function MartController:_stepControlFeedback()
   local feedback = assert(self._controlFeedback)
-  feedback.remaining = feedback.remaining - 1
-  if feedback.remaining > 0 then
+  local nextElapsed, completed = MenuTimeline.advance(self._controlStages, feedback.elapsed)
+  feedback.elapsed = nextElapsed
+  if not completed then
     return
   end
-  if feedback.phase == "dispatch" then
-    feedback.phase = "selected"
-    feedback.remaining = self._manifest.feedback.selectedTicks
-  elseif feedback.phase == "selected" then
-    feedback.phase = "restored"
-    feedback.remaining = self._manifest.feedback.restoredTicks
-  elseif feedback.phase == "restored" then
-    feedback.phase = "release"
-    feedback.remaining = self._manifest.feedback.dispatchTicks
-  elseif feedback.phase == "release" then
-    local pending = feedback.pending
-    self._controlFeedback = nil
-    self:_applyPendingAction(pending)
-  else
-    error("unknown mart control feedback phase " .. tostring(feedback.phase), 0)
-  end
+  local pending = feedback.pending
+  self._controlFeedback = nil
+  self:_applyPendingAction(pending)
 end
 
 function MartController:_stepAmountAnimations()
@@ -598,32 +618,27 @@ function MartController:_quantityAdjust(direction, touch)
 end
 
 function MartController:_hitBrowse(x, y)
-  local lower = self._manifest.lower
-  for index = 1, 6 do
-    if contains(lower.slots[index].hitbox, x, y) then
-      return index - 1
-    end
+  local plan = self._menuPlan()
+  local id = MenuSurface.hitTest(plan, x, y)
+  if id == nil then
+    return nil
   end
-  for _, pair in ipairs({
-    { 6, lower.pagePrevious.hitbox },
-    { 7, lower.pageNext.hitbox },
-    { 8, lower.cancel.hitbox },
-  }) do
-    if contains(pair[2], x, y) then
-      return pair[1]
-    end
+  local target = browseTarget(id)
+  if target == nil then
+    return nil
   end
-  return nil
+  local resolved = assert(plan.controls[id], "mart browse hit has a resolved control")
+  return { target = target, identity = resolved.identity }
 end
 
 function MartController:_hitQuantity(x, y)
-  local quantity = self._manifest.lower.quantity
-  for _, key in ipairs({ "increment10", "increment1", "decrement10", "decrement1", "confirm", "cancel" }) do
-    if contains(quantity[key].hitbox, x, y) then
-      return key
-    end
+  local plan = self._menuPlan()
+  local id = MenuSurface.hitTest(plan, x, y)
+  if id == nil then
+    return nil
   end
-  return nil
+  local resolved = assert(plan.controls[id], "mart quantity hit has a resolved control")
+  return { target = id, identity = resolved.identity }
 end
 
 function MartController:_pointerDown(event)
@@ -631,15 +646,21 @@ function MartController:_pointerDown(event)
     return
   end
   if self._state == "browse" then
-    local target = self:_hitBrowse(event.x, event.y)
-    if target == nil then
+    local hit = self:_hitBrowse(event.x, event.y)
+    if hit == nil then
       return
     end
-    self._pointer = { id = event.pointerId, target = tostring(target), x = event.x, y = event.y }
+    self._pointer = {
+      id = event.pointerId,
+      target = tostring(hit.target),
+      identity = hit.identity,
+      x = event.x,
+      y = event.y,
+    }
   elseif self._state == "quantity" then
-    local target = self:_hitQuantity(event.x, event.y)
-    if target ~= nil then
-      self._pointer = { id = event.pointerId, target = target, x = event.x, y = event.y }
+    local hit = self:_hitQuantity(event.x, event.y)
+    if hit ~= nil then
+      self._pointer = { id = event.pointerId, target = hit.target, identity = hit.identity, x = event.x, y = event.y }
     end
   elseif self._state == "confirm" then
     self._pointer = { id = event.pointerId, target = "prompt", x = event.x, y = event.y }
@@ -653,30 +674,30 @@ function MartController:_pointerUp(event)
   end
   self._pointer = nil
   if self._state == "browse" then
-    local target = self:_hitBrowse(event.x, event.y)
-    if target ~= nil and tostring(target) == capture.target then
-      if target == 6 then
+    local hit = self:_hitBrowse(event.x, event.y)
+    if hit ~= nil and tostring(hit.target) == capture.target and hit.identity == capture.identity then
+      if hit.target == 6 then
         self:_changePage(-1, "pagePrevious")
-      elseif target == 7 then
+      elseif hit.target == 7 then
         self:_changePage(1, "pageNext")
       else
-        self._selection = target
+        self._selection = hit.target --[[@as integer]]
         self:_activateBrowse()
       end
     end
   elseif self._state == "quantity" then
-    local target = self:_hitQuantity(event.x, event.y)
-    if target == capture.target then
-      if target == "confirm" then
+    local hit = self:_hitQuantity(event.x, event.y)
+    if hit ~= nil and hit.target == capture.target and hit.identity == capture.identity then
+      if hit.target == "confirm" then
         self:_play(SOURCE_CUES.select)
         self:_beginControlFeedback("confirm", { kind = "quote", quantity = self._quantity })
-      elseif target == "cancel" then
+      elseif hit.target == "cancel" then
         self:_play(SOURCE_CUES.cancel)
         self:_beginControlFeedback("cancel", { kind = "browse" })
       else
-        local direction = target == "increment10" and "right"
-          or target == "increment1" and "up"
-          or target == "decrement10" and "left"
+        local direction = hit.target == "increment10" and "right"
+          or hit.target == "increment1" and "up"
+          or hit.target == "decrement10" and "left"
           or "down"
         self:_quantityAdjust(direction, true)
       end
@@ -967,7 +988,7 @@ function MartController:status()
   local controlFeedback = self._controlFeedback
       and {
         key = self._controlFeedback.key,
-        phase = self._controlFeedback.phase,
+        phase = MenuTimeline.phase(self._controlStages, self._controlFeedback.elapsed),
       }
     or nil
   local amountAnimations = {}

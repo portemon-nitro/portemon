@@ -6,6 +6,7 @@ local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
 local FieldDialogueTheme = require("libs.hgss.src.ui.FieldDialogueTheme")
 local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 local MartInterface = require("game.hgss.src.mart.MartInterface")
+local MenuSurface = require("libs.ui.src.MenuSurface")
 local MartFixture = require("tests.support.MartFixture")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 
@@ -53,7 +54,60 @@ local function dual()
 end
 
 local function interfaces()
-  return MartInterface.defaults(MartFixture.manifest())
+  local manifested = MartFixture.manifest()
+  manifested.text.labels.moneyLabel = "Money"
+  manifested.text.labels.pointsLabel = "Points"
+  manifested.text.labels.cancelLabel = "Cancel"
+  manifested.text.labels.buyLabel = "Buy"
+  manifested.text.labels.ownedLabel = "Owned"
+  return MartInterface.defaults(manifested)
+end
+
+local function browseView()
+  local slotGeometry = MartFixture.manifest().lower.slots
+  local entries = {}
+  for slot = 1, 6 do
+    entries[slot] = {
+      entryKey = "offer-" .. slot,
+      entryIndex = slot,
+      displayItemKey = "ITEM-" .. slot,
+      bindings = { itemName = "Name " .. slot, pocketName = "Pocket" },
+      priceTokens = { { kind = "glyph", text = "100" } },
+      priceVisible = true,
+      ownedQuantity = 0,
+      maxQuantity = 10,
+      iconAnchor = slotGeometry[slot].iconAnchor,
+      focusAnchor = slotGeometry[slot].focusAnchor,
+      labelBox = slotGeometry[slot].labelBox,
+      priceAt = slotGeometry[slot].priceAt,
+    }
+  end
+  return {
+    open = true,
+    state = "browse",
+    lowerMode = "browse",
+    page = 0,
+    pageCount = 2,
+    selection = 0,
+    entries = entries,
+    entryCount = 8,
+    currentEntry = entries[1],
+    description = "Description 1",
+    balance = 1000,
+    currency = "money",
+    presentationKind = "items",
+    quantity = 1,
+    maxQuantity = 10,
+    ownedTokens = { { kind = "glyph", text = "0" } },
+    totalTokens = { { kind = "glyph", text = "100" } },
+    balanceTokens = { { kind = "glyph", text = "1000" } },
+    pageTokens = { { kind = "glyph", text = "1/2" } },
+    controlFeedback = nil,
+    amountAnimations = {},
+    animationFrame = 0,
+    animationRemaining = 0,
+    messageLines = {},
+  }
 end
 
 local function resolve(set, key, measured)
@@ -65,7 +119,7 @@ local function resolve(set, key, measured)
     secondary = selection.secondary,
     nativeLikeInterface = set.nativeLike,
   }
-  return set[key](context, { state = "browse" })
+  return set[key](context, browseView())
 end
 
 local function pane(plan, id)
@@ -87,6 +141,11 @@ end
 
 function T.native_like_shows_only_the_interactive_lower_pane()
   local source = MartFixture.manifest()
+  source.text.labels.moneyLabel = "Money"
+  source.text.labels.pointsLabel = "Points"
+  source.text.labels.cancelLabel = "Cancel"
+  source.text.labels.buyLabel = "Buy"
+  source.text.labels.ownedLabel = "Owned"
   local set = MartInterface.defaults(source)
   local plan = resolve(set, "nativeLike", single(640, 480))
   Assert.equal(#plan.panes, 1)
@@ -191,6 +250,39 @@ function T.fit_stack_shares_one_fractional_scale_and_keeps_the_fit_marker()
     LayoutGeometry.hostToLogical(upper.placement, upper.placement.frame.x, upper.placement.frame.y)
   Assert.equal(logicalX, 0, "the fit slot starts at the visible rect origin")
   Assert.equal(logicalY, 141, "the fit slot top maps to the first opaque row")
+end
+
+function T.every_layout_publishes_the_same_lower_surface_in_lower_local_coordinates()
+  local set = interfaces()
+  local cases = {
+    { key = "nativeLike", measured = single(640, 480) },
+    { key = "wide", measured = single(1280, 720) },
+    { key = "tall", measured = single(600, 1000) },
+    { key = "dualDisplay", measured = dual() },
+  }
+  local slotIdentity
+  for _, case in ipairs(cases) do
+    local plan = resolve(set, case.key, case.measured)
+    local surface = plan.content.menuSurface
+    Assert.notNil(surface, case.key .. " publishes the lower menu surface")
+    Assert.notNil(surface.controls["slot:0"], case.key .. " carries the first browse slot")
+    Assert.equal(
+      MenuSurface.hitTest(surface, 64, 53),
+      "slot:0",
+      case.key .. " hits the first slot in lower-local coordinates"
+    )
+    Assert.equal(MenuSurface.hitTest(surface, 224, 180), "browseCancel", case.key .. " hits browse cancel")
+    Assert.isNil(MenuSurface.hitTest(surface, 20, 180), case.key .. " hides previous page on the first page")
+    if slotIdentity == nil then
+      slotIdentity = surface.controls["slot:0"].identity
+    else
+      Assert.equal(
+        surface.controls["slot:0"].identity,
+        slotIdentity,
+        case.key .. " resolves the same slot identity for the same semantic state"
+      )
+    end
+  end
 end
 
 function T.input_is_already_lower_local_and_outside_presses_are_dropped()

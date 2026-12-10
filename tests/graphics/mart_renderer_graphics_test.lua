@@ -14,6 +14,7 @@ local ItemCache = require("libs.assets.src.ItemCache")
 local ItemIconAssetProvider = require("libs.hgss.src.presentation.ItemIconAssetProvider")
 local MartCache = require("libs.assets.src.MartCache")
 local MartRenderer = require("libs.hgss.src.ui.MartRenderer")
+local MartMenuSurface = require("libs.hgss.src.ui.MartMenuSurface")
 local PixelScale = require("libs.ui.src.PixelScale")
 local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
 local MartInterface = require("game.hgss.src.mart.MartInterface")
@@ -168,7 +169,11 @@ local function draw(scope, renderer, icons, status, renderPlan, width, height)
   local canvas = scope:own(love.graphics.newCanvas(width or 512, height or 192, { format = "rgba8", readable = true }))
   love.graphics.setCanvas(canvas)
   love.graphics.clear(0, 0, 0, 0)
-  renderer:draw(status, renderPlan or plan(), { icons = icons })
+  local effectivePlan = renderPlan or plan()
+  if renderPlan == nil then
+    effectivePlan.content = { menuSurface = MartMenuSurface.resolve(renderer._manifest, status) }
+  end
+  renderer:draw(status, effectivePlan, { icons = icons })
   love.graphics.setCanvas()
   return scope:own(canvas:newImageData())
 end
@@ -183,11 +188,8 @@ local function saveCapture(data, name)
   file:close()
 end
 
-local function sourceLayout(measured)
-  local set = MartInterface.defaults({
-    upper = { visibleRect = { x = 0, y = 141, width = 256, height = 51 } },
-    lower = {},
-  })
+local function sourceLayout(measured, manifest, view)
+  local set = MartInterface.defaults(manifest)
   local selection = ApplicationLayout.selectSurfaces(measured)
   local context = {
     measurement = measured,
@@ -196,7 +198,7 @@ local function sourceLayout(measured)
     secondary = selection.secondary,
     nativeLikeInterface = set.nativeLike,
   }
-  return set[measured.configuration](context, { state = "browse" })
+  return set[measured.configuration](context, view)
 end
 
 local function layoutMeasurement(width, height, configuration, topology)
@@ -304,6 +306,8 @@ function T.real_generated_backgrounds_and_focus_layers_reach_the_production_rend
       selection = -1,
       balance = 0,
       currency = "money",
+      balanceTokens = {},
+      pageTokens = {},
     }
     local capture = draw(scope, renderer, icons, status)
     local upper = decode(scope, cacheFs, manifest.upper.backgrounds.items.image)
@@ -596,6 +600,8 @@ function T.real_generated_backgrounds_and_focus_layers_reach_the_production_rend
       currentEntry = entry,
       balance = 500,
       currency = "money",
+      balanceTokens = glyph,
+      pageTokens = glyph,
       messageRole = "noRoom",
       messageLines = { { tokens = glyph } },
     }
@@ -670,6 +676,7 @@ function T.real_generated_backgrounds_and_focus_layers_reach_the_production_rend
       balance = 500,
       currency = "money",
       quantity = 2,
+      maxQuantity = 99,
       total = 50,
       amountAnimations = {},
       ownedTokens = glyph,
@@ -775,6 +782,7 @@ function T.real_generated_backgrounds_and_focus_layers_reach_the_production_rend
       currentEntry = entry,
       balance = 500,
       currency = "money",
+      ownedTokens = glyph,
       messageRole = "moneyConfirm",
       messageLines = { { tokens = glyph } },
       prompt = {
@@ -847,6 +855,8 @@ function T.real_generated_backgrounds_and_focus_layers_reach_the_production_rend
         currentEntry = entry,
         balance = 0,
         currency = scenario.currency,
+        balanceTokens = glyph,
+        pageTokens = glyph,
         messageRole = scenario.role,
         messageLines = { { tokens = glyph } },
       }
@@ -864,6 +874,8 @@ function T.real_generated_backgrounds_and_focus_layers_reach_the_production_rend
       currentEntry = entry,
       balance = 125,
       currency = "money",
+      balanceTokens = glyph,
+      pageTokens = glyph,
       messageRole = "itemReceived",
       messageLines = { { tokens = glyph } },
     }
@@ -894,7 +906,7 @@ function T.real_generated_backgrounds_and_focus_layers_reach_the_production_rend
       },
     }
     for _, layoutCase in ipairs(layouts) do
-      local actualPlan = sourceLayout(layoutCase.measured)
+      local actualPlan = sourceLayout(layoutCase.measured, manifest, occupied)
       Assert.equal(
         #actualPlan.panes,
         layoutCase.expectedPanes,

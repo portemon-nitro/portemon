@@ -57,6 +57,11 @@ function MartScreenState.new(opts)
     "mart screen requires the selected frame index"
   )
   local presentation = ApplicationPresentation.new(MartInterface.defaults(manifest), opts.overrides)
+  local function menuPlan()
+    local published = assert(presentation:plan(), "mart requires a published application plan")
+    local content = assert(published.content, "the published mart plan carries its content")
+    return assert(content.menuSurface, "the open mart has a lower menu surface") --[[@as MenuSurface.Plan]]
+  end
   local controller
   local built, buildErr = pcall(function()
     controller = MartController.new({
@@ -67,6 +72,7 @@ function MartScreenState.new(opts)
       effect = opts.effect,
       continueCursor = cursor,
       promptShape = promptShape,
+      menuPlan = menuPlan,
       frameIndex = opts.frameIndex,
     })
   end)

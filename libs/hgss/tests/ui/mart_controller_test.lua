@@ -11,11 +11,22 @@ local HgssBagService = require("libs.hgss.src.items.HgssBagService")
 local MartService = require("libs.hgss.src.items.MartService")
 local MartSave = require("libs.hgss.src.save.MartSave")
 local MartController = require("libs.hgss.src.ui.MartController")
+local MenuSurface = require("libs.ui.src.MenuSurface")
 
 local T = {}
 
 local MartFixture = require("tests.support.MartFixture")
-local manifest = MartFixture.manifest
+local fixtureManifest = MartFixture.manifest
+
+local function manifest()
+  local result = fixtureManifest()
+  result.text.labels.moneyLabel = "Money"
+  result.text.labels.pointsLabel = "Points"
+  result.text.labels.cancelLabel = "Cancel"
+  result.text.labels.buyLabel = "Buy"
+  result.text.labels.ownedLabel = "Owned"
+  return result
+end
 local quantityController
 
 local function resources(balance, potionName, medicinePocketName)
@@ -62,14 +73,27 @@ local function stock(_, entries)
   }
 end
 
-local function newController(session, martManifest, effect)
+local function newController(session, martManifest, effect, publishedPlan)
   local fontDef = FieldDialogueFixture.fontDef()
   for _, character in ipairs({ "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "/" }) do
     fontDef.charmap[character] = 1
   end
-  return MartController.new({
+  local resolvedManifest = martManifest or manifest()
+  local controller
+  local function menuPlan()
+    if publishedPlan ~= nil then
+      return publishedPlan()
+    end
+    local ok, MartMenuSurface = pcall(require, "libs.hgss.src.ui.MartMenuSurface")
+    if not ok then
+      return nil
+    end
+    return MartMenuSurface.resolve(resolvedManifest, assert(controller):status())
+  end
+  controller = MartController.new({
     session = session,
-    manifest = martManifest or manifest(),
+    manifest = resolvedManifest,
+    menuPlan = menuPlan,
     promptShape = {
       width = 48,
       height = 32,
@@ -81,6 +105,7 @@ local function newController(session, martManifest, effect)
     textPolicy = { interGlyphDelay = 0, glyphBudget = 512, abAcceleration = true },
     effect = effect or function() end,
   })
+  return controller
 end
 
 local function tokenText(tokens)
@@ -1113,6 +1138,165 @@ function T.single_quantity_athlete_purchase_confirms_on_its_backdrop_with_item_r
     "itemReceived",
     "a Bag item bought with athlete points uses the pocket receipt, not the points receipt"
   )
+  controller:dispose()
+  session:close()
+end
+
+local function publishedBrowsePlan(hitRect, identity)
+  return MenuSurface.resolve({
+    order = "byPass",
+    passes = { "controls" },
+    controls = {
+      {
+        id = "slot:0",
+        hitRect = hitRect,
+        neighbors = { up = {}, down = {}, left = {}, right = {} },
+        parts = {},
+      },
+    },
+  }, {
+    controls = {
+      ["slot:0"] = { identity = identity, visible = true, touchable = true, focusable = false, parts = {} },
+    },
+  })
+end
+
+function T.published_plan_governs_browse_pointer_targets()
+  local service = resources()
+  local session = service:openBuy(stock(10, 7))
+  local controller = newController(session, nil, nil, function()
+    return publishedBrowsePlan({ x = 200, y = 0, width = 40, height = 20 }, "browse:page0:offer-1")
+  end)
+  tap(controller, 64, 53)
+  Assert.equal(controller:status().state, "browse", "a press outside the published targets activates no slot")
+  Assert.equal(controller:status().selection, 0)
+  tap(controller, 220, 10)
+  Assert.equal(controller:status().state, "selection_feedback", "a press inside the published slot activates it")
+  controller:dispose()
+  session:close()
+end
+
+function T.stale_published_identity_blocks_the_release()
+  local service = resources()
+  local session = service:openBuy(stock(10, 7))
+  local rect = { x = 0, y = 32, width = 128, height = 42 }
+  local current = publishedBrowsePlan(rect, "browse:page0:offer-1")
+  local controller = newController(session, nil, nil, function()
+    return current
+  end)
+  controller:step({ { type = "pointer_down", pointerId = "touch:0", x = 64, y = 53 } })
+  current = publishedBrowsePlan(rect, "browse:page1:offer-7")
+  controller:step({ { type = "pointer_up", pointerId = "touch:0", x = 64, y = 53 } })
+  Assert.equal(controller:status().state, "browse", "a release against a changed entry identity activates nothing")
+  Assert.equal(controller:status().selection, 0, "a stale release does not move the selection")
+  controller:step({ { type = "pointer_down", pointerId = "touch:0", x = 64, y = 53 } })
+  controller:step({ { type = "pointer_up", pointerId = "touch:0", x = 64, y = 53 } })
+  Assert.equal(
+    controller:status().state,
+    "selection_feedback",
+    "a press and release against one identity activates the slot"
+  )
+  controller:dispose()
+  session:close()
+end
+
+local function resolvePublishedSurface(martManifest, status)
+  local ok, mod = pcall(require, "libs.hgss.src.ui.MartMenuSurface")
+  Assert.isTrue(ok, "the mart menu surface projection is missing: " .. tostring(mod))
+  return mod.resolve(martManifest, status)
+end
+
+local function quantityControllerForMaximum(maximum, effects)
+  local service = resources(maximum * 100)
+  local session = service:openBuy(stock(maximum, 1))
+  local controller = newController(session, nil, function(sequence)
+    effects[#effects + 1] = sequence
+  end)
+  controller:step({ { type = "confirm" } })
+  for _ = 1, 24 do
+    controller:step({})
+  end
+  for _ = 1, 20 do
+    if controller:status().state == "quantity" then
+      break
+    end
+    controller:step({ { type = "confirm" } })
+  end
+  Assert.equal(controller:status().state, "quantity", "the purchase flow reaches quantity selection")
+  clearEffects(effects)
+  return controller, session
+end
+
+function T.quantity_surface_visibility_does_not_gate_keyboard_ten_steps()
+  for _, maximum in ipairs({ 1, 5 }) do
+    local effects = {}
+    local controller, session = quantityControllerForMaximum(maximum, effects)
+    Assert.equal(controller:status().maxQuantity, maximum)
+    Assert.equal(controller:status().quantity, 1)
+
+    local plan = resolvePublishedSurface(manifest(), controller:status())
+    Assert.equal(plan.controls.increment10.visible, maximum >= 10, "the ten-stepper paints only at its threshold")
+    Assert.equal(plan.controls.increment10.touchable, maximum >= 10)
+    Assert.equal(plan.controls.increment1.visible, maximum > 1, "the unit stepper paints only above one")
+    Assert.equal(plan.controls.increment1.touchable, maximum > 1)
+    Assert.equal(
+      MenuSurface.hitTest(plan, 136, 100),
+      maximum >= 10 and "increment10" or nil,
+      "the hidden ten-step region does not hit"
+    )
+    Assert.equal(
+      MenuSurface.hitTest(plan, 168, 100),
+      maximum > 1 and "increment1" or nil,
+      "the hidden unit-step region does not hit"
+    )
+
+    controller:step({ { type = "navigate", direction = "right" } })
+    if maximum > 1 then
+      Assert.equal(controller:status().quantity, maximum, "keyboard ten-step clamps at the maximum")
+      Assert.deepEqual(effects, { "SEQ_SE_DP_BAG_004" }, "the clamped keyboard change emits its quantity cue once")
+    else
+      Assert.equal(controller:status().quantity, 1, "keyboard ten-step clamps at one")
+      Assert.deepEqual(effects, {}, "an unchanged quantity emits no cue")
+    end
+    clearEffects(effects)
+
+    local before = controller:status().quantity
+    tap(controller, 136, 100)
+    Assert.equal(controller:status().quantity, before, "the hidden touch ten-stepper is inert")
+    Assert.deepEqual(effects, {}, "an inert touch ten-stepper emits no cue")
+    Assert.isNil(controller:status().amountAnimations.increment10, "an inert touch ten-stepper starts no clip")
+
+    if maximum > 1 then
+      tap(controller, 168, 100)
+      Assert.equal(controller:status().quantity, 1, "the touch unit-stepper wraps at the maximum")
+      Assert.deepEqual(effects, { "SEQ_SE_DP_BAG_004" })
+    end
+    controller:dispose()
+    session:close()
+  end
+end
+
+function T.control_feedback_durations_come_from_the_manifest_schedule()
+  local service = resources()
+  local session = service:openBuy(stock(10, 7))
+  local martManifest = manifest()
+  martManifest.feedback = { dispatchTicks = 2, selectedTicks = 3, restoredTicks = 2 }
+  local controller = newController(session, martManifest)
+  tap(controller, 52, 176)
+  Assert.deepEqual(
+    controller:status().controlFeedback,
+    { key = "pageNext", phase = "dispatch" },
+    "acceptance opens the dispatch phase"
+  )
+  local phases = { "dispatch", "selected", "selected", "selected", "restored", "restored", "release", "release" }
+  for tick, phase in ipairs(phases) do
+    controller:step({})
+    Assert.equal(controller:status().controlFeedback.phase, phase, "phase after tick " .. tick)
+    Assert.equal(controller:status().page, 0, "the pending page stays unpublished during tick " .. tick)
+  end
+  controller:step({})
+  Assert.isNil(controller:status().controlFeedback, "the schedule releases after its final tick")
+  Assert.equal(controller:status().page, 1, "the pending page publishes exactly once at the scheduled end")
   controller:dispose()
   session:close()
 end

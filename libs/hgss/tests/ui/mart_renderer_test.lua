@@ -88,12 +88,13 @@ local function graphics()
 end
 
 local function cacheFs()
-  return {
-    read = function(_, path)
-      Assert.equal(path:sub(-5), ".g4im", "mart and prompt fixtures carry canonical raster paths")
-      return IMAGE_BYTES
-    end,
-  }
+  local fake = { reads = 0 }
+  function fake:read(path)
+    fake.reads = fake.reads + 1
+    Assert.equal(path:sub(-5), ".g4im", "mart and prompt fixtures carry canonical raster paths")
+    return IMAGE_BYTES
+  end
+  return fake
 end
 
 local function window()
@@ -108,6 +109,24 @@ end
 local function icons()
   return {
     quadFor = function()
+      return {}
+    end,
+    dimensions = function()
+      return { width = 32, height = 32 }
+    end,
+    handle = function()
+      return nil
+    end,
+    image = function()
+      return "atlas"
+    end,
+  }
+end
+
+local function recordingIcons(record)
+  return {
+    quadFor = function(_, key)
+      record[#record + 1] = key
       return {}
     end,
     dimensions = function()
@@ -142,6 +161,8 @@ local function manifest()
   manifested.text.labels.ownedLabel = "In Bag"
   manifested.text.labels.buyLabel = "BUY"
   manifested.text.labels.cancelLabel = "CANCEL"
+  manifested.text.labels.moneyLabel = "Money"
+  manifested.text.labels.pointsLabel = "Points"
   return manifested
 end
 
@@ -159,6 +180,43 @@ local function lowerPlan()
       },
     },
   }
+end
+
+local function planWithSurface(status, plan)
+  plan = plan or lowerPlan()
+  local ok, MartMenuSurface = pcall(require, "libs.hgss.src.ui.MartMenuSurface")
+  if not ok then
+    return plan
+  end
+  local surfaceStatus = {}
+  for key, value in pairs(status) do
+    surfaceStatus[key] = value
+  end
+  surfaceStatus.pageTokens = surfaceStatus.pageTokens or {}
+  surfaceStatus.balanceTokens = surfaceStatus.balanceTokens or {}
+  surfaceStatus.ownedTokens = surfaceStatus.ownedTokens or {}
+  surfaceStatus.totalTokens = surfaceStatus.totalTokens or {}
+  surfaceStatus.entries = surfaceStatus.entries or {}
+  local slotGeometry = manifest().lower.slots
+  for slotIndex, entry in ipairs(surfaceStatus.entries) do
+    local geometry = slotGeometry[slotIndex]
+    if geometry ~= nil and type(entry) == "table" then
+      entry.iconAnchor = entry.iconAnchor or geometry.iconAnchor
+      entry.focusAnchor = entry.focusAnchor or geometry.focusAnchor
+      entry.labelBox = entry.labelBox or geometry.labelBox
+      entry.priceAt = entry.priceAt or geometry.priceAt
+    end
+  end
+  surfaceStatus.amountAnimations = surfaceStatus.amountAnimations or {}
+  plan.content = plan.content or {}
+  plan.content.menuSurface = MartMenuSurface.resolve(manifest(), surfaceStatus)
+  return plan
+end
+
+local function resolveSurface(manifested, status)
+  local ok, mod = pcall(require, "libs.hgss.src.ui.MartMenuSurface")
+  Assert.isTrue(ok, "the mart menu surface projection is missing: " .. tostring(mod))
+  return mod.resolve(manifested, status)
 end
 
 local function stockForeground(content)
@@ -235,7 +293,7 @@ function T.upper_description_draws_without_a_dialogue_frame()
     },
     interactive = false,
   }
-  renderer:draw(status, full, { icons = icons() })
+  renderer:draw(status, planWithSurface(status, full), { icons = icons() })
   Assert.equal(#framed.calls, 0, "the upper description prints with no dialogue frame")
   local descriptions = textsWith(content, "Restores HP.")
   Assert.isTrue(#descriptions > 0, "the upper description still prints its text")
@@ -314,7 +372,8 @@ function T.upper_strip_pads_down_with_the_background_blue()
     end
     return found
   end
-  renderer:draw(browseStatus("items"), full, { icons = icons() })
+  local itemsStatus = browseStatus("items")
+  renderer:draw(itemsStatus, planWithSurface(itemsStatus, full), { icons = icons() })
   local pad = assert(fills()[1], "the items strip pads its grid rows")
   Assert.deepEqual({ pad[1], pad[2], pad[3], pad[4] }, { 0, 192, 256, 5 }, "the pad sits below the strip")
   local padColor = assert(manifested.upper.padColor.items, "the fixture carries the items pad shade")
@@ -329,7 +388,8 @@ function T.upper_strip_pads_down_with_the_background_blue()
     end
   end
   Assert.isTrue(painted, "the pad uses the strip background shade of blue")
-  renderer:draw(browseStatus("legacy_decorations"), full, { icons = icons() })
+  local legacyStatus = browseStatus("legacy_decorations")
+  renderer:draw(legacyStatus, planWithSurface(legacyStatus, full), { icons = icons() })
   local legacyPadColor = assert(manifested.upper.padColor.legacy, "the fixture carries the legacy pad shade")
   local legacyPainted = false
   for _, color in ipairs(hostGraphics.colors) do
@@ -398,7 +458,7 @@ function T.message_prints_use_the_stock_palette_on_the_white_fill()
     animationFrame = 0,
     animationRemaining = 0,
   }
-  renderer:draw(status, lowerPlan(), { icons = icons() })
+  renderer:draw(status, planWithSurface(status), { icons = icons() })
   local expected = stockForeground(content)
   local found = 0
   for _, entry in ipairs(content.recorded) do
@@ -460,7 +520,7 @@ function T.quantity_panel_uses_the_stock_palette()
     animationFrame = 0,
     animationRemaining = 0,
   }
-  renderer:draw(status, lowerPlan(), { icons = icons() })
+  renderer:draw(status, planWithSurface(status), { icons = icons() })
   local expected = stockForeground(content)
   local unexpected = systemForeground(content)
   local digits = textsWith(content, "0")
@@ -566,7 +626,8 @@ function T.compact_browse_reuses_the_top_screen_segment()
       animationRemaining = 0,
     }
   end
-  renderer:draw(browseStatus(0, 141), lowerPlan(), { icons = icons() })
+  local compactTop = browseStatus(0, 141)
+  renderer:draw(compactTop, planWithSurface(compactTop), { icons = icons() })
   Assert.equal(#framed.calls, 0, "the compact description reuses segment art, not a generic window")
   Assert.isTrue(#drawsAt(hostGraphics.drawn, 0, 0) > 0, "the bottom strip blits the source segment at its natural rows")
   Assert.isTrue(
@@ -584,7 +645,8 @@ function T.compact_browse_reuses_the_top_screen_segment()
       "the compact description uses the upper system palette"
     )
   end
-  renderer:draw(browseStatus(4, 32), lowerPlan(), { icons = icons() })
+  local compactLifted = browseStatus(4, 32)
+  renderer:draw(compactLifted, planWithSurface(compactLifted), { icons = icons() })
   Assert.equal(#framed.calls, 0, "the lifted strip still avoids generic windows")
   Assert.isTrue(
     #drawsAt(hostGraphics.drawn, 0, -109) > 0,
@@ -607,8 +669,290 @@ function T.compact_browse_reuses_the_top_screen_segment()
     },
     interactive = false,
   }
-  renderer:draw(browseStatus(0, 141), full, { icons = icons() })
+  local compactTwoPane = browseStatus(0, 141)
+  renderer:draw(compactTwoPane, planWithSurface(compactTwoPane, full), { icons = icons() })
   Assert.equal(#framed.calls, 0, "two-pane plans keep the natural upper strip")
+  renderer:release()
+end
+
+local function paintEntry(key, itemKey, name)
+  return {
+    entryKey = key,
+    entryIndex = 1,
+    displayItemKey = itemKey,
+    bindings = { itemName = name, pocketName = "Pocket" },
+    priceTokens = { { kind = "glyph", text = "100" } },
+    priceVisible = true,
+  }
+end
+
+local function emptySlots()
+  local entries = {}
+  for slot = 1, 6 do
+    entries[slot] = { entryIndex = slot }
+  end
+  return entries
+end
+
+function T.lower_painting_follows_the_published_surface_not_the_status_geometry()
+  local content = text()
+  local hostGraphics = graphics()
+  local manifested = manifest()
+  local renderer = MartRenderer.new({
+    cacheFs = cacheFs(),
+    manifest = manifested,
+    uiManifest = uiManifest(),
+    text = content,
+    window = window(),
+    frameIndex = 0,
+    graphics = hostGraphics,
+  })
+  local drawnEntry = paintEntry("offer-a", "ITEM-A", "Alpha")
+  local drawnEntries = emptySlots()
+  drawnEntries[1] = drawnEntry
+  local drawStatus = {
+    open = true,
+    state = "browse",
+    presentationKind = "items",
+    lowerMode = "browse",
+    page = 0,
+    pageCount = 1,
+    selection = 0,
+    entryCount = 1,
+    entries = drawnEntries,
+    currentEntry = drawnEntry,
+    balance = 1000,
+    currency = "money",
+    quantity = 1,
+    maxQuantity = 1,
+    ownedTokens = {},
+    totalTokens = {},
+    balanceTokens = {},
+    pageTokens = {},
+    messageLines = {},
+    prompt = nil,
+    controlFeedback = nil,
+    amountAnimations = {},
+    animationFrame = 0,
+    animationRemaining = 0,
+  }
+  local surfaceEntry = paintEntry("offer-c", "ITEM-C", "Gamma")
+  local surfaceEntries = emptySlots()
+  surfaceEntries[3] = surfaceEntry
+  local surfaceStatus = {
+    open = true,
+    state = "browse",
+    presentationKind = "items",
+    lowerMode = "browse",
+    page = 0,
+    pageCount = 2,
+    selection = 2,
+    entryCount = 8,
+    entries = surfaceEntries,
+    currentEntry = surfaceEntry,
+    balance = 1000,
+    currency = "money",
+    quantity = 1,
+    maxQuantity = 99,
+    ownedTokens = {},
+    totalTokens = {},
+    balanceTokens = {},
+    pageTokens = {},
+    messageLines = {},
+    prompt = nil,
+    controlFeedback = nil,
+    amountAnimations = {},
+    animationFrame = 0,
+    animationRemaining = 0,
+  }
+  local plan = lowerPlan()
+  plan.content = { menuSurface = resolveSurface(manifested, surfaceStatus) }
+  local iconKeys = {}
+  renderer:draw(drawStatus, plan, { icons = recordingIcons(iconKeys) })
+  Assert.deepEqual(iconKeys, { "ITEM-C" }, "lower icons come from the published surface entries")
+  local publishedFocus = manifested.lower.slots[3].focusAnchor
+  Assert.isTrue(
+    #drawsAt(hostGraphics.drawn, publishedFocus.x, publishedFocus.y) > 0,
+    "focus art lands on the published selection"
+  )
+  local statusFocus = manifested.lower.slots[1].focusAnchor
+  Assert.equal(
+    #drawsAt(hostGraphics.drawn, statusFocus.x, statusFocus.y),
+    0,
+    "focus art does not fall back to the draw status selection"
+  )
+  Assert.isTrue(#textsWith(content, "Gamma") > 0, "the published entry label paints")
+  Assert.equal(#textsWith(content, "Alpha"), 0, "the draw status entry label does not paint")
+  renderer:release()
+end
+
+function T.quantity_steppers_and_digits_follow_the_published_surface()
+  local content = text()
+  local hostGraphics = graphics()
+  local manifested = manifest()
+  local cache = cacheFs()
+  local renderer = MartRenderer.new({
+    cacheFs = cache,
+    manifest = manifested,
+    uiManifest = uiManifest(),
+    text = content,
+    window = window(),
+    frameIndex = 0,
+    graphics = hostGraphics,
+  })
+  local currentEntry = paintEntry("offer-q", "ITEM-Q", "Name Q")
+  local function quantityStatus(quantity, maximum)
+    return {
+      open = true,
+      state = "quantity",
+      presentationKind = "items",
+      lowerMode = "quantity",
+      page = 0,
+      pageCount = 1,
+      selection = 0,
+      entryCount = 1,
+      entries = emptySlots(),
+      currentEntry = currentEntry,
+      balance = 1000,
+      currency = "money",
+      quantity = quantity,
+      maxQuantity = maximum,
+      ownedTokens = { { kind = "glyph", text = "3" } },
+      totalTokens = { { kind = "glyph", text = "5" } },
+      balanceTokens = {},
+      pageTokens = {},
+      messageLines = {},
+      prompt = nil,
+      controlFeedback = nil,
+      amountAnimations = {},
+      animationFrame = 0,
+      animationRemaining = 0,
+    }
+  end
+  local plan = lowerPlan()
+  plan.content = { menuSurface = resolveSurface(manifested, quantityStatus(5, 1)) }
+  local readsBeforeDraw = cache.reads
+  local iconKeys = {}
+  renderer:draw(quantityStatus(9, 99), plan, { icons = recordingIcons(iconKeys) })
+  Assert.deepEqual(iconKeys, { "ITEM-Q" }, "the selected item icon paints from the published surface")
+  local quantity = manifested.lower.quantity
+  for _, name in ipairs({ "increment10", "increment1", "decrement10", "decrement1" }) do
+    Assert.equal(
+      #drawsAt(hostGraphics.drawn, quantity[name].anchor.x, quantity[name].anchor.y),
+      0,
+      name .. " does not paint when the published surface hides it"
+    )
+  end
+  Assert.isTrue(
+    #drawsAt(hostGraphics.drawn, quantity.confirm.anchor.x, quantity.confirm.anchor.y) > 0,
+    "confirm paints from the published surface"
+  )
+  Assert.equal(#textsWith(content, "9"), 0, "the draw status digit does not paint")
+  local fives = textsWith(content, "5")
+  Assert.isTrue(#fives > 0, "the published units digit paints")
+  Assert.equal(fives[1].x, 168, "the published digit keeps the units box column")
+  Assert.equal(cache.reads, readsBeforeDraw, "drawing the surface reads no new image bytes")
+  renderer:release()
+end
+
+function T.lower_surface_paints_before_printer_and_prompt_and_reads_no_new_images()
+  local content = text()
+  local hostGraphics = graphics()
+  local framed = window()
+  local manifested = manifest()
+  local cache = cacheFs()
+  local renderer = MartRenderer.new({
+    cacheFs = cache,
+    manifest = manifested,
+    uiManifest = uiManifest(),
+    text = content,
+    window = framed,
+    frameIndex = 0,
+    graphics = hostGraphics,
+  })
+  local events = {}
+  local rawDraw = hostGraphics.draw
+  hostGraphics.draw = function(image, quad, x, y)
+    events[#events + 1] = { what = "image", x = x, y = y }
+    return rawDraw(image, quad, x, y)
+  end
+  local rawLine = content.drawLineWithPalette
+  content.drawLineWithPalette = function(_, tokens, x, y, palette)
+    events[#events + 1] = { what = "tokens", x = x, y = y }
+    return rawLine(content, tokens, x, y, palette)
+  end
+  local rawWindow = framed.drawWindow
+  framed.drawWindow = function(_, box, frameIndex, background)
+    events[#events + 1] = { what = "window" }
+    return rawWindow(framed, box, frameIndex, background)
+  end
+  local glyph = function(character)
+    return { kind = "glyph", text = character }
+  end
+  local status = {
+    open = true,
+    state = "confirm",
+    presentationKind = "items",
+    lowerMode = "quantity",
+    page = 0,
+    pageCount = 1,
+    selection = 0,
+    entryCount = 1,
+    entries = emptySlots(),
+    currentEntry = paintEntry("offer-q", "ITEM-Q", "Name Q"),
+    balance = 1000,
+    currency = "money",
+    quantity = 5,
+    maxQuantity = 99,
+    ownedTokens = { glyph("3") },
+    totalTokens = { glyph("5") },
+    balanceTokens = {},
+    pageTokens = {},
+    messageRole = "moneyConfirm",
+    messageLines = { { tokens = { glyph("F"), glyph("o"), glyph("r") } } },
+    prompt = {
+      active = true,
+      selected = "yes",
+      selectionHighlighted = true,
+      buttons = {
+        yes = { x = 208, y = 48, width = 32, height = 16 },
+        no = { x = 208, y = 64, width = 32, height = 16 },
+      },
+    },
+    controlFeedback = nil,
+    amountAnimations = {},
+    animationFrame = 0,
+    animationRemaining = 0,
+  }
+  local plan = lowerPlan()
+  plan.content = { menuSurface = resolveSurface(manifested, status) }
+  local readsBeforeDraw = cache.reads
+  renderer:draw(status, plan, { icons = recordingIcons({}) })
+  Assert.equal(cache.reads, readsBeforeDraw, "drawing with overlays reads no new image bytes")
+  local function eventAt(predicate)
+    for index, event in ipairs(events) do
+      if predicate(event) then
+        return index
+      end
+    end
+    return 0
+  end
+  local itemAt = eventAt(function(event)
+    return event.what == "image" and event.x == 70 and event.y == 60
+  end)
+  local windowAt = eventAt(function(event)
+    return event.what == "window"
+  end)
+  local tokensAt = eventAt(function(event)
+    return event.what == "tokens" and event.x == 96 and event.y == 8
+  end)
+  local promptAt = eventAt(function(event)
+    return event.what == "image" and event.x == 208 and event.y == 48
+  end)
+  Assert.isTrue(itemAt > 0, "the published lower item paints")
+  Assert.isTrue(windowAt > itemAt, "the printer window paints after the lower surface")
+  Assert.isTrue(tokensAt > windowAt, "the printer text paints inside its window")
+  Assert.isTrue(promptAt > tokensAt, "the prompt paints after the printer")
   renderer:release()
 end
 
