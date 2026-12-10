@@ -1066,6 +1066,11 @@ function T.tests.wallpaper_unlock_persists_then_first_egg_arrives_unhatched()
     Assert.equal(world(game):getVar(VAR_WORD4), WALLPAPER_FIRST[2][2], "the second prompt publishes its words")
     local found = unlocks(game)
     Assert.isTrue(found[1], "the matching wallpaper bit stages exactly once")
+    Assert.deepEqual(
+      game.runtime.auxiliaryFieldUi:status(),
+      { requested = "shown", state = "shown" },
+      "the restored overworld returns the bottom screen to the saved touchscreen menu"
+    )
     Assert.equal(countUnlocks(found), unlocksBefore + 1, "no neighboring wallpaper bit moves")
     Assert.isTrue(mons(game):boxRevision() ~= boxBefore, "the first unlock publishes one box update")
     Assert.equal(rngCalls(game), rngBefore, "password checks draw no mon randoms")

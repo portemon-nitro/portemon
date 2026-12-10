@@ -2792,6 +2792,13 @@ HANDLERS.stop = handleStop
 HANDLERS.request_start_menu = handleRequestStartMenu
 HANDLERS.yield_tick = handleYieldTick
 HANDLERS.set_auxiliary_ui_visible = handleSetAuxiliaryUiVisible
+-- ScrCmd_SetSavedBottomScreenApp only names the display-return target:
+-- it changes no current visibility and never blocks the script.
+function HANDLERS.set_saved_auxiliary_ui_visible(node, run)
+  requireForeground(run, "set_saved_auxiliary_ui_visible")
+  requireService(run, "auxiliaryUi"):setSavedVisible(node.visible)
+  return Runtime.OUTCOME_CONTINUE
+end
 HANDLERS.context_choice = handleContextChoice
 function HANDLERS.mart_open(node, run)
   requireForeground(run, "mart_open")
@@ -3413,6 +3420,15 @@ function HANDLERS.restore_overworld(_, run)
   local overworld = requireService(run, "overworld") --[[@as RuntimeOverworld]]
   if overworld:phase() == "absent" then
     overworld:requestRestore()
+  end
+  -- Recreating the field also recreates its bottom screen from the
+  -- saved app (ScrCmd_SetSavedBottomScreenApp): compositions that own
+  -- an auxiliary UI return it to the saved target here. The restore
+  -- itself stays best-effort and synchronous, so applying the target
+  -- only requests the visibility transition.
+  local auxiliary = run.services.auxiliaryUi
+  if type(auxiliary) == "table" and type(auxiliary.applySavedVisibility) == "function" then
+    auxiliary:applySavedVisibility()
   end
   return Runtime.OUTCOME_CONTINUE
 end

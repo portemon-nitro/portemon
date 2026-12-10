@@ -374,6 +374,11 @@ Schema.OPERATIONS = {
       visible = { type = "boolean", required = true },
     },
   },
+  set_saved_auxiliary_ui_visible = {
+    fields = {
+      visible = { type = "boolean", required = true },
+    },
+  },
   context_choice = {
     fields = {
       result = { type = "value", required = true },
@@ -2751,6 +2756,11 @@ Schema.CONSTRUCTORS = {
         signature = "S.setAuxiliaryUiVisible(spec)",
         canonical = "op=set_auxiliary_ui_visible",
         notes = "spec={visible=boolean}; imported HGSS visibility synchronization blocks as needed.",
+      },
+      {
+        signature = "S.setSavedAuxiliaryUiVisible(spec)",
+        canonical = "op=set_saved_auxiliary_ui_visible",
+        notes = "spec={visible=boolean}; names the auxiliary return target the next overworld restore applies, without changing current visibility or blocking.",
       },
       {
         signature = "S.choose(spec)",

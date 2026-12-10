@@ -104,7 +104,7 @@ function T.nine_mart_commands_lower_with_read_and_write_semantics()
   }
   local script, lowered, member = decodeAndLower(instructions)
   local items = lowered.items
-  Assert.equal(#items, 11, "815 zero is omitted while the nine mart operations, marker and stop remain")
+  Assert.equal(#items, 12, "815 zero lowers beside the nine mart operations, marker and stop")
   local expectedLaunches = {
     { kind = "standard" },
     { kind = "special", selector = sourceVar(0x8004) },
@@ -128,21 +128,34 @@ function T.nine_mart_commands_lower_with_read_and_write_semantics()
     items[9],
     { op = "mart_query", kind = "card_prefix", result = sourceVar(0x8008), provenance = items[9].provenance }
   )
-  Assert.equal(items[10].op, "set_var", "the trailing assignment remains executable after all queries")
-  Assert.deepEqual(items[10].variable, sourceVar(0x8009))
-  Assert.equal(items[10].value, 0x1234)
-  Assert.equal(items[11].op, "stop", "the source end instruction remains after the marker")
+  Assert.deepEqual(
+    items[10],
+    { op = "set_saved_auxiliary_ui_visible", visible = true, provenance = items[10].provenance }
+  )
+  Assert.equal(items[11].op, "set_var", "the trailing assignment remains executable after all queries")
+  Assert.deepEqual(items[11].variable, sourceVar(0x8009))
+  Assert.equal(items[11].value, 0x1234)
+  Assert.equal(items[12].op, "stop", "the source end instruction remains after the marker")
   local report = Verifier.verifyScript(items, script, member, lowered.omissions)
-  Assert.isTrue(report.ok, "source verification accepts the supported mart graph and guarded 815 omission")
+  Assert.isTrue(report.ok, "source verification accepts the supported mart graph and the saved return target")
 end
 
-function T.default_field_return_adaptation_accepts_only_immediate_zero()
+function T.default_field_return_adaptation_accepts_only_the_touchscreen_and_choice_selectors()
   local zeroScript, zero, zeroMember = decodeAndLower({ command(815, { 0 }), { op = 2, args = {} } })
-  Assert.equal(#zero.items, 1, "only the source end instruction remains after the audited no-op")
-  Assert.equal(zero.items[1].op, "stop")
-  Assert.equal(#zero.omissions, 1)
-  Assert.equal(zero.omissions[1].opcode, 815)
+  Assert.equal(#zero.items, 2, "selector zero names the touchscreen-menu return target before the source end")
+  Assert.equal(zero.items[1].op, "set_saved_auxiliary_ui_visible")
+  Assert.isTrue(zero.items[1].visible)
+  Assert.equal(zero.items[2].op, "stop")
+  Assert.equal(#zero.omissions, 0)
   Assert.isTrue(Verifier.verifyScript(zero.items, zeroScript, zeroMember, zero.omissions).ok)
+
+  local choiceScript, choice, choiceMember = decodeAndLower({ command(815, { 3 }), { op = 2, args = {} } })
+  Assert.equal(#choice.items, 2, "selector three names the choice-menu return target before the source end")
+  Assert.equal(choice.items[1].op, "set_saved_auxiliary_ui_visible")
+  Assert.isFalse(choice.items[1].visible)
+  Assert.equal(choice.items[2].op, "stop")
+  Assert.equal(#choice.omissions, 0)
+  Assert.isTrue(Verifier.verifyScript(choice.items, choiceScript, choiceMember, choice.omissions).ok)
 
   local nonzeroScript, nonzero, nonzeroMember = decodeAndLower({ command(815, { 1 }), { op = 2, args = {} } })
   Assert.equal(#nonzero.items, 2, "nonzero return selectors remain explicit unsupported nodes")
@@ -152,7 +165,7 @@ function T.default_field_return_adaptation_accepts_only_immediate_zero()
   Assert.isTrue(Verifier.verifyScript(nonzero.items, nonzeroScript, nonzeroMember, nonzero.omissions).ok)
 end
 
-function T.branch_targets_on_omitted_default_return_keep_the_label()
+function T.branch_targets_on_default_return_keep_the_label()
   local target = 0x26
   local script, lowered = decodeAndLower({
     { op = 22, args = { { target = target, width = 4 } } },

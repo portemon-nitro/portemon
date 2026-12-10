@@ -89,6 +89,77 @@ function T.trusted_restore_reproduces_visibility_without_revalidation()
   Assert.deepEqual(restored:status(), { requested = "hidden", state = "hidden" })
 end
 
+function T.saved_visibility_defaults_to_shown_and_applies_only_on_restore()
+  local ui = AuxiliaryFieldUi.new()
+  ui:requestVisible(false)
+  ui:advance()
+  Assert.deepEqual(ui:status(), { requested = "hidden", state = "hidden" })
+
+  ui:setSavedVisible(true)
+  Assert.deepEqual(
+    ui:status(),
+    { requested = "hidden", state = "hidden" },
+    "naming the saved return target changes no current visibility"
+  )
+  ui:applySavedVisibility()
+  Assert.deepEqual(ui:status(), { requested = "shown", state = "showing" })
+  ui:advance()
+  Assert.deepEqual(ui:status(), { requested = "shown", state = "shown" })
+end
+
+function T.hide_and_show_name_the_saved_return_target_until_overridden()
+  local ui = AuxiliaryFieldUi.new()
+  ui:requestVisible(false)
+  ui:advance()
+  ui:applySavedVisibility()
+  Assert.deepEqual(
+    ui:status(),
+    { requested = "hidden", state = "hidden" },
+    "hiding names the choice-menu return target, so restoring it changes nothing"
+  )
+
+  ui:requestVisible(true)
+  ui:advance()
+  ui:setSavedVisible(false)
+  ui:applySavedVisibility()
+  Assert.deepEqual(ui:status(), { requested = "hidden", state = "hiding" })
+end
+
+function T.hiding_an_already_hidden_ui_leaves_the_saved_return_target_alone()
+  local ui = AuxiliaryFieldUi.new()
+  ui:requestVisible(false)
+  ui:advance()
+  ui:setSavedVisible(true)
+
+  Assert.isFalse(ui:requestVisible(false), "hiding an already-hidden UI completes immediately")
+  ui:applySavedVisibility()
+  Assert.deepEqual(
+    ui:status(),
+    { requested = "shown", state = "showing" },
+    "the redundant hide names no new return target, so the saved touchscreen return still applies"
+  )
+end
+
+function T.applying_an_already_current_saved_target_starts_no_transition()
+  local ui = AuxiliaryFieldUi.new()
+  ui:applySavedVisibility()
+  Assert.deepEqual(ui:status(), { requested = "shown", state = "shown" })
+end
+
+function T.capture_and_restore_reset_the_saved_target_to_the_boot_default()
+  local ui = AuxiliaryFieldUi.new()
+  ui:requestVisible(false)
+  ui:setSavedVisible(false)
+
+  local restored = AuxiliaryFieldUi.restore(ui:capture())
+  restored:applySavedVisibility()
+  Assert.deepEqual(
+    restored:status(),
+    { requested = "shown", state = "showing" },
+    "the saved target is runtime-only and a restored owner starts from the touchscreen-menu default"
+  )
+end
+
 function T.auxiliary_ui_task_validation_returns_a_structured_error_for_invalid_saved_state()
   local err = AuxiliaryUiTask.validate({ visible = "hidden" })
   ---@cast err Errors.Error

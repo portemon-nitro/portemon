@@ -2,6 +2,7 @@
 -- ready version, including partial-acquisition cleanup.
 
 local Assert = require("tests.support.Assert")
+local Errors = require("libs.errors.src.Errors")
 local RomSuite = require("tests.rom.support.RomSuite")
 
 local T = {}
@@ -22,6 +23,22 @@ local function opener(failOn)
   local open = function(versionId)
     if versionId == failOn then
       return nil, "dump unreadable"
+    end
+    local romFs = fakeRomFs(versionId)
+    opened[#opened + 1] = romFs
+    return romFs
+  end
+  return open, opened
+end
+
+-- An opener whose named versions are unavailable in this environment:
+-- a registered source that cannot be opened here (missing file,
+-- sandbox-denied path), as opposed to a present-but-wrong dump.
+local function unavailableOpener(unavailable)
+  local opened = {}
+  local open = function(versionId)
+    if unavailable[versionId] then
+      return nil, Errors.new("ROM_OPEN_FAILED", "registered source is not readable here", { path = versionId })
     end
     local romFs = fakeRomFs(versionId)
     opened[#opened + 1] = romFs
@@ -77,6 +94,54 @@ function T.a_failing_fact_names_the_version()
 
   Assert.isFalse(ok, "the legacy failure must propagate")
   Assert.isTrue(tostring(err):find("soulsilver", 1, true) ~= nil, "the failure names the version: " .. tostring(err))
+end
+
+function T.an_unavailable_version_is_skipped_and_the_other_facts_still_run()
+  local open, opened = unavailableOpener({ heartgold = true })
+  local calls = {}
+  local suite = RomSuite.build({
+    tests = {
+      checks_a_fact = function(romFs, versionId)
+        calls[#calls + 1] = tostring(romFs.versionId) .. "/" .. tostring(versionId)
+      end,
+    },
+    readyVersions = { "heartgold", "soulsilver" },
+    open = open,
+  })
+
+  local context = {}
+  suite.beforeAll(context)
+  suite.tests.checks_a_fact(context)
+  suite.afterAll(context)
+
+  Assert.deepEqual(calls, { "soulsilver/soulsilver" }, "facts run against the version that opened")
+  Assert.equal(#opened, 1)
+  Assert.equal(opened[1].closed, 1, "the opened handle is closed exactly once")
+end
+
+function T.all_versions_unavailable_skips_the_suite()
+  local open, opened = unavailableOpener({ heartgold = true, soulsilver = true })
+  local suite = RomSuite.build({
+    tests = { checks_a_fact = function() end },
+    readyVersions = { "heartgold", "soulsilver" },
+    open = open,
+  })
+
+  local skipped = nil
+  local context = {
+    skip = function(_, reason)
+      skipped = reason
+      error({ reason = reason }, 0)
+    end,
+  }
+  local ok = pcall(suite.beforeAll, context)
+  Assert.isFalse(ok, "the skip signal propagates out of setup")
+  Assert.isTrue(
+    type(skipped) == "string" and skipped:find("heartgold", 1, true) ~= nil,
+    "the skip reason names the unavailable versions: " .. tostring(skipped)
+  )
+  Assert.equal(#opened, 0, "no handle was acquired")
+  suite.afterAll(context)
 end
 
 function T.cleanup_closes_every_handle_exactly_once_and_repeats_safely()

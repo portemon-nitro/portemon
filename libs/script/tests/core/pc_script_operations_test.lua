@@ -140,6 +140,52 @@ function T.tests.restore_overworld_requests_the_lifecycle_restore_while_absent()
   Assert.isTrue(requested, "an absent overworld must be asked to restore")
 end
 
+function T.tests.set_saved_auxiliary_names_the_return_target_without_blocking()
+  local h = harness()
+  local named = {}
+  h.run.services.auxiliaryUi = {
+    status = function()
+      return { requested = "hidden", state = "hidden" }
+    end,
+    setSavedVisible = function(_, visible)
+      named[#named + 1] = visible
+    end,
+  }
+  Assert.deepEqual(
+    S.setSavedAuxiliaryUiVisible({ visible = true }),
+    { op = "set_saved_auxiliary_ui_visible", visible = true }
+  )
+  Assert.equal(
+    Runtime.executeNode({ op = "set_saved_auxiliary_ui_visible", visible = true }, h.run),
+    Runtime.OUTCOME_CONTINUE
+  )
+  Assert.deepEqual(named, { true })
+end
+
+function T.tests.set_saved_auxiliary_without_the_service_is_a_typed_composition_error()
+  local h = harness()
+  local ok, err = pcall(Runtime.executeNode, { op = "set_saved_auxiliary_ui_visible", visible = true }, h.run)
+  Assert.isFalse(ok)
+  Assert.equal(err.code, ScriptErrors.SCRIPT_SERVICE_MISSING)
+end
+
+function T.tests.restore_overworld_applies_the_saved_auxiliary_target()
+  local h = harness()
+  local applied = 0
+  h.run.services.overworld = {
+    phase = function()
+      return "present"
+    end,
+  }
+  h.run.services.auxiliaryUi = {
+    applySavedVisibility = function()
+      applied = applied + 1
+    end,
+  }
+  Assert.equal(Runtime.executeNode({ op = "restore_overworld" }, h.run), Runtime.OUTCOME_CONTINUE)
+  Assert.equal(applied, 1, "restoring the overworld returns the bottom screen to its saved app")
+end
+
 function T.tests.restore_overworld_leaves_a_present_overworld_untouched()
   local h = harness()
   local requested = false

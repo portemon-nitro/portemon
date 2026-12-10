@@ -1466,19 +1466,27 @@ local function contextChoice(ins)
 end
 
 -- ScrCmd_SetSavedBottomScreenApp reads an immediate selector and only sets the
--- field display-return target. The mart host always restores the default
--- target, as the retail ROM does for selector zero. Other values
--- are not equivalent and remain explicitly unsupported.
+-- field display-return target. Selector zero names the touchscreen-menu
+-- return and selector three the choice-menu return, the two bottom-screen
+-- apps with an auxiliary visibility equivalent: the auxiliary owner records
+-- the target and the next overworld restore applies it, exactly like the
+-- retail bottom-screen manager recreation. Other selectors name
+-- bottom-screen apps (touch save/mart, dowsing, number entry, friend
+-- roster, comm club, union chat) with no auxiliary equivalent and remain
+-- explicitly unsupported.
 local function setDefaultFieldReturn(ins)
   if ins.operands[1].raw == 0 then
-    return nil
+    return { op = "set_saved_auxiliary_ui_visible", visible = true }
+  end
+  if ins.operands[1].raw == 3 then
+    return { op = "set_saved_auxiliary_ui_visible", visible = false }
   end
   return {
     op = "unsupported",
     command = 815,
     arguments = { Operands.operandValue(ins.operands[1]) },
     sourceOffset = ins.offset,
-    reason = "ScrCmd_SetSavedBottomScreenApp supports only the immediate default field return selector zero",
+    reason = "ScrCmd_SetSavedBottomScreenApp supports only the immediate touchscreen-menu and choice-menu return selectors",
   }
 end
 
