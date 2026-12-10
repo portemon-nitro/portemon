@@ -143,6 +143,9 @@ local function earlierEnvelope(captured, schema)
   -- earlier envelope predates both.
   legacy.battlePoints = nil
   legacy.playerData.profile.coins = nil
+  -- The walking-friendship counter arrives with v20; every earlier
+  -- envelope predates it.
+  legacy.fieldFriendship = nil
   if schema == PREVIOUS_GAME_SCHEMA then
     -- v16 predates custody and the Battle Point wallet, so its own statistics
     -- release carries the League-win total but neither the care counters nor

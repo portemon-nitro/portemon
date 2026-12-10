@@ -15,6 +15,7 @@ local FieldEventState = require("libs.hgss.src.field.FieldEventState")
 local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 local FieldStatePresentationFixture = require("tests.support.FieldStatePresentationFixture")
 local GameStatsSave = require("libs.hgss.src.save.GameStatsSave")
+local GameSave = require("libs.hgss.src.save.GameSave")
 local LuaWriter = require("libs.codec.src.LuaWriter")
 
 local T = {
@@ -567,6 +568,8 @@ function T.tests.previous_save_envelope_keeps_prior_owners_and_an_unknown_first_
     -- wallet.
     legacy.daycare = nil
     legacy.battlePoints = nil
+    -- The earlier release never wrote a walking-friendship counter either.
+    legacy.fieldFriendship = nil
     local payloadDirectory = game.saveNamespace .. "/global/games"
     assert(love.filesystem.createDirectory(payloadDirectory), "the acceptance save root holds its payload directory")
     assert(
@@ -593,7 +596,7 @@ function T.tests.previous_save_envelope_keeps_prior_owners_and_an_unknown_first_
   local resumedOk, resumedErr = xpcall(function()
     resumed:waitForFieldEntry()
     local restored = settledCapture(resumed, "the migrated journey")
-    Assert.equal(restored.schema, "g4-game-save-v19", "loading an inherited save republishes the current envelope")
+    Assert.equal(restored.schema, GameSave.SCHEMA, "loading an inherited save republishes the current envelope")
     Assert.equal(
       restored.sysInfo.firstClearAt,
       false,

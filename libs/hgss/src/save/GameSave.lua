@@ -656,6 +656,103 @@ function GameSave.migrateV19(record)
   return migrated
 end
 
+-- The ordered migration registry is the sole authority for which schemas
+-- are supported and how historical records advance: metadata recognition
+-- and normalization dispatch both derive from it, so neither keeps its
+-- own schema list. Each entry names the predecessor schema and the
+-- public migration step that advances it; a step's expected successor
+-- is the next entry's schema, or the current schema for the last step.
+-- Adding a schema version means defining its step above, registering it
+-- here in order, and bumping SCHEMA. The registry is validated at load:
+-- a duplicate predecessor, a missing step, or a chain that does not end
+-- exactly at the current schema is a programming error, never a silently
+-- skipped migration.
+local MIGRATIONS = {
+  { schema = "g4-game-save-v3", migrate = "migrateV3" },
+  { schema = "g4-game-save-v4", migrate = "migrateV4" },
+  { schema = GameSave.LEGACY_V5_SCHEMA, migrate = "migrateV5" },
+  { schema = GameSave.LEGACY_V6_SCHEMA, migrate = "migrateV6" },
+  { schema = GameSave.LEGACY_V7_SCHEMA, migrate = "migrateV7" },
+  { schema = GameSave.LEGACY_V8_SCHEMA, migrate = "migrateV8" },
+  { schema = GameSave.LEGACY_V9_SCHEMA, migrate = "migrateV9" },
+  { schema = GameSave.LEGACY_V10_SCHEMA, migrate = "migrateV10" },
+  { schema = GameSave.LEGACY_V11_SCHEMA, migrate = "migrateV11" },
+  { schema = GameSave.LEGACY_V12_SCHEMA, migrate = "migrateV12" },
+  { schema = GameSave.LEGACY_V13_SCHEMA, migrate = "migrateV13" },
+  { schema = GameSave.LEGACY_V14_SCHEMA, migrate = "migrateV14" },
+  { schema = GameSave.LEGACY_V15_SCHEMA, migrate = "migrateV15" },
+  { schema = GameSave.LEGACY_V16_SCHEMA, migrate = "migrateV16" },
+  { schema = GameSave.LEGACY_V17_SCHEMA, migrate = "migrateV17" },
+  { schema = GameSave.LEGACY_V18_SCHEMA, migrate = "migrateV18" },
+  { schema = GameSave.LEGACY_V19_SCHEMA, migrate = "migrateV19" },
+}
+
+local MIGRATION_BY_SCHEMA = {}
+assert(#MIGRATIONS > 0, "GameSave migration registry must not be empty")
+local seenSuccessors = {}
+for index, step in ipairs(MIGRATIONS) do
+  assert(type(step.schema) == "string" and step.schema ~= "", "migration registry entry requires a predecessor schema")
+  assert(
+    type(step.migrate) == "string" and type(GameSave[step.migrate]) == "function",
+    "migration registry entry for " .. step.schema .. " requires a step"
+  )
+  assert(step.schema ~= GameSave.SCHEMA, "the current schema " .. step.schema .. " has no migration step")
+  assert(MIGRATION_BY_SCHEMA[step.schema] == nil, "duplicate migration registry entry for " .. step.schema)
+  local nextStep = MIGRATIONS[index + 1]
+  local successor = nextStep ~= nil and nextStep.schema or GameSave.SCHEMA
+  assert(successor ~= step.schema, "migration for " .. step.schema .. " cannot succeed itself")
+  assert(seenSuccessors[successor] == nil, "migration registry produces " .. tostring(successor) .. " twice")
+  seenSuccessors[successor] = true
+  MIGRATION_BY_SCHEMA[step.schema] = { successor = successor, migrate = step.migrate }
+end
+assert(seenSuccessors[GameSave.SCHEMA] == true, "migration registry must end at the current schema")
+
+---@param schema unknown
+---@return boolean
+local function isSupportedSchema(schema)
+  return schema == GameSave.SCHEMA or MIGRATION_BY_SCHEMA[schema] ~= nil
+end
+
+-- Advances a record from any supported schema to the current one by
+-- running each registered step exactly once, in registry order, and
+-- verifying that every step produces its expected successor schema. An
+-- unregistered schema is unsupported; a step that misses its successor
+-- is a broken chain and is reported instead of being skipped or looped.
+-- A current record returns itself untouched.
+---@param record table<string, unknown>
+---@return table<string, unknown>
+local function migrateToCurrent(record)
+  local current = record
+  local visited = {}
+  while current.schema ~= GameSave.SCHEMA do
+    local step = MIGRATION_BY_SCHEMA[current.schema]
+    if step == nil then
+      Errors.raise(
+        GameSaveErrors.GAME_SAVE_SCHEMA_UNSUPPORTED,
+        "unsupported game save schema",
+        { schema = current.schema }
+      )
+    end
+    assert(step ~= nil)
+    if visited[current.schema] then
+      Errors.raise(GameSaveErrors.GAME_SAVE_INVALID, "migration chain revisits a schema", {
+        schema = current.schema,
+      })
+    end
+    visited[current.schema] = true
+    local migrated = GameSave[step.migrate](current)
+    if type(migrated) ~= "table" or migrated.schema ~= step.successor then
+      Errors.raise(GameSaveErrors.GAME_SAVE_INVALID, "migration did not produce its expected successor schema", {
+        schema = current.schema,
+        expectedSchema = step.successor,
+        actualSchema = type(migrated) == "table" and migrated.schema or nil,
+      })
+    end
+    current = migrated
+  end
+  return current
+end
+
 ---@param saveId string
 ---@return boolean|nil, Errors.Error?
 function GameSave.validateSaveId(saveId)
@@ -684,25 +781,7 @@ function GameSave.metadata(record)
       Errors.raise(GameSaveErrors.GAME_SAVE_INVALID, "game save must be a table", {})
     end
     assert(type(record) == "table")
-    if
-      record.schema ~= GameSave.SCHEMA
-      and record.schema ~= GameSave.LEGACY_V18_SCHEMA
-      and record.schema ~= GameSave.LEGACY_V17_SCHEMA
-      and record.schema ~= GameSave.LEGACY_V16_SCHEMA
-      and record.schema ~= GameSave.LEGACY_V15_SCHEMA
-      and record.schema ~= GameSave.LEGACY_V14_SCHEMA
-      and record.schema ~= GameSave.LEGACY_V13_SCHEMA
-      and record.schema ~= GameSave.LEGACY_V12_SCHEMA
-      and record.schema ~= GameSave.LEGACY_V11_SCHEMA
-      and record.schema ~= GameSave.LEGACY_V10_SCHEMA
-      and record.schema ~= GameSave.LEGACY_V9_SCHEMA
-      and record.schema ~= GameSave.LEGACY_V8_SCHEMA
-      and record.schema ~= GameSave.LEGACY_V7_SCHEMA
-      and record.schema ~= GameSave.LEGACY_V6_SCHEMA
-      and record.schema ~= GameSave.LEGACY_V5_SCHEMA
-      and record.schema ~= "g4-game-save-v4"
-      and record.schema ~= "g4-game-save-v3"
-    then
+    if not isSupportedSchema(record.schema) then
       Errors.raise(
         GameSaveErrors.GAME_SAVE_SCHEMA_UNSUPPORTED,
         "unsupported game save schema",
@@ -776,82 +855,7 @@ function GameSave.normalize(record)
       Errors.raise(GameSaveErrors.GAME_SAVE_INVALID, "game save must be a table", {})
     end
     assert(type(record) == "table")
-    local schema = record.schema
-    if
-      schema ~= GameSave.SCHEMA
-      and schema ~= GameSave.LEGACY_V19_SCHEMA
-      and schema ~= GameSave.LEGACY_V18_SCHEMA
-      and schema ~= GameSave.LEGACY_V17_SCHEMA
-      and schema ~= GameSave.LEGACY_V16_SCHEMA
-      and schema ~= GameSave.LEGACY_V15_SCHEMA
-      and schema ~= GameSave.LEGACY_V14_SCHEMA
-      and schema ~= GameSave.LEGACY_V13_SCHEMA
-      and schema ~= GameSave.LEGACY_V12_SCHEMA
-      and schema ~= GameSave.LEGACY_V11_SCHEMA
-      and schema ~= GameSave.LEGACY_V10_SCHEMA
-      and schema ~= GameSave.LEGACY_V9_SCHEMA
-      and schema ~= GameSave.LEGACY_V8_SCHEMA
-      and schema ~= GameSave.LEGACY_V7_SCHEMA
-      and schema ~= GameSave.LEGACY_V6_SCHEMA
-      and schema ~= GameSave.LEGACY_V5_SCHEMA
-      and schema ~= "g4-game-save-v4"
-      and schema ~= "g4-game-save-v3"
-    then
-      Errors.raise(GameSaveErrors.GAME_SAVE_SCHEMA_UNSUPPORTED, "unsupported game save schema", { schema = schema })
-    end
-    local current = record
-    if current.schema == "g4-game-save-v3" then
-      current = GameSave.migrateV3(current)
-    end
-    if current.schema == "g4-game-save-v4" then
-      current = GameSave.migrateV4(current)
-    end
-    if current.schema == GameSave.LEGACY_V5_SCHEMA then
-      current = GameSave.migrateV5(current)
-    end
-    if current.schema == GameSave.LEGACY_V6_SCHEMA then
-      current = GameSave.migrateV6(current)
-    end
-    if current.schema == GameSave.LEGACY_V7_SCHEMA then
-      current = GameSave.migrateV7(current)
-    end
-    if current.schema == GameSave.LEGACY_V8_SCHEMA then
-      current = GameSave.migrateV8(current)
-    end
-    if current.schema == GameSave.LEGACY_V9_SCHEMA then
-      current = GameSave.migrateV9(current)
-    end
-    if current.schema == GameSave.LEGACY_V10_SCHEMA then
-      current = GameSave.migrateV10(current)
-    end
-    if current.schema == GameSave.LEGACY_V11_SCHEMA then
-      current = GameSave.migrateV11(current)
-    end
-    if current.schema == GameSave.LEGACY_V12_SCHEMA then
-      current = GameSave.migrateV12(current)
-    end
-    if current.schema == GameSave.LEGACY_V13_SCHEMA then
-      current = GameSave.migrateV13(current)
-    end
-    if current.schema == GameSave.LEGACY_V14_SCHEMA then
-      current = GameSave.migrateV14(current)
-    end
-    if current.schema == GameSave.LEGACY_V15_SCHEMA then
-      current = GameSave.migrateV15(current)
-    end
-    if current.schema == GameSave.LEGACY_V16_SCHEMA then
-      current = GameSave.migrateV16(current)
-    end
-    if current.schema == GameSave.LEGACY_V17_SCHEMA then
-      current = GameSave.migrateV17(current)
-    end
-    if current.schema == GameSave.LEGACY_V18_SCHEMA then
-      current = GameSave.migrateV18(current)
-    end
-    if current.schema == GameSave.LEGACY_V19_SCHEMA then
-      current = GameSave.migrateV19(current)
-    end
-    return canonicalizeCurrent(current)
+    return canonicalizeCurrent(migrateToCurrent(record))
   end)
   if ok then
     return result

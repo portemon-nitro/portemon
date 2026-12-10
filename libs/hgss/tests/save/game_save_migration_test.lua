@@ -99,6 +99,87 @@ local function returnsCode(code, fn)
   Assert.equal(err.code, code)
 end
 
+local function deepCopy(value)
+  if type(value) ~= "table" then
+    return value
+  end
+  local result = {}
+  for key, child in pairs(value) do
+    result[key] = deepCopy(child)
+  end
+  return result
+end
+
+-- The supported schema history, pinned independently of GameSave's own
+-- registry: removing a registry entry must fail here rather than quietly
+-- shrinking the coverage with it. Each step is the public migration named
+-- for its predecessor schema.
+local HISTORICAL_SCHEMAS = {
+  "g4-game-save-v3",
+  "g4-game-save-v4",
+  "g4-game-save-v5",
+  "g4-game-save-v6",
+  "g4-game-save-v7",
+  "g4-game-save-v8",
+  "g4-game-save-v9",
+  "g4-game-save-v10",
+  "g4-game-save-v11",
+  "g4-game-save-v12",
+  "g4-game-save-v13",
+  "g4-game-save-v14",
+  "g4-game-save-v15",
+  "g4-game-save-v16",
+  "g4-game-save-v17",
+  "g4-game-save-v18",
+  "g4-game-save-v19",
+}
+local MIGRATION_STEPS = {
+  { name = "migrateV3", migrate = GameSave.migrateV3 },
+  { name = "migrateV4", migrate = GameSave.migrateV4 },
+  { name = "migrateV5", migrate = GameSave.migrateV5 },
+  { name = "migrateV6", migrate = GameSave.migrateV6 },
+  { name = "migrateV7", migrate = GameSave.migrateV7 },
+  { name = "migrateV8", migrate = GameSave.migrateV8 },
+  { name = "migrateV9", migrate = GameSave.migrateV9 },
+  { name = "migrateV10", migrate = GameSave.migrateV10 },
+  { name = "migrateV11", migrate = GameSave.migrateV11 },
+  { name = "migrateV12", migrate = GameSave.migrateV12 },
+  { name = "migrateV13", migrate = GameSave.migrateV13 },
+  { name = "migrateV14", migrate = GameSave.migrateV14 },
+  { name = "migrateV15", migrate = GameSave.migrateV15 },
+  { name = "migrateV16", migrate = GameSave.migrateV16 },
+  { name = "migrateV17", migrate = GameSave.migrateV17 },
+  { name = "migrateV18", migrate = GameSave.migrateV18 },
+  { name = "migrateV19", migrate = GameSave.migrateV19 },
+}
+
+-- One representative valid record per supported schema, built by walking
+-- the chain from a v3 fixture so each entry keeps the shape its own
+-- release wrote.
+local function historicalFixtures()
+  Assert.equal(GameSave.SCHEMA, "g4-game-save-v20", "the pinned current schema")
+  Assert.equal(#MIGRATION_STEPS, #HISTORICAL_SCHEMAS, "one migration step per historical schema")
+  local fixtures = { v3record() }
+  for _, step in ipairs(MIGRATION_STEPS) do
+    fixtures[#fixtures + 1] = step.migrate(fixtures[#fixtures])
+    local schema = HISTORICAL_SCHEMAS[#fixtures - 1]
+    if schema ~= nil then
+      Assert.equal(fixtures[#fixtures - 1].schema, schema, step.name .. " starts from its predecessor")
+    end
+  end
+  Assert.equal(fixtures[#fixtures].schema, GameSave.SCHEMA, "the fixture chain reaches the current schema")
+  return fixtures
+end
+
+local function supportedSchemas()
+  local schemas = {}
+  for _, schema in ipairs(HISTORICAL_SCHEMAS) do
+    schemas[#schemas + 1] = schema
+  end
+  schemas[#schemas + 1] = GameSave.SCHEMA
+  return schemas
+end
+
 function T.migration_copies_without_mutating_and_initializes_new_state()
   local input = v3record()
   local migrated = GameSave.migrateV3(input)
@@ -1180,6 +1261,218 @@ function T.a_current_record_keeps_its_settled_day_care()
   record.daycare = bucket
   local normalized = assert(GameSave.normalize(record))
   Assert.deepEqual(normalized.daycare, bucket, "the stored custody survives normalization")
+end
+
+-- Every supported schema -- current included -- is enumerated by the
+-- read-only metadata boundary and migrates to the current schema through
+-- normalization, without either boundary mutating its input.
+function T.every_supported_schema_is_listed_and_migrates_to_current()
+  local fixtures = historicalFixtures()
+  local schemas = supportedSchemas()
+  Assert.equal(#fixtures, #schemas, "one fixture per supported schema")
+  for index, schema in ipairs(schemas) do
+    local fixture = fixtures[index]
+    Assert.equal(fixture.schema, schema, "fixture " .. index .. " carries its pinned schema")
+    local before = deepCopy(fixture)
+    local envelope = assert(GameSave.metadata(fixture))
+    Assert.equal(envelope.saveId, fixture.saveId, schema .. " lists its save id")
+    Assert.equal(envelope.versionId, fixture.versionId, schema .. " lists its version")
+    Assert.equal(envelope.playerData.profile.name, "GOLD", schema .. " lists its profile name")
+    Assert.deepEqual(fixture, before, "metadata never mutates a " .. schema .. " record")
+    local normalized = assert(GameSave.normalize(fixture))
+    Assert.equal(normalized.schema, GameSave.SCHEMA, schema .. " migrates to the current schema")
+    Assert.equal(normalized.saveId, before.saveId, schema .. " keeps its save identity")
+    Assert.equal(normalized.versionId, before.versionId, schema .. " keeps its version")
+    Assert.deepEqual(normalized.world, before.world, schema .. " keeps its world state")
+    Assert.deepEqual(fixture, before, "normalization never mutates a " .. schema .. " record")
+  end
+end
+
+function T.every_migration_advances_to_its_expected_successor()
+  local fixtures = historicalFixtures()
+  local schemas = supportedSchemas()
+  for index, step in ipairs(MIGRATION_STEPS) do
+    local source = fixtures[index]
+    local before = deepCopy(source)
+    local migrated = step.migrate(source)
+    Assert.equal(migrated.schema, schemas[index + 1], step.name .. " advances to its expected successor")
+    Assert.isTrue(migrated ~= source, step.name .. " returns a new record")
+    Assert.deepEqual(source, before, step.name .. " leaves its input untouched")
+  end
+end
+
+-- Schemas outside the supported history -- deliberately unsupported older
+-- envelopes, unknown names, and futures past the current schema -- stay
+-- rejected at both boundaries.
+function T.unsupported_unknown_and_future_schemas_stay_rejected()
+  local function envelopeFor(schema)
+    return {
+      schema = schema,
+      saveId = "save-00000001",
+      versionId = "heartgold",
+      playTimeSeconds = 0,
+      playerData = { profile = { name = "GOLD" } },
+    }
+  end
+  for _, schema in ipairs({ "g4-game-save-v2", "g4-game-save-v1", "g4-field-save-v3", "not-a-save", "" }) do
+    returnsCode("GAME_SAVE_SCHEMA_UNSUPPORTED", function()
+      return GameSave.metadata(envelopeFor(schema))
+    end)
+    returnsCode("GAME_SAVE_SCHEMA_UNSUPPORTED", function()
+      return GameSave.normalize(envelopeFor(schema))
+    end)
+  end
+  local future = GameSave.SCHEMA .. "-future"
+  returnsCode("GAME_SAVE_SCHEMA_UNSUPPORTED", function()
+    return GameSave.metadata(envelopeFor(future))
+  end)
+  returnsCode("GAME_SAVE_SCHEMA_UNSUPPORTED", function()
+    return GameSave.normalize(envelopeFor(future))
+  end)
+  local missing = envelopeFor(nil)
+  returnsCode("GAME_SAVE_SCHEMA_UNSUPPORTED", function()
+    return GameSave.metadata(missing)
+  end)
+  returnsCode("GAME_SAVE_SCHEMA_UNSUPPORTED", function()
+    return GameSave.normalize(missing)
+  end)
+end
+
+-- Metadata enumeration is read-only recognition: it must not run any
+-- migration, whatever schema it lists.
+function T.metadata_never_invokes_migrations()
+  local fixtures = historicalFixtures()
+  local originals = {}
+  local calls = 0
+  for _, step in ipairs(MIGRATION_STEPS) do
+    originals[step.name] = GameSave[step.name]
+    GameSave[step.name] = function()
+      calls = calls + 1
+      error("metadata invoked " .. step.name, 0)
+    end
+  end
+  local ok, failure = pcall(function()
+    for index, fixture in ipairs(fixtures) do
+      local before = deepCopy(fixture)
+      Assert.notNil(GameSave.metadata(fixture), "fixture " .. index .. " lists without migrating")
+      Assert.deepEqual(fixture, before, "metadata leaves fixture " .. index .. " untouched")
+    end
+  end)
+  for _, step in ipairs(MIGRATION_STEPS) do
+    GameSave[step.name] = originals[step.name]
+  end
+  if not ok then
+    error(failure, 0)
+  end
+  Assert.equal(calls, 0, "no migration ran during metadata enumeration")
+  Assert.equal(GameSave.migrateV19, originals.migrateV19, "migration functions are restored")
+end
+
+-- Normalization runs each necessary migration exactly once, in registry
+-- order, and no migration at all for a current record.
+function T.normalize_dispatches_each_migration_once_in_order()
+  local fixtures = historicalFixtures()
+  local function recordingDispatch(run)
+    local originals, calls = {}, {}
+    for _, step in ipairs(MIGRATION_STEPS) do
+      originals[step.name] = GameSave[step.name]
+      GameSave[step.name] = function(record)
+        calls[#calls + 1] = step.name
+        return originals[step.name](record)
+      end
+    end
+    local ok, failure = pcall(run)
+    for _, step in ipairs(MIGRATION_STEPS) do
+      GameSave[step.name] = originals[step.name]
+    end
+    if not ok then
+      error(failure, 0)
+    end
+    return calls
+  end
+  local function names(from, to)
+    local expected = {}
+    for index = from, to do
+      expected[#expected + 1] = MIGRATION_STEPS[index].name
+    end
+    return expected
+  end
+  Assert.deepEqual(recordingDispatch(function()
+    Assert.equal(assert(GameSave.normalize(fixtures[1])).schema, GameSave.SCHEMA)
+  end), names(1, #MIGRATION_STEPS), "a v3 record runs every migration once, in order")
+  Assert.deepEqual(recordingDispatch(function()
+    Assert.equal(assert(GameSave.normalize(fixtures[#HISTORICAL_SCHEMAS])).schema, GameSave.SCHEMA)
+  end), { "migrateV19" }, "a v19 record runs only the friendship migration")
+  Assert.deepEqual(recordingDispatch(function()
+    Assert.equal(assert(GameSave.normalize(fixtures[#fixtures])).schema, GameSave.SCHEMA)
+  end), {}, "a current record runs no migration")
+end
+
+-- A migration that does not produce its expected successor is a broken
+-- chain, never a silent skip or a loop: normalization reports it.
+function T.normalize_rejects_a_migration_that_misses_its_successor()
+  local fixtures = historicalFixtures()
+  local v19 = fixtures[#HISTORICAL_SCHEMAS]
+  local original = GameSave.migrateV19
+  local function withBrokenMigration(replacement)
+    GameSave.migrateV19 = replacement
+    local ok, normalized, err = pcall(GameSave.normalize, deepCopy(v19))
+    GameSave.migrateV19 = original
+    if not ok then
+      error(normalized, 0)
+    end
+    return normalized, err
+  end
+  local normalized, err = withBrokenMigration(function(record)
+    local broken = deepCopy(record)
+    return broken
+  end)
+  Assert.isNil(normalized)
+  Assert.isTrue(Errors.is(err))
+  Assert.equal(err.code, "GAME_SAVE_INVALID", "a step that stays behind is rejected, not looped")
+  normalized, err = withBrokenMigration(function()
+    return "not a record"
+  end)
+  Assert.isNil(normalized)
+  Assert.isTrue(Errors.is(err))
+  Assert.equal(err.code, "GAME_SAVE_INVALID", "a step that returns no record is rejected")
+  Assert.equal(assert(GameSave.normalize(v19)).schema, GameSave.SCHEMA, "the restored migration works again")
+end
+
+-- A genuine v19 payload keeps its friendship values and unrelated state
+-- through enumeration, loading, and the step that initializes the walking
+-- counter; the initialized counter then persists across save/load cycles.
+function T.v19_payload_migrates_and_its_friendship_counter_persists()
+  local FieldFriendshipSave = require("libs.hgss.src.save.FieldFriendshipSave")
+  local fixtures = historicalFixtures()
+  local v19 = deepCopy(fixtures[#HISTORICAL_SCHEMAS])
+  v19.playerData.profile.coins = 12
+  v19.playerData.profile.money = 7777
+  v19.mons = {
+    schema = "g4-mons-save-v3",
+    party = { mons = { { species = "EEVEE", friendship = 77, mood = 3 } } },
+  }
+  local before = deepCopy(v19)
+  local envelope = assert(GameSave.metadata(v19))
+  Assert.equal(envelope.saveId, v19.saveId, "the v19 payload enumerates for the main menu")
+  Assert.deepEqual(v19, before, "enumeration leaves the v19 payload untouched")
+  local migrated = assert(GameSave.normalize(v19))
+  Assert.equal(migrated.schema, GameSave.SCHEMA)
+  Assert.deepEqual(migrated.fieldFriendship, FieldFriendshipSave.initial(), "the counter initializes on phase zero")
+  Assert.equal(migrated.playerData.profile.coins, 12, "the v19 coin balance survives")
+  Assert.equal(migrated.playerData.profile.money, 7777, "unrelated profile state survives")
+  Assert.equal(migrated.mons.party.mons[1].friendship, 77, "existing friendship values survive")
+  Assert.deepEqual(migrated.world, before.world, "unrelated world state survives")
+  Assert.deepEqual(v19, before, "migration leaves the v19 payload untouched")
+  migrated.fieldFriendship.steps = 37
+  local saved = assert(GameSave.normalize(migrated))
+  local reloaded = assert(GameSave.normalize(deepCopy(saved)))
+  Assert.deepEqual(
+    reloaded.fieldFriendship,
+    { schema = FieldFriendshipSave.SCHEMA, steps = 37 },
+    "the initialized counter persists across save/load cycles"
+  )
+  Assert.equal(reloaded.mons.party.mons[1].friendship, 77, "friendship values persist after reload")
 end
 
 return { tests = T }

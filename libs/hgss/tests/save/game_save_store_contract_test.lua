@@ -16,6 +16,7 @@ local SaveFs = require("libs.storage.src.SaveFs")
 local Mailbox = require("libs.hgss.src.save.Mailbox")
 local PhotoAlbum = require("libs.hgss.src.save.PhotoAlbum")
 local GameSave = require("libs.hgss.src.save.GameSave")
+local FieldFriendshipSave = require("libs.hgss.src.save.FieldFriendshipSave")
 
 local T = {}
 
@@ -627,6 +628,55 @@ function T.metadata_listing_distinguishes_historical_from_current_and_future_sch
   local futureEntry = findEntry(metadata, futureId)
   Assert.notNil(futureEntry, "a future envelope still lists its error")
   Assert.equal(assert(futureEntry.error).code, "GAME_SAVE_SCHEMA_UNSUPPORTED")
+end
+
+-- A genuine v19 payload -- the envelope the friendship commit shipped
+-- before its counter landed -- enumerates in the menu
+-- listing without touching its stored bytes, then loads, migrates,
+-- saves, and reloads with the initialized walking counter intact.
+function T.v19_payload_lists_loads_migrates_saves_and_reloads()
+  local backend = FakeCache.new()
+  local store = newStore(backend)
+  local saveId = store:reserve()
+  Assert.isTrue(store:publishFirst(record(saveId, "heartgold")))
+  local v19 = record(saveId, "heartgold")
+  v19.schema = GameSave.LEGACY_V19_SCHEMA
+  v19.fieldFriendship = nil
+  v19.playerData.profile.coins = 12
+  v19.playerData.profile.money = 7777
+  v19.mons = {
+    schema = "g4-mons-save-v3",
+    party = { mons = { { species = "EEVEE", friendship = 77, mood = 3 } } },
+  }
+  local path = gamePath(saveId)
+  backend.files[path] = LuaWriter.encode(v19)
+  local storedBytes = backend.files[path]
+  local listed = assert(store:listMetadata())
+  Assert.equal(#listed, 1)
+  Assert.isNil(listed[1].error, "a v19 payload lists without an unsupported-schema error")
+  Assert.equal(listed[1].saveId, saveId)
+  Assert.equal(listed[1].versionId, "heartgold")
+  Assert.equal(listed[1].playerData.profile.name, "GOLD")
+  Assert.equal(backend.files[path], storedBytes, "listing never rewrites the stored v19 bytes")
+  local loaded = assert(store:load(saveId))
+  Assert.equal(loaded.schema, GameSave.SCHEMA, "loading migrates v19 to the current schema")
+  Assert.deepEqual(loaded.fieldFriendship, FieldFriendshipSave.initial(), "the counter initializes on phase zero")
+  Assert.equal(loaded.playerData.profile.coins, 12, "the v19 coin balance survives loading")
+  Assert.equal(loaded.playerData.profile.money, 7777, "unrelated profile state survives loading")
+  Assert.equal(loaded.mons.party.mons[1].friendship, 77, "existing friendship values survive loading")
+  Assert.equal(backend.files[path], storedBytes, "loading alone never rewrites the stored bytes")
+  loaded.fieldFriendship.steps = 37
+  Assert.isTrue(store:save(loaded), "the migrated record saves through the store")
+  local reloaded = assert(store:load(saveId))
+  Assert.equal(reloaded.schema, GameSave.SCHEMA)
+  Assert.deepEqual(
+    reloaded.fieldFriendship,
+    { schema = FieldFriendshipSave.SCHEMA, steps = 37 },
+    "the initialized counter persists across save/load cycles"
+  )
+  Assert.equal(reloaded.mons.party.mons[1].friendship, 77, "friendship values persist after reload")
+  Assert.equal(reloaded.playerData.profile.coins, 12, "the coin balance persists after reload")
+  Assert.isNil(assert(store:listMetadata())[1].error, "the republished current save lists cleanly")
 end
 
 function T.deleted_ids_are_not_reusable_and_listing_follows_publication_order()

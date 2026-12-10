@@ -123,6 +123,8 @@ local function previousEnvelope(captured)
   local legacy = deepCopy(captured)
   legacy.schema = PREVIOUS_GAME_SCHEMA
   legacy.battlePoints = nil
+  -- The previous envelope also predates the walking-friendship counter.
+  legacy.fieldFriendship = nil
   -- The previous envelope predates the saved coin balance too, so the
   -- fabricated predecessor carries no coin field.
   legacy.playerData.profile.coins = nil
@@ -237,7 +239,11 @@ function T.tests.the_previous_envelope_gains_an_empty_wallet_and_keeps_its_owner
         added[#added + 1] = name
       end
     end
-    Assert.deepEqual(added, { "battlePoints" }, "the migration adds exactly the Battle Point owner")
+    Assert.deepEqual(
+      added,
+      { "battlePoints", "fieldFriendship" },
+      "the migration adds the Battle Point owner and the later friendship counter, nothing else"
+    )
     Assert.isTrue(current.hallOfFame and current.daycare, "the migrated envelope keeps its existing owners")
 
     Assert.deepEqual(migrated.hallOfFame, captured.hallOfFame, "the migration keeps the recorded Hall of Fame")

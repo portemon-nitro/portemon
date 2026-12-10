@@ -74,10 +74,10 @@ local T = {
   tests = {},
 }
 
--- The shipped envelope and encounter bucket this scenario starts a journey
--- from. A native roamer slot only exists in the encounter bucket the source
--- roamer feature introduces.
-local CURRENT_GAME_SCHEMA = "g4-game-save-v15"
+-- The retired v15 envelope and encounter bucket this scenario starts a
+-- journey from. A native roamer slot only exists in the encounter bucket the
+-- source roamer feature introduces.
+local LEGACY_GAME_SCHEMA = "g4-game-save-v15"
 local CURRENT_ENCOUNTER_SCHEMA = "hgss-encounter-v2"
 local CURRENT_ENCOUNTER_STATE_VERSION = 2
 -- The statistics bucket that envelope release shipped: the steps-biked total
@@ -200,7 +200,7 @@ local function publishedNativeJourney(lifecycles)
     Assert.isTrue(store:publishFirst(captured), "the journey publishes its first save")
 
     local native = deepCopy(captured)
-    native.schema = CURRENT_GAME_SCHEMA
+    native.schema = LEGACY_GAME_SCHEMA
     native.encounters = nativeEncounterBucket(captured.encounters, lifecycles)
     -- The envelope predates the Hall of Fame history, the Day Care, the
     -- Battle Point wallet, and the Game Corner coin balance, so its own copy
@@ -209,6 +209,8 @@ local function publishedNativeJourney(lifecycles)
     native.hallOfFame = nil
     native.daycare = nil
     native.battlePoints = nil
+    -- The walking-friendship counter arrives with v20, after this envelope.
+    native.fieldFriendship = nil
     native.playerData.profile.coins = nil
     native.gameStats.schema = CURRENT_GAME_STATS_SCHEMA
     native.gameStats.stateVersion = CURRENT_GAME_STATS_STATE_VERSION
