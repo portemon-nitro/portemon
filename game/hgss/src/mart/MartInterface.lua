@@ -49,15 +49,16 @@ end
 ---@param panes table<integer, table<string, unknown>> the resolved ordered panes
 ---@param frames ApplicationFrameGeometry[] the static outer-frame geometry
 ---@param view table<string, unknown> the current semantic snapshot
+---@param prepared MartMenuSurface.Prepared
 ---@return ApplicationPlan
-local function martPlan(manifest, panes, frames, view)
+local function martPlan(manifest, panes, frames, view, prepared)
   return {
     panes = panes,
     frames = frames,
     content = {
       upper = assert(manifest.upper, "the mart manifest carries upper-pane content"),
       lower = assert(manifest.lower, "the mart manifest carries lower-pane content"),
-      menuSurface = MartMenuSurface.resolve(manifest, view),
+      menuSurface = MartMenuSurface.resolvePrepared(prepared, view),
     },
     inputKey = INPUT_KEY,
     render = renderMart,
@@ -142,6 +143,9 @@ function MartInterface.defaults(manifest)
   assert(slotHeight % 1 == 0, "the padded slot stays integral")
   ---@cast slotHeight integer
   local clippedUpper = { id = UPPER_NATIVE.id, width = visible.width, height = slotHeight }
+  -- The static lower definition is admitted once for this manifest;
+  -- each plan resolves only the live bindings against it.
+  local prepared = MartMenuSurface.prepare(manifest)
 
   local set = {}
 
@@ -152,11 +156,11 @@ function MartInterface.defaults(manifest)
     local geometry = ApplicationLayout.coverOrFrame(context, LOWER_NATIVE, { maxOverdraw = ZERO_CROP })
     local lower = geometry.placements[LOWER_NATIVE.id]
     if lower == nil then
-      return martPlan(manifest, {}, geometry.frames or {}, view)
+      return martPlan(manifest, {}, geometry.frames or {}, view, prepared)
     end
     return martPlan(manifest, {
       { id = LOWER_NATIVE.id, placement = lower, interactive = true },
-    }, geometry.frames or {}, view)
+    }, geometry.frames or {}, view, prepared)
   end
 
   -- Both single-display pair configurations stack the clipped opaque
@@ -175,12 +179,12 @@ function MartInterface.defaults(manifest)
     local upper = geometry.placements[UPPER_NATIVE.id]
     local lower = geometry.placements[LOWER_NATIVE.id]
     if upper == nil or lower == nil then
-      return martPlan(manifest, {}, geometry.frames or {}, view)
+      return martPlan(manifest, {}, geometry.frames or {}, view, prepared)
     end
     return martPlan(manifest, {
       { id = UPPER_NATIVE.id, placement = clipUpperPane(upper, visible), interactive = false },
       { id = LOWER_NATIVE.id, placement = lower, interactive = true },
-    }, geometry.frames or {}, view)
+    }, geometry.frames or {}, view, prepared)
   end
 
   ---@param context ApplicationLayout.Context
@@ -193,12 +197,12 @@ function MartInterface.defaults(manifest)
     local upper = geometry.placements[UPPER_NATIVE.id]
     local lower = geometry.placements[LOWER_NATIVE.id]
     if upper == nil or lower == nil then
-      return martPlan(manifest, {}, geometry.frames or {}, view)
+      return martPlan(manifest, {}, geometry.frames or {}, view, prepared)
     end
     return martPlan(manifest, {
       { id = UPPER_NATIVE.id, placement = upper, interactive = false },
       { id = LOWER_NATIVE.id, placement = lower, interactive = true },
-    }, geometry.frames or {}, view)
+    }, geometry.frames or {}, view, prepared)
   end
 
   set.dualDisplay = dualDisplay

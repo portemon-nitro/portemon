@@ -10,6 +10,8 @@ local MartInterface = require("game.hgss.src.mart.MartInterface")
 ---@field private _published table<string, unknown>?
 ---@field private _publishedKey integer?
 ---@field private _publishedValid boolean
+---@field private _planProjectionKey integer?
+---@field private _planMeasurementSignature string?
 ---@field private _presentation ApplicationPresentation
 ---@field private _measureDisplay fun(): DisplayMeasurement
 ---@field private _disposed boolean
@@ -89,12 +91,14 @@ function MartScreenState.new(opts)
     _published = nil,
     _publishedKey = nil,
     _publishedValid = false,
+    _planProjectionKey = nil,
+    _planMeasurementSignature = nil,
     _presentation = presentation,
     _measureDisplay = opts.measureDisplay,
     _disposed = false,
   }, MartScreenState)
   local resolved, resolveErr = pcall(function()
-    presentation:resolve(self:_measured(), self:_view())
+    self:_publish(self:_measured(), self:_view())
   end)
   if not resolved then
     self._controller:dispose()
@@ -121,10 +125,23 @@ function MartScreenState:_view()
   return fresh
 end
 
+-- Publishes the application plan for one semantic view and records the
+-- projection generation and measurement it was resolved from, so status
+-- reads and step mapping can tell a coherent pair from a stale plan.
+---@param measured DisplayMeasurement
+---@param view table<string, unknown>
+---@return ApplicationPlan
+function MartScreenState:_publish(measured, view)
+  local plan = self._presentation:resolve(measured, view)
+  self._planProjectionKey = self._session:projectionKey()
+  self._planMeasurementSignature = measured.signature
+  return plan
+end
+
 ---@return ApplicationPlan
 function MartScreenState:refreshPresentation()
   assert(not self._disposed, "a disposed mart screen refreshes nothing")
-  return self._presentation:resolve(self:_measured(), self:_view())
+  return self:_publish(self:_measured(), self:_view())
 end
 
 ---@param uiEvents table[]
@@ -134,17 +151,32 @@ function MartScreenState:step(uiEvents)
   local presentation = self._presentation
   local measured = self:_measured()
   local before = self:_view()
-  presentation:resolve(measured, before)
+  -- The published plan already matches this view unless the session
+  -- projection or the measurement moved since it was resolved; only
+  -- then does the step pay a pre-input resolve. The post-step resolve
+  -- below is the one publication per step.
+  if
+    self._planProjectionKey ~= self._session:projectionKey() or self._planMeasurementSignature ~= measured.signature
+  then
+    self:_publish(measured, before)
+  end
   local mapped = presentation:mapInput(uiEvents, before)
   self._controller:step(mapped)
   self._publishedValid = false
-  presentation:resolve(measured, self:_view())
+  self:_publish(measured, self:_view())
 end
 
 ---@return table<string, unknown>
 function MartScreenState:status()
   assert(not self._disposed, "a disposed mart screen has no status")
-  local public = copyPublic(self:_view())
+  local view = self:_view()
+  -- Semantic status and the published plan are one coherent pair: a
+  -- projection change since the last publication republishes the plan
+  -- for the fresh view instead of handing stale paint to the renderer.
+  if self._planProjectionKey ~= self._session:projectionKey() then
+    self:_publish(self:_measured(), view)
+  end
+  local public = copyPublic(view)
   public.presentation = self._presentation:plan()
   public.plan = public.presentation
   return public

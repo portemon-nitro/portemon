@@ -1,24 +1,29 @@
 -- Feature-local projection of the validated mart manifest and one
 -- controller status snapshot into the shared declarative menu surface for
--- the lower browse, quantity, and confirmation backdrops. The projection
--- only reads the manifest and status; it owns no input, purchase, or
--- rendering resource state.
+-- the lower browse, quantity, and confirmation backdrops. Static geometry
+-- and static paint (backdrops, footer labels) are admitted once per
+-- manifest with `prepare`; each resolve only binds live stock, prices,
+-- balance, page, quantity, feedback art, and semantic identities. The
+-- projection only reads the manifest and status; it owns no input,
+-- purchase, or rendering resource state.
 
 local MenuSurface = require("libs.ui.src.MenuSurface")
 
+---@class MartMenuSurface.Prepared
+---@field preparedMartMenuSurface true
+---@field manifest table<string, unknown>
+---@field browse MenuSurface.Prepared
+---@field quantity MenuSurface.Prepared
+---@field confirm MenuSurface.Prepared
+
 ---@class MartMenuSurface
 local MartMenuSurface = {}
-
----@return MenuSurface.Neighbors
-local function emptyNeighbors()
-  return { up = {}, down = {}, left = {}, right = {} }
-end
 
 ---@param box table<string, unknown>
 ---@return MenuSurface.TextBox
 local function textBox(box)
   -- Generated text boxes carry alignment and text offsets by schema;
-  -- MenuSurface.resolve validates them, so no local defaults stand in
+  -- MenuSurface.prepare validates them, so no local defaults stand in
   -- for a missing or mistyped field.
   return {
     x = box.x --[[@as number]],
@@ -34,9 +39,11 @@ end
 ---@param id string
 ---@param pass string
 ---@param anchor table<string, unknown>
+---@param visual table<string, unknown>?
 ---@return MenuSurface.ImagePart
-local function imagePart(id, pass, anchor)
-  return {
+local function imagePart(id, pass, anchor, visual)
+  ---@type MenuSurface.ImagePart
+  local part = {
     id = id,
     pass = pass,
     kind = "image",
@@ -45,14 +52,26 @@ local function imagePart(id, pass, anchor)
       y = anchor.y --[[@as number]],
     },
   }
+  if visual ~= nil then
+    part.visual = visual
+  end
+  return part
 end
 
 ---@param id string
 ---@param pass string
 ---@param box table<string, unknown>
+---@param value string?
+---@param role string?
 ---@return MenuSurface.TextPart
-local function textPart(id, pass, box)
-  return { id = id, pass = pass, kind = "text", box = textBox(box) }
+local function textPart(id, pass, box, value, role)
+  ---@type MenuSurface.TextPart
+  local part = { id = id, pass = pass, kind = "text", box = textBox(box) }
+  if value ~= nil then
+    part.value = value
+    part.role = assert(role, "static mart text carries its role")
+  end
+  return part
 end
 
 ---@param id string
@@ -61,7 +80,7 @@ end
 ---@return MenuSurface.ControlDefinition
 local function control(id, hitRect, parts)
   ---@type MenuSurface.ControlDefinition
-  local definition = { id = id, neighbors = emptyNeighbors(), parts = parts }
+  local definition = { id = id, parts = parts }
   if hitRect ~= nil then
     definition.hitRect = {
       x = hitRect.x --[[@as number]],
@@ -80,6 +99,12 @@ end
 ---@return MenuSurface.ControlBinding
 local function binding(identity, visible, touchable, parts)
   return { identity = identity, visible = visible, touchable = touchable, focusable = false, parts = parts }
+end
+
+---@param parts table<string, MenuSurface.PartBinding>
+---@return MenuSurface.ControlBinding paint-only binding: no identity or interaction flags
+local function paintBinding(parts)
+  return { parts = parts }
 end
 
 ---@param manifest table<string, unknown>
@@ -178,23 +203,200 @@ local function entryName(entry)
 end
 
 -- The selected-item and owned-count panel shared by the quantity and
--- confirmation backdrops. A nil entryRecord paints neither part; the
--- quantity caller asserts its entry before reaching this helper.
+-- confirmation definitions. Both are paint-only controls; the icon,
+-- item name, and owned value are the only dynamic parts.
 ---@param controls MenuSurface.ControlDefinition[]
----@param bindings table<string, MenuSurface.ControlBinding>
----@param mode string
----@param entryRecord table<string, unknown>?
 ---@param quantity table<string, unknown>
 ---@param owned table<string, unknown>
 ---@param labels table<string, unknown>
----@param status table<string, unknown>
-local function appendSelectedItemAndOwned(controls, bindings, mode, entryRecord, quantity, owned, labels, status)
+local function appendSelectedItemAndOwned(controls, quantity, owned, labels)
   controls[#controls + 1] = control("selectedItem", nil, {
     imagePart("icon", "content", assert(quantity.selectedItemAnchor) --[[@as table<string, unknown>]]),
     textPart("name", "content", assert(quantity.itemBox) --[[@as table<string, unknown>]]),
   })
+  controls[#controls + 1] = control("owned", nil, {
+    textPart(
+      "label",
+      "content",
+      assert(owned.labelBox) --[[@as table<string, unknown>]],
+      labelField(labels, "ownedLabel"),
+      "stock"
+    ),
+    textPart("value", "content", assert(owned.valueBox) --[[@as table<string, unknown>]]),
+  })
+end
+
+---@param manifest table<string, unknown>
+---@return MartMenuSurface.Prepared
+function MartMenuSurface.prepare(manifest)
+  assert(type(manifest) == "table", "mart menu surface requires the validated manifest")
+  local lower = assert(manifest.lower, "mart manifest carries its lower pane") --[[@as table<string, unknown>]]
+  local textRecord = assert(manifest.text, "mart manifest carries its text section") --[[@as table<string, unknown>]]
+  local labels = assert(textRecord.labels, "mart manifest carries generated labels") --[[@as table<string, unknown>]]
+  local backgrounds = assert(lower.backgrounds, "mart manifest carries its backgrounds") --[[@as table<string, unknown>]]
+  local quantity = assert(lower.quantity, "mart lower pane carries the quantity panel") --[[@as table<string, unknown>]]
+  local owned = assert(quantity.owned, "mart quantity panel carries its owned count") --[[@as table<string, unknown>]]
+  local slots = assert(lower.slots, "mart lower pane carries browse slots") --[[@as table<integer, unknown>]]
+
+  -- Browse definition: slot and page controls are touch-only (hitRect,
+  -- no neighbors); backdrop, focus, page, and balance are paint-only.
+  -- Declaration order is the hit order: slots win overlaps over pages.
+  local browseControls = {} ---@type MenuSurface.ControlDefinition[]
+  local previousSource = assert(lower.pagePrevious) --[[@as table<string, unknown>]]
+  local nextSource = assert(lower.pageNext) --[[@as table<string, unknown>]]
+  local cancelSource = assert(lower.cancel) --[[@as table<string, unknown>]]
+  for slotIndex = 1, 6 do
+    local slot = assert(slots[slotIndex], "mart browse slot geometry is generated") --[[@as table<string, unknown>]]
+    local id = "slot:" .. (slotIndex - 1)
+    local priceAt = assert(slot.priceAt, "mart browse slot carries its price anchor") --[[@as table<string, unknown>]]
+    local labelBox = assert(slot.labelBox, "mart browse slot carries its label box") --[[@as table<string, unknown>]]
+    local priceBox = {
+      x = priceAt.x,
+      y = priceAt.y,
+      width = labelBox.width,
+      height = 16,
+      alignment = "left",
+      textX = 0,
+      textY = 0,
+    }
+    browseControls[#browseControls + 1] = control(id, slot.hitbox --[[@as table<string, unknown>]], {
+      imagePart("icon", "entries", assert(slot.iconAnchor) --[[@as table<string, unknown>]]),
+      textPart("name", "entries", labelBox),
+      textPart("price", "entries", priceBox --[[@as table<string, unknown>]]),
+    })
+  end
+  browseControls[#browseControls + 1] =
+    control("pagePrevious", previousSource.hitbox --[[@as table<string, unknown>]], {
+      imagePart("art", "controls", previousSource.anchor --[[@as table<string, unknown>]]),
+    })
+  browseControls[#browseControls + 1] = control("pageNext", nextSource.hitbox --[[@as table<string, unknown>]], {
+    imagePart("art", "controls", nextSource.anchor --[[@as table<string, unknown>]]),
+  })
+  browseControls[#browseControls + 1] = control("browseCancel", cancelSource.hitbox --[[@as table<string, unknown>]], {
+    imagePart("art", "controls", cancelSource.anchor --[[@as table<string, unknown>]]),
+    textPart(
+      "label",
+      "footer",
+      assert(lower.cancelLabelBox) --[[@as table<string, unknown>]],
+      labelField(labels, "cancelLabel"),
+      "system"
+    ),
+  })
+  browseControls[#browseControls + 1] = control("backdrop", nil, {
+    imagePart("art", "background", { x = 0, y = 0 }),
+  })
+  -- One focus part per slot plus cancel, each with its static anchor;
+  -- the binding paints at most one of them.
+  local focusParts = {} ---@type MenuSurface.Part[]
+  for slotIndex = 1, 6 do
+    local slot = assert(slots[slotIndex], "mart browse slot geometry is generated") --[[@as table<string, unknown>]]
+    focusParts[#focusParts + 1] =
+      imagePart("slot:" .. (slotIndex - 1), "focus", assert(slot.focusAnchor) --[[@as table<string, unknown>]])
+  end
+  focusParts[#focusParts + 1] =
+    imagePart("cancel", "focus", assert(cancelSource.anchor) --[[@as table<string, unknown>]])
+  browseControls[#browseControls + 1] = control("focus", nil, focusParts)
+  browseControls[#browseControls + 1] = control("page", nil, {
+    textPart("value", "footer", assert(lower.pageBox) --[[@as table<string, unknown>]]),
+  })
+  local balance = assert(lower.balance) --[[@as table<string, unknown>]]
+  browseControls[#browseControls + 1] = control("balance", nil, {
+    textPart("label", "footer", assert(balance.labelBox) --[[@as table<string, unknown>]]),
+    textPart("value", "footer", assert(balance.valueBox) --[[@as table<string, unknown>]]),
+  })
+  local browse = MenuSurface.prepare({
+    order = "byPass",
+    passes = { "background", "controls", "focus", "entries", "footer" },
+    controls = browseControls,
+  })
+
+  -- Quantity definition: steppers and confirm/cancel are touch-only;
+  -- the backdrop is fully static paint.
+  local quantityControls = {} ---@type MenuSurface.ControlDefinition[]
+  quantityControls[#quantityControls + 1] = control("backdrop", nil, {
+    imagePart(
+      "art",
+      "background",
+      { x = 0, y = 0 },
+      assert(backgrounds.quantity, "mart manifest carries the quantity backdrop") --[[@as table<string, unknown>]]
+    ),
+  })
+  appendSelectedItemAndOwned(quantityControls, quantity, owned, labels)
+  quantityControls[#quantityControls + 1] = control("total", nil, {
+    textPart("value", "content", assert(quantity.totalBox) --[[@as table<string, unknown>]]),
+  })
+  local digitBoxes = assert(quantity.digitBoxes, "mart quantity panel carries its digit boxes") --[[@as table<integer, unknown>]]
+  quantityControls[#quantityControls + 1] = control("digits", nil, {
+    textPart("tens", "content", assert(digitBoxes[1]) --[[@as table<string, unknown>]]),
+    textPart("units", "content", assert(digitBoxes[2]) --[[@as table<string, unknown>]]),
+  })
+  for _, stepperId in ipairs({ "increment10", "increment1", "decrement10", "decrement1" }) do
+    local source = assert(quantity[stepperId]) --[[@as table<string, unknown>]]
+    quantityControls[#quantityControls + 1] = control(stepperId, source.hitbox --[[@as table<string, unknown>]], {
+      imagePart("art", "controls", assert(source.anchor) --[[@as table<string, unknown>]]),
+    })
+  end
+  local confirmSource = assert(quantity.confirm) --[[@as table<string, unknown>]]
+  quantityControls[#quantityControls + 1] = control("confirm", confirmSource.hitbox --[[@as table<string, unknown>]], {
+    imagePart("art", "controls", assert(confirmSource.anchor) --[[@as table<string, unknown>]]),
+    textPart(
+      "label",
+      "footer",
+      assert(quantity.buyLabelBox) --[[@as table<string, unknown>]],
+      labelField(labels, "buyLabel"),
+      "system"
+    ),
+  })
+  local quantityCancelSource = assert(quantity.cancel) --[[@as table<string, unknown>]]
+  quantityControls[#quantityControls + 1] =
+    control("cancel", quantityCancelSource.hitbox --[[@as table<string, unknown>]], {
+      imagePart("art", "controls", assert(quantityCancelSource.anchor) --[[@as table<string, unknown>]]),
+      textPart(
+        "label",
+        "footer",
+        assert(lower.cancelLabelBox) --[[@as table<string, unknown>]],
+        labelField(labels, "cancelLabel"),
+        "system"
+      ),
+    })
+  local quantityPrepared = MenuSurface.prepare({
+    order = "byPass",
+    passes = { "background", "content", "controls", "footer" },
+    controls = quantityControls,
+  })
+
+  -- Confirmation definition: static backdrop plus the shared panel.
+  local confirmControls = {} ---@type MenuSurface.ControlDefinition[]
+  confirmControls[#confirmControls + 1] = control("backdrop", nil, {
+    imagePart(
+      "art",
+      "background",
+      { x = 0, y = 0 },
+      assert(backgrounds.confirm, "mart manifest carries the confirm backdrop") --[[@as table<string, unknown>]]
+    ),
+  })
+  appendSelectedItemAndOwned(confirmControls, quantity, owned, labels)
+  local confirmPrepared = MenuSurface.prepare({
+    order = "byPass",
+    passes = { "background", "content" },
+    controls = confirmControls,
+  })
+
+  return {
+    preparedMartMenuSurface = true,
+    manifest = manifest,
+    browse = browse,
+    quantity = quantityPrepared,
+    confirm = confirmPrepared,
+  }
+end
+
+---@param controls table<string, MenuSurface.ControlBinding>
+---@param entryRecord table<string, unknown>?
+---@param status table<string, unknown>
+local function bindSelectedItemAndOwned(controls, entryRecord, status)
   if entryRecord ~= nil then
-    bindings.selectedItem = binding(mode .. ":selectedItem", true, false, {
+    controls.selectedItem = paintBinding({
       icon = {
         visual = {
           kind = "item-icon",
@@ -204,26 +406,23 @@ local function appendSelectedItemAndOwned(controls, bindings, mode, entryRecord,
       name = { value = entryName(entryRecord), role = "stock" },
     })
   else
-    bindings.selectedItem =
-      binding(mode .. ":selectedItem", true, false, { icon = { skip = true }, name = { skip = true } })
+    controls.selectedItem = paintBinding({ icon = { skip = true }, name = { skip = true } })
   end
-
-  controls[#controls + 1] = control("owned", nil, {
-    textPart("label", "content", assert(owned.labelBox) --[[@as table<string, unknown>]]),
-    textPart("value", "content", assert(owned.valueBox) --[[@as table<string, unknown>]]),
-  })
-  bindings.owned = binding(mode .. ":owned", true, false, {
-    label = { value = labelField(labels, "ownedLabel"), role = "stock" },
+  controls.owned = paintBinding({
     value = { value = tokensField(status.ownedTokens, "owned"), role = "stock" },
   })
 end
 
----@param manifest table<string, unknown>
+---@param prepared MartMenuSurface.Prepared
 ---@param status table<string, unknown>
 ---@return MenuSurface.Plan
-function MartMenuSurface.resolve(manifest, status)
-  assert(type(manifest) == "table", "mart menu surface requires the validated manifest")
+function MartMenuSurface.resolvePrepared(prepared, status)
+  assert(
+    type(prepared) == "table" and prepared.preparedMartMenuSurface == true,
+    "mart menu surface requires a prepared definition"
+  )
   assert(type(status) == "table", "mart menu surface requires the controller status")
+  local manifest = prepared.manifest
   local lower = assert(manifest.lower, "mart manifest carries its lower pane") --[[@as table<string, unknown>]]
   local textRecord = assert(manifest.text, "mart manifest carries its text section") --[[@as table<string, unknown>]]
   local labels = assert(textRecord.labels, "mart manifest carries generated labels") --[[@as table<string, unknown>]]
@@ -234,9 +433,8 @@ function MartMenuSurface.resolve(manifest, status)
   local page = status.page
   assert(type(page) == "number", "mart status carries its page")
   local pageNumber = page --[[@as integer]]
+  local busy = status.controlFeedback ~= nil
 
-  ---@type MenuSurface.ControlDefinition[]
-  local controls = {}
   ---@type table<string, MenuSurface.ControlBinding>
   local bindings = {}
 
@@ -248,32 +446,21 @@ function MartMenuSurface.resolve(manifest, status)
     local pageCount = status.pageCount
     assert(type(pageCount) == "number", "mart status carries its page count")
     local pages = pageCount --[[@as integer]]
-    local slots = assert(lower.slots, "mart lower pane carries browse slots") --[[@as table<integer, unknown>]]
     local entries = status.entries
     assert(type(entries) == "table", "mart status carries its entries")
     local entryList = entries --[[@as table<integer, unknown>]]
-    local browseActive = state == "browse"
+    local browseActive = state == "browse" and not busy
+    local backgrounds = assert(lower.backgrounds) --[[@as table<string, unknown>]]
+    local browseBackgrounds = assert(backgrounds.browse) --[[@as table<integer, unknown>]]
+
+    bindings.backdrop = paintBinding({
+      art = {
+        visual = assert(browseBackgrounds[visibleCount]) --[[@as table<string, unknown>]],
+      },
+    })
 
     for slotIndex = 1, 6 do
-      local slot = assert(slots[slotIndex], "mart browse slot geometry is generated") --[[@as table<string, unknown>]]
       local id = "slot:" .. (slotIndex - 1)
-      local geometry = slot
-      local priceAt = assert(geometry.priceAt, "mart browse slot carries its price anchor") --[[@as table<string, unknown>]]
-      local labelBox = assert(geometry.labelBox, "mart browse slot carries its label box") --[[@as table<string, unknown>]]
-      local priceBox = {
-        x = priceAt.x,
-        y = priceAt.y,
-        width = labelBox.width,
-        height = 16,
-        alignment = "left",
-        textX = 0,
-        textY = 0,
-      }
-      controls[#controls + 1] = control(id, geometry.hitbox --[[@as table<string, unknown>]], {
-        imagePart("icon", "entries", assert(geometry.iconAnchor) --[[@as table<string, unknown>]]),
-        textPart("name", "entries", labelBox),
-        textPart("price", "entries", priceBox --[[@as table<string, unknown>]]),
-      })
       local entryValue = entryList[slotIndex]
       local entry = type(entryValue) == "table" and entryValue --[[@as table<string, unknown>]] or nil
       local entryKey = entry ~= nil and entry.entryKey or nil
@@ -281,7 +468,8 @@ function MartMenuSurface.resolve(manifest, status)
       ---@type table<string, MenuSurface.PartBinding>
       local parts
       if occupied and entry ~= nil then
-        local pricePart ---@type MenuSurface.PartBinding
+        ---@type MenuSurface.PartBinding
+        local pricePart
         if entry.priceVisible == true then
           pricePart = { value = tokensField(entry.priceTokens, "price"), role = "stock" }
         else
@@ -307,56 +495,35 @@ function MartMenuSurface.resolve(manifest, status)
     local previousSource = assert(lower.pagePrevious) --[[@as table<string, unknown>]]
     local nextSource = assert(lower.pageNext) --[[@as table<string, unknown>]]
     local cancelSource = assert(lower.cancel) --[[@as table<string, unknown>]]
-
-    controls[#controls + 1] = control("pagePrevious", previousSource.hitbox --[[@as table<string, unknown>]], {
-      imagePart("art", "controls", previousSource.anchor --[[@as table<string, unknown>]]),
-    })
     local previousVisible = pageNumber > 0
     bindings.pagePrevious = binding(
-      "browse:pagePrevious",
+      "browse:" .. pageNumber .. ":pagePrevious",
       previousVisible,
       previousVisible and browseActive,
       { art = { visual = controlVisual(manifest, previousSource, "pagePrevious", status) } }
     )
-
-    controls[#controls + 1] = control("pageNext", nextSource.hitbox --[[@as table<string, unknown>]], {
-      imagePart("art", "controls", nextSource.anchor --[[@as table<string, unknown>]]),
-    })
     local nextVisible = pageNumber + 1 < pages
     bindings.pageNext = binding(
-      "browse:pageNext",
+      "browse:" .. pageNumber .. ":pageNext",
       nextVisible,
       nextVisible and browseActive,
       { art = { visual = controlVisual(manifest, nextSource, "pageNext", status) } }
     )
+    bindings.browseCancel = binding(
+      "browse:" .. pageNumber .. ":browseCancel",
+      true,
+      browseActive,
+      { art = { visual = controlVisual(manifest, cancelSource, "cancel", status) } }
+    )
 
-    controls[#controls + 1] = control("browseCancel", cancelSource.hitbox --[[@as table<string, unknown>]], {
-      imagePart("art", "controls", cancelSource.anchor --[[@as table<string, unknown>]]),
-      textPart("label", "footer", assert(lower.cancelLabelBox) --[[@as table<string, unknown>]]),
-    })
-    bindings.browseCancel = binding("browse:browseCancel", true, browseActive, {
-      art = { visual = controlVisual(manifest, cancelSource, "cancel", status) },
-      label = { value = labelField(labels, "cancelLabel"), role = "system" },
-    })
-
-    local backgrounds = assert(lower.backgrounds) --[[@as table<string, unknown>]]
-    local browseBackgrounds = assert(backgrounds.browse) --[[@as table<integer, unknown>]]
-    controls[#controls + 1] = control("backdrop", nil, {
-      imagePart("art", "background", { x = 0, y = 0 }),
-    })
-    bindings.backdrop = binding("browse:backdrop", true, false, {
-      art = {
-        visual = assert(browseBackgrounds[visibleCount]) --[[@as table<string, unknown>]],
-      },
-    })
-
+    -- Focus paints at most one part: the focused slot's anchor, the
+    -- cancel anchor, or the selection-entry animation frame.
     local focusRecord = assert(lower.focus) --[[@as table<string, unknown>]]
     local focusVisual = nil
-    local focusAnchor = nil
+    local focusPartId = nil
     local selection = status.selection
     if type(selection) == "number" and selection >= 0 and selection < 6 then
-      local slot = assert(slots[selection + 1]) --[[@as table<string, unknown>]]
-      focusAnchor = slot.focusAnchor --[[@as table<string, unknown>]]
+      focusPartId = "slot:" .. selection
       if state == "selection_feedback" then
         local animations = manifest.animations
         local clip = type(animations) == "table" and animations --[[@as table<string, unknown>]].selectionEntry
@@ -377,115 +544,75 @@ function MartMenuSurface.resolve(manifest, status)
       end
     elseif selection == 8 then
       focusVisual = focusRecord.cancel --[[@as table<string, unknown>]]
-      focusAnchor = cancelSource.anchor --[[@as table<string, unknown>]]
+      focusPartId = "cancel"
     end
-    controls[#controls + 1] = control("focus", nil, {
-      imagePart("art", "focus", focusAnchor or { x = 0, y = 0 }),
-    })
-    if focusVisual ~= nil and focusAnchor ~= nil then
-      bindings.focus = binding("browse:focus", true, false, { art = { visual = focusVisual } })
+    local focusBindingParts = {} ---@type table<string, MenuSurface.PartBinding>
+    for slotIndex = 0, 5 do
+      local partId = "slot:" .. slotIndex
+      if focusPartId == partId and focusVisual ~= nil then
+        focusBindingParts[partId] = { visual = focusVisual }
+      else
+        focusBindingParts[partId] = { skip = true }
+      end
+    end
+    if focusPartId == "cancel" and focusVisual ~= nil then
+      focusBindingParts.cancel = { visual = focusVisual }
     else
-      bindings.focus = binding("browse:focus", false, false, { art = { skip = true } })
+      focusBindingParts.cancel = { skip = true }
     end
+    bindings.focus = paintBinding(focusBindingParts)
 
-    controls[#controls + 1] = control("page", nil, {
-      textPart("value", "footer", assert(lower.pageBox) --[[@as table<string, unknown>]]),
-    })
-    bindings.page = binding(
-      "browse:page",
-      true,
-      false,
-      { value = { value = tokensField(status.pageTokens, "page"), role = "system" } }
-    )
-
-    local balance = assert(lower.balance) --[[@as table<string, unknown>]]
-    controls[#controls + 1] = control("balance", nil, {
-      textPart("label", "footer", assert(balance.labelBox) --[[@as table<string, unknown>]]),
-      textPart("value", "footer", assert(balance.valueBox) --[[@as table<string, unknown>]]),
+    bindings.page = paintBinding({
+      value = { value = tokensField(status.pageTokens, "page"), role = "system" },
     })
     local balanceLabel = status.currency == "athlete_points" and labelField(labels, "pointsLabel")
       or labelField(labels, "moneyLabel")
-    bindings.balance = binding("browse:balance", true, false, {
+    bindings.balance = paintBinding({
       label = { value = balanceLabel, role = "system" },
       value = { value = tokensField(status.balanceTokens, "balance"), role = "system" },
     })
 
-    return MenuSurface.resolve({
-      order = "byPass",
-      passes = { "background", "controls", "focus", "entries", "footer" },
-      controls = controls,
-    }, { controls = bindings })
+    return MenuSurface.resolve(prepared.browse, { controls = bindings })
   end
 
   local quantity = assert(lower.quantity, "mart lower pane carries the quantity panel") --[[@as table<string, unknown>]]
-  local backgrounds = assert(lower.backgrounds) --[[@as table<string, unknown>]]
   local currentEntry = status.currentEntry
   local entryRecord = type(currentEntry) == "table" and currentEntry --[[@as table<string, unknown>]] or nil
-  local owned = assert(quantity.owned) --[[@as table<string, unknown>]]
 
   if mode == "confirm" then
-    controls[#controls + 1] = control("backdrop", nil, {
-      imagePart("art", "background", { x = 0, y = 0 }),
-    })
-    bindings.backdrop = binding("confirm:backdrop", true, false, {
-      art = {
-        visual = assert(backgrounds.confirm) --[[@as table<string, unknown>]],
-      },
-    })
-
-    appendSelectedItemAndOwned(controls, bindings, "confirm", entryRecord, quantity, owned, labels, status)
-
-    return MenuSurface.resolve({
-      order = "byPass",
-      passes = { "background", "content" },
-      controls = controls,
-    }, { controls = bindings })
+    bindSelectedItemAndOwned(bindings, entryRecord, status)
+    return MenuSurface.resolve(prepared.confirm, { controls = bindings })
   end
 
   local maximum = status.maxQuantity
   assert(type(maximum) == "number", "mart status carries its maximum quantity")
   local maxQuantity = maximum --[[@as integer]]
-  local quantityActive = state == "quantity"
+  local quantityActive = state == "quantity" and not busy
   local unitVisible = maxQuantity > 1
   local tenVisible = maxQuantity >= 10
 
-  controls[#controls + 1] = control("backdrop", nil, {
-    imagePart("art", "background", { x = 0, y = 0 }),
-  })
-  bindings.backdrop = binding("quantity:backdrop", true, false, {
-    art = {
-      visual = assert(backgrounds.quantity) --[[@as table<string, unknown>]],
-    },
-  })
-
   -- Quantity states always carry their selected entry; a missing one
-  -- is a status contract breach, not a blank panel.
+  -- is a status contract breach, not a blank panel. (The confirm mode
+  -- above binds its panel around a possibly absent entry instead.)
   assert(entryRecord ~= nil, "quantity states carry their selected entry")
-  appendSelectedItemAndOwned(controls, bindings, "quantity", entryRecord, quantity, owned, labels, status)
+  bindSelectedItemAndOwned(bindings, entryRecord, status)
 
-  controls[#controls + 1] = control("total", nil, {
-    textPart("value", "content", assert(quantity.totalBox) --[[@as table<string, unknown>]]),
+  bindings.total = paintBinding({
+    value = { value = tokensField(status.totalTokens, "total"), role = "stock" },
   })
-  bindings.total = binding(
-    "quantity:total",
-    true,
-    false,
-    { value = { value = tokensField(status.totalTokens, "total"), role = "stock" } }
-  )
 
   local quantityValue = status.quantity
   assert(type(quantityValue) == "number", "mart status carries its quantity")
   local digits = string.format("%02d", quantityValue --[[@as integer]])
-  local digitBoxes = assert(quantity.digitBoxes) --[[@as table<integer, unknown>]]
-  controls[#controls + 1] = control("digits", nil, {
-    textPart("tens", "content", assert(digitBoxes[1]) --[[@as table<string, unknown>]]),
-    textPart("units", "content", assert(digitBoxes[2]) --[[@as table<string, unknown>]]),
-  })
-  bindings.digits = binding("quantity:digits", true, false, {
+  bindings.digits = paintBinding({
     tens = { value = digits:sub(1, 1), role = "stock" },
     units = { value = digits:sub(2, 2), role = "stock" },
   })
 
+  -- Stepper and confirm identities are scoped to the entry and quantity
+  -- they were pressed at: a keyboard change between down and up makes
+  -- the held gesture stale instead of activating the new value.
+  local identityScope = "quantity:" .. tostring(entryRecord.entryKey) .. ":" .. tostring(quantityValue) .. ":"
   local steppers = {
     { id = "increment10", visible = tenVisible },
     { id = "increment1", visible = unitVisible },
@@ -494,11 +621,8 @@ function MartMenuSurface.resolve(manifest, status)
   }
   for _, stepper in ipairs(steppers) do
     local source = assert(quantity[stepper.id]) --[[@as table<string, unknown>]]
-    controls[#controls + 1] = control(stepper.id, source.hitbox --[[@as table<string, unknown>]], {
-      imagePart("art", "controls", assert(source.anchor) --[[@as table<string, unknown>]]),
-    })
     bindings[stepper.id] = binding(
-      "quantity:" .. stepper.id,
+      identityScope .. stepper.id,
       stepper.visible,
       stepper.visible and quantityActive,
       { art = { visual = amountVisual(manifest, source, status, stepper.id) } }
@@ -506,30 +630,23 @@ function MartMenuSurface.resolve(manifest, status)
   end
 
   local confirmSource = assert(quantity.confirm) --[[@as table<string, unknown>]]
-  controls[#controls + 1] = control("confirm", confirmSource.hitbox --[[@as table<string, unknown>]], {
-    imagePart("art", "controls", assert(confirmSource.anchor) --[[@as table<string, unknown>]]),
-    textPart("label", "footer", assert(quantity.buyLabelBox) --[[@as table<string, unknown>]]),
-  })
-  bindings.confirm = binding("quantity:confirm", true, quantityActive, {
+  bindings.confirm = binding(identityScope .. "confirm", true, quantityActive, {
     art = { visual = controlVisual(manifest, confirmSource, "confirm", status) },
-    label = { value = labelField(labels, "buyLabel"), role = "system" },
   })
-
   local quantityCancelSource = assert(quantity.cancel) --[[@as table<string, unknown>]]
-  controls[#controls + 1] = control("cancel", quantityCancelSource.hitbox --[[@as table<string, unknown>]], {
-    imagePart("art", "controls", assert(quantityCancelSource.anchor) --[[@as table<string, unknown>]]),
-    textPart("label", "footer", assert(lower.cancelLabelBox) --[[@as table<string, unknown>]]),
-  })
-  bindings.cancel = binding("quantity:cancel", true, quantityActive, {
+  bindings.cancel = binding(identityScope .. "cancel", true, quantityActive, {
     art = { visual = controlVisual(manifest, quantityCancelSource, "cancel", status) },
-    label = { value = labelField(labels, "cancelLabel"), role = "system" },
   })
 
-  return MenuSurface.resolve({
-    order = "byPass",
-    passes = { "background", "content", "controls", "footer" },
-    controls = controls,
-  }, { controls = bindings })
+  return MenuSurface.resolve(prepared.quantity, { controls = bindings })
+end
+
+---@param manifest table<string, unknown>
+---@param status table<string, unknown>
+---@return MenuSurface.Plan one-off convenience: prepares the manifest
+---definition fresh. Hot paths prepare once and use `resolvePrepared`.
+function MartMenuSurface.resolve(manifest, status)
+  return MartMenuSurface.resolvePrepared(MartMenuSurface.prepare(manifest), status)
 end
 
 return MartMenuSurface

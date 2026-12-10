@@ -1301,4 +1301,65 @@ function T.control_feedback_durations_come_from_the_manifest_schedule()
   session:close()
 end
 
+function T.keyboard_feedback_retires_a_held_touch_capture()
+  local service = resources()
+  local session = service:openBuy(stock(10, 13))
+  local martManifest = manifest()
+  local controller = newController(session, martManifest)
+  controller:step({ { type = "pointer_down", pointerId = "touch:a", x = 64, y = 53 } })
+  controller:step({ { type = "navigate", direction = "right" } })
+  controller:step({ { type = "navigate", direction = "right" } })
+  Assert.notNil(controller:status().controlFeedback, "setup starts keyboard page feedback")
+  controller:step({ { type = "pointer_up", pointerId = "touch:a", x = 64, y = 53 } })
+  for _ = 1, 12 do
+    controller:step({})
+  end
+  Assert.isNil(controller:status().controlFeedback, "setup feedback finishes")
+  Assert.equal(controller:status().page, 1)
+  controller:step({ { type = "pointer_down", pointerId = "touch:b", x = 64, y = 53 } })
+  controller:step({ { type = "pointer_up", pointerId = "touch:b", x = 64, y = 53 } })
+  Assert.equal(controller:status().state, "selection_feedback", "a fresh touch works after release during feedback")
+  controller:dispose()
+  session:close()
+end
+
+function T.release_over_next_after_keyboard_page_change_activates_no_second_page()
+  local service = resources()
+  local session = service:openBuy(stock(10, 13))
+  local martManifest = manifest()
+  local controller = newController(session, martManifest)
+  controller:step({ { type = "pointer_down", pointerId = "touch:a", x = 52, y = 176 } })
+  controller:step({ { type = "navigate", direction = "right" } })
+  controller:step({ { type = "navigate", direction = "right" } })
+  finishControlFeedback(controller, martManifest)
+  Assert.equal(controller:status().page, 1)
+  controller:step({ { type = "pointer_up", pointerId = "touch:a", x = 52, y = 176 } })
+  Assert.isNil(controller:status().controlFeedback, "stale Next release begins no second page change")
+  for _ = 1, 12 do
+    controller:step({})
+  end
+  Assert.equal(controller:status().page, 1, "the stale release does not advance another page")
+  controller:dispose()
+  session:close()
+end
+
+function T.quantity_cancel_retires_a_held_stepper_capture()
+  local effects = {}
+  local controller, session = quantityControllerForMaximum(10, effects)
+  controller:step({ { type = "pointer_down", pointerId = "touch:a", x = 168, y = 100 } })
+  controller:step({ { type = "cancel" } })
+  Assert.notNil(controller:status().controlFeedback, "setup starts quantity cancel feedback")
+  controller:step({ { type = "pointer_up", pointerId = "touch:a", x = 168, y = 100 } })
+  for _ = 1, 12 do
+    controller:step({})
+  end
+  Assert.isNil(controller:status().controlFeedback, "setup cancel feedback finishes")
+  Assert.equal(controller:status().state, "browse", "quantity cancel returns to browse")
+  Assert.equal(controller:status().quantity, 1, "the held stepper release never adjusts quantity")
+  tap(controller, 64, 53)
+  Assert.equal(controller:status().state, "selection_feedback", "a fresh touch works after the quantity transition")
+  controller:dispose()
+  session:close()
+end
+
 return { tests = T }

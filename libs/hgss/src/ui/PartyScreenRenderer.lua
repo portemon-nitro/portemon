@@ -914,11 +914,11 @@ function PartyScreenRenderer:_drawMenu(layout)
       assert(styleRoles[treatment], "context " .. tostring(style) .. " carries the " .. treatment .. " role"),
       "context text " .. tostring(style) .. " " .. treatment
     )
-    local labelX = box.textX
+    local labelX = box.x + box.textX
     if box.alignment == "center" then
-      labelX = box.x + math.floor((box.width - self._contextText:textWidth(label)) / 2)
+      labelX = box.x + math.floor((box.width - self._contextText:textWidth(label)) / 2) + box.textX
     end
-    self._contextText:drawTextWithPalette(label, labelX, box.textY, ink)
+    self._contextText:drawTextWithPalette(label, labelX, box.y + box.textY, ink)
   end
   MenuSurface.draw(surface --[[@as MenuSurface.Plan]], {
     fill = fillSurface,

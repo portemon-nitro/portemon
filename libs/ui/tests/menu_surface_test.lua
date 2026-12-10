@@ -641,4 +641,76 @@ function T.rejects_malformed_definitions_and_bindings_without_fallback()
   end, "a painter missing a required operation must fail loudly")
 end
 
+function T.paint_only_controls_need_no_identity_navigation_or_binding()
+  local MenuSurface = menuSurfaceModule()
+  local prepared = MenuSurface.prepare({
+    order = "byPass",
+    passes = { "background", "label" },
+    controls = {
+      {
+        id = "backdrop",
+        parts = {
+          { id = "art", pass = "background", kind = "image", anchor = { x = 0, y = 0 }, visual = { image = "paper" } },
+          {
+            id = "caption",
+            pass = "label",
+            kind = "text",
+            box = { x = 8, y = 8, width = 80, height = 16, alignment = "left", textX = 2, textY = 1 },
+            value = "STATIC",
+            role = "menu-ink",
+          },
+        },
+      },
+      {
+        id = "choice",
+        hitRect = rect(0, 32, 80, 24),
+        parts = {},
+      },
+    },
+  })
+  local function bindingsFor(identity)
+    return {
+      controls = {
+        choice = { identity = identity, visible = true, touchable = true, focusable = false, parts = {} },
+      },
+    }
+  end
+  local planA = MenuSurface.resolve(prepared, bindingsFor("choice:first"))
+  Assert.isNil(planA.controls.backdrop.identity, "paint-only controls carry no touch identity")
+  Assert.isFalse(planA.controls.backdrop.touchable)
+  Assert.isFalse(planA.controls.backdrop.focusable)
+  Assert.isNil(MenuSurface.hitTest(planA, 4, 4), "static decoration is never a hit target")
+  Assert.equal(MenuSurface.hitTest(planA, 4, 40), "choice")
+  local callsA = {}
+  MenuSurface.draw(planA, recordingPainter(callsA))
+  Assert.deepEqual(callsA, {
+    { kind = "image", visual = { image = "paper" }, anchor = { x = 0, y = 0 } },
+    {
+      kind = "text",
+      value = "STATIC",
+      box = { x = 8, y = 8, width = 80, height = 16, alignment = "left", textX = 2, textY = 1 },
+      role = "menu-ink",
+    },
+  }, "static paint resolves without bindings")
+
+  local planB = MenuSurface.resolve(prepared, bindingsFor("choice:second"))
+  Assert.equal(planA.controls.choice.identity, "choice:first", "the earlier plan is not mutated by a later resolve")
+  Assert.equal(planB.controls.choice.identity, "choice:second")
+  Assert.isTrue(planA ~= planB, "each resolve publishes a fresh plan")
+end
+
+function T.prepared_definitions_are_detached_from_later_definition_mutation()
+  local MenuSurface = menuSurfaceModule()
+  local definition = baseDefinition()
+  local prepared = MenuSurface.prepare(definition)
+  definition.controls[1].hitRect = rect(100, 0, 80, 32)
+  definition.controls[1].parts[1].rect = rect(100, 0, 72, 24)
+  local plan = MenuSurface.resolve(prepared, baseBindings())
+  Assert.equal(MenuSurface.hitTest(plan, 10, 10), "choice", "the prepared hit geometry ignores later definition edits")
+  Assert.isNil(MenuSurface.hitTest(plan, 110, 10))
+  local calls = {}
+  MenuSurface.draw(plan, recordingPainter(calls))
+  Assert.equal(calls[1].rect.x, 4, "the prepared paint geometry ignores later definition edits")
+end
+
 return { tests = T }

@@ -1,10 +1,18 @@
 -- Pure fixed-tick stage arithmetic for named feedback phases. The caller
 -- owns the elapsed tick count and any pending action; this module only maps
 -- an elapsed count to the current stage name and advances by one tick.
+-- Schedules are static: `prepare` admits one once and `phase`/`advance`
+-- accept the prepared record without revalidating the stage list; raw
+-- stage arrays stay valid inputs for one-off callers.
 
 ---@class MenuTimeline.Stage
 ---@field name string
 ---@field ticks number
+
+---@class MenuTimeline.Prepared
+---@field preparedMenuTimeline true
+---@field stages MenuTimeline.Stage[]
+---@field total integer
 
 local MenuTimeline = {}
 
@@ -58,18 +66,43 @@ local function checkElapsed(elapsed, total, allowTotal)
   assert(value >= 0 and value <= limit, "timeline elapsed is outside the stage schedule")
 end
 
+---@param stages MenuTimeline.Stage[]|MenuTimeline.Prepared
+---@return MenuTimeline.Stage[]
+---@return integer
+local function admittedStages(stages)
+  if type(stages) == "table" and stages.preparedMenuTimeline == true then
+    local prepared = stages --[[@as MenuTimeline.Prepared]]
+    return prepared.stages, prepared.total
+  end
+  local list = stages --[[@as MenuTimeline.Stage[]|table<integer, unknown>]]
+  local total = checkStages(list)
+  return list, total
+end
+
 ---@param stages MenuTimeline.Stage[]
+---@return MenuTimeline.Prepared
+function MenuTimeline.prepare(stages)
+  local total = checkStages(stages)
+  local list = stages --[[@as MenuTimeline.Stage[]|table<integer, unknown>]]
+  local copy = {}
+  for index, stage in ipairs(list) do
+    copy[index] = { name = stage.name, ticks = stage.ticks }
+  end
+  return { preparedMenuTimeline = true, stages = copy, total = total }
+end
+
+---@param stages MenuTimeline.Stage[]|MenuTimeline.Prepared
 ---@param elapsed number
 ---@return string? the stage containing elapsed, or nil at the finished boundary
 function MenuTimeline.phase(stages, elapsed)
-  local total = checkStages(stages)
+  local admitted, total = admittedStages(stages)
   checkElapsed(elapsed, total, true)
   local value = elapsed --[[@as number]]
   if value == total then
     return nil
   end
   local boundary = 0
-  for _, stage in ipairs(stages) do
+  for _, stage in ipairs(admitted) do
     boundary = boundary + stage.ticks
     if value < boundary then
       return stage.name
@@ -78,12 +111,12 @@ function MenuTimeline.phase(stages, elapsed)
   return nil
 end
 
----@param stages MenuTimeline.Stage[]
+---@param stages MenuTimeline.Stage[]|MenuTimeline.Prepared
 ---@param elapsed number
 ---@return integer nextElapsed
 ---@return boolean completed true exactly when nextElapsed reaches the total tick count
 function MenuTimeline.advance(stages, elapsed)
-  local total = checkStages(stages)
+  local _, total = admittedStages(stages)
   checkElapsed(elapsed, total, false)
   local nextElapsedValue = elapsed + 1
   local nextElapsed = nextElapsedValue --[[@as integer]]

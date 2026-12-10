@@ -1,10 +1,26 @@
--- Declarative menu surface resolution: turns a data-only control definition
--- plus live feature bindings into a caller-owned snapshot plan carrying the
--- hit order, focus graph, and ordered paint operations for one displayed
--- state. The plan copies scalar and geometry data and borrows immutable
--- payload records by reference; it owns no resources, graphics state, or
+-- Declarative menu surface resolution: a static definition is admitted
+-- once with `prepare` (geometry validated through LayoutGeometry, paint
+-- order lowered to one linear traversal), then each displayed state
+-- resolves only dynamic bindings against that prepared definition. The
+-- plan copies scalar and hit geometry and borrows immutable payload
+-- records by reference; it owns no resources, graphics state, or
 -- input/session state. Drawing dispatches the resolved operations to a
 -- borrowed painter supplied by the caller at render time.
+--
+-- Text boxes carry an absolute box origin (x, y, width, height) plus
+-- signed textX/textY offsets relative to that origin. Painters compute
+-- the text origin as box.x + textX / box.y + textY, adjusted by the
+-- box alignment; every painter shares this one convention.
+--
+-- A control definition with neither hitRect nor neighbors is paint-only
+-- decoration: it needs no identity, navigation arrays, or touch/focus
+-- flags, and may carry static part payloads (fill color, image visual,
+-- text value+role) that bindings override or skip. A control with a
+-- hitRect and/or neighbors is interactive: its binding must carry a
+-- nonempty identity and boolean visible/touchable/focusable flags.
+-- `resolve` accepts either a prepared definition or a raw definition
+-- (preparing it on the spot, for one-off callers); hot paths prepare
+-- once at their feature boundary and resolve the prepared record.
 
 local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 
@@ -24,8 +40,8 @@ local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 ---@field width number
 ---@field height number
 ---@field alignment string
----@field textX number
----@field textY number
+---@field textX number signed offset from the box origin
+---@field textY number signed offset from the box origin
 
 ---@class MenuSurface.Color
 ---@field r number
@@ -38,18 +54,22 @@ local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 ---@field pass string
 ---@field kind "fill"
 ---@field rect MenuSurface.Rect
+---@field color MenuSurface.Color?
 
 ---@class MenuSurface.ImagePart
 ---@field id string
 ---@field pass string
 ---@field kind "image"
 ---@field anchor MenuSurface.Anchor
+---@field visual table<string, unknown>?
 
 ---@class MenuSurface.TextPart
 ---@field id string
 ---@field pass string
 ---@field kind "text"
 ---@field box MenuSurface.TextBox
+---@field value string|table<string, unknown>?
+---@field role string?
 
 ---@alias MenuSurface.Part MenuSurface.FillPart|MenuSurface.ImagePart|MenuSurface.TextPart
 
@@ -62,13 +82,41 @@ local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 ---@class MenuSurface.ControlDefinition
 ---@field id string
 ---@field hitRect MenuSurface.Rect?
----@field neighbors MenuSurface.Neighbors
+---@field neighbors MenuSurface.Neighbors?
 ---@field parts MenuSurface.Part[]
 
 ---@class MenuSurface.Definition
 ---@field order "byControl"|"byPass"
 ---@field passes string[]
 ---@field controls MenuSurface.ControlDefinition[]
+
+---@class MenuSurface.PreparedPart
+---@field id string
+---@field pass string
+---@field kind string
+---@field rect MenuSurface.Rect?
+---@field anchor MenuSurface.Anchor?
+---@field box MenuSurface.TextBox?
+---@field color MenuSurface.Color?
+---@field visual table<string, unknown>?
+---@field value string|table<string, unknown>?
+---@field role string?
+
+---@class MenuSurface.PreparedControl
+---@field id string
+---@field hitRect MenuSurface.Rect?
+---@field neighbors MenuSurface.Neighbors?
+---@field interactive boolean
+---@field parts MenuSurface.PreparedPart[]
+---@field partIds table<string, boolean>
+
+---@class MenuSurface.Prepared
+---@field preparedMenuSurface true
+---@field order string
+---@field passes string[]
+---@field controls MenuSurface.PreparedControl[]
+---@field controlsById table<string, MenuSurface.PreparedControl>
+---@field paintOrder table<integer, { control: MenuSurface.PreparedControl, part: MenuSurface.PreparedPart }>
 
 ---@class MenuSurface.SkipBinding
 ---@field skip boolean
@@ -86,17 +134,17 @@ local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 ---@alias MenuSurface.PartBinding MenuSurface.SkipBinding|MenuSurface.FillBinding|MenuSurface.ImageBinding|MenuSurface.TextBinding
 
 ---@class MenuSurface.ControlBinding
----@field identity string
----@field visible boolean
----@field touchable boolean
----@field focusable boolean
----@field parts table<string, MenuSurface.PartBinding>
+---@field identity string?
+---@field visible boolean?
+---@field touchable boolean?
+---@field focusable boolean?
+---@field parts table<string, MenuSurface.PartBinding>?
 
 ---@class MenuSurface.Bindings
 ---@field controls table<string, MenuSurface.ControlBinding>
 
 ---@class MenuSurface.ResolvedControl
----@field identity string
+---@field identity string?
 ---@field visible boolean
 ---@field touchable boolean
 ---@field focusable boolean
@@ -122,20 +170,6 @@ local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 ---@field fill (fun(rect: MenuSurface.Rect, color: MenuSurface.Color))?
 ---@field image (fun(visual: table<string, unknown>, anchor: MenuSurface.Anchor))?
 ---@field text (fun(value: string|table<string, unknown>, box: MenuSurface.TextBox, role: string))?
-
----@class MenuSurface.ResolvedPart
----@field id string
----@field pass string
----@field kind string
----@field rect MenuSurface.Rect?
----@field anchor MenuSurface.Anchor?
----@field box MenuSurface.TextBox?
-
----@class MenuSurface.ResolvedDefinitionControl
----@field id string
----@field hitRect MenuSurface.Rect?
----@field neighbors MenuSurface.Neighbors
----@field parts MenuSurface.ResolvedPart[]
 
 local MenuSurface = {}
 
@@ -183,14 +217,8 @@ end
 ---@return MenuSurface.Rect
 local function copyRect(value, name)
   assert(type(value) == "table", name .. " must be a rectangle")
-  checkKeys(value, { x = true, y = true, width = true, height = true }, name)
-  local rect = value --[[@as MenuSurface.Rect]]
-  assert(
-    isFinite(rect.x) and isFinite(rect.y) and isFinite(rect.width) and isFinite(rect.height),
-    name .. " fields must be finite numbers"
-  )
-  assert(rect.width > 0 and rect.height > 0, name .. " must have positive dimensions")
-  return { x = rect.x, y = rect.y, width = rect.width, height = rect.height }
+  checkKeys(value --[[@as table<string, unknown>]], { x = true, y = true, width = true, height = true }, name)
+  return LayoutGeometry.rect(value --[[@as LayoutGeometry.Rect]], name)
 end
 
 ---@param value unknown
@@ -239,8 +267,8 @@ end
 
 ---@param value unknown
 ---@param name string
----@return MenuSurface.Color the borrowed color record, validated but not copied
-local function checkColor(value, name)
+---@return MenuSurface.Color a validated copy of the color record
+local function copyColor(value, name)
   assert(type(value) == "table", name .. " must be a color record")
   checkKeys(value, { r = true, g = true, b = true, a = true }, name)
   local color = value --[[@as MenuSurface.Color]]
@@ -248,7 +276,7 @@ local function checkColor(value, name)
     isFinite(color.r) and isFinite(color.g) and isFinite(color.b) and isFinite(color.a),
     name .. " fields must be finite numbers"
   )
-  return color
+  return { r = color.r, g = color.g, b = color.b, a = color.a }
 end
 
 ---@param value unknown
@@ -279,51 +307,9 @@ local function copyStringArray(values)
   return copy
 end
 
----@param part MenuSurface.ResolvedPart
----@param payload unknown
----@param controlId string
----@return MenuSurface.DrawOp?
-local function resolvePartOp(part, payload, controlId)
-  local name = "control " .. controlId .. " part " .. part.id
-  assert(type(payload) == "table", name .. " binding must be a record")
-  local record = payload --[[@as table<string, unknown>]]
-  if record.skip ~= nil then
-    assert(record.skip == true, name .. " skip flag must be true when present")
-    checkKeys(record, { skip = true }, name .. " binding")
-    return nil
-  end
-  if part.kind == "fill" then
-    checkKeys(record, { color = true }, name .. " binding")
-    local color = checkColor(record.color, name .. " color")
-    assert(part.rect ~= nil, name .. " needs a fill rectangle")
-    return { kind = "fill", rect = part.rect, color = color }
-  elseif part.kind == "image" then
-    checkKeys(record, { visual = true }, name .. " binding")
-    assert(type(record.visual) == "table", name .. " binding needs a visual record")
-    assert(part.anchor ~= nil, name .. " needs an anchor")
-    return {
-      kind = "image",
-      visual = record.visual --[[@as table<string, unknown>]],
-      anchor = part.anchor,
-    }
-  else
-    checkKeys(record, { value = true, role = true }, name .. " binding")
-    assert(type(record.value) == "string" or type(record.value) == "table", name .. " binding needs a text value")
-    assert(type(record.role) == "string" and record.role ~= "", name .. " binding needs a nonempty role")
-    assert(part.box ~= nil, name .. " needs a text box")
-    return {
-      kind = "text",
-      value = record.value --[[@as string|table<string, unknown>]],
-      box = part.box,
-      role = record.role --[[@as string]],
-    }
-  end
-end
-
 ---@param definition MenuSurface.Definition
----@param bindings MenuSurface.Bindings
----@return MenuSurface.Plan
-function MenuSurface.resolve(definition, bindings)
+---@return MenuSurface.Prepared
+function MenuSurface.prepare(definition)
   assert(type(definition) == "table", "menu definition is required")
   local definitionRecord = definition --[[@as table<string, unknown>]]
   checkKeys(definitionRecord, { order = true, passes = true, controls = true }, "menu definition")
@@ -337,10 +323,12 @@ function MenuSurface.resolve(definition, bindings)
   local passes = definitionRecord.passes --[[@as string[]|table<integer, unknown>]]
   ---@type table<string, boolean>
   local passNames = {}
+  local passList = {}
   for index, pass in ipairs(passes) do
     assert(type(pass) == "string" and pass ~= "", "menu definition pass " .. index .. " must be a nonempty string")
     assert(passNames[pass] ~= true, "menu definition pass " .. tostring(pass) .. " is duplicated")
     passNames[pass] = true
+    passList[index] = pass
   end
 
   checkDense(definitionRecord.controls, "menu definition controls", false)
@@ -362,8 +350,10 @@ function MenuSurface.resolve(definition, bindings)
     controlOrder[index] = record
   end
 
-  ---@type MenuSurface.ResolvedDefinitionControl[]
-  local resolvedControls = {}
+  ---@type MenuSurface.PreparedControl[]
+  local preparedControls = {}
+  ---@type table<string, MenuSurface.PreparedControl>
+  local controlsById = {}
   for index, record in ipairs(controlOrder) do
     local controlName = "menu definition control " .. record.id
     checkKeys(
@@ -376,21 +366,23 @@ function MenuSurface.resolve(definition, bindings)
       hitRect = copyRect(record.hitRect, controlName .. " hitRect")
     end
 
-    assert(type(record.neighbors) == "table", controlName .. " needs directional neighbors")
-    local neighborRecord = record.neighbors --[[@as table<string, unknown>]]
-    checkKeys(neighborRecord, { up = true, down = true, left = true, right = true }, controlName .. " neighbors")
-    ---@type MenuSurface.Neighbors
-    local neighbors = {
-      up = copyIdArray(neighborRecord.up, controlIds, controlName .. " neighbors.up"),
-      down = copyIdArray(neighborRecord.down, controlIds, controlName .. " neighbors.down"),
-      left = copyIdArray(neighborRecord.left, controlIds, controlName .. " neighbors.left"),
-      right = copyIdArray(neighborRecord.right, controlIds, controlName .. " neighbors.right"),
-    }
+    local neighbors = nil
+    if record.neighbors ~= nil then
+      assert(type(record.neighbors) == "table", controlName .. " needs directional neighbors")
+      local neighborRecord = record.neighbors --[[@as table<string, unknown>]]
+      checkKeys(neighborRecord, { up = true, down = true, left = true, right = true }, controlName .. " neighbors")
+      neighbors = {
+        up = copyIdArray(neighborRecord.up, controlIds, controlName .. " neighbors.up"),
+        down = copyIdArray(neighborRecord.down, controlIds, controlName .. " neighbors.down"),
+        left = copyIdArray(neighborRecord.left, controlIds, controlName .. " neighbors.left"),
+        right = copyIdArray(neighborRecord.right, controlIds, controlName .. " neighbors.right"),
+      }
+    end
 
     checkDense(record.parts, controlName .. " parts", true)
     local partList = record.parts --[[@as MenuSurface.Part[]|table<integer, unknown>]]
-    ---@type MenuSurface.ResolvedPart[]
-    local resolvedParts = {}
+    ---@type MenuSurface.PreparedPart[]
+    local preparedParts = {}
     ---@type table<string, boolean>
     local partIds = {}
     for partIndex = 1, #partList do
@@ -413,24 +405,154 @@ function MenuSurface.resolve(definition, bindings)
       )
       local pass = partRecord.pass --[[@as string]]
       local kind = partRecord.kind --[[@as string]]
-      ---@type MenuSurface.ResolvedPart
-      local resolvedPart = { id = partId, pass = pass, kind = kind }
+      ---@type MenuSurface.PreparedPart
+      local preparedPart = { id = partId, pass = pass, kind = kind }
       if kind == "fill" then
-        checkKeys(partRecord, { id = true, pass = true, kind = true, rect = true }, partName)
-        resolvedPart.rect = copyRect(partRecord.rect, partName .. " rect")
+        checkKeys(partRecord, { id = true, pass = true, kind = true, rect = true, color = true }, partName)
+        preparedPart.rect = copyRect(partRecord.rect, partName .. " rect")
+        if partRecord.color ~= nil then
+          preparedPart.color = copyColor(partRecord.color, partName .. " color")
+        end
       elseif kind == "image" then
-        checkKeys(partRecord, { id = true, pass = true, kind = true, anchor = true }, partName)
-        resolvedPart.anchor = copyAnchor(partRecord.anchor, partName .. " anchor")
+        checkKeys(partRecord, { id = true, pass = true, kind = true, anchor = true, visual = true }, partName)
+        preparedPart.anchor = copyAnchor(partRecord.anchor, partName .. " anchor")
+        if partRecord.visual ~= nil then
+          assert(type(partRecord.visual) == "table", partName .. " visual must be a record")
+          preparedPart.visual = partRecord.visual --[[@as table<string, unknown>]]
+        end
       else
-        checkKeys(partRecord, { id = true, pass = true, kind = true, box = true }, partName)
-        resolvedPart.box = copyTextBox(partRecord.box, partName .. " box")
+        checkKeys(partRecord, { id = true, pass = true, kind = true, box = true, value = true, role = true }, partName)
+        preparedPart.box = copyTextBox(partRecord.box, partName .. " box")
+        if partRecord.value ~= nil or partRecord.role ~= nil then
+          assert(
+            type(partRecord.value) == "string" or type(partRecord.value) == "table",
+            partName .. " binding needs a text value"
+          )
+          assert(
+            type(partRecord.role) == "string" and partRecord.role ~= "",
+            partName .. " binding needs a nonempty role"
+          )
+          preparedPart.value = partRecord.value --[[@as string|table<string, unknown>]]
+          preparedPart.role = partRecord.role --[[@as string]]
+        end
       end
-      resolvedParts[partIndex] = resolvedPart
+      preparedParts[partIndex] = preparedPart
     end
 
-    resolvedControls[index] = { id = record.id, hitRect = hitRect, neighbors = neighbors, parts = resolvedParts }
+    local preparedControl = {
+      id = record.id,
+      hitRect = hitRect,
+      neighbors = neighbors,
+      interactive = hitRect ~= nil or neighbors ~= nil,
+      parts = preparedParts,
+      partIds = partIds,
+    }
+    preparedControls[index] = preparedControl
+    controlsById[record.id] = preparedControl
   end
 
+  ---@type table<integer, { control: MenuSurface.PreparedControl, part: MenuSurface.PreparedPart }>
+  local paintOrder = {}
+  if order == "byPass" then
+    for _, pass in ipairs(passList) do
+      for _, control in ipairs(preparedControls) do
+        for _, part in ipairs(control.parts) do
+          if part.pass == pass then
+            paintOrder[#paintOrder + 1] = { control = control, part = part }
+          end
+        end
+      end
+    end
+  else
+    for _, control in ipairs(preparedControls) do
+      for _, pass in ipairs(passList) do
+        for _, part in ipairs(control.parts) do
+          if part.pass == pass then
+            paintOrder[#paintOrder + 1] = { control = control, part = part }
+          end
+        end
+      end
+    end
+  end
+
+  return {
+    preparedMenuSurface = true,
+    order = order,
+    passes = passList,
+    controls = preparedControls,
+    controlsById = controlsById,
+    paintOrder = paintOrder,
+  }
+end
+
+---@param part MenuSurface.PreparedPart
+---@param payload unknown
+---@param controlId string
+---@return MenuSurface.DrawOp?
+local function resolvePartOp(part, payload, controlId)
+  local name = "control " .. controlId .. " part " .. part.id
+  if payload == nil then
+    -- No binding: only a part carrying a static payload may paint.
+    if part.kind == "fill" and part.color ~= nil and part.rect ~= nil then
+      return { kind = "fill", rect = part.rect, color = part.color }
+    elseif part.kind == "image" and part.visual ~= nil and part.anchor ~= nil then
+      return { kind = "image", visual = part.visual, anchor = part.anchor }
+    elseif part.kind == "text" and part.value ~= nil and part.role ~= nil and part.box ~= nil then
+      return { kind = "text", value = part.value, box = part.box, role = part.role }
+    end
+    assert(false, name .. " binding must be a record")
+  end
+  assert(type(payload) == "table", name .. " binding must be a record")
+  local record = payload --[[@as table<string, unknown>]]
+  if record.skip ~= nil then
+    assert(record.skip == true, name .. " skip flag must be true when present")
+    checkKeys(record, { skip = true }, name .. " binding")
+    return nil
+  end
+  if part.kind == "fill" then
+    checkKeys(record, { color = true }, name .. " binding")
+    local color = part.color
+    if record.color ~= nil then
+      -- Validate the borrowed record, then pass it through by reference.
+      copyColor(record.color, name .. " color")
+      color = record.color --[[@as MenuSurface.Color]]
+    end
+    assert(color ~= nil, name .. " binding needs a color")
+    assert(part.rect ~= nil, name .. " needs a fill rectangle")
+    return { kind = "fill", rect = part.rect, color = color }
+  elseif part.kind == "image" then
+    checkKeys(record, { visual = true }, name .. " binding")
+    local visual = part.visual
+    if record.visual ~= nil then
+      assert(type(record.visual) == "table", name .. " binding needs a visual record")
+      visual = record.visual --[[@as table<string, unknown>]]
+    end
+    assert(visual ~= nil, name .. " binding needs a visual record")
+    assert(part.anchor ~= nil, name .. " needs an anchor")
+    return { kind = "image", visual = visual, anchor = part.anchor }
+  else
+    checkKeys(record, { value = true, role = true }, name .. " binding")
+    local value = part.value
+    local role = part.role
+    if record.value ~= nil or record.role ~= nil then
+      assert(type(record.value) == "string" or type(record.value) == "table", name .. " binding needs a text value")
+      assert(type(record.role) == "string" and record.role ~= "", name .. " binding needs a nonempty role")
+      value = record.value --[[@as string|table<string, unknown>]]
+      role = record.role --[[@as string]]
+    end
+    assert(value ~= nil, name .. " binding needs a text value")
+    assert(role ~= nil, name .. " binding needs a nonempty role")
+    assert(part.box ~= nil, name .. " needs a text box")
+    return { kind = "text", value = value, box = part.box, role = role }
+  end
+end
+
+---@param prepared MenuSurface.Prepared
+---@param bindings MenuSurface.Bindings
+---@return MenuSurface.Plan
+function MenuSurface.resolvePrepared(prepared, bindings)
+  assert(type(prepared) == "table" and prepared.preparedMenuSurface == true, "menu prepared definition is required")
+  local preparedRecord = prepared --[[@as MenuSurface.Prepared]]
   assert(type(bindings) == "table", "menu bindings are required")
   local bindingsRecord = bindings --[[@as table<string, unknown>]]
   checkKeys(bindingsRecord, { controls = true }, "menu bindings")
@@ -438,48 +560,103 @@ function MenuSurface.resolve(definition, bindings)
   local boundControls = bindingsRecord.controls --[[@as table<string, unknown>]]
   for boundId in pairs(boundControls) do
     assert(
-      type(boundId) == "string" and controlIds[boundId] == true,
+      type(boundId) == "string" and preparedRecord.controlsById[boundId] ~= nil,
       "menu binding names unknown control " .. tostring(boundId)
     )
   end
 
   ---@type MenuSurface.Plan
   local plan = { controls = {}, graph = {}, hitOrder = {}, drawOps = {} }
-  ---@type table<integer, (MenuSurface.DrawOp|nil)[]>
-  local opsByControl = {}
+  ---@type table<MenuSurface.PreparedPart, MenuSurface.DrawOp?>
+  local opsByPart = {}
 
-  for controlIndex, control in ipairs(resolvedControls) do
+  for _, control in ipairs(preparedRecord.controls) do
     local binding = boundControls[control.id]
-    assert(binding ~= nil, "menu control " .. control.id .. " needs a binding")
-    assert(type(binding) == "table", "menu control " .. control.id .. " binding must be a record")
-    local bindingRecord = binding --[[@as table<string, unknown>]]
-    checkKeys(
-      bindingRecord,
-      { identity = true, visible = true, touchable = true, focusable = true, parts = true },
-      "menu control " .. control.id .. " binding"
-    )
-    assert(
-      type(bindingRecord.identity) == "string" and bindingRecord.identity ~= "",
-      "menu control " .. control.id .. " binding needs a nonempty identity"
-    )
-    assert(
-      type(bindingRecord.visible) == "boolean",
-      "menu control " .. control.id .. " binding visible flag must be a boolean"
-    )
-    assert(
-      type(bindingRecord.touchable) == "boolean",
-      "menu control " .. control.id .. " binding touchable flag must be a boolean"
-    )
-    assert(
-      type(bindingRecord.focusable) == "boolean",
-      "menu control " .. control.id .. " binding focusable flag must be a boolean"
-    )
-    assert(type(bindingRecord.parts) == "table", "menu control " .. control.id .. " binding needs a parts record")
-    local visible = bindingRecord.visible --[[@as boolean]]
-    local touchable = bindingRecord.touchable --[[@as boolean]]
-    local focusable = bindingRecord.focusable --[[@as boolean]]
+    local identity = nil
+    local visible = true
+    local touchable = false
+    local focusable = false
+    ---@type table<string, unknown>
+    local boundParts = {}
+    if control.interactive then
+      assert(binding ~= nil, "menu control " .. control.id .. " needs a binding")
+      assert(type(binding) == "table", "menu control " .. control.id .. " binding must be a record")
+      local bindingRecord = binding --[[@as table<string, unknown>]]
+      checkKeys(
+        bindingRecord,
+        { identity = true, visible = true, touchable = true, focusable = true, parts = true },
+        "menu control " .. control.id .. " binding"
+      )
+      assert(
+        type(bindingRecord.identity) == "string" and bindingRecord.identity ~= "",
+        "menu control " .. control.id .. " binding needs a nonempty identity"
+      )
+      assert(
+        type(bindingRecord.visible) == "boolean",
+        "menu control " .. control.id .. " binding visible flag must be a boolean"
+      )
+      assert(
+        type(bindingRecord.touchable) == "boolean",
+        "menu control " .. control.id .. " binding touchable flag must be a boolean"
+      )
+      assert(
+        type(bindingRecord.focusable) == "boolean",
+        "menu control " .. control.id .. " binding focusable flag must be a boolean"
+      )
+      identity = bindingRecord.identity --[[@as string]]
+      visible = bindingRecord.visible --[[@as boolean]]
+      touchable = bindingRecord.touchable --[[@as boolean]]
+      focusable = bindingRecord.focusable --[[@as boolean]]
+      if bindingRecord.parts ~= nil then
+        assert(type(bindingRecord.parts) == "table", "menu control " .. control.id .. " binding needs a parts record")
+        boundParts = bindingRecord.parts --[[@as table<string, unknown>]]
+      end
+    elseif binding ~= nil then
+      assert(type(binding) == "table", "menu control " .. control.id .. " binding must be a record")
+      local bindingRecord = binding --[[@as table<string, unknown>]]
+      checkKeys(
+        bindingRecord,
+        { identity = true, visible = true, touchable = true, focusable = true, parts = true },
+        "menu control " .. control.id .. " binding"
+      )
+      if bindingRecord.identity ~= nil then
+        assert(
+          type(bindingRecord.identity) == "string" and bindingRecord.identity ~= "",
+          "menu control " .. control.id .. " binding needs a nonempty identity"
+        )
+        identity = bindingRecord.identity --[[@as string]]
+      end
+      if bindingRecord.visible ~= nil then
+        assert(
+          type(bindingRecord.visible) == "boolean",
+          "menu control " .. control.id .. " binding visible flag must be a boolean"
+        )
+        visible = bindingRecord.visible --[[@as boolean]]
+      end
+      if bindingRecord.touchable ~= nil then
+        assert(
+          type(bindingRecord.touchable) == "boolean",
+          "menu control " .. control.id .. " binding touchable flag must be a boolean"
+        )
+        touchable = bindingRecord.touchable --[[@as boolean]]
+      end
+      if bindingRecord.focusable ~= nil then
+        assert(
+          type(bindingRecord.focusable) == "boolean",
+          "menu control " .. control.id .. " binding focusable flag must be a boolean"
+        )
+        focusable = bindingRecord.focusable --[[@as boolean]]
+      end
+      if bindingRecord.parts ~= nil then
+        assert(type(bindingRecord.parts) == "table", "menu control " .. control.id .. " binding needs a parts record")
+        boundParts = bindingRecord.parts --[[@as table<string, unknown>]]
+      end
+    end
     if touchable then
       assert(control.hitRect ~= nil, "menu control " .. control.id .. " is touchable without a hitRect")
+    end
+    if focusable then
+      assert(control.neighbors ~= nil, "menu control " .. control.id .. " is focusable without neighbors")
     end
     if not visible then
       assert(
@@ -488,22 +665,16 @@ function MenuSurface.resolve(definition, bindings)
       )
     end
 
-    local boundParts = bindingRecord.parts --[[@as table<string, unknown>]]
-    ---@type table<string, boolean>
-    local definedPartIds = {}
-    for _, part in ipairs(control.parts) do
-      definedPartIds[part.id] = true
-    end
     for boundPartId in pairs(boundParts) do
       assert(
-        type(boundPartId) == "string" and definedPartIds[boundPartId] == true,
+        type(boundPartId) == "string" and control.partIds[boundPartId] == true,
         "menu control " .. control.id .. " binding names unknown part " .. tostring(boundPartId)
       )
     end
 
     ---@type MenuSurface.ResolvedControl
     local resolvedControl = {
-      identity = bindingRecord.identity --[[@as string]],
+      identity = identity,
       visible = visible,
       touchable = touchable,
       focusable = focusable,
@@ -522,57 +693,40 @@ function MenuSurface.resolve(definition, bindings)
       plan.hitOrder[#plan.hitOrder + 1] = control.id
     end
     if visible and focusable then
+      local neighbors = assert(control.neighbors, "menu control " .. control.id .. " is malformed")
       plan.graph[control.id] = {
-        up = copyStringArray(control.neighbors.up),
-        down = copyStringArray(control.neighbors.down),
-        left = copyStringArray(control.neighbors.left),
-        right = copyStringArray(control.neighbors.right),
+        up = copyStringArray(neighbors.up),
+        down = copyStringArray(neighbors.down),
+        left = copyStringArray(neighbors.left),
+        right = copyStringArray(neighbors.right),
       }
     end
 
-    ---@type (MenuSurface.DrawOp|nil)[]
-    local controlOps = {}
-    opsByControl[controlIndex] = controlOps
     if visible then
-      for partIndex, part in ipairs(control.parts) do
-        controlOps[partIndex] = resolvePartOp(part, boundParts[part.id], control.id)
+      for _, part in ipairs(control.parts) do
+        opsByPart[part] = resolvePartOp(part, boundParts[part.id], control.id)
       end
     end
   end
 
-  if order == "byPass" then
-    for _, pass in
-      ipairs(passes --[[@as string[]|table<integer, unknown>]])
-    do
-      for controlIndex, control in ipairs(resolvedControls) do
-        for partIndex, part in ipairs(control.parts) do
-          if part.pass == pass then
-            local op = opsByControl[controlIndex][partIndex]
-            if op ~= nil then
-              plan.drawOps[#plan.drawOps + 1] = op
-            end
-          end
-        end
-      end
-    end
-  else
-    for controlIndex, control in ipairs(resolvedControls) do
-      for _, pass in
-        ipairs(passes --[[@as string[]|table<integer, unknown>]])
-      do
-        for partIndex, part in ipairs(control.parts) do
-          if part.pass == pass then
-            local op = opsByControl[controlIndex][partIndex]
-            if op ~= nil then
-              plan.drawOps[#plan.drawOps + 1] = op
-            end
-          end
-        end
-      end
+  for _, entry in ipairs(preparedRecord.paintOrder) do
+    local op = opsByPart[entry.part]
+    if op ~= nil then
+      plan.drawOps[#plan.drawOps + 1] = op
     end
   end
 
   return plan
+end
+
+---@param definition MenuSurface.Definition|MenuSurface.Prepared
+---@param bindings MenuSurface.Bindings
+---@return MenuSurface.Plan
+function MenuSurface.resolve(definition, bindings)
+  if type(definition) == "table" and definition.preparedMenuSurface == true then
+    return MenuSurface.resolvePrepared(definition --[[@as MenuSurface.Prepared]], bindings)
+  end
+  return MenuSurface.resolvePrepared(MenuSurface.prepare(definition --[[@as MenuSurface.Definition]]), bindings)
 end
 
 ---@param plan MenuSurface.Plan

@@ -218,9 +218,27 @@ function T.focus_and_press_phases_choose_frame_and_treatment_independently()
   local manifest = syntheticManifest()
   local cases = {
     { name = "focused without a press", focused = 2, pressed = nil, frame = "selected", treatment = "depressed" },
-    { name = "armed press", focused = 2, pressed = { index = 2, phase = "armed" }, frame = "selected", treatment = "depressed" },
-    { name = "pressed half", focused = 2, pressed = { index = 2, phase = "pressed" }, frame = "pressed", treatment = "raised" },
-    { name = "selected half", focused = 2, pressed = { index = 2, phase = "selected" }, frame = "selected", treatment = "depressed" },
+    {
+      name = "armed press",
+      focused = 2,
+      pressed = { index = 2, phase = "armed" },
+      frame = "selected",
+      treatment = "depressed",
+    },
+    {
+      name = "pressed half",
+      focused = 2,
+      pressed = { index = 2, phase = "pressed" },
+      frame = "pressed",
+      treatment = "raised",
+    },
+    {
+      name = "selected half",
+      focused = 2,
+      pressed = { index = 2, phase = "selected" },
+      frame = "selected",
+      treatment = "depressed",
+    },
   }
   for _, case in ipairs(cases) do
     local plan = resolveWith(manifest, { focused = case.focused, pressed = case.pressed })
@@ -302,13 +320,13 @@ function T.row_identity_tracks_action_kind_slot_and_revision_but_not_focus()
   Assert.isTrue(type(baseIdentity) == "string" and baseIdentity ~= "", "row identity is a nonempty string")
 
   local refocused = resolveWith(manifest, { focused = 2 })
-  Assert.equal(
-    refocused.controls["entry:1"].identity,
-    baseIdentity,
-    "moving focus alone never changes a row identity"
-  )
+  Assert.equal(refocused.controls["entry:1"].identity, baseIdentity, "moving focus alone never changes a row identity")
   local repainted = resolveWith(manifest, {})
-  Assert.equal(repainted.controls["entry:1"].identity, baseIdentity, "an unchanged menu repaints with the same identity")
+  Assert.equal(
+    repainted.controls["entry:1"].identity,
+    baseIdentity,
+    "an unchanged menu repaints with the same identity"
+  )
 
   local changedKind = liveEntries(3)
   changedKind[1] = { kind = "switch", label = "ROW_1" }
@@ -369,6 +387,18 @@ function T.unsupported_counts_and_missing_generated_pieces_fail_loudly()
   Assert.throws(function()
     resolveWith(missingTouch, {})
   end, "a row without its touch target fails instead of falling back")
+end
+
+function T.caption_boxes_carry_box_relative_text_offsets()
+  local plan = resolveWith(syntheticManifest(), {})
+  local _, _, firstCaption = rowOps(plan, 1)
+  Assert.equal(firstCaption.box.textX, 0, "ordinary captions offset zero from the box origin")
+  Assert.equal(firstCaption.box.textY, 0, "ordinary captions carry no vertical adjustment")
+  Assert.equal(firstCaption.box.x, 8, "the caption box origin stays the generated text rect origin")
+  local _, _, cancelCaption = rowOps(plan, 3)
+  Assert.equal(cancelCaption.box.textX, 0, "cancel captions offset zero from the box origin")
+  Assert.equal(cancelCaption.box.textY, 4, "cancel captions keep the source four-pixel label adjustment")
+  Assert.equal(cancelCaption.box.alignment, "center")
 end
 
 return { tests = T }

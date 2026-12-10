@@ -595,12 +595,12 @@ end
 
 -- The open context button's visual cadence: one armed tick, two pressed
 -- ticks, and two selected ticks before the single semantic dispatch.
----@type MenuTimeline.Stage[]
-local PARTY_MENU_STAGES = {
+---@type MenuTimeline.Prepared
+local PARTY_MENU_STAGES = MenuTimeline.prepare({
   { name = "armed", ticks = 1 },
   { name = "pressed", ticks = 2 },
   { name = "selected", ticks = 2 },
-}
+})
 
 -- Moves within the open menu through the published surface graph for the
 -- active menu class and count. Absent links (subcontext lateral input)

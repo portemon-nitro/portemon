@@ -141,6 +141,18 @@ end
 ---@return table<string, fun(context: ApplicationLayout.Context, view: table<string, unknown>): ApplicationPlan>
 function PartyScreenInterface.defaults(manifest)
   assert(type(manifest) == "table", "the party interface requires its validated manifest")
+  -- Static menu variants are admitted once per kind/count for this
+  -- manifest; publishing a menu resolves only its live bindings.
+  local preparedByVariant = {}
+  local function preparedFor(kind, count)
+    local key = kind .. ":" .. count
+    local prepared = preparedByVariant[key]
+    if prepared == nil then
+      prepared = PartyMenuSurface.prepare(manifest, kind, count)
+      preparedByVariant[key] = prepared
+    end
+    return prepared
+  end
 
   ---@param view table<string, unknown> the wrapper semantic snapshot
   ---@return table<string, unknown> the canonical native content for the controller's cancel permission
@@ -153,23 +165,10 @@ function PartyScreenInterface.defaults(manifest)
       cancellable = true
     end
     local content = PartyScreenLayout.resolve({ manifest = manifest, cancellable = cancellable })
-    if view.state == "context" or view.state == "item_context" or view.state == "mail_context" then
-      local nested = assert(view.view, "party views carry their projection")
-      assert(type(nested) == "table", "party views carry their projection")
-      local nestedRecord = nested --[[@as table<string, unknown>]]
-      ---@type PartyMenuSurface.Entry[]
-      local entries = assert(view.menu, "open menu views carry their entries")
-      ---@type PartyMenuSurface.Pressed?
-      local pressed = view.menuPress
+    local spec = PartyMenuSurface.specFromStatus(view)
+    if spec ~= nil then
       local record = content --[[@as table<string, unknown>]]
-      record["menuSurface"] = PartyMenuSurface.resolve(manifest, {
-        kind = view.state == "context" and "topLevel" or "subcontext",
-        entries = entries,
-        focused = assert(view.menuIndex, "open menu views carry their focus"),
-        pressed = pressed,
-        slot = assert(view.menuSlot, "open menu views carry their slot"),
-        revision = assert(nestedRecord["revision"], "party views carry their revision"),
-      })
+      record["menuSurface"] = PartyMenuSurface.resolvePrepared(preparedFor(spec.kind, #spec.entries), spec)
     end
     return content
   end

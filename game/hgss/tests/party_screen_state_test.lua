@@ -1432,7 +1432,9 @@ local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 local FocusGraph = require("libs.ui.src.FocusGraph")
 
 local function publishedSurface(state)
-  local plan = state:refreshPresentation()
+  -- Observe the already-published plan only: resolving here would mask
+  -- a missed publication on the tick that should have published it.
+  local plan = assert(state:status().presentation, "the ready screen publishes its plan")
   local content = assert(plan.content, "the published plan carries canonical content")
   return content.menuSurface, plan
 end
@@ -1644,6 +1646,48 @@ function T.external_revision_change_republishes_open_menu_surface_identity()
     "the published surface identity carries the new revision"
   )
   Assert.isTrue(identity ~= beforeIdentity, "the published surface identity changes with the revision")
+  state:dispose()
+end
+
+function T.delayed_icon_readiness_republishes_surface_with_the_new_revision()
+  local calls = { swaps = {} }
+  local backing = mutableService(calls)
+  local holdPreparation = false
+  local state = openParty(true, nil, calls, {
+    service = backing.service,
+    prepare = function()
+      if holdPreparation then
+        return false
+      end
+      return true
+    end,
+  })
+  drainReveal(state)
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:status().action, "context", "setup opens the context menu")
+  local beforeRevision = assert(state:status().view, "the open menu carries its projection").revision
+  holdPreparation = true
+  backing.setMon(0, monRecord("CYNDAQUIL", 1))
+  state:updateFixed({})
+  Assert.equal(state:status().preparationState, "pending", "the changed icon key waits for preparation")
+  holdPreparation = false
+  state:updateFixed({})
+  local after = state:status()
+  Assert.equal(after.action, "context", "the external change rebuilds the same menu in place")
+  Assert.equal(
+    assert(after.view, "the rebuilt menu carries its projection").revision,
+    beforeRevision + 1,
+    "the external change advances the party revision"
+  )
+  local surface = assert(
+    assert(after.presentation, "a ready status carries its presentation plan").content,
+    "the published plan carries canonical content"
+  ).menuSurface
+  local identity = assert(surface, "the rebuilt menu keeps its published surface").controls["entry:1"].identity
+  Assert.isTrue(
+    identity:find(":" .. tostring(beforeRevision + 1) .. ":", 1, true) ~= nil,
+    "the published surface identity carries the new revision after delayed readiness"
+  )
   state:dispose()
 end
 

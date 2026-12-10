@@ -38,6 +38,7 @@ local PartyScreenModel = require("libs.hgss.src.ui.PartyScreenModel")
 ---@field _controller PartyScreenController
 ---@field _session ApplicationPresentation the per-open presentation session
 ---@field _signature string? the last resolved measurement signature
+---@field _publishedMenuKey string? the menu projection key of the last successfully published plan
 ---@field _disposed boolean
 local PartyScreenState = {}
 PartyScreenState.__index = PartyScreenState
@@ -189,6 +190,7 @@ function PartyScreenState.new(opts)
     _revealSecond = 0,
     _settleTicks = 0,
     _detailOverlay = false,
+    _publishedMenuKey = nil,
     _disposed = false,
   }, PartyScreenState)
   local function refreshModel()
@@ -244,7 +246,7 @@ function PartyScreenState.new(opts)
   self._controller = assert(controller, "the party screen requires its native controller")
   self._session = assert(session, "the party screen requires its presentation session")
   local resolveOk, resolveErr = pcall(function()
-    self._session:resolve(self:_measured(), self:_view())
+    self:_resolveSession(self:_measured(), self:_view())
   end)
   if not resolveOk then
     self._controller:dispose()
@@ -328,9 +330,9 @@ end
 function PartyScreenState:refreshPresentation(view)
   assert(not self._disposed, "a disposed party wrapper refreshes nothing")
   if type(view) == "table" and view.preparationState ~= nil and view.preparationState ~= "ready" then
-    return self._session:resolve(self:_measured(), self:_view())
+    return self:_resolveSession(self:_measured(), self:_view())
   end
-  return self._session:resolve(self:_measured(), view or self:_view())
+  return self:_resolveSession(self:_measured(), view or self:_view())
 end
 
 -- The published plan is the native-like one-display shape exactly when
@@ -404,6 +406,33 @@ local function menuFactsSignature(view)
   return table.concat(parts, "\0")
 end
 
+-- The key of the desired menu projection for one view: the menu facts
+-- while a menu is open, and the no-menu sentinel otherwise (no open
+-- menu publishes no surface). Publication compares against the key of
+-- the last successfully published plan, never against another view
+-- from the current tick, so facts refreshed during a readiness wait
+-- still republish when the wait ends.
+---@param view table<string, unknown>
+---@return string
+local function menuKeyFor(view)
+  if view.state == "context" or view.state == "item_context" or view.state == "mail_context" then
+    return menuFactsSignature(view)
+  end
+  return "none"
+end
+
+-- Resolves and publishes one plan, recording its menu projection key as
+-- the last successfully published one. Every publication in this file
+-- goes through here so the recorded key can never drift from the plan.
+---@param measurement DisplayMeasurement
+---@param view table<string, unknown>
+---@return table<string, unknown>
+function PartyScreenState:_resolveSession(measurement, view)
+  local plan = self._session:resolve(measurement, view)
+  self._publishedMenuKey = menuKeyFor(view)
+  return plan
+end
+
 -- One fixed tick: cancel stale presses across measurement changes,
 -- map once through the published plan, advance the controller once, and
 -- republish only when the visible plan inputs demand it. The published
@@ -415,17 +444,6 @@ end
 ---@param uiInput table[]
 function PartyScreenState:updateFixed(uiInput)
   assert(not self._disposed, "a disposed party wrapper steps nothing")
-  -- An open menu stamps the party revision into its published surface
-  -- identities, so its signature is captured before the icon query
-  -- refreshes facts: an external revision advance across this tick then
-  -- differs at the tick end and the in-place rebuilt menu republishes.
-  -- Browse stamps no revision into the plan and keeps reusing it, so
-  -- only menu states capture here; every other tick captures below.
-  local startView = self:_view()
-  local menuBefore = nil
-  if startView.state == "context" or startView.state == "item_context" or startView.state == "mail_context" then
-    menuBefore = menuFactsSignature(startView)
-  end
   local keys, joined = self:_currentIconKeys()
   if self._preparedKeys ~= joined then
     self._preparedKeys = joined
@@ -486,7 +504,6 @@ function PartyScreenState:updateFixed(uiInput)
     if self._settleTicks > 0 then
       self._settleTicks = self._settleTicks - 1
     end
-    local session = self._session
     local measurement = self:_measured()
     local signature = measurement.signature
     if signature ~= nil and signature ~= self._signature then
@@ -495,7 +512,7 @@ function PartyScreenState:updateFixed(uiInput)
       end
       self._signature = signature
     end
-    session:resolve(measurement, self:_view())
+    self:_resolveSession(measurement, self:_view())
     return
   end
   local session = self._session
@@ -513,7 +530,7 @@ function PartyScreenState:updateFixed(uiInput)
   -- reads the effective geometry: a reflow out of the native-like shape
   -- must forward the menu press instead of consuming it as a toggle.
   if signatureChanged then
-    session:resolve(measurement, self:_view())
+    self:_resolveSession(measurement, self:_view())
   end
   local remaining = raw
   local toggled = false
@@ -538,7 +555,7 @@ function PartyScreenState:updateFixed(uiInput)
   if toggled then
     -- The changed hit geometry publishes once before the remaining batch
     -- maps; there is no redundant pre-toggle publish on this path.
-    session:resolve(measurement, self:_view())
+    self:_resolveSession(measurement, self:_view())
   elseif not signatureChanged then
     -- Without a measurement or overlay change the published plan still
     -- matches: overlay visibility is compared so a previously failed
@@ -547,7 +564,7 @@ function PartyScreenState:updateFixed(uiInput)
     if isNativeLikePlan(published) then
       local overlayShown = #published.panes == 2
       if overlayShown ~= (self._detailOverlay == true) then
-        session:resolve(measurement, self:_view())
+        self:_resolveSession(measurement, self:_view())
       end
     end
   end
@@ -558,13 +575,11 @@ function PartyScreenState:updateFixed(uiInput)
   -- fresh view, but menu navigation, pointer hits, and menu paint all
   -- read the surface from the published plan.
   local cancellableBefore = self._controller:cancellable()
-  if menuBefore == nil then
-    menuBefore = menuFactsSignature(self:_view())
-  end
   local mapped = session:mapInput(remaining, self:_view())
   self._controller:updateFixed(mapped)
-  if self._controller:cancellable() ~= cancellableBefore or menuFactsSignature(self:_view()) ~= menuBefore then
-    session:resolve(measurement, self:_view())
+  local endView = self:_view()
+  if self._controller:cancellable() ~= cancellableBefore or menuKeyFor(endView) ~= self._publishedMenuKey then
+    self:_resolveSession(measurement, endView)
   end
 end
 
@@ -606,10 +621,10 @@ end
 -- facts, and the published surface must already match the controller.
 ---@param outcome table<string, unknown>
 function PartyScreenState:completeAction(outcome)
-  local menuBefore = menuFactsSignature(self:_view())
   self._controller:completeAction(outcome)
-  if menuFactsSignature(self:_view()) ~= menuBefore then
-    self._session:resolve(self:_measured(), self:_view())
+  local view = self:_view()
+  if menuKeyFor(view) ~= self._publishedMenuKey then
+    self:_resolveSession(self:_measured(), view)
   end
 end
 

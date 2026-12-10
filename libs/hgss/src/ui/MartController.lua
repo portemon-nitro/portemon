@@ -28,7 +28,7 @@ local MenuTimeline = require("libs.ui.src.MenuTimeline")
 ---@field private _animationRemaining integer
 ---@field private _animationFrame integer
 ---@field private _menuPlan fun(): MenuSurface.Plan
----@field private _controlStages MenuTimeline.Stage[]
+---@field private _controlStages MenuTimeline.Prepared
 ---@field private _controlFeedback { key: string, elapsed: integer, pending: table<string, unknown> }?
 ---@field private _amountAnimations table<string, { family: string, elapsed: integer }>
 ---@field private _pointer { id: string, target: string, identity: string?, x: number, y: number }?
@@ -153,8 +153,8 @@ function MartController.new(opts)
   assert(manifest.lower, "mart manifest carries its lower pane")
   local text = assert(manifest.text, "mart manifest carries its text programs")
   local feedbackSchedule = assert(manifest.feedback, "mart manifest carries its button feedback schedule")
-  ---@type MenuTimeline.Stage[]
-  local controlStages = {
+  ---@type MenuTimeline.Prepared
+  local controlStages = MenuTimeline.prepare({
     {
       name = "dispatch",
       ticks = feedbackSchedule.dispatchTicks --[[@as integer]],
@@ -171,7 +171,7 @@ function MartController.new(opts)
       name = "release",
       ticks = feedbackSchedule.dispatchTicks --[[@as integer]],
     },
-  }
+  })
 
   local self = setmetatable({
     _session = session,
@@ -477,6 +477,10 @@ end
 
 function MartController:_beginControlFeedback(controlKey, pending)
   assert(self._controlFeedback == nil, "mart control feedback has one pending action")
+  -- Admitting an exclusive action retires any semantic touch capture:
+  -- the held pointer must not survive into the busy phase, where its
+  -- release would be dropped and a fresh touch rejected.
+  self._pointer = nil
   self._controlFeedback = {
     key = controlKey,
     elapsed = 0,
@@ -510,6 +514,10 @@ function MartController:_activateBrowse()
     self:_beginControlFeedback("cancel", { kind = "close" })
   elseif self:_entry() ~= nil then
     self:_play(SOURCE_CUES.select)
+    -- Item selection is likewise exclusive: retire a held capture (for
+    -- example one held touch while the keyboard confirms) so its later
+    -- release cannot activate against the selection-feedback phase.
+    self._pointer = nil
     self._state = "selection_feedback"
     self._animationRemaining = self._manifest.animations.selectionEntry.totalTicks
     self._animationFrame = 1

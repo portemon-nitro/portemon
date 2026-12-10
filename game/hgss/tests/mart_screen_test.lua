@@ -559,4 +559,45 @@ function T.release_after_a_page_change_activates_no_stock_row()
   end
 end
 
+function T.live_projection_change_republishes_status_and_plan_together()
+  local loaded, MartScreenState = pcall(require, "game.hgss.src.mart.MartScreenState")
+  Assert.isTrue(loaded, "the purchase screen composition is required")
+  local resources = serviceFixture()
+  local state = MartScreenState.new({
+    session = resources.session,
+    manifest = manifest(),
+    uiManifest = FieldUiFixture.manifest(),
+    fontDef = FieldDialogueFixture.fontDef(),
+    textPolicy = { interGlyphDelay = 2, glyphBudget = 1, abAcceleration = true },
+    effect = function(_) end,
+    measureDisplay = displayMeasurement,
+    frameIndex = 0,
+  })
+  local ok, failure = xpcall(function()
+    local before = state:status()
+    Assert.equal(before.balance, 500)
+    resources.profile.money = 999
+    local after = state:status()
+    Assert.equal(after.balance, 999, "status reflects the live balance change without a step")
+    local surface = after.presentation.content.menuSurface
+    local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
+    local balanceText = FieldMessageText.tokensToText(after.balanceTokens)
+    local painted = nil
+    for _, op in ipairs(surface.drawOps) do
+      if op.kind == "text" and type(op.value) == "table" then
+        local _, text = pcall(FieldMessageText.tokensToText, op.value)
+        if text == balanceText then
+          painted = op
+        end
+      end
+    end
+    Assert.notNil(painted, "the published plan paints the current balance tokens, not the stale ones")
+  end, debug.traceback)
+  state:dispose()
+  resources.session:close()
+  if not ok then
+    error(failure, 0)
+  end
+end
+
 return { tests = T }

@@ -256,17 +256,19 @@ local function monMenuTaps(child, events)
       if index == nil then
         -- No such entry (eggs hide SUMMARY/CHECK MOVES): silent.
       else
-        local layout = child._layout
-        local menuLayout = type(layout) == "table" and layout.menuLayout or nil
-        local records = type(menuLayout) == "function" and menuLayout("topLevel", #menu) or nil
-        local target = type(records) == "table" and records[index] or nil
-        local touch = type(target) == "table" and target.touch or nil
-        if type(touch) == "table" then
-          local right = touch.right == 0 and 256 or touch.right
+        -- Translate through the published control's hit rect: one
+        -- authoritative geometry serves drawing, hit-testing, and tap
+        -- synthesis, with no second reading of the raw touch record.
+        local layoutFor = child._layoutFor
+        local layout = type(layoutFor) == "function" and layoutFor() or child._layout
+        local surface = type(layout) == "table" and layout.menuSurface or nil
+        local control = type(surface) == "table" and surface.controls and surface.controls["entry:" .. index] or nil
+        local hitRect = type(control) == "table" and control.hitRect or nil
+        if type(hitRect) == "table" then
           taps = taps + 1
           local pointerId = "battle-menu-tap:" .. tostring(taps)
-          local x = touch.left + (right - touch.left) / 2
-          local y = touch.top + (touch.bottom - touch.top) / 2
+          local x = hitRect.x + hitRect.width / 2
+          local y = hitRect.y + hitRect.height / 2
           translated[#translated + 1] = { type = "pointer_down", pointerId = pointerId, x = x, y = y }
           translated[#translated + 1] = { type = "pointer_up", pointerId = pointerId, x = x, y = y }
         end
@@ -2105,43 +2107,6 @@ local function resolveBattleText(services, key, fallback, subs)
   return fallback
 end
 
----@class BattlePartyLayoutHolder
----@field controller table<string, unknown>?
-
--- Mirrors host publication on a battle picker's static layout: while a
--- menu is open the layout carries the surface resolved from the
--- controller's current status, and outside the menu states it carries
--- none. Attaching on every layout lookup keeps the surface current for
--- the next navigation, hit, or draw, which all read this one table.
----@param layout table<string, unknown> the picker's static native layout
----@param manifest table<string, unknown> the staged party manifest behind the layout
----@param controller table<string, unknown> the picker controller publishing its status
----@return table<string, unknown> the same layout with its menu surface current
-local function attachPartyMenuSurface(layout, manifest, controller)
-  local statusOf = controller["status"] --[[@as fun(self: table<string, unknown>): table<string, unknown>]]
-  local shown = statusOf(controller)
-  local record = layout --[[@as table<string, unknown>]]
-  if shown["state"] ~= "context" and shown["state"] ~= "item_context" and shown["state"] ~= "mail_context" then
-    record["menuSurface"] = nil
-    return layout
-  end
-  local nested = assert(shown["view"], "battle party views carry their projection")
-  local nestedRecord = nested --[[@as table<string, unknown>]]
-  ---@type PartyMenuSurface.Entry[]
-  local entries = assert(shown["menu"], "open battle party menus carry their entries")
-  ---@type PartyMenuSurface.Pressed?
-  local pressed = shown["menuPress"]
-  record["menuSurface"] = PartyMenuSurface.resolve(manifest, {
-    kind = shown["state"] == "context" and "topLevel" or "subcontext",
-    entries = entries,
-    focused = assert(shown["menuIndex"], "open battle party menus carry their focus"),
-    pressed = pressed,
-    slot = assert(shown["menuSlot"], "open battle party menus carry their slot"),
-    revision = assert(nestedRecord["revision"], "battle party views carry their revision"),
-  })
-  return layout
-end
-
 -- Composes one native Party target picker in its item-target context over
 -- the detached roster. The kernel item fragments for the staged serving
 -- own eligibility through the injected action policy; the picker stages
@@ -2185,14 +2150,11 @@ function BattleChildApplications.openTargetPicker(roster, eligible, itemKey, ser
   if not okLayout then
     return nil, tostring(nativePartyLayout)
   end
-  ---@type BattlePartyLayoutHolder
-  local controllerHolder = { controller = nil }
+  -- The item-target picker never opens the migrated context menus, so
+  -- its static native layout serves every read; no menu surface is
+  -- published for this mode.
   local function targetLayout()
-    local current = controllerHolder.controller
-    if current == nil then
-      return nativePartyLayout
-    end
-    return attachPartyMenuSurface(nativePartyLayout, partyManifest, current)
+    return nativePartyLayout
   end
   local ok, controller = pcall(PartyScreenController.new, {
     context = "item_target",
@@ -2205,7 +2167,6 @@ function BattleChildApplications.openTargetPicker(roster, eligible, itemKey, ser
   if not ok then
     return nil, tostring(controller)
   end
-  controllerHolder.controller = controller
   local picker = {
     _controller = controller,
     _disposed = false,
@@ -2218,14 +2179,12 @@ function BattleChildApplications.openTargetPicker(roster, eligible, itemKey, ser
   function picker:input(events)
     if not self._disposed then
       routeSemantic(self._controller, events, self._cosmeticStep)
-      targetLayout()
     end
   end
   ---@param events table<integer, table<string, unknown>> semantic input batch under stepping
   function picker:updateFixed(events)
     if not self._disposed then
       self._controller:updateFixed(events, self._cosmeticStep)
-      targetLayout()
     end
   end
   -- Resolves the pending target use: text shows over the list, anything
@@ -2234,7 +2193,6 @@ function BattleChildApplications.openTargetPicker(roster, eligible, itemKey, ser
   function picker:completeAction(outcome)
     if not self._disposed then
       self._controller:completeAction(outcome)
-      targetLayout()
     end
   end
   function picker:dispose()
@@ -2346,14 +2304,77 @@ local function openPartyChild(intent, services)
   if not okLayout then
     return nil, tostring(nativePartyLayout)
   end
-  ---@type BattlePartyLayoutHolder
+  -- Menu-surface publication is a replacement snapshot at this state
+  -- boundary: each publish shallow-copies the static layout and sets
+  -- its surface on the copy, so a view returned earlier keeps the
+  -- layout it was drawn with. The getter below only reads the current
+  -- snapshot; publishing runs after controller updates, never on read.
   local controllerHolder = { controller = nil }
-  local function pickLayout()
+  local preparedByVariant = {}
+  local function preparedFor(kind, count)
+    local key = kind .. ":" .. count
+    local prepared = preparedByVariant[key]
+    if prepared == nil then
+      prepared = PartyMenuSurface.prepare(partyManifest, kind, count)
+      preparedByVariant[key] = prepared
+    end
+    return prepared
+  end
+  local publishedLayout = nativePartyLayout
+  local publishedMenuKey = nil
+  local function menuKeyAndSpec()
     local current = controllerHolder.controller
     if current == nil then
-      return nativePartyLayout
+      return "none", nil
     end
-    return attachPartyMenuSurface(nativePartyLayout, partyManifest, current)
+    local spec = PartyMenuSurface.specFromStatus(current:status())
+    if spec == nil then
+      return "none", nil
+    end
+    local parts = { spec.kind, tostring(spec.slot), tostring(spec.revision), tostring(spec.focused) }
+    if spec.pressed ~= nil then
+      parts[#parts + 1] = tostring(spec.pressed.index)
+      parts[#parts + 1] = spec.pressed.phase
+    end
+    for _, entry in ipairs(spec.entries) do
+      parts[#parts + 1] = entry.kind
+      parts[#parts + 1] = entry.label
+    end
+    return table.concat(parts, "\0"), spec
+  end
+  local function publishLayout()
+    local key, spec = menuKeyAndSpec()
+    if controllerHolder.controller == nil then
+      publishedLayout = nativePartyLayout
+      publishedMenuKey = key
+      return publishedLayout
+    end
+    if key == publishedMenuKey then
+      return publishedLayout
+    end
+    local snapshot = {}
+    for field, value in pairs(nativePartyLayout) do
+      snapshot[field] = value
+    end
+    if spec ~= nil then
+      snapshot["menuSurface"] = PartyMenuSurface.resolvePrepared(preparedFor(spec.kind, #spec.entries), spec)
+    else
+      snapshot["menuSurface"] = nil
+    end
+    publishedLayout = snapshot
+    publishedMenuKey = key
+    return publishedLayout
+  end
+  -- The controller reads layout mid-batch (a menu opened earlier in the
+  -- same batch must hit-test against its surface), so the getter
+  -- publishes a replacement snapshot when the menu state moved since
+  -- the last boundary publish. Publication replaces, never mutates:
+  -- views returned earlier keep their snapshot.
+  local function pickLayout()
+    if controllerHolder.controller ~= nil and menuKeyAndSpec() ~= publishedMenuKey then
+      return publishLayout()
+    end
+    return publishedLayout
   end
   local initialFocus = nil
   -- Mandatory replacement and the optional Shift offer both open on
@@ -2487,6 +2508,7 @@ local function openPartyChild(intent, services)
     return nil, tostring(controller)
   end
   controllerHolder.controller = controller
+  publishLayout()
   local identity = childIdentity("party", intent)
   -- Battle manifest party section behind the transcribed wrapper
   -- input geometry (hitboxes, cursor boxes); staged tables win while
@@ -2497,7 +2519,7 @@ local function openPartyChild(intent, services)
     _identity = identity,
     _application = BattleChildApplications.RECEIPTS.party,
     _controller = controller,
-    _layout = nativePartyLayout,
+    _layout = publishedLayout,
     _layoutFor = pickLayout,
     _menus = partyMenus,
     _options = options,
@@ -2846,9 +2868,10 @@ local function openPartyChild(intent, services)
       expandTaps("party", monMenuTaps(self, events), self._layout, self._menus),
       self._cosmeticStep
     )
-    pickLayout()
+    self._layout = publishLayout()
     harvest(self, self._controller)
     drainPageIntent()
+    self._layout = publishLayout()
     self._inputApplied = true
   end
   ---@param _ integer source ticks under stepping
@@ -2880,9 +2903,10 @@ local function openPartyChild(intent, services)
       return
     end
     self._controller:updateFixed({}, self._cosmeticStep)
-    pickLayout()
+    self._layout = publishLayout()
     harvest(self, self._controller)
     drainPageIntent()
+    self._layout = publishLayout()
   end
   ---@param _ table<string, unknown>? borrowed display facts (the returned record is renderer-agnostic data)
   ---@return table<string, unknown> drawable party record from the native application
@@ -2890,7 +2914,7 @@ local function openPartyChild(intent, services)
     local view = self._controller:status()
     assert(type(view) == "table", "the native party projects its drawable record")
     local nativeView = copyValue(view) --[[@as table<string, unknown>]]
-    nativeView.layout = pickLayout()
+    nativeView.layout = self._layout
     if self._page ~= nil then
       nativeView.page = self._page
       nativeView.pageSlot = self._pageSlot

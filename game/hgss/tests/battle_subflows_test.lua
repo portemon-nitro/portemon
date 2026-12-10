@@ -3023,4 +3023,31 @@ function T.party_touch_hides_the_active_wrapper_cursor()
   flows:dispose()
 end
 
+function T.retained_party_view_keeps_its_menu_snapshot_after_the_menu_moves_on()
+  local flows = coordinator()
+  Assert.isTrue(flows:open(partyIntent({})), "the party child opens")
+  Assert.isTrue(flows:activateControl("party:1"), "the reserve slot takes its tap")
+  flows:tick()
+  local retained = flows:status().childView.native --[[@as table<string, unknown>]]
+  local retainedLayout = assert(retained.layout, "the open-menu view carries its layout")
+  local retainedSurface = assert(retainedLayout.menuSurface, "the open-menu view carries its menu surface")
+  local retainedIdentity = assert(retainedSurface.controls["entry:1"], "the surface carries its first row").identity
+  drive(flows, { type = "navigate", direction = "down" })
+  drive(flows, { type = "cancel" })
+  for _ = 1, 12 do
+    flows:tick()
+  end
+  Assert.equal(retained.layout, retainedLayout, "the retained view keeps its own layout table")
+  Assert.equal(retainedLayout.menuSurface, retainedSurface, "the retained layout keeps its menu surface")
+  Assert.equal(
+    retainedSurface.controls["entry:1"].identity,
+    retainedIdentity,
+    "the retained surface identity is unchanged after the menu moved on"
+  )
+  local current = flows:status().childView.native --[[@as table<string, unknown>]]
+  Assert.isTrue(current.layout ~= retainedLayout, "the current view publishes a replacement layout")
+  Assert.isNil(current.layout.menuSurface, "browse publishes no menu surface after the menu closed")
+  flows:dispose()
+end
+
 return { tests = T }
