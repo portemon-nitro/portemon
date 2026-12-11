@@ -1,5 +1,5 @@
--- Gym and Rocket story lowerings. The five gyms drive the port's closed native
--- mechanism union through one family of semantic nodes: the six init commands
+-- Gym and Rocket story lowerings. The gyms drive the port's closed native
+-- mechanism union through one family of semantic nodes: the nine init commands
 -- install their own kind with no operands, the lift and the candle binding
 -- commands carry none either, and the spider ride, the switch flip and the
 -- candle's own selector read their operands as literal bytes (ScriptReadByte),
@@ -114,6 +114,55 @@ end
 -- the blocking mechanism task.
 function StoryHandlers.cianwoodGymTurnWinch(ins)
   return { op = "gym_winch", result = Operands.varRef(ins.operands[1]) }
+end
+
+-- ScrCmd_VermilionGymInit: InitVermilionGym installs GYMMICK_VERMILION with
+-- its source switch placement and returns FALSE.
+function StoryHandlers.vermilionGymInit(_)
+  return { op = "gym_init", kind = "vermilion" }
+end
+
+-- ScrCmd_VermilionGymLockAction reads two literal selector bytes, starts the
+-- blocking gate task and returns TRUE.
+function StoryHandlers.vermilionGymLockAction(ins)
+  local lockno = Operands.operandValue(ins.operands[1])
+  local relock = Operands.operandValue(ins.operands[2])
+  assert(isByte(lockno), "vermilion lock selector must be a source byte")
+  assert(isByte(relock), "vermilion relock selector must be a source byte")
+  return { op = "gym_vermilion_lock", lockno = lockno, relock = relock }
+end
+
+-- ScrCmd_VermilionGymCanCheck reads one literal can selector and writes the
+-- source switch verdict into the output variable it names, returning FALSE.
+function StoryHandlers.vermilionGymCanCheck(ins)
+  local canId = Operands.operandValue(ins.operands[1])
+  assert(isByte(canId), "vermilion can selector must be a source byte")
+  return { op = "gym_vermilion_can_check", canId = canId, result = Operands.varRef(ins.operands[2]) }
+end
+
+-- ScrCmd_ResampleVermilionGymCans re-places the source switches and returns
+-- FALSE.
+function StoryHandlers.vermilionGymResample(_)
+  return { op = "gym_vermilion_resample" }
+end
+
+-- ScrCmd_FuchsiaGymInit installs GYMMICK_FUCHSIA and returns FALSE. The
+-- mechanism's own walls are collision-triggered; the init only installs it.
+function StoryHandlers.fuchsiaGymInit(_)
+  return { op = "gym_init", kind = "fuchsia" }
+end
+
+-- ScrCmd_ViridianGymInit installs GYMMICK_VIRIDIAN and returns FALSE. The
+-- mechanism's own slide animations are tile-triggered; the init only
+-- installs it.
+function StoryHandlers.viridianGymInit(_)
+  return { op = "gym_init", kind = "viridian" }
+end
+
+-- ScrCmd_LighthouseLightUp starts the blocking lighthouse cinematic task
+-- and returns TRUE; it carries no operands.
+function StoryHandlers.lighthouseLightUp(_)
+  return { op = "lighthouse_light_up" }
 end
 
 -- ScrCmd_PlayTrapEffect reads its kind through ScriptGetVar, loads that kind's

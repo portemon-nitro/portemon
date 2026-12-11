@@ -52,6 +52,12 @@ local function basePlayer(overrides)
     isForcedMoving = function()
       return false
     end,
+    takeSpinSlideEvents = function()
+      return nil
+    end,
+    isIceForcedMoving = function()
+      return false
+    end,
     stopAndFace = function() end,
     collisionCandidates = function(self)
       return { { fieldX = self.fieldX, fieldZ = self.fieldZ, surfaceId = self.surfaceId } }

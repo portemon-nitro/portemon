@@ -575,6 +575,7 @@ end
 ---@field gymMechanism table<string, unknown>|nil the active gym mechanism the gym task drives (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field trainerEncounter table<string, unknown>|nil the field trainer engagement owner the standard trainer commands read (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field rocketHideout table<string, unknown>|nil the field's Rocket effect owner the trap and alarm tasks drive (absent -> SCRIPT_SERVICE_MISSING on use)
+---@field fieldEffects table<string, unknown>|nil the field-effects owner the lighthouse light-up task drives (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field legendEvents table<string, unknown>|nil the field's legendary-story scene owner the scene task drives (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field gameClear table<string, unknown>|nil the League ending's transaction owner behind 163 (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field blackout { loader: table<string, unknown>, sourceMap: fun(): table<string, unknown> }? blackout flow construction inputs
@@ -1058,6 +1059,7 @@ function FieldScripts.new(opts)
       gymMechanism = opts.gymMechanism,
       trainerEncounter = opts.trainerEncounter,
       rocketHideout = opts.rocketHideout,
+      fieldEffects = opts.fieldEffects,
       legendEvents = opts.legendEvents,
       gameClear = opts.gameClear,
       -- Optional backends: an absent service faults the operation that

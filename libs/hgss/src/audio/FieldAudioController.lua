@@ -961,6 +961,14 @@ function FieldAudioController:setEffectPan(pan)
   return self._sound:setEffectPan(pan)
 end
 
+---@param idOrSymbol integer|string effect sequence reference under staging
+---@param pitch integer signed NNS track-pitch offset
+---@param tempoRatio integer? sequence tempo ratio, defaulting to single rate
+---@return boolean started true when the effect voice starts
+function FieldAudioController:playPitched(idOrSymbol, pitch, tempoRatio)
+  return self._sound:playPitched(idOrSymbol, pitch, tempoRatio)
+end
+
 ---@param idOrSymbol integer|string effect sequence reference under release
 ---@return boolean stopped true once the stop reaches the engine player
 function FieldAudioController:stop(idOrSymbol)

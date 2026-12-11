@@ -57,9 +57,19 @@ Schema.ENUMS = {
   mart_query = { "athlete_available", "card_prefix" },
   -- The source money family's two mutations and three box commands.
   money_action = { "add", "subtract" },
-  -- The closed native gym mechanisms this port implements; the source union's
-  -- other kinds stay unimplemented rather than named here.
-  gym_mechanism = { "violet", "azalea", "ecruteak", "cianwood", "blackthorn", "sinjoh" },
+  -- The closed native gym mechanisms; every kind of the source union is
+  -- named here.
+  gym_mechanism = {
+    "violet",
+    "azalea",
+    "ecruteak",
+    "cianwood",
+    "blackthorn",
+    "vermilion",
+    "fuchsia",
+    "viridian",
+    "sinjoh",
+  },
   money_box_action = { "show", "update", "hide" },
   -- The source coin wallet's two mutations and its two affordability queries.
   coin_action = { "give", "take" },
@@ -1430,6 +1440,26 @@ Schema.OPERATIONS = {
   -- The Cianwood winch: one blocking command that writes its source boolean
   -- into the caller's output variable.
   gym_winch = { fields = { result = { type = "value", required = true } } },
+  -- The Vermilion trash-can commands: the lock action blocks on the gate
+  -- task with its two raw selector bytes, the can check writes the source
+  -- verdict into its output variable in its own tick, and the resample
+  -- re-places the switches in its own tick.
+  gym_vermilion_lock = {
+    fields = {
+      lockno = { type = "integer", required = true },
+      relock = { type = "integer", required = true },
+    },
+  },
+  gym_vermilion_can_check = {
+    fields = {
+      canId = { type = "integer", required = true },
+      result = { type = "value", required = true },
+    },
+  },
+  gym_vermilion_resample = { fields = {} },
+  -- The Olivine lighthouse light-up: one blocking cinematic command with no
+  -- operands, driven by the field-effects owner like the Rocket actions.
+  lighthouse_light_up = { fields = {} },
   -- The native trainer engagement family. An engagement slot index is read
   -- through ScriptGetVar like the source reads it; the trainer identity and
   -- message kind operands are likewise value-or-literal. Queries write in

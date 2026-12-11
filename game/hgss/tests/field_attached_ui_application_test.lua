@@ -122,6 +122,12 @@ local function idlePlayer()
     isForcedMoving = function()
       return false
     end,
+    takeSpinSlideEvents = function()
+      return nil
+    end,
+    isIceForcedMoving = function()
+      return false
+    end,
     stopAndFace = function() end,
     collisionCandidatesInto = function(self, out)
       out[1] = { fieldX = self.fieldX, fieldZ = self.fieldZ, surfaceId = self.surfaceId }

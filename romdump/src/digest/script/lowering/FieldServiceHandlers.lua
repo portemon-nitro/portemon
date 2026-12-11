@@ -35,6 +35,12 @@ function FieldServiceHandlers.strengthFlagAction(ins)
   return FieldServiceHandlers.flagAction(ins, "FLAG_STRENGTH_ACTIVE")
 end
 
+-- ScrCmd_SetFlag99A takes no operands: the source sets FLAG_UNK_99A (the surf
+-- music suppression flag Cerulean's map init raises) and returns FALSE.
+function FieldServiceHandlers.setFlag99A(_)
+  return { op = "set_flag", flag = "FLAG_UNK_99A" }
+end
+
 -- ScrCmd_SetTrainerFlag/ClearTrainerFlag/CheckTrainerFlag (36/37/38) read one
 -- ScriptGetVar trainer number into the same numeric event flags as every other
 -- flag command, because the retail trainer flag is TRAINER_FLAG_BASE + trainer

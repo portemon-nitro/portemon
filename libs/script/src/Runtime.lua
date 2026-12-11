@@ -2162,6 +2162,37 @@ function HANDLERS.gym_winch(node, run)
   return blockOnTask(run, "gym_mechanism", { action = "winch" }, node.result)
 end
 
+-- The Vermilion trash-can commands. The lock action blocks on the gate task
+-- with its raw selector bytes; the can check answers the settled verdict
+-- into its output variable and the resample re-places the switches, both in
+-- their own tick like the source FALSE returns.
+function HANDLERS.gym_vermilion_lock(node, run)
+  requireService(run, "gymMechanism")
+  return blockOnTask(run, "gym_mechanism", {
+    action = "vermilion_lock",
+    lockno = node.lockno,
+    relock = node.relock ~= 0,
+  })
+end
+
+function HANDLERS.gym_vermilion_can_check(node, run)
+  local verdict = requireService(run, "gymMechanism"):vermilionCanCheck(node.canId)
+  semanticsFor(run).writeRef(node.result, verdict, run)
+  return Runtime.OUTCOME_CONTINUE
+end
+
+function HANDLERS.gym_vermilion_resample(_, run)
+  requireService(run, "gymMechanism"):resampleVermilion()
+  return Runtime.OUTCOME_CONTINUE
+end
+
+-- ScrCmd_LighthouseLightUp blocks on the lighthouse cinematic task, which
+-- the field-effects owner drives through the shared native-action task.
+function HANDLERS.lighthouse_light_up(_, run)
+  requireService(run, "fieldEffects")
+  return blockOnTask(run, "gym_mechanism", { action = "lighthouse" })
+end
+
 -- The Rocket hideout's own source commands. The trap effect and the alarm are
 -- blocking native animations: they hand their evaluated source kind to the one
 -- registered effect owner through the shared native-action task and block until

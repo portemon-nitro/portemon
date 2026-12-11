@@ -669,6 +669,51 @@ function T.volatile_world_lane_disables_stage_reuse()
   )
 end
 
+-- The lighthouse light switch replaces the environment's lighting table
+-- with the second-dungeon profile mid-visit: the renderer reselects under
+-- the new profile at the unchanged time, and a fresh environment (the next
+-- map visit) selects the default profile again.
+function T.the_second_dungeon_switch_reselects_lighting_and_a_fresh_environment_resets_it()
+  local FieldMapLoader = require("libs.hgss.src.world.FieldMapLoader")
+  local frames = {}
+  local fakeRenderer = {
+    stats = {},
+    draw = function(_, frame)
+      frames[#frames + 1] = frame
+    end,
+    presentedSpriteFacts = function()
+      return {}
+    end,
+    release = function() end,
+  }
+  local fixture = fixtureDraw(fakeRenderer)
+  local lit = lightingRecord(43200, 99)
+  fixture.sceneRuntime.lighting.secondDungeonRecords = { lit }
+  local function redraw(environment)
+    fixture.fieldRenderer:draw(
+      environment,
+      fixture.camera,
+      { { fixture.ordinaryItem, fixture.fieldEffectItem } },
+      { fixture.spriteItem },
+      { worldViewport = { x = 0, y = 0, width = 1, height = 1 } },
+      0,
+      3
+    )
+  end
+  Assert.equal(frames[#frames].lighting, fixture.evening, "the visit starts under the default profile")
+  Assert.isTrue(FieldMapLoader.switchToSecondDungeonLighting(fixture.sceneRuntime))
+  redraw(fixture.sceneRuntime)
+  Assert.equal(frames[#frames].lighting, lit, "the switched profile's record is selected at the same time")
+  local fresh = {
+    lighting = { records = { lightingRecord(10, 1), fixture.evening } },
+    fieldTimeSeconds = fixture.sceneRuntime.fieldTimeSeconds,
+    edgeColors = fixture.sceneRuntime.edgeColors,
+    fog = fixture.sceneRuntime.fog,
+  }
+  redraw(fresh)
+  Assert.equal(frames[#frames].lighting, fixture.evening, "a fresh map environment restores the default selection")
+end
+
 -- Draws without a descriptor keep the legacy contract: no stage keys are
 -- published and the backend still receives every frame.
 function T.draw_without_a_descriptor_publishes_no_stage_keys()

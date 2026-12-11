@@ -964,6 +964,50 @@ function T.gym_mechanism_nodes_dispatch_their_source_operands()
   Assert.equal(run.blockResultRef.id, 0x4000, "the winch writes the variable its command names")
 end
 
+-- The Vermilion trash-can nodes: the lock action blocks on the gate task
+-- with its raw selectors, the can check writes the settled verdict in its
+-- own tick, and the resample re-places the switches in its own tick. The
+-- lighthouse light-up blocks on the shared task through the field-effects
+-- owner.
+function T.vermilion_and_lighthouse_nodes_dispatch_their_source_operands()
+  local written = {}
+  local resampled = 0
+  local run = runState({
+    gymMechanism = {
+      vermilionCanCheck = function(_, canId)
+        return canId + 1
+      end,
+      resampleVermilion = function()
+        resampled = resampled + 1
+      end,
+    },
+    fieldEffects = {},
+  }, written)
+  local outcome = Runtime.executeNode({ op = "gym_vermilion_lock", lockno = 1, relock = 0 }, run)
+  Assert.equal(outcome, Runtime.OUTCOME_BLOCK, "the gate action owns the script's frames")
+  Assert.equal(run.blockTaskId.type, "gym_mechanism")
+  Assert.equal(run.blockTaskId.spec.action, "vermilion_lock")
+  Assert.equal(run.blockTaskId.spec.lockno, 1)
+  Assert.isFalse(run.blockTaskId.spec.relock, "a zero relock byte opens the gate")
+  outcome = Runtime.executeNode({ op = "gym_vermilion_lock", lockno = 0, relock = 1 }, run)
+  Assert.isTrue(run.blockTaskId.spec.relock, "a nonzero relock byte closes the gate")
+
+  outcome = Runtime.executeNode(
+    { op = "gym_vermilion_can_check", canId = 1, result = { value = "var", id = 0x4001 } },
+    run
+  )
+  Assert.equal(outcome, Runtime.OUTCOME_CONTINUE, "the can check settles in its own tick")
+  Assert.equal(written[0x4001], 2, "the verdict lands in the named output variable")
+
+  outcome = Runtime.executeNode({ op = "gym_vermilion_resample" }, run)
+  Assert.equal(outcome, Runtime.OUTCOME_CONTINUE)
+  Assert.equal(resampled, 1, "the resample re-places the switches through the mechanism")
+
+  outcome = Runtime.executeNode({ op = "lighthouse_light_up" }, run)
+  Assert.equal(outcome, Runtime.OUTCOME_BLOCK, "the light-up owns the script's frames")
+  Assert.equal(run.blockTaskId.spec.action, "lighthouse")
+end
+
 -- The candle's raw selector byte chooses the source script environment
 -- attribute: nonzero names the invoked interaction's actor, zero the engaged
 -- trainer slot, which the mechanism resolves itself.

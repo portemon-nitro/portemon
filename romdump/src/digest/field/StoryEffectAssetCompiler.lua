@@ -367,6 +367,66 @@ LegendEffects.stageParts = {
   },
 }
 
+-- The lighthouse beam's one model with its looping records
+-- (LighthouseLightUp_Load: legend model 0 with records 1 and 2).
+LegendEffects.lighthouseParts = {
+  {
+    key = "lighthouse_beam",
+    modelMemberId = 0,
+    phases = {
+      {
+        role = "beam",
+        anims = {
+          { memberId = 1, format = "NSBCA" },
+          { memberId = 2, format = "NSBTP" },
+        },
+      },
+    },
+  },
+}
+
+-- The Fuchsia Gym's twelve invisible-wall models with their four bump
+-- records each (FuchsiaGymmick_Load3DGraphics: model i from member i of
+-- NARC_a_2_4_6, records 12+i joint, 24+i material, 36+i texture SRT and
+-- 48+i pattern).
+LegendEffects.fuchsiaWallParts = {}
+for modelId = 0, 11 do
+  LegendEffects.fuchsiaWallParts[#LegendEffects.fuchsiaWallParts + 1] = {
+    key = "fuchsia_wall_" .. modelId,
+    modelMemberId = modelId,
+    phases = {
+      {
+        role = "hit",
+        anims = {
+          { memberId = 12 + modelId, format = "NSBCA" },
+          { memberId = 24 + modelId, format = "NSBMA" },
+          { memberId = 36 + modelId, format = "NSBTA" },
+          { memberId = 48 + modelId, format = "NSBTP" },
+        },
+      },
+    },
+  }
+end
+
+-- The Viridian Gym's four slide-arrow models with their one texture-SRT
+-- record each (ViridianGymmick_Load3dGraphics: model slot k from member
+-- k+4 of NARC_a_2_5_5 with record k).
+LegendEffects.viridianArrowParts = {}
+for slot = 0, 3 do
+  LegendEffects.viridianArrowParts[#LegendEffects.viridianArrowParts + 1] = {
+    key = "viridian_arrow_" .. slot,
+    modelMemberId = 4 + slot,
+    phases = {
+      {
+        role = "slide",
+        anims = {
+          { memberId = slot, format = "NSBTA" },
+        },
+      },
+    },
+  }
+end
+
 -- The Unown circle's two Unown models and the Arceus object over the field's
 -- own follower (SinjohCutscene_LoadResources).
 LegendEffects.unownParts = {
@@ -1117,19 +1177,20 @@ end
 -- clip with no keys is not a renderable record.
 ---@param archive table<string, unknown>
 ---@param anim { memberId: integer, format: string }
+---@param archiveAlias string
 ---@return boolean
-local function hasVisualKeys(archive, anim)
+local function hasVisualKeys(archive, anim, archiveAlias)
   local bytes = archive:readMember(anim.memberId)
   if bytes == nil then
     Errors.raise("FIELD_EFFECT_SOURCE_MISSING", "legend scene animation member is unreadable", {
-      archive = LEGEND_ARCHIVE,
+      archive = archiveAlias,
       memberId = anim.memberId,
     })
   end
-  local decoded, err = NitroAnimation.decode(assert(bytes), { alias = LEGEND_ARCHIVE, memberId = anim.memberId })
+  local decoded, err = NitroAnimation.decode(assert(bytes), { alias = archiveAlias, memberId = anim.memberId })
   if decoded == nil or decoded.format ~= anim.format then
     Errors.raise("FIELD_EFFECT_SOURCE_INVALID", "legend scene animation has an unexpected Nitro format", {
-      archive = LEGEND_ARCHIVE,
+      archive = archiveAlias,
       memberId = anim.memberId,
       expectedFormat = anim.format,
       actualFormat = decoded and decoded.format or "unreadable",
@@ -1156,16 +1217,18 @@ end
 ---@param meshes table<string, unknown>
 ---@param textures table<string, unknown>
 ---@param memberHashes table[]
+---@param archiveAlias string? source archive alias; the legend archive by default
 ---@return table<string, unknown> definition
-local function compileLegendParts(romFs, parts, role, meshes, textures, memberHashes)
-  local legendArchive = assert(romFs:openNarc(LEGEND_ARCHIVE), "the legend scene archive is unavailable")
+local function compileLegendParts(romFs, parts, role, meshes, textures, memberHashes, archiveAlias)
+  archiveAlias = archiveAlias or LEGEND_ARCHIVE
+  local legendArchive = assert(romFs:openNarc(archiveAlias), "the legend scene archive is unavailable")
   local models, compiledPhases = {}, {}
   for index, source in ipairs(parts) do
     local phases = {}
     for _, phase in ipairs(source.phases) do
       local anims = {}
       for _, anim in ipairs(phase.anims) do
-        if hasVisualKeys(assert(legendArchive), anim) then
+        if hasVisualKeys(assert(legendArchive), anim, archiveAlias) then
           anims[#anims + 1] = anim
         end
       end
@@ -1179,8 +1242,8 @@ local function compileLegendParts(romFs, parts, role, meshes, textures, memberHa
     }
   end
   local compiledModels, compiledMeshes, compiledTextures, hashes = LegendAppearanceCompiler.compileModels(romFs, {
-    archive = LEGEND_ARCHIVE,
-    cinematicArchive = LEGEND_ARCHIVE,
+    archive = archiveAlias,
+    cinematicArchive = archiveAlias,
     label = "legend scene",
     role = role,
     keyPrefix = "field-effect:",
@@ -1449,6 +1512,32 @@ function Compiler.compile(romFs, meshes, textures)
   definitions.legend_wing = wing
   definitions.sinjoh_stage =
     compileLegendParts(romFs, LegendEffects.stageParts, "field-effect-sinjoh-stage", meshes, textures, memberHashes)
+  definitions.lighthouse_beam = compileLegendParts(
+    romFs,
+    LegendEffects.lighthouseParts,
+    "field-effect-lighthouse-beam",
+    meshes,
+    textures,
+    memberHashes
+  )
+  definitions.fuchsia_wall = compileLegendParts(
+    romFs,
+    LegendEffects.fuchsiaWallParts,
+    "field-effect-fuchsia-wall",
+    meshes,
+    textures,
+    memberHashes,
+    "NARC_a_2_4_6"
+  )
+  definitions.viridian_arrow = compileLegendParts(
+    romFs,
+    LegendEffects.viridianArrowParts,
+    "field-effect-viridian-arrow",
+    meshes,
+    textures,
+    memberHashes,
+    "NARC_a_2_5_5"
+  )
   definitions.sinjoh_unown =
     compileLegendParts(romFs, LegendEffects.unownParts, "field-effect-sinjoh-unown", meshes, textures, memberHashes)
   definitions.sinjoh_egg =

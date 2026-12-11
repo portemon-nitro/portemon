@@ -2345,10 +2345,14 @@ return {
       },
     },
     [320] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_VermilionGymInit",
       widths = {},
     },
     [321] = {
+      classification = "native_wait",
+      disposition = "supported",
       name = "ScrCmd_VermilionGymLockAction",
       widths = {
         [1] = 1,
@@ -2356,6 +2360,8 @@ return {
       },
     },
     [322] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_VermilionGymCanCheck",
       widths = {
         [1] = 1,
@@ -2363,6 +2369,8 @@ return {
       },
     },
     [323] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_ResampleVermilionGymCans",
       widths = {},
     },
@@ -2401,10 +2409,14 @@ return {
       widths = {},
     },
     [330] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_FuchsiaGymInit",
       widths = {},
     },
     [331] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_ViridianGymInit",
       widths = {},
     },
@@ -3478,6 +3490,8 @@ return {
       },
     },
     [459] = {
+      classification = "native_wait",
+      disposition = "supported",
       name = "ScrCmd_LighthouseLightUp",
       widths = {},
     },
@@ -6256,6 +6270,8 @@ return {
       },
     },
     [814] = {
+      classification = "continue_same_tick",
+      disposition = "supported",
       name = "ScrCmd_SetFlag99A",
       widths = {},
     },

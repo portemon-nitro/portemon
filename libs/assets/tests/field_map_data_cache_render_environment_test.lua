@@ -120,6 +120,37 @@ function T.short_fog_density_table_fails_the_validator_and_readiness()
   Assert.isFalse(FieldMapDataCache.isReady(cache, 60, bundle.marker))
 end
 
+function T.second_dungeon_records_pass_when_non_empty_and_fail_when_malformed()
+  requireValidator()
+  local record = {
+    endHalfSeconds = 0,
+    lights = {},
+    diffuseRgb555 = 1,
+    ambientRgb555 = 0,
+    specularRgb555 = 0,
+    emissionRgb555 = 0,
+  }
+  local withSecond = validEnvironment()
+  withSecond.lighting.secondDungeonRecords = { record }
+  Assert.isTrue(
+    FieldMapDataCache.hasRenderEnvironment(withSecond),
+    "a dungeon environment may carry the second-dungeon records"
+  )
+  local cache, bundle = publishedWith(function(field)
+    field.renderEnvironment = withSecond
+  end)
+  Assert.isTrue(FieldMapDataCache.isReady(cache, 60, bundle.marker), "readiness accepts the second-dungeon records")
+
+  for _, malformed in ipairs({ {}, "records", 4 }) do
+    local environment = validEnvironment()
+    environment.lighting.secondDungeonRecords = malformed
+    Assert.isFalse(
+      FieldMapDataCache.hasRenderEnvironment(environment),
+      "present-but-empty or wrong-type second-dungeon records are malformed"
+    )
+  end
+end
+
 function T.previous_schema_record_fails_readiness()
   local bundle = compile()
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())

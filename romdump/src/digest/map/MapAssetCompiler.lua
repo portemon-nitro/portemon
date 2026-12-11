@@ -140,6 +140,22 @@ local function compileNeighborAssets(
   return neighbors, terrainAnimationCompiler:compileTextureSrt(), neighborChunkByMember
 end
 
+-- The optional second dungeon profile for a dungeon area: the lighting the
+-- lighthouse light switch swaps in for the current map visit. Answers nil
+-- records for every non-dungeon area, which carries no second profile.
+---@param romFs RomFs
+---@param lightTypeRaw integer
+---@return table[]? records, string? sourcePath, string? sourceSha1
+local function secondDungeonLightRecords(romFs, lightTypeRaw)
+  local second = HgssFieldLighting.secondDungeonForLightType(lightTypeRaw)
+  if second == nil then
+    return nil
+  end
+  local bytes = assert(romFs:readSourcePath(second.sourcePath), "missing field-light profile: " .. second.sourcePath)
+  local profile = assert(HgssFieldLightProfile.parse(bytes, { sourcePath = second.sourcePath }))
+  return profile.records, second.sourcePath, Hashing.sha1hex(bytes)
+end
+
 -- Retail map-prop base translations address their map cell's local tile grid
 -- in model units: MapPropManager_LoadOne copies the handed VecFx32 with unit
 -- scale and no second model posScale. Ordinary compiled geometry (map mesh,
@@ -184,6 +200,7 @@ local function compileCanonical(romFs, opts, plan)
   local lightBytes =
     assert(romFs:readSourcePath(selectedLight.sourcePath), "missing field-light profile: " .. selectedLight.sourcePath)
   local lightProfile = assert(HgssFieldLightProfile.parse(lightBytes, { sourcePath = selectedLight.sourcePath }))
+  local secondRecords, secondPath, secondSha1 = secondDungeonLightRecords(romFs, area.lightTypeRaw)
   local central = cellsByKey[plan.central.matrixMemberId .. ":" .. plan.central.index]
   local meshes, textures, models = {}, {}, {}
   local unresolvedMaterials = {}
@@ -202,6 +219,10 @@ local function compileCanonical(romFs, opts, plan)
     areaDataMemberId = resolved.areaDataMemberId,
     areaDataMemberSha1 = Hashing.sha1hex(areaBytes),
   }
+  if secondPath ~= nil then
+    dependencies.secondDungeonFieldLightSourcePath = secondPath
+    dependencies.secondDungeonFieldLightSourceSha1 = secondSha1
+  end
   local starterModelKey = central.modelKeyOf and central.modelKeyOf[StarterLab.modelMemberId]
   if resolved.map.symbol == StarterLab.mapSymbol and starterModelKey == nil then
     local landNarc = assert(romFs:openNarc("land_data"))
@@ -286,7 +307,7 @@ local function compileCanonical(romFs, opts, plan)
     neighbors = neighbors,
     terrainAnimations = central.terrainAnimations,
     calibration = central.calibration,
-    lighting = { records = lightProfile.records },
+    lighting = { records = lightProfile.records, secondDungeonRecords = secondRecords },
     edgeColors = HgssFieldEdgeColors.tableForAreaLightPattern(area.lightTypeRaw),
     weatherId = resolved.map.weather,
     fog = HgssFieldFog.runtimePreset(HgssFieldFog.resolve(resolved.map.weather)),
@@ -384,6 +405,7 @@ local function _compile(romFs, idOrSymbol, opts)
     assert(romFs:readSourcePath(selectedLight.sourcePath), "missing field-light profile: " .. selectedLight.sourcePath)
   local lightProfile = assert(HgssFieldLightProfile.parse(lightBytes, { sourcePath = selectedLight.sourcePath }))
   local lightSha1 = Hashing.sha1hex(lightBytes)
+  local secondRecords, secondPath, secondSha1 = secondDungeonLightRecords(romFs, area.lightTypeRaw)
 
   local meshes, textures = {}, {}
   local mapCompiled = ModelAssetCompiler.compileModel(mapModel, mapTexPack, meshes, textures, {
@@ -511,6 +533,10 @@ local function _compile(romFs, idOrSymbol, opts)
     },
     animationListMemberSha1s = buildingCompiled.animationListMemberSha1s,
   }
+  if secondPath ~= nil then
+    dependencies.secondDungeonFieldLightSourcePath = secondPath
+    dependencies.secondDungeonFieldLightSourceSha1 = secondSha1
+  end
   if runtimeProps then
     dependencies.runtimeProps = {
       starter_balls = {
@@ -566,6 +592,7 @@ local function _compile(romFs, idOrSymbol, opts)
     -- hash are producer provenance and live in the dependency record.
     lighting = {
       records = lightProfile.records,
+      secondDungeonRecords = secondRecords,
     },
     -- The real HGSS edge-color table selected by the same per-area
     -- light-pattern byte HgssFieldLighting.resolve reads above (AreaData's

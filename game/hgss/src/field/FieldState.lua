@@ -1794,6 +1794,11 @@ function FieldState:_worldParts(alpha)
   local legendScene = self.runtime.legendEventScene
   worldParts[18] = (mechanismRenderer and legendScene) and mechanismRenderer:drawItems(legendScene:presentation())
     or NO_DRAWS
+  -- The lighthouse beam draws from its effect owner's own snapshot the same
+  -- way, at the lamp anchor the cinematic opened with.
+  local lighthouse = self.runtime.lighthouseLightUp
+  worldParts[19] = (mechanismRenderer and lighthouse) and mechanismRenderer:drawItems(lighthouse:presentation())
+    or NO_DRAWS
   local cue = self.runtime.scripts and self.runtime.scripts.fieldMoveCue
   local moveRenderer = resources.fieldMoveEffectRenderer
   if cue ~= nil and moveRenderer ~= nil then
@@ -3289,6 +3294,7 @@ function FieldState:draw()
   -- modal surface and under the script's own screen covers, exactly where the
   -- source loads it into the main background layer.
   self:_drawRocketAlarmOverlay(resources)
+  self:_drawLighthouseWhiteFade(resources)
   -- The Arceus montage's prepared layers paint over the world like the alarm
   -- overlay: it is the scene's own screen takeover, presented in-field.
   self:_drawLegendMontage(resources)
@@ -3437,6 +3443,24 @@ function FieldState:_drawRocketAlarmOverlay(resources)
     return
   end
   renderer:drawAlarmOverlay(effects:presentation())
+end
+
+-- Paint the lighthouse light-up's white palette fade over the world while
+-- its cinematic runs; the effect owner owns the fade clock.
+---@param resources FieldPresentationResources
+function FieldState:_drawLighthouseWhiteFade(resources)
+  local lighthouse = self.runtime.lighthouseLightUp
+  if lighthouse == nil then
+    return
+  end
+  local renderer = resources.gymMechanismRenderer
+  if renderer == nil then
+    return
+  end
+  local alpha = lighthouse:presentation().whiteFadeAlpha
+  if alpha ~= nil then
+    renderer:drawWhiteFade(alpha)
+  end
 end
 
 -- Paint the Arceus montage's prepared layers over the world while the scene

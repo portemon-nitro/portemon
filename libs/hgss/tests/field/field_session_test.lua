@@ -385,6 +385,9 @@ local function baseOptions(overrides)
   player.takeCommittedTerrainSteps = player.takeCommittedTerrainSteps or function()
     return nil
   end
+  player.takeSpinSlideEvents = player.takeSpinSlideEvents or function()
+    return nil
+  end
   player.takeInputMovementStart = player.takeInputMovementStart or function()
     return nil
   end
@@ -393,6 +396,9 @@ local function baseOptions(overrides)
     return false
   end
   player.isForcedMoving = player.isForcedMoving or function()
+    return false
+  end
+  player.isIceForcedMoving = player.isIceForcedMoving or function()
     return false
   end
   player.stopAndFace = player.stopAndFace or function() end
@@ -4311,6 +4317,7 @@ local function movementSession(options)
     eventResolver = options.eventResolver,
     eventState = options.eventState,
     interactions = options.interactions,
+    gymMechanism = options.gymMechanism,
   }))
   return session, player, map
 end
@@ -7122,6 +7129,11 @@ function T.a_gym_mechanism_claims_the_completed_step_before_ordinary_publication
       claimed[#claimed + 1] = step
       return #claimed == 1
     end,
+    fuchsiaBumpCue = function()
+      return { handled = false }
+    end,
+    noteViridianSlide = function()
+    end,
   }
   local session = FieldSession.new(baseOptions({ player = player, gymMechanism = mechanism }))
   session:updateFixed({})
@@ -7275,6 +7287,153 @@ function T.trainer_sight_throw_propagates_without_partial_claim()
   end)
   Assert.isFalse(ok, "a thrown sight claim is visible")
   Assert.isTrue(tostring(err):find("sight boom", 1, true) ~= nil, "the invariant failure propagates")
+end
+
+-- The Fuchsia verdict belongs to the on-foot blocked path only: bike and
+-- surf bumps keep the generic thud without asking the mechanism, a ledge
+-- bump never asks, and a warp-silent bump asks nothing (so it can start
+-- no flash as a side effect).
+local function bumpGatingSession(tiles, preparePlayer)
+  local asked, played = {}, {}
+  local mechanism = {
+    tryClaimCompletedStep = function()
+      return false
+    end,
+    fuchsiaBumpCue = function(_, fieldX, fieldZ)
+      asked[#asked + 1] = { fieldX = fieldX, fieldZ = fieldZ }
+      return { handled = true, sequence = "SEQ_SE_GS_TOUMEINAKABEHIT" }
+    end,
+    noteViridianSlide = function()
+    end,
+  }
+  local session, player = movementSession({
+    tiles = tiles,
+    gymMechanism = mechanism,
+    audio = {
+      updateField = function() end,
+      play = function(_, sequence)
+        played[#played + 1] = sequence
+      end,
+      playFootstep = function(_, sequence)
+        played[#played + 1] = "footstep:" .. sequence
+      end,
+    },
+  })
+  if preparePlayer ~= nil then
+    preparePlayer(player)
+  end
+  session:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  return asked, played
+end
+
+-- One gating matrix over the on-foot blocked path: only that path asks
+-- the verdict, and only a handled verdict replaces the thud. Bike and
+-- surf are distinct traversals of the same "walking only" gate, a ledge
+-- bump never asks, and a warp-silent bump asks nothing (so it can start
+-- no flash as a side effect).
+function T.the_fuchsia_verdict_gates_only_the_on_foot_wall_thud()
+  local blocked = { ["1:4"] = { blocked = true } }
+  local scenarios = {
+    {
+      label = "bicycle",
+      tiles = blocked,
+      prepare = function(player)
+        player:setCycling(true)
+      end,
+      asked = {},
+      firstSound = "SEQ_SE_DP_WALL_HIT",
+    },
+    {
+      label = "surf",
+      tiles = blocked,
+      prepare = function(player)
+        player:setTraversalMode("surfing")
+      end,
+      asked = {},
+      firstSound = "SEQ_SE_DP_WALL_HIT",
+    },
+    {
+      label = "ledge",
+      tiles = {
+        ["1:4"] = { behavior = MetatileBehavior.BEHAVIOR.JUMP_EAST },
+        ["2:4"] = { blocked = true },
+      },
+      asked = {},
+      firstSound = "SEQ_SE_DP_WALL_HIT",
+    },
+    {
+      label = "warp-silent",
+      tiles = { ["1:4"] = { blocked = true, behavior = MetatileBehavior.BEHAVIOR.DOOR } },
+      asked = {},
+      silent = true,
+    },
+    {
+      label = "on-foot wall",
+      tiles = blocked,
+      asked = { { fieldX = 1, fieldZ = 4 } },
+      firstSound = "SEQ_SE_GS_TOUMEINAKABEHIT",
+    },
+  }
+  for _, scenario in ipairs(scenarios) do
+    local asked, played = bumpGatingSession(scenario.tiles, scenario.prepare)
+    Assert.deepEqual(asked, scenario.asked, scenario.label .. " asks the verdict exactly as gated")
+    if scenario.silent then
+      for _, sequence in ipairs(played) do
+        Assert.isTrue(
+          sequence ~= "SEQ_SE_DP_WALL_HIT" and sequence ~= "SEQ_SE_GS_TOUMEINAKABEHIT",
+          "a warp bump stays silent: " .. sequence
+        )
+      end
+    else
+      Assert.equal(played[1], scenario.firstSound, scenario.label .. " bump answers its gated sound")
+    end
+  end
+end
+
+-- A spin-slide's loop sound starts when its task starts on a slide tile and
+-- stops when the task frees itself against a blocked direction.
+function T.a_spin_slide_loop_sound_starts_and_stops_with_the_task()
+  local played, stopped = {}, {}
+  local session, player = movementSession({
+    tiles = { ["1:4"] = { behavior = 64 }, ["2:4"] = { blocked = true } },
+    audio = {
+      updateField = function() end,
+      play = function(_, sequence)
+        played[#played + 1] = sequence
+      end,
+      playFootstep = function()
+      end,
+      stopSequenceWithFade = function(_, sequence, frames)
+        stopped[#stopped + 1] = { sequence = sequence, frames = frames }
+      end,
+    },
+  })
+  session:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  for _ = 1, 40 do
+    session:updateFixed({})
+    if #stopped > 0 then
+      break
+    end
+  end
+  Assert.equal(player.fieldX, 1, "the blocked slide direction freed the task on the slide tile")
+  local started = false
+  for _, sequence in ipairs(played) do
+    if sequence == "SEQ_SE_DP_F209" then
+      started = true
+    end
+  end
+  Assert.isTrue(started, "the spin-slide loop starts with the task")
+  Assert.isTrue(#stopped >= 1, "the loop stops when the task frees")
+  Assert.equal(stopped[1].sequence, "SEQ_SE_DP_F209")
+  Assert.equal(stopped[1].frames, 0)
+  -- Walking off the slide tile ends the restart cycle.
+  for _ = 1, 40 do
+    session:updateFixed({ heldDirection = "west", pressedDirection = "west" })
+    if player.fieldX == 0 and player.motion == "idle" then
+      break
+    end
+  end
+  Assert.equal(player.fieldX, 0, "the player walks off the slide tile")
 end
 
 return { tests = T }

@@ -1261,6 +1261,21 @@ function T.a_stop_with_fade_of_one_frame_stops_after_the_single_level_zero_frame
   Assert.equal(#spy.faderWrites, writes + 1, "no fader is applied after the player stopped")
 end
 
+-- A fade of zero frames is the source StopSE(seq, 0): the sequence stops
+-- at once, with no ramp frame left to advance.
+function T.a_stop_with_fade_of_zero_frames_stops_the_player_immediately()
+  local sound, player, spy = newGameSound()
+  sound:playMusic("SEQ_TEST_BGM_LONG")
+  player:render(250)
+  Assert.isTrue(sound:isEffectPlaying("SEQ_TEST_BGM_LONG"), "the music is playing")
+  sound:stopSequenceWithFade("SEQ_TEST_BGM_LONG", 0)
+  Assert.isFalse(sound:isEffectPlaying("SEQ_TEST_BGM_LONG"), "fade 0 stops at once, like StopSE(seq, 0)")
+  local writes = #spy.faderWrites
+  sound:updateSoundFrame()
+  Assert.equal(#spy.faderWrites, writes, "no ramp frame follows an immediate stop")
+  player:render(250)
+end
+
 -- Exact integer interpolation for a rising ramp and for a falling ramp of
 -- duration 1, using the source cDiv formula.
 function T.ramps_interpolate_exactly_with_cdiv_for_rising_and_falling_levels()
@@ -1324,7 +1339,7 @@ function T.invalid_fader_durations_fail_before_mutating_state()
     sound:moveSequenceVolume("SEQ_TEST_BGM_LONG", 64, nonIntegerDuration --[[@as integer]])
   end)
   Assert.throws(function()
-    sound:stopSequenceWithFade("SEQ_TEST_BGM_LONG", 0)
+    sound:stopSequenceWithFade("SEQ_TEST_BGM_LONG", -1)
   end)
   -- No ramp was created: a subsequent valid move starts from full.
   sound:moveSequenceVolume("SEQ_TEST_BGM_LONG", 90, 1)
@@ -1627,6 +1642,27 @@ function T.panned_battle_effects_accelerate_with_tempo_ratio()
   steady:playPanned("SEQ_TEST_EFFECT", 117)
   steadyPlayer:render(500)
   Assert.isFalse(steady:isEffectWaitComplete("SEQ_TEST_EFFECT"), "a default panned effect still plays after 500 frames")
+end
+
+-- A pitched effect applies the source track pitch to its handle, matching
+-- PlaySE_SetPitch after the play: the backend receives the exact offset.
+function T.pitched_effects_apply_the_source_track_pitch()
+  local sound, player = newGameSound()
+  local pitches = {}
+  local original = player.setHandleTrackPitch
+  player.setHandleTrackPitch = function(self, handle, pitch)
+    pitches[#pitches + 1] = pitch
+    return original(self, handle, pitch)
+  end
+  Assert.isTrue(sound:playPitched("SEQ_TEST_EFFECT", 192), "the pitched effect is accepted")
+  Assert.isTrue(sound:isEffectPlaying("SEQ_TEST_EFFECT"), "the pitched effect is playing")
+  Assert.deepEqual(pitches, { 192 }, "the exact source pitch offset reaches the handle")
+  -- Stop first so the second call is a fresh start, not a rejected replay:
+  -- an accepted zero pitch still leaves the handle untouched.
+  sound:stop("SEQ_TEST_EFFECT")
+  Assert.isTrue(sound:playPitched("SEQ_TEST_EFFECT", 0), "the zero-pitch effect is accepted")
+  Assert.isTrue(sound:isEffectPlaying("SEQ_TEST_EFFECT"), "the zero-pitch effect is playing")
+  Assert.deepEqual(pitches, { 192 }, "a zero pitch leaves the handle untouched")
 end
 
 function T.accelerated_effects_do_not_leak_into_later_playbacks()

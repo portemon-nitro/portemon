@@ -1,8 +1,9 @@
 -- The gym mechanism owner for one live field: the closed dispatcher over the
 -- port's implemented native mechanisms (the Violet lift and the Azalea
--- Spinarak transports, the Ecruteak candles, the Cianwood winch and the
--- Blackthorn platforms), the persisted union they settle, and the runtime
--- geometry that union implies.
+-- Spinarak transports, the Ecruteak candles, the Cianwood winch, the
+-- Blackthorn platforms, the Vermilion trash-can gates, the Fuchsia
+-- invisible walls, the Viridian slide arrows and the Mystri Stage), the
+-- persisted union they settle, and the runtime geometry that union implies.
 --
 -- The source keeps exactly one active mechanism in the saved union
 -- (include/gymmick.h), places its props and plates when the map loads
@@ -27,6 +28,9 @@ local AzaleaGym = require("libs.hgss.src.field.gymmick.AzaleaGym")
 local CianwoodGym = require("libs.hgss.src.field.gymmick.CianwoodGym")
 local EcruteakGym = require("libs.hgss.src.field.gymmick.EcruteakGym")
 local BlackthornGym = require("libs.hgss.src.field.gymmick.BlackthornGym")
+local VermilionGym = require("libs.hgss.src.field.gymmick.VermilionGym")
+local FuchsiaGym = require("libs.hgss.src.field.gymmick.FuchsiaGym")
+local ViridianGym = require("libs.hgss.src.field.gymmick.ViridianGym")
 local SinjohGym = require("libs.hgss.src.field.gymmick.SinjohGym")
 
 -- The source script environment's trainer attributes the candle commands read
@@ -49,6 +53,8 @@ local SinjohGym = require("libs.hgss.src.field.gymmick.SinjohGym")
 ---@field camera table<string, unknown>?
 ---@field foregroundScript (fun(): string|nil)? reads the script frame that owns the field
 ---@field trainerEngagement GymMechanismTrainerEngagement? the live engaged-trainer identity owner
+---@field hasBadge (fun(key: string): boolean)? reads one semantic badge key; the Vermilion init reads the thunder badge through it
+---@field randomInt (fun(maxExclusive: integer): integer)? draws one uniform integer from the world random stream; the Vermilion placement draws through it
 
 -- The presented source-prop factory the rendering composition installs once:
 -- every call claims one live prop instance the mechanism animates and releases.
@@ -58,6 +64,8 @@ local SinjohGym = require("libs.hgss.src.field.gymmick.SinjohGym")
 ---@field candle (fun(index: integer): table<string, unknown>)? nil when the composition publishes no candle prop
 ---@field platform (fun(slot: integer, kind: string): table<string, unknown>)? nil when the composition publishes no platform prop
 ---@field sinjohStage (fun(slot: integer): table<string, unknown>)? nil when the composition publishes no stage prop
+---@field fuchsiaWall (fun(modelId: integer): table<string, unknown>)? nil when the composition publishes no wall flash prop
+---@field viridianArrow (fun(slot: integer): table<string, unknown>)? nil when the composition publishes no slide arrow prop
 
 -- The immutable presentation snapshot the field draws: where the owned source
 -- props stand this tick. The mechanism owns every transform, so a renderer
@@ -80,6 +88,7 @@ local SinjohGym = require("libs.hgss.src.field.gymmick.SinjohGym")
 ---@field spiders GymMechanism.SpiderPlacement[]?
 ---@field candles GymMechanism.CandlePlacement[]?
 ---@field platforms GymMechanism.PlatformPlacement[]?
+---@field parts table<string, unknown>[]? presented flash placements (Fuchsia walls, Viridian arrows)
 ---@field sinjoh SinjohGym.Placement[]?
 ---@field fog table<string, unknown>? the gym's own map fog the field applies
 
@@ -105,7 +114,12 @@ local SinjohGym = require("libs.hgss.src.field.gymmick.SinjohGym")
 ---@field private _ecruteak EcruteakGym|nil the live candle mechanism of this map
 ---@field private _winch CianwoodGym|nil the live winch cutscene
 ---@field private _blackthorn BlackthornGym|nil the live platform mechanism of this map
+---@field private _vermilion VermilionGym|nil the live trash-can gate mechanism of this map
+---@field private _fuchsia FuchsiaGym|nil the live invisible-wall mechanism of this map
+---@field private _viridian ViridianGym|nil the live slide-arrow mechanism of this map
 ---@field private _sinjoh SinjohGym|nil the live Mystri Stage mechanism of this map
+---@field private _hasBadge (fun(key: string): boolean)?
+---@field private _randomInt (fun(maxExclusive: integer): integer)?
 ---@field private _result integer|nil the source boolean the blocking command answers
 ---@field private _trainerEngagement GymMechanismTrainerEngagement|nil
 local GymMechanism = {}
@@ -140,6 +154,12 @@ function GymMechanism.new(options)
       "the trainer engagement context answers the engaged trainer actor"
     )
   end
+  if options.hasBadge ~= nil then
+    assert(type(options.hasBadge) == "function", "the gym mechanism badge lookup must be a function")
+  end
+  if options.randomInt ~= nil then
+    assert(type(options.randomInt) == "function", "the gym mechanism random draw must be a function")
+  end
   if options.cameraOf ~= nil then
     assert(type(options.cameraOf) == "function", "the gym mechanism reads the live field camera through an accessor")
   end
@@ -164,7 +184,12 @@ function GymMechanism.new(options)
     _ecruteak = nil,
     _winch = nil,
     _blackthorn = nil,
+    _vermilion = nil,
+    _fuchsia = nil,
+    _viridian = nil,
     _sinjoh = nil,
+    _hasBadge = options.hasBadge,
+    _randomInt = options.randomInt,
     _result = nil,
     _trainerEngagement = options.trainerEngagement,
   }, GymMechanism)
@@ -248,6 +273,9 @@ function GymMechanism:_restoreMapState()
   if kind == GymMechanismState.CIANWOOD and self._state:cianwoodWinchRaised() then
     CianwoodGym.restoreSettled(runtimeMap)
   end
+  if kind == GymMechanismState.VERMILION then
+    VermilionGym.restoreSettled(runtimeMap, self._state:vermilionGates())
+  end
 end
 
 -- The source gym init command: install one closed kind and its source
@@ -270,8 +298,51 @@ function GymMechanism:initialize(kind)
     self:_releaseLeaves()
   end
   self._state:initialize(kind)
+  if kind == GymMechanismState.VERMILION then
+    self:_placeVermilionSwitches()
+  end
   self:_syncModels()
-  self:_restoreMapState()
+  -- The source gym init commands settle only the union (plus the Vermilion
+  -- placement above); they never restore runtime map state. The Vermilion
+  -- settled-gate restore is the map-load init, so it stays with bindMap's
+  -- _restoreMapState and is skipped here for that kind alone.
+  if kind ~= GymMechanismState.VERMILION then
+    self:_restoreMapState()
+  end
+end
+
+-- InitVermilionGym's placement over the cleared union: a thunder owner loads
+-- with both gates open and the zero pair; anyone else draws a fresh can and
+-- neighbour with both gates shut. The placement reads the durable badge set
+-- and the world random stream, which only the composition can supply.
+---@private
+function GymMechanism:_placeVermilionSwitches()
+  if type(self._hasBadge) ~= "function" then
+    Errors.raise(FieldErrors.FIELD_GYM_MECHANISM_INVALID, "the vermilion init needs its badge lookup", {
+      kind = GymMechanismState.VERMILION,
+    })
+  end
+  local hasBadge = assert(self._hasBadge, "the vermilion init badge lookup was just required")
+  if hasBadge("thunder") == true then
+    self._state:setVermilionSwitches(0, 0)
+    self._state:setVermilionGate(0, true)
+    self._state:setVermilionGate(1, true)
+    return
+  end
+  local first, second = VermilionGym.placeSwitches(self:_randomIntOf())
+  self._state:setVermilionSwitches(first, second)
+end
+
+---@private
+---@return fun(maxExclusive: integer): integer
+function GymMechanism:_randomIntOf()
+  local randomInt = self._randomInt
+  if type(randomInt) ~= "function" then
+    Errors.raise(FieldErrors.FIELD_GYM_MECHANISM_INVALID, "the vermilion placement needs its random stream", {
+      kind = GymMechanismState.VERMILION,
+    })
+  end
+  return assert(randomInt)
 end
 
 -- The non-connection world swap: the source clears the union before the
@@ -308,6 +379,10 @@ function GymMechanism:isRiding()
   if ecruteak ~= nil and not ecruteak:isExtinguishComplete() then
     return true
   end
+  local vermilion = self._vermilion
+  if vermilion ~= nil and not vermilion:isComplete() then
+    return true
+  end
   local sinjoh = self._sinjoh
   return sinjoh ~= nil and sinjoh:isWaiting()
 end
@@ -334,6 +409,14 @@ function GymMechanism:setModelFactory(factory)
       factory.sinjohStage == nil or type(factory.sinjohStage) == "function",
       "a gym mechanism stage factory creates the Mystri Stage props"
     )
+    assert(
+      factory.fuchsiaWall == nil or type(factory.fuchsiaWall) == "function",
+      "a gym mechanism wall factory creates the Fuchsia wall flashes"
+    )
+    assert(
+      factory.viridianArrow == nil or type(factory.viridianArrow) == "function",
+      "a gym mechanism arrow factory creates the Viridian slide arrows"
+    )
   end
   self:_releaseModels()
   -- The Mystri Stage's own models join its leaf, so a factory change recreates
@@ -343,6 +426,16 @@ function GymMechanism:setModelFactory(factory)
   if sinjoh ~= nil then
     self._sinjoh = nil
     sinjoh:dispose()
+  end
+  local fuchsia = self._fuchsia
+  if fuchsia ~= nil then
+    self._fuchsia = nil
+    fuchsia:dispose()
+  end
+  local viridian = self._viridian
+  if viridian ~= nil then
+    self._viridian = nil
+    viridian:dispose()
   end
   self._modelFactory = factory
   self:_syncModels()
@@ -411,6 +504,21 @@ function GymMechanism:_releaseLeaves()
   if blackthorn ~= nil then
     blackthorn:dispose()
   end
+  local vermilion = self._vermilion
+  self._vermilion = nil
+  if vermilion ~= nil then
+    vermilion:dispose()
+  end
+  local fuchsia = self._fuchsia
+  self._fuchsia = nil
+  if fuchsia ~= nil then
+    fuchsia:dispose()
+  end
+  local viridian = self._viridian
+  self._viridian = nil
+  if viridian ~= nil then
+    viridian:dispose()
+  end
   local sinjoh = self._sinjoh
   self._sinjoh = nil
   if sinjoh ~= nil then
@@ -435,6 +543,15 @@ function GymMechanism:_syncModels()
   end
   if kind == GymMechanismState.SINJOH and self._runtimeMap ~= nil and self._sinjoh == nil then
     self:_sinjohGym()
+  end
+  if kind == GymMechanismState.VERMILION and self._runtimeMap ~= nil and self._vermilion == nil then
+    self:_vermilionGym()
+  end
+  if kind == GymMechanismState.FUCHSIA and self._runtimeMap ~= nil and self._fuchsia == nil then
+    self:_fuchsiaGym()
+  end
+  if kind == GymMechanismState.VIRIDIAN and self._runtimeMap ~= nil and self._viridian == nil then
+    self:_viridianGym()
   end
   if factory == nil or self._runtimeMap == nil or kind == GymMechanismState.NONE then
     self:_releaseModels()
@@ -501,6 +618,32 @@ function GymMechanism:_syncModels()
     self:_releasePlatformModels()
     return
   end
+  if kind == GymMechanismState.VERMILION then
+    self:_releaseCarModel()
+    self:_releaseSpiderModels()
+    self:_releaseCandleModels()
+    self:_releasePlatformModels()
+    -- The trash-can mechanism exists for the whole Vermilion visit: the
+    -- source allocates its local data at map load, not at the first check.
+    self:_vermilionGym()
+    return
+  end
+  if kind == GymMechanismState.FUCHSIA then
+    self:_releaseCarModel()
+    self:_releaseSpiderModels()
+    self:_releaseCandleModels()
+    self:_releasePlatformModels()
+    self:_fuchsiaGym()
+    return
+  end
+  if kind == GymMechanismState.VIRIDIAN then
+    self:_releaseCarModel()
+    self:_releaseSpiderModels()
+    self:_releaseCandleModels()
+    self:_releasePlatformModels()
+    self:_viridianGym()
+    return
+  end
   assert(kind == GymMechanismState.CIANWOOD, "the gym mechanism union is closed")
   self:_releaseModels()
 end
@@ -536,6 +679,14 @@ function GymMechanism:updateFixed()
     -- The source runs the stage's own SysTask every frame for the whole map
     -- visit, independent of any script.
     sinjoh:updateFixed()
+  end
+  local fuchsia = self._fuchsia
+  if fuchsia ~= nil then
+    fuchsia:updateFixed()
+  end
+  local viridian = self._viridian
+  if viridian ~= nil then
+    viridian:updateFixed()
   end
   local blackthorn = self._blackthorn
   if blackthorn == nil then
@@ -641,6 +792,12 @@ function GymMechanism:presentation()
   if kind == GymMechanismState.SINJOH then
     return { car = nil, spiders = nil, candles = nil, sinjoh = self:_sinjohGym():presentation() }
   end
+  if kind == GymMechanismState.FUCHSIA then
+    return { car = nil, spiders = nil, candles = nil, parts = self:_fuchsiaGym():presentation() }
+  end
+  if kind == GymMechanismState.VIRIDIAN then
+    return { car = nil, spiders = nil, candles = nil, parts = self:_viridianGym():presentation() }
+  end
   return { car = nil, spiders = nil, candles = nil }
 end
 
@@ -723,6 +880,66 @@ function GymMechanism:_blackthornGym()
   return blackthorn
 end
 
+-- The live trash-can mechanism of this map. The source allocates the gym's
+-- local data at map load (GymmickInit_Vermilion), and every can check and
+-- gate action reads it; a command reaching a map with no Vermilion mechanism
+-- has already failed its kind test.
+---@private
+---@return VermilionGym
+function GymMechanism:_vermilionGym()
+  local vermilion = self._vermilion
+  if vermilion == nil then
+    local runtimeMap = assert(self._runtimeMap, "the vermilion mechanism needs the live map")
+    vermilion = VermilionGym.new({
+      state = self._state,
+      actors = self._actors,
+      audio = self._audio,
+      mapId = assert(runtimeMap.mapId, "the vermilion mechanism binds the gym's stopper objects"),
+      runtimeMap = runtimeMap,
+    })
+    self._vermilion = vermilion
+  end
+  return vermilion
+end
+
+-- The live invisible-wall mechanism of this map. The source allocates the
+-- gym's local wall data at map load (GymmickInit_Fuchsia) and bumps read it
+-- for the whole visit.
+---@private
+---@return FuchsiaGym
+function GymMechanism:_fuchsiaGym()
+  local fuchsia = self._fuchsia
+  if fuchsia == nil then
+    local runtimeMap = assert(self._runtimeMap, "the fuchsia mechanism needs the live map")
+    local factory = self._modelFactory
+    fuchsia = FuchsiaGym.new({
+      geometry = self._geometry,
+      modelFactory = factory ~= nil and factory.fuchsiaWall or nil,
+      runtimeMap = runtimeMap,
+    })
+    self._fuchsia = fuchsia
+  end
+  return fuchsia
+end
+
+-- The live slide-arrow mechanism of this map. The source allocates the
+-- gym's local arrow data at map load (GymmickInit_Viridian) and slide tiles
+-- flash through it for the whole visit.
+---@private
+---@return ViridianGym
+function GymMechanism:_viridianGym()
+  local viridian = self._viridian
+  if viridian == nil then
+    local factory = self._modelFactory
+    viridian = ViridianGym.new({
+      playerOf = self._playerOf,
+      modelFactory = factory ~= nil and factory.viridianArrow or nil,
+    })
+    self._viridian = viridian
+  end
+  return viridian
+end
+
 -- The live Mystri Stage mechanism of this map. The source allocates the stage's
 -- local data at map load (GymmickInit_Sinjoh) and every stage command reads it;
 -- the leaf is only created for a map whose union is Sinjoh.
@@ -796,6 +1013,7 @@ end
 ---@param operands
 ---| { selector: integer?, switchNumber: integer? }
 ---| { useLastInteracted: boolean?, lastInteractedActor: string? }
+---| { lockno: integer?, relock: boolean? }|nil
 ---| { kind: integer?, choice: integer? }|nil
 function GymMechanism:begin(action, operands)
   if self:isRiding() then
@@ -893,6 +1111,14 @@ function GymMechanism:begin(action, operands)
     end
     return
   end
+  if action == "vermilion_lock" then
+    requireKind(self, GymMechanismState.VERMILION)
+    self:_vermilionGym():beginGateAction(
+      assert(operands.lockno, "a vermilion gate action needs its source lock selector"),
+      operands.relock == true
+    )
+    return
+  end
   if action == "sinjoh_choose" then
     requireKind(self, GymMechanismState.SINJOH)
     self:_sinjohGym():choose(assert(operands.choice, "the Sinjoh choice needs its raw source value"))
@@ -934,6 +1160,14 @@ function GymMechanism:step()
     end
     winch:dispose()
     self._winch = nil
+    return "complete"
+  end
+  local vermilion = self._vermilion
+  if vermilion ~= nil and not vermilion:isComplete() then
+    vermilion:updateFixed()
+    if not vermilion:isComplete() then
+      return "riding"
+    end
     return "complete"
   end
   local sinjoh = self._sinjoh
@@ -988,6 +1222,10 @@ function GymMechanism:cancelRide(reason)
   if blackthorn ~= nil then
     blackthorn:cancel()
   end
+  local vermilion = self._vermilion
+  if vermilion ~= nil then
+    vermilion:cancel(reason)
+  end
   local sinjoh = self._sinjoh
   if sinjoh ~= nil and sinjoh:isWaiting() then
     -- The source committed the stored choice before the wait; cancelling only
@@ -1001,6 +1239,46 @@ function GymMechanism:cancelRide(reason)
   self._active = nil
   ride:cancel(reason)
   ride:dispose()
+end
+
+-- ScrCmd_VermilionGymCanCheck: the settled union's verdict for one can,
+-- answered in the command's own tick.
+---@param canId integer
+---@return integer verdict 0..4
+function GymMechanism:vermilionCanCheck(canId)
+  requireKind(self, GymMechanismState.VERMILION)
+  return self:_vermilionGym():switchCheck(canId)
+end
+
+-- ScrCmd_ResampleVermilionGymCans: draw a fresh source switch pair over the
+-- settled union in the command's own tick.
+function GymMechanism:resampleVermilion()
+  requireKind(self, GymMechanismState.VERMILION)
+  local first, second = VermilionGym.placeSwitches(self:_randomIntOf())
+  self._state:setVermilionSwitches(first, second)
+end
+
+-- FuchsiaGymmick_CheckCollision's verdict for one blocked step onto a
+-- tile: only the installed Fuchsia kind claims the cue, answering the
+-- invisible-wall hit on its wall tiles and the ordinary thud elsewhere.
+---@param fieldX integer
+---@param fieldZ integer
+---@return { handled: boolean, sequence: string? }
+function GymMechanism:fuchsiaBumpCue(fieldX, fieldZ)
+  if self._state:kind() ~= GymMechanismState.FUCHSIA then
+    return { handled = false }
+  end
+  return { handled = true, sequence = self:_fuchsiaGym():bump(fieldX, fieldZ) }
+end
+
+-- ViridianGymmick_HandleTileAction: a spin-slide tile flashes its arrow at
+-- the player. Outside the Viridian kind the tile directs nothing here.
+---@param behavior integer source metatile behavior of the directing tile
+function GymMechanism:noteViridianSlide(behavior)
+  if self._state:kind() ~= GymMechanismState.VIRIDIAN then
+    return
+  end
+  self:_viridianGym():handleTileAction(behavior)
 end
 
 -- The completed-step seam the field asks before publishing an ordinary step

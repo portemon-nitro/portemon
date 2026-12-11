@@ -374,6 +374,9 @@ local function makeFieldSession(opts)
     takeCommittedTerrainSteps = function()
       return nil
     end,
+    takeSpinSlideEvents = function()
+      return nil
+    end,
     takeInputMovementStart = function()
       return nil
     end,
@@ -382,6 +385,9 @@ local function makeFieldSession(opts)
       return false
     end,
     isForcedMoving = function()
+      return false
+    end,
+    isIceForcedMoving = function()
       return false
     end,
     stopAndFace = function() end,

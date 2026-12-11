@@ -2300,4 +2300,179 @@ function T.ice_slopes_speed_the_slide_up_or_bounce_it_back()
   Assert.isFalse(up:isForcedMoving())
 end
 
+-- Spin-slide tiles (TILE_BEHAVIOR_SLIDE_*): stepping onto one starts the
+-- spin-slide task, which steps tile to tile in each tile's own direction,
+-- spinning between steps, until a STOP_SLIDING tile or a blocked direction
+-- frees it. Input is ignored throughout.
+local SLIDE_EAST, SLIDE_SOUTH, STOP_SLIDING = 64, 67, 77
+
+local function spinMap(behaviors, blocked)
+  local map = runtimeMap(blocked or { ["10:4"] = true })
+  map.collision.getLocal = function(_, x, z)
+    return { blocked = map.collision:isBlockedLocal(x, z), behavior = behaviors[x .. ":" .. z] or 0 }
+  end
+  return map
+end
+
+local function spinEvents(p, events)
+  local drained = p:takeSpinSlideEvents()
+  if drained ~= nil then
+    for _, event in ipairs(drained) do
+      events[#events + 1] = event
+    end
+  end
+  return drained ~= nil
+end
+
+function T.spin_slide_carries_the_player_tile_to_tile_until_the_stop_tile()
+  local p = player(spinMap({ ["5:4"] = SLIDE_EAST, ["6:4"] = SLIDE_EAST, ["7:4"] = SLIDE_SOUTH, ["7:5"] = STOP_SLIDING }), 4, 4, 2, "east")
+  walkOnto(p, "east")
+  Assert.equal(p.fieldX, 5)
+  p:updateFixed({})
+  Assert.isTrue(p:isForcedMoving(), "standing on a slide tile starts the spin-slide task")
+  local events = {}
+  local visited = { "5:4" }
+  for _ = 1, 300 do
+    local beforeX, beforeZ = p.fieldX, p.fieldZ
+    p:updateFixed({ heldDirection = "north", pressedDirection = "north" })
+    spinEvents(p, events)
+    if p.fieldX ~= beforeX or p.fieldZ ~= beforeZ then
+      visited[#visited + 1] = p.fieldX .. ":" .. p.fieldZ
+    end
+    if not p:isForcedMoving() and p.motion == "idle" then
+      break
+    end
+  end
+  Assert.deepEqual(visited, { "5:4", "6:4", "7:4", "7:5" }, "each slide tile sends the player its own way")
+  Assert.equal(p.facing, "south", "the stop tile turns the player once counterclockwise from its spun facing")
+  local kinds = {}
+  for _, event in ipairs(events) do
+    kinds[#kinds + 1] = event.kind .. ":" .. tostring(event.behavior)
+  end
+  Assert.deepEqual(kinds, { "start:64", "tile:64", "tile:67", "stop:nil" }, "the task publishes its start, tile and stop")
+
+  -- With no STOP_SLIDING tile ahead, the same spent turns keep resolving
+  -- straight on plain floor: the resolve direction is unchanged.
+  local floorPlayer = player(spinMap({ ["5:4"] = SLIDE_EAST }), 4, 4, 2, "east")
+  walkOnto(floorPlayer, "east")
+  local visitedFloor = {}
+  for _ = 1, 200 do
+    local beforeX, beforeZ = floorPlayer.fieldX, floorPlayer.fieldZ
+    floorPlayer:updateFixed({})
+    if floorPlayer.fieldX ~= beforeX or floorPlayer.fieldZ ~= beforeZ then
+      visitedFloor[#visitedFloor + 1] = floorPlayer.fieldX .. ":" .. floorPlayer.fieldZ
+      if #visitedFloor >= 3 then
+        break
+      end
+    end
+  end
+  Assert.deepEqual(visitedFloor, { "6:4", "7:4", "8:4" }, "on plain floor the spin keeps the slide direction")
+end
+
+function T.spin_slide_frees_itself_when_the_slide_direction_is_blocked()
+  local p = player(spinMap({ ["5:4"] = SLIDE_EAST }, { ["6:4"] = true }), 4, 4, 2, "east")
+  walkOnto(p, "east")
+  local events = {}
+  -- Start tick, then the step attempt against the blocked tile: the task
+  -- does not free at once. It runs its countdown standing on the slide
+  -- tile (rotating through north two ticks after the attempt) and frees
+  -- only when the countdown resolves back onto the tile direction.
+  p:updateFixed({})
+  spinEvents(p, events)
+  p:updateFixed({})
+  spinEvents(p, events)
+  Assert.isTrue(p:isForcedMoving(), "a blocked step attempt runs the spin countdown instead of freeing at once")
+  Assert.equal(p.facing, "east", "the attempt faces the slide direction")
+  Assert.equal(p.motion, "idle")
+  p:updateFixed({})
+  spinEvents(p, events)
+  p:updateFixed({})
+  spinEvents(p, events)
+  p:updateFixed({})
+  spinEvents(p, events)
+  Assert.equal(p.facing, "north", "the countdown rotates the avatar while the blocked step plays out")
+  for _ = 1, 30 do
+    p:updateFixed({})
+    spinEvents(p, events)
+    if not p:isForcedMoving() and p.motion == "idle" then
+      break
+    end
+  end
+  Assert.equal(p.fieldX, 5, "the player never left the slide tile")
+  Assert.equal(p.facing, "east", "the resolve frees the task facing the tile direction")
+  Assert.isFalse(p:isForcedMoving(), "the blocked direction frees the task")
+  local kinds = {}
+  for _, event in ipairs(events) do
+    kinds[#kinds + 1] = event.kind .. ":" .. tostring(event.behavior)
+  end
+  Assert.deepEqual(kinds, { "start:64", "tile:64", "stop:nil" }, "the task publishes its start, the resolving tile and its stop")
+  -- Standing on the slide tile after the free never restarts the task: a
+  -- spin starts only on a settled arrival, not on every idle tick.
+  local restarted = {}
+  for _ = 1, 30 do
+    p:updateFixed({})
+    spinEvents(p, restarted)
+  end
+  Assert.isFalse(p:isForcedMoving(), "the freed task does not restart while the player stands on the slide tile")
+  Assert.deepEqual(restarted, {}, "no new spin publishes while standing on the freed slide tile")
+  Assert.equal(p.fieldX, 5)
+  Assert.equal(p.facing, "east")
+end
+
+-- The source spin-slide task ticks concurrently with the step it starts:
+-- the countdown set at the step begin rotates the avatar mid-step at
+-- +2/+4/+6, resolves on the destination tile at +7 as the step commits,
+-- and the next step begins when the avatar is ready again at about +8.
+-- A held direction onto the slide tile starts the task on the settled
+-- arrival tick instead of walking on.
+function T.spin_slide_ticks_concurrently_with_its_step()
+  local p = player(spinMap({ ["5:4"] = SLIDE_EAST }), 4, 4, 2, "east")
+  walkOnto(p, "east")
+  Assert.equal(p.fieldX, 5)
+  local events = {}
+  local facingAtOffset = {}
+  local stepBegin = nil
+  local tick = 0
+  while tick < 40 do
+    tick = tick + 1
+    p:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+    spinEvents(p, events)
+    if stepBegin == nil and p.motion == "walking" then
+      stepBegin = tick
+    end
+    if stepBegin ~= nil then
+      facingAtOffset[tick - stepBegin] = p.facing
+      if tick - stepBegin == 7 then
+        Assert.equal(p.fieldX, 6, "the step commits on the resolve tick")
+        Assert.equal(p.motion, "idle")
+      end
+      if tick - stepBegin == 8 then
+        Assert.equal(p.motion, "walking", "the next step begins as soon as the avatar is ready")
+        Assert.equal(p.facing, "east")
+        break
+      end
+    end
+  end
+  Assert.isTrue(stepBegin ~= nil, "the held direction onto the slide tile starts the spin-slide step")
+  Assert.equal(events[1].kind .. ":" .. tostring(events[1].behavior), "start:64", "the held arrival still publishes the task start")
+  Assert.deepEqual(
+    { facingAtOffset[0], facingAtOffset[2], facingAtOffset[4], facingAtOffset[6] },
+    { "east", "north", "west", "south" },
+    "the countdown rotations land mid-step at +2/+4/+6"
+  )
+end
+
+-- A player placed or left standing on a slide tile without a settled
+-- arrival never starts the task: trying again every idle tick would loop
+-- a blocked slide forever.
+function T.a_player_standing_on_a_slide_tile_without_arriving_never_starts_a_spin()
+  local p = player(spinMap({ ["5:4"] = SLIDE_EAST }), 5, 4, 2, "east")
+  for _ = 1, 20 do
+    p:updateFixed({})
+  end
+  Assert.isFalse(p:isForcedMoving(), "standing on a slide tile is not a settled arrival")
+  Assert.isNil(p:takeSpinSlideEvents(), "no spin publishes without an arrival")
+  Assert.equal(p.fieldX, 5)
+end
+
 return { tests = T }

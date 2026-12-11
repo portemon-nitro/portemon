@@ -1242,6 +1242,54 @@ function T.logical_load_owns_a_fresh_environment_without_visual_assets()
   loader:release()
 end
 
+-- The lighthouse light switch swaps the runtime-owned environment's
+-- lighting table for the generated second-dungeon profile within one map
+-- visit: the generated record keeps the default profile, and the next load
+-- of the same map materializes the default environment again.
+function T.switch_to_second_dungeon_lighting_swaps_only_the_runtime_environment()
+  local cache, world, sceneLoader, _, files = fixture(1)
+  local generated = files["data/generated/field/maps/0000/field.lua"].renderEnvironment
+  local secondRecord = {
+    endHalfSeconds = 0,
+    lights = {},
+    diffuseRgb555 = 7,
+    ambientRgb555 = 0,
+    specularRgb555 = 0,
+    emissionRgb555 = 0,
+  }
+  generated.lighting.secondDungeonRecords = { secondRecord }
+  local calls = {}
+  local loader = newLoader(cache, world, {
+    sceneLoader = sceneLoader,
+    derivedAssets = readinessHost(calls, {}),
+  })
+  requireSemanticAcquisition(loader)
+
+  local first = loader:loadLogical(0)
+  local defaultLighting = first.renderEnvironment.lighting
+  Assert.isTrue(
+    FieldMapLoader.switchToSecondDungeonLighting(first.renderEnvironment),
+    "a dungeon environment switches to its second profile"
+  )
+  Assert.isTrue(first.renderEnvironment.lighting ~= defaultLighting, "the switch replaces the lighting table")
+  Assert.equal(first.renderEnvironment.lighting.records[1], secondRecord, "the switched environment reads the second profile")
+  Assert.isTrue(generated.lighting == defaultLighting, "the switch never mutates generated lighting")
+  Assert.isFalse(
+    FieldMapLoader.switchToSecondDungeonLighting(first.renderEnvironment),
+    "a switched environment has no second profile left to switch to"
+  )
+
+  local second = loader:loadLogical(0)
+  Assert.isTrue(second.renderEnvironment.lighting == defaultLighting, "a new map visit restores the default lighting")
+  Assert.isFalse(
+    FieldMapLoader.switchToSecondDungeonLighting({ lighting = { records = generated.lighting.records } }),
+    "an environment without second-dungeon records does not switch"
+  )
+  first:release()
+  second:release()
+  loader:release()
+end
+
 function T.logical_load_rejects_unknown_and_malformed_records()
   local cache, world, sceneLoader = fixture(1)
   local calls = {}

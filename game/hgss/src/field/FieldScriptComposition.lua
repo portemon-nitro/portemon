@@ -977,6 +977,7 @@ function FieldScriptComposition.compose(runtime, options)
     gymMechanism = runtime.gymMechanism,
     trainerEncounter = runtime.trainerEncounter,
     rocketHideout = runtime.rocketHideoutEffects,
+    fieldEffects = runtime.lighthouseLightUp,
     legendEvents = runtime.legendEventScene,
     gameClear = runtime.gameClear,
     pokemonCenterHeal = runtime.pokemonCenterHeal,

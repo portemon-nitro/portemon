@@ -438,7 +438,12 @@ local function legendSceneDefinition(kind)
   if kind == "arceus_cinematic" then
     return validArceusDefinition()
   end
-  return validLegendSceneDefinition(kind == "legend_wing" and 2 or 3)
+  local parts = kind == "legend_wing" and 2
+    or kind == "lighthouse_beam" and 1
+    or kind == "fuchsia_wall" and 12
+    or kind == "viridian_arrow" and 4
+    or 3
+  return validLegendSceneDefinition(parts)
 end
 
 local function isHoOhKind(kind)
@@ -546,6 +551,9 @@ local function cache(model, present, marker, omitLifecycle, omitPlacement, extra
     "sinjoh_stage",
     "sinjoh_unown",
     "sinjoh_egg",
+    "lighthouse_beam",
+    "fuchsia_wall",
+    "viridian_arrow",
     "arceus_cinematic",
   }) do
     index.effects[kind] = {
@@ -564,7 +572,7 @@ local function cache(model, present, marker, omitLifecycle, omitPlacement, extra
         or kind == "rocket_alarm_overlay" and "overlay"
         or (kind == "celebi_time_travel" or kind == "ho_oh_appearance" or kind == "lugia_appearance") and "cinematic"
         or kind == "arceus_cinematic" and "montage"
-        or (kind == "legend_wing" or kind == "sinjoh_stage" or kind == "sinjoh_unown" or kind == "sinjoh_egg") and "scene"
+        or (kind == "legend_wing" or kind == "sinjoh_stage" or kind == "sinjoh_unown" or kind == "sinjoh_egg" or kind == "lighthouse_beam" or kind == "fuchsia_wall" or kind == "viridian_arrow") and "scene"
         or "animated_model",
       definition = kind,
       path = FieldEffectAssetCache.definitionPath(kind),
@@ -707,7 +715,7 @@ local function cache(model, present, marker, omitLifecycle, omitPlacement, extra
       if kind == "lugia_appearance" then
         return extra.lugiaDefinition or validLugiaDefinition()
       end
-      if kind == "legend_wing" or kind == "sinjoh_stage" or kind == "sinjoh_unown" or kind == "sinjoh_egg" then
+      if kind == "legend_wing" or kind == "sinjoh_stage" or kind == "sinjoh_unown" or kind == "sinjoh_egg" or kind == "lighthouse_beam" or kind == "fuchsia_wall" or kind == "viridian_arrow" then
         if kind == "legend_wing" and extra.legendDefinition ~= nil then
           return extra.legendDefinition
         end
@@ -1386,6 +1394,21 @@ local function surfCache(surfDefinition, mutateIndex)
         definition = "sinjoh_egg",
         path = FieldEffectAssetCache.definitionPath("sinjoh_egg"),
       },
+      lighthouse_beam = {
+        kind = "scene",
+        definition = "lighthouse_beam",
+        path = FieldEffectAssetCache.definitionPath("lighthouse_beam"),
+      },
+      fuchsia_wall = {
+        kind = "scene",
+        definition = "fuchsia_wall",
+        path = FieldEffectAssetCache.definitionPath("fuchsia_wall"),
+      },
+      viridian_arrow = {
+        kind = "scene",
+        definition = "viridian_arrow",
+        path = FieldEffectAssetCache.definitionPath("viridian_arrow"),
+      },
       lance_departure = {
         kind = "lance_departure",
         definition = "lance_departure",
@@ -1444,7 +1467,7 @@ local function surfCache(surfDefinition, mutateIndex)
       if kind == "lugia_appearance" then
         return validLugiaDefinition()
       end
-      if kind == "legend_wing" or kind == "sinjoh_stage" or kind == "sinjoh_unown" or kind == "sinjoh_egg" then
+      if kind == "legend_wing" or kind == "sinjoh_stage" or kind == "sinjoh_unown" or kind == "sinjoh_egg" or kind == "lighthouse_beam" or kind == "fuchsia_wall" or kind == "viridian_arrow" then
         return legendSceneDefinition(kind)
       end
       if kind == "lance_departure" then

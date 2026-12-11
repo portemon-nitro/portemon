@@ -35,6 +35,7 @@ local GymMechanism = require("libs.hgss.src.field.GymMechanism")
 local GymMechanismGeometry = require("libs.hgss.src.field.GymMechanismGeometry")
 local GymMechanismState = require("libs.hgss.src.field.GymMechanismState")
 local RocketHideoutEffects = require("libs.hgss.src.field.RocketHideoutEffects")
+local LighthouseLightUp = require("libs.hgss.src.field.LighthouseLightUp")
 local GameSave = require("libs.hgss.src.save.GameSave")
 local FieldPoison = require("libs.hgss.src.field.FieldPoison")
 local FieldPoisonEffect = require("libs.hgss.src.field.FieldPoisonEffect")
@@ -1824,6 +1825,15 @@ function FieldRuntime:_composeFieldServices(boot)
     local engagement = self.trainerEncounter
     return engagement ~= nil and engagement:engagedActor() or nil
   end
+  local function hasLiveBadge(key)
+    return PlayerProgression.new(self.playerData.profile):hasBadge(key)
+  end
+  local function drawWorldRandomInt(maxExclusive)
+    local scripts = self.scripts
+    local rng = scripts ~= nil and scripts.worldState ~= nil and scripts.worldState.rng or nil
+    assert(type(rng) == "table", "vermilion placement draws from the world random stream")
+    return rng:nextInt(maxExclusive)
+  end
   -- The one follower-transition owner: composed before the following-mon
   -- controller so the controller can hold it as its required
   -- recall-transition collaborator.
@@ -1847,6 +1857,11 @@ function FieldRuntime:_composeFieldServices(boot)
     cameraOf = currentMechanismCamera,
     foregroundScript = currentForegroundScriptId,
     trainerEngagement = { engagedActor = engagedTrainerActor },
+    -- The Vermilion placement reads the durable badge set and draws from the
+    -- world random stream; both are composed around this mechanism, so the
+    -- lookups resolve their live owners on demand like the engagement above.
+    hasBadge = hasLiveBadge,
+    randomInt = drawWorldRandomInt,
   })
   -- The initial map's own union decides which runtime-loaded source props the
   -- mechanism presents, exactly like the source map init loading them.
@@ -1895,6 +1910,31 @@ function FieldRuntime:_composeFieldServices(boot)
       "the powered prop flag identity is required"
     ),
     foregroundScript = currentForegroundScriptId,
+  })
+  -- The Olivine lighthouse light-up: the blocking cinematic its script runs
+  -- before Jasmine takes her place in her gym. On the final switch tick it
+  -- switches the current visit's area lighting to the generated second
+  -- dungeon profile (both the render environment the field draws through
+  -- and the scene runtime's lighting), exactly like the source's
+  -- AreaLightManager_Free/New pair; a map without that profile keeps its
+  -- lighting and the cinematic never faults for it.
+  local function switchLighthouseAreaLight()
+    local runtimeMap = self.runtimeMap or (self.session and self.session.currentMap)
+    if runtimeMap == nil then
+      return
+    end
+    FieldMapLoader.switchToSecondDungeonLighting(runtimeMap.renderEnvironment)
+    if runtimeMap.sceneRuntime ~= nil then
+      FieldMapLoader.switchToSecondDungeonLighting(runtimeMap.sceneRuntime)
+    end
+  end
+  self.lighthouseLightUp = LighthouseLightUp.new({
+    audio = assert(
+      self.audio or (self.scriptHosts and self.scriptHosts.audio),
+      "the lighthouse light-up needs the source audio host"
+    ),
+    foregroundScript = currentForegroundScriptId,
+    switchAreaLight = switchLighthouseAreaLight,
   })
   self.rocketHideoutEffects:bindMap()
   -- The source legendary-story scenes: the wing effect with its own looping
@@ -2994,6 +3034,9 @@ function FieldRuntime:update(dt)
     end
     if self.rocketHideoutEffects then
       self.rocketHideoutEffects:updatePresentation()
+    end
+    if self.lighthouseLightUp then
+      self.lighthouseLightUp:updatePresentation()
     end
     if self.legendEventScene then
       self.legendEventScene:updatePresentation()
@@ -7649,6 +7692,10 @@ function FieldRuntime:_releaseAll()
     self.rocketHideoutEffects:unbind()
   end
   self.rocketHideoutEffects = nil
+  if self.lighthouseLightUp then
+    self.lighthouseLightUp:dispose()
+  end
+  self.lighthouseLightUp = nil
   if self.trainerEncounter then
     self.trainerEncounter:dispose()
   end

@@ -37,6 +37,10 @@ local PHASES = { wait = true, complete = true }
 -- Rocket effect owner instead of the gym mechanism union.
 local ROCKET_ACTIONS = { rocket_trap = true, rocket_alarm = true }
 
+-- The lighthouse light-up, driven by the field-effects owner instead of the
+-- gym mechanism union.
+local FIELD_EFFECT_ACTIONS = { lighthouse = true }
+
 ---@param ctx table<string, unknown>|nil
 ---@param action string? closed source action name
 ---@return table<string, unknown>
@@ -46,10 +50,13 @@ local function requireMechanism(ctx, action)
   if action ~= nil and ROCKET_ACTIONS[action] == true then
     return assert(services.rocketHideout, "rocketHideout service is unavailable")
   end
+  if action ~= nil and FIELD_EFFECT_ACTIONS[action] == true then
+    return assert(services.fieldEffects, "fieldEffects service is unavailable")
+  end
   return assert(services.gymMechanism, "gymMechanism service is unavailable")
 end
 
----@param spec { action: string, selector: integer?, switchNumber: integer?, useLastInteracted: boolean?, lastInteractedActor: string?, kind: integer?, choice: integer? }
+---@param spec { action: string, selector: integer?, switchNumber: integer?, useLastInteracted: boolean?, lastInteractedActor: string?, kind: integer?, choice: integer?, lockno: integer?, relock: boolean? }
 ---@param ctx table<string, unknown>
 ---@return table<string, unknown> state
 function GymMechanismTask.create(spec, ctx)
@@ -61,6 +68,8 @@ function GymMechanismTask.create(spec, ctx)
     lastInteractedActor = spec.lastInteractedActor,
     kind = spec.kind,
     choice = spec.choice,
+    lockno = spec.lockno,
+    relock = spec.relock,
   })
   return {
     phase = "wait",
@@ -69,6 +78,8 @@ function GymMechanismTask.create(spec, ctx)
     switchNumber = spec.switchNumber,
     kind = spec.kind,
     choice = spec.choice,
+    lockno = spec.lockno,
+    relock = spec.relock,
   }
 end
 
@@ -108,6 +119,12 @@ function GymMechanismTask.cancel(state, reason, ctx)
   if type(action) == "string" and ROCKET_ACTIONS[action] == true then
     if services.rocketHideout ~= nil then
       services.rocketHideout:cancelRide(reason)
+    end
+    return
+  end
+  if type(action) == "string" and FIELD_EFFECT_ACTIONS[action] == true then
+    if services.fieldEffects ~= nil then
+      services.fieldEffects:cancelRide(reason)
     end
     return
   end

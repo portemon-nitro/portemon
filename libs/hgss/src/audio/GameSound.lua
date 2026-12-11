@@ -68,6 +68,7 @@ local PlayerFaderTimeline = require("libs.hgss.src.audio.PlayerFaderTimeline")
 ---@field play fun(self: GameSound, idOrSymbol: integer|string): boolean
 ---@field playPanned fun(self: GameSound, idOrSymbol: integer|string, pan: integer, tempoRatio: integer?): boolean
 ---@field setEffectPan fun(self: GameSound, pan: integer): boolean
+---@field playPitched fun(self: GameSound, idOrSymbol: integer|string, pitch: integer, tempoRatio: integer?): boolean
 ---@field stop fun(self: GameSound, idOrSymbol: integer|string): boolean
 ---@field isEffectPlaying fun(self: GameSound, idOrSymbol: integer|string): boolean
 ---@field isEffectWaitComplete fun(self: GameSound, idOrSymbol: integer|string): boolean
@@ -412,6 +413,23 @@ function GameSound:setEffectPan(pan)
     end
   end
   return true
+end
+
+-- Starts one effect and applies the source's signed handle pitch to its
+-- player, matching PlaySE_SetPitch after PlaySE starts the sequence. Pitch
+-- is the signed NNS track-pitch offset (64 per semitone).
+---@param idOrSymbol integer|string
+---@param pitch integer signed NNS track-pitch offset
+---@param tempoRatio integer? sequence tempo ratio, defaulting to single rate
+---@return boolean accepted true when the engine starts the sequence
+function GameSound:playPitched(idOrSymbol, pitch, tempoRatio)
+  assert(type(pitch) == "number" and pitch % 1 == 0, "effect pitch must be an integer track offset")
+  local ratio = checkTempoRatio(tempoRatio)
+  local sequence, accepted = self:_startSequence(idOrSymbol, ratio)
+  if accepted and pitch ~= 0 then
+    self._player:setHandleTrackPitch(self:_handleForPlayer(sequence.player.id), pitch)
+  end
+  return accepted
 end
 
 -- Stops every instance of the requested sequence ID. Effect waits remain
@@ -781,12 +799,14 @@ end
 
 -- Stops a sequence's player after fading to silence over the duration in
 -- source frames. The player stops only after the final ramp frame has
--- applied level 0. Used by soundplate environmental audio to fade out
+-- applied level 0. A duration of zero is the source StopSE(seq, 0): the
+-- level-0 frame and the stop land at once. Used by soundplate environmental
+-- audio to fade out
 -- before stopping.
 ---@param idOrSymbol integer|string
 ---@param durationFrames integer
 function GameSound:stopSequenceWithFade(idOrSymbol, durationFrames)
-  assert(durationFrames > 0 and durationFrames % 1 == 0, "fade-stop duration must be a positive integer")
+  assert(durationFrames >= 0 and durationFrames % 1 == 0, "fade-stop duration must be a non-negative integer")
 
   local sequence = self._provider:sequence(idOrSymbol)
   self:_replaceFaderRamp(sequence.player.id, 0, durationFrames, "generic", true)

@@ -431,6 +431,13 @@ function FieldMapDataCache.hasRenderEnvironment(environment)
   then
     return false
   end
+  -- The optional second-dungeon profile a dungeon area carries for the
+  -- lighthouse light switch: absent on every other area, and when present a
+  -- non-empty records array. Present-but-empty or wrong-type is malformed.
+  local secondDungeonRecords = environment.lighting.secondDungeonRecords
+  if secondDungeonRecords ~= nil and (not Validate.isArray(secondDungeonRecords) or #secondDungeonRecords < 1) then
+    return false
+  end
   if type(environment.edgeColors) ~= "table" then
     return false
   end

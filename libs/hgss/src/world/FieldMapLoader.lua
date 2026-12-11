@@ -332,6 +332,31 @@ local function materializeRenderEnvironment(fieldData)
   }
 end
 
+-- Switch one runtime-owned render environment to its generated second
+-- dungeon lighting profile (the lighthouse light-up's area-light switch):
+-- the environment's lighting table is replaced with the second profile's
+-- records, so the renderer's profile-identity selection reselects. The
+-- generated lighting table is never mutated, and the next map load
+-- materializes the default profile again. An environment without
+-- second-dungeon records keeps its lighting and answers false.
+---@param environment table<string, unknown>
+---@return boolean switched
+function FieldMapLoader.switchToSecondDungeonLighting(environment)
+  if type(environment) ~= "table" then
+    return false
+  end
+  local lighting = environment.lighting --[[@as table?]]
+  if type(lighting) ~= "table" then
+    return false
+  end
+  local secondDungeonRecords = lighting.secondDungeonRecords --[[@as table[]?]]
+  if secondDungeonRecords == nil then
+    return false
+  end
+  environment.lighting = { records = secondDungeonRecords }
+  return true
+end
+
 -- The terrain artifact's source record is part of the map dependency identity
 -- (see terrainDependencyHash); a missing source or bdhcSha1 is malformed
 -- generated data and must fail the load rather than degrade the identity.

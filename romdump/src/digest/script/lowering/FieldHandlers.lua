@@ -2336,6 +2336,14 @@ FieldHandlers[317] = require("romdump.src.digest.script.lowering.StoryHandlers")
 FieldHandlers[318] = require("romdump.src.digest.script.lowering.StoryHandlers").cianwoodGymInit
 FieldHandlers[319] = require("romdump.src.digest.script.lowering.StoryHandlers").cianwoodGymTurnWinch
 FieldHandlers[329] = require("romdump.src.digest.script.lowering.StoryHandlers").blackthornGymInit
+FieldHandlers[320] = require("romdump.src.digest.script.lowering.StoryHandlers").vermilionGymInit
+FieldHandlers[321] = require("romdump.src.digest.script.lowering.StoryHandlers").vermilionGymLockAction
+FieldHandlers[322] = require("romdump.src.digest.script.lowering.StoryHandlers").vermilionGymCanCheck
+FieldHandlers[323] = require("romdump.src.digest.script.lowering.StoryHandlers").vermilionGymResample
+FieldHandlers[330] = require("romdump.src.digest.script.lowering.StoryHandlers").fuchsiaGymInit
+FieldHandlers[331] = require("romdump.src.digest.script.lowering.StoryHandlers").viridianGymInit
+FieldHandlers[814] = FieldServiceHandlers.setFlag99A
+FieldHandlers[459] = require("romdump.src.digest.script.lowering.StoryHandlers").lighthouseLightUp
 -- The Rocket hideout's own commands ride the same cohesive leaf: the trap
 -- selector and the map event key are ScriptGetVar operands, the alarm and the
 -- powered-prop projection carry none, and the costume and inhibit selectors are

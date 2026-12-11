@@ -322,4 +322,89 @@ function T.the_new_kinds_do_not_disturb_the_previous_union()
   Assert.deepEqual(state:spiderEndpoints(), { 0, 1, 2, 7 }, "a blackthorn union never leaks into the next kind")
 end
 
+-- The Vermilion union is the two trash-can switches and the two gate bits;
+-- its own init settles the cleared shape the placement then fills.
+function T.the_vermilion_union_carries_its_switches_and_gates()
+  local state = GymMechanismState.restore(nil)
+  state:initialize("vermilion")
+  Assert.equal(state:kind(), "vermilion")
+  Assert.deepEqual(state:vermilionSwitches(), { 0, 0 })
+  Assert.deepEqual(state:vermilionGates(), { false, false })
+  state:setVermilionSwitches(6, 11)
+  state:setVermilionGate(0, true)
+  Assert.deepEqual(state:capture().data, { switches = { 6, 11 }, gates = { true, false } })
+  state:setVermilionGate(1, true)
+  Assert.deepEqual(state:vermilionGates(), { true, true })
+  state:setVermilionGate(0, false)
+  Assert.deepEqual(state:vermilionGates(), { false, true }, "a relock closes only its own gate")
+
+  local captured = state:capture()
+  state:setVermilionSwitches(1, 2)
+  Assert.deepEqual(captured.data.switches, { 6, 11 }, "a capture stays detached")
+
+  for _, canId in ipairs({ -1, 15, 1.5 }) do
+    local err = Assert.throws(function()
+      state:setVermilionSwitches(canId, 0)
+    end)
+    Assert.equal(err.code, FieldErrors.FIELD_GYM_MECHANISM_INVALID, "can " .. tostring(canId) .. " is refused")
+  end
+  for _, lockno in ipairs({ -1, 2, 0.5 }) do
+    Assert.throws(function()
+      state:setVermilionGate(lockno, true)
+    end, "lock " .. tostring(lockno) .. " is refused")
+  end
+  Assert.throws(function()
+    state:violetRaised()
+  end, "the lift accessor is unavailable outside its kind")
+end
+
+function T.a_saved_vermilion_bucket_round_trips_and_malformed_ones_are_rejected()
+  local bucket = {
+    schema = GymMechanismState.SCHEMA,
+    kind = "vermilion",
+    data = { switches = { 14, 9 }, gates = { true, false } },
+  }
+  local restored = GymMechanismState.restore(bucket)
+  Assert.deepEqual(restored:vermilionSwitches(), { 14, 9 })
+  Assert.deepEqual(restored:vermilionGates(), { true, false })
+
+  local cases = {
+    { switches = { 1 }, gates = { false, false } },
+    { switches = { 1, 15 }, gates = { false, false } },
+    { switches = { 1, 2, 3 }, gates = { false, false } },
+    { switches = { 1, 2 }, gates = { false } },
+    { switches = { 1, 2 }, gates = { false, 0 } },
+    { switches = { 1, 2 }, gates = { false, false }, extra = true },
+    {},
+  }
+  for index, data in ipairs(cases) do
+    local err = Assert.throws(function()
+      GymMechanismState.restore({ schema = GymMechanismState.SCHEMA, kind = "vermilion", data = data })
+    end)
+    Assert.equal(err.code, FieldErrors.FIELD_GYM_MECHANISM_INVALID, "case " .. index .. " keeps the bucket invalid")
+  end
+end
+
+-- The Fuchsia and Viridian unions carry no saved fields: the source installs
+-- the tag alone, and every behavior reads the live map instead.
+function T.the_fuchsia_and_viridian_unions_carry_no_data()
+  local state = GymMechanismState.restore(nil)
+  state:initialize("fuchsia")
+  Assert.equal(state:kind(), "fuchsia")
+  Assert.deepEqual(state:capture(), { schema = GymMechanismState.SCHEMA, kind = "fuchsia", data = {} })
+  state:initialize("viridian")
+  Assert.equal(state:kind(), "viridian")
+  Assert.deepEqual(state:capture().data, {})
+  local restored = GymMechanismState.restore({ schema = GymMechanismState.SCHEMA, kind = "fuchsia", data = {} })
+  Assert.equal(restored:kind(), "fuchsia")
+  local err = Assert.throws(function()
+    GymMechanismState.restore({
+      schema = GymMechanismState.SCHEMA,
+      kind = "viridian",
+      data = { walls = {} },
+    })
+  end)
+  Assert.equal(err.code, FieldErrors.FIELD_GYM_MECHANISM_INVALID, "a dataless union refuses invented fields")
+end
+
 return { tests = T }

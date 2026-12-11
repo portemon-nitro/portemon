@@ -76,7 +76,7 @@ local FieldStepSounds = require("libs.hgss.src.world.FieldStepSounds")
 ---@field playerAvatar FieldPlayerAvatarState? surf-phase owner stepped once per fixed tick
 ---@field progression PlayerProgression? Running Shoes owner and badge reads; absent sessions never run or Surf
 ---@field partyKnowsMove (fun(move: string): boolean)? whether a party mon knows the mon catalog's move key (Surf's is SURF); absent sessions never resolve Surf
----@field audio { updateField: fun(self: table<string, unknown>), play: fun(self: table<string, unknown>, idOrSymbol: string), playFootstep: fun(self: table<string, unknown>, sequence: string, fieldBank: boolean) }?
+---@field audio { updateField: fun(self: table<string, unknown>), play: fun(self: table<string, unknown>, idOrSymbol: string), playFootstep: fun(self: table<string, unknown>, sequence: string, fieldBank: boolean), stopSequenceWithFade: (fun(self: table<string, unknown>, idOrSymbol: string, durationFrames: integer))? }?
 ---@field navigationBoundary table<string, unknown>?
 ---@field fieldMoves FieldSession.FieldMoves? validated push/disembark port; absent sessions bump boulders
 ---@field gymMechanism FieldSession.GymMechanism? completed-step claim of the active gym mechanism; absent sessions claim no mechanism step
@@ -102,9 +102,12 @@ local FieldStepSounds = require("libs.hgss.src.world.FieldStepSounds")
 ---@field requestWaterfallDescent fun(self: FieldSession.FieldMoves): table<string, unknown>
 
 -- The active gym mechanism's completed-step claim: the one place a committed
--- step asks before ordinary step and warp work runs.
+-- step asks before ordinary step and warp work runs. Its Fuchsia bump cue
+-- answers which sound a blocked step plays while that kind is installed.
 ---@class FieldSession.GymMechanism
 ---@field tryClaimCompletedStep fun(self: FieldSession.GymMechanism, step: table<string, unknown>): boolean
+---@field fuchsiaBumpCue fun(self: FieldSession.GymMechanism, fieldX: integer, fieldZ: integer): { handled: boolean, sequence: string? }
+---@field noteViridianSlide fun(self: FieldSession.GymMechanism, behavior: integer)
 
 ---@class FieldSession.IncomingCalls
 ---@field onOpportunity fun(self: FieldSession.IncomingCalls, args: table<string, unknown>)
@@ -163,7 +166,7 @@ local FieldStepSounds = require("libs.hgss.src.world.FieldStepSounds")
 ---@field playerAvatar FieldPlayerAvatarState? surf-phase owner stepped once per fixed tick
 ---@field progression PlayerProgression? Running Shoes owner and badge reads; absent sessions never run or Surf
 ---@field partyKnowsMove (fun(move: string): boolean)? whether a party mon knows the mon catalog's move key (Surf's is SURF); absent sessions never resolve Surf
----@field audio { updateField: fun(self: table<string, unknown>), play: fun(self: table<string, unknown>, idOrSymbol: string), playFootstep: fun(self: table<string, unknown>, sequence: string, fieldBank: boolean) }?
+---@field audio { updateField: fun(self: table<string, unknown>), play: fun(self: table<string, unknown>, idOrSymbol: string), playFootstep: fun(self: table<string, unknown>, sequence: string, fieldBank: boolean), stopSequenceWithFade: (fun(self: table<string, unknown>, idOrSymbol: string, durationFrames: integer))? }?
 ---@field initController table<string, unknown>|nil
 ---@field mapEntryStage FieldMapEntryStage? read-only view of mapEntryController state
 ---@field mapEntryMode FieldMapEntryMode? read-only mode of the most recent map entry, kept after it completes
@@ -443,6 +446,14 @@ function FieldSession.new(options)
     assert(
       type(options.gymMechanism.tryClaimCompletedStep) == "function",
       "field session gym mechanism port requires its completed-step claim"
+    )
+    assert(
+      type(options.gymMechanism.fuchsiaBumpCue) == "function",
+      "field session gym mechanism port requires its fuchsia bump cue"
+    )
+    assert(
+      type(options.gymMechanism.noteViridianSlide) == "function",
+      "field session gym mechanism port requires its viridian slide note"
     )
   end
   if options.roamerTransitions ~= nil then
@@ -1619,11 +1630,70 @@ function FieldSession:_playInputMovementSounds()
   if start == nil or self.audio == nil then
     return
   end
-  for _, cue in ipairs(self._stepSounds:cues(self.currentMap, start)) do
+  local cues = self._stepSounds:cues(self.currentMap, start)
+  if start.kind == "bump" and self.gymMechanism ~= nil and start.traversal == "walking" then
+    -- PlayerAvatar_FootStep's blocked path, on foot only: while the
+    -- Fuchsia kind is installed its wall verdict replaces the generic
+    -- thud on the tile the player bumped into. Bicycle and surf bumps
+    -- keep the thud without asking, a ledge bump never asks, and a
+    -- warp-tile bump carries no thud cue at all, so it stays silent and
+    -- asks nothing (no verdict side effects on a silent bump).
+    local thudIndex = nil
+    for index = #cues, 1, -1 do
+      local cue = cues[index]
+      if cue.sequence == "SEQ_SE_DP_WALL_HIT" and not cue.footstep then
+        thudIndex = index
+        break
+      end
+    end
+    local ledge = type(self.player.stepDecision) == "function"
+      and self.player:stepDecision(start.direction).kind == "ledge_jump"
+    if thudIndex ~= nil and not ledge then
+      local delta = assert(DIRECTION_DELTAS[start.direction], "bump direction required")
+      local verdict = self.gymMechanism:fuchsiaBumpCue(start.fieldX + delta.x, start.fieldZ + delta.z)
+      if verdict.handled == true then
+        if verdict.sequence ~= nil then
+          cues[thudIndex].sequence = verdict.sequence
+        else
+          -- A still-playing Fuchsia wall flash answers silently.
+          table.remove(cues, thudIndex)
+        end
+      end
+    end
+  end
+  for _, cue in ipairs(cues) do
     if cue.footstep then
       self.audio:playFootstep(cue.sequence, cue.fieldBank == true)
     else
       self.audio:play(cue.sequence)
+    end
+  end
+end
+
+-- The spin-slide task's publications for this tick: its loop sound starts
+-- and stops with the task (SpinSlide_Start/SpinSlide_Free), and each tile
+-- that directs the slide flashes its Viridian arrow through the gym
+-- mechanism (ViridianGymmick_HandleTileAction at the spin start and at
+-- every directing tile).
+function FieldSession:_drainSpinSlideEvents()
+  local events = self.player:takeSpinSlideEvents()
+  if events == nil then
+    return
+  end
+  for _, event in ipairs(events) do
+    if event.kind == "start" then
+      if self.audio ~= nil then
+        self.audio:play("SEQ_SE_DP_F209")
+      end
+      if self.gymMechanism ~= nil and event.behavior ~= nil then
+        self.gymMechanism:noteViridianSlide(event.behavior)
+      end
+    elseif event.kind == "tile" then
+      if self.gymMechanism ~= nil and event.behavior ~= nil then
+        self.gymMechanism:noteViridianSlide(event.behavior)
+      end
+    elseif event.kind == "stop" and self.audio ~= nil and type(self.audio.stopSequenceWithFade) == "function" then
+      self.audio:stopSequenceWithFade("SEQ_SE_DP_F209", 0)
     end
   end
 end
@@ -2846,7 +2916,7 @@ function FieldSession:updateFixed(inputSnapshot)
   if
     not foregroundActive
     and self.player.motion == "idle"
-    and self.player:isForcedMoving()
+    and self.player:isIceForcedMoving()
     and IceBlocks.facingBlock(self.actors, self.currentMap, self.player) ~= nil
   then
     self.player:stopForcedMovement()
@@ -2921,6 +2991,7 @@ function FieldSession:updateFixed(inputSnapshot)
   local beforeStepX, beforeStepZ = self.player.fieldX, self.player.fieldZ
   local stepCompleted = self.player:updateFixed(movementInput, shouldRun(self, effectiveSnapshot)) == true
   self:_playInputMovementSounds()
+  self:_drainSpinSlideEvents()
   if self._navigationDroveTick and not stepCompleted and self.player.motion == "idle" then
     self._navigation:observeRefusal()
   end

@@ -132,13 +132,15 @@ local function newHost(options)
     playerOf = function()
       return host.player
     end,
-    actors = host.actors,
+    actors = options.actors or host.actors,
     followingMon = host.followingMon,
     audio = host.audio,
     foregroundScript = function()
       return host.foreground
     end,
     trainerEngagement = options.trainerEngagement,
+    hasBadge = options.hasBadge,
+    randomInt = options.randomInt,
   })
   return host
 end
@@ -1004,6 +1006,249 @@ function T.the_sinjoh_wait_observes_the_shared_clock_without_mutating_it()
   Assert.equal(sinjoh._frame, before, "the blocking poll advances no frame of its own")
   host.mechanism:updateFixed()
   Assert.equal(sinjoh._frame, (before + 1) % 60, "the field fixed update advances exactly one frame")
+end
+
+-- The Vermilion init places its source switches: badge-owned gates stand
+-- open, otherwise a drawn can and one drawn neighbour with both gates shut.
+function T.the_vermilion_init_places_the_source_switches()
+  -- The placement draws from the badge lookup and the world random
+  -- stream; a composition missing either refuses before placing anything.
+  Assert.throws(function()
+    newHost().mechanism:initialize("vermilion")
+  end, "the vermilion init needs its badge lookup")
+  Assert.throws(function()
+    newHost({
+      hasBadge = function()
+        return false
+      end,
+    }).mechanism:initialize("vermilion")
+  end, "a badge-less placement still needs its random draws")
+
+  local draws = { 6, 3, 14, 0 }
+  local nextDraw = 0
+  local function randomInt(maxExclusive)
+    nextDraw = nextDraw + 1
+    local value = draws[nextDraw]
+    Assert.isTrue(value ~= nil and value < maxExclusive, "the draw fits its range")
+    return value
+  end
+  local host = newHost({
+    hasBadge = function(key)
+      return key == "thunder"
+    end,
+    randomInt = randomInt,
+  })
+  host.mechanism:initialize("vermilion")
+  Assert.deepEqual(host.state:vermilionSwitches(), { 0, 0 }, "a thunder owner keeps the settled zero pair")
+  Assert.deepEqual(host.state:vermilionGates(), { true, true }, "a thunder owner loads with both gates open")
+
+  local openHost = newHost({
+    hasBadge = function()
+      return false
+    end,
+    randomInt = randomInt,
+  })
+  openHost.mechanism:initialize("vermilion")
+  Assert.deepEqual(openHost.state:vermilionSwitches(), { 6, 11 }, "the first drawn pair is placed")
+  Assert.deepEqual(openHost.state:vermilionGates(), { false, false }, "both gates start closed")
+  openHost.mechanism:bindMap({ mapId = 365 })
+  Assert.equal(openHost.mechanism:vermilionCanCheck(6), 1, "the first switch answers before any gate opens")
+  openHost.mechanism:resampleVermilion()
+  Assert.deepEqual(openHost.state:vermilionSwitches(), { 14, 9 }, "a resample draws the next source pair")
+end
+
+-- The source gym init command only installs the union and places the
+-- switches (InitVermilionGym); restoring the settled gates over the map's
+-- props is the map-load init (GymmickInit_Vermilion), so a thunder owner's
+-- init on an already-loaded map leaves both gate props untouched.
+function T.the_vermilion_init_places_switches_without_restoring_the_settled_gates()
+  local function gateProp()
+    local prop = { instance = { definition = { animations = {} } }, stopAllCalls = 0 }
+    prop.stopAll = function()
+      prop.stopAllCalls = prop.stopAllCalls + 1
+      return 0
+    end
+    return prop
+  end
+  local gates = { gateProp(), gateProp() }
+  local runtimeMap = {
+    mapId = 365,
+    mapProps = {
+      placements = {
+        { placementIndex = 1, modelKey = "indoor:199:aaaa" },
+        { placementIndex = 2, modelKey = "indoor:200:bbbb" },
+      },
+      prop = function(_, placementIndex)
+        return gates[placementIndex]
+      end,
+    },
+  }
+  local host = newHost({
+    hasBadge = function()
+      return true
+    end,
+    randomInt = function()
+      return 0
+    end,
+  })
+  host.mechanism:bindMap(runtimeMap)
+  host.mechanism:initialize("vermilion")
+  Assert.deepEqual(host.state:vermilionGates(), { true, true }, "a thunder owner loads with both gates open")
+  Assert.equal(gates[1].stopAllCalls, 0, "the init command does not restore gate 0 over the loaded map")
+  Assert.equal(gates[2].stopAllCalls, 0, "the init command does not restore gate 1 over the loaded map")
+
+  host.mechanism:bindMap(runtimeMap)
+  Assert.equal(gates[1].stopAllCalls, 1, "the map-load restore still clears the open gate 0")
+  Assert.equal(gates[2].stopAllCalls, 1, "the map-load restore still clears the open gate 1")
+end
+
+-- Stopper actors a mechanism gate task can drive to completion.
+local function newStopperActors()
+  local actors = { byId = {}, moving = {} }
+  local function actorId(objectEventId)
+    return "map:365:object:" .. objectEventId
+  end
+  for objectEventId = 0, 5 do
+    local id = actorId(objectEventId)
+    actors.byId[id] = { x = 10, pendingX = nil }
+  end
+  actors.getById = function(_, actorId)
+    return actors.byId[actorId]
+  end
+  actors.getPosition = function(_, actorId)
+    return { fieldX = assert(actors.byId[actorId]).x, fieldZ = 0 }
+  end
+  actors.beginScriptedAction = function(_, actorId, action)
+    local actor = assert(actors.byId[actorId])
+    local dest = actor.x + (action.direction == "west" and -1 or 1)
+    actor.pendingX = math.max(8, math.min(12, dest))
+    actors.moving[actorId] = true
+  end
+  actors.advanceScriptedAction = function()
+  end
+  actors.commitScriptedAction = function(_, actorId)
+    local actor = assert(actors.byId[actorId])
+    actor.x = assert(actor.pendingX)
+    actor.pendingX = nil
+    actors.moving[actorId] = false
+  end
+  actors.isScriptedMoving = function(_, actorId)
+    return actors.moving[actorId] == true
+  end
+  actors.cancelScriptedMovement = function(_, actorId)
+    local actor = actors.byId[actorId]
+    if actor ~= nil then
+      actor.pendingX = nil
+    end
+    actors.moving[actorId] = false
+  end
+  actors.partnerId = function()
+    return nil
+  end
+  actors.setPresentationOffset = function()
+  end
+  actors.clearPresentationOffset = function()
+  end
+  actors.setSprite = function()
+  end
+  return actors
+end
+
+function T.the_vermilion_lock_action_runs_through_the_mechanism_task()
+  local actors = newStopperActors()
+  local host = newHost({
+    union = union("vermilion", { switches = { 6, 11 }, gates = { false, false } }),
+    actors = actors,
+  })
+  host.mechanism:bindMap({ mapId = 365 })
+  host.mechanism:begin("vermilion_lock", { lockno = 0, relock = false })
+  Assert.isTrue(host.mechanism:isRiding(), "the gate task owns the field")
+  Assert.deepEqual(host.state:vermilionGates(), { true, false }, "the gate bit commits at begin")
+  local status = "riding"
+  for _ = 1, 100 do
+    status = host.mechanism:step()
+    if status == "complete" then
+      break
+    end
+  end
+  Assert.equal(status, "complete", "the gate task settles")
+  Assert.isFalse(host.mechanism:isRiding())
+  -- Stopper travel and the gate sound are the leaf's contract (covered in
+  -- gymmick_vermilion_test); through the facade only the settled verdict
+  -- is observable.
+  Assert.equal(host.mechanism:vermilionCanCheck(11), 2, "the second switch answers once gate 0 stands open")
+end
+
+function T.the_vermilion_commands_refuse_a_wrong_gym()
+  local host = newHost({ union = union("violet", { raised = false }) })
+  Assert.throws(function()
+    host.mechanism:vermilionCanCheck(0)
+  end, "a can check outside the vermilion union faults")
+  Assert.throws(function()
+    host.mechanism:resampleVermilion()
+  end, "a resample outside the vermilion union faults")
+end
+
+-- The Fuchsia bump cue delegates to the installed wall mechanism: the
+-- first bump on a wall tile claims the cue and a repeat while its flash
+-- runs answers silently (the flash lifecycle itself is the leaf's test).
+function T.the_fuchsia_bump_cue_claims_its_wall_tiles_only()
+  local host = newHost({ union = union("fuchsia", {}) })
+  host.mechanism:bindMap({ mapId = 480 })
+  local first = host.mechanism:fuchsiaBumpCue(4, 4)
+  Assert.isTrue(first.handled)
+  Assert.equal(first.sequence, "SEQ_SE_GS_TOUMEINAKABEHIT")
+  local repeatBump = host.mechanism:fuchsiaBumpCue(4, 4)
+  Assert.isTrue(repeatBump.handled)
+  Assert.isNil(repeatBump.sequence, "a still-flashing wall answers silently")
+  local ordinary = host.mechanism:fuchsiaBumpCue(0, 0)
+  Assert.equal(ordinary.sequence, "SEQ_SE_DP_WALL_HIT", "open floor keeps the generic thud")
+
+  local wrongKind = newHost({ union = union("violet", { raised = false }) })
+  Assert.isFalse(wrongKind.mechanism:fuchsiaBumpCue(4, 4).handled, "other gyms never claim the cue")
+end
+
+function T.the_viridian_slide_note_only_flashes_its_own_gym()
+  local host = newHost({ union = union("viridian", {}) })
+  local factory = newModelFactory(host)
+  local arrows = {}
+  factory.viridianArrow = function(slot)
+    local handle = { slot = slot, started = false, disposals = 0 }
+    function handle:start()
+      self.started = true
+    end
+    function handle:updateFixed()
+    end
+    function handle:isFinished()
+      return false
+    end
+    function handle:dispose()
+      self.disposals = self.disposals + 1
+    end
+    arrows[#arrows + 1] = handle
+    return handle
+  end
+  host.mechanism:setModelFactory(factory)
+  host.mechanism:bindMap({ mapId = 496 })
+  host.mechanism:noteViridianSlide(64)
+  Assert.equal(#arrows, 1, "a slide tile claims one arrow model through the facade")
+  Assert.equal(arrows[1].slot, 2, "east flashes the source's second anim state")
+  Assert.isTrue(arrows[1].started, "the arrow animation starts")
+  local parts = host.mechanism:presentation().parts
+  Assert.equal(#parts, 1, "the flash presents at the player")
+  Assert.equal(parts[1].x, host.player.worldX)
+  Assert.deepEqual(host.state:capture().data, {}, "a slide flash settles no saved data")
+
+  local wrongKind = newHost({ union = union("violet", { raised = false }) })
+  local wrongFactory = newModelFactory(wrongKind)
+  local wrongArrows = 0
+  wrongFactory.viridianArrow = function()
+    wrongArrows = wrongArrows + 1
+  end
+  wrongKind.mechanism:setModelFactory(wrongFactory)
+  wrongKind.mechanism:bindMap({ mapId = 496 })
+  wrongKind.mechanism:noteViridianSlide(64)
+  Assert.equal(wrongArrows, 0, "other gyms flash no arrow for a slide tile")
 end
 
 return { tests = T }

@@ -12,6 +12,9 @@ local FieldMapDataFixture = require("tests.support.FieldMapDataFixture")
 local MapCatalog = require("romdump.src.digest.map.MapCatalog")
 local HgssFieldEdgeColors = require("romdump.src.digest.field.HgssFieldEdgeColors")
 local HgssFieldFog = require("romdump.src.digest.field.HgssFieldFog")
+local HgssFieldLightProfile = require("romdump.src.digest.field.HgssFieldLightProfile")
+local Hashing = require("romdump.src.digest.Hashing")
+local NB = require("tests.support.NitroBuilder")
 local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
 local LuaWriter = require("libs.codec.src.LuaWriter")
@@ -160,7 +163,7 @@ function T.normalizes_hidden_item_source_rows_before_script_identity()
   end
 
   local bundle = assert(FieldMapDataCompiler.compile(romFs, 60))
-  Assert.equal(bundle.field.schema, "g4-field-map-v19")
+  Assert.equal(bundle.field.schema, "g4-field-map-v20")
   Assert.equal(arm9Reads, 1)
   Assert.deepEqual(bundle.field.events.background[1].hiddenItem, { itemId = 17, quantity = 1, flagId = 800 })
   Assert.equal(bundle.field.events.background[1].scriptId, "common.hiddenitem_t20_potion")
@@ -241,6 +244,62 @@ function T.emits_normalized_render_environment_without_a_visual_scene()
     type(bundle.dependencies.fieldLightSourceSha1) == "string" and #bundle.dependencies.fieldLightSourceSha1 > 0,
     "the field-light source hash is provenanced"
   )
+  Assert.isNil(environment.lighting.secondDungeonRecords, "a non-dungeon area carries no second-dungeon lighting")
+  Assert.isNil(bundle.dependencies.secondDungeonFieldLightSourcePath, "a non-dungeon area provenances no second profile")
+  Assert.isNil(bundle.dependencies.secondDungeonFieldLightSourceSha1, "a non-dungeon area provenances no second hash")
+end
+
+-- One field-light record block (CRLF) whose diffuse line distinguishes the
+-- first dungeon profile from the second.
+local function dungeonProfileText(diffuseLine)
+  local off = "0,0,0,0,0,0,0,"
+  return table.concat({
+    "0,",
+    "1,11,11,11,-296,-296,-296,",
+    off,
+    off,
+    off,
+    diffuseLine,
+    "10,10,10,",
+    "14,14,16,",
+    "8,8,11,",
+    "",
+  }, "\r\n") .. "\r\nEOF\r\n"
+end
+
+-- A dungeon area (raw light type 2) carries BOTH dungeon profiles: the
+-- first as the lighting the map starts with, the second (dun20_02) as the
+-- optional records the lighthouse light switch swaps in, each provenanced
+-- in the dependency record so a source change rebuilds the map record.
+function T.dungeon_area_emits_the_second_dungeon_lighting_and_provenance()
+  local firstText = dungeonProfileText("14,14,16,")
+  local secondText = dungeonProfileText("1,2,3,")
+  local areaBytes = NB.u16(0) .. NB.u16(0) .. NB.u16(0xFFFF) .. NB.u8(1) .. NB.u8(2)
+  local romFs = FieldMapDataFixture.build({ areaDataMember = areaBytes })
+  romFs.readSourcePath = function(_, path)
+    if path == "data/dun20_01light.txt" then
+      return firstText
+    end
+    Assert.equal(path, "data/dun20_02light.txt", "the second dungeon profile is dun20_02")
+    return secondText
+  end
+  local bundle = assert(FieldMapDataCompiler.compile(romFs, 60, Hashing.sha1hex, function()
+    return "dependency-sha"
+  end))
+  local lighting = bundle.field.renderEnvironment.lighting
+  Assert.deepEqual(
+    lighting.records,
+    HgssFieldLightProfile.parse(firstText).records,
+    "the dungeon map starts under the first dungeon profile"
+  )
+  Assert.deepEqual(
+    lighting.secondDungeonRecords,
+    HgssFieldLightProfile.parse(secondText).records,
+    "the dungeon map carries the second dungeon profile for the light switch"
+  )
+  Assert.equal(bundle.dependencies.fieldLightSourcePath, "data/dun20_01light.txt")
+  Assert.equal(bundle.dependencies.secondDungeonFieldLightSourcePath, "data/dun20_02light.txt")
+  Assert.equal(bundle.dependencies.secondDungeonFieldLightSourceSha1, Hashing.sha1hex(secondText))
 end
 
 function T.player_house_header_618_resolves_scripts_in_body_bank_845()

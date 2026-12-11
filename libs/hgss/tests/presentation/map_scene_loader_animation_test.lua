@@ -1170,6 +1170,12 @@ function T.ambient_clip_advances_once_per_session_tick_and_through_dialogue()
     isForcedMoving = function()
       return false
     end,
+    takeSpinSlideEvents = function()
+      return nil
+    end,
+    isIceForcedMoving = function()
+      return false
+    end,
     stopAndFace = function() end,
     collapseRenderInterpolation = function() end,
     collisionCandidates = function(self)

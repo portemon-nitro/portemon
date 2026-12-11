@@ -158,6 +158,12 @@ function FieldSaveCoordinator:_capture(allowMenu, endingOwner)
   if rocket ~= nil and not rocket:isStableForSave() then
     return nil, "Save deferred: a Rocket hideout effect is active"
   end
+  -- A running lighthouse light-up owns its beam model and screen fades:
+  -- capture while it runs would describe a field mid-cinematic.
+  local lighthouse = runtime.lighthouseLightUp
+  if lighthouse ~= nil and not lighthouse:isStableForSave() then
+    return nil, "Save deferred: a lighthouse light-up is active"
+  end
   -- A running legend scene owns presented models, a screen cover and a
   -- child-script handoff: capture while it runs would describe a field
   -- whose scene has not returned control. The scene's own predicate owns

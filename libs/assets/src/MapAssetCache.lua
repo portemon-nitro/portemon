@@ -371,6 +371,19 @@ function MapAssetCache.referencedPaths(scene, cacheFs)
   if type(scene.terrainAnimations) ~= "table" then
     invalid("terrainAnimations is missing or not a table")
   end
+  -- The optional second-dungeon lighting records a dungeon area carries
+  -- for the lighthouse light switch: absent on every other scene, and when
+  -- present a non-empty array. Present-but-empty or wrong-type is malformed.
+  local lighting = scene.lighting --[[@as table?]]
+  if lighting ~= nil then
+    if type(lighting) ~= "table" then
+      invalid("lighting must be a table")
+    end
+    local secondDungeonRecords = lighting.secondDungeonRecords --[[@as table?]]
+    if secondDungeonRecords ~= nil and (not Validate.isArray(secondDungeonRecords) or #secondDungeonRecords < 1) then
+      invalid("lighting.secondDungeonRecords must be a non-empty array when present")
+    end
+  end
   local terrainAnimations = scene.terrainAnimations ---@type table
   local textureSrt = terrainAnimations.textureSrt ---@type table|false
   if textureSrt ~= false then

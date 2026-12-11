@@ -330,7 +330,10 @@ DerivedAssetContract.map = {
   -- `{ file, drawIndex }` geometry selector, a material carries a
   -- `{ file, textureName, paletteName }` texture selector, and a static
   -- material carries its own alphaUsage.
-  sceneSchema = "g4-map-scene-v14",
+  -- v15 carries the optional second-dungeon lighting records on dungeon
+  -- areas (raw light type 2): the second dungeon profile the lighthouse
+  -- light switch swaps in for the current map visit.
+  sceneSchema = "g4-map-scene-v15",
   terrainSchema = "g4-terrain-surfaces-v1",
   collisionVersion = 1,
 }
@@ -421,7 +424,10 @@ DerivedAssetContract.fieldMapData = {
   -- and world-map cell) and the flypoint flag a fly map sets on entry, so
   -- a stale v1 marker or v18 record must fail readiness; only the
   -- identities change.
-  fieldSchema = "g4-field-map-v19",
+  -- v20 carries the optional second-dungeon lighting records on dungeon
+  -- areas (raw light type 2): the second dungeon profile the lighthouse
+  -- light switch swaps in for the current map visit.
+  fieldSchema = "g4-field-map-v20",
   -- The teleport landing index is a separate family-level record carrying
   -- cited spawn-keyed outdoor arrival destinations (never source numeric
   -- identities); the runtime return planner reads it, never producer data.

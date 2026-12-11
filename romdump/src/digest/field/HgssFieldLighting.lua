@@ -45,6 +45,19 @@ function HgssFieldLighting.resolve(lightTypeRaw, secondDungeon)
   return { profileId = profileId, sourcePath = HgssFieldLighting.pathForProfile(profileId) }
 end
 
+-- The optional second dungeon profile for a dungeon area (raw light type
+-- 2): the profile the field engine switches to under the second-dungeon
+-- field condition. Every other raw light type has no second profile and
+-- answers nil, so callers emit and provenance it only when it exists.
+---@param lightTypeRaw integer
+---@return { profileId: integer, sourcePath: string }?
+function HgssFieldLighting.secondDungeonForLightType(lightTypeRaw)
+  if lightTypeRaw ~= 2 then
+    return nil
+  end
+  return HgssFieldLighting.resolve(lightTypeRaw, true)
+end
+
 HgssFieldLighting.PATHS = PATHS
 
 return HgssFieldLighting

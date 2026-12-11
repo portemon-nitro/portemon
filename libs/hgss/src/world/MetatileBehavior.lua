@@ -39,6 +39,11 @@ MetatileBehavior.BEHAVIOR = {
   JUMP_WEST = 57,
   JUMP_NORTH = 58,
   JUMP_SOUTH = 59,
+  SLIDE_EAST = 64,
+  SLIDE_WEST = 65,
+  SLIDE_NORTH = 66,
+  SLIDE_SOUTH = 67,
+  STOP_SLIDING = 77,
   ROCK_CLIMB_NORTH_SOUTH = 75,
   ROCK_CLIMB_EAST_WEST = 76,
   LADDER_NORTH = 60,
@@ -180,6 +185,31 @@ end
 ---@return boolean
 function MetatileBehavior.isIce(behavior)
   return behavior == MetatileBehavior.BEHAVIOR.ICE
+end
+
+-- The spin-slide tiles (PlayerAvatar_TryStartSpinSlide): standing on one
+-- starts the spin-slide task in the tile's own direction; STOP_SLIDING ends
+-- it. The direction names are the field's cardinal facing names.
+local SPIN_SLIDE_DIRECTIONS = {
+  [MetatileBehavior.BEHAVIOR.SLIDE_EAST] = "east",
+  [MetatileBehavior.BEHAVIOR.SLIDE_WEST] = "west",
+  [MetatileBehavior.BEHAVIOR.SLIDE_NORTH] = "north",
+  [MetatileBehavior.BEHAVIOR.SLIDE_SOUTH] = "south",
+}
+
+---@param behavior integer?
+---@return string? direction the tile sends a spin-sliding player
+function MetatileBehavior.spinSlideDirection(behavior)
+  if behavior == nil then
+    return nil
+  end
+  return SPIN_SLIDE_DIRECTIONS[behavior]
+end
+
+---@param behavior integer?
+---@return boolean
+function MetatileBehavior.isStopSliding(behavior)
+  return behavior == MetatileBehavior.BEHAVIOR.STOP_SLIDING
 end
 
 -- ItemCheckUseFunc_Bicycle refuses to mount or dismount in very tall grass

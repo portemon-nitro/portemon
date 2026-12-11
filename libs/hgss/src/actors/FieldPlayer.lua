@@ -89,6 +89,9 @@ end
 ---@field private _bikeStepSpeed string? the semantic speed of the bike step in flight
 ---@field private _iceStopped boolean retail PlayerAvatar flag 1: ice does not slide the player until its next walked or ridden step; set by a new player per map entry, a blocked slide, and a slope bounce
 ---@field private _slideStep boolean retail forced-movement state: a slide or slope bounce is in flight or just committed, its facing locked and animation frozen until the next idle update ends it
+---@field private _spinSlide table<string, unknown>? the running spin-slide task {direction, phase, countdown}; nil when no slide tile holds the player
+---@field private _spinBlockedTile string? "fieldX:fieldZ" the tile a freed spin-slide task stood on; a new spin never starts there until the player commits another tile
+---@field private _spinEvents FieldPlayer.SpinSlideEvent[] published spin-slide publications since the last session drain
 ---@field private _ordinaryPoseDelta integer? pose ticks the last bike step or wall-bump tick advanced
 ---@field private _bumpTicks integer? updates into the wall bump; the player stays idle (past WALL_BUMP_TICKS once it finished under a hold)
 ---@field private _settled boolean? a walk, jump, or turn completed on the previous update; read once by the next idle update
@@ -124,6 +127,10 @@ local SLIDE_STEP_SPEEDS = { [0] = "fast", [1] = "slightly_faster", [2] = "faster
 -- Retail PlayerAvatar_GetSlopeInDirection probes the terrain a quarter tile
 -- ahead of the tile center.
 local SLOPE_PROBE_DISTANCE = 0.25
+
+---@class FieldPlayer.SpinSlideEvent
+---@field kind "start"|"tile"|"stop" spin-slide task publication: the task start, one slide tile directing it, or its freeing
+---@field behavior integer? the source tile behavior for start/tile publications
 
 ---@alias FieldDirection "north"|"south"|"west"|"east"
 
@@ -290,6 +297,9 @@ function FieldPlayer.new(options)
     _bikeStepSpeed = nil,
     _iceStopped = true,
     _slideStep = false,
+    _spinSlide = nil,
+    _spinBlockedTile = nil,
+    _spinEvents = nil,
     _ordinaryPoseDelta = nil,
     motion = "idle",
     progressTicks = 0,
@@ -1225,6 +1235,12 @@ function FieldPlayer:updateFixed(input, run)
     local stepCompleted
     if self.motion == "walking" then
       stepCompleted = self:_advanceStep()
+      -- The source spin-slide task ticks every frame alongside the step
+      -- it started: its countdown rotations land mid-step and its resolve
+      -- reads the destination tile on the step's commit tick.
+      if self._spinSlide ~= nil and self._spinSlide.phase == "spin" then
+        self:_tickSpinCountdown()
+      end
     elseif self.motion == "turning" then
       stepCompleted = self:_advanceTurn()
     else
@@ -1263,10 +1279,15 @@ function FieldPlayer:updateFixed(input, run)
   local continuing = self._settled == true
   self._settled = nil
   local slideEnding = self._slideStep
-  local forced = self:_forcedMovement()
+  local forced = self:_forcedMovement(continuing)
   if forced == "slid" then
     self.bufferedDirection = nil
     self:_advanceStep()
+    return false
+  elseif forced == "spun" then
+    -- A spin-slide tick that began no step (its start, spin countdown or
+    -- freeing) still owns the avatar: input waits for the task.
+    self.bufferedDirection = nil
     return false
   elseif forced == "stopped" then
     -- The blocked slide leaves the avatar stopped: a new direction turns
@@ -1345,13 +1366,20 @@ end
 -- stationary input and no completed-step events.
 ---@return boolean
 function FieldPlayer:isForcedMoving()
+  return self._spinSlide ~= nil or self:isIceForcedMoving()
+end
+
+-- The ice half of forced movement: the pushable-block probe and the forced
+-- stop belong to the ice slide alone, never to a spin-slide.
+---@return boolean
+function FieldPlayer:isIceForcedMoving()
   return not self._iceStopped and MetatileBehavior.isIce(destinationBehavior(self, self.fieldX, self.fieldZ))
 end
 
 -- ForcedMovement_Ice when the blocking object is a pushable ice block: the
 -- slide stops on the ice and the avatar stands while the push runs.
 function FieldPlayer:stopForcedMovement()
-  assert(self.motion == "idle" and self:isForcedMoving(), "only a forced slide between steps stops")
+  assert(self.motion == "idle" and self:isIceForcedMoving(), "only a forced slide between steps stops")
   self._iceStopped = true
   self._slideStep = true
   self:_endForcedMovement()
@@ -1380,6 +1408,114 @@ function FieldPlayer:_slideDestination(direction)
   return self:_resolveStep(direction)
 end
 
+-- SpinSlide_RotateDirection: one quarter turn counterclockwise.
+local SPIN_ROTATE_CCW = { north = "west", west = "south", south = "east", east = "north" }
+
+---@param event FieldPlayer.SpinSlideEvent
+function FieldPlayer:_queueSpinEvent(event)
+  local events = self._spinEvents
+  if events == nil then
+    events = {}
+    self._spinEvents = events
+  end
+  events[#events + 1] = event
+end
+
+-- The spin-slide publications since the last drain, for the session's
+-- loop-sound and tile-action owners.
+---@return FieldPlayer.SpinSlideEvent[]?
+function FieldPlayer:takeSpinSlideEvents()
+  local events = self._spinEvents
+  if events == nil then
+    return nil
+  end
+  self._spinEvents = nil
+  return events
+end
+
+-- SpinSlide_Free: the task ends, its loop sound stops, and the avatar keeps
+-- the facing the freeing path set. The tile it freed on is latched: a spin
+-- starts only on a settled arrival, and the arrival that just ended in a
+-- free must not retry while the player stands there.
+function FieldPlayer:_endSpinSlide()
+  self._spinBlockedTile = self.fieldX .. ":" .. self.fieldZ
+  self._spinSlide = nil
+  self:_queueSpinEvent({ kind = "stop" })
+end
+
+-- One idle update of Task_SpinSlide: the start state spends its tick and
+-- the step state attempts one tile in the task direction. A blocked
+-- attempt still runs the countdown (the source sets the movement and
+-- counts down regardless); the resolve frees or redirects from there.
+-- Answers "slid" only on the tick a step began, so the caller advances it
+-- like an ice slide.
+---@return "slid"|"spun"
+function FieldPlayer:_updateSpinSlide()
+  local spin = assert(self._spinSlide, "a spin update needs its running task")
+  local phase = spin.phase
+  if phase == "start" then
+    spin.phase = "step"
+    return "spun"
+  end
+  if phase == "step" then
+    local direction = assert(spin.direction, "a spin step names its direction") --[[@as FieldDirection ]]
+    self.facing = direction
+    spin.phase = "spin"
+    spin.countdown = 7
+    local destination = self:_slideDestination(direction)
+    if destination == nil then
+      return "spun"
+    end
+    self:_beginStep(direction, destination, "normal")
+    return "slid"
+  end
+  self:_tickSpinCountdown()
+  return "spun"
+end
+
+-- SPIN_SLIDE_STATE_SPIN for one tick: the avatar turns counterclockwise on
+-- countdowns 6, 4 and 2, and at zero the tile under the logical position
+-- (the committed destination when ticked after the step advance, the
+-- standing tile after a blocked attempt) directs the next step or frees
+-- the task facing the resolved direction.
+function FieldPlayer:_tickSpinCountdown()
+  local spin = assert(self._spinSlide, "a spin tick needs its running task")
+  assert(spin.phase == "spin", "a spin tick needs the spin phase")
+  local direction = assert(spin.direction, "a spin names its direction") --[[@as FieldDirection ]]
+  local countdown = assert(spin.countdown, "a spin names its countdown") --[[@as integer ]]
+  if countdown == 6 or countdown == 4 or countdown == 2 then
+    direction = SPIN_ROTATE_CCW[direction]
+    spin.direction = direction
+    self.facing = direction
+  end
+  countdown = countdown - 1
+  spin.countdown = countdown
+  if countdown > 0 then
+    return
+  end
+  local behavior = destinationBehavior(self, self.fieldX, self.fieldZ)
+  local tileDirection = MetatileBehavior.spinSlideDirection(behavior)
+  if tileDirection ~= nil then
+    spin.direction = tileDirection
+    self:_queueSpinEvent({ kind = "tile", behavior = behavior })
+    if self:_slideDestination(tileDirection) ~= nil then
+      spin.phase = "step"
+    else
+      self.facing = tileDirection
+      self:_endSpinSlide()
+    end
+    return
+  end
+  direction = SPIN_ROTATE_CCW[direction]
+  spin.direction = direction
+  if MetatileBehavior.isStopSliding(behavior) or self:_slideDestination(direction) == nil then
+    self.facing = direction
+    self:_endSpinSlide()
+  else
+    spin.phase = "step"
+  end
+end
+
 -- PlayerAvatar_GetSlopeInDirection: the terrain height a quarter tile
 -- ahead of the tile center against the player's own; flat without a plate.
 ---@param direction FieldDirection
@@ -1403,11 +1539,28 @@ end
 -- Retail ForcedMovement_Ice / ForcedMovement_None for one idle update:
 -- "slid" when a forced step began, "stopped" when the next tile blocked the
 -- slide (ordinary input then moves the stopped player this same update),
+-- "spun" when the spin-slide task owned the tick without beginning a step,
 -- and nil when no forced movement applies. A slope up at speed zero bounces
 -- the player back down with a slow step that keeps it facing up the slope
 -- and that the follower does not trail.
----@return "slid"|"stopped"|nil
-function FieldPlayer:_forcedMovement()
+---@param settled boolean a walk, jump, or turn completed on the previous update; a spin-slide starts only on that arrival tick
+---@return "slid"|"stopped"|"spun"|nil
+function FieldPlayer:_forcedMovement(settled)
+  if self._spinSlide ~= nil then
+    return self:_updateSpinSlide()
+  end
+  local spinBehavior = destinationBehavior(self, self.fieldX, self.fieldZ)
+  local spinDirection = MetatileBehavior.spinSlideDirection(spinBehavior)
+  if spinDirection ~= nil and settled and self._spinBlockedTile ~= self.fieldX .. ":" .. self.fieldZ then
+    -- PlayerAvatar_TryStartSpinSlide runs from the step-processing path
+    -- on a completed movement, before ordinary input walks on: held or
+    -- pressed input never suppresses it, and a standing player (no settled
+    -- arrival, or a tile a freed task latched) never retries it.
+    self._spinBlockedTile = nil
+    self._spinSlide = { direction = spinDirection, phase = "start", countdown = 0 }
+    self:_queueSpinEvent({ kind = "start", behavior = spinBehavior })
+    return "spun"
+  end
   if not self:isForcedMoving() then
     self:_endForcedMovement()
     return nil
@@ -1582,6 +1735,9 @@ end
 ---@param kind string
 function FieldPlayer:_commitTile(kind)
   self:_updateOnBridgeFlag()
+  if self._spinBlockedTile ~= nil and self._spinBlockedTile ~= self.fieldX .. ":" .. self.fieldZ then
+    self._spinBlockedTile = nil
+  end
   self._movementRevision = self._movementRevision + 1
   self._lastTraversalKind = kind
   local steps = self._committedTerrainSteps

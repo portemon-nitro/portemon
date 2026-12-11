@@ -112,6 +112,7 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field pokemonCenterHealDefinition table<string, unknown>? generated healing-ball asset definition
 ---@field gymMechanism GymMechanism? the runtime mechanism whose presented source props this composition owns
 ---@field rocketHideoutEffects RocketHideoutEffects? the runtime hideout effects whose presented trap this composition owns
+---@field lighthouseLightUp LighthouseLightUp? the runtime lighthouse light-up whose presented beam this composition owns
 ---@field legendEventScene LegendEventScene? the runtime legend scenes whose presented parts and montage this composition owns
 ---@field pokemonCareHost PokemonCareScriptHost? the runtime's script-owned care child host
 ---@field bindPokemonCarePresentation fun(runtime: FieldPresentationResourcesRuntime, acquire: fun(request: table<string, unknown>): table<string, unknown>): integer runtime care preparation binding in presented composition
@@ -955,6 +956,9 @@ function FieldPresentationResources.new(runtime)
     for _, kind in ipairs({
       "legend_wing",
       "sinjoh_stage",
+      "lighthouse_beam",
+      "fuchsia_wall",
+      "viridian_arrow",
       "sinjoh_unown",
       "sinjoh_egg",
       "hall_of_fame_machine",
@@ -999,6 +1003,58 @@ function FieldPresentationResources.new(runtime)
       local function newMechanismPlatform(slot, kind)
         return mechanismRenderer:newPlatform(slot, kind)
       end
+      local function newMechanismFuchsiaWall(modelId)
+        local definition = assert(legendDefinitions.fuchsia_wall, "the fuchsia wall definition is present")
+        local handle = mechanismRenderer:newSceneModel("fuchsia_wall", modelId + 1)
+        local clips = definition.parts[modelId + 1].clips.hit.ids
+        local wall = { record = handle.record, _plays = {} }
+        function wall:start()
+          for _, clipId in ipairs(clips) do
+            wall._plays[#wall._plays + 1] = handle:play(clipId, { loopMode = "once" })
+          end
+        end
+        function wall:updateFixed()
+          handle:updateFixed()
+        end
+        function wall:isFinished()
+          for _, play in ipairs(wall._plays) do
+            if play.player ~= nil and play.player:isComplete() ~= true then
+              return false
+            end
+          end
+          return true
+        end
+        function wall:dispose()
+          handle:dispose()
+        end
+        return wall
+      end
+      local function newMechanismViridianArrow(slot)
+        local definition = assert(legendDefinitions.viridian_arrow, "the viridian arrow definition is present")
+        local handle = mechanismRenderer:newSceneModel("viridian_arrow", slot + 1)
+        local clips = definition.parts[slot + 1].clips.slide.ids
+        local arrow = { record = handle.record, _plays = {} }
+        function arrow:start()
+          for _, clipId in ipairs(clips) do
+            arrow._plays[#arrow._plays + 1] = handle:play(clipId, { loopMode = "once" })
+          end
+        end
+        function arrow:updateFixed()
+          handle:updateFixed()
+        end
+        function arrow:isFinished()
+          for _, play in ipairs(arrow._plays) do
+            if play.player ~= nil and play.player:isComplete() ~= true then
+              return false
+            end
+          end
+          return true
+        end
+        function arrow:dispose()
+          handle:dispose()
+        end
+        return arrow
+      end
       -- The candle and the platforms load only where their generated
       -- definitions exist; an absent factory is an absent source prop.
       runtime.gymMechanism:setModelFactory({
@@ -1009,6 +1065,8 @@ function FieldPresentationResources.new(runtime)
         sinjohStage = legendDefinitions.sinjoh_stage ~= nil and function(slot)
           return mechanismRenderer:newSceneModel("sinjoh_stage", slot)
         end or nil,
+        fuchsiaWall = legendDefinitions.fuchsia_wall ~= nil and newMechanismFuchsiaWall or nil,
+        viridianArrow = legendDefinitions.viridian_arrow ~= nil and newMechanismViridianArrow or nil,
       })
     end
     if mechanismRenderer ~= nil and runtime.legendEventScene ~= nil and next(legendDefinitions) ~= nil then
@@ -1041,6 +1099,28 @@ function FieldPresentationResources.new(runtime)
           return rocketRenderer:ensureAlarmOverlay()
         end)
       end
+    end
+    if mechanismRenderer ~= nil and runtime.lighthouseLightUp ~= nil and legendDefinitions.lighthouse_beam ~= nil then
+      self.gymMechanismRenderer = self.gymMechanismRenderer or mechanismRenderer
+      local beamRenderer = mechanismRenderer
+      local beamClips = legendDefinitions.lighthouse_beam.parts[1].clips.beam.ids
+      local function newBeamModel()
+        local handle = beamRenderer:newSceneModel("lighthouse_beam", 1)
+        local beam = { record = handle.record }
+        function beam:start()
+          for _, clipId in ipairs(beamClips) do
+            handle:play(clipId)
+          end
+        end
+        function beam:updateFixed()
+          handle:updateFixed()
+        end
+        function beam:dispose()
+          handle:dispose()
+        end
+        return beam
+      end
+      runtime.lighthouseLightUp:setModelFactory({ beam = newBeamModel })
     end
     self.presenters = buildPresenters(self)
   end)

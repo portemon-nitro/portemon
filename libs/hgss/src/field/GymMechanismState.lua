@@ -9,6 +9,9 @@
 --   ecruteak   { candles = {false x4} }                   the four candles' burnt state
 --   cianwood   { winchRaised = boolean }                  the one-shot winch
 --   blackthorn { platforms = {{x,z,rotation} x3} }        the three platforms
+--   vermilion  { switches = {int,int}, gates = {bool,bool} }  trash-can pair, gate bits
+--   fuchsia    {}                                       tag only; walls are live-map data
+--   viridian   {}                                       tag only; slides are live-map data
 --   sinjoh     { choice = 0..3 }                          the Mystri Stage's unresolved/chosen legend
 --
 -- The source installs a kind through Save_Gymmick_Init (gym init) and clears
@@ -34,6 +37,9 @@ GymMechanismState.AZALEA = "azalea"
 GymMechanismState.ECRUTEAK = "ecruteak"
 GymMechanismState.CIANWOOD = "cianwood"
 GymMechanismState.BLACKTHORN = "blackthorn"
+GymMechanismState.VERMILION = "vermilion"
+GymMechanismState.FUCHSIA = "fuchsia"
+GymMechanismState.VIRIDIAN = "viridian"
 GymMechanismState.SINJOH = "sinjoh"
 
 -- The source's spider slots and switch bits (include/gymmick.h).
@@ -62,6 +68,11 @@ GymMechanismState.BLACKTHORN_ROTATIONS = 4
 -- (include/gymmick.h::GymmickUnion.blackthorn).
 GymMechanismState.BLACKTHORN_COORDINATE_MAX = 0xFFFF
 
+-- src/gymmick_init.c::NUM_TRASH_CANS: the Vermilion switch pair always names
+-- two of the fifteen cans, and the two gates are one bit per lock.
+GymMechanismState.TRASH_CAN_COUNT = 15
+GymMechanismState.VERMILION_LOCKS = 2
+
 -- src/field/gymmick/sinjoh.c::SinjohGymmick_SetChosenLegend stores one raw
 -- choice in the source union: 0 is the unresolved stage, 1..3 name the
 -- pedestal the player stands on.
@@ -81,6 +92,9 @@ local KINDS = {
   [GymMechanismState.ECRUTEAK] = true,
   [GymMechanismState.CIANWOOD] = true,
   [GymMechanismState.BLACKTHORN] = true,
+  [GymMechanismState.VERMILION] = true,
+  [GymMechanismState.FUCHSIA] = true,
+  [GymMechanismState.VIRIDIAN] = true,
   [GymMechanismState.SINJOH] = true,
 }
 
@@ -253,6 +267,44 @@ end
 
 ---@param data unknown
 ---@return table<string, unknown>
+local function checkVermilionData(data)
+  if type(data) ~= "table" then
+    fail("vermilion mechanism data must be a record", {})
+  end
+  assert(type(data) == "table", "vermilion data validation reads the record")
+  checkNoUnknownFields(data, { switches = true, gates = true }, "vermilion mechanism data")
+  local switches = data.switches
+  if type(switches) ~= "table" or #switches ~= GymMechanismState.VERMILION_LOCKS then
+    fail("vermilion switches must be one can per switch", { switches = tostring(switches) })
+  end
+  assert(type(switches) == "table", "switch validation reads the pair")
+  local checkedSwitches = {}
+  for index = 1, GymMechanismState.VERMILION_LOCKS do
+    local canId = switches[index]
+    if not isInteger(canId) or canId < 0 or canId >= GymMechanismState.TRASH_CAN_COUNT then
+      fail("a vermilion switch is outside the source can range", { index = index, canId = tostring(canId) })
+    end
+    assert(isInteger(canId), "can validation requires an integer")
+    checkedSwitches[index] = canId
+  end
+  local gates = data.gates
+  if type(gates) ~= "table" or #gates ~= GymMechanismState.VERMILION_LOCKS then
+    fail("vermilion gates must be one bit per lock", { gates = tostring(gates) })
+  end
+  assert(type(gates) == "table", "gate validation reads the pair")
+  local checkedGates = {}
+  for index = 1, GymMechanismState.VERMILION_LOCKS do
+    local open = gates[index]
+    if type(open) ~= "boolean" then
+      fail("a vermilion gate bit must be a boolean", { index = index, open = tostring(open) })
+    end
+    checkedGates[index] = open
+  end
+  return { switches = checkedSwitches, gates = checkedGates }
+end
+
+---@param data unknown
+---@return table<string, unknown>
 local function checkSinjohData(data)
   if type(data) ~= "table" then
     fail("sinjoh mechanism data must be a record", {})
@@ -273,12 +325,12 @@ local function checkUnion(kind, data)
   if type(kind) ~= "string" or not KINDS[kind] then
     fail("gym mechanism kind is not one of the port's closed kinds", { kind = tostring(kind) })
   end
-  if kind == GymMechanismState.NONE then
+  if kind == GymMechanismState.NONE or kind == GymMechanismState.FUCHSIA or kind == GymMechanismState.VIRIDIAN then
     if type(data) ~= "table" then
-      fail("an inactive gym union carries an empty data record", {})
+      fail("a dataless gym union carries an empty data record", {})
     end
-    assert(type(data) == "table", "inactive data validation reads the record")
-    checkNoUnknownFields(data, {}, "inactive gym mechanism data")
+    assert(type(data) == "table", "dataless data validation reads the record")
+    checkNoUnknownFields(data, {}, "dataless gym mechanism data")
     return {}
   end
   if kind == GymMechanismState.VIOLET then
@@ -295,6 +347,9 @@ local function checkUnion(kind, data)
   end
   if kind == GymMechanismState.SINJOH then
     return checkSinjohData(data)
+  end
+  if kind == GymMechanismState.VERMILION then
+    return checkVermilionData(data)
   end
   return checkAzaleaData(data)
 end
@@ -339,6 +394,10 @@ function GymMechanismState:initialize(kind)
   elseif kind == GymMechanismState.SINJOH then
     -- GymmickInit_Sinjoh loads the stage and leaves the choice unresolved.
     defaults = { choice = 0 }
+  elseif kind == GymMechanismState.VERMILION then
+    -- InitVermilionGym's cleared shape; the mechanism's own placement
+    -- (badge-owned gates or a drawn switch pair) settles over it at init.
+    defaults = { switches = { 0, 0 }, gates = { false, false } }
   end
   self._data = checkUnion(kind, defaults)
 end
@@ -548,6 +607,50 @@ function GymMechanismState:setSinjohChoice(choice)
     fail("sinjoh choice is outside the source pedestal range", { choice = tostring(choice) })
   end
   self._data.choice = choice
+end
+
+---@return integer[] the two source switch cans, detached
+function GymMechanismState:vermilionSwitches()
+  requireKind(self, GymMechanismState.VERMILION)
+  local switches = assert(self._data.switches, "a vermilion union always carries its switches") --[[@as integer[] ]]
+  return { switches[1], switches[2] }
+end
+
+---@param first integer zero-based source can id
+---@param second integer zero-based source can id
+function GymMechanismState:setVermilionSwitches(first, second)
+  requireKind(self, GymMechanismState.VERMILION)
+  for _, canId in ipairs({ first, second }) do
+    if not isInteger(canId) or canId < 0 or canId >= GymMechanismState.TRASH_CAN_COUNT then
+      fail("a vermilion switch is outside the source can range", { canId = tostring(canId) })
+    end
+  end
+  assert(isInteger(first) and isInteger(second), "switch writes require integers")
+  self._data.switches = { first, second }
+end
+
+---@return boolean[] the two source gate bits, detached
+function GymMechanismState:vermilionGates()
+  requireKind(self, GymMechanismState.VERMILION)
+  local gates = assert(self._data.gates, "a vermilion union always carries its gates") --[[@as boolean[] ]]
+  return { gates[1], gates[2] }
+end
+
+-- VermilionGymmick_GateAction writes its lock's bit at action start: lock 0
+-- owns gate bit 0, lock 1 owns bit 1, exactly like the source lockno byte.
+---@param lockno integer zero-based source lock selector
+---@param open boolean
+function GymMechanismState:setVermilionGate(lockno, open)
+  requireKind(self, GymMechanismState.VERMILION)
+  if not isInteger(lockno) or lockno < 0 or lockno >= GymMechanismState.VERMILION_LOCKS then
+    fail("vermilion lock selector is outside the source pair", { lockno = tostring(lockno) })
+  end
+  if type(open) ~= "boolean" then
+    fail("a vermilion gate bit must be a boolean", { open = tostring(open) })
+  end
+  assert(isInteger(lockno), "lock indexing requires an integer")
+  local gates = assert(self._data.gates, "a vermilion union always carries its gates") --[[@as boolean[] ]]
+  gates[lockno + 1] = open
 end
 
 ---@return table<string, unknown> detached bucket

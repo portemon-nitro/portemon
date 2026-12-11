@@ -75,6 +75,42 @@ function T.the_switch_flip_carries_its_source_operand()
   Assert.deepEqual(mechanism.begins[1].operands, { switchNumber = 1 })
 end
 
+-- The Vermilion lock action carries its two raw selector bytes to the
+-- mechanism exactly as the runtime evaluated them.
+function T.the_vermilion_lock_carries_its_source_selectors()
+  local ctx, mechanism = newContext({ "complete" })
+  GymMechanismTask.create({ action = "vermilion_lock", lockno = 1, relock = false }, ctx)
+  Assert.deepEqual(mechanism.begins[1], {
+    action = "vermilion_lock",
+    operands = { lockno = 1, relock = false },
+  })
+end
+
+-- The lighthouse light-up belongs to the field-effects owner, never to the
+-- gym mechanism union: its task begins and cancels there.
+function T.the_lighthouse_light_up_routes_to_the_field_effects_owner()
+  local effects = { begins = {}, cancellations = {} }
+  function effects:begin(action, operands)
+    self.begins[#self.begins + 1] = { action = action, operands = operands }
+  end
+  function effects:step()
+    return "complete"
+  end
+  function effects:takeResult()
+    return nil
+  end
+  function effects:cancelRide(reason)
+    self.cancellations[#self.cancellations + 1] = reason
+  end
+  local ctx = { services = { fieldEffects = effects } }
+  local state = GymMechanismTask.create({ action = "lighthouse" }, ctx)
+  Assert.deepEqual(effects.begins[1].action, "lighthouse")
+  Assert.isTrue(GymMechanismTask.poll(state, ctx).complete)
+  local state2 = GymMechanismTask.create({ action = "lighthouse" }, ctx)
+  GymMechanismTask.cancel(state2, "test", ctx)
+  Assert.deepEqual(effects.cancellations, { "test" })
+end
+
 -- Cancellation restores the mechanism's own settled state, and a repeated
 -- cancellation is a clean no-op.
 function T.cancellation_releases_the_mechanism_exactly_once()

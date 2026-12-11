@@ -565,17 +565,32 @@ local function compileRenderEnvironment(romFs, map, sha1hex)
   local lightBytes =
     assert(romFs:readSourcePath(selectedLight.sourcePath), "missing field-light profile: " .. selectedLight.sourcePath)
   local lightProfile = assert(HgssFieldLightProfile.parse(lightBytes, { sourcePath = selectedLight.sourcePath }))
-  return {
-    lighting = { records = lightProfile.records },
-    edgeColors = HgssFieldEdgeColors.tableForAreaLightPattern(area.lightTypeRaw),
-    weatherId = map.weather,
-    fog = HgssFieldFog.runtimePreset(HgssFieldFog.resolve(map.weather)),
-  }, {
+  local lighting = { records = lightProfile.records }
+  local provenance = {
     areaDataMemberId = map.areaDataMemberId,
     areaDataMemberSha1 = sha1hex(areaBytes),
     fieldLightSourcePath = selectedLight.sourcePath,
     fieldLightSourceSha1 = sha1hex(lightBytes),
   }
+  -- A dungeon area also carries its second dungeon profile: the lighting
+  -- the lighthouse light switch swaps in for this map visit. Its source
+  -- rides the provenance so a change rebuilds the map record.
+  local secondLight = HgssFieldLighting.secondDungeonForLightType(area.lightTypeRaw)
+  if secondLight ~= nil then
+    local secondBytes =
+      assert(romFs:readSourcePath(secondLight.sourcePath), "missing field-light profile: " .. secondLight.sourcePath)
+    local secondProfile = assert(HgssFieldLightProfile.parse(secondBytes, { sourcePath = secondLight.sourcePath }))
+    lighting.secondDungeonRecords = secondProfile.records
+    provenance.secondDungeonFieldLightSourcePath = secondLight.sourcePath
+    provenance.secondDungeonFieldLightSourceSha1 = sha1hex(secondBytes)
+  end
+  return {
+    lighting = lighting,
+    edgeColors = HgssFieldEdgeColors.tableForAreaLightPattern(area.lightTypeRaw),
+    weatherId = map.weather,
+    fog = HgssFieldFog.runtimePreset(HgssFieldFog.resolve(map.weather)),
+  },
+    provenance
 end
 
 local BATTLE_BACKGROUNDS = {}
@@ -669,6 +684,10 @@ local function compileMap(romFs, map, source, headerSource, sha1hex, hashLua, ge
     fieldLightSourcePath = environmentSource.fieldLightSourcePath,
     fieldLightSourceSha1 = environmentSource.fieldLightSourceSha1,
   }
+  if environmentSource.secondDungeonFieldLightSourcePath ~= nil then
+    dependencies.secondDungeonFieldLightSourcePath = environmentSource.secondDungeonFieldLightSourcePath
+    dependencies.secondDungeonFieldLightSourceSha1 = environmentSource.secondDungeonFieldLightSourceSha1
+  end
   local rockSmashBytes = must(source.rockSmashArchive:readMember(map.id)) --[[@as string]]
   local rockSmash = must(FieldMoveEncounterData.decodeRockSmash(rockSmashBytes, romFs:version()))
   local headbuttBytes = must(source.headbuttArchive:readMember(map.id)) --[[@as string]]

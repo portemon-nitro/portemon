@@ -28,6 +28,7 @@ local FieldTextureAnimation = require("romdump.src.digest.field.FieldTextureAnim
 local Hashing = require("romdump.src.digest.Hashing")
 local HgssFieldEdgeColors = require("romdump.src.digest.field.HgssFieldEdgeColors")
 local HgssFieldFog = require("romdump.src.digest.field.HgssFieldFog")
+local HgssFieldLightProfile = require("romdump.src.digest.field.HgssFieldLightProfile")
 local LandDataBuilder = require("tests.support.LandDataBuilder")
 local MapAssetCache = require("libs.assets.src.MapAssetCache")
 local MapAssetCompiler = require("romdump.src.digest.map.MapAssetCompiler")
@@ -1111,6 +1112,60 @@ function T.indoor_map_compilation_keeps_its_existing_readiness_path()
   dependencies.cacheFormat = "stale-map-cache-format"
   cacheFs:writeLua(MapAssetCache.mapDir(bundle.mapId) .. "/dependencies.lua", dependencies)
   Assert.isFalse(MapCompilePlan.isReady(cacheFs, matchingPlan))
+end
+
+-- One field-light record block (CRLF) whose diffuse line distinguishes the
+-- first dungeon profile from the second.
+local function dungeonProfileText(diffuseLine)
+  local off = "0,0,0,0,0,0,0,"
+  return table.concat({
+    "0,",
+    "1,11,11,11,-296,-296,-296,",
+    off,
+    off,
+    off,
+    diffuseLine,
+    "10,10,10,",
+    "14,14,16,",
+    "8,8,11,",
+    "",
+  }, "\r\n") .. "\r\nEOF\r\n"
+end
+
+-- A dungeon area (raw light type 2) scene carries BOTH dungeon profiles:
+-- the first as the lighting the map starts with, the second (dun20_02) as
+-- the optional records the lighthouse light switch swaps in, each
+-- provenanced in the dependency record. A non-dungeon area carries none.
+function T.dungeon_area_emits_the_second_dungeon_lighting_and_provenance()
+  local bundle = assert(MapAssetCompiler.compile(MapRomFixture.build({}), MapRomFixture.MAP_SYMBOL))
+  Assert.isNil(bundle.scene.lighting.secondDungeonRecords, "a non-dungeon area carries no second-dungeon lighting")
+  Assert.isNil(bundle.dependencies.secondDungeonFieldLightSourcePath, "a non-dungeon area provenances no second profile")
+  Assert.isNil(bundle.dependencies.secondDungeonFieldLightSourceSha1, "a non-dungeon area provenances no second hash")
+
+  local firstText = dungeonProfileText("14,14,16,")
+  local secondText = dungeonProfileText("1,2,3,")
+  local romFs = MapRomFixture.build({ lightTypeRaw = 2 })
+  romFs.readSourcePath = function(_, path)
+    if path == "data/dun20_01light.txt" then
+      return firstText
+    end
+    Assert.equal(path, "data/dun20_02light.txt", "the second dungeon profile is dun20_02")
+    return secondText
+  end
+  local dungeon = assert(MapAssetCompiler.compile(romFs, MapRomFixture.MAP_SYMBOL))
+  Assert.deepEqual(
+    dungeon.scene.lighting.records,
+    HgssFieldLightProfile.parse(firstText).records,
+    "the dungeon scene starts under the first dungeon profile"
+  )
+  Assert.deepEqual(
+    dungeon.scene.lighting.secondDungeonRecords,
+    HgssFieldLightProfile.parse(secondText).records,
+    "the dungeon scene carries the second dungeon profile for the light switch"
+  )
+  Assert.equal(dungeon.dependencies.fieldLightSourcePath, "data/dun20_01light.txt")
+  Assert.equal(dungeon.dependencies.secondDungeonFieldLightSourcePath, "data/dun20_02light.txt")
+  Assert.equal(dungeon.dependencies.secondDungeonFieldLightSourceSha1, Hashing.sha1hex(secondText))
 end
 
 return { tests = T }

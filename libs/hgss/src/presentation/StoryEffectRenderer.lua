@@ -431,11 +431,23 @@ function StoryEffectRenderer:drawAlarmOverlay(status)
   return true
 end
 
+-- Paint one full-screen white palette fade at the given alpha: the
+-- lighthouse light-up's cover while its lamp switches on.
+---@param alpha number within 0..1
+function StoryEffectRenderer:drawWhiteFade(alpha)
+  local graphics = assert(love and love.graphics, "the white fade requires the graphics boundary")
+  assert(alpha >= 0 and alpha <= 1, "the white fade alpha is within 0..1")
+  local width, height = graphics.getDimensions()
+  graphics.setColor(1, 1, 1, alpha)
+  graphics.rectangle("fill", 0, 0, width, height)
+  graphics.setColor(1, 1, 1, 1)
+end
+
 -- Draw the props one borrowed presentation snapshot places. The snapshot is
 -- an owner's own per-tick record of where each source prop stands: the gym
 -- mechanism's placements and the hideout's trap travel through this one draw,
 -- and an absent prop draws nothing.
----@param status GymMechanism.Presentation|RocketHideoutEffects.Presentation|LegendEventScene.Presentation
+---@param status GymMechanism.Presentation|RocketHideoutEffects.Presentation|LegendEventScene.Presentation|LighthouseLightUp.Presentation
 ---@return table[]
 function StoryEffectRenderer:drawItems(status)
   assert(type(status) == "table", "story effect status is required")

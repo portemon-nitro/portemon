@@ -2,6 +2,7 @@
 -- present artifacts.
 
 local Assert = require("tests.support.Assert")
+local Errors = require("libs.errors.src.Errors")
 local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
 local CollisionFixture = require("tests.support.CollisionFixture")
@@ -229,7 +230,7 @@ function T.referenced_paths_includes_neighbor_batches_and_materials()
   local neighborCollision = "data/generated/maps/0060/neighbors/3/collision.g4collision"
   local neighborTerrain = "data/generated/maps/0060/neighbors/3/terrain.lua"
   local scene = {
-    schema = "g4-map-scene-v14",
+    schema = "g4-map-scene-v15",
     mapId = 61,
     mapBatches = {},
     materials = {},
@@ -253,6 +254,44 @@ function T.referenced_paths_includes_neighbor_batches_and_materials()
   Assert.isTrue(contains(paths, neighborTexture), "missing neighbor texture path")
   Assert.isTrue(contains(paths, neighborCollision), "missing neighbor collision path")
   Assert.isTrue(contains(paths, neighborTerrain), "missing neighbor terrain path")
+end
+
+function T.scene_lighting_rejects_malformed_second_dungeon_records()
+  local function sceneWith(secondDungeonRecords)
+    return {
+      schema = MapAssetCache.SCENE_SCHEMA,
+      mapId = 61,
+      mapBatches = {},
+      materials = {},
+      buildingInstances = {},
+      neighbors = {},
+      terrainAnimations = { textureSrt = false },
+      lighting = {
+        records = { {
+          endHalfSeconds = 0,
+          lights = {},
+          diffuseRgb555 = 1,
+          ambientRgb555 = 0,
+          specularRgb555 = 0,
+          emissionRgb555 = 0,
+        } },
+        secondDungeonRecords = secondDungeonRecords,
+      },
+    }
+  end
+  -- referencedPaths validates the scene lighting before walking it: a
+  -- well-formed second profile returns the scene's (empty) path list
+  -- instead of raising MAP_CACHE_SCENE_INVALID.
+  Assert.deepEqual(MapAssetCache.referencedPaths(sceneWith({ {} }), nil), {}, "non-empty second-dungeon records pass")
+  for _, malformed in ipairs({ {}, "records", 4 }) do
+    local err = Assert.throws(function()
+      MapAssetCache.referencedPaths(sceneWith(malformed), nil)
+    end)
+    Assert.isTrue(
+      Errors.is(err) and err.code == "MAP_CACHE_SCENE_INVALID",
+      "present-but-empty or wrong-type second-dungeon records are malformed"
+    )
+  end
 end
 
 function T.current_scene_rejects_malformed_neighbor_xyz_placement()

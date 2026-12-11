@@ -83,6 +83,12 @@ local function sessionOptions(overrides)
       isForcedMoving = function()
         return false
       end,
+      takeSpinSlideEvents = function()
+        return nil
+      end,
+      isIceForcedMoving = function()
+        return false
+      end,
       stopAndFace = function() end,
       presentationState = function()
         return { locomotionActive = false, gesturePose = nil, gestureTick = nil, gestureOffsetY = 0 }
