@@ -307,6 +307,23 @@ function PartyPresentationFixture.manifest()
         raised = color(232, 216, 184),
         depressed = color(88, 80, 72),
       },
+      -- Semantic per-style roles the compiled manifest carries: raised
+      -- ink over the raised fill, depressed ink over the depressed fill,
+      -- synthesized from the palettes above for every style.
+      textRoles = {
+        command = {
+          raised = textRole(84, 84, 84, 80, 80, 80, 232, 216, 184),
+          depressed = textRole(248, 248, 248, 80, 80, 80, 88, 80, 72),
+        },
+        field = {
+          raised = textRole(84, 84, 84, 80, 80, 80, 232, 216, 184),
+          depressed = textRole(248, 248, 248, 80, 80, 80, 88, 80, 72),
+        },
+        cancel = {
+          raised = textRole(84, 84, 84, 80, 80, 80, 232, 216, 184),
+          depressed = textRole(248, 248, 248, 80, 80, 80, 88, 80, 72),
+        },
+      },
       frames = {
         standard = {
           raised = image("assets/generated/party/menu-standard-raised.g4im", 128, 32),

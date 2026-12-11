@@ -11,10 +11,13 @@
 -- record translates for the host.
 
 local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
+local MenuInteraction = require("libs.ui.src.MenuInteraction")
+local MenuSurface = require("libs.ui.src.MenuSurface")
 local PartyScreenController = require("libs.hgss.src.ui.PartyScreenController")
 local PartyScreenInterface = require("game.hgss.src.field.PartyScreenInterface")
 local PartyScreenLayout = require("libs.hgss.src.ui.PartyScreenLayout")
 local PartyScreenModel = require("libs.hgss.src.ui.PartyScreenModel")
+local PartyMenuSurface = require("libs.hgss.src.ui.PartyMenuSurface")
 
 ---@class PartyScreenState
 ---@field _manifest table<string, unknown> the validated party presentation manifest
@@ -36,8 +39,11 @@ local PartyScreenModel = require("libs.hgss.src.ui.PartyScreenModel")
 ---@field _settleTicks integer gated interactive ticks remaining before input forwards
 ---@field _detailOverlay boolean the wrapper-owned host toggle for the one-display detail overlay; never persisted, never native state
 ---@field _controller PartyScreenController
+---@field _menuInteraction MenuInteraction the one per-open interaction the screen publishes admitted menu tokens into
 ---@field _session ApplicationPresentation the per-open presentation session
----@field _signature string? the last resolved measurement signature
+---@field _signature string? the measurement signature behind the accepted plan
+---@field _menuKey string? the spec fingerprint behind the accepted menu token, nil outside the menu scope
+---@field _acceptedCancellable boolean? the cancel permission behind the accepted plan
 ---@field _disposed boolean
 local PartyScreenState = {}
 PartyScreenState.__index = PartyScreenState
@@ -170,6 +176,7 @@ function PartyScreenState.new(opts)
     canCancel = true
   end
   assert(type(canCancel) == "boolean", "cancel permission must be a boolean")
+  local menuInteraction = MenuInteraction.new()
   local self = setmetatable({
     _manifest = manifest,
     _policy = opts.actionPolicy or productionPolicy(service, manifestLabels(manifest)),
@@ -189,6 +196,10 @@ function PartyScreenState.new(opts)
     _revealSecond = 0,
     _settleTicks = 0,
     _detailOverlay = false,
+    _menuInteraction = menuInteraction,
+    _signature = nil,
+    _menuKey = nil,
+    _acceptedCancellable = nil,
     _disposed = false,
   }, PartyScreenState)
   local function refreshModel()
@@ -214,7 +225,9 @@ function PartyScreenState.new(opts)
   local controller
   local session
   local built, buildErr = pcall(function()
-    session = ApplicationPresentation.new(PartyScreenInterface.defaults(manifest), opts.overrides)
+    -- The controller is built first (its layout resolver is lazy) so
+    -- its executable chooseEntry handlers are the bindings the
+    -- production menu plans admit under.
     controller = PartyScreenController.new({
       context = context,
       initialFocus = opts.initialFocus,
@@ -230,7 +243,12 @@ function PartyScreenState.new(opts)
       promptShape = self._promptShape,
       item = self._item,
       effect = opts.effect,
+      menuInteraction = menuInteraction,
     })
+    session = ApplicationPresentation.new(
+      PartyScreenInterface.defaults(manifest, assert(controller):menuCommands()),
+      opts.overrides
+    )
   end)
   if not built then
     if session ~= nil then
@@ -244,7 +262,7 @@ function PartyScreenState.new(opts)
   self._controller = assert(controller, "the party screen requires its native controller")
   self._session = assert(session, "the party screen requires its presentation session")
   local resolveOk, resolveErr = pcall(function()
-    self._session:resolve(self:_measured(), self:_view())
+    self:_resolveSession(self:_measured(), self:_view())
   end)
   if not resolveOk then
     self._controller:dispose()
@@ -328,9 +346,9 @@ end
 function PartyScreenState:refreshPresentation(view)
   assert(not self._disposed, "a disposed party wrapper refreshes nothing")
   if type(view) == "table" and view.preparationState ~= nil and view.preparationState ~= "ready" then
-    return self._session:resolve(self:_measured(), self:_view())
+    return self:_resolveSession(self:_measured(), self:_view())
   end
-  return self._session:resolve(self:_measured(), view or self:_view())
+  return self:_resolveSession(self:_measured(), view or self:_view())
 end
 
 -- The published plan is the native-like one-display shape exactly when
@@ -358,6 +376,76 @@ local function isNativeLikePlan(plan)
       and second.interactive == false
   end
   return false
+end
+
+-- Whether the menu facts behind the accepted plan moved since its
+-- publication. The accepted spec fingerprint (owned here, committed
+-- only when a candidate adopts) is the one comparison; the pure
+-- PartyMenuSurface.key derives it from the view. A rejected candidate
+-- leaves the accepted key untouched, so the next tick retries.
+---@param view table<string, unknown>
+---@return boolean
+function PartyScreenState:_menuChanged(view)
+  local spec = PartyMenuSurface.specFromStatus(view)
+  return PartyMenuSurface.key(spec) ~= self._menuKey
+end
+
+-- The cancel permission a view resolves its content with: an explicit
+-- boolean rides the view, anything else takes the controller default.
+---@param view table<string, unknown>
+---@return boolean
+local function cancellableOf(view)
+  local cancellable = view.cancellable
+  if type(cancellable) == "boolean" then
+    return cancellable
+  end
+  return true
+end
+
+-- Resolves and publishes one plan through the presentation session as
+-- one coherent adoption: prepare the host candidate, validate the
+-- menu token against the logical scope, adopt the host plan, publish
+-- the identical token into the stable interaction, then commit the
+-- accepted facts. A candidate that fails preparation or validation
+-- changes neither the accepted pair nor any accepted marker, and a
+-- held press or feedback sequence survives it. Only a successfully
+-- adopted measurement change retires the controller's pointer capture
+-- (the session already queued its own cancellation at adoption).
+---@param measurement DisplayMeasurement
+---@param view table<string, unknown>
+---@return table<string, unknown>
+function PartyScreenState:_resolveSession(measurement, view)
+  local spec = PartyMenuSurface.specFromStatus(view)
+  local candidate, adopt = self._session:prepare(measurement, view)
+  local token = candidate.content.menuSurface
+  if spec ~= nil then
+    assert(MenuSurface.isPlan(token), "an open party menu requires its admitted menu surface")
+  elseif token ~= nil then
+    assert(MenuSurface.isPlan(token), "a published party menu surface must be admitted")
+  end
+  local signatureChanged = self._signature ~= nil and measurement.signature ~= self._signature
+  -- Validate the menu candidate before either side adopts: a
+  -- contract rejection then retains the host/menu pair untouched.
+  -- Scope exit is the one tokenless publication: outside the menu
+  -- scope the interaction already holds no plan, and republishing
+  -- nil would pointlessly retire feedback/focus it does not hold.
+  local retiring = token == nil and self._menuInteraction:plan() ~= nil
+  ---@type (fun(): MenuSurface.Plan?)?
+  local adoptMenu = nil
+  if token ~= nil or retiring then
+    adoptMenu = self._menuInteraction:preparePublish(token --[[@as MenuSurface.Plan?]])
+  end
+  adopt()
+  if adoptMenu ~= nil then
+    adoptMenu()
+  end
+  self._menuKey = PartyMenuSurface.key(spec)
+  self._signature = measurement.signature
+  self._acceptedCancellable = cancellableOf(view)
+  if signatureChanged then
+    self._controller:cancelPointerCapture()
+  end
+  return candidate
 end
 
 -- One fixed tick: cancel stale presses across measurement changes,
@@ -431,34 +519,28 @@ function PartyScreenState:updateFixed(uiInput)
     if self._settleTicks > 0 then
       self._settleTicks = self._settleTicks - 1
     end
-    local session = self._session
     local measurement = self:_measured()
-    local signature = measurement.signature
-    if signature ~= nil and signature ~= self._signature then
-      if self._signature ~= nil then
-        self:cancelPointerCapture()
-      end
-      self._signature = signature
-    end
-    session:resolve(measurement, self:_view())
+    self:_resolveSession(measurement, self:_view())
     return
   end
   local session = self._session
   local measurement = self:_measured()
-  local signature = measurement.signature
-  local signatureChanged = signature ~= nil and signature ~= self._signature
-  if signatureChanged then
-    if self._signature ~= nil then
-      self:cancelPointerCapture()
-    end
-    self._signature = signature
-  end
   local raw = assert(uiInput, "the party input must be an event list")
-  -- A measurement change republishes first so the toggle scan below
-  -- reads the effective geometry: a reflow out of the native-like shape
-  -- must forward the menu press instead of consuming it as a toggle.
-  if signatureChanged then
-    session:resolve(measurement, self:_view())
+  -- Any accepted fact stale against the live snapshot republishes
+  -- before input maps: a new measurement signature, a moved menu spec,
+  -- a changed cancel permission, or a host-overlay shape the accepted
+  -- plan does not show. A rejected candidate aborts the tick with the
+  -- accepted pair intact, and the next tick retries the same check.
+  local preView = self:_view()
+  local published = session:plan()
+  local overlayStale = isNativeLikePlan(published) and (#published.panes == 2) ~= (self._detailOverlay == true)
+  if
+    (measurement.signature ~= nil and measurement.signature ~= self._signature)
+    or cancellableOf(preView) ~= self._acceptedCancellable
+    or overlayStale
+    or self:_menuChanged(preView)
+  then
+    self:_resolveSession(measurement, preView)
   end
   local remaining = raw
   local toggled = false
@@ -483,28 +565,19 @@ function PartyScreenState:updateFixed(uiInput)
   if toggled then
     -- The changed hit geometry publishes once before the remaining batch
     -- maps; there is no redundant pre-toggle publish on this path.
-    session:resolve(measurement, self:_view())
-  elseif not signatureChanged then
-    -- Without a measurement or overlay change the published plan still
-    -- matches: overlay visibility is compared so a previously failed
-    -- publish recovers on the next tick instead of mapping stale hits.
-    local published = session:plan()
-    if isNativeLikePlan(published) then
-      local overlayShown = #published.panes == 2
-      if overlayShown ~= (self._detailOverlay == true) then
-        session:resolve(measurement, self:_view())
-      end
-    end
+    self:_resolveSession(measurement, self:_view())
   end
-  -- The plan carries only placement and cancel permission, so only a
-  -- permission change across the controller tick republishes: cursor,
-  -- menu, prompt, swap, and icon-clock facts reach draw through the
-  -- fresh view, never through a rebuilt plan.
-  local cancellableBefore = self._controller:cancellable()
+  -- The plan carries placement and cancel permission, and its menu
+  -- surface is built from the controller's menu facts, so a permission
+  -- change or a menu-fact change across the controller tick republishes:
+  -- cursor, prompt, swap, and icon-clock facts reach draw through the
+  -- fresh view, but menu navigation, pointer hits, and menu paint all
+  -- read the surface from the published plan.
   local mapped = session:mapInput(remaining, self:_view())
   self._controller:updateFixed(mapped)
-  if self._controller:cancellable() ~= cancellableBefore then
-    session:resolve(measurement, self:_view())
+  local endView = self:_view()
+  if self._controller:cancellable() ~= self._acceptedCancellable or self:_menuChanged(endView) then
+    self:_resolveSession(measurement, endView)
   end
 end
 
@@ -540,10 +613,17 @@ function PartyScreenState:takeIntent()
   return self._controller:takeIntent()
 end
 
--- Forwards the flow's outcome into the waiting controller.
+-- Forwards the flow's outcome into the waiting controller. A silent
+-- outcome restores a menu between ticks, so a changed signature
+-- republishes here: no later tick compares against the unrestored
+-- facts, and the published surface must already match the controller.
 ---@param outcome table<string, unknown>
 function PartyScreenState:completeAction(outcome)
   self._controller:completeAction(outcome)
+  local view = self:_view()
+  if self:_menuChanged(view) then
+    self:_resolveSession(self:_measured(), view)
+  end
 end
 
 -- The host result contract: the final close record translates to the
@@ -587,6 +667,7 @@ function PartyScreenState:dispose()
   end
   self._disposed = true
   self:_releasePreparation()
+  self._menuInteraction:publish(nil)
   self._session:dispose()
   self._controller:dispose()
 end

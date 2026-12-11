@@ -192,7 +192,12 @@ local function openScriptMart(game, scriptId)
   game:advanceUntil("the script-owned mart opens: " .. scriptId, function()
     return game.runtime.martHost:isActive()
   end, 480)
-  return hostStatus(game)
+  local status = hostStatus(game)
+  Assert.notNil(
+    status.presentation and status.presentation.content and status.presentation.content.menuSurface,
+    "the opened buy mart publishes its lower menu surface"
+  )
+  return status
 end
 
 local function advancePrinter(game, printerState, targetState, label, maxEdges)

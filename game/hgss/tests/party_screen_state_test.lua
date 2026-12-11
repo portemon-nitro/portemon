@@ -126,6 +126,45 @@ local function sourceManifest()
     contextMenu = {
       topLevel = PartyPresentationFixture.manifest().contextMenu.topLevel,
       subcontext = PartyPresentationFixture.manifest().contextMenu.subcontext,
+      frames = PartyPresentationFixture.manifest().contextMenu.frames,
+      textRoles = {
+        command = {
+          raised = {
+            foreground = { r = 248, g = 248, b = 248 },
+            shadow = { r = 136, g = 136, b = 136 },
+            background = { r = 64, g = 64, b = 64 },
+          },
+          depressed = {
+            foreground = { r = 255, g = 255, b = 255 },
+            shadow = { r = 80, g = 80, b = 80 },
+            background = { r = 16, g = 16, b = 16 },
+          },
+        },
+        field = {
+          raised = {
+            foreground = { r = 144, g = 192, b = 248 },
+            shadow = { r = 40, g = 80, b = 160 },
+            background = { r = 64, g = 64, b = 64 },
+          },
+          depressed = {
+            foreground = { r = 160, g = 208, b = 255 },
+            shadow = { r = 32, g = 64, b = 144 },
+            background = { r = 16, g = 16, b = 16 },
+          },
+        },
+        cancel = {
+          raised = {
+            foreground = { r = 248, g = 248, b = 248 },
+            shadow = { r = 136, g = 136, b = 136 },
+            background = { r = 64, g = 64, b = 64 },
+          },
+          depressed = {
+            foreground = { r = 255, g = 255, b = 255 },
+            shadow = { r = 80, g = 80, b = 80 },
+            background = { r = 16, g = 16, b = 16 },
+          },
+        },
+      },
     },
   }
 end
@@ -199,6 +238,16 @@ local function mutableService(calls, members)
   }
 end
 
+local function surfaceIdentity(surface)
+  local MenuSurface = require("libs.ui.src.MenuSurface")
+  for _, target in ipairs(MenuSurface.targets(surface)) do
+    if target.id == "entry:1" then
+      return target.identity
+    end
+  end
+  return nil
+end
+
 local function openParty(ready, failure, calls, screenOptions)
   local preparations = 0
   local cancels = 0
@@ -234,6 +283,7 @@ local function openParty(ready, failure, calls, screenOptions)
     selectionOnly = screenOptions and screenOptions.selectionOnly,
     isEligible = screenOptions and screenOptions.isEligible,
     canCancel = screenOptions and screenOptions.canCancel,
+    actionPolicy = screenOptions and screenOptions.actionPolicy,
     measureDisplay = function()
       return measurement
     end,
@@ -1191,10 +1241,10 @@ function T.menu_toggle_with_pointer_input_publishes_once_with_matching_target()
   local state = openNative("publish-once:800x600")
   local resolves = 0
   local session = state._session
-  local baseResolve = session.resolve
-  session.resolve = function(self, measurement, view)
+  local basePrepare = session.prepare
+  session.prepare = function(self, measurement, view)
     resolves = resolves + 1
-    return baseResolve(self, measurement, view)
+    return basePrepare(self, measurement, view)
   end
   local before = state:status()
   local frame = contentPaneFrame(before)
@@ -1260,10 +1310,10 @@ function T.stable_ticks_reuse_the_published_plan_and_refresh_on_demand()
   end)
   local resolves = 0
   local session = state._session
-  local baseResolve = session.resolve
-  session.resolve = function(self, measurement, view)
+  local basePrepare = session.prepare
+  session.prepare = function(self, measurement, view)
     resolves = resolves + 1
-    return baseResolve(self, measurement, view)
+    return basePrepare(self, measurement, view)
   end
   local tickBefore = state:status().anim.tick
   local cursorBefore = state:status().cursorNode
@@ -1380,6 +1430,664 @@ function T.selection_only_pick_threads_eligibility_and_blocks_cancel()
   Assert.equal(result.kind, "selected", "the picker reports its selection")
   Assert.equal(result.slot, 1, "the selection names the eligible slot")
   Assert.equal(#calls.swaps, 0, "selection never reorders the persistent party")
+  state:dispose()
+end
+
+-- The canonical published plan carries the open menu surface exactly
+-- while a context, item, or mail menu is open: browse publishes none,
+-- pointer taps land through the same plan the controller draws from,
+-- and returning to browse clears it again.
+local MenuSurface = require("libs.ui.src.MenuSurface")
+local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
+local FocusGraph = require("libs.ui.src.FocusGraph")
+
+local function publishedSurface(state)
+  -- Observe the already-published plan only: resolving here would mask
+  -- a missed publication on the tick that should have published it.
+  local plan = assert(state:status().presentation, "the ready screen publishes its plan")
+  local content = assert(plan.content, "the published plan carries canonical content")
+  return content.menuSurface, plan
+end
+
+function T.open_menus_publish_a_surface_through_the_canonical_plan()
+  local calls = { swaps = {} }
+  -- The default production policy offers no summary/item rows; inject the
+  -- full source-ordered menu so the tap and submenu halves address the
+  -- rows they name.
+  local policy = {
+    menuFor = function()
+      return {
+        { kind = "summary", label = "SUMMARY" },
+        { kind = "switch", label = "SWITCH" },
+        { kind = "item", label = "ITEM" },
+        { kind = "quit", label = "QUIT" },
+      }
+    end,
+    submenuFor = function()
+      return {
+        { kind = "give", label = "GIVE" },
+        { kind = "quit", label = "QUIT" },
+      }
+    end,
+    evaluateTarget = function()
+      return { compatible = true }
+    end,
+  }
+  local state = openParty(true, nil, calls, { actionPolicy = policy })
+  drainReveal(state)
+  local browseSurface = publishedSurface(state)
+  Assert.isNil(browseSurface, "browse publishes no menu surface")
+
+  state:updateFixed({ { type = "confirm" } })
+  local opened = state:status()
+  Assert.equal(opened.action, "context", "setup opens the context menu")
+  local menuCount = assert(opened.menu, "the open menu carries its entries")
+  local surface = publishedSurface(state)
+  Assert.notNil(surface, "the open context menu publishes its surface in the canonical plan")
+  local targets = MenuSurface.targets(surface)
+  Assert.equal(#targets, #menuCount, "the surface hits one target per open entry")
+  for index, target in ipairs(targets) do
+    Assert.equal(target.id, "entry:" .. index, "surface targets keep row order")
+  end
+  local touch = PartyPresentationFixture.manifest().contextMenu.topLevel[#menuCount][1].touch
+  local right = touch.right == 0 and 256 or touch.right
+  local centerX = touch.left + math.floor((right - touch.left) / 2)
+  local centerY = touch.top + 1
+  local hitTarget = MenuSurface.hitTest(surface, centerX, centerY)
+  Assert.notNil(hitTarget)
+  Assert.equal(hitTarget.id, "entry:1", "the first touch target hits its row")
+  Assert.equal(FocusGraph.move(MenuSurface.focusGraph(surface), "entry:1", "down"), "entry:2", "the surface graph moves down a row")
+
+  local placement = nil
+  for _, pane in ipairs(assert(state:status().presentation.panes, "the published plan carries its panes")) do
+    if pane.id == "content" then
+      placement = assert(pane.placement, "the content pane carries its placement")
+    end
+  end
+  local hostX, hostY = LayoutGeometry.logicalToHost(placement, centerX, centerY)
+  state:updateFixed(tapGesture(hostX, hostY, "touch:menu-surface"))
+  local armed = state:status().menuPress ---@type any
+  Assert.notNil(armed, "a tap through the published plan arms the press")
+  Assert.equal(armed.index, 1, "the tap captures the first row")
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  local intent = assert(state:takeIntent(), "the tapped row dispatches after its press cadence")
+  Assert.equal(intent.kind, "summary", "the first row keeps its semantic action")
+  state:completeAction({ kind = "no_op" })
+
+  state:updateFixed({ { type = "cancel" } })
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  Assert.equal(state:status().action, "browse", "cancelling the menu returns to browse")
+  Assert.isNil(publishedSurface(state), "browse publishes no menu surface after the menu closes")
+
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:status().action, "context", "setup reopens the context menu")
+  -- Publication follows the session resolve: the browse refresh above
+  -- replaced the published content, so the reopened menu republishes
+  -- its surface before keyboard navigation reads the graph from it.
+  Assert.notNil(publishedSurface(state), "the reopened context menu republishes its surface")
+  local itemIndex = nil
+  for index, entry in ipairs(assert(state:status().menu, "the menu carries its entries")) do
+    if entry.kind == "item" then
+      itemIndex = index
+    end
+  end
+  Assert.notNil(itemIndex, "setup menu carries the item entry")
+  for _ = 2, itemIndex do
+    state:updateFixed({ { type = "navigate", direction = "down" } })
+  end
+  state:updateFixed({ { type = "confirm" } })
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  Assert.equal(state:status().action, "item_context", "setup opens the item submenu")
+  local submenuSurface = publishedSurface(state)
+  Assert.notNil(submenuSurface, "the open item submenu publishes its surface")
+  Assert.equal(
+    #MenuSurface.targets(submenuSurface),
+    #assert(state:status().menu, "the submenu carries its entries"),
+    "the submenu surface hits one target per submenu entry"
+  )
+  Assert.equal(
+    FocusGraph.move(MenuSurface.focusGraph(submenuSurface), "entry:1", "down"),
+    "entry:2",
+    "the submenu surface graph moves down a row"
+  )
+  state:updateFixed({ { type = "cancel" } })
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  Assert.equal(state:status().action, "browse", "cancelling the submenu returns to browse")
+  Assert.isNil(publishedSurface(state), "browse publishes no menu surface after the submenu closes")
+  state:dispose()
+end
+
+-- A held touch belongs to the row it started on: keyboard focus
+-- motion republishes the surface (new focus paint) through the field
+-- composition, but the press identity is focus-independent, so the
+-- release on the original row still arms it. This is the production
+-- field path, not the controller-only arrangement.
+function T.held_touch_survives_keyboard_focus_changes_through_the_field_composition()
+  local calls = { swaps = {} }
+  local policy = {
+    menuFor = function()
+      return {
+        { kind = "summary", label = "SUMMARY" },
+        { kind = "switch", label = "SWITCH" },
+        { kind = "item", label = "ITEM" },
+        { kind = "quit", label = "QUIT" },
+      }
+    end,
+    submenuFor = function()
+      return {
+        { kind = "give", label = "GIVE" },
+        { kind = "quit", label = "QUIT" },
+      }
+    end,
+    evaluateTarget = function()
+      return { compatible = true }
+    end,
+  }
+  local state = openParty(true, nil, calls, { actionPolicy = policy })
+  drainReveal(state)
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:status().action, "context", "setup opens the context menu")
+  local touch = PartyPresentationFixture.manifest().contextMenu.topLevel[4][1].touch
+  local right = touch.right == 0 and 256 or touch.right
+  local centerX = touch.left + math.floor((right - touch.left) / 2)
+  local centerY = touch.top + 1
+  local placement = nil
+  for _, pane in ipairs(assert(state:status().presentation.panes, "the published plan carries its panes")) do
+    if pane.id == "content" then
+      placement = assert(pane.placement, "the content pane carries its placement")
+    end
+  end
+  local hostX, hostY = LayoutGeometry.logicalToHost(placement, centerX, centerY)
+  state:updateFixed({ { type = "pointer_down", pointerId = "held", x = hostX, y = hostY } })
+  state:updateFixed({ { type = "navigate", direction = "down" } })
+  state:updateFixed({ { type = "navigate", direction = "down" } })
+  Assert.equal(state:status().menuIndex, 3, "keyboard motion moves focus away from the held row")
+  state:updateFixed({ { type = "pointer_up", pointerId = "held", x = hostX, y = hostY } })
+  local armed = state:status().menuPress ---@type any
+  Assert.notNil(armed, "the held touch still arms its original row")
+  Assert.equal(armed.index, 1, "the armed entry is the latched down-target, not the moved focus")
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  local intent = assert(state:takeIntent(), "the latched entry dispatches once")
+  Assert.equal(intent.kind, "summary")
+  state:dispose()
+end
+
+-- Closing the menu retires the accepted menu scope: browse ticks
+-- publish no menu surface, and reopening publishes a fresh one through
+-- the same stable screen. Published content carries data only.
+function T.closing_a_menu_retires_the_scope_and_reopening_publishes_fresh()
+  local calls = { swaps = {} }
+  local policy = {
+    menuFor = function()
+      return {
+        { kind = "summary", label = "SUMMARY" },
+        { kind = "switch", label = "SWITCH" },
+        { kind = "item", label = "ITEM" },
+        { kind = "quit", label = "QUIT" },
+      }
+    end,
+    submenuFor = function()
+      return {
+        { kind = "give", label = "GIVE" },
+        { kind = "quit", label = "QUIT" },
+      }
+    end,
+    evaluateTarget = function()
+      return { compatible = true }
+    end,
+  }
+  local state = openParty(true, nil, calls, { actionPolicy = policy })
+  drainReveal(state)
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:status().action, "context", "setup opens the context menu")
+  Assert.notNil(publishedSurface(state), "setup publishes the menu surface")
+  state:updateFixed({ { type = "cancel" } })
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  Assert.equal(state:status().action, "browse", "cancelling closes the menu")
+  Assert.isNil(publishedSurface(state), "browse publishes no menu surface after close")
+  local content = assert(state:status().presentation.content, "the published plan carries canonical content")
+  Assert.isNil(content.menuPublisher, "published content carries no mutable menu owner")
+  Assert.isNil(content.menuInteraction, "published content carries no live interaction owner")
+  for _ = 1, 3 do
+    state:updateFixed({})
+    Assert.isNil(publishedSurface(state), "unchanged browse ticks publish no stale surface")
+  end
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:status().action, "context", "the menu reopens")
+  Assert.notNil(publishedSurface(state), "reopening publishes a fresh surface")
+  state:dispose()
+end
+
+-- A silent outcome restores the origin menu between ticks, so completion
+-- itself must republish: the restored surface is current immediately,
+-- before any further tick can refresh it, and keyboard navigation reads
+-- it straight away. The published plan is read through status here
+-- because a resolving refresh would mask a stale publication.
+function T.restored_menu_after_silent_completion_republishes_without_a_tick()
+  local calls = { swaps = {} }
+  local policy = {
+    menuFor = function()
+      return {
+        { kind = "summary", label = "SUMMARY" },
+        { kind = "switch", label = "SWITCH" },
+        { kind = "item", label = "ITEM" },
+        { kind = "quit", label = "QUIT" },
+      }
+    end,
+    submenuFor = function()
+      return {
+        { kind = "give", label = "GIVE" },
+        { kind = "quit", label = "QUIT" },
+      }
+    end,
+    evaluateTarget = function()
+      return { compatible = true }
+    end,
+  }
+  local state = openParty(true, nil, calls, { actionPolicy = policy })
+  drainReveal(state)
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:status().action, "context", "setup opens the context menu")
+  state:updateFixed({ { type = "confirm" } })
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  local intent = assert(state:takeIntent(), "setup dispatches the armed menu action")
+  Assert.equal(intent.kind, "summary", "setup arms the first menu entry")
+  state:completeAction({ kind = "no_op" })
+  Assert.equal(state:status().action, "context", "the silent outcome restores the origin menu")
+  local published = assert(state:status().presentation, "the ready screen publishes its plan")
+  local content = assert(published.content, "the published plan carries canonical content")
+  Assert.notNil(
+    content.menuSurface,
+    "the restored menu republishes its surface at completion, before any intervening tick"
+  )
+  Assert.notNil(publishedSurface(state), "the restored menu surface is the published one")
+  local restoredIndex = assert(state:status().menuIndex, "the restored menu keeps its focus")
+  state:updateFixed({ { type = "navigate", direction = "down" } })
+  Assert.equal(
+    state:status().menuIndex,
+    restoredIndex + 1,
+    "keyboard navigation moves through the restored surface without an intervening tick"
+  )
+  state:dispose()
+end
+
+-- An external party revision advance while a menu is open rebuilds the
+-- same menu in place: the published surface identities must carry the
+-- new revision after the next tick, read straight from the published
+-- plan without any refreshing helper in between.
+function T.external_revision_change_republishes_open_menu_surface_identity()
+  local calls = { swaps = {} }
+  local backing = mutableService(calls)
+  local state = openParty(true, nil, calls, { service = backing.service })
+  drainReveal(state)
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:status().action, "context", "setup opens the context menu")
+  local before = state:status()
+  local beforeRevision = assert(before.view, "the open menu carries its projection").revision
+  local beforeSurface = assert(
+    assert(before.presentation, "a ready status carries its presentation plan").content,
+    "the published plan carries canonical content"
+  ).menuSurface
+  local beforeIdentity = surfaceIdentity(assert(beforeSurface, "the open menu publishes its surface"))
+  -- Same species and form keep the prepared icon keys (and readiness)
+  -- unchanged; only the party revision advances.
+  backing.setMon(0, monRecord("CHIKORITA"))
+  state:updateFixed({})
+  local after = state:status()
+  Assert.equal(after.action, "context", "the external change rebuilds the same menu in place")
+  Assert.equal(
+    assert(after.view, "the rebuilt menu carries its projection").revision,
+    beforeRevision + 1,
+    "the external change advances the party revision"
+  )
+  local surface = assert(
+    assert(after.presentation, "a ready status carries its presentation plan").content,
+    "the published plan carries canonical content"
+  ).menuSurface
+  local identity = surfaceIdentity(assert(surface, "the rebuilt menu keeps its published surface"))
+  Assert.isTrue(
+    identity:find(":" .. tostring(beforeRevision + 1) .. ":", 1, true) ~= nil,
+    "the published surface identity carries the new revision"
+  )
+  Assert.isTrue(identity ~= beforeIdentity, "the published surface identity changes with the revision")
+  state:dispose()
+end
+
+function T.delayed_icon_readiness_republishes_surface_with_the_new_revision()
+  local calls = { swaps = {} }
+  local backing = mutableService(calls)
+  local holdPreparation = false
+  local state = openParty(true, nil, calls, {
+    service = backing.service,
+    prepare = function()
+      if holdPreparation then
+        return false
+      end
+      return true
+    end,
+  })
+  drainReveal(state)
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:status().action, "context", "setup opens the context menu")
+  local beforeRevision = assert(state:status().view, "the open menu carries its projection").revision
+  holdPreparation = true
+  backing.setMon(0, monRecord("CYNDAQUIL", 1))
+  state:updateFixed({})
+  Assert.equal(state:status().preparationState, "pending", "the changed icon key waits for preparation")
+  holdPreparation = false
+  state:updateFixed({})
+  local after = state:status()
+  Assert.equal(after.action, "context", "the external change rebuilds the same menu in place")
+  Assert.equal(
+    assert(after.view, "the rebuilt menu carries its projection").revision,
+    beforeRevision + 1,
+    "the external change advances the party revision"
+  )
+  local surface = assert(
+    assert(after.presentation, "a ready status carries its presentation plan").content,
+    "the published plan carries canonical content"
+  ).menuSurface
+  local identity = surfaceIdentity(assert(surface, "the rebuilt menu keeps its published surface"))
+  Assert.isTrue(
+    identity:find(":" .. tostring(beforeRevision + 1) .. ":", 1, true) ~= nil,
+    "the published surface identity carries the new revision after delayed readiness"
+  )
+  state:dispose()
+end
+
+-- Gated composition fixtures: a default-delegating override whose gate
+-- can drop the menu token, substitute a table-shaped fake, or corrupt
+-- the content pane after the default resolver ran. The held row point
+-- derives from the published plan and the generated touch record.
+local function gatedPartyPolicy()
+  return {
+    menuFor = function()
+      return {
+        { kind = "summary", label = "SUMMARY" },
+        { kind = "switch", label = "SWITCH" },
+        { kind = "item", label = "ITEM" },
+        { kind = "quit", label = "QUIT" },
+      }
+    end,
+    submenuFor = function()
+      return {
+        { kind = "give", label = "GIVE" },
+        { kind = "quit", label = "QUIT" },
+      }
+    end,
+    evaluateTarget = function()
+      return { compatible = true }
+    end,
+  }
+end
+
+---@param gate table { mode: string?, measurement: table }
+---@param calls table<string, unknown>
+---@param service table?
+local function openGatedParty(gate, calls, service)
+  local PartyScreenInterface = require("game.hgss.src.field.PartyScreenInterface")
+  local captured = PartyScreenInterface.defaults(sourceManifest())
+  local function gated(key)
+    return function(context, view)
+      local plan = captured[key](context, view)
+      if gate.mode == "missing" then
+        plan.content.menuSurface = nil
+      elseif gate.mode == "fake" then
+        plan.content.menuSurface = {}
+      elseif gate.mode == "incompatible" then
+        plan.content.menuSurface = MenuSurface.build({ "rows" }, MenuSurface.group({
+          children = {
+            MenuSurface.control({
+              id = "bogus",
+              layer = "rows",
+              rect = { x = 0, y = 0, width = 40, height = 20 },
+              action = { kind = "bogusKind" },
+            }),
+          },
+        }), { commands = { bogusKind = { execute = function() end } } })
+      elseif gate.mode == "corrupt" then
+        for _, pane in ipairs(plan.panes) do
+          if pane.id == "content" then
+            pane.placement.logicalWidth = 0
+          end
+        end
+      end
+      return plan
+    end
+  end
+  return PartyScreenState.new({
+    service = service or fakeService(calls),
+    manifest = sourceManifest(),
+    actionPolicy = gatedPartyPolicy(),
+    measureDisplay = function()
+      return gate.measurement
+    end,
+    prepareIcons = function()
+      return true
+    end,
+    cancelIconPreparation = function() end,
+    overrides = {
+      dualDisplay = gated("dualDisplay"),
+      nativeLike = gated("nativeLike"),
+      wide = gated("wide"),
+      tall = gated("tall"),
+    },
+  })
+end
+
+---@param state table<string, unknown>
+---@param rowIndex integer
+---@return number hostX
+---@return number hostY
+local function menuRowHostPoint(state, rowIndex)
+  local plan = assert(state:status().presentation, "the ready screen publishes its plan")
+  local touch = PartyPresentationFixture.manifest().contextMenu.topLevel[4][rowIndex].touch
+  local right = touch.right == 0 and 256 or touch.right
+  local centerX = touch.left + math.floor((right - touch.left) / 2)
+  local centerY = touch.top + 1
+  for _, pane in ipairs(assert(plan.panes, "the published plan carries its panes")) do
+    if pane.id == "content" then
+      return LayoutGeometry.logicalToHost(assert(pane.placement, "the content pane carries placement"), centerX, centerY)
+    end
+  end
+  error("the published plan carries no content pane", 0)
+end
+
+-- An active-context candidate whose menu token is missing or merely
+-- table-shaped is rejected before adoption: the accepted plan, its
+-- token, and a press held on the first row all survive, a valid retry
+-- at the same measurement lets the held release arm that row, and
+-- close/reopen with a fresh tap still dispatches through the same
+-- screen. Published content carries data only, never a live owner.
+function T.a_rejected_menu_candidate_keeps_the_accepted_plan_token_and_held_row()
+  local calls = { swaps = {} }
+  local gate = { mode = nil, measurement = displayMeasurement(800, 600, oneDisplayTopo(800, 600), "gated-token:800x600") }
+  local state = openGatedParty(gate, calls)
+  drainReveal(state)
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:status().action, "context", "setup opens the context menu")
+  local accepted = assert(state:status().presentation, "the open menu publishes its plan")
+  local acceptedToken = assert(accepted.content.menuSurface, "the open menu publishes its surface")
+  Assert.isTrue(MenuSurface.isPlan(acceptedToken), "the accepted surface is a genuine plan")
+  Assert.isNil(accepted.content.menuPublisher, "published content carries no mutable menu owner")
+  Assert.isNil(accepted.content.menuInteraction, "published content carries no live interaction owner")
+  local hostX, hostY = menuRowHostPoint(state, 1)
+  state:updateFixed({ { type = "pointer_down", pointerId = "held-token", x = hostX, y = hostY } })
+  for _, mode in ipairs({ "missing", "fake", "incompatible" }) do
+    gate.mode = mode
+    Assert.throws(function()
+      state:refreshPresentation()
+    end, "a live menu candidate without a compatible genuine surface is rejected before adoption")
+    Assert.isTrue(state:status().presentation == accepted, "rejection keeps the accepted plan identity")
+    Assert.isTrue(
+      state:status().presentation.content.menuSurface == acceptedToken,
+      "rejection keeps the accepted menu token"
+    )
+  end
+  gate.mode = nil
+  state:refreshPresentation()
+  state:updateFixed({ { type = "pointer_up", pointerId = "held-token", x = hostX, y = hostY } })
+  local armed = state:status().menuPress ---@type any
+  Assert.notNil(armed, "the held row survives rejected candidates and the same-layout retry")
+  Assert.equal(armed.index, 1, "the held release still arms the row it started on")
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  local intent = assert(state:takeIntent(), "the held row dispatches after its press cadence")
+  Assert.equal(intent.kind, "summary")
+  state:completeAction({ kind = "no_op" })
+  state:updateFixed({ { type = "cancel" } })
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  Assert.equal(state:status().action, "browse", "setup closes the menu")
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:status().action, "context", "the menu reopens after rejection and dispatch")
+  Assert.isTrue(MenuSurface.isPlan(publishedSurface(state)), "the reopened menu publishes a genuine surface")
+  local freshX, freshY = menuRowHostPoint(state, 1)
+  state:updateFixed(tapGesture(freshX, freshY, "fresh-row"))
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  local freshIntent = assert(state:takeIntent(), "a fresh tap dispatches after close/reopen")
+  Assert.equal(freshIntent.kind, "summary", "the fresh tap keeps its semantic action")
+  state:dispose()
+end
+
+-- A corrupted reflow candidate fails without cancelling the press held
+-- under the accepted layout; only a valid reflow adoption cancels it.
+-- Reverting to the accepted measurement lets the held release arm its
+-- row, while the valid reflow's stale release arms nothing and a fresh
+-- press in the new layout works.
+function T.a_rejected_reflow_candidate_cancels_the_held_press_only_when_a_valid_reflow_adopts()
+  local calls = { swaps = {} }
+  local native = displayMeasurement(800, 600, oneDisplayTopo(800, 600), "gated-reflow:native")
+  local gate = { mode = nil, measurement = native }
+  local state = openGatedParty(gate, calls)
+  drainReveal(state)
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:status().action, "context", "setup opens the context menu")
+  local accepted = assert(state:status().presentation, "the open menu publishes its plan")
+  local hostX, hostY = menuRowHostPoint(state, 1)
+  state:updateFixed({ { type = "pointer_down", pointerId = "held-reflow", x = hostX, y = hostY } })
+  gate.mode = "corrupt"
+  gate.measurement = displayMeasurement(1280, 720, oneDisplayTopo(1280, 720), "gated-reflow:wide")
+  Assert.throws(function()
+    state:updateFixed({})
+  end, "a corrupted reflow candidate is rejected")
+  Assert.isTrue(state:status().presentation == accepted, "the rejected reflow keeps the accepted plan")
+  gate.mode = nil
+  gate.measurement = native
+  state:updateFixed({ { type = "pointer_up", pointerId = "held-reflow", x = hostX, y = hostY } })
+  local armed = state:status().menuPress ---@type any
+  Assert.notNil(armed, "the rejected reflow never cancelled the held press")
+  Assert.equal(armed.index, 1, "the held release still arms its original row")
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  local intent = assert(state:takeIntent(), "the held row dispatches once")
+  Assert.equal(intent.kind, "summary")
+  state:completeAction({ kind = "no_op" })
+  local heldX, heldY = menuRowHostPoint(state, 1)
+  state:updateFixed({ { type = "pointer_down", pointerId = "held-valid-reflow", x = heldX, y = heldY } })
+  gate.measurement = displayMeasurement(1280, 720, oneDisplayTopo(1280, 720), "gated-reflow:wide-valid")
+  state:updateFixed({})
+  state:updateFixed({ { type = "pointer_up", pointerId = "held-valid-reflow", x = heldX, y = heldY } })
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  Assert.isNil(state:status().menuPress, "the valid reflow adoption cancels the held press")
+  Assert.isNil(state:takeIntent(), "the stale release after the valid reflow dispatches nothing")
+  local freshX, freshY = menuRowHostPoint(state, 1)
+  state:updateFixed(tapGesture(freshX, freshY, "fresh-wide"))
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  local freshIntent = assert(state:takeIntent(), "a fresh press in the reflowed layout dispatches")
+  Assert.equal(freshIntent.kind, "summary")
+  state:dispose()
+end
+
+-- A menu-fact change whose end-of-tick candidate is rejected leaves
+-- the accepted pair intact, retries on the next input, and preserves
+-- the held row; a later party revision cancels an armed press without
+-- dispatching it, and close/reopen plus a fresh tap still work.
+function T.a_menu_fact_change_rejected_at_the_tick_boundary_retries_on_the_next_input()
+  local calls = { swaps = {} }
+  local backing = mutableService(calls)
+  local gate = { mode = nil, measurement = displayMeasurement(800, 600, oneDisplayTopo(800, 600), "gated-facts:800x600") }
+  local state = openGatedParty(gate, calls, backing.service)
+  drainReveal(state)
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:status().action, "context", "setup opens the context menu")
+  local accepted = assert(state:status().presentation, "the open menu publishes its plan")
+  local hostX, hostY = menuRowHostPoint(state, 1)
+  state:updateFixed({ { type = "pointer_down", pointerId = "held-facts", x = hostX, y = hostY } })
+  gate.mode = "missing"
+  Assert.throws(function()
+    state:updateFixed({ { type = "navigate", direction = "down" } })
+  end, "the end-of-tick candidate after a focus change is rejected before adoption")
+  Assert.equal(state:status().menuIndex, 2, "the domain tick already moved focus before rejection")
+  Assert.isTrue(state:status().presentation == accepted, "rejection keeps the accepted plan from before the tick")
+  gate.mode = nil
+  state:updateFixed({ { type = "navigate", direction = "up" } })
+  Assert.equal(state:status().menuIndex, 1, "the retry publishes current facts before the next input maps")
+  state:updateFixed({ { type = "pointer_up", pointerId = "held-facts", x = hostX, y = hostY } })
+  local armed = state:status().menuPress ---@type any
+  Assert.notNil(armed, "the held row survives the rejected tick and its retry")
+  Assert.equal(armed.index, 1, "the held release arms the row it started on, not the moved focus")
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  local intent = assert(state:takeIntent(), "the held row dispatches once after retry")
+  Assert.equal(intent.kind, "summary")
+  state:completeAction({ kind = "no_op" })
+  local armX, armY = menuRowHostPoint(state, 1)
+  state:updateFixed(tapGesture(armX, armY, "arming-tap"))
+  Assert.notNil(state:status().menuPress, "setup arms a press for the revision change")
+  backing.setMon(0, monRecord("CHIKORITA"))
+  state:updateFixed({})
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  Assert.isNil(state:status().menuPress, "a party revision change cancels the armed press")
+  Assert.isNil(state:takeIntent(), "the revision-cancelled press never dispatches")
+  if state:status().action ~= "context" then
+    state:updateFixed({ { type = "confirm" } })
+    for _ = 1, 3 do
+      state:updateFixed({})
+    end
+  end
+  Assert.equal(state:status().action, "context", "the menu is open again for a fresh gesture")
+  local freshX, freshY = menuRowHostPoint(state, 1)
+  state:updateFixed(tapGesture(freshX, freshY, "fresh-after-revision"))
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  local freshIntent = assert(state:takeIntent(), "a fresh tap after the revision cancellation dispatches")
+  Assert.equal(freshIntent.kind, "summary")
+  state:completeAction({ kind = "no_op" })
+  state:updateFixed({ { type = "cancel" } })
+  for _ = 1, 5 do
+    state:updateFixed({})
+  end
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:status().action, "context", "close/reopen keeps a stable menu lifecycle")
+  Assert.isTrue(MenuSurface.isPlan(publishedSurface(state)), "the reopened menu publishes a genuine surface")
   state:dispose()
 end
 

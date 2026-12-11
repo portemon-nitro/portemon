@@ -5,6 +5,7 @@
 -- not project. Synthetic requests, options, roster snapshots, and
 -- inventory maps keep the run deterministic without a live battle.
 
+local MenuSurface = require("libs.ui.src.MenuSurface")
 local Assert = require("tests.support.Assert")
 local ItemFixture = require("libs.items.tests.item_fixture")
 local PartyPresentationFixture = require("tests.support.PartyPresentationFixture")
@@ -1111,6 +1112,22 @@ function T.party_list_opens_and_seals_the_projected_reserve()
   Assert.isNil(flows:takeResult(), "the buffered edge seals nothing before its tick")
   flows:tick()
   Assert.equal(flows:status().childView.native.state, "context", "the tick opens the native party action menu")
+  -- While the context menu is open the picker's layout carries the
+  -- current menu surface, and keyboard navigation moves through it.
+  local openView = flows:status().childView --[[@as table<string, unknown>]]
+  local openNative = assert(openView.native, "setup projects the native party record") --[[@as table<string, unknown>]]
+  local openLayout = assert(openNative.layout, "the battle picker layout is published") --[[@as table<string, unknown>]]
+  local surface = assert(openLayout.menuSurface, "the open context menu carries its menu surface on the layout")
+  Assert.equal(
+    #MenuSurface.targets(surface),
+    #assert(openNative.menu, "the open menu carries its entries"),
+    "the layout surface hits one target per open entry"
+  )
+  Assert.equal(openView.focusId, "switch", "setup focuses the first menu entry")
+  drive(flows, { type = "navigate", direction = "down" })
+  Assert.equal(flows:status().childView.focusId, "summary", "keyboard navigation moves through the published surface")
+  drive(flows, { type = "navigate", direction = "up" })
+  Assert.equal(flows:status().childView.focusId, "switch", "keyboard navigation returns through the surface")
   drive(flows, { type = "confirm" })
   for _ = 1, 12 do
     flows:tick()
@@ -1140,7 +1157,17 @@ function T.party_keys_and_taps_seal_the_same_projected_reserve()
   keyed:dispose()
   local tapped = coordinator()
   Assert.isTrue(tapped:open(partyIntent({ party = sixSlotRoster(), options = options })), "taps open the roster")
-  switchPartyMon(tapped, 1)
+  Assert.isTrue(tapped:activateControl("party:1"), "the tapped reserve row opens its mon menu")
+  tapped:tick()
+  Assert.equal(
+    tapped:status().childView.native.state,
+    "context",
+    "the tapped row opens the native action menu"
+  )
+  Assert.isTrue(tapped:activateControl("switch"), "the SHIFT action tap itself takes its tap")
+  for _ = 1, 12 do
+    tapped:tick()
+  end
   local tappedResult = tapped:takeResult()
   Assert.notNil(tappedResult, "the tap seals the reserve")
   Assert.deepEqual(
@@ -3005,5 +3032,138 @@ function T.party_touch_hides_the_active_wrapper_cursor()
   Assert.isTrue(moves.cursorActive ~= true, "the touch selection hides the cursor")
   flows:dispose()
 end
+
+function T.retained_party_view_keeps_its_menu_snapshot_after_the_menu_moves_on()
+  local flows = coordinator()
+  Assert.isTrue(flows:open(partyIntent({})), "the party child opens")
+  Assert.isTrue(flows:activateControl("party:1"), "the reserve slot takes its tap")
+  flows:tick()
+  local retained = flows:status().childView.native --[[@as table<string, unknown>]]
+  local retainedLayout = assert(retained.layout, "the open-menu view carries its layout")
+  local retainedSurface = assert(retainedLayout.menuSurface, "the open-menu view carries its menu surface")
+  Assert.isNil(retainedLayout.menuInteraction, "the retained snapshot carries no live interaction owner")
+  Assert.isNil(retainedLayout.menuPublisher, "the retained snapshot carries no mutable menu owner")
+  local retainedIdentity = nil
+  for _, target in ipairs(MenuSurface.targets(retainedSurface)) do
+    if target.id == "entry:1" then
+      retainedIdentity = target.identity
+    end
+  end
+  assert(retainedIdentity, "the surface carries its first row")
+  drive(flows, { type = "navigate", direction = "down" })
+  drive(flows, { type = "cancel" })
+  for _ = 1, 12 do
+    flows:tick()
+  end
+  Assert.equal(retained.layout, retainedLayout, "the retained view keeps its own layout table")
+  Assert.equal(retainedLayout.menuSurface, retainedSurface, "the retained layout keeps its menu surface")
+  local retainedAfter = nil
+  for _, target in ipairs(MenuSurface.targets(retainedSurface)) do
+    if target.id == "entry:1" then
+      retainedAfter = target.identity
+    end
+  end
+  Assert.equal(
+    retainedAfter,
+    retainedIdentity,
+    "the retained surface identity is unchanged after the menu moved on"
+  )
+  local current = flows:status().childView.native --[[@as table<string, unknown>]]
+  Assert.isTrue(current.layout ~= retainedLayout, "the current view publishes a replacement layout")
+  Assert.isNil(current.layout.menuSurface, "browse publishes no menu surface after the menu closed")
+  flows:dispose()
+end
+
+-- The mon-menu action taps (switch/summary/moves/back through
+-- activateControl) must drive the native staged dropdown entries via
+-- the published surface targets, not disappear into the opaque plan.
+function T.mon_menu_action_taps_drive_the_native_entries()
+  local function openMonMenu(flows)
+    Assert.isTrue(
+      flows:open(partyIntent({ party = summaryRoster(), options = switchOptions(2) })),
+      "the party opens"
+    )
+    Assert.isTrue(flows:activateControl("party:0"), "the lead takes its tap")
+    flows:tick()
+    Assert.equal(flows:status().childView.partyPage, "mon_menu", "selecting a mon opens its menu")
+  end
+
+  local summaryFlows = coordinator()
+  openMonMenu(summaryFlows)
+  Assert.isTrue(summaryFlows:activateControl("summary"), "the SUMMARY action tap takes its tap")
+  summaryFlows:tick()
+  settleWrapperPress(summaryFlows)
+  for _ = 1, 6 do
+    summaryFlows:tick()
+  end
+  Assert.equal(summaryFlows:status().childView.partyPage, "summary", "the SUMMARY tap opens the summary page")
+  summaryFlows:dispose()
+
+  local movesFlows = coordinator()
+  openMonMenu(movesFlows)
+  Assert.isTrue(movesFlows:activateControl("moves"), "the CHECK MOVES action tap takes its tap")
+  movesFlows:tick()
+  settleWrapperPress(movesFlows)
+  for _ = 1, 6 do
+    movesFlows:tick()
+  end
+  Assert.equal(movesFlows:status().childView.partyPage, "moves", "the CHECK MOVES tap opens the move list")
+  movesFlows:dispose()
+
+  local backFlows = coordinator()
+  openMonMenu(backFlows)
+  Assert.isTrue(backFlows:activateControl("back"), "the quit action tap takes its tap")
+  backFlows:tick()
+  settleWrapperPress(backFlows)
+  for _ = 1, 6 do
+    backFlows:tick()
+  end
+  Assert.isTrue(
+    backFlows:status().childView.native.state ~= "context",
+    "the quit tap leaves the native mon menu"
+  )
+  backFlows:dispose()
+
+  -- A SWITCH tap on a reserve's mon menu seals the projected switch
+  -- fragment, completing the tap-to-result path end to end.
+  local switchFlows = coordinator()
+  local switchOpts = twoReserveOptions()
+  Assert.isTrue(
+    switchFlows:open(partyIntent({ party = sixSlotRoster(), options = switchOpts })),
+    "the switch roster opens"
+  )
+  Assert.isTrue(switchFlows:activateControl("party:1"), "the reserve takes its tap")
+  switchFlows:tick()
+  Assert.equal(switchFlows:status().childView.native.state, "context", "the reserve menu opens")
+  Assert.isTrue(switchFlows:activateControl("switch"), "the SWITCH action tap takes its tap")
+  for _ = 1, 12 do
+    switchFlows:tick()
+  end
+  local switchResult = switchFlows:takeResult()
+  Assert.notNil(switchResult, "the SWITCH tap seals a result")
+  assertSealedAmong(switchResult.reply.choices[1], switchOpts.actors[1].choices, "the seal names a projected reserve")
+  switchFlows:dispose()
+
+  -- Eggs offer no summary/moves entries: those taps are inert.
+  local eggFlows = coordinator()
+  local roster = {
+    { combatant = 1, slot = 0, name = "LEAD", level = 20, hp = 30, maxHp = 30 },
+    { combatant = 2, slot = 1, name = "EGG", level = 5, hp = 10, maxHp = 18, isEgg = true },
+  }
+  Assert.isTrue(eggFlows:open(partyIntent({ party = roster, options = switchOptions(2) })), "the egg roster opens")
+  Assert.isTrue(eggFlows:activateControl("party:1"), "the egg takes its tap")
+  eggFlows:tick()
+  Assert.equal(eggFlows:status().childView.partyPage, "mon_menu", "selecting the egg opens its menu")
+  -- The wrapper may accept the tap, but with no summary/moves entry
+  -- behind it the translation drops it silently (the retail egg break).
+  eggFlows:activateControl("summary")
+  eggFlows:activateControl("moves")
+  for _ = 1, 6 do
+    eggFlows:tick()
+  end
+  Assert.equal(eggFlows:status().childView.partyPage, "mon_menu", "inert egg taps change nothing")
+  eggFlows:dispose()
+end
+
 
 return { tests = T }

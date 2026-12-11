@@ -128,7 +128,7 @@ local RELEASE_GROW_STEP = 0.05
 ---@field cursor { x: number, y: number }
 ---@field wallpaper { id: integer, x: integer }[]
 ---@field icons table<string, table<integer, { x: number, y: number, mon: PcStorageAnimation.Mon?, scale: number? }>>?
----@field release table<integer, { x: number, y: number, mon: PcStorageAnimation.Mon?, scale: number }>?
+---@field release table<integer, { domain: string, slot: integer, x: number, y: number, mon: PcStorageAnimation.Mon?, scale: number }?>?
 ---@field item { iconKey: string, x: number, y: number }?
 ---@field cursorPose string? the hand pose the frame overrides the view's with
 ---@field carryDrop integer? pixels the carried icon still sits below the hand's ride
@@ -139,6 +139,7 @@ local RELEASE_GROW_STEP = 0.05
 ---@field itemFrom { domain: string, slot: integer }?
 ---@field itemTo { domain: string, slot: integer }?
 ---@field transferComplete boolean?
+---@field scrolling boolean? true while the sample owns the complete scroll icon set
 
 ---@return PcStorageAnimation
 function PcStorageAnimation.new()
@@ -440,7 +441,8 @@ function PcStorageAnimation:_stepScroll()
       sx = sx + SCROLL_SPAN
       fromIncoming = true
     end
-    local mon = fromIncoming and view.boxSlots[slot + 1] or previous.boxSlots[slot + 1]
+    local slots = fromIncoming and view.boxSlots or previous.boxSlots
+    local mon = slots[slot + 1]
     if mon ~= false and type(mon) == "table" then
       frame.icons.box[slot] = { x = sx, y = y, mon = mon }
     end
@@ -451,6 +453,7 @@ function PcStorageAnimation:_stepScroll()
     { id = view.wallpaperId or 0, x = offset - direction * SCROLL_SPAN },
   }
   scroll.frame = scroll.frame + 1
+  frame.scrolling = true
   if scroll.frame == SCROLL_TICKS then
     self._scroll = nil
   end
@@ -550,6 +553,24 @@ function PcStorageAnimation:restPanels(view)
     panels[id] = target
   end
   return panels
+end
+
+-- The pure resting projection of one view: the rested cursor and
+-- wallpaper plus the slide tracks at their targets, with no transient
+-- fields and no animator state read or advanced.
+---@param view table<string, unknown>
+---@return PcStorageAnimation.Frame
+function PcStorageAnimation.restFrame(view)
+  local frame = restedFrame(view)
+  local panels = {} ---@type table<string, number>
+  for id, target in pairs(panelTargets(view, "left")) do
+    panels[id] = target
+  end
+  frame.panels = panels
+  frame.panelSide = (type(view.tray) == "string" and view.tray ~= "closed" and view.tray)
+    or view.transferSide
+    or (view.mode == 0 and "left" or nil)
+  return frame
 end
 
 -- Advances one presented frame from the last observed view.

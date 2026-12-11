@@ -9,6 +9,7 @@
 
 local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
 local NativeDisplay = require("libs.ui.src.NativeDisplay")
+local MartMenuSurface = require("libs.hgss.src.ui.MartMenuSurface")
 
 ---@class MartInterface
 local MartInterface = {}
@@ -47,14 +48,17 @@ end
 ---@param manifest table<string, unknown> the validated mart presentation manifest
 ---@param panes table<integer, table<string, unknown>> the resolved ordered panes
 ---@param frames ApplicationFrameGeometry[] the static outer-frame geometry
+---@param view table<string, unknown> the current semantic snapshot
+---@param prepared MartMenuSurface.Prepared
 ---@return ApplicationPlan
-local function martPlan(manifest, panes, frames)
+local function martPlan(manifest, panes, frames, view, prepared)
   return {
     panes = panes,
     frames = frames,
     content = {
       upper = assert(manifest.upper, "the mart manifest carries upper-pane content"),
       lower = assert(manifest.lower, "the mart manifest carries lower-pane content"),
+      menuSurface = MartMenuSurface.resolve(prepared, view),
     },
     inputKey = INPUT_KEY,
     render = renderMart,
@@ -121,8 +125,9 @@ local function clipUpperPane(placement, visible)
 end
 
 ---@param manifest table<string, unknown> the validated mart presentation manifest
+---@param commands table<string, MenuSurface.CommandSpec>? the controller's one prepared executable binding; production passes it so plans admit under executable bindings
 ---@return table<string, fun(context: ApplicationLayout.Context, view: table<string, unknown>): ApplicationPlan>
-function MartInterface.defaults(manifest)
+function MartInterface.defaults(manifest, commands)
   assert(type(manifest) == "table", "the mart interface requires its validated manifest")
   assert(type(manifest.upper) == "table", "the mart manifest carries upper-pane content")
   assert(type(manifest.lower) == "table", "the mart manifest carries lower-pane content")
@@ -139,6 +144,9 @@ function MartInterface.defaults(manifest)
   assert(slotHeight % 1 == 0, "the padded slot stays integral")
   ---@cast slotHeight integer
   local clippedUpper = { id = UPPER_NATIVE.id, width = visible.width, height = slotHeight }
+  -- The static lower definition is admitted once for this manifest;
+  -- each plan resolves only the live bindings against it.
+  local prepared = MartMenuSurface.prepare(manifest, commands)
 
   local set = {}
 
@@ -146,15 +154,14 @@ function MartInterface.defaults(manifest)
   ---@param view table<string, unknown>
   ---@return ApplicationPlan
   local function nativeLike(context, view)
-    local _ = view
     local geometry = ApplicationLayout.coverOrFrame(context, LOWER_NATIVE, { maxOverdraw = ZERO_CROP })
     local lower = geometry.placements[LOWER_NATIVE.id]
     if lower == nil then
-      return martPlan(manifest, {}, geometry.frames or {})
+      return martPlan(manifest, {}, geometry.frames or {}, view, prepared)
     end
     return martPlan(manifest, {
       { id = LOWER_NATIVE.id, placement = lower, interactive = true },
-    }, geometry.frames or {})
+    }, geometry.frames or {}, view, prepared)
   end
 
   -- Both single-display pair configurations stack the clipped opaque
@@ -173,31 +180,30 @@ function MartInterface.defaults(manifest)
     local upper = geometry.placements[UPPER_NATIVE.id]
     local lower = geometry.placements[LOWER_NATIVE.id]
     if upper == nil or lower == nil then
-      return martPlan(manifest, {}, geometry.frames or {})
+      return martPlan(manifest, {}, geometry.frames or {}, view, prepared)
     end
     return martPlan(manifest, {
       { id = UPPER_NATIVE.id, placement = clipUpperPane(upper, visible), interactive = false },
       { id = LOWER_NATIVE.id, placement = lower, interactive = true },
-    }, geometry.frames or {})
+    }, geometry.frames or {}, view, prepared)
   end
 
   ---@param context ApplicationLayout.Context
   ---@param view table<string, unknown>
   ---@return ApplicationPlan
   local function dualDisplay(context, view)
-    local _ = view
     local geometry = ApplicationLayout.nativeDual(context, UPPER_NATIVE, LOWER_NATIVE, {
       lower = { maxOverdraw = ZERO_CROP },
     })
     local upper = geometry.placements[UPPER_NATIVE.id]
     local lower = geometry.placements[LOWER_NATIVE.id]
     if upper == nil or lower == nil then
-      return martPlan(manifest, {}, geometry.frames or {})
+      return martPlan(manifest, {}, geometry.frames or {}, view, prepared)
     end
     return martPlan(manifest, {
       { id = UPPER_NATIVE.id, placement = upper, interactive = false },
       { id = LOWER_NATIVE.id, placement = lower, interactive = true },
-    }, geometry.frames or {})
+    }, geometry.frames or {}, view, prepared)
   end
 
   set.dualDisplay = dualDisplay

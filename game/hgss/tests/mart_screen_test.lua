@@ -12,6 +12,7 @@ local MartAssetSchema = require("libs.assets.src.MartAssetSchema")
 local MartCache = require("libs.assets.src.MartCache")
 local MartSave = require("libs.hgss.src.save.MartSave")
 local MartService = require("libs.hgss.src.items.MartService")
+local MenuSurface = require("libs.ui.src.MenuSurface")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 
 local T = {}
@@ -163,7 +164,17 @@ local function manifest()
     controls = controls,
     animations = { selectionEntry = clip("selection"), increment = clip("increment"), decrement = clip("decrement") },
     feedback = { selectedTicks = 1, restoredTicks = 1, dispatchTicks = 1 },
-    text = { palettes = { foreground = { 0, 0, 0, 255 } }, labels = { buyLabel = "Buy" }, templates = templates },
+    text = {
+      palettes = { foreground = { 0, 0, 0, 255 } },
+      labels = {
+        buyLabel = "Buy",
+        cancelLabel = "Cancel",
+        ownedLabel = "Owned",
+        moneyLabel = "Money",
+        pointsLabel = "Points",
+      },
+      templates = templates,
+    },
   }
   for count = 0, 6 do
     result.lower.backgrounds.browse[count] = visual("browse-" .. count)
@@ -172,7 +183,7 @@ local function manifest()
   return result
 end
 
-local function serviceFixture()
+local function serviceFixture(entryCount)
   local itemCatalog = ItemFixture.makeCatalog()
   local bag = HgssBagService.new({ catalog = itemCatalog, bag = BagSave.empty() })
   local catalog = {
@@ -193,21 +204,23 @@ local function serviceFixture()
     catalog = catalog,
     bucket = MartSave.empty(),
   })
+  local entries = {}
+  for index = 1, entryCount or 1 do
+    entries[index] = {
+      key = index == 1 and "potion-offer" or ("offer-" .. index),
+      displayItemKey = "POTION",
+      description = { kind = "item" },
+      unitPrice = 25,
+      destination = { kind = "bag", key = "POTION" },
+    }
+  end
   local session = service:openBuy({
     key = "purchase-journey",
     currency = "money",
     presentationKind = "items",
     quantityMode = "multiple",
     bonusPolicy = "none",
-    entries = {
-      {
-        key = "potion-offer",
-        displayItemKey = "POTION",
-        description = { kind = "item" },
-        unitPrice = 25,
-        destination = { kind = "bag", key = "POTION" },
-      },
-    },
+    entries = entries,
   })
   return { bag = bag, profile = profile, service = service, session = session }
 end
@@ -265,6 +278,71 @@ function T.live_resize_cancels_pointer_capture_and_disposal_is_idempotent()
   Assert.isNil(state:takeResult(), "capture cancellation has no transaction result")
 
   state:dispose()
+  state:dispose()
+  resources.session:close()
+end
+
+-- The screen publishes the admitted application plan's menu surface
+-- into the shared interaction, and input consumes exactly that plan:
+-- an interface override that moves the cancel target governs taps,
+-- and the default coordinates stop responding.
+function T.overridden_menu_plan_governs_pointer_input()
+  local loaded, MartScreenState = pcall(require, "game.hgss.src.mart.MartScreenState")
+  Assert.isTrue(loaded, "the purchase screen lifecycle is required: " .. tostring(MartScreenState))
+  local MartInterface = require("game.hgss.src.mart.MartInterface")
+  local resources = serviceFixture()
+  local martManifest = manifest()
+  local defaults = MartInterface.defaults(martManifest)
+  local function shiftedPlan()
+    return MenuSurface.build({ "rows" }, MenuSurface.group({
+      children = {
+        MenuSurface.control({
+          id = "cancel",
+          identity = "browse:cancel",
+          layer = "rows",
+          rect = { x = 100, y = 100, width = 24, height = 24 },
+          action = { kind = "cancel" },
+        }),
+      },
+    }))
+  end
+  local overrides = {
+    nativeLike = function(context, view)
+      local plan = defaults.nativeLike(context, view)
+      plan.content.menuSurface = shiftedPlan()
+      return plan
+    end,
+  }
+  local state = MartScreenState.new({
+    session = resources.session,
+    manifest = martManifest,
+    uiManifest = FieldUiFixture.manifest(),
+    fontDef = FieldDialogueFixture.fontDef(),
+    textPolicy = { interGlyphDelay = 2, glyphBudget = 1, abAcceleration = true },
+    effect = function(_) end,
+    measureDisplay = function()
+      return displayMeasurement(256, 192)
+    end,
+    frameIndex = 0,
+    overrides = overrides,
+  })
+  Assert.equal(state:status().state, "browse", "setup opens in browse")
+  -- The fixture's default cancel sits at the origin; the override
+  -- moved it, so the origin no longer responds...
+  state:step({ { type = "pointer_down", pointerId = "mart-touch", x = 4, y = 4 } })
+  state:step({ { type = "pointer_up", pointerId = "mart-touch", x = 4, y = 4 } })
+  for _ = 1, 6 do
+    state:step({})
+  end
+  Assert.equal(state:status().state, "browse", "the default cancel position is inert under the override")
+  Assert.isNil(state:takeResult(), "the default position closes nothing")
+  -- ...and the moved target activates through the published plan.
+  state:step({ { type = "pointer_down", pointerId = "mart-touch", x = 112, y = 112 } })
+  state:step({ { type = "pointer_up", pointerId = "mart-touch", x = 112, y = 112 } })
+  for _ = 1, 6 do
+    state:step({})
+  end
+  Assert.deepEqual(state:takeResult(), { kind = "close" }, "the moved cancel target closes the purchase child")
   state:dispose()
   resources.session:close()
 end
@@ -462,6 +540,376 @@ function T.real_screen_and_session_commit_only_after_success_printing()
     Assert.isNil(state:takeResult(), "the purchase child remains open for another purchase")
   end, debug.traceback)
 
+  state:dispose()
+  resources.session:close()
+  if not ok then
+    error(failure, 0)
+  end
+end
+
+function T.live_screen_publishes_a_lower_surface_for_the_open_shop()
+  local loaded, MartScreenState = pcall(require, "game.hgss.src.mart.MartScreenState")
+  Assert.isTrue(loaded, "the purchase screen composition is required")
+  local resources = serviceFixture()
+  local state = MartScreenState.new({
+    session = resources.session,
+    manifest = manifest(),
+    uiManifest = FieldUiFixture.manifest(),
+    fontDef = FieldDialogueFixture.fontDef(),
+    textPolicy = { interGlyphDelay = 2, glyphBudget = 1, abAcceleration = true },
+    effect = function(_) end,
+    measureDisplay = displayMeasurement,
+    frameIndex = 0,
+  })
+  local ok, failure = xpcall(function()
+    local status = state:status()
+    Assert.equal(status.state, "browse", "the child opens in browse")
+    local surface = status.presentation.content.menuSurface
+    Assert.notNil(surface, "the open shop publishes its lower menu surface")
+    local slotTarget = nil
+    for _, target in ipairs(MenuSurface.targets(surface)) do
+      if target.id == "slot:0" then
+        slotTarget = target
+      end
+    end
+    Assert.notNil(slotTarget, "the published surface carries the first browse slot")
+    local hit = MenuSurface.hitTest(surface, 4, 4)
+    Assert.notNil(hit)
+    Assert.equal(hit.id, "slot:0", "the slot hits at its manifest hitbox")
+    Assert.isNil(MenuSurface.hitTest(surface, 200, 100), "decorative lower art is not a touch target")
+  end, debug.traceback)
+  state:dispose()
+  resources.session:close()
+  if not ok then
+    error(failure, 0)
+  end
+end
+
+function T.release_after_a_page_change_activates_no_stock_row()
+  local loaded, MartScreenState = pcall(require, "game.hgss.src.mart.MartScreenState")
+  Assert.isTrue(loaded, "the purchase screen composition is required")
+  local resources = serviceFixture(8)
+  local state = MartScreenState.new({
+    session = resources.session,
+    manifest = manifest(),
+    uiManifest = FieldUiFixture.manifest(),
+    fontDef = FieldDialogueFixture.fontDef(),
+    textPolicy = { interGlyphDelay = 2, glyphBudget = 1, abAcceleration = true },
+    effect = function(_) end,
+    measureDisplay = displayMeasurement,
+    frameIndex = 0,
+  })
+  local ok, failure = xpcall(function()
+    Assert.equal(state:status().state, "browse", "the child opens in browse")
+    state:step({ { type = "pointer_down", pointerId = "mart-touch", x = 4, y = 4 } })
+    state:step({ { type = "navigate", direction = "right" } })
+    state:step({ { type = "navigate", direction = "right" } })
+    for _ = 1, 20 do
+      if state:status().page == 1 then
+        break
+      end
+      state:step({})
+    end
+    Assert.equal(state:status().page, 1, "navigation reached the second page while the press was held")
+    state:step({ { type = "pointer_up", pointerId = "mart-touch", x = 4, y = 4 } })
+    Assert.equal(state:status().state, "browse", "the held release activates no row after the page changed")
+    Assert.isNil(state:takeResult(), "the stale release produces no result")
+    Assert.equal(resources.profile.money, 500, "the stale release spends nothing")
+    Assert.equal(resources.bag:quantity("POTION"), 0, "the stale release delivers nothing")
+    state:step({ { type = "pointer_down", pointerId = "mart-touch", x = 4, y = 4 } })
+    state:step({ { type = "pointer_up", pointerId = "mart-touch", x = 4, y = 4 } })
+    Assert.equal(
+      state:status().state,
+      "selection_feedback",
+      "a fresh press and release on the new page activates its row"
+    )
+  end, debug.traceback)
+  state:dispose()
+  resources.session:close()
+  if not ok then
+    error(failure, 0)
+  end
+end
+
+function T.live_projection_change_republishes_status_and_plan_together()
+  local loaded, MartScreenState = pcall(require, "game.hgss.src.mart.MartScreenState")
+  Assert.isTrue(loaded, "the purchase screen composition is required")
+  local resources = serviceFixture()
+  local state = MartScreenState.new({
+    session = resources.session,
+    manifest = manifest(),
+    uiManifest = FieldUiFixture.manifest(),
+    fontDef = FieldDialogueFixture.fontDef(),
+    textPolicy = { interGlyphDelay = 2, glyphBudget = 1, abAcceleration = true },
+    effect = function(_) end,
+    measureDisplay = displayMeasurement,
+    frameIndex = 0,
+  })
+  local ok, failure = xpcall(function()
+    local before = state:status()
+    Assert.equal(before.balance, 500)
+    resources.profile.money = 999
+    local after = state:status()
+    Assert.equal(after.balance, 999, "status reflects the live balance change without a step")
+    local surface = after.presentation.content.menuSurface
+    local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
+    local balanceText = FieldMessageText.tokensToText(after.balanceTokens)
+    local painted = nil
+    MenuSurface.emit(surface, "footer", {
+      text = function(op)
+        if type(op.value) == "table" then
+          local _, text = pcall(FieldMessageText.tokensToText, op.value)
+          if text == balanceText then
+            painted = op
+          end
+        end
+      end,
+    })
+    Assert.notNil(painted, "the published plan paints the current balance tokens, not the stale ones")
+  end, debug.traceback)
+  state:dispose()
+  resources.session:close()
+  if not ok then
+    error(failure, 0)
+  end
+end
+
+-- Gated composition helper: a default-delegating override whose gate
+-- can drop the menu token, substitute a table-shaped fake, or strip
+-- every pane while keeping the genuine token.
+local function openGatedMart(resources, gate)
+  local loaded, MartScreenState = pcall(require, "game.hgss.src.mart.MartScreenState")
+  Assert.isTrue(loaded, "the purchase screen composition is required")
+  local MartInterface = require("game.hgss.src.mart.MartInterface")
+  local martManifest = manifest()
+  local defaults = MartInterface.defaults(martManifest)
+  local function gated(key)
+    return function(context, view)
+      local plan = defaults[key](context, view)
+      if gate.mode == "missing" then
+        plan.content.menuSurface = nil
+      elseif gate.mode == "fake" then
+        plan.content.menuSurface = {}
+      elseif gate.mode == "incompatible" then
+        plan.content.menuSurface = MenuSurface.build({ "rows" }, MenuSurface.group({
+          children = {
+            MenuSurface.control({
+              id = "bogus",
+              layer = "rows",
+              rect = { x = 0, y = 0, width = 40, height = 20 },
+              action = { kind = "bogusKind" },
+            }),
+          },
+        }), { commands = { bogusKind = { execute = function() end } } })
+      elseif gate.mode == "zeroPane" then
+        plan.panes = {}
+      end
+      return plan
+    end
+  end
+  return MartScreenState.new({
+    session = resources.session,
+    manifest = martManifest,
+    uiManifest = FieldUiFixture.manifest(),
+    fontDef = FieldDialogueFixture.fontDef(),
+    textPolicy = { interGlyphDelay = 2, glyphBudget = 1, abAcceleration = true },
+    effect = function(_) end,
+    measureDisplay = displayMeasurement,
+    frameIndex = 0,
+    overrides = {
+      dualDisplay = gated("dualDisplay"),
+      nativeLike = gated("nativeLike"),
+      wide = gated("wide"),
+      tall = gated("tall"),
+    },
+  })
+end
+
+-- Completes the open purchase exactly once from the quantity prompt,
+-- asserting the pre-commit boundaries the live journey already owns.
+local function completePurchaseExactlyOnce(state, resources, label)
+  advanceUntil(state, label .. " selection entry", "quantity", 400)
+  Assert.equal(resources.profile.money, 500, label .. " selection settles without spending")
+  Assert.equal(resources.bag:quantity("POTION"), 0, label .. " selection delivers nothing yet")
+  state:step({ { type = "confirm" } })
+  advanceUntil(state, label .. " quantity confirmation", "confirm", 400)
+  state:step({ { type = "confirm" } })
+  advanceUntil(state, label .. " yes/no prompt", "confirm", 400)
+  state:step({ { type = "confirm" } })
+  advanceUntil(state, label .. " success printing", "success_print", 400)
+  Assert.equal(resources.profile.money, 500, label .. " printing owns the pre-commit boundary")
+  advanceUntil(state, label .. " print completion", "success_ack", 400)
+  Assert.equal(resources.profile.money, 475, label .. " the purchase commits exactly once")
+  Assert.equal(resources.bag:quantity("POTION"), 1, label .. " exactly one item is delivered")
+  state:step({ { type = "confirm" } })
+  advanceUntil(state, label .. " receipt acknowledgement", "browse", 400)
+  Assert.equal(resources.profile.money, 475, label .. " acknowledgement never charges again")
+  Assert.equal(resources.bag:quantity("POTION"), 1, label .. " acknowledgement never delivers again")
+end
+
+-- A live candidate without a genuine surface — missing or merely
+-- table-shaped — is rejected before adoption even while control
+-- feedback is armed: the accepted pair and the pending action survive,
+-- a zero-pane candidate carrying the genuine surface stays valid, and
+-- the original feedback later settles the purchase exactly once. An
+-- initially invalid live candidate rejects at open.
+function T.an_invalid_live_candidate_cannot_strand_an_armed_control_feedback()
+  local resources = serviceFixture()
+  local gate = { mode = nil }
+  local state = openGatedMart(resources, gate)
+  local ok, failure = xpcall(function()
+    local before = state:status()
+    Assert.isTrue(MenuSurface.isPlan(before.presentation.content.menuSurface), "setup publishes a genuine menu surface")
+    state:step({ { type = "pointer_down", pointerId = "mart-touch", x = 4, y = 4 } })
+    state:step({ { type = "pointer_up", pointerId = "mart-touch", x = 4, y = 4 } })
+    Assert.equal(state:status().state, "selection_feedback", "setup arms the control feedback")
+    -- The accepted pair at rejection time: the arming steps above
+    -- legitimately publish newer plans, so identity anchors here.
+    local accepted = state:status().presentation
+    local acceptedToken = accepted.content.menuSurface
+    for _, mode in ipairs({ "missing", "fake", "incompatible" }) do
+      gate.mode = mode
+      Assert.throws(function()
+        state:refreshPresentation()
+      end, "a live candidate without a compatible genuine surface is rejected before adoption")
+      Assert.isTrue(state:status().presentation == accepted, "rejection keeps the accepted plan identity")
+      Assert.isTrue(
+        state:status().presentation.content.menuSurface == acceptedToken,
+        "rejection keeps the accepted menu token"
+      )
+    end
+    gate.mode = "zeroPane"
+    state:refreshPresentation()
+    Assert.equal(#state:status().presentation.panes, 0, "the zero-pane candidate publishes no panes")
+    Assert.isTrue(
+      MenuSurface.isPlan(state:status().presentation.content.menuSurface),
+      "the zero-pane candidate still carries its genuine surface"
+    )
+    gate.mode = nil
+    state:refreshPresentation()
+    completePurchaseExactlyOnce(state, resources, "the rescued purchase")
+  end, debug.traceback)
+  state:dispose()
+  resources.session:close()
+  if not ok then
+    error(failure, 0)
+  end
+  for _, mode in ipairs({ "missing", "fake", "incompatible" }) do
+    local badResources = serviceFixture()
+    local constructed, stance = pcall(openGatedMart, badResources, { mode = mode })
+    if constructed then
+      stance:dispose()
+    end
+    Assert.isFalse(constructed, "an initially invalid live candidate rejects at open")
+    badResources.session:close()
+  end
+end
+
+-- A post-step candidate rejected after a controller-only change (the
+-- session projection unchanged) leaves the accepted pair intact;
+-- status and the next step retry before any new input maps, and the
+-- armed feedback still settles the purchase exactly once.
+function T.a_post_step_rejection_after_a_controller_only_change_retries_before_the_next_input()
+  local resources = serviceFixture()
+  local gate = { mode = nil }
+  local state = openGatedMart(resources, gate)
+  local ok, failure = xpcall(function()
+    local accepted = state:status().presentation
+    Assert.isTrue(MenuSurface.isPlan(accepted.content.menuSurface), "setup publishes a genuine menu surface")
+    state:step({ { type = "pointer_down", pointerId = "mart-touch", x = 4, y = 4 } })
+    state:step({ { type = "pointer_up", pointerId = "mart-touch", x = 4, y = 4 } })
+    Assert.equal(state:status().state, "selection_feedback", "setup arms the control feedback")
+    gate.mode = "missing"
+    Assert.throws(function()
+      state:step({})
+    end, "the post-step candidate without a genuine surface is rejected before adoption")
+    Assert.throws(function()
+      return state:status()
+    end, "status retries against the still-invalid candidate instead of serving a mismatched pair")
+    gate.mode = nil
+    state:step({})
+    Assert.isTrue(
+      MenuSurface.isPlan(state:status().presentation.content.menuSurface),
+      "the retry republishes a genuine surface before further input"
+    )
+    completePurchaseExactlyOnce(state, resources, "the retried purchase")
+  end, debug.traceback)
+  state:dispose()
+  resources.session:close()
+  if not ok then
+    error(failure, 0)
+  end
+end
+
+-- A valid union command from another stage cannot publish as an
+-- activatable target merely because the override carries no
+-- contract: a browse override containing a quantity-stage confirm
+-- rejects before adoption, whether geometry-only or
+-- contract-bearing, while the accepted pair survives.
+function T.wrong_stage_override_rejects_before_adoption()
+  local loaded, MartScreenState = pcall(require, "game.hgss.src.mart.MartScreenState")
+  Assert.isTrue(loaded, "the purchase screen lifecycle is required")
+  local MartInterface = require("game.hgss.src.mart.MartInterface")
+  local resources = serviceFixture()
+  local martManifest = manifest()
+  local defaults = MartInterface.defaults(martManifest)
+  local function wrongStagePlan(contract)
+    local controlProps = {
+      id = "confirm",
+      layer = "rows",
+      rect = { x = 0, y = 0, width = 24, height = 24 },
+      action = { kind = "confirm" },
+    }
+    local node = MenuSurface.control(controlProps)
+    local opts = nil
+    if contract then
+      opts = { commands = { confirm = { execute = function() end } } }
+    end
+    return MenuSurface.build({ "rows" }, MenuSurface.group({ children = { node } }), opts)
+  end
+  local gate = { mode = nil }
+  local overrides = {
+    nativeLike = function(context, view)
+      local plan = defaults.nativeLike(context, view)
+      if gate.mode == "geometry" then
+        plan.content.menuSurface = wrongStagePlan(false)
+      elseif gate.mode == "contract" then
+        plan.content.menuSurface = wrongStagePlan(true)
+      end
+      return plan
+    end,
+  }
+  local state = MartScreenState.new({
+    session = resources.session,
+    manifest = martManifest,
+    uiManifest = FieldUiFixture.manifest(),
+    fontDef = FieldDialogueFixture.fontDef(),
+    textPolicy = { interGlyphDelay = 2, glyphBudget = 1, abAcceleration = true },
+    effect = function(_) end,
+    measureDisplay = function()
+      return displayMeasurement(256, 192)
+    end,
+    frameIndex = 0,
+    overrides = overrides,
+  })
+  local ok, failure = xpcall(function()
+    Assert.equal(state:status().state, "browse", "setup opens in browse")
+    local accepted = state:status().presentation
+    Assert.isTrue(MenuSurface.isPlan(accepted.content.menuSurface), "setup publishes a genuine menu surface")
+    for _, mode in ipairs({ "geometry", "contract" }) do
+      gate.mode = mode
+      Assert.throws(function()
+        state:refreshPresentation()
+      end, "a browse candidate carrying a quantity-stage confirm rejects before adoption")
+      Assert.isTrue(state:status().presentation == accepted, "rejection keeps the accepted plan identity")
+    end
+    gate.mode = nil
+    state:refreshPresentation()
+    Assert.isTrue(
+      MenuSurface.isPlan(state:status().presentation.content.menuSurface),
+      "clearing the override republishes a genuine surface"
+    )
+  end, debug.traceback)
   state:dispose()
   resources.session:close()
   if not ok then

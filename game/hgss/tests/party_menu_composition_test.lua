@@ -580,4 +580,74 @@ function T.tests.box_summary_moves_publish_to_the_selected_box(context)
   composition.dispose()
 end
 
+-- Renaming a box that was never renamed opens the naming editor on the
+-- displayed default label, and submitting through the production
+-- composition persists the new name without leaving Storage.
+function T.tests.box_naming_opens_on_the_default_label_and_persists_the_submit()
+  local deps = dependencies({ effect = function() end })
+  local composition = requireComposition().create(deps)
+  local mons = deps.mons
+  Assert.isNil(mons:boxMetadata(0).name, "setup: the fresh box carries no persisted name")
+  local storage = composition.makeStorageChild(2)
+  local ok, failure = pcall(function()
+    -- The player path: title plate, down past Wallpaper to Name, confirm.
+    storage:updateFixed({ { type = "box_title" } })
+    storage:updateFixed({ { type = "navigate", direction = "down" } })
+    storage:updateFixed({ { type = "navigate", direction = "down" } })
+    storage:updateFixed({ { type = "navigate", direction = "down" } })
+    storage:updateFixed({ { type = "confirm" } })
+    Assert.equal(storage:status().childKind, "boxName", "box naming owns the screen while open")
+    Assert.equal(
+      assert(storage:status().boxNameChildStatus).snapshot.text,
+      "BOX 1",
+      "a never-renamed box opens naming on its displayed default label"
+    )
+    for _ = 1, 5 do
+      storage:updateFixed({ { type = "name_control", id = "back" } })
+    end
+    storage:updateFixed({ { type = "text", text = "MINE" } })
+    Assert.equal(
+      assert(storage:status().boxNameChildStatus).snapshot.text,
+      "MINE",
+      "typed glyphs replace the default label in the editor"
+    )
+    storage:updateFixed({ { type = "name_control", id = "ok" } })
+    for _ = 1, 20 do
+      if storage:status().childKind ~= nil then
+        storage:updateFixed({})
+      end
+    end
+    Assert.isNil(storage:status().childKind, "submitting closes the naming editor")
+    Assert.isTrue(storage:isActive(), "submitting a box name keeps Storage open")
+    Assert.equal(mons:boxMetadata(0).name, "MINE", "the submitted name persists to box metadata")
+    Assert.equal(storage:status().boxName, "MINE", "Storage displays the persisted name")
+    storage:updateFixed({ { type = "box_tab" } })
+    Assert.equal(
+      assert(storage:status().visualView.boxTray, "the box tray opens after renaming").boxes[1].name,
+      "MINE",
+      "the tray thumbnail names the renamed box, not its default label"
+    )
+    -- Reopening edits the persisted name, not the default label again.
+    storage:updateFixed({ { type = "action", action = "boxName" } })
+    Assert.equal(
+      assert(storage:status().boxNameChildStatus).snapshot.text,
+      "MINE",
+      "a renamed box reopens naming on its persisted name"
+    )
+    storage:updateFixed({ { type = "name_control", id = "ok" } })
+    for _ = 1, 20 do
+      if storage:status().childKind ~= nil then
+        storage:updateFixed({})
+      end
+    end
+    Assert.isTrue(storage:isActive(), "resubmitting keeps Storage open")
+    Assert.equal(mons:boxMetadata(0).name, "MINE", "an unchanged submit keeps the persisted name")
+  end)
+  storage:dispose()
+  composition.dispose()
+  if not ok then
+    error(failure, 0)
+  end
+end
+
 return T

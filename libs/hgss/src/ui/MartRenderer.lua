@@ -5,6 +5,8 @@ local ImageSampling = require("libs.nds.src.love.ImageSampling")
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local YesNoPromptRenderer = require("libs.hgss.src.ui.YesNoPromptRenderer")
+local MenuPainter = require("libs.hgss.src.ui.MenuPainter")
+local MenuSurface = require("libs.ui.src.MenuSurface")
 
 ---@class MartRenderer
 ---@field private _graphics love.graphics
@@ -184,7 +186,8 @@ end
 
 function MartRenderer:_palette(role)
   local colors = assert(self._text.fontDef.palette, "field text renderer carries the generated field palette")
-  local roles = role == "stock" and STOCK_COLORS or SYSTEM_COLORS
+  local rolesByName = { stock = STOCK_COLORS, system = SYSTEM_COLORS }
+  local roles = assert(rolesByName[role], "mart text role " .. tostring(role) .. " has no palette")
   local function at(index)
     return color(assert(colors[index + 1], "font palette carries source color slot " .. index))
   end
@@ -211,41 +214,77 @@ function MartRenderer:_drawVisual(visual, x, y)
   graphics.draw(image, self._quads[path], x + offsetX, y + offsetY)
 end
 
-function MartRenderer:_drawText(value, box, role)
-  if value == nil or value == "" then
+-- One measured-x rule for every placed line: the shared alignment
+-- calculation decides the origin; Mart snaps only the centered case
+-- (its source rounding), left/right stay exact.
+---@param placement MenuSurface.Placement
+---@param width number
+---@return number
+local function placedX(placement, width)
+  local snap = placement.alignment == "center" and math.floor or nil
+  return MenuSurface.alignedTextX(placement, width, snap)
+end
+
+---@param value string
+---@param placement MenuSurface.Placement
+---@param role string
+function MartRenderer:_drawPlacedText(value, placement, role)
+  if value == "" then
     return
   end
   assert(type(value) == "string", "mart display text is a string")
   local text = self._text
-  local y = box.y + box.textY
+  local box = nil
+  local y = nil
+  if placement.mode == "box" then
+    box = assert(placement.box, "box placement carries its box")
+    y = box.y + box.textY
+  else
+    y = assert(placement.at, "point text carries its anchor").y
+  end
   for line in (value .. "\n"):gmatch("(.-)\n") do
-    local width = text:textWidth(line)
-    local x = box.x + box.textX
-    if box.alignment == "center" then
-      x = box.x + math.floor((box.width - width) / 2) + box.textX
-    elseif box.alignment == "right" then
-      x = box.x + box.width - width + box.textX
-    end
+    local x = placedX(placement, text:textWidth(line))
     text:drawTextWithPalette(line, x, y, self:_palette(role))
     y = y + 16
-    if y >= box.y + box.height then
+    if box ~= nil and y >= box.y + box.height then
       break
     end
   end
 end
 
+---@param value string
+---@param box table<string, unknown>
+---@param role string
+function MartRenderer:_drawText(value, box, role)
+  if value == nil or value == "" then
+    return
+  end
+  self:_drawPlacedText(value, { mode = "box", box = box, alignment = box.alignment }, role)
+end
+
+---@param tokens table<string, unknown>
+---@param placement MenuSurface.Placement
+---@param role string
+function MartRenderer:_drawPlacedTokens(tokens, placement, role)
+  local width = self._text:textWidth(FieldMessageText.tokensToText(tokens))
+  local x = placedX(placement, width)
+  local y = nil
+  if placement.mode == "box" then
+    y = placement.box.y + placement.box.textY
+  else
+    y = assert(placement.at, "point text carries its anchor").y
+  end
+  self._text:drawLineWithPalette(tokens, x, y, self:_palette(role))
+end
+
+---@param tokens table<string, unknown>
+---@param box table<string, unknown>
+---@param role string
 function MartRenderer:_drawTokens(tokens, box, role)
   if tokens == nil or #tokens == 0 then
     return
   end
-  local width = self._text:textWidth(FieldMessageText.tokensToText(tokens))
-  local x = box.x + box.textX
-  if box.alignment == "right" then
-    x = box.x + box.width - width + box.textX
-  elseif box.alignment == "center" then
-    x = box.x + math.floor((box.width - width) / 2) + box.textX
-  end
-  self._text:drawLineWithPalette(tokens, x, box.y + box.textY, self:_palette(role))
+  self:_drawPlacedTokens(tokens, { mode = "box", box = box, alignment = box.alignment }, role)
 end
 
 function MartRenderer:_drawIcon(icons, itemKey, anchor)
@@ -290,108 +329,6 @@ function MartRenderer:_drawUpper(status, icons)
     self:_drawText(selected.descriptionText, box, "system")
   end
   graphics.setColor(1, 1, 1, 1)
-end
-
-function MartRenderer:_drawBrowse(status, icons)
-  local lower = self._manifest.lower
-  local first = status.page * 6 + 1
-  local visibleCount = math.min(6, math.max(0, status.entryCount - first + 1))
-  self:_drawVisual(lower.backgrounds.browse[visibleCount], 0, 0)
-  local pagePrevious = lower.pagePrevious
-  local pageNext = lower.pageNext
-  if status.page > 0 then
-    self:_drawControl(pagePrevious, status, "pagePrevious")
-  end
-  if status.page + 1 < status.pageCount then
-    self:_drawControl(pageNext, status, "pageNext")
-  end
-  self:_drawControl(lower.cancel, status, "cancel")
-  local focusVisual, focusAnchor
-  if status.selection >= 0 and status.selection < 6 then
-    local animation = self._manifest.animations.selectionEntry
-    local active = status.state == "selection_feedback" and animation.frames[status.animationFrame] or nil
-    if active ~= nil then
-      focusVisual = active.visual
-    elseif status.state == "browse" then
-      focusVisual = lower.focus.item
-    end
-    focusAnchor = lower.slots[status.selection + 1].focusAnchor
-  elseif status.selection == 8 then
-    focusVisual, focusAnchor = lower.focus.cancel, lower.cancel.anchor
-  end
-  if focusVisual ~= nil and focusAnchor ~= nil then
-    self:_drawVisual(focusVisual, focusAnchor.x, focusAnchor.y)
-  end
-  for index = 1, 6 do
-    local slot = status.entries[index]
-    if slot.entryKey ~= nil then
-      local geometry = lower.slots[index]
-      self:_drawIcon(icons, slot.displayItemKey, geometry.iconAnchor)
-      self:_drawText(slot.bindings.itemName, geometry.labelBox, "stock")
-      if slot.priceVisible then
-        self._text:drawLineWithPalette(slot.priceTokens, geometry.priceAt.x, geometry.priceAt.y, self:_palette("stock"))
-      end
-    end
-  end
-  self:_drawText(self._manifest.text.labels.cancelLabel or "", lower.cancelLabelBox, "system")
-  self:_drawTokens(status.pageTokens, lower.pageBox, "system")
-  local balanceLabel = status.currency == "athlete_points" and self._manifest.text.labels.pointsLabel
-    or self._manifest.text.labels.moneyLabel
-  self:_drawText(balanceLabel, lower.balance.labelBox, "system")
-  self:_drawTokens(status.balanceTokens, lower.balance.valueBox, "system")
-end
-
-function MartRenderer:_drawControl(control, status, key)
-  local normal = assert(self._manifest.controls[control.normalVisualKey], "mart control normal visual is generated")
-  local selected =
-    assert(self._manifest.controls[control.selectedVisualKey], "mart control selected visual is generated")
-  local feedback = status.controlFeedback
-  local pressed = feedback ~= nil and feedback.key == key and feedback.phase == "selected"
-  local visual = pressed and selected.selected or normal.normal
-  self:_drawVisual(visual, control.anchor.x, control.anchor.y)
-end
-
-function MartRenderer:_drawAmountControl(control, status, key)
-  local animation = status.amountAnimations[key]
-  local visual
-  if animation ~= nil then
-    local clip = assert(self._manifest.animations[animation.family], "mart amount animation family is generated")
-    visual = assert(clip.frames[animation.frame], "mart amount animation frame is generated").visual
-  else
-    local pair = assert(self._manifest.controls[control.normalVisualKey], "mart amount idle visual is generated")
-    visual = pair.normal
-  end
-  self:_drawVisual(visual, control.anchor.x, control.anchor.y)
-end
-
-function MartRenderer:_drawQuantity(status, icons)
-  local lower, quantity = self._manifest.lower, self._manifest.lower.quantity
-  self:_drawVisual(lower.backgrounds.quantity, 0, 0)
-  local entry = assert(status.currentEntry, "quantity states carry their selected entry")
-  self:_drawIcon(icons, entry.displayItemKey, quantity.selectedItemAnchor)
-  self:_drawText(entry.bindings.itemName, quantity.itemBox, "stock")
-  self:_drawText(self._manifest.text.labels.ownedLabel, quantity.owned.labelBox, "stock")
-  self:_drawTokens(status.ownedTokens, quantity.owned.valueBox, "stock")
-  self:_drawTokens(status.totalTokens, quantity.totalBox, "stock")
-  local digits = string.format("%02d", status.quantity)
-  self:_drawText(digits:sub(1, 1), quantity.digitBoxes[1], "stock")
-  self:_drawText(digits:sub(2, 2), quantity.digitBoxes[2], "stock")
-  -- The source quantity panel hides its steppers exactly like the input
-  -- guards do: the +-10 pair below ten affordable and the +-1 pair at one.
-  local maximum = status.maxQuantity or 99
-  for _, name in ipairs({ "increment10", "increment1", "decrement10", "decrement1", "confirm", "cancel" }) do
-    if name == "confirm" or name == "cancel" then
-      self:_drawControl(quantity[name], status, name)
-    elseif name == "increment10" or name == "decrement10" then
-      if maximum >= 10 then
-        self:_drawAmountControl(quantity[name], status, name)
-      end
-    elseif maximum > 1 then
-      self:_drawAmountControl(quantity[name], status, name)
-    end
-  end
-  self:_drawText(self._manifest.text.labels.buyLabel or "", quantity.buyLabelBox, "system")
-  self:_drawText(self._manifest.text.labels.cancelLabel or "", self._manifest.lower.cancelLabelBox, "system")
 end
 
 function MartRenderer:_drawPrinter(status)
@@ -459,26 +396,32 @@ function MartRenderer:_drawCompactDescription(status, icons, hasUpper)
   }, "system")
 end
 
-function MartRenderer:_drawLower(status, icons, hasUpper)
-  local mode = status.lowerMode
-  if mode == "quantity" then
-    self:_drawQuantity(status, icons)
-  elseif mode == "confirm" then
-    self:_drawVisual(self._manifest.lower.backgrounds.confirm, 0, 0)
-    local entry = status.currentEntry
-    if entry ~= nil then
-      self:_drawIcon(icons, entry.displayItemKey, self._manifest.lower.quantity.selectedItemAnchor)
-      self:_drawText(entry.bindings.itemName, self._manifest.lower.quantity.itemBox, "stock")
+---@param status table<string, unknown>
+---@param icons table<string, unknown>
+---@param hasUpper boolean
+---@param menuSurface MenuSurface.Plan
+function MartRenderer:_drawLower(status, icons, hasUpper, menuSurface)
+  local function imageSurface(visual, anchor)
+    if type(visual) == "table" and visual.kind == "item-icon" then
+      self:_drawIcon(icons, visual.key --[[@as string]], anchor)
+    else
+      self:_drawVisual(visual, anchor.x, anchor.y)
     end
-    -- Single-quantity confirmation carries its own In Bag panel, like the
-    -- source detail windows added alongside the confirm tilemap. The panel
-    -- prints through the stock palette like the quantity panel.
-    local owned = self._manifest.lower.quantity.owned
-    self:_drawText(self._manifest.text.labels.ownedLabel, owned.labelBox, "stock")
-    self:_drawTokens(status.ownedTokens, owned.valueBox, "stock")
-  else
-    self:_drawBrowse(status, icons)
   end
+  local function textSurface(value, role, placement)
+    if type(value) == "string" then
+      self:_drawPlacedText(value, placement, role)
+    else
+      self:_drawPlacedTokens(value --[[@as table<string, unknown>]], placement, role)
+    end
+  end
+  MenuSurface.draw(
+    menuSurface,
+    MenuPainter.new(self._graphics, {
+      image = imageSurface,
+      text = textSurface,
+    })
+  )
   self:_drawPrinter(status)
   self:_drawCompactDescription(status, icons, hasUpper)
   -- The yes/no prompt is independent of the backdrop: confirmation after
@@ -509,8 +452,10 @@ function MartRenderer:draw(status, plan, collaborators)
       self:_drawUpper(status, icons)
     end)
   end
+  local menuSurface =
+    assert(plan.content ~= nil and plan.content.menuSurface, "mart rendering requires the published lower menu surface") --[[@as MenuSurface.Plan]]
   LogicalSurface.draw(self._graphics, lowerPane.placement, function()
-    self:_drawLower(status, icons, upperPane ~= nil)
+    self:_drawLower(status, icons, upperPane ~= nil, menuSurface)
   end)
   self._graphics.pop()
 end

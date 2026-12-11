@@ -9,7 +9,9 @@ local PcPresentationFixture = require("tests.support.PcPresentationFixture")
 local MonCache = require("libs.assets.src.MonCache")
 local MoveIconCache = require("libs.assets.src.MoveIconCache")
 local PcStorageGeometry = require("libs.hgss.src.ui.PcStorageGeometry")
+local PcStorageMenu = require("libs.hgss.src.ui.PcStorageMenu")
 local PcStorageRenderer = require("libs.hgss.src.ui.PcStorageRenderer")
+local MenuSurface = require("libs.ui.src.MenuSurface")
 local PixelScale = require("libs.ui.src.PixelScale")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
 
@@ -146,15 +148,26 @@ local function rendererFixture(pool)
       return 0
     end,
   }
-  return PcStorageRenderer.new({
+  local prepared = PcStorageMenu.prepare(manifest)
+  local renderer = PcStorageRenderer.new({
     graphics = graphics,
     cacheFs = cache,
     manifest = manifest,
     text = text,
     imagePool = pool or assert(storagePool()),
-  }),
-    graphics,
-    manifest
+  })
+  -- Direct-draw fixture: the lower pane paints its admitted resting
+  -- plan, so unstepped presents compose that token (and its prepared
+  -- source facts) from the fixture manifest explicitly.
+  local productionDrawPane = renderer.drawPane
+  renderer.drawPane = function(self, view, resources, paneId, placement, animated, menuPlan)
+    if paneId ~= "upper" and menuPlan == nil then
+      view.menuPrepared = prepared
+      menuPlan = PcStorageMenu.planFor(prepared, view, { box = 1, party = 1 })
+    end
+    return productionDrawPane(self, view, resources, paneId, placement, animated, menuPlan)
+  end
+  return renderer, graphics, manifest
 end
 
 local function placement()
@@ -564,13 +577,23 @@ local function storageFixture()
 end
 
 local function openStorage(graphics, cache, manifest, text, pool)
-  return PcStorageRenderer.new({
+  local prepared = PcStorageMenu.prepare(manifest)
+  local renderer = PcStorageRenderer.new({
     graphics = graphics,
     cacheFs = cache,
     manifest = manifest,
     text = text,
     imagePool = pool,
   })
+  local productionDrawPane = renderer.drawPane
+  renderer.drawPane = function(self, view, resources, paneId, placement, animated, menuPlan)
+    if paneId ~= "upper" and menuPlan == nil then
+      view.menuPrepared = prepared
+      menuPlan = PcStorageMenu.planFor(prepared, view, { box = 1, party = 1 })
+    end
+    return productionDrawPane(self, view, resources, paneId, placement, animated, menuPlan)
+  end
+  return renderer
 end
 
 local function browseView(wallpaperId)
@@ -1320,10 +1343,17 @@ function T.box_tray_plate_switches_between_summary_and_change_box()
   end
   local summary = assert(plateFor(4, true), "an occupied box slot offers the wide plate")
   Assert.equal(summary.messageId, 65, "the wide plate is SUMMARY on a mon")
-  Assert.deepEqual(summary.target, { type = "action", action = "summary" })
+  Assert.deepEqual(summary.target, {
+    type = "action",
+    action = "summary",
+    subject = { kind = "box", box = 0, slot = 4 },
+  }, "the wide plate freezes its summary subject into the descriptor")
   local change = assert(plateFor(38, false), "another box's thumbnail offers the wide plate")
   Assert.equal(change.messageId, 63, "the wide plate is CHANGE BOX on a thumbnail")
-  Assert.deepEqual(change.target, { type = "box_tray_change" })
+  Assert.deepEqual(change.target, { type = "box_tray_change", box = 1 }, "the plate freezes its staged box")
+  local atPlate = assert(plateFor(45, false), "the plate cursor itself offers the wide plate")
+  Assert.equal(atPlate.messageId, 63, "the wide plate is CHANGE BOX under the plate cursor")
+  Assert.deepEqual(atPlate.target, { type = "box_tray_change", box = 1 })
 end
 
 local function colorOf(color)
@@ -1448,6 +1478,48 @@ function T.selected_icon_outline_draws_eight_silhouette_copies_behind_the_icon()
       "outline copies paint the OBJ slot-8 silhouette colour"
     )
   end
+end
+
+-- While the party panel is still sliding out (logical tray already
+-- closed, transfer side retained), its icons ride the panel: the
+-- renderer paints them from the animation owner even when an admitted
+-- workspace plan is present (the plan paints the retained side at rest
+-- while its party sources stay disabled, and paint follows it).
+function T.closing_party_panel_keeps_its_icons_with_a_menu_plan_present()
+  local PcStorageMenu = require("libs.hgss.src.ui.PcStorageMenu")
+  local renderer, graphics, manifest = rendererFixture()
+  local icons, iconImage = recordingIcons()
+  local slots = {}
+  for slot = 1, 30 do
+    slots[slot] = false
+  end
+  local party = { { heldItem = "NONE", markings = 0, iconKey = "party-mon" } }
+  local view = {
+    mode = 2,
+    activeBox = 0,
+    tray = "closed",
+    transferSide = "right",
+    wallpaperId = 0,
+    wallpaperUnlocks = {},
+    boxSlots = slots,
+    party = party,
+  }
+  local prepared = PcStorageMenu.prepare(manifest)
+  view.menuPrepared = prepared
+  view.menuPlan = PcStorageMenu.planFor(prepared, view, { box = 1, party = 1 })
+  Assert.notNil(view.menuPlan, "setup carries the admitted workspace plan")
+  admit(renderer, view)
+  renderer:drawPane(view, { icons = icons }, "lower", placement(), true, view.menuPlan)
+  local iconDraws = {}
+  for _, draw in ipairs(graphics.draws) do
+    if draw.image == iconImage then
+      iconDraws[#iconDraws + 1] = draw
+    end
+  end
+  renderer:release()
+  Assert.equal(#iconDraws, 1, "the closing panel still paints its party icon")
+  local rect = PcStorageGeometry.partySlotRect(0, "right")
+  Assert.deepEqual({ iconDraws[1].x, iconDraws[1].y }, { rect.x, rect.y }, "the icon rides the retained transfer side")
 end
 
 -- Every plate the admitted view paints was admitted with it: the tray's
@@ -2379,6 +2451,326 @@ function T.hand_pulse_restarts_on_a_pose_change()
   end
   renderer:release()
   Assert.isTrue(drewFirst, "a new pose opens on its first source frame")
+end
+
+-- The admitted resting token is the paint source for the lower pane:
+-- the same declared sprite the plan emits is drawn exactly once at the
+-- source anchor, with no second painter behind it.
+local function restPlanFor(manifest, view)
+  if PcStorageMenu.prepare == nil or PcStorageMenu.planFor == nil then
+    return nil
+  end
+  local prepared = PcStorageMenu.prepare(manifest)
+  view.menuPrepared = prepared
+  return PcStorageMenu.planFor(prepared, view, { box = 1, party = 1 }), prepared
+end
+
+local function emittedOps(plan, layer)
+  local ops = {}
+  local sink = {}
+  for _, kind in ipairs({ "image", "fill", "text", "custom" }) do
+    sink[kind] = function(op)
+      ops[#ops + 1] = op
+    end
+  end
+  MenuSurface.emit(plan, layer, sink)
+  return ops
+end
+
+function T.lower_pane_paints_the_admitted_rest_plan_exactly_once()
+  local renderer, graphics, manifest = rendererFixture()
+  local icons, iconImage = recordingIcons()
+  local slots = emptySlots()
+  slots[1] = { iconKey = "rested", heldItem = "NONE", markings = 0 }
+  local view = {
+    mode = 2,
+    activeBox = 0,
+    tray = "closed",
+    wallpaperId = 0,
+    boxName = "BOX 1",
+    wallpaperUnlocks = {},
+    boxSlots = slots,
+    party = {},
+    focus = { domain = "box", slot = 0 },
+    cursor = { x = 24, y = 52, pose = "browse" },
+  }
+  local plan, prepared = restPlanFor(manifest, view)
+  admit(renderer, view)
+  renderer:drawPane(view, { icons = icons }, "lower", placement(), true, plan)
+  local drawn = 0
+  for _, draw in ipairs(graphics.draws) do
+    if draw.image == iconImage and draw.x == 8 and draw.y == 32 then
+      drawn = drawn + 1
+    end
+  end
+  renderer:release()
+  Assert.equal(drawn, 1, "the resting box sprite draws once at its source anchor")
+  Assert.notNil(plan, "the resting workspace plan exists to paint from")
+  Assert.isTrue(#emittedOps(plan, "boxIcons") >= 1, "the same sprite is declared in the admitted plan")
+  Assert.notNil(prepared, "the plan was composed from prepared source facts")
+end
+
+-- A closing party panel has lost its input scope but not its visuals:
+-- one sampled paint-only replacement carries its icons at the sampled
+-- offset, drawn once per presented sample however often the sample is
+-- presented, while the resting plan no longer admits the panel.
+function T.closing_panel_paints_from_one_sample_without_input()
+  local renderer, graphics, manifest = rendererFixture()
+  local icons, iconImage = recordingIcons()
+  local function moveView(tray)
+    return {
+      mode = 2,
+      activeBox = 0,
+      tray = tray,
+      wallpaperId = 0,
+      boxName = "BOX 1",
+      wallpaperUnlocks = {},
+      boxSlots = { { iconKey = "box-mon", heldItem = "NONE", markings = 0 } },
+      party = { { iconKey = "party-mon", heldItem = "NONE", markings = 0 } },
+      focus = { domain = "box", slot = 0 },
+      cursor = { x = 24, y = 52, pose = "browse" },
+    }
+  end
+  local open = moveView("left")
+  admit(renderer, open)
+  renderer:stepAnimation(open)
+  local shut = moveView("closed")
+  shut.transferSide = "right"
+  admit(renderer, shut)
+  local plan, prepared = restPlanFor(manifest, shut)
+  local framePlan = nil
+  if prepared ~= nil and PcStorageMenu.paintFrame ~= nil then
+    framePlan = PcStorageMenu.paintFrame(prepared, shut, renderer:stepAnimation(shut))
+  else
+    renderer:stepAnimation(shut)
+  end
+  local function countIcons()
+    local count = 0
+    for _, draw in ipairs(graphics.draws) do
+      if draw.image == iconImage then
+        count = count + 1
+      end
+    end
+    return count
+  end
+  local before = countIcons()
+  local frame = renderer:stepAnimation(shut)
+  renderer:drawPane(shut, { icons = icons }, "lower", placement(), frame, plan)
+  local afterFirst = countIcons()
+  renderer:drawPane(shut, { icons = icons }, "lower", placement(), frame, plan)
+  local afterSecond = countIcons()
+  renderer:release()
+  Assert.isTrue(afterFirst > before, "the closing panel still paints its icons")
+  Assert.equal(afterSecond - afterFirst, afterFirst - before, "re-presenting one sample paints it once more, no more")
+  Assert.notNil(framePlan, "the closing sample builds a transient paint replacement")
+  Assert.isTrue(
+    framePlan.replaced.partyPanel == true or framePlan.replaced.partyIcons == true,
+    "the panel layers are the replaced ones"
+  )
+  Assert.equal(#MenuSurface.targets(framePlan.plan), 0, "the closing paint admits no input")
+  Assert.notNil(plan, "the closed resting plan exists")
+  local rect = PcStorageGeometry.partySlotRect(0, "right")
+  local hit = MenuSurface.hitTest(plan, rect.x + rect.width / 2, rect.y + rect.height / 2)
+  Assert.isTrue(hit == nil or hit.id ~= "party:0", "the closed panel source is not touchable")
+end
+
+-- During a box scroll the sampled set owns every box cell: the incoming
+-- box's occupant never leaks at its resting anchor while the sampled
+-- cell is still the outgoing box's empty one, and each sampled icon
+-- paints exactly once.
+function T.scroll_sample_never_reveals_the_resting_occupant()
+  local renderer, graphics, manifest = rendererFixture()
+  local icons, iconImage = recordingIcons()
+  local function scrollView(activeBox, wallpaperId, slots)
+    return {
+      mode = 2,
+      activeBox = activeBox,
+      tray = "closed",
+      wallpaperId = wallpaperId,
+      boxName = "BOX " .. (activeBox + 1),
+      wallpaperUnlocks = {},
+      boxSlots = slots,
+      party = {},
+      focus = { domain = "box", slot = 0 },
+      cursor = { x = 24, y = 52, pose = "browse" },
+    }
+  end
+  local outgoingSlots = emptySlots()
+  outgoingSlots[2] = { iconKey = "outgoing", heldItem = "NONE", markings = 0 }
+  local outgoing = scrollView(0, 0, outgoingSlots)
+  admit(renderer, outgoing)
+  renderer:stepAnimation(outgoing)
+  local incomingSlots = emptySlots()
+  incomingSlots[1] = { iconKey = "incoming", heldItem = "NONE", markings = 0 }
+  local incoming = scrollView(1, 1, incomingSlots)
+  admit(renderer, incoming)
+  local plan = restPlanFor(manifest, incoming)
+  local frame = renderer:stepAnimation(incoming)
+  local before = #graphics.draws
+  renderer:drawPane(incoming, { icons = icons }, "lower", placement(), frame, plan)
+  local atRestAnchor, total = 0, 0
+  for index = before + 1, #graphics.draws do
+    local draw = graphics.draws[index]
+    if draw.image == iconImage then
+      total = total + 1
+      if draw.x == 8 and draw.y == 32 then
+        atRestAnchor = atRestAnchor + 1
+      end
+    end
+  end
+  renderer:release()
+  -- At the first scroll step the sampled set holds only the outgoing
+  -- box's occupied slot (its centre slid one 8px step); the incoming
+  -- occupant is not in the sampled set yet and must not leak at rest.
+  Assert.equal(atRestAnchor, 0, "no resting occupant leaks into the empty sampled cell")
+  Assert.equal(total, 1, "only the sampled outgoing mon paints")
+  local sampledAtOutgoing = 0
+  for index = before + 1, #graphics.draws do
+    local draw = graphics.draws[index]
+    if draw.image == iconImage and draw.x == 24 and draw.y == 32 then
+      sampledAtOutgoing = sampledAtOutgoing + 1
+    end
+  end
+  Assert.equal(sampledAtOutgoing, 1, "the outgoing mon paints once at its sampled anchor")
+  Assert.isTrue(frame.scrolling == true, "the presented sample owns the scroll set")
+end
+
+-- Closing a right-side panel without a retained transfer settles onto
+-- the resting plan: the slide still paints from sampled replacements
+-- until the panel is fully hidden, and afterwards no transient plan is
+-- rebuilt for the invisible side difference.
+function T.closed_right_panel_settles_onto_the_resting_plan()
+  local renderer, _, manifest = rendererFixture()
+  local function moveView(tray)
+    return {
+      mode = 2,
+      activeBox = 0,
+      tray = tray,
+      wallpaperId = 0,
+      boxName = "BOX 1",
+      wallpaperUnlocks = {},
+      boxSlots = emptySlots(),
+      party = { { iconKey = "party-mon", heldItem = "NONE", markings = 0 } },
+      focus = { domain = "box", slot = 0 },
+      cursor = { x = 24, y = 52, pose = "browse" },
+    }
+  end
+  local open = moveView("right")
+  admit(renderer, open)
+  renderer:stepAnimation(open)
+  local shut = moveView("closed")
+  admit(renderer, shut)
+  local plan, prepared = restPlanFor(manifest, shut)
+  Assert.notNil(plan, "the closed resting plan exists")
+  Assert.notNil(prepared, "the closed view composes from prepared facts")
+  local sawClosingPaint = false
+  for _ = 1, 24 do
+    local framePlan = PcStorageMenu.paintFrame(prepared, shut, renderer:stepAnimation(shut))
+    if framePlan ~= nil and framePlan.replaced.partyPanel == true then
+      sawClosingPaint = true
+      Assert.equal(#MenuSurface.targets(framePlan.plan), 0, "closing paint admits no input")
+    end
+  end
+  Assert.isTrue(sawClosingPaint, "the last visible closing frames still paint the panel replacement")
+  for sample = 1, 3 do
+    Assert.isNil(
+      PcStorageMenu.paintFrame(prepared, shut, renderer:stepAnimation(shut)),
+      "settled sample " .. sample .. " reuses the resting plan"
+    )
+  end
+  renderer:release()
+end
+
+-- The tray name/count leaf resolves its text from the compiled anchor
+-- plus payload-relative offsets, so a translated composition moves the
+-- text with its siblings.
+function T.tray_text_resolves_from_its_anchor()
+  local renderer, graphics, manifest = rendererFixture()
+  local boxes = {}
+  for column = 0, 5 do
+    boxes[column + 1] = { box = column, name = "BOX " .. column, count = 3, wallpaperId = column, dots = {} }
+  end
+  local view = {
+    mode = 2,
+    activeBox = 0,
+    tray = "left",
+    wallpaperId = 0,
+    boxName = "BOX 1",
+    wallpaperUnlocks = {},
+    boxSlots = emptySlots(),
+    party = {},
+    cursor = { x = 24, y = 36, pose = "menu", layout = "tray", node = 38 },
+    boxTray = { mode = "box", trayBox = 1, page = 0, changeBox = true, boxes = boxes },
+  }
+  local plan = restPlanFor(manifest, view)
+  Assert.notNil(plan, "the tray resting plan exists")
+  local op = nil
+  for _, candidate in ipairs(emittedOps(plan, "tray")) do
+    if candidate.name == "storageTrayText" then
+      op = candidate
+    end
+  end
+  Assert.notNil(op, "the tray emits its name/count leaf")
+  Assert.isNil(op.value.nameCenterX, "the tray text payload carries no absolute name centre")
+  Assert.isNil(op.value.countCenterX, "the tray text payload carries no absolute count centre")
+  Assert.isNil(op.value.y, "the tray text payload carries no absolute row")
+  local text, drawn = recordingText(graphics)
+  renderer._text = text
+  admit(renderer, view)
+  renderer:drawPane(view, {}, "lower", placement(), true, plan)
+  local nameX, countX
+  for _, line in ipairs(drawn) do
+    if line[1] == "BOX 1" and line[2] ~= 84 then
+      nameX = line[2]
+    elseif line[1] == "3/30" then
+      countX = line[2]
+    end
+  end
+  Assert.equal(
+    nameX,
+    op.anchor.x + PcStorageGeometry.TRAY_NAME_OFFSET.x + 48,
+    "the box name centres on the resolved anchor"
+  )
+  Assert.equal(
+    countX,
+    op.anchor.x + PcStorageGeometry.TRAY_COUNT_OFFSET.x + 20,
+    "the count centres on the resolved anchor"
+  )
+  renderer:release()
+end
+
+-- A failure in the sampled composition propagates out of the pane draw
+-- instead of being silently swallowed mid-frame.
+function T.draw_pane_propagates_transient_composition_failures()
+  local renderer, _, manifest = rendererFixture()
+  local view = {
+    mode = 2,
+    activeBox = 0,
+    tray = "closed",
+    wallpaperId = 0,
+    boxName = "BOX 1",
+    wallpaperUnlocks = {},
+    boxSlots = emptySlots(),
+    party = {},
+    focus = { domain = "box", slot = 0 },
+    cursor = { x = 24, y = 52, pose = "browse" },
+  }
+  admit(renderer, view)
+  local plan = restPlanFor(manifest, view)
+  local originalPaintFrame = PcStorageMenu.paintFrame
+  PcStorageMenu.paintFrame = function()
+    error("deliberate transient composition failure", 0)
+  end
+  local ok, failure = pcall(function()
+    renderer:drawPane(view, {}, "lower", placement(), true, plan)
+  end)
+  PcStorageMenu.paintFrame = originalPaintFrame
+  renderer:release()
+  Assert.isFalse(ok, "the pane draw propagates the composition failure")
+  Assert.isTrue(
+    tostring(failure):find("deliberate transient composition failure", 1, true) ~= nil,
+    "the propagated failure names the composition error"
+  )
 end
 
 return { tests = T }

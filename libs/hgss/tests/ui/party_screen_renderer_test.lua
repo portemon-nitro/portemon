@@ -11,6 +11,7 @@ local FieldDialogueFixture = require("tests.support.FieldDialogueFixture")
 local PartyPresentationFixture = require("tests.support.PartyPresentationFixture")
 local PartyScreenLayout = require("libs.hgss.src.ui.PartyScreenLayout")
 local PartyScreenRenderer = require("libs.hgss.src.ui.PartyScreenRenderer")
+local PartyMenuSurface = require("libs.hgss.src.ui.PartyMenuSurface")
 local PartyScreenTheme = require("libs.hgss.src.ui.PartyScreenTheme")
 local RasterEncoder = require("tests.support.RasterEncoder")
 
@@ -390,13 +391,58 @@ local function layout()
   return PartyScreenLayout.resolve({ manifest = v5Manifest(), cancellable = true })
 end
 
+-- Mirrors host publication for layouts resolved without a plan: while a
+-- menu is in the presented status, the layout handed to the renderer
+-- carries the surface resolved from that status, exactly as canonical
+-- plan content does in production. A surface a test published itself
+-- (tracked nowhere here) is never replaced; surfaces this helper
+-- attached are re-resolved when the status moves on.
+local surfaceAttachments = setmetatable({}, { __mode = "k" })
+
+local function wrapRendererDraw(renderer)
+  local draw = renderer.draw
+  renderer.draw = function(self, status, planOrLayout, icons)
+    local layout = planOrLayout
+    if type(planOrLayout.panes) == "table" then
+      layout = planOrLayout.content
+    end
+    if layout ~= nil then
+      local record = layout --[[@as table<string, unknown>]]
+      if status.state == "context" or status.state == "item_context" or status.state == "mail_context" then
+        if record["menuSurface"] == nil or surfaceAttachments[layout] == record["menuSurface"] then
+          local surface = PartyMenuSurface.resolve(PartyMenuSurface.prepare(self._manifest), {
+            kind = status.state == "context" and "topLevel" or "subcontext",
+            entries = status.menu,
+            focused = status.menuIndex,
+            pressed = status.menuPress,
+            slot = status.menuSlot,
+            revision = status.view.revision,
+          })
+          record["menuSurface"] = surface
+          surfaceAttachments[layout] = surface
+        end
+      elseif surfaceAttachments[layout] == record["menuSurface"] then
+        record["menuSurface"] = nil
+        surfaceAttachments[layout] = nil
+      end
+    end
+    return draw(self, status, planOrLayout, icons)
+  end
+  return renderer
+end
+
+local function newPartyRenderer(opts)
+  return wrapRendererDraw(PartyScreenRenderer.new(opts))
+end
+
 local function newRenderer(graphics, texts, manifest)
-  return PartyScreenRenderer.new({
+  local renderer = newPartyRenderer({
     graphics = graphics,
     cacheFs = fakeCacheFs(),
     manifest = manifest or v5Manifest(),
     text = texts,
   })
+  return renderer
 end
 
 local function recordContextText(renderer, calls)
@@ -1193,7 +1239,7 @@ function T.missing_manifest_sections_fail_at_construction()
   local graphics = fakeGraphics()
   local texts = {}
   Assert.throws(function()
-    PartyScreenRenderer.new({ graphics = graphics, cacheFs = fakeCacheFs(), manifest = {}, text = texts })
+    newPartyRenderer({ graphics = graphics, cacheFs = fakeCacheFs(), manifest = {}, text = texts })
   end, "a manifest without panels fails instead of drawing blanks")
 end
 
@@ -1655,7 +1701,7 @@ function T.open_context_message_uses_the_context_window()
   local graphics = fakeGraphics()
   local texts = {}
   local window = recordingWindow({})
-  local renderer = PartyScreenRenderer.new({
+  local renderer = newPartyRenderer({
     graphics = graphics,
     cacheFs = fakeCacheFs(),
     manifest = manifest,
@@ -1858,7 +1904,7 @@ function T.acquisition_failure_releases_every_image_acquired_before_it()
   for _, failCall in ipairs({ 1, total }) do
     local graphics = fakeGraphics({ failOnImageCall = failCall })
     Assert.throws(function()
-      PartyScreenRenderer.new({
+      newPartyRenderer({
         graphics = graphics,
         cacheFs = fakeCacheFs(),
         manifest = v5Manifest(),
@@ -2069,7 +2115,7 @@ function T.lower_messages_route_through_shared_composition_with_source_windows()
   local graphics = fakeGraphics()
   local texts = {}
   local window = recordingWindow({})
-  local renderer = PartyScreenRenderer.new({
+  local renderer = newPartyRenderer({
     graphics = graphics,
     cacheFs = fakeCacheFs(),
     manifest = manifest,
@@ -2141,7 +2187,7 @@ function T.lower_messages_use_the_generated_message_role()
     error("lower messages must not read the field window background", 0)
   end
   local window = recordingWindow({})
-  local renderer = PartyScreenRenderer.new({
+  local renderer = newPartyRenderer({
     graphics = graphics,
     cacheFs = fakeCacheFs(),
     manifest = manifest,
@@ -2208,7 +2254,7 @@ function T.lower_messages_use_the_generated_message_role()
     fieldCalls = fieldCalls + 1
     error("lower messages must not read the field window background", 0)
   end
-  local fallback = PartyScreenRenderer.new({
+  local fallback = newPartyRenderer({
     graphics = fakeGraphics(),
     cacheFs = fakeCacheFs(),
     manifest = manifest,
@@ -2272,7 +2318,7 @@ function T.level_up_stats_window_draws_gains_then_right_aligned_totals()
   local manifest = v5Manifest()
   local texts = {}
   local window = recordingWindow({})
-  local renderer = PartyScreenRenderer.new({
+  local renderer = newPartyRenderer({
     graphics = fakeGraphics(),
     cacheFs = fakeCacheFs(),
     manifest = manifest,
@@ -2338,7 +2384,7 @@ function T.generated_action_descriptors_render_in_the_action_window()
   local graphics = fakeGraphics()
   local texts = {}
   local window = recordingWindow({})
-  local renderer = PartyScreenRenderer.new({
+  local renderer = newPartyRenderer({
     graphics = graphics,
     cacheFs = fakeCacheFs(),
     manifest = manifest,
@@ -2437,7 +2483,7 @@ function T.paged_templates_draw_only_their_current_page()
     },
   }
   local texts = {}
-  local renderer = PartyScreenRenderer.new({
+  local renderer = newPartyRenderer({
     graphics = fakeGraphics(),
     cacheFs = fakeCacheFs(),
     manifest = manifest,
@@ -2503,7 +2549,7 @@ function T.leading_name_template_expands_the_supplied_display_name()
   local graphics = fakeGraphics()
   local texts = {}
   local window = recordingWindow({})
-  local renderer = PartyScreenRenderer.new({
+  local renderer = newPartyRenderer({
     graphics = graphics,
     cacheFs = fakeCacheFs(),
     manifest = manifest,
@@ -2750,7 +2796,7 @@ function T.switch_moving_panels_clip_while_sprites_travel_free()
       return { 0, 0, 0, 1 }
     end,
   }
-  local renderer = PartyScreenRenderer.new({
+  local renderer = newPartyRenderer({
     graphics = base,
     cacheFs = fakeCacheFs(),
     manifest = manifest,
@@ -2961,11 +3007,161 @@ function T.stamped_panels_skip_hp_fields_but_keep_levels()
   for _, zone in ipairs({ "green", "yellow", "red" }) do
     local bar = renderer._images["asset:" .. manifest.visuals.hpBars[zone].image]
     for _, draw in ipairs(graphics.draws) do
-      Assert.isTrue(
-        draw.image ~= bar or draw.x ~= stampedBar.x,
-        "the stamped panel draws no HP bar"
+      Assert.isTrue(draw.image ~= bar or draw.x ~= stampedBar.x, "the stamped panel draws no HP bar")
+    end
+  end
+end
+
+-- Menu painting from the published surface alone: the layout handed to
+-- the renderer carries the resolved snapshot and no menu record lookup,
+-- so fills, frames, and labels can only come through the borrowed painter.
+local function surfaceLayout(manifest, status)
+  local resolved = v5Layout(manifest)
+  local ok, PartyMenuSurface = pcall(require, "libs.hgss.src.ui.PartyMenuSurface")
+  Assert.isTrue(ok, "the party menu projection is missing: " .. tostring(PartyMenuSurface))
+  local record = resolved --[[@as table<string, unknown>]]
+  record["menuSurface"] = PartyMenuSurface.resolve(PartyMenuSurface.prepare(manifest), {
+    kind = status.state == "context" and "topLevel" or "subcontext",
+    entries = status.menu,
+    focused = status.menuIndex,
+    pressed = status.menuPress,
+    slot = status.menuSlot,
+    revision = status.view.revision,
+  })
+  record["menuLayout"] = nil
+  return resolved
+end
+
+function T.context_menu_paints_from_the_published_surface_without_menu_layout_lookup()
+  local manifest = v5Manifest()
+  local graphics = fakeGraphics()
+  local texts = {}
+  local renderer = newRenderer(graphics, paletteText(texts), manifest)
+  recordContextText(renderer, texts)
+  local status = contextStatus({ menuIndex = 2 })
+  status.view.slots[1] = occupiedSlot(0)
+  renderer:draw(status, surfaceLayout(manifest, status), frameIcons({}))
+  local entries = v5Layout(manifest).menuLayout("topLevel", #status.menu)
+  for _, entry in ipairs(entries) do
+    local textRect = entry.textRect
+    local filled = false
+    for _, rectangle in ipairs(graphics.rectangles) do
+      if
+        rectangle.mode == "fill"
+        and rectangle.x == textRect.x
+        and rectangle.y == textRect.y
+        and rectangle.w == textRect.width
+        and rectangle.h == textRect.height
+      then
+        filled = true
+        break
+      end
+    end
+    Assert.isTrue(filled, "each surface row fills only its text window")
+  end
+  local raisedImage = renderer._images["asset:" .. manifest.contextMenu.frames.standard.raised.image]
+  local selectedImage = renderer._images["asset:" .. manifest.contextMenu.frames.standard.selected.image]
+  local raised, selected = 0, 0
+  for _, draw in ipairs(graphics.draws) do
+    if draw.image == raisedImage then
+      raised = raised + 1
+    elseif draw.image == selectedImage then
+      selected = selected + 1
+    end
+  end
+  Assert.equal(raised, 2, "unfocused surface rows draw the raised button frame")
+  Assert.equal(selected, 1, "the focused surface row draws the selected button frame")
+  local roles = assert(manifest.contextMenu.textRoles, "the v4 manifest carries semantic roles")
+  local palettes = {}
+  for _, call in ipairs(texts) do
+    if call.kind == "palette" then
+      palettes[call.value] = call.palette
+    end
+  end
+  Assert.deepEqual(palettes.SUMMARY, roles.command.raised, "unfocused surface rows use the raised command role")
+  Assert.deepEqual(palettes.SWITCH, roles.command.depressed, "the focused surface row uses the depressed command role")
+  Assert.deepEqual(palettes.QUIT, roles.cancel.raised, "the surface cancel row resolves its own role")
+  for _, call in ipairs(texts) do
+    if call.value == "QUIT" then
+      local textRect = entries[3].textRect
+      Assert.equal(call.y, textRect.y + 4, "the surface cancel row keeps the source font y offset")
+      Assert.equal(
+        call.x,
+        textRect.x + math.floor((textRect.width - renderer._contextText:textWidth("QUIT")) / 2),
+        "the surface cancel row keeps integer centering"
       )
     end
+  end
+end
+
+function T.context_menu_surface_paints_after_brightening_and_the_context_message()
+  local manifest = v5Manifest()
+  local graphics = sequenceGraphics()
+  local texts = {}
+  local stub = paletteText(texts)
+  local baseDraw = stub.drawTextWithPalette
+  stub.drawTextWithPalette = function(self, value, x, y, palette)
+    graphics.sequence[#graphics.sequence + 1] = { kind = "text", value = value }
+    return baseDraw(self, value, x, y, palette)
+  end
+  local renderer = newRenderer(graphics, stub, manifest)
+  local contextText = renderer._contextText
+  local baseContextDraw = contextText.drawTextWithPalette
+  contextText.drawTextWithPalette = function(self, value, x, y, palette)
+    graphics.sequence[#graphics.sequence + 1] = { kind = "text", value = value }
+    return baseContextDraw(self, value, x, y, palette)
+  end
+  local status = contextStatus({ menuIndex = 1 })
+  status.view.slots[1] = occupiedSlot(0, { displayName = "LEAD" })
+  renderer:draw(status, surfaceLayout(manifest, status), frameIcons({}))
+  local frameImages = {}
+  for _, state in ipairs({ "raised", "selected", "pressed" }) do
+    frameImages[renderer._images["asset:" .. manifest.contextMenu.frames.standard[state].image]] = true
+  end
+  local brightenAt, messageAt, frameAt, labelAt = nil, nil, nil, nil
+  for seqIndex, entry in ipairs(graphics.sequence) do
+    if entry.kind == "rectangle" and brightenAt == nil and isBrighteningFill(graphics.base.rectangles[entry.index]) then
+      brightenAt = seqIndex
+    elseif entry.kind == "text" and entry.value == "Do what with" and messageAt == nil then
+      messageAt = seqIndex
+    elseif entry.kind == "text" and entry.value == "SUMMARY" and labelAt == nil then
+      labelAt = seqIndex
+    elseif entry.kind == "draw" and frameAt == nil and frameImages[graphics.base.draws[entry.index].image] then
+      frameAt = seqIndex
+    end
+  end
+  Assert.notNil(brightenAt, "opening the menu brightens the content first")
+  Assert.notNil(messageAt, "the context message paints")
+  Assert.notNil(frameAt, "surface button frames paint")
+  Assert.notNil(labelAt, "surface row labels paint")
+  Assert.isTrue(brightenAt < messageAt, "brightening stays below the context message")
+  Assert.isTrue(messageAt < frameAt, "button frames paint over the context message")
+  Assert.isTrue(messageAt < labelAt, "row labels paint after the context message")
+end
+
+function T.drawing_the_context_surface_reuses_the_pooled_frame_images()
+  local manifest = v5Manifest()
+  local graphics = fakeGraphics()
+  local renderer = newRenderer(graphics, paletteText({}), manifest)
+  local pooled = {}
+  for _, state in ipairs({ "raised", "selected", "pressed" }) do
+    local image = renderer._images["asset:" .. manifest.contextMenu.frames.standard[state].image]
+    Assert.notNil(image, "the " .. state .. " frame resolves once into the pool")
+    pooled[state] = image
+  end
+  local status = contextStatus({ menuIndex = 2 })
+  status.view.slots[1] = occupiedSlot(0)
+  local resolved = surfaceLayout(manifest, status)
+  local imagesBefore = #graphics.images
+  renderer:draw(status, resolved, frameIcons({}))
+  renderer:draw(status, resolved, frameIcons({}))
+  Assert.equal(#graphics.images, imagesBefore, "drawing the surface creates no new frame images")
+  for state, image in pairs(pooled) do
+    Assert.equal(image.releaseCount, 0, "drawing never releases the pooled " .. state .. " frame")
+  end
+  renderer:release()
+  for state, image in pairs(pooled) do
+    Assert.equal(image.releaseCount, 1, "release publishes the pooled " .. state .. " frame exactly once")
   end
 end
 

@@ -22,10 +22,53 @@ end
 local PartyCache = require("libs.assets.src.PartyCache")
 local PartyScreenLayout = require("libs.hgss.src.ui.PartyScreenLayout")
 local PartyScreenRenderer = require("libs.hgss.src.ui.PartyScreenRenderer")
+local PartyMenuSurface = require("libs.hgss.src.ui.PartyMenuSurface")
 local PixelScale = require("libs.ui.src.PixelScale")
 local RomImporter = require("romdump.src.source.RomImporter")
 
 local T = {}
+
+-- Mirrors host publication for layouts resolved without a plan: while a
+-- menu is in the presented status, the layout handed to the renderer
+-- carries the surface resolved from that status, exactly as canonical
+-- plan content does in production.
+local surfaceAttachments = setmetatable({}, { __mode = "k" })
+
+local function wrapRendererDraw(renderer)
+  local draw = renderer.draw
+  renderer.draw = function(self, status, planOrLayout, icons)
+    local layout = planOrLayout
+    if type(planOrLayout.panes) == "table" then
+      layout = planOrLayout.content
+    end
+    if layout ~= nil then
+      local record = layout --[[@as table<string, unknown>]]
+      if status.state == "context" or status.state == "item_context" or status.state == "mail_context" then
+        if record["menuSurface"] == nil or surfaceAttachments[layout] == record["menuSurface"] then
+          local surface = PartyMenuSurface.resolve(PartyMenuSurface.prepare(self._manifest), {
+            kind = status.state == "context" and "topLevel" or "subcontext",
+            entries = status.menu,
+            focused = status.menuIndex,
+            pressed = status.menuPress,
+            slot = status.menuSlot,
+            revision = status.view.revision,
+          })
+          record["menuSurface"] = surface
+          surfaceAttachments[layout] = surface
+        end
+      elseif surfaceAttachments[layout] == record["menuSurface"] then
+        record["menuSurface"] = nil
+        surfaceAttachments[layout] = nil
+      end
+    end
+    return draw(self, status, planOrLayout, icons)
+  end
+  return renderer
+end
+
+local function newPartyRenderer(opts)
+  return wrapRendererDraw(PartyScreenRenderer.new(opts))
+end
 
 local function readyVersions()
   local versions = {}
@@ -195,8 +238,7 @@ local function renderPane(scope, cacheFs, manifest, status)
   local text = scope:own(FieldTextRenderer.new({ cacheFs = FieldUiFixture.cacheWithFontAndFrames() }))
   local layout = PartyScreenLayout.resolve({ manifest = manifest, cancellable = true })
   local provider = scope:own(preparedIcons(scope))
-  local renderer =
-    PartyScreenRenderer.new({ graphics = love.graphics, cacheFs = cacheFs, manifest = manifest, text = text })
+  local renderer = newPartyRenderer({ graphics = love.graphics, cacheFs = cacheFs, manifest = manifest, text = text })
   local canvas = scope:own(love.graphics.newCanvas(256, 192))
   love.graphics.setCanvas(canvas)
   love.graphics.clear(0, 0, 0, 0)
@@ -209,8 +251,7 @@ local function renderDetailPane(scope, cacheFs, manifest, status)
   local text = scope:own(FieldTextRenderer.new({ cacheFs = FieldUiFixture.cacheWithFontAndFrames() }))
   local layout = PartyScreenLayout.resolve({ manifest = manifest, cancellable = true })
   local provider = scope:own(preparedIcons(scope))
-  local renderer =
-    PartyScreenRenderer.new({ graphics = love.graphics, cacheFs = cacheFs, manifest = manifest, text = text })
+  local renderer = newPartyRenderer({ graphics = love.graphics, cacheFs = cacheFs, manifest = manifest, text = text })
   local canvas = scope:own(love.graphics.newCanvas(600, 440))
   local hostPlacement = assert(
     PixelScale.placeFixed({ x = 20, y = 12, width = 512, height = 384 }, 256, 192),
@@ -236,7 +277,7 @@ function T.party_view_paints_frame_slots_icons_hp_and_cursor(scope)
       local layout = PartyScreenLayout.resolve({ manifest = manifest, cancellable = true })
       local provider = preparedIcons(scope)
       local renderer =
-        PartyScreenRenderer.new({ graphics = love.graphics, cacheFs = cacheFs, manifest = manifest, text = text })
+        newPartyRenderer({ graphics = love.graphics, cacheFs = cacheFs, manifest = manifest, text = text })
       local canvas = scope:own(love.graphics.newCanvas(size.width, size.height))
       love.graphics.setCanvas(canvas)
       love.graphics.clear(0, 0, 0, 0)
@@ -671,8 +712,7 @@ function T.native_panels_render_staggered_chrome_icons_and_glyphs(scope)
       versionId .. " staggers the right column down eight pixels"
     )
     local provider = scope:own(preparedIcons(scope))
-    local renderer =
-      PartyScreenRenderer.new({ graphics = love.graphics, cacheFs = cacheFs, manifest = manifest, text = text })
+    local renderer = newPartyRenderer({ graphics = love.graphics, cacheFs = cacheFs, manifest = manifest, text = text })
     local canvas = scope:own(love.graphics.newCanvas(256, 192))
     love.graphics.setCanvas(canvas)
     love.graphics.clear(0, 0, 0, 0)
@@ -712,8 +752,7 @@ function T.context_menu_covers_its_window_with_highlighted_focus(scope)
     local text = scope:own(FieldTextRenderer.new({ cacheFs = FieldUiFixture.cacheWithFontAndFrames() }))
     local layout = PartyScreenLayout.resolve({ manifest = manifest, cancellable = true })
     local provider = scope:own(preparedIcons(scope))
-    local renderer =
-      PartyScreenRenderer.new({ graphics = love.graphics, cacheFs = cacheFs, manifest = manifest, text = text })
+    local renderer = newPartyRenderer({ graphics = love.graphics, cacheFs = cacheFs, manifest = manifest, text = text })
     local menu = {
       { kind = "summary", label = "SUMMARY" },
       { kind = "switch", label = "SWITCH" },
@@ -794,8 +833,7 @@ function T.browse_message_paints_and_magnifies_uniformly(scope)
     local text = scope:own(FieldTextRenderer.new({ cacheFs = FieldUiFixture.cacheWithFontAndFrames() }))
     local layout = PartyScreenLayout.resolve({ manifest = manifest, cancellable = true })
     local provider = scope:own(preparedIcons(scope))
-    local renderer =
-      PartyScreenRenderer.new({ graphics = love.graphics, cacheFs = cacheFs, manifest = manifest, text = text })
+    local renderer = newPartyRenderer({ graphics = love.graphics, cacheFs = cacheFs, manifest = manifest, text = text })
     local canvas = scope:own(love.graphics.newCanvas(256, 192))
     love.graphics.setCanvas(canvas)
     love.graphics.clear(0, 0, 0, 0)

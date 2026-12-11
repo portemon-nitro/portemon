@@ -23,7 +23,6 @@ local PartyScreenLayout = {}
 ---@field neighbors table<integer|string, table<string, integer|string>>
 ---@field hitTest fun(x: number, y: number): PartyScreenLayout.Hit?
 ---@field menuLayout fun(kind: "topLevel"|"subcontext", count: integer): table[]
----@field menuHit fun(kind: "topLevel"|"subcontext", count: integer, x: number, y: number): { index: integer }?
 ---@field promptAnchor { x: integer, y: integer }
 ---@field messagePages fun(message: string|{ templateKey: string }): integer printer pages one action message shows
 ---@field compact boolean always true: native geometry never reflows
@@ -263,23 +262,6 @@ function PartyScreenLayout.resolve(spec)
     return manifestMenuEntries(manifest, kind, count)
   end
 
-  ---@param kind "topLevel"|"subcontext"
-  ---@param count integer
-  ---@param x number
-  ---@param y number
-  ---@return { index: integer }?
-  local function menuHit(kind, count, x, y)
-    assert(type(x) == "number" and type(y) == "number", "menu hit testing needs coordinates")
-    local entries = manifestMenuEntries(manifest, kind, count)
-    for index, entry in ipairs(entries) do
-      local target = assert(entry.touch, "menu entries carry touch targets")
-      if LayoutGeometry.containsPoint(touchRect(target), x, y) then
-        return { index = index }
-      end
-    end
-    return nil
-  end
-
   ---@param message string|{ templateKey: string }
   ---@return integer
   local function messagePages(message)
@@ -300,7 +282,6 @@ function PartyScreenLayout.resolve(spec)
     neighbors = neighbors,
     hitTest = hitTest,
     menuLayout = menuLayout,
-    menuHit = menuHit,
     promptAnchor = manifestPromptAnchor(manifest),
     messagePages = messagePages,
     compact = true,

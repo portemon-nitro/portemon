@@ -24,6 +24,7 @@ local BagSave = require("libs.hgss.src.save.BagSave")
 local BagLayout = require("libs.hgss.src.ui.BagLayout")
 local FocusGraph = require("libs.ui.src.FocusGraph")
 local MenuTextTemplate = require("libs.hgss.src.ui.MenuTextTemplate")
+local QuantityAdjust = require("libs.hgss.src.ui.QuantityAdjust")
 local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 local YesNoPromptController = require("libs.hgss.src.ui.YesNoPromptController")
 
@@ -1113,21 +1114,29 @@ function BagController:_enterQuantity()
   self._state = "toss_quantity"
 end
 
----@param direction string
-function BagController:_adjustQuantity(direction)
+-- One quantity value-change path for every Bag picker: the shared
+-- policy decides the next value, a changed value plays the source
+-- cue once, and sale additionally reprints its displayed total.
+---@param delta integer
+---@param wrapAtBoundary boolean
+---@param refreshSaleTotal boolean
+function BagController:_shiftQuantity(delta, wrapAtBoundary, refreshSaleTotal)
   local before = self._quantity
-  if direction == "up" then
-    self._quantity = self._quantity == self._quantityMax and 1 or self._quantity + 1
-  elseif direction == "down" then
-    self._quantity = self._quantity == 1 and self._quantityMax or self._quantity - 1
-  elseif direction == "left" then
-    self._quantity = math.max(1, self._quantity - 10)
-  elseif direction == "right" then
-    self._quantity = math.min(self._quantityMax, self._quantity + 10)
-  end
+  self._quantity = QuantityAdjust.next(before, 1, self._quantityMax, delta, wrapAtBoundary)
   if self._quantity ~= before then
     self:_play(EFFECT.quantity)
+    if refreshSaleTotal then
+      self:_refreshSaleTotal()
+    end
   end
+end
+
+-- Keyboard quantity adjustment through the shared policy: unit steps
+-- wrap at the boundaries, larger steps clamp.
+---@param direction string
+function BagController:_adjustQuantity(direction)
+  local delta = QuantityAdjust.directionDelta(direction)
+  self:_shiftQuantity(delta, math.abs(delta) == 1, false)
 end
 
 ---@param delta integer
@@ -1136,39 +1145,14 @@ function BagController:_adjustQuantityByTouch(delta)
     delta == -100 or delta == -10 or delta == -1 or delta == 1 or delta == 10 or delta == 100,
     "quantity touch deltas are source controls"
   )
-  local before = self._quantity
-  if delta > 0 then
-    self._quantity = self._quantity == self._quantityMax and 1 or math.min(self._quantityMax, self._quantity + delta)
-  else
-    self._quantity = self._quantity == 1 and self._quantityMax or math.max(1, self._quantity + delta)
-  end
-  if self._quantity ~= before then
-    self:_play(EFFECT.quantity)
-  end
+  self:_shiftQuantity(delta, true, false)
 end
 
 ---@param delta integer
 ---@param touch boolean
 function BagController:_adjustSaleQuantity(delta, touch)
   assert(delta == -10 or delta == -1 or delta == 1 or delta == 10, "sale quantity uses two-digit controls")
-  local before = self._quantity
-  if touch then
-    if delta > 0 then
-      self._quantity = self._quantity == self._quantityMax and 1 or math.min(self._quantityMax, self._quantity + delta)
-    else
-      self._quantity = self._quantity == 1 and self._quantityMax or math.max(1, self._quantity + delta)
-    end
-  elseif delta == 1 then
-    self._quantity = self._quantity == self._quantityMax and 1 or self._quantity + 1
-  elseif delta == -1 then
-    self._quantity = self._quantity == 1 and self._quantityMax or self._quantity - 1
-  else
-    self._quantity = math.min(self._quantityMax, math.max(1, self._quantity + delta))
-  end
-  if before ~= self._quantity then
-    self:_play(EFFECT.quantity)
-    self:_refreshSaleTotal()
-  end
+  self:_shiftQuantity(delta, touch or math.abs(delta) == 1, true)
 end
 
 -- Reprints the wallet-scaled total for the picked quantity, like the

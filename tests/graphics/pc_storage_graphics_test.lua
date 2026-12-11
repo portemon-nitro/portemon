@@ -14,6 +14,8 @@ local ItemIconAssetProvider = require("libs.hgss.src.presentation.ItemIconAssetP
 local MonCache = require("libs.assets.src.MonCache")
 local MonIconAssetProvider = require("libs.hgss.src.presentation.MonIconAssetProvider")
 local PcCache = require("libs.assets.src.PcCache")
+local MenuSurface = require("libs.ui.src.MenuSurface")
+local PcStorageMenu = require("libs.hgss.src.ui.PcStorageMenu")
 local PcStorageRenderer = require("libs.hgss.src.ui.PcStorageRenderer")
 local PreparedMonIcons = require("tests.support.PreparedMonIcons")
 local RomImporter = require("romdump.src.source.RomImporter")
@@ -194,16 +196,16 @@ local function drawPlan(scope, cacheFs, manifest, view, plan, width, height)
     stepAnimation = function(_, snapshot)
       return renderer:stepAnimation(snapshot)
     end,
-    drawPane = function(_, snapshot, resources, paneId, placement, singlePane)
+    drawPane = function(_, snapshot, resources, paneId, placement, animated, menuPlan)
       paneStates[#paneStates + 1] = {
         id = paneId,
-        single = singlePane,
+        single = animated,
         partyCount = #snapshot.party,
         boxCount = #snapshot.boxSlots,
         hasIcons = resources.icons ~= nil,
         boxIcon = snapshot.boxSlots[1].iconKey,
       }
-      renderer:drawPane(snapshot, resources, paneId, placement, singlePane)
+      renderer:drawPane(snapshot, resources, paneId, placement, animated, menuPlan)
     end,
   }
   local canvas = scope:own(love.graphics.newCanvas(width, height, { format = "rgba8", readable = true }))
@@ -297,24 +299,50 @@ function T.source_modes_keep_distinct_storage_geometry_and_live_hit_regions(scop
     }, versionId .. " uses the source BG3 wallpaper-map shape")
 
     local session = ApplicationPresentation.new(StorageInterface.defaults(manifest))
+    local prepared = PcStorageMenu.prepare(manifest)
+    local function fullView(view)
+      local slots = {}
+      for index = 1, 30 do
+        slots[index] = false
+      end
+      view.boxSlots = slots
+      view.party = {}
+      view.boxName = "BOX 1"
+      view.wallpaperUnlocks = {}
+      view.focus = { domain = "box", slot = 0 }
+      view.cursor = { x = 24, y = 52, pose = "browse" }
+      view.menuPrepared = prepared
+      view.menuPlan = PcStorageMenu.planFor(prepared, view, { box = 1, party = 1 })
+      return view
+    end
+    local function touchableInPlan(plan, prefix)
+      local count = 0
+      for _, target in ipairs(MenuSurface.targets(plan.content.menuPlan)) do
+        if target.touchable and target.id:sub(1, #prefix) == prefix then
+          count = count + 1
+        end
+      end
+      return count
+    end
     local modeGeometry = {}
     for mode = 0, 3 do
-      local view = {
+      local view = fullView({
         mode = mode,
         state = "browse",
         activeBox = 0,
         wallpaperId = 0,
         tray = "closed",
-      }
+      })
       if mode == 0 then
         local idle = session:resolve(measurement("nativeLike"), view)
         Assert.equal(
-          #idle.content.hitRegions.boxSlots,
+          touchableInPlan(idle, "box:"),
           0,
           "deposit mode hit-tests only the party tray until it asks where"
         )
         view.carry = { kind = "mon", action = "deposit" }
         view.boxTray = { mode = "deposit", trayBox = 0, boxes = {} }
+        view.menuPlan = PcStorageMenu.planFor(prepared, view, { box = 1, party = 1 })
       end
       local plan = session:resolve(measurement("nativeLike"), view)
       Assert.equal(plan.content.mode, mode, "the published plan retains the source mode")
@@ -324,10 +352,11 @@ function T.source_modes_keep_distinct_storage_geometry_and_live_hit_regions(scop
         "the source wallpaper tile map reaches the paired plan unchanged"
       )
       if mode == 0 then
-        Assert.equal(#plan.content.hitRegions.boxSlots, 0, "the deposit selector replaces the box grid")
+        Assert.equal(touchableInPlan(plan, "box:"), 0, "the deposit selector replaces the box grid")
       else
-        local hit = assert(plan.content.hitRegions.boxSlots[1], "the visible box slot has a paired hit region")
-        local rect = hit.rect
+        local hit =
+          assert(MenuSurface.targetById(plan.content.menuPlan, "box:0:0"), "the visible box slot has a paired hit region")
+        local rect = assert(hit.hitRect, "drawn box slots have positive hit geometry")
         Assert.isTrue(rect.width > 0 and rect.height > 0, "drawn box slots have positive hit geometry")
         local mapped = plan.mapInput({
           type = "pointer_down",
@@ -335,7 +364,12 @@ function T.source_modes_keep_distinct_storage_geometry_and_live_hit_regions(scop
           x = rect.x + rect.width / 2,
           y = rect.y + rect.height / 2,
         }, view, plan)
-        Assert.equal(mapped.target, hit.target, "the box slot hit maps through the same resolved plan")
+        Assert.equal(mapped.type, "storage_pointer_down", "the box slot hit maps through the same resolved plan")
+        Assert.deepEqual(
+          MenuSurface.hitTest(plan.content.menuPlan, rect.x + rect.width / 2, rect.y + rect.height / 2).action.address,
+          { kind = "box", box = 0, slot = 0 },
+          "the box slot hit maps through the same resolved plan"
+        )
       end
       modeGeometry[mode] = plan.content.modeGeometry
     end
@@ -344,12 +378,12 @@ function T.source_modes_keep_distinct_storage_geometry_and_live_hit_regions(scop
         Assert.deepEqual(modeGeometry[mode], modeGeometry[mode - 1])
       end, "each retail mode publishes its own source geometry")
     end
-    local splitView = { mode = 1, state = "browse", activeBox = 0, wallpaperId = 0, tray = "left" }
+    local splitView = fullView({ mode = 1, state = "browse", activeBox = 0, wallpaperId = 0, tray = "left" })
     local splitPlan = session:resolve(measurement("dualDisplay"), splitView)
-    Assert.equal(#splitPlan.content.hitRegions.partySlots, 6, "the touch pane hits its party tray")
-    Assert.equal(#splitPlan.content.hitRegions.boxSlots, 30, "the lower touch pane exposes active box slots")
+    Assert.equal(touchableInPlan(splitPlan, "party:"), 6, "the touch pane hits its party tray")
+    Assert.equal(touchableInPlan(splitPlan, "box:"), 30, "the lower touch pane exposes active box slots")
     local singlePlan = session:resolve(measurement("nativeLike"), splitView)
-    Assert.equal(#singlePlan.content.hitRegions.partySlots, 6, "single-pane layouts expose the visible Party slots")
+    Assert.equal(touchableInPlan(singlePlan, "party:"), 6, "single-pane layouts expose the visible Party slots")
     session:dispose()
   end
 end
@@ -379,6 +413,9 @@ function T.actual_wallpaper_and_window_art_draw_through_each_paired_layout(scope
         },
         party = { { iconKey = iconKey, nickname = "PARTYMON", heldItem = "NONE", markings = 2 } },
       }
+      local prepared = PcStorageMenu.prepare(manifest)
+      view.menuPrepared = prepared
+      view.menuPlan = PcStorageMenu.planFor(prepared, view, { box = 1, party = 1 })
       local plan = session:resolve(measured, view)
       local image, draws, paneStates = drawPlan(scope, cacheFs, manifest, view, plan, measured.width, measured.height)
       Assert.equal(
