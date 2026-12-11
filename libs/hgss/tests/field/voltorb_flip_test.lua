@@ -1,0 +1,955 @@
+-- Voltorb Flip session rules: board generation from the source draw order,
+-- memo and reveal play, round history and difficulty, and exactly-once coin
+-- settlement against the live player profile. Boards are fixed vectors
+-- derived from the retail algorithm and its board tables; the draw streams
+-- are scripted collaborators, and one vector drives the real source MT
+-- stream. Faces below use 0 for a Voltorb and 1, 2 or 3 for multipliers.
+
+local Assert = require("tests.support.Assert")
+local PlayerData = require("libs.hgss.src.save.PlayerData")
+local PokegearRandom = require("game.hgss.src.pokegear.PokegearRandom")
+
+-- Loaded lazily so a missing session model reports as the missing behavior
+-- under test rather than as a suite load failure.
+local loadOk, VoltorbFlip = pcall(require, "libs.hgss.src.field.VoltorbFlip")
+if not loadOk then
+  VoltorbFlip = nil
+end
+
+local T = {}
+
+local PLACEMENT = { 14, 15, 12, 3, 22, 16, 7, 21, 10, 2, 18, 4, 19, 17, 1, 20, 5, 24, 8, 6, 11, 9, 0, 23, 13 }
+
+local BOARDS = {
+  [0] = { 1, 1, 3, 0, 1, 1, 1, 2, 1, 1, 2, 1, 0, 1, 0, 0, 0, 1, 1, 1, 1, 2, 0, 1, 1 },
+  [1] = { 1, 1, 1, 0, 1, 1, 1, 3, 1, 1, 3, 1, 0, 1, 0, 0, 0, 1, 1, 1, 1, 3, 0, 1, 1 },
+  [9] = { 1, 1, 2, 0, 1, 1, 1, 2, 1, 1, 2, 1, 0, 1, 0, 0, 0, 1, 3, 1, 1, 2, 0, 1, 1 },
+  [10] = { 1, 1, 3, 0, 1, 1, 1, 0, 1, 1, 3, 1, 0, 1, 0, 0, 0, 1, 3, 1, 1, 2, 0, 1, 1 },
+  [20] = { 1, 1, 2, 0, 3, 1, 1, 0, 1, 1, 2, 1, 0, 1, 0, 0, 0, 1, 3, 3, 1, 0, 0, 1, 1 },
+  [30] = { 1, 1, 2, 0, 3, 1, 1, 0, 1, 1, 2, 1, 0, 1, 0, 0, 0, 3, 2, 3, 1, 0, 0, 1, 1 },
+  [40] = { 1, 2, 0, 0, 2, 2, 1, 0, 1, 1, 0, 1, 0, 1, 0, 0, 0, 2, 2, 2, 2, 0, 0, 1, 3 },
+  [42] = { 1, 3, 0, 0, 3, 1, 1, 0, 1, 1, 0, 1, 0, 1, 0, 0, 0, 3, 2, 3, 3, 0, 0, 1, 1 },
+  [50] = { 1, 3, 0, 0, 2, 3, 1, 0, 1, 1, 0, 1, 0, 1, 0, 0, 0, 3, 2, 2, 3, 0, 0, 1, 1 },
+  [60] = { 1, 2, 0, 0, 2, 2, 1, 0, 3, 1, 0, 1, 0, 1, 0, 0, 0, 2, 2, 2, 2, 0, 0, 1, 3 },
+  [70] = { 1, 3, 0, 0, 3, 3, 1, 0, 1, 1, 0, 1, 0, 1, 0, 0, 0, 3, 3, 3, 3, 0, 0, 1, 1 },
+}
+
+local MT_BOARD = { 1, 1, 1, 1, 1, 1, 1, 1, 2, 0, 1, 2, 1, 1, 2, 0, 1, 1, 1, 0, 3, 0, 1, 0, 0 }
+
+local function newSession(draw)
+  Assert.isTrue(
+    VoltorbFlip ~= nil,
+    "a Voltorb Flip session model exists to construct with an injected source draw"
+  )
+  return VoltorbFlip.new(draw)
+end
+
+local function checkLabel(label)
+  Assert.isTrue(type(label) == "string" and label ~= "", "every source draw carries a non-empty label")
+end
+
+-- A draw stream that returns a fixed queue of full-width values.
+local function queueStream(values)
+  local stream = { count = 0, index = 1, values = values }
+  function stream.draw(label)
+    checkLabel(label)
+    stream.count = stream.count + 1
+    local value = stream.values[stream.index]
+    Assert.isTrue(value ~= nil, "the scripted draw stream is not exhausted")
+    stream.index = stream.index + 1
+    return value
+  end
+  return stream
+end
+
+-- A draw stream whose first draw of each round is the queued board-selection
+-- value and whose placement draws follow one fixed placement order, so any
+-- board in the fixture set is generated without a retry.
+local function placementStream()
+  local stream = { count = 0, selection = nil, place = 1, overdrawn = false }
+  function stream.beginRound(selection)
+    stream.selection = selection
+    stream.place = 1
+  end
+  function stream.draw(label)
+    checkLabel(label)
+    stream.count = stream.count + 1
+    if stream.selection ~= nil then
+      local selection = stream.selection
+      stream.selection = nil
+      return selection
+    end
+    local value = PLACEMENT[stream.place]
+    if value == nil then
+      stream.overdrawn = true
+      value = PLACEMENT[((stream.place - 1) % #PLACEMENT) + 1]
+    end
+    stream.place = stream.place + 1
+    return value
+  end
+  return stream
+end
+
+local function drawOf(stream)
+  return function(label)
+    return stream.draw(label)
+  end
+end
+
+local function roundParts(first, second)
+  local roundId, view
+  if type(first) == "number" then
+    roundId, view = first, second
+  elseif type(first) == "table" and (first.cards ~= nil or first.state ~= nil) then
+    view = first
+  elseif type(first) == "table" then
+    roundId = first.roundId or first.id or first.round
+    view = first.view or first
+  end
+  if view ~= nil and roundId == nil then
+    roundId = view.roundId or view.id or view.round
+  end
+  Assert.isTrue(type(roundId) == "number", "starting a round publishes a numeric round identity")
+  Assert.isTrue(type(view) == "table", "starting a round publishes a detached view")
+  return roundId, view
+end
+
+local function startRound(session, stream, selection)
+  if stream.beginRound ~= nil and selection ~= nil then
+    stream.beginRound(selection)
+  end
+  return roundParts(session:newRound())
+end
+
+local function getView(session)
+  local view = session:view()
+  Assert.isTrue(type(view) == "table", "the session publishes a detached view")
+  return view
+end
+
+local function rowsOf(view)
+  local rows = view.rows or view.rowHints or view.row
+  if rows == nil and type(view.hints) == "table" then
+    rows = view.hints.rows
+  end
+  Assert.isTrue(type(rows) == "table" and #rows == 5, "the view carries five row hints")
+  return rows
+end
+
+local function colsOf(view)
+  local cols = view.cols or view.colHints or view.columns or view.col
+  if cols == nil and type(view.hints) == "table" then
+    cols = view.hints.cols or view.hints.columns
+  end
+  Assert.isTrue(type(cols) == "table" and #cols == 5, "the view carries five column hints")
+  return cols
+end
+
+local function payoutOf(view)
+  local payout = view.payout
+  if payout == nil then
+    payout = view.pendingPayout or view.pending or view.earned
+  end
+  Assert.isTrue(type(payout) == "number", "the view carries the pending payout")
+  return payout
+end
+
+local function stateOf(view)
+  Assert.isTrue(type(view.state) == "string", "the view carries the round state")
+  return view.state
+end
+
+local function cardAt(view, cardId)
+  Assert.isTrue(type(view.cards) == "table", "the view carries the card descriptors")
+  local card = view.cards[cardId + 1]
+  if card == nil then
+    card = view.cards[cardId]
+  end
+  Assert.isTrue(type(card) == "table", "card " .. tostring(cardId) .. " has a descriptor")
+  return card
+end
+
+local function normalizeFace(raw)
+  if type(raw) == "number" then
+    if raw == 0 or raw == 4 then
+      return "voltorb"
+    end
+    return raw
+  end
+  if type(raw) == "string" then
+    local lowered = raw:lower()
+    if lowered:find("voltorb", 1, true) ~= nil or lowered:find("bomb", 1, true) ~= nil then
+      return "voltorb"
+    end
+    local digits = lowered:gsub("[^0-9]", "")
+    if digits ~= "" then
+      return tonumber(digits)
+    end
+    if lowered:find("one", 1, true) ~= nil then
+      return 1
+    end
+    if lowered:find("two", 1, true) ~= nil then
+      return 2
+    end
+    if lowered:find("three", 1, true) ~= nil then
+      return 3
+    end
+  end
+  return raw
+end
+
+local function faceOf(card)
+  local raw = card.face
+  if raw == nil then
+    raw = card.value or card.type
+  end
+  if raw == nil then
+    return nil
+  end
+  local face = normalizeFace(raw)
+  if face == "none" then
+    return nil
+  end
+  return face
+end
+
+local MEMO_BITS = { voltorb = 1, one = 2, two = 4, three = 8 }
+
+local function memoList(card)
+  local memo = card.memo
+  local flags = {}
+  if type(memo) == "number" then
+    for name, bit in pairs(MEMO_BITS) do
+      if memo % (bit * 2) >= bit then
+        flags[#flags + 1] = name
+      end
+    end
+  elseif type(memo) == "table" then
+    for key, value in pairs(memo) do
+      if type(key) == "string" and value then
+        local normalized = normalizeFace(key)
+        flags[#flags + 1] = type(normalized) == "number" and ({ [1] = "one", [2] = "two", [3] = "three" })[normalized]
+          or normalized
+      elseif type(value) == "string" then
+        local normalized = normalizeFace(value)
+        flags[#flags + 1] = type(normalized) == "number" and ({ [1] = "one", [2] = "two", [3] = "three" })[normalized]
+          or normalized
+      elseif type(value) == "number" then
+        for name, bit in pairs(MEMO_BITS) do
+          if value == bit then
+            flags[#flags + 1] = name
+          end
+        end
+      end
+    end
+  elseif type(memo) == "string" and memo ~= "" then
+    flags[#flags + 1] = memo
+  end
+  table.sort(flags)
+  return flags
+end
+
+local function snapshot(view)
+  local snap = {
+    level = view.level,
+    roundId = view.roundId or view.id or view.round,
+    state = stateOf(view),
+    payout = payoutOf(view),
+    rows = {},
+    cols = {},
+    cards = {},
+  }
+  for axis = 1, 5 do
+    local row = rowsOf(view)[axis]
+    snap.rows[axis] = { points = row.points, voltorbs = row.voltorbs }
+    local col = colsOf(view)[axis]
+    snap.cols[axis] = { points = col.points, voltorbs = col.voltorbs }
+  end
+  for cardId = 0, 24 do
+    local card = cardAt(view, cardId)
+    snap.cards[cardId + 1] = {
+      flipped = card.flipped == true,
+      face = faceOf(card),
+      memo = memoList(card),
+    }
+  end
+  return snap
+end
+
+local function isRefusalResult(first, second)
+  if first == false or first == nil then
+    return true
+  end
+  if type(first) == "table" then
+    if first.ok == false or first.accepted == false or first.error ~= nil or first.refused == true then
+      return true
+    end
+    if first.state == nil and first.cards == nil and second == nil then
+      return true
+    end
+  end
+  return false
+end
+
+local function expectRefused(fn, message)
+  local ok, first, second = pcall(fn)
+  if ok and not isRefusalResult(first, second) then
+    Assert.isTrue(false, message)
+  end
+end
+
+local function expectOk(fn, message)
+  local ok, first, second = pcall(fn)
+  if not ok then
+    Assert.isTrue(false, message .. ": " .. tostring(first))
+  end
+  if isRefusalResult(first, second) and first ~= nil and type(first) ~= "table" then
+    Assert.isTrue(false, message)
+  end
+  return first, second
+end
+
+local function assertHints(view, board)
+  local rows, cols = rowsOf(view), colsOf(view)
+  for axis = 0, 4 do
+    local rowPoints, rowVoltorbs, colPoints, colVoltorbs = 0, 0, 0, 0
+    for offset = 0, 4 do
+      local rowValue = board[axis * 5 + offset + 1]
+      rowPoints = rowPoints + rowValue
+      if rowValue == 0 then
+        rowVoltorbs = rowVoltorbs + 1
+      end
+      local colValue = board[offset * 5 + axis + 1]
+      colPoints = colPoints + colValue
+      if colValue == 0 then
+        colVoltorbs = colVoltorbs + 1
+      end
+    end
+    Assert.equal(rows[axis + 1].points, rowPoints, "row " .. axis .. " points match the board")
+    Assert.equal(rows[axis + 1].voltorbs, rowVoltorbs, "row " .. axis .. " voltorbs match the board")
+    Assert.equal(cols[axis + 1].points, colPoints, "column " .. axis .. " points match the board")
+    Assert.equal(cols[axis + 1].voltorbs, colVoltorbs, "column " .. axis .. " voltorbs match the board")
+  end
+end
+
+local function maxPayout(board)
+  local payout = 1
+  for _, value in ipairs(board) do
+    if value ~= 0 then
+      payout = payout * value
+    end
+  end
+  return math.min(50000, payout)
+end
+
+local function positionsWhere(board, keep)
+  local positions = {}
+  for index, value in ipairs(board) do
+    if keep(value) then
+      positions[#positions + 1] = index - 1
+    end
+  end
+  return positions
+end
+
+local function expectedFace(boardValue)
+  if boardValue == 0 then
+    return "voltorb"
+  end
+  return boardValue
+end
+
+local function flipExpect(session, roundId, cardId, board)
+  expectOk(function()
+    return session:flip(roundId, cardId)
+  end, "flipping card " .. cardId .. " is accepted")
+  local card = cardAt(getView(session), cardId)
+  Assert.isTrue(card.flipped == true, "card " .. cardId .. " is revealed after its flip")
+  Assert.equal(faceOf(card), expectedFace(board[cardId + 1]), "card " .. cardId .. " shows its board face")
+end
+
+local function playWin(session, roundId, board)
+  local payout = 0
+  for _, cardId in ipairs(positionsWhere(board, function(value)
+    return value ~= 0 and value ~= 1
+  end)) do
+    flipExpect(session, roundId, cardId, board)
+    local value = board[cardId + 1]
+    if payout == 0 then
+      payout = value
+    else
+      payout = math.min(50000, payout * value)
+    end
+    Assert.equal(payoutOf(getView(session)), payout, "the payout multiplies through each multiplier")
+  end
+  Assert.equal(stateOf(getView(session)), "won", "finding every multiplier wins the round")
+  Assert.equal(payout, maxPayout(board), "the winning payout is the board maximum")
+  return payout
+end
+
+local function profile(coins)
+  return { money = 3000, coins = coins }
+end
+
+local function settleExpect(session, roundId, prof, outcome, earned)
+  local receipt = expectOk(function()
+    return session:settle(roundId, prof)
+  end, "settling a terminal round is accepted")
+  Assert.isTrue(type(receipt) == "table", "settlement publishes a receipt")
+  local gotOutcome = receipt.outcome
+  if gotOutcome == "win" then
+    gotOutcome = "won"
+  elseif gotOutcome == "lose" or gotOutcome == "loss" then
+    gotOutcome = "lost"
+  end
+  Assert.equal(gotOutcome, outcome, "the receipt carries the round outcome")
+  Assert.equal(receipt.earned, earned, "the receipt carries the earned payout")
+  Assert.isTrue(type(receipt.credited) == "number", "the receipt carries the credited delta")
+  Assert.isTrue(type(receipt.balance) == "number", "the receipt carries the resulting balance")
+  Assert.equal(receipt.balance, prof.coins, "the receipt balance is the profile balance after settlement")
+  Assert.equal(stateOf(getView(session)), "settled", "a settled round reports the settled state")
+  return receipt
+end
+
+-- The source MT trace at a fixed seed selects the first level-one board on
+-- its first generation attempt, rejects that board at the free-multiplier
+-- threshold, and accepts the regenerated board: hints, revealed faces and
+-- the exact draw count all follow the same stream.
+function T.board_from_the_source_mt_trace_matches_the_source_generation()
+  local calls = 0
+  local function tracedSession()
+    local rng = PokegearRandom.new(987654321)
+    local before = calls
+    local session = newSession(function(label)
+      checkLabel(label)
+      calls = calls + 1
+      return rng:mt(label)
+    end)
+    Assert.equal(calls, before, "constructing a session draws nothing")
+    return session
+  end
+
+  local session = tracedSession()
+  local roundId, view = roundParts(session:newRound())
+  Assert.equal(view.level, 1, "a fresh session opens at level 1")
+  Assert.equal(calls, 22, "the traced generation consumes the selection and both generation attempts")
+  assertHints(view, MT_BOARD)
+  Assert.deepEqual(snapshot(view).cards[1].memo, {}, "a fresh card carries no memo")
+  Assert.isNil(cardAt(view, 8).face, "an unrevealed card shows no face")
+
+  local payout = playWin(session, roundId, MT_BOARD)
+  Assert.equal(payout, 24, "the traced board maximum is 24")
+  Assert.equal(calls, 22, "revealing cards draws nothing")
+
+  local second = tracedSession()
+  local secondRound = roundParts(second:newRound())
+  flipExpect(second, secondRound, 9, MT_BOARD)
+  Assert.equal(stateOf(getView(second)), "lost", "the same trace places a Voltorb at card 9")
+  Assert.equal(calls, 44, "the replayed trace consumes the same draws")
+end
+
+-- Board selection walks the cumulative distribution in source order: the
+-- boundary values 0 and 99 (and the 9/10 rollover) pick the first and last
+-- boards of the opening level.
+function T.board_selection_honours_the_distribution_boundaries()
+  local cases = {
+    { selection = 0, boardId = 0 },
+    { selection = 9, boardId = 0 },
+    { selection = 10, boardId = 1 },
+    { selection = 99, boardId = 9 },
+  }
+  for _, case in ipairs(cases) do
+    local stream = placementStream()
+    local session = newSession(drawOf(stream))
+    local _, view = startRound(session, stream, case.selection)
+    Assert.equal(view.level, 1, "a fresh session opens at level 1")
+    assertHints(view, BOARDS[case.boardId])
+    Assert.isFalse(stream.overdrawn, "the selected board needs no regeneration")
+  end
+end
+
+-- A board whose free multipliers reach the configured threshold is rejected
+-- wholesale and regenerated from fresh draws; the accepted board is the
+-- second generation, at the exact total draw count.
+function T.a_board_at_the_free_multiplier_threshold_is_regenerated()
+  local values = { 0 }
+  for _, position in ipairs({ 20, 21, 22, 23, 24, 15, 0, 1, 2, 3 }) do
+    values[#values + 1] = position
+  end
+  for index = 1, 10 do
+    values[#values + 1] = PLACEMENT[index]
+  end
+  local stream = queueStream(values)
+  local session = newSession(drawOf(stream))
+  local roundId, view = roundParts(session:newRound())
+  Assert.equal(stream.count, 21, "the rejected generation and its replacement both draw")
+  assertHints(view, BOARDS[0])
+  flipExpect(session, roundId, 2, BOARDS[0])
+end
+
+-- A draw stream that always collides on a placed Voltorb exhausts the
+-- 100-attempt placement bound for that card type, and the resulting board
+-- keeps failing the free-multiplier retry until the 1000-generation bound
+-- accepts the last board as the bounded fallback.
+function T.pathological_draws_respect_the_placement_and_generation_bounds()
+  local stream = { count = 0 }
+  local cycle = {}
+  cycle[1] = 12
+  for index = 2, 101 do
+    cycle[index] = 12
+  end
+  cycle[102] = 0
+  cycle[103] = 1
+  cycle[104] = 2
+  cycle[105] = 3
+  function stream.draw(label)
+    checkLabel(label)
+    stream.count = stream.count + 1
+    if stream.count == 1 then
+      return 0
+    end
+    return cycle[((stream.count - 2) % 105) + 1]
+  end
+  local fallbackBoard = {}
+  for index = 1, 25 do
+    fallbackBoard[index] = 1
+  end
+  fallbackBoard[13] = 0
+  fallbackBoard[1] = 2
+  fallbackBoard[2] = 2
+  fallbackBoard[3] = 2
+  fallbackBoard[4] = 3
+
+  local session = newSession(drawOf(stream))
+  local roundId, view = roundParts(session:newRound())
+  Assert.equal(stream.count, 105001, "1000 bounded generations of 101 placement draws follow the selection draw")
+  assertHints(view, fallbackBoard)
+  flipExpect(session, roundId, 0, fallbackBoard)
+  flipExpect(session, roundId, 3, fallbackBoard)
+  Assert.equal(payoutOf(getView(session)), 6, "the fallback board still pays by its revealed faces")
+end
+
+-- Memo toggles and reveals: memo bits toggle per flag without draws or
+-- payout changes, a reveal clears that card's memo and multiplies the
+-- payout, and finding the last multiplier wins before every safe card is
+-- revealed. Invalid and duplicate actions leave the round untouched.
+function T.memo_reveal_and_payout_follow_the_round_rules()
+  local stream = placementStream()
+  local session = newSession(drawOf(stream))
+  local roundId, view = startRound(session, stream, 0)
+  Assert.equal(stream.count, 11, "one selection draw and ten placement draws open the round")
+  Assert.equal(stateOf(view), "playing", "a fresh round is playing")
+  Assert.equal(payoutOf(view), 0, "a fresh round has no payout")
+
+  view.cards[1].flipped = "mutated"
+  rowsOf(view)[1].points = 999
+  colsOf(view)[1].voltorbs = 999
+  view.level = 99
+  local clean = getView(session)
+  Assert.equal(clean.level, 1, "mutating a returned view does not reach the session")
+  Assert.isFalse(cardAt(clean, 0).flipped, "cards start unrevealed")
+  assertHints(clean, BOARDS[0])
+
+  local pristine = snapshot(clean)
+  expectRefused(function()
+    return session:flip(roundId + 999, 0)
+  end, "a flip under a stale round identity is refused")
+  expectRefused(function()
+    return session:flip(roundId, -1)
+  end, "a negative card identity is refused")
+  expectRefused(function()
+    return session:flip(roundId, 25)
+  end, "an out-of-board card identity is refused")
+  expectRefused(function()
+    return session:toggleMemo(roundId, 0, "bogus")
+  end, "an unknown memo flag is refused")
+  Assert.deepEqual(snapshot(getView(session)), pristine, "refused actions leave the round unchanged")
+
+  expectOk(function()
+    return session:toggleMemo(roundId, 0, "voltorb")
+  end, "toggling a memo flag is accepted")
+  expectOk(function()
+    return session:toggleMemo(roundId, 0, "one")
+  end, "toggling a second memo flag is accepted")
+  Assert.deepEqual(memoList(cardAt(getView(session), 0)), { "one", "voltorb" }, "both memo flags are set")
+  expectOk(function()
+    return session:toggleMemo(roundId, 0, "voltorb")
+  end, "toggling a memo flag off is accepted")
+  Assert.deepEqual(memoList(cardAt(getView(session), 0)), { "one" }, "the toggled flag clears")
+  Assert.equal(stream.count, 11, "memo work draws nothing")
+  Assert.equal(payoutOf(getView(session)), 0, "memo work never pays")
+
+  flipExpect(session, roundId, 0, BOARDS[0])
+  Assert.equal(payoutOf(getView(session)), 1, "the first revealed face sets the payout")
+  Assert.deepEqual(memoList(cardAt(getView(session), 0)), {}, "a reveal clears the card memo")
+
+  local afterReveal = snapshot(getView(session))
+  expectRefused(function()
+    return session:flip(roundId, 0)
+  end, "revealing a card twice is refused")
+  expectRefused(function()
+    return session:toggleMemo(roundId, 0, "two")
+  end, "memo on a revealed card is refused")
+  expectRefused(function()
+    return session:newRound()
+  end, "a new round cannot start during play")
+  Assert.deepEqual(snapshot(getView(session)), afterReveal, "duplicate actions leave the round unchanged")
+  Assert.equal(stream.count, 11, "duplicate actions draw nothing")
+
+  flipExpect(session, roundId, 2, BOARDS[0])
+  Assert.equal(payoutOf(getView(session)), 3, "a multiplier multiplies the payout")
+  flipExpect(session, roundId, 7, BOARDS[0])
+  flipExpect(session, roundId, 10, BOARDS[0])
+  flipExpect(session, roundId, 21, BOARDS[0])
+  local won = getView(session)
+  Assert.equal(stateOf(won), "won", "the last multiplier wins the round")
+  Assert.equal(payoutOf(won), 24, "the winning payout is the board maximum")
+  Assert.isFalse(cardAt(won, 1).flipped, "the win does not require revealing every safe card")
+  Assert.equal(stream.count, 11, "winning draws nothing beyond the round opening")
+end
+
+-- A declined quit leaves the round fully in play; a confirmed quit carries
+-- the earned payout to settlement; revealing a Voltorb loses with no award
+-- and no further play in the round.
+function T.quit_and_loss_end_the_round_by_their_own_rules()
+  local stream = placementStream()
+  local session = newSession(drawOf(stream))
+  local roundId = startRound(session, stream, 0)
+
+  expectOk(function()
+    return session:quit(roundId, false)
+  end, "declining a quit is an accepted decision")
+  Assert.equal(stateOf(getView(session)), "playing", "a declined quit keeps playing")
+  flipExpect(session, roundId, 0, BOARDS[0])
+  expectOk(function()
+    return session:quit(roundId, false)
+  end, "declining a quit after earning is accepted")
+  Assert.equal(payoutOf(getView(session)), 1, "a declined quit preserves the payout")
+
+  flipExpect(session, roundId, 3, BOARDS[0])
+  Assert.equal(stateOf(getView(session)), "lost", "revealing a Voltorb loses the round")
+  local lost = snapshot(getView(session))
+  expectRefused(function()
+    return session:flip(roundId, 1)
+  end, "no card flips after a loss")
+  expectRefused(function()
+    return session:toggleMemo(roundId, 1, "one")
+  end, "no memo changes after a loss")
+  expectRefused(function()
+    return session:newRound()
+  end, "a new round cannot start before the loss is settled")
+  Assert.deepEqual(snapshot(getView(session)), lost, "post-loss actions leave the round unchanged")
+
+  local quitStream = placementStream()
+  local quitSession = newSession(drawOf(quitStream))
+  local quitRound = startRound(quitSession, quitStream, 0)
+  expectOk(function()
+    return quitSession:quit(quitRound, true)
+  end, "confirming a quit before any reveal is accepted")
+  Assert.equal(stateOf(getView(quitSession)), "quit", "a confirmed early quit ends the round as quit")
+  Assert.equal(payoutOf(getView(quitSession)), 0, "an early quit has nothing to pay")
+
+  local earnStream = placementStream()
+  local earnSession = newSession(drawOf(earnStream))
+  local earnRound = startRound(earnSession, earnStream, 0)
+  flipExpect(earnSession, earnRound, 0, BOARDS[0])
+  flipExpect(earnSession, earnRound, 7, BOARDS[0])
+  expectOk(function()
+    return earnSession:quit(earnRound, true)
+  end, "confirming a quit after earning is accepted")
+  Assert.equal(stateOf(getView(earnSession)), "quit", "a confirmed quit ends the round as quit")
+  Assert.equal(payoutOf(getView(earnSession)), 2, "a confirmed quit carries the earned payout")
+end
+
+-- The Voltorb that ends a round is not counted in the history's flipped
+-- count: losing at the second level after one safe reveal drops back to
+-- the first level instead of holding the second.
+function T.the_bomb_flip_is_not_counted_in_the_round_history()
+  local stream = placementStream()
+  local session = newSession(drawOf(stream))
+
+  local firstRound = startRound(session, stream, 0)
+  playWin(session, firstRound, BOARDS[0])
+  local prof = profile(0)
+  settleExpect(session, firstRound, prof, "won", 24)
+
+  local secondRound, secondView = startRound(session, stream, 0)
+  Assert.equal(secondView.level, 2, "winning the opening round reaches level 2")
+  flipExpect(session, secondRound, 0, BOARDS[10])
+  flipExpect(session, secondRound, 3, BOARDS[10])
+  Assert.equal(stateOf(getView(session)), "lost", "the Voltorb ends the level-two round")
+  settleExpect(session, secondRound, prof, "lost", 0)
+  Assert.equal(prof.coins, 24, "the loss grants nothing beyond the earlier win")
+
+  local _, thirdView = startRound(session, stream, 0)
+  Assert.equal(thirdView.level, 1, "one safe reveal plus the bomb does not hold level 2")
+end
+
+local function playJourneyRound(session, stream, plan)
+  local board = BOARDS[plan.boardId]
+  local before = stream.count
+  local roundId, view = startRound(session, stream, plan.selection)
+  Assert.equal(view.level, plan.level, "the round opens at level " .. plan.level)
+  assertHints(view, board)
+  local placements = 0
+  for _, value in ipairs(board) do
+    if value ~= 1 then
+      placements = placements + 1
+    end
+  end
+  Assert.equal(stream.count - before, placements + 1, "the round draws its selection and placements once")
+  Assert.isFalse(stream.overdrawn, "the journey boards need no regeneration")
+
+  local earned
+  if plan.action == "win" then
+    earned = playWin(session, roundId, board)
+  else
+    local payout = 0
+    local flipped = 0
+    for _, cardId in ipairs(positionsWhere(board, function(value)
+      return value ~= 0
+    end)) do
+      if flipped >= plan.safe then
+        break
+      end
+      flipExpect(session, roundId, cardId, board)
+      local value = board[cardId + 1]
+      if payout == 0 then
+        payout = value
+      else
+        payout = math.min(50000, payout * value)
+      end
+      flipped = flipped + 1
+    end
+    Assert.equal(flipped, plan.safe, "the quit round reveals the planned safe cards")
+    Assert.equal(stateOf(getView(session)), "playing", "the planned safe reveals do not end the round early")
+    earned = payout
+    expectOk(function()
+      return session:quit(roundId, true)
+    end, "confirming the planned quit is accepted")
+    Assert.equal(stateOf(getView(session)), "quit", "the planned round ends as quit")
+  end
+
+  Assert.equal(stream.count - before, placements + 1, "play and settlement draw nothing")
+  local prof = profile(0)
+  local receipt = settleExpect(session, roundId, prof, plan.action == "win" and "won" or "quit", earned)
+  Assert.equal(receipt.credited, earned, "an empty wallet credits the full earned payout")
+  Assert.equal(prof.coins, earned, "the earned payout reaches the profile")
+end
+
+-- Difficulty follows the source calculation through a full journey: wins
+-- climb one level at a time, safe-reveal counts hold or drop one level at a
+-- time down a staircase, five non-lost rounds of eight or more reveals from
+-- level 5 reach level 8, and a level-8 win stays at level 8.
+function T.level_progression_covers_every_difficulty_branch()
+  local stream = placementStream()
+  local session = newSession(drawOf(stream))
+  local plan = {
+    { level = 1, boardId = 0, action = "win" },
+    { level = 2, boardId = 10, action = "win" },
+    { level = 3, boardId = 20, action = "win" },
+    { level = 4, boardId = 30, action = "win" },
+    { level = 5, boardId = 40, action = "win" },
+    { level = 6, boardId = 50, action = "win" },
+    { level = 7, boardId = 60, action = "quit", safe = 7 },
+    { level = 7, boardId = 60, action = "quit", safe = 6 },
+    { level = 6, boardId = 50, action = "quit", safe = 5 },
+    { level = 5, boardId = 40, action = "quit", safe = 4 },
+    { level = 4, boardId = 30, action = "quit", safe = 3 },
+    { level = 3, boardId = 20, action = "quit", safe = 2 },
+    { level = 2, boardId = 10, action = "quit", safe = 1 },
+    { level = 1, boardId = 0, action = "win" },
+    { level = 2, boardId = 10, action = "win" },
+    { level = 3, boardId = 20, action = "win" },
+    { level = 4, boardId = 30, action = "win" },
+    { level = 5, boardId = 42, action = "quit", safe = 8, selection = 20 },
+    { level = 5, boardId = 42, action = "quit", safe = 8, selection = 20 },
+    { level = 5, boardId = 42, action = "quit", safe = 8, selection = 20 },
+    { level = 5, boardId = 42, action = "quit", safe = 8, selection = 20 },
+    { level = 5, boardId = 42, action = "quit", safe = 8, selection = 20 },
+    { level = 8, boardId = 70, action = "win" },
+  }
+  for _, step in ipairs(plan) do
+    step.selection = step.selection or 0
+    playJourneyRound(session, stream, step)
+  end
+
+  local _, view = startRound(session, stream, 0)
+  Assert.equal(view.level, 8, "winning at level 8 keeps the next round at level 8")
+  expectOk(function()
+    return session:close()
+  end, "closing a session after settlement is accepted")
+  expectRefused(function()
+    return session:newRound()
+  end, "a closed session starts no further rounds")
+end
+
+local function wonBoard0Session()
+  local stream = placementStream()
+  local session = newSession(drawOf(stream))
+  local roundId = startRound(session, stream, 0)
+  playWin(session, roundId, BOARDS[0])
+  return session, roundId
+end
+
+-- Settlement credits the capped delta exactly once: near the cap only the
+-- fitting part lands, a full wallet credits nothing, a replay never pays
+-- twice, and stale or premature settlement changes neither profile nor round.
+function T.settlement_credits_the_capped_delta_exactly_once()
+  local session, roundId = wonBoard0Session()
+  local prof = profile(0)
+  local receipt = settleExpect(session, roundId, prof, "won", 24)
+  Assert.equal(receipt.credited, 24, "an empty wallet credits the whole win")
+  Assert.equal(payoutOf(getView(session)), 0, "settlement retires the pending payout")
+  local settled = snapshot(getView(session))
+  expectRefused(function()
+    return session:settle(roundId, prof)
+  end, "replaying a settlement is refused or reports the same receipt")
+  Assert.equal(prof.coins, 24, "a replayed settlement pays nothing more")
+  Assert.deepEqual(snapshot(getView(session)), settled, "a replayed settlement changes nothing")
+
+  local cappedSession, cappedRound = wonBoard0Session()
+  local capped = profile(49990)
+  local cappedReceipt = settleExpect(cappedSession, cappedRound, capped, "won", 24)
+  Assert.equal(cappedReceipt.credited, 10, "only the part of the win fitting the wallet is credited")
+  Assert.equal(capped.coins, 50000, "the wallet stops at the source cap")
+
+  local fullSession, fullRound = wonBoard0Session()
+  local full = profile(50000)
+  local fullReceipt = settleExpect(fullSession, fullRound, full, "won", 24)
+  Assert.equal(fullReceipt.credited, 0, "a full wallet credits nothing")
+  Assert.equal(full.coins, 50000, "a full wallet is unchanged by the award")
+  expectRefused(function()
+    return fullSession:settle(fullRound, full)
+  end, "a consumed award cannot settle again")
+  Assert.equal(full.coins, 50000, "the consumed award stays consumed")
+
+  local staleStream = placementStream()
+  local staleSession = newSession(drawOf(staleStream))
+  local staleRound = startRound(staleSession, staleStream, 0)
+  flipExpect(staleSession, staleRound, 0, BOARDS[0])
+  local staleProf = profile(100)
+  expectRefused(function()
+    return staleSession:settle(staleRound, staleProf)
+  end, "settling a round still in play is refused")
+  Assert.equal(staleProf.coins, 100, "a premature settlement pays nothing")
+  Assert.equal(stateOf(getView(staleSession)), "playing", "a premature settlement leaves the round in play")
+  playWin(staleSession, staleRound, BOARDS[0])
+  expectRefused(function()
+    return staleSession:settle(staleRound + 999, staleProf)
+  end, "settling under a stale round identity is refused")
+  Assert.equal(staleProf.coins, 100, "a stale settlement pays nothing")
+  expectRefused(function()
+    return staleSession:settle(staleRound, {})
+  end, "settling against a malformed profile is refused")
+  Assert.equal(stateOf(getView(staleSession)), "won", "a refused settlement does not consume the award")
+  settleExpect(staleSession, staleRound, staleProf, "won", 24)
+  Assert.equal(staleProf.coins, 124, "the award lands once the profile is valid")
+
+  local quitStream = placementStream()
+  local quitSession = newSession(drawOf(quitStream))
+  local quitRound = startRound(quitSession, quitStream, 0)
+  flipExpect(quitSession, quitRound, 0, BOARDS[0])
+  flipExpect(quitSession, quitRound, 7, BOARDS[0])
+  expectOk(function()
+    return quitSession:quit(quitRound, true)
+  end, "confirming the settlement quit is accepted")
+  local quitProf = profile(0)
+  local quitReceipt = settleExpect(quitSession, quitRound, quitProf, "quit", 2)
+  Assert.equal(quitReceipt.credited, 2, "a confirmed quit pays exactly the earned payout")
+end
+
+-- A loss pays nothing at settlement, and a confirmed quit at zero pays
+-- nothing either; both retire the round exactly once.
+function T.loss_and_empty_quit_settle_without_payment()
+  local stream = placementStream()
+  local session = newSession(drawOf(stream))
+  local roundId = startRound(session, stream, 0)
+  flipExpect(session, roundId, 0, BOARDS[0])
+  flipExpect(session, roundId, 3, BOARDS[0])
+  local prof = profile(40)
+  local receipt = settleExpect(session, roundId, prof, "lost", 0)
+  Assert.equal(receipt.credited, 0, "a loss credits nothing")
+  Assert.equal(prof.coins, 40, "a loss leaves the wallet alone")
+  expectRefused(function()
+    return session:settle(roundId, prof)
+  end, "a settled loss cannot settle again")
+  Assert.equal(prof.coins, 40, "the settled loss stays unpaid")
+
+  local quitStream = placementStream()
+  local quitSession = newSession(drawOf(quitStream))
+  local quitRound = startRound(quitSession, quitStream, 0)
+  expectOk(function()
+    return quitSession:quit(quitRound, true)
+  end, "confirming an empty quit is accepted")
+  local quitProf = profile(40)
+  settleExpect(quitSession, quitRound, quitProf, "quit", 0)
+  Assert.equal(quitProf.coins, 40, "an empty quit pays nothing")
+end
+
+local CHARMAP = { G = 305, O = 313, L = 310, D = 302, H = 306, I = 307, K = 309, A = 299, R = 316 }
+
+local function canonicalRecord(coins)
+  return {
+    profile = {
+      name = "GOLD",
+      rivalName = "HIKARI",
+      gender = 0,
+      trainerId = 1,
+      money = 3000,
+      coins = coins,
+      badges = {},
+      nationalDex = false,
+      runningShoes = false,
+      runningShoesLock = false,
+      unionAvatar = 0,
+    },
+    options = {
+      textFrame = 0,
+      textSpeed = "mid",
+      battleStyle = "shift",
+      battleScene = true,
+      soundMode = "stereo",
+      battleSpeed = 1,
+    },
+  }
+end
+
+-- The credited balance survives the canonical profile validation a save
+-- round trip applies, and reopening a fresh session starts a clean round
+-- with no board state carried over or paid.
+function T.settled_coins_survive_canonical_validation_and_reopening_starts_clean()
+  local context = { charmap = CHARMAP, frameIndexes = { [0] = true, [1] = true, [2] = true } }
+  local validated = PlayerData.validate(canonicalRecord(49980), context)
+  Assert.isTrue(validated ~= nil, "the canonical profile validates")
+  local prof = validated.profile
+
+  local session, roundId = wonBoard0Session()
+  local receipt = settleExpect(session, roundId, prof, "won", 24)
+  Assert.equal(receipt.credited, 20, "the capped credit is the fitting delta")
+  local roundTripped = PlayerData.validate({ profile = prof, options = validated.options }, context)
+  Assert.isTrue(roundTripped ~= nil, "the settled profile still validates canonically")
+  Assert.equal(roundTripped.profile.coins, 50000, "the settled balance survives validation")
+
+  expectOk(function()
+    return session:close()
+  end, "closing the settled session is accepted")
+  expectRefused(function()
+    return session:flip(roundId, 1)
+  end, "a closed session takes no further play")
+
+  local stream = placementStream()
+  local reopened = newSession(drawOf(stream))
+  local _, view = startRound(reopened, stream, 0)
+  Assert.equal(view.level, 1, "a reopened session starts again at level 1")
+  Assert.equal(stateOf(view), "playing", "a reopened session starts in play")
+  Assert.equal(payoutOf(view), 0, "a reopened session carries no payout")
+  for cardId = 0, 24 do
+    local card = cardAt(view, cardId)
+    Assert.isFalse(card.flipped, "a reopened session starts with every card down")
+    Assert.deepEqual(memoList(card), {}, "a reopened session starts with no memo")
+  end
+  Assert.equal(prof.coins, 50000, "reopening pays nothing")
+end
+
+return { tests = T }
