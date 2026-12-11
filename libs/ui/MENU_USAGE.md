@@ -7,6 +7,12 @@ edge policies those owners compose). This is usage guidance, not a frozen
 serialization schema; menus are trusted Lua code, so authors write
 ordinary functions instead of binding through a data schema.
 
+Before composing, prepare the screen's images through the asset path in
+[`docs/menu-assets.md`](../../docs/menu-assets.md): pure source recipes,
+the session image pool, and the scoped candidate/committed publication
+contract. Composition itself starts only once that preparation publishes
+a ready bundle.
+
 ## Composition
 
 A component is a plain function of typed props returning nodes:

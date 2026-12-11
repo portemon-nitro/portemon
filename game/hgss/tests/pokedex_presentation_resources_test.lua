@@ -2563,4 +2563,659 @@ function T.portrait_pages_borrow_only_after_their_compilation_is_ready()
   Assert.equal(pool:stats().outstandingLeases, 0, "release returns the portrait page")
 end
 
+-- Dynamic portrait demand over the scoped image lane: the pool wrapper
+-- below counts every request, acquisition, cancellation, and release
+-- per logical path at the real pool boundary, so candidate-only
+-- interests, committed retention, and exactly-once retirement are
+-- observable without reaching into lease internals. Portrait pages
+-- gate enrollment through the provisioner seam exactly as production
+-- composes it.
+
+---@param state table<string, unknown> wrapper census under test
+---@param field string census field name
+---@param path string logical pool path
+---@return integer count for the path
+local function tallyOf(state, field, path)
+  local counts = state[field]
+  assert(type(counts) == "table", "the pool census carries " .. field)
+  return counts[path] or 0
+end
+
+---@return table pool wrapper over the shared pool fake
+---@return table<string, unknown> state scripted faults and per-path census
+local function instrumentedPortraitPool()
+  local inner = SharedImagePoolFake.new()
+  local state = {
+    inner = inner,
+    pending = {},
+    failPoll = {},
+    failAcquire = {},
+    failRelease = {},
+    requests = {},
+    acquires = {},
+    cancels = {},
+    releaseAttempts = {},
+    releases = {},
+    pathByToken = {},
+    pathByLease = {},
+    releasedLeases = {},
+    doubleReleases = 0,
+  }
+  local pool = {}
+  function pool:request(path, sampler, priority)
+    local token = inner:request(path, sampler, priority)
+    state.pathByToken[token] = path
+    state.requests[path] = (state.requests[path] or 0) + 1
+    return token
+  end
+  function pool:poll(token)
+    local path = assert(state.pathByToken[token], "the owner polls only enrolled tokens")
+    if state.failPoll[path] then
+      return "failed", "injected poll failure at " .. path
+    end
+    if state.pending[path] then
+      return "pending"
+    end
+    return inner:poll(token)
+  end
+  function pool:acquire(token)
+    local path = assert(state.pathByToken[token], "the owner acquires only enrolled tokens")
+    if state.failAcquire[path] then
+      error("injected acquire failure at " .. path, 0)
+    end
+    local lease = inner:acquire(token)
+    state.pathByLease[lease] = path
+    state.acquires[path] = (state.acquires[path] or 0) + 1
+    return lease
+  end
+  function pool:cancel(token)
+    local path = state.pathByToken[token]
+    if path ~= nil then
+      state.cancels[path] = (state.cancels[path] or 0) + 1
+    end
+    return inner:cancel(token)
+  end
+  function pool:release(lease)
+    local path = assert(state.pathByLease[lease], "the owner releases only enrolled leases")
+    state.releaseAttempts[path] = (state.releaseAttempts[path] or 0) + 1
+    if state.failRelease[path] then
+      error("injected release failure at " .. path, 0)
+    end
+    local released = inner:release(lease)
+    if released then
+      if state.releasedLeases[lease] then
+        state.doubleReleases = state.doubleReleases + 1
+      end
+      state.releasedLeases[lease] = true
+      state.releases[path] = (state.releases[path] or 0) + 1
+    end
+    return released
+  end
+  function pool:stats()
+    return inner:stats()
+  end
+  function pool:preparation()
+    return inner:preparation()
+  end
+  return pool, state
+end
+
+---@param species string synthetic species key
+---@param personality integer pinned personality
+---@return table specimen detached specimen facts
+---@return table monCatalog resolved synthetic mon catalog
+local function portraitSpecimen(species, personality)
+  local DexFixture = require("libs.hgss.tests.mons.pokedex_dex_fixture")
+  local monCatalog, catalog = Fixture.catalogs()
+  local owner = Fixture.ownerWithHistory(monCatalog, catalog)
+  local specimen = owner:describe(DexFixture.makeMon(monCatalog, { species = species, personality = personality }))
+  return specimen, monCatalog
+end
+
+---@param monCatalog table resolved synthetic mon catalog
+---@param specimen table detached specimen facts
+---@param facing string front or back
+---@return string selector canonical browser portrait selector
+local function browserSelectorFor(monCatalog, specimen, facing)
+  local MonCache = require("libs.assets.src.MonCache")
+  local gender = specimen.gender
+  if gender ~= "male" and gender ~= "female" then
+    local ok, record = pcall(monCatalog.form, monCatalog, specimen.species, specimen.form)
+    assert(ok and type(record) == "table", "the fixture catalog resolves the specimen form")
+    gender = assert(record.portrait:match("^[^/]+/[^/]+/([^/]+)/[^/]+$"), "the form declares its portrait gender")
+  end
+  return MonCache.portraitSelector(specimen.species, specimen.form, gender, false, facing)
+end
+
+---@param pageId integer compiled portrait page behind the entry
+---@return table entry one manifest-backed portrait entry
+local function portraitEntry(pageId)
+  return {
+    pageId = pageId,
+    x = 0,
+    y = 0,
+    width = 8,
+    height = 8,
+    frames = { { x = 0, y = 0, width = 8, height = 8, duration = 1 } },
+  }
+end
+
+---@param pool table instrumented pool
+---@param entries table<string, table> portrait entries by selector
+---@param pageControl table<string, unknown> scripted page readiness and call census
+---@param manifest table<string, unknown>? dex manifest override
+---@return table owner construction arguments
+local function portraitOwnerArgs(pool, entries, pageControl, manifest)
+  local MonCache = require("libs.assets.src.MonCache")
+  local args = ownerArgs(pool)
+  local dexManifest = manifest or args.cacheFs.loadLua()
+  args.cacheFs = {
+    loadLua = function(_, path)
+      if path == MonCache.portraitManifestPath() then
+        return { entries = entries }
+      end
+      return dexManifest
+    end,
+  }
+  pageControl.calls = pageControl.calls or {}
+  args.derivedAssets = {
+    requestPokedex = function(_)
+      return true
+    end,
+    requestMonPortraitPage = function(pageId, urgency)
+      pageControl.calls[#pageControl.calls + 1] = { pageId = pageId, urgency = urgency }
+      local scripted = pageControl.pages[pageId]
+      if scripted ~= nil and scripted.state == "failed" then
+        return false, scripted.cause
+      end
+      if scripted ~= nil and scripted.state == "pending" then
+        return false
+      end
+      return true
+    end,
+  }
+  return args
+end
+
+---@param key string demand generation key
+---@param pictures table[] demanded picture slots
+---@param iconKeys string[] demanded icon keys
+---@return table demand one browser demand over the grid page
+local function pictureDemand(key, pictures, iconKeys)
+  local demand = pageDemand("grid", key)
+  demand.pictures = pictures
+  demand.iconKeys = iconKeys or {}
+  demand.nearPictures = {}
+  return demand
+end
+
+---@param lease table preparation lease under test
+---@param demand table demand under preparation
+---@return table failed outcome once preparation reports its failure
+local function pumpFailed(lease, demand)
+  for _ = 1, 64 do
+    local outcome = lease:prepare(demand)
+    if outcome.kind == "failed" then
+      return outcome
+    end
+    Assert.equal(outcome.kind, "pending", "a doomed generation stays pending until its failure surfaces")
+  end
+  error("bounded preparation never reported its failure", 0)
+end
+
+---@param pageControl table<string, unknown> scripted page readiness census
+---@param pageId integer compiled portrait page
+---@param urgency string producer urgency
+---@return integer calls recorded for the page and urgency
+local function pageCalls(pageControl, pageId, urgency)
+  local calls = 0
+  for _, call in ipairs(pageControl.calls) do
+    if call.pageId == pageId and call.urgency == urgency then
+      calls = calls + 1
+    end
+  end
+  return calls
+end
+
+-- A compiling portrait page enrolls no pooled interest until the
+-- provisioner reports it ready; the first ready call for a generation
+-- still defers publication, a shared path borrows once across slots,
+-- and a superseded candidate returns its candidate-only borrows
+-- immediately while the committed generation stays pinned until the
+-- replacement whole bundle publishes. An empty portrait demand
+-- retires the old borrows only on that publication.
+function T.dynamic_portrait_demand_gates_replaces_and_retires_through_the_whole_bundle()
+  local Owner = requirePresent("dynamic scoped portrait demand")
+  local MonCache = require("libs.assets.src.MonCache")
+  local pool, state = instrumentedPortraitPool()
+  local chikorita, monCatalog = portraitSpecimen("CHIKORITA", 0)
+  local totodile = portraitSpecimen("TOTODILE", 0)
+  local eevee = portraitSpecimen("EEVEE", 0)
+  local entries = {
+    [browserSelectorFor(monCatalog, chikorita, "front")] = portraitEntry(21),
+    [browserSelectorFor(monCatalog, totodile, "front")] = portraitEntry(22),
+    [browserSelectorFor(monCatalog, eevee, "front")] = portraitEntry(23),
+  }
+  local pageA, pageB, pageC = MonCache.portraitPagePath(21), MonCache.portraitPagePath(22), MonCache.portraitPagePath(23)
+  local iconPath = "pokedex/icons/CHIKORITA/f0"
+  local pageControl = { pages = { [21] = { state = "pending" } } }
+  local owner = Owner.new(portraitOwnerArgs(pool, entries, pageControl))
+  local lease = owner:acquire({ purpose = "browser" })
+  local demandA = pictureDemand("dyn-a", { { slot = "main", specimen = chikorita, facing = "front", mode = "portrait" } })
+  for _ = 1, 2 do
+    Assert.equal(lease:prepare(demandA).kind, "pending", "a compiling portrait page stays pending")
+  end
+  Assert.equal(tallyOf(state, "requests", pageA), 0, "no pooled portrait interest enrolls before its page is ready")
+  Assert.isTrue(pageCalls(pageControl, 21, "required") >= 1, "the demand requires its portrait page")
+  pageControl.pages[21] = { state = "ready" }
+  local readyA = pumpReady(lease, demandA)
+  local handleA = assert(readyA.assets.pictures.main.handle, "the ready bundle carries the portrait handle")
+  Assert.equal(tallyOf(state, "requests", pageA), 1, "the compiled page enrolls exactly once")
+  Assert.equal(tallyOf(state, "acquires", pageA), 1, "the compiled page acquires exactly once")
+  local repeatedA = lease:prepare(demandA)
+  Assert.equal(repeatedA.kind, "ready", "the committed generation answers ready")
+  Assert.isTrue(repeatedA.assets == readyA.assets, "a repeated committed key returns the same bundle")
+  Assert.equal(tallyOf(state, "requests", pageA), 1, "a repeated committed key borrows nothing new")
+  -- B shares the committed portrait and adds a new page while the icon
+  -- family stays pending: portraits progress, the committed borrow is
+  -- neither re-requested nor retired, and nothing publishes.
+  state.pending[iconPath] = true
+  local demandB = pictureDemand("dyn-b", {
+    { slot = "main", specimen = chikorita, facing = "front", mode = "portrait" },
+    { slot = "side", specimen = totodile, facing = "front", mode = "portrait" },
+  }, { "CHIKORITA/f0" })
+  Assert.equal(lease:prepare(demandB).kind, "pending", "a deferred generation never publishes on enrollment")
+  Assert.equal(tallyOf(state, "requests", pageB), 1, "the new portrait page enrolls while icons pend")
+  Assert.equal(tallyOf(state, "acquires", pageB), 1, "the new portrait page acquires while icons pend")
+  Assert.equal(tallyOf(state, "requests", pageA), 1, "the shared portrait path is not re-requested")
+  Assert.equal(tallyOf(state, "releases", pageA), 0, "the committed portrait survives a pending replacement")
+  Assert.isTrue(readyA.assets.pictures.main.handle == handleA, "the displayed bundle keeps its portrait handle")
+  -- Superseding B with disjoint C returns B-only borrows at once; the
+  -- committed A borrow stays pinned until C whole bundle publishes.
+  local demandC = pictureDemand("dyn-c", { { slot = "main", specimen = eevee, facing = "front", mode = "portrait" } }, { "CHIKORITA/f0" })
+  Assert.equal(lease:prepare(demandC).kind, "pending", "the superseding generation stays pending")
+  Assert.equal(tallyOf(state, "releases", pageB), 1, "supersession returns the candidate-only portrait borrow at once")
+  Assert.equal(tallyOf(state, "releases", pageA), 0, "supersession never retires the committed portrait")
+  Assert.isTrue(tallyOf(state, "requests", pageC) >= 1, "the superseding portrait page enrolls")
+  state.pending[iconPath] = false
+  local readyC = pumpReady(lease, demandC)
+  Assert.equal(tallyOf(state, "releases", pageA), 1, "publication retires the superseded committed portrait once")
+  Assert.equal(tallyOf(state, "releases", pageB), 1, "the candidate borrow is never returned twice")
+  Assert.isTrue(state.releasedLeases[handleA] == true, "the retired committed lease settles exactly once")
+  Assert.isTrue(readyC.assets.pictures.main.handle ~= handleA, "the published bundle carries its own portrait handle")
+  Assert.equal(tallyOf(state, "requests", pageC), 1, "the published portrait enrolls exactly once")
+  local repeatedC = lease:prepare(demandC)
+  Assert.isTrue(repeatedC.assets == readyC.assets, "a repeated committed key returns the same bundle")
+  Assert.equal(tallyOf(state, "requests", pageC), 1, "a repeated committed key borrows nothing new")
+  -- An empty portrait demand is a valid ready candidate: the old
+  -- portrait borrows retire only when that replacement publishes.
+  local readyEmpty = pumpReady(lease, pictureDemand("dyn-empty", {}))
+  Assert.equal(tallyOf(state, "releases", pageC), 1, "the empty demand retires the old portrait on publication")
+  Assert.isNil(readyEmpty.assets.pictures.main, "the empty demand publishes no portrait slot")
+  -- Distinct slots resolving to one path share one scoped borrow.
+  local pageABefore = tallyOf(state, "requests", pageA)
+  local readyShared = pumpReady(lease, pictureDemand("dyn-shared", {
+    { slot = "one", specimen = chikorita, facing = "front", mode = "portrait" },
+    { slot = "two", specimen = chikorita, facing = "front", mode = "portrait" },
+  }))
+  Assert.equal(tallyOf(state, "requests", pageA) - pageABefore, 1, "slots sharing a path enroll one borrow")
+  Assert.isTrue(
+    readyShared.assets.pictures.one.handle == readyShared.assets.pictures.two.handle,
+    "slots sharing a path draw through one handle"
+  )
+  lease:release()
+  owner:release()
+  Assert.equal(state.inner:stats().outstandingLeases, 0, "close returns every portrait interest")
+  Assert.equal(state.doubleReleases, 0, "no portrait borrow settles twice")
+end
+
+-- A Spinda picture composes only from a ready portrait base: while the
+-- required page compiles no personalization canvas is realized, and
+-- the published bundle carries the composed record beside the exact
+-- portrait handle and viewport.
+function T.spinda_personalization_waits_for_its_ready_portrait_base()
+  local Owner = requirePresent("spinda portrait readiness")
+  local MonCache = require("libs.assets.src.MonCache")
+  local FakeGraphics = require("tests.support.FakeGraphics")
+  local pool, state = instrumentedPortraitPool()
+  local graphics = FakeGraphics.new()
+  local spindaCanvases = 0
+  local rawNewCanvas = graphics.newCanvas
+  graphics.newCanvas = function(width, height)
+    if width == 80 and height == 80 then
+      spindaCanvases = spindaCanvases + 1
+    end
+    return rawNewCanvas(width, height)
+  end
+  local spinda, monCatalog = portraitSpecimen("SPINDA", 16)
+  local entries = {
+    [browserSelectorFor(monCatalog, spinda, "front")] = portraitEntry(31),
+    [browserSelectorFor(monCatalog, spinda, "back")] = portraitEntry(31),
+  }
+  local pageControl = { pages = { [31] = { state = "pending" } } }
+  local plane = {}
+  for y = 1, 80 do
+    plane[y] = string.rep("0", 80)
+  end
+  local manifest = ownerArgs(pool).cacheFs.loadLua()
+  manifest.spinda = {
+    spots = { { { x = 0, y = 0 } }, { { x = 1, y = 0 } }, { { x = 2, y = 0 } }, { { x = 3, y = 0 } } },
+    eligibility = {
+      male = { frames = { plane, plane } },
+      female = { frames = { plane, plane } },
+    },
+    secondFrameXOffset = 0,
+    replacementColors = {
+      normal = { { r = 0, g = 0, b = 0 }, { r = 1, g = 1, b = 1 }, { r = 2, g = 2, b = 2 } },
+      shiny = { { r = 0, g = 0, b = 0 }, { r = 1, g = 1, b = 1 }, { r = 2, g = 2, b = 2 } },
+    },
+  }
+  local args = portraitOwnerArgs(pool, entries, pageControl, manifest)
+  args.graphics = graphics
+  local owner = Owner.new(args)
+  local lease = owner:acquire({ purpose = "browser" })
+  local demand = pictureDemand("spinda-base", { { slot = "main", specimen = spinda, facing = "front", mode = "portrait" } })
+  for _ = 1, 3 do
+    local outcome = lease:prepare(demand)
+    Assert.equal(outcome.kind, "pending", "a compiling Spinda page stays pending: " .. tostring(outcome.error))
+  end
+  Assert.equal(spindaCanvases, 0, "no personalization composes without its ready portrait base")
+  Assert.equal(tallyOf(state, "requests", MonCache.portraitPagePath(31)), 0, "the compiling page enrolls nothing")
+  pageControl.pages[31] = { state = "ready" }
+  local ready = pumpReady(lease, demand)
+  Assert.equal(spindaCanvases, 1, "the ready base composes exactly one personalization canvas")
+  local picture = assert(ready.assets.pictures.main, "the ready bundle carries the Spinda slot")
+  Assert.notNil(picture.handle, "the Spinda slot carries its portrait handle")
+  Assert.notNil(picture.quad, "the Spinda slot carries its authored viewport")
+  Assert.isTrue(type(picture.spinda) == "table", "the Spinda slot carries its composed record")
+  Assert.notNil(picture.spinda.canvas, "the composed record carries its canvas")
+  lease:release()
+  owner:release()
+end
+
+-- Portrait enrollment and acquisition both spend the one shared
+-- per-round allowance: with the chrome closure leaving three credits,
+-- two ready portraits request in the first round but only one
+-- acquires, and the remainder converges on later rounds.
+function T.portrait_requests_and_acquisitions_share_the_round_allowance()
+  local Owner = requirePresent("portrait admission budget")
+  local MonCache = require("libs.assets.src.MonCache")
+  local pool, state = instrumentedPortraitPool()
+  local manifest = closureManifest()
+  local backgrounds = {}
+  for index = 1, 57 do
+    local role = "bulk.bg" .. index
+    manifest.chrome[role] = { path = "pokedex/chrome/bulk-" .. index, width = 8, height = 8 }
+    backgrounds[index] = { chrome = role, layer = 0, x = 0, y = 0, priority = 0, paletteGroup = "group" }
+  end
+  manifest.pages.grid.backgrounds = { information = backgrounds, controls = {} }
+  local chikorita, monCatalog = portraitSpecimen("CHIKORITA", 0)
+  local totodile = portraitSpecimen("TOTODILE", 0)
+  local entries = {
+    [browserSelectorFor(monCatalog, chikorita, "front")] = portraitEntry(41),
+    [browserSelectorFor(monCatalog, totodile, "front")] = portraitEntry(42),
+  }
+  local pageA, pageB = MonCache.portraitPagePath(41), MonCache.portraitPagePath(42)
+  local pageControl = { pages = {} }
+  local owner = Owner.new(portraitOwnerArgs(pool, entries, pageControl, manifest))
+  local lease = owner:acquire({ purpose = "browser" })
+  local demand = pictureDemand("budgeted", {
+    { slot = "one", specimen = chikorita, facing = "front", mode = "portrait" },
+    { slot = "two", specimen = totodile, facing = "front", mode = "portrait" },
+  })
+  Assert.equal(lease:prepare(demand).kind, "pending", "a budgeted first round never publishes")
+  Assert.equal(tallyOf(state, "requests", pageA), 1, "the first portrait enrolls in the first round")
+  Assert.equal(tallyOf(state, "requests", pageB), 1, "the second portrait enrolls in the first round")
+  Assert.equal(
+    tallyOf(state, "acquires", pageA) + tallyOf(state, "acquires", pageB),
+    1,
+    "acquisitions spend the same allowance as requests"
+  )
+  local ready = pumpReady(lease, demand)
+  Assert.equal(tallyOf(state, "acquires", pageA) + tallyOf(state, "acquires", pageB), 2, "later rounds acquire the remainder")
+  Assert.notNil(ready.assets.pictures.one.handle, "the converged bundle carries the first portrait")
+  Assert.notNil(ready.assets.pictures.two.handle, "the converged bundle carries the second portrait")
+  lease:release()
+  owner:release()
+  Assert.equal(state.inner:stats().outstandingLeases, 0, "close returns every budgeted interest")
+end
+
+-- A required-page failure and a pool acquisition failure after a
+-- partial acquisition both fail causally, return every candidate-only
+-- borrow, and leave the committed portrait set answering unchanged; a
+-- fresh demand then converges.
+function T.portrait_gate_and_acquire_failures_preserve_the_committed_set()
+  local Owner = requirePresent("causal portrait failure")
+  local MonCache = require("libs.assets.src.MonCache")
+  local pool, state = instrumentedPortraitPool()
+  local chikorita, monCatalog = portraitSpecimen("CHIKORITA", 0)
+  local totodile = portraitSpecimen("TOTODILE", 0)
+  local eevee = portraitSpecimen("EEVEE", 0)
+  local entries = {
+    [browserSelectorFor(monCatalog, chikorita, "front")] = portraitEntry(21),
+    [browserSelectorFor(monCatalog, totodile, "front")] = portraitEntry(22),
+    [browserSelectorFor(monCatalog, eevee, "front")] = portraitEntry(23),
+  }
+  local pageA, pageB, pageC = MonCache.portraitPagePath(21), MonCache.portraitPagePath(22), MonCache.portraitPagePath(23)
+  local pageControl = { pages = {} }
+  local owner = Owner.new(portraitOwnerArgs(pool, entries, pageControl))
+  local lease = owner:acquire({ purpose = "browser" })
+  local demandA = pictureDemand("fail-a", { { slot = "main", specimen = chikorita, facing = "front", mode = "portrait" } })
+  local readyA = pumpReady(lease, demandA)
+  pageControl.pages[22] = { state = "failed", cause = "injected portrait page failure" }
+  local demandB = pictureDemand("fail-b", { { slot = "main", specimen = totodile, facing = "front", mode = "portrait" } })
+  local gateFailure = pumpFailed(lease, demandB)
+  Assert.isTrue(
+    type(gateFailure.error) == "string" and gateFailure.error:find("injected portrait page failure", 1, true) ~= nil,
+    "the gate failure preserves its original cause"
+  )
+  Assert.equal(tallyOf(state, "requests", pageB), 0, "a failed gate enrolls no pooled interest")
+  Assert.equal(tallyOf(state, "releases", pageA), 0, "a gate failure never retires the committed portrait")
+  local answered = lease:prepare(demandA)
+  Assert.isTrue(answered.assets == readyA.assets, "the committed bundle survives a gate failure")
+  pageControl.pages[22] = { state = "ready" }
+  state.failAcquire[pageC] = true
+  local demandC = pictureDemand("fail-c", {
+    { slot = "one", specimen = totodile, facing = "front", mode = "portrait" },
+    { slot = "two", specimen = eevee, facing = "front", mode = "portrait" },
+  })
+  local acquireFailure = pumpFailed(lease, demandC)
+  Assert.isTrue(
+    type(acquireFailure.error) == "string" and acquireFailure.error:find("injected acquire failure", 1, true) ~= nil,
+    "the acquisition failure preserves its original cause"
+  )
+  Assert.equal(tallyOf(state, "releases", pageB), 1, "the partially acquired candidate borrow unwinds")
+  Assert.equal(tallyOf(state, "releases", pageA), 0, "an acquisition failure never retires the committed portrait")
+  answered = lease:prepare(demandA)
+  Assert.isTrue(answered.assets == readyA.assets, "the committed bundle survives an acquisition failure")
+  state.failAcquire[pageC] = false
+  local demandD = pictureDemand("fail-d", {
+    { slot = "one", specimen = totodile, facing = "front", mode = "portrait" },
+    { slot = "two", specimen = eevee, facing = "front", mode = "portrait" },
+  })
+  local readyD = pumpReady(lease, demandD)
+  Assert.notNil(readyD.assets.pictures.one.handle, "a fresh demand converges after the failure")
+  Assert.notNil(readyD.assets.pictures.two.handle, "a fresh demand carries its second portrait")
+  lease:release()
+  owner:release()
+  Assert.equal(state.inner:stats().outstandingLeases, 0, "failure and close return every portrait interest")
+end
+
+-- A nonportrait family failing after the portraits are ready discards
+-- the pending portrait candidate while the committed set stays pinned.
+function T.nonportrait_failure_after_portraits_ready_discards_the_candidate()
+  local Owner = requirePresent("whole-bundle failure discard")
+  local MonCache = require("libs.assets.src.MonCache")
+  local pool, state = instrumentedPortraitPool()
+  local chikorita, monCatalog = portraitSpecimen("CHIKORITA", 0)
+  local totodile = portraitSpecimen("TOTODILE", 0)
+  local eevee = portraitSpecimen("EEVEE", 0)
+  local entries = {
+    [browserSelectorFor(monCatalog, chikorita, "front")] = portraitEntry(21),
+    [browserSelectorFor(monCatalog, totodile, "front")] = portraitEntry(22),
+    [browserSelectorFor(monCatalog, eevee, "front")] = portraitEntry(23),
+  }
+  local pageA, pageB, pageC = MonCache.portraitPagePath(21), MonCache.portraitPagePath(22), MonCache.portraitPagePath(23)
+  local pageControl = { pages = {} }
+  local args = portraitOwnerArgs(pool, entries, pageControl)
+  args.messages = stubMessageProvider({})
+  local owner = Owner.new(args)
+  local lease = owner:acquire({ purpose = "browser" })
+  local demandA = pictureDemand("late-a", { { slot = "main", specimen = chikorita, facing = "front", mode = "portrait" } })
+  local readyA = pumpReady(lease, demandA)
+  local demandB = pictureDemand("late-b", {
+    { slot = "one", specimen = totodile, facing = "front", mode = "portrait" },
+    { slot = "two", specimen = eevee, facing = "front", mode = "portrait" },
+  })
+  demandB.text = {
+    { role = "grid.selected-name", kind = "species_name", species = "CHIKORITA", language = "english" },
+  }
+  local failed = pumpFailed(lease, demandB)
+  Assert.isTrue(
+    type(failed.error) == "string" and failed.error:find("english", 1, true) ~= nil,
+    "the failure names its nonportrait cause"
+  )
+  Assert.equal(tallyOf(state, "acquires", pageB), 1, "the candidate portrait acquired before the failure")
+  Assert.equal(tallyOf(state, "acquires", pageC), 1, "the second candidate portrait acquired before the failure")
+  Assert.equal(tallyOf(state, "releases", pageB), 1, "the failed candidate returns its first portrait")
+  Assert.equal(tallyOf(state, "releases", pageC), 1, "the failed candidate returns its second portrait")
+  Assert.equal(tallyOf(state, "releases", pageA), 0, "the committed portrait survives the late failure")
+  local answered = lease:prepare(demandA)
+  Assert.isTrue(answered.assets == readyA.assets, "the committed bundle survives the late failure")
+  lease:release()
+  owner:release()
+  Assert.equal(state.inner:stats().outstandingLeases, 0, "the late failure and close return every interest")
+end
+
+-- Overlapping browser and registration leases borrow through
+-- independent portrait interests over one pool: releasing one lease
+-- never disturbs the other's committed portrait.
+function T.overlapping_leases_keep_independent_portrait_interests()
+  local Owner = requirePresent("overlapping portrait leases")
+  local MonCache = require("libs.assets.src.MonCache")
+  local pool, state = instrumentedPortraitPool()
+  local chikorita, monCatalog = portraitSpecimen("CHIKORITA", 0)
+  local totodile = portraitSpecimen("TOTODILE", 0)
+  local entries = {
+    [browserSelectorFor(monCatalog, chikorita, "front")] = portraitEntry(21),
+    [browserSelectorFor(monCatalog, totodile, "front")] = portraitEntry(22),
+  }
+  local pageA, pageB = MonCache.portraitPagePath(21), MonCache.portraitPagePath(22)
+  local pageControl = { pages = {} }
+  local owner = Owner.new(portraitOwnerArgs(pool, entries, pageControl))
+  local browser = owner:acquire({ purpose = "browser" })
+  local demandA = pictureDemand("overlap-a", { { slot = "main", specimen = chikorita, facing = "front", mode = "portrait" } })
+  local readyA = pumpReady(browser, demandA)
+  local monCatalog2, catalog2 = Fixture.catalogs()
+  local dexOwner = Fixture.ownerWithHistory(monCatalog2, catalog2)
+  local snapshot = Fixture.registrationSnapshot(dexOwner, monCatalog2, "TOTODILE", 0)
+  local registration = owner:acquire({ purpose = "registration" })
+  local cardDemand = Fixture.registrationDemand(snapshot, "overlap-card")
+  local readyCard = pumpReady(registration, cardDemand)
+  Assert.notNil(readyCard.assets.pictures.registration.handle, "the registration lease carries its portrait")
+  Assert.isTrue(
+    readyCard.assets.pictures.registration.handle ~= readyA.assets.pictures.main.handle,
+    "overlapping leases hold distinct borrowed handles"
+  )
+  browser:release()
+  Assert.equal(tallyOf(state, "releases", pageA), 1, "closing one lease returns only its portrait")
+  Assert.equal(tallyOf(state, "releases", pageB), 0, "the surviving lease keeps its portrait borrowed")
+  local answered = registration:prepare(cardDemand)
+  Assert.isTrue(answered.assets == readyCard.assets, "the surviving lease still answers its committed bundle")
+  registration:release()
+  registration:release()
+  owner:release()
+  owner:release()
+  Assert.equal(state.inner:stats().outstandingLeases, 0, "repeated close returns every overlapping interest once")
+  Assert.equal(state.doubleReleases, 0, "no overlapping borrow settles twice")
+end
+
+-- When supersession cleanup itself fails, preparation stops with that
+-- cause and enrolls nothing for the new generation; clearing the
+-- fault lets the same generation converge.
+function T.supersession_cleanup_failure_stops_preparation_without_new_enrollment()
+  local Owner = requirePresent("supersession cleanup failure")
+  local MonCache = require("libs.assets.src.MonCache")
+  local pool, state = instrumentedPortraitPool()
+  local chikorita, monCatalog = portraitSpecimen("CHIKORITA", 0)
+  local totodile = portraitSpecimen("TOTODILE", 0)
+  local eevee = portraitSpecimen("EEVEE", 0)
+  local entries = {
+    [browserSelectorFor(monCatalog, chikorita, "front")] = portraitEntry(21),
+    [browserSelectorFor(monCatalog, totodile, "front")] = portraitEntry(22),
+    [browserSelectorFor(monCatalog, eevee, "front")] = portraitEntry(23),
+  }
+  local pageA, pageB, pageC = MonCache.portraitPagePath(21), MonCache.portraitPagePath(22), MonCache.portraitPagePath(23)
+  local iconPath = "pokedex/icons/CHIKORITA/f0"
+  local pageControl = { pages = {} }
+  local owner = Owner.new(portraitOwnerArgs(pool, entries, pageControl))
+  local lease = owner:acquire({ purpose = "browser" })
+  local demandA = pictureDemand("clean-a", { { slot = "main", specimen = chikorita, facing = "front", mode = "portrait" } })
+  pumpReady(lease, demandA)
+  state.pending[iconPath] = true
+  local demandB = pictureDemand("clean-b", { { slot = "main", specimen = totodile, facing = "front", mode = "portrait" } }, { "CHIKORITA/f0" })
+  Assert.equal(lease:prepare(demandB).kind, "pending", "the candidate generation stays pending behind icons")
+  Assert.equal(tallyOf(state, "acquires", pageB), 1, "the candidate portrait acquired before supersession")
+  state.failRelease[pageB] = true
+  local demandC = pictureDemand("clean-c", { { slot = "main", specimen = eevee, facing = "front", mode = "portrait" } }, { "CHIKORITA/f0" })
+  local failed = lease:prepare(demandC)
+  Assert.equal(failed.kind, "failed", "a cleanup failure stops the superseding preparation")
+  Assert.isTrue(
+    type(failed.error) == "string" and failed.error:find("injected release failure", 1, true) ~= nil,
+    "the stopped preparation preserves the cleanup cause"
+  )
+  Assert.equal(tallyOf(state, "requests", pageC), 0, "no new portrait enrolls while cleanup is incomplete")
+  Assert.equal(tallyOf(state, "releases", pageA), 0, "the committed portrait survives the stopped supersession")
+  Assert.equal(tallyOf(state, "releaseAttempts", pageB), 1, "the candidate borrow is returned exactly once")
+  state.failRelease[pageB] = false
+  state.pending[iconPath] = false
+  local readyC = pumpReady(lease, demandC)
+  Assert.notNil(readyC.assets.pictures.main.handle, "the superseding generation converges after cleanup clears")
+  lease:release()
+  owner:release()
+end
+
+-- A portrait borrow whose release fails during lease close surfaces
+-- the failure only after every other owned interest has drained;
+-- repeated close never retries the failed borrow.
+function T.lease_close_surfaces_portrait_cleanup_failure_after_draining_the_rest()
+  local Owner = requirePresent("aggregated lease close failure")
+  local MonCache = require("libs.assets.src.MonCache")
+  local pool, state = instrumentedPortraitPool()
+  local chikorita, monCatalog = portraitSpecimen("CHIKORITA", 0)
+  local entries = {
+    [browserSelectorFor(monCatalog, chikorita, "front")] = portraitEntry(21),
+  }
+  local pageA = MonCache.portraitPagePath(21)
+  local pageControl = { pages = {} }
+  local owner = Owner.new(portraitOwnerArgs(pool, entries, pageControl))
+  local lease = owner:acquire({ purpose = "browser" })
+  local demandA = pictureDemand("close-a", { { slot = "main", specimen = chikorita, facing = "front", mode = "portrait" } })
+  pumpReady(lease, demandA)
+  state.failRelease[pageA] = true
+  local ok, failure = pcall(function()
+    lease:release()
+  end)
+  Assert.isFalse(ok, "close surfaces the portrait cleanup failure")
+  Assert.isTrue(
+    type(failure) == "string" and failure:find("injected release failure", 1, true) ~= nil,
+    "the surfaced failure preserves its cause"
+  )
+  Assert.equal(state.inner:stats().outstandingLeases, 1, "only the failed portrait borrow remains outstanding")
+  Assert.equal(tallyOf(state, "releases", "pokedex/chrome/numbers"), 1, "the number chrome drained despite the failure")
+  Assert.equal(tallyOf(state, "releases", "pokedex/chrome/count-label"), 1, "the label chrome drained despite the failure")
+  Assert.equal(tallyOf(state, "releases", "pokedex/chrome/count-number"), 1, "the count chrome drained despite the failure")
+  Assert.equal(tallyOf(state, "releaseAttempts", pageA), 1, "the failed borrow was attempted once")
+  state.failRelease[pageA] = false
+  local repeatedOk = pcall(function()
+    lease:release()
+  end)
+  Assert.isTrue(repeatedOk, "repeated close stays a no-op")
+  Assert.equal(tallyOf(state, "releaseAttempts", pageA), 1, "repeated close never retries the failed borrow")
+  local ownerOk = pcall(function()
+    owner:release()
+  end)
+  Assert.isTrue(ownerOk, "owner close completes after the drained lease failure")
+end
+
 return { tests = T }

@@ -2,13 +2,15 @@
 -- lifetime borrowing the session image pool, derived assets, caches, font0,
 -- messages, and audio. It builds the single shared renderer once and hands
 -- out independent per-open leases for the browser and the registration
--- card. Each lease owns exactly one icon demand over the shared pool and
--- publishes whole ready bundles only: icons alone never retire a visible
--- page. At most the committed generation plus one pending generation stays
+-- card. Each lease owns exactly one icon demand and one scoped portrait
+-- demand over the shared pool and publishes whole ready bundles only:
+-- neither family alone retires a visible page. At most the committed
+-- generation plus one pending generation stays
 -- resident; obsolete keys never publish. Neither the owner nor its leases
 -- dispose borrowed pool, message, font0, or audio owners.
 
 local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
+local MenuImageScope = require("libs.hgss.src.presentation.MenuImageScope")
 local MonCache = require("libs.assets.src.MonCache")
 local PokedexCache = require("libs.assets.src.PokedexCache")
 local PokedexRenderer = require("libs.hgss.src.ui.PokedexRenderer")
@@ -608,104 +610,44 @@ local function requestNearPortraits(lease, demand)
   end
 end
 
--- Enrolls portrait interests under the shared budget, polls the pending
--- set, and adopts ready leases. A manifest-backed page enrolls only once
--- the provisioner reports it compiled, so a cold page waits instead of
--- failing on its missing file. Stale paths the new union no longer
--- watches cancel before any new enrollment.
+-- Prepares the wanted portrait paths through the lease scope under
+-- the shared budget. A manifest-backed page enrolls only once the
+-- provisioner reports it compiled, so a cold page waits instead of
+-- failing on its missing file; a path with no compiled page behind it
+-- carries no gate. Only a ready outcome supplies its candidate map.
 ---@param lease table<string, unknown>
 ---@param wanted string[] ordered distinct pooled portrait paths
 ---@param pages table<string, integer> compiled page id behind each manifest-backed path
 ---@param allowance { remaining: integer } shared per-prepare admission budget
----@return boolean ready
+---@return MenuImageScopeCandidate? candidate ready portrait candidate, nil while pending or failed
 ---@return string? failure nonempty cause when a portrait cannot be borrowed
 local function preparePortraits(lease, wanted, pages, allowance)
   local owner = lease._owner
-  local pool = owner._pool
-  local keep = {}
-  for _, path in ipairs(wanted) do
-    keep[path] = true
-  end
-  for path, token in pairs(lease._portraitTokens) do
-    if not keep[path] then
-      pool:cancel(token)
-      lease._portraitTokens[path] = nil
+  local outcome = lease._portraitScope:prepare(wanted, allowance, function(path)
+    local pageId = pages[path]
+    if pageId == nil then
+      return true
     end
-  end
-  for _, path in ipairs(wanted) do
-    if lease._portraitLeases[path] == nil and lease._portraitTokens[path] == nil and allowance.remaining > 0 then
-      local compiled = true
-      local pageId = pages[path]
-      if pageId ~= nil then
-        local requestPage = owner._derivedAssets.requestMonPortraitPage
-        if type(requestPage) ~= "function" then
-          return false, "pokedex portrait compilation is unavailable"
-        end
-        local ok, ready, failure = pcall(requestPage, pageId, "required")
-        if not ok then
-          return false, tostring(ready)
-        end
-        if failure ~= nil then
-          return false, tostring(failure)
-        end
-        compiled = ready == true
-      end
-      if compiled then
-        lease._portraitTokens[path] = pool:request(path, POOLED_SAMPLER, "demand")
-        allowance.remaining = allowance.remaining - 1
-      end
+    local requestPage = owner._derivedAssets.requestMonPortraitPage
+    if type(requestPage) ~= "function" then
+      return false, "pokedex portrait compilation is unavailable: " .. path
     end
-  end
-  for _, path in ipairs(wanted) do
-    if lease._portraitLeases[path] == nil then
-      local token = lease._portraitTokens[path]
-      if token == nil then
-        return false
-      end
-      local status, cause = pool:poll(token)
-      if status == "failed" then
-        pool:cancel(token)
-        lease._portraitTokens[path] = nil
-        return false, "compiled Pokedex portrait missing at " .. path .. ": " .. tostring(cause)
-      elseif status == "ready" then
-        local ok, adopted = pcall(pool.acquire, pool, token)
-        if not ok then
-          lease._portraitTokens[path] = nil
-          pool:cancel(token)
-          return false, "compiled Pokedex portrait missing at " .. path .. ": " .. tostring(adopted)
-        end
-        lease._portraitTokens[path] = nil
-        lease._portraitLeases[path] = adopted
-      else
-        assert(status == "pending", "portrait preparation reports pending or ready")
-        return false
-      end
+    local ok, ready, failure = pcall(requestPage, pageId, "required")
+    if not ok then
+      return false, tostring(ready)
     end
-  end
-  return true
-end
-
--- Releases portrait interests the committed generation no longer watches.
----@param lease table<string, unknown>
----@param wanted string[] committed portrait paths
-local function commitPortraits(lease, wanted)
-  local pool = lease._owner._pool
-  local keep = {}
-  for _, path in ipairs(wanted) do
-    keep[path] = true
-  end
-  for path, adopted in pairs(lease._portraitLeases) do
-    if not keep[path] then
-      pool:release(adopted)
-      lease._portraitLeases[path] = nil
+    if failure ~= nil then
+      return false, tostring(failure)
     end
+    return ready == true
+  end)
+  if outcome.kind == "ready" then
+    return outcome.candidate
   end
-  for path, token in pairs(lease._portraitTokens) do
-    if not keep[path] then
-      pool:cancel(token)
-      lease._portraitTokens[path] = nil
-    end
+  if outcome.kind == "failed" then
+    return nil, assert(outcome.error, "failed portrait preparation names its cause")
   end
+  return nil
 end
 
 ---@param lease table<string, unknown>
@@ -2229,9 +2171,10 @@ end
 ---@param lease table<string, unknown>
 ---@param demand table<string, unknown> validated demand under preparation
 ---@param allowance { remaining: integer } shared per-prepare admission budget
+---@param portraitImages table<string, table<string, unknown>> ready candidate portrait leases by path
 ---@return boolean ready
 ---@return string? failure nonempty cause when a required Spinda canvas cannot be composed
-local function prepareSpindaPictures(owner, lease, demand, allowance)
+local function prepareSpindaPictures(owner, lease, demand, allowance, portraitImages)
   local graphics = owner._graphics
   if type(graphics) ~= "table" or type(graphics.newCanvas) ~= "function" then
     return true
@@ -2273,7 +2216,9 @@ local function prepareSpindaPictures(owner, lease, demand, allowance)
         ready = false
         if allowance.remaining > 0 then
           local path = portraitPath(owner, selector)
-          local base = path ~= nil and lease._portraitLeases[path] or nil
+          assert(type(path) == "string", "spinda pictures resolve their pooled portrait path")
+          local base = portraitImages[path]
+          assert(base ~= nil, "spinda pictures compose from their ready portrait base: " .. path)
           local policy = manifest.spinda
           if type(policy) ~= "table" then
             return false, "the compiled manifest carries no Spinda personalization"
@@ -2351,6 +2296,7 @@ end
 ---@return table<string, boolean>? chromePaths adopted paths behind the staged bundle
 ---@return table<integer, boolean>? bankSet source banks behind the staged messages
 ---@return table<string, boolean>? spriteKeys owned viewports behind the staged sprite parts
+---@return MenuImageScopeCandidate? portraitCandidate ready scoped portrait candidate behind a complete bundle
 local function prepareBundle(owner, lease, demand)
   local manifestReady, manifestFailure = ensureManifest(owner)
   if not manifestReady then
@@ -2497,10 +2443,11 @@ local function prepareBundle(owner, lease, demand)
   end
   assert(portraitPages ~= nil, "resolved portrait paths carry their pages")
   requestNearPortraits(lease, demand)
-  local portraitsReady, portraitsFailure = preparePortraits(lease, wantedPortraits, portraitPages, allowance)
+  local portraitCandidate, portraitsFailure = preparePortraits(lease, wantedPortraits, portraitPages, allowance)
   if portraitsFailure ~= nil then
     return nil, portraitsFailure
   end
+  local portraitsReady = portraitCandidate ~= nil
   -- Cry banks compile through the provisioner seam without spending pool
   -- admission; a missing bank gates the bundle like any other family.
   local cryReady, cryFailure = prepareCry(lease, demand)
@@ -2540,10 +2487,16 @@ local function prepareBundle(owner, lease, demand)
     end
     fonts = { body = owner._text, header = owner._headerFont }
   end
-  -- Spinda canvases compose after portraits adopt their bases, at most
-  -- one new canvas per call, and gate readiness wherever host canvases
-  -- back the seam.
-  local spindaReady, spindaFailure = prepareSpindaPictures(owner, lease, demand, allowance)
+  -- Spinda canvases compose only from the ready portrait bases, at
+  -- most one new canvas per call, and gate readiness wherever host
+  -- canvases back the seam. While portraits pend no personalization
+  -- composes, so no canvas ever draws over an unready base.
+  local spindaReady = false
+  local spindaFailure = nil
+  if portraitsReady then
+    local portraitImages = assert(portraitCandidate, "ready portraits carry their candidate").images
+    spindaReady, spindaFailure = prepareSpindaPictures(owner, lease, demand, allowance, portraitImages)
+  end
   if spindaFailure ~= nil then
     unwindNewBanks(lease, preBanks)
     return nil, spindaFailure
@@ -2586,11 +2539,9 @@ local function prepareBundle(owner, lease, demand)
     assert(type(selector) == "string", "prepared pictures carry their selector")
     local path = portraitPath(owner, selector)
     assert(type(path) == "string", "prepared pictures carry their pooled path")
-    local handle = lease._portraitLeases[path]
-    local quad = nil
-    if handle ~= nil then
-      quad = pictureQuadFor(owner, selector, handle)
-    end
+    local portraitImages = assert(portraitCandidate, "published pictures carry their portrait candidate").images
+    local handle = assert(portraitImages[path], "published pictures carry their ready portrait handle")
+    local quad = pictureQuadFor(owner, selector, handle)
     local backYOffset = 0
     if picture.facing == "back" then
       backYOffset = backYOffsetFor(owner, selector)
@@ -2644,48 +2595,80 @@ local function prepareBundle(owner, lease, demand)
     nil,
     wantedPaths,
     messageBanks,
-    spriteKeys
+    spriteKeys,
+    portraitCandidate
 end
 
+-- Drains every interest the lease owns and returns the first cleanup
+-- failure, if any. Each family drains past an individual fault so one
+-- failed borrow never strands the rest; the portrait scope releases
+-- last, after the Spinda derivatives composed from its bases.
 ---@param owner PokedexPresentationResources
 ---@param lease table<string, unknown>
+---@return string? firstFailure first cleanup failure, nil when every family drained
 local function releaseLeaseInterests(owner, lease)
   local pool = owner._pool
-  for _, token in pairs(lease._portraitTokens) do
-    pool:cancel(token)
+  local firstFailure = nil
+  local function track(failure)
+    if firstFailure == nil then
+      firstFailure = tostring(failure)
+    end
   end
-  lease._portraitTokens = {}
-  for _, adopted in pairs(lease._portraitLeases) do
-    pool:release(adopted)
-  end
-  lease._portraitLeases = {}
   for _, token in pairs(lease._chromeTokens) do
-    pool:cancel(token)
+    local ok, err = pcall(pool.cancel, pool, token)
+    if not ok then
+      track(err)
+    end
   end
   lease._chromeTokens = {}
   for _, adopted in pairs(lease._chromeLeases) do
-    pool:release(adopted)
+    local ok, err = pcall(pool.release, pool, adopted)
+    if not ok then
+      track(err)
+    end
   end
   lease._chromeLeases = {}
   for _, quad in pairs(lease._spritePartQuads) do
-    releaseSpriteQuad(quad)
+    local ok, err = pcall(releaseSpriteQuad, quad)
+    if not ok then
+      track(err)
+    end
   end
   lease._spritePartQuads = {}
   lease._committedSpriteKeys = nil
   for _, stored in pairs(lease._spindaCanvases) do
     if type(stored) == "table" and type(stored.record) == "table" then
-      stored.record:release()
+      local ok, err = pcall(function()
+        stored.record:release()
+      end)
+      if not ok then
+        track(err)
+      end
     end
   end
   lease._spindaCanvases = {}
   for _, record in ipairs(lease._spindaRetired) do
     if type(record) == "table" and type(record.release) == "function" then
-      record:release()
+      local ok, err = pcall(function()
+        record:release()
+      end)
+      if not ok then
+        track(err)
+      end
     end
   end
   lease._spindaRetired = {}
   lease._committedPaths = nil
   lease._committedBanks = nil
+  local scope = lease._portraitScope
+  if scope ~= nil then
+    local ok, failure = pcall(scope.release, scope)
+    if not ok then
+      track(failure)
+    elseif type(failure) == "string" then
+      track(failure)
+    end
+  end
   -- A released canvas group returns to the owner idle slot only while the
   -- slot is vacant and the owner lives; otherwise its canvases release
   -- exactly once like any other excess group. Never hoard spare groups.
@@ -2697,7 +2680,12 @@ local function releaseLeaseInterests(owner, lease)
       for _, surface in ipairs(lease._surfaces) do
         if type(surface) == "table" and surface.canvas ~= nil then
           if type(surface.canvas.release) == "function" then
-            surface.canvas:release()
+            local ok, err = pcall(function()
+              surface.canvas:release()
+            end)
+            if not ok then
+              track(err)
+            end
           end
           surface.canvas = nil
         end
@@ -2707,15 +2695,26 @@ local function releaseLeaseInterests(owner, lease)
   for bankId in pairs(lease._messageBanks) do
     local provider = owner._messages
     if provider ~= nil and type(provider.releaseBank) == "function" then
-      provider:releaseBank(bankId)
+      local ok, err = pcall(function()
+        provider:releaseBank(bankId)
+      end)
+      if not ok then
+        track(err)
+      end
     end
   end
   lease._messageBanks = {}
   local icons = lease._icons
   lease._icons = nil
   if icons ~= nil then
-    icons:release()
+    local ok, err = pcall(function()
+      icons:release()
+    end)
+    if not ok then
+      track(err)
+    end
   end
+  return firstFailure
 end
 
 ---@param owner PokedexPresentationResources
@@ -2742,11 +2741,11 @@ local function prepareLease(owner, lease, demand)
   local deferAdoption = false
   if lease._pending == nil or lease._pending.key ~= demand.key then
     if lease._pending ~= nil then
-      local pool = owner._pool
-      for _, token in pairs(lease._portraitTokens) do
-        pool:cancel(token)
+      local cleanup = lease._portraitScope:discard()
+      if cleanup ~= nil then
+        return { kind = "failed", error = cleanup }
       end
-      lease._portraitTokens = {}
+      local pool = owner._pool
       for _, token in pairs(lease._chromeTokens) do
         pool:cancel(token)
       end
@@ -2765,33 +2764,17 @@ local function prepareLease(owner, lease, demand)
     deferAdoption = true
     pruneSpindaCanvases(owner, lease, demand)
   end
-  local bundle, failure, stagedPaths, stagedBanks, stagedSpriteKeys = prepareBundle(owner, lease, demand)
+  local bundle, failure, stagedPaths, stagedBanks, stagedSpriteKeys, portraitCandidate =
+    prepareBundle(owner, lease, demand)
   if failure ~= nil then
-    -- Failure unwinds pending interests and leaves the committed bundle
-    -- internally consistent; the error carries its original cause.
-    -- Message banks the failed generation acquired already unwound
-    -- inside the bundle; only pooled chrome and portrait interests
-    -- remain here.
+    -- Failure discards the pending portrait candidate and unwinds the
+    -- remaining pending interests, leaving the committed bundle
+    -- internally consistent; the error carries its original cause with
+    -- any cleanup fault appended. Message banks the failed generation
+    -- acquired already unwound inside the bundle; only pooled chrome
+    -- interests remain beside the discarded portraits here.
+    local cleanup = lease._portraitScope:discard()
     local pool = owner._pool
-    for _, token in pairs(lease._portraitTokens) do
-      pool:cancel(token)
-    end
-    lease._portraitTokens = {}
-    for path, adopted in pairs(lease._portraitLeases) do
-      local wanted = false
-      if lease._committed ~= nil then
-        local committedPortraits = wantedPortraitPaths(lease, lease._committed)
-        for _, committedPath in ipairs(committedPortraits or {}) do
-          if committedPath == path then
-            wanted = true
-          end
-        end
-      end
-      if not wanted then
-        pool:release(adopted)
-        lease._portraitLeases[path] = nil
-      end
-    end
     for _, token in pairs(lease._chromeTokens) do
       pool:cancel(token)
     end
@@ -2812,6 +2795,9 @@ local function prepareLease(owner, lease, demand)
         lease._spritePartQuads[key] = nil
       end
     end
+    if cleanup ~= nil then
+      return { kind = "failed", error = failure .. "; " .. cleanup }
+    end
     return { kind = "failed", error = failure }
   end
   if bundle == nil then
@@ -2823,12 +2809,13 @@ local function prepareLease(owner, lease, demand)
     -- while its interests are still being admitted.
     return { kind = "pending" }
   end
-  -- Whole-bundle adoption: only the keyed generation publishes, then the
-  -- icon union retires to the committed set and stale portrait and
-  -- chrome interests return to the shared owner. The same demand
-  -- resolved its portraits and chrome above, so adoption cannot observe
-  -- a new absence. Stale message banks and retired Spinda records
-  -- release only now that the replacement owns the display.
+  -- Whole-bundle adoption: only the keyed generation publishes. Every
+  -- other family's commit runs first; the portrait candidate adopts
+  -- immediately before the committed fields publish, and its retired
+  -- old-only interests return right after. The same demand resolved
+  -- its portraits and chrome above, so adoption cannot observe a new
+  -- absence. Stale message banks and retired Spinda records release
+  -- only now that the replacement owns the display.
   assert(type(stagedPaths) == "table", "adopted bundles carry their staged closure")
   assert(type(stagedBanks) == "table", "adopted bundles carry their staged banks")
   assert(type(stagedSpriteKeys) == "table", "adopted bundles carry their staged sprite membership")
@@ -2841,9 +2828,6 @@ local function prepareLease(owner, lease, demand)
     end
   end
   lease._committedSpriteKeys = stagedSpriteKeys
-  local wantedPortraits = wantedPortraitPaths(lease, demand)
-  assert(wantedPortraits ~= nil, "adopted demands carry their portrait paths")
-  commitPortraits(lease, wantedPortraits)
   pruneSpindaCanvases(owner, lease, demand)
   do
     local pool = owner._pool
@@ -2875,9 +2859,14 @@ local function prepareLease(owner, lease, demand)
   lease._spindaRetired = {}
   local icons = assert(lease._icons, "preparation leases own their icon demand")
   icons:commit(demand.iconKeys)
+  local retire = lease._portraitScope:adopt(assert(portraitCandidate, "adopted bundles carry their portrait candidate"))
   lease._committed = demand
   lease._committedAssets = bundle
   lease._pending = nil
+  local retirementFailure = retire()
+  if retirementFailure ~= nil then
+    return { kind = "failed", error = retirementFailure }
+  end
   return { kind = "ready", key = demand.key, assets = bundle }
 end
 
@@ -3076,8 +3065,7 @@ function PokedexPresentationResources:acquire(opts)
     _committedAssets = nil,
     _pending = nil,
     _icons = nil,
-    _portraitTokens = {},
-    _portraitLeases = {},
+    _portraitScope = MenuImageScope.new(owner._pool),
     _nearPortraitPages = {},
     _chromeTokens = {},
     _chromeLeases = {},
@@ -3114,12 +3102,15 @@ function PokedexPresentationResources:acquire(opts)
     end
     self._released = true
     if not owner._released then
-      releaseLeaseInterests(owner, self)
+      local failure = releaseLeaseInterests(owner, self)
       for index, other in ipairs(owner._leases) do
         if other == self then
           table.remove(owner._leases, index)
           break
         end
+      end
+      if failure ~= nil then
+        error(failure, 0)
       end
     end
   end
@@ -3136,35 +3127,65 @@ function PokedexPresentationResources:release()
     return
   end
   self._released = true
+  local firstFailure = nil
+  local function track(failure)
+    if firstFailure == nil then
+      firstFailure = tostring(failure)
+    end
+  end
   for _, lease in ipairs(self._leases) do
     lease._released = true
-    releaseLeaseInterests(self, lease)
+    local failure = releaseLeaseInterests(self, lease)
+    if failure ~= nil then
+      track(failure)
+    end
   end
   self._leases = {}
   local header = self._headerFont
   self._headerFont = nil
   if header ~= nil and type(header.release) == "function" then
-    header:release()
+    local ok, err = pcall(function()
+      header:release()
+    end)
+    if not ok then
+      track(err)
+    end
   end
   local renderer = self._renderer
   self._renderer = nil
   if renderer ~= nil then
-    renderer:release()
+    local ok, err = pcall(function()
+      renderer:release()
+    end)
+    if not ok then
+      track(err)
+    end
   end
   local pool = self._pool
   for _, token in pairs(self._warmChromeTokens) do
-    pool:cancel(token)
+    local ok, err = pcall(pool.cancel, pool, token)
+    if not ok then
+      track(err)
+    end
   end
   self._warmChromeTokens = {}
   for _, adopted in pairs(self._warmChromeLeases) do
-    pool:release(adopted)
+    local ok, err = pcall(pool.release, pool, adopted)
+    if not ok then
+      track(err)
+    end
   end
   self._warmChromeLeases = {}
   if self._idleSurfaces ~= nil then
     for _, surface in ipairs(self._idleSurfaces) do
       if type(surface) == "table" and surface.canvas ~= nil then
         if type(surface.canvas.release) == "function" then
-          surface.canvas:release()
+          local ok, err = pcall(function()
+            surface.canvas:release()
+          end)
+          if not ok then
+            track(err)
+          end
         end
         surface.canvas = nil
       end
@@ -3177,6 +3198,9 @@ function PokedexPresentationResources:release()
   self._warmStaticFailure = nil
   self._warmSettled = false
   self._portraitEntries = nil
+  if firstFailure ~= nil then
+    error(firstFailure, 0)
+  end
 end
 
 return PokedexPresentationResources
