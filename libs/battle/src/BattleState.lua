@@ -265,6 +265,26 @@ function BattleState.participant(state, id)
   return found
 end
 
+-- The one trainer-battle predicate: the application trainer factory
+-- seats enemy participants behind the "trainer:" controller prefix
+-- while wild encounters answer as "wild".
+---@param state table<string, unknown> live battle state
+---@return boolean true while an enemy-side participant answers to a trainer controller
+function BattleState.trainerBattle(state)
+  for _, participantId in
+    ipairs(state.participantOrder --[[@as integer[] ]])
+  do
+    local participant = BattleState.participant(state, participantId)
+    if participant.side ~= 1 and type(participant.controller) == "string" then
+      local controller = participant.controller --[[@as string]]
+      if controller:sub(1, 8) == "trainer:" then
+        return true
+      end
+    end
+  end
+  return false
+end
+
 -- Maps the session round to the battle turn counter mechanics read:
 -- turn-since-entry questions subtract a stamped entry turn from this
 -- value, so every such mechanic shares one mapping instead of copying

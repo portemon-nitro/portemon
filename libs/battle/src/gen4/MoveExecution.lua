@@ -469,17 +469,6 @@ function MoveExecution.step(ctx, node)
   end
   local frame = MoveExecution.validateFrame(record)
   local locals = frame.locals --[[@as table<string, unknown>]]
-  if locals.failed ~= nil then
-    return { kind = "complete", result = "failed" }
-  end
-  local handler = handlers()[
-    frame.executingMove --[[@as string]]
-  ]
-  if handler == nil then
-    error(BattleErrors.missingBehavior("no native move handler is bound for the source identity", {
-      key = frame.executingMove --[[@as string]],
-    }))
-  end
   -- The executing strike owns the facts its emissions capture: the
   -- authoritative user, sampled recipients, and requested and executed
   -- move identities travel on the context for exactly this step, then
@@ -531,15 +520,32 @@ function MoveExecution.step(ctx, node)
   -- Calling moves with their own visual program play its gesture
   -- before the drawn move runs: the flag set at selection-draw time
   -- emits the caller moment once, then clears so resumed frames never
-  -- replay it.
-  local gestureCaller = locals.gestureCaller
-  if type(gestureCaller) == "string" and gestureCaller ~= "" then
-    locals.gestureCaller = nil
-    emitCallerGesture(ctx, frame, scope, gestureCaller)
-  end
-  -- Restoration runs on normal return and on raised failure alike:
-  -- a failed handler must not leak its scope into the resumed frame.
-  local ok, result = pcall(handler, ctx, frame)
+  -- replay it. The gesture belongs to the caller selection, so it
+  -- plays even when a later check rejects the drawn move; only a
+  -- caller that failed its own selection carries no flag. Gesture and
+  -- handler run inside one protected span: scope restoration runs on
+  -- normal return and on raised failure alike, so neither a failed
+  -- emission nor a failed handler leaks its scope into the resumed
+  -- frame.
+  local ok, result = pcall(function()
+    local gestureCaller = locals.gestureCaller
+    if type(gestureCaller) == "string" and gestureCaller ~= "" then
+      locals.gestureCaller = nil
+      emitCallerGesture(ctx, frame, scope, gestureCaller)
+    end
+    if locals.failed ~= nil then
+      return { kind = "complete", result = "failed" }
+    end
+    local handler = handlers()[
+      frame.executingMove --[[@as string]]
+    ]
+    if handler == nil then
+      error(BattleErrors.missingBehavior("no native move handler is bound for the source identity", {
+        key = frame.executingMove --[[@as string]],
+      }))
+    end
+    return handler(ctx, frame)
+  end)
   ctx:setMoveScope(saved)
   if not ok then
     error(result, 0)

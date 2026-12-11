@@ -589,6 +589,40 @@ function T.residual_handlers_tick_the_new_countdowns()
   Assert.equal(#flinched.outcome.events, 0, "flinch expires silently")
 end
 
+-- Leech Seed validates the seeder slot's living occupant before it
+-- drains: an empty or fainted slot pays no damage and emits no tick,
+-- while a living replacement receives the sapped health.
+function T.leech_seed_never_drains_without_a_living_slot_occupant()
+  local Handlers = handlersOwner("leech seed residual reads its seeder slot")
+  local function run(occupants, health)
+    local bag = liveBag()
+    bag:add(
+      Handlers.definitionFor("leechseed"),
+      { kind = "active", combatant = 2, activation = 7 },
+      { kind = "move", combatant = 3, position = 1 },
+      { version = 1 }
+    )
+    local handlers = Handlers.handlersFor({
+      maxHp = { [2] = 96, [3] = 96 },
+      types = { [2] = { "normal" }, [3] = { "normal" } },
+      occupants = occupants,
+    })
+    local context = { health = health, speeds = { [2] = 10 }, stream = BattleRng.new(FIXED_SEED) }
+    return invoke(bag, handlers, "residual", context), health
+  end
+  local emptyOutcome, emptyHealth = run({}, { [2] = 96, [3] = 96 })
+  Assert.equal(emptyHealth[2], 96, "an empty seeder slot drains nothing from the victim")
+  Assert.equal(#emptyOutcome.events, 0, "an empty seeder slot emits no leech tick")
+  local faintedOutcome, faintedHealth = run({ [1] = 3 }, { [2] = 96, [3] = 0 })
+  Assert.equal(faintedHealth[2], 96, "a fainted slot occupant drains nothing from the victim")
+  Assert.equal(#faintedOutcome.events, 0, "a fainted slot occupant emits no leech tick")
+  local replacedOutcome, replacedHealth = run({ [1] = 3 }, { [2] = 96, [3] = 48 })
+  Assert.equal(replacedHealth[2], 84, "a living replacement still drains one eighth")
+  Assert.equal(replacedHealth[3], 60, "a living replacement receives the sapped health")
+  Assert.equal(#replacedOutcome.events, 1, "a living replacement emits exactly one tick")
+  Assert.equal(replacedOutcome.events[1].seeder, 3, "the tick names the slot occupant as seeder")
+end
+
 ---@return table<string, function> every native passive handler by source key
 local function passiveHandlers()
   local NativePassives = SessionFixture.requirePresent(

@@ -103,25 +103,11 @@ function BattleContext:isTutorial()
   return self._state.tutorial == true
 end
 
--- Reads the enemy controller behind the teleport battle-type law:
--- the application trainer factory seats enemy participants behind the
--- "trainer:" controller prefix while wild encounters answer as "wild"
--- (mirrors the session's trainer-battle detection without threading
--- session policy into move behavior).
+-- True while the live battle opposes a trainer party; the predicate
+-- itself lives on BattleState beside the participant roster it reads.
 ---@return boolean true while the live battle opposes a trainer party
 function BattleContext:trainerBattle()
-  for _, participantId in
-    ipairs(self._state.participantOrder --[[@as integer[] ]])
-  do
-    local participant = BattleState.participant(self._state, participantId)
-    if participant.side ~= 1 and type(participant.controller) == "string" then
-      local controller = participant.controller --[[@as string]]
-      if controller:sub(1, 8) == "trainer:" then
-        return true
-      end
-    end
-  end
-  return false
+  return BattleState.trainerBattle(self._state)
 end
 
 ---@param kind string

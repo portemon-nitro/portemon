@@ -1634,6 +1634,7 @@ function FieldBattleCoordinator:_presentedLaunchStatus(launchId)
     committed = launch.committed == true,
     scripted = launch.scripted == true,
     battlePhase = nil,
+    battleRequestState = "unavailable",
     battleRequest = nil,
     overworld = nil,
     blackoutPhase = nil,
@@ -1646,16 +1647,25 @@ function FieldBattleCoordinator:_presentedLaunchStatus(launchId)
     if okBattle and type(battleStatus) == "table" then
       snapshot.battlePhase = battleStatus.phase
       -- The runtime open-request identity lets the screen release a
-      -- prompt answered outside its menu; only the identity travels.
+      -- prompt answered outside its menu. The state stays tri-state:
+      -- "open" with identity, "closed" once the runtime no longer
+      -- holds the request, and "unavailable" when the status cannot
+      -- be read — a failed read is never evidence of an answer.
       local open = battleStatus.request
       if type(open) == "table" then
+        snapshot.battleRequestState = "open"
         snapshot.battleRequest = {
           requestId = open.requestId,
           epoch = open.epoch,
           controller = open.controller,
         }
+      else
+        snapshot.battleRequestState = "closed"
       end
     end
+  else
+    -- No battle runtime holds any request: every prompt is closed.
+    snapshot.battleRequestState = "closed"
   end
   if fieldRuntime(self).overworld ~= nil then
     local okOverworld, phase = pcall(function()

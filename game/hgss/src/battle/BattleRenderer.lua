@@ -1028,6 +1028,30 @@ local function collectPictureSubmissions(assets, view, players, enemies, singles
       wanted[activationKey(sourceActivation)] = true
     end
   end
+  -- The effect BG layer (BG2) copy and the object-window silhouette
+  -- resolve their sources through the same map: a bound source that
+  -- left the live sides still joins it, so a required copy never
+  -- depends on the source's own live visibility.
+  local sceneAnimation = type(view.sceneAnimation) == "table" and view.sceneAnimation or nil
+  local bg2Main = sceneAnimation ~= nil and sceneAnimation.main or nil
+  local bg2Planes = type(bg2Main) == "table" and bg2Main.planes or nil
+  local bg2 = type(bg2Planes) == "table" and bg2Planes.bg2 or nil
+  local bg2Picture = type(bg2) == "table" and bg2.cleared ~= true and bg2.picture or nil
+  if
+    type(bg2Picture) == "table"
+    and type(bg2Picture.combatant) == "number"
+    and type(bg2Picture.activation) == "number"
+  then
+    wanted[activationKey(bg2Picture)] = true
+  end
+  local silhouette = sceneAnimation ~= nil and sceneAnimation.objWindowSilhouette or nil
+  if
+    type(silhouette) == "table"
+    and type(silhouette.combatant) == "number"
+    and type(silhouette.activation) == "number"
+  then
+    wanted[activationKey(silhouette)] = true
+  end
   local liveKeys = {}
   for _, battler in ipairs(players) do
     liveKeys[activationKey(battler)] = true
@@ -1498,6 +1522,28 @@ local function frameScanlines(view)
   return shifted and rows or nil
 end
 
+-- The displayed battler record behind one activation identity, nil
+-- when the snapshot never presents it. Bound-layer and silhouette
+-- resolution use it to tell a legitimately invisible battler (hidden,
+-- vanished, undrawn, or substituted) from an unresolved reference.
+---@param view table<string, unknown> internal semantic snapshot under drawing
+---@param combatant integer battler combatant identity under resolution
+---@param activation integer battler activation identity under resolution
+---@return table<string, unknown>? displayed battler record, nil when absent
+local function displayedBattler(view, combatant, activation)
+  if type(view.battlers) ~= "table" then
+    return nil
+  end
+  for _, battler in
+    ipairs(view.battlers --[[@as table<integer, table<string, unknown>>]])
+  do
+    if battler.combatant == combatant and battler.activation == activation then
+      return battler
+    end
+  end
+  return nil
+end
+
 -- Builds the object-window coverage fragment for a panel run: the
 -- affected battler's live portrait shape feeds window coverage only
 -- (never visible color), so the stripe transition shows exactly
@@ -1525,8 +1571,33 @@ local function silhouetteFragment(view, submissions)
       break
     end
   end
-  if picture == nil or picture.image == nil then
-    return nil
+  if picture == nil then
+    local record = displayedBattler(view, combatant --[[@as integer]], activation --[[@as integer]])
+    if
+      record ~= nil
+      and (record.visible == false or record.vanished == true or record.dontDraw == true or record.substitute == true)
+    then
+      -- Legitimately invisible: no live picture exists to silhouette.
+      return nil
+    end
+    error(
+      "object-window silhouette names battler "
+        .. tostring(combatant)
+        .. ":"
+        .. tostring(activation)
+        .. " whose picture the scene does not present",
+      0
+    )
+  end
+  if picture.image == nil then
+    error(
+      "object-window silhouette battler "
+        .. tostring(combatant)
+        .. ":"
+        .. tostring(activation)
+        .. " carries no picture image",
+      0
+    )
   end
   local captured = picture
   local function draw(graphics)
@@ -2026,9 +2097,26 @@ local function effectLayerPicture(assets, view, sources)
     return nil
   end
   local bound = bg2.picture --[[@as table<string, unknown>]]
-  local source = sources[tostring(bound.combatant) .. ":" .. tostring(bound.activation)]
-  if source == nil or type(source.battler.portraitSelector) ~= "string" then
-    return nil
+  assert(
+    type(bound.combatant) == "number" and type(bound.activation) == "number",
+    "effect layer copies name their battler activation"
+  )
+  local boundKey = tostring(bound.combatant) .. ":" .. tostring(bound.activation)
+  local source = sources[boundKey]
+  if source == nil then
+    local record = displayedBattler(view, bound.combatant --[[@as integer]], bound.activation --[[@as integer]])
+    if record ~= nil and record.substitute == true then
+      -- A substitute battler owns no portrait to copy: the bound layer
+      -- legitimately stays blank until the real picture returns.
+      return nil
+    end
+    if record ~= nil and type(record.portraitSelector) ~= "string" then
+      error("effect layer copy battler " .. boundKey .. " carries no portrait selector", 0)
+    end
+    error("effect layer copy names battler " .. boundKey .. " whose picture the scene does not present", 0)
+  end
+  if type(source.battler.portraitSelector) ~= "string" then
+    error("effect layer copy battler " .. boundKey .. " carries no portrait selector", 0)
   end
   local copy = battlerCopyPicture(assets, {
     frozenSelector = source.battler.portraitSelector,
@@ -2044,7 +2132,7 @@ local function effectLayerPicture(assets, view, sources)
   end
   local fragment = copy ~= nil and copyFragment(copy) or nil
   if fragment == nil then
-    return nil
+    error("effect layer copy battler " .. boundKey .. " cannot build its copy fragment", 0)
   end
   return { draw = fragment.draw }
 end

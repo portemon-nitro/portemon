@@ -86,7 +86,7 @@ local Rgb555 = require("libs.codec.src.Rgb555")
 ---@field _buttonFeedback table<string, unknown>? native release feedback task owning a pending activation
 ---@field _child table<string, unknown>? open child intent
 ---@field _request table<string, unknown>? mirrored open request
----@field _openRequestPoll (fun(): table<string, unknown>?)? borrowed runtime open-request identity behind external answers
+---@field _openRequestPoll (fun(): string, table<string, unknown>?)? borrowed tri-state runtime open-request poll behind external answers
 ---@field _options table<string, unknown>? latest decision options for the open request
 ---@field _actorIndex integer one-based cursor into the mirrored request actors
 ---@field _staged table<integer, table<string, unknown>> staged choice fragments by request position
@@ -418,7 +418,7 @@ end
 ---@field manifest table<string, unknown> planning manifest behind the demand
 ---@field model table<string, unknown> detached opening and packet boundary
 ---@field submit fun(reply: table<string, unknown>): boolean, table<string, unknown>? accepted-choice boundary
----@field openRequest (fun(): table<string, unknown>?)? borrowed runtime open-request identity behind external answers
+---@field openRequest (fun(): string, table<string, unknown>?)? borrowed tri-state runtime open-request poll behind external answers
 ---@field onResultMusic fun(word: string): boolean? bound terminal-music beat behind the outcome narration
 ---@field measureDisplay fun(): table<string, unknown> live display facts
 ---@field assets BattlePresentationAssets.Services preparation services carrying prepare/drawable/release
@@ -5871,10 +5871,17 @@ function BattleScreenState:_submitStaged()
     return
   end
   self:_recordBattleLastUsed(choices, self._sealedBagPocket)
+  self:_releaseAnsweredPrompt()
+  self:_playCue("select")
+end
+
+-- The shared answered tail: a request answered by anyone — the screen
+-- menu or an external driver — drops its staged fragments and waits
+-- for resolution the same way. Options stay cached for display until
+-- the next delivery replaces them.
+function BattleScreenState:_releaseAnsweredPrompt()
   self._sealedBagPocket = nil
   self._notice = nil
-  -- The answered request is no longer open; its options stay cached
-  -- for display until the next delivery replaces them.
   self._request = nil
   self._staged = {}
   self._lastStaged = nil
@@ -5883,19 +5890,21 @@ function BattleScreenState:_submitStaged()
   self._pendingMoveId = nil
   self._mode = "awaiting_resolution"
   self:cancelPointerCapture()
-  self:_playCue("select")
 end
 
 -- Drops a prompt answered outside the screen menu: programmatic drivers
 -- submit battle commands instead of navigating the menus, and the
 -- answered request must release the prompt barrier the same way a local
 -- submit does, or the runtime waits behind a prompt nobody can answer.
--- Only identity decides: an open request the runtime no longer holds
--- was answered elsewhere. Screens without the poll keep their prompts.
+-- The poll is tri-state: only "closed" (or "open" under a different
+-- identity, meaning the runtime already moved past this request)
+-- proves an external answer. "unavailable" and raised polls mutate
+-- nothing, and a failed or disposed screen never reconciles. Screens
+-- without the poll keep their prompts.
 function BattleScreenState:_reconcileExternallyAnsweredPrompt()
   local poll = self._openRequestPoll
   local request = self._request
-  if poll == nil or request == nil then
+  if poll == nil or request == nil or self._disposed or self._mode == "failed" then
     return
   end
   -- Ordinary menus report ready with their prompt open, so the advance
@@ -5905,30 +5914,25 @@ function BattleScreenState:_reconcileExternallyAnsweredPrompt()
   if self._mode ~= "use-next" and self._child == nil then
     return
   end
-  local ok, open = pcall(poll)
+  local ok, state, open = pcall(poll)
   if not ok then
     return
   end
-  if
-    type(open) == "table"
-    and open.requestId == request.requestId
-    and open.epoch == request.epoch
-    and open.controller == request.controller
-  then
+  if state == "open" then
+    if
+      type(open) == "table"
+      and open.requestId == request.requestId
+      and open.epoch == request.epoch
+      and open.controller == request.controller
+    then
+      return
+    end
+  elseif state ~= "closed" then
+    -- Unavailable or unrecognised answers prove nothing about the
+    -- prompt; it stays exactly as it was.
     return
   end
-  -- Mirror the answered-submit tail: the request is gone, staged
-  -- fragments belong to it, and resolution owns the mode. Options stay
-  -- cached for display until the next delivery replaces them.
-  self._request = nil
-  self._staged = {}
-  self._lastStaged = nil
-  self._actorIndex = 1
-  self._targetCandidates = nil
-  self._pendingMoveId = nil
-  self._notice = nil
-  self._mode = "awaiting_resolution"
-  self:cancelPointerCapture()
+  self:_releaseAnsweredPrompt()
   if self._child ~= nil then
     self._subflows:closeChild()
     self._child = nil

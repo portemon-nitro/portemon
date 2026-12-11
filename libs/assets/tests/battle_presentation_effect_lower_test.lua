@@ -17,7 +17,7 @@ end
 
 local function baseEffect()
   return {
-    schema = "g4-battle-effect-v7",
+    schema = "g4-battle-effect-v8",
     key = "synthetic-lower-probe",
     catalogIdentity = "synthetic-catalog",
     program = {

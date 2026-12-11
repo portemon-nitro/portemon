@@ -375,6 +375,64 @@ function T.effect_layer_copy_draws_on_bg2_until_its_clear()
   Assert.equal(#blank, 0, "the cleared copy draws nothing")
 end
 
+-- A bound BG2 layer whose source left the live sides (withdrawn or
+-- fainted, still displayed) still resolves its copy, exactly like a
+-- managed sprite copy; a bound layer naming a battler the scene never
+-- presents, or one without a portrait selector, fails loudly instead
+-- of silently painting nothing.
+function T.effect_layer_copy_requires_its_bound_source()
+  local function drawnWith(foe, bg2)
+    local view = snapshot({ battler({ activation = 1 }), foe }, {})
+    view.sceneAnimation = { main = { planes = { bg2 = bg2 }, compositor = {} } }
+    return drawnDetail(view, {})
+  end
+  local withdrawn = foeBattler()
+  withdrawn.active = false
+  withdrawn.visible = false
+  local graphics =
+    drawnWith(withdrawn, { picture = { combatant = 2, activation = 2 }, follow = false, cleared = false })
+  Assert.equal(
+    #copyDrawsOf(graphics, "mon:FOE/0/male/plain/front"),
+    1,
+    "a withdrawn source still supplies its bound BG2 copy"
+  )
+  local absent = Assert.throws(function()
+    drawnWith(foeBattler(), { picture = { combatant = 99, activation = 99 }, follow = false, cleared = false })
+  end, "a bound BG2 layer naming an absent battler fails")
+  Assert.isTrue(tostring(absent):find("99:99", 1, true) ~= nil, "the BG2 failure names the unresolved battler")
+  local selectorless = foeBattler()
+  selectorless.portraitSelector = nil
+  local noSelector = Assert.throws(function()
+    drawnWith(selectorless, { picture = { combatant = 2, activation = 2 }, follow = false, cleared = false })
+  end, "a bound BG2 layer without a portrait selector fails")
+  Assert.isTrue(tostring(noSelector):find("portrait", 1, true) ~= nil, "the BG2 failure names the missing selector")
+end
+
+-- An object-window silhouette naming a battler the scene never
+-- presents fails loudly; a battler whose picture is legitimately not
+-- submitted (hidden) keeps the silhouette legitimately absent.
+function T.object_window_silhouette_requires_its_battler()
+  local function drawnWith(player)
+    local view = snapshot({ player, foeBattler() }, {})
+    view.sceneAnimation = { objWindowSilhouette = { combatant = 1, activation = 1 } }
+    local opts = {}
+    drawnDetail(view, opts)
+    return opts
+  end
+  local hidden = battler({ activation = 1 })
+  hidden.visible = false
+  local hiddenOpts = drawnWith(hidden)
+  for _, fragment in ipairs(hiddenOpts.objects or {}) do
+    Assert.isTrue(fragment.oamMode ~= "object-window", "a hidden battler submits no window coverage")
+  end
+  local absent = snapshot({ foeBattler() }, {})
+  absent.sceneAnimation = { objWindowSilhouette = { combatant = 1, activation = 1 } }
+  local err = Assert.throws(function()
+    drawnDetail(absent, {})
+  end, "a silhouette naming an absent battler fails")
+  Assert.isTrue(tostring(err):find("1:1", 1, true) ~= nil, "the silhouette failure names the unresolved battler")
+end
+
 function T.opposite_facing_layout_mirrors_the_attacker_picture()
   local frozenFrames = { portraitCell("frozen-frame-0"), portraitCell("frozen-frame-1") }
   local view = snapshot({ battler({ activation = 1 }), foeBattler() }, {})

@@ -234,6 +234,101 @@ function T.imprisoned_selected_moves_fail_before_spending_pp()
   Assert.equal((moves[1] --[[@as table<string, unknown>]]).pp, 35, "a blocked move spends no PP")
 end
 
+-- A calling move whose drawn move is rejected late (Imprison) still
+-- plays its own gesture: selection succeeded and the gesture already
+-- ran in source order before the drawn move's script was refused. A
+-- caller that fails selection itself plays no gesture.
+function T.called_move_late_rejection_still_plays_the_caller_gesture()
+  local Execution = executionOwner("the shared move continuation owns hit progression")
+  local state = liveState()
+  local ctx = liveContext(state)
+  local moves = twoMoveSet()
+  local frame = Execution.start({
+    actionId = 4,
+    actor = actorRef(1),
+    requestedMove = "SLEEP_TALK",
+    executingMove = "TACKLE",
+    ppOwnerSlot = 1,
+    calledBy = "SLEEP_TALK",
+    selectedTarget = SessionFixture.positionTarget(2),
+    targets = { { combatant = 2 } },
+    moves = moves,
+    moveFacts = tacticFacts(),
+    stream = fixedStream(),
+    imprisonedMoves = { TACKLE = true },
+  })
+  local outcome = Execution.step(ctx, frame)
+  Assert.equal(outcome.result, "failed", "Imprison rejects the drawn move")
+  local gestures, drawn = 0, 0
+  for _, event in ipairs(state.outbox or {}) do
+    if event.kind == "move-used" and event.cause.key == "SLEEP_TALK" then
+      gestures = gestures + 1
+      local execution = event.presentation ~= nil and event.presentation.execution or nil
+      Assert.equal(
+        type(execution) == "table" and execution.executedMove,
+        "SLEEP_TALK",
+        "the gesture names the calling move as executed"
+      )
+    elseif event.kind == "move-used" and event.cause.key == "TACKLE" then
+      drawn = drawn + 1
+    end
+  end
+  Assert.equal(gestures, 1, "the caller gesture plays before the late rejection")
+  Assert.equal(drawn, 0, "the rejected drawn move never plays its own moment")
+  Assert.equal((moves[2] --[[@as table<string, unknown>]]).pp, 10, "the late rejection spends no PP")
+
+  local awakeState = liveState()
+  local awakeMoves = twoMoveSet()
+  local awakeFrame = Execution.start({
+    actionId = 5,
+    actor = actorRef(1),
+    requestedMove = "SLEEP_TALK",
+    executingMove = "SLEEP_TALK",
+    ppOwnerSlot = 1,
+    calledBy = "SLEEP_TALK",
+    selectedTarget = SessionFixture.positionTarget(2),
+    targets = { { combatant = 2 } },
+    moves = awakeMoves,
+    moveFacts = tacticFacts(),
+    stream = fixedStream(),
+    userAsleep = false,
+  })
+  local awakeOutcome = Execution.step(liveContext(awakeState), awakeFrame)
+  Assert.equal(awakeOutcome.result, "failed", "a waking caller fails its own selection")
+  Assert.equal(#(awakeState.outbox or {}), 0, "a caller that fails selection plays no gesture")
+end
+
+-- A gesture emission that raises restores the caller's move scope
+-- exactly like a handler failure: the scope never leaks into the
+-- resumed frame.
+function T.caller_gesture_failure_restores_the_move_scope()
+  local Execution = executionOwner("the shared move continuation owns hit progression")
+  local state = liveState()
+  local ctx = liveContext(state)
+  local frame = Execution.start({
+    actionId = 6,
+    actor = actorRef(1),
+    requestedMove = "SLEEP_TALK",
+    executingMove = "TACKLE",
+    ppOwnerSlot = 1,
+    calledBy = "SLEEP_TALK",
+    selectedTarget = SessionFixture.positionTarget(2),
+    targets = { { combatant = 2 } },
+    moves = twoMoveSet(),
+    moveFacts = tacticFacts(),
+    stream = fixedStream(),
+  })
+  local originalEmit = ctx.emit
+  ctx.emit = function()
+    error("gesture emission failed", 0)
+  end
+  local ok, err = pcall(Execution.step, ctx, frame)
+  ctx.emit = originalEmit
+  Assert.isFalse(ok, "a raising gesture emission propagates")
+  Assert.isTrue(tostring(err):find("gesture emission failed", 1, true) ~= nil, "the emission failure names itself")
+  Assert.isNil(ctx:moveScope(), "the failed gesture restores the previous move scope")
+end
+
 function T.damage_ledger_keeps_last_hit_for_metal_burst()
   local state = liveState()
   local ctx = liveContext(state)

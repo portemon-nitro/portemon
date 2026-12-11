@@ -7,6 +7,14 @@
 -- constant; compiler implementation versions are deliberately absent (producer
 -- freshness belongs to the romdump source fingerprint).
 --
+-- revision 25 / battlePresentation schema 21/cache v13 / effect v8:
+-- battle animation programs carry the new task kinds and parameter
+-- shapes (sprite-drop and particle tasks, oscillator parameters,
+-- positioned-sound panConversion) in place of the retired kinds, and
+-- the presentation manifest carries the narration identities the
+-- runtime resolves. Stale schema-20 manifestations and effect-v7
+-- records must fail readiness and rebuild; only the identities change.
+--
 -- battlePresentation schema 20/cache v12: particle texture records carry
 -- their required raw NSBTX format, and the pic-orbit task replaces the
 -- retired double-sprite scale-settle kind. Stale v19 manifests without the
@@ -305,7 +313,7 @@
 
 local DerivedAssetContract = {}
 
-DerivedAssetContract.revision = 24
+DerivedAssetContract.revision = 25
 
 DerivedAssetContract.map = {
   cacheFormat = "map-cache-v8",
@@ -678,13 +686,13 @@ DerivedAssetContract.trainerCatalog = {
 -- voices name shared audio sequence symbols instead of staging private
 -- sound payloads).
 DerivedAssetContract.battlePresentation = {
-  cacheFormat = "battle-presentation-cache-v12",
-  schema = "g4-battle-presentation-v20",
+  cacheFormat = "battle-presentation-cache-v13",
+  schema = "g4-battle-presentation-v21",
   trainerPictureSchema = "g4-battle-trainer-picture-v1",
   ballSchema = "g4-battle-ball-v6",
   evolutionSchema = "g4-battle-evolution-v3",
   sceneSchema = "g4-battle-scene-v8",
-  effectSchema = "g4-battle-effect-v7",
+  effectSchema = "g4-battle-effect-v8",
 }
 
 DerivedAssetContract.encounterCatalog = {

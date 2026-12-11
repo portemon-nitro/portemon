@@ -24,6 +24,7 @@ local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 ---@field _slotGeometry table<integer, table<string, number>>? published native slot rows behind request selection, absent without a screen or fixture owner
 ---@field _batchRequests table<string, table<integer, table<string, unknown>>>? frozen requests by event sequence and kind for the batch under translation, nil outside it
 ---@field _batchDrained table<string, boolean>? drained source calls by action, kind, ordinal, and catalog key for the batch under translation, nil outside it
+---@field _batchHitEffects table<string, table<string, boolean>>? executed moves behind each action's hit events for the batch under translation, nil outside it
 ---@field _formChangeOwners table<integer, table<string, integer>> live form picture/mosaic ownership by combatant
 ---@field _formChangeSerial integer monotonic form-cue ownership identity
 ---@field _battleScene boolean frozen launch scene choice; false omits optional move-animation roots
@@ -635,6 +636,7 @@ function BattleTimeline:reset(view)
   self._sourceBindings = {}
   self._batchRequests = nil
   self._batchDrained = nil
+  self._batchHitEffects = nil
 end
 
 -- Drops transient visual tracks when the owning battle screen is disposed.
@@ -649,6 +651,7 @@ function BattleTimeline:dispose()
   self._sourceBindings = {}
   self._batchRequests = nil
   self._batchDrained = nil
+  self._batchHitEffects = nil
   self._openingPresentation = nil
   self._trainerSlideTracks = {}
   self._terrainSlideTracks = {}
@@ -1726,6 +1729,39 @@ local function beginNativeEffect(self, cue)
   end
 end
 
+-- Executed moves behind each action's hit events in one batch; an
+-- empty-string member marks a hit whose executed move is unknown,
+-- which keeps owning its action's uses. Built once per batch in the
+-- translation prepass so per-event cue enqueue never rescans.
+---@param batch table<integer, table<string, unknown>> fresh events in sequence order
+---@return table<string, table<string, boolean>> hit effects by action key
+local function batchHitEffects(batch)
+  local effects = {} ---@type table<string, table<string, boolean>>
+  for _, batchEvent in ipairs(batch) do
+    if batchEvent.kind == "struck" then
+      local action = batchEvent.actionId
+      if type(action) ~= "number" and type(action) ~= "string" then
+        action = batchEvent.sequence
+      end
+      local key = tostring(action)
+      local entry = effects[key]
+      if entry == nil then
+        entry = {}
+        effects[key] = entry
+      end
+      local presentation = batchEvent.presentation --[[@as table<string, unknown>?]]
+      local execution = type(presentation) == "table" and presentation.execution or nil
+      local executed = type(execution) == "table" and execution.executedMove or nil
+      if type(executed) == "string" then
+        entry[executed] = true
+      else
+        entry[""] = true
+      end
+    end
+  end
+  return effects
+end
+
 -- Whether the use announcement owns its action's visual: an attack
 -- announcement alone never proves a source animation call, so a use
 -- event sharing its action with a hit event playing the same executed
@@ -1750,37 +1786,7 @@ end
 ---@param self BattleTimeline
 ---@param event table<string, unknown> sanitized kernel event under translation
 ---@param packet table<string, unknown> delivery carrying launch identity and event-time views
----@param fresh table<integer, table<string, unknown>>? fresh batch behind the use/hit rule, nil outside batch translation
-local function enqueueNativeEffect(self, event, packet, fresh)
-  ---@param batch table<integer, table<string, unknown>> fresh events in sequence order
-  ---@return table<string, table<string, boolean>> executed moves behind each action's hit events in this batch;
-  --- an empty-string member marks a hit whose executed move is unknown, which keeps owning its action's uses
-  local function batchHitEffects(batch)
-    local effects = {} ---@type table<string, table<string, boolean>>
-    for _, batchEvent in ipairs(batch) do
-      if batchEvent.kind == "struck" then
-        local action = batchEvent.actionId
-        if type(action) ~= "number" and type(action) ~= "string" then
-          action = batchEvent.sequence
-        end
-        local key = tostring(action)
-        local entry = effects[key]
-        if entry == nil then
-          entry = {}
-          effects[key] = entry
-        end
-        local presentation = batchEvent.presentation --[[@as table<string, unknown>?]]
-        local execution = type(presentation) == "table" and presentation.execution or nil
-        local executed = type(execution) == "table" and execution.executedMove or nil
-        if type(executed) == "string" then
-          entry[executed] = true
-        else
-          entry[""] = true
-        end
-      end
-    end
-    return effects
-  end
+local function enqueueNativeEffect(self, event, packet)
   -- Without an animation collaborator the screen presents the
   -- established generic cue vocabulary: narration and health
   -- translate, and no native cue is ever queued behind a
@@ -1795,7 +1801,7 @@ local function enqueueNativeEffect(self, event, packet, fresh)
         tostring(event.sequence) .. "\0" .. event.kind --[[@as string]]
       ]
     or nil
-  local hitEffects = fresh ~= nil and batchHitEffects(fresh) or nil
+  local hitEffects = self._batchHitEffects
   if requests == nil then
     return
   end
@@ -2270,8 +2276,7 @@ end
 ---@param event table<string, unknown> sanitized kernel event under translation
 ---@param packet table<string, unknown> delivery carrying launch identity and event-time views
 ---@param narrated table<string, boolean>? attack keys already narrated in this delivery
----@param fresh table<integer, table<string, unknown>>? fresh batch behind request draining
-local function translateStruck(self, event, packet, narrated, fresh)
+local function translateStruck(self, event, packet, narrated)
   local payload = event.payload --[[@as table<string, unknown>]]
   -- Explicit playback facts name the true attacker and recipient;
   -- only legacy emissions without them fall back to display order.
@@ -2308,7 +2313,7 @@ local function translateStruck(self, event, packet, narrated, fresh)
       narrated[narrationKey] = true
     end
   end
-  enqueueNativeEffect(self, event, packet, fresh)
+  enqueueNativeEffect(self, event, packet)
   -- subscript_0002_UpdateHp: every landed hit plays one impact voice
   -- chosen by effectiveness and panned toward the struck side
   -- (OpponentData_PlayMoveSE), whether or not the move has a program.
@@ -3659,14 +3664,13 @@ end
 ---@param self BattleTimeline
 ---@param event table<string, unknown> sanitized kernel event under translation
 ---@param packet table<string, unknown> delivery carrying launch identity and event-time views
----@param fresh table<integer, table<string, unknown>>? fresh batch behind request draining
-local function translateTransformed(self, event, packet, fresh)
+local function translateTransformed(self, event, packet)
   -- The selected program runs before its transformed line, and the
   -- visual task owns the picture change at its authored moment: the
   -- cue player never swaps the displayed appearance synchronously
   -- here. The frozen request carries the donor appearance for the
   -- player and later calls.
-  enqueueNativeEffect(self, event, packet, fresh)
+  enqueueNativeEffect(self, event, packet)
   local payload = event.payload --[[@as table<string, unknown>]]
   local target = payload.target
   assert(type(target) == "number", "transform target is named")
@@ -5247,9 +5251,8 @@ local OTHER_TRANSLATORS = {
 ---@param self BattleTimeline
 ---@param event table<string, unknown> sanitized kernel event under translation
 ---@param packet table<string, unknown> delivery carrying launch identity and event-time views
----@param fresh table<integer, table<string, unknown>>? fresh batch behind request draining
 ---@param narrated table<string, boolean>? attack keys already narrated in this delivery
-local function translateOther(self, event, packet, fresh, narrated)
+local function translateOther(self, event, packet, narrated)
   local kind = event.kind --[[@as string]]
   if kind == "move-used" then
     -- The use event voices its attack announcement, which the batch
@@ -5273,11 +5276,11 @@ local function translateOther(self, event, packet, fresh, narrated)
       end
       narrated[BattlePresentationFlow.attackKey(user, explicitMove(event))] = true
     end
-    enqueueNativeEffect(self, event, packet, fresh)
+    enqueueNativeEffect(self, event, packet)
     return
   end
   if kind == "transformed" then
-    translateTransformed(self, event, packet, fresh)
+    translateTransformed(self, event, packet)
     return
   end
   local presentation = event.presentation
@@ -5381,7 +5384,7 @@ local function translateOther(self, event, packet, fresh, narrated)
     -- Retail weather setters and stage changes finish their native
     -- animation before the associated message; Snow Warning's translator
     -- adds its distinct 15-tick post-animation wait.
-    enqueueNativeEffect(self, event, packet, fresh)
+    enqueueNativeEffect(self, event, packet)
     local translate = OTHER_TRANSLATORS[kind]
     assert(translate ~= nil, "weather ability events have a narration translator")
     translate(self, event, packet)
@@ -5395,7 +5398,7 @@ local function translateOther(self, event, packet, fresh, narrated)
     error("unrepresentable effect: " .. kind, 0)
   end
   translate(self, event, packet)
-  enqueueNativeEffect(self, event, packet, fresh)
+  enqueueNativeEffect(self, event, packet)
 end
 
 -- Accepts one delivery packet in order: unseen identities translate
@@ -5547,11 +5550,12 @@ function BattleTimeline:present(packet, sourceMessages)
   -- One attack narrates once per delivery: the set lives
   -- only for this packet so later packets narrate their own attacks.
   local narrated = {} ---@type table<string, boolean>
+  self._batchHitEffects = batchHitEffects(fresh)
   for _, event in ipairs(fresh) do
     if type(event.kind) == "string" then
       local kind = event.kind --[[@as string]]
       if kind == "struck" then
-        translateStruck(self, event, packet, narrated, fresh)
+        translateStruck(self, event, packet, narrated)
       elseif kind == "faint" then
         translateFaint(self, event)
       elseif kind == "exp" then
@@ -5559,12 +5563,13 @@ function BattleTimeline:present(packet, sourceMessages)
       elseif kind == "stats" then
         translateStats(self, event)
       else
-        translateOther(self, event, packet, fresh, narrated)
+        translateOther(self, event, packet, narrated)
       end
     end
   end
   self._batchRequests = nil
   self._batchDrained = nil
+  self._batchHitEffects = nil
   -- Headless opening and terminal sequencing behind the same packet
   -- boundary: the screen already queued its introduction through its
   -- explicit entry, so a delivery that arrives after that entry never

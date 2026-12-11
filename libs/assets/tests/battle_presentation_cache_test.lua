@@ -1463,6 +1463,23 @@ function T.edited_readable_records_load_while_strict_audits_reject_them()
     "the renamed effect fails the explicit effect audit"
   )
 
+  -- A previous-generation effect record (the schema identity before the
+  -- current animation contract) never audits ready under the new
+  -- runtime, and the global completion marker carries the current
+  -- cache identity, so a stale release receipt cannot be selected.
+  effectRecord.key = effectKey
+  effectRecord.schema = "g4-battle-effect-v7"
+  cache:writeLua(BattlePresentationCache.effectPath(effectKey), effectRecord)
+  Assert.isFalse(
+    BattlePresentationCache.isEffectReady(cache, effectDemand),
+    "a previous-generation effect record fails the current effect audit"
+  )
+  Assert.equal(
+    BattlePresentationCache.marker("rom-sha", "dep"),
+    "battle-presentation-cache-v13:rom-sha:dep",
+    "the global marker carries the current battle presentation cache identity"
+  )
+
   local unsafeScene, unsafeSceneErr = BattlePresentationCache.loadScene(cache, "not-a-scene")
   Assert.isNil(unsafeScene, "an unsafe scene key never loads")
   Assert.isTrue(

@@ -5128,18 +5128,24 @@ function FieldBattlePresentation:_buildPort(descriptor)
     end
     return host.submit(reply)
   end
-  -- The runtime open-request identity behind prompts answered outside
+  -- The runtime open-request state behind prompts answered outside
   -- the screen menu: programmatic drivers answer through the runtime,
-  -- and the screen releases its prompt once the runtime drops it.
+  -- and the screen releases its prompt only on a positive "closed".
+  -- A host or status that cannot be read reports "unavailable", never
+  -- a silent close.
   local function openRequest()
     if host == nil or host.status == nil then
-      return nil
+      return "unavailable"
     end
     local ok, snapshot = pcall(host.status)
     if not ok or type(snapshot) ~= "table" then
-      return nil
+      return "unavailable"
     end
-    return snapshot.battleRequest
+    local state = snapshot.battleRequestState
+    if state ~= "open" and state ~= "closed" then
+      return "unavailable"
+    end
+    return state, snapshot.battleRequest
   end
   local launchSpeed = descriptor.textSpeed or "mid"
   -- The production descriptor always carries the frozen scene snapshot;

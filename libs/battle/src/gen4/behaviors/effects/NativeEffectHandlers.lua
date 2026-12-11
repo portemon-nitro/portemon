@@ -903,14 +903,13 @@ local function buildResidualHandlers(facts)
     then
       return nil
     end
-    local damage = dealFraction(facts, health, victim, 8)
     -- The seeder and what its sapped health became ride the tick for the
     -- seeder-to-victim residual animation (subscript_0069_LeechSeed).
     -- Retail saps into the seeder's positional slot: the drain runs only
     -- while that slot holds a living mon, and the occupant is pictured
     -- and healed even after the seeder itself left the field. Resolve
-    -- the occupant through the seeded position recorded at seed time;
-    -- without one there is no drain, exactly like the native hp gate.
+    -- and validate the occupant before any health mutates; without one
+    -- there is no drain, exactly like the native hp gate.
     local sourcePosition = type(instance.source) == "table"
         and (instance.source --[[@as table<string, unknown>]]).position
       or nil
@@ -920,6 +919,7 @@ local function buildResidualHandlers(facts)
     if type(occupant) ~= "number" or type(health[occupant]) ~= "number" or health[occupant] <= 0 then
       return nil
     end
+    local damage = dealFraction(facts, health, victim, 8)
     local transfer = "none"
     do
       local abilities = facts.abilities

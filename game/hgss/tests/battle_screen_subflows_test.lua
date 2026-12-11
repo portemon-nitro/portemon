@@ -2763,24 +2763,26 @@ function T.externally_answered_use_next_releases_the_prompt()
     bag = {},
     foe = { species = "EEVEE", level = 30, seed = 0x5EED0002 },
     -- The programmatic reply below answers through the runtime, so the
-    -- screen learns the open request is gone through the same poll the
-    -- production envelope wires.
+    -- screen learns the open request is gone through the same tri-state
+    -- poll the production envelope wires: "open" with its identity,
+    -- "closed" once the runtime no longer holds it, "unavailable" when
+    -- the status cannot be read.
     openRequest = function()
       local battle = rigHandle ~= nil and rigHandle.battle or nil
       if battle == nil then
-        return nil
+        return "closed"
       end
       local ok, status = pcall(function()
         return battle:status()
       end)
       if not ok or type(status) ~= "table" then
-        return nil
+        return "unavailable"
       end
       local open = status.request
       if type(open) ~= "table" then
-        return nil
+        return "closed"
       end
-      return { requestId = open.requestId, epoch = open.epoch, controller = open.controller }
+      return "open", { requestId = open.requestId, epoch = open.epoch, controller = open.controller }
     end,
   })
   rigHandle = rig
@@ -2847,6 +2849,115 @@ function T.externally_answered_use_next_releases_the_prompt()
     Assert.notNil(shown, "the screen mirrors the retry")
     Assert.equal(shown.requestId, retry.requestId, "both sides agree on the retry")
   end
+  rig.screen:dispose()
+  rig.battle:dispose()
+end
+
+-- An unavailable status answer is not an answered prompt: when the
+-- runtime status cannot be read (or the poll itself raises), the
+-- screen keeps the prompt and its staged state untouched; the prompt
+-- releases only once the poll positively reports the request closed.
+function T.unavailable_open_request_status_keeps_the_prompt()
+  local pollMode = "unavailable"
+  local rig = openRig({
+    layout = "paired",
+    launchId = "launch-external-unavailable",
+    party = {
+      { species = "EEVEE", level = 5, seed = 0x55555555, ability = "RUN_AWAY" },
+      { species = "EEVEE", level = 5, seed = 0x66666666 },
+    },
+    bag = {},
+    foe = { species = "EEVEE", level = 30, seed = 0x5EED0002 },
+    openRequest = function()
+      if pollMode == "raise" then
+        error("runtime status exploded", 0)
+      end
+      return pollMode
+    end,
+  })
+  driveToMode(rig, "command")
+  waitForBattleDecision(rig, "replacement")
+  waitForScreenDecision(rig, "replacement")
+  Assert.equal(rig.screen:status().mode, "use-next", "the wild faint offers its next mon")
+  local shown = rig.screen:status().request
+  Assert.notNil(shown, "the screen shows the replacement request")
+  for _, mode in ipairs({ "unavailable", "raise" }) do
+    pollMode = mode
+    for _ = 1, 30 do
+      rig.pump(1)
+    end
+    Assert.equal(rig.screen:status().mode, "use-next", "an unavailable status never releases the prompt")
+    Assert.equal(
+      rig.screen:status().request.requestId, --[[@as string]]
+      shown.requestId,
+      "an unavailable status keeps the same prompt"
+    )
+  end
+  pollMode = "closed"
+  for _ = 1, 30 do
+    rig.pump(1)
+  end
+  Assert.equal(
+    rig.screen:status().mode,
+    "awaiting_resolution",
+    "a positively closed status releases the prompt"
+  )
+  rig.screen:dispose()
+  rig.battle:dispose()
+end
+
+-- Reconciliation never overwrites a terminal failed screen: a child
+-- still open behind an asset failure stays failed even when the poll
+-- reports the request closed. The mode latch is poked directly
+-- because this rig's ready assets offer no post-readiness failure
+-- injection; the poke stands in for the latch updateFixed sets on
+-- asset failure.
+function T.failed_screen_never_reconciles_an_external_close()
+  local rigHandle = nil
+  local externallyClosed = false
+  local rig = openRig({
+    layout = "paired",
+    launchId = "launch-external-failed-mode",
+    party = {
+      { species = "EEVEE", level = 5, seed = 0x55555555, ability = "RUN_AWAY" },
+      { species = "EEVEE", level = 5, seed = 0x66666666 },
+    },
+    bag = {},
+    foe = { species = "EEVEE", level = 30, seed = 0x5EED0002 },
+    -- Production-shaped poll: the runtime identity while the prompt is
+    -- held, "closed" only once the test pokes the failed latch below.
+    openRequest = function()
+      if externallyClosed then
+        return "closed"
+      end
+      local battle = rigHandle ~= nil and rigHandle.battle or nil
+      if battle == nil then
+        return "unavailable"
+      end
+      local ok, status = pcall(function()
+        return battle:status()
+      end)
+      if not ok or type(status) ~= "table" or type(status.request) ~= "table" then
+        return "unavailable"
+      end
+      local open = status.request
+      return "open", { requestId = open.requestId, epoch = open.epoch, controller = open.controller }
+    end,
+  })
+  rigHandle = rig
+  driveToMode(rig, "command")
+  waitForBattleDecision(rig, "replacement")
+  waitForScreenDecision(rig, "replacement")
+  Assert.equal(rig.screen:status().mode, "use-next", "the wild faint offers its next mon")
+  press(rig, { type = "confirm" })
+  rig.pump(1)
+  Assert.equal(rig.screen:status().mode, "child", "answering Yes opens the replacement child")
+  externallyClosed = true
+  rig.screen._mode = "failed"
+  for _ = 1, 10 do
+    rig.pump(1)
+  end
+  Assert.equal(rig.screen:status().mode, "failed", "a closed status never overwrites the failed screen")
   rig.screen:dispose()
   rig.battle:dispose()
 end

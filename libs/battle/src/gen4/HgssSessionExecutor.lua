@@ -4443,25 +4443,6 @@ local function inflightRewardMon(state, combatantId)
   return freshest
 end
 
----@param state table<string, unknown> live battle state under reward work
----@return boolean true when the enemy side answers to a trainer controller
-local function trainerBattleFor(state)
-  -- The application trainer factory seats enemy participants behind the
-  -- "trainer:" controller prefix while wild encounters answer as "wild".
-  for _, participantId in
-    ipairs(state.participantOrder --[[@as integer[] ]])
-  do
-    local participant = BattleState.participant(state, participantId)
-    if participant.side ~= 1 and type(participant.controller) == "string" then
-      local controller = participant.controller --[[@as string]]
-      if controller:sub(1, 8) == "trainer:" then
-        return true
-      end
-    end
-  end
-  return false
-end
-
 --- Reads the current player reward identity from the recipient roster
 --- context: the trainer facts the production scenario copies at
 --- construction for traded and foreign award classification. A
@@ -4602,7 +4583,7 @@ local function buildRewardInput(state, catalog, defeatedId, defeatedActivation)
       holderCount = holderCount + 1
     end
   end
-  local knockout = { baseYield = baseYield, level = foeLevel, trainerBattle = trainerBattleFor(state) }
+  local knockout = { baseYield = baseYield, level = foeLevel, trainerBattle = BattleState.trainerBattle(state) }
   local entries = {}
   for _, recipient in ipairs(selected) do
     local combatant = BattleState.combatant(state, recipient.combatant)
